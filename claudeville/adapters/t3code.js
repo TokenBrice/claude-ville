@@ -1560,14 +1560,17 @@ function queryT3AcpGlmRecords(db, schema, {
       // Run lifecycle & turn state
       const turnStartedAt = parseTs(runPayload.startedAt || latestRun?.requestedAt) || null;
       const runCompletedAt = parseTs(latestRun?.completedAt || runPayload.completedAt) || null;
-      const lastActivity = Math.max(
-        parseTs(row.threadUpdatedAt),
-        parseTs(row.ptUpdatedAt),
-        parseTs(latestRun?.completedAt),
-        parseTs(runPayload.startedAt),
+      const runEnded = T3_ENDED_RUN_STATUSES.has(runStatus);
+      const runActivity = Math.max(
+        runCompletedAt || 0,
+        turnStartedAt || 0,
         parseTs(latestRun?.requestedAt),
         latestItemTs,
       );
+      // Thread metadata can be refreshed in bulk long after a run finishes.
+      const lastActivity = runEnded
+        ? runActivity
+        : Math.max(runActivity, parseTs(row.threadUpdatedAt), parseTs(row.ptUpdatedAt));
 
       let turn;
       if (isLive && runStatus === 'waiting') {
@@ -1581,7 +1584,7 @@ function queryT3AcpGlmRecords(db, schema, {
         } else {
           turn = deriveTurnState({ turnEnded: false });
         }
-      } else if (runStatus && T3_ENDED_RUN_STATUSES.has(runStatus)) {
+      } else if (runEnded) {
         turn = deriveTurnState({ turnEnded: true, turnEndedAt: runCompletedAt || lastActivity || null });
       } else {
         turn = deriveTurnState({ known: false });

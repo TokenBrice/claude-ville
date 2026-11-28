@@ -1550,7 +1550,7 @@ test('[P1 #5] Archived GLM thread with completed run and stale provider_threads.
     db.prepare(`INSERT INTO orchestration_v2_projection_threads
       (thread_id, project_id, title, default_provider, active_provider_thread_id, created_at, updated_at, payload_json)
       VALUES ('th-done-recent', 'p1', 'Done Recent', 'acpRegistry_glm_agent', 'pt-dr', ?, ?, ?)`).run(
-      iso(60_000), iso(10_000), JSON.stringify({ modelSelection: { model: 'glm-5.4' } }),
+      iso(60_000), iso(1_000), JSON.stringify({ modelSelection: { model: 'glm-5.4' } }),
     );
     db.prepare(`INSERT INTO orchestration_v2_projection_provider_threads
       (provider_thread_id, thread_id, provider, status, updated_at, payload_json, driver)
@@ -1563,17 +1563,17 @@ test('[P1 #5] Archived GLM thread with completed run and stale provider_threads.
       iso(60_000), iso(10_000), JSON.stringify({ startedAt: iso(60_000) }),
     );
 
-    // 3. Non-archived old thread + completed run + stale pt.status = 'active' -> NOT kept alive past threshold
+    // 3. A metadata refresh touches both thread rows long after the run completed.
     const doneOldNative = '33333333-cccc-4333-8333-333333333333';
     db.prepare(`INSERT INTO orchestration_v2_projection_threads
       (thread_id, project_id, title, default_provider, active_provider_thread_id, created_at, updated_at, payload_json)
       VALUES ('th-done-old', 'p1', 'Done Old', 'acpRegistry_glm_agent', 'pt-do', ?, ?, ?)`).run(
-      iso(900_000), iso(600_000), JSON.stringify({ modelSelection: { model: 'glm-5.4' } }),
+      iso(900_000), iso(1_000), JSON.stringify({ modelSelection: { model: 'glm-5.4' } }),
     );
     db.prepare(`INSERT INTO orchestration_v2_projection_provider_threads
       (provider_thread_id, thread_id, provider, status, updated_at, payload_json, driver)
       VALUES ('pt-do', 'th-done-old', 'acpRegistry_glm_agent', 'active', ?, ?, 'acpRegistry')`).run(
-      iso(600_000), JSON.stringify({ nativeThreadRef: { nativeId: doneOldNative } }),
+      iso(1_000), JSON.stringify({ nativeThreadRef: { nativeId: doneOldNative } }),
     );
     db.prepare(`INSERT INTO orchestration_v2_projection_runs
       (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json)
@@ -1599,8 +1599,9 @@ test('[P1 #5] Archived GLM thread with completed run and stale provider_threads.
     const byNative = (id) => sessions.find(s => s.sessionId === `zai-${id}`);
 
     assert.equal(byNative(archivedNative), undefined, 'archived GLM thread must never appear in live discovery');
-    assert.equal(byNative(doneOldNative), undefined, 'old completed GLM thread must not stay live via stale pt.status');
+    assert.equal(byNative(doneOldNative), undefined, 'a metadata refresh must not revive a finished run');
     assert.equal(byNative(doneRecentNative)?.turnState, 'awaiting_input', 'completed run overrides stale pt.status=active');
+    assert.equal(byNative(doneRecentNative).lastActivity, now - 10_000, 'a metadata refresh must not extend the recent-run window');
     assert.equal(byNative(noRunActiveNative)?.turnState, 'working', 'thread without run lifecycle rows falls back to pt.status=active');
   });
 });
