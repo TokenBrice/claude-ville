@@ -1031,7 +1031,35 @@ test('Opus M3, Opus M4 & Fable Minor: GLM root vs pre-child delegate IDs stay di
   assert.equal(realChild.hobotnica.childThreadId, 'th-real-child');
 });
 
-test('Opus m1: completedAtMs propagates to sessionEndedAt for terminal phases', () => {
+test('a Hobotnica root stays in the village between runs while its GLM delegate works', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const root = normalizeSession({ sessionId: 'antigravity-lead', provider: 'antigravity', lastActivity: now });
+  const lead = makeAgent({ providerDriver: 'antigravity', nativeSessionId: 'lead' });
+  const child = makeAgent({
+    key: 'review', origin: 'app_owned', parentThreadId: lead.owningThreadId,
+    childThreadId: 'review', providerDriver: 'zai', model: 'glm-5.4',
+  });
+  const world = new World();
+  const manager = new AgentManager(world, { clock: () => now });
+  try {
+    manager.handleWebSocketMessage({ sessions: [root] });
+    for (const [i, phase] of ['completed', 'failed', 'interrupted'].entries()) {
+      store.ingest(makeSnapshot([{ ...lead, phase, completedAtMs: now }, child], { seq: i + 1 }), now);
+      const sessions = store.fold([root], now, { normalizeSession });
+      manager.handleWebSocketMessage({ sessions });
+      assert.ok(world.agents.has(root.sessionId), `root disappeared after a ${phase} run`);
+      assert.equal(world.agents.get('zai-hbt-review')?.parentSessionId, root.sessionId);
+    }
+    store.ingest(makeSnapshot([{ ...lead, phase: 'completed', sessionEndedAt: now }], { seq: 4 }), now);
+    manager.handleWebSocketMessage({ sessions: store.fold([root], now, { normalizeSession }) });
+    assert.equal(world.agents.has(root.sessionId), false, 'an explicit session end removes the root');
+  } finally {
+    manager.stop();
+  }
+});
+
+test('completedAtMs ends Hobotnica delegates in terminal phases', () => {
   const now = 1_750_000_000_000;
   const store = new HobotnicaPushStore({ now: () => now });
   const finishedAt = now - 3_000;

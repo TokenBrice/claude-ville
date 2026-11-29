@@ -41,7 +41,7 @@ const ACTIVE_PHASES = new Set([
   'awaiting_approval',
   'awaiting_input_blocking',
 ]);
-const TERMINAL_PHASES = new Set(['completed', 'failed', 'interrupted', 'stopped']);
+const DELEGATE_END_PHASES = new Set(['completed', 'failed', 'interrupted']);
 const GLM_ZAI_HINT_RE = /(?:^|[^a-z0-9])(?:glm|zai)(?:$|[^a-z0-9])/i;
 
 function safeStr(value) {
@@ -354,7 +354,7 @@ function normalizeRecentMessages(raw, fallbackTs, now) {
   });
 }
 
-function derivePushLifecycle(raw, pendingActions, updatedAtMs, completedAtMs, now) {
+function derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completedAtMs, now) {
   const phase = safeStr(raw.phase).trim().toLowerCase();
   const explicitAudience = raw.waitAudience === 'operator' || raw.waitAudience === 'parent'
     ? raw.waitAudience
@@ -366,13 +366,13 @@ function derivePushLifecycle(raw, pendingActions, updatedAtMs, completedAtMs, no
     : (explicitAudience === 'parent' || hasParentAction ? 'parent' : null);
 
   const activeToolName = boundStr(raw.activeToolName, 128);
-  const explicitEnd = clampTs(raw.sessionEndedAt, now, null);
-  let sessionEndedAt = explicitEnd;
+  let sessionEndedAt = clampTs(raw.sessionEndedAt, now, null);
   if (!sessionEndedAt) {
-    if (completedAtMs !== null && TERMINAL_PHASES.has(phase)) {
-      sessionEndedAt = clampTs(completedAtMs, now, completedAtMs);
-    } else if (phase === 'stopped') {
-      sessionEndedAt = clampTs(completedAtMs || updatedAtMs, now, updatedAtMs);
+    if (phase === 'stopped') {
+      sessionEndedAt = completedAtMs ?? updatedAtMs;
+    } else if (origin === 'app_owned' && DELEGATE_END_PHASES.has(phase)) {
+      // A root can finish a run while its delegates are still working.
+      sessionEndedAt = completedAtMs;
     }
   }
 
@@ -481,7 +481,7 @@ function sanitizeAgentEntry(raw, instanceId, now) {
   const startedAtMs = clampTs(raw.startedAtMs ?? raw.startedAt, now, updatedAtMs);
   const completedAtMs = clampTs(raw.completedAtMs, now, null);
   const pendingActions = normalizePendingActions(raw.pendingActions, now);
-  const lifecycle = derivePushLifecycle(raw, pendingActions, updatedAtMs, completedAtMs, now);
+  const lifecycle = derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completedAtMs, now);
 
   const recentTools = normalizeRecentTools(raw.recentTools, updatedAtMs, now);
   const recentMessages = normalizeRecentMessages(raw.recentMessages, updatedAtMs, now);
