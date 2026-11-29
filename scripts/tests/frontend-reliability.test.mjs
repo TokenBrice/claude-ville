@@ -232,6 +232,54 @@ test('WebSocket protocol snapshots are released on terminal disconnect', async (
     }
 });
 
+test('bridge follow selects a late-arriving agent without framing it or relaying focus', async t => {
+    const browser = new EventTarget();
+    const location = { pathname: '/', search: '', hash: '', protocol: 'http:', host: 'localhost:4000' };
+    browser.location = location;
+    for (const [key, value] of Object.entries({
+        window: browser,
+        location,
+        history: { replaceState: t.mock.fn() },
+    })) {
+        const original = Object.getOwnPropertyDescriptor(globalThis, key);
+        Object.defineProperty(globalThis, key, { value, configurable: true });
+        t.after(() => {
+            if (original) Object.defineProperty(globalThis, key, original);
+            else delete globalThis[key];
+        });
+    }
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { WebSocketClient } = await import('../../claudeville/src/infrastructure/WebSocketClient.js');
+    const agent = { id: 'zai-hbt-follow-thread', hobotnica: { threadId: 'follow-thread' } };
+    const app = Object.assign(Object.create(App.prototype), {
+        world: { agents: new Map() },
+        renderer: { _worldModeActive: true, selectAgentById: t.mock.fn(), frameWorldAgent: t.mock.fn() },
+        wsClient: { send: t.mock.fn() },
+        _eventUnsubscribers: [],
+    });
+    const external = t.mock.method(app, '_focusExternalAgent');
+    app._bindAgentFollow();
+    app._bindDeepLink();
+    t.after(() => {
+        browser.removeEventListener('hashchange', app._onHashChange);
+        for (const unsubscribe of app._eventUnsubscribers) unsubscribe();
+    });
+    const receive = data => WebSocketClient.prototype._handleMessage.call({}, { type: 'focus', sessionId: agent.id, ...data });
+    receive({ mode: 'follow' });
+    assert.equal(app._selectedAgentId, null);
+    app.world.agents.set(agent.id, agent);
+    eventBus.emit('agent:added', agent);
+
+    assert.equal(app._selectedAgentId, agent.id);
+    assert.deepEqual(app.renderer.selectAgentById.mock.calls.map(call => call.arguments), [[agent.id]]);
+    assert.equal(app.renderer.frameWorldAgent.mock.callCount(), 0);
+    assert.equal(external.mock.callCount(), 0);
+    assert.equal(app.wsClient.send.mock.callCount(), 0);
+
+    receive({});
+    assert.deepEqual(app.renderer.frameWorldAgent.mock.calls.map(call => call.arguments), [[agent.id]]);
+});
+
 test('modal request generations reject stale owners', () => {
     const modal = Object.assign(Object.create(Modal.prototype), {
         _destroyed: false,

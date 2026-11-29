@@ -34,6 +34,7 @@ const {
 const usageQuota = require('./services/usageQuota');
 const villageWeather = require('./services/villageWeather');
 const portraitRenderer = require('./services/portraitRenderer');
+const { normalizePortraitMood } = require('./src/config/portraitMood.cjs');
 const { SessionResidency } = require('./services/sessionResidency');
 const { detectCollisions } = require('./services/workingSet');
 const { hookOverlay } = require('./adapters/hooks');
@@ -813,6 +814,7 @@ function handlePostFocus(req, res) {
       type: 'focus',
       sessionId: resolvedId,
       timestamp: Date.now(),
+      ...(body.mode === 'follow' ? { mode: 'follow' } : {}),
     };
     for (const socket of Array.from(wsClients)) {
       wsSend(socket, payload);
@@ -1281,6 +1283,7 @@ function handleGetPortrait(req, res, parsedUrl) {
     const queryEffort = boundedQueryParam(params, 'effort', 32);
     const queryTeamName = boundedQueryParam(params, 'teamName', 128);
     const queryAgentColor = boundedQueryParam(params, 'agentColor', 32);
+    const mood = normalizePortraitMood(params.get('mood'));
     const agentId = boundedQueryParam(params, 'agentId', 256);
     const sessionId = boundedQueryParam(params, 'sessionId', 256);
     const nativeSessionId = boundedQueryParam(params, 'nativeSessionId', 256);
@@ -1348,6 +1351,7 @@ function handleGetPortrait(req, res, parsedUrl) {
       agentId: canonicalId,
       teamName,
       agentColor,
+      mood,
       size,
     });
     if (!result) {

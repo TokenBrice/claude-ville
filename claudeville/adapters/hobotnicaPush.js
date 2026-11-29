@@ -4,12 +4,13 @@
 // It stores instance-scoped push frames (snapshot chunks, deltas, heartbeats,
 // clears), overlays live telemetry onto existing disk sessions by canonical ID
 // without spawning duplicates, synthesizes diskless GLM (`zai-hbt-<threadId>`)
-// sessions, resolves cross-provider wave parent links (`teamName: null`), and
+// sessions, resolves cross-provider wave parent links, and
 // serves bounded detail payloads for push-only sessions.
 
 const path = require('path');
 const { redactSecrets, truncatePromptDetail } = require('./hooks');
 const { createDetailResponse } = require('./shared');
+const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const PROTOCOL_VERSION = 'hobotnica-telemetry.v1';
 const PUSH_STALE_TTL_MS = 30_000;
@@ -354,7 +355,7 @@ function normalizeRecentMessages(raw, fallbackTs, now) {
   });
 }
 
-function derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completedAtMs, now) {
+function derivePushLifecycle(raw, origin, pendingActions, { updatedAtMs, turnActivityAtMs, completedAtMs, now }) {
   const phase = safeStr(raw.phase).trim().toLowerCase();
   const explicitAudience = raw.waitAudience === 'operator' || raw.waitAudience === 'parent'
     ? raw.waitAudience
@@ -388,11 +389,7 @@ function derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completed
       || safeStr(raw.currentActivityLabel)
       || safeStr(raw.latestSnippet);
     const promptDetail = safeTruncateDetail(rawDetail);
-    const waitSince = clampTs(
-      operatorAction?.awaitingSinceMs ?? raw.awaitingSince ?? updatedAtMs,
-      now,
-      updatedAtMs,
-    );
+    const waitSince = clampTs(operatorAction?.awaitingSinceMs ?? raw.awaitingSince, now, null) ?? turnActivityAtMs;
     const pendingTool = activeToolName
       || (waitReason === 'question' ? 'AskUserQuestion' : operatorAction?.kind === 'secret' ? 'SecretRequest' : 'Approval');
     return {
@@ -431,7 +428,7 @@ function derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completed
   }
 
   const apiError = phase === 'failed'
-    ? { kind: 'failed', status: null, at: completedAtMs || updatedAtMs }
+    ? { kind: 'failed', status: null, at: completedAtMs || turnActivityAtMs }
     : null;
 
   return {
@@ -441,8 +438,8 @@ function derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completed
     waitReason: null,
     promptDetail: null,
     pendingTool: turnState === 'tool_pending' ? activeToolName : null,
-    pendingSince: turnState === 'tool_pending' ? updatedAtMs : null,
-    awaitingSince: turnState === 'awaiting_input' ? (completedAtMs || updatedAtMs) : null,
+    pendingSince: turnState === 'tool_pending' ? turnActivityAtMs : null,
+    awaitingSince: turnState === 'awaiting_input' ? (completedAtMs || turnActivityAtMs) : null,
     apiError,
     sessionEndedAt,
   };
@@ -478,13 +475,21 @@ function sanitizeAgentEntry(raw, instanceId, now) {
   const resolvedOwningThreadId = owningThreadId || childThreadId || key;
   const agentThreadId = origin === 'root' ? resolvedOwningThreadId : (childThreadId || null);
   const updatedAtMs = clampTs(raw.updatedAtMs ?? raw.updatedAt, now, now);
+  const maxAllowedTs = Math.max(0, now + MAX_FUTURE_SKEW_MS);
+  const lastTurnActivityAtMs =
+    typeof raw.lastTurnActivityAtMs === 'number' &&
+    Number.isFinite(raw.lastTurnActivityAtMs) &&
+    raw.lastTurnActivityAtMs > 0
+      ? Math.min(raw.lastTurnActivityAtMs, maxAllowedTs)
+      : null;
+  const turnActivityAtMs = lastTurnActivityAtMs ?? updatedAtMs;
   const startedAtMs = clampTs(raw.startedAtMs ?? raw.startedAt, now, updatedAtMs);
   const completedAtMs = clampTs(raw.completedAtMs, now, null);
   const pendingActions = normalizePendingActions(raw.pendingActions, now);
-  const lifecycle = derivePushLifecycle(raw, origin, pendingActions, updatedAtMs, completedAtMs, now);
+  const lifecycle = derivePushLifecycle(raw, origin, pendingActions, { updatedAtMs, turnActivityAtMs, completedAtMs, now });
 
-  const recentTools = normalizeRecentTools(raw.recentTools, updatedAtMs, now);
-  const recentMessages = normalizeRecentMessages(raw.recentMessages, updatedAtMs, now);
+  const recentTools = normalizeRecentTools(raw.recentTools, turnActivityAtMs, now);
+  const recentMessages = normalizeRecentMessages(raw.recentMessages, turnActivityAtMs, now);
   const hasDetailFields = recentTools !== null || recentMessages !== null;
 
   const cwd = boundStr(raw.cwd, 512);
@@ -498,7 +503,8 @@ function sanitizeAgentEntry(raw, instanceId, now) {
     agentThreadId,
     origin,
     waveId: boundStr(raw.waveId, 128),
-    teamName: null,
+    teamName: boundStr(safeStr(raw.teamName).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ''), 64),
+    mood: normalizePortraitMood(raw.mood),
     supersedes: boundStr(raw.supersedes, 256),
     role: boundStr(raw.role, 120),
     title: boundStr(raw.title, 256),
@@ -512,11 +518,12 @@ function sanitizeAgentEntry(raw, instanceId, now) {
     activeToolName: boundStr(raw.activeToolName, 128),
     currentActivityLabel: safeRedactBoundStr(raw.currentActivityLabel, 120),
     latestSnippet: safeRedactBoundStr(raw.latestSnippet, 140),
-    workingSet: normalizeWorkingSet(raw.workingSet, updatedAtMs, now, cwd),
+    workingSet: normalizeWorkingSet(raw.workingSet, turnActivityAtMs, now, cwd),
     planProgress: normalizePlanProgress(raw.planProgress),
     tokenUsage: normalizeTokenUsage(raw.tokenUsage),
     startedAtMs,
     updatedAtMs,
+    lastTurnActivityAtMs,
     completedAtMs,
     receivedAt: now,
     ...lifecycle,
@@ -1098,7 +1105,7 @@ class HobotnicaPushStore {
                 ? disk.tokenUsage
                 : (entry.tokenUsage || disk.tokenUsage || null),
               taskProgress: disk.taskProgress || entry.planProgress || null,
-              lastActivity: Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs || 0),
+              lastActivity: entry.lastTurnActivityAtMs ?? Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs),
               lastTool: entry.pendingTool || entry.activeToolName || disk.lastTool || null,
               lastToolInput: (entry.waitReason && entry.promptDetail)
                 ? entry.promptDetail
@@ -1109,7 +1116,8 @@ class HobotnicaPushStore {
               userNamed: disk.userNamed === true || Boolean(pushRenamedTitle),
               agentType: isDelegate ? 'sub-agent' : (disk.agentType || 'main'),
               subagentKind: isDelegate ? 'delegate' : (disk.subagentKind || null),
-              teamName: null,
+              teamName: entry.teamName,
+              mood: entry.mood,
               waveId: entry.waveId || null,
               hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false }),
               signalSource: 'push',
@@ -1166,7 +1174,7 @@ class HobotnicaPushStore {
               ? disk.tokenUsage
               : (entry.tokenUsage || disk.tokenUsage || null),
             taskProgress: disk.taskProgress || entry.planProgress || null,
-            lastActivity: Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs || 0),
+            lastActivity: entry.lastTurnActivityAtMs ?? Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs),
             lastTool: entry.pendingTool || entry.activeToolName || disk.lastTool || null,
             lastToolInput: (entry.waitReason && entry.promptDetail)
               ? entry.promptDetail
@@ -1177,7 +1185,8 @@ class HobotnicaPushStore {
             userNamed: disk.userNamed === true || Boolean(pushRenamedTitle),
             agentType: isDelegate ? 'sub-agent' : (disk.agentType || 'main'),
             subagentKind: isDelegate ? 'delegate' : (disk.subagentKind || null),
-            teamName: null,
+            teamName: entry.teamName,
+            mood: entry.mood,
             waveId: entry.waveId || null,
             hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false }),
             signalSource: 'push',
@@ -1193,7 +1202,8 @@ class HobotnicaPushStore {
         // Diskless GLM ACP: synthesize `zai-hbt-<id>` without colliding root and child IDs.
         const canonicalId = this._syntheticGlmCanonicalId(entry);
         const isActivePhase = ACTIVE_PHASES.has(entry.phase) && !entry.sessionEndedAt;
-        if (!isActivePhase && now - entry.updatedAtMs > threshold) {
+        const lastActivity = entry.lastTurnActivityAtMs ?? entry.updatedAtMs;
+        if (!isActivePhase && now - lastActivity > threshold) {
           continue;
         }
 
@@ -1209,10 +1219,11 @@ class HobotnicaPushStore {
           project: entry.cwd || null,
           model: entry.model || 'glm-5.4',
           status: 'active',
-          teamName: null,
+          teamName: entry.teamName,
+          mood: entry.mood,
           waveId: entry.waveId || null,
           hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: true }),
-          lastActivity: entry.updatedAtMs,
+          lastActivity,
           lastTool: entry.pendingTool || entry.activeToolName || null,
           lastToolInput: (entry.waitReason && entry.promptDetail)
             ? entry.promptDetail

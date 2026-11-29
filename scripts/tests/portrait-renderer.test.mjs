@@ -37,6 +37,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const SPRITES_ROOT = path.join(REPO_ROOT, 'claudeville', 'assets', 'sprites');
 const MANIFEST_PATH = path.join(SPRITES_ROOT, 'manifest.yaml');
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PORTRAIT_MOODS = ['working', 'reviewing', 'blocked', 'paused', 'done'];
 
 function readPngHeader(buffer) {
   assert.ok(Buffer.isBuffer(buffer), 'PNG output must be a Buffer');
@@ -525,6 +526,23 @@ test('LRU cache returns stable Buffer/ETag on hit and stays bounded at 256 entri
   assert.equal(stats.portraits, portraitRenderer.MAX_PORTRAIT_CACHE_ENTRIES);
 });
 
+test('portrait moods use distinct cached images and preserve the default for invalid values', () => {
+  portraitRenderer.clearPortraitCache();
+  const options = { model: 'claude-opus-5-5', provider: 'claude', agentId: 'mood-test', size: 32 };
+  const original = portraitRenderer.renderAgentPortrait(options);
+  const images = [original];
+  for (const mood of PORTRAIT_MOODS) {
+    const moodOptions = { ...options, mood };
+    const image = portraitRenderer.renderAgentPortrait(moodOptions);
+    assert.strictEqual(portraitRenderer.renderAgentPortrait(moodOptions), image);
+    images.push(image);
+  }
+  assert.equal(new Set(images.map(image => image.etag)).size, images.length);
+  assert.equal(new Set(images.map(image => image.png.toString('base64'))).size, images.length);
+  assert.equal(portraitRenderer.getPortraitCacheStats().portraits, images.length);
+  assert.strictEqual(portraitRenderer.renderAgentPortrait({ ...options, mood: 'toString' }), original);
+});
+
 test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag, security guards, and Hobotnica canonical ID + ingest ack', async () => {
   const tmpHome = makeTempDir('claudeville-portrait-http-');
   const bridgeToken = 'portrait-test-bridge-token-0123456789';
@@ -591,6 +609,28 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
     assert.equal(notModified.statusCode, 304);
     assert.equal(notModified.buffer.length, 0);
     assert.equal(notModified.headers.etag, p64.headers.etag);
+
+    const portraitPath = '/api/portrait?model=claude-opus-5-5&provider=claude&agentId=http-agent-1';
+    const moodEtags = new Set([p64.headers.etag]);
+    const moodImages = new Set([p64.buffer.toString('base64')]);
+    let previousEtag = p64.headers.etag;
+    for (const mood of PORTRAIT_MOODS) {
+      const pathname = `${portraitPath}&mood=${mood}`;
+      const response = await httpRequest(server.port, { pathname, headers: { 'If-None-Match': previousEtag } });
+      assert.equal(response.statusCode, 200, mood);
+      moodEtags.add(response.headers.etag);
+      moodImages.add(response.buffer.toString('base64'));
+      previousEtag = response.headers.etag;
+      const cached = await httpRequest(server.port, { pathname, headers: { 'If-None-Match': previousEtag } });
+      assert.equal(cached.statusCode, 304, mood);
+    }
+    assert.equal(moodEtags.size, PORTRAIT_MOODS.length + 1);
+    assert.equal(moodImages.size, PORTRAIT_MOODS.length + 1);
+    for (const mood of ['WORKING', 'working%20', 'working-extra', 'constructor']) {
+      const invalid = await httpRequest(server.port, { pathname: `${portraitPath}&mood=${mood}` });
+      assert.equal(invalid.headers.etag, p64.headers.etag, mood);
+      assert.deepEqual(invalid.buffer, p64.buffer);
+    }
 
     // 5. Unknown sprite -> 404 JSON
     const missing = await httpRequest(server.port, {

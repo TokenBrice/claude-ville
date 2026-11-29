@@ -12,6 +12,7 @@ const {
   findModelRow,
   normalizeModel,
 } = require('../src/config/models.generated.cjs');
+const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
 
@@ -33,6 +34,14 @@ const OUTLINE_ALPHA = 128;
 const DAY_RIM_ALPHA = 245;
 const OPAQUE_ALPHA = 16;
 const PALETTE_TOLERANCE = 12;
+
+const PORTRAIT_MOOD_TINTS = {
+  working: [224, 184, 120],
+  reviewing: [124, 170, 220],
+  blocked: [219, 113, 105],
+  paused: [145, 140, 163],
+  done: [137, 206, 156],
+};
 
 const ROBE_VALUE_STEPS = Object.freeze([1, 1.1, 0.9, 1.2]);
 const ROBE_HUE_BANDS = Object.freeze([0, 16, -16]);
@@ -1114,6 +1123,7 @@ function renderSpritePortrait({
   teamTrim = null,
   teamName = null,
   agentColor = null,
+  mood = null,
   size = 64,
 } = {}) {
   if (typeof spriteId !== 'string' || !SAFE_SPRITE_ID_RE.test(spriteId)) return null;
@@ -1124,8 +1134,9 @@ function renderSpritePortrait({
   const resolvedPaletteKey = paletteKey || entry?.paletteLayer || spriteId.split('.')[1] || 'claude';
   const resolvedVariant = variantIndex(variant);
   const resolvedTeamTrim = normalizeTrimHex(teamTrim) || agentTrimAccent({ agentColor, teamName });
+  const resolvedMood = normalizePortraitMood(mood);
 
-  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}`;
+  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}`;
   const cached = portraitLruCache.get(cacheKey);
   if (cached) {
     portraitLruCache.delete(cacheKey);
@@ -1190,12 +1201,23 @@ function renderSpritePortrait({
     );
   }
 
+  if (resolvedMood) {
+    const tint = PORTRAIT_MOOD_TINTS[resolvedMood];
+    for (let i = 0; i < output.length; i += 4) {
+      if (output[i + 3] === 0) continue;
+      for (let channel = 0; channel < 3; channel++) {
+        const value = output[i + channel];
+        output[i + channel] = Math.round(value + (tint[channel] - value) * 0.1);
+      }
+    }
+  }
   const png = encodePngRgba(output, targetSize, targetSize);
   const hash = crypto.createHash('sha256').update(png);
   if (resolvedTeamTrim) {
     hash.update('\0trim:');
     hash.update(resolvedTeamTrim);
   }
+  if (resolvedMood) hash.update(`\0mood:${resolvedMood}`);
   const digest = hash.digest('base64url');
   const result = {
     png,
@@ -1223,6 +1245,7 @@ function renderAgentPortrait({
   teamName = null,
   agentColor = null,
   teamTrim = null,
+  mood = null,
   size = 64,
 } = {}) {
   const identity = getModelVisualIdentity(model, effort, provider, agentId);
@@ -1237,6 +1260,7 @@ function renderAgentPortrait({
     teamTrim,
     teamName,
     agentColor,
+    mood,
     size,
   });
 }

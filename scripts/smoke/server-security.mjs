@@ -753,11 +753,30 @@ try {
   const focusFrame = await focusFramePromise;
   assert.equal(focusFrame.message.type, 'focus');
   assert.equal(focusFrame.message.sessionId, 'zai-hbt-th-sec-1');
+  assert.equal(Object.hasOwn(focusFrame.message, 'mode'), false);
+
+  const followFramePromise = waitForJsonFrame(
+    focusSocket.socket,
+    msg => msg.type === 'focus',
+    focusFrame.remainder,
+  );
+  const followRes = await request(port, {
+    method: 'POST',
+    pathname: '/api/focus',
+    body: JSON.stringify({ threadId: 'th-sec-1', mode: 'follow' }),
+    headers: bearerHeaders,
+  });
+  assert.equal(followRes.statusCode, 200);
+  assert.deepEqual(JSON.parse(followRes.body), focusAck);
+  const followFrame = await followFramePromise;
+  assert.equal(followFrame.message.sessionId, 'zai-hbt-th-sec-1');
+  assert.equal(followFrame.message.mode, 'follow');
+  assert.equal(receivedCockpitFocuses.length, 0);
 
   const externalResultPromise = waitForJsonFrame(
     focusSocket.socket,
     msg => msg.type === 'focus-external-result',
-    focusFrame.remainder,
+    followFrame.remainder,
   );
   focusSocket.socket.write(createMaskedClientFrame(JSON.stringify({
     type: 'focus-external',

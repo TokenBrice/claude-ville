@@ -17,6 +17,9 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { AgentEventStream } from '../../claudeville/src/presentation/character-mode/AgentEventStream.js';
+import { CueGovernor } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
+import { SignalDirector } from '../../claudeville/src/presentation/shared/audio/SignalDirector.js';
 
 const require = createRequire(import.meta.url);
 const {
@@ -51,7 +54,6 @@ function makeAgent(overrides = {}) {
     childThreadId: null,
     origin: 'root',
     waveId: null,
-    teamName: null,
     supersedes: null,
     role: 'engineer',
     title: 'Main Agent',
@@ -106,6 +108,116 @@ test('normalizeProvider maps Hobotnica drivers and GLM aliases accurately', () =
   assert.equal(normalizeProvider({ providerDriver: 'acp', providerInstanceId: 'glm-agent' }), 'zai');
   assert.equal(normalizeProvider({ provider: 'glm' }), 'zai');
   assert.equal(normalizeProvider({ provider: 'zai' }), 'zai');
+});
+
+test('telemetry v1 enriches disk-backed and push-only agents while preserving old activity fallbacks', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const disk = [
+    { sessionId: 'legacy-claude', provider: 'claude', lastActivity: now - 500 },
+    { sessionId: 'enriched-claude', provider: 'claude', lastActivity: now - 500 },
+    { sessionId: 'zai-disk', provider: 'zai', lastActivity: now - 500 },
+  ];
+  const teamName = `Crew${'x'.repeat(60)}`;
+  const enriched = {
+    teamName: `  Cr\u0000e\u202ew\u007f\u009f\u2066${'x'.repeat(100)}  `,
+    lastTurnActivityAtMs: now - 30_000,
+    updatedAtMs: now,
+    mood: 'reviewing',
+  };
+  store.ingest(makeSnapshot([
+    makeAgent({ key: 'legacy', nativeSessionId: 'legacy-claude', updatedAtMs: now - 1_000 }),
+    makeAgent({ ...enriched, key: 'claude', nativeSessionId: 'enriched-claude' }),
+    makeAgent({ ...enriched, key: 'disk-zai', provider: 'zai', nativeSessionId: 'disk' }),
+    makeAgent({ ...enriched, key: 'push-zai', provider: 'zai' }),
+  ]));
+  const sessions = store.fold(disk, now, { normalizeSession });
+  const legacy = sessions.find(session => session.sessionId === 'legacy-claude');
+  assert.equal(legacy.teamName, null);
+  assert.equal(legacy.mood, null);
+  assert.equal(legacy.lastActivity, now - 500);
+  assert.equal(legacy.signalObservedAt, now - 1_000);
+  for (const id of ['enriched-claude', 'zai-disk', 'zai-hbt-th-1']) {
+    const session = sessions.find(candidate => candidate.sessionId === id);
+    assert.equal(session?.teamName, teamName, id);
+    assert.equal(session.mood, 'reviewing');
+    assert.equal(session.lastActivity, enriched.lastTurnActivityAtMs);
+    assert.equal(session.signalObservedAt, now);
+  }
+});
+
+test('telemetry team changes reach join events and arrival cue timing, including cleared teams', t => {
+  const now = 1_750_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const store = new HobotnicaPushStore({ now: () => now });
+  const world = new World();
+  const manager = new AgentManager(world, null, { clock: () => now });
+  const stream = new AgentEventStream(world);
+  const governor = new CueGovernor({ aggregationWindowMs: 25, teamHoldMs: 100, minSpacingMs: 0 });
+  const arrivals = [];
+  const signals = new SignalDirector({
+    world,
+    cues: {
+      governor,
+      kit: {
+        play: (kind, cue) => kind === 'arrival' && governor.submit(
+          { ...cue, kind, cooldownMs: 0 },
+          ({ teamName }, { delayMs }) => { arrivals.push([teamName, delayMs]); },
+        ),
+      },
+    },
+  });
+  const joined = [];
+  const off = eventBus.on('team:joined', ({ teamName }) => joined.push(teamName));
+  t.after(() => {
+    off();
+    signals.destroy();
+    governor.destroy();
+    stream.dispose();
+    manager.stop();
+  });
+  const raw = makeAgent({ provider: 'zai' });
+  const id = 'zai-hbt-th-1';
+  const publish = () => {
+    const [session] = store.fold([], now, { normalizeSession });
+    manager.handleWebSocketMessage({ sessions: [session] });
+    return session;
+  };
+  const arrive = () => {
+    governor.clearRoutine();
+    eventBus.emit('village:scene', { kind: 'arrival', agentId: id });
+  };
+  const update = (seq, fields) => {
+    store.ingest({
+      ...makeSnapshot([], { seq }),
+      type: 'delta',
+      upserts: [{ ...raw, ...fields }],
+    });
+    return publish();
+  };
+
+  store.ingest(makeSnapshot([raw]));
+  const legacy = publish();
+  assert.equal(legacy.lastActivity, now);
+  assert.equal(legacy.teamName, null);
+  assert.equal(legacy.mood, null);
+  arrive();
+
+  update(2, { teamName: ' Crew\u202e ', mood: 'working', lastTurnActivityAtMs: now - 500 });
+  assert.equal(world.agents.get(id).teamName, 'Crew');
+  assert.equal(world.agents.get(id).lastSessionActivity, now - 500);
+  arrive();
+  update(3, { teamName: 'Other crew' });
+  update(4, { teamName: 'Other crew' });
+  const cleared = update(5, { teamName: ' \u0000\u200f ', mood: 'constructor', lastTurnActivityAtMs: String(now - 500) });
+  assert.equal(cleared.teamName, null);
+  assert.equal(cleared.mood, null);
+  assert.equal(cleared.lastActivity, now);
+  assert.equal(world.agents.get(id).teamName, null);
+  arrive();
+
+  assert.deepEqual(joined, ['Crew', 'Other crew']);
+  assert.deepEqual(arrivals, [[null, 25], ['Crew', 100], [null, 25]]);
 });
 
 test('canonical-ID overlay matches Claude, Antigravity, Codex, and disk GLM without duplicates and preserves disk artifacts', () => {
@@ -1517,4 +1629,28 @@ test('hobotnicaPush preserves disk userNamed titles and promotes explicit push t
   assert.equal(claude.userNamed, true, 'push titleRenamed: true overrides non-userNamed disk auto slug');
   assert.equal(glm.agentName, 'Named GLM');
   assert.equal(glm.userNamed, true, 'push titleRenamed: true sets userNamed on synthetic GLM');
+});
+
+test('hobotnicaPush clamps future-skewed lastTurnActivityAtMs to MAX_FUTURE_SKEW_MS ceiling', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+
+  store.ingest(makeSnapshot([
+    makeAgent({
+      key: 'k-glm-skew',
+      owningThreadId: 'th-glm-skew',
+      providerDriver: 'zai',
+      model: 'glm-5.4',
+      updatedAtMs: now - 5_000,
+      lastTurnActivityAtMs: now + 3_600_000,
+    }),
+  ], { serverTimeMs: now }), now);
+
+  const folded = store.fold([], now, { normalizeSession });
+  const glm = folded.find(s => s.sessionId === 'zai-hbt-th-glm-skew');
+  assert.ok(glm, 'synthetic GLM session present');
+  assert.ok(
+    glm.lastActivity <= now + 5 * 60_000 && glm.lastActivity >= now,
+    `expected future-skewed lastTurnActivityAtMs to be clamped near now, got ${glm.lastActivity}`,
+  );
 });

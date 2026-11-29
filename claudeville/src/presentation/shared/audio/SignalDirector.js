@@ -401,7 +401,7 @@ export class SignalDirector {
         const previous = this._agentAudioContext.get(agentId) || {};
         this._agentAudioContext.set(agentId, {
             provider: agent?.provider || previous.provider || null,
-            teamName: agent?.teamName || previous.teamName || null,
+            teamName: agent.teamName === undefined ? previous.teamName ?? null : agent.teamName,
             position: copyPosition(agent?.position) || previous.position || null,
             spot: explicitSpot(agent) ?? previous.spot ?? null,
             building: buildingOf(agent) ?? previous.building ?? null,
@@ -425,8 +425,8 @@ export class SignalDirector {
     }
 
     _agentTeam(payload, agentId) {
-        return payload?.agent?.teamName
-            || this._agentAudioContext.get(agentId)?.teamName
+        if (payload?.agent?.teamName !== undefined) return payload.agent.teamName;
+        return this._agentAudioContext.get(agentId)?.teamName
             || this.world?.agents?.get?.(agentId)?.teamName
             || null;
     }

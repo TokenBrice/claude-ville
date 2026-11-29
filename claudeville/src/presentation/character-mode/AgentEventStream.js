@@ -318,7 +318,7 @@ export class AgentEventStream {
         this._emitToolIfChanged(agent, previous, next);
         this._observeResults(agent);
         this._observePlan(agent);
-        if (!previous?.teamName && next.teamName) {
+        if (next.teamName && next.teamName !== previous?.teamName) {
             const event = {
                 agentId: agent.id,
                 teamName: next.teamName,

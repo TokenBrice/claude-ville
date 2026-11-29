@@ -2730,8 +2730,8 @@ export class App {
                 this._focusAgentById(agent.id);
             }
         }));
-        this._eventUnsubscribers.push(eventBus.on('ws:focus', ({ sessionId } = {}) => {
-            this._focusAgentById(sessionId);
+        this._eventUnsubscribers.push(eventBus.on('ws:focus', ({ sessionId, mode } = {}) => {
+            this._focusAgentById(sessionId, { mode });
         }));
         this._eventUnsubscribers.push(eventBus.on('ws:message', (data) => {
             if (data?.type !== 'focus-external-result' || data.ok !== false) return;
@@ -2754,7 +2754,7 @@ export class App {
             const target = this.world?.agents?.get?.(pending.id);
             if (target && !target.isDeparted) {
                 this._pendingFocusAgent = null;
-                this._focusAgentById(target.id);
+                this._focusAgentById(target.id, { mode: pending.mode });
             }
         };
         this._eventUnsubscribers.push(eventBus.on('agent:added', consumePendingFocus));
@@ -2763,17 +2763,17 @@ export class App {
         window.addEventListener('hashchange', this._onHashChange);
     }
 
-    _focusAgentById(sessionId) {
+    _focusAgentById(sessionId, { mode } = {}) {
         const id = typeof sessionId === 'string' ? sessionId.trim() : '';
         if (!id || this._destroyed) return false;
         const agent = this.world?.agents?.get?.(id);
         if (!agent) {
-            this._pendingFocusAgent = { id, until: Date.now() + 5000 };
+            this._pendingFocusAgent = { id, mode, until: Date.now() + 5000 };
             return false;
         }
         this._pendingFocusAgent = null;
         emitAgentSelected(agent);
-        if (this.renderer?._worldModeActive) {
+        if (mode !== 'follow' && this.renderer?._worldModeActive) {
             this.renderer.frameWorldAgent?.(agent.id);
         }
         return true;
