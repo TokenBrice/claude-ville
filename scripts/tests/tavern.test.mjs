@@ -486,3 +486,254 @@ test('the banked Forge and Tavern masks carry their ember floor and lamp gate (V
     tavern.atmosphereState = { clock: { minuteOfDay: 12 * 60 } };
     assert.equal(tavern.partDrawsFor(tavernEntry, { type: 'tavern' }, 0, 0)[0].emissiveGate, 0);
 });
+
+test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons visible under Frontier surfaceDepth', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { createRequire } = await import('node:module');
+    const { PNG } = createRequire(import.meta.url)('pngjs');
+    const { parseArchRows, TAVERN_ARCH_ROWS } = await import('../../claudeville/src/presentation/character-mode/OpenFront.js');
+    const { buildTavernArcadeSprites } = await import('../../claudeville/src/presentation/character-mode/TavernArcade.js');
+    const { buildingCenterToWorld, tileToWorld } = await import('../../claudeville/src/presentation/character-mode/Projection.js');
+    const { bakeSurfaceChannel, SURFACE_SPECS } = await import('../sprites/bake-surface-channel.mjs');
+    const { collectSpriteEntries, loadSpriteManifest } = await import('../sprites/manifest-utils.mjs');
+
+    const root = new URL('../../claudeville/assets/sprites/', import.meta.url);
+    const readPng = (rel) => PNG.sync.read(readFileSync(new URL(rel, root)));
+    const albedo = readPng('buildings/building.tavern/base.png');
+    const emissive = readPng('buildings/building.tavern/base.emissive.png');
+    const occluder = readPng('buildings/building.tavern/base.occluder.png');
+    const def = BUILDING_DEFS.find((candidate) => candidate.type === 'tavern');
+    const entry = collectSpriteEntries(loadSpriteManifest()).find((candidate) => candidate.id === 'building.tavern');
+    const { png: baked } = bakeSurfaceChannel({ entry, def, albedo, emissive, spec: SURFACE_SPECS.tavern });
+    assert.equal(Buffer.compare(occluder.data, baked.data), 0, 'building.tavern/base.occluder.png matches bakeSurfaceChannel');
+
+    // Atlas parity: building.tavern reads its occluder from world-pilot.occluder.png.
+    const atlasMeta = JSON.parse(readFileSync(new URL('atlases/world-pilot.json', root), 'utf8'));
+    const atlasOcc = readPng('atlases/world-pilot.occluder.png');
+    const frame = atlasMeta.frames['building.tavern'].rect;
+    for (let y = 0; y < occluder.height; y++) {
+        for (let x = 0; x < occluder.width; x++) {
+            const si = (y * occluder.width + x) * 4;
+            const ai = ((frame.y + y) * atlasOcc.width + frame.x + x) * 4;
+            for (let c = 0; c < 4; c++) {
+                assert.equal(atlasOcc.data[ai + c], occluder.data[si + c], `world-pilot.occluder mismatch at (${x},${y}) ch ${c}`);
+            }
+        }
+    }
+
+    // Decode front arcade mask (TAVERN_ARCH_ROWS) via OpenFront's shared parser.
+    const archMask = new Uint8Array(occluder.width * occluder.height);
+    for (const [y, x0, len] of parseArchRows(TAVERN_ARCH_ROWS, occluder.width, occluder.height)) {
+        archMask.fill(1, y * occluder.width + x0, y * occluder.width + x0 + len);
+    }
+
+    const tavern = new Building(def);
+    const centre = buildingCenterToWorld(tavern);
+    const imgLeft = Math.round(centre.x - entry.anchor[0]);
+    const imgTop = Math.round(centre.y - entry.anchor[1]);
+    // Exact Frontier surfaceFragment depth key: D = 2 * (depthY + h) + h / 2.
+    const surfaceD = (depthY, h) => 2 * (depthY + h) + h * 0.5;
+    const [arcade] = buildTavernArcadeSprites({
+        building: tavern,
+        assets: { get: () => albedo, getAnchor: () => entry.anchor, getEntry: () => ({ materialClass: 'stone' }) },
+    });
+    const painterArchSortY = (worldX) => arcade.occlusionColumns
+        .find((column) => worldX - arcade.x >= column.left && worldX - arcade.x < column.right)?.sortY ?? -Infinity;
+
+    const indoorSpots = [
+        ...REST_SEATS.filter((seat) => seat.building === 'tavern' && seat.occluder === 'stool')
+            .map((seat) => ({ label: seat.id, tileX: seat.tileX, tileY: seat.tileY })),
+        ...REST_STANDS.tavern.tiles
+            .filter((tile) => tavern.isOpenFloor(tile.tileX, tile.tileY))
+            .map((tile) => ({ label: `stand(${tile.tileX},${tile.tileY})`, tileX: tile.tileX, tileY: tile.tileY })),
+    ];
+    assert.ok(indoorSpots.length >= 6, 'covers all 3 bar stools and 3 open-floor stands');
+
+    for (const spot of indoorSpots) {
+        const foot = tileToWorld(spot.tileX, spot.tileY);
+        const bx = Math.round(foot.x - imgLeft);
+        const by = Math.round(foot.y - imgTop);
+        let archOverlap = 0;
+        let nonArchVisible = 0;
+        for (let dy = -58; dy <= 0; dy++) {
+            const py = by + dy;
+            if (py < 0 || py >= occluder.height) continue;
+            const depthY = imgTop + py;
+            const agentD = surfaceD(depthY, Math.max(0, foot.y - depthY));
+            for (let dx = -14; dx <= 14; dx++) {
+                const px = bx + dx;
+                if (px < 0 || px >= occluder.width) continue;
+                const i = (py * occluder.width + px) * 4;
+                if (occluder.data[i + 3] === 0) continue;
+                const bldgH = occluder.data[i];
+                const bldgD = surfaceD(depthY, bldgH);
+                if (archMask[py * occluder.width + px]) {
+                    archOverlap++;
+                    assert.ok(bldgD > agentD, `${spot.label}: arcade (${px},${py}) must occlude indoor patron (${bldgD} > ${agentD})`);
+                } else if (dy === 0) {
+                    assert.equal(bldgH, 0, `${spot.label}: floor at foot (${px},${py}) has h = 0`);
+                } else {
+                    nonArchVisible++;
+                    assert.ok(bldgD < agentD, `${spot.label}: interior (${px},${py}) must not hide patron (${bldgD} < ${agentD})`);
+                }
+            }
+        }
+        assert.ok(nonArchVisible > 500, `${spot.label}: patron body is visible against recessed interior`);
+        assert.ok(archOverlap > 100, `${spot.label}: front arcade stays in front of patron behind beam/posts`);
+    }
+
+    // Entrance (23, 18) and outdoor front-row/beer-garden spots: Frontier surfaceDepth
+    // agrees with TavernArcade's painter columns (POST_LINE_INSET = 0.25) so a patron
+    // walking through the entrance is not clipped by the front arcade.
+    const entranceFoot = tileToWorld(def.entrance.tileX, def.entrance.tileY);
+    const ex = Math.round(entranceFoot.x - imgLeft);
+    const ey = Math.round(entranceFoot.y - imgTop);
+    let entranceArchChecks = 0;
+    for (let dy = -58; dy < 0; dy++) {
+        const py = ey + dy;
+        if (py < 0 || py >= occluder.height) continue;
+        const depthY = imgTop + py + 0.5;
+        const agentD = surfaceD(depthY, Math.max(0, entranceFoot.y - depthY));
+        for (let dx = -17; dx <= 17; dx++) {
+            const px = ex + dx;
+            if (px < 0 || px >= occluder.width) continue;
+            const i = (py * occluder.width + px) * 4;
+            if (occluder.data[i + 3] === 0) continue;
+            const bldgD = surfaceD(depthY, occluder.data[i]);
+            if (archMask[py * occluder.width + px]) {
+                entranceArchChecks++;
+                const painterOccludes = painterArchSortY(imgLeft + px) > entranceFoot.y;
+                assert.equal(bldgD > agentD, painterOccludes, `entrance (${px},${py}) matches TavernArcade painter column`);
+            } else {
+                assert.ok(bldgD < agentD, `entrance (${px},${py}) stays in front of recessed interior`);
+            }
+        }
+    }
+    assert.ok(entranceArchChecks > 200, 'entrance overlaps and clears the front arcade');
+
+    // Every front-arcade texel (including the four posts' bottom stone plinths)
+    // retains its SW/SE wall face rather than flattening to face 0 (up).
+    for (let y = 0; y < occluder.height; y++) {
+        for (let x = 0; x < occluder.width; x++) {
+            if (!archMask[y * occluder.width + x]) continue;
+            const i = (y * occluder.width + x) * 4;
+            if (occluder.data[i + 3] === 0) continue;
+            const expectedFace = x < 158 ? 1 : 2;
+            assert.equal(occluder.data[i + 2] >> 6, expectedFace, `arcade (${x},${y}) keeps wall face ${expectedFace}`);
+        }
+    }
+
+    // Complete opaque character frames (wide walking poses at entrance and
+    // veranda-front stands; SW sit/drink poses on all three bar stools,
+    // including the east stool) match runtime painter occlusion without
+    // extra Frontier clipping.
+    const { frontEdgeFoot, landmarkFootprint } = await import('../../claudeville/src/presentation/character-mode/FootprintField.js');
+    const { TILE_HALF_HEIGHT, TILE_HALF_WIDTH } = await import('../../claudeville/src/presentation/character-mode/Projection.js');
+    const fp = landmarkFootprint(tavern);
+    const openRects = tavern.openFloorRects();
+    const painterBldgSortY = (px) => {
+        const sx = Math.floor(px / 16) * 16;
+        const sw = Math.min(16, occluder.width - sx);
+        const colCenterX = imgLeft + sx + sw / 2;
+        const clampedX = Math.max(fp.left.x, Math.min(fp.right.x, colCenterX));
+        let sortY = frontEdgeFoot(fp, clampedX).y - TILE_HALF_HEIGHT - 0.5;
+        for (const rect of openRects) {
+            const westCorner = tileToWorld(rect.x0 - 0.5, rect.y0 - 0.5);
+            const eastEdge = tileToWorld(rect.x1 + 0.5, rect.y0);
+            if (colCenterX <= eastEdge.x) {
+                const recessX = Math.max(westCorner.x, colCenterX);
+                const recessY = westCorner.y + (recessX - westCorner.x) * (TILE_HALF_HEIGHT / TILE_HALF_WIDTH) - 0.5;
+                sortY = Math.min(sortY, recessY);
+            }
+        }
+        return sortY;
+    };
+    const manifestEntries = new Map(collectSpriteEntries(loadSpriteManifest()).map((e) => [e.id, e]));
+    const footAnchorFor = (sheet, cell) => {
+        for (let cy = cell - 1; cy >= 0; cy--) {
+            for (let cx = 0; cx < cell; cx++) {
+                if (sheet.data[((6 * cell + cy) * sheet.width + cx) * 4 + 3] >= 128) return cy + 1;
+            }
+        }
+        return cell;
+    };
+    const assertFrameParity = (label, png, cell, col, row, footAnchorY, tileX, tileY, { allowHearthClear = false } = {}) => {
+        const foot = tileToWorld(tileX, tileY);
+        let checked = 0;
+        for (let cy = 0; cy < cell; cy++) {
+            for (let cx = 0; cx < cell; cx++) {
+                if (png.data[((row * cell + cy) * png.width + (col * cell + cx)) * 4 + 3] < 128) continue;
+                const wx = Math.round(foot.x - cell / 2 + cx);
+                const wy = Math.round(foot.y - footAnchorY + cy);
+                if (wy >= foot.y) continue;
+                const px = wx - imgLeft;
+                const py = wy - imgTop;
+                if (px < 0 || px >= occluder.width || py < 0 || py >= occluder.height) continue;
+                const oi = (py * occluder.width + px) * 4;
+                if (occluder.data[oi + 3] === 0) continue;
+                checked++;
+                const depthY = wy + 0.5;
+                const frontierOccluded = surfaceD(depthY, occluder.data[oi]) > surfaceD(depthY, Math.max(0, foot.y - depthY));
+                const isArch = archMask[py * occluder.width + px] === 1;
+                const painterOccluded = (painterBldgSortY(px) > foot.y) || (isArch && painterArchSortY(wx) > foot.y);
+                if (allowHearthClear && !isArch && px >= 176) {
+                    // Past BuildingSprite's recessed column (sx = 160..176), Frontier keeps
+                    // the open hearth behind tavern-bar-e clear and never clips more than painter.
+                    assert.ok(!frontierOccluded || painterOccluded, `${label}: Frontier must not clip more than painter at (${px},${py})`);
+                } else {
+                    assert.equal(frontierOccluded, painterOccluded, `${label}: Frontier matches painter at (${px},${py})`);
+                }
+            }
+        }
+        assert.ok(checked > 20, `${label}: checked opaque frame overlaps`);
+    };
+
+    for (const charId of ['agent.claude.mythos', 'agent.claude.fable', 'agent.codex.gpt6astra']) {
+        const sheet = readPng(`characters/${charId}/sheet.png`);
+        const cell = sheet.width / 8;
+        const footY = footAnchorFor(sheet, cell);
+        for (const spot of [
+            { label: 'west-approach(19,16)', tileX: 19, tileY: 16 },
+            { label: 'west-seam(19.9375,16)', tileX: 19.9375, tileY: 16 },
+            { label: 'west-corner(20,16)', tileX: 20, tileY: 16 },
+            { label: 'entrance(23,18)', tileX: def.entrance.tileX, tileY: def.entrance.tileY },
+            ...REST_STANDS.tavern.tiles.filter((t) => !tavern.isOpenFloor(t.tileX, t.tileY) && t.tileY === 18)
+                .map((t) => ({ label: `stand(${t.tileX},${t.tileY})`, tileX: t.tileX, tileY: t.tileY })),
+        ]) {
+            assertFrameParity(`${charId} walk-S @ ${spot.label}`, sheet, cell, 0, 0, footY, spot.tileX, spot.tileY);
+            assertFrameParity(`${charId} walk-SE @ ${spot.label}`, sheet, cell, 1, 0, footY, spot.tileX, spot.tileY);
+            assertFrameParity(`${charId} walk-NE @ ${spot.label}`, sheet, cell, 3, 0, footY, spot.tileX, spot.tileY);
+        }
+        const actions = readPng(`characters/${charId}/actions.png`);
+        const strip = manifestEntries.get(charId)?.actionStrip;
+        const acell = Number(strip?.cell) || actions.width / 8;
+        const drinkRows = strip?.groups?.drink?.rows || strip?.groups?.sit?.rows || [];
+        for (const seat of REST_SEATS.filter((s) => s.building === 'tavern' && s.occluder === 'stool')) {
+            assertFrameParity(
+                `${charId} drink @ ${seat.id}`,
+                actions, acell, 7, drinkRows[0], footY, seat.tileX, seat.tileY,
+                { allowHearthClear: seat.id === 'tavern-bar-e' },
+            );
+        }
+    }
+
+    // Outdoor beer-garden seats remain strictly in front of the arcade.
+    for (const seat of REST_SEATS.filter((s) => s.building === 'tavern' && s.occluder === 'tavern')) {
+        const foot = tileToWorld(seat.tileX, seat.tileY);
+        const bx = Math.round(foot.x - imgLeft);
+        const by = Math.round(foot.y - imgTop);
+        for (let dy = -58; dy < 0; dy++) {
+            const py = by + dy;
+            if (py < 0 || py >= occluder.height) continue;
+            const depthY = imgTop + py + 0.5;
+            const agentD = surfaceD(depthY, Math.max(0, foot.y - depthY));
+            for (let dx = -17; dx <= 17; dx++) {
+                const px = bx + dx;
+                if (px < 0 || px >= occluder.width) continue;
+                const i = (py * occluder.width + px) * 4;
+                if (occluder.data[i + 3] === 0) continue;
+                assert.ok(surfaceD(depthY, occluder.data[i]) <= agentD, `${seat.id}: yard patron stays in front at (${px},${py})`);
+            }
+        }
+    }
+});

@@ -33,6 +33,7 @@ import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../claudeville/src/config/buildingGrounding.js';
+import { parseArchRows, TAVERN_ARCH_ROWS } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
 import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { collectSpriteEntries, loadSpriteManifest, spritesRoot } from './manifest-utils.mjs';
 
@@ -173,7 +174,42 @@ export const SURFACE_SPECS = Object.freeze({
         base: BUILDING_GROUNDING_PROFILES.tavern.plinth,
         roof: [SLATE],
         regions: [
-            // Below the eaves the slate-toned glass and ironwork is no roof.
+            // Front arcade (posts, arches, spandrels, front beam): aligned to
+            // TavernArcade's post line (POST_LINE_INSET = 0.25, tuned by -1.25 px
+            // for fragment-centre depthY + 0.5 and 8-px column boundaries at
+            // x = 47|48, 79|80, 111|112, 143|144) so Frontier surfaceDepth matches
+            // the Canvas/WebGL2 arcade columns across full sprite widths at
+            // entrance (23, 18) and veranda-front stands (21..24, 18) while
+            // still occluding all indoor bar patrons and stands behind it.
+            // `apron: false` preserves the left/right wall faces of the four
+            // posts' bottom stone plinths.
+            {
+                face: 'auto',
+                roof: [],
+                apron: false,
+                exactInk: true,
+                rows: TAVERN_ARCH_ROWS,
+                base: { left: [30, 208.75], bottom: [158, 272.75], right: [286, 208.75] },
+                poly: [[0, 0], [296, 0], [296, 288], [0, 288]],
+            },
+            // Open veranda floor, bar interior and recessed upper wall: re-based
+            // to the recessed back-wall line (tileY = 15.5, matching
+            // BuildingSprite.buildingColumnSortY's openFloor recess, which runs
+            // through column sx=160..176 and clamps at westCorner y=170 left of
+            // x=94 so walkers on the west approach such as (19, 16) stay hidden
+            // behind the west wall). `hardBoundary` prevents ink pixels at
+            // x = 175 from inheriting outer-wall heights from x = 176.
+            {
+                face: 'auto',
+                roof: [],
+                hardBoundary: true,
+                exactInk: true,
+                base: { corner: [198, 220], minY: 169 },
+                poly: [[28, 70], [60, 92], [190, 158], [198, 154], [198, 192], [176, 204], [176, 288], [28, 288]],
+            },
+            // Below the eaves on the remaining facade (hanging sign on the far
+            // left, SE return arch and stone ashlar side wall): outer plinth,
+            // never roof.
             { face: 'auto', roof: [], poly: [[0, 70], [60, 92], [190, 158], [205, 150], [296, 150], [296, 288], [0, 288]] },
         ],
     },
@@ -226,18 +262,21 @@ export function footprintBase(def, anchor) {
 
 // A base is the 2:1 front edges `{ left, bottom, right }`, or `{ corner }`,
 // the front corner with the exact iso slopes (1 px down per 2 px across).
+// Optional `minY` clamps `footY` horizontally past a recessed wing corner.
 export function resolveBase(base) {
     if (!base?.corner) return base;
     const [cx, cy] = base.corner;
-    return { left: [cx - 100, cy - 50], bottom: [cx, cy], right: [cx + 100, cy - 50] };
+    const resolved = { left: [cx - 100, cy - 50], bottom: [cx, cy], right: [cx + 100, cy - 50] };
+    if (Number.isFinite(base.minY)) resolved.minY = base.minY;
+    return resolved;
 }
 
 // Foot of column x on the base front edges (extended past the corners).
 export function footY(base, x) {
     const [bx, by] = base.bottom;
     const [ax, ay] = x <= bx ? base.left : base.right;
-    if (ax === bx) return by;
-    return by + (x - bx) * (ay - by) / (ax - bx);
+    const raw = ax === bx ? by : by + (x - bx) * (ay - by) / (ax - bx);
+    return Number.isFinite(base.minY) ? Math.max(base.minY, raw) : raw;
 }
 
 function pointInPolygon(poly, x, y) {
@@ -290,11 +329,11 @@ function matchesAnyRule(rules, rgb) {
 
 // Window glass (texels lit in the emissive sidecar) is wall even where the
 // unlit slate glass shares the roof's blue.
-function autoSurface(x, y, rgb, base, lift, roofRules, glass) {
+function autoSurface(x, y, rgb, base, lift, roofRules, glass, apron = true) {
     const h = footY(base, x) - y;
     const height = lift + Math.max(0, h);
     if (!glass && matchesAnyRule(roofRules, rgb)) return { face: SURFACE_FACE.roof, height };
-    if (h < -APRON_TOLERANCE_PX) return { face: SURFACE_FACE.up, height: lift };
+    if (apron && h < -APRON_TOLERANCE_PX) return { face: SURFACE_FACE.up, height: lift };
     return { face: x < base.bottom[0] ? SURFACE_FACE.left : SURFACE_FACE.right, height };
 }
 
@@ -324,17 +363,31 @@ function closeMask(mask, width, height) {
     return pass(pass(mask, true), false);
 }
 
-// A region with `match` rules (HSV rules or `{ rgb: [...] }` exact colours)
-// covers only its matching pixels inside the polygon (closed when `close`).
+// Rasterize compact "y:x+len,x+len;" row runs (e.g. TAVERN_ARCH_ROWS) via OpenFront's parser.
+function rowRunsMask(rowsStr, width, height) {
+    const mask = new Uint8Array(width * height);
+    for (const [y, x0, len] of parseArchRows(rowsStr, width, height)) {
+        mask.fill(1, y * width + x0, y * width + x0 + len);
+    }
+    return mask;
+}
+
+// A region with `rows` (explicit pixel runs) and/or `match` rules (HSV rules
+// or `{ rgb: [...] }` exact colours) covers only its matching pixels inside
+// the polygon (closed when `close`).
 function regionMasks(spec, albedo) {
     const { width, height, data } = albedo;
     return (spec.regions || []).map((region) => {
-        if (!region.match) return null;
+        if (!region.match && !region.rows) return null;
+        const rowMask = region.rows ? rowRunsMask(region.rows, width, height) : null;
+        if (!region.match) return rowMask;
         const mask = new Uint8Array(width * height);
         for (let y = 0; y < height; y++) {
             for (let x = 0; x < width; x++) {
-                const i = (y * width + x) * 4;
-                if (data[i + 3] && matchesAnyRule(region.match, [data[i], data[i + 1], data[i + 2]])) mask[y * width + x] = 1;
+                const p = y * width + x;
+                if (rowMask && !rowMask[p]) continue;
+                const i = p * 4;
+                if (data[i + 3] && matchesAnyRule(region.match, [data[i], data[i + 1], data[i + 2]])) mask[p] = 1;
             }
         }
         return region.close ? closeMask(mask, width, height) : mask;
@@ -352,15 +405,19 @@ export function classifySurfacePixel(spec, base, x, y, rgb, masks = [], width = 
         if (masks[index] && !masks[index][y * width + x]) continue;
         const regionBase = resolveBase(region.base) || base;
         const lift = region.lift || 0;
-        if (region.face === 'auto') return autoSurface(x, y, rgb, regionBase, lift, region.roof || roofRules, glass);
+        const hardGroup = (region.rows || region.hardBoundary) ? index : -1;
+        const exactInk = region.exactInk === true;
+        if (region.face === 'auto') {
+            return { ...autoSurface(x, y, rgb, regionBase, lift, region.roof || roofRules, glass, region.apron !== false), hardGroup, exactInk };
+        }
         const face = SURFACE_FACE[region.face];
         let height;
         if (typeof region.height === 'number') height = region.height;
         else if (region.height?.ramp) height = rampHeight(region.height.ramp, px, py);
         else height = lift + Math.max(0, footY(regionBase, x) - y);
-        return { face, height };
+        return { face, height, hardGroup, exactInk };
     }
-    return autoSurface(x, y, rgb, base, 0, roofRules, glass);
+    return { ...autoSurface(x, y, rgb, base, 0, roofRules, glass), hardGroup: -1 };
 }
 
 export function encodeSurface(face, height) {
@@ -389,6 +446,7 @@ export function bakeSurfaceChannel({ def, entry, albedo, emissive = null, spec }
     const masks = regionMasks(spec, albedo);
     const faces = new Int8Array(width * rows).fill(-1);
     const heights = new Float32Array(width * rows);
+    const hardGroups = new Int8Array(width * rows).fill(-1);
     const ink = new Uint8Array(width * rows);
     for (let y = 0; y < rows; y++) {
         for (let x = 0; x < width; x++) {
@@ -400,7 +458,8 @@ export function bakeSurfaceChannel({ def, entry, albedo, emissive = null, spec }
             const surface = classifySurfacePixel(spec, base, x, y, rgb, masks, width, glass);
             faces[p] = surface.face;
             heights[p] = surface.height;
-            ink[p] = Math.max(...rgb) / 255 < INK_VALUE ? 1 : 0;
+            hardGroups[p] = surface.hardGroup ?? -1;
+            ink[p] = !surface.exactInk && Math.max(...rgb) / 255 < INK_VALUE ? 1 : 0;
         }
     }
     const out = new PNG({ width, height: rows, colorType: 6 });
@@ -419,7 +478,7 @@ export function bakeSurfaceChannel({ def, entry, albedo, emissive = null, spec }
                         const ny = y + dy;
                         if (nx < 0 || ny < 0 || nx >= width || ny >= rows) continue;
                         const q = ny * width + nx;
-                        if (faces[q] < 0 || ink[q]) continue;
+                        if (faces[q] < 0 || ink[q] || hardGroups[q] !== hardGroups[p]) continue;
                         count[faces[q]]++;
                         sum[faces[q]] += heights[q];
                     }

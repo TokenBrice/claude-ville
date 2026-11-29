@@ -512,9 +512,11 @@ test('a run that would straddle the split horizon keeps to its seed half', () =>
 
 // EN-2 — the facade recolour leaves roof weather exactly as it was: the
 // counts below are the snow-cap mask and the full-cover paint of the art
-// (Command +23 cap/cover px from L12-F6 unlit iron gate brazier bowls).
+// (Command +23 cap/cover px from L12-F6 unlit iron gate brazier bowls;
+// Tavern -14 full-cover px from refreshing the previously stale pre-EN-2
+// base.occluder.png against the current EN-2 albedo).
 test('the facade ramp edits keep the roof class and snow-cap masks', () => {
-    for (const [type, caps, cover] of [['tavern', 174, 10985], ['command', 226, 8847]]) {
+    for (const [type, caps, cover] of [['tavern', 174, 10971], ['command', 226, 8847]]) {
         const { map, albedo } = landmark(type);
         let capped = 0;
         for (let p = 0; p < map.cap.length; p++) if (map.cap[p] >= 0) capped++;
