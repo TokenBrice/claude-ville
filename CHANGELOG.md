@@ -2,6 +2,19 @@
 
 ---
 
+## v0.69.6 — *The Tavern Muster* · Nov 29, 2026
+
+ClaudeVille follows Hobotnica sessions more naturally and keeps Tavern patrons visible in WebGPU Frontier mode.
+
+- **Hobotnica team names and activity.** Villagers display reported team names, and status timers use the last turn activity when Hobotnica supplies it. Background metadata refreshes no longer make those turns look recent.
+- **Mood tints for portraits.** The local portrait API can tint villager portraits for working, reviewing, blocked, paused, and done states.
+- **Smooth follow from Hobotnica.** Hobotnica can select a villager and use the village camera’s normal follow motion without an immediate jump.
+- **Visible Tavern patrons.** The WebGPU Frontier renderer keeps villagers visible at the indoor bar stools and on the open floor while preserving occlusion behind the arcade posts.
+
+Collected from commits `75260af2` through `042cba7d`.
+
+---
+
 ## v0.69.5 — *The Watchkeeper's Ledger* · Nov 29, 2026
 
 ClaudeVille tracks Hobotnica orchestrators and finished GLM runs more accurately.
