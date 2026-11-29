@@ -2,6 +2,15 @@
 
 ---
 
+## v0.69.5 — *The Watchkeeper's Ledger* · Nov 29, 2026
+
+ClaudeVille tracks Hobotnica orchestrators and finished GLM runs more accurately.
+
+- **Hobotnica orchestrators stay visible between runs.** When a run completes, fails, or is interrupted, the orchestrator stays on the roster while the session is still active, including while delegates continue working.
+- **Finished GLM runs age out correctly.** Refreshing thread metadata no longer makes a finished GLM run appear recently active. ClaudeVille uses the run's own activity timestamps after it ends.
+
+---
+
 ## v0.69.4 — *The Limner's Brazier* · Nov 28, 2026
 
 - **Zero-dependency server-side villager portrait renderer and loopback API.** Adds `portraitRenderer.js` — a pure-Node PNG decoder/encoder (with CRC32 chunk verification and bounded dimensions), YAML manifest reader, and sprite portrait renderer matching `ModelVisualIdentity` / `Compositor` / `AgentLayerRecords` / `AvatarCanvas` pixel-for-pixel across all 40 characters (including robe variants and team/agent trim accents) with bounded LRU caches. Exposes loopback `GET`/`HEAD` `/api/portrait/status` and `/api/portrait` with live session resolution, `X-ClaudeVille-Identity` (`matched`/`fallback`), strong `ETag` / `304` revalidation, `nosniff`, path-traversal guards, and `portraitApi` / `assetVersion` metadata on Hobotnica ingest acknowledgements.
