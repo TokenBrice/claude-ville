@@ -278,8 +278,8 @@ const REST_PLACE = Object.freeze({ type: 'rest-seat', restSeats: true, visitTile
 // body's centre on the facing side, its foot `y` texels above the seat line.
 const TANKARD_HOLD = Object.freeze({ x: 3, y: 9 });
 // AG-4 — a patron's wait on the shared 1/5/15-min ladder (SignalLedger
-// `waitAgeTier`): from PATRON_SET_DOWN_TIER (5 min) the patron stops sipping
-// and its tankard stands set down at its side, `x` texels out and its foot
+// `waitAgeTier`): from PATRON_SET_DOWN_TIER (5 min) the patron rests its tankard
+// at its side between sips, `x` texels out and its foot
 // `y` above the seat line: on the trestle table's top at a beer-garden seat,
 // on the floor beside a bar stool. From PATRON_SLUMP_TIER (15 min) the seated
 // body also slumps PATRON_SLUMP_TEXELS lower behind its seat. Held steps,
@@ -2079,7 +2079,7 @@ export class AgentSprite {
     // declared seat line (manifest `seatLine`, cell px per facing) on the
     // seat's front edge; without one the strip keeps the V7 foot anchor. The
     // lowered-body fallback drops the standing idle cell FALLBACK_SEAT_DROP
-    // texels; the caller clips both at the seat line.
+    // texels. The beer garden table occludes authored legs with its front slice.
     _seatedBodyY(seat, pose, anchor, drawY) {
         if (pose?.group === 'sit' || pose?.group === 'drink') {
             const lines = pose.strip?.meta?.groups?.[pose.group]?.seatLine;
@@ -5375,9 +5375,9 @@ export class AgentSprite {
         const clipLine = seat
             ? drawY + seatLineOffset(seat)
             : distress === DISTRESS_LIMITED ? this._groundSitClipLine(pose, drawY) : null;
-        if (clipLine != null) {
-            // Clip at the seat line: nothing of the body shows below the seat's
-            // front slice, on either backend.
+        // The open trestle table hides the seated legs only where its boards overlap them.
+        const behindTable = seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink');
+        if (clipLine != null && !behindTable) {
             const rows = Math.max(1, clipLine - dy + 1);
             if (rows < bodyCell.sh) {
                 bodyCell = { ...bodyCell, sh: rows };
@@ -5408,8 +5408,7 @@ export class AgentSprite {
         frameGeometry.poseFrame = poseGripFrame;
         frameGeometry.markCell = markCell;
         frameGeometry.markPose = markPose;
-        // On a seat or sitting on the ground: the body below the seat
-        // line is clipped, so the hem and cuff are not there to mark.
+        // Seated bodies omit hem and cuff marks where furniture can hide them.
         frameGeometry.seated = Boolean(seat) || distress === DISTRESS_LIMITED;
         frameGeometry.lod = false;
         this._layoutLanternMark(frameGeometry);
@@ -5901,15 +5900,21 @@ export class AgentSprite {
         const stamp = tankardStamp(southWest);
         if (!stamp) return null;
         // AG-5 — a lead risen for its blocked child leaves it set down too.
-        const setDown = this._patronWaitTier() >= PATRON_SET_DOWN_TIER || Boolean(this._risenForChild());
+        const now = this._poseCell?.now ?? Date.now();
+        const setDown = Boolean(this._risenForChild()) || this._tankardRestsBetweenSips(now);
         const hold = setDown ? TANKARD_SET_DOWN[seat.occluder] || TANKARD_SET_DOWN.tavern : TANKARD_HOLD;
-        const lift = setDown ? 0 : tankardLift(this.agent?.id, Date.now(), this.motionScale > 0);
+        const lift = setDown ? 0 : tankardLift(this.agent?.id, now, this.motionScale > 0);
         const mark = this._tankard || (this._tankard = { kind: 'tavern-tankard', stamp: null, x: 0, y: 0 });
         const reach = hold.x - Math.round(lift / 3);
         mark.stamp = stamp;
         mark.x = Math.round(this._placeX + (southWest ? -reach - stamp.width : reach));
         mark.y = Math.round(this._placeY + seatLineOffset(seat) - hold.y - lift) - stamp.height;
         return mark;
+    }
+
+    _tankardRestsBetweenSips(now) {
+        return this._patronWaitTier(now) >= PATRON_SET_DOWN_TIER
+            && tankardSipStep(this.agent?.id, now, this.motionScale > 0) < 0;
     }
 
     // AG-4 — the wait tier (SignalLedger `waitAgeTier`) of a patron seated at
@@ -7721,16 +7726,15 @@ export class AgentSprite {
         if (!group) return null;
         const strip = this.assets?.getActionStrip?.(spriteId);
         if (!strip?.image || !strip.meta) return null;
+        const now = Date.now();
         // A Tavern patron whose strip authors the drink drinks instead of
         // sitting (same seated body; the strip draws its own tankard).
-        // AG-4 — from 5 min of waiting the tankard is set down: the patron
-        // holds the plain sit row and the drawn tankard rests beside it.
+        // AG-4 — between sips a long-waiting patron sets its tankard beside it.
         if (group === 'sit' && this._seatedSeat()?.building === 'tavern' && this._stripAuthors(strip.meta, 'drink')
-            && !(this._patronWaitTier() >= PATRON_SET_DOWN_TIER)) group = 'drink';
+            && !this._tankardRestsBetweenSips(now)) group = 'drink';
         // Profiles without an authored `gaze` group (8/40 older sheets) fall
         // back to `read` for lookups instead of dropping to plain idle.
         if (group === 'gaze' && !strip.meta.groups?.gaze && strip.meta.groups?.read) group = 'read';
-        const now = Date.now();
         const cell = resolveActionFrame(strip.meta, group, this.direction, this._actionStripFrame(strip.meta, group, now));
         if (!cell) return null;
         return { group, cell, source: this._actionStripSource(identity, spriteId, strip), strip, now };

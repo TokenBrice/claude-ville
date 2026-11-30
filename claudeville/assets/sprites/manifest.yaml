@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-11-29-tavern-occluder"
+  assetVersion: "2026-11-30-neon-tankard"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1389,6 +1389,7 @@ characters:
         gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [48, 33], w: [41, 31], se: [43, 34], sw: [37, 31] } }
         run: { rows: [25, 30], hold: 25 }
         celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        # Hand-finished foam, oak staves and hoops distinguish the tankard from the dark glove.
         drink: { rows: [34, 38], hold: 34, seatLine: { south-east: 63, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose + tankard, scripts/sprites/generate-pose-strip.mjs --groups=drink)", jobs: { se: "a7ef21dd-e3e6-409e-b056-e6f31a6b5f59", sw: "f3ac2b4f-d491-4ec3-8373-8784cbabc2e6" } }, directions: [se, sw] }
         think: { rows: [39, 41], hold: 41, directions: [se, e, w, sw] }
       grip: { hand: both, sheathe: true }

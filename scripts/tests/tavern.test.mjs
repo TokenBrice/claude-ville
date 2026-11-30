@@ -114,6 +114,34 @@ test('a stale patron (a long wait on subagents) keeps sipping, and still rests u
     assert.equal(sprite._actionStripFrame({}, 'drink', sip), 'hold');
 });
 
+test('both Neon bodies play their seated drink strip through a long crew wait', async (t) => {
+    const { collectSpriteEntries, loadSpriteManifest } = await import('../sprites/manifest-utils.mjs');
+    const entries = collectSpriteEntries(loadSpriteManifest());
+    const seat = REST_SEATS.find((s) => s.occluder === 'tavern');
+    let now = 20 * MIN;
+    t.mock.method(Date, 'now', () => now);
+    for (const id of ['agent.gemini.neon', 'agent.gemini.neon.b']) {
+        const meta = entries.find((e) => e.id === id).actionStrip;
+        const sprite = new AgentSprite({ id, status: AgentStatus.WORKING }, {});
+        Object.assign(sprite, {
+            assets: { getActionStrip: () => ({ image: {}, meta }) },
+            direction: 7, animState: 'idle', moving: false, motionScale: 1,
+            _seatedSeat: () => seat,
+            _subagentWait: { since: 1, pint: true },
+        });
+        const rows = new Set();
+        for (const end = now + 16_000; now < end; now += 80) {
+            const pose = sprite._actionStripPose(null, id);
+            const step = tankardSipStep(id, now);
+            assert.equal(pose.group, step < 0 ? 'sit' : 'drink');
+            if (step >= 0) rows.add(pose.cell.sy / meta.cell - meta.groups.drink.rows[0]);
+        }
+        assert.deepEqual([...rows].sort(), [0, 1, 2, 3, 4]);
+        sprite.motionScale = 0;
+        assert.equal(sprite._actionStripPose(null, id).group, 'sit');
+    }
+});
+
 test("the Tavern's windows light for seated patrons, not for passers-by", () => {
     const seat = REST_SEATS.find((candidate) => candidate.building === 'tavern');
     const tavern = { type: 'tavern', containsPoint: () => false };
@@ -355,7 +383,7 @@ test('G7-2: an empty building\'s board steps back to the dim ink; an occupied on
     assert.equal(titleInk(0, { quiet: false }), WALNUT.text, 'READ mode never dims');
 });
 
-test('AG-4: a patron wears its wait on the 1/5/15-min ladder, held still', (t) => {
+test('AG-4: a waiting patron sets down its tankard between sips on the 1/5/15-min ladder', (t) => {
     const seat = REST_SEATS.find((candidate) => candidate.building === 'tavern' && candidate.occluder === 'tavern');
     const sprite = new AgentSprite({ id: 'patron-wait', status: 'working', provider: 'claude', model: 'claude-opus-5-5' }, {});
     sprite.motionScale = 1;
@@ -382,8 +410,10 @@ test('AG-4: a patron wears its wait on the 1/5/15-min ladder, held still', (t) =
     // Under 5 min, and with no wait at all, the tankard rises on each sip.
     assert.notDeepEqual(markAt(sip, 2 * MIN), markAt(rest, 2 * MIN), 'sipping under 5 min');
     assert.notDeepEqual(markAt(sip, null), markAt(rest, null), 'a wind-down drinker sips');
-    // From 5 min the tankard stands set down: one place at every instant.
-    assert.deepEqual(markAt(sip, WAIT_AGE_STEPS_MS[1]), markAt(rest, WAIT_AGE_STEPS_MS[1]), 'set down, never lifted');
+    for (const waited of WAIT_AGE_STEPS_MS.slice(1)) {
+        assert.deepEqual(markAt(sip, waited), markAt(sip, null), 'lifts the tankard during a long wait');
+        assert.notDeepEqual(markAt(rest, waited), markAt(rest, null), 'puts it down between sips');
+    }
     assert.notDeepEqual(markAt(rest, WAIT_AGE_STEPS_MS[1]), markAt(rest, 2 * MIN), 'set apart from the hand');
     assert.equal((markAt(rest, WAIT_AGE_STEPS_MS[1]), sprite._patronWaitTier()), 2);
     assert.equal((markAt(rest, WAIT_AGE_STEPS_MS[2]), sprite._patronWaitTier()), 3);
