@@ -445,9 +445,9 @@ test('Antigravity optional OAuth fallback skips expired tokens, enforces host al
             const res = new FakeHttpResponse(200);
             cb(res);
             res.emit('data', Buffer.from(JSON.stringify({
-                buckets: [
-                    { bucketId: 'gemini-weekly', remainingFraction: 0.65, resetTime: new Date(FUTURE_WEEK).toISOString(), windowDurationMins: 10080 },
-                    { bucketId: '3p-weekly', remainingFraction: 0.85, resetTime: new Date(FUTURE_WEEK).toISOString(), windowDurationMins: 10080 },
+                groups: [
+                    { buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.02, resetTime: new Date(FUTURE_WEEK).toISOString() }] },
+                    { buckets: [{ bucketId: '3p-weekly', remainingFraction: 0.85 }] },
                 ],
             })));
             res.emit('end');
@@ -469,9 +469,11 @@ test('Antigravity optional OAuth fallback skips expired tokens, enforces host al
         assert.equal(live.calls.length, 1);
         assert.equal(live.calls[0].method, 'POST');
         assert.equal(live.calls[0].hostname, 'daily-cloudcode-pa.googleapis.com');
+        assert.equal(live.calls[0].headers['User-Agent'], 'antigravity/cli/1.5.13');
         assert.equal(result.source, 'oauth-api');
-        assert.equal(Math.round(result.geminiWeekly.usedPercent), 35);
+        assert.equal(Math.round(result.geminiWeekly.usedPercent), 98);
         assert.equal(Math.round(result.sharedWeekly.usedPercent), 15);
+        assert.equal(result.sharedWeekly.resetsAt, null);
         assert.equal(result.error, null);
 
         // SV-7 401 clears OAuth snapshot immediately.

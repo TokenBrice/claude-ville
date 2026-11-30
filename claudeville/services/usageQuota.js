@@ -1145,6 +1145,9 @@ function parseAntigravityOauthPayload(payload, now = Date.now()) {
     ...(Array.isArray(payload.buckets) ? payload.buckets : []),
     ...(Array.isArray(payload.quotaBuckets) ? payload.quotaBuckets : []),
     ...(Array.isArray(payload.userQuotaBuckets) ? payload.userQuotaBuckets : []),
+    ...(Array.isArray(payload.groups)
+      ? payload.groups.flatMap(group => Array.isArray(group?.buckets) ? group.buckets : [])
+      : []),
   ];
   for (const row of rows) {
     const spec = classifyAntigravityBucket(row);
@@ -1253,6 +1256,8 @@ function tryFetchAntigravityOauth(now = Date.now()) {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token.accessToken}`,
+      // The generic Antigravity client only receives the shared Claude/GPT pool.
+      'User-Agent': 'antigravity/cli/1.5.13',
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'Content-Length': Buffer.byteLength(body),
