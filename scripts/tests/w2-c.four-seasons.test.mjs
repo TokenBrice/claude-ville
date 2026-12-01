@@ -26,6 +26,7 @@ import {
     COAST_FIELD_FLAGS, ICE_BAND, SEA_FRESNEL_FAR, SEA_FRESNEL_NEAR, SEA_FRESNEL_WEIGHT, SEA_FRESNEL_Y, registerCoastBake, rimIceBand,
     rimIceReach, seaBandBend, seaFresnelCourseAt, seaFresnelGate, seaFresnelMoods, waterMoodFor,
 } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { WINTER_PROPS, plantMask, winterPropPixels } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
 
 // W2-C — the four seasons (spec 02 §2.6.5, §4.9–§4.13, §5.1 R10 / R15).
 
@@ -213,6 +214,59 @@ test('§2.6.5: January turf lies on grassDormant — stops 1–3 hue 62–77°, 
     assert.ok(stats.medianH >= 60 && stats.medianH <= 75, `median hue ${stats.medianH}`);
     assert.ok(stats.share.dormant > 0.95, `dormant share ${stats.share.dormant}`);
     assert.equal(stats.share.summer, 0, 'no summer turf left in January');
+});
+
+test('§2.6.5: winter civic bridge grass pads remap onto grassDormant, flowers go to stems, and snow caps still apply', () => {
+    const spec = WINTER_PROPS['bridge.landmark.civic.ns'];
+    assert.equal(spec.dormancy, 'turf');
+    assert.equal(spec.surface, 'pad');
+    const png = PNG.sync.read(readFileSync(new URL('../../claudeville/assets/sprites/bridges/bridge.landmark.civic.ns.png', import.meta.url)));
+    const mask = plantMask(png.data, png.width, png.height);
+    const dormantTurf = rampSet('grassDormant');
+    const stems = new Set(ART_RAMPS.willowGold.slice(1, 4).map((h) => pack(hex(h))));
+    const snow = rampSet('snow');
+
+    // Summer bare: untouched.
+    const summerData = Uint8ClampedArray.from(png.data);
+    assert.equal(winterPropPixels(summerData, png.width, png.height, { ...spec, winter: false, bucket: 0 }), 0);
+    assert.deepEqual(summerData, Uint8ClampedArray.from(png.data));
+
+    // Winter bare (bucket 0): every LEAF pixel lands on grassDormant, every BLOOM on stem, non-plant untouched.
+    const winterBare = Uint8ClampedArray.from(png.data);
+    const changed = winterPropPixels(winterBare, png.width, png.height, { ...spec, winter: true, bucket: 0 });
+    assert.ok(changed > 2000, `changed ${changed}`);
+    let leaves = 0;
+    let blooms = 0;
+    for (let p = 0; p < mask.length; p++) {
+        const i = p * 4;
+        if (mask[p] === 1) {
+            leaves++;
+            assert.ok(dormantTurf.has(rgbKey(winterBare, i)), `leaf pixel ${p} not on grassDormant`);
+        } else if (mask[p] === 2) {
+            blooms++;
+            assert.ok(stems.has(rgbKey(winterBare, i)), `bloom pixel ${p} not on dormant stem`);
+        } else {
+            assert.equal(winterBare[i], png.data[i]);
+            assert.equal(winterBare[i + 1], png.data[i + 1]);
+            assert.equal(winterBare[i + 2], png.data[i + 2]);
+            assert.equal(winterBare[i + 3], png.data[i + 3]);
+        }
+    }
+    assert.ok(leaves > 2000 && blooms > 200);
+
+    // Winter with snow (bucket 2): pads take snow on top while keeping dormant turf below.
+    const winterSnow = Uint8ClampedArray.from(png.data);
+    winterPropPixels(winterSnow, png.width, png.height, { ...spec, winter: true, bucket: 2 });
+    let snowPx = 0;
+    let dormantPx = 0;
+    for (let p = 0; p < mask.length; p++) {
+        if (mask[p] !== 1) continue;
+        const k = rgbKey(winterSnow, p * 4);
+        if (snow.has(k)) snowPx++;
+        else if (dormantTurf.has(k)) dormantPx++;
+        else assert.fail(`leaf pixel ${p} neither snow nor grassDormant at bucket 2`);
+    }
+    assert.ok(snowPx > 100 && dormantPx > 100, `snow ${snowPx}, dormant ${dormantPx}`);
 });
 
 test('§2.6.5: spring turf — grassSpring once the blossom is out, half the meadow step-snapped before it', (t) => {

@@ -18,15 +18,17 @@ import { roofSnowPixels } from './RoofWeather.js';
 // green. Wood, stone, soil, flames, doors and banners never take snow, and
 // the dark 1-px outline is not a plant pixel, so it stays. In winter a
 // flowering plant (`plant`) goes dormant, its whole mass remapped by
-// luminance rank onto the dry `willowGold` stops; on the bridge (`bloom`)
-// only the flower heads go dormant and the moss stays green. Evergreen props
-// (hedge, moss) keep their colour. Snow then lies where the mass faces the
-// sky (see `winterPropPixels`), in the `snow` ramp chosen by the pixel's own
-// luminance rank, so the lit side stays lit. A `round` mass (hedge, boulder
-// moss, a crown) takes a cap 1-3 rows deep as the bucket steps 1 → 3 and six
-// at 4; a `flat` bed (flower beds, planter tops, the bridge's grass pads, the
-// shrine's islet) faces the sky all over, so its cap runs twice as deep and
-// buries the whole bed at a full cover.
+// luminance rank onto the dry `willowGold` stops; on `turf` props (the
+// landmark bridge's grass pads) the grass remaps onto `grassDormant` to match
+// winter's dormant meadow turf while flower heads go to stems; on `bloom`
+// props (the rose arbor) only the flower heads go dormant and the vine stays
+// green. Evergreen props (hedge, moss) keep their colour. Snow then lies
+// where the mass faces the sky (see `winterPropPixels`), in the `snow` ramp
+// chosen by the pixel's own luminance rank, so the lit side stays lit. A
+// `round` mass (hedge, boulder moss, a crown) takes a cap 1-3 rows deep as
+// the bucket steps 1 → 3 and six at 4; a `flat` bed (flower beds, planter
+// tops, the bridge's grass pads, the shrine's islet) faces the sky all over,
+// so its cap runs twice as deep and buries the whole bed at a full cover.
 export const WINTER_PROPS = Object.freeze({
     'veg.planter': { dormancy: 'plant', surface: 'flat' },
     'veg.flowerBed': { dormancy: 'plant', surface: 'flat' },
@@ -35,7 +37,7 @@ export const WINTER_PROPS = Object.freeze({
     'veg.flower.c': { dormancy: 'plant', surface: 'flat' },
     'prop.flowerCart': { dormancy: 'plant', surface: 'flat' },
     'veg.lilypad': { dormancy: 'plant', surface: 'flat' },
-    'bridge.landmark.civic.ns': { dormancy: 'bloom', surface: 'pad' },
+    'bridge.landmark.civic.ns': { dormancy: 'turf', surface: 'pad' },
     'prop.lakeShrine': { dormancy: 'evergreen', surface: 'flat' },
     'veg.hedge': { dormancy: 'evergreen', surface: 'round' },
     'veg.boulder.mossy.large': { dormancy: 'evergreen', surface: 'round' },
@@ -106,6 +108,7 @@ const SNOW_DEPTH = Object.freeze({
 const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const SNOW = ART_RAMPS.snow.map(hexRgb);
 const DORMANT = ART_RAMPS.willowGold.slice(0, 6).map(hexRgb);
+const TURF = ART_RAMPS.grassDormant.map(hexRgb);
 const STEM = ART_RAMPS.willowGold.slice(1, 4).map(hexRgb);
 
 const LEAF = 1;
@@ -234,7 +237,7 @@ function isOutline(data, width, height, x, y) {
  */
 export function winterPropPixels(data, width, height, { dormancy, surface = 'round', winter = false, bucket = 0, roof = false, terraceSnow = false }) {
     const depth = (SNOW_DEPTH[surface] || SNOW_DEPTH.round)[Math.max(0, Math.min(4, bucket | 0))];
-    const dormant = winter && (dormancy === 'plant' || dormancy === 'bloom');
+    const dormant = winter && (dormancy === 'plant' || dormancy === 'bloom' || dormancy === 'turf');
     if (!depth && !dormant) return 0;
     // The slate roof first: its snow texels are never plant pixels.
     let roofed = roof ? roofSnowPixels(data, width, height, bucket, roof) : 0;
@@ -275,6 +278,7 @@ export function winterPropPixels(data, width, height, { dormancy, surface = 'rou
             if (!mask[p] || mask[p] === SHADE) continue;
             if (mask[p] === BLOOM) set(p * 4, pick(STEM, ranks[p]));
             else if (dormancy === 'plant') set(p * 4, pick(DORMANT, ranks[p]));
+            else if (dormancy === 'turf') set(p * 4, pick(TURF, ranks[p]));
             else continue;
             changed++;
         }
