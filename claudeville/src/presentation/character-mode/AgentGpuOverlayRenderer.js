@@ -6,6 +6,7 @@ import { materialClassId } from './gpu/GpuWorldPolicy.js';
 import { isAttentionStatus } from './AttentionPlates.js';
 import { DEFAULT_CELL, WALK_FRAMES } from './SpriteSheet.js';
 import { postcardFrame } from './Postcard.js';
+import { neonEmissiveGate } from './NeonEffortPrism.js';
 
 // 4.7 — a walking body's strip descriptor (six probe records, one per walk
 // frame of its facing) is rebuilt only when what it samples changes. A strip
@@ -215,6 +216,7 @@ export class AgentGpuOverlayRenderer {
         spriteId,
         alpha = 1,
         contentTopY = null,
+        identity = null,
         frameGeometry = null,
         pose = null,
         lod = false,
@@ -271,7 +273,9 @@ export class AgentGpuOverlayRenderer {
         rec.material = gpuMaterialNameForProvider(host.agent?.provider);
         rec.elevation = 0.52;
         rec.occluder = 0.58;
-        rec.emissive = departedTableau(host)
+        const departed = departedTableau(host);
+        const resolvedIdentity = identity || host._spriteIdentity || null;
+        rec.emissive = departed
             ? 0
             : status === AgentStatus.WAITING_ON_USER
                 ? 0.42
@@ -280,6 +284,11 @@ export class AgentGpuOverlayRenderer {
                     : status === AgentStatus.WORKING
                         ? 0.08
                         : 0;
+        rec.emissiveGate = departed
+            ? 0
+            : resolvedIdentity?.modelClass === 'neon'
+                ? neonEmissiveGate(resolvedIdentity.effortTier)
+                : 1;
         rec.textureRevision = layer?.sheet.key || (pose ? `strip:${profileKey}:${pose.group}` : `${lodSheet ? 'lod:' : ''}${profileKey}`);
         rec.sidecarRevision = layer?.sheet.key || resolved?.revision || host.assets?.assetVersion || null;
         rec.contentTopY = contentTopY;
@@ -311,7 +320,7 @@ export class AgentGpuOverlayRenderer {
             : -1;
         if (walkFrame < 0) return;
         const strip = this._walkStripFor(rec, {
-            dx, dy, drawScale, profileKey, spriteId, alpha, contentTopY, frameGeometry,
+            dx, dy, drawScale, profileKey, spriteId, alpha, contentTopY, identity, frameGeometry,
         });
         if (strip) {
             const ws = this._liveWalkStripRef || (this._liveWalkStripRef = { key: '', cells: null, frame: 0 });
@@ -349,7 +358,8 @@ export class AgentGpuOverlayRenderer {
             || current.materialSource !== record.materialSource
             || current.emissiveSource !== record.emissiveSource
             || current.occluderSource !== record.occluderSource
-            || current.channelRevision !== record.channelRevision;
+            || current.channelRevision !== record.channelRevision
+            || current.emissiveGate !== record.emissiveGate;
         const retry = cached && !cached.complete && now - cached.builtAt >= WALK_STRIP_RETRY_MS;
         if (!stale && !retry) return cached;
         const cells = [];

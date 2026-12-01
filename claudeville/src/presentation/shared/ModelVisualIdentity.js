@@ -252,10 +252,15 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         const ladderSprite = row.spriteId === 'agent.deepseek.flash'
             ? DEEPSEEK_FLASH_SPRITE_BY_EFFORT[normalizeCodexEffortTier(effortTier)]
             : null;
+        // Neon expresses effort natively through its prism-arc/lumen-core
+        // emissive charge and floating crystal prism pip rather than stamping
+        // the generic tall head crown over its authored diadem or hood.
+        const isNeon = row.modelClass === 'neon';
         return {
             ...baseIdentity,
             effortTier,
             ...DEFAULT_EFFORT_RENDERING,
+            ...(isNeon ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
             spriteId: ladderSprite || agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),

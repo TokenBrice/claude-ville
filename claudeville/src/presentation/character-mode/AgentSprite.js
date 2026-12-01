@@ -88,6 +88,7 @@ import { gradeTone } from './EffectStamps.js';
 import { CANDLE_OFFSET, DRINK_FRAME_BY_STEP, FALLBACK_SEAT_DROP, SEAT_FACING_DIR, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
+import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
     ARTIFACT_MIN_ZOOM,
     ARTIFACT_SIZE,
@@ -129,6 +130,8 @@ import { postcardFrame } from './Postcard.js';
 const SEAT_STONE_MATERIAL = materialClassId('stone');
 // NL-4 — the carried lantern's record shades as fire (no key response).
 const LANTERN_MATERIAL = materialClassId('fire');
+// Neon's floating effort prism shades as glass-rune alongside its body.
+const NEON_PRISM_MATERIAL = materialClassId('glass-rune');
 
 // Plan 2.1 (C3): villagers draw at exactly one world texel per authored pixel,
 // the same density as buildings, trees and tiles. Hit bounds come from the
@@ -1715,6 +1718,8 @@ export class AgentSprite {
         this._frameGeometry = null;
         this._poseCell = null;
         this._groundMarks = null;
+        this._neonPrismMark = null;
+        this._neonPrismGpuRecord = null;
         this._lowZoomImpostor = false;
         this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
@@ -5063,6 +5068,7 @@ export class AgentSprite {
         const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
             && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
         this._lowZoomImpostor = false;
+        this._neonPrismMark = null;
         if (budgetMode && !this.gpuWorldEnabled) {
             this._setBodyBox(
                 this._placeX,
@@ -5426,7 +5432,9 @@ export class AgentSprite {
         }
         this._poseCell.dx = dx;
         this._poseCell.dy = dy;
-        const contentTopY = dy + bounds.minY;
+        this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
+        const bodyTopY = dy + bounds.minY;
+        const contentTopY = this._neonPrismMark ? Math.min(bodyTopY, this._neonPrismMark.baseY) : bodyTopY;
         this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
         // Plan 2.3 — one contact shadow, plus a ring only when it means
         // something. Painted before the body so the body covers the back arc.
@@ -5498,6 +5506,9 @@ export class AgentSprite {
         if (canvasBody && this._layerFrame?.hat) {
             const hat = this._layerFrame.hat;
             ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, dx + hat.x, dy + hat.y, hat.sw, hat.sh);
+        }
+        if (canvasBody && this._neonPrismMark) {
+            ctx.drawImage(this._neonPrismMark.stamp, this._neonPrismMark.x, this._neonPrismMark.y);
         }
         // Frozen/darkened body tint while rate-limited — static overlay, so it
         // reads identically under reduced motion. One owner per backend: this
@@ -6073,6 +6084,67 @@ export class AgentSprite {
         return record;
     }
 
+    // Neon's apex effort cue (xhigh/max/ultra): a crisp floating starlight-cyan
+    // prism diamond centred above the head, riding the head layer (layer 3) on
+    // both Canvas 2D and GPU backends so the body silhouette stays untouched.
+    _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize) {
+        if (
+            identity?.modelClass !== 'neon'
+            || departedTableau(this)
+            || this.isArrivalPending?.()
+            || !bounds
+            || !Number.isFinite(dx)
+            || !Number.isFinite(dy)
+        ) {
+            this._neonPrismMark = null;
+            return;
+        }
+        const stamp = neonEffortPrismStamp(identity.effortTier);
+        if (!stamp) {
+            this._neonPrismMark = null;
+            return;
+        }
+        const centerX = Math.round(dx + cellSize / 2);
+        const baseY = Math.round(dy + bounds.minY) - stamp.height - NEON_PRISM_GAP;
+        const hover = neonPrismHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
+        const mark = this._neonPrismMarkState || (this._neonPrismMarkState = {
+            kind: 'neon-prism', stamp: null, x: 0, y: 0, baseY: 0,
+        });
+        mark.stamp = stamp;
+        mark.x = centerX - (stamp.width >> 1);
+        mark.y = baseY + hover;
+        mark.baseY = baseY;
+        this._neonPrismMark = mark;
+    }
+
+    _neonPrismRecord() {
+        const mark = this._neonPrismMark;
+        const body = this._gpuFrameRecord;
+        if (!mark?.stamp || !body) return null;
+        const stamp = mark.stamp;
+        const record = this._neonPrismGpuRecord || (this._neonPrismGpuRecord = {
+            sx: 0, sy: 0, elevation: 0.56, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            material: NEON_PRISM_MATERIAL, materialSource: null, occluderSource: null, sourceKind: 'individual',
+        });
+        record.id = `${NEON_PRISM_ID_PREFIX}${this.agent?.id}`;
+        record.stableKey = record.id;
+        record.textureKey = stamp.__cvPrismKey;
+        record.sidecarKey = `${stamp.__cvPrismKey}:channels`;
+        record.emissiveSource = stamp.__cvEmissive || null;
+        record.textureRevision = record.textureKey;
+        record.sidecarRevision = record.textureKey;
+        record.source = stamp;
+        record.sourceWidth = stamp.width;
+        record.sourceHeight = stamp.height;
+        record.sw = record.width = stamp.width;
+        record.sh = record.height = stamp.height;
+        record.x = mark.x;
+        record.y = mark.y;
+        record.alpha = body.alpha;
+        record.shadeExempt = body.shadeExempt;
+        return record;
+    }
+
     // Spec 04 §2.2 — carried artifact (6×6 code-drawn pixel stamp): held
     // centred on the trailing hand while walking, set down beside the feet
     // while standing, out past the body's own ground ring.
@@ -6588,7 +6660,7 @@ export class AgentSprite {
         return agentLayerRecords({ body,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
             weaponBack: weapon('back'), frost: this._frostTintRecord(), snow: this._snowCapRecord(),
-            hat: layer?.hat && layerRecord(body, layer.hat, 'head', geometry),
+            hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
             weaponFront: weapon('front'), artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones && this._seatStoneRecord(stones.front, 'front'),
             candle: this._queueCandleRecord(), tankard: this._tankardRecord(), lantern: this._lanternRecord(),
