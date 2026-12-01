@@ -97,7 +97,7 @@ import { VERIFIED_OUTCOME_EVENT } from '../../domain/services/VerifiedOutcome.js
 import { RelationshipState } from './RelationshipState.js';
 import { RitualConductor } from './RitualConductor.js';
 import { VisitIntentManager } from './VisitIntentManager.js';
-import VisitTileAllocator, { FIXTURE_FEET, standsOnFixture } from './VisitTileAllocator.js';
+import VisitTileAllocator, { FIXTURE_FEET, REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
 import {
     ORCA_AGENT_RADIUS,
     ORCA_BRIDGE_PASS_RADIUS,
@@ -3548,6 +3548,11 @@ export class IsometricRenderer {
         if (!Number.isFinite(lastFrameAt) || now - lastFrameAt <= LONG_FRAME_GAP_MS) return;
         if (this._worldSpritesDirty) this._reconcileSpritesWithWorld();
         if (this.replay?.recorded) return;
+        this.visitTileAllocator?.updateContext?.({
+            buildings: this.world?.buildings,
+            agentSprites: this.agentSprites,
+            pathfinder: this.pathfinder,
+        });
         const wallNow = Date.now();
         for (const [agentId, sprite] of Array.from(this.agentSprites)) {
             const transit = this.gateTransits.get(agentId);
@@ -4474,7 +4479,15 @@ export class IsometricRenderer {
 
         for (let i = 0; i < agents.length; i++) {
             const agent = agents[i];
-            if (!agent?.id || agent.isDeparted || agent.status === AgentStatus.WAITING_ON_USER) continue;
+            if (
+                !agent?.id
+                || agent.isDeparted
+                || agent.status === AgentStatus.WAITING_ON_USER
+                || agent.status === AgentStatus.IDLE
+                || agent.status === AgentStatus.COMPLETED
+            ) {
+                continue;
+            }
             const sprite = this.agentSprites?.get?.(agent.id) || null;
             if (sprite) {
                 if (
@@ -4482,27 +4495,24 @@ export class IsometricRenderer {
                     || sprite._archiveAnim
                     || sprite.chatting
                     || sprite.chatPartner
+                    || sprite._subagentWait?.pint === true
                     || (!includePending && sprite.isArrivalPending?.())
+                ) {
+                    continue;
+                }
+                if (
+                    sprite.visitRole === 'rest'
+                    || sprite.visitRole === 'queue'
+                    || sprite.visitRole === 'stroll'
+                    || sprite.visitRole === 'winddown'
+                    || sprite.visitRole === 'shelter'
                 ) {
                     continue;
                 }
             }
 
             const intent = this.visitIntentManager?.getIntentForAgent?.(agent.id, now) || null;
-            if (!intent && (agent.status === AgentStatus.IDLE || agent.status === AgentStatus.COMPLETED)) continue;
-            if (
-                !intent
-                && sprite?.visitRole
-                && (
-                    sprite.visitRole === 'rest'
-                    || sprite.visitRole === 'queue'
-                    || sprite.visitRole === 'stroll'
-                    || sprite.visitRole === 'errand'
-                    || sprite.visitRole === 'winddown'
-                )
-            ) {
-                continue;
-            }
+            if (!intent && sprite?.visitRole === 'errand') continue;
 
             const rawType = intent?.building
                 || (agent.status === AgentStatus.WORKING
@@ -5000,7 +5010,7 @@ export class IsometricRenderer {
                 getBridgeLift: (tileX, tileY, surfaceId) => this.getBridgeLift(tileX, tileY) || supportHeight(tileX, tileY, this.surfaceRegistry, surfaceId),
                 allocateVisitTile: (request) => this._allocateVisitTile(request),
                 releaseVisitReservation: (agentId) => this.visitTileAllocator?.release?.(agentId),
-                renewVisitReservation: (agentId) => this.visitTileAllocator?.renew?.(agentId),
+                renewVisitReservation: (agentId, reservationId) => this.visitTileAllocator?.renew?.(agentId, null, reservationId),
                 getAmbientDestination: (request) => this._getAmbientDestination(request),
                 getDayHour: () => this._dayHour(),
                 hasLiveSubagents: (agentId) => this._hasLiveSubagents(agentId),
@@ -9358,6 +9368,7 @@ export class IsometricRenderer {
     }
 
     _resolveStationaryOverlaps() {
+        this._resolveDuplicateRestSeats();
         const now = Date.now();
         const candidates = Array.from(this.agentSprites.values()).filter((sprite) => (
             sprite &&
@@ -9397,6 +9408,63 @@ export class IsometricRenderer {
             }
             return retargets < maxRetargets;
         });
+    }
+
+    _resolveDuplicateRestSeats() {
+        if (!this.agentSprites?.size) return;
+        const claimantsBySeat = new Map();
+        for (const sprite of this.agentSprites.values()) {
+            if (
+                !sprite
+                || sprite.visitRole !== 'rest'
+                || !sprite._restSeat?.id
+                || sprite.leaving
+                || sprite._archiveAnim
+                || sprite.chatting
+                || sprite.chatPartner
+                || sprite.isArrivalPending?.()
+                || sprite.agent?.isDeparted === true
+            ) {
+                continue;
+            }
+            const seatId = sprite._restSeat.id;
+            let list = claimantsBySeat.get(seatId);
+            if (!list) {
+                list = [];
+                claimantsBySeat.set(seatId, list);
+            }
+            list.push(sprite);
+        }
+        for (const [seatId, claimants] of claimantsBySeat) {
+            if (claimants.length < 2) continue;
+            const slotId = `seat:${seatId}`;
+            const reservations = this.visitTileAllocator?.reservations;
+            const agentReservationIds = this.visitTileAllocator?.agentReservationIds;
+            const hasActiveSeatReservation = (sprite) => {
+                const agentId = sprite.agent?.id != null ? String(sprite.agent.id) : null;
+                if (!agentId || !reservations || !agentReservationIds) return false;
+                const resId = agentReservationIds.get(agentId);
+                const res = resId ? reservations.get(resId) : null;
+                return Boolean(res && res.buildingType === REST_SEAT_BUILDING_TYPE && res.slotId === slotId);
+            };
+            claimants.sort((a, b) => {
+                const aRes = hasActiveSeatReservation(a) ? 0 : 1;
+                const bRes = hasActiveSeatReservation(b) ? 0 : 1;
+                if (aRes !== bRes) return aRes - bRes;
+                const aSeated = a._seatedSeat?.()?.id === seatId ? 0 : 1;
+                const bSeated = b._seatedSeat?.()?.id === seatId ? 0 : 1;
+                if (aSeated !== bSeated) return aSeated - bSeated;
+                const aArrived = Number(a.behavior?.arrivedAt ?? Infinity);
+                const bArrived = Number(b.behavior?.arrivedAt ?? Infinity);
+                if (aArrived !== bArrived) return aArrived - bArrived;
+                return this._spriteStableId(a).localeCompare(this._spriteStableId(b));
+            });
+            for (let i = 1; i < claimants.length; i++) {
+                if (claimants[i].reallocateRestSeat?.() && this.behaviorMetrics) {
+                    this.behaviorMetrics.stationaryRetargets = (this.behaviorMetrics.stationaryRetargets || 0) + 1;
+                }
+            }
+        }
     }
 
     // 7.4 — a body on its feet at one point: standing, or a walker that has

@@ -1239,10 +1239,44 @@ export class VisitTileAllocator {
             taken.add(reservation.slotId);
             standing.add(`${reservation.tileX},${reservation.tileY}`);
         }
+        // Guard against double-booking a seat or standing tile occupied by a
+        // live resting sprite even if its reservation expired (e.g. hidden tab).
+        for (const other of this.agentSprites) {
+            if (!other) continue;
+            const otherId = this._agentId(other.agent, other, null);
+            if (!otherId || otherId === agentId) continue;
+            if (other.leaving || other._archiveAnim || other.agent?.isDeparted === true || other.isArrivalPending?.()) continue;
+            if (other.visitRole !== 'rest') continue;
+            const otherSeat = other._restSeat || other._seatedSeat?.() || null;
+            if (otherSeat?.id) {
+                taken.add(`seat:${otherSeat.id}`);
+                standing.add(`${otherSeat.tileX},${otherSeat.tileY}`);
+            } else {
+                const tile = other._lastTargetTile || this._spriteTile(other) || this._agentTile(other.agent);
+                if (tile && Number.isFinite(Number(tile.tileX)) && Number.isFinite(Number(tile.tileY))) {
+                    standing.add(`${Math.round(Number(tile.tileX))},${Math.round(Number(tile.tileY))}`);
+                }
+            }
+        }
         const seats = restAt ? REST_SEATS.filter((seat) => seat.building === restAt) : REST_SEATS;
         if (own?.buildingType === REST_SEAT_BUILDING_TYPE && own.seat && own.expiresAt > now && !taken.has(own.slotId)
             && (!restAt || own.seat.building === restAt)) {
             return this._placeAllocation(this._storePlace(agentId, own, now));
+        }
+        const heldSeat = sprite?.visitRole === 'rest' ? (sprite._restSeat || sprite._seatedSeat?.() || null) : null;
+        if (heldSeat?.id && !taken.has(`seat:${heldSeat.id}`)
+            && (!restAt || heldSeat.building === restAt)
+            && this._isWalkable(heldSeat.tileX, heldSeat.tileY)) {
+            return this._placeAllocation(this._storePlace(agentId, {
+                buildingType: REST_SEAT_BUILDING_TYPE,
+                tileX: heldSeat.tileX,
+                tileY: heldSeat.tileY,
+                slotId: `seat:${heldSeat.id}`,
+                seat: heldSeat,
+                restBuilding: heldSeat.building || null,
+                role: 'rest',
+                facingPoint: seatFacingPoint(heldSeat),
+            }, now));
         }
         const source = this._spriteTile(sprite) || this._agentTile(agent);
         const steps = source ? this._walkSteps(source, seats) : null;
@@ -1464,14 +1498,18 @@ export class VisitTileAllocator {
         return true;
     }
 
-    renew(agentId, ttlMs = null) {
+    renew(agentId, ttlMs = null, expectedReservationId = null) {
         const id = String(agentId || '');
         if (!id) return false;
         const reservation = this._reservationForAgent(id);
         if (!reservation) return false;
+        if (expectedReservationId != null && reservation.id !== String(expectedReservationId)) return false;
+        const isPlace = reservation.buildingType === REST_SEAT_BUILDING_TYPE
+            || reservation.buildingType === COMMAND_QUEUE_BUILDING_TYPE;
+        const defaultTtl = isPlace ? PLACE_RESERVATION_TTL_MS : this.reservationTtlMs;
         const ttl = Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
             ? Math.max(1000, Number(ttlMs))
-            : this.reservationTtlMs;
+            : defaultTtl;
         reservation.expiresAt = Math.max(reservation.expiresAt, Date.now() + ttl);
         this.metrics.renewals++;
         return true;

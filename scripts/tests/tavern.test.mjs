@@ -12,9 +12,10 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 import { restSeatStepBias } from '../../claudeville/src/presentation/character-mode/DayRoutine.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { MIDNIGHT_OIL_RISE_MS } from '../../claudeville/src/presentation/character-mode/NightOccupancyGate.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
-import { VisitTileAllocator } from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
+import { REST_SEAT_BUILDING_TYPE, VisitTileAllocator } from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
 import { LABEL_INK, WALNUT } from '../../claudeville/src/presentation/character-mode/WorldLabelKit.js';
 import { currentToolPresentation } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 import {
@@ -766,4 +767,199 @@ test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons vis
             }
         }
     }
+});
+
+test('idle and pint-waiting Tavern seat reservations survive batch dispatch with lingering intents', () => {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const buildings = new Map(BUILDING_DEFS.map((def) => [def.type, new Building(def)]));
+    const scenery = new SceneryEngine({ world: null, terrainSeed: 1, tileNoise: () => 0.5 });
+    scenery.generateBridges();
+    const grid = scenery.getWalkabilityGrid();
+    const pathfinder = { isWalkable: (x, y) => Boolean(grid[y * MAP_SIZE + x]) };
+    const allocator = new VisitTileAllocator();
+    const restPlace = { type: 'rest-seat', restSeats: true, visitTiles: [] };
+
+    const neonA = { id: 'hobotnica-v0.2.5', status: AgentStatus.IDLE, position: { tileX: 20, tileY: 21 } };
+    const neonB = { id: 'githobotnica-ux-ui', status: AgentStatus.IDLE, position: { tileX: 20, tileY: 21 } };
+    const leadWait = { id: 'lead-pint', status: AgentStatus.WORKING, position: { tileX: 20, tileY: 21 } };
+    const worker = { id: 'worker-1', status: AgentStatus.WORKING, position: { tileX: 12, tileY: 12 } };
+
+    const agentsMap = new Map([
+        [neonA.id, neonA],
+        [neonB.id, neonB],
+        [leadWait.id, leadWait],
+        [worker.id, worker],
+    ]);
+    const makeSprite = (agent, extra = {}) => ({
+        agent,
+        tile: agent.position,
+        moving: false,
+        waitTimer: 60,
+        visitRole: null,
+        _restSeat: null,
+        _lastIntentId: null,
+        _lastBuildingType: null,
+        isArrivalPending: () => false,
+        ...extra,
+    });
+    const spriteA = makeSprite(neonA);
+    const spriteB = makeSprite(neonB);
+    const spriteLead = makeSprite(leadWait, { _subagentWait: { since: 1, seenAt: 1, pint: true } });
+    const spriteWorker = makeSprite(worker, { waitTimer: 0 });
+    renderer.agentSprites = new Map([
+        [neonA.id, spriteA],
+        [neonB.id, spriteB],
+        [leadWait.id, spriteLead],
+        [worker.id, spriteWorker],
+    ]);
+    renderer.world = { agents: agentsMap, buildings, applyVisitLoads: () => {} };
+    renderer.pathfinder = pathfinder;
+    renderer.visitTileAllocator = allocator;
+    const lingeringIntents = new Map([
+        [neonA.id, { id: 'int-a', building: 'forge', source: 'tool', priority: 80 }],
+        [neonB.id, { id: 'int-b', building: 'mine', source: 'quota', priority: 50 }],
+        [leadWait.id, { id: 'int-lead', building: 'harbor', source: 'git', priority: 85 }],
+        [worker.id, { id: 'int-work', building: 'forge', source: 'tool', priority: 80 }],
+    ]);
+    renderer.visitIntentManager = {
+        reconcile: () => {},
+        getIntentForAgent: (id) => lingeringIntents.get(id) || null,
+    };
+    allocator.updateContext({ buildings, agentSprites: renderer.agentSprites, pathfinder });
+
+    const seatA = allocator.allocate({ agent: neonA, sprite: spriteA, building: restPlace, dayHour: 22 });
+    spriteA.visitRole = 'rest';
+    spriteA._restSeat = seatA.seat;
+    const seatLead = allocator.allocate({ agent: leadWait, sprite: spriteLead, building: restPlace, dayHour: 22, restAt: 'tavern' });
+    spriteLead.visitRole = 'rest';
+    spriteLead._restSeat = seatLead.seat;
+
+    // Slow-tick batch dispatch runs with lingering tool/quota/git intents on the idle and pint-waiting agents.
+    renderer._updateVisitSystems(Date.now());
+
+    const resA = allocator.reservations.get(allocator.agentReservationIds.get(neonA.id));
+    const resLead = allocator.reservations.get(allocator.agentReservationIds.get(leadWait.id));
+    const resWorker = allocator.reservations.get(allocator.agentReservationIds.get(worker.id));
+    assert.equal(resA?.buildingType, REST_SEAT_BUILDING_TYPE, 'idle agent keeps its rest-seat reservation');
+    assert.equal(resA?.slotId, seatA.slotId);
+    assert.equal(resLead?.buildingType, REST_SEAT_BUILDING_TYPE, 'pint-waiting lead keeps its Tavern seat reservation');
+    assert.equal(resLead?.slotId, seatLead.slotId);
+    assert.equal(resWorker?.buildingType, 'forge', 'ordinary working agent still receives its batch work slot');
+
+    // Second idle Neon agent arriving from the exact same spot must take a different seat.
+    const seatB = allocator.allocate({ agent: neonB, sprite: spriteB, building: restPlace, dayHour: 22 });
+    assert.ok(seatB?.seat, 'second idle agent gets a seat');
+    assert.notEqual(seatB.seat.id, seatA.seat.id, 'second idle agent never double-books the first agent\'s Tavern seat');
+    assert.notEqual(seatB.seat.id, seatLead.seat.id);
+});
+
+test('live seated sprites block double-booking after reservation expiry, and renewal recovers expired seats', (t) => {
+    const buildings = new Map(BUILDING_DEFS.map((def) => [def.type, new Building(def)]));
+    const scenery = new SceneryEngine({ world: null, terrainSeed: 1, tileNoise: () => 0.5 });
+    scenery.generateBridges();
+    const grid = scenery.getWalkabilityGrid();
+    const pathfinder = { isWalkable: (x, y) => Boolean(grid[y * MAP_SIZE + x]) };
+    const allocator = new VisitTileAllocator();
+    const restPlace = { type: 'rest-seat', restSeats: true, visitTiles: [] };
+
+    let now = 1_800_000_000_000;
+    t.mock.method(Date, 'now', () => now);
+
+    const agentA = { id: 'neon-a', status: AgentStatus.IDLE, position: { tileX: 20, tileY: 21 } };
+    const agentB = { id: 'neon-b', status: AgentStatus.IDLE, position: { tileX: 20, tileY: 21 } };
+    const spriteA = new AgentSprite(agentA, {
+        allocateVisitTile: (req) => allocator.allocate(req),
+        releaseVisitReservation: (id) => allocator.release(id),
+        renewVisitReservation: (id, resId) => allocator.renew(id, null, resId),
+        getDayHour: () => 22,
+        deferInitialTarget: true,
+    });
+    const spriteB = new AgentSprite(agentB, {
+        allocateVisitTile: (req) => allocator.allocate(req),
+        releaseVisitReservation: (id) => allocator.release(id),
+        renewVisitReservation: (id, resId) => allocator.renew(id, null, resId),
+        getDayHour: () => 22,
+        deferInitialTarget: true,
+    });
+    spriteA.setTilePosition(20, 21);
+    spriteB.setTilePosition(20, 21);
+    allocator.updateContext({ buildings, agentSprites: [spriteA, spriteB], pathfinder });
+
+    // Agent A claims its Tavern seat and settles on it.
+    spriteA.settleAtDestination();
+    const seatA = spriteA._restSeat;
+    assert.ok(seatA, 'agent A claims a seat');
+    const firstResId = spriteA._lastReservationId;
+
+    // Place renewal keeps the 60s place TTL and rejects mismatched reservation IDs.
+    now += 10_000;
+    assert.equal(allocator.renew(agentA.id, null, 'visit:wrong'), false, 'mismatched reservationId fails renewal');
+    assert.equal(allocator.renew(agentA.id, null, firstResId), true);
+    const renewed = allocator.reservations.get(firstResId);
+    assert.equal(renewed.expiresAt, now + 60_000, 'place renewal preserves the 60 s place TTL');
+
+    // Simulate a long hidden-tab pause past the 60 s TTL: cleanup drops A's reservation.
+    now += 90_000;
+    allocator.cleanup(now);
+    assert.equal(allocator.reservations.size, 0);
+
+    // Even with A's reservation expired, B must NOT be handed A's occupied seat.
+    const allocB = allocator.allocate({ agent: agentB, sprite: spriteB, building: restPlace, dayHour: 22 });
+    assert.ok(allocB?.seat, 'agent B gets a free seat');
+    assert.notEqual(allocB.seat.id, seatA.id, 'occupied live sprite blocks double-booking after TTL expiry');
+
+    // On A's next dwell renewal, A detects renewal failure and re-claims its own seat without moving.
+    spriteA._renewVisitReservation();
+    assert.equal(spriteA._restSeat?.id, seatA.id, 'agent A keeps its own seat when re-claiming');
+    assert.equal(spriteA.moving, false, 'agent A stays seated without flickering');
+    const reclaimed = allocator.reservations.get(allocator.agentReservationIds.get(agentA.id));
+    assert.equal(reclaimed?.buildingType, REST_SEAT_BUILDING_TYPE);
+    assert.equal(reclaimed?.slotId, `seat:${seatA.id}`);
+});
+
+test('duplicate rest-seat guard evicts an extra claimant to a free Tavern seat', () => {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const buildings = new Map(BUILDING_DEFS.map((def) => [def.type, new Building(def)]));
+    const scenery = new SceneryEngine({ world: null, terrainSeed: 1, tileNoise: () => 0.5 });
+    scenery.generateBridges();
+    const grid = scenery.getWalkabilityGrid();
+    const pathfinder = { isWalkable: (x, y) => Boolean(grid[y * MAP_SIZE + x]) };
+    const allocator = new VisitTileAllocator();
+    const yardW = REST_SEATS.find((seat) => seat.id === 'tavern-yard-w');
+
+    const makeIdleSprite = (id) => {
+        const sprite = new AgentSprite({ id, status: AgentStatus.IDLE, position: { tileX: yardW.tileX, tileY: yardW.tileY } }, {
+            allocateVisitTile: (req) => allocator.allocate(req),
+            releaseVisitReservation: (agentId) => allocator.release(agentId),
+            renewVisitReservation: (agentId, resId) => allocator.renew(agentId, null, resId),
+            getDayHour: () => 22,
+            deferInitialTarget: true,
+        });
+        sprite.setTilePosition(yardW.tileX, yardW.tileY);
+        return sprite;
+    };
+
+    const holder = makeIdleSprite('holder');
+    const intruder = makeIdleSprite('intruder');
+    renderer.agentSprites = new Map([[holder.agent.id, holder], [intruder.agent.id, intruder]]);
+    renderer.visitTileAllocator = allocator;
+    renderer.behaviorMetrics = { stationaryRetargets: 0 };
+    allocator.updateContext({ buildings, agentSprites: renderer.agentSprites, pathfinder });
+
+    // Holder legitimately reserves and sits at tavern-yard-w.
+    holder.settleAtDestination();
+    assert.equal(holder._restSeat?.id, 'tavern-yard-w');
+
+    // Force intruder onto the exact same seat without a valid reservation.
+    intruder.visitRole = 'rest';
+    intruder._restSeat = holder._restSeat;
+    intruder._restBuilding = 'tavern';
+    intruder.waitTimer = 60;
+
+    renderer._resolveDuplicateRestSeats();
+
+    assert.equal(holder._restSeat?.id, 'tavern-yard-w', 'rightful reservation holder keeps its seat');
+    assert.ok(intruder._restSeat?.id, 'evicted duplicate gets a new seat');
+    assert.notEqual(intruder._restSeat.id, 'tavern-yard-w', 'evicted duplicate moves to a distinct free seat');
+    assert.equal(renderer.behaviorMetrics.stationaryRetargets, 1);
 });

@@ -3106,8 +3106,30 @@ export class AgentSprite {
         if (!this._lastReservationId || !this.agent?.id || !this.renewVisitReservation) return;
         const now = Date.now();
         if (now - this._lastReservationRenewedAt < 5000) return;
-        if (this.renewVisitReservation(this.agent.id)) {
+        if (this.renewVisitReservation(this.agent.id, this._lastReservationId)) {
             this._lastReservationRenewedAt = now;
+            return;
+        }
+        this._lastReservationRenewedAt = now;
+        // A rest reservation that expired (e.g. during a hidden tab) or was
+        // superseded must be re-claimed; if another villager took the seat,
+        // move to the newly allocated free place.
+        if (
+            this.visitRole === 'rest'
+            && !this.leaving
+            && !this.chatting
+            && !this.chatPartner
+            && !this.isArrivalPending?.()
+            && this.allocateVisitTile
+        ) {
+            const target = this._placeTarget(REST_PLACE);
+            if (!target) return;
+            const sameSeat = Boolean(this._restSeat && target.meta?.seat?.id === this._restSeat.id);
+            const current = this._lastTargetTile;
+            const sameTile = Boolean(current && current.tileX === target.tileX && current.tileY === target.tileY);
+            if (sameSeat || (!this._restSeat && !target.meta?.seat && sameTile)) return;
+            this._lastPathTileKey = null;
+            this._routeToVisitTarget(REST_PLACE, null, target);
         }
     }
 
@@ -3827,6 +3849,23 @@ export class AgentSprite {
         this.waitTimer = 0;
         this._pickTarget();
         return true;
+    }
+
+    reallocateRestSeat() {
+        if (
+            this.visitRole !== 'rest'
+            || this.leaving
+            || this.chatting
+            || this.chatPartner
+            || this.isArrivalPending?.()
+            || !this.allocateVisitTile
+        ) {
+            return false;
+        }
+        this._releaseVisitReservation();
+        this._lastPathTileKey = null;
+        this.waitTimer = 0;
+        return this._routeToRestPlace();
     }
 
     // VB-4 — a body that arrived while nothing was drawn (a hidden tab, a
