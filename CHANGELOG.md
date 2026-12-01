@@ -2,6 +2,19 @@
 
 ---
 
+## v0.69.7 — *The Runic Isle* · Dec 01, 2026
+
+The Runic Tide-Terrace moves onto its own offshore rocky island, winter grass blends cleanly along the main bridge, Antigravity weekly quota readings resolve grouped OAuth buckets, and Tavern patrons sit and sip cleanly through long waits.
+
+- **Runic Tide-Island.** Moves the four-pillar Runic Tide-Terrace off the crowded Archive headland onto its own coastal tide-island northeast of the village (replacing `prop.farHamlet`) with carved cliffs, stone steps, a wooden jetty, winter-dormant turf, and summit `supportH` elevation so the pillars sit cleanly atop the terrace in WebGPU Frontier `depth32float` mode without stray open-sea shadow casts.
+- **Winter bridge turf.** Remaps the central civic bridge's grass pads onto the dormant winter meadow ramp (`grassDormant`) in `PropWinter` so they no longer clash with winter ground.
+- **Antigravity Gemini weekly quota readings.** Parses nested `groups[].buckets` payloads and sends the `antigravity/cli/1.5.13` user-agent on OAuth quota requests so Gemini weekly readings report alongside the shared pool.
+- **Tavern seating and long-wait sips.** Fixes Neon's Tavern seating and drinking sprites, lets beer-garden trestle boards occlude seated legs naturally instead of hard-clipping at the seat line, and keeps long-waiting patrons taking periodic sips between resting their tankard.
+
+Collected from commits `128cd24e` through `a0e93ee7`.
+
+---
+
 ## v0.69.6 — *The Tavern Muster* · Nov 29, 2026
 
 ClaudeVille follows Hobotnica sessions more naturally and keeps Tavern patrons visible in WebGPU Frontier mode.
