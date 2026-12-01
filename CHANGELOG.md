@@ -2,6 +2,17 @@
 
 ---
 
+## v0.69.8 — *The Alchemist's Prism* · Dec 01, 2026
+
+Neon expresses reasoning effort through its own prismatic glass-rune language instead of the generic head crown, and idle villagers keep exclusive seats at the Tavern.
+
+- **Neon prismatic effort indicator.** Removes the bulky generic `effortXhigh`/`effortMax`/`effortUltra` head crown from `gemini-4-neon` and `gemini-pro-orchestrator-neon` (across both body variants) while keeping effort labels and Dashboard badges. Scales Neon's authored `prism-arcs` and `lumen-core` emissive sidecars monotonically across reasoning tiers (`low` → `medium` → `high` → `xhigh`/`max`/`ultra`), and floats a compact starlight-cyan crystal prism pip (with its own emissive companion and subtle per-agent hover lift) centered above the head on `xhigh`, `max`, and `ultra` across Canvas 2D, WebGL2, and WebGPU.
+- **Exclusive Tavern seating.** Prevents slow-tick batch visit-slot dispatch from overwriting rest-seat reservations for idle, completed, pint-waiting, and place-holding villagers when `VisitIntentManager` still holds a lingering intent. Guards `_allocateRestSeat` against live seated/resting sprites even after hidden-tab TTL expiry, preserves the 60 s place renewal TTL with reservation-ID verification and automatic seat reclaim on failure, and evicts any duplicate rest-seat claimants onto free seats.
+
+Collected from commits `5764b1a8` through `0a212471`.
+
+---
+
 ## v0.69.7 — *The Runic Isle* · Dec 01, 2026
 
 The Runic Tide-Terrace moves onto its own offshore rocky island, winter grass blends cleanly along the main bridge, Antigravity weekly quota readings resolve grouped OAuth buckets, and Tavern patrons sit and sip cleanly through long waits.
