@@ -1101,10 +1101,12 @@ export function paintLitCells(field, out, rgb, water = null) {
 // ---------------------------------------------------------------- runtime
 
 // Props the lathe leaves alone: the masonry is facets, bridge pieces are
-// decks, seats and reeds are low or bow with the wind, and the Tavern's
-// arcade is the Tavern's own front. (A prop in PROP_MASSING casts from its
-// solids instead: the windmill, whose cache carries its turning sails.)
-const LATHE_SKIP = /^(?:village\.wall\.|prop\.villageGate|bridge\.|calendar\.gate-garland|rest-seat\.|veg\.(?:cattail|reed)|tavern-arcade$)/;
+// decks, seats and reeds are low or bow with the wind, the Tavern's arcade is
+// the Tavern's own front, and the offshore Runic Tide-Island (its summit-anchored
+// rocky island and elevated pillars) sits out in the open sea like the other
+// offshore islets. (A prop in PROP_MASSING casts from its solids instead: the
+// windmill, whose cache carries its turning sails.)
+const LATHE_SKIP = /^(?:village\.wall\.|prop\.villageGate|prop\.quotaTerraceApron$|prop\.quotaPillar$|bridge\.|calendar\.gate-garland|rest-seat\.|veg\.(?:cattail|reed)|tavern-arcade$)/;
 
 /**
  * SD-2 — a prop that stands inside a mass of its own (PROP_MASSING): as a

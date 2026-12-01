@@ -84,7 +84,7 @@ export const WINTER_PROPS = Object.freeze({
     // C-05 / v0.69 E2 — north-shore masonry landmarks & rustic trestle snow caps.
     'prop.windmill': { dormancy: 'evergreen', surface: 'round', roof: { caps: true, poly: [[63, 24], [33, 60], [34, 69], [64, 78], [95, 69], [96, 60]] } },
     'prop.quotaPillar': { dormancy: 'evergreen', surface: 'round', roof: { caps: true, flats: true, poly: [[15, 2], [24, 6], [24, 8], [8, 8], [8, 6]], sheet: true } },
-    'prop.quotaTerraceApron': { dormancy: 'evergreen', surface: 'round', roof: { caps: true }, terraceSnow: true },
+    'prop.quotaTerraceApron': { dormancy: 'turf', surface: 'pad', roof: { caps: true }, terraceSnow: true },
     'bridge.landmark.rustic.ns': { dormancy: 'evergreen', surface: 'round', roof: { caps: true } },
     'bridge.landmark.farm.ew': { dormancy: 'evergreen', surface: 'round', roof: { caps: true } },
     'prop.archiveCistern': { dormancy: 'evergreen', surface: 'round' },
@@ -326,8 +326,9 @@ export function winterPropPixels(data, width, height, { dormancy, surface = 'rou
 }
 
 // Snow rim dusting and wind-sheltered drifts around the four pillar plinth
-// sockets on `prop.quotaTerraceApron` (144x80, anchor [72, 46]). Pure and
-// Node-safe; keeps the 1-px outer ink outline and central bronze sundial bare.
+// sockets on `prop.quotaTerraceApron` (276x164, anchor [138, 46]). Pure and
+// Node-safe; keeps the 1-px outer ink outline, cliff face below the deck, and
+// central bronze sundial bare.
 const BAYER2_TERRACE = Object.freeze([0, 2, 3, 1]);
 export function terraceApronSnowPixels(data, width, height, bucket) {
     const b = Math.max(0, Math.min(4, bucket | 0));
@@ -340,6 +341,20 @@ export function terraceApronSnowPixels(data, width, height, bucket) {
         sx: cx + slot.apronOffset[0],
         sy: cy + slot.apronOffset[1],
     }));
+    const inDeck = (x, y) => {
+        const dx = x - cx;
+        const dy = y - cy;
+        const ty = dy + 3;
+        if (Math.abs(dx) <= 65 && Math.abs(ty) <= 27) {
+            const man = Math.abs(dx) / 68 + Math.abs(ty) / 34;
+            if (man <= 1.21 && !(ty < -15 && Math.abs(dx) > 46)) return true;
+        }
+        if (dy >= 22 && dy <= 26) {
+            const halfW = 22 - (dy - 22) * 2;
+            if (Math.abs(dx) <= halfW) return true;
+        }
+        return false;
+    };
     const opaque = (x, y) => x >= 0 && y >= 0 && x < width && y < height && data[(y * width + x) * 4 + 3] >= 128;
     const rimDepth = b; // 1..4 px inward from top/outer deck rim
     const driftOuter = 1.05 + b * 0.16; // soft snow bank hugging pillar plinths
@@ -356,7 +371,9 @@ export function terraceApronSnowPixels(data, width, height, bucket) {
             const p = y * width + x;
             const i = p * 4;
             if (!opaque(x, y) || isDark(data, i)) continue;
-            // Keep the dark 1-px silhouette outline and outer riser face (below deck) clear.
+            // Stay strictly on the flagstone terrace deck (never down the sea-cliff face).
+            if (!inDeck(x, y)) continue;
+            // Keep the dark 1-px silhouette outline clear.
             if (!opaque(x - 1, y) || !opaque(x + 1, y) || !opaque(x, y - 1) || !opaque(x, y + 1)) continue;
             // Leave the central bronze sundial medallion unobstructed (only edge dusting at bucket 4).
             const isoR = Math.hypot((x - dialX) / 22, (y - dialY) / 11);
@@ -365,18 +382,18 @@ export function terraceApronSnowPixels(data, width, height, bucket) {
             const dither = BAYER2_TERRACE[((y & 1) << 1) | (x & 1)] / 4; // 0, 0.25, 0.5, 0.75
             const litSide = (x - cx) + (y - cy) * 1.5 < 8;
 
-            // 1. Terrace deck upper & outer stone curb rim dusting (keeps bottom riser clear).
+            // 1. Terrace deck upper & outer stone curb rim dusting (keeps cliff and riser clear).
             let nearTop = false;
             let nearSide = false;
             for (let d = 1; d <= rimDepth + 1; d++) {
-                if (!opaque(x, y - d)) {
+                if (!inDeck(x, y - d)) {
                     if (d <= rimDepth || dither < 0.5) nearTop = true;
                     break;
                 }
             }
             if (!nearTop && y <= cy + 20) {
                 for (let d = 1; d <= rimDepth; d++) {
-                    if (!opaque(x - d, y) || !opaque(x + d, y)) {
+                    if (!inDeck(x - d, y) || !inDeck(x + d, y)) {
                         if (d < rimDepth || dither < 0.5) nearSide = true;
                         break;
                     }

@@ -192,7 +192,7 @@ test('Evensong changes only a present standing idle villager’s facing goal', (
     assert.deepEqual(calls, []);
     renderer._evensongActive = true;
     renderer._syncWave3LiveSystems([], sprites, 0);
-    assert.deepEqual(calls, [[0, 4]]); // North toward the Archive bell.
+    assert.deepEqual(calls, [[0, 3]]); // Northeast toward the offshore Runic Tide-Island.
 });
 
 test('ground bake retains opaque ashlar courses at the raised Archive front', t => {

@@ -90,6 +90,8 @@ test('walk-blocking fixtures take their foot out of the walk grid and off every 
     for (const prop of blockers) {
         for (const x of [Math.floor(prop.tileX), Math.ceil(prop.tileX)]) {
             for (const y of [Math.floor(prop.tileY), Math.ceil(prop.tileY)]) {
+                const inMap = x >= 0 && x < MAP_SIZE && y >= 0 && y < MAP_SIZE;
+                if (!inMap && prop.offshore) continue;
                 assert.equal(grid[y * MAP_SIZE + x], 0, `${prop.id} node ${x},${y} must not be walkable`);
                 blocked.add(`${x},${y}`);
             }

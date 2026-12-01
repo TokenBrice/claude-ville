@@ -448,11 +448,6 @@
       "maxGrainRatio": 1.3152,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.farHamlet": {
-      "maxColours": 49,
-      "minGrainRatio": 0.0723,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.farShore.a": {
       "minGrainRatio": 0,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"

@@ -251,7 +251,14 @@ function validateDockTiles(reporter, dockTiles, buildings, polylines, basins, ma
 function validateTileObjects(reporter, label, items, mapSize) {
     for (const [index, item] of items.entries()) {
         const path = sourcePath(label, index);
-        if (!inTileBounds(item.tileX, item.tileY, mapSize)) {
+        if (item.offshore) {
+            const ok = isFiniteNumber(item.tileX) && isFiniteNumber(item.tileY)
+                && item.tileX >= -12 && item.tileX <= mapSize + 8
+                && item.tileY >= -12 && item.tileY <= mapSize + 8;
+            if (!ok) {
+                reporter.error(path, `offshore tile ${item.tileX},${item.tileY} is outside -12..${mapSize + 8}`);
+            }
+        } else if (!inTileBounds(item.tileX, item.tileY, mapSize)) {
             reporter.error(path, `tile ${item.tileX},${item.tileY} is outside 0..${mapSize - 1}`);
         }
         if (Object.prototype.hasOwnProperty.call(item, 'scale') && !isPositiveNumber(item.scale)) {

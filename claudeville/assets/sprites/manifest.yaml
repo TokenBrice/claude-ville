@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-11-30-neon-tankard"
+  assetVersion: "2026-12-01-runic-tide-island"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -3474,23 +3474,23 @@ props:
     provenance: { item: 'W8.5b', tool: create_map_object, objectId: 5bc38f00-7d60-4cd9-91ac-84383be697cf, finish: 'scripts/sprites/finish-isle-landmarks.mjs (plate strip, ashlar snap, mirrored to the upper-left key)', generatedAt: '2026-10-09' }
 
   # Runic Tide-Terrace (v0.69 E2) — modular N-provider weekly quota monument on
-  # the NW lagoon headland (replaces the 2-account Hourglass Belfry). Drawn by
-  # IsleLandmarks.js + terrain cache (`prop.quotaTerraceApron` ground apron,
-  # `prop.quotaPillar` carved stone gauge obelisk with night-only lantern-crown
-  # emissive sidecar, and `prop.quotaPillarStrip` stamped into each pillar's
-  # recessed 5-course runic gauge channel). Deterministically baked by
-  # scripts/sprites/bake-quota-terrace.mjs (--check verified).
+  # its own offshore Runic Tide-Island NE of the village. Drawn by
+  # IsleLandmarks.js (`prop.quotaTerraceApron` rocky tide-island + ashlar
+  # sundial terrace base, `prop.quotaPillar` carved stone gauge obelisk with
+  # night-only lantern-crown emissive sidecar, and `prop.quotaPillarStrip`
+  # stamped into each pillar's recessed 5-course runic gauge channel).
+  # Deterministically baked by scripts/sprites/bake-quota-terrace.mjs (--check verified).
   - id: prop.quotaTerraceApron
     tool: procedural
-    width: 144
-    height: 80
-    anchor: [72, 46]
+    width: 276
+    height: 164
+    anchor: [138, 46]
     materialClass: stone
     materialSidecar: true
     occluderSidecar: true
     surfaceCode: true
-    elevation: { base: 0, top: 4, unit: sprite-px }
-    provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', generations: 0, generatedAt: '2026-11-26' }
+    elevation: { base: 0, top: 58, unit: sprite-px }
+    provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', islandSource: 'scripts/sprites/sources/quota-terrace-island.png', pixellabJobId: '7dc6bd64-1dac-4f06-99ae-6f5632709ee2', generations: 1, generatedAt: '2026-12-01' }
 
   - id: prop.quotaPillar
     tool: procedural
@@ -4475,15 +4475,6 @@ props:
     height: 31
     anchor: [63, 30]
     provenance: { item: 'W8.5a', objectId: 25760806-0e33-463f-9a11-a8e97c2c84d2, generationSize: 400x96, generations: 1, post: 'trimmed; luminance -> the farShore tones (two of three present)', generatedAt: '2026-10-09' }
-    materialClass: stone
-
-  - id: prop.farHamlet
-    tool: create_map_object
-    prompt: "a small rocky islet in the sea with three tiny fishermen's cottages of pale grey stone with steep slate-blue roofs and little chimneys, a short wooden jetty on stilts reaching out from the rocks, two dark pine trees, grassy top, the islet cut off flat at the waterline, stepped cel shading lit from the upper left with cool blue lower-right shadow, transparent background, no boats, no people, no water, no foam, no ground plate, no cast shadow, no glow, no text"
-    width: 168
-    height: 90
-    anchor: [84, 88]
-    provenance: { item: 'W8.5a', objectId: 2498ea1d-6bcb-4c76-be1c-60e760fcf38a, generationSize: 200x140, generations: 1, post: 'a red speck on the path (read as a figure) painted out; haze 0.34; foam lip', generatedAt: '2026-10-09' }
     materialClass: stone
 
   - id: prop.beaconRock

@@ -27,7 +27,13 @@ import {
     quotaPillarStripCellCount,
     quotaPillarTooltip,
 } from '../../claudeville/src/presentation/character-mode/QuotaTerrace.js';
-import { IsleLandmarks, QUOTA_PILLAR_ID, QUOTA_PILLAR_STRIP_ID } from '../../claudeville/src/presentation/character-mode/IsleLandmarks.js';
+import {
+    IsleLandmarks,
+    QUOTA_PILLAR_ID,
+    QUOTA_PILLAR_STRIP_ID,
+    QUOTA_TERRACE_APRON_ID,
+    QUOTA_TERRACE_DECK_HEIGHT,
+} from '../../claudeville/src/presentation/character-mode/IsleLandmarks.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { STATUS_VISUALS } from '../../claudeville/src/config/theme.js';
 import { hoverPlateLines } from '../../claudeville/src/presentation/shared/WorldHoverPlate.js';
@@ -558,7 +564,51 @@ test('v0.69 E2: adding a 5th provider works end-to-end across readings, drain, s
     assert.equal(ledger.rows[4].leftPercent, 70);
     assert.equal(ledger.rows[4].selected, true);
 
-    // Center & slot sanity check.
-    assert.deepEqual(QUOTA_TERRACE_CENTER, { tileX: 1.0, tileY: 10.0 });
+    // Center & slot sanity check (offshore NE Runic Tide-Island).
+    assert.deepEqual(QUOTA_TERRACE_CENTER, { tileX: 19.0, tileY: -5.5 });
     assert.equal(QUOTA_TERRACE_SLOTS.length, 4);
+});
+
+test('v0.69 E2: Runic Tide-Island pillars carry summit supportH above apron occluder height for WebGPU Frontier depth32float', () => {
+    const apronOcc = PNG.sync.read(readFileSync(join(PROPS_DIR, 'prop.quotaTerraceApron.occluder.png')));
+    let maxApronH = 0;
+    for (let i = 0; i < apronOcc.data.length; i += 4) {
+        if (apronOcc.data[i + 3] > 0 && apronOcc.data[i] > maxApronH) maxApronH = apronOcc.data[i];
+    }
+    assert.equal(maxApronH, QUOTA_TERRACE_DECK_HEIGHT, 'baked apron occluder peak matches QUOTA_TERRACE_DECK_HEIGHT');
+
+    const pillarOcc = PNG.sync.read(readFileSync(join(PROPS_DIR, 'prop.quotaPillar.occluder.png')));
+    let minPillarH = Infinity;
+    for (let i = 0; i < pillarOcc.data.length; i += 4) {
+        if (pillarOcc.data[i + 3] > 0 && pillarOcc.data[i] < minPillarH) minPillarH = pillarOcc.data[i];
+    }
+    assert.ok(minPillarH >= 1, `every opaque pillar occluder texel has h >= 1 (got ${minPillarH})`);
+
+    const host = {
+        assets: {
+            getEntry: (id) => (id === QUOTA_TERRACE_APRON_ID ? { elevation: { base: 0, top: maxApronH } } : null),
+            getDims: (id) => (id === QUOTA_TERRACE_APRON_ID ? { w: 276, h: 164 } : { w: 32, h: 68 }),
+            getAnchor: (id) => (id === QUOTA_TERRACE_APRON_ID ? [138, 46] : [16, 60]),
+            get: () => null,
+            getCompanion: () => null,
+        },
+        motionScale: 1,
+        motionTimeMs: 0,
+        villageLampsLit: () => false,
+    };
+    const landmarks = new IsleLandmarks(host);
+    const sprites = landmarks.buildSprites();
+    const apron = sprites.find((s) => s.id === QUOTA_TERRACE_APRON_ID);
+    const pillars = sprites.filter((s) => s.id === QUOTA_PILLAR_ID);
+    assert.ok(apron, 'apron sprite present');
+    assert.equal(pillars.length, QUOTA_TERRACE_PROVIDERS.length);
+    assert.equal(apron.supportH, undefined, 'island base stands at sea level (supportH = 0)');
+    for (const pillar of pillars) {
+        assert.ok(apron.sortY < pillar.sortY, `apron sortY (${apron.sortY}) < ${pillar.provider} pillar sortY (${pillar.sortY})`);
+        assert.equal(pillar.supportH, maxApronH, `${pillar.provider} pillar inherits summit supportH (${maxApronH})`);
+        assert.ok(
+            pillar.supportH + minPillarH > maxApronH,
+            `${pillar.provider} lowest surface-depth height (${pillar.supportH + minPillarH}) strictly exceeds island deck (${maxApronH})`,
+        );
+    }
 });

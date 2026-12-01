@@ -539,14 +539,13 @@ export const SCENERY_CLEARINGS = [
     // livestock region draws over every tree); the wood closes in beyond.
     { name: 'farm-crofts', centerX: 4.2, centerY: 2.0, radius: 3.4, strength: 1.4 },
     { name: 'farm-paddock', centerX: 7.2, centerY: 3.0, radius: 2.6, strength: 1.4 },
-    // Runic Tide-Terrace clearing on the NW lagoon headland so no stray trunk
-    // grows over the stone apron or obscures any of the four quota pillars.
-    { name: 'quota-terrace', centerX: 1.0, centerY: 10.0, radius: 2.0, strength: 1.4 },
 ];
 
-// v0.69 E2 — Modular N-provider Runic Tide-Terrace (replaces the Hourglass Belfry).
-// Adding a 5th provider only requires appending to QUOTA_TERRACE_PROVIDERS and
-// QUOTA_TERRACE_SLOTS (plus a hue ramp in scripts/sprites/bake-quota-terrace.mjs).
+// v0.69 E2 — Modular N-provider Runic Tide-Terrace on its own offshore tide
+// island northeast of the village (replacing the distant `prop.farHamlet`
+// islet so the Archive headland stays open). Adding a 5th provider only
+// requires appending to QUOTA_TERRACE_PROVIDERS and QUOTA_TERRACE_SLOTS (plus
+// a hue ramp in scripts/sprites/bake-quota-terrace.mjs).
 export const QUOTA_TERRACE_PROVIDERS = Object.freeze([
     'claude',
     'codex',
@@ -554,24 +553,24 @@ export const QUOTA_TERRACE_PROVIDERS = Object.freeze([
     'antigravity',
 ]);
 
-// Center of the carved stone sundial apron on the NW lagoon headland
-// (worldX = -288, worldY = 176 — dry tiles x ∈ [0..1], y ∈ [9..10], clear of
-// the north farm plank bridge at x = 3 and the Archive at y = 15..18).
-export const QUOTA_TERRACE_CENTER = Object.freeze({ tileX: 1.0, tileY: 10.0 });
+// Center of the carved stone sundial apron crowning the Runic Tide-Island
+// offshore in the NE sea channel (worldX = 784, worldY = 216 — clear of the
+// island shore, harbor departure lanes, and the distant farShore silhouettes).
+export const QUOTA_TERRACE_CENTER = Object.freeze({ tileX: 19.0, tileY: -5.5 });
 
 // Four modular pillar sockets arranged in a gentle SE-facing crescent along
-// the terrace apron. Tile coordinates are exact 1/8-tile fractions so
-// tileToWorld() lands on exact integer offsets matching the baked plinth
-// sockets in prop.quotaTerraceApron.png:
-//   claude      -> dx = -44, dy =  +2  (world -332, 178)
-//   codex       -> dx = -16, dy = -12  (world -304, 164)
-//   glm         -> dx = +16, dy = -12  (world -272, 164)
-//   antigravity -> dx = +44, dy =  +2  (world -244, 178)
+// the terrace apron. Tile coordinates are exact 1/8-tile fractions relative to
+// QUOTA_TERRACE_CENTER so tileToWorld() lands on exact integer offsets matching
+// the baked plinth sockets in prop.quotaTerraceApron.png:
+//   claude      -> dx = -44, dy =  +2  (world 740, 218)
+//   codex       -> dx = -16, dy = -12  (world 768, 204)
+//   glm         -> dx = +16, dy = -12  (world 800, 204)
+//   antigravity -> dx = +44, dy =  +2  (world 828, 218)
 export const QUOTA_TERRACE_SLOTS = Object.freeze([
-    Object.freeze({ provider: 'claude', tileX: 0.375, tileY: 10.75, apronOffset: Object.freeze([-44, 2]) }),
-    Object.freeze({ provider: 'codex', tileX: 0.375, tileY: 9.875, apronOffset: Object.freeze([-16, -12]) }),
-    Object.freeze({ provider: 'glm', tileX: 0.875, tileY: 9.375, apronOffset: Object.freeze([16, -12]) }),
-    Object.freeze({ provider: 'antigravity', tileX: 1.75, tileY: 9.375, apronOffset: Object.freeze([44, 2]) }),
+    Object.freeze({ provider: 'claude', tileX: QUOTA_TERRACE_CENTER.tileX - 0.625, tileY: QUOTA_TERRACE_CENTER.tileY + 0.75, apronOffset: Object.freeze([-44, 2]) }),
+    Object.freeze({ provider: 'codex', tileX: QUOTA_TERRACE_CENTER.tileX - 0.625, tileY: QUOTA_TERRACE_CENTER.tileY - 0.125, apronOffset: Object.freeze([-16, -12]) }),
+    Object.freeze({ provider: 'glm', tileX: QUOTA_TERRACE_CENTER.tileX - 0.125, tileY: QUOTA_TERRACE_CENTER.tileY - 0.625, apronOffset: Object.freeze([16, -12]) }),
+    Object.freeze({ provider: 'antigravity', tileX: QUOTA_TERRACE_CENTER.tileX + 0.75, tileY: QUOTA_TERRACE_CENTER.tileY - 0.625, apronOffset: Object.freeze([44, 2]) }),
 ]);
 
 // Retired (2026-11-23): replaced by authored veg.standingStone.mossy and
@@ -743,15 +742,18 @@ export const DISTRICT_PROPS = [
     // windmill's sails step on wind gusts; the Runic Tide-Terrace's four
     // modular pillars read the 4-provider weekly account quotas), sorted with
     // the trees, and `walkBlock` keeps every body off the standing pillars.
-    // The terrace apron sits beneath the pillars on the `cache` layer
-    // (`walkBlock: false`) so the pillars own collision and cast real shadows
-    // across its flagstones and bronze sundial.
+    // The tide-island terrace base (`terraceBase: true`) renders through
+    // IsleLandmarks.js as a sorted sprite over the open sea strictly behind
+    // its four quota pillars, so waves never overpaint the rocky island and
+    // the pillars cast real shadows across its flagstones and bronze sundial.
     { tileX: 9.6, tileY: 0.9, id: 'prop.windmill', layer: 'sorted', district: 'north', walkBlock: true, landmark: true },
     {
         tileX: QUOTA_TERRACE_CENTER.tileX,
         tileY: QUOTA_TERRACE_CENTER.tileY,
         id: 'prop.quotaTerraceApron',
-        layer: 'cache',
+        layer: 'sorted',
+        terraceBase: true,
+        offshore: true,
         district: 'quota-terrace',
         walkBlock: false,
     },
@@ -761,6 +763,7 @@ export const DISTRICT_PROPS = [
         id: 'prop.quotaPillar',
         provider: slot.provider,
         layer: 'sorted',
+        offshore: true,
         district: 'quota-terrace',
         walkBlock: true,
         landmark: true,
@@ -912,7 +915,6 @@ export const OFFSHORE_SCENERY = Object.freeze([
     Object.freeze({ id: 'prop.farShore.b', tileX: 16.5, tileY: -7.5 }),
     Object.freeze({ key: 'west.farShore.b', id: 'prop.farShore.b', tileX: -9.5, tileY: 19.5 }),
     Object.freeze({ id: 'prop.farShore.a', tileX: 21.5, tileY: -9.5 }),
-    Object.freeze({ id: 'prop.farHamlet', tileX: 19.5, tileY: -6.0 }),
     Object.freeze({ key: 'west.seaStack.a', id: 'prop.seaStack.a', tileX: -3.5, tileY: 20.5 }),
     Object.freeze({ id: 'prop.seaStack.a', tileX: 35.0, tileY: 0.5 }),
     Object.freeze({ id: 'prop.seaStack.c', tileX: 37.5, tileY: 1.0 }),

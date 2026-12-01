@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Deterministic pixel-art baker for the v0.69 E2 Runic Tide-Terrace:
-//   1. prop.quotaTerraceApron (.png, .material.png, .occluder.png) — 144x80
-//      weathered isometric ashlar flagstone sundial terrace with 4 carved
-//      plinth sockets and inset weathered bronze sundial ring.
+//   1. prop.quotaTerraceApron (.png, .material.png, .occluder.png) — 276x164
+//      offshore Runic Tide-Island: weathered isometric ashlar flagstone sundial
+//      terrace with 4 carved plinth sockets and inset bronze sundial ring
+//      embedded onto the PixelLab coastal hill/island summit
+//      (scripts/sprites/sources/quota-terrace-island.png) with craggy layered
+//      cliffs, winding stone steps, and weathered wooden boat jetty.
 //   2. prop.quotaPillar (.png, .emissive.png, .material.png, .occluder.png) —
 //      32x68 isometric carved stone gauge pillar with stepped plinth, chamfered
 //      ashlar shaft, recessed 5-course rune channel, and lantern-crown finial.
@@ -39,6 +42,7 @@ import {
 import { encodeSurface, SURFACE_FACE } from './bake-surface-channel.mjs';
 
 const PROPS_DIR = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
+const ISLAND_SOURCE_PATH = join(repoRoot, 'scripts', 'sprites', 'sources', 'quota-terrace-island.png');
 
 const hex = (h) => [
     parseInt(h.slice(1, 3), 16),
@@ -52,6 +56,9 @@ const PLAZA = ART_RAMPS.plaza.map(hex);
 const PLAZA_COOL = ART_RAMPS.plazaCool.map(hex);
 const SLATE = ART_RAMPS.slate.map(hex);
 const FOLIAGE = ART_RAMPS.foliage.map(hex);
+const GRASS = ART_RAMPS.grass.map(hex);
+const CLIFF = ART_RAMPS.cliff.map(hex);
+const SHALLOW_WATER = ART_RAMPS.shallowWater.map(hex);
 const CLOTH_OCHRE = ART_RAMPS.clothOchre.map(hex);
 const TRIM_GOLD = ART_RAMPS.trimGold.map(hex);
 const EMISSIVE = ART_RAMPS.emissive.map(hex);
@@ -99,9 +106,9 @@ export const PROVIDER_PALETTES = Object.freeze({
 });
 
 export const APRON_SPEC = Object.freeze({
-    width: 144,
-    height: 80,
-    anchor: Object.freeze([72, 46]),
+    width: 276,
+    height: 164,
+    anchor: Object.freeze([138, 46]),
 });
 
 export const PILLAR_SPEC = Object.freeze({
@@ -156,21 +163,32 @@ function makeCanvas(width, height) {
     return { png, material, occluder, set, opaque, outline };
 }
 
-// ─── 1. prop.quotaTerraceApron (144x80, anchor [72, 46]) ───────────────────
+// ─── 1. prop.quotaTerraceApron (276x164, anchor [138, 46]) ──────────────────
+// The Runic Tide-Island: weathered ashlar flagstone sundial terrace embedded
+// onto the PixelLab rocky coastal hill/island summit (`quota-terrace-island.png`)
+// with craggy layered cliffs, winding stone stairs, boulders, and wooden jetty.
+
+let _cachedIslandSource = null;
+function loadIslandSource() {
+    if (!_cachedIslandSource) {
+        _cachedIslandSource = PNG.sync.read(readFileSync(ISLAND_SOURCE_PATH));
+    }
+    return _cachedIslandSource;
+}
 
 export function bakeApron() {
     const { width: W, height: H, anchor } = APRON_SPEC;
     const [cx, cy] = anchor;
     const art = makeCanvas(W, H);
 
-    // Chamfered 2:1 isometric terrace deck (top surface at elevation 4 px) with
-    // a stepped 2-riser SE front landing lip.
+    // Chamfered 2:1 isometric terrace deck with a stepped 2-riser SE front
+    // landing lip (exact same local geometry around (cx, cy) so all four
+    // QUOTA_TERRACE_SLOTS sockets keep identical integer pixel offsets).
     const inMainDeck = (dx, dy) => {
         const y = dy + 3;
         if (Math.abs(dx) > 65 || Math.abs(y) > 27) return false;
         const man = Math.abs(dx) / 68 + Math.abs(y) / 34;
         if (man > 1.21) return false;
-        // Gentle bevel on the two back shoulders to hug the crescent nicely.
         if (y < -15 && Math.abs(dx) > 46) return false;
         return true;
     };
@@ -180,6 +198,86 @@ export function bakeApron() {
         return Math.abs(dx) <= halfW;
     };
     const inDeck = (dx, dy) => inMainDeck(dx, dy) || inFrontStep(dx, dy);
+
+    // 1.0. Blit the PixelLab coastal hill/island (`272x168`) shifted (+10, -1)
+    // so the summit plateau centers the terrace deck at exact [138, 46].
+    const island = loadIslandSource();
+    const ox = 10;
+    const oy = -1;
+    const isGreen = (r, g, b) => g > r + 6 && g > b + 6;
+    const isWarmRock = (r, g, b) => r >= b && Math.max(r, g, b) >= 110;
+    const isInk = (r, g, b) => Math.max(r, g, b) < 20;
+
+    // Precompute per-column bottommost opaque pixel for elevation & shoreline foam.
+    const bottomY = new Int16Array(W).fill(-1);
+    for (let sy = 0; sy < island.height; sy++) {
+        const y = sy + oy;
+        if (y < 0 || y >= H) continue;
+        for (let sx = 0; sx < island.width; sx++) {
+            const x = sx + ox;
+            if (x < 0 || x >= W) continue;
+            if (island.data[(sy * island.width + sx) * 4 + 3] >= 128) {
+                if (y > bottomY[x]) bottomY[x] = y;
+            }
+        }
+    }
+
+    for (let sy = 0; sy < island.height; sy++) {
+        const y = sy + oy;
+        if (y < 0 || y >= H) continue;
+        for (let sx = 0; sx < island.width; sx++) {
+            const x = sx + ox;
+            if (x < 0 || x >= W) continue;
+            const si = (sy * island.width + sx) * 4;
+            if (island.data[si + 3] < 128) continue;
+            let r = island.data[si];
+            let g = island.data[si + 1];
+            let b = island.data[si + 2];
+
+            const dx = x - cx;
+            const dy = y - cy;
+            const onJetty = x >= 210 && y >= 132;
+            const green = isGreen(r, g, b);
+            const ink = isInk(r, g, b);
+            const distBottom = bottomY[x] >= 0 ? bottomY[x] - y : 20;
+
+            // Subtle natural grass tuft dither on exposed grass outside the deck
+            // so the hillside matches GroundBake turf texture and Medium Contract grain.
+            let rgb = [r, g, b];
+            if (green && !inDeck(dx, dy) && !ink) {
+                const tuft = hash2d(x * 3, y * 5) % 13;
+                if (tuft === 0) rgb = GRASS[0];
+                else if (tuft === 1) rgb = GRASS[1];
+                else if (tuft === 2 && (dx + dy < 40)) rgb = GRASS[4];
+            } else if (!green && !ink && !onJetty && distBottom === 1 && y >= 106) {
+                // Crisp broken 1px seafoam lap tucked right above the bottom ink edge.
+                if ((hash2d(x >> 1, 71) % 3) === 0) rgb = SHALLOW_WATER[2];
+            } else if (!green && !ink && !onJetty && r === 0x5b && g === 0x5d && b === 0x63) {
+                // Subtle limestone chiseled fleck on broad flat cliff slabs.
+                const fleck = hash2d(x * 5, y * 3) % 11;
+                if (fleck === 0) rgb = CLIFF[0];
+                else if (fleck === 1) rgb = CLIFF[4];
+            }
+
+            let kind = 'stone';
+            let face;
+            let elev;
+            if (onJetty) {
+                kind = 'timber';
+                face = y <= 145 ? SURFACE_FACE.up : SURFACE_FACE.right;
+                elev = Math.max(2, Math.min(18, 160 - y));
+            } else if (green) {
+                kind = 'foliage';
+                face = SURFACE_FACE.up;
+                elev = y <= 84 ? 54 : Math.max(12, Math.round(54 - (y - 84) * 0.65));
+            } else {
+                const warmLit = isWarmRock(r, g, b);
+                face = y <= 84 ? SURFACE_FACE.up : (warmLit || dx < -10 ? SURFACE_FACE.left : SURFACE_FACE.right);
+                elev = Math.max(2, Math.min(54, Math.round(2 + (distBottom / Math.max(1, bottomY[x] - 46)) * 52)));
+            }
+            art.set(x, y, rgb, kind, face, elev);
+        }
+    }
 
     const sockets = QUOTA_TERRACE_SLOTS.map((slot) => ({
         provider: slot.provider,
@@ -191,20 +289,26 @@ export function bakeApron() {
     const dialX = cx;
     const dialY = cy + 7;
 
-    // 1a. Draw the 4px cut-stone riser rim beneath the terrace deck.
+    // 1a. Ground the terrace into the grassy summit with a crisp 1px dark turf
+    // contact border & 4px cut-stone ashlar riser rim beneath the terrace deck.
     for (let y = 1; y < H - 1; y++) {
         for (let x = 1; x < W - 1; x++) {
             const dx = x - cx;
             const dy = y - cy;
             if (inDeck(dx, dy)) continue;
             let drop = 0;
-            for (let d = 1; d <= 5; d++) {
+            for (let d = 1; d <= 6; d++) {
                 if (inDeck(dx, dy - d)) {
                     drop = d;
                     break;
                 }
             }
             if (!drop) continue;
+            if (drop === 6) {
+                // 1px dark turf-seam shadow grounding the terrace rim into the hill.
+                art.set(x, y, GRASS[0], 'foliage', SURFACE_FACE.up, 54);
+                continue;
+            }
             const east = dx >= 0;
             const joint = ((x + (drop > 2 ? 4 : 0)) % 9) === 0;
             const course = drop === 3;
@@ -214,8 +318,8 @@ export function bakeApron() {
             else if (drop === 1) color = east ? ASHLAR[4] : ASHLAR[6];
             else color = east ? ASHLAR[3] : ASHLAR[5];
             // Sparse mossy flecks nestled along the base where stone meets turf.
-            if (drop >= 4 && (hash2d(x, y) & 15) === 0) color = FOLIAGE[1];
-            art.set(x, y, color, 'stone', east ? SURFACE_FACE.right : SURFACE_FACE.left, Math.max(1, 5 - drop));
+            if (drop >= 4 && (hash2d(x, y) & 15) === 0) color = GRASS[1];
+            art.set(x, y, color, 'stone', east ? SURFACE_FACE.right : SURFACE_FACE.left, Math.max(54, 59 - drop));
         }
     }
 
@@ -329,12 +433,29 @@ export function bakeApron() {
                 }
             }
 
-            art.set(x, y, color, kind, SURFACE_FACE.up, onStep ? 2 : 4);
+            art.set(x, y, color, kind, SURFACE_FACE.up, onStep ? 56 : 58);
         }
     }
 
-    // 1e. Crisp 1px warm-ink outer silhouette where the terrace meets turf.
-    art.outline((x) => (x < cx ? SURFACE_FACE.left : SURFACE_FACE.right), () => 1);
+    // 1e. Close any un-inked silhouette pixels with 1px warm-ink without doubling
+    // the PixelLab island's existing 1px #060402 outline.
+    const nonInkOpaque = (x, y) => {
+        if (!art.opaque(x, y)) return false;
+        const i = (y * W + x) * 4;
+        return 0.299 * art.png.data[i] + 0.587 * art.png.data[i + 1] + 0.114 * art.png.data[i + 2] >= 8;
+    };
+    const ring = [];
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            if (art.opaque(x, y)) continue;
+            if (nonInkOpaque(x - 1, y) || nonInkOpaque(x + 1, y) || nonInkOpaque(x, y - 1) || nonInkOpaque(x, y + 1)) {
+                ring.push([x, y]);
+            }
+        }
+    }
+    for (const [x, y] of ring) {
+        art.set(x, y, INK, 'stone', x < cx ? SURFACE_FACE.left : SURFACE_FACE.right, 1);
+    }
     return art;
 }
 

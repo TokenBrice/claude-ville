@@ -55,21 +55,22 @@ function world({ motionScale = 1 } = {}) {
     return { host, landmarks, sprites, pillars, keys };
 }
 
-test('Runic Tide-Terrace stands on the NW headland clear of the north farm plank bridge and Archive', () => {
+test('Runic Tide-Terrace stands on its offshore tide-island NE of the village, clear of the Archive and north farm', () => {
     const landmarks = DISTRICT_PROPS.filter((prop) => prop.landmark);
     assert.equal(landmarks.filter((p) => p.id === 'prop.windmill').length, 1);
     const pillarProps = landmarks.filter((p) => p.id === QUOTA_PILLAR_ID);
     assert.deepEqual(pillarProps.map((p) => p.provider), [...QUOTA_TERRACE_PROVIDERS]);
     const apron = DISTRICT_PROPS.find((p) => p.id === QUOTA_TERRACE_APRON_ID);
     assert.ok(apron, 'terrace apron registered in DISTRICT_PROPS');
-    assert.equal(apron.layer, 'cache');
+    assert.equal(apron.layer, 'sorted');
+    assert.equal(apron.terraceBase, true);
     assert.equal(apron.walkBlock, false);
 
     for (const prop of pillarProps) {
         assert.equal(prop.layer, 'sorted');
         assert.equal(prop.walkBlock, true);
-        assert.ok(prop.tileX <= 2.0, `${prop.provider} pillar stands well west of north farm bridge (x=3)`);
-        assert.ok(prop.tileY >= 9.0 && prop.tileY <= 11.0, `${prop.provider} pillar stands on NW headland north of Archive`);
+        assert.ok(prop.tileX >= 17.5 && prop.tileX <= 20.5, `${prop.provider} pillar stands on the NE offshore tide-island`);
+        assert.ok(prop.tileY < -3.0, `${prop.provider} pillar stands offshore past the north shore`);
     }
     // The farm (with the laundry line) remains intact on the north shore.
     const farm = DISTRICT_PROPS.filter((prop) => prop.district === 'farm');

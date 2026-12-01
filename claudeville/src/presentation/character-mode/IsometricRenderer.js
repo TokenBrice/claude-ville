@@ -1316,7 +1316,7 @@ export class IsometricRenderer {
             ...this.districtPropSprites,
         ];
         for (const sprite of this._staticPropSprites) {
-            if (!sprite.terraceFrame) {
+            if (!sprite.terraceFrame && !Number.isFinite(sprite.supportH)) {
                 sprite.supportH = supportHeight(sprite.tileX, sprite.tileY, this.surfaceRegistry);
                 sprite.y -= sprite.supportH;
             }
@@ -12439,7 +12439,7 @@ export class IsometricRenderer {
         sprites.push(...this._buildVillageWallTerminalSprites());
         sprites.push(...this._buildWatchtowerBeaconBuoySprites());
         sprites.push(...DISTRICT_PROPS
-            .filter((prop) => prop.layer === 'sorted' && !prop.landmark)
+            .filter((prop) => prop.layer === 'sorted' && !prop.landmark && !prop.terraceBase)
             .filter((prop) => prop.walkBlock === true || !this.scenery.isBlockedForTallScenery(prop.tileX, prop.tileY, this.sceneryClearTiles, this.bridgeTiles))
             .map((prop) => {
                 const entry = this.assets?.getEntry?.(prop.id);

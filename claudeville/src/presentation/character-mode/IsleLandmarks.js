@@ -13,9 +13,10 @@
 //   300 ms (~3.3 fps in steady breeze) only while wind crosses the mill; calm
 //   air holds the frame they stopped on, and reduced motion (`motionScale <= 0`)
 //   holds frame 0.
-// - The Runic Tide-Terrace (v0.69 E2, replacing the 2-account Hourglass Belfry
-//   on the NW lagoon headland) sets a baked weathered ashlar sundial apron
-//   (`prop.quotaTerraceApron`, `layer: 'cache'`, `walkBlock: false`) beneath
+// - The Runic Tide-Terrace (v0.69 E2, standing on its own offshore tide-island
+//   northeast of the village) sets a rocky tide-island & weathered ashlar
+//   sundial terrace base (`prop.quotaTerraceApron`, `layer: 'sorted'`,
+//   `terraceBase: true`, `walkBlock: false`) beneath
 //   one modular `prop.quotaPillar` per provider in `QUOTA_TERRACE_PROVIDERS`
 //   (Claude, Codex, GLM, Antigravity). Each pillar stamps its own cell from
 //   `prop.quotaPillarStrip` into its recessed 5-course runic gauge channel via
@@ -58,6 +59,11 @@ export const WINDMILL_SAIL_HUB = Object.freeze([50, 86]); // windmill base-local
 export const QUOTA_PILLAR_ID = 'prop.quotaPillar';
 export const QUOTA_PILLAR_STRIP_ID = 'prop.quotaPillarStrip';
 export const QUOTA_TERRACE_APRON_ID = 'prop.quotaTerraceApron';
+// Summit deck elevation (sprite px above sea level) baked into
+// `prop.quotaTerraceApron.occluder.png` and `manifest.yaml` (`elevation.top`).
+// Standing pillars inherit this as `supportH` so WebGPU Frontier `depth32float`
+// and `ShadeField` place them on top of the rocky island rather than at h = 0.
+export const QUOTA_TERRACE_DECK_HEIGHT = 58;
 export {
     QUOTA_PILLAR_STATES,
     QUOTA_PILLAR_STREAM_PHASES,
@@ -77,6 +83,7 @@ const SAIL_BREEZE_STEP_MS = 300; // ~3.3 fps in steady breeze (2–4 fps, relaxe
 const SAIL_CALM = 0.15; // knot wind below this is still air (pennants rest too)
 
 const LANDMARK_PROPS = Object.freeze(DISTRICT_PROPS.filter((prop) => prop.landmark));
+const TERRACE_BASE_PROP = DISTRICT_PROPS.find((prop) => prop.terraceBase) || null;
 
 // W1-D 1.10 — night pools on the village lamp clock (`lamps` fixtures).
 // Windmill casts from its doorway; the Runic Tide-Terrace casts a wide warm
@@ -243,6 +250,8 @@ export class QuotaPillarSprite extends StaticPropSprite {
         });
         this.host = host;
         this.provider = prop.provider;
+        const apronTop = host?.assets?.getEntry?.(QUOTA_TERRACE_APRON_ID)?.elevation?.top;
+        this.supportH = Number.isFinite(apronTop) ? apronTop : QUOTA_TERRACE_DECK_HEIGHT;
         this.emitterGate = () => (lampsLit(host) ? 1 : 0);
         this._shownGlow = '';
         this._shownStripGlow = '';
@@ -449,10 +458,110 @@ function plainSprite(host, prop) {
     });
 }
 
+// Offshore Runic Tide-Island base (`prop.quotaTerraceApron`): renders as a
+// sorted sprite strictly behind the four quota pillars (so open-sea waves and
+// sun paths never overpaint the rocky island) with full material/occluder
+// channels and in-place PropWinter invalidation (zero GPU textureKey churn).
+export class QuotaTerraceApronSprite extends StaticPropSprite {
+    constructor(host, prop) {
+        const center = tileToWorld(prop.tileX, prop.tileY);
+        super({
+            tileX: prop.tileX,
+            tileY: prop.tileY,
+            id: prop.id,
+            sortY: Math.round(center.y) - 16,
+            bounds: boundsFor(host.assets, prop.id),
+            splitForOcclusion: false,
+            materialClass: 'stone',
+            drawFn: (ctx, x, y) => this._paint(ctx, x, y),
+            channels: {
+                material: (ctx, x, y) => host.sprites?.drawCompanion?.(ctx, prop.id, 'material', x, y),
+                occluder: (ctx, x, y) => host.sprites?.drawCompanion?.(ctx, prop.id, 'occluder', x, y),
+            },
+        });
+        this.host = host;
+        this._shownSnow = '';
+        this._shownMaterial = '';
+        this._shownOccluder = '';
+    }
+
+    draw(ctx) {
+        const cached = this._getCachedCanvas();
+        if (!cached) {
+            this._paint(ctx, this.x, this.y);
+            return;
+        }
+        ctx.save();
+        SpriteRenderer.disableSmoothing(ctx);
+        ctx.drawImage(cached.canvas, cached.x, cached.y);
+        ctx.restore();
+    }
+
+    _repaintChannelCanvas(canvas, paintFn) {
+        if (!canvas || typeof paintFn !== 'function') return;
+        const ctx = canvas.getContext?.('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        const originX = -(this.x + this.bounds.left - 8);
+        const originY = -(this.y + this.bounds.top - 8);
+        ctx.save?.();
+        ctx.setTransform?.(1, 0, 0, 1, 0, 0);
+        ctx.clearRect?.(0, 0, canvas.width, canvas.height);
+        SpriteRenderer.disableSmoothing(ctx);
+        ctx.translate?.(originX, originY);
+        paintFn(ctx, this.x, this.y);
+        ctx.restore?.();
+    }
+
+    _getCachedCanvas(zoom) {
+        if (!this.host.assets?.get?.(this.id)) return null;
+        const snowKey = this.host.propWinter?.key || '0';
+        const matKey = companionKey(this.host, this.id, 'material');
+        const occKey = companionKey(this.host, this.id, 'occluder');
+        if (!this._cacheCanvas) {
+            this._shownSnow = snowKey;
+            this._shownMaterial = matKey;
+            this._shownOccluder = occKey;
+            return super._getCachedCanvas(zoom);
+        }
+        const colorDirty = snowKey !== this._shownSnow;
+        const materialDirty = matKey !== this._shownMaterial;
+        const occluderDirty = occKey !== this._shownOccluder;
+        if (!colorDirty && !materialDirty && !occluderDirty) return this._cacheCanvas;
+        this._shownSnow = snowKey;
+        this._shownMaterial = matKey;
+        this._shownOccluder = occKey;
+        if (colorDirty) {
+            this._repaintChannelCanvas(this._cacheCanvas.canvas, (ctx, x, y) => this._paint(ctx, x, y));
+            this._alphaMask = null;
+        }
+        if (materialDirty && this._cacheCanvas.material) {
+            this._repaintChannelCanvas(
+                this._cacheCanvas.material,
+                (ctx, x, y) => this.host.sprites?.drawCompanion?.(ctx, this.id, 'material', x, y),
+            );
+        }
+        if (occluderDirty && this._cacheCanvas.occluder) {
+            this._repaintChannelCanvas(
+                this._cacheCanvas.occluder,
+                (ctx, x, y) => this.host.sprites?.drawCompanion?.(ctx, this.id, 'occluder', x, y),
+            );
+        }
+        this._gpuCacheRevision++;
+        return this._cacheCanvas;
+    }
+
+    _paint(ctx, x, y) {
+        const host = this.host;
+        const winter = host.propWinter?.image?.(this.id) || null;
+        host.sprites?.drawSprite(ctx, this.id, x, y, winter ? { image: winter } : undefined);
+    }
+}
+
 export class IsleLandmarks {
     constructor(host) {
         this.host = host;
         this._terrace = {
+            apron: null,
             pillars: [],
             pillarsByProvider: new Map(),
             usage: null,
@@ -463,11 +572,17 @@ export class IsleLandmarks {
         };
     }
 
-    /** One sorted sprite per landmark placement; built with the district props. */
+    /** One sorted sprite per landmark placement (plus the offshore tide-island base). */
     buildSprites() {
         const out = [];
+        this._terrace.apron = null;
         this._terrace.pillars = [];
         this._terrace.pillarsByProvider.clear();
+        if (TERRACE_BASE_PROP) {
+            const apron = new QuotaTerraceApronSprite(this.host, TERRACE_BASE_PROP);
+            this._terrace.apron = apron;
+            out.push(apron);
+        }
         for (const prop of LANDMARK_PROPS) {
             if (prop.id === 'prop.windmill') {
                 out.push(new WindmillSprite(this.host, prop));
@@ -583,8 +698,8 @@ export class IsleLandmarks {
     quotaTerraceWorldBounds() {
         const assets = this.host?.assets;
         const center = tileToWorld(QUOTA_TERRACE_CENTER.tileX, QUOTA_TERRACE_CENTER.tileY);
-        const apronDims = assets?.getDims?.(QUOTA_TERRACE_APRON_ID) || { w: 144, h: 80 };
-        const [apronAx, apronAy] = assets?.getAnchor?.(QUOTA_TERRACE_APRON_ID) || [72, 46];
+        const apronDims = assets?.getDims?.(QUOTA_TERRACE_APRON_ID) || { w: 276, h: 164 };
+        const [apronAx, apronAy] = assets?.getAnchor?.(QUOTA_TERRACE_APRON_ID) || [138, 46];
         let left = Math.round(center.x) - apronAx;
         let top = Math.round(center.y) - apronAy;
         let right = left + apronDims.w;
