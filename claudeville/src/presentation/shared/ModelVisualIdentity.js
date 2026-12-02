@@ -212,6 +212,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
 
     if (!row) {
         const paletteKey = providerPaletteKey({ model, provider });
+        const isClaudeFallback = paletteKey === 'claude';
         return {
             family: null,
             modelClass: 'standard',
@@ -220,6 +221,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             shortLabel: String(model || ''),
             effortTier,
             ...DEFAULT_EFFORT_RENDERING,
+            ...(isClaudeFallback ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
             spriteId: PROVIDER_BASE_SPRITES[paletteKey] || null,
@@ -253,14 +255,17 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             ? DEEPSEEK_FLASH_SPRITE_BY_EFFORT[normalizeCodexEffortTier(effortTier)]
             : null;
         // Neon expresses effort natively through its prism-arc/lumen-core
-        // emissive charge and floating crystal prism pip rather than stamping
-        // the generic tall head crown over its authored diadem or hood.
+        // emissive charge and floating crystal prism pip, and Claude wizard
+        // models (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex
+        // effort through a behind-head arcane halo rather than stamping the
+        // generic tall head crown over their hoods, hats, or sovereign crown.
         const isNeon = row.modelClass === 'neon';
+        const isClaudeWizard = row.paletteKey === 'claude' && row.modelClass !== 'haiku';
         return {
             ...baseIdentity,
             effortTier,
             ...DEFAULT_EFFORT_RENDERING,
-            ...(isNeon ? { allowRuntimeEffortAccessory: false } : null),
+            ...(isNeon || isClaudeWizard ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
             spriteId: ladderSprite || agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),

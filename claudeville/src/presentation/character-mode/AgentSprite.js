@@ -90,6 +90,13 @@ import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
 import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
+    CLAUDE_HALO_ID_PREFIX,
+    claudeEffortHaloStamp,
+    claudeHaloHeadCenterY,
+    claudeHaloHoverLift,
+    isClaudeWizardIdentity,
+} from './ClaudeEffortHalo.js';
+import {
     ARTIFACT_MIN_ZOOM,
     ARTIFACT_SIZE,
     artifactSetDownRect,
@@ -132,6 +139,8 @@ const SEAT_STONE_MATERIAL = materialClassId('stone');
 const LANTERN_MATERIAL = materialClassId('fire');
 // Neon's floating effort prism shades as glass-rune alongside its body.
 const NEON_PRISM_MATERIAL = materialClassId('glass-rune');
+// Claude wizards' behind-head arcane effort halo shares glass-rune shading.
+const CLAUDE_HALO_MATERIAL = materialClassId('glass-rune');
 
 // Plan 2.1 (C3): villagers draw at exactly one world texel per authored pixel,
 // the same density as buildings, trees and tiles. Hit bounds come from the
@@ -1720,6 +1729,8 @@ export class AgentSprite {
         this._groundMarks = null;
         this._neonPrismMark = null;
         this._neonPrismGpuRecord = null;
+        this._claudeHaloMark = null;
+        this._claudeHaloGpuRecord = null;
         this._lowZoomImpostor = false;
         this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
@@ -5069,6 +5080,7 @@ export class AgentSprite {
             && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
         this._lowZoomImpostor = false;
         this._neonPrismMark = null;
+        this._claudeHaloMark = null;
         if (budgetMode && !this.gpuWorldEnabled) {
             this._setBodyBox(
                 this._placeX,
@@ -5433,8 +5445,11 @@ export class AgentSprite {
         this._poseCell.dx = dx;
         this._poseCell.dy = dy;
         this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
+        this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize);
         const bodyTopY = dy + bounds.minY;
-        const contentTopY = this._neonPrismMark ? Math.min(bodyTopY, this._neonPrismMark.baseY) : bodyTopY;
+        const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
+        const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
+        const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY);
         this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
         // Plan 2.3 — one contact shadow, plus a ring only when it means
         // something. Painted before the body so the body covers the back arc.
@@ -5497,6 +5512,9 @@ export class AgentSprite {
             // 7.1 — a stone seat's top face under the sitter, before the body.
             if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
             if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
+            if (this._claudeHaloMark) {
+                ctx.drawImage(this._claudeHaloMark.stamp, this._claudeHaloMark.x, this._claudeHaloMark.y);
+            }
             // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
             // tagged half-alpha rim to match the GPU daytime opaque floor.
             const layer = this._layerFrame;
@@ -6145,6 +6163,70 @@ export class AgentSprite {
         return record;
     }
 
+    // Claude wizards' apex effort cue (xhigh/max/ultra): a crisp pixel-art
+    // arcane halo framed behind the head and shoulders, riding layer 1
+    // (`weaponBack` slot, painted before `body`) on both Canvas 2D and GPU
+    // backends so hoods, pointed hats, and Fable's star-crown stay crisp.
+    _layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize) {
+        if (
+            !isClaudeWizardIdentity(identity)
+            || departedTableau(this)
+            || this.isArrivalPending?.()
+            || !bounds
+            || !Number.isFinite(dx)
+            || !Number.isFinite(dy)
+        ) {
+            this._claudeHaloMark = null;
+            return;
+        }
+        const stamp = claudeEffortHaloStamp(identity.effortTier, identity.modelClass);
+        if (!stamp) {
+            this._claudeHaloMark = null;
+            return;
+        }
+        const centerX = Math.round(dx + cellSize / 2);
+        const headY = claudeHaloHeadCenterY(spriteId || identity.spriteId, bounds, cellSize);
+        const baseY = Math.round(dy + headY) - (stamp.height >> 1);
+        const hover = claudeHaloHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
+        const mark = this._claudeHaloMarkState || (this._claudeHaloMarkState = {
+            kind: 'claude-halo', stamp: null, x: 0, y: 0, baseY: 0,
+        });
+        mark.stamp = stamp;
+        mark.x = centerX - (stamp.width >> 1);
+        mark.y = baseY + hover;
+        mark.baseY = baseY;
+        this._claudeHaloMark = mark;
+    }
+
+    _claudeHaloRecord() {
+        const mark = this._claudeHaloMark;
+        const body = this._gpuFrameRecord;
+        if (!mark?.stamp || !body) return null;
+        const stamp = mark.stamp;
+        const record = this._claudeHaloGpuRecord || (this._claudeHaloGpuRecord = {
+            sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            writesDepth: false, material: CLAUDE_HALO_MATERIAL, materialSource: null, occluderSource: null,
+            sourceKind: 'individual',
+        });
+        record.id = `${CLAUDE_HALO_ID_PREFIX}${this.agent?.id}`;
+        record.stableKey = record.id;
+        record.textureKey = stamp.__cvHaloKey;
+        record.sidecarKey = `${stamp.__cvHaloKey}:channels`;
+        record.emissiveSource = stamp.__cvEmissive || null;
+        record.textureRevision = record.textureKey;
+        record.sidecarRevision = record.textureKey;
+        record.source = stamp;
+        record.sourceWidth = stamp.width;
+        record.sourceHeight = stamp.height;
+        record.sw = record.width = stamp.width;
+        record.sh = record.height = stamp.height;
+        record.x = mark.x;
+        record.y = mark.y;
+        record.alpha = body.alpha;
+        record.shadeExempt = body.shadeExempt;
+        return record;
+    }
+
     // Spec 04 §2.2 — carried artifact (6×6 code-drawn pixel stamp): held
     // centred on the trailing hand while walking, set down beside the feet
     // while standing, out past the body's own ground ring.
@@ -6659,7 +6741,7 @@ export class AgentSprite {
         const stones = this._seatStoneStamps();
         return agentLayerRecords({ body,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
-            weaponBack: weapon('back'), frost: this._frostTintRecord(), snow: this._snowCapRecord(),
+            weaponBack: weapon('back') || this._claudeHaloRecord(), frost: this._frostTintRecord(), snow: this._snowCapRecord(),
             hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
             weaponFront: weapon('front'), artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones && this._seatStoneRecord(stones.front, 'front'),
