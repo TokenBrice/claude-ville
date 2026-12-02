@@ -97,3 +97,15 @@ test('residency cannot extend a failed provider observation or an expired hook a
     residency.merge([session('hook', 'tool_pending', { signalSource: 'hook', signalObservedAt: T, waitReason: 'approval' })], T);
     assert.equal(residency.merge([], T + 30 * 60_000).length, 0);
 });
+
+test('residency excludes push-only synthetic zai-hbt-* and deepseek-hbt-* while retaining disk deepseek-dsth_*', () => {
+    const residency = new SessionResidency({ ttlMs: 60_000 });
+    residency.merge([
+        session('zai-hbt-th-1', 'tool_pending', { pendingTool: 'Bash', pendingSince: T }),
+        session('deepseek-hbt-th-1', 'tool_pending', { pendingTool: 'Bash', pendingSince: T }),
+        session('deepseek-dsth_mvt0aaaa_0000000a', 'tool_pending', { pendingTool: 'Bash', pendingSince: T }),
+    ], T);
+    assert.equal(residency.size, 1);
+    const retained = residency.merge([], T + 1000);
+    assert.equal(ids(retained), 'deepseek-dsth_mvt0aaaa_0000000a');
+});

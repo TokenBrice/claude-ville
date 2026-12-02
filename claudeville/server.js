@@ -38,7 +38,11 @@ const { normalizePortraitMood } = require('./src/config/portraitMood.cjs');
 const { SessionResidency } = require('./services/sessionResidency');
 const { detectCollisions } = require('./services/workingSet');
 const { hookOverlay } = require('./adapters/hooks');
-const { hobotnicaPush } = require('./adapters/hobotnicaPush');
+const {
+  hobotnicaPush,
+  isSyntheticPushProvider,
+  resolveSyntheticModel,
+} = require('./adapters/hobotnicaPush');
 
 // Claude adapter (teams/tasks are Claude-only)
 const claudeAdapter = adapters.find(a => a.provider === 'claude');
@@ -1038,7 +1042,7 @@ function normalizePortraitProviderKey(value) {
   if (lower.includes('antigravity') || lower === 'agy') return 'antigravity';
   if (lower.includes('zai') || lower.includes('zhipu') || lower === 'glm') return 'zai';
   if (lower.includes('gemini')) return 'gemini';
-  if (lower.includes('deepseek')) return 'deepseek';
+  if (lower.includes('deepseek') || lower === 'dsh') return 'deepseek';
   if (lower.includes('kimi')) return 'kimi';
   if (lower.includes('grok')) return 'grok';
   if (lower.includes('opencode')) return 'opencode';
@@ -1132,7 +1136,7 @@ function findMatchedHobotnicaPushEntry({
     for (const instance of instances.values()) {
       for (const entry of instance.entries.values()) {
         const expectedDisk = hobotnicaPush._expectedDiskCanonicalId(entry);
-        const syntheticGlm = entry.provider === 'zai' ? hobotnicaPush._syntheticGlmCanonicalId(entry) : null;
+        const syntheticId = hobotnicaPush._syntheticCanonicalId(entry);
         const matchesPair = Boolean(
           threadId
           && subagentId
@@ -1157,13 +1161,14 @@ function findMatchedHobotnicaPushEntry({
             entry.key === id
             || entry.agentThreadId === id
             || (expectedDisk && expectedDisk === id)
-            || (syntheticGlm && syntheticGlm === id)
+            || (syntheticId && syntheticId === id)
             || (entry.nativeSessionId && entry.nativeSessionId.toLowerCase() === id.toLowerCase() && (!normProvider || entry.provider === normProvider))
           ),
         ));
         if (matchesPair || matchesSub || matchesThread || matchesNative || matchesDirect) {
+          const directSynthetic = Boolean(syntheticId && (sessionId === syntheticId || agentId === syntheticId));
           return {
-            canonicalId: expectedDisk || syntheticGlm || null,
+            canonicalId: (directSynthetic ? syntheticId : (expectedDisk || syntheticId)) || null,
             entry,
           };
         }
@@ -1335,9 +1340,14 @@ function handleGetPortrait(req, res, parsedUrl) {
       || null;
 
     const teamInfo = liveSession?.agentId ? findTeamMemberInfoForPortrait(liveSession.agentId) : null;
+    const pushModel = pushMatch?.entry
+      ? (isSyntheticPushProvider(pushMatch.entry.provider)
+        ? resolveSyntheticModel(pushMatch.entry.provider, pushMatch.entry.model)
+        : pushMatch.entry.model)
+      : null;
     const liveModel = (teamInfo?.model && teamInfo.model !== 'unknown')
       ? teamInfo.model
-      : ((liveSession?.model && liveSession.model !== 'unknown') ? liveSession.model : (pushMatch?.entry?.model || null));
+      : ((liveSession?.model && liveSession.model !== 'unknown') ? liveSession.model : (pushModel || null));
     const model = liveModel || queryModel;
     const provider = liveSession?.provider || pushMatch?.entry?.provider || queryProvider;
     const effort = liveSession?.reasoningEffort || liveSession?.effort || queryEffort;

@@ -1654,3 +1654,542 @@ test('hobotnicaPush clamps future-skewed lastTurnActivityAtMs to MAX_FUTURE_SKEW
     `expected future-skewed lastTurnActivityAtMs to be clamped near now, got ${glm.lastActivity}`,
   );
 });
+
+test('normalizeProvider maps DeepSeek drivers/hints with word boundaries and preserves GLM precedence', () => {
+  // Positive: first-party DeepSeek / DSH drivers and acpregistry_deepseek* hints
+  assert.equal(normalizeProvider({ provider: 'deepseek' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'deepseek' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'DeepSeek' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'dsh' }), 'deepseek');
+  assert.equal(normalizeProvider({ provider: 'dsh' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acpregistry_deepseek' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acpregistry_deepseek_v4' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'custom-deepseek-runner' }), 'deepseek');
+
+  // Positive: ACP drivers with word-bounded deepseek hints in model or instanceId
+  assert.equal(normalizeProvider({ providerDriver: 'acpRegistry', model: 'deepseek-flash' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acp-registry', model: 'deepseek-v4-pro' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acp_registry', model: 'deepseek-reasoner' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acpRegistry', providerInstanceId: 'deepseek_work', model: 'default' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acp', providerInstanceId: 'acpregistry_deepseek', model: 'default' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerDriver: 'acp_registry', model: 'deepseek/deepseek-flash' }), 'deepseek');
+
+  // Positive: empty driver with word-bounded deepseek hint
+  assert.equal(normalizeProvider({ model: 'deepseek-flash' }), 'deepseek');
+  assert.equal(normalizeProvider({ providerInstanceId: 'deepseek_work' }), 'deepseek');
+
+  // Negative: non-token substrings must stay rejected
+  assert.equal(normalizeProvider({ providerDriver: 'notdeepseek' }), null);
+  assert.equal(normalizeProvider({ providerDriver: 'notdeepseek-flash' }), null);
+  assert.equal(normalizeProvider({ providerDriver: 'acpRegistry', model: 'notdeepseek-flash' }), null);
+  assert.equal(normalizeProvider({ providerDriver: 'acp_registry', providerInstanceId: 'notdeepseek', model: 'default' }), null);
+  assert.equal(normalizeProvider({ providerDriver: 'acp', model: 'deepseek123', providerInstanceId: 'mydeepseek' }), null);
+  assert.equal(normalizeProvider({ model: 'notdeepseek-flash' }), null);
+  assert.equal(normalizeProvider({ providerInstanceId: 'notdeepseek' }), null);
+
+  // GLM precedence preserved over DeepSeek hints on ACP and empty driver
+  assert.equal(normalizeProvider({ providerDriver: 'acpRegistry', model: 'glm-5.4', providerInstanceId: 'deepseek_work' }), 'zai');
+  assert.equal(normalizeProvider({ providerDriver: 'acp_registry', model: 'deepseek-flash', providerInstanceId: 'glm-agent' }), 'zai');
+  assert.equal(normalizeProvider({ model: 'glm-5.4', providerInstanceId: 'deepseek_work' }), 'zai');
+});
+
+test('diskless DeepSeek synthesizes root + delegates with model sprite resolution, non-collision with disk ds_*/dsth_*, resolveCanonicalId, and getDetail', () => {
+  const now = Date.now();
+  hobotnicaPush.clear();
+  try {
+    const diskDeepseek = normalizeSession({
+      sessionId: 'deepseek-dsth_mvt0aaaa_0000000a',
+      provider: 'deepseek',
+      agentId: 'dsth_mvt0aaaa_0000000a',
+      project: '/work/mcp-repo',
+      model: 'deepseek-v4-pro',
+      lastActivity: now - 2_000,
+      turnState: 'working',
+    });
+
+    hobotnicaPush.ingest(makeSnapshot([
+      makeAgent({
+        key: 'k-ds-root',
+        origin: 'root',
+        owningThreadId: 'th-ds-root',
+        subagentId: 'sub-root-ignored',
+        childThreadId: 'stale-root-child',
+        providerDriver: 'deepseek',
+        providerInstanceId: 'deepseek',
+        model: 'default',
+        nativeSessionId: 'dsh-private-root-uuid',
+        title: 'DeepSeek Lead',
+        titleRenamed: true,
+        teamName: 'Atlas',
+        mood: 'working',
+        waveId: 'wave-ds-1',
+        cwd: '/work/hobotnica',
+        phase: 'thinking',
+        tokenUsage: { inputTokens: 900, outputTokens: 210, cachedInputTokens: 400 },
+        workingSet: [{ path: '/work/hobotnica/src/bridge.ts', op: 'edit', at: now - 300 }],
+        recentTools: [{ tool: 'read_file', detail: 'src/bridge.ts', ts: now - 400 }],
+        recentMessages: [{ role: 'assistant', content: 'Coordinating DeepSeek wave.', ts: now - 100 }],
+        updatedAtMs: now,
+      }),
+      makeAgent({
+        key: 'k-ds-pro',
+        origin: 'app_owned',
+        owningThreadId: 'th-ds-root',
+        parentThreadId: 'th-ds-root',
+        childThreadId: 'th-ds-pro',
+        subagentId: 'sub-ds-pro',
+        providerDriver: 'dsh',
+        model: 'deepseek-v4-pro',
+        nativeSessionId: 'dsh-private-pro-uuid',
+        title: 'DeepSeek Pro Seat',
+        teamName: 'Atlas',
+        mood: 'reviewing',
+        waveId: 'wave-ds-1',
+        cwd: '/work/hobotnica',
+        phase: 'tool_running',
+        activeToolName: 'read_file',
+        updatedAtMs: now,
+      }),
+      makeAgent({
+        key: 'k-ds-reasoner',
+        origin: 'app_owned',
+        owningThreadId: 'th-ds-root',
+        parentThreadId: 'th-ds-root',
+        childThreadId: null,
+        subagentId: 'sub-ds-reasoner',
+        providerDriver: 'acpRegistry',
+        providerInstanceId: 'deepseek_work',
+        model: 'deepseek-reasoner',
+        nativeSessionId: null,
+        title: 'DeepSeek Reasoner Seat',
+        waveId: 'wave-ds-1',
+        phase: 'awaiting_approval',
+        waitAudience: 'operator',
+        pendingActions: [
+          { kind: 'approval', audience: 'operator', summary: 'Approve deepseek migration', awaitingSinceMs: now - 1_000 },
+        ],
+        updatedAtMs: now,
+      }),
+      makeAgent({
+        key: 'k-ds-empty-model',
+        origin: 'app_owned',
+        owningThreadId: 'th-ds-root',
+        parentThreadId: 'th-ds-pro',
+        childThreadId: null,
+        subagentId: null,
+        providerDriver: 'deepseek',
+        model: '',
+        nativeSessionId: null,
+        title: 'DeepSeek Grandchild Flash',
+        waveId: 'wave-ds-1',
+        phase: 'working',
+        updatedAtMs: now,
+      }),
+      makeAgent({
+        key: 'k-ds-flash',
+        origin: 'app_owned',
+        owningThreadId: 'th-ds-root',
+        parentThreadId: 'th-ds-root',
+        childThreadId: 'th-ds-flash',
+        subagentId: 'sub-ds-flash',
+        providerDriver: 'acp_registry',
+        model: 'deepseek-flash',
+        nativeSessionId: null,
+        title: 'DeepSeek Flash Seat',
+        waveId: 'wave-ds-1',
+        phase: 'working',
+        updatedAtMs: now,
+      }),
+      // Matching on-disk deepseek-cc-mcp thread should overlay without duplicating
+      makeAgent({
+        key: 'k-ds-disk-overlay',
+        origin: 'root',
+        owningThreadId: 'th-ds-mcp',
+        providerDriver: 'deepseek',
+        model: 'deepseek-v4-pro',
+        nativeSessionId: 'dsth_mvt0aaaa_0000000a',
+        phase: 'tool_running',
+        activeToolName: 'Bash',
+        updatedAtMs: now,
+      }),
+    ], { serverTimeMs: now }), now);
+
+    // Pre-fold canonical ID resolution matches post-fold synthesized IDs (even with private DSH nativeSessionId)
+    assert.equal(hobotnicaPush.resolveCanonicalId({ threadId: 'th-ds-root' }), 'deepseek-hbt-th-ds-root');
+    assert.equal(hobotnicaPush.resolveCanonicalId({ threadId: 'th-ds-pro', subagentId: 'sub-ds-pro' }), 'deepseek-hbt-th-ds-pro');
+    assert.equal(hobotnicaPush.resolveCanonicalId({ threadId: 'th-ds-root', subagentId: 'sub-ds-reasoner' }), 'deepseek-hbt-sub-ds-reasoner');
+    assert.equal(hobotnicaPush.resolveCanonicalId({ nativeSessionId: 'dsth_mvt0aaaa_0000000a', provider: 'deepseek' }), 'deepseek-dsth_mvt0aaaa_0000000a');
+
+    // Pre-fold getDetail serves synthetic deepseek-hbt-* payload
+    const preFoldDetail = hobotnicaPush.getDetail('deepseek', 'deepseek-hbt-th-ds-root', '/work/hobotnica');
+    assert.ok(preFoldDetail);
+    assert.equal(preFoldDetail.toolHistory.length, 1);
+    assert.equal(preFoldDetail.messages[0].content, 'Coordinating DeepSeek wave.');
+
+    const folded = hobotnicaPush.fold([diskDeepseek], now, { normalizeSession });
+    const ids = new Set(folded.map(s => s.sessionId));
+    assert.deepEqual(ids, new Set([
+      'deepseek-dsth_mvt0aaaa_0000000a',
+      'deepseek-hbt-th-ds-root',
+      'deepseek-hbt-th-ds-pro',
+      'deepseek-hbt-sub-ds-reasoner',
+      'deepseek-hbt-k-ds-empty-model',
+      'deepseek-hbt-th-ds-flash',
+    ]));
+
+    const root = folded.find(s => s.sessionId === 'deepseek-hbt-th-ds-root');
+    const pro = folded.find(s => s.sessionId === 'deepseek-hbt-th-ds-pro');
+    const reasoner = folded.find(s => s.sessionId === 'deepseek-hbt-sub-ds-reasoner');
+    const grandchild = folded.find(s => s.sessionId === 'deepseek-hbt-k-ds-empty-model');
+    const flash = folded.find(s => s.sessionId === 'deepseek-hbt-th-ds-flash');
+    const overlaidDisk = folded.find(s => s.sessionId === 'deepseek-dsth_mvt0aaaa_0000000a');
+
+    // Model fallback & sprite resolution
+    assert.equal(root.provider, 'deepseek');
+    assert.equal(root.model, 'deepseek-flash', '"default" model falls back to deepseek-flash');
+    assert.equal(root.spriteId, 'agent.deepseek.flash');
+    assert.equal(root.cost?.unknownModel, false);
+    assert.equal(root.userNamed, true);
+    assert.equal(root.teamName, 'Atlas');
+    assert.equal(root.mood, 'working');
+    assert.equal(root.waveId, 'wave-ds-1');
+    assert.equal(root.tokenUsage.input, 900);
+    assert.equal(root.tokenUsage.output, 210);
+    assert.equal(root.tokenUsage.cacheRead, 400);
+    assert.deepEqual(root.workingSet.map(w => [w.path, w.op, w.source]), [['src/bridge.ts', 'write', 'push']]);
+    assert.equal(root.hobotnica.pushOnly, true);
+    assert.equal(root.hobotnica.subagentId, null);
+    assert.equal(root.hobotnica.childThreadId, null);
+
+    assert.equal(pro.model, 'deepseek-v4-pro');
+    assert.equal(pro.spriteId, 'agent.deepseek.pro');
+    assert.equal(pro.parentSessionId, 'deepseek-hbt-th-ds-root');
+    assert.equal(pro.rootSessionId, 'deepseek-hbt-th-ds-root');
+    assert.equal(pro.teamName, 'Atlas');
+    assert.equal(pro.mood, 'reviewing');
+
+    assert.equal(reasoner.model, 'deepseek-reasoner');
+    assert.equal(reasoner.spriteId, 'agent.deepseek.reasoner');
+    assert.equal(reasoner.parentSessionId, 'deepseek-hbt-th-ds-root');
+    assert.equal(reasoner.waitReason, 'approval');
+    assert.equal(resolveAgentStatus(reasoner, { now }), AgentStatus.WAITING_ON_USER);
+
+    assert.equal(grandchild.model, 'deepseek-flash', 'empty model falls back to deepseek-flash');
+    assert.equal(grandchild.spriteId, 'agent.deepseek.flash');
+    assert.equal(grandchild.parentSessionId, 'deepseek-hbt-th-ds-pro');
+    assert.equal(grandchild.rootSessionId, 'deepseek-hbt-th-ds-root');
+
+    assert.equal(flash.model, 'deepseek-flash');
+    assert.equal(flash.spriteId, 'agent.deepseek.flash');
+    assert.equal(flash.parentSessionId, 'deepseek-hbt-th-ds-root');
+
+    assert.equal(overlaidDisk.signalSource, 'push');
+    assert.equal(overlaidDisk.hobotnica.pushOnly, false);
+
+    // Post-fold resolveCanonicalId & getDetail routing
+    assert.equal(hobotnicaPush.resolveCanonicalId({ nativeSessionId: 'dsh-private-root-uuid', provider: 'deepseek' }), 'deepseek-hbt-th-ds-root');
+    assert.equal(hobotnicaPush.resolveCanonicalId({ nativeSessionId: 'dsh-private-pro-uuid', provider: 'dsh' }), 'deepseek-hbt-th-ds-pro');
+
+    const rootDetail = getSessionDetailByProvider('deepseek', 'deepseek-hbt-th-ds-root', '/work/hobotnica');
+    assert.equal(rootDetail.provider, 'deepseek');
+    assert.equal(rootDetail.sessionId, 'deepseek-hbt-th-ds-root');
+    assert.equal(rootDetail.toolHistory.length, 1);
+    assert.equal(rootDetail.toolHistory[0].tool, 'read_file');
+    assert.equal(rootDetail.messages.length, 1);
+    assert.equal(rootDetail.messages[0].content, 'Coordinating DeepSeek wave.');
+    assert.equal(rootDetail.agentName, 'DeepSeek Lead');
+    assert.equal(rootDetail.freshness.state, 'fresh');
+
+    // Synthetic entry without recentTools/recentMessages still gets push-backed detail response
+    const proDetail = hobotnicaPush.getDetail('deepseek', 'deepseek-hbt-th-ds-pro');
+    assert.ok(proDetail);
+    assert.equal(proDetail.provider, 'deepseek');
+    assert.equal(proDetail.agentName, 'DeepSeek Pro Seat');
+    assert.equal(hobotnicaPush.getDetail('zai', 'deepseek-hbt-th-ds-pro'), null, 'wrong provider rejected');
+    assert.equal(hobotnicaPush.getDetail('deepseek', 'deepseek-dsth_mvt0aaaa_0000000a'), null, 'disk-matched deepseek keeps disk detail');
+  } finally {
+    hobotnicaPush.clear();
+  }
+});
+
+test('DeepSeek 55-seat cross-provider wave preserves lineage, sprites, TTL drop, and SessionResidency exclusion', () => {
+  let clock = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => clock });
+  const residency = new SessionResidency();
+
+  const diskRoot = normalizeSession({
+    sessionId: 'antigravity-wave-lead',
+    provider: 'antigravity',
+    project: '/work/repo',
+    model: 'gemini-4-neon',
+    lastActivity: clock,
+    turnState: 'working',
+    freshness: { state: 'fresh', observedAt: clock, ageMs: 0 },
+  });
+
+  const models = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-reasoner', 'default'];
+  const expectedSprites = ['agent.deepseek.flash', 'agent.deepseek.pro', 'agent.deepseek.reasoner', 'agent.deepseek.flash'];
+  const seatCount = 55;
+  const allAgents = [
+    makeAgent({
+      key: 'k-lead',
+      origin: 'root',
+      owningThreadId: 'th-wave-lead',
+      providerDriver: 'antigravity',
+      nativeSessionId: 'wave-lead',
+      waveId: 'wave-55',
+      teamName: 'DeepSquad',
+      mood: 'working',
+      phase: 'awaiting_approval',
+      waitAudience: 'operator',
+      pendingActions: [{ kind: 'approval', audience: 'operator', summary: 'Lead gate', awaitingSinceMs: clock }],
+      updatedAtMs: clock,
+    }),
+  ];
+  for (let i = 0; i < seatCount; i++) {
+    allAgents.push(makeAgent({
+      key: `k-seat-${i}`,
+      origin: 'app_owned',
+      owningThreadId: 'th-wave-lead',
+      parentThreadId: 'th-wave-lead',
+      childThreadId: `th-ds-seat-${i}`,
+      subagentId: `sub-ds-seat-${i}`,
+      providerDriver: i % 2 === 0 ? 'deepseek' : 'acpRegistry',
+      providerInstanceId: i % 2 === 0 ? 'deepseek' : 'deepseek_work',
+      model: models[i % models.length],
+      nativeSessionId: `dsh-seat-${i}`,
+      title: `Seat ${i}`,
+      teamName: 'DeepSquad',
+      mood: 'reviewing',
+      waveId: 'wave-55',
+      phase: 'tool_running',
+      activeToolName: 'grep',
+      tokenUsage: { inputTokens: 100 + i, outputTokens: 20 + i },
+      workingSet: [{ path: `src/file-${i}.js`, op: 'read', at: clock }],
+      updatedAtMs: clock,
+    }));
+  }
+
+  // Push across 2 snapshot chunks
+  const mid = Math.floor(allAgents.length / 2);
+  store.ingest(makeSnapshot(allAgents.slice(0, mid), {
+    snapshotId: 'snap-55', chunkIndex: 0, totalChunks: 2, serverTimeMs: clock,
+  }), clock);
+  store.ingest(makeSnapshot(allAgents.slice(mid), {
+    snapshotId: 'snap-55', chunkIndex: 1, totalChunks: 2, serverTimeMs: clock,
+  }), clock);
+
+  const folded = store.fold([diskRoot], clock, { normalizeSession });
+  assert.equal(folded.length, 1 + seatCount, 'all 55 DeepSeek seats + root present');
+
+  const dsSeats = folded.filter(s => s.sessionId.startsWith('deepseek-hbt-'));
+  assert.equal(dsSeats.length, seatCount);
+  assert.equal(new Set(dsSeats.map(s => s.sessionId)).size, seatCount, 'all 55 seat IDs distinct');
+  for (let i = 0; i < seatCount; i++) {
+    const seat = folded.find(s => s.sessionId === `deepseek-hbt-th-ds-seat-${i}`);
+    assert.ok(seat, `seat ${i} present`);
+    assert.equal(seat.parentSessionId, 'antigravity-wave-lead');
+    assert.equal(seat.rootSessionId, 'antigravity-wave-lead');
+    assert.equal(seat.waveId, 'wave-55');
+    assert.equal(seat.teamName, 'DeepSquad');
+    assert.equal(seat.mood, 'reviewing');
+    assert.equal(seat.spriteId, expectedSprites[i % expectedSprites.length]);
+    assert.equal(seat.hobotnica.pushOnly, true);
+  }
+
+  // SessionResidency admits only the overlaid disk-backed root, never the 55 deepseek-hbt-* seats
+  residency.merge(folded, clock);
+  assert.equal(residency.size, 1);
+  assert.equal(residency._residents.has('antigravity-wave-lead'), true);
+  assert.equal(residency._residents.has('deepseek-hbt-th-ds-seat-0'), false);
+
+  // At 31s: push-only DeepSeek seats turn stale
+  clock += PUSH_STALE_TTL_MS + 1000;
+  const staleFold = store.fold([diskRoot], clock, { normalizeSession });
+  assert.equal(staleFold.find(s => s.sessionId === 'deepseek-hbt-th-ds-seat-0')?.freshness.state, 'stale');
+
+  // At 61s: all push-only DeepSeek seats drop cleanly and are not resurrected by residency
+  clock += PUSH_DROP_TTL_MS - PUSH_STALE_TTL_MS;
+  const droppedFold = store.fold([], clock, { normalizeSession });
+  const droppedMerged = residency.merge(droppedFold, clock);
+  assert.equal(droppedMerged.some(s => s.sessionId.startsWith('deepseek-hbt-')), false);
+  assert.equal(droppedMerged.some(s => s.sessionId === 'antigravity-wave-lead'), true);
+});
+
+test('two-delta supersedes handoff resolves deepseek-hbt-* via tombstones even with private DSH nativeSessionId', () => {
+  let clock = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => clock });
+
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-dev',
+    bootId: 'boot-1',
+    seq: 1,
+    mode: 'dev',
+    serverTimeMs: clock,
+    upserts: [
+      makeAgent({
+        key: 'old-ds-key',
+        owningThreadId: 'th-ds-old',
+        providerDriver: 'deepseek',
+        model: 'default',
+        nativeSessionId: 'dsh-private-old',
+        updatedAtMs: clock,
+      }),
+    ],
+  }, clock);
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-dev',
+    bootId: 'boot-1',
+    seq: 2,
+    mode: 'dev',
+    serverTimeMs: clock + 500,
+    removes: ['old-ds-key'],
+  }, clock + 500);
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-dev',
+    bootId: 'boot-1',
+    seq: 3,
+    mode: 'dev',
+    serverTimeMs: clock + 1000,
+    upserts: [
+      makeAgent({
+        key: 'new-ds-key',
+        owningThreadId: 'th-ds-new',
+        supersedes: 'old-ds-key',
+        providerDriver: 'deepseek',
+        model: 'deepseek-v4-pro',
+        nativeSessionId: 'dsh-private-new',
+        updatedAtMs: clock + 1000,
+      }),
+    ],
+  }, clock + 1000);
+
+  const folded = store.fold([], clock + 1000, { normalizeSession });
+  const successor = folded.find(s => s.sessionId === 'deepseek-hbt-th-ds-new');
+  assert.ok(successor);
+  assert.equal(successor.supersedes, 'deepseek-hbt-th-ds-old');
+  assert.equal(successor.spriteId, 'agent.deepseek.pro');
+});
+
+test('128-seat DeepSeek wave preserves supersedes tombstones across delta and snapshot handoffs and keeps ds_* job IDs synthetic', () => {
+  let clock = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => clock });
+  const seatCount = 128;
+
+  // Build a 128-seat wave where seat-0 uses a `ds_*` job-like native ID and
+  // seat-1 uses mixed-case `DEEPSEEK-dsth_*` (neither is a valid lowercase `deepseek-dsth_*` disk thread).
+  const initialSeats = [];
+  for (let i = 0; i < seatCount; i++) {
+    initialSeats.push(makeAgent({
+      key: `k-big-${i}`,
+      origin: 'app_owned',
+      owningThreadId: 'th-big-root',
+      parentThreadId: 'th-big-root',
+      childThreadId: `th-big-seat-${i}`,
+      subagentId: `sub-big-seat-${i}`,
+      providerDriver: 'deepseek',
+      model: 'deepseek-flash',
+      nativeSessionId: i === 0 ? 'ds_job_00000001' : (i === 1 ? 'DEEPSEEK-dsth_upper' : `dsh-big-${i}`),
+      waveId: 'wave-128',
+      updatedAtMs: clock,
+    }));
+  }
+
+  store.ingest(makeSnapshot(initialSeats, { seq: 1, serverTimeMs: clock }), clock);
+  // Pre-fold canonical ID for `ds_*` job ID and uppercase `DEEPSEEK-dsth_*` must match synthetic fold ID
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-big-seat-0', subagentId: 'sub-big-seat-0' }), 'deepseek-hbt-th-big-seat-0');
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-big-seat-1', subagentId: 'sub-big-seat-1' }), 'deepseek-hbt-th-big-seat-1');
+
+  const firstFold = store.fold([], clock, { normalizeSession });
+  assert.equal(firstFold.length, seatCount);
+
+  // Two-delta remove + successor upsert with 127 other live seats still active
+  clock += 1000;
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-dev',
+    bootId: 'boot-1',
+    seq: 2,
+    mode: 'dev',
+    serverTimeMs: clock,
+    removes: ['k-big-0'],
+  }, clock);
+  clock += 500;
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-dev',
+    bootId: 'boot-1',
+    seq: 3,
+    mode: 'dev',
+    serverTimeMs: clock,
+    upserts: [
+      makeAgent({
+        key: 'k-big-0-v2',
+        origin: 'app_owned',
+        owningThreadId: 'th-big-root',
+        parentThreadId: 'th-big-root',
+        childThreadId: 'th-big-seat-0-v2',
+        subagentId: 'sub-big-seat-0-v2',
+        supersedes: 'k-big-0',
+        providerDriver: 'deepseek',
+        model: 'deepseek-v4-pro',
+        nativeSessionId: 'dsh-big-0-v2',
+        waveId: 'wave-128',
+        updatedAtMs: clock,
+      }),
+    ],
+  }, clock);
+
+  const afterDelta = store.fold([], clock, { normalizeSession });
+  const deltaSuccessor = afterDelta.find(s => s.sessionId === 'deepseek-hbt-th-big-seat-0-v2');
+  assert.ok(deltaSuccessor);
+  assert.equal(deltaSuccessor.supersedes, 'deepseek-hbt-th-big-seat-0', '128 live seats must not evict removal tombstone');
+
+  // Snapshot handoff dropping k-big-1 and introducing k-big-1-v2 with supersedes
+  clock += 1000;
+  const nextSnapshotSeats = initialSeats
+    .filter(a => a.key !== 'k-big-0' && a.key !== 'k-big-1')
+    .map(a => ({ ...a, updatedAtMs: clock }));
+  nextSnapshotSeats.push(
+    makeAgent({
+      key: 'k-big-0-v2',
+      origin: 'app_owned',
+      owningThreadId: 'th-big-root',
+      parentThreadId: 'th-big-root',
+      childThreadId: 'th-big-seat-0-v2',
+      subagentId: 'sub-big-seat-0-v2',
+      providerDriver: 'deepseek',
+      model: 'deepseek-v4-pro',
+      nativeSessionId: 'dsh-big-0-v2',
+      waveId: 'wave-128',
+      updatedAtMs: clock,
+    }),
+    makeAgent({
+      key: 'k-big-1-v2',
+      origin: 'app_owned',
+      owningThreadId: 'th-big-root',
+      parentThreadId: 'th-big-root',
+      childThreadId: 'th-big-seat-1-v2',
+      subagentId: 'sub-big-seat-1-v2',
+      supersedes: 'k-big-1',
+      providerDriver: 'deepseek',
+      model: 'deepseek-reasoner',
+      nativeSessionId: 'dsh-big-1-v2',
+      waveId: 'wave-128',
+      updatedAtMs: clock,
+    }),
+  );
+  store.ingest(makeSnapshot(nextSnapshotSeats, { seq: 4, snapshotId: 'snap-128-v2', serverTimeMs: clock }), clock);
+  const afterSnapshot = store.fold([], clock, { normalizeSession });
+  const snapSuccessor = afterSnapshot.find(s => s.sessionId === 'deepseek-hbt-th-big-seat-1-v2');
+  assert.ok(snapSuccessor);
+  assert.equal(snapSuccessor.supersedes, 'deepseek-hbt-th-big-seat-1', 'snapshot replacement preserves tombstone in 128-seat wave');
+});

@@ -3,9 +3,9 @@
 // Helper-plus-fold architecture: this module is NOT a registered disk adapter.
 // It stores instance-scoped push frames (snapshot chunks, deltas, heartbeats,
 // clears), overlays live telemetry onto existing disk sessions by canonical ID
-// without spawning duplicates, synthesizes diskless GLM (`zai-hbt-<threadId>`)
-// sessions, resolves cross-provider wave parent links, and
-// serves bounded detail payloads for push-only sessions.
+// without spawning duplicates, synthesizes diskless GLM (`zai-hbt-<id>`) and
+// DeepSeek (`deepseek-hbt-<id>`) sessions, resolves cross-provider wave parent
+// links, and serves bounded detail payloads for push-only sessions.
 
 const path = require('path');
 const { redactSecrets, truncatePromptDetail } = require('./hooks');
@@ -30,8 +30,13 @@ const MAX_PENDING_ACTIONS = 16;
 const MAX_RAW_REDACT_LEN = 2048;
 const MAX_FUTURE_SKEW_MS = 60_000;
 
-const SUPPORTED_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'zai']);
+const SUPPORTED_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'zai', 'deepseek']);
 const DISK_BACKED_PROVIDERS = new Set(['claude', 'codex', 'antigravity']);
+const SYNTHETIC_PUSH_PROVIDERS = new Set(['zai', 'deepseek']);
+const SYNTHETIC_DEFAULT_MODEL = Object.freeze({
+  zai: 'glm-5.4',
+  deepseek: 'deepseek-flash',
+});
 const VALID_ENVELOPE_TYPES = new Set(['snapshot', 'delta', 'heartbeat', 'clear']);
 const ACTIVE_PHASES = new Set([
   'starting',
@@ -44,6 +49,8 @@ const ACTIVE_PHASES = new Set([
 ]);
 const DELEGATE_END_PHASES = new Set(['completed', 'failed', 'interrupted']);
 const GLM_ZAI_HINT_RE = /(?:^|[^a-z0-9])(?:glm|zai)(?:$|[^a-z0-9])/i;
+const DEEPSEEK_HINT_RE = /(?:^|[^a-z0-9])deepseek(?:$|[^a-z0-9])/i;
+const DEEPSEEK_DISK_NATIVE_RE = /^(?:deepseek-)?dsth_/;
 
 function safeStr(value) {
   return typeof value === 'string' ? value : '';
@@ -97,10 +104,39 @@ function safeRedactBoundStr(value, maxLen = 256) {
   return redacted.length <= maxLen ? redacted : redacted.slice(0, maxLen);
 }
 
+function isSyntheticPushProvider(provider) {
+  return SYNTHETIC_PUSH_PROVIDERS.has(provider);
+}
+
+function syntheticCanonicalPrefix(provider) {
+  return isSyntheticPushProvider(provider) ? `${provider}-hbt-` : null;
+}
+
+function isSyntheticPushSessionId(sessionId) {
+  if (typeof sessionId !== 'string') return false;
+  for (const provider of SYNTHETIC_PUSH_PROVIDERS) {
+    if (sessionId.startsWith(`${provider}-hbt-`)) return true;
+  }
+  return false;
+}
+
+function resolveSyntheticModel(provider, model) {
+  const normalized = boundStr(model, 128);
+  if (!normalized || normalized.toLowerCase() === 'default') {
+    return SYNTHETIC_DEFAULT_MODEL[provider] || normalized || provider;
+  }
+  return normalized;
+}
+
 function hasGlmZaiHint(model, instanceId) {
   return model.startsWith('glm')
     || GLM_ZAI_HINT_RE.test(model)
     || GLM_ZAI_HINT_RE.test(instanceId);
+}
+
+function hasDeepseekHint(model, instanceId) {
+  return DEEPSEEK_HINT_RE.test(model)
+    || DEEPSEEK_HINT_RE.test(instanceId);
 }
 
 function normalizeProvider(raw) {
@@ -129,14 +165,31 @@ function normalizeProvider(raw) {
   ) {
     return 'zai';
   }
-  if (driver === 'acp' || driver === 'acp-registry' || driver === 'acpregistry') {
-    if (rawProvider === 'zai' || rawProvider === 'glm' || hasGlmZaiHint(model, instanceId)) {
+  if (
+    driver === 'deepseek'
+    || driver === 'dsh'
+    || driver.startsWith('acpregistry_deepseek')
+    || DEEPSEEK_HINT_RE.test(driver)
+  ) {
+    return 'deepseek';
+  }
+  if (
+    driver === 'acp'
+    || driver === 'acp-registry'
+    || driver === 'acpregistry'
+    || driver === 'acp_registry'
+  ) {
+    if (rawDriver === 'zai' || rawDriver === 'glm' || hasGlmZaiHint(model, instanceId)) {
       return 'zai';
+    }
+    if (rawDriver === 'deepseek' || rawDriver === 'dsh' || hasDeepseekHint(model, instanceId)) {
+      return 'deepseek';
     }
     return null;
   }
-  if (!driver && hasGlmZaiHint(model, instanceId)) {
-    return 'zai';
+  if (!driver) {
+    if (hasGlmZaiHint(model, instanceId)) return 'zai';
+    if (hasDeepseekHint(model, instanceId)) return 'deepseek';
   }
   return SUPPORTED_PROVIDERS.has(driver) ? driver : null;
 }
@@ -582,6 +635,7 @@ class HobotnicaPushStore {
         details: new Map(),
         pendingChunks: new Map(),
         supersededTombstones: new Map(),
+        lastFoldCanonicals: new Map(),
       };
       this._instances.set(instanceId, instance);
       return { instance, reset: false };
@@ -597,6 +651,7 @@ class HobotnicaPushStore {
       instance.details.clear();
       instance.pendingChunks.clear();
       instance.supersededTombstones.clear();
+      instance.lastFoldCanonicals.clear();
     }
     if (mode) instance.mode = mode;
     instance.lastSeenAt = now;
@@ -605,10 +660,18 @@ class HobotnicaPushStore {
   }
 
   _pruneTombstones(instance, now) {
-    if (!instance?.supersededTombstones?.size) return;
-    for (const [key, rec] of instance.supersededTombstones) {
-      if (now - rec.recordedAt >= TOMBSTONE_TTL_MS) {
-        instance.supersededTombstones.delete(key);
+    if (instance?.supersededTombstones?.size) {
+      for (const [key, rec] of instance.supersededTombstones) {
+        if (now - rec.recordedAt >= TOMBSTONE_TTL_MS) {
+          instance.supersededTombstones.delete(key);
+        }
+      }
+    }
+    if (instance?.lastFoldCanonicals?.size) {
+      for (const [key, rec] of instance.lastFoldCanonicals) {
+        if (now - rec.recordedAt >= TOMBSTONE_TTL_MS) {
+          instance.lastFoldCanonicals.delete(key);
+        }
       }
     }
   }
@@ -640,11 +703,44 @@ class HobotnicaPushStore {
     }
   }
 
-  _syntheticGlmCanonicalId(entry) {
-    if (entry.origin === 'root') {
-      return `zai-hbt-${entry.owningThreadId}`;
+  _recordLiveCanonicalAliases(map, entry, canonicalId, now) {
+    if (!map || !entry || !canonicalId) return;
+    const rec = { canonicalId, recordedAt: now };
+    map.set(entry.key, rec);
+    if (entry.origin !== 'root') {
+      if (entry.childThreadId) map.set(entry.childThreadId, rec);
+      if (entry.subagentId) map.set(entry.subagentId, rec);
+    } else if (entry.owningThreadId) {
+      map.set(entry.owningThreadId, rec);
     }
-    return `zai-hbt-${entry.childThreadId || entry.subagentId || entry.key}`;
+    if (entry.nativeSessionId) {
+      map.set(entry.nativeSessionId, rec);
+    }
+  }
+
+  _resolveEntryRemovalCanonical(instance, entryKey, entry, now) {
+    const liveRec = instance?.lastFoldCanonicals?.get(entryKey);
+    if (liveRec && (now - liveRec.recordedAt < TOMBSTONE_TTL_MS)) {
+      return liveRec.canonicalId;
+    }
+    const existing = instance?.supersededTombstones?.get(entryKey);
+    if (existing && (now - existing.recordedAt < TOMBSTONE_TTL_MS)) {
+      return existing.canonicalId;
+    }
+    if (!entry) return null;
+    if (isSyntheticPushProvider(entry.provider)) {
+      return this._expectedDiskCanonicalId(entry) || this._syntheticCanonicalId(entry);
+    }
+    return this._expectedDiskCanonicalId(entry);
+  }
+
+  _syntheticCanonicalId(entry) {
+    const prefix = syntheticCanonicalPrefix(entry?.provider);
+    if (!prefix) return null;
+    if (entry.origin === 'root') {
+      return `${prefix}${entry.owningThreadId}`;
+    }
+    return `${prefix}${entry.childThreadId || entry.subagentId || entry.key}`;
   }
 
   _enforceEntryLimit(instance) {
@@ -663,7 +759,19 @@ class HobotnicaPushStore {
     }
   }
 
-  _commitSnapshot(instance, items) {
+  _commitSnapshot(instance, items, now) {
+    if (instance.entries.size > 0) {
+      const incomingKeys = new Set();
+      for (const item of items) {
+        if (incomingKeys.size >= MAX_ENTRIES_PER_INSTANCE) break;
+        incomingKeys.add(item.entry.key);
+      }
+      for (const [oldKey, oldEntry] of instance.entries) {
+        if (incomingKeys.has(oldKey)) continue;
+        const canonicalId = this._resolveEntryRemovalCanonical(instance, oldKey, oldEntry, now);
+        if (canonicalId) this._recordEntryTombstones(instance, oldEntry, canonicalId, now);
+      }
+    }
     instance.entries.clear();
     instance.details.clear();
     instance.pendingChunks.clear();
@@ -720,6 +828,7 @@ class HobotnicaPushStore {
       instance.details.clear();
       instance.pendingChunks.clear();
       instance.supersededTombstones.clear();
+      instance.lastFoldCanonicals.clear();
       instance.wasStale = false;
       return { accepted: true, changed: reset || hadEntries };
     }
@@ -753,7 +862,7 @@ class HobotnicaPushStore {
       }
 
       if (totalChunks === 1) {
-        this._commitSnapshot(instance, sanitized);
+        this._commitSnapshot(instance, sanitized, now);
         instance.wasStale = false;
         return { accepted: true, changed: true, committed: true };
       }
@@ -779,7 +888,7 @@ class HobotnicaPushStore {
         const part = pending.chunks.get(idx);
         if (part) assembled.push(...part);
       }
-      this._commitSnapshot(instance, assembled);
+      this._commitSnapshot(instance, assembled, now);
       instance.wasStale = false;
       return { accepted: true, changed: true, committed: true };
     }
@@ -801,17 +910,7 @@ class HobotnicaPushStore {
     instance.wasStale = false;
 
     const recordRemovalTombstone = (entryKey, entry, aliasTarget = null) => {
-      const existing = instance.supersededTombstones.get(entryKey);
-      let canonicalId = existing && (now - existing.recordedAt < TOMBSTONE_TTL_MS)
-        ? existing.canonicalId
-        : null;
-      if (!canonicalId && entry) {
-        if (entry.provider === 'zai') {
-          canonicalId = this._expectedDiskCanonicalId(entry) || this._syntheticGlmCanonicalId(entry);
-        } else {
-          canonicalId = this._expectedDiskCanonicalId(entry);
-        }
-      }
+      const canonicalId = this._resolveEntryRemovalCanonical(instance, entryKey, entry, now);
       if (!canonicalId) return;
       this._recordEntryTombstones(instance, entry, canonicalId, now);
       if (aliasTarget && aliasTarget !== entryKey) {
@@ -948,6 +1047,8 @@ class HobotnicaPushStore {
         candidates.push(`codex-${entry.nativeSessionId}`);
       } else if (entry.provider === 'zai' && !entry.nativeSessionId.startsWith('zai-')) {
         candidates.push(`zai-${entry.nativeSessionId}`);
+      } else if (entry.provider === 'deepseek' && !entry.nativeSessionId.startsWith('deepseek-')) {
+        candidates.push(`deepseek-${entry.nativeSessionId}`);
       }
     }
     for (const candidate of candidates) {
@@ -980,6 +1081,14 @@ class HobotnicaPushStore {
       return entry.nativeSessionId.startsWith('zai-')
         ? entry.nativeSessionId
         : `zai-${entry.nativeSessionId}`;
+    }
+    if (entry.provider === 'deepseek') {
+      // Only deepseek-cc-mcp thread IDs (`dsth_*`) map to on-disk ClaudeVille sessions.
+      // Hobotnica DSH native IDs live in private provider dirs and synthesize `deepseek-hbt-*`.
+      if (!DEEPSEEK_DISK_NATIVE_RE.test(entry.nativeSessionId)) return null;
+      return entry.nativeSessionId.startsWith('deepseek-')
+        ? entry.nativeSessionId
+        : `deepseek-${entry.nativeSessionId}`;
     }
     return null;
   }
@@ -1014,6 +1123,7 @@ class HobotnicaPushStore {
     const canonicalToEntryRef = new Map();
     const diskMatchedCanonicals = new Set();
     const touchedRecords = [];
+    const nextLiveByInstance = new Map();
 
     const registerLookup = (instanceId, entry, canonicalId) => {
       canonicalByInstanceKey.set(`${instanceId}::${entry.key}`, canonicalId);
@@ -1043,17 +1153,19 @@ class HobotnicaPushStore {
       }
       canonicalByLookup.set(`session::${canonicalId}`, canonicalId);
       canonicalToEntryRef.set(canonicalId, { instanceId, entryKey: entry.key });
-      const inst = this._instances.get(instanceId);
-      if (inst) {
-        this._recordEntryTombstones(inst, entry, canonicalId, now);
+      let liveMap = nextLiveByInstance.get(instanceId);
+      if (!liveMap) {
+        liveMap = new Map();
+        nextLiveByInstance.set(instanceId, liveMap);
       }
+      this._recordLiveCanonicalAliases(liveMap, entry, canonicalId, now);
     };
 
     const threshold = Number.isFinite(Number(activeThresholdMs)) && Number(activeThresholdMs) > 0
       ? Number(activeThresholdMs)
       : DEFAULT_ACTIVE_THRESHOLD_MS;
 
-    // Pass 1: match disk sessions or synthesize diskless GLM (`zai-hbt-*`).
+    // Pass 1: match disk sessions or synthesize diskless push providers (`zai-hbt-*`, `deepseek-hbt-*`).
     for (const [instanceId, instance] of this._instances) {
       const ageMs = Math.max(0, now - instance.lastSeenAt);
       const stale = ageMs >= PUSH_STALE_TTL_MS;
@@ -1136,7 +1248,9 @@ class HobotnicaPushStore {
           continue;
         }
 
-        // Provider: 'zai' (GLM)
+        // Diskless-capable providers ('zai', 'deepseek'): overlay disk match if present,
+        // otherwise synthesize `<provider>-hbt-<id>` without colliding root and child IDs.
+        if (!isSyntheticPushProvider(entry.provider)) continue;
         const matchedIdx = entry.nativeSessionId
           ? this._matchDiskSessionIndex(entry, diskIndex)
           : -1;
@@ -1199,8 +1313,9 @@ class HobotnicaPushStore {
           continue;
         }
 
-        // Diskless GLM ACP: synthesize `zai-hbt-<id>` without colliding root and child IDs.
-        const canonicalId = this._syntheticGlmCanonicalId(entry);
+        // Diskless push synthesis (`zai-hbt-<id>` / `deepseek-hbt-<id>`).
+        const canonicalId = this._syntheticCanonicalId(entry);
+        if (!canonicalId) continue;
         const isActivePhase = ACTIVE_PHASES.has(entry.phase) && !entry.sessionEndedAt;
         const lastActivity = entry.lastTurnActivityAtMs ?? entry.updatedAtMs;
         if (!isActivePhase && now - lastActivity > threshold) {
@@ -1209,7 +1324,7 @@ class HobotnicaPushStore {
 
         const synthetic = {
           sessionId: canonicalId,
-          provider: 'zai',
+          provider: entry.provider,
           agentId: entry.nativeSessionId || entry.agentThreadId || entry.subagentId || entry.key,
           agentType: isDelegate ? 'sub-agent' : 'main',
           subagentKind: isDelegate ? 'delegate' : null,
@@ -1217,7 +1332,7 @@ class HobotnicaPushStore {
           name: entry.title || entry.role || null,
           userNamed: Boolean(entry.titleRenamed && entry.title),
           project: entry.cwd || null,
-          model: entry.model || 'glm-5.4',
+          model: resolveSyntheticModel(entry.provider, entry.model),
           status: 'active',
           teamName: entry.teamName,
           mood: entry.mood,
@@ -1285,12 +1400,17 @@ class HobotnicaPushStore {
         const validTombstone = tombstone && (now - tombstone.recordedAt < TOMBSTONE_TTL_MS)
           ? tombstone.canonicalId
           : null;
+        const prevLive = instance?.lastFoldCanonicals?.get(entry.supersedes);
+        const validPrevLive = prevLive && (now - prevLive.recordedAt < TOMBSTONE_TTL_MS)
+          ? prevLive.canonicalId
+          : null;
         const oldCanonical = canonicalByInstanceKey.get(`${instanceId}::${entry.supersedes}`)
           || canonicalByInstanceThread.get(`${instanceId}::${entry.supersedes}`)
           || canonicalByInstanceSubagent.get(`${instanceId}::${entry.supersedes}`)
           || canonicalByInstanceNative.get(`${instanceId}::${entry.provider}::${entry.supersedes}`)
           || canonicalByInstanceNative.get(`${instanceId}::${entry.provider}::${entry.supersedes.toLowerCase()}`)
           || validTombstone
+          || validPrevLive
           || null;
         if (oldCanonical && oldCanonical !== canonicalId) {
           session.supersedes = oldCanonical;
@@ -1304,6 +1424,10 @@ class HobotnicaPushStore {
           }
         }
       }
+    }
+
+    for (const [instanceId, instance] of this._instances) {
+      instance.lastFoldCanonicals = nextLiveByInstance.get(instanceId) || new Map();
     }
 
     // Compute rootSessionId by walking parentSessionId chains (cycle-guarded).
@@ -1399,8 +1523,8 @@ class HobotnicaPushStore {
           && entry.nativeSessionId.toLowerCase() === nativeSessionId.toLowerCase()
           && (!provider || entry.provider === provider);
         if (matchesPair || matchesSub || matchesThread || matchesNative) {
-          if (entry.provider === 'zai') {
-            return this._expectedDiskCanonicalId(entry) || this._syntheticGlmCanonicalId(entry);
+          if (isSyntheticPushProvider(entry.provider)) {
+            return this._expectedDiskCanonicalId(entry) || this._syntheticCanonicalId(entry);
           }
           const expected = this._expectedDiskCanonicalId(entry);
           if (expected) return expected;
@@ -1419,6 +1543,9 @@ class HobotnicaPushStore {
       if (provider === 'zai') {
         return nativeSessionId.startsWith('zai-') ? nativeSessionId : `zai-${nativeSessionId}`;
       }
+      if (provider === 'deepseek') {
+        return nativeSessionId.startsWith('deepseek-') ? nativeSessionId : `deepseek-${nativeSessionId}`;
+      }
     }
 
     return sessionId || nativeSessionId || threadId || subagentId || null;
@@ -1433,10 +1560,11 @@ class HobotnicaPushStore {
     if (this._diskMatchedCanonicals.has(id)) return null;
 
     let entryRef = this._canonicalToEntryRef.get(id) || null;
-    if (!entryRef && id.startsWith('zai-hbt-')) {
+    const isSynthetic = isSyntheticPushSessionId(id);
+    if (!entryRef && isSynthetic) {
       for (const [instanceId, instance] of this._instances) {
         for (const [entryKey, entry] of instance.entries) {
-          if (entry.provider === 'zai' && this._syntheticGlmCanonicalId(entry) === id) {
+          if (isSyntheticPushProvider(entry.provider) && this._syntheticCanonicalId(entry) === id) {
             entryRef = { instanceId, entryKey };
             break;
           }
@@ -1453,7 +1581,6 @@ class HobotnicaPushStore {
     if (provider && safeStr(provider).toLowerCase() !== entry.provider) return null;
 
     const detail = instance.details.get(entryRef.entryKey);
-    const isSynthetic = id.startsWith('zai-hbt-');
     if (!isSynthetic && !detail) return null;
 
     return createDetailResponse({
@@ -1490,10 +1617,15 @@ module.exports = {
   MAX_RECENT_TOOLS,
   MAX_RECENT_MESSAGES,
   SUPPORTED_PROVIDERS,
+  SYNTHETIC_PUSH_PROVIDERS,
+  SYNTHETIC_DEFAULT_MODEL,
   HobotnicaPushStore,
   hobotnicaPush,
   foldHobotnicaPush,
   getHobotnicaDetail,
   normalizeProvider,
+  isSyntheticPushProvider,
+  isSyntheticPushSessionId,
+  resolveSyntheticModel,
   codexRolloutCanonicalId,
 };

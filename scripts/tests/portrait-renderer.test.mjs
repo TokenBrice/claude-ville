@@ -317,6 +317,8 @@ test('model identity, effort ladders, .a/.b variants, and OKLab robe shift match
     { model: 'gpt-5.5', provider: 'codex', effort: 'max', agentId: 'codex-1' },
     { model: 'deepseek-flash', provider: 'deepseek', effort: 'high', agentId: 'ds-1' },
     { model: 'deepseek-flash', provider: 'deepseek', effort: 'xhigh', agentId: 'ds-1' },
+    { model: 'deepseek-v4-pro', provider: 'deepseek', effort: '', agentId: 'deepseek-hbt-th-1' },
+    { model: 'v4-pro', provider: 'deepseek', effort: '', agentId: 'deepseek-hbt-th-2' },
     { model: 'glm-5.4', provider: 'zai', effort: '', agentId: 'zai-hbt-th-1' },
     { model: 'claude-fable-5-2', provider: 'claude', effort: 'max', agentId: 'fable-1' },
     { model: 'gpt-6.2-astra', provider: 'codex', effort: 'xhigh', agentId: 'astra-1' },
@@ -721,6 +723,38 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
             updatedAtMs: Date.now(),
             completedAtMs: null,
           },
+          {
+            key: 'agent-ds-1',
+            subagentId: 'sub-ds-1',
+            owningThreadId: 'th-ds-portrait',
+            parentThreadId: null,
+            childThreadId: null,
+            origin: 'root',
+            waveId: null,
+            teamName: null,
+            supersedes: null,
+            role: 'worker',
+            title: 'DeepSeek Portrait Test',
+            providerDriver: 'deepseek',
+            providerInstanceId: 'deepseek',
+            model: 'default',
+            nativeSessionId: 'dsh-portrait-private-1',
+            cwd: tmpHome,
+            projectName: 'portrait-smoke',
+            turnState: 'working',
+            phase: 'thinking',
+            activeToolName: null,
+            currentActivityLabel: 'Testing DeepSeek portrait parity',
+            latestSnippet: null,
+            workingSet: [],
+            planProgress: null,
+            tokenUsage: null,
+            pendingActions: [],
+            waitAudience: null,
+            startedAtMs: Date.now() - 1000,
+            updatedAtMs: Date.now(),
+            completedAtMs: null,
+          },
         ],
       }),
     });
@@ -758,6 +792,23 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
     assert.equal(overridden.headers['x-claudeville-variant'], byCanonical.headers['x-claudeville-variant']);
     assert.equal(overridden.headers.etag, byCanonical.headers.etag);
     assert.equal(Buffer.compare(overridden.buffer, byCanonical.buffer), 0);
+
+    // DeepSeek push-only parity (`model: "default"` resolves to `deepseek-flash` -> `agent.deepseek.flash`)
+    const dsByThread = await httpRequest(server.port, {
+      pathname: '/api/portrait?model=default&provider=deepseek&threadId=th-ds-portrait',
+    });
+    const dsByCanonical = await httpRequest(server.port, {
+      pathname: '/api/portrait?model=deepseek-flash&provider=deepseek&agentId=deepseek-hbt-th-ds-portrait',
+    });
+    assert.equal(dsByThread.statusCode, 200);
+    assert.equal(dsByCanonical.statusCode, 200);
+    assert.equal(dsByThread.headers['x-claudeville-identity'], 'matched');
+    assert.equal(dsByCanonical.headers['x-claudeville-identity'], 'matched');
+    assert.equal(dsByThread.headers['x-claudeville-sprite-id'], 'agent.deepseek.flash');
+    assert.equal(dsByCanonical.headers['x-claudeville-sprite-id'], 'agent.deepseek.flash');
+    assert.equal(dsByThread.headers['x-claudeville-variant'], dsByCanonical.headers['x-claudeville-variant']);
+    assert.equal(dsByThread.headers.etag, dsByCanonical.headers.etag);
+    assert.equal(Buffer.compare(dsByThread.buffer, dsByCanonical.buffer), 0);
   } finally {
     await server.stop();
     fs.rmSync(tmpHome, { recursive: true, force: true });

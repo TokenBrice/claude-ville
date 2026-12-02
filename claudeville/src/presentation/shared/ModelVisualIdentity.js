@@ -124,7 +124,7 @@ function normalizeCodexEffortTier(effortTier) {
 export function providerPaletteKey(agent) {
     const provider = String(agent?.provider || '').toLowerCase();
     const model = String(agent?.model || '').toLowerCase();
-    if (model.includes('deepseek')) return 'deepseek';
+    if (model.includes('deepseek') || provider.includes('deepseek')) return 'deepseek';
     if (model.includes('glm') || provider.includes('zai') || provider.includes('zhipu')) return 'zai';
     if (provider.includes('opencode')) return 'opencode';
     if (provider.includes('gemini') || model.includes('gemini')) return 'gemini';

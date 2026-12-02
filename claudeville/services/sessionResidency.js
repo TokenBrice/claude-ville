@@ -15,6 +15,7 @@
 
 const { classifyPendingTool } = require('../adapters/turnState');
 const { HOOK_WAIT_RETENTION_MS } = require('../adapters/hooks');
+const { isSyntheticPushSessionId } = require('../adapters/hobotnicaPush');
 
 const DEFAULT_TTL_MS = 45 * 60 * 1000;
 const DEFAULT_MAX_RESIDENTS = 24;
@@ -49,7 +50,7 @@ class SessionResidency {
       if (previous?.absent) this._stats.resumed++;
       this._residents.delete(id);
       const isPushOnly = session?.hobotnica?.pushOnly === true
-        || String(session?.sessionId || '').startsWith('zai-hbt-');
+        || isSyntheticPushSessionId(session?.sessionId);
       // Registry presence is checked live on each scan; push-only synthetic
       // villagers own their own 30s stale / 60s drop lifecycle. Overlaid
       // disk-backed sessions retain normal residency while awaiting approval.
