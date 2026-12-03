@@ -3,12 +3,18 @@
 // stern ripple impulses.
 //
 // 2.1 — a reflect record may draw over painted water (coast field flag 4) or
-// over the open sea past the outer shelf: off the coast lattice, or on a
-// lattice cell without the water flag whose centre lies outside the outer
-// shelf's tile diamond (u or v outside [-4.5, 43.5]); never above the
-// horizon. Over the open sea it tints toward the open sea's own stop.
+// over the open sea outside the map diamond: off the coast lattice, or on a
+// lattice cell with neither the water nor the wet-sand flag whose centre lies
+// past CoastBake's outer split (u or v < -0.5, or > MAP_SIZE - 0.44); never
+// above the horizon. Over the open sea it tints toward the open sea's own
+// stop. The gate is checked against the REAL coast bake (registerCoastBake
+// over the live village), whose outer shelf clears every cell as deep as the
+// open sea to CLASS_NONE (TEXEL_OPEN) right from the diamond's edge, out
+// through Euclidean corner arcs — the shelf-ring rule this replaces dropped
+// those cells, and with them the anchored roadstead hulls' reflections.
 // 2.2 — `planarMirrorFoot` honours heave at every tide level (L = 0 too) and
-// the bow / stern ripple impulses sit on the hull's 2:1 iso axis.
+// the bow / stern ripple impulses sit on the hull's 2:1 iso axis, on the
+// side of the view the strip actually paints.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,75 +28,153 @@ import {
     COAST_FIELD_FLAGS,
     OCEAN_HORIZON_WORLD_Y,
     OPEN_SEA_STOPS,
-    OUTER_SHELF_TILES,
     openSeaDepthAt,
     openSeaStopAt,
+    registerCoastBake,
 } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import {
     HULL_REFLECTION_NONE,
     HULL_REFLECTION_OPEN_SEA,
     HULL_REFLECTION_WATER,
     drawHullFallback,
+    gatedReflectionCacheSize,
     hullBowOffset,
     hullGeometry,
     hullRecords,
     hullReflectionCoverage,
+    hullReflectionCoverageScans,
     hullReflectionGate,
     hullReflectionOpenSeaRgb,
     hullStrip,
 } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
+import {
+    COAST_ANCHORAGE_SLOTS,
+    COMMIT_LAGOON_SQUAD_ANCHORAGES,
+    HARBOR_OPEN_SEA_CORRIDORS,
+    HARBOR_SQUAD_ANCHORAGES,
+    composeCorridorPath,
+} from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
+import { Building } from '../../claudeville/src/domain/entities/Building.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../claudeville/src/config/constants.js';
 
 const WEBGPU_SOURCE = new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js', import.meta.url);
 
-// The coast field's real rect (CoastBake bakeWaterFields): x in [-1536,
-// 1536), y in [-144, 1392), one cell per 2x2 world px.
-const RECT = Object.freeze({ x: -1536, y: -144, cols: 1536, rows: 768 });
-const SHELF_LO = -0.5 - OUTER_SHELF_TILES;
-const SHELF_HI = MAP_SIZE - 0.5 + OUTER_SHELF_TILES;
+// CoastBake's texel roles (module-private): a texel the outer shelf left
+// clear for the open sea, and a dry texel (spit sand, cliff face, ice).
+const TEXEL_OPEN = 249;
+const TEXEL_LAND = 250;
+// The outer split the gate reads (CoastBake classifyCoast's `lower` and its
+// in-map test).
+const SPLIT_LO = -0.5;
+const SPLIT_HI = MAP_SIZE - 0.44;
+// The shelf-ring bounds of the rule this replaces.
+const OLD_LO = -4.5;
+const OLD_HI = 43.5;
 
 function tileUv(x, y) {
     return { u: y / TILE_HEIGHT + x / TILE_WIDTH, v: y / TILE_HEIGHT - x / TILE_WIDTH };
 }
-
-// A water-field stub with the bake's shape: the map diamond is land (no
-// flag), the 4-tile outer shelf ring around it painted water, and every cell
-// of the rect past the shelf carries no water flag (the bake's NONE class).
-function makeFields({ landEverywhere = false, waterEverywhere = false } = {}) {
-    const coastField = new Uint8Array(RECT.cols * RECT.rows * 2);
-    for (let row = 0; row < RECT.rows; row++) {
-        for (let col = 0; col < RECT.cols; col++) {
-            const { u, v } = tileUv(RECT.x + col * 2 + 1, RECT.y + row * 2 + 1);
-            const inMap = u >= -0.5 && v >= -0.5 && u <= MAP_SIZE - 0.5 && v <= MAP_SIZE - 0.5;
-            const inShelf = u >= SHELF_LO && v >= SHELF_LO && u <= SHELF_HI && v <= SHELF_HI;
-            let flags = 0;
-            if (waterEverywhere || (!landEverywhere && inShelf && !inMap)) flags |= COAST_FIELD_FLAGS.water;
-            coastField[(row * RECT.cols + col) * 2 + 1] = flags;
-        }
-    }
-    return { ...RECT, coastField, revision: landEverywhere ? 'land' : waterEverywhere ? 'water' : 'shelf' };
+function toWorld(tileX, tileY) {
+    return [(tileX - tileY) * TILE_WIDTH / 2, (tileX + tileY) * TILE_HEIGHT / 2];
 }
-const FIELDS = makeFields();
+
+// The real coast bake over the live village (the bridge-circulation world
+// plus registerCoastBake's two passes on a recording context): its resident
+// water fields and the coast pass's per-texel roles.
+function bakeRealCoast() {
+    const noise = Object.create(IsometricRenderer.prototype);
+    const terrainSeed = [];
+    for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) terrainSeed.push(noise._tileNoise(x, y));
+    const buildings = new Map(BUILDING_DEFS.map(def => [def.type, new Building(def)]));
+    const scenery = new SceneryEngine({
+        world: { buildings },
+        terrainSeed,
+        tileNoise: (x, y) => noise._tileNoise(x, y),
+        smoothNoise: (x, y, scale) => noise._smoothNoise(x, y, scale),
+    });
+    scenery.generateBridges();
+    const renderer = {
+        world: { buildings },
+        waterTiles: scenery.getWaterTiles(),
+        shoreTiles: scenery.getShoreTiles(),
+        bridgeTiles: scenery.getBridgeTiles(),
+        waterMeta: scenery.getWaterMeta(),
+        pathTiles: new Set(),
+        scenery,
+        terrainSeed,
+        _tileNoise: (x, y) => noise._tileNoise(x, y),
+        _smoothNoise: (x, y, scale) => noise._smoothNoise(x, y, scale),
+    };
+    const passes = [];
+    renderer.registerTerrainBakePass = pass => { passes.push(pass); return () => {}; };
+    registerCoastBake(renderer);
+    let image = null;
+    const ctx = {
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+        getImageData(x, y, w, h) {
+            if (w === 1) return { data: new Uint8ClampedArray(4) };
+            return image || { data: new Uint8ClampedArray(w * h * 4) };
+        },
+        putImageData(value) { image = value; },
+    };
+    passes[0].draw(ctx, renderer);
+    const coast = renderer._coastBake.coast;
+    const role = coast.baked.role.slice();
+    const buffer = { x: coast.x, y: coast.y, w: coast.baked.w, h: coast.baked.h, role };
+    passes[1].draw(ctx, renderer);
+    return { fields: renderer._coastBake.waterFields, buffer };
+}
+
+const REAL = bakeRealCoast();
+const FIELDS = REAL.fields;
+const BUFFER = REAL.buffer;
+
+function roleAt(x, y) {
+    const i = x - BUFFER.x;
+    const j = y - BUFFER.y;
+    return i < 0 || j < 0 || i >= BUFFER.w || j >= BUFFER.h ? -1 : BUFFER.role[j * BUFFER.w + i];
+}
+
+function cellOf(world, fields) {
+    const cell = [Math.floor((world[0] - fields.x) * 0.5), Math.floor((world[1] - fields.y) * 0.5)];
+    const inField = cell[0] >= 0 && cell[1] >= 0 && cell[0] < fields.cols && cell[1] < fields.rows;
+    const flags = inField ? fields.coastField[(cell[1] * fields.cols + cell[0]) * 2 + 1] : 0;
+    const c = [cell[0] * 2 + fields.x + 1, cell[1] * 2 + fields.y + 1];
+    return { inField, flags, u: c[1] / 32 + c[0] / 64, v: c[1] / 32 - c[0] / 64 };
+}
+
+// A uniform water-field stub (every cell painted water, or none) on the real
+// rect, for the cached-reflection paths.
+function makeFields({ landEverywhere = false, waterEverywhere = false } = {}) {
+    const coastField = new Uint8Array(FIELDS.cols * FIELDS.rows * 2);
+    if (waterEverywhere && !landEverywhere) for (let k = 1; k < coastField.length; k += 2) coastField[k] = COAST_FIELD_FLAGS.water;
+    return { x: FIELDS.x, y: FIELDS.y, cols: FIELDS.cols, rows: FIELDS.rows, coastField, revision: waterEverywhere ? 'water' : 'land' };
+}
 
 // An independent JS transliteration of the shaders' gate (GLSL
 // `reflectOverOpenSea` plus the flag-4 test), over a world pixel centre.
 function shaderGate(world, fields) {
-    const cell = [Math.floor((world[0] - fields.x) * 0.5), Math.floor((world[1] - fields.y) * 0.5)];
-    const inField = cell[0] >= 0 && cell[1] >= 0 && cell[0] < fields.cols && cell[1] < fields.rows;
-    const flags = inField ? fields.coastField[(cell[1] * fields.cols + cell[0]) * 2 + 1] : 0;
+    const { inField, flags, u, v } = cellOf(world, fields);
     let open = false;
     if (world[1] >= OCEAN_HORIZON_WORLD_Y) {
         if (!inField) open = true;
-        else if ((flags & 4) === 0) {
-            const c = [Math.floor((world[0] - fields.x) * 0.5) * 2 + fields.x + 1, Math.floor((world[1] - fields.y) * 0.5) * 2 + fields.y + 1];
-            const u = c[1] / 32 + c[0] / 64;
-            const v = c[1] / 32 - c[0] / 64;
-            open = Math.min(u, v) < -4.5 || Math.max(u, v) > 43.5;
-        }
+        else if ((flags & 12) === 0) open = Math.min(u, v) < -0.5 || Math.max(u, v) > 39.56;
     }
     if (open) return HULL_REFLECTION_OPEN_SEA;
     if (!inField || (flags & 4) === 0) return HULL_REFLECTION_NONE;
     return HULL_REFLECTION_WATER;
+}
+
+// The Phase 2 shelf-ring rule this replaces (u or v past [-4.5, 43.5]).
+function shelfRingGate(world, fields) {
+    const { inField, flags, u, v } = cellOf(world, fields);
+    if (world[1] < OCEAN_HORIZON_WORLD_Y) return HULL_REFLECTION_NONE;
+    if (!inField) return HULL_REFLECTION_OPEN_SEA;
+    if (flags & 4) return HULL_REFLECTION_WATER;
+    return Math.min(u, v) < OLD_LO || Math.max(u, v) > OLD_HI ? HULL_REFLECTION_OPEN_SEA : HULL_REFLECTION_NONE;
 }
 
 // The pre-Phase-2 rule: painted water only.
@@ -132,14 +216,17 @@ test('2.1: GLSL and WGSL carry the same open-sea reflection gate, constants incl
     for (const src of [glsl, wgsl]) {
         assert.match(src, /world\.y < OPEN_SEA_HORIZON_Y\) \{? ?return false;/);
         assert.match(src, /if \(!inField\) \{? ?return true;/);
-        assert.match(src, /\(flags & 4u\) != 0u\) \{? ?return false;/);
+        assert.match(src, /\(flags & 12u\) != 0u\) \{? ?return false;/);
         assert.match(src, /floor\(\(world - (u_coastRect|frame\.coastRect)\.xy\) \* 0\.5\) \* 2\.0 \+ (u_coastRect|frame\.coastRect)\.xy \+ 1\.0/);
         assert.match(src, /c\.y \/ 32\.0 \+ c\.x \/ 64\.0/);
         assert.match(src, /c\.y \/ 32\.0 - c\.x \/ 64\.0/);
-        assert.match(src, /min\(u, v\) < -4\.5 \|\| max\(u, v\) > 43\.5/);
+        assert.match(src, /min\(u, v\) < -0\.5 \|\| max\(u, v\) > 39\.56;/);
+        assert.doesNotMatch(src, /-4\.5|43\.5/, 'no shelf-ring bound');
         assert.match(src, /coastRect\.z <= 0\.0/);
     }
     assert.equal(normalise(glsl), normalise(wgsl), 'bit-identical gate expressions');
+    assert.equal(COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.wetSand, 12);
+    assert.equal(SPLIT_HI.toFixed(2), '39.56');
     assert.match(SCENE_FRAGMENT, new RegExp(`const float OPEN_SEA_HORIZON_Y = ${OCEAN_HORIZON_WORLD_Y.toFixed(1)};`));
     assert.match(assembleScene(), new RegExp(`const OPEN_SEA_HORIZON_Y: f32 = ${OCEAN_HORIZON_WORLD_Y.toFixed(1)};`));
 });
@@ -168,8 +255,9 @@ test('2.1: the JS mirror of the shader gate at the named open-sea anchors, the r
         ['x = 1536 (first column off the rect)', [1536, 600], HULL_REFLECTION_OPEN_SEA, false],
         ['open-sea.east', [1760, 976], HULL_REFLECTION_OPEN_SEA, false],
         ['open-sea.ne', [1920, 640], HULL_REFLECTION_OPEN_SEA, false],
-        ['inside land', [0, 600], HULL_REFLECTION_NONE, false],
-        ['outer shelf water', [0, 1300], HULL_REFLECTION_WATER, true],
+        ['Lagoon West -> open-sea.lagoon-ne (984, 473)', [984, 473], HULL_REFLECTION_OPEN_SEA, false],
+        ['Lagoon West -> open-sea.lagoon-ne (985, 472)', [985, 472], HULL_REFLECTION_OPEN_SEA, false],
+        ['inside land (the village)', [0, 600], HULL_REFLECTION_NONE, false],
         ['above the horizon, off the rect', [2000, -150], HULL_REFLECTION_NONE, false],
         ['above the horizon, over the map column', [0, -150], HULL_REFLECTION_NONE, false],
         ['the horizon row itself', [2000, OCEAN_HORIZON_WORLD_Y], HULL_REFLECTION_OPEN_SEA, false],
@@ -180,17 +268,168 @@ test('2.1: the JS mirror of the shader gate at the named open-sea anchors, the r
         assert.equal(shaderGate(centre, FIELDS), expected, `${label}: shader transliteration`);
         assert.equal(legacyGate(centre, FIELDS), legacy, `${label}: pre-Phase-2 rule`);
     }
-    // The tile diamond the cells test: open-sea.se lies past the shelf on u.
-    const se = tileUv(1281, 1153);
-    assert.ok(se.u > SHELF_HI, 'open-sea.se is past the shelf diamond');
-    assert.equal(SHELF_LO, -4.5);
-    assert.equal(SHELF_HI, 43.5);
+    // The two corridor pixels the live review caught: the bake leaves them to
+    // the open sea (TEXEL_OPEN, no flag) inside the old shelf ring, so the
+    // shelf-ring rule dropped them.
+    for (const [x, y] of [[984, 473], [985, 472]]) {
+        assert.equal(roleAt(x, y), TEXEL_OPEN, `(${x}, ${y}) is open sea in the bake`);
+        assert.equal(shelfRingGate([x + 0.5, y + 0.5], FIELDS), HULL_REFLECTION_NONE, `(${x}, ${y}) dropped by the shelf ring`);
+    }
 });
 
-test('2.1: the gate never pops along the rect edge or the shelf diamond (Canvas == shader on a dense sweep)', () => {
+test('2.1 real bake: every texel the outer shelf leaves to the open sea admits a reflection, corner arcs included', () => {
+    let open = 0;
+    let ringDropped = 0;
+    let corner = 0;
+    let shelfCleared = 0;
+    for (let j = 0; j < BUFFER.h; j++) {
+        const y = BUFFER.y + j;
+        if (y < OCEAN_HORIZON_WORLD_Y) continue;
+        for (let i = 0; i < BUFFER.w; i++) {
+            if (BUFFER.role[j * BUFFER.w + i] !== TEXEL_OPEN) continue;
+            const x = BUFFER.x + i;
+            open++;
+            const gate = hullReflectionGate(x, y, FIELDS);
+            if (gate === HULL_REFLECTION_NONE) assert.fail(`open-sea texel (${x}, ${y}) gated off`);
+            assert.equal(shaderGate([x + 0.5, y + 0.5], FIELDS), gate, `(${x}, ${y}) Canvas == shader`);
+            if (shelfRingGate([x + 0.5, y + 0.5], FIELDS) === HULL_REFLECTION_NONE) ringDropped++;
+            const { u, v } = cellOf([x + 0.5, y + 0.5], FIELDS);
+            const outU = u < SPLIT_LO || u > SPLIT_HI;
+            const outV = v < SPLIT_LO || v > SPLIT_HI;
+            if (outU && outV) corner++;
+            if (Math.max(u, v) > SPLIT_HI && Math.max(u, v) < OLD_HI) shelfCleared++;
+        }
+    }
+    assert.ok(open > 300000, `open-sea texels ${open}`);
+    // The shelf ring dropped almost all of them: the bake clears the shelf
+    // to the open sea from the diamond's edge, not 4 tiles out.
+    assert.ok(ringDropped > open * 0.9, `shelf ring dropped ${ringDropped} of ${open}`);
+    assert.ok(corner > 1000, `corner-arc texels ${corner}`);
+    assert.ok(shelfCleared > 50000, `cleared deep-shelf texels on the lower edges ${shelfCleared}`);
+});
+
+test('2.1 real bake: no dry texel inside the map and no wet sand admits a reflection', () => {
+    let land = 0;
+    let wet = 0;
+    for (let j = 0; j < BUFFER.h; j += 1) {
+        const y = BUFFER.y + j;
+        if (y < OCEAN_HORIZON_WORLD_Y) continue;
+        for (let i = 0; i < BUFFER.w; i += 1) {
+            const x = BUFFER.x + i;
+            const { inField, flags, u, v } = cellOf([x + 0.5, y + 0.5], FIELDS);
+            if (!inField) continue;
+            const inside = u >= SPLIT_LO && v >= SPLIT_LO && u <= SPLIT_HI && v <= SPLIT_HI;
+            if (flags & COAST_FIELD_FLAGS.wetSand && !(flags & COAST_FIELD_FLAGS.water)) {
+                wet++;
+                assert.equal(hullReflectionGate(x, y, FIELDS), HULL_REFLECTION_NONE, `wet sand (${x}, ${y})`);
+            } else if (inside && !(flags & COAST_FIELD_FLAGS.water)) {
+                land++;
+                assert.equal(hullReflectionGate(x, y, FIELDS), HULL_REFLECTION_NONE, `in-map dry (${x}, ${y})`);
+            }
+        }
+    }
+    assert.ok(land > 100000 && wet > 1000, `land ${land}, wet ${wet}`);
+});
+
+// Every place a hull floats: each squad, lagoon and coast slot (rows 0..2),
+// and every corridor path from every anchorage, sampled densely.
+const ANCHORAGES = [...HARBOR_SQUAD_ANCHORAGES, ...COMMIT_LAGOON_SQUAD_ANCHORAGES, ...COAST_ANCHORAGE_SLOTS];
+function slotTiles(anchorage) {
+    const out = [];
+    for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < (anchorage.columns || 1); col++) {
+            out.push({
+                tileX: anchorage.tileX + col * (anchorage.columnDx || 0) + row * (anchorage.rowDx || 0),
+                tileY: anchorage.tileY + col * (anchorage.columnDy || 0) + row * (anchorage.rowDy || 0),
+            });
+        }
+    }
+    return out;
+}
+// A generous reflection footprint around a hull's waterline foot: 128 px
+// wide and 96 px deep, past any hull frame's mirrored rows.
+const FOOT_HALF_W = 64;
+const FOOT_DEPTH = 96;
+
+function footprintStats(x, y) {
+    let openDropped = 0;
+    let ringDropped = 0;
+    let outerLand = 0;
+    let cleared = 0;
+    for (let ry = Math.floor(y); ry < y + FOOT_DEPTH; ry++) {
+        for (let rx = Math.floor(x - FOOT_HALF_W); rx < x + FOOT_HALF_W; rx++) {
+            const role = roleAt(rx, ry);
+            const gate = hullReflectionGate(rx, ry, FIELDS);
+            if (role === TEXEL_OPEN) {
+                if (gate === HULL_REFLECTION_NONE) openDropped++;
+                if (shelfRingGate([rx + 0.5, ry + 0.5], FIELDS) === HULL_REFLECTION_NONE) ringDropped++;
+                const { u } = cellOf([rx + 0.5, ry + 0.5], FIELDS);
+                if (u > 39.8 && u < 42.8) cleared++;
+            } else if (role === TEXEL_LAND && gate === HULL_REFLECTION_OPEN_SEA) outerLand++;
+        }
+    }
+    return { openDropped, ringDropped, outerLand, cleared };
+}
+
+test('2.1 real bake: every anchored roadstead hull keeps its full open-sea reflection', () => {
+    let hulls = 0;
+    let ringBroken = 0;
+    let onCleared = 0;
+    for (const anchorage of HARBOR_SQUAD_ANCHORAGES.filter(a => a.zone === 'outer-roadstead')) {
+        for (const tile of slotTiles(anchorage)) {
+            const [x, y] = toWorld(tile.tileX, tile.tileY);
+            const stats = footprintStats(x, y);
+            hulls++;
+            assert.equal(stats.openDropped, 0, `${anchorage.name} (${tile.tileX.toFixed(2)}, ${tile.tileY.toFixed(2)}) open sea gated off`);
+            assert.equal(stats.outerLand, 0, `${anchorage.name}: no outer dry texel under the hull`);
+            if (stats.ringDropped) ringBroken++;
+            if (stats.cleared) onCleared++;
+        }
+    }
+    assert.equal(hulls, 24);
+    // The handover cells u = 39.8..42.8 sit under the roadstead moorings,
+    // and the shelf-ring rule dropped reflections there.
+    assert.ok(onCleared >= 12, `${onCleared} moorings over cleared deep-shelf cells`);
+    assert.ok(ringBroken >= 12, `${ringBroken} moorings the shelf ring broke`);
+});
+
+test('2.1 real bake: every mooring and corridor reflects over the open sea and never over outer dry land', () => {
+    let samples = 0;
+    let ringBroken = 0;
+    for (const anchorage of ANCHORAGES) {
+        for (const tile of slotTiles(anchorage)) {
+            const [x, y] = toWorld(tile.tileX, tile.tileY);
+            const stats = footprintStats(x, y);
+            assert.equal(stats.outerLand, 0, `${anchorage.name}: outer dry texel admitted`);
+            assert.equal(stats.openDropped, 0, `${anchorage.name}: open sea gated off`);
+        }
+        for (const corridorId of Object.keys(HARBOR_OPEN_SEA_CORRIDORS)) {
+            const path = composeCorridorPath(anchorage, corridorId);
+            for (let i = 0; i + 1 < path.length; i++) {
+                const a = path[i];
+                const b = path[i + 1];
+                const steps = Math.max(1, Math.ceil(Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY) * 2));
+                for (let k = 0; k < steps; k++) {
+                    const t = k / steps;
+                    const [x, y] = toWorld(a.tileX + (b.tileX - a.tileX) * t, a.tileY + (b.tileY - a.tileY) * t);
+                    if (y + FOOT_DEPTH < OCEAN_HORIZON_WORLD_Y) continue;
+                    const stats = footprintStats(x, y);
+                    samples++;
+                    assert.equal(stats.outerLand, 0, `${anchorage.name} -> ${corridorId} at (${x.toFixed(0)}, ${y.toFixed(0)}): outer dry texel admitted`);
+                    assert.equal(stats.openDropped, 0, `${anchorage.name} -> ${corridorId} at (${x.toFixed(0)}, ${y.toFixed(0)}): open sea gated off`);
+                    if (stats.ringDropped) ringBroken++;
+                }
+            }
+        }
+    }
+    assert.ok(samples > 1000, `${samples} corridor samples`);
+    assert.ok(ringBroken > 100, `${ringBroken} corridor samples the shelf ring broke`);
+});
+
+test('2.1: the gate never pops along the rect edge or the map edge (Canvas == shader on a dense sweep)', () => {
     let opened = 0;
     for (let y = -160; y < 1420; y += 3) {
-        for (const x of [-1600, -1537, -1536, -1535, -1400, -900, -300, 0, 300, 900, 1200, 1280, 1400, 1534, 1535, 1536, 1537, 1700]) {
+        for (const x of [-1600, -1537, -1536, -1535, -1400, -1280, -900, -300, 0, 300, 900, 1200, 1280, 1400, 1534, 1535, 1536, 1537, 1700]) {
             const expected = shaderGate([x + 0.5, y + 0.5], FIELDS);
             assert.equal(hullReflectionGate(x, y, FIELDS), expected, `(${x}, ${y})`);
             if (expected === HULL_REFLECTION_OPEN_SEA) opened++;
@@ -202,19 +441,29 @@ test('2.1: the gate never pops along the rect edge or the shelf diamond (Canvas 
         }
     }
     assert.ok(opened > 500);
-    // A dense walk out along the SE diagonal: shelf water hands straight over
-    // to open sea with no gap row.
-    let last = null;
-    for (let t = 0; t < 400; t++) {
-        const x = 900 + t;
-        const y = 1000 + (t >> 1);
-        if (y >= RECT.y + RECT.rows * 2) break;
-        const gate = hullReflectionGate(x, y, FIELDS);
-        if (last === HULL_REFLECTION_WATER || last === HULL_REFLECTION_OPEN_SEA) {
+    // Dense walks out across the SE and NE map edges by the roadsteads: every
+    // painted-water cell and open-sea texel reflects, so painted water hands
+    // straight over to the open sea with no gap texel.
+    let walked = 0;
+    for (const [x0, y0, dx, dy] of [[1000, 700, 2, 1], [1000, 700, 2, -1], [500, 940, 2, 1]]) {
+        let sawWater = false;
+        let sawOpen = false;
+        for (let t = 0; t < 300; t++) {
+            const x = x0 + t * dx;
+            const y = y0 + ((t * dy) >> 1);
+            if (x >= FIELDS.x + FIELDS.cols * 2 || y < OCEAN_HORIZON_WORLD_Y) break;
+            // Open-sea texels and painted-water cells (a lone water texel in
+            // a cell a cliff face claimed reads as that cell, on every backend).
+            if (roleAt(x, y) !== TEXEL_OPEN && !(cellOf([x + 0.5, y + 0.5], FIELDS).flags & COAST_FIELD_FLAGS.water)) continue;
+            const gate = hullReflectionGate(x, y, FIELDS);
             assert.notEqual(gate, HULL_REFLECTION_NONE, `gap at (${x}, ${y})`);
+            if (gate === HULL_REFLECTION_WATER) sawWater = true;
+            else sawOpen = true;
+            walked++;
         }
-        last = gate;
+        assert.ok(sawWater && sawOpen, `walk from (${x0}, ${y0}) crosses water into the open sea`);
     }
+    assert.ok(walked > 300);
 });
 
 test('2.1: the open-sea tint is the open sea\'s own stop at each texel', () => {
@@ -260,15 +509,17 @@ test('2.2: bowOffsetY follows the 2:1 iso diagonal for all four views', () => {
     // Screen travel per view (HarborHulls DIRECTION_ANGLES, Projection's
     // tile diagonals): se (+x, +y), sw (-x, +y), nw (-x, -y), ne (+x, -y).
     const expected = { sw: [-1, 1], se: [1, 1], nw: [-1, -1], ne: [1, -1] };
-    const image = { width: 40 * 5, height: 30 };
+    // A four-view strip: every heading paints its own view.
+    const image = { width: 40 * 20, height: 30 };
     const assets = {
         get: () => image,
-        getEntry: () => ({ frames: 5, bowFacing: 'west' }),
+        getEntry: () => ({ frames: 20, bowFacing: 'west', directions: ['sw', 'se', 'nw', 'ne'] }),
         getAnchor: () => [20, 26],
     };
     for (const direction of ['sw', 'se', 'nw', 'ne']) {
         const strip = hullStrip(assets, 'prop.harborShip.test', direction);
         assert.equal(strip.direction, direction);
+        assert.equal(strip.view, direction);
         const bow = hullBowOffset(strip);
         assert.equal(Math.sign(bow.x), expected[direction][0], `${direction} x side`);
         assert.equal(Math.sign(bow.y), expected[direction][1], `${direction} y side`);
@@ -282,6 +533,36 @@ test('2.2: bowOffsetY follows the 2:1 iso diagonal for all four views', () => {
     }
     // A strip without a direction reads as the default SW view.
     assert.deepEqual(hullBowOffset({ frameWidth: 40, bowX: -1 }), { x: -12, y: 6 });
+});
+
+test('2.2: a single-view hull (stack50) keeps its bow on the painted view across a SW <-> NW turn', () => {
+    // prop.harborShip.stack50: one authored SW view (985 x 143, 5 frames,
+    // bow west). Asked for NW it paints that same SW art (the same-side
+    // fallback), asked for NE / SE its mirror, the SE art.
+    const image = { width: 985, height: 143 };
+    const assets = {
+        get: () => image,
+        getEntry: () => ({ frames: 5, bowFacing: 'west' }),
+        getAnchor: () => [99, 130],
+    };
+    const painted = { sw: 'sw', nw: 'sw', se: 'se', ne: 'se' };
+    const offsets = {};
+    for (const direction of ['sw', 'nw', 'se', 'ne']) {
+        const strip = hullStrip(assets, 'prop.harborShip.stack50', direction);
+        assert.equal(strip.direction, direction);
+        assert.equal(strip.view, painted[direction], `${direction} paints ${painted[direction]}`);
+        offsets[direction] = hullBowOffset(strip);
+        const hull = hullRecords({ id: `s50-${direction}`, strip, x: 300, y: 700, frame: 2, reflect: false })
+            .find(record => record.id === `harbor:hull:s50-${direction}`);
+        assert.equal(hull.bowOffsetY, offsets[direction].y);
+    }
+    // SW <-> NW keeps the very same painted hull, so the same bow point (the
+    // old heading-derived sign jumped it 2 x 30 world px across the waterline).
+    assert.deepEqual(offsets.nw, offsets.sw);
+    assert.deepEqual(offsets.ne, offsets.se);
+    assert.equal(Math.abs(offsets.sw.y), 30);
+    assert.ok(offsets.sw.x < 0 && offsets.sw.y > 0, 'SW art: bow down-left');
+    assert.ok(offsets.se.x > 0 && offsets.se.y > 0, 'SE art: bow down-right');
 });
 
 test('2.2: WebGPU bow and stern ripple impulses use (bowOffsetX, bowOffsetY)', async () => {
@@ -456,6 +737,84 @@ test('2.1 Canvas: rows above the horizon and land cells stay clear in a mixed re
             }
         }
         assert.ok(clear > 0 && kept > 0, `clear ${clear}, kept ${kept}`);
+    } finally {
+        mock.restore();
+    }
+});
+
+test('2.1 Canvas: hullReflectionCoverage memoizes per rect and fields revision (a moored hull never rescans)', () => {
+    const before = hullReflectionCoverageScans();
+    // A moored hull bobbing between three rows, ten frames each.
+    const verdicts = new Set();
+    for (let frame = 0; frame < 30; frame++) {
+        verdicts.add(hullReflectionCoverage(1180, 760 + (frame % 3), 48, 30, FIELDS));
+    }
+    assert.equal(hullReflectionCoverageScans() - before, 3, 'one scan per distinct rect');
+    assert.equal(verdicts.size, 1);
+    // A new fields revision (a rebake) rescans; the old revision's entry is
+    // not reused.
+    const rebaked = { ...FIELDS, revision: `${FIELDS.revision}:next` };
+    hullReflectionCoverage(1180, 760, 48, 30, rebaked);
+    hullReflectionCoverage(1180, 760, 48, 30, rebaked);
+    assert.equal(hullReflectionCoverageScans() - before, 4);
+    // Constant-time verdicts off the lattice and without fields.
+    assert.equal(hullReflectionCoverage(1700, 900, 48, 30, FIELDS), 'mixed');
+    assert.equal(hullReflectionCoverage(1700, 900, 48, 30, null), 'water');
+    assert.equal(hullReflectionCoverage(1700, OCEAN_HORIZON_WORLD_Y - 40, 48, 30, null), 'none');
+    assert.equal(hullReflectionCoverage(1700, OCEAN_HORIZON_WORLD_Y - 10, 48, 30, null), 'mixed');
+});
+
+test('2.1 Canvas: the lattice-step coverage scan matches a per-texel brute force on the real bake', () => {
+    function brute(x0, y0, w, h, fields) {
+        let water = 0;
+        let none = 0;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const gate = hullReflectionGate(x0 + c, y0 + r, fields);
+                if (gate === HULL_REFLECTION_WATER) water++;
+                else if (gate === HULL_REFLECTION_NONE) none++;
+            }
+        }
+        return water === w * h ? 'water' : none === w * h ? 'none' : 'mixed';
+    }
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+    const seen = new Set();
+    // Odd and even origins and sizes, across the shore, the open sea, the
+    // horizon and the rect's edges.
+    const probes = [[1180, 760], [566, 962], [0, 600], [984, 460], [1530, 600], [-1540, 300], [2000, OCEAN_HORIZON_WORLD_Y - 13], [0, OCEAN_HORIZON_WORLD_Y - 7]];
+    for (let k = 0; k < 400; k++) {
+        const [px, py] = probes[k % probes.length];
+        const x0 = px + Math.floor((rand() - 0.5) * 400);
+        const y0 = py + Math.floor((rand() - 0.5) * 200);
+        const w = 1 + Math.floor(rand() * 60);
+        const h = 1 + Math.floor(rand() * 40);
+        const fields = { ...FIELDS, revision: `brute-${k}` };
+        const verdict = hullReflectionCoverage(x0, y0, w, h, fields);
+        assert.equal(verdict, brute(x0, y0, w, h, fields), `(${x0}, ${y0}) ${w}x${h}`);
+        seen.add(verdict);
+    }
+    assert.deepEqual([...seen].sort(), ['mixed', 'none', 'water']);
+});
+
+test('2.1 Canvas: a full night harbor of mixed-coverage hulls reuses its gated copies', () => {
+    const mock = installCanvasMock();
+    try {
+        // 14 roadstead and corridor hulls over the open sea, each bobbing
+        // through three rows and swinging through three roll frames.
+        const poses = [];
+        for (let k = 0; k < 14; k++) {
+            poses.push({ id: `night-${k}`, strip: canvasStrip(), x: 1100 + (k % 7) * 40, y: 700 + Math.floor(k / 7) * 60, alpha: 1, wake: null, collar: false });
+        }
+        const frame = (pose, t) => ({ ...pose, frame: 1 + (t % 3), bob: (t >> 1) % 3 - 1 });
+        const draw = t => {
+            for (const pose of poses) drawHullFallback(recordingCtx(), frame(pose, t), { waterFields: FIELDS });
+        };
+        for (let t = 0; t < 6; t++) draw(t);
+        const warm = mock.created.length;
+        assert.ok(gatedReflectionCacheSize() > 24, `cache holds ${gatedReflectionCacheSize()} copies`);
+        for (let t = 0; t < 6; t++) draw(t);
+        assert.equal(mock.created.length, warm, 'a second cycle builds no new canvas');
     } finally {
         mock.restore();
     }

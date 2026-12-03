@@ -112,7 +112,6 @@ import {
     OPEN_SEA_DEEPEST,
     OPEN_SEA_LIGHT_REACH,
     OPEN_SEA_STOP_SEAM,
-    OUTER_SHELF_TILES,
     SEA_SEAM_BAND,
     SEA_SEAM_OCTAVES,
     SEA_SEAM_PERIOD,
@@ -1900,19 +1899,24 @@ bool coastFieldAt(vec2 world, out float sd, out uint flags) {
 // Phase 2 (2.1) — whether a reflect record's texel lies over the open sea
 // (WGSL twin: wgsl/scene.js reflectOverOpenSea; Canvas: HarborHulls
 // hullReflectionGate): at or below the horizon, with the coast field bound,
-// either off the coast lattice or on a lattice cell without the painted-water
-// flag whose centre lies past the outer shelf's tile diamond (u or v outside
-// [-0.5 - OUTER_SHELF_TILES, MAP_SIZE - 0.5 + OUTER_SHELF_TILES]). The cell
-// centre (an odd world px) keeps the diamond test exact in f32 and aligned
-// with the bake's own per-cell water flag, so no seam row opens at the edge.
+// either off the coast lattice or on a lattice cell with neither the painted
+// water nor the wet-sand flag whose centre lies outside the map diamond on
+// the outer shelf's own split (CoastBake classifyCoast: u or v < -0.5, or
+// > MAP_SIZE - 0.44). The bake clears every outer-shelf cell as deep as the
+// open sea to CLASS_NONE (TEXEL_OPEN: the open sea paints it), from the
+// diamond's edge out through the Euclidean corner arcs, so the gate reads
+// the outer region itself, not a shelf ring. Its only dry texels there (the
+// far-edge spits and SW cliff faces) lie off every mooring and corridor
+// footprint. The cell centre (an odd world px) keeps the test exact in f32
+// and aligned with the bake's own per-cell flags, so no seam row opens.
 bool reflectOverOpenSea(vec2 world, bool inField, uint flags) {
     if (u_coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) return false;
     if (!inField) return true;
-    if ((flags & ${COAST_FIELD_FLAGS.water}u) != 0u) return false;
+    if ((flags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.wetSand}u) != 0u) return false;
     vec2 c = floor((world - u_coastRect.xy) * 0.5) * 2.0 + u_coastRect.xy + 1.0;
     float u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
     float v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
-    return min(u, v) < ${(-0.5 - OUTER_SHELF_TILES).toFixed(1)} || max(u, v) > ${(MAP_SIZE - 0.5 + OUTER_SHELF_TILES).toFixed(1)};
+    return min(u, v) < -0.5 || max(u, v) > ${(MAP_SIZE - 0.44).toFixed(2)};
 }
 
 float cycleOffsetAt(vec2 world) {

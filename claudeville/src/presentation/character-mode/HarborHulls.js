@@ -30,7 +30,6 @@ import {
     COAST_FIELD_FLAGS,
     OCEAN_HORIZON_WORLD_Y,
     OPEN_SEA_STOPS,
-    OUTER_SHELF_TILES,
     openSeaDepthAt,
     openSeaStopAt,
 } from './CoastBake.js';
@@ -189,6 +188,9 @@ function buildStripMeta(assets, spriteId, image, direction) {
         spriteId,
         key: `${spriteId}@${direction}`,
         direction,
+        // The view the strip actually paints (the authored source, or its
+        // mirror twin): a single-view hull asked for `nw` paints its `sw` art.
+        view: view.mirrored ? MIRROR_DIRECTION[view.source] : view.source,
         image,
         frameWidth,
         frameHeight: image.height,
@@ -549,10 +551,11 @@ export function hullRise(pose) {
 }
 
 // The world row a moored hull meets the water on: its waterline anchor,
-// lifted by the tide (−L in screen y) exactly as the hull is, so the
-// planar mirror's contact foot (`mirrorFootY`), the Canvas reflection and
-// the lamp shimmer stay locked to the hull at every level. The heave is a
-// ripple on that water and leaves it where it is. L = 0: the anchor row.
+// lifted by the tide (−L in screen y) exactly as the hull is, so the Canvas
+// reflection and the lamp shimmer stay locked to the hull at every level.
+// The heave is a ripple on that water and leaves it where it is. L = 0: the
+// anchor row. (The WebGPU planar mirror reads a hull's own waterline axis
+// directly, `planarMirrorFoot`: record y + height - 1 + waterZ.)
 export function hullWaterlineY(pose) {
     return Math.round(pose.y) - (pose.tide | 0);
 }
@@ -580,10 +583,12 @@ export function hullGeometry(pose) {
 // the hull's tile diagonal: x on the screen side the bow points (`bowX`), y
 // half of it (2:1 iso), down for a south view and up for a north one, so
 // sw = (-x, +y), se = (+x, +y), nw = (-x, -y), ne = (+x, -y). The stern is
-// the opposite point.
+// the opposite point. Both sides follow the painted view (`view`), not the
+// logical heading: a single-view hull turning SW -> NW keeps its SW art, so
+// its bow stays put instead of jumping across the waterline.
 export function hullBowOffset(strip) {
     const x = (strip?.bowX || 1) * Math.round((strip?.frameWidth || 0) * 0.30);
-    const north = String(strip?.direction || 'sw').startsWith('n');
+    const north = String(strip?.view || strip?.direction || 'sw').startsWith('n');
     return { x, y: (north ? -1 : 1) * Math.round(Math.abs(x) / 2) };
 }
 
@@ -643,9 +648,11 @@ export function hullRecords(pose, out = []) {
         occluder: 0.4,
         writesDepth: pose.alpha >= 1,
         footY: Math.round(pose.y),
-        // W6.3 — the tide lifts the water with the hull: the planar mirror
-        // reflects it about its lifted waterline (WebGPU reads `mirrorFootY`
-        // before `footY`), never the level anchor. Absent at L = 0.
+        // W6.3 — the tide lifts the water with the hull: `mirrorFootY` is its
+        // lifted waterline row (absent at L = 0) for any reader of a record's
+        // mirror foot. The WebGPU planar mirror does not read it for a hull:
+        // `planarMirrorFoot` takes the hull's own waterline axis (record y +
+        // height - 1, heave included, + waterZ) at every tide level.
         ...((pose.tide | 0) ? { mirrorFootY: hullWaterlineY(pose) } : null),
         frontCornerX: Math.round(pose.x),
         frontCornerY: -1,
@@ -942,22 +949,38 @@ function tinted(key, image) {
 
 const _reflections = new Map();
 const _gatedReflections = new Map();
-const GATED_REFLECTION_CACHE_LIMIT = 24;
+// Mixed (shore or open-sea) copies per strip, frame, position and fields
+// revision: room for every hull of a full night harbor (14+ moorings, each
+// bobbing between a few rows and swinging through its roll frames).
+const GATED_REFLECTION_CACHE_LIMIT = 128;
+// hullReflectionCoverage verdicts per fields object, by rect and revision.
+const _coverage = new WeakMap();
+const _coverageBare = new Map();
+const COVERAGE_CACHE_LIMIT = 512;
+let _coverageScans = 0;
 
 // Phase 2 (2.1) — the reflection gate every backend shares (GLSL and WGSL
 // `reflectOverOpenSea` plus the shallow-water flag test). For world texel
 // (x, y) (whole px; the shaders read its centre) and the coast bake's water
-// fields: HULL_REFLECTION_NONE above the horizon or over a lattice cell that
-// is neither painted water nor past the outer shelf (land, beach, a map
-// cell); HULL_REFLECTION_WATER over painted water (the shallow stop tint);
-// HULL_REFLECTION_OPEN_SEA off the lattice, or on a lattice cell without the
-// water flag whose centre lies past the outer shelf's tile diamond (the open
-// sea's stop tint, `hullReflectionOpenSeaRgb`). Without fields (no coast
-// bake handed in) the Canvas keeps its old behaviour below the horizon:
-// every texel reads as water.
+// fields: HULL_REFLECTION_NONE above the horizon, over a wet-sand cell, or
+// over a dry cell inside the map diamond (land, beach); HULL_REFLECTION_WATER
+// over painted water (the shallow stop tint); HULL_REFLECTION_OPEN_SEA off
+// the lattice, or on a lattice cell with neither the water nor the wet-sand
+// flag whose centre lies outside the map diamond on CoastBake's outer split
+// (u or v < -0.5, or > MAP_SIZE - 0.44; the open sea's stop tint,
+// `hullReflectionOpenSeaRgb`). The bake clears every outer-shelf cell as deep
+// as the open sea to its NONE class (the open sea paints it), from the
+// diamond's edge through the shelf's Euclidean corner arcs, so the gate
+// reads the whole outer region, never a shelf ring; its dry texels there
+// (far-edge spits, SW cliff faces) lie off every mooring and corridor.
+// Without fields (no coast bake handed in) the Canvas keeps its old
+// behaviour below the horizon: every texel reads as water.
 export const HULL_REFLECTION_NONE = 0;
 export const HULL_REFLECTION_WATER = 1;
 export const HULL_REFLECTION_OPEN_SEA = 2;
+
+const OUTER_SPLIT_LO = -0.5;
+const OUTER_SPLIT_HI = MAP_SIZE - 0.44;
 
 export function hullReflectionGate(x, y, fields = null) {
     if (y + 0.5 < OCEAN_HORIZON_WORLD_Y) return HULL_REFLECTION_NONE;
@@ -967,13 +990,12 @@ export function hullReflectionGate(x, y, fields = null) {
     if (col < 0 || row < 0 || col >= fields.cols || row >= fields.rows) return HULL_REFLECTION_OPEN_SEA;
     const flags = fields.coastField[(row * fields.cols + col) * 2 + 1];
     if (flags & COAST_FIELD_FLAGS.water) return HULL_REFLECTION_WATER;
+    if (flags & COAST_FIELD_FLAGS.wetSand) return HULL_REFLECTION_NONE;
     const cx = fields.x + col * 2 + 1;
     const cy = fields.y + row * 2 + 1;
     const u = cy / TILE_HEIGHT + cx / TILE_WIDTH;
     const v = cy / TILE_HEIGHT - cx / TILE_WIDTH;
-    const lo = -0.5 - OUTER_SHELF_TILES;
-    const hi = MAP_SIZE - 0.5 + OUTER_SHELF_TILES;
-    return Math.min(u, v) < lo || Math.max(u, v) > hi ? HULL_REFLECTION_OPEN_SEA : HULL_REFLECTION_NONE;
+    return Math.min(u, v) < OUTER_SPLIT_LO || Math.max(u, v) > OUTER_SPLIT_HI ? HULL_REFLECTION_OPEN_SEA : HULL_REFLECTION_NONE;
 }
 
 // SEA_SWELL_GLSL waterBayer4 on a whole world texel (exact in IEEE-754).
@@ -995,21 +1017,63 @@ export function hullReflectionOpenSeaRgb(x, y) {
 
 // The gate over a reflection's whole rect: 'water' when every texel reads
 // painted water (the cached reflection draws as is), 'none' when none may
-// draw, else 'mixed' (a per-position gated copy).
+// draw, else 'mixed' (a per-position gated copy). Memoized per fields object
+// by (x0, y0, width, height, fields revision), bounded LRU, so a moored or
+// bobbing hull reuses its verdict with no scan.
 export function hullReflectionCoverage(x0, y0, width, height, fields = null) {
-    let water = 0;
-    let none = 0;
-    for (let r = 0; r < height; r++) {
-        for (let c = 0; c < width; c++) {
-            const gate = hullReflectionGate(x0 + c, y0 + r, fields);
-            if (gate === HULL_REFLECTION_WATER) water++;
-            else if (gate === HULL_REFLECTION_NONE) none++;
-        }
+    const cache = fields ? (_coverage.get(fields) || _coverage.set(fields, new Map()).get(fields)) : _coverageBare;
+    const key = `${x0},${y0},${width},${height}|${fields?.revision ?? 0}`;
+    const hit = cache.get(key);
+    if (hit !== undefined) return touch(cache, key, hit, COVERAGE_CACHE_LIMIT);
+    return touch(cache, key, scanReflectionCoverage(x0, y0, width, height, fields), COVERAGE_CACHE_LIMIT);
+}
+
+// How many coverage scans have run (the memo's misses), for tests.
+export function hullReflectionCoverageScans() {
+    return _coverageScans;
+}
+
+// The scan behind hullReflectionCoverage. The gate is constant over each 2x2
+// lattice cell on one side of the horizon, so one probe per cell (plus the
+// horizon's first row, where a cell may split) decides the rect; it stops as
+// soon as both water and non-water have been seen.
+function scanReflectionCoverage(x0, y0, width, height, fields) {
+    _coverageScans++;
+    if (width <= 0 || height <= 0) return 'none';
+    const x1 = x0 + width;
+    const y1 = y0 + height;
+    // The first whole row at or below the horizon (y + 0.5 >= horizon).
+    const horizonRow = Math.ceil(OCEAN_HORIZON_WORLD_Y - 0.5);
+    if (y1 <= horizonRow) return 'none';
+    const field = fields?.coastField ? fields : null;
+    const offField = !field || x1 <= field.x || x0 >= field.x + field.cols * 2
+        || y1 <= field.y || y0 >= field.y + field.rows * 2;
+    if (offField) {
+        // Every texel below the horizon reads one verdict: water without
+        // fields, the open sea off the lattice.
+        if (!field && y0 >= horizonRow) return 'water';
+        return 'mixed';
     }
-    const total = width * height;
-    if (water === total) return 'water';
-    if (none === total) return 'none';
-    return 'mixed';
+    let water = false;
+    let other = false;
+    let open = false;
+    for (let y = y0; y < y1;) {
+        for (let x = x0; x < x1;) {
+            const gate = hullReflectionGate(x, y, field);
+            if (gate === HULL_REFLECTION_WATER) water = true;
+            else {
+                other = true;
+                if (gate === HULL_REFLECTION_OPEN_SEA) open = true;
+            }
+            if (water && other) return 'mixed';
+            x = field.x + (Math.floor((x - field.x) / 2) + 1) * 2;
+        }
+        let next = field.y + (Math.floor((y - field.y) / 2) + 1) * 2;
+        if (y < horizonRow && next > horizonRow) next = horizonRow;
+        y = next;
+    }
+    if (!other) return 'water';
+    return open || water ? 'mixed' : 'none';
 }
 
 // The Canvas twin of the resident `reflect` record: the frame's rows through

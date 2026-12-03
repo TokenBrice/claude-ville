@@ -64,7 +64,7 @@ import {
 } from '../GpuWorldRenderer.js';
 import { GRASS_GUST_STOPS } from '../../GroundBake.js';
 import { GROUND_WET_WGSL } from '../GroundWetShader.js';
-import { COAST_FIELD_FLAGS, DRY_SAND_NIGHT_SCALE, OUTER_SHELF_TILES } from '../../CoastBake.js';
+import { COAST_FIELD_FLAGS, DRY_SAND_NIGHT_SCALE } from '../../CoastBake.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../../config/constants.js';
 import { GROUND_CAST_WATER_SHARE } from '../../RakingLight.js';
 import { APERTURE_SPILL } from '../../LightSourceRegistry.js';
@@ -593,16 +593,18 @@ fn seaFretAlpha(world: vec2f, landShare: f32) -> f32 {
 }
 
 // Phase 2 (2.1) — whether a reflect record's texel lies over the open sea
-// past the outer shelf (GLSL twin: SCENE_FRAGMENT reflectOverOpenSea; Canvas:
-// HarborHulls hullReflectionGate). Same expression, same constants.
+// outside the map diamond (GLSL twin: SCENE_FRAGMENT reflectOverOpenSea;
+// Canvas: HarborHulls hullReflectionGate). Same expression, same constants:
+// off the coast lattice, or a cell with neither the water nor the wet-sand
+// flag past CoastBake's outer split (u or v < -0.5, or > MAP_SIZE - 0.44).
 fn reflectOverOpenSea(world: vec2f, inField: bool, flags: u32) -> bool {
   if (frame.coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) { return false; }
   if (!inField) { return true; }
-  if ((flags & ${COAST_FIELD_FLAGS.water}u) != 0u) { return false; }
+  if ((flags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.wetSand}u) != 0u) { return false; }
   let c = floor((world - frame.coastRect.xy) * 0.5) * 2.0 + frame.coastRect.xy + 1.0;
   let u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
   let v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
-  return min(u, v) < ${(-0.5 - OUTER_SHELF_TILES).toFixed(1)} || max(u, v) > ${(MAP_SIZE - 0.5 + OUTER_SHELF_TILES).toFixed(1)};
+  return min(u, v) < -0.5 || max(u, v) > ${(MAP_SIZE - 0.44).toFixed(2)};
 }
 
 // main() up to the receiver knee's floor: the sampled, weathered, water-state
