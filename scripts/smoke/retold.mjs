@@ -138,7 +138,13 @@ async function smoke() {
   const context = await browser.newContext({ ...options, reducedMotion: 'reduce' });
   try {
     const page = await context.newPage();
+    let catalogRequests = 0;
+    await page.route('**/WorldScenarios.js', route => {
+      catalogRequests++;
+      return route.continue();
+    });
     await openWorld(page, 'sim=1&scenario=readme-showcase&timelapse=1&renderer=canvas');
+    assert.equal(catalogRequests, 1, 'authored playback requests the scenario catalog');
     await page.waitForFunction(() => window.__claudeVilleApp.agentSimulator.replayClock.playhead >= 3000);
     const demo = await page.evaluate(() => {
       const { renderer, agentSimulator, villageState } = window.__claudeVilleApp;
@@ -152,6 +158,7 @@ async function smoke() {
     assert.equal(demo.motion, 0);
     assert.equal(demo.source, 'simulator');
     assert.equal(demo.retold, false);
+    catalogRequests = 0;
 
     await page.goto(server.baseUrl + '/?retold=2026-11-17', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.__claudeVilleApp?.villageState?.phase === 'no-recorded-samples');
@@ -224,6 +231,7 @@ async function smoke() {
     await page.evaluate(() => window.__claudeVilleApp.agentSimulator.advanceReplay(16000, true));
     await page.waitForFunction(() => [...window.__claudeVilleApp.renderer.harborTraffic.state.pushEvents.values()].some(push => push.status === 'success'));
     assert.deepEqual(requests, []);
+    assert.equal(catalogRequests, 0, 'recorded playback never requests the authored scenario catalog');
     assert.deepEqual(await seed.evaluate(() => window.readBook()), before);
     console.log('PASS timelapse and recorded-day URLs, static steps, gate, ship, missing-day state and live history isolation');
   } finally {

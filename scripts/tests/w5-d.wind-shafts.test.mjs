@@ -28,9 +28,6 @@ import {
     WindFieldCompute,
     buildWindObstacleField,
     createWindFieldCompute,
-    createWindFieldState,
-    stepEmbersCpu,
-    stepWindFieldCpu,
 } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/WindFieldCompute.js';
 
 import {
@@ -53,17 +50,22 @@ import {
     SHAFT_TERMINAL_SLICES,
     VOLUMETRIC_SHAFTS_WGSL,
     VolumetricShaftsPass,
-    bayer4At,
     buildShaftInstances,
     clampReceiverColor,
     computeEncodedLuma,
     computeHsv,
     computeLinearLuma,
     createVolumetricShaftsPass,
+} from '../../claudeville/src/presentation/character-mode/gpu/wgpu/VolumetricShaftsPass.js';
+import {
+    bayer4At,
+    createWindFieldState,
     decodeShaftDepth,
     encodeShaftDepth,
     evaluateShaftPixelCpu,
-} from '../../claudeville/src/presentation/character-mode/gpu/wgpu/VolumetricShaftsPass.js';
+    stepEmbersCpu,
+    stepWindFieldCpu,
+} from './support/wgpu-cpu-oracles.mjs';
 
 function createMockWebGpuDevice() {
     const log = {

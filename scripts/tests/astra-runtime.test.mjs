@@ -191,7 +191,7 @@ test('World and simulator message updates preserve status and publish the update
     const update = { status: 'waiting_on_user', lastMessage: 'Approve the command?' };
     world.updateAgent(agent.id, update);
     assert.deepEqual(update, { status: 'waiting_on_user', lastMessage: 'Approve the command?' });
-    const simulator = new AgentSimulator({ world, scenarioId: 'mixed-tools' });
+    const simulator = new AgentSimulator({ world });
     simulator._applyToolStep({ agentId: agent.id, status: 'working', tool: 'Bash', lastMessage: 'Command approved.' });
     assert.deepEqual(observed, [
       { agent, status: 'waiting_on_user', message: 'Approve the command?' },

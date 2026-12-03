@@ -341,10 +341,10 @@ test('the Activity Panel labels the combined total in the sheet and pinned cost'
 });
 
 test('seven-provider fixture retains hosted identity, stale certainty and unavailable versus zero usage', async () => {
-    const { default: AgentSimulator } = await import('../../claudeville/src/presentation/character-mode/__simfixture__/AgentSimulator.js');
+    const { default: AgentSimulator, loadAuthoredScenario } = await import('../../claudeville/src/presentation/character-mode/__simfixture__/AgentSimulator.js');
     const agents = new Map();
     const world = { addAgent: agent => agents.set(agent.id, agent), removeAgent: id => agents.delete(id) };
-    const simulator = new AgentSimulator({ world, scenarioId: 'multi-provider-showcase' });
+    const simulator = new AgentSimulator({ world, scenario: await loadAuthoredScenario('multi-provider-showcase') });
     simulator.start();
     try {
         assert.equal(new Set([...agents.values()].map(agent => agent.provider)).size, 7);

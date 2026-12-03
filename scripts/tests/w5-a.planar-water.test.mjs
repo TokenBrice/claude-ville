@@ -47,7 +47,6 @@ import {
     projectPlanarBasinRect,
     reflectWorldHeight,
     reflectWorldY,
-    resolvePlanarWaterTexel,
     roundHalfAwayFromZero,
     selectPlanarBedStripHeight,
     skyCourseAt,
@@ -72,15 +71,18 @@ import {
     WATER_RIPPLE_COMPUTE_WGSL,
     WaterRippleCompute,
     collectRainRippleImpulses,
-    computeRippleEnergyCpu,
     computeWetRippleBounds,
-    createRippleFieldCpu,
     createWaterRippleCompute,
     intersectRainCellsWithRippleGrid,
     rainCellHash,
     setBoundaryWallCpu,
-    stepRippleFieldCpu,
 } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/WaterRippleCompute.js';
+import {
+    computeRippleEnergyCpu,
+    createRippleFieldCpu,
+    resolvePlanarWaterTexel,
+    stepRippleFieldCpu,
+} from './support/wgpu-cpu-oracles.mjs';
 import {
     HARBOR_BASE_PATH,
     HARBOR_UNDERSIDE_META,
