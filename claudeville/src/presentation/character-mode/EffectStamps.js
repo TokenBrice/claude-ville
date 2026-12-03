@@ -1427,31 +1427,40 @@ export function pixelLine(ctx, x0, y0, x1, y1, thick = 1) {
 }
 
 // The V wake's 3-step taper (Medium Contract Rule 2: stepped, never a
-// fractional fade). Step 3 is the full wake; steps 2 and 1 shorten it to
-// 0.65× and 0.35× of its length; step 0 draws nothing. The fresh crest
-// (`hold`) shrinks by the square of the length factor, so the bright share of
-// the wake falls with each step (0.65× → 0.42× of the hold, 0.35× → 0.12×):
-// the wake softens as well as shortens, and never reads brighter than the
-// full one. Only the wake's length, its crest hold and its courses change;
+// fractional fade). Step 3 is the full wake; step 0 draws nothing. The wake's
+// first `hold` px lie under the hull (`hullSpan`), so the taper shortens only
+// the open-water tail astern of it: 1.0× at step 3, 0.65× at step 2 and a
+// brief 0.35× trailing foam at step 1, so every tapered step stays visible
+// astern of the stern on every hull class (stack50 included). The fresh crest
+// (`hold`) shrinks by the square of the tail factor at step 2 (0.42×) and
+// step 1 is foam only (no crest tone; its hull span draws in foam), so the
+// crest share of the wake falls with each step and never reads brighter than
+// the full one. Only the wake's length, its crest hold and its courses change;
 // the courses keep their ALPHA_QUANTA alphas.
 export const WAKE_TAPER = Object.freeze([0, 0.35, 0.65, 1]);
 export const WAKE_TAPER_FULL = WAKE_TAPER.length - 1;
 
 /**
- * The stepped `{ length, hold, step }` a V wake draws at taper `step`
+ * The stepped `{ length, hold, step, foam }` a V wake draws at taper `step`
  * (0–3, rounded and clamped; non-numeric reads as full), or null at step 0.
- * Step 3 returns the inputs untouched, so a full wake is byte-identical.
+ * Step 3 returns the inputs untouched (`foam: false`), so a full wake is
+ * byte-identical. `foam: true` (step 1) draws every course in the foam tone.
  */
 export function wakeTaperParams(length, hold = 0, step = WAKE_TAPER_FULL) {
     const n = Number(step);
     const s = Number.isFinite(n) ? Math.max(0, Math.min(WAKE_TAPER_FULL, Math.round(n))) : WAKE_TAPER_FULL;
-    if (s === WAKE_TAPER_FULL) return { length, hold, step: s };
+    if (s === WAKE_TAPER_FULL) return { length, hold, step: s, foam: false };
     if (s === 0) return null;
+    const total = Math.max(0, Number(length) || 0);
+    const hullSpan = Math.max(0, Math.min(Number(hold) || 0, total));
+    const tail = Math.max(0, total - hullSpan);
     const f = WAKE_TAPER[s];
+    const foam = s === 1;
     return {
-        length: Math.max(4, Math.round((Number(length) || 0) * f)),
-        hold: Math.max(0, Math.round((Number(hold) || 0) * f * f)),
+        length: Math.max(4, Math.round(hullSpan + tail * f)),
+        hold: foam ? Math.round(hullSpan) : Math.max(0, Math.round(hullSpan * f * f)),
         step: s,
+        foam,
     };
 }
 
@@ -1484,6 +1493,8 @@ export function wakeV(ctx, x, y, dirX, dirY, {
     if (len < 1e-6) return;
     const taper = wakeTaperParams(length, hold, taperStep);
     if (!taper) return;
+    // Step 1's brief trailing foam carries no crest tone.
+    if (taper.foam) crest = null;
     gx /= -len;
     gy /= -len;
     const steps = Math.max(4, Math.round(taper.length));
