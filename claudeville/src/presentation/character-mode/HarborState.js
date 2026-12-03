@@ -2665,6 +2665,16 @@ function updatePullRequestMetadata(ship, event) {
     ship.label = pullRequestShipLabel(ship);
 }
 
+function recordMergeMetadata(ship, event) {
+    const prior = ship.prMergeMetadata;
+    ship.prMergeMetadata = {
+        url: event.url || prior?.url || '',
+        number: pullRequestNumber(event) ?? prior?.number ?? null,
+        title: event.title || prior?.title || '',
+    };
+    updatePullRequestMetadata(ship, event);
+}
+
 export function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName) {
     state.nextSequence++;
     return {
@@ -3051,8 +3061,28 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             if (event.action === 'create') {
                 const moored = state.ships.get(`pr:${event.id}`);
                 if (moored) {
-                    updatePullRequestMetadata(moored, { ...event, url: moored.prUrl || event.url });
-                    continue;
+                    const createIdentity = pullRequestIdentity(event);
+                    const mergeIdentity = pullRequestIdentity(moored.prMergeMetadata || {});
+                    const contradictsMerge = moored.arrivingKind === 'pr-merge' && (
+                        (createIdentity.number !== null && mergeIdentity.number !== null
+                            && createIdentity.number !== mergeIdentity.number)
+                        || (createIdentity.repo && mergeIdentity.repo && createIdentity.repo !== mergeIdentity.repo)
+                    );
+                    const mergeId = contradictsMerge && moored.eventIds.find(id => id !== event.id);
+                    if (!mergeId) {
+                        updatePullRequestMetadata(moored, { ...event, url: moored.prUrl || event.url });
+                        continue;
+                    }
+                    // Keep the quay arrival and give the newly identified create its own cutter.
+                    state.ships.delete(moored.id);
+                    moored.id = `pr:${mergeId}`;
+                    moored.eventIds = [mergeId];
+                    moored.prTitle = '';
+                    moored.prUrl = '';
+                    moored.prNumber = null;
+                    updatePullRequestMetadata(moored, moored.prMergeMetadata);
+                    state.ships.set(moored.id, moored);
+                    shipsByEventId = null;
                 }
                 if (eventAge > PR_SHIP_MOOR_MS) continue;
                 const ship = pullRequestShip(state, event, now, displayName);
@@ -3078,7 +3108,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // A merge already applied, re-reported richer, sails nothing more.
             const merged = shipForEventId(event.id);
             if (merged) {
-                updatePullRequestMetadata(merged, event);
+                recordMergeMetadata(merged, event);
                 continue;
             }
             // Phase 1 fix — an exit already sailed (a suspended tab's first
@@ -3125,7 +3155,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
             }
             ship.branch = event.branch || ship.branch || '';
-            updatePullRequestMetadata(ship, event);
+            recordMergeMetadata(ship, event);
             const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
             Object.assign(ship, {
                 status: sail || turnedBack || diverted ? 'arriving' : 'anchored',

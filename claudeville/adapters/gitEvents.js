@@ -1992,8 +1992,8 @@ function parseGhChecksPrNumber(selector) {
 // `gh` subcommand options that take a value, so a quoted flag spelling inside
 // one (`gh pr merge --subject "--auto"`) is that option's value, never a flag.
 const GH_PR_MERGE_ARG_SPEC = {
-  shortWithValue: 'tbFR',
-  longWithValue: new Set(['--subject', '--body', '--body-file', '--match-head-commit', '--repo', '--hostname', '--config']),
+  shortWithValue: 'tbFRA',
+  longWithValue: new Set(['--subject', '--body', '--body-file', '--match-head-commit', '--repo', '--hostname', '--config', '--author-email']),
 };
 const GH_RELEASE_VALUE_FLAGS = new Set(['--title', '--tag', '--notes', '--notes-file', '--target', '--discussion-category', '--repo', '--hostname', '--config']);
 const GH_RELEASE_EDIT_ARG_SPEC = {

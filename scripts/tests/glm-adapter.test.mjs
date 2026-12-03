@@ -13,6 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
+import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -76,12 +78,13 @@ const NOW = Date.now();
 const ROOT = makeTempDir('claudeville-glm-');
 const { state: STATE, project: PROJECT, worktree: WORKTREE } = materialize(ROOT, NOW);
 process.env.CLAUDEVILLE_GLM_STATE_DIR = STATE;
+process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
 process.env.HOME = ROOT;
 delete process.env.GLM_CC_STATE_DIR;
 delete process.env.USERPROFILE;
 
 const { GlmAdapter } = require('../../claudeville/adapters/glm.js');
-const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const { getAllSessions, getProviderHealth, normalizeSession } = require('../../claudeville/adapters/index.js');
 const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');
 
 const adapter = new GlmAdapter();
@@ -123,13 +126,39 @@ test('standalone GLM commits survive dedupe and transcript appends, including un
         assert.deepEqual(first.map(event => event.ts), [NOW - 65_000, NOW - 5_000, NOW]);
         assert.deepEqual(first.map(event => event.completedAt), [NOW - 64_000, NOW - 4_000, NOW]);
 
+        transcript.messages.push(
+            { role: 'assistant', tool_calls: [{ id: 'push', function: { name: 'run_command', arguments: { command: 'git push origin main' } } }] },
+            { role: 'tool', tool_call_id: 'push', content: 'Exit code: 1\nerror: failed to push some refs' },
+        );
+        const writeAt = (at) => {
+            transcript.updatedAt = iso(at);
+            fs.writeFileSync(file, JSON.stringify(transcript));
+            fs.utimesSync(file, at / 1000, at / 1000);
+        };
+        writeAt(NOW);
+        const gitEvents = commits();
+        const failedPush = gitEvents.find(event => event.type === 'push');
+        const statusAt = (events, at) => resolveAgentStatus({
+            status: 'active', lastActivity: at, turnState: 'awaiting_input', gitEvents: events,
+        }, { now: at });
+        assert.equal(failedPush.success, false);
+        assert.equal(statusAt(gitEvents, NOW + 1), AgentStatus.ERRORED);
+
         transcript.messages.push({ role: 'user', content: 'Unrelated follow-up' });
-        transcript.updatedAt = iso(NOW + 5_000);
-        fs.writeFileSync(file, JSON.stringify(transcript));
-        fs.utimesSync(file, (NOW + 5_000) / 1000, (NOW + 5_000) / 1000);
+        writeAt(NOW + 120_000);
         const reparsed = commits();
-        assert.ok(reparsed[2].ts > first[2].ts, 'the undated event uses mutable session activity for display');
-        assert.deepEqual(reparsed.map(event => event.id), first.map(event => event.id));
+        assert.deepEqual(reparsed.map(event => [event.id, event.ts, event.completedAt]),
+            gitEvents.map(event => [event.id, event.ts, event.completedAt]));
+        assert.equal(statusAt(reparsed, NOW + 120_000), AgentStatus.COMPLETED);
+
+        transcript.messages.push(
+            { role: 'assistant', tool_calls: [{ id: 'retry', function: { name: 'run_command', arguments: { command: 'git push origin main' } } }] },
+            { role: 'tool', tool_call_id: 'retry', content: 'Exit code: 0\nTo origin' },
+        );
+        writeAt(NOW + 120_000);
+        const retry = commits().find(event => event.sourceId === 'retry');
+        assert.ok(retry.ts > failedPush.ts);
+        assert.ok(retry.completedAt > failedPush.completedAt);
     } finally {
         if (previous === undefined) delete process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
         else process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = previous;
@@ -225,6 +254,41 @@ test('a link planted where a transcript belongs is never read', () => {
     assert.equal(session.tokenUsage, null);
     assert.equal(session.lastTool, null);
     assert.equal(session.lastPrompt, null);
+});
+
+test('GLM keeps the last readable transcript through a failed lookup and falls back when metadata stays torn', (t) => {
+    const session = byName('lane-a');
+    const metadataFile = path.join(STATE, 'threads', `${session.agentId}.json`);
+    const original = fs.readFileSync(metadataFile, 'utf8');
+    const metadata = JSON.parse(original);
+    const transcriptFile = path.join(STATE, 'threads', session.agentId, 'home', 'projects', slug(metadata.cwd), `${metadata.claude_session}.jsonl`);
+    let now = NOW;
+    t.mock.method(Date, 'now', () => now);
+    t.after(() => fs.writeFileSync(metadataFile, original));
+    const scan = () => getAllSessions(THRESHOLD_MS, { force: true }).find(row => row.sessionId === session.sessionId);
+    const health = () => getProviderHealth().find(row => row.id === 'zai');
+    assert.equal(scan()?.lastTool, 'Bash');
+
+    const lstatSync = fs.lstatSync;
+    let deny = true;
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+        if (deny && file === transcriptFile) throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+        return lstatSync(file, ...args);
+    });
+    assert.equal(scan()?.freshness.state, 'stale');
+    assert.equal(health().errorCode, 'EACCES');
+    deny = false;
+    assert.equal(scan()?.freshness.state, 'fresh');
+
+    fs.writeFileSync(metadataFile, '');
+    assert.equal(scan()?.freshness.state, 'stale');
+    assert.equal(health().health, 'healthy');
+    now += 60_000;
+    const fallback = scan();
+    assert.equal(fallback?.freshness.state, 'fresh');
+    assert.equal(fallback?.lastTool, null);
+    fs.writeFileSync(metadataFile, original);
+    assert.equal(scan()?.lastTool, 'Bash');
 });
 
 test('detail reads the thread transcript', () => {

@@ -2027,7 +2027,7 @@ function getGitEvents(filePath, context, entries = null) {
  * Scan rollout files by file mtime, not date-directory recency.
  * Long-running sessions keep appending to their original day folder.
  */
-function readSortedChildDirs(parentDir) {
+function readSortedChildDirs(parentDir, counters) {
   try {
     return fs.readdirSync(parentDir, { withFileTypes: true })
       .filter(d => d.isDirectory())
@@ -2036,6 +2036,7 @@ function readSortedChildDirs(parentDir) {
       .reverse();
   } catch (error) {
     noteReadFailure(error, parentDir === SESSIONS_DIR ? null : parentDir);
+    if (error.code !== 'ENOENT') counters.retry = true;
     return [];
   }
 }
@@ -2048,7 +2049,7 @@ function readRolloutFileNames(dayDir) {
       .reverse();
   } catch (error) {
     noteReadFailure(error, dayDir);
-    return [];
+    return null;
   }
 }
 
@@ -2057,7 +2058,7 @@ function statMtimeMs(filePath) {
     return fs.statSync(filePath).mtimeMs;
   } catch (error) {
     noteReadFailure(error, filePath);
-    return ['ENOENT', 'ENOTDIR'].includes(error?.code) ? null : undefined;
+    return error.code === 'ENOENT' ? null : undefined;
   }
 }
 
@@ -2069,7 +2070,7 @@ function pruneRolloutDiscoveryCache({ validateDayDirs = false } = {}) {
   if (validateDayDirs) {
     const missingDayDirs = new Set();
     for (const dayDir of _rolloutDiscoveryCache.dayDirMtimes.keys()) {
-      if (!fs.existsSync(dayDir)) missingDayDirs.add(dayDir);
+      if (statMtimeMs(dayDir) === null) missingDayDirs.add(dayDir);
     }
     for (const dayDir of missingDayDirs) {
       _rolloutDiscoveryCache.dayDirMtimes.delete(dayDir);
@@ -2152,16 +2153,19 @@ function collectWarmRollouts(activeCutoffMs, recentCutoffMs, counters, activeThr
 
 function scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath, counters, activeThreads) {
   const fileNames = readRolloutFileNames(dayDir);
+  if (!fileNames) return false;
+  let complete = true;
 
   for (const fileName of fileNames) {
     if (counters.files >= MAX_ROLLOUT_FILES) {
       counters.limited = true;
-      return;
+      return false;
     }
 
     const filePath = path.join(dayDir, fileName);
     const mtime = statMtimeMs(filePath);
     counters.files++;
+    if (mtime === undefined) complete = false;
     if (mtime == null) continue;
 
     rememberRolloutFile(filePath, fileName, mtime, dayDir);
@@ -2175,19 +2179,20 @@ function scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath
 
     resultsByPath.set(filePath, { filePath, mtime, fileName });
   }
+  return complete;
 }
 
-function readNewestRolloutDayDirs(limit = MAX_WARM_ROLLOUT_DAY_DIRS) {
+function readNewestRolloutDayDirs(counters, limit = MAX_WARM_ROLLOUT_DAY_DIRS) {
   const dayDirs = [];
-  const years = readSortedChildDirs(SESSIONS_DIR);
+  const years = readSortedChildDirs(SESSIONS_DIR, counters);
 
   outer:
   for (const year of years) {
     const yearDir = path.join(SESSIONS_DIR, year);
-    const months = readSortedChildDirs(yearDir);
+    const months = readSortedChildDirs(yearDir, counters);
     for (const month of months) {
       const monthDir = path.join(yearDir, month);
-      const days = readSortedChildDirs(monthDir);
+      const days = readSortedChildDirs(monthDir, counters);
       for (const day of days) {
         dayDirs.push(path.join(monthDir, day));
         if (dayDirs.length >= limit) break outer;
@@ -2198,12 +2203,12 @@ function readNewestRolloutDayDirs(limit = MAX_WARM_ROLLOUT_DAY_DIRS) {
   return dayDirs;
 }
 
-function collectWarmRolloutDayDirs() {
+function collectWarmRolloutDayDirs(counters) {
   const dayDirs = new Set();
   for (const filePath of _rolloutDiscoveryCache.warmFilePaths) {
     dayDirs.add(path.dirname(filePath));
   }
-  for (const dayDir of readNewestRolloutDayDirs()) dayDirs.add(dayDir);
+  for (const dayDir of readNewestRolloutDayDirs(counters)) dayDirs.add(dayDir);
   return dayDirs;
 }
 
@@ -2215,12 +2220,14 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
   const activeCutoffMs = startedAt - normalizedThresholdMs;
   const recentCutoffMs = activeCutoffMs - Math.max(normalizedThresholdMs, 60 * 1000);
   const resultsByPath = new Map();
-  const counters = { dayDirs: 0, files: 0, cachedFileStats: 0, limited: false };
+  const counters = { dayDirs: 0, files: 0, cachedFileStats: 0, limited: false, retry: false };
   const reconcile = force
     || !_rolloutDiscoveryCache.initialized
     || _rolloutDiscoveryCache.reconcileRequested;
 
-  if (!fs.existsSync(SESSIONS_DIR)) {
+  const rootMtime = statMtimeMs(SESSIONS_DIR);
+  if (rootMtime === undefined) return [];
+  if (rootMtime === null) {
     _rolloutDiscoveryCache.initialized = false;
     _rolloutDiscoveryCache.filesByPath.clear();
     _rolloutDiscoveryCache.dayDirMtimes.clear();
@@ -2236,9 +2243,17 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
     }
   }
 
+  const scanDay = (dayDir, mtime) => {
+    if (scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath, counters, activeThreads)) {
+      _rolloutDiscoveryCache.dayDirMtimes.set(dayDir, mtime);
+    } else if (reconcile && !counters.limited) {
+      counters.retry = true;
+    }
+  };
+
   try {
     if (!reconcile) {
-      for (const dayDir of collectWarmRolloutDayDirs()) {
+      for (const dayDir of collectWarmRolloutDayDirs(counters)) {
         if (counters.dayDirs >= MAX_ROLLOUT_DAY_DIRS) {
           counters.limited = true;
           break;
@@ -2249,7 +2264,6 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
 
         counters.dayDirs++;
         const previousDayDirMtime = _rolloutDiscoveryCache.dayDirMtimes.get(dayDir);
-        _rolloutDiscoveryCache.dayDirMtimes.set(dayDir, dayDirMtime);
         if (
           previousDayDirMtime !== undefined
           && Math.abs(dayDirMtime - previousDayDirMtime) <= ROLLOUT_DIR_MTIME_EPSILON_MS
@@ -2257,20 +2271,20 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
           continue;
         }
 
-        scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath, counters, activeThreads);
+        scanDay(dayDir, dayDirMtime);
         if (counters.limited) break;
       }
     } else {
-      const years = readSortedChildDirs(SESSIONS_DIR);
+      const years = readSortedChildDirs(SESSIONS_DIR, counters);
 
       yearLoop:
       for (const year of years) {
         const yearDir = path.join(SESSIONS_DIR, year);
-        const months = readSortedChildDirs(yearDir);
+        const months = readSortedChildDirs(yearDir, counters);
 
         for (const month of months) {
           const monthDir = path.join(yearDir, month);
-          const days = readSortedChildDirs(monthDir);
+          const days = readSortedChildDirs(monthDir, counters);
 
           for (const day of days) {
             const dayDir = path.join(monthDir, day);
@@ -2281,12 +2295,11 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
             }
 
             const dayDirMtime = statMtimeMs(dayDir);
+            if (dayDirMtime === undefined) counters.retry = true;
             if (dayDirMtime == null) continue;
 
             counters.dayDirs++;
-            _rolloutDiscoveryCache.dayDirMtimes.set(dayDir, dayDirMtime);
-
-            scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath, counters, activeThreads);
+            scanDay(dayDir, dayDirMtime);
             if (counters.limited) break yearLoop;
           }
         }
@@ -2295,7 +2308,7 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
   } catch { /* ignore */ }
 
   _rolloutDiscoveryCache.initialized = true;
-  _rolloutDiscoveryCache.reconcileRequested = false;
+  _rolloutDiscoveryCache.reconcileRequested = counters.retry;
   pruneRolloutDiscoveryCache({ validateDayDirs: reconcile });
   const rollouts = Array.from(resultsByPath.values()).sort((a, b) => b.mtime - a.mtime);
   recordRolloutDiscoveryStats(
@@ -2371,7 +2384,7 @@ class CodexAdapter {
   get homeDir() { return CODEX_DIR; }
 
   isAvailable() {
-    return fs.existsSync(CODEX_DIR);
+    return fs.statSync(CODEX_DIR, { throwIfNoEntry: false })?.isDirectory() === true;
   }
 
   getActiveSessions(activeThresholdMs, { force = false } = {}) {

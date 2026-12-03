@@ -273,12 +273,9 @@ async function main() {
         process.stdout.write(json);
         if (!report.acceptance.passes) process.exitCode = 1;
     } finally {
-        await page?.evaluate(() => window.__cvStopTrailBenchmarkMotion?.()).catch(() => {});
-        try {
-            await browser?.close();
-        } finally {
-            await server?.stop();
-        }
+        try { await page?.evaluate(() => window.__cvStopTrailBenchmarkMotion?.()); } catch { /* best-effort cleanup */ }
+        try { await browser?.close(); } catch { /* best-effort cleanup */ }
+        try { await server?.stop(); } catch { /* best-effort cleanup */ }
     }
 }
 

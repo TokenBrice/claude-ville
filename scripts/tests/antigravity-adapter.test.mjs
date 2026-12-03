@@ -199,6 +199,37 @@ test('Antigravity gives repeated commit commands distinct source IDs and timesta
   assert.equal(new Set(events.map(event => event.sourceId)).size, 2);
 });
 
+test('Antigravity undated commit IDs survive an append that moves the tail window', () => {
+  const rootDir = makeTempDir('cv-antigravity-undated-');
+  const transcript = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  const now = Date.now();
+  const adapter = new AntigravityAdapter({ rootDir, now: () => now });
+  const idle = { type: 'SYSTEM_MESSAGE' };
+  const command = {
+    type: 'PLANNER_RESPONSE', status: 'DONE',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('git commit -m repeat') } }],
+  };
+  const result = { type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n[main 1234567] repeat' };
+  const jsonl = records => records.map(record => JSON.stringify(record) + '\n').join('');
+  const events = () => adapter.getActiveSessions(60_000).find(row => row.agentId === PARENT_ID).gitEvents;
+  try {
+    writeFile(transcript, jsonl([
+      ...Array(2000).fill(idle),
+      { ...command, step_index: 4 }, { ...result, step_index: 5 },
+      command, result, command, result,
+    ]), now);
+    const first = events();
+    assert.equal(first.length, 3);
+    assert.equal(new Set(first.map(event => event.id)).size, 3);
+    assert.equal(first[0].sourceId, 'step-4-0');
+    fs.appendFileSync(transcript, jsonl(Array(30).fill(idle)));
+    fs.utimesSync(transcript, now / 1000 + 5, now / 1000 + 5);
+    assert.deepEqual(events().map(event => event.id), first.map(event => event.id));
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
 test('ToolIdentity maps Antigravity native tools to the expected village buildings', () => {
   assert.equal(classifyTool('edit_file', { Path: '/repo/src/app.js' }).building, 'forge');
   assert.equal(classifyTool('write_file', { Path: '/repo/src/new.js' }).building, 'forge');

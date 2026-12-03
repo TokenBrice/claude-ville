@@ -47,7 +47,7 @@ with `--tag`, a local Git tag.
 
 ## Never
 
-- Use the release script for version edits in `package.json`, `package-lock.json`, and the `.topbar__version`.
+- Never hand-edit `package.json`, `package-lock.json`, or `.topbar__version`.
 - Never start or stop the maintained server or touch port 4000.
 - Never push, invoke `gh`, or create a release unless the operator asked to publish (see Inputs); once they have, do not stop to ask again.
 - Never rewrite an existing tag; the script creates only a local annotated tag at HEAD.

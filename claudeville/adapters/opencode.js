@@ -7,7 +7,7 @@
  *   part: structured tool/text/reasoning/step rows keyed by session_id
  *   message: role metadata keyed by session_id
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, readFailures, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -16,7 +16,7 @@ const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
   createDetailResponse,
-  fileSignature,
+  statCacheKey,
   normalizeCacheTokens,
   summarizeToolInput: summarizeSharedToolInput,
 } = require('./shared');
@@ -85,7 +85,10 @@ const _activeSessionsCache = {
 };
 
 function databaseSignature() {
-  return `${fileSignature(OPENCODE_DB)}|${fileSignature(`${OPENCODE_DB}-wal`)}`;
+  return [OPENCODE_DB, `${OPENCODE_DB}-wal`].map(file => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat ? statCacheKey(file, stat) : 'missing';
+  }).join('|');
 }
 
 function loadNodeSqlite() {
@@ -131,10 +134,10 @@ function queryRows(sql, params = {}) {
       db = new sqlite.DatabaseSync(OPENCODE_DB, { readOnly: true });
       return db.prepare(sql).all(params);
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, OPENCODE_DB);
       return [];
     } finally {
-      try { db?.close(); } catch (error) { noteReadFailure(error); /* ignore */ }
+      try { db?.close(); } catch (error) { noteReadFailure(error, OPENCODE_DB); }
     }
   }
 
@@ -151,12 +154,11 @@ function queryRows(sql, params = {}) {
       timeout: SQL_TIMEOUT_MS,
       maxBuffer: SQL_MAX_BUFFER,
     });
+    return out.trim() ? JSON.parse(out) : [];
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, OPENCODE_DB);
     return [];
   }
-  if (!out.trim()) return [];
-  return JSON.parse(out);
 }
 
 function parseJson(value, fallback = null) {
@@ -783,7 +785,7 @@ class OpenCodeAdapter {
   get homeDir() { return OPENCODE_STATE_DIR; }
 
   isAvailable() {
-    return fs.existsSync(OPENCODE_DB) && hasReadStrategy();
+    return fs.statSync(OPENCODE_DB, { throwIfNoEntry: false })?.isFile() === true && hasReadStrategy();
   }
 
   getActiveSessions(activeThresholdMs) {
@@ -800,6 +802,7 @@ class OpenCodeAdapter {
     }
     _activeSessionsCache.misses++;
 
+    const failuresBefore = readFailures.count;
     const cutoff = Date.now() - activeThresholdMs;
     // OpenCode updates session.time_updated with session activity. Use it to
     // bound candidates before probing each candidate's indexed part rows.
@@ -815,7 +818,10 @@ class OpenCodeAdapter {
       }))
       .sort((a, b) => b.latestActivity - a.latestActivity);
     const partsBySession = getRecentPartsForSessions(rows.map(row => row.id), RECENT_PART_LIMIT, cutoff);
-    const sessions = rows.map(row => buildOpenCodeSession(row, partsBySession.get(row.id) || []));
+    const sessions = rows.map(row => sessionFromFiles(
+      buildOpenCodeSession(row, partsBySession.get(row.id) || []), OPENCODE_DB,
+    ));
+    if (readFailures.count !== failuresBefore) return sessions;
     _activeSessionsCache.signature = signature;
     _activeSessionsCache.threshold = activeThresholdMs;
     _activeSessionsCache.sessions = sessions;

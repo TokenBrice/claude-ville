@@ -14,7 +14,7 @@
  *   {"timestamp": <unix_ts>, "message": {"type": "ContentPart", "payload": {"type": "text", "text": "..."}}}
  *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
  */
-const { noteReadFailure, sessionFromFiles } = require('./shared');
+const { noteReadFailure, readFailures, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -187,7 +187,8 @@ function readKimiJson() {
     _kimiJsonCache.value = data;
     _kimiJsonCache.at = now;
     return data;
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, KIMI_JSON);
     return { work_dirs: [] };
   }
 }
@@ -520,6 +521,7 @@ function buildProjectPathMap() {
   if (_projectPathMapCache.value && now - _projectPathMapCache.at < DISCOVERY_CACHE_MS) {
     return _projectPathMapCache.value;
   }
+  const failuresBefore = readFailures.count;
   const map = new Map();
   const kimiJson = readKimiJson();
   if (Array.isArray(kimiJson.work_dirs)) {
@@ -536,19 +538,19 @@ function buildProjectPathMap() {
     const fullPath = path.join(home, dir);
     map.set(md5(fullPath), fullPath);
     try {
-      if (fs.existsSync(fullPath)) {
-        const subdirs = fs.readdirSync(fullPath, { withFileTypes: true })
-          .filter(d => d.isDirectory() && !d.name.startsWith('.'))
-          .slice(0, 50);
-        for (const sub of subdirs) {
-          const subPath = path.join(fullPath, sub.name);
-          map.set(md5(subPath), subPath);
-        }
+      const subdirs = fs.readdirSync(fullPath, { withFileTypes: true })
+        .filter(d => d.isDirectory() && !d.name.startsWith('.'))
+        .slice(0, 50);
+      for (const sub of subdirs) {
+        const subPath = path.join(fullPath, sub.name);
+        map.set(md5(subPath), subPath);
       }
-    } catch { /* ignore */ }
+    } catch (error) { noteReadFailure(error, fullPath); }
   }
-  _projectPathMapCache.at = now;
-  _projectPathMapCache.value = map;
+  if (readFailures.count === failuresBefore) {
+    _projectPathMapCache.at = now;
+    _projectPathMapCache.value = map;
+  }
   return map;
 }
 
@@ -565,7 +567,8 @@ function getSessionTitle(statePath) {
       return state.custom_title.trim();
     }
     return null;
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, statePath);
     return null;
   }
 }
@@ -937,7 +940,8 @@ function readKimiCodeState(statePath) {
       return { title: state.title.trim().substring(0, 80) || null, agents, workDir };
     }
     return { title: null, agents, workDir };
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, statePath);
     return { title: null, agents: {}, workDir: null };
   }
 }
@@ -1431,6 +1435,7 @@ function discoverKimiCodeWires() {
   if (_codeWirePathCache.value && now - _codeWirePathCache.at < DISCOVERY_CACHE_MS) {
     return _codeWirePathCache.value;
   }
+  const failuresBefore = readFailures.count;
   const records = [];
   let workspaceDirs;
   try {
@@ -1473,13 +1478,16 @@ function discoverKimiCodeWires() {
     }
   }
 
-  _codeWirePathCache.at = now;
-  _codeWirePathCache.value = records;
+  if (readFailures.count === failuresBefore) {
+    _codeWirePathCache.at = now;
+    _codeWirePathCache.value = records;
+  }
   return records;
 }
 
 function getActiveSessionsV2(activeThresholdMs, now) {
-  if (!fs.existsSync(KIMI_CODE_SESSIONS_DIR)) return [];
+  const discoveredWires = discoverKimiCodeWires();
+  if (!discoveredWires.length) return [];
 
   const index = readKimiCodeIndex();
   const config = readConfigToml(KIMI_CODE_CONFIG_TOML, _codeConfigCache);
@@ -1487,7 +1495,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
   const sessions = [];
   const sessionRecords = [];
 
-  for (const discovered of discoverKimiCodeWires()) {
+  for (const discovered of discoveredWires) {
     const { sessionDirName, sessionPath, sessionRealPath } = discovered;
     const agentRecords = [];
     let latestAgentActivity = 0;
@@ -1520,9 +1528,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       || index.get(sessionPath)
       || index.get(sessionDirName);
     const statePath = path.join(sessionPath, 'state.json');
-    const stateMeta = fs.existsSync(statePath)
-      ? readKimiCodeState(statePath)
-      : { title: null, agents: {} };
+    const stateMeta = readKimiCodeState(statePath);
     const title = stateMeta.title;
     const activeAgentNames = new Set(agentRecords
       .filter(record => record.agentName === 'main' || now - record.stat.mtimeMs <= activeThresholdMs)
@@ -1716,6 +1722,7 @@ function discoverLegacyKimiWires() {
   if (_legacyWirePathCache.value && now - _legacyWirePathCache.at < DISCOVERY_CACHE_MS) {
     return _legacyWirePathCache.value;
   }
+  const failuresBefore = readFailures.count;
   const records = [];
   let projectDirs;
   try {
@@ -1751,8 +1758,10 @@ function discoverLegacyKimiWires() {
     }
   }
 
-  _legacyWirePathCache.at = now;
-  _legacyWirePathCache.value = records;
+  if (readFailures.count === failuresBefore) {
+    _legacyWirePathCache.at = now;
+    _legacyWirePathCache.value = records;
+  }
   return records;
 }
 
@@ -1769,16 +1778,17 @@ class KimiAdapter {
     const now = Date.now();
     const sessions = [];
 
-    if (fs.existsSync(SESSIONS_DIR)) {
+    const legacyWires = discoverLegacyKimiWires();
+    if (legacyWires.length) {
       const config = readConfigToml();
       const modelInfo = resolveModelInfo(config);
 
       try {
-        for (const { projectHash, sessionId, wirePath, stat, statePath } of discoverLegacyKimiWires()) {
+        for (const { projectHash, sessionId, wirePath, stat, statePath } of legacyWires) {
           const project = resolveProjectPath(projectHash);
           if (now - stat.mtimeMs > activeThresholdMs) continue;
 
-          const title = fs.existsSync(statePath) ? getSessionTitle(statePath) : null;
+          const title = getSessionTitle(statePath);
           const wireEntries = readActiveWireTail(wirePath);
           const detail = parseWireDetail(wirePath, project, wireEntries);
 

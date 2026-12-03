@@ -2,7 +2,7 @@
  * Claude Code CLI adapter
  * Data source: ~/.claude/
  */
-const { noteReadFailure, sessionFromFiles, sessionReadPaths } = require('./shared');
+const { noteReadFailure, sessionFromFiles, sessionReadPaths, TORN_JSON } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -1050,8 +1050,16 @@ function registryWaitReason(value) {
 }
 
 function readMetadata(file, stat = stateFileStat(file)) {
-  try { return JSON.parse(readStateWindow(file, stat, 64 * 1024)); }
-  catch { return null; }
+  const limit = 64 * 1024;
+  if (!stat || stat.size > limit) return null;
+  try {
+    const text = readStateWindow(file, stat, limit);
+    if (text === null) noteReadFailure({ code: TORN_JSON }, file);
+    return JSON.parse(text);
+  } catch (error) {
+    noteReadFailure(error, file);
+    return null;
+  }
 }
 
 function readRegistryFile(file, stat, filename, now) {
@@ -1125,7 +1133,7 @@ function readSessionRegistry(previousFiles, previousSessions, readProcess, now, 
         endEvidenceAt = sameProcess && previous.live ? now : record.at;
       }
       files.set(file, { key, record, live, endedAt, endEvidenceAt });
-      const observed = { ...record, status: live ? record.status : null, endedAt, endEvidenceAt };
+      const observed = { ...record, file, status: live ? record.status : null, endedAt, endEvidenceAt };
       // Resuming a session can leave its previous pid file behind.
       if (current?.status && !live) continue;
       if (current?.endedAt && !live && !endedAt) continue;
@@ -1133,7 +1141,7 @@ function readSessionRegistry(previousFiles, previousSessions, readProcess, now, 
         byId.set(record.sessionId, observed);
       }
     }
-  } catch { /* optional registry */ }
+  } catch (error) { noteReadFailure(error, SESSIONS_DIR); }
   finally { dir?.closeSync(); }
   return { files, byId };
 }
@@ -3691,7 +3699,7 @@ class ClaudeAdapter {
           sessionId: session.sessionId,
           project: session.project,
         }) : [],
-      }, sessionFilePath || HISTORY_FILE, expectedFile));
+      }, sessionFilePath || HISTORY_FILE, expectedFile, record?.file));
     }
 
     mainSessions.sort((a, b) => b.lastActivity - a.lastActivity);
@@ -3814,7 +3822,7 @@ class ClaudeAdapter {
             try {
               runFiles = fs.readdirSync(runPath)
                 .filter(f => f.startsWith('agent-') && f.endsWith('.jsonl'));
-            } catch { continue; }
+            } catch (error) { noteReadFailure(error, runPath); continue; }
             if (!runFiles.length) continue;
             const workflowName = readWorkflowName(sessionDir, workflowId);
 
@@ -3952,7 +3960,7 @@ class ClaudeAdapter {
               sessionId,
               project,
             }),
-          }, filePath));
+          }, filePath, record?.file));
         }
       }
     } catch (error) { noteReadFailure(error); }

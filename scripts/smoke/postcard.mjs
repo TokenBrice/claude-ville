@@ -295,7 +295,7 @@ try {
         if (problems.length) failures.push({ backend, scenario, dpr: caseDpr, problems });
         console.log(`${status} ${backend} ${scenario}${caseDpr !== 1 ? ` dpr=${caseDpr}` : ''} distinct=${got.distinct} text=${got.textCalls} island=${got.island}@${((got.islandShare || 0) * 100).toFixed(1)}% beacons=${got.beacons} ${problems.join('; ')}`);
       } finally {
-        await context.close();
+        try { await context.close(); } catch { /* best-effort cleanup */ }
       }
     }
   }
@@ -327,7 +327,7 @@ try {
         if (got.png) fs.writeFileSync(path.join(OUT, `postcard-${sample.name}.png`), Buffer.from(got.png.split(',')[1], 'base64'));
         console.log(`sample ${sample.name}: ${got.caption} (ladderLevel=${got.ladderLevel}${nightCapture.pinned ? `, settle=${nightCapture.reason}@${nightCapture.waitedMs}ms` : ''})`);
       } finally {
-        await context.close();
+        try { await context.close(); } catch { /* best-effort cleanup */ }
       }
     }
     // One real save through a[download].
@@ -345,15 +345,12 @@ try {
       if (!named || !/Postcard saved/.test(toast)) failures.push({ backend: 'webgl', scenario: 'download', problems: [`file ${download.suggestedFilename()}, toast "${toast.slice(0, 80)}"`] });
       console.log(`download ${download.suggestedFilename()} toast="${toast.trim().slice(0, 80)}"`);
     } finally {
-      await context.close();
+      try { await context.close(); } catch { /* best-effort cleanup */ }
     }
   }
 } finally {
-  try {
-    await browser?.close();
-  } finally {
-    await server?.stop();
-  }
+  try { await browser?.close(); } catch { /* best-effort cleanup */ }
+  try { await server?.stop(); } catch { /* best-effort cleanup */ }
 }
 if (failures.length) {
   console.log(JSON.stringify(failures, null, 1));

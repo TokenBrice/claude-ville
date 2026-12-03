@@ -23,17 +23,21 @@ function readSyncNonblocking(fd, buffer, offset, length, position) {
 // Synchronous adapters may recover locally; the registry must still distinguish
 // a failed observation from a confirmed empty provider slice.
 const readFailures = { count: 0, code: null };
+const TORN_JSON = 'TORN_JSON';
 const sessionReadPaths = new WeakMap();
 let readObservation = null;
 
 function noteReadFailure(error, readPath = null) {
   if (!error || ['ENOENT', 'ENOTDIR'].includes(error.code)) return;
-  const code = error.code || 'ADAPTER_READ_FAILED';
+  const code = error.code || (error instanceof SyntaxError ? TORN_JSON : 'ADAPTER_READ_FAILED');
   readFailures.count++;
   readFailures.code = code;
   if (!readObservation) return;
-  if (readPath) readObservation.failedPaths.set(readPath, code);
-  else readObservation.providerError = code;
+  if (readPath) {
+    if (code !== TORN_JSON || !readObservation.failedPaths.has(readPath)) {
+      readObservation.failedPaths.set(readPath, code);
+    }
+  } else readObservation.providerError = code;
 }
 
 function observeReads(read) {
@@ -53,8 +57,9 @@ function sessionFromFiles(session, ...files) {
   return session;
 }
 
-function sessionFileReadFailed(file) {
-  return readObservation?.failedPaths.has(file) === true;
+function sessionFileReadFailed(file, code) {
+  const observed = readObservation?.failedPaths.get(file);
+  return code === undefined ? observed !== undefined : observed === code;
 }
 
 const DEFAULT_HEAD_BYTES = 512 * 1024;
@@ -523,17 +528,21 @@ function getJsonlDiagnostics() {
   return out;
 }
 
-function parseJsonLines(lines, { source, file, project } = {}) {
+function parseJsonLines(lines, { source, file, project, withByteOffsets } = {}) {
   const stats = _jsonlStatsFor(source);
   let lastContentIndex = lines.length - 1;
   while (lastContentIndex >= 0 && !lines[lastContentIndex].trim()) lastContentIndex -= 1;
   const results = [];
+  let byteOffset = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const offset = byteOffset;
+    if (withByteOffsets) byteOffset += Buffer.byteLength(line, 'utf8') + 1;
     if (!line.trim()) continue;
     try {
-      const value = JSON.parse(line);
-      results.push(typeof project === 'function' ? project(value) : value);
+      const parsed = JSON.parse(line);
+      const value = typeof project === 'function' ? project(parsed) : parsed;
+      results.push(withByteOffsets ? { value, byteOffset: offset } : value);
       stats.parsedLines += 1;
     } catch {
       // Provider JSONL files can contain partial trailing writes. A malformed
@@ -728,7 +737,8 @@ function readJsonTailState(filePath, options) {
     let stat;
     try {
       stat = fs.statSync(filePath);
-    } catch {
+    } catch (error) {
+      noteReadFailure(error, filePath);
       deleteTailState(filePath);
       return null;
     }
@@ -849,6 +859,7 @@ function readJsonLines(filePath, options = {}) {
       source: options.source,
       file: filePath,
       project: options.project,
+      withByteOffsets: options.withByteOffsets,
     });
   }
 
@@ -862,6 +873,19 @@ function readJsonLines(filePath, options = {}) {
   }
   const requestedRecords = jsonTailWindow(state, count);
   if (windowCounts) return jsonRecordWindows(requestedRecords, windowCounts);
+  if (options.withByteOffsets && requestedRecords.length) {
+    let byteOffset = state.size - state.windowBytes - state.pendingBuffer.length;
+    for (const record of state.records) {
+      if (record === requestedRecords[0]) break;
+      byteOffset += record.lineBytes + 1;
+    }
+    const results = [];
+    for (const record of requestedRecords) {
+      if (record.valid) results.push({ value: record.value, byteOffset });
+      byteOffset += record.lineBytes + 1;
+    }
+    return results;
+  }
   return jsonRecordWindow(requestedRecords, requestedRecords.length);
 }
 
@@ -1141,6 +1165,7 @@ function recentMcpJobs(jobs) {
 module.exports = {
   observeReads,
   readFailures,
+  TORN_JSON,
   sessionFileReadFailed,
   sessionFromFiles,
   sessionReadPaths,

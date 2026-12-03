@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -64,16 +65,42 @@ const NOW = Date.now();
 const ROOT = makeTempDir('claudeville-deepseek-');
 const { state: STATE, project: PROJECT, worktree: WORKTREE } = materialize(ROOT, NOW);
 process.env.CLAUDEVILLE_DEEPSEEK_STATE_DIR = STATE;
+process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
 process.env.HOME = ROOT;
 delete process.env.DEEPSEEK_CC_STATE_DIR;
 delete process.env.USERPROFILE;
 
 const { DeepSeekAdapter } = require('../../claudeville/adapters/deepseek.js');
-const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const { getAllSessions, getProviderHealth, normalizeSession } = require('../../claudeville/adapters/index.js');
 
 const adapter = new DeepSeekAdapter();
 const sessions = adapter.getActiveSessions(THRESHOLD_MS);
 const byName = name => sessions.find(session => session.agentName === name);
+
+test('DeepSeek retries the same torn thread on ordinary polls and recovers', (t) => {
+    const session = byName('lane-a');
+    const file = path.join(STATE, 'threads', `${session.agentId}.json`);
+    const original = fs.readFileSync(file, 'utf8');
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.after(() => fs.writeFileSync(file, original));
+    const scan = () => {
+        now += 2_001;
+        return getAllSessions(THRESHOLD_MS).find(row => row.sessionId === session.sessionId);
+    };
+    const initial = scan();
+    assert.ok(initial.dialogue?.text);
+    // The last assistant message fails JSON.parse even though the outer record ends in a brace.
+    fs.writeFileSync(file, '{"messages":[{"role":"assistant","content":}]}');
+    for (let i = 0; i < 2; i++) {
+        const row = scan();
+        assert.equal(row?.freshness.state, 'stale');
+        assert.equal(row?.dialogue?.text, initial.dialogue.text);
+        assert.equal(getProviderHealth().find(health => health.id === 'deepseek').health, 'healthy');
+    }
+    fs.writeFileSync(file, original);
+    assert.equal(scan()?.freshness.state, 'fresh');
+});
 
 test('the state directory is the provider home', () => {
     assert.equal(adapter.provider, 'deepseek');

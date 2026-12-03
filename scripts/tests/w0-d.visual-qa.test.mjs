@@ -714,7 +714,7 @@ test('golden-integrity checks all PNGs, backing size, attribution and capture me
     assert.match(failures, /fence\.greenFillShare/);
 });
 
-test('candidate comparison requires capture files and metadata and rejects a one-pixel regression', (t) => {
+test('candidate comparison requires capture files and metadata and rejects one changed pixel at the 99.9th percentile on a 16×12 fixture', (t) => {
     const root = makeTempDir('cv-w0d-candidate-');
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const goldenDir = path.join(root, 'golden');

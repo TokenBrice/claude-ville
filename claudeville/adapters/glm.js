@@ -52,6 +52,7 @@ const {
   recentMcpJobs,
   mcpJobOwnerAlive,
   noteReadFailure,
+  TORN_JSON,
   sessionFileReadFailed,
   sessionFromFiles,
   readByteRangeText,
@@ -340,7 +341,7 @@ function readThreadMetadata(threadFile, lstat) {
     return JSON.parse(buffer.toString('utf8', 0, bytesRead));
   } catch (error) {
     noteReadFailure(error, threadFile);
-    return null;
+    return undefined;
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -384,15 +385,15 @@ function transcriptTarget(threadId, thread) {
     // planted where the transcript belongs must not keep the cached data and
     // pending scans of the pathname it displaced.
     claudeTranscript.invalidate(file);
-    return null;
+    return { file, target: null };
   }
-  return { file, dev: identity.dev, ino: identity.ino };
+  return { file, target: { file, dev: identity.dev, ino: identity.ino } };
 }
 
 // Only the parsed thread metadata is cached; the transcript it names is
 // validated on every use, so a file created or replaced since the last scan
 // is discovered (or rejected) on the next one.
-function transcriptFile(threadId) {
+function transcriptLookup(threadId) {
   const threadFile = path.join(THREADS_DIR, `${threadId}.json`);
   let lstat;
   let key;
@@ -401,18 +402,18 @@ function transcriptFile(threadId) {
     key = statCacheKey(threadFile, lstat);
   } catch (error) {
     noteReadFailure(error, threadFile);
-    return null;
+    return {};
   }
   const cached = _threadFiles.get(threadId);
   let thread = cached?.key === key ? cached.thread : undefined;
   if (thread === undefined) {
     thread = readThreadMetadata(threadFile, lstat);
-    if (sessionFileReadFailed(threadFile)) return null;
+    if (thread === undefined) return {};
     _threadFiles.delete(threadId);
     _threadFiles.set(threadId, { key, thread });
     trimCache(_threadFiles, CACHE_MAX);
   }
-  if (!(SESSION_UUID.test(thread?.claude_session) && typeof thread.cwd === 'string' && thread.cwd)) return null;
+  if (!(SESSION_UUID.test(thread?.claude_session) && typeof thread.cwd === 'string' && thread.cwd)) return {};
   return transcriptTarget(threadId, thread);
 }
 
@@ -469,9 +470,9 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   // decided before the thread's metadata or transcript is ever read.
   if (job.endedAt != null && now - job.endedAt > activeThresholdMs) return null;
   const live = !job.endedAt && mcpJobOwnerAlive(job);
-  const target = transcriptFile(threadId);
-  const file = target ? target.file : null;
-  const lastActivity = job.endedAt || Math.max(job.startedAt, file ? mtimeOf(file) : 0);
+  const { file, target } = transcriptLookup(threadId);
+  const threadFile = path.join(THREADS_DIR, `${threadId}.json`);
+  const lastActivity = job.endedAt || Math.max(job.startedAt, target ? mtimeOf(file) : 0);
   // A live job stays however quiet it is: a long model call or build writes
   // nothing until it ends.
   if (!live && now - lastActivity > activeThresholdMs) return null;
@@ -530,7 +531,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     gitEvents: target ? readTranscript(target, f => claudeTranscript.gitEvents(f, { provider: 'zai', sessionId, project })) : [],
     subagentKind: 'mcp',
     parentSessionId: null,
-  }, JOURNAL_FILE, file, path.join(THREADS_DIR, `${threadId}.json`), path.join(JOBS_DIR, job.jobId, 'mission.txt'));
+  }, JOURNAL_FILE, file, sessionFileReadFailed(threadFile, TORN_JSON) ? null : threadFile, path.join(JOBS_DIR, job.jobId, 'mission.txt'));
 }
 
 // ─── Standalone ACP GLM JSON sessions ──────────────────
@@ -573,7 +574,7 @@ function parseAcpToolArgs(rawArgs) {
 }
 
 function readStandaloneAcpJsonFile(filePath, lstat) {
-  if (!lstat?.isFile() || lstat.size <= 0 || lstat.size > ACP_JSON_MAX_BYTES) return null;
+  if (!lstat?.isFile() || lstat.size > ACP_JSON_MAX_BYTES) return null;
   const key = statCacheKey(filePath, lstat);
   const cached = _acpJsonCache.get(filePath);
   if (cached?.key === key) {
@@ -587,7 +588,7 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > ACP_JSON_MAX_BYTES) return null;
+    if (!stat.isFile() || stat.size > ACP_JSON_MAX_BYTES) return null;
     const buffer = Buffer.allocUnsafe(stat.size);
     let offset = 0;
     while (offset < stat.size) {
@@ -605,14 +606,14 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
     }
   }
 
-  const parsed = reduceStandaloneAcpJson(filePath, data, lstat.mtimeMs);
+  const parsed = reduceStandaloneAcpJson(filePath, data, lstat.mtimeMs, cached?.parsed);
   _acpJsonCache.delete(filePath);
   _acpJsonCache.set(filePath, { key, parsed });
   trimCache(_acpJsonCache, CACHE_MAX);
   return parsed;
 }
 
-function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
+function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.messages)) return null;
   // Filter out empty ~4.9 KB T3 capability probe files that contain only
   // system messages and no user/assistant conversation turns.
@@ -634,6 +635,8 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
   const project = rawCwd ? (normalizeProjectPath(rawCwd) || rawCwd) : null;
   const agentName = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 128) : null;
   const lastActivity = Math.max(toEpochMs(data.updatedAt) || 0, Number(mtimeMs) || 0);
+  const previousTimes = previous?.nativeId === nativeId ? previous.callTimes : null;
+  const callTimes = new Map();
 
   const observedSources = emptyObservedSources();
   const dialogueRaw = [];
@@ -653,13 +656,16 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
   let lastNonSystemRole = null;
   let lastAssistantHadTools = false;
   let msgSeq = 0;
+  let lastDatedTs = 0;
+  let lastCommandAt = 0;
 
   for (const msg of data.messages) {
     if (!msg || typeof msg !== 'object') continue;
     const role = msg.role;
+    const messageTs = toEpochMs(msg.timestamp) || toEpochMs(msg.createdAt);
+    if (messageTs) lastDatedTs = messageTs;
     if (role === 'system') continue;
     lastNonSystemRole = role;
-    const messageTs = toEpochMs(msg.timestamp || msg.createdAt);
     const ts = messageTs || lastActivity;
     msgSeq += 1;
 
@@ -740,6 +746,13 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
             ? args.command
             : (typeof args.CommandLine === 'string' ? args.CommandLine : (typeof args.cmd === 'string' ? args.cmd : ''));
           summary = cmd ? stripShellLocationPrefix(cmd).slice(0, 200) : '';
+          if (cmd) {
+            const previousTime = previousTimes?.get(callId);
+            const startedAt = messageTs || previousTime?.startedAt
+              || (lastDatedTs > lastCommandAt ? lastDatedTs : Math.max(lastActivity, lastCommandAt + 1));
+            callTimes.set(callId, { startedAt });
+            lastCommandAt = Math.max(lastCommandAt, startedAt);
+          }
         } else {
           const targetPath = typeof args.path === 'string'
             ? args.path
@@ -774,7 +787,15 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
         const cmd = typeof call.args?.command === 'string'
           ? call.args.command
           : (typeof call.args?.CommandLine === 'string' ? call.args.CommandLine : (typeof call.args?.cmd === 'string' ? call.args.cmd : ''));
-        if (exitCode !== null && ts) {
+        const timing = callTimes.get(callId);
+        const previousTime = previousTimes?.get(callId);
+        const completedAt = messageTs || timing?.completedAt || previousTime?.completedAt
+          || Math.max(lastDatedTs, timing?.startedAt || ts, previousTime ? lastActivity : 0);
+        if (timing) {
+          timing.completedAt = completedAt;
+          lastCommandAt = Math.max(lastCommandAt, completedAt);
+        }
+        if (exitCode !== null && completedAt) {
           lastResults.push({
             id: toolResultId({
               provider: 'zai',
@@ -782,14 +803,14 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
               callId,
               tool: call.toolName,
               detail: call.summary,
-              completedAt: ts,
+              completedAt,
             }),
             tool: call.toolName,
             detail: call.summary,
             exitCode,
             exitCodeSource: 'exit',
             durationMs: null,
-            completedAt: ts,
+            completedAt,
             source: 'transcript',
             location: toolResultLocation({ cwd: project, command: cmd }),
             noOutput: !content.replace(ACP_EXIT_CODE_RE, '').replace(/^(?:STDOUT|STDERR):\s*/gim, '').trim(),
@@ -804,8 +825,8 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
               provider: 'zai',
               project: project || '',
               cwd: project || '',
-              ts: gitTs || ts,
-              completedAt: messageTs || gitTs || ts,
+              ts: timing.startedAt,
+              completedAt,
               // Session activity can move on unrelated appends.
               identityTs: gitTs || 0,
               sourceId: callId,
@@ -858,6 +879,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
 
   return {
     nativeId,
+    callTimes,
     filePath,
     lastActivity,
     dialogueCandidates,
@@ -983,9 +1005,14 @@ class GlmAdapter {
   get homeDir() { return STATE_DIR; }
 
   isAvailable() {
-    return fs.existsSync(STATE_DIR)
-      || fs.existsSync(acpGlmSessionDir())
-      || t3StateDbExists();
+    return [STATE_DIR, acpGlmSessionDir()].some(dir => {
+      try {
+        return fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+      } catch (error) {
+        noteReadFailure(error, dir);
+        return false;
+      }
+    }) || t3StateDbExists('all', { reportFailure: true });
   }
 
   getActiveSessions(activeThresholdMs) {
@@ -1042,7 +1069,7 @@ class GlmAdapter {
     const threadId = threadIdOf(sessionId);
     const jobs = readThreads().get(threadId);
     if (jobs) {
-      const target = transcriptFile(threadId);
+      const { target } = transcriptLookup(threadId);
       const latestJob = jobs[jobs.length - 1];
       return createDetailResponse({
         sessionId,
@@ -1079,7 +1106,7 @@ class GlmAdapter {
       if (jobs) {
         const job = jobs[jobs.length - 1];
         if (!job || job.endedAt) continue;
-        const target = transcriptFile(threadId);
+        const { target } = transcriptLookup(threadId);
         if (!target) continue;
         paths.push({
           type: 'file',

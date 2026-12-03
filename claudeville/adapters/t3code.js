@@ -13,6 +13,9 @@ const os = require('os');
 const path = require('path');
 const {
   createDetailResponse,
+  noteReadFailure,
+  readFailures,
+  sessionFromFiles,
   stripShellLocationPrefix,
   summarizeToolInput,
 } = require('./shared');
@@ -90,8 +93,8 @@ function dbPathExists(dbPath) {
   }
 }
 
-function t3StateDbExists(source = 'all') {
-  return resolveSourceDbPaths(source).some(dbPathExists);
+function t3StateDbExists(source = 'all', { reportFailure = false } = {}) {
+  return resolveSourceDbPaths(source).some(dbPath => reportFailure ? Boolean(statPart(dbPath, dbPath)) : dbPathExists(dbPath));
 }
 
 function hobotnicaStateDbExists() {
@@ -110,20 +113,22 @@ function loadNodeSqlite() {
   return _nodeSqlite;
 }
 
-function statPart(filePath) {
+function statPart(filePath, failurePath) {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return null;
     return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-  } catch {
+  } catch (error) {
+    if (failurePath) noteReadFailure(error, failurePath);
     return null;
   }
 }
 
-function stateDbSignature(dbPath) {
-  const main = statPart(dbPath);
+function stateDbSignature(dbPath, reportFailure = false) {
+  const failurePath = reportFailure ? dbPath : null;
+  const main = statPart(dbPath, failurePath);
   if (!main) return null;
-  const wal = statPart(`${dbPath}-wal`) || 'none';
+  const wal = statPart(`${dbPath}-wal`, failurePath) || 'none';
   return `${dbPath}|${main}|${wal}`;
 }
 
@@ -146,8 +151,8 @@ function clearT3Cache() {
   _cachesByPath.clear();
 }
 
-function syncCacheForPath(dbPath) {
-  const sig = stateDbSignature(dbPath);
+function syncCacheForPath(dbPath, reportFailure = false) {
+  const sig = stateDbSignature(dbPath, reportFailure);
   if (!sig) {
     _cachesByPath.delete(dbPath);
     return null;
@@ -160,16 +165,16 @@ function syncCacheForPath(dbPath) {
   return cache;
 }
 
-function withStateDb(dbPath, fn, fallback = null) {
+function withStateDb(dbPath, fn, fallback = null, reportFailure = false) {
   const sqlite = loadNodeSqlite();
-  if (!sqlite?.DatabaseSync || !dbPathExists(dbPath)) return fallback;
+  if (!sqlite?.DatabaseSync || (!reportFailure && !dbPathExists(dbPath))) return fallback;
   let db;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     return fn(db);
-  } catch {
-    // Graceful no-op when DB is locked (SQLITE_BUSY/SQLITE_LOCKED), missing,
+  } catch (error) {
     // A missing, corrupt, or incompatible mirror must not disrupt other sources.
+    if (reportFailure) noteReadFailure(error, dbPath);
     return fallback;
   } finally {
     try { db?.close(); } catch { /* ignore */ }
@@ -1661,8 +1666,9 @@ function queryT3AcpGlmRecords(db, schema, {
 }
 
 function readCachedAcpGlmDiscoveryRecordsForPath(dbPath, { cutoffMs = null, keepNativeIds = [] } = {}) {
-  const cache = syncCacheForPath(dbPath);
-  if (!cache) return [];
+  const failuresBefore = readFailures.count;
+  const cache = syncCacheForPath(dbPath, true);
+  if (!cache || readFailures.count !== failuresBefore) return [];
   const keepKey = JSON.stringify(keepNativeIds);
   const cached = cache.glmDiscovery.get(keepKey);
   if (cached && (cached.cutoffMs === null || (cutoffMs !== null && cutoffMs >= cached.cutoffMs))) {
@@ -1676,7 +1682,7 @@ function readCachedAcpGlmDiscoveryRecordsForPath(dbPath, { cutoffMs = null, keep
       includeArchived: false,
       detailTarget: null,
     });
-  }, T3_QUERY_FAILED);
+  }, T3_QUERY_FAILED, true);
   if (value === T3_QUERY_FAILED) return [];
   if (cache.glmDiscovery.size >= T3_DISCOVERY_CACHE_MAX) {
     cache.glmDiscovery.delete(cache.glmDiscovery.keys().next().value);
@@ -1697,7 +1703,7 @@ function readT3AcpGlmSessions(activeThresholdMs, { now = Date.now(), keepSession
       const keep = record.isLive || Boolean(keepSessionIds?.has(record.session.sessionId));
       if (!keep && threshold != null && (now - record.lastActivity > threshold)) continue;
       const dialogue = pickDialogue(record.dialogueCandidates, { now });
-      const session = {
+      const session = sessionFromFiles({
         ...record.session,
         dialogue: dialogue ? { ...dialogue } : null,
         observedSources: { ...record.session.observedSources },
@@ -1706,7 +1712,7 @@ function readT3AcpGlmSessions(activeThresholdMs, { now = Date.now(), keepSession
         gitEvents: record.session.gitEvents.slice(),
         todos: record.session.todos.map(item => ({ ...item })),
         tokenUsage: record.session.tokenUsage ? { ...record.session.tokenUsage } : null,
-      };
+      }, dbPath);
       const prev = bySessionId.get(session.sessionId);
       if (!prev || (session.lastActivity || 0) >= (prev.lastActivity || 0)) {
         bySessionId.set(session.sessionId, session);

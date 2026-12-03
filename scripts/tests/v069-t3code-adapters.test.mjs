@@ -536,8 +536,13 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
 
     // Run in isolated child process so STATE_DIR points to a non-existent legacy dir
     const script = `
+      const assert = require('node:assert/strict');
+      const { DatabaseSync } = require('node:sqlite');
       const { GlmAdapter } = require('./claudeville/adapters/glm');
-      const { normalizeSession } = require('./claudeville/adapters/index');
+      const { getAllSessions, getProviderHealth, normalizeSession } = require('./claudeville/adapters/index');
+      const { sessionReadPaths } = require('./claudeville/adapters/shared');
+      const { clearT3Cache } = require('./claudeville/adapters/t3code');
+      process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
       const adapter = new GlmAdapter();
       const available = adapter.isAvailable();
       const raw = adapter.getActiveSessions(2 * 60 * 1000);
@@ -545,6 +550,23 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
       const detailT3 = adapter.getSessionDetail('zai-${glmNative1}', ${JSON.stringify(worktree)});
       const detailSa = adapter.getSessionDetail('zai-${standaloneId}', ${JSON.stringify(project)});
       const watchPaths = adapter.getWatchPaths({ sessions: raw });
+
+      const dbRow = raw.find(row => row.sessionId === 'zai-${glmFailedId}');
+      assert.deepEqual(sessionReadPaths.get(dbRow), [${JSON.stringify(dbPath)}]);
+      const scan = () => getAllSessions(120_000, { force: true }).find(row => row.sessionId === dbRow.sessionId);
+      assert.equal(scan().freshness.state, 'fresh');
+      clearT3Cache();
+      const prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function () {
+        throw Object.assign(new Error('fixture database busy'), { code: 'SQLITE_BUSY' });
+      };
+      try {
+        assert.equal(scan().freshness.state, 'stale');
+        assert.equal(getProviderHealth().find(row => row.id === 'zai').errorCode, 'SQLITE_BUSY');
+      } finally {
+        DatabaseSync.prototype.prepare = prepare;
+      }
+      assert.equal(scan().freshness.state, 'fresh');
       process.stdout.write(JSON.stringify({ available, raw, normalized, detailT3, detailSa, watchPaths }));
     `;
     const out = JSON.parse(execFileSync(process.execPath, ['-e', script], {

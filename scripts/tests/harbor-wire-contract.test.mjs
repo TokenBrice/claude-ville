@@ -164,14 +164,29 @@ test('URL-less PR selectors and same-ID metadata reach live cutters through the 
 
     ingest(T, create);
     assert.equal(ship(create).prNumber, null);
-    const numberedCreate = { ...create, number: 7, title: 'Cutter seven' };
-    const arrivedAt = ship(create).arrivedAt;
-    ingest(T + 1_000, numberedCreate);
-    assert.equal(ship(create).prNumber, 7);
-    assert.equal(ship(create).prTitle, 'Cutter seven');
-    assert.equal(ship(create).arrivedAt, arrivedAt);
+    for (const flag of ['-A', '--author-email']) {
+        const merge = parse(`gh pr merge ${flag} dev@example.com 8`, T + 2_000);
+        assert.equal(merge.number, 8);
+        const compact = gitEvents.compactGitEventsForWire([{
+            sessionId: 'pr-agent', project: ROOT, provider: 'claude', model: 'claude', lastActivity: T, gitEvents: [merge],
+        }]);
+        const [decoded] = manager._rehydrateGitEvents(compact.sessions[0].gitEvents, manager._gitEventWireFrom(compact));
+        assert.equal(decoded.number, 8);
+        assert.doesNotMatch(JSON.stringify(compact), /dev@example\.com/);
+    }
+    ingest(T + 2_000, create, merge8);
+    assert.equal(ship(create).arrivingKind, 'pr-merge');
+    assert.equal(ship(create).prNumber, 8);
+    const merge8Arrival = ship(create).arrivedAt;
 
-    ingest(T + 2_000, numberedCreate, merge8, bareMerge);
+    const numberedCreate = { ...create, number: 7, title: 'Cutter seven' };
+    ingest(T + 2_500, numberedCreate, merge8);
+    assert.equal(ship(create).prNumber, 7);
+    assert.equal(ship(merge8).prNumber, 8);
+    assert.equal(ship(create).prTitle, 'Cutter seven');
+    assert.equal(ship(merge8).arrivedAt, merge8Arrival);
+
+    ingest(T + 2_600, numberedCreate, merge8, bareMerge);
     assert.equal(ship(create).arrivingKind, 'pr');
     assert.equal(ship(merge8).arrivingKind, 'pr-merge');
     assert.equal(ship(merge8).prNumber, 8);
@@ -184,6 +199,14 @@ test('URL-less PR selectors and same-ID metadata reach live cutters through the 
     assert.equal(ship(bareMerge).prMergedAt, mergedAt);
     assert.equal(ship(bareMerge).arrivedAt, mergeArrival);
     assert.equal(harbor.state.ships.size, 3);
+
+    const selectorlessCreate = { ...parse('gh pr create', T + 4_000, '/w/selectorless'), number: 10 };
+    const selectorlessMerge = parse('gh pr merge --squash', T + 5_000, '/w/selectorless');
+    ingest(T + 5_000, selectorlessCreate, selectorlessMerge);
+    assert.equal(ship(selectorlessCreate).arrivingKind, 'pr-merge');
+    ingest(T + 6_000, { ...selectorlessCreate, number: 11 }, selectorlessMerge);
+    assert.equal(ship(selectorlessCreate).prNumber, 11);
+    assert.equal(ship(selectorlessMerge), undefined);
 });
 
 test('Track A fixture events normalize without losing contract fields', { skip: !fs.existsSync(FIXTURE) && 'fixture not written yet' }, () => {

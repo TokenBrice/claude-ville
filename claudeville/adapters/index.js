@@ -16,7 +16,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionReadPaths } = require('./shared');
+const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionReadPaths, TORN_JSON } = require('./shared');
 const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue, normalizeObservedSources } = require('./dialogue');
 const { hookOverlay, mergeOverlay, HOOK_MERGE_WINDOW_MS } = require('./hooks');
@@ -147,9 +147,9 @@ function sessionReadError(failedPaths, files) {
 
 function checkAvailability(adapter) {
   const { value, providerError, failedPaths } = observeReads(() => adapter.isAvailable());
-  const code = providerError || failedPaths.values().next().value;
+  const code = providerError || (!value && failedPaths.values().next().value);
   if (code) throw Object.assign(new Error('Provider availability failed'), { code });
-  return value;
+  return { available: value, availabilityFailures: failedPaths };
 }
 
 const _sessionDetailCache = new Map();
@@ -444,7 +444,15 @@ function normalizeDetail(detail, context = {}) {
 
 function getAdapterMetadata({ includeUnavailable = true } = {}) {
   const adapterMetadata = adapters
-    .filter((adapter) => includeUnavailable || adapter.isAvailable())
+    .filter((adapter) => {
+      if (includeUnavailable) return true;
+      try {
+        return checkAvailability(adapter).available;
+      } catch (err) {
+        recordProviderFailure(adapter, boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'));
+        return false;
+      }
+    })
     .map((adapter) => ({
       name: adapter.name,
       provider: adapter.provider,
@@ -639,9 +647,9 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
       _sessionsByProvider.set(adapter.provider, stale);
       recordProviderFailure(adapter, errorCode, { sessions: stale.length, lastScanStartedAt });
     };
-    let available = false;
+    let available, availabilityFailures;
     try {
-      available = checkAvailability(adapter);
+      ({ available, availabilityFailures } = checkAvailability(adapter));
     } catch (err) {
       retainOnProviderFailure(boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'));
       console.error(`[${adapter.name}] Failed to check availability:`, err.message);
@@ -655,6 +663,9 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
     }
     try {
       const { value: sessions, failedPaths, providerError } = observeReads(() => adapter.getActiveSessions(activeThresholdMs));
+      for (const [file, code] of availabilityFailures) {
+        if (!failedPaths.has(file)) failedPaths.set(file, code);
+      }
       if (providerError) {
         retainOnProviderFailure(boundedErrorCode({ code: providerError }, 'ADAPTER_READ_FAILED'));
         continue;
@@ -668,9 +679,19 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
       for (const session of sessions) {
         const files = sessionReadPaths.get(session);
         if (sessionReadError(failedPaths, files)) continue;
+        const prior = previousById.get(session.sessionId);
+        // Optional metadata may leave a usable fallback. Prefer the full row while it can still be retained.
+        if (prior && sessionReadError(failedPaths, _sessionObservations.get(prior)?.files) === TORN_JSON) {
+          const [stale] = retainStaleSessions([prior], now);
+          if (stale) {
+            observed.push(stale);
+            previousById.delete(session.sessionId);
+            continue;
+          }
+        }
         const normalized = normalizeSession({ ...session, freshness: { state: 'fresh', observedAt: now, ageMs: 0 } }, { provider: adapter.provider });
         _sessionObservations.set(normalized, { files, at: now });
-        observed.push(carryFreshness(previousById.get(normalized.sessionId), normalized));
+        observed.push(carryFreshness(prior, normalized));
         previousById.delete(normalized.sessionId);
       }
       if (failedPaths.size) {
@@ -680,9 +701,9 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
         ));
       }
       _sessionsByProvider.set(adapter.provider, observed);
-      const [errorCode] = failedPaths.values();
+      const errorCode = [...failedPaths.values()].find(code => code !== TORN_JSON);
       updateProviderHealth(adapter, {
-        health: errorCode ? 'degraded' : sessions.length > 0 ? 'healthy' : 'empty',
+        health: errorCode ? 'degraded' : observed.length > 0 ? 'healthy' : 'empty',
         sessions: observed.length,
         lastScanStartedAt,
         ...(errorCode ? {} : { lastSuccessAt: Date.now() }),
@@ -901,7 +922,7 @@ function getAllWatchPaths({ sessions = [], activeThresholdMs = null } = {}) {
   for (const adapter of adapters) {
     let available = false;
     try {
-      available = checkAvailability(adapter);
+      ({ available } = checkAvailability(adapter));
     } catch (err) {
       recordProviderFailure(adapter, boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'), {
         watchState: 'failed',

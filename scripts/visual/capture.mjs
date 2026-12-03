@@ -1121,16 +1121,13 @@ export async function captureVisualRun(options) {
                     results.push({ caseId, status: 'ok', caseDir, meta });
                     console.log(`[visual:capture] OK ${caseId} (${captured.width}x${captured.height}, stable=${captured.selfStableBytes}, distinct=${guard.distinctInteriorColors})`);
                 } finally {
-                    await context?.close();
+                    try { await context?.close(); } catch { /* best-effort cleanup */ }
                 }
             }
         }
     } finally {
-        try {
-            await browser?.close();
-        } finally {
-            await server?.stop();
-        }
+        try { await browser?.close(); } catch { /* best-effort cleanup */ }
+        try { await server?.stop(); } catch { /* best-effort cleanup */ }
     }
 
     const manifestPath = path.join(outDir, 'manifest.json');

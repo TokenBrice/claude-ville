@@ -85,7 +85,7 @@ npm run release:prepare -- <version> --write
 npm run gate:release
 ```
 
-`gate:release` runs `release:verify` and then everything CI's `validate:full` runs, so a release cannot pass a gate narrower than the one every commit faces.
+`gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates.
 
 When publication is explicitly requested:
 

@@ -69,6 +69,20 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       assert.ok(healthFor(registry, 'omp').lastSuccessAt > 0);
     });
 
+    await t.test('provider enumeration isolates an inaccessible Gemini root', (t) => {
+      const geminiRoot = path.join(tmpHome, '.gemini');
+      const statSync = fs.statSync;
+      t.mock.method(fs, 'statSync', (file, ...args) => {
+        if (file === geminiRoot) throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+        return statSync(file, ...args);
+      });
+      const providers = registry.getActiveProviders().map(record => record.provider);
+      assert.ok(providers.includes('omp'));
+      assert.ok(!providers.includes('gemini'));
+      assert.equal(healthFor(registry, 'gemini').health, 'degraded');
+      assert.equal(healthFor(registry, 'gemini').errorCode, 'EACCES');
+    });
+
     await t.test('a malformed middle JSONL line reports skipped lines without claiming a read failure', () => {
       writeTranscript(transcriptPath, { malformedMiddle: true });
       registry.invalidateSessionCaches({ provider: 'omp' });
@@ -167,11 +181,22 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       assert.equal(rows.get('gemini-slow').freshness.state, 'fresh');
       assert.equal(rows.has('gemini-torn'), false, 'a torn file cannot create an active placeholder');
       assert.equal(rows.get('gemini-fast').freshness.state, 'fresh');
-      assert.equal(healthFor(registry, 'gemini').health, 'degraded');
+      assert.equal(healthFor(registry, 'gemini').health, 'healthy');
 
       writeSession(torn, 'repaired');
       assert.equal(scan().get('gemini-torn').lastMessage, 'repaired');
       assert.equal(healthFor(registry, 'gemini').health, 'healthy');
+
+      for (const body of ['', '{"messages":']) {
+        now += 1_000;
+        fs.writeFileSync(torn, body);
+        fs.utimesSync(torn, now / 1000, now / 1000);
+        rows = scan();
+        assert.equal(rows.get('gemini-torn').lastMessage, 'repaired');
+        assert.equal(rows.get('gemini-torn').freshness.state, 'stale');
+        assert.equal(healthFor(registry, 'gemini').health, 'healthy');
+        assert.equal(healthFor(registry, 'gemini').errorCode, null);
+      }
 
       now += 1_000;
       const readdirSync = fs.readdirSync;
@@ -199,13 +224,163 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       writeSummary('torn', '{"info":');
       writeSummary('healthy', JSON.stringify({ info: { id: 'healthy' } }));
       assert.deepEqual([...scan().keys()], ['grok-healthy']);
-      assert.equal(healthFor(registry, 'grok').health, 'degraded');
+      assert.equal(healthFor(registry, 'grok').health, 'healthy');
 
       writeSummary('torn', JSON.stringify({ info: { id: 'torn' } }));
       const recovered = scan();
       assert.equal(recovered.get('grok-torn').freshness.state, 'fresh');
       assert.equal(recovered.get('grok-healthy').freshness.state, 'fresh');
       assert.equal(healthFor(registry, 'grok').health, 'healthy');
+    });
+
+    await t.test('Antigravity scans its local surface when optional T3 discovery is denied', (t) => {
+      const nativeId = '1a111111-1111-4111-8111-111111111111';
+      const adapter = registry.adapters.find(adapter => adapter.provider === 'antigravity');
+      const transcript = path.join(adapter.homeDir, 'brain', nativeId, '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(transcript), { recursive: true });
+      fs.writeFileSync(transcript, JSON.stringify({
+        type: 'USER_INPUT', content: 'Local session', created_at: new Date().toISOString(), step_index: 1,
+      }) + '\n');
+      const t3 = path.join(tmpHome, '.t3', 'userdata', 'providers', 'antigravity');
+      const readdirSync = fs.readdirSync;
+      t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+        if (dir === t3) throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+        return readdirSync(dir, ...args);
+      });
+      assert.ok(registry.getActiveProviders().some(record => record.provider === 'antigravity'));
+      const session = registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .find(row => row.sessionId === `antigravity-${nativeId}`);
+      assert.equal(session?.freshness.state, 'fresh');
+      assert.equal(healthFor(registry, 'antigravity').errorCode, 'EACCES');
+    });
+
+    await t.test('Codex retries a denied day listing and a failed new rollout stat without another directory change', (t) => {
+      const root = path.join(tmpHome, '.codex', 'sessions');
+      const day = path.join(root, '2026', '12', '03');
+      fs.mkdirSync(day, { recursive: true });
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const writeRollout = id => {
+        const file = path.join(day, `rollout-${id}.jsonl`);
+        fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id, cwd: '/fixture' } }) + '\n');
+        fs.utimesSync(day, now / 1000, now / 1000);
+        return file;
+      };
+      const scan = () => {
+        now += 2_001;
+        return new Map(registry.getAllSessions(ACTIVE_THRESHOLD_MS)
+          .filter(row => row.provider === 'codex').map(row => [row.sessionId, row]));
+      };
+      writeRollout('old');
+      assert.ok(scan().has('codex-old'));
+      const latest = writeRollout('new');
+      const readdirSync = fs.readdirSync;
+      const statSync = fs.statSync;
+      const deny = () => Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+      let denied = day;
+      t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+        if (dir === denied) throw deny();
+        return readdirSync(dir, ...args);
+      });
+      t.mock.method(fs, 'statSync', (file, ...args) => {
+        if (file === denied && file !== day) throw deny();
+        return statSync(file, ...args);
+      });
+      assert.equal(scan().get('codex-old')?.freshness.state, 'stale');
+      denied = latest;
+      assert.equal(scan().has('codex-new'), false);
+      assert.equal(healthFor(registry, 'codex').errorCode, 'EACCES');
+      denied = root;
+      assert.equal(scan().get('codex-old')?.freshness.state, 'stale');
+      denied = null;
+      assert.equal(scan().get('codex-new')?.freshness.state, 'fresh');
+    });
+
+    await t.test('Claude retains a quiet session while its winning PID record is torn', {
+      skip: process.platform !== 'linux',
+    }, (t) => {
+      const root = path.join(tmpHome, '.claude');
+      const project = '/fixture/quiet';
+      const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const projectDir = path.join(root, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
+      const file = path.join(projectDir, `${id}.jsonl`);
+      const pidFile = path.join(root, 'sessions', `${process.pid}.json`);
+      const now = Date.now();
+      const old = now - ACTIVE_THRESHOLD_MS - 30_000;
+      const proc = fs.readFileSync('/proc/self/stat', 'utf8');
+      const record = JSON.stringify({
+        sessionId: id, pid: process.pid, procStart: proc.slice(proc.lastIndexOf(')') + 2).split(' ')[19],
+        status: 'busy', statusUpdatedAt: now, name: 'Quiet session', nameSource: 'user',
+      });
+      fs.mkdirSync(projectDir, { recursive: true });
+      fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+      t.after(() => fs.unlinkSync(pidFile));
+      fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd: project, timestamp: new Date(old).toISOString(), message: { role: 'user', content: 'Work' } }) + '\n');
+      fs.utimesSync(file, old / 1000, old / 1000);
+      fs.writeFileSync(pidFile, record);
+      const scan = () => registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .find(row => row.sessionId === id);
+      assert.equal(scan()?.signalSource, 'registry');
+      fs.writeFileSync(pidFile, '');
+      assert.equal(scan()?.freshness.state, 'stale');
+      assert.equal(healthFor(registry, 'claude').health, 'healthy');
+      fs.writeFileSync(pidFile, record);
+      assert.equal(scan()?.freshness.state, 'fresh');
+    });
+
+    await t.test('Kimi retries incomplete discovery and torn state on ordinary polls', (t) => {
+      const codeWorkspace = path.join(tmpHome, '.kimi-code', 'sessions', 'workspace');
+      const legacyProject = path.join(tmpHome, '.kimi', 'sessions', 'project');
+      const fixtures = [
+        { dir: codeWorkspace, id: 'code', wire: 'agents/main/wire.jsonl', state: { isCustomTitle: true, title: 'Code' } },
+        { dir: legacyProject, id: 'legacy', wire: 'wire.jsonl', state: { custom_title: 'Legacy' } },
+      ];
+      for (const { dir, id, wire, state } of fixtures) {
+        const wirePath = path.join(dir, id, wire);
+        fs.mkdirSync(path.dirname(wirePath), { recursive: true });
+        fs.writeFileSync(wirePath, '{}\n');
+        fs.writeFileSync(path.join(dir, id, 'state.json'), JSON.stringify(state));
+      }
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const scan = () => {
+        now += 2_001;
+        return new Map(registry.getAllSessions(ACTIVE_THRESHOLD_MS)
+          .filter(row => row.provider === 'kimi').map(row => [row.sessionId, row]));
+      };
+      const initial = scan();
+      assert.equal(initial.get('kimi-code').agentName, 'Code');
+      assert.equal(initial.get('kimi-legacy').agentName, 'Legacy');
+      now += 5_000;
+
+      const readdirSync = fs.readdirSync;
+      let deny = true;
+      t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+        if (deny && (dir === codeWorkspace || dir === legacyProject)) {
+          throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+        }
+        return readdirSync(dir, ...args);
+      });
+      for (let i = 0; i < 2; i++) {
+        const rows = scan();
+        assert.equal(rows.get('kimi-code')?.freshness.state, 'stale');
+        assert.equal(rows.get('kimi-legacy')?.freshness.state, 'stale');
+        assert.equal(healthFor(registry, 'kimi').errorCode, 'EACCES');
+      }
+      deny = false;
+      assert.ok([...scan().values()].every(row => row.freshness.state === 'fresh'));
+
+      for (const { dir, id } of fixtures) fs.writeFileSync(path.join(dir, id, 'state.json'), '{"title":');
+      for (let i = 0; i < 2; i++) {
+        const rows = scan();
+        assert.equal(rows.get('kimi-code')?.freshness.state, 'stale');
+        assert.equal(rows.get('kimi-legacy')?.freshness.state, 'stale');
+        assert.equal(healthFor(registry, 'kimi').health, 'healthy');
+      }
+      for (const { dir, id, state } of fixtures) fs.writeFileSync(path.join(dir, id, 'state.json'), JSON.stringify(state));
+      const recovered = scan();
+      assert.equal(recovered.get('kimi-code')?.freshness.state, 'fresh');
+      assert.equal(recovered.get('kimi-legacy')?.freshness.state, 'fresh');
     });
 
     await t.test('a watch-path error degrades only the failing provider', () => {

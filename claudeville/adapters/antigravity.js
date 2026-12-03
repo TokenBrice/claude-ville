@@ -47,6 +47,7 @@ const {
   dedupeGitEvents,
   extractGitEventsFromCommandSource,
   normalizeProjectPath,
+  stableHash,
 } = require('./gitEvents');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
 
@@ -358,26 +359,22 @@ function mergeStepWindows(windows) {
   const combined = [...(windows?.head || []), ...(windows?.tail || [])];
   const seen = new Set();
   const ordered = [];
-  for (const record of combined) {
+  for (const { value: record, byteOffset } of combined) {
     if (!record || typeof record !== 'object') continue;
     const key = Number.isInteger(record.step_index)
       ? `idx:${record.step_index}`
-      : `${record.created_at || ''}:${record.type || ''}:${ordered.length}`;
+      : `byte:${byteOffset}`;
     if (seen.has(key)) {
       // Tail carries the newer state of a step (e.g. RUNNING -> DONE).
       const existingPos = ordered.findIndex(item => item._dedupeKey === key);
-      if (existingPos >= 0) ordered[existingPos] = { ...record, _dedupeKey: key };
+      if (existingPos >= 0) ordered[existingPos] = { ...record, _dedupeKey: key, _byteOffset: byteOffset };
       continue;
     }
     seen.add(key);
-    ordered.push({ ...record, _dedupeKey: key });
+    ordered.push({ ...record, _dedupeKey: key, _byteOffset: byteOffset });
   }
-  ordered.sort((a, b) => {
-    if (Number.isInteger(a.step_index) && Number.isInteger(b.step_index)) {
-      return a.step_index - b.step_index;
-    }
-    return parseTimestamp(a.created_at) - parseTimestamp(b.created_at);
-  });
+  const order = ordered.every(step => Number.isInteger(step.step_index)) ? 'step_index' : '_byteOffset';
+  ordered.sort((a, b) => a[order] - b[order]);
   return ordered;
 }
 
@@ -455,7 +452,7 @@ function reduceAntigravityTranscript(steps, {
   // Background run_command tasks (task id → start), open until a system message reports their end.
   const openTasks = new Map();
 
-  for (const [stepOrdinal, step] of steps.entries()) {
+  for (const step of steps) {
     parked = false;
     const stepTs = parseTimestamp(step.created_at);
     if (stepTs > latestActivity) latestActivity = stepTs;
@@ -639,9 +636,12 @@ function reduceAntigravityTranscript(steps, {
             args,
             summary,
             ts: stepTs || latestActivity,
+            identityTs: stepTs,
             stepIndex: step.step_index,
             callIndex: idx,
-            sourceId: step.step_index == null ? `ordinal-${stepOrdinal}-${idx}` : `step-${step.step_index}-${idx}`,
+            sourceId: Number.isInteger(step.step_index)
+              ? `step-${step.step_index}-${idx}`
+              : `entry-${step._dedupeKey ?? stableHash(JSON.stringify([step.created_at, tc]))}-${idx}`,
           });
         }
       } else if (step.status === 'DONE') {
@@ -765,6 +765,7 @@ function reduceAntigravityTranscript(steps, {
             command: call.args.CommandLine,
             cwd: typeof call.args.Cwd === 'string' ? call.args.Cwd : null,
             ts: call.ts || completedAt,
+            identityTs: call.identityTs,
             completedAt,
             sourceId: call.sourceId,
             exitCode,
@@ -839,6 +840,7 @@ function reduceAntigravityTranscript(steps, {
         project: project || '',
         cwd: cmd.cwd || project || '',
         ts: cmd.ts,
+        identityTs: cmd.identityTs,
         completedAt: cmd.completedAt,
         sourceId: cmd.sourceId,
         exitCode: cmd.exitCode,
@@ -1100,9 +1102,9 @@ class AntigravityAdapter {
   isAvailable() {
     return this._surfaceDirs().some((dir) => {
       try {
-        return fs.existsSync(dir);
+        return fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, dir);
         return false;
       }
     });
@@ -1368,11 +1370,13 @@ class AntigravityAdapter {
       from: 'start',
       count: HEAD_LINES,
       source: 'antigravity',
+      withByteOffsets: true,
     });
     const tail = readJsonLines(transcriptPath, {
       from: 'end',
       count: detail ? DETAIL_TAIL_LINES : TAIL_LINES,
       source: 'antigravity',
+      withByteOffsets: true,
     });
     if (sessionFileReadFailed(transcriptPath)) return null;
     const steps = mergeStepWindows({ head, tail });

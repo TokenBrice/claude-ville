@@ -313,6 +313,7 @@ function readThreadTail(threadId) {
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = Math.max(0, fs.readSync(fd, buffer, 0, length, stat.size - length));
     const text = buffer.toString('utf-8', 0, bytesRead);
+    if (bytesRead !== length || !/\]\s*}\s*$/.test(text)) throw new SyntaxError('Incomplete thread JSON');
     const open = text.lastIndexOf(ASSISTANT_START);
     if (open !== -1) {
       const next = text.indexOf(MESSAGE_START, open + 1);
@@ -324,12 +325,12 @@ function readThreadTail(threadId) {
         content: typeof message.content === 'string' ? message.content.trim() : '',
         reasoning: typeof message.reasoning_content === 'string' ? message.reasoning_content.trim() : '',
       };
+    } else if (stat.size <= THREAD_TAIL_BYTES) {
+      JSON.parse(text);
     }
   } catch (error) {
-    if (error?.code) {
-      noteReadFailure(error, filePath);
-      return null;
-    }
+    noteReadFailure(error, filePath);
+    return null;
   } finally {
     fs.closeSync(fd);
   }

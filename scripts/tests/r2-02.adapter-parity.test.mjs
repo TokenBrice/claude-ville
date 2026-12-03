@@ -169,6 +169,8 @@ function createFixtures(root) {
 
 function readFixtureSessions(root, openCodeDb, openCodeStrategy) {
   const childScript = `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
     const { ClaudeAdapter } = require('./claudeville/adapters/claude');
     const { CodexAdapter } = require('./claudeville/adapters/codex');
     const { GeminiAdapter } = require('./claudeville/adapters/gemini');
@@ -192,6 +194,25 @@ function readFixtureSessions(root, openCodeDb, openCodeStrategy) {
       if (!session) throw new Error('No fixture session returned for ' + provider);
       result[provider] = session;
     }
+
+    process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
+    const { getAllSessions, getProviderHealth } = require('./claudeville/adapters/index');
+    const scan = () => getAllSessions(threshold, { force: true }).find(row => row.provider === 'opencode');
+    assert.equal(scan().freshness.state, 'fresh');
+    const statSync = fs.statSync;
+    fs.statSync = (file, ...args) => {
+      if (file === process.env.CLAUDEVILLE_OPENCODE_DB) {
+        throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
+      }
+      return statSync(file, ...args);
+    };
+    try {
+      assert.equal(scan().freshness.state, 'stale');
+      assert.equal(getProviderHealth().find(row => row.id === 'opencode').errorCode, 'EACCES');
+    } finally {
+      fs.statSync = statSync;
+    }
+    assert.equal(scan().freshness.state, 'fresh');
     process.stdout.write(JSON.stringify(result));
   `;
   const output = execFileSync(process.execPath, ['-e', childScript], {

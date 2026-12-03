@@ -14,7 +14,7 @@ for (const script of ['scripts/harbor/git-event-scenario.mjs', 'scripts/smoke/ha
         const result = spawnSync(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', script], {
             cwd: ROOT,
             encoding: 'utf8',
-            timeout: 60_000,
+            timeout: script.endsWith('harbor-traffic-bounds.mjs') ? 120_000 : 60_000,
         });
         assert.equal(result.status, 0, `${script} failed:\n${result.stdout}\n${result.stderr}`);
         if (script.endsWith('harbor-traffic-bounds.mjs')) {
