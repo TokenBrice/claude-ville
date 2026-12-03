@@ -1,7 +1,7 @@
 // Drives HarborTraffic through simulated time for the harbor motion tests:
 // fake hull strips read from manifest.yaml (sizes, anchors, mastheads,
 // bowFacing), agents whose gitEvents a plan appends, and a per-frame sample
-// of every drawn hull (position, status, view, bow side, alpha, sink).
+// of every drawn hull (position, status, view, bow side, alpha, reveal).
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -54,7 +54,7 @@ export const SIM_T0 = Date.parse('2026-10-15T12:00:00Z');
 
 // `plan`: [{ at (ms), agent (index), event }]; `agents`: [{ project }].
 // Returns the per-frame samples: Map id -> [{ t, x, y, tileX, tileY, status,
-// direction, bowX, alpha, sink, pushEventId, horizon }].
+// direction, bowX, alpha, reveal, revealStep, pushEventId, horizon }].
 export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs = 2000 }) {
     const sprites = hullSprites();
     const harbor = new HarborTraffic({ sprites });
@@ -94,7 +94,8 @@ export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs 
                 direction: item.pose.direction,
                 bowX: item.pose.bowX,
                 alpha: item.pose.alpha,
-                sink: item.pose.sink,
+                reveal: item.pose.reveal,
+                revealStep: item.pose.revealStep,
                 pushEventId: payload.pushEventId || '',
                 horizon: payload.horizonProgress || 0,
                 anchorage: payload.anchorageName || '',

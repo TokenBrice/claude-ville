@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { departureTimeline } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 
 // VB-12 (lane 03 harnesses harbor/h8, h9): departures last their route at the
 // convoy's cruise speed (20-75 s) and cast off in line astern, so the horizon
@@ -47,8 +48,11 @@ test('VB-12: the finale fires as the batch\'s last hull reaches the horizon', ()
         const ships = [...harbor.state.ships.values()].filter(ship => ship.status === 'departing');
         assert.ok(ships.length > 0, label);
         const finaleAt = batch.startedAt + harbor._batchFinaleDelay(batch);
-        const last = ships.reduce((a, b) => (b.departStartedAt + b.departMsOverride > a.departStartedAt + a.departMsOverride ? b : a));
-        const lastArrival = last.departStartedAt + last.departMsOverride;
+        // Phase 0.1 — the last arrival is the last hull's last visible texel
+        // on the shared departure timeline (cast-off included).
+        const last = ships.reduce((a, b) => (departureTimeline(b).visualEndAt > departureTimeline(a).visualEndAt ? b : a));
+        const lastArrival = departureTimeline(last).visualEndAt;
+        assert.equal(batch.lastArrivalAt, lastArrival, `${label}: the batch ends with its last hull`);
         // As before, 4 % of the last hull's own sail ahead of its arrival.
         const lead = lastArrival - finaleAt;
         assert.ok(lead >= 0 && lead <= 0.04 * last.departMsOverride + 1, `${label}: finale ${lead} ms before the last arrival`);

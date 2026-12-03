@@ -25,7 +25,11 @@ import {
     buildDockSquadLayout,
     compactRouteMetadata,
     composeWaterRouteTiles,
+    departureExitId,
     harborCruiseSpeed,
+    harborSailCruiseSpeed,
+    harborSailDistance,
+    harborSailTimeAtDistance,
     harborWaterField,
     HARBOR_MOORING_CLEARANCE,
     HARBOR_ROADSTEAD_PROP_CLEARANCE,
@@ -59,6 +63,9 @@ export const FADE_DELAY_MS = 3200;
 export const FINALE_EFFECT_MS = 9000;
 export const SCREEN_SUMMARY_MS = 16000;
 export const RECENT_PUSH_REPLAY_MS = 2 * 60 * 1000;
+// A push's summary window past its last visible arrival, and a failed
+// push's standing window (VillageDirector PUSH_FAILURE_WINDOW_MS = 25 s).
+export const PUSH_SUMMARY_WINDOW_MS = SCREEN_SUMMARY_MS + FINALE_EFFECT_MS;
 export const HARBOR_REPLAY_GRACE_MS = 60 * 1000;
 export const HARBOR_REPLAY_RETENTION_MS = RECENT_PUSH_REPLAY_MS + HARBOR_REPLAY_GRACE_MS;
 export const MAX_HARBOR_SHIPS = 2048;
@@ -74,6 +81,20 @@ export const MAX_HARBOR_LANDED_PUSH_REPOS = 512;
 export const HARBOR_OVERFLOW_OTHER_KEY = '\x00other-repositories';
 export const COMMIT_EQUIVALENCE_WINDOW_MS = 10 * 60 * 1000;
 export const FORCE_DEPARTURE_MS = 12000;
+// A force-pushed hull sails a short fixed run at this cruise (tiles/s).
+export const FORCE_SAIL_TILES_PER_S = 0.8;
+// Phase 0.1 — the cast-off beat: lines in, the hull holding at its mooring,
+// before a departure from rest gets under way (HarborTraffic re-exports it).
+export const CAST_OFF_MS = 1500;
+// The last stretch of a departure (ground tiles) over which the hull
+// dissolves on the 4-step Bayer order; an arrival reveals over the same.
+export const DEPARTURE_DISSOLVE_TILES = 3.6;
+// Trailing time a departed hull stays alive past its last visible texel
+// (none: the hull retires at `visualEndAt`, never an invisible zombie).
+export const DEPARTURE_WAKE_TAIL_MS = 0;
+// The offshore leg's cruise relative to the inner cruise (Phase 1 raises
+// it; Phase 0 routes have no offshore leg).
+export const OFFSHORE_SPEED_SCALE = 1;
 export const BOOMERANG_OUT_MS = 16000;
 export const BOOMERANG_IN_MS = 12000;
 
@@ -267,7 +288,7 @@ export function cloneState(previous = {}) {
             convoy: batch.convoy ? { ...batch.convoy } : null,
         };
         if (Array.isArray(batch.sealedOriginPoints)) {
-            next.sealedOriginPoints = batch.sealedOriginPoints.map(p => ({ x: p.x, y: p.y }));
+            next.sealedOriginPoints = batch.sealedOriginPoints.map(p => (p.shipId ? { x: p.x, y: p.y, shipId: p.shipId } : { x: p.x, y: p.y }));
         }
         batches.set(id, next);
     }
@@ -751,7 +772,12 @@ export function pruneHarborShips(state, now) {
 export function pruneHarborBatches(state) {
     for (const batch of state.batches.values()) {
         batch.shipIds = (batch.shipIds || []).filter(id => state.ships.has(id)).slice(0, MAX_HARBOR_SHIPS);
-        batch.shipCount = batch.shipIds.length;
+        // Phase 0.2 — the summary card counts the push's cargo as it cast
+        // off (`cargoCount`, frozen by the reducer), never the hulls that
+        // happen to be left once they retire.
+        batch.shipCount = Number.isFinite(batch.cargoCount)
+            ? Math.max(batch.cargoCount, batch.shipIds.length)
+            : batch.shipIds.length;
     }
     if (state.batches.size <= MAX_HARBOR_BATCHES) return;
     const removable = [...state.batches.entries()].sort((a, b) => (
@@ -923,27 +949,45 @@ export function pushTarget(event = {}) {
 }
 
 // The latest landed push per (repo, branch) lane and per landed sha, so a
-// reload does not re-dock work an old push already carried.
+// reload does not re-dock work an old push already carried. Phase 0.2 — a
+// push is two instants: its operation time (`timestamp`, when it was asked
+// for: which commits it can carry) and its completion (`completedAt`, when
+// it landed: how old its replay is). `times` keeps the latest operation per
+// lane, `lanes` every (operation, completion) pair per lane, and `landed`
+// each landed sha's latest completion, so a push requested 5 min ago that
+// completed just now reads the same on a cold load as on a warm one.
 export function landedPushHistory(events) {
     const times = new Map();
+    const lanes = new Map();
     const landed = new Map();
     for (const event of events) {
         if (event?.type !== 'push' || !event.project || !Number.isFinite(event.timestamp) || event.timestamp <= 0) continue;
         if (!pushMarksCommitsLanded(event) || !pushCarriesCargo(event)) continue;
         const target = pushTarget(event);
-        const lanes = target.branches.size || target.landed.length ? [...target.branches] : [''];
-        for (const branch of lanes) {
+        const completedAt = pushCompletedAt(event);
+        const pushedLanes = target.branches.size || target.landed.length ? [...target.branches] : [''];
+        for (const branch of pushedLanes) {
             const key = trafficIdentity(event.project, branch);
             if (event.timestamp > (times.get(key) || 0)) times.set(key, event.timestamp);
+            const list = lanes.get(key) || [];
+            list.push({ at: event.timestamp, completedAt });
+            lanes.set(key, list);
         }
         if (!target.landed.length) continue;
         const shas = landed.get(event.project) || new Map();
         for (const sha of target.landed) {
-            if (event.timestamp > (shas.get(sha) || 0)) shas.set(sha, event.timestamp);
+            if (completedAt > (shas.get(sha) || 0)) shas.set(sha, completedAt);
         }
         landed.set(event.project, shas);
     }
-    return { times, landed };
+    return { times, lanes, landed };
+}
+
+// When a push landed: its reported completion, else its operation time.
+export function pushCompletedAt(event = {}) {
+    const completed = Number(event.completedAt);
+    const at = Number(event.timestamp) || 0;
+    return Number.isFinite(completed) && completed > 0 ? Math.max(at, completed) : at;
 }
 
 export function compareDepartingShips(a, b) {
@@ -982,7 +1026,12 @@ export function isHistoricalCommittedBeforePush(event, history, now, containment
         if (old(landedAt)) return true;
     }
     if (containment && sha) return false;
-    const pushTime = history.times.get(trafficIdentity(event.project, eventBranch(event))) || 0;
+    const key = trafficIdentity(event.project, eventBranch(event));
+    const pushes = history.lanes?.get(key);
+    // Eligible by operation time (the push could carry it), aged by
+    // completion (it landed long ago).
+    if (pushes) return pushes.some(push => eventTime <= push.at && old(push.completedAt));
+    const pushTime = history.times.get(key) || 0;
     return eventTime <= pushTime && old(pushTime);
 }
 
@@ -1498,6 +1547,186 @@ export function dynamicDepartureMs(ship = {}, force = null, lengthTiles = null, 
     return harborSailDurationMs(Number(lengthTiles), Number(speed) || harborCruiseSpeed(ship));
 }
 
+// ─── Phase 0.1 — one departure clock for reducer and renderer ───────────────
+//
+// A departure is a piecewise distance function of time: an inner cruise
+// (accelerating from rest, its duration clamped to the sailing window as
+// harborSailDurationMs clamps it) up to `offshoreTransitionDistance`, then an
+// offshore leg at the inner cruise times `offshoreSpeedScale`, never clamped,
+// so a long open-sea voyage never accelerates to fit a window. Phase 0
+// routes have no offshore leg (the transition sits at the route's end).
+// The reducer plans it once per visible pack and persists it on the ship;
+// the renderer samples the same plan, so the hull's last visible texel and
+// its retirement land on the same frame.
+export function planDepartureVoyage({
+    routeLength = 0,
+    offshoreTransitionDistance = null,
+    speed = 0.7,
+    force = false,
+    offshoreSpeedScale = OFFSHORE_SPEED_SCALE,
+} = {}) {
+    const fullLength = Math.max(0, Number(routeLength) || 0);
+    if (force) {
+        // A force push keeps its short fixed run (Phase 1.4 replaces it).
+        const run = Math.min(fullLength, FORCE_DEPARTURE_MS / 1000 * FORCE_SAIL_TILES_PER_S);
+        return voyageWithDissolve({
+            routeLength: run,
+            offshoreTransitionDistance: run,
+            innerDurationMs: FORCE_DEPARTURE_MS,
+            offshoreDurationMs: 0,
+            offshoreSpeedScale: 1,
+            force: true,
+        });
+    }
+    const transition = offshoreTransitionDistance != null && Number.isFinite(Number(offshoreTransitionDistance))
+        ? Math.max(0, Math.min(fullLength, Number(offshoreTransitionDistance)))
+        : fullLength;
+    const cruise = Math.max(0.05, Number(speed) || 0.7);
+    // The clamp applies to the inner cruise only.
+    const innerDurationMs = transition > 0 ? harborSailDurationMs(transition, cruise) : 0;
+    const innerCruise = transition > 0 ? harborSailCruiseSpeed(transition, innerDurationMs) : cruise;
+    const scale = Math.max(0.05, Number(offshoreSpeedScale) || 1);
+    const offshore = fullLength - transition;
+    const offshoreDurationMs = offshore > 0 ? Math.round(offshore / (innerCruise * scale) * 1000) : 0;
+    return voyageWithDissolve({
+        routeLength: fullLength,
+        offshoreTransitionDistance: transition,
+        innerDurationMs,
+        offshoreDurationMs,
+        offshoreSpeedScale: scale,
+        force: false,
+    });
+}
+
+function voyageWithDissolve(voyage) {
+    const sailMs = voyage.innerDurationMs + voyage.offshoreDurationMs;
+    const dissolveStartDistance = Math.max(0, voyage.routeLength - DEPARTURE_DISSOLVE_TILES);
+    return {
+        ...voyage,
+        sailMs,
+        dissolveStartDistance,
+        dissolveStartMs: departureTimeAtDistance(voyage, dissolveStartDistance),
+    };
+}
+
+// Ground tiles sailed `sailElapsedMs` after the cast-off ends.
+export function sampleDepartureDistance(voyage, sailElapsedMs) {
+    if (!voyage) return 0;
+    const inner = Number(voyage.offshoreTransitionDistance) || 0;
+    const innerMs = Number(voyage.innerDurationMs) || 0;
+    const ms = Math.max(0, Number(sailElapsedMs) || 0);
+    if (ms <= innerMs) return inner > 0 ? harborSailDistance(ms, inner, innerMs) : 0;
+    const offshore = Math.max(0, (Number(voyage.routeLength) || 0) - inner);
+    const offshoreMs = Number(voyage.offshoreDurationMs) || 0;
+    if (!(offshore > 0) || !(offshoreMs > 0)) return inner;
+    return inner + offshore * Math.min(1, (ms - innerMs) / offshoreMs);
+}
+
+// The share of the route (0..1) sailed `sailElapsedMs` after the cast-off:
+// the renderer scales it onto the path it draws, so its hull reaches the
+// route's end exactly at `visualEndAt` whatever start tile it drew from.
+export function sampleDepartureFraction(voyage, sailElapsedMs) {
+    const length = Number(voyage?.routeLength) || 0;
+    if (!(length > 0)) {
+        const sailMs = Number(voyage?.sailMs) || 0;
+        return sailMs > 0 ? Math.min(1, harborSailDistance(sailElapsedMs, 1, sailMs)) : 1;
+    }
+    return Math.max(0, Math.min(1, sampleDepartureDistance(voyage, sailElapsedMs) / length));
+}
+
+// The inverse: ms after the cast-off at which `distance` tiles are sailed.
+export function departureTimeAtDistance(voyage, distance) {
+    const inner = Number(voyage?.offshoreTransitionDistance) || 0;
+    const innerMs = Number(voyage?.innerDurationMs) || 0;
+    const d = Math.max(0, Number(distance) || 0);
+    if (d <= inner) return inner > 0 ? harborSailTimeAtDistance(d, inner, innerMs) : 0;
+    const offshore = Math.max(0, (Number(voyage.routeLength) || 0) - inner);
+    const offshoreMs = Number(voyage.offshoreDurationMs) || 0;
+    if (!(offshore > 0)) return innerMs;
+    return innerMs + offshoreMs * Math.min(1, (d - inner) / offshore);
+}
+
+// The voyage a departing ship carries (persisted by the reducer), or one
+// rebuilt from its duration alone for a hull planned before Phase 0.1.
+export function departureVoyageOf(ship = {}) {
+    const innerDurationMs = Number(ship.innerDurationMs);
+    const routeLength = Number(ship.departRouteLength);
+    if (Number.isFinite(innerDurationMs) && Number.isFinite(routeLength)) {
+        const voyage = {
+            routeLength,
+            offshoreTransitionDistance: Number.isFinite(Number(ship.offshoreTransitionDistance))
+                ? Number(ship.offshoreTransitionDistance)
+                : routeLength,
+            innerDurationMs,
+            offshoreDurationMs: Math.max(0, Number(ship.offshoreDurationMs) || 0),
+            force: ship.pushForce === true,
+        };
+        return voyageWithDissolve(voyage);
+    }
+    const sailMs = Math.max(1, Number(ship.departMsOverride) || (ship.pushForce === true ? FORCE_DEPARTURE_MS : DEPARTURE_MS));
+    // A unit-length route: the dissolve covers the share a hull at the
+    // tier-average cruise would spend on its last DEPARTURE_DISSOLVE_TILES.
+    const approxTiles = Math.max(DEPARTURE_DISSOLVE_TILES, sailMs / 1000 * 0.7);
+    const voyage = { routeLength: 0, offshoreTransitionDistance: 0, innerDurationMs: sailMs, offshoreDurationMs: 0, force: ship.pushForce === true };
+    const dissolveStartDistance = Math.max(0, 1 - DEPARTURE_DISSOLVE_TILES / approxTiles);
+    return {
+        ...voyage,
+        sailMs,
+        dissolveStartDistance,
+        dissolveStartMs: harborSailTimeAtDistance(dissolveStartDistance, 1, sailMs),
+    };
+}
+
+// Every absolute instant of one departure: the slip beat (`slipOriginAt`),
+// the end of the cast-off (CAST_OFF_MS only from rest, never for a hull
+// turned out of a return), the first dissolve step, the last visible texel
+// (`visualEndAt`), retirement (no invisible tail) and the end of its
+// summary window (PUSH_SUMMARY_WINDOW_MS, the 25 s failure window's twin).
+export function departureTimeline(ship = {}) {
+    const startedAt = Number(ship.departStartedAt);
+    if (!Number.isFinite(startedAt)) return null;
+    const voyage = departureVoyageOf(ship);
+    const castOffMs = ship.turnedFromReturn ? 0 : CAST_OFF_MS;
+    const castOffEndAt = startedAt + castOffMs;
+    const visualEndAt = castOffEndAt + voyage.sailMs;
+    const dissolveStartAt = Math.min(visualEndAt, castOffEndAt + voyage.dissolveStartMs);
+    return {
+        voyage,
+        slipOriginAt: startedAt,
+        castOffStartedAt: startedAt,
+        castOffMs,
+        castOffEndAt,
+        sailMs: voyage.sailMs,
+        routeLength: voyage.routeLength,
+        offshoreTransitionDistance: voyage.offshoreTransitionDistance,
+        innerDurationMs: voyage.innerDurationMs,
+        offshoreDurationMs: voyage.offshoreDurationMs,
+        dissolveStartDistance: voyage.dissolveStartDistance,
+        dissolveStartAt,
+        visualEndAt,
+        retireAt: visualEndAt + DEPARTURE_WAKE_TAIL_MS,
+        summaryEndAt: visualEndAt + PUSH_SUMMARY_WINDOW_MS,
+    };
+}
+
+// The 4-step whole-texel dissolve: kept Bayer texels (of 16) at a share `t`
+// (0..1) of a dissolve window: all of them before it, then 12, 8 and 4 over
+// its thirds, none once it is over. An arrival reads it backwards.
+export function dissolveKeepLevel(t) {
+    const share = Number(t);
+    if (!(share > 0)) return 16;
+    if (share >= 1) return 0;
+    return 12 - 4 * Math.min(2, Math.floor(share * 3));
+}
+
+// A push replayed from history (older than the replay window when first
+// seen): its clock lies wholly in the past, its arrival at its start, so it
+// expires at once and never fires a finale, cast-off or summary card.
+export function historicalReplayClock(now) {
+    const startedAt = now - PUSH_SUMMARY_WINDOW_MS - 1;
+    return { startedAt, lastArrivalAt: startedAt, lastSailMs: 0, replayed: true };
+}
+
 // 3.2 — parse incoming commit count from pull flags/remote args. Best-effort.
 export function parseIncomingCommits(event = {}) {
     const flags = Array.isArray(event.flags) ? event.flags : [];
@@ -2003,8 +2232,13 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const eventAge = Number.isFinite(resultAt) && resultAt > 0
                 ? Math.max(0, now - resultAt)
                 : 0;
+            // Phase 0.2 — two different reasons to skip the sail, kept apart:
+            // a historical replay (older than the replay window) plays
+            // nothing at all, while a fresh push under reduced motion
+            // settles at once but still shows its static summary card.
             const skipOldReplay = eventAge > RECENT_PUSH_REPLAY_MS;
-            const skipDepartureAnimation = motionScale === 0 || skipOldReplay;
+            const reducedMotionPush = motionScale === 0 && !skipOldReplay;
+            const skipDepartureAnimation = reducedMotionPush || skipOldReplay;
             const pushTime = Number.isFinite(event.timestamp) && event.timestamp > 0 ? event.timestamp : 0;
             const batchId = `push-batch:${event.id}`;
             const previousPush = state.pushEvents.get(event.id);
@@ -2095,9 +2329,10 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
 
             const dockLayout = buildDockLayoutFresh(state);
             const shipIds = selectedShips.map(ship => ship.id);
+            const replayClock = !existingBatch && skipOldReplay ? historicalReplayClock(now) : null;
             const startedAt = existingBatch?.startedAt
-                || (skipOldReplay
-                    ? now - SCREEN_SUMMARY_MS - FINALE_EFFECT_MS - 1
+                || (replayClock
+                    ? replayClock.startedAt
                     : (statusChanged ? now : previousPush?.seenAt || now));
             const convoy = status === 'success'
                 ? (existingBatch?.convoy || releaseConvoyMetadata(event, branch, selectedShips, status, forceFlag, displayName))
@@ -2118,13 +2353,36 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 convoy,
                 shipIds,
                 shipCount: shipIds.length,
+                // Phase 0.2 — the cargo as it cast off, frozen before any
+                // hull retires (pruneHarborBatches keeps it).
+                cargoCount: Math.max(Number(existingBatch?.cargoCount) || 0, shipIds.length),
                 sequence: existingBatch?.sequence || ++state.nextBatchSequence,
                 eventTime: event.timestamp || existingBatch?.eventTime || now,
                 startedAt,
                 statusUpdatedAt: statusChanged ? now : existingBatch?.statusUpdatedAt || now,
             };
+            if (replayClock) {
+                // A historical replay never fires a finale, cast-off moment
+                // or summary card: its arrival is its (past) start.
+                Object.assign(batch, replayClock);
+            } else if (reducedMotionPush && !existingBatch) {
+                // Reduced motion: the hulls settle at once and the static
+                // summary card shows from now for the push's window.
+                batch.reducedMotion = true;
+                batch.lastArrivalAt = startedAt;
+                batch.lastSailMs = 0;
+            }
             state.batches.set(batchId, batch);
             state.pushEvents.set(event.id, pushRecord({ batchId }));
+            // The failed push's slip stays the batch's origin even after its
+            // hulls move on (Phase 0.1: success batches seal theirs as they
+            // retire).
+            const sealOrigin = (ship, tile) => {
+                if (!tile) return;
+                const points = batch.sealedOriginPoints = (batch.sealedOriginPoints || []).filter(point => point.shipId !== ship.id);
+                const world = toWorld(tile.tileX, tile.tileY);
+                points.push({ x: world.x, y: world.y, shipId: ship.id });
+            };
 
             const departSquadCount = Math.max(1, selectedShips.length);
             // Titan packs sail as one hull: members of a docked pack that leave
@@ -2219,6 +2477,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     leaderShipId: convoy.leaderShipId || selectedShips[0]?.id || ship.id,
                 } : null;
                 if (status === 'failed') {
+                    sealOrigin(ship, ship.departFromTile);
                     ship.status = 'docked';
                     ship.failedAt = skipOldReplay ? null : now;
                     ship.departEventId = null;
@@ -2265,13 +2524,19 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // through a mooring still occupied (a force-push keeps its short
             // fixed run). Pack members share their lead's plan so a titan
             // retires together.
+            // Phase 0.1 — each visible pack's voyage is planned once here
+            // (route identity, length, segment durations) and persisted on
+            // its hulls, so the renderer samples the very same clock.
             const packPlans = new Map();
             for (const { ship, departPack } of departing) {
                 if (packPlans.has(departPack)) continue;
                 const lead = state.ships.get(departPack.leadId) || ship;
                 const sailing = { ...lead, visualPackSize: departPack.size };
-                const startTile = lead.departFromTile || BERTHS[lead.berthIndex % BERTHS.length] || BERTHS[0];
+                const berth = BERTHS[lead.berthIndex % BERTHS.length] || BERTHS[0];
+                const startTile = lead.departFromTile || { tileX: berth.tileX, tileY: berth.tileY };
                 packPlans.set(departPack, {
+                    startTile: { tileX: Number(startTile.tileX), tileY: Number(startTile.tileY) },
+                    exitId: departureExitId(lead, null),
                     length: routeLengthTiles(composeWaterRouteTiles(startTile, lead, null)),
                     speed: harborCruiseSpeed(sailing),
                     hull: harborHullLengthTiles(sailing),
@@ -2283,27 +2548,50 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             plans
                 .sort((a, b) => a.length - b.length)
                 .forEach((plan, rank) => {
-                    plan.durationMs = dynamicDepartureMs({}, forceFlag, plan.length, convoySpeed);
+                    // Phase 0 routes end at their horizon exit: no offshore
+                    // leg yet (the transition sits at the route's end).
+                    plan.voyage = planDepartureVoyage({
+                        routeLength: plan.length,
+                        offshoreTransitionDistance: plan.length,
+                        speed: convoySpeed,
+                        force: forceFlag === true,
+                    });
+                    plan.durationMs = plan.voyage.sailMs;
                     plan.offset = rank * spacingMs;
                 });
             for (const { ship, departPack } of departing) {
                 const plan = packPlans.get(departPack);
+                const { voyage } = plan;
+                ship.sortieFrom = { ...plan.startTile };
+                ship.departExitId = plan.exitId;
+                ship.departRouteLength = voyage.routeLength;
+                ship.offshoreTransitionDistance = voyage.offshoreTransitionDistance;
+                ship.innerDurationMs = voyage.innerDurationMs;
+                ship.offshoreDurationMs = voyage.offshoreDurationMs;
                 ship.departMsOverride = plan.durationMs;
                 ship.departStartedAt = skipDepartureAnimation
-                    ? now - ship.departMsOverride - FADE_DELAY_MS - EXIT_FADE_MS - EXIT_HOLD_MS - 1
+                    // Settled at once: its whole clock lies in the past.
+                    ? now - CAST_OFF_MS - ship.departMsOverride - DEPARTURE_WAKE_TAIL_MS - 1
                     : ship.departStartedAt || Math.round(startedAt + plan.offset);
                 // Cast-off phase: hold at berth briefly before the proper departure.
                 if (!skipDepartureAnimation && (statusChanged || !ship.castOffStartedAt)) {
                     ship.castOffStartedAt = ship.departStartedAt;
                 }
+                const timeline = departureTimeline(ship);
+                ship.castOffEndAt = timeline.castOffEndAt;
+                ship.dissolveStartDistance = timeline.dissolveStartDistance;
+                ship.dissolveStartAt = timeline.dissolveStartAt;
+                ship.visualEndAt = timeline.visualEndAt;
+                ship.retireAt = timeline.retireAt;
             }
             // VB-12 — the finale and the batch's expiry run from its last
-            // hull's arrival at the horizon, not a fixed 48 s departure.
+            // hull's last visible texel (the latest absolute end across every
+            // staggered pack), not a fixed 48 s departure.
             if (!skipDepartureAnimation && departing.length) {
                 const last = departing.reduce((latest, { ship }) => (
-                    !latest || ship.departStartedAt + ship.departMsOverride > latest.departStartedAt + latest.departMsOverride ? ship : latest
+                    !latest || ship.visualEndAt > latest.visualEndAt ? ship : latest
                 ), null);
-                batch.lastArrivalAt = last.departStartedAt + last.departMsOverride;
+                batch.lastArrivalAt = last.visualEndAt;
                 batch.lastSailMs = last.departMsOverride;
             }
         }
@@ -2407,10 +2695,14 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             continue;
         }
         if (ship.status !== 'departing') continue;
-        const departMs = Math.max(1, Number(ship.departMsOverride) || DEPARTURE_MS);
-        const startedAt = ship.departStartedAt || now;
-        const progress = motionScale === 0 ? 1 : Math.max(0, Math.min(1, (now - startedAt) / departMs));
-        if (progress >= 1 && now - startedAt > departMs + FADE_DELAY_MS + EXIT_FADE_MS + EXIT_HOLD_MS) {
+        // Phase 0.1 — a departing hull retires at its last visible texel
+        // (`retireAt`, the renderer's `visualEndAt`): no invisible tail.
+        // Phase 0.2 — under reduced motion (a live toggle included) every
+        // departure settles on this pass, a future-staggered one too.
+        const timeline = Number.isFinite(Number(ship.departStartedAt))
+            ? departureTimeline(ship)
+            : departureTimeline({ ...ship, departStartedAt: now });
+        if (motionScale === 0 || now >= timeline.retireAt) {
             const batch = ship.batchId ? state.batches.get(ship.batchId) : null;
             if (batch) {
                 const startTile = Number.isFinite(Number(ship?.departFromTile?.tileX))
@@ -2420,14 +2712,22 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                         const berth = BERTHS[ship.berthIndex % BERTHS.length] || BERTHS[0];
                         return { tileX: berth.tileX, tileY: berth.tileY };
                     })();
-                const route = composeWaterRouteTiles(startTile, ship, null);
-                const endpointTile = (batch.status || 'unknown') === 'failed'
-                    ? startTile
-                    : routeSeaTile(route) || startTile;
+                // A hull that never sailed (reduced motion) or failed seals
+                // its slip; one that sailed, where its route leaves the map.
+                const sailed = !batch.reducedMotion && (batch.status || 'unknown') !== 'failed';
+                const endpointTile = sailed
+                    ? routeSeaTile(composeWaterRouteTiles(startTile, ship, null)) || startTile
+                    : startTile;
                 if (endpointTile) {
                     const world = toWorld(endpointTile.tileX, endpointTile.tileY);
-                    if (!batch.sealedOriginPoints) batch.sealedOriginPoints = [];
-                    batch.sealedOriginPoints.push({ x: world.x, y: world.y });
+                    batch.sealedOriginPoints = (batch.sealedOriginPoints || []).filter(point => point.shipId !== ship.id);
+                    batch.sealedOriginPoints.push({ x: world.x, y: world.y, shipId: ship.id });
+                }
+                // Settled early by a live reduced-motion toggle: the batch's
+                // summary window runs from now, not a voyage never sailed.
+                if (motionScale === 0 && Number(batch.lastArrivalAt) > now) {
+                    batch.lastArrivalAt = now;
+                    batch.reducedMotionSettledAt = now;
                 }
             }
             retireHarborShip(state, id, ship, now);
@@ -2438,8 +2738,8 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         // VB-12 — a sailing batch lasts its finale and summary past its last
         // arrival; one with no departure keeps the fixed clock.
         const expiresAt = Number.isFinite(batch.lastArrivalAt)
-            ? batch.lastArrivalAt + SCREEN_SUMMARY_MS + FINALE_EFFECT_MS
-            : (batch.startedAt || now) + SCREEN_SUMMARY_MS + FINALE_EFFECT_MS + DEPARTURE_MS;
+            ? batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS
+            : (batch.startedAt || now) + PUSH_SUMMARY_WINDOW_MS + DEPARTURE_MS;
         if (now > expiresAt) {
             state.batches.delete(id);
             const push = state.pushEvents.get(String(id).replace(/^push-batch:/, ''));

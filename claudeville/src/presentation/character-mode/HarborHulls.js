@@ -51,7 +51,10 @@ const COLLAR_CREST_RGB = hexRgb(WAKE_CREST);
 const GRADE_PROBES = Object.freeze([[0.92, 0.94, 0.95], [0.5, 0.5, 0.5], [0.45, 0.62, 0.8]]);
 const LIVERY_CACHE_LIMIT = 48;
 const WAKE_CACHE_LIMIT = 96;
-const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
+// The one 4×4 Bayer order every harbor dither shares (reflection courses,
+// the 4-step hull dissolve, lamp haloes).
+export const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
+const DISSOLVE_MASK_CACHE_LIMIT = 36;
 
 function hexRgb(hex) {
     const n = parseInt(String(hex).slice(1), 16);
@@ -345,7 +348,7 @@ function rollPoint([x, y], anchorX, anchorY, deg) {
     ];
 }
 
-// World position of a pose's masthead (its frame, bob and sink included).
+// World position of a pose's masthead (its frame and bob included).
 export function hullMasthead(pose) {
     const g = hullGeometry(pose);
     const [mx, my] = pose.strip.mastheads[pose.frame] || pose.strip.mastheads[HULL_ROLL_CENTRE];
@@ -404,12 +407,90 @@ export function liveryStrip(strip, accent, stripeRow) {
     return liveried;
 }
 
+// ─── Phase 0.3 — the 4-step whole-texel Bayer dissolve ──────────────────────
+//
+// A hull comes and goes level-keel: a copy of its strip keeping only the
+// texels whose 4×4 Bayer order (BAYER4) is under `level × 16` (12, 8 or 4
+// of 16), so the hull and its reflection leave in whole palette texels at
+// full strength, never a translucent ghost and never cropped below the
+// waterline. The order is frame-local and pivot-relative, so the dither
+// never jumps between roll frames or hull positions.
+//
+// Two caches, so the SW and NW views of one strip image (same image, other
+// `frameOffset`) never collide: the masked pixels per (image, level, frame
+// geometry), bounded LRU, and the strip descriptor per (strip, level) inside
+// that entry, its `liveryKey` keeping the view's own key so the Canvas
+// reflection, collar and GPU texture caches stay per direction. Reveal
+// strips are `pageable: false`: they churn, the daytime albedo pages do not.
+const _dissolveMasks = new Map();
+const _imageIds = new WeakMap();
+let _nextImageId = 1;
+
+function imageId(image) {
+    let id = _imageIds.get(image);
+    if (!id) _imageIds.set(image, id = _nextImageId++);
+    return id;
+}
+
+function dissolveMaskCanvas(strip, keep) {
+    const canvas = canvasOf(strip.image.width, strip.image.height);
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(strip.image, 0, 0);
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const px = data.data;
+    const fw = Math.max(1, strip.frameWidth || canvas.width);
+    const ax = strip.anchorX | 0;
+    const ay = strip.anchorY | 0;
+    for (let y = 0; y < canvas.height; y++) {
+        const row = ((y - ay) & 3) << 2;
+        for (let x = 0; x < canvas.width; x++) {
+            if (BAYER4[row | (((x % fw) - ax) & 3)] >= keep) px[(y * canvas.width + x) * 4 + 3] = 0;
+        }
+    }
+    ctx.putImageData(data, 0, 0);
+    return canvas;
+}
+
+export function bayerDissolveStrip(strip, level) {
+    if (!strip?.image) return strip || null;
+    const keep = Math.max(0, Math.min(16, Math.round((Number(level) || 0) * 16)));
+    if (keep >= 16) return strip;
+    const maskKey = `${imageId(strip.image)}|${keep}|${strip.frameWidth | 0}|${strip.anchorX | 0}|${strip.anchorY | 0}`;
+    let entry = _dissolveMasks.get(maskKey);
+    if (entry && entry.source !== strip.image) entry = null;
+    if (entry) touch(_dissolveMasks, maskKey, entry, DISSOLVE_MASK_CACHE_LIMIT);
+    else {
+        entry = { source: strip.image, canvas: dissolveMaskCanvas(strip, keep), strips: new WeakMap() };
+        touch(_dissolveMasks, maskKey, entry, DISSOLVE_MASK_CACHE_LIMIT);
+    }
+    let revealed = entry.strips.get(strip);
+    if (!revealed) {
+        revealed = {
+            ...strip,
+            image: entry.canvas || strip.image,
+            liveryKey: `${strip.liveryKey || strip.key || strip.spriteId}|reveal${keep}`,
+            reveal: keep / 16,
+            revealStep: keep >> 2,
+            pageable: false,
+        };
+        entry.strips.set(strip, revealed);
+    }
+    return revealed;
+}
+
+export function bayerDissolveCacheSize() {
+    return _dissolveMasks.size;
+}
+
 // ─── Pose → records ──────────────────────────────────────────────────────────
 
 // `pose`: { id, strip, frame, x, y (waterline anchor, world px), bob (whole
 // texels, up), tide (whole texels, up: a moored hull's lunar-tide lift, −L;
-// W6.3), sink (whole texels, down), alpha (quantized), wake: null |
-// { dirX, dirY, length } }. Every value is already whole-texel; the records
+// W6.3), alpha (quantized), reveal (0..1, the share of Bayer texels up; the
+// strip is already a bayerDissolveStrip below 1), wake: null |
+// { dirX, dirY, length } }. A hull never sinks below its waterline: it comes
+// and goes level-keel on the 4-step Bayer order (Phase 0.3). Every value is already whole-texel; the records
 // sit on the world texel grid. The tide lifts the hull, its reflection, its
 // waterline collar and its lamps alike (they ride the same water).
 export function hullRise(pose) {
@@ -429,9 +510,8 @@ export function hullGeometry(pose) {
     const { strip } = pose;
     const x0 = Math.round(pose.x) - strip.anchorX;
     const rise = hullRise(pose);
-    const top = Math.round(pose.y) - strip.anchorY - rise + (pose.sink | 0);
-    // A sinking hull loses the rows that pass below its waterline.
-    const visible = Math.max(1, strip.anchorY + 1 - (pose.sink | 0));
+    const top = Math.round(pose.y) - strip.anchorY - rise;
+    const visible = strip.anchorY + 1;
     return {
         sx: ((strip.frameOffset || 0) + pose.frame) * strip.frameWidth,
         x: x0,
@@ -463,6 +543,8 @@ export function hullRecords(pose, out = []) {
         elevation: 0.34,
         emissive: 0,
         textureRevision: 0,
+        // A dissolve step's masked copy never pages onto the albedo atlas.
+        ...(strip.pageable === false ? { pageable: false } : null),
     };
     const wake = pose.wake ? wakeRecord(pose) : null;
     if (wake) out.push(wake);
@@ -481,7 +563,7 @@ export function hullRecords(pose, out = []) {
             footY: -1,
         });
     }
-    const collar = !pose.wake && !(pose.sink > 0) ? collarRecord(pose, g) : null;
+    const collar = !pose.wake ? collarRecord(pose, g) : null;
     if (collar) out.push(collar);
     // The hull is a receiver with a vertical axis (V5): its waterline centre
     // (the roll pivot) and foot row, so a lamp beside it lights the lamp
@@ -509,8 +591,8 @@ export function hullRecords(pose, out = []) {
         // 5.3 — lit lamps: the sidecar is the record's emissive channel (same
         // source rect as the albedo), so they bloom and skip the grade like
         // a building's windows; its gate is the lamp strength (the record's
-        // alpha already carries a hull's fade and hull-down sink). The
-        // reflection twin above takes none.
+        // alpha already carries a hull's fade; a dissolving hull carries no
+        // lamps). The reflection twin above takes none.
         ...(pose.lamps ? {
             emissiveSource: pose.lamps.image,
             sidecarKey: pose.lamps.key,
@@ -561,13 +643,10 @@ export function hullLampPoints(pose) {
     }
     const local = byFrame.get(g.sx);
     if (!local.length) return NO_LAMPS;
-    // The texels sit `sink` lower while the hull sinks (hullGeometry crops
-    // rows, it does not move the texels it keeps); a sunk lamp is gone.
-    const top = Math.round(pose.y) - pose.strip.anchorY - hullRise(pose) + (pose.sink | 0);
     const out = [];
     for (const point of local) {
         if (point.y >= g.height) continue;
-        out.push({ x: g.x + point.x, y: top + point.y });
+        out.push({ x: g.x + point.x, y: g.y + point.y });
     }
     return out;
 }
@@ -837,7 +916,7 @@ export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrad
             ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|r${pose.frame}`, reflection), g.x, g.reflectY + g.reflectHeight);
         }
     }
-    if (!pose.wake && !(pose.sink > 0)) {
+    if (!pose.wake) {
         const collar = collarCanvas(strip, pose.frame);
         if (collar) {
             ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|c${pose.frame}`, collar), g.x, g.y + g.height);

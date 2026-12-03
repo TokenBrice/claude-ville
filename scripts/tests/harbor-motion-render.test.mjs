@@ -83,7 +83,9 @@ test('a pushed convoy sails in line astern and leaves over the horizon', () => {
         assert.ok(Math.max(...track.map(s => s.horizon)) > 0.9, `${id} never went over the horizon`);
         assert.ok(last.t < 140_000, `${id} is still drawn`);
         assert.ok(last.tileY < 2, `${id} faded at (${last.tileX.toFixed(1)}, ${last.tileY.toFixed(1)}), not out to sea`);
-        assert.ok(track.some(s => s.sink > 0 && s.alpha > 0), `${id} vanished without sinking below the horizon`);
+        // Phase 0.3 — level-keel 4-step Bayer dissolve, never a sink.
+        assert.ok(track.some(s => s.revealStep > 0 && s.revealStep < 4 && s.alpha === 1), `${id} vanished without dissolving over the horizon`);
+        assert.ok(track.every(s => s.sink === undefined), `${id} still carries a sink`);
     }
     // Same-push hulls never sail within 20 px of each other.
     const byTime = new Map();
@@ -123,7 +125,7 @@ test('a pull sails in from the horizon to its fleet\'s slot', () => {
     const inbound = [...tracks.entries()].find(([id]) => id.startsWith('inbound:'));
     assert.ok(inbound, 'no inbound ship');
     const [, track] = inbound;
-    assert.ok(track[0].tileY < 2 || track[0].alpha < 1, 'arrives from the open sea');
+    assert.ok(track[0].tileY < 2 || track[0].revealStep < 4, 'arrives from the open sea');
     const last = track[track.length - 1];
     assert.equal(last.status, 'docked');
 });

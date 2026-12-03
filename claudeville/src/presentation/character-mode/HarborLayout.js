@@ -1612,6 +1612,19 @@ export function composeWaterRouteTiles(startTile, ship, routeData = null) {
     return composeWaterPath(startTile, harborSeaExit(band.exitIndex ?? routeIndex));
 }
 
+// The sea exit (a HARBOR_SEA_EXITS id) a departure is bound to: the one
+// composeWaterRouteTiles steers it to. The reducer records it on the ship
+// once per sortie so the renderer never re-binds a hull under way.
+export function departureExitId(ship, routeData = null) {
+    const bands = routeBandsFromData(routeData, ship);
+    const routeIndex = Number.isFinite(Number(ship?.departRouteIndex))
+        ? Number(ship.departRouteIndex)
+        : Number(ship?.laneIndex || 0);
+    const band = bands[Math.abs(routeIndex) % bands.length] || bands[0];
+    const index = Math.abs(Math.floor(Number(band.exitIndex ?? routeIndex) || 0)) % HARBOR_SEA_EXITS.length;
+    return HARBOR_SEA_EXITS[index];
+}
+
 // Where a route leaves the map (an inset of `margin` tiles inside its edge),
 // or its end when it never does: finales and summaries anchor here, and the
 // horizon leg beyond it is off-screen sea.
@@ -1699,6 +1712,29 @@ export function harborSailDistance(elapsedMs, lengthTiles, durationMs, accelMs =
     const speed = lengthTiles / Math.max(0.001, total - accel / 2);
     const t = clamp(elapsedMs / 1000, 0, total);
     return t < accel ? speed * t * t / (2 * accel) : Math.min(lengthTiles, speed * (t - accel / 2));
+}
+
+// The cruise speed (tiles/s) a `durationMs` run of `lengthTiles` holds once
+// past its accel window (harborSailDistance's profile).
+export function harborSailCruiseSpeed(lengthTiles, durationMs, accelMs = HARBOR_SAIL_ACCEL_MS) {
+    const total = Math.max(0.001, durationMs / 1000);
+    const accel = Math.min(accelMs / 1000, total * 0.5);
+    return lengthTiles / Math.max(0.001, total - accel / 2);
+}
+
+// The inverse of harborSailDistance: ms into the run at which the hull has
+// sailed `distanceTiles` (clamped to the run).
+export function harborSailTimeAtDistance(distanceTiles, lengthTiles, durationMs, accelMs = HARBOR_SAIL_ACCEL_MS) {
+    const total = Math.max(0.001, durationMs / 1000);
+    if (!(lengthTiles > 0)) return 0;
+    const d = clamp(distanceTiles, 0, lengthTiles);
+    const accel = Math.min(accelMs / 1000, total * 0.5);
+    const speed = harborSailCruiseSpeed(lengthTiles, durationMs, accelMs);
+    const accelDistance = speed * accel / 2;
+    const t = d < accelDistance
+        ? Math.sqrt(2 * accel * d / Math.max(1e-9, speed))
+        : d / Math.max(1e-9, speed) + accel / 2;
+    return Math.min(total, t) * 1000;
 }
 
 // A moored hull's screen size (world px, from its tier's strip width): half
