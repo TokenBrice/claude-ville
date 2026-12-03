@@ -66,7 +66,6 @@ import {
     COAST_ANCHORAGE_SLOTS,
     HARBOR_GROUND_PX_PER_TILE,
     HARBOR_LAGOON_CHANNEL_BUOY_TILE,
-    MAX_HARBOR_SHIP_PACK_SIZE,
     QUAY_GROUPS,
     buildDockLayoutFresh,
     buildDockSquadLayout,
@@ -95,7 +94,6 @@ import {
     CANCEL_RETURN_MS,
     CAST_OFF_MS,
     HARBOR_CLEAN_LABEL_CACHE_LIMIT,
-    HARBOR_FLEET_HOLD_MS,
     INBOUND_DURATION_MS,
     MAX_HARBOR_BATCHES,
     MAX_HARBOR_COMMIT_REPLAY_FLOORS,
@@ -119,6 +117,7 @@ import {
     dissolveKeepLevel,
     easedSailProgress,
     gitEventStatusLabel,
+    harborBerthReleaseAt,
     harborOverflowDockCount,
     harborStateHasTimedLifecycle,
     inboundExitRouteTiles,
@@ -333,6 +332,13 @@ const RELEASE_SAIL_FADE_TILES = RELEASE_SAIL_FADE_PX / HARBOR_GROUND_PX_PER_TILE
 // long.
 const RELEASE_SAIL_ARRIVE_STEP_MS = 150;
 const RELEASE_SAIL_LIMIT = 2;
+// Phase 4 fix — where the crown's own clock puts the sloop's cast-off: its
+// anticipation and peak (ChronicleMonuments' RELEASE_CROWN, 200 + 80 ms)
+// after the crown began; the follow is when it sails. Read only when a
+// frame gap longer than RELEASE_SAIL_WAKE_GAP_MS (a suspended tab) hid the
+// moment, so a sloop never launches at 0% from a slip it left long ago.
+const RELEASE_SAIL_CROWN_CAST_OFF_MS = 280;
+const RELEASE_SAIL_WAKE_GAP_MS = 1000;
 
 // The release slip: open water clear of the Harbor's South pier and both
 // channel buoys (33.3, 23.4 and 37.6, 22.0), and the one leg out of it
@@ -928,8 +934,6 @@ const HARBOR_LAMP_RADIUS = 18;
 const HARBOR_LAMP_INTENSITY = 0.9;
 const HARBOR_LAMP_HALO = Object.freeze([3, 5]);
 const LAMP_SHIMMER_STEP_MS = 250;
-// World px a Harbor pier deck stands above the water (Track C's surface
-// channel), where a pier berth's marker post stands.
 const MARKER_FADE_MS = 600;
 const PACK_GHOST_REACH_PX = 110;
 const HARBOR_SLIPWAY = Object.freeze({ tileX: 33.8, tileY: 22.0 });
@@ -1147,6 +1151,16 @@ export function harborShipClass(ship = {}) {
         scale: variant.key === 'skiff' ? skiffScale : variant.scale,
     };
 }
+
+// Phase 4 fix — every payload field the hull class selects on
+// (harborShipClass, harborShipTier, harborShipPackSize, harborFleetCount):
+// a change to any of them on the same payload re-resolves its cached class.
+const SHIP_CLASS_KEYS = Object.freeze([
+    'id', 'status', 'project', 'branch', 'releaseSail', 'isInbound', 'prShip',
+    'departTierKey', 'departCargoCount', 'visualPackSize',
+    'repoDockIndex', 'repoDockCount', 'repoTotalDockCount', 'repoDockVisibleCount', 'squadShipCount',
+    'departLaneIndex', 'departLaneCount', 'departSquadIndex', 'departSquadCount',
+]);
 
 // Phase 4.3 — a hull's deterministic per-id phases (the swing at anchor,
 // the convoy weave, the weathervane settle and the turn side), hashed once
@@ -1794,6 +1808,9 @@ export class HarborTraffic {
         this._renderWindowState = null;
         this._renderWindowShips = -1;
         this._dockLayout = buildDockSquadLayout(this.state);
+        // The state `_dockLayout` (and every cache built beside it) was
+        // built for: a replaced `harbor.state` rebuilds them all.
+        this._dockLayoutState = this.state;
         this._repoDockSummaryCache = new Map();
         // The semantic state retains replay history, but frames only need the
         // pack representatives chosen by the titan packing policy plus
@@ -1873,6 +1890,7 @@ export class HarborTraffic {
     setWaterMask(waterTiles, bridgeTiles = null) {
         if (!setHarborWaterMask(waterTiles, bridgeTiles)) return false;
         this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayoutState = this.state;
         this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
         this._observeDockTargets();
         this._refreshRenderWindow();
@@ -1893,6 +1911,12 @@ export class HarborTraffic {
             this.storageTransfers.clear();
             // Phase 1.5 — reduced motion plays no farewell.
             this._farewells.clear();
+            // Phase 4 fix — a release sloop already under way (or handed to
+            // open water) settles at once; one still at its slip stays with
+            // its static crown (endReleaseSail clears it).
+            for (const [key, sail] of this._releaseSails) {
+                if (sail.castOffAt != null || sail.ended) this._releaseSails.delete(key);
+            }
         }
         // Phase 0.2 — a live toggle to reduced motion invalidates the cached
         // transition deadline: the next semantic pass settles in-flight and
@@ -2097,14 +2121,19 @@ export class HarborTraffic {
         const activeProjectsKey = [...activeProjects].sort().join('\x1f');
         const activeChanged = activeProjectsKey !== this._activeProjectsKey;
         // Phase 4.3 — only the reducer is gated: it runs on a forced pass, a
-        // change of events or of live repos, a recorded-replay feed, the
-        // maintenance pass, a replaced or externally edited state, or once
-        // the next lifecycle deadline is due. Between deadlines the state
-        // (and its clone) is left alone; every observer below still runs.
+        // change of events or of live repos, the maintenance pass, a
+        // replaced or externally edited state, or once the next lifecycle
+        // deadline is due. Between deadlines the state (and its clone) is
+        // left alone; every observer below still runs. Phase 4 fix — a
+        // recorded-replay feed (`incremental`) is no trigger of its own: a
+        // slice delivering new events changes the source (and so the events
+        // version) and reduces at once, an idle replay tick waits for its
+        // deadline like a live one.
+        // A replaced `harbor.state` drops every cache keyed on the old one.
+        if (this._dockLayoutState !== this.state) this._dropStateCaches();
         const shouldReduce = force
             || eventsChanged
             || activeChanged
-            || incremental
             || now >= this._nextMaintenanceAt
             || now >= this._nextTransitionAt
             || this._transitionState !== this.state
@@ -2129,6 +2158,7 @@ export class HarborTraffic {
             this._stateVersion++;
             this._stateReductions++;
             this._dockLayout = buildDockSquadLayout(this.state);
+            this._dockLayoutState = this.state;
             this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
             this._pendingRepoSummaries = pendingRepoSummariesFromDockSummaries(this._repoDockSummaryCache, this.state.pushEvents.values());
             this._observeStorageTransfers(this._dockLayout, now);
@@ -2152,6 +2182,33 @@ export class HarborTraffic {
         this._observePeakDensity(now);
         this._enumeratedFrame = -1;
         return this;
+    }
+
+    // Phase 4 fix — every cache keyed on the state (the dock layout and its
+    // summaries, the render window, the reducer gate's deadline and the
+    // dock targets) rebuilt for `this.state` now. A tool or test that
+    // replaces `harbor.state` is picked up on its own (the next reconcile or
+    // frame); one that edits it in place without changing its collection
+    // sizes (a ship's status flipped under the same key) calls this, and the
+    // next reconcile reduces it.
+    invalidateStateCache(now = Date.now()) {
+        if (this._disposed) return;
+        this._dropStateCaches();
+        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayoutState = this.state;
+        this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
+        this._pendingRepoSummaries = pendingRepoSummariesFromDockSummaries(this._repoDockSummaryCache, this.state.pushEvents.values());
+        this._observeDockTargets(now);
+    }
+
+    // The cheap half of invalidateStateCache: everything keyed on the old
+    // state is marked stale (the reconcile that follows rebuilds it).
+    _dropStateCaches() {
+        this._nextTransitionAt = -Infinity;
+        this._transitionState = null;
+        this._renderWindowVersion = -1;
+        this._renderWindowState = null;
+        this._enumeratedFrame = -1;
     }
 
     // Phase 4.3 — after each reduction: the next instant the reducer could
@@ -2237,6 +2294,7 @@ export class HarborTraffic {
         this._renderWindowState = null;
         this._renderWindowShips = -1;
         this._dockLayout = null;
+        this._dockLayoutState = null;
         this._repoDockSummaryCache?.clear?.();
         this._packedDockedEntries.length = 0;
         this._activeRenderShips.length = 0;
@@ -2518,13 +2576,14 @@ export class HarborTraffic {
     // state; empty when nothing is out.
     _observeDockTargets(now = Date.now()) {
         this._dockTargets.clear();
-        // A clearing departure holds its slot until `departStartedAt +
-        // CAST_OFF_MS + HARBOR_FLEET_HOLD_MS` (buildProjectedDockTargets):
-        // the next such release re-runs this even between reductions.
+        // A clearing departure holds its slot until its own cast-off ends
+        // plus HARBOR_FLEET_HOLD_MS (harborBerthReleaseAt: no cast-off for a
+        // hull turned out of a return), as buildProjectedDockTargets reads
+        // it: the next such release re-runs this even between reductions.
         let nextRelease = Infinity;
         for (const ship of this.state.ships.values()) {
             if (ship.status !== 'departing') continue;
-            const releaseAt = (Number(ship.departStartedAt) || 0) + CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
+            const releaseAt = harborBerthReleaseAt(ship);
             if (releaseAt > now && releaseAt < nextRelease) nextRelease = releaseAt;
         }
         this._nextDockTargetsAt = nextRelease;
@@ -2570,7 +2629,7 @@ export class HarborTraffic {
         let ships = null;
         for (const [id, ship] of this.state.ships) {
             const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
-            const clearing = ship.status === 'departing' && now - (Number(ship.departStartedAt) || 0) < CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
+            const clearing = ship.status === 'departing' && now < harborBerthReleaseAt(ship);
             if (!pull && !clearing && ship.status !== 'rejecting' && ship.status !== 'cancelling') continue;
             ships ||= new Map(this.state.ships);
             ships.set(id, {
@@ -2942,6 +3001,8 @@ export class HarborTraffic {
     }
 
     _refreshRenderWindow(now = Date.now()) {
+        // Never a layout built for a state since replaced.
+        if (this._dockLayoutState !== this.state) this.invalidateStateCache(now);
         const dockLayout = this._dockLayout || buildDockSquadLayout(this.state);
         const visualPackByShipId = dockLayout.visualPackByShipId || new Map();
         const untetheredProjects = this._computeUntetheredProjects(now);
@@ -3054,6 +3115,9 @@ export class HarborTraffic {
     }
 
     enumerateDrawables(now = Date.now()) {
+        // Phase 4 fix — a replaced `harbor.state` draws from the very next
+        // frame (its layout and render window rebuilt), never the old fleet.
+        if (this._dockLayoutState !== this.state) this.invalidateStateCache(now);
         if (this._enumeratedFrame === this.frame) return this._drawableBuffer;
         // Phase 4.3 — materialize once per state version (or replaced
         // state), never on a sentinel an empty dock can't clear: an
@@ -4656,6 +4720,11 @@ export class HarborTraffic {
             lead,
             launchedAt: now,
             castOffAt: null,
+            // The crown clock's first phase this sloop saw (the crown starts
+            // on that very read) and its last read: a cast-off hidden by a
+            // suspended tab settles from the crown's clock (_releaseSailCastOffAt).
+            crownStartedAt: null,
+            lastStagedAt: null,
             ended: false,
             still: false,
             hoist: -1,
@@ -4701,7 +4770,9 @@ export class HarborTraffic {
         const hoist = phase === 'anticipation' ? Math.min(2, step) : 3;
         const peak = phase === 'peak';
         const chevrons = !still && phase === 'follow' ? step : -1;
-        if (!still && sail.castOffAt == null && (phase === 'follow' || phase === 'residue')) sail.castOffAt = now;
+        if (sail.crownStartedAt == null) sail.crownStartedAt = now;
+        if (!still && sail.castOffAt == null && (phase === 'follow' || phase === 'residue')) sail.castOffAt = this._releaseSailCastOffAt(sail, now);
+        sail.lastStagedAt = now;
         if (still !== sail.still || hoist !== sail.hoist || peak !== sail.peak || chevrons !== sail.chevrons) {
             sail.still = still;
             sail.hoist = hoist;
@@ -4721,8 +4792,20 @@ export class HarborTraffic {
         sail.peak = false;
         sail.chevrons = -1;
         if (sail.still || this.motionScale <= 0) this._releaseSails.delete(key);
-        else if (sail.castOffAt == null) sail.castOffAt = now;
+        else if (sail.castOffAt == null) sail.castOffAt = this._releaseSailCastOffAt(sail, now);
         this._enumeratedFrame = -1;
+    }
+
+    // When the sloop casts off, read at `now`: now on a live frame; after a
+    // frame gap (a suspended tab woken past its crown's anticipation) when
+    // the crown's own clock cast it off (never before the last frame drawn
+    // at the slip), so it is found where — or gone, as — a tab that never
+    // slept would have it.
+    _releaseSailCastOffAt(sail, now) {
+        const last = Number(sail.lastStagedAt);
+        const crownStartedAt = Number(sail.crownStartedAt);
+        if (sail.lastStagedAt == null || sail.crownStartedAt == null || !(now - last > RELEASE_SAIL_WAKE_GAP_MS)) return now;
+        return Math.min(now, Math.max(last, crownStartedAt + RELEASE_SAIL_CROWN_CAST_OFF_MS));
     }
 
     _releaseSailMast(sail) {
@@ -4766,6 +4849,13 @@ export class HarborTraffic {
         // Fading in at the slip until it has arrived (the crown waits).
         let alpha = this._releaseSailArrivalAlpha(sail, now);
         let progress = 0;
+        // Phase 4 fix — reduced motion turned on after the cast-off: the
+        // sloop has sailed (it is settled off the map, not left drifting on).
+        if (sail.castOffAt != null && this.motionScale <= 0) {
+            this._releaseSails.delete(sail.key);
+            this._enumeratedFrame = -1;
+            return null;
+        }
         const sailing = sail.castOffAt != null && !sail.still;
         if (sailing) {
             const d = this._releaseSailDistance(now - sail.castOffAt);
@@ -6133,26 +6223,27 @@ export class HarborTraffic {
 
     // Phase 4.3 — the hull class, resolved once per drawable payload and
     // kept on the ship's motion record: a docked payload lives for its whole
-    // state version, an under-way one for its frame. Any change of payload,
-    // status, branch, project, pack or frozen tier resolves it again.
+    // state version, an under-way one for its frame. A change of payload or
+    // of any field harborShipClass / harborShipTier selects on
+    // (SHIP_CLASS_KEYS) resolves it again.
     _shipClass(ship = {}) {
         const m = ship?.id && !ship.releaseSail ? this._motion?.get(ship.id) : null;
         if (!m) return harborShipClass(ship);
         const c = m.shipClassCache;
-        if (c && c.payload === ship && c.status === ship.status && c.branch === ship.branch
-            && c.project === ship.project && c.packSize === ship.visualPackSize
-            && c.tierKey === ship.departTierKey && c.cargo === ship.departCargoCount) return c.value;
+        if (c && c.payload === ship) {
+            let same = true;
+            for (let i = 0; i < SHIP_CLASS_KEYS.length; i++) {
+                if (c.fields[i] !== ship[SHIP_CLASS_KEYS[i]]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return c.value;
+        }
         const value = harborShipClass(ship);
-        m.shipClassCache = {
-            payload: ship,
-            status: ship.status,
-            branch: ship.branch,
-            project: ship.project,
-            packSize: ship.visualPackSize,
-            tierKey: ship.departTierKey,
-            cargo: ship.departCargoCount,
-            value,
-        };
+        const fields = c?.fields || new Array(SHIP_CLASS_KEYS.length);
+        for (let i = 0; i < SHIP_CLASS_KEYS.length; i++) fields[i] = ship[SHIP_CLASS_KEYS[i]];
+        m.shipClassCache = { payload: ship, fields, value };
         return value;
     }
 

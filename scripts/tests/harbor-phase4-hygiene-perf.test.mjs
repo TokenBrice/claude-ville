@@ -120,8 +120,9 @@ test('4.3: a departure is due at its earliest retireAt, then its batch at its su
     assert.equal(shipsOf(sailed, ship => ship.status === 'departing').length, 0);
     const batch = sailed.batches.get('push-batch:pd');
     assert.ok(batch, 'the batch outlives its hulls');
-    assert.equal(nextLifecycleTransitionAt(sailed), batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS);
-    // A strict boundary (`now > expiresAt`): on it nothing changes, a tick later it expires.
+    // A strict boundary (`now > expiresAt`): due the first millisecond past it.
+    assert.equal(nextLifecycleTransitionAt(sailed), batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS + 1);
+    // On it nothing changes, a millisecond later it expires.
     const exact = reduceHarborTrafficState(sailed, [], { now: batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS });
     assert.ok(exact.batches.has('push-batch:pd'));
     const after = reduceHarborTrafficState(sailed, [], { now: batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS + 1 });
@@ -172,7 +173,7 @@ test('4.3: a PR cutter is due at its mooring, its two-hour hold, then its exit',
     assert.equal(anchored.status, 'anchored');
     const holdEnds = anchored.prMooredAt + PR_SHIP_MOOR_MS;
     // Retention of the PR event's id stays live while the cutter carries it.
-    assert.equal(nextLifecycleTransitionAt(moored), holdEnds);
+    assert.equal(nextLifecycleTransitionAt(moored), holdEnds + 1, 'strict: due a millisecond past the hold');
     assert.equal(reduceHarborTrafficState(moored, [], { now: holdEnds }).ships.get(cutter.id).status, 'anchored', 'strict: still moored on the boundary');
     const exiting = reduceHarborTrafficState(moored, [], { now: holdEnds + 1 });
     const leaving = exiting.ships.get(cutter.id);
@@ -199,7 +200,7 @@ test('4.3: a merged PR holds its quay ten minutes; a fetch its dwell', () => {
     const quayed = reduceHarborTrafficState(harbor.state, [], { now: inboundMooredAt(merging) });
     const atQuay = quayed.ships.get(merging.id);
     assert.equal(atQuay.status, 'anchored');
-    assert.equal(nextLifecycleTransitionAt(quayed), (atQuay.prQuayedAt || inboundMooredAt(atQuay)) + PR_QUAY_HOLD_MS);
+    assert.equal(nextLifecycleTransitionAt(quayed), (atQuay.prQuayedAt || inboundMooredAt(atQuay)) + PR_QUAY_HOLD_MS + 1);
     harbor.dispose();
 
     const F = '/w/p4-fetch';
@@ -207,7 +208,7 @@ test('4.3: a merged PR holds its quay ten minutes; a fetch its dwell', () => {
     const hull = shipsOf(fetched.state, ship => ship.arrivingKind === 'fetch')[0];
     const anchoredFetch = reduceHarborTrafficState(fetched.state, [], { now: inboundMooredAt(hull) });
     assert.equal(anchoredFetch.ships.get(hull.id).status, 'anchored');
-    assert.equal(nextLifecycleTransitionAt(anchoredFetch), inboundMooredAt(anchoredFetch.ships.get(hull.id)) + INBOUND_MOORED_DWELL_MS);
+    assert.equal(nextLifecycleTransitionAt(anchoredFetch), inboundMooredAt(anchoredFetch.ships.get(hull.id)) + INBOUND_MOORED_DWELL_MS + 1);
     fetched.dispose();
 });
 
@@ -216,10 +217,10 @@ test('4.3: push records and seen events no hull names are due at their replay re
     state.pushEvents.set('old-push', { id: 'old-push', status: 'success', completedAt: T, project: '/w/x' });
     state.seenEventIds.add('old-commit');
     state.seenEventTimes.set('old-commit', T + 5 * S);
-    assert.equal(nextLifecycleTransitionAt(state), T + HARBOR_REPLAY_RETENTION_MS);
+    assert.equal(nextLifecycleTransitionAt(state), T + HARBOR_REPLAY_RETENTION_MS + 1);
     const pruned = reduceHarborTrafficState(state, [], { now: T + HARBOR_REPLAY_RETENTION_MS + 1 });
     assert.equal(pruned.pushEvents.has('old-push'), false);
-    assert.equal(nextLifecycleTransitionAt(pruned), T + 5 * S + HARBOR_REPLAY_RETENTION_MS);
+    assert.equal(nextLifecycleTransitionAt(pruned), T + 5 * S + HARBOR_REPLAY_RETENTION_MS + 1);
 });
 
 test('4.3: reconcile skips the reducer (no clone) between deadlines and reduces on the deadline', () => {
@@ -247,7 +248,7 @@ test('4.3: reconcile skips the reducer (no clone) between deadlines and reduces 
     harbor.reconcile(agents, deadline);
     assert.notEqual(harbor.state, prev, 'reduced right on the deadline');
     assert.equal(harbor.state.ships.get(cutter.id).status, 'anchored');
-    assert.equal(harbor._nextTransitionAt, harbor.state.ships.get(cutter.id).prMooredAt + PR_SHIP_MOOR_MS);
+    assert.equal(harbor._nextTransitionAt, harbor.state.ships.get(cutter.id).prMooredAt + PR_SHIP_MOOR_MS + 1);
     harbor.dispose();
 });
 
@@ -309,7 +310,7 @@ test('4.3: a tab resuming four hours after a PR was created retires its cutter i
     const midHold = reduceHarborTrafficState(arriving, [], { now: T + HOUR });
     assert.equal(midHold.ships.get(cutter.id).status, 'anchored');
     assert.equal(midHold.ships.get(cutter.id).prMooredAt, inboundMooredAt(cutter), 'moored at its planned arrival');
-    assert.equal(nextLifecycleTransitionAt(midHold), inboundMooredAt(cutter) + PR_SHIP_MOOR_MS);
+    assert.equal(nextLifecycleTransitionAt(midHold), inboundMooredAt(cutter) + PR_SHIP_MOOR_MS + 1);
     harbor.dispose();
 });
 
@@ -588,4 +589,345 @@ test('4.2/4.3: the harbor traffic bounds smoke still passes', () => {
     });
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /harbor traffic bounds smoke passed/);
+});
+
+// ─── Phase 4 fix — wake-up settlement ───────────────────────────────────────
+
+// A harbor reconciled at 4 Hz from `from` up to (not including) `to`: the
+// stepped reference a tab that never slept would have run.
+function stepHarbor(harbor, agents, from, to) {
+    for (let at = from; at < to; at += 250) harbor.reconcile(agents, at);
+}
+const rewritten = (project, id, oldShas, at) => ({
+    id, type: 'rewritten', project, repoRoot: project, branch: 'main', ts: at, timestamp: at, completedAt: at, oldShas,
+});
+
+test('4 fix: a 90 s wake with a late commit never joins the rejected push that expired meanwhile', () => {
+    const R = '/w/p4f-late';
+    const base = [commit(R, 'lr1', 61, T - 20 * S), push(R, 'p-late', T, reject)];
+    const wake = T + 90 * S;
+    const wire = [...base, commit(R, 'lr2', 62, T - 10 * S)];
+    const run = (stepped) => {
+        const { harbor } = harborWith(R, base, T + S);
+        if (stepped) stepHarbor(harbor, [agentFor(R, base)], T + S + 250, wake);
+        harbor.reconcile([agentFor(R, wire)], wake);
+        return harbor;
+    };
+    for (const harbor of [run(false), run(true)]) {
+        const late = harbor.state.ships.get('lr2');
+        assert.ok(late, 'the late commit docks');
+        assert.equal(late.status, 'docked');
+        assert.equal(late.boomerangStartedAt ?? null, null, 'no phantom rejection voyage');
+        assert.equal(harbor.state.batches.has('push-batch:p-late'), false, 'the batch expired before the commit arrived');
+        assert.equal(shipsOf(harbor.state, ship => ship.status === 'rejecting').length, 0);
+        harbor.dispose();
+    }
+});
+
+test('4 fix: a 5 h wake with a fresh merge retires the expired create cutter and sails in from sea', () => {
+    const R = '/w/p4f-merge';
+    const wake = T + 5 * HOUR;
+    const created = [pr(R, 'create', 41, T)];
+    const wire = [...created, pr(R, 'merge', 41, wake - 2 * S)];
+    const resumed = harborWith(R, created, T + S).harbor;
+    assert.equal(resumed.state.ships.get('pr:create-41')?.status, 'arriving');
+    resumed.reconcile([agentFor(R, wire)], wake);
+    const stepped = harborWith(R, created, T + S).harbor;
+    // Its 2 h hold and exit, stepped deadline by deadline.
+    let steppedAt = T + S;
+    for (let guard = 0; guard < 16 && stepped._nextTransitionAt <= wake - 3 * S; guard++) {
+        steppedAt = Math.max(stepped._nextTransitionAt, steppedAt + 1);
+        stepped.reconcile([agentFor(R, created)], steppedAt);
+    }
+    assert.equal(stepped.state.ships.has('pr:create-41'), false, 'stepped: the create cutter retired on its own');
+    stepped.reconcile([agentFor(R, wire)], wake);
+    for (const harbor of [resumed, stepped]) {
+        assert.equal(harbor.state.ships.has('pr:create-41'), false, 'the 5 h-old cutter never crosses for the merge');
+        const merge = harbor.state.ships.get('pr:merge-41');
+        assert.ok(merge, 'the merge sails as a fresh cutter');
+        assert.equal(merge.status, 'arriving');
+        assert.equal(merge.arrivingKind, 'pr-merge');
+        assert.equal(merge.seaEntry, true, 'from open sea');
+        assert.equal(merge.prFromTile, null);
+        assert.equal(merge.arrivingStartedAt, wake);
+    }
+    assert.equal(resumed.state.ships.get('pr:merge-41').arrivingDuration, stepped.state.ships.get('pr:merge-41').arrivingDuration);
+    resumed.dispose();
+    stepped.dispose();
+});
+
+test('4 fix: a 10 min wake with a newly observed rewrite starts its fade at the wake, not the old redock', () => {
+    const R = '/w/p4f-rewrite';
+    const base = [commit(R, 'rw1', 63, T - 20 * S), push(R, 'p-rw', T, reject)];
+    const wake = T + 10 * MIN;
+    const wire = [...base, rewritten(R, 'rw-x', [sha(63)], wake - S)];
+    const run = (stepped) => {
+        const { harbor } = harborWith(R, base, T + S);
+        assert.equal(harbor.state.ships.get('rw1').status, 'rejecting');
+        if (stepped) stepHarbor(harbor, [agentFor(R, base)], T + S + 250, wake);
+        harbor.reconcile([agentFor(R, wire)], wake);
+        return harbor;
+    };
+    for (const harbor of [run(false), run(true)]) {
+        const ship = harbor.state.ships.get('rw1');
+        assert.ok(ship, 'the hull is still there, fading');
+        assert.equal(ship.status, 'scuttling');
+        assert.equal(ship.scuttleStartedAt, wake, 'the fade starts when the rewrite was observed');
+        assert.equal(nextLifecycleTransitionAt(harbor.state) <= wake + SCUTTLE_MS, true);
+        assert.equal(reduceHarborTrafficState(harbor.state, [], { now: wake + SCUTTLE_MS - 1 }).ships.has('rw1'), true);
+        assert.equal(reduceHarborTrafficState(harbor.state, [], { now: wake + SCUTTLE_MS }).ships.has('rw1'), false);
+        harbor.dispose();
+    }
+    // A rewrite already held on the way home still settles from the redock.
+    const { harbor } = harborWith(R, base, T + S);
+    const held = cloneState(harbor.state);
+    held.ships.get('rw1').scuttleOnDock = 'retire';
+    assert.equal(reduceHarborTrafficState(held, [], { now: wake }).ships.has('rw1'), false);
+    harbor.dispose();
+});
+
+test('4 fix: waking halfway through a PR cutter exit anchors it to the dwell deadline', () => {
+    const R = '/w/p4f-exit';
+    const { harbor } = harborWith(R, [pr(R, 'create', 51, T)], T + S);
+    const cutter = shipsOf(harbor.state, ship => ship.prShip)[0];
+    const moored = reduceHarborTrafficState(harbor.state, [], { now: inboundMooredAt(cutter) });
+    const holdEnds = moored.ships.get(cutter.id).prMooredAt + PR_SHIP_MOOR_MS;
+    // Stepped: the exit begins on the first millisecond past the hold.
+    const stepped = reduceHarborTrafficState(moored, [], { now: holdEnds + 1 }).ships.get(cutter.id);
+    assert.equal(stepped.status, 'exiting');
+    assert.equal(stepped.exitStartedAt, holdEnds);
+    const exitEnds = inboundExitTimeline(stepped).retireAt;
+    // Resumed halfway through the exit window: the same clock, the same end.
+    const half = Math.round((holdEnds + exitEnds) / 2);
+    const resumed = reduceHarborTrafficState(moored, [], { now: half }).ships.get(cutter.id);
+    assert.equal(resumed.status, 'exiting');
+    assert.equal(resumed.exitStartedAt, holdEnds, 'anchored to the dwell deadline, not the wake');
+    assert.equal(inboundExitTimeline(resumed).retireAt, exitEnds);
+    assert.deepEqual(HarborState.inboundExitTile(resumed, half), HarborState.inboundExitTile(stepped, half));
+    const resumedState = reduceHarborTrafficState(moored, [], { now: half });
+    assert.equal(nextLifecycleTransitionAt(resumedState), exitEnds);
+    assert.equal(reduceHarborTrafficState(resumedState, [], { now: exitEnds }).ships.has(cutter.id), false);
+    // Past the whole exit it is simply gone.
+    assert.equal(reduceHarborTrafficState(moored, [], { now: exitEnds + 1 }).ships.has(cutter.id), false);
+    harbor.dispose();
+});
+
+test('4 fix: idle recorded-replay ticks stay gated; a tick bringing a new event reduces at once', () => {
+    const R = '/w/p4f-replay';
+    const { harbor, agents } = harborWith(R, [commit(R, 'rp1', 71, T - 10 * S)], T);
+    harbor._nextMaintenanceAt = T + 20 * S;
+    const reductions = harbor.getDiagnostics().stateReductions;
+    for (let tick = 1; tick <= 20; tick++) harbor.reconcile(agents, T + tick * 250, { incremental: true });
+    assert.equal(harbor.getDiagnostics().stateReductions, reductions, 'twenty idle replay ticks, no reduction');
+    const fresh = { gitEvents: [commit(R, 'rp2', 72, T + 5 * S)] };
+    harbor.reconcile([...agents, fresh], T + 5250, { incremental: true });
+    assert.equal(harbor.getDiagnostics().stateReductions, reductions + 1, 'a replay slice with an event reduces');
+    assert.equal(harbor.state.ships.get('rp2')?.status, 'docked');
+    assert.ok(harbor.state.ships.has('rp1'), 'an incremental slice is never a complete wire');
+    harbor.dispose();
+});
+
+test('4 fix: a replaced harbor.state draws empty water on the very next frame', () => {
+    const R = '/w/p4f-replace';
+    const { harbor } = harborWith(R, [commit(R, 'rs1', 73, T - 10 * S)], T);
+    harbor.advance(16);
+    const ids = () => harbor.enumerateDrawables(T + 16).map(drawable => drawable?.payload?.id).filter(Boolean);
+    assert.ok(ids().includes('rs1'));
+    assert.ok(harbor._dockLayout.byShipId.has('rs1'));
+    harbor.state = cloneState();
+    harbor.advance(16);
+    assert.equal(ids().includes('rs1'), false, 'the old hull is gone at once');
+    assert.equal(harbor._dockLayout.byShipId.size, 0, 'the dock layout follows the new state');
+    assert.equal(harbor._packedDockedEntries.length, 0);
+    assert.equal(harbor._nextTransitionAt, -Infinity, 'the gate re-derives its deadline');
+    const reductions = harbor.getDiagnostics().stateReductions;
+    harbor._nextMaintenanceAt = Infinity;
+    harbor.reconcile([], T + 250);
+    assert.equal(harbor.getDiagnostics().stateReductions, reductions + 1);
+    harbor.dispose();
+
+    // An in-place edit under the same key: invalidateStateCache picks it up.
+    const edited = harborWith(R, [commit(R, 'rs2', 74, T - 10 * S)], T).harbor;
+    edited._nextMaintenanceAt = Infinity;
+    edited.state.ships.get('rs2').status = 'scuttling';
+    edited.state.ships.get('rs2').scuttleStartedAt = T;
+    edited.invalidateStateCache(T + 250);
+    assert.equal(edited._nextTransitionAt, -Infinity);
+    assert.equal(edited._renderWindowVersion, -1, 'the render window rebuilds on the next frame');
+    const before = edited.getDiagnostics().stateReductions;
+    edited.reconcile([], T + 2 * S);
+    assert.equal(edited.getDiagnostics().stateReductions, before + 1);
+    assert.equal(edited.state.ships.has('rs2'), false, 'its fade settled at once');
+    edited.dispose();
+});
+
+test('4 fix: the cached hull class follows every class-selecting field on one payload', () => {
+    const R = '/w/p4f-class';
+    const { harbor } = harborWith(R, [commit(R, 'cl1', 75, T - 10 * S)], T);
+    harbor.enumerateDrawables(T + 16);
+    const payload = harbor._packedDockedEntries[0].drawable.payload;
+    const solo = harbor._shipClass(payload);
+    payload.repoTotalDockCount = 10;
+    payload.repoDockCount = 1;
+    payload.squadShipCount = 1;
+    payload.repoDockVisibleCount = 1;
+    const fleet = harbor._shipClass(payload);
+    assert.deepEqual(fleet, harborShipClass(payload), 'repoTotalDockCount re-tiers the hull');
+    assert.notEqual(fleet.key, solo.key);
+    payload.isInbound = true;
+    assert.equal(harbor._shipClass(payload).key, 'cutter', 'isInbound re-resolves');
+    assert.notEqual(harbor._shipClass(payload).badge, '');
+    payload.prShip = true;
+    assert.equal(harbor._shipClass(payload).badge, '', 'prShip re-resolves');
+    assert.deepEqual(harbor._shipClass(payload), harborShipClass(payload));
+    harbor.dispose();
+});
+
+test('4 fix: strict deadlines are due a millisecond past them; a clock standing on one never re-reduces', () => {
+    const R = '/w/p4f-strict';
+    const agents = [agentFor(R, [pr(R, 'create', 81, T)])];
+    const harbor = new HarborTraffic({});
+    harbor.reconcile(agents, T + S);
+    const cutter = shipsOf(harbor.state, ship => ship.prShip)[0];
+    harbor._nextMaintenanceAt = Infinity;
+    harbor.reconcile(agents, inboundMooredAt(cutter));
+    const holdEnds = harbor.state.ships.get(cutter.id).prMooredAt + PR_SHIP_MOOR_MS;
+    assert.equal(harbor._nextTransitionAt, holdEnds + 1);
+    harbor._nextMaintenanceAt = Infinity;
+    const reductions = harbor.getDiagnostics().stateReductions;
+    for (let i = 0; i < 5; i++) harbor.reconcile(agents, holdEnds);
+    assert.equal(harbor.getDiagnostics().stateReductions, reductions, 'standing on the PR dwell deadline');
+    harbor.reconcile(agents, holdEnds + 1);
+    assert.equal(harbor.getDiagnostics().stateReductions, reductions + 1);
+    assert.equal(harbor.state.ships.get(cutter.id).status, 'exiting');
+    harbor.dispose();
+
+    // Batch expiry, push retention and seen-event retention: a reduction
+    // exactly on the deadline changes nothing and leaves the deadline put.
+    const state = cloneState();
+    state.batches.set('push-batch:b', { id: 'push-batch:b', project: R, status: 'failed', startedAt: T, lastArrivalAt: T });
+    state.pushEvents.set('b', { id: 'b', status: 'failed', completedAt: T, project: R, batchId: 'push-batch:b' });
+    state.pushEvents.set('old-push', { id: 'old-push', status: 'success', completedAt: T + S, project: R });
+    state.seenEventIds.add('old-seen');
+    state.seenEventTimes.set('old-seen', T + 2 * S);
+    for (const deadline of [T + PUSH_SUMMARY_WINDOW_MS, T + S + HARBOR_REPLAY_RETENTION_MS, T + 2 * S + HARBOR_REPLAY_RETENTION_MS]) {
+        const before = reduceHarborTrafficState(state, [], { now: deadline - 1 });
+        assert.equal(nextLifecycleTransitionAt(before), deadline + 1);
+        const on = reduceHarborTrafficState(before, [], { now: deadline });
+        assert.equal(on.batches.size, before.batches.size);
+        assert.equal(on.pushEvents.size, before.pushEvents.size);
+        assert.equal(on.seenEventIds.size, before.seenEventIds.size);
+        assert.equal(nextLifecycleTransitionAt(on), deadline + 1, 'still due a millisecond later, not now');
+        const past = reduceHarborTrafficState(on, [], { now: deadline + 1 });
+        assert.ok(past.batches.size + past.pushEvents.size + past.seenEventIds.size
+            < on.batches.size + on.pushEvents.size + on.seenEventIds.size, 'it settles a millisecond later');
+        Object.assign(state, past);
+    }
+});
+
+test('4 fix: a departure turned out of its return releases its berth with no cast-off', () => {
+    const R = '/w/p4f-turned';
+    const base = [commit(R, 'tr1', 91, T - 30 * S), commit(R, 'tr2', 92, T - 20 * S), push(R, 'p-rej', T, reject)];
+    const { harbor } = harborWith(R, base, T + S);
+    const returning = harbor.state.ships.get('tr1');
+    assert.equal(returning.status, 'rejecting');
+    const turnAt = T + 5 * S;
+    const wire = [...base, push(R, 'p-ok', T + 4 * S, { landedShas: [sha(91)] })];
+    harbor.reconcile([agentFor(R, wire)], turnAt);
+    const turned = harbor.state.ships.get('tr1');
+    assert.equal(turned.status, 'departing');
+    assert.equal(turned.turnedFromReturn, true);
+    assert.equal(turned.castOffEndAt, turned.departStartedAt, 'under way already: no cast-off');
+    const releaseAt = turned.castOffEndAt + HARBOR_FLEET_HOLD_MS;
+    assert.equal(harbor._nextDockTargetsAt, releaseAt, 'released at its own cast-off end, not 1.5 s late');
+    assert.equal(HarborState.harborBerthReleaseAt(turned), releaseAt);
+    assert.ok(HarborState.buildProjectedDockTargets(harbor.state, releaseAt - 1).has('tr1'));
+    assert.equal(HarborState.buildProjectedDockTargets(harbor.state, releaseAt).has('tr1'), false);
+    harbor._nextMaintenanceAt = Infinity;
+    harbor.reconcile([agentFor(R, wire)], releaseAt - 1);
+    assert.ok(harbor._dockTargets.has('tr1'));
+    harbor.reconcile([agentFor(R, wire)], releaseAt);
+    assert.equal(harbor._dockTargets.has('tr1'), false);
+    harbor.dispose();
+});
+
+test('4 fix: reduced motion settles a held scuttle on a homebound hull in one reduction', () => {
+    for (const [label, extra] of [['rejected', reject], ['cancelled', cancel]]) {
+        const R = `/w/p4f-held-${label}`;
+        const { harbor } = harborWith(R, [commit(R, `hm-${label}`, 93, T - 20 * S), push(R, `p-hm-${label}`, T, extra)], T + S);
+        const ship = shipsOf(harbor.state, item => item.status === 'rejecting' || item.status === 'cancelling')[0];
+        assert.ok(ship, label);
+        for (const [held, kept] of [['retire', false], ['vanish', false]]) {
+            const state = cloneState(harbor.state);
+            state.ships.get(ship.id).scuttleOnDock = held;
+            const settled = reduceHarborTrafficState(state, [], { now: T + 2 * S, motionScale: 0 });
+            assert.equal(settled.ships.has(ship.id), kept, `${label}/${held}: gone in one pass`);
+            // A rewritten hull is retired (tombstoned); a vanished one forgotten.
+            assert.equal(settled.eventTombstones.has(ship.id), held === 'retire', `${label}/${held}: tombstone`);
+            assert.equal(settled.seenEventIds.has(ship.id), held === 'retire', `${label}/${held}: seen kept`);
+        }
+        harbor.dispose();
+    }
+});
+
+test('4 fix: a release sloop settles after a sleep through its crown, and on a live reduced-motion toggle', () => {
+    // The crown's clock: arrival, then 200 ms anticipation, 80 ms peak,
+    // 1.2 s follow and 6 s residue from its first read; `done` ends it.
+    const crownClock = (harbor, key) => {
+        let startedAt = null;
+        return (now) => {
+            if (startedAt == null) startedAt = now;
+            const age = now - startedAt;
+            if (age >= 7480) {
+                harbor.endReleaseSail(key, now);
+                return null;
+            }
+            const phase = age < 200 ? 'anticipation' : age < 280 ? 'peak' : age < 1480 ? 'follow' : 'residue';
+            return { phase, step: 0, reduced: false };
+        };
+    };
+    const launch = (key) => {
+        const harbor = new HarborTraffic({});
+        harbor.launchReleaseSail({ key, clock: null, now: T });
+        const sail = harbor._releaseSails.get(key);
+        sail.clock = crownClock(harbor, key);
+        return { harbor, sail };
+    };
+    for (const sleep of [10 * MIN, 5 * HOUR]) {
+        const { harbor, sail } = launch(`v-sleep-${sleep}`);
+        // A few frames into the anticipation, then the tab sleeps.
+        for (let at = T + 600; at <= T + 700; at += 16) harbor._releaseSailDrawable(sail, at);
+        assert.equal(sail.castOffAt, null, 'still at its slip');
+        const wake = T + 700 + sleep;
+        assert.equal(harbor._releaseSailDrawable(sail, wake), null, 'gone on wake, never launched at 0%');
+        assert.equal(harbor._releaseSails.size, 0);
+        assert.ok(sail.castOffAt >= T + 600 + 280 - 16 && sail.castOffAt <= T + 700 + 280, 'cast off on the crown clock');
+        harbor.dispose();
+    }
+    // A live frame cadence casts off on the frame the follow begins.
+    const live = launch('v-live');
+    let at = T + 600;
+    for (; live.sail.castOffAt == null && at < T + 2000; at += 16) live.harbor._releaseSailDrawable(live.sail, at);
+    assert.equal(live.sail.castOffAt, at - 16, 'a live frame casts off at once');
+    const drawn = live.harbor._releaseSailDrawable(live.sail, at + 500);
+    assert.ok(drawn, 'under way');
+    // Reduced motion turned on after the cast-off settles it.
+    live.harbor.setMotionScale(0);
+    assert.equal(live.harbor._releaseSails.size, 0, 'settled by the toggle');
+    assert.equal(live.harbor._releaseSailDrawable(live.sail, at + 520), null);
+    live.harbor.dispose();
+    // One still at its slip keeps its static crown until it ends.
+    const still = launch('v-still');
+    still.harbor.setMotionScale(0);
+    assert.equal(still.harbor._releaseSails.size, 1);
+    still.harbor.endReleaseSail('v-still', T + S);
+    assert.equal(still.harbor._releaseSails.size, 0);
+    still.harbor.dispose();
+    // The drawable path alone (no toggle) never lets a cast-off sloop drift on.
+    const drift = launch('v-drift');
+    for (at = T + 600; drift.sail.castOffAt == null && at < T + 2000; at += 16) drift.harbor._releaseSailDrawable(drift.sail, at);
+    drift.harbor.motionScale = 0;
+    assert.equal(drift.harbor._releaseSailDrawable(drift.sail, at + 16), null);
+    assert.equal(drift.harbor._releaseSails.size, 0);
+    drift.harbor.dispose();
 });
