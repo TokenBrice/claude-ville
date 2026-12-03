@@ -2,6 +2,37 @@
 
 ---
 
+## v0.70.0 — *The Admiralty's Chart* · Dec 03, 2026
+
+A five-phase overhaul of ClaudeVille's Git Harbor—rebuilding offshore routing, open-sea reflections and occlusion, titan stack artwork, convoy formations, fleet inspection, story beats, and 4 Hz reducer performance from the keel up—alongside Claude wizards' behind-head arcane effort halos and DeepSeek push-bridge support for Hobotnica.
+
+- **Open-sea harbor routing, shared departure clock, and inbound PR/pull cutters.**
+  - Unifies departure timing under one piecewise `departureTimeline` / `planDepartureVoyage` clock (`CAST_OFF_MS` in `HarborState`), removing the 7.7 s zombie tail, preserving the 25 s failure indicator across all fallback paths, and matching cold/warm multi-push and linked-worktree history.
+  - Charts four `< 11`-tile open-sea corridors around full offshore obstacle silhouettes (the Runic Tide-Terrace apron, 16-row opaque PNG bands for all eastern sea stacks, reef wreck, beacon rock, far shores, and all 7 buoys) with strict land-free routing and relocated buoys and horizon wildlife pockets.
+  - Replaces red spray/whirlpool and mist fades with piecewise acceleration, `1.35×` force-push speed (`--force`, `--force-with-lease`, `--force-if-includes`) flying storm pennants on landed departures, open-water wake tapering, instant cast-off `defineMoment('medium')` beats, queued push summary cards (desktop 3 + overflow, `/m/` mobile 1 + sheet clearance), quiet offshore farewells on `ALPHA_QUANTA`, far-east inbound cutter entries with dedicated `exiting` status and shared `buildProjectedDockTargets`, and `fastVessel` animation gating.
+- **Open-sea reflections, depth-sorted offshore rocks, night grading, and pixel-grammar craft.**
+  - Aligns real-`CoastBake` open-sea reflection gates identically across WebGL2 GLSL, WebGPU WGSL, and Canvas 2D with cached coverage and WebGPU `planarMirrorFoot` parity (`100.000%` WebGPU vs. WebGL2 match across 1920×1080, 5120×1440, and high-DPR captures).
+  - Promotes eastern sea stacks, the reef wreck, and beacon rock to standing depth-sorted drawables with a pre-light frame occlusion pass and native GPU `emissiveGate` lamp suppression behind occluding props and buildings.
+  - Scopes C2 night grading strictly to `ungradedOverlay`, removes non-pixel-grammar strokes from `HarborTraffic`, and adds 2-step held heading turn beats on cast-off and boomerang apexes.
+- **Titan stack NW views, keel-span collars, and 4-step Bayer dissolve.**
+  - Authors 10-frame `[sw, nw]` strips and matching 10-frame emissive lamp sidecars for all six titan stacks (`stack5` through `stack50`, keeping `stack50` at `1970×143` under WebGL2's 2048 px cap and SW halves byte-identical) with unified `#91b2a8` keel waterlines and cleaned NW silhouettes.
+  - Retires `pose.sink` in favor of frame-local 4-step whole-texel Bayer dissolve (`bayerDissolveStrip`) with bounded LRU caches and `revealStep`-gated lamps and marks, and draws moored foam collars (`hullCollarSpans`) per keel rather than bridging open water between multi-boat stacks.
+- **Harbor formations, hull-mask picking, Fleet Cards, and chronicle beats.**
+  - Hardens frozen launched packs, discovery-time late cargo, monotonic convoy speed, preserved dock tiers (`departTierKey`), per-branch multi-ref `pushRef`, and clearance-verified boomerang returns (`≥ 3.5 t` rejected / `≥ 2.0 t` cancelled).
+  - Adds cross-population dock/roadstead occupancy checks, swing-padded roadstead rows with dynamic saturation search, head-relative pier caps with overflow bays, and combined echelon/sway clearance.
+  - Introduces hull-local alpha-mask `hitTestShip` with hover/click depth parity, `under-way` and `pr-cutter` Fleet Card modes with 1 Hz refresh and dissolve handoff, repo-scoped publication evidence with sticky `"pushed"` Activity Panel states, per-`(repo, source, pr)` jetty check brackets, reserved z1 convoy lead plates, a dedicated `homeWaters` christening banner tier, `Keel Laid` commit-#1 milestones, and history-seeded `"Maiden Voyage"` cards.
+- **Safe 4 Hz reducer gating, wake-up settlement, and harbor hygiene.**
+  - Retires `SEA_LANES`, `setWaterRouteData`, `reversedTiles`, and write-only ship fields while unifying `HARBOR_LANE_NODES`, tier tables, and shared constants.
+  - Gates the 4 Hz `reconcile` reducer on `nextLifecycleTransitionAt` (keeping all non-reducer observers active and idle recorded replay gated; 100 cached 4,800-event reconciles complete in ~4 ms), settles overdue ship/batch stages before matching fresh events on tab wake without backdating newly observed rewrites, anchors PR cutter exits to dwell deadlines, and fixes render-window and motion-record caching.
+- **Claude behind-head arcane effort halo.**
+  - Replaces the tall generic head effort crown on Claude wizard models (`Mythos`, `Fable`, `Opus`, `Sonnet`, and `Claude` base, leaving `Haiku` untouched) with a harmonized pixel-art arcane halo and emissive companion rendered behind the head on Layer 1 for `xhigh`, `max`, and `ultra` tiers across Canvas 2D, WebGL2, and WebGPU while keeping Dashboard effort crests intact.
+- **Hobotnica push-bridge support for DeepSeek agents.**
+  - Extends `hobotnicaPush.js` and `/api/portrait` to synthesize diskless DeepSeek (`deepseek-hbt-<id>`) villagers, session details, residency, and portrait model resolution alongside GLM push-bridge sessions.
+
+Collected from commits `4fd31e8f` through `3725fa55`.
+
+---
+
 ## v0.69.8 — *The Alchemist's Prism* · Dec 01, 2026
 
 Neon expresses reasoning effort through its own prismatic glass-rune language instead of the generic head crown, and idle villagers keep exclusive seats at the Tavern.
