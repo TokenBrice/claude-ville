@@ -93,7 +93,7 @@ const frame = (chord, overrides = {}) => ({
 const E_MAJOR = { rootPc: 4, pcs: [4, 8, 11] };
 const F_MAJOR = { rootPc: 5, pcs: [5, 9, 0] };
 
-test('with no music every routine cue rings today\'s pitches at today\'s offsets, by day and at night', async () => {
+test('silent routine scores keep the phase pitches and offsets', async () => {
     for (const phase of ['day', 'night']) {
         const third = phase === 'night' ? 'C4' : 'C#4';
         const high = phase === 'night' ? 'C5' : 'C#5';
@@ -138,16 +138,23 @@ test('the clash guard moves only a semitone or tritone contact, to the nearest c
     assert.equal(guardSemi(semis(['D4'])[0], { rootPc: 9, pcs: [9, 1, 4] }), semis(['C#4'])[0]);
 });
 
-test('while music plays a routine cue lands on the grid, its notes on sixteenths and chord tones', async () => {
+test('retired routine cues keep their score offsets while music plays', async () => {
     const engine = soundingEngine(100.01);
     engine.musicClock.publish(frame(E_MAJOR));
     const notes = await publishedNotes(engine, 'recovery', { phase: 'day' });
-    const sixteenthMs = 125;
-    for (const offset of offsetsOf(notes)) assert.equal(offset % sixteenthMs, 0, `offset ${offset} on a sixteenth`);
-    for (const note of notes) {
-        const semi = Math.round(12 * Math.log2(note.hz / 440));
-        assert.equal(clashesWithChord(semi, E_MAJOR), false);
-    }
+    assertPitches(notes, ['C#4', 'A4'], 'silent recovery');
+    assert.deepEqual(offsetsOf(notes), [0, 200]);
+});
+
+test('link loss keeps its bar alignment over the Town band', async () => {
+    const engine = soundingEngine(100.01);
+    engine.musicClock.publish(frame(E_MAJOR));
+    const ducks = [];
+    engine.duck = window => ducks.push(window);
+    const notes = await publishedNotes(engine, 'linkLost', { preset: 'townBand' });
+    assert.equal(notes.length, 1);
+    assert.equal(ducks.length, 1);
+    assert.equal(ducks[0].from, 102);
 });
 
 test('signal cues keep their fixed pitches and never wait for the grid', async () => {

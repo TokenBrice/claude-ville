@@ -5,7 +5,6 @@ import {
     TRANSPORT_HORIZON_SEC,
     Transport,
     WORK_HORIZON_SEC,
-    renewalProcess,
 } from '../../claudeville/src/presentation/shared/audio/Transport.js';
 
 // A stepped audio clock, a wall clock and a manual interval queue.
@@ -72,12 +71,19 @@ test('windows tile the audio clock: no gap, no overlap, each process at its own 
 test('a stall past the horizon drops the missed events and counts them, never smears them onto now', () => {
     const { engine, transport, tick } = rig();
     const heard = [];
-    transport.register(renewalProcess({
-        name: 'crickets',
-        first: () => 0.1,
-        gap: () => 0.1,
-        emit: (t) => heard.push({ t, committedAt: engine.context.currentTime }),
-    }));
+    let nextStep = 1;
+    transport.register({
+        name: 'fixed-grid',
+        schedule(from, to) {
+            let missed = 0;
+            for (; 10 + nextStep / 10 < to; nextStep++) {
+                const t = 10 + nextStep / 10;
+                if (t < from) missed++;
+                else heard.push({ t, committedAt: engine.context.currentTime });
+            }
+            return missed;
+        },
+    });
     tick();
     const before = heard.length;
     // The main thread blocks for 2.5 s: the 1.5 s commitment runs out.
@@ -100,34 +106,22 @@ test('a stall past the horizon drops the missed events and counts them, never sm
 
 test('pause stops the waking; resume re-arms from now with no catch-up and no underrun', () => {
     const { engine, timers, transport, tick } = rig();
-    const heard = [];
+    const proc = recorder('score');
     let rearmedAt = null;
-    const proc = renewalProcess({
-        name: 'birds',
-        first: () => 0.5,
-        gap: () => 0.2,
-        emit: (t) => heard.push(t),
-    });
-    const rearm = proc.rearm;
-    proc.rearm = (now) => {
-        rearmedAt = now;
-        rearm(now);
-    };
+    proc.rearm = now => { rearmedAt = now; };
     transport.register(proc);
     tick();
     transport.pause();
     assert.equal(timers.live.size, 0, 'no interval while paused');
     tick();
-    const committed = heard.length;
+    const committed = proc.windows.length;
 
     // A context that kept running while paused (no suspend): 120 s pass.
     engine.context.currentTime += 120;
     transport.resume();
     const now = engine.context.currentTime;
     assert.equal(rearmedAt, now);
-    const fresh = heard.slice(committed);
-    assert.ok(fresh.length > 0);
-    assert.ok(fresh.every((t) => t >= now + 0.5 - 1e-9), 'the first event is drawn from now, nothing missed is replayed');
+    assert.equal(proc.windows[committed][0], now, 'fresh scheduling starts at the current audio time');
     assert.equal(transport.diagnostics().underruns, 0);
     assert.equal(transport.diagnostics().lateDropped, 0);
     assert.equal(timers.live.size, 1);

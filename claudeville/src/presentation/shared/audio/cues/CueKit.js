@@ -1,28 +1,17 @@
-// One-shot cue voices (plan Wave 3). Every cue is struck from the material
-// palette (cues/Materials.js): signal bells at fixed pitches, routine chimes
-// on the sounding chord (MusicalScale roles), outcomes and scenery on the key
-// with a clash guard, the motif quotes from Motifs.js. Each accepted cue gets
-// its own bed-aware trim, placed once through `engine.connectVoice` (pan,
-// distance, Island Air; plan S5) onto the cue bus, and one note-timed duck of
-// the bed (plan S3), cancelled with the cue. While music plays, routine and
-// outcome cues land on the band's grid and scenery on its next bar (S4);
-// signal cues never wait.
-
-import { MIN_GAIN } from '../AudioEngine.js';
+// Admitted cues always publish their score. Only the attention voices and
+// link-loss cue synthesize sound here; the awakening has its own entry point.
 import { degreeSemi, guardSemi, noteHz, phaseKey, roleSemi, tonicTriad } from '../MusicalScale.js';
-import { CUE_LANES, isUrgentCueLane, outcomeTier } from '../CueGovernor.js';
+import { CUE_LANES, isUrgentCueLane } from '../CueGovernor.js';
 import { URGENT_TRIM_MEMORY_MS, cueTrimDb, isUrgentLevelLane } from '../CueLevel.js';
 import { makeFilter } from '../Filters.js';
 import { DUCK_DEPTHS, VOICE_REGISTRY } from '../Loudness.js';
 import { ARRIVAL_LEAP, AURORA_FIGURE, HOUR_FIGURE } from '../Motifs.js';
 import {
-    CUE_ACCENT_NOTE,
     anchoredCueDelayMs,
     cueNoteOffsetsMs,
     cueScoreKey,
     cueSourceEventId,
     hourCount,
-    hourCounts,
     ladderLevel,
     publishCueScore,
     reminderVoice,
@@ -35,12 +24,13 @@ import {
     HORN,
     LANTERN_OUT,
     LEVELS as G,
-    STONE,
-    WHOOSH,
-    chimeForProvider,
+    awakenBell,
     material,
     strikePlan,
 } from './Materials.js';
+
+// The v0.69 sound policy, shared by both presets and enforced at synthesis.
+export const URGENT_SOUNDING = Object.freeze(new Set(['summons', 'distress', 'limit', 'reminder', 'linkLost']));
 
 const COOLDOWNS_MS = {
     arrival: 20000,
@@ -71,62 +61,18 @@ const COOLDOWNS_MS = {
     digest: 60000,
 };
 
-// The stratum each kind speaks in (S1): it decides pitch rule and timing.
-const STRATUM_BY_KIND = Object.freeze({
-    summons: 'signal',
-    distress: 'signal',
-    limit: 'signal',
-    reminder: 'signal',
-    answered: 'signal',
-    arrival: 'routine',
-    departure: 'routine',
-    recovery: 'routine',
-    council: 'routine',
-    turnDone: 'outcome',
-    subagentReturn: 'outcome',
-    toolFailed: 'outcome',
-    pushFailed: 'outcome',
-    commit: 'outcome',
-    mended: 'outcome',
-    push: 'outcome',
-    release: 'outcome',
-    dispatch: 'outcome',
-    hourBell: 'scenery',
-    aurora: 'scenery',
-    linkLost: 'scenery',
-    linkRestored: 'scenery',
-    digest: 'scenery',
-});
-
-// Which cues are located, and how (plan S5): signal cues stay close, dry and
-// at full level; routine and outcome cues carry distance. Scenery sounds
-// from the island.
-const PLACEMENT_BY_STRATUM = Object.freeze({ signal: 'signal', routine: 'world', outcome: 'world' });
-
 export function cuePlacementKind(kind) {
-    return PLACEMENT_BY_STRATUM[STRATUM_BY_KIND[kind]] ?? null;
+    return URGENT_SOUNDING.has(kind) && kind !== 'linkLost' ? 'signal' : null;
 }
 
-// Island Air sends (AMB-2 / ENG-6 table). Signal cues take place()'s cap
-// (0.12; S5 overrides ENG-6's distress 0.2); routine and outcome cues grow
-// wetter with distance; scenery has fixed sends.
-const ROUTINE_AIR_NEAR = 0.18;
-const ROUTINE_AIR_PER_DISTANCE = 0.45;
-const SCENERY_AIR = Object.freeze({
-    hourBell: 0.45,
-    aurora: 0.4,
-    linkLost: 0.2,
-    linkRestored: 0.3,
-    digest: 0.15,
-    awaken: 0.15,
-});
+// Signals use the close, dry placement. Link loss and awakening are centred.
+const ISLAND_AIR = Object.freeze({ linkLost: 0.2, awaken: 0.15 });
 
-function cuePlacement(kind, cue = {}) {
+function cuePlacement(kind, cue) {
     const placementKind = cuePlacementKind(kind);
-    if (!placementKind) return { pan: 0, gain: 1, lowpassHz: null, air: SCENERY_AIR[kind] ?? 0 };
-    const placed = place(cue.spot ?? null, { kind: placementKind });
-    if (placementKind === 'signal') return placed;
-    return { ...placed, air: ROUTINE_AIR_NEAR + ROUTINE_AIR_PER_DISTANCE * Math.min(1, placed.distance) };
+    return placementKind
+        ? place(cue.spot ?? null, { kind: placementKind })
+        : { pan: 0, gain: 1, lowpassHz: null, air: ISLAND_AIR[kind] ?? 0 };
 }
 
 // Clock cues and the once-per-return digest are exempt from the global
@@ -172,90 +118,31 @@ export function laneForCueKind(kind) {
     return LANE_BY_KIND[kind] || null;
 }
 
-// The S2 audibility lane each kind is levelled against (CueLevel.js).
-const LEVEL_LANE_BY_STRATUM = Object.freeze({ routine: 'routine', scenery: 'scenery' });
-const LEVEL_LANE_BY_SIGNAL = Object.freeze({ summons: 'needsYou', answered: 'needsYou', distress: 'error', limit: 'limit' });
-const OUTCOME_LEVEL_LANE = Object.freeze({ minor: 'outcomeMinor', medium: 'outcomeMedium', major: 'outcomeMajor' });
-
-// The voice a kind sounds with: a reminder rings its family's entry voice.
-// Over the Town band a Minor outcome's knock is voiced a little firmer: its
-// trim may never lift it (S2), and over the band it would sit more than 1 LU
-// under the bed (the Town band window, −1…+3 LU) while still ≥ 3 LU under a
-// routine cue.
-// A long turn's knock (SND-1), levelled as a Medium outcome, is voiced
-// firmer again: at the Medium aim alone its one short strike read +3.2 LU
-// over the band stems (probe margins, outcomeMedium:longTurn), on the
-// window's +3 LU floor; 1.2 dB centres it.
-const TOWN_BAND_MINOR_VOICE_DB = 0.6;
-const TOWN_BAND_LONG_TURN_VOICE_DB = 1.2;
-function presetVoiceDb(kind, cue) {
-    if (cue.preset !== 'townBand' || STRATUM_BY_KIND[kind] !== 'outcome') return 0;
-    if (kind === 'turnDone' && cue.long === true) return TOWN_BAND_LONG_TURN_VOICE_DB;
-    return (cue.tier ?? outcomeTier(kind)) === 'minor' ? TOWN_BAND_MINOR_VOICE_DB : 0;
-}
-
-// The Signals-only answer is levelled as part of the call it answers.
+// A reminder uses its family's entry voice and retained trim.
 function voiceKind(kind, cue) {
-    if (kind === 'reminder') return reminderVoice(cue).kind;
-    return kind === 'answered' ? 'summons' : kind;
+    return kind === 'reminder' ? reminderVoice(cue).kind : kind;
 }
 
-function levelLane(kind, cue) {
-    const stratum = STRATUM_BY_KIND[kind];
-    if (stratum === 'signal') return LEVEL_LANE_BY_SIGNAL[voiceKind(kind, cue)];
-    if (stratum === 'outcome') return OUTCOME_LEVEL_LANE[cue.tier ?? outcomeTier(kind)] ?? 'outcomeMinor';
-    return LEVEL_LANE_BY_STRATUM[stratum] ?? null;
-}
+const LEVEL_LANE = Object.freeze({ summons: 'needsYou', distress: 'error', limit: 'limit', linkLost: 'scenery' });
 
 // The fixed cue stage the registry's nominal loudness was measured through
 // (mix-v2-nominal: trim 0 behind a 0.72 cue bus). Each cue's own trim gain
 // carries it, so a registry value stays the level the voice really has.
 const CUE_STAGE_GAIN = 0.72;
 
-// Each voice's own level (dB) at trim 0 over its palette balance, so its
-// registry nominal sits where its lane's trim can place it: an urgent voice
-// quiet enough that a trim ≥ 0 never pushes it past its lane ceiling over a
-// calm bed, an unlifted one (Minor outcomes, scenery) loud enough for its
-// window floor over a busy bed. A reminder takes its family's voice level.
-// Closure (reel v3): the hour bell sat 7–8 LU over the aurora, so even at
-// the scenery trim floor (−6 dB) it read +8…+10 over a Village bed (window
-// 0…+5); 8 dB down, its trim spans a 3-worker Village (≈ −6) to the busy
-// Town band (≈ −2). The push reached the Medium trim floor on a 3–6-worker
-// Village; 4 dB down, that bed trims it ≈ −3 instead. The aurora (never
-// lifted either) sat at the −6 floor on that bed and read +5.2, over its
-// window; 2 dB down, over the Town band it still reaches its floor. The
-// council, 1.6 LU hotter in context than its registry row said, comes 2 dB
-// down so its corrected trim stays clear of the routine floor on a light
-// Village.
+// Each voice's level at trim 0, matching its nominal in Loudness.js.
 const VOICE_LEVEL_DB = Object.freeze({
     summons: -10.3,
     distress: -15.0,
     limit: -12.4,
-    arrival: -8,
-    departure: -8,
-    recovery: -8,
-    council: -10,
-    toolFailed: -4,
-    pushFailed: -4,
-    commit: -4,
-    mended: -4,
-    push: -8,
-    release: -9,
-    turnDone: -1.8,
-    subagentReturn: 0.2,
-    dispatch: 5.7,
-    hourBell: -11,
-    aurora: -3.5,
     linkLost: 3,
-    // 7.4: 11.4 dB under its palette balance puts the awakening ≈ 14 LU under
-    // the needs-you call at trim 0 (acceptance: ≥ 12 LU under).
     awaken: -11.4,
 });
 
 // The bed stays ducked this long past the last note, so it returns as the
 // bell rings out rather than under its strike (S3). An urgent call holds the
-// full 0.35 s with the scheduler's release; routine, outcome and scenery
-// cues give the bed back sooner, so the room they take stays within the
+// full 0.35 s with the scheduler's release; lighter cues
+// give the bed back sooner, so the room they take stays within the
 // ducked-time budget (≤ 5 % of an hour per bus, C-MIX-5).
 const DUCK_HOLD_AFTER_LAST_NOTE_SEC = 0.35;
 const LIGHT_DUCK_HOLD_SEC = 0.2;
@@ -267,7 +154,7 @@ const dbToGain = db => Math.pow(10, db / 20);
 // the Town band has a bed to duck). A reminder ducks as its ladder step
 // does (SIG-2): L2 nothing, L3 like a routine cue, L4 like an urgent call.
 function duckDepthsFor(kind, lane, cue) {
-    const routine = cue.preset === 'townBand' ? DUCK_DEPTHS.townBand : DUCK_DEPTHS.village;
+    const routine = cue.preset === 'townBand' ? DUCK_DEPTHS.townBand : null;
     if (kind === 'reminder') {
         const { level } = reminderVoice(cue);
         if (level <= 2) return null;
@@ -303,10 +190,6 @@ const AWAKEN_BELLS = Object.freeze([
     Object.freeze({ atSec: 0.07, semi: 7, gain: 0.5 }),   // E5
     Object.freeze({ atSec: 0.19, semi: 12, gain: 0.45 }), // A5
 ]);
-
-function ducksAnything(depths) {
-    return Boolean(depths) && Object.values(depths).some(db => Number(db) < 0);
-}
 
 // Fallback caption labels; the caption surface composes its own copy from
 // the fields `_emitCue` forwards.
@@ -357,14 +240,6 @@ const URGENT_GUARD_MS = Object.freeze({
 // cancelling it can never click (S8: every stop is a ≥ 60 ms ramp).
 const CANCEL_RELEASE_SEC = 0.06;
 
-// Grid rules (S4): routine and outcome cues wait ≤ 250 ms for the band's
-// grid; a body-anchored cue keeps the body's time unless a grid point lies
-// within ±60 ms of its carrying note; scenery waits ≤ one bar. The probe's
-// AV-sync gate reads BODY_SNAP_SEC (a moved accent is judged against it).
-const ROUTINE_GRID_WAIT_SEC = 0.25;
-export const BODY_SNAP_SEC = 0.06;
-const GRID_EPS_SEC = 1e-6;
-
 // Flock strikes (SIG-10): after the lead's last note, 70 ms apart, −9 dB.
 const FLOCK_GAP_MS = 220;
 const FLOCK_SPACING_MS = 70;
@@ -391,13 +266,12 @@ const GREAT_BELL_SEMI = -24;
 const HOUR_STRIKE_SEMI = -12;
 // Relit: a rising fourth on glass, E4 → A4, key degrees 5 → 1.
 const RELIT_FIGURE = Object.freeze([[5, -1], [1, 0]]);
-// The digest's colours: each colour's first and second note (≤ 2 per colour).
-const DIGEST_VOICES = Object.freeze({
-    red: Object.freeze({ material: 'iron', semis: Object.freeze([-5, -12]), gain: G.iron * 0.8 }),
-    amber: Object.freeze({ material: 'handbell', semis: Object.freeze([7, 2]), gain: G.handbell * 0.5, Dmul: 0.5 }),
-    gold: Object.freeze({ material: 'glock', semis: Object.freeze([12, 19]), gain: G.glock }),
-    // Stone (done): the oak knock of a finished turn.
-    stone: Object.freeze({ material: 'oak', semis: Object.freeze([0, -5]), gain: G.oak }),
+// The digest's first and second notes per colour.
+const DIGEST_SEMIS = Object.freeze({
+    red: [-5, -12],
+    amber: [7, 2],
+    gold: [12, 19],
+    stone: [0, -5],
 });
 
 // A cue's chord role for a key degree of the motif's leap.
@@ -407,7 +281,7 @@ const COUNCIL_ROLES = Object.freeze(['root', 'fifth', 'octave', 'third', 'high']
 
 // The bed context a cue is levelled against when the director names none.
 function bedContextFor(cue) {
-    if (cue.bed === 'village' || cue.bed === 'music' || cue.bed === 'weather') return cue.bed;
+    if (cue.bed === 'village' || cue.bed === 'music') return cue.bed;
     return cue.preset === 'townBand' ? 'music' : 'village';
 }
 
@@ -434,28 +308,85 @@ export function monotonicTimeForAudioTime(engine, audioTime, perfNow = monotonic
     return performanceTime + (audioTime - contextTime) * 1000;
 }
 
-// How long after "now" a note started right now would actually be heard: the
-// engine's start lead plus the device's output latency. A body-anchored cue
-// subtracts this so the bell is *heard* on the accent, not scheduled on it.
-const MAX_OUTPUT_LEAD_MS = 250;
-function heardLeadMs(engine) {
-    if (!engine?.context) return START_LEAD_MS;
-    const latency = monotonicTimeForAudioTime(engine, engine.now()) - monotonicNow();
-    if (!Number.isFinite(latency)) return START_LEAD_MS;
-    return START_LEAD_MS + Math.max(0, Math.min(MAX_OUTPUT_LEAD_MS, latency));
+// Resolve the score's pitches against the phase key or the sounding chord.
+function pitchRules(clock, cue, t, offsetsMs) {
+    const idleKey = phaseKey(cue.phase);
+    const music = time => Boolean(clock?.playing?.(time));
+    const chord = time => (music(time) ? clock.chordAt(time) : tonicTriad(idleKey));
+    const key = time => (music(time) ? clock.keyAt(time) : idleKey);
+    const at = i => t + (offsetsMs[i] || 0) / 1000;
+    const guarded = (semi, time) => (music(time) ? guardSemi(semi, chord(time)) : semi);
+    return {
+        at,
+        role: (role, i) => noteHz(roleSemi(role, chord(at(i)))),
+        fixed: (semi, i) => noteHz(guarded(semi, at(i))),
+        degree: (degree, octave, i) => noteHz(guarded(degreeSemi(degree, key(at(i)), octave), at(i))),
+        colourClashes: (semi, time) => music(time) && guardSemi(semi, chord(time)) !== semi,
+    };
 }
 
-// Offsets moved onto the sixteenth grid (while music plays): each note keeps
-// its order and chords stay chords.
-function quantizeOffsets(offsetsMs, unitMs) {
-    const out = [];
-    for (let i = 0; i < offsetsMs.length; i++) {
-        if (i === 0) { out.push(0); continue; }
-        if (offsetsMs[i] === offsetsMs[i - 1]) { out.push(out[i - 1]); continue; }
-        const snapped = Math.round(offsetsMs[i] / unitMs) * unitMs;
-        out.push(Math.max(out[i - 1] + unitMs, snapped));
+function hornVoices(P) {
+    return HORN.voices.filter(([semi]) => !P.colourClashes(semi, P.at(0)));
+}
+
+function signalVoice(kind, cue) {
+    return kind === 'reminder' ? reminderVoice(cue) : { kind, level: kind === 'summons' ? ladderLevel(cue.level) : 1 };
+}
+
+function scorePitches(kind, cue, offsetsMs, P) {
+    const { E4, A3, A5, E6, A6 } = OUTCOME_SEMIS;
+    switch (kind) {
+        case 'summons':
+        case 'distress':
+        case 'limit':
+        case 'reminder': {
+            const voice = signalVoice(kind, cue);
+            if (voice.kind === 'distress') return offsetsMs.map((_, i) => noteHz(ERROR_SEMIS[i % ERROR_SEMIS.length]));
+            if (voice.kind === 'limit') return offsetsMs.map(() => noteHz(ESCAPEMENT.bodySemi));
+            const hz = noteHz(SHIP_BELL_SEMI);
+            const pitches = offsetsMs.map(() => hz);
+            if (voice.level >= 4) pitches[0] = [hz, ...new Set(hornVoices(P).map(([semi]) => noteHz(semi)))];
+            return pitches;
+        }
+        case 'arrival': return ARRIVAL_ROLES.map(P.role);
+        case 'departure': return ['fifth', 'root'].map(P.role);
+        case 'recovery': return ['third', 'octave'].map(P.role);
+        case 'council': return COUNCIL_ROLES.slice(0, offsetsMs.length).map(P.role);
+        case 'aurora': return AURORA_FIGURE.notes.map(({ degree, octave }, i) => P.degree(degree, octave, i));
+        case 'hourBell': {
+            const phrase = HOUR_FIGURE.notes;
+            return offsetsMs.map((_, i) => {
+                if (i < phrase.length) return P.degree(phrase[i].degree, phrase[i].octave, i);
+                return P.fixed(i === phrase.length && hourCount(cue.hour) >= 6 ? GREAT_BELL_SEMI : HOUR_STRIKE_SEMI, i);
+            });
+        }
+        case 'answered': return [noteHz(ANSWERED_SEMI)];
+        case 'turnDone': return [P.fixed(E4, 0)];
+        case 'toolFailed':
+        case 'pushFailed': return [E4, A3].map(P.fixed);
+        case 'commit': return [P.fixed(A5, 0)];
+        case 'mended': {
+            const barHz = P.fixed(A5, 1);
+            const bar = Math.round(12 * Math.log2(barHz / noteHz(0)));
+            const lead = MEND_LEADS.find(up => !P.colourClashes(bar + up, P.at(0))) ?? MEND_LEADS[0];
+            return [P.fixed(bar + lead, 0), barHz];
+        }
+        case 'push': return [A5, E6].map(P.fixed);
+        case 'release':
+            return [...[A3, A5, E6, A6].map(P.fixed), [E4, A6, E6].map(semi => P.fixed(semi, 4))];
+        case 'linkLost': return [P.fixed(A3, 0)];
+        case 'linkRestored': return RELIT_FIGURE.map(([degree, octave], i) => P.degree(degree, octave, i));
+        case 'digest': {
+            const seen = new Set();
+            return offsetsMs.map((_, i) => {
+                const semis = DIGEST_SEMIS[cue.notes[i]] ?? DIGEST_SEMIS.stone;
+                const repeated = seen.has(semis);
+                seen.add(semis);
+                return P.fixed(semis[repeated ? 1 : 0], i);
+            });
+        }
+        default: return offsetsMs.map(() => null);
     }
-    return out;
 }
 
 export class CueKit {
@@ -504,7 +435,8 @@ export class CueKit {
     } = {}) {
         const { kind, lane } = cue;
         if (announceOnly) return this._emitCue(cue);
-        if (cue.flock) return this._playFlock(cue);
+        const soundingKind = URGENT_SOUNDING.has(kind);
+        if (cue.flock && soundingKind) return this._playFlock(cue);
 
         const offsetsMs = cueNoteOffsetsMs(kind, cue);
         if (!offsetsMs) return false;
@@ -514,9 +446,8 @@ export class CueKit {
             teamName: cue.teamName ?? null,
             sourceEventId: cueSourceEventId(cue),
         };
-        // A cue submitted `announceOnly` (the Signals preset's non-signal
-        // kinds) takes the muted route: silent score, caption, no synthesis.
-        const canSound = Boolean(this.engine?.context && this.engine?.started) && !cue.announceOnly;
+        const canSound = soundingKind && Boolean(this.engine?.context && this.engine?.started) && !cue.announceOnly;
+        const clock = this.engine?.musicClock;
 
         // A preview with no sound has nothing to show.
         if (!canSound && cue.test) return false;
@@ -527,7 +458,7 @@ export class CueKit {
             // is already declared (the release crown's cream frame, declared
             // before its peal is admitted) takes its carrying note on the
             // accent's own time: the mark keeps the time it chose.
-            const pitches = this._voice(kind, 0, offsetsMs, cue, null);
+            const pitches = scorePitches(kind, cue, offsetsMs, pitchRules(clock, cue, 0, offsetsMs));
             const now = monotonicNow();
             const startMs = now + anchoredCueDelayMs(kind, cueScoreKey(cue), offsetsMs, 0, 0, now);
             publishCueScore({ ...identity, startMs, offsetsMs, pitches, silent: true });
@@ -536,52 +467,30 @@ export class CueKit {
         }
 
         const cancels = [];
-        let withdrawn = false;
-        const schedule = () => {
-            if (withdrawn) return;
-            const baseDelayMs = Math.max(0, Number(delayMs) || 0);
-            const anchoredDelayMs = anchoredCueDelayMs(
-                kind,
-                cueScoreKey(cue),
-                offsetsMs,
-                baseDelayMs,
-                heardLeadMs(this.engine),
-            );
-            const earliest = this.engine.now() + START_LEAD_MS / 1000;
-            const planned = earliest + anchoredDelayMs / 1000;
-            const { t, offsetsMs: notes } = this._onGrid(kind, planned, offsetsMs, {
-                bodyAnchored: anchoredDelayMs > baseDelayMs,
-                earliest,
-            });
-            const sink = this._openSink(kind, cue, t, cancels);
-            const pitches = this._voice(kind, t, notes, cue, sink);
-            this._closeSink(sink);
-            this._duck(kind, lane, cue, t, notes, cancels);
-            if (isUrgentCueLane(lane)) {
-                this._leads.set(lane, { t, lastMs: notes[notes.length - 1], kind, trimDb: sink.trimDb });
-            }
-            publishCueScore({
-                ...identity,
-                startMs: monotonicTimeForAudioTime(this.engine, t),
-                offsetsMs: notes,
-                pitches,
-                silent: false,
-            });
-        };
-
-        // Body-led cues (arrival, departure, the release peal) wait out the
-        // current (synchronous) event dispatch so the renderer can declare
-        // when its accent is really drawn, then ring on it. A microtask, not
-        // a timer: only the Transport's timer may lead to a sound (S4).
-        if (CUE_ACCENT_NOTE[kind] != null) queueMicrotask(schedule);
-        else schedule();
-
-        if (prepare) {
-            return () => {
-                withdrawn = true;
-                for (const cancel of cancels) cancel();
-            };
+        let t = this.engine.now() + (START_LEAD_MS + Math.max(0, Number(delayMs) || 0)) / 1000;
+        // Link loss keeps its scenery timing over a playing band.
+        if (kind === 'linkLost' && clock?.playing(t)) {
+            const { beatSec, beatsPerBar } = clock.snapshot(t);
+            if (beatSec > 0) t = clock.nextGrid(t, { maxWaitSec: beatSec * beatsPerBar });
         }
+        const P = pitchRules(clock, cue, t, offsetsMs);
+        const pitches = scorePitches(kind, cue, offsetsMs, P);
+        const sink = this._openSink(kind, cue, t, cancels);
+        this._playVoice(kind, cue, sink, P, pitches);
+        this._closeSink(sink);
+        this._duck(kind, lane, cue, t, offsetsMs, cancels);
+        if (isUrgentCueLane(lane)) {
+            this._leads.set(lane, { t, lastMs: offsetsMs.at(-1), trimDb: sink.trimDb });
+        }
+        publishCueScore({
+            ...identity,
+            startMs: monotonicTimeForAudioTime(this.engine, t),
+            offsetsMs,
+            pitches,
+            silent: false,
+        });
+
+        if (prepare) return () => { for (const cancel of cancels) cancel(); };
         if (cue.test) return true;
         return this._emitCue(this._withFamilyLine(cue));
     }
@@ -600,291 +509,52 @@ export class CueKit {
         return { ...cue, familyLine: line };
     }
 
-    // The grid (S4). With no music, or for signal cues, the cue keeps its
-    // time and today's offsets. While music plays a routine or
-    // outcome cue moves to the next grid point ≤ 250 ms away and its notes
-    // onto sixteenths; a body-anchored one moves only when a grid point lies
-    // within ±60 ms of its carrying note; scenery waits for the next bar.
-    _onGrid(kind, t, offsetsMs, { bodyAnchored = false, earliest = t } = {}) {
-        const stratum = STRATUM_BY_KIND[kind];
-        const clock = this.engine?.musicClock;
-        const kept = { t, offsetsMs };
-        if (!clock?.playing?.(t) || !['routine', 'outcome', 'scenery'].includes(stratum)) return kept;
-        const snap = clock.snapshot(t);
-        if (!(snap?.beatSec > 0)) return kept;
-        if (stratum === 'scenery') {
-            return { t: clock.nextGrid(t, { maxWaitSec: snap.beatSec * snap.beatsPerBar }), offsetsMs };
+    _playVoice(kind, cue, sink, P, pitches) {
+        if (kind === 'linkLost') {
+            this._strike(sink, P.at(0), pitches[0], material('oak'), { gain: G.oak * 0.8, lp: 1200 });
+            this._sweep(sink, P.at(0), LANTERN_OUT, G.lantern, { peakAt: 0.02 });
+            return;
         }
-        const unitMs = snap.beatSec * 1000 / 4;
-        const notes = quantizeOffsets(offsetsMs, unitMs);
-        if (bodyAnchored) {
-            const carry = Math.min(CUE_ACCENT_NOTE[kind] ?? 0, offsetsMs.length - 1);
-            const carryAt = t + offsetsMs[carry] / 1000;
-            const from = carryAt - BODY_SNAP_SEC;
-            const grid = clock.nextGrid(from, { maxWaitSec: ROUTINE_GRID_WAIT_SEC });
-            const start = grid - notes[carry] / 1000;
-            if (grid === from || Math.abs(grid - carryAt) > BODY_SNAP_SEC + GRID_EPS_SEC || start < earliest - GRID_EPS_SEC) return kept;
-            return { t: start, offsetsMs: notes };
-        }
-        return { t: clock.nextGrid(t, { maxWaitSec: ROUTINE_GRID_WAIT_SEC }), offsetsMs: notes };
-    }
-
-    // The pitch rules of one cue at audio time `t` (S1, 3.5). With no music
-    // every rule answers the phase key's tonic — today's pitches exactly.
-    _pitches(cue, t, offsetsMs) {
-        const clock = this.engine?.musicClock;
-        const idleKey = phaseKey(cue.phase);
-        const music = time => Boolean(clock?.playing?.(time));
-        const chord = time => (music(time) ? clock.chordAt(time) : tonicTriad(idleKey));
-        const key = time => (music(time) ? clock.keyAt(time) : idleKey);
-        const at = i => t + (offsetsMs[Math.min(i, offsetsMs.length - 1)] || 0) / 1000;
-        const guarded = (semi, time) => (music(time) ? guardSemi(semi, chord(time)) : semi);
-        return {
-            at,
-            // Routine: a chord role at the note's own chord.
-            role: (role, i) => noteHz(roleSemi(role, chord(at(i)))),
-            // Outcome and scenery: a fixed or key pitch, clash-guarded.
-            fixed: (semi, i) => noteHz(guarded(semi, at(i))),
-            degree: (degree, octave, i) => noteHz(guarded(degreeSemi(degree, key(at(i)), octave), at(i))),
-            // Signal: never moved. A colour voice under a carrier (the horn's
-            // fifth) drops out instead of clashing.
-            signal: semi => noteHz(semi),
-            colourClashes: (semi, time) => music(time) && guardSemi(semi, chord(time)) !== semi,
-        };
-    }
-
-    // One voice per cue kind, struck at the score's note offsets. With no
-    // sink it strikes nothing and only answers the pitches (the muted score).
-    // Returns each note's struck pitch (Hz, an array for a chord).
-    _voice(kind, t, offsetsMs, cue = {}, sink) {
-        const P = this._pitches(cue, t, offsetsMs);
-        const { at } = P;
-        const phase = cue.phase ?? 'day';
-        const pitches = new Array(offsetsMs.length).fill(null);
-        const note = (i, hz) => {
-            const prev = pitches[i];
-            pitches[i] = prev == null ? hz : [...(Array.isArray(prev) ? prev : [prev]), hz];
-            return hz;
-        };
-        const strike = (i, hz, recipe, opts, when = at(i)) => this._strike(sink, when, note(i, hz), recipe, opts);
-
-        switch (kind) {
-            case 'arrival': {
-                const chime = chimeForProvider(cue.provider, phase);
-                strike(0, P.role(ARRIVAL_ROLES[0], 0), chime, { gain: G.chime });
-                strike(1, P.role(ARRIVAL_ROLES[1], 1), chime, { gain: G.chime * 0.95, Dmul: 1.2 });
-                break;
-            }
-            case 'departure': {
-                const chime = chimeForProvider(cue.provider, phase);
-                strike(0, P.role('fifth', 0), chime, { gain: G.chime * 0.9, lp: 2200 });
-                strike(1, P.role('root', 1), chime, { gain: G.chime * 0.95, lp: 1800, Dmul: 1.3 });
-                break;
-            }
-            case 'recovery': {
-                const healed = material('healed', phase);
-                strike(0, P.role('third', 0), healed, { gain: G.healed });
-                strike(1, P.role('octave', 1), healed, { gain: G.healed * 0.8, Dmul: 1.2 });
-                break;
-            }
-            case 'council': {
-                const chime = chimeForProvider(cue.provider, phase);
-                const count = offsetsMs.length;
-                for (let i = 0; i < count; i++) {
-                    strike(i, P.role(COUNCIL_ROLES[i], i), chime, {
-                        gain: G.chime * (1 - i * 0.05),
-                        Dmul: i === count - 1 ? 1.8 : 1.3,
-                    });
-                }
-                break;
-            }
-            case 'aurora': {
-                const glass = material('glass', phase);
-                const last = AURORA_FIGURE.notes.length - 1;
-                AURORA_FIGURE.notes.forEach(({ degree, octave }, i) => {
-                    strike(i, P.degree(degree, octave, i), glass, { gain: G.glass, Dmul: i === last ? 1.2 : 1 });
-                });
-                break;
-            }
-            case 'hourBell':
-                this._hourBell(cue, P, strike, offsetsMs);
-                break;
-            case 'summons':
-                this._shipBell(sink, P, strike, note, cue.level);
-                break;
-            case 'distress':
-                this._crackedBell(sink, P, strike, 1);
-                break;
-            case 'limit':
-                this._escapement(sink, P, note, 1);
-                break;
-            case 'reminder': {
-                const voice = reminderVoice(cue);
-                if (voice.kind === 'summons') this._shipBell(sink, P, strike, note, voice.level);
-                else if (voice.kind === 'distress') this._crackedBell(sink, P, strike, voice.level);
-                else this._escapement(sink, P, note, voice.level);
-                break;
-            }
-            // Rung on the call's trim and voice level, as loud as an L2 pair.
-            case 'answered':
-                strike(0, P.signal(ANSWERED_SEMI), material('handbell'), { gain: G.handbell * 1.1, Dmul: 0.3 });
-                break;
-            case 'turnDone':
-                strike(0, P.fixed(OUTCOME_SEMIS.E4, 0), material('oak'), { gain: G.oak });
-                break;
-            case 'subagentReturn':
-                this._stone(sink, at(0), G.stone);
-                this._stone(sink, at(1), G.stone * 0.45);
-                break;
-            case 'toolFailed':
-            case 'pushFailed': {
-                const iron = material('iron');
-                strike(0, P.fixed(OUTCOME_SEMIS.E4, 0), iron, { gain: G.iron });
-                strike(1, P.fixed(OUTCOME_SEMIS.A3, 1), iron, { gain: G.iron * 1.1, Dmul: 1.3 });
-                break;
-            }
-            // A commit is the small gold: one soft-mallet bar left to ring;
-            // a push strikes two hard ones.
-            case 'commit':
-                strike(0, P.fixed(OUTCOME_SEMIS.A5, 0), material('glock'), { gain: G.glock * 0.9, Dmul: 1.7, lp: 2000, soft: true });
-                break;
-            // EF-5 — a mend is the commit's bar reached by one resolving step
-            // on the same soft mallet: a lighter strike a whole tone above the
-            // bar, then the bar left to ring. Over the band the bar takes its
-            // clash guard and the step stands just above it (a minor third
-            // where the chord would clash with the whole tone), so the pair
-            // never folds into one repeated pitch, the ship's bell's figure.
-            case 'mended': {
-                const glock = material('glock');
-                const barHz = P.fixed(OUTCOME_SEMIS.A5, 1);
-                const bar = Math.round(12 * Math.log2(barHz / noteHz(0)));
-                const lead = MEND_LEADS.find(up => !P.colourClashes(bar + up, at(0))) ?? MEND_LEADS[0];
-                strike(0, P.fixed(bar + lead, 0), glock, { gain: G.glock * 0.6, Dmul: 0.9, lp: 2000, soft: true });
-                strike(1, barHz, glock, { gain: G.glock * 0.9, Dmul: 1.7, lp: 2000, soft: true });
-                break;
-            }
-            case 'push': {
-                const glock = material('glock');
-                strike(0, P.fixed(OUTCOME_SEMIS.A5, 0), glock, { gain: G.glock });
-                strike(1, P.fixed(OUTCOME_SEMIS.E6, 1), glock, { gain: G.glock * 0.9, Dmul: 1.3 });
-                break;
-            }
-            case 'release': {
-                // The civic bell (day recipe always) on the crown's cream
-                // frame, then a gold peal of open fifths closing on a chord.
-                const tower = material('tower', 'day');
-                const glock = material('glock');
-                strike(0, P.fixed(OUTCOME_SEMIS.A3, 0), tower, { gain: G.tower * 0.8, Dmul: 0.9 });
-                strike(1, P.fixed(OUTCOME_SEMIS.A5, 1), glock, { gain: G.glock });
-                strike(2, P.fixed(OUTCOME_SEMIS.E6, 2), glock, { gain: G.glock });
-                strike(3, P.fixed(OUTCOME_SEMIS.A6, 3), glock, { gain: G.glock });
-                strike(4, P.fixed(OUTCOME_SEMIS.E4, 4), tower, { gain: G.tower * 0.7, Dmul: 0.9 });
-                strike(4, P.fixed(OUTCOME_SEMIS.A6, 4), glock, { gain: G.glock * 0.8, Dmul: 1.5 });
-                strike(4, P.fixed(OUTCOME_SEMIS.E6, 4), glock, { gain: G.glock * 0.7, Dmul: 1.5 });
-                break;
-            }
-            case 'dispatch':
-                this._sweep(sink, at(0), WHOOSH, G.whoosh, { peakAt: WHOOSH.peakAt });
-                break;
-            case 'linkLost':
-                // The lantern goes out: a muted wooden knock and a falling breath.
-                strike(0, P.fixed(OUTCOME_SEMIS.A3, 0), material('oak'), { gain: G.oak * 0.8, lp: 1200 });
-                this._sweep(sink, at(0), LANTERN_OUT, G.lantern, { peakAt: 0.02 });
-                break;
-            case 'linkRestored': {
-                const glass = material('glass', phase);
-                RELIT_FIGURE.forEach(([degree, octave], i) => {
-                    strike(i, P.degree(degree, octave, i), glass, { gain: G.glass * 1.2, Dmul: i ? 0.6 : 0.4 });
-                });
-                break;
-            }
-            case 'digest':
-                this._digest(P, strike, cue.notes, offsetsMs.length);
-                break;
-        }
-        return pitches;
+        const voice = signalVoice(kind, cue);
+        if (voice.kind === 'summons') this._shipBell(sink, P, voice.level, pitches[1]);
+        else if (voice.kind === 'distress') this._crackedBell(sink, P, voice.level, pitches);
+        else this._escapement(sink, P, voice.level);
     }
 
     // Needs-you: the ship's bell — a quick double strike on E5 (second ×0.85),
     // the pair repeated every 650 ms, every strike ringing on; L2 one pair
     // ×0.6, L1 two pairs, L3 three, L4 three with the watchtower horn under.
-    _shipBell(sink, P, strike, note, level) {
-        const L = ladderLevel(level);
+    _shipBell(sink, P, L, hz) {
         const pairs = shipBellPairs(L);
         const handbell = material('handbell');
         const gain = G.handbell * 0.85 * (L === 2 ? 0.6 : 1);
-        const hz = P.signal(SHIP_BELL_SEMI);
         for (let k = 0; k < pairs; k++) {
-            strike(2 * k, hz, handbell, { gain, Dmul: 1, whole: true });
-            strike(2 * k + 1, hz, handbell, { gain: gain * 0.85, Dmul: k === pairs - 1 ? LAST_RING_DMUL : 1, whole: true });
+            this._strike(sink, P.at(2 * k), hz, handbell, { gain, Dmul: 1, whole: true });
+            this._strike(sink, P.at(2 * k + 1), hz, handbell, { gain: gain * 0.85, Dmul: k === pairs - 1 ? LAST_RING_DMUL : 1, whole: true });
         }
-        if (L >= 4) {
-            for (const hz of this._horn(sink, P, P.at(0))) note(0, hz);
-        }
+        if (L >= 4) this._horn(sink, P.at(0), hornVoices(P));
     }
 
     // Error: the cracked bell — a flam onto E4, then the heavy fall to A3.
     // An errors reminder: L2 once at ×0.6, L3 twice, 1.2 s apart.
-    _crackedBell(sink, P, strike, level) {
-        const L = ladderLevel(level);
+    _crackedBell(sink, P, L, [high, low]) {
         const cracked = material('cracked');
         const scale = L === 2 ? 0.6 : 1;
         const figures = L >= 3 ? 2 : 1;
-        const [high, low] = ERROR_SEMIS.map(semi => P.signal(semi));
         for (let k = 0; k < figures; k++) {
             const first = 2 * k;
             this._strike(sink, P.at(first) - ERROR_GRACE_SEC, high, cracked, { gain: G.cracked * 0.3 * scale, Dmul: 0.4 });
-            strike(first, high, cracked, { gain: G.cracked * 0.9 * scale });
-            strike(first + 1, low, cracked, { gain: G.cracked * 1.1 * scale, Dmul: 1.1 });
+            this._strike(sink, P.at(first), high, cracked, { gain: G.cracked * 0.9 * scale });
+            this._strike(sink, P.at(first + 1), low, cracked, { gain: G.cracked * 1.1 * scale, Dmul: 1.1 });
         }
     }
 
     // Rate limit: three escapement ticks slowing down (a quota reminder: −3 dB).
-    _escapement(sink, P, note, level) {
-        const scale = ladderLevel(level) === 2 ? 0.708 : 1;
+    _escapement(sink, P, level) {
+        const scale = level === 2 ? 0.708 : 1;
         ESCAPEMENT.levels.forEach((g, i) => {
-            note(i, P.signal(ESCAPEMENT.bodySemi));
             this._tick(sink, P.at(i), G.tick * g * scale);
         });
-    }
-
-    // The hour (D7, D9): the cell's answer on the tower bell; with *Count the
-    // hours*, the great A2 bell stands for six, single A3 strikes count the
-    // rest, each ≥ 1 s apart. Soft (21:00) and night: the phrase alone, ×0.6.
-    _hourBell(cue, P, strike, offsetsMs) {
-        const phase = cue.phase ?? 'day';
-        const tower = material('tower', phase);
-        const soft = cue.soft || phase === 'night' ? 0.6 : 1;
-        const phrase = HOUR_FIGURE.notes;
-        phrase.forEach(({ degree, octave }, i) => {
-            const last = i === phrase.length - 1;
-            strike(i, P.degree(degree, octave, i), tower, {
-                gain: G.tower * soft * (last ? 1.1 : 0.9),
-                Dmul: last ? 1.2 : 0.8,
-            });
-        });
-        if (!hourCounts(cue)) return;
-        let i = phrase.length;
-        if (hourCount(cue.hour) >= 6) {
-            strike(i, P.fixed(GREAT_BELL_SEMI, i), tower, { gain: G.tower * 0.825, Dmul: 1.0 });
-            i++;
-        }
-        for (; i < offsetsMs.length; i++) {
-            strike(i, P.fixed(HOUR_STRIKE_SEMI, i), tower, { gain: G.tower * 0.75, Dmul: 0.7 });
-        }
-    }
-
-    // The return digest (SIG-15): one note per colour in the order given,
-    // ≤ 5; a colour's second note moves (never a quick same-pitch pair).
-    _digest(P, strike, colours = [], count) {
-        const seen = new Map();
-        for (let i = 0; i < count; i++) {
-            const voice = DIGEST_VOICES[colours[i]] ?? DIGEST_VOICES.stone;
-            const n = seen.get(voice) ?? 0;
-            seen.set(voice, n + 1);
-            const semi = voice.semis[Math.min(n, voice.semis.length - 1)];
-            strike(i, P.fixed(semi, i), material(voice.material), { gain: voice.gain, Dmul: voice.Dmul ?? 1 });
-        }
     }
 
     // The awakening (7.4): the latch at once, two small bells after it,
@@ -899,7 +569,7 @@ export class CueKit {
         const sources = [];
         for (const [hz, g] of AWAKEN_LATCH) this._mode(t, voice, hz, g, AWAKEN_LATCH_T60_SEC, sources, nodes);
         this._track(sink, t, voice, sources, nodes);
-        const chime = chimeForProvider(null, phase);
+        const chime = awakenBell(phase);
         for (const bell of AWAKEN_BELLS) {
             // A soft mallet: no noise transient, so nothing here waits on the noise pool.
             this._strike(sink, t + bell.atSec, noteHz(bell.semi), chime, { gain: G.chime * bell.gain, Dmul: 0.8, soft: true });
@@ -929,15 +599,16 @@ export class CueKit {
             : earliest;
         const t = Math.max(earliest, planned);
         const sink = this._openSink(kind, cue, t, [], fresh ? { trimDb: lead.trimDb } : {});
-        const P = this._pitches(cue, t, [0]);
         let hz = null;
         if (kind === 'summons') {
-            hz = this._strike(sink, t, P.signal(SHIP_BELL_SEMI), material('handbell'), { gain: G.handbell * 0.85 * FLOCK_GAIN, Dmul: 0.5, whole: true });
+            hz = noteHz(SHIP_BELL_SEMI);
+            this._strike(sink, t, hz, material('handbell'), { gain: G.handbell * 0.85 * FLOCK_GAIN, Dmul: 0.5, whole: true });
         } else if (kind === 'distress') {
             const semi = ERROR_SEMIS[(index - 1) % ERROR_SEMIS.length];
-            hz = this._strike(sink, t, P.signal(semi), material('cracked'), { gain: G.cracked * 0.9 * FLOCK_GAIN, Dmul: 0.5 });
+            hz = noteHz(semi);
+            this._strike(sink, t, hz, material('cracked'), { gain: G.cracked * 0.9 * FLOCK_GAIN, Dmul: 0.5 });
         } else {
-            hz = P.signal(ESCAPEMENT.bodySemi);
+            hz = noteHz(ESCAPEMENT.bodySemi);
             this._tick(sink, t, G.tick * FLOCK_GAIN);
         }
         this._closeSink(sink);
@@ -961,7 +632,7 @@ export class CueKit {
     _openSink(kind, cue, t, cancels, { trimDb = this._levelDb(kind, cue) } = {}) {
         const placement = cuePlacement(kind, cue);
         const out = this.engine.context.createGain();
-        const voiceDb = (VOICE_LEVEL_DB[voiceKind(kind, cue)] ?? 0) + presetVoiceDb(kind, cue);
+        const voiceDb = VOICE_LEVEL_DB[voiceKind(kind, cue)] ?? 0;
         out.gain.value = CUE_STAGE_GAIN * dbToGain(trimDb + voiceDb) * placement.gain;
         const voice = this.engine.connectVoice(out, {
             bus: 'cue',
@@ -1030,11 +701,9 @@ export class CueKit {
     // sine (two for a doublet) with a linear attack and its own T60, the
     // noise transient and thud on the attack. `gain` is the prime's peak; a
     // `soft` mallet leaves out the transient and rounds the attack.
-    // Returns `hz`; with no sink (the muted score) it strikes nothing.
     // Under soften every bell opens over ≥ 25 ms but the needs-you call's
     // (`whole`).
     _strike(sink, t, hz, recipe, { gain, Dmul = 1, lp = recipe.lp, soft = false, whole = false } = {}) {
-        if (!sink) return hz;
         const ctx = this.engine.context;
         const plan = strikePlan(recipe, hz, { Dmul, sampleRate: ctx.sampleRate });
         if (soft) {
@@ -1067,7 +736,6 @@ export class CueKit {
         if (plan.thud) bursts.push({ hz: plan.thud.lp, q: 0.7, dur: plan.thud.dur, gain: plan.thud.gain, type: 'lowpass' });
         this._noiseBursts(t, voice, bursts, sources, nodes);
         this._track(sink, t, voice, sources, nodes);
-        return hz;
     }
 
     // Filtered noise bursts at `t`, all from one pool grain read for the
@@ -1120,7 +788,6 @@ export class CueKit {
 
     // Escapement tick: a steel click and a 25 ms wooden A5 body. No bell partials.
     _tick(sink, t, gain) {
-        if (!sink) return;
         const { voice, nodes } = this._voiceGain(sink, gain);
         const sources = [];
         this._noiseBursts(t, voice, [{ ...ESCAPEMENT.click, type: 'bandpass' }], sources, nodes);
@@ -1128,23 +795,10 @@ export class CueKit {
         this._track(sink, t, voice, sources, nodes);
     }
 
-    // Stone: a pebble dropped on stone — a click and two short stone modes.
-    _stone(sink, t, gain) {
-        if (!sink) return;
-        const { voice, nodes } = this._voiceGain(sink, gain);
-        const sources = [];
-        this._noiseBursts(t, voice, [{ ...STONE.click, type: 'bandpass' }], sources, nodes);
-        for (const [hz, g] of STONE.modes) this._mode(t, voice, hz, g, STONE.t60, sources, nodes);
-        this._track(sink, t, voice, sources, nodes);
-    }
-
     // The watchtower horn (L4), only under a call: A2 + E3 saws, low-passed,
     // a 1.4 s swell from the first note. Its fifth drops out rather than
-    // clash with the band's chord. Returns the pitches it sounds.
-    _horn(sink, P, t) {
-        const voices = HORN.voices.filter(([semi]) => !P.colourClashes(semi, t));
-        const pitches = [...new Set(voices.map(([semi]) => P.signal(semi)))];
-        if (!sink) return pitches;
+    // clash with the band's chord.
+    _horn(sink, t, voices) {
         const ctx = this.engine.context;
         const { voice, nodes } = this._voiceGain(sink, G.horn, HORN.lp);
         const sources = [];
@@ -1164,14 +818,12 @@ export class CueKit {
             nodes.push(osc, env);
         }
         this._track(sink, t, voice, sources, nodes);
-        return pitches;
     }
 
     // Filtered noise swept from `fromHz` to `toHz` over `sec`, rising to its
     // peak at `peakAt` and falling linearly to silence at the sweep's end:
-    // the dispatch whoosh, the lantern going out.
+    // the lantern going out.
     _sweep(sink, t, { fromHz, toHz, q, sec }, gain, { peakAt }) {
-        if (!sink) return;
         const end = t + Math.max(sec, peakAt + 0.06);
         const src = this._noiseGrain(t, end + 0.02);
         if (!src) return;
@@ -1196,7 +848,7 @@ export class CueKit {
     // ladder takes its trim once, at entry, and holds it (`heldTrimDb`).
     _levelDb(kind, cue) {
         if (kind === 'reminder' && Number.isFinite(cue.heldTrimDb)) return cue.heldTrimDb;
-        const lane = levelLane(kind, cue);
+        const lane = LEVEL_LANE[voiceKind(kind, cue)];
         const voice = VOICE_REGISTRY[`cue.${voiceKind(kind, cue)}`];
         const urgent = isUrgentLevelLane(lane);
         const bedLufs = this.engine.bedLoudness();
@@ -1219,7 +871,7 @@ export class CueKit {
     // the bed never dips for a cue that did not play.
     _duck(kind, lane, cue, t, offsetsMs, cancels) {
         const table = duckDepthsFor(kind, lane, cue);
-        if (!ducksAnything(table)) return;
+        if (!table) return;
         const light = table !== DUCK_DEPTHS.urgent;
         const depths = this.engine.softened && !isNeedsYouCall(kind, cue) ? softenedDepths(table) : table;
         const from = t + (offsetsMs[0] || 0) / 1000;

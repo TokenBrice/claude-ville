@@ -137,20 +137,20 @@ export function attackOf(pair, sr, onset, { spanSec = 0.3, winMs = 5, hopMs = 1 
     return { riseMs: (top - start) * hopMs, peakDb: peak };
 }
 
-// 7.7 soften: the arrival's bell attack, the needs-you call's M max, and
+// 7.7 soften: the first awakening bell's attack, the needs-you call's M max, and
 // every duck's depths paired with the cue that asked for it (the scheduled
 // cue nearest its request).
 export function softenRow(r) {
     const first = kind => r.meta.scheduled.find(s => s.kind === kind && !s.silent && s.notes?.length) ?? null;
-    const arrival = first('arrival');
+    const awaken = r.meta.awakens?.[0];
     const call = first('summons');
     const ducks = r.meta.ducks.map((d) => {
         const cue = r.meta.scheduled.filter(s => !s.silent && Math.abs(s.t - d.at) < 0.1).sort((x, y) => Math.abs(x.t - d.at) - Math.abs(y.t - d.at))[0];
         return { kind: cue?.kind ?? null, at: d.at, depths: d.depths };
     });
     return {
-        // The first strike alone: the window ends before the next note.
-        bell: arrival ? attackOf(r.stems.cue, r.sr, arrival.notes[0], { spanSec: arrival.notes.length > 1 ? Math.min(0.3, arrival.notes[1] - arrival.notes[0] - 0.005) : 0.3 }) : null,
+        // First bell, 30 ms start lead plus 70 ms after the latch.
+        bell: awaken ? attackOf(r.stems.cue, r.sr, awaken.t + 0.1, { spanSec: 0.115 }) : null,
         callMMax: call ? mMax(r.stems.cue, r.sr, call.notes[0], call.notes[0] + 2.5) : null,
         ducks,
         output: r.meta.output ?? null,

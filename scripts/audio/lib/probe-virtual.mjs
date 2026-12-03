@@ -7,15 +7,13 @@ import { marginAt } from './timeline.mjs';
 import { renderEngineUnit, renderVirtual } from './virtual.mjs';
 import { LANE_CUE_KIND, LIMITER_UNIT, MARGIN_BEDS, SCENES, marginScene } from './scenes.mjs';
 import {
-    accentSync, avSync, duckedTime, energyMeanLufs, limiterGainReduction, maxGrIn, onsetNear, presetSwitch,
+    avSync, duckedTime, energyMeanLufs, limiterGainReduction, maxGrIn, onsetNear, presetSwitch,
 } from './checks.mjs';
 import { cueBandRise, presenceRise } from '../metrics/cuebands.mjs';
 import { levelMap } from '../metrics/levelmap.mjs';
 import { welch } from '../metrics/dsp.mjs';
 import { AUDIBILITY_WINDOWS, PROGRAM_TRIM_DB } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
-import { CUE_ACCENT_NOTE } from '../../../claudeville/src/presentation/shared/audio/CueScore.js';
 import { SIGNALS_FADE_SEC } from '../../../claudeville/src/presentation/shared/AmbientAudioController.js';
-import { BODY_SNAP_SEC } from '../../../claudeville/src/presentation/shared/audio/cues/CueKit.js';
 
 const MARGIN = { bedWindowSec: AUDIBILITY_WINDOWS.bedWindowSec, cueWindowSec: 2.5, silenceFloorLufs: -80 };
 const toDb = x => (x > 0 ? 20 * Math.log10(x) : -Infinity);
@@ -128,62 +126,22 @@ export function marginRows(r, bedName) {
     return laneMarginRows(r, MARGIN_BEDS[bedName].bed);
 }
 
-// The cue's own level over the bed (Minor outcomes, the Wave-4 ruling): the
-// cue stem's max momentary in [t, t + 2.5 s] over the energy mean of the
-// music stem (the one bed bus; same bus staging as the cue tap) in the 3 s
-// before — so a swell of the band under a quiet knock cannot lift it.
-// null without the music stem.
-const BED_STEMS = ['music'];
-function stemMarginRows(r) {
-    const beds = BED_STEMS.filter(k => r.stems[k]);
-    if (!r.stems.cue || !beds.length) return null;
-    const n = r.stems.cue.L.length;
-    const L = new Float32Array(n);
-    const R = new Float32Array(n);
-    for (const k of beds) {
-        const s = r.stems[k];
-        for (let i = 0; i < n; i++) { L[i] += s.L[i]; R[i] += s.R[i]; }
-    }
-    const bedCurve = loudness(L, R, r.sr).momentaryCurve;
-    const cueCurve = loudness(r.stems.cue.L, r.stems.cue.R, r.sr).momentaryCurve;
-    return (t) => {
-        const bed = marginAt(bedCurve, t, MARGIN).bed;
-        const cue = marginAt(cueCurve, t, MARGIN).cueMax;
-        return Number.isFinite(cue) ? cue - Math.max(bed, MARGIN.silenceFloorLufs) : null;
-    };
-}
-
-// A single oak knock is judged as its own level over the bed stems: the
-// Minor turn-done and the long turn's Medium knock (SND-1), whose program
-// margin is the band's own swell over the 2.5 s window (a +5 dB louder knock
-// moved its program margin 0.2 LU and its stem margin 5 LU).
-function knockLane(lane, voice) {
-    return lane === 'outcomeMinor' || (lane === 'outcomeMedium' && voice === 'turnDone');
-}
-
-// The same for any render whose lane actions carry `lane` markers and whose
-// stems include both limiter taps; `bed` is the S2 bed context. Every row
-// carries `programMargin` (cue + bed over the bed, on the program) and,
-// with bed stems, `stemMargin`; `margin` is the program margin, except for
-// the knocks (Minor outcomes, the Wave-4 ruling; the long turn), judged on
-// `stemMargin`.
-export function laneMarginRows(r, bed) {
+// Margin rows for the three audible attention lanes.
+function laneMarginRows(r, bed) {
     const { L, R } = r.program;
     const lou = loudness(L, R, r.sr);
-    const stemMargin = stemMarginRows(r);
     const gr = limiterGainReduction(r.stems.limiterIn.L, r.stems.limiterIn.R, r.stems.limiterOut.L, r.stems.limiterOut.R, r.sr);
     const rows = [];
     for (const m of r.meta.markers.filter(x => x.lane && LANE_CUE_KIND[x.lane])) {
-        const voice = m.laneVoice ?? LANE_CUE_KIND[m.lane];
+        const voice = LANE_CUE_KIND[m.lane];
         const hit = onsetFor(m, r.meta.scheduled, [voice]);
         if (!hit) { rows.push({ lane: m.lane, voice, bed, label: m.label, at: m.t, margin: null }); continue; }
         const t = hit.onset;
         const mg = marginAt(lou.momentaryCurve, t, MARGIN);
         const bands = cueBandRise(L, R, r.sr, t);
-        const sm = stemMargin ? stemMargin(t) : null;
         rows.push({
             lane: m.lane, voice, bed, label: m.label, at: t,
-            margin: knockLane(m.lane, voice) && sm != null ? sm : mg.margin, programMargin: mg.margin, stemMargin: sm,
+            margin: mg.margin,
             bedLufs: mg.bed, cueMaxLufs: mg.cueMax,
             bandsOver6dB: bands.bandsOver6dB, bestRiseDb: bands.bestRiseDb,
             presenceRiseDb: presenceRise(L, R, r.sr, t),
@@ -208,11 +166,8 @@ export function duckRows(r) {
     return { fractions: duckedTime(inside, start, end), windows: inside.length, cancelled: inside.filter(d => d.cancelledAt != null).length };
 }
 
-// HAR-12 on the virtual clock: every published note of every sounding score
-// against the first onset heard on the cue stem near it; accents declared
-// before their cue against the heard carrying note, which S4's grid may have
-// moved onto the band's grid (lib/checks.mjs accentSync).
-export function avSyncRows(r, { syncMs }) {
+// HAR-12: each sounding score's published notes against the cue stem.
+export function avSyncRows(r) {
     const cue = r.stems.cue;
     const mono = new Float32Array(cue.L.length);
     for (let i = 0; i < mono.length; i++) mono[i] = 0.5 * (cue.L[i] + cue.R[i]);
@@ -225,12 +180,7 @@ export function avSyncRows(r, { syncMs }) {
             notes.push({ kind: s.kind, published: t, heard: onsetNear(mono, r.sr, t) });
         });
     }
-    const accents = r.meta.accents.map((a) => {
-        const s = r.meta.scheduled.find(x => !x.silent && x.kind === a.kind && x.agentId === a.agentId && x.t >= a.t - 0.002);
-        const note = s?.notes[CUE_ACCENT_NOTE[a.kind] ?? 0];
-        return { kind: a.kind, published: a.accentT, carrying: note ?? null, heard: note != null ? onsetNear(mono, r.sr, note) : null };
-    });
-    return { notes: avSync(notes), accents: accentSync(accents, r.meta.music?.frames, { snapSec: BODY_SNAP_SEC, syncMs }) };
+    return avSync(notes);
 }
 
 export function limiterUnitRows(u) {
@@ -260,9 +210,8 @@ export async function renderLimiterUnit(browser, baseUrl, { seed, noWorklets }) 
 
 export function sceneSpec(name) {
     if (SCENES[name]) return SCENES[name];
-    // margin:<bed>:<lane>[:<voice>][#<placement>] (lib/scenes.mjs marginKeys)
-    const m = /^margin:(\w+):(\w+)(?::(\w+))?(?:#(\d+))?$/.exec(name);
-    if (m) return marginScene(m[1], m[2], m[3] ?? null, m[4] != null ? Number(m[4]) : null);
+    const m = /^margin:(\w+):(\w+)$/.exec(name);
+    if (m) return marginScene(m[1], m[2]);
     throw new Error(`unknown scene ${name}`);
 }
 

@@ -19,8 +19,6 @@ export const TRANSPORT_HORIZON_SEC = 1.5;
 export const WORK_HORIZON_SEC = 0.35;
 // Ticks kept for the p95 statistics: one minute at 4 Hz.
 const STATS_WINDOW = 240;
-// A renewal gap below this is treated as this (no runaway loops).
-const MIN_RENEWAL_GAP_SEC = 0.005;
 
 function percentile95(ring, count) {
     if (!count) return 0;
@@ -211,32 +209,4 @@ export class Transport {
             this._lateDropped += dropped;
         }
     }
-}
-
-// A renewal process on the audio clock: events at t₀, t₀ + gap(), … (a
-// bird phrase, a cricket chirrup, a rain droplet). Each window emits the
-// events inside it; an event already behind `from` (the window opened late)
-// is dropped and counted, never moved to now. `first(now)` draws the wait
-// before the first event after a (re)arm; `gap(t)` the wait after an event at
-// audio time `t`; `emit(t)` places the sound.
-export function renewalProcess({ name, horizon, first, gap, emit }) {
-    let next = null;
-    const wait = (fn, t) => Math.max(MIN_RENEWAL_GAP_SEC, Number(fn(t)) || 0);
-    return {
-        name,
-        horizon,
-        rearm(now) {
-            if (next === null || next < now) next = now + wait(first, now);
-        },
-        schedule(from, to) {
-            if (next === null) next = from + wait(first, from);
-            let dropped = 0;
-            while (next < to) {
-                if (next >= from) emit(next);
-                else dropped++;
-                next += wait(gap, next);
-            }
-            return dropped;
-        },
-    };
 }

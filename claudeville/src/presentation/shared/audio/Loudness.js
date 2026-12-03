@@ -35,13 +35,8 @@ export function volumeStepGain(step) {
     return stepGain(step, VOLUME_STEP_DB);
 }
 
-// Note-timed duck depths per cue class (S3), dB on the music bus; 0 = no
-// duck. `village` covers routine, outcome and scenery cues with no music
-// under them (nothing to duck), `townBand` the same classes over the Town
-// band. The engine floors every window at DUCK_FLOOR_DB (−9,
-// DuckScheduler.js).
+// Note-timed duck depths in dB on the music bus.
 export const DUCK_DEPTHS = Object.freeze({
-    village: Object.freeze({ music: 0 }),
     townBand: Object.freeze({ music: -2 }),
     urgent: Object.freeze({ music: -9 }),
 });
@@ -52,28 +47,9 @@ export const DUCKED_TIME_BUDGET = 0.05;
 // name their reference in the key: `overA` is LU over Anchor A's LUFS-I,
 // `overBed` is LU over the scene's bed.
 export const LOUDNESS_TARGETS = Object.freeze({
-    // Calm clear day, world stratum only (sea, wind, birds; no work, music or cues).
-    anchorA: Object.freeze({ lufsI: -38, toleranceLu: 1 }),
-    // Village, 10-minute busy session.
-    villageSession: Object.freeze({ overA: 4, toleranceLu: 2, lraMaxLu: 8 }),
-    // Village music (an occasion or a fragment), short-term over the bed.
-    villageMusic: Object.freeze({ stMaxOverBed: 3, fragmentStMaxOverBed: 1 }),
     // Town band. The band stem's ST max excludes cues: a needs-you over the
     // band is meant to lift the program ST max past it.
     townBand: Object.freeze({ lufsI: -31, toleranceLu: 1, bandStemStMax: -28 }),
-    // Night, clear, with its occasion: no louder than the Village session,
-    // and the 2-5 kHz band at least 4 dB under noon. Its world stratum alone
-    // is quieter than the day's (Decisions: night is darker and quieter).
-    night: Object.freeze({ maxOverVillageSession: 0, maxOverA: 0, presenceUnderNoonDb: 4, presenceBandHz: Object.freeze([2000, 5000]) }),
-    // The day arc (4.5, AMB-12): every non-precipitating waking world scene
-    // (clear, partly cloudy, overcast, fog; any hour and season) within
-    // A ± 2, at least `withinShare` of the map's cells; rain, storm and
-    // resting cells answer to their own rows.
-    dayArc: Object.freeze({ overA: 0, toleranceLu: 2, withinShare: 0.9 }),
-    rain: Object.freeze({ maxOverA: 5 }),
-    storm: Object.freeze({ maxOverA: 6, stMax: -27 }),
-    // Resting (the pilot light).
-    resting: Object.freeze({ overA: -10, toleranceLu: 3, lufsSFloor: -55 }),
     // At full slider.
     ceiling: Object.freeze({ truePeakDbtp: -1, urgentGrMaxDb: 3 }),
 });
@@ -88,7 +64,7 @@ export const LIMITER_CEILING_DBFS = -1.5;
 
 // Audibility lane windows: LU of the cue over the `bedWindowSec` of bed
 // before it. Per bed context a lane has `min` and/or `max`; `ceiling` caps
-// every context. A cue that lands into resting is exempt from its ceiling
+// every context. A cue received over silence is exempt from its ceiling
 // (the trim never pulls it below 0 dB) and is gated only by the limiter GR.
 export const AUDIBILITY_WINDOWS = Object.freeze({
     bedWindowSec: 3,
@@ -96,50 +72,42 @@ export const AUDIBILITY_WINDOWS = Object.freeze({
         needsYou: Object.freeze({
             village: Object.freeze({ min: 10 }),
             music: Object.freeze({ min: 8 }),
-            weather: Object.freeze({ min: 6 }),
             ceiling: 12,
         }),
         error: Object.freeze({
             village: Object.freeze({ min: 8 }),
             music: Object.freeze({ min: 6 }),
-            weather: Object.freeze({ min: 6 }),
             ceiling: 12,
         }),
         limit: Object.freeze({
             village: Object.freeze({ min: 6 }),
             music: Object.freeze({ min: 4 }),
-            weather: Object.freeze({ min: 4 }),
             ceiling: 10,
         }),
         routine: Object.freeze({
             village: Object.freeze({ min: 3, max: 6 }),
             music: Object.freeze({ min: 3, max: 6 }),
-            weather: Object.freeze({ min: 3, max: 6 }),
         }),
         // Also at least 3 LU under the routine cue it accompanies.
         outcomeMinor: Object.freeze({
             village: Object.freeze({ min: 0, max: 3 }),
             // Town band only (Village music is off the bed during cues): a knock may sit 1 LU under the band.
             music: Object.freeze({ min: -1, max: 3 }),
-            weather: Object.freeze({ min: 0, max: 3 }),
             underRoutineLu: 3,
         }),
         outcomeMedium: Object.freeze({
             village: Object.freeze({ min: 3, max: 6 }),
             music: Object.freeze({ min: 3, max: 6 }),
-            weather: Object.freeze({ min: 3, max: 6 }),
         }),
         // Release; one active globally.
         outcomeMajor: Object.freeze({
             village: Object.freeze({ min: 4, max: 8 }),
             music: Object.freeze({ min: 4, max: 8 }),
-            weather: Object.freeze({ min: 4, max: 8 }),
         }),
         // Hour chime, aurora, link cues, the return digest.
         scenery: Object.freeze({
             village: Object.freeze({ min: 0, max: 5 }),
             music: Object.freeze({ min: 0, max: 5 }),
-            weather: Object.freeze({ min: 0, max: 5 }),
         }),
     }),
     // Urgent cues (needs-you, error) also need spectral room, not just LU.
@@ -159,51 +127,14 @@ export const AUDIBILITY_WINDOWS = Object.freeze({
 //                 pre-trim, in the bedLoudness() domain: at the bus stage,
 //                 before PROGRAM_TRIM, fade and volume
 //   plr           peak-to-loudness ratio (dB): sample peak dBFS minus nominalLufsM; null until measured
-// Entries arrive with the voices that own them (Waves 1, 3, 5, 6).
-// Wave 3 cue voices: the struck palette (cues/Materials.js) with each
-// voice's level (CueKit VOICE_LEVEL_DB), rendered one at a time on an
-// offline context at trim 0 and read at the cue bus input (the 0.72 stage
-// included, Island Air's return excluded), day, Claude's clay alloy for the
-// routine chimes (the other alloys read −0.7…+1.2 LU of it; routine and release rows shifted by their Wave-4 voice-level cuts, −3 / −4 dB). `summons` is
-// the L1 ship's bell (L2 −45.1, L3/L4 −39.2); a reminder is levelled on its
-// family's entry voice and the Signals `answered` on the call; `hourBell` is
-// the phrase (the soft 21:00 chime −48.0); `digest` four notes
-// (red, amber, gold, stone).
-// Closure (reel v3): the hour bell, the push and the aurora are shifted
-// with their voice-level cuts (−8 / −4 / −2 dB), so an unclamped trim can
-// place them on a 3–6-worker Village; council and departure are corrected
-// to what they read in context against the routine aim (council +1.6,
-// departure +0.5 LU: on the margins beds they read +1.1…+1.6 / +0.6…+0.8
-// LU over it in Village and over the band alike), council also shifted with
-// its −2 dB voice-level cut. The distress and limit PLRs are their
-// in-context peaks (+0.4 / +0.9 dB): capped over the busy Town band their
-// calls took that much more limiter reduction than the ship's bell at the
-// same predicted peak (CueLevel's urgent cap).
+// Cue nominals are measured at the cue bus input, with the 0.72 stage and
+// without Island Air. Summons uses the L1 ship's bell; reminders keep their
+// family's trim. Distress and limit use their in-context PLRs for the cap.
 export const VOICE_REGISTRY = Object.freeze({
     'cue.summons': Object.freeze({ nominalLufsM: -39.8, plr: 7.7 }),
     'cue.distress': Object.freeze({ nominalLufsM: -40.2, plr: 9.8 }),
     'cue.limit': Object.freeze({ nominalLufsM: -44.0, plr: 10.1 }),
-    'cue.answered': Object.freeze({ nominalLufsM: -46.4, plr: 14.0 }),
-    'cue.arrival': Object.freeze({ nominalLufsM: -42.7, plr: 7.7 }),
-    'cue.departure': Object.freeze({ nominalLufsM: -42.8, plr: 8.0 }),
-    'cue.recovery': Object.freeze({ nominalLufsM: -41.8, plr: 9.7 }),
-    'cue.council': Object.freeze({ nominalLufsM: -41.0, plr: 6.7 }),
-    'cue.turnDone': Object.freeze({ nominalLufsM: -44.6, plr: 17.5 }),
-    'cue.subagentReturn': Object.freeze({ nominalLufsM: -45.0, plr: 20.6 }),
-    'cue.toolFailed': Object.freeze({ nominalLufsM: -38.7, plr: 11.5 }),
-    'cue.pushFailed': Object.freeze({ nominalLufsM: -38.7, plr: 11.5 }),
-    'cue.commit': Object.freeze({ nominalLufsM: -45.0, plr: 4.8 }),
-    // EF-5: the commit's bar after one lighter step; offline `cue-mended`
-    // against `cue-commit` reads +0.3 LU M max and +1.6 dB sample peak.
-    'cue.mended': Object.freeze({ nominalLufsM: -44.7, plr: 6.1 }),
-    'cue.push': Object.freeze({ nominalLufsM: -43.3, plr: 8.0 }),
-    'cue.release': Object.freeze({ nominalLufsM: -40.0, plr: 8.5 }),
-    'cue.dispatch': Object.freeze({ nominalLufsM: -45.0, plr: 10.1 }),
-    'cue.hourBell': Object.freeze({ nominalLufsM: -43.6, plr: 10.7 }),
-    'cue.aurora': Object.freeze({ nominalLufsM: -44.8, plr: 6.8 }),
     'cue.linkLost': Object.freeze({ nominalLufsM: -40.1, plr: 15.1 }),
-    'cue.linkRestored': Object.freeze({ nominalLufsM: -38.1, plr: 6.1 }),
-    'cue.digest': Object.freeze({ nominalLufsM: -36.0, plr: 12.0 }),
     // Wave 7: the awakening (a two-mode latch + two soft-mallet bells, trim
     // 0), 14.2 LU under the L1 needs-you call in one offline render (M-max
     // −27.9 vs −13.7 at volume step 10; PLR 8.8).

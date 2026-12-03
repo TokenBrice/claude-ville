@@ -1,7 +1,3 @@
-// EF-5 — a mend rings. A verified `mended` outcome (the same failing command
-// passing again, D2) is one aggregated outcome fact. The Town band sounds it
-// as the commit's soft-mallet bar reached by one resolving step, on the
-// commit's lane and tier; Signals captions it without a sound.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -43,35 +39,8 @@ test('a mend speaks on the commit\'s lane and tier', () => {
     assert.equal(outcomeTier('mended'), outcomeTier('commit'));
 });
 
-// A sounding engine on a frozen audio clock with the real MusicClock.
-function soundingEngine(now = 100.01) {
-    const param = (value = 1) => ({
-        value,
-        setValueAtTime() {},
-        linearRampToValueAtTime() {},
-        exponentialRampToValueAtTime() {},
-        setTargetAtTime() {},
-        cancelScheduledValues() {},
-    });
-    const node = (extra = {}) => ({ connect: next => next, disconnect() {}, ...extra });
-    const engine = {
-        clock: now,
-        started: true,
-        musicClock: new MusicClock(),
-        now: () => engine.clock,
-        connectVoice: () => ({ output: node(), dispose() {} }),
-        bedLoudness: () => null,
-        releaseVoice() {},
-        duck: () => ({ cancel() {} }),
-        context: {
-            sampleRate: 48000,
-            get currentTime() { return engine.clock; },
-            createGain: () => node({ gain: param() }),
-            createBiquadFilter: () => node({ type: 'lowpass', frequency: param(350), Q: param(1), gain: param(0) }),
-            createOscillator: () => node({ frequency: param(440), type: 'sine', start() {}, stop() {} }),
-        },
-    };
-    return engine;
+function soundingEngine() {
+    return { started: true, musicClock: new MusicClock(), context: {} };
 }
 
 async function mendNotes(engine, payload = {}) {
@@ -86,16 +55,17 @@ async function mendNotes(engine, payload = {}) {
         off();
     }
     assert.equal(scores.length, 1);
+    assert.equal(scores[0].silent, true);
     return scores[0].notes;
 }
 
 const band = (chord, mode = 'major') => ({
     source: 'townBand',
     key: { tonicPc: 9, mode },
-    originTime: 90,
+    originTime: 0,
     beatSec: 0.5,
     beatsPerBar: 4,
-    chords: [{ time: 90, ...chord }],
+    chords: [{ time: 0, ...chord }],
     until: 200,
 });
 
@@ -107,7 +77,7 @@ test('with no music a mend steps from B5 down onto the commit\'s A5 bar', async 
     }
 });
 
-test('over the band the step lands on the guarded bar and never folds into one pitch', async () => {
+test('the silent mend score keeps its chord-guarded step when the score clock has a chord', async () => {
     const chords = [
         { rootPc: 9, pcs: [9, 1, 4] }, // A
         { rootPc: 2, pcs: [2, 5, 9], mode: 'minor' }, // Dm, the night's iv: B against F

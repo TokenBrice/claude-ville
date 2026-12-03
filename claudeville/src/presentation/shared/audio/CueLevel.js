@@ -144,7 +144,7 @@ export function urgentTrimCapDb(nominalLufsM, plr) {
  * @param {number|null} args.bedLufs  pre-duck bed loudness, null when unknown
  * @param {number[]} [args.recentUrgentTrims]  foreground urgent trims of the
  *   last URGENT_TRIM_MEMORY_MS, used only when the bed is unknown
- * @param {'village'|'music'|'weather'} [args.bed]  which window the bed is
+ * @param {'village'|'music'} [args.bed]  which window the bed is
  * @param {number|null} [args.plr]  the voice's peak-to-loudness ratio (dB),
  *   for the urgent limiter cap; no cap without it
  */

@@ -28,8 +28,8 @@ import {
     EVENSONG_GAIN_DB,
     composeEvensong,
     normalizeEvensongKey,
-    validateEvensongGrammar,
 } from '../../claudeville/src/presentation/shared/audio/bgm/Evensong.js';
+import { validateEvensongGrammar } from './lib/evensong-grammar.mjs';
 import { RANGES } from '../../claudeville/src/presentation/shared/audio/bgm/ScoreKit.js';
 import { LOUDNESS_TARGETS } from '../../claudeville/src/presentation/shared/audio/Loudness.js';
 import { noteHz } from '../../claudeville/src/presentation/shared/audio/MusicalScale.js';

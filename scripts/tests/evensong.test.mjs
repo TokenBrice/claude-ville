@@ -16,11 +16,10 @@ import {
     EVENSONG_MAX_NOTES_PER_BAR,
     EVENSONG_VOICES,
     composeEvensong,
-    composeEvensongMotto,
     openErrorsAt,
     pentatonicScaleInRange,
-    validateEvensongGrammar,
 } from '../../claudeville/src/presentation/shared/audio/bgm/Evensong.js';
+import { validateEvensongGrammar } from '../audio/lib/evensong-grammar.mjs';
 import {
     RANGES,
     cadenceKit,
@@ -75,7 +74,6 @@ describe('Evensong pure score composer', () => {
             { ts: makeDayTs(18, 0), kind: 'departed', repoSlot: 0, agentId: 'a1' },
         ];
         assert.equal(composeEvensong(nonVerified, { tonic: 'A', mode: 'minor' }), null);
-        assert.equal(composeEvensongMotto(nonVerified, { tonic: 'A', mode: 'minor' }), null);
     });
 
     it('is 100% deterministic with zero Math.random or wall-clock dependence', () => {
@@ -97,10 +95,6 @@ describe('Evensong pure score composer', () => {
             assert.ok(first);
             assert.deepEqual(first, second);
             assert.equal(JSON.stringify(first), JSON.stringify(second));
-
-            const m1 = composeEvensongMotto(events, { tonic: 'D', mode: 'major' });
-            const m2 = composeEvensongMotto(events, { tonic: 'D', mode: 'major' });
-            assert.deepEqual(m1, m2);
         } finally {
             Math.random = origRandom;
             Date.now = origNow;
@@ -392,54 +386,6 @@ describe('Evensong pure score composer', () => {
         assert.equal(nightPhaseScore.key.mode, 'minor');
         assert.deepEqual(validateEvensongGrammar(dayPhaseScore), { ok: true, errors: [] });
         assert.deepEqual(validateEvensongGrammar(nightPhaseScore), { ok: true, errors: [] });
-    });
-
-    it('composes the 4-note fallback motto (first, busiest, last, cadence)', () => {
-        const events = [
-            { minuteOfDay: 540, kind: 'commit', repoSlot: 1 }, // first = 1
-            { minuteOfDay: 600, kind: 'commit', repoSlot: 4 }, // busiest = 4 (3x)
-            { minuteOfDay: 660, kind: 'commit', repoSlot: 4 },
-            { minuteOfDay: 720, kind: 'commit', repoSlot: 4 },
-            { minuteOfDay: 900, kind: 'commit', repoSlot: 7 }, // last = 7
-        ];
-        const key = { tonic: 'A', mode: 'major' };
-        const motto = composeEvensongMotto(events, key);
-        assert.ok(motto);
-        assert.equal(motto.bars, 2);
-        assert.equal(motto.bpm, EVENSONG_BPM);
-        assert.deepEqual(motto.voices, EVENSONG_VOICES);
-        assert.equal(motto.gainDb, EVENSONG_GAIN_DB);
-        assert.equal(motto.percussion, null);
-        assert.deepEqual(motto.mottoSlots, { first: 1, busiest: 4, last: 7 });
-        assert.equal(totalBeats(motto.melody), 8);
-        assert.equal(totalBeats(motto.bass), 8);
-
-        const lead = timeline(motto.melody);
-        assert.equal(lead.length, 4);
-        assert.equal(pcOfSemi(lead[3].pitch), musicKey(key).tonicPc, 'mended motto closes on tonic 1');
-        assert.deepEqual(quickPairs(lead, 60 / motto.bpm), []);
-
-        // Open error motto closes on degree 2 suspension.
-        const openMotto = composeEvensongMotto([
-            ...events,
-            { minuteOfDay: 1100, kind: 'errored', repoSlot: 4 },
-        ], key);
-        assert.equal(openMotto.close.kind, 'suspension');
-        const openLead = timeline(openMotto.melody);
-        assert.equal(openLead.length, 4);
-        assert.equal(pcOfSemi(openLead[3].pitch), mod12(musicKey(key).tonicPc + 2));
-
-        // Single-repo motto still avoids repeated pitches and stays in range.
-        const singleMotto = composeEvensongMotto([{ minuteOfDay: 600, kind: 'commit', repoSlot: 0 }], key);
-        const sLead = timeline(singleMotto.melody);
-        assert.equal(sLead.length, 4);
-        for (let i = 1; i < sLead.length; i++) {
-            assert.notEqual(sLead[i].pitch, sLead[i - 1].pitch);
-        }
-        const scale = pentatonicScaleInRange(key);
-        for (let i = 1; i < sLead.length; i++) {
-            assert.ok(Math.abs(scale.indexOf(sLead[i].pitch) - scale.indexOf(sLead[i - 1].pitch)) <= EVENSONG_MAX_LEAP_STEPS);
-        }
     });
 
     it('validateEvensongGrammar rejects broken invariants', () => {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
     avSync, duckedTime, frameCostDelta, judgeAirT60, judgeBank, judgeLane, judgeQuietMix, judgeSceneTargets,
     judgeTransport, laneWindow, limiterGainReduction, maxGrIn, onsetNear, quietStemRow, resumeBurst,
-    stageOutcome, presetSwitch,
+    presetSwitch,
 } from '../audio/lib/checks.mjs';
 
 const SR = 48000;
@@ -51,12 +51,12 @@ test('a lane is judged on the median placement, and an urgent lane also on the b
     assert.equal(judgeLane('needsYou', 'village', [{ ...ok, margin: 9 }]).pass, false);
     const gr = judgeLane('needsYou', 'village', [{ ...ok, margin: 11 }, { ...ok, margin: 11, grDb: 3.5 }, { ...ok, margin: 11 }]);
     assert.equal(gr.pass, false);
-    assert.match(gr.failures.map(f => f.what).join(), /GR/);
+    assert.match(gr.failures.join(), /GR/);
     const band = judgeLane('needsYou', 'music', [{ ...ok, margin: 9, presenceRiseDb: 4 }]);
     assert.equal(band.pass, false);
     // Routine ignores the band rule and the GR limit but not its ceiling.
     const loud = judgeLane('routine', 'village', [{ margin: 7, bandsOver6dB: 0, grDb: 9 }]);
-    assert.deepEqual(loud.failures.map(f => f.what), ['margin > 6']);
+    assert.deepEqual(loud.failures, ['margin > 6']);
     assert.equal(judgeLane('scenery', 'village', [{ margin: null }]).pass, false);
 });
 
@@ -69,33 +69,16 @@ test('over the Signals silence a lane keeps its floor and GR limit but not its c
     assert.equal(judgeLane('needsYou', 'village', [{ ...call, margin: 9 }], { ceilingExempt: true }).pass, false);
 });
 
-test('a criterion owned by a later wave defers at an earlier stage and gates once the stage reaches it', () => {
-    assert.equal(stageOutcome([]), 'PASS');
-    assert.equal(stageOutcome([{ what: 'band', gatedFrom: 3 }], 1), 'DEFER');
-    assert.equal(stageOutcome([{ what: 'band', gatedFrom: 3 }], 3), 'FAIL');
-    // A failure gated now outweighs any deferred one.
-    assert.equal(stageOutcome([{ what: 'band', gatedFrom: 3 }, { what: 'GR', gatedFrom: 0 }], 1), 'FAIL');
-    // The error and limit band rule and ceilings gate from Wave 3 on.
+test('a lane gates every failed criterion together', () => {
     const limit = judgeLane('limit', 'music', [{ margin: 10.6, presenceRiseDb: -3, grDb: 0.5 }]);
-    assert.equal(limit.outcome, 'FAIL');
-    assert.deepEqual(limit.failures.map(f => f.what), ['margin > 10', 'presence rise < 6 dB']);
-    // A `margin:<bed>:<lane>` row defers every criterion of that lane on
-    // that bed until its wave, and only on that bed.
-    const gated = { 'margin:bandBusy:error': 8 };
-    const busyError = [{ margin: 5.7, presenceRiseDb: 7, grDb: 3.4 }];
-    const busy = judgeLane('error', 'music', busyError, { probeBed: 'bandBusy', stage: 7, gated });
-    assert.equal(busy.outcome, 'DEFER');
-    assert.deepEqual(busy.failures.map(f => f.gatedFrom), [8, 8]);
-    assert.equal(judgeLane('error', 'music', busyError, { probeBed: 'bandBusy', stage: 8, gated }).outcome, 'FAIL');
-    assert.equal(judgeLane('error', 'music', busyError, { probeBed: 'music', stage: 7, gated }).outcome, 'FAIL');
+    assert.equal(limit.pass, false);
+    assert.deepEqual(limit.failures, ['margin > 10', 'presence rise < 6 dB']);
 });
 
-test('the Town band scene holds S2 LUFS-I and its band stem short-term ceiling, or defers while gated later', () => {
-    assert.equal(judgeSceneTargets({ townBand: { lufsI: -31.4, bandStemStMax: -29 } })[0].outcome, 'PASS');
-    assert.equal(judgeSceneTargets({ townBand: { lufsI: -29.8, bandStemStMax: -29 } })[0].outcome, 'FAIL');
-    assert.equal(judgeSceneTargets({ townBand: { lufsI: -31, bandStemStMax: -27.5 } })[0].outcome, 'FAIL');
-    const late = judgeSceneTargets({ townBand: { lufsI: -29.8 } }, undefined, { stage: 7, gated: { 'scene:townBand': 8 } });
-    assert.equal(late[0].outcome, 'DEFER');
+test('the Town band scene holds S2 LUFS-I and its band stem short-term ceiling', () => {
+    assert.equal(judgeSceneTargets({ townBand: { lufsI: -31.4, bandStemStMax: -29 } })[0].pass, true);
+    assert.equal(judgeSceneTargets({ townBand: { lufsI: -29.8, bandStemStMax: -29 } })[0].pass, false);
+    assert.equal(judgeSceneTargets({ townBand: { lufsI: -31, bandStemStMax: -27.5 } })[0].pass, false);
     assert.deepEqual(judgeSceneTargets({}), []);
 });
 

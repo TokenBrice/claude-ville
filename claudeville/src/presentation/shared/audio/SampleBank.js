@@ -18,7 +18,6 @@
 
 import { MEMORY_BUDGET } from './Loudness.js';
 
-export const SLICE_BUDGET_MS = 5;
 const IDLE_TIMEOUT_MS = 2000;
 const BYTES_PER_SAMPLE = 4;
 

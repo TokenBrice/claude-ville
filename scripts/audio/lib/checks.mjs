@@ -35,31 +35,11 @@ export function energyMeanLufs(values) {
     return n && e > 0 ? -0.691 + 10 * Math.log10(e / n) : null;
 }
 
-// ---------------------------------------------------------- plan stage ----
-// The wave the probe gates today. A criterion whose owner lands later in the
-// plan is measured and printed as DEFER (never a failure) until PLAN_STAGE
-// reaches its wave; bump PLAN_STAGE at each wave's exit. Keys not listed are
-// gated now.
-export const PLAN_STAGE = 7;
-export const GATED_FROM = Object.freeze({});
-
-export function gatedFrom(key, table = GATED_FROM) {
-    return table[key] ?? 0;
-}
-
-// failures: [{ what, gatedFrom }] → 'PASS' | 'FAIL' | 'DEFER'. A result
-// fails when any failure is gated at or before `stage`; it defers when every
-// failure is gated later.
-export function stageOutcome(failures, stage = PLAN_STAGE) {
-    if (!failures.length) return 'PASS';
-    return failures.some(f => f.gatedFrom <= stage) ? 'FAIL' : 'DEFER';
-}
-
 // ------------------------------------------------------- scene targets ----
 // S2 targets on the named scenes (Loudness.js only).
 
 // scenes: { townBand: { lufsI, bandStemStMax? } }. Missing scenes skip.
-export function judgeSceneTargets(scenes, targets = LOUDNESS_TARGETS, { stage = PLAN_STAGE, gated = GATED_FROM } = {}) {
+export function judgeSceneTargets(scenes, targets = LOUDNESS_TARGETS) {
     const rows = [];
     const f = v => (Number.isFinite(v) ? v.toFixed(1) : '—');
     if (scenes.townBand) {
@@ -71,11 +51,7 @@ export function judgeSceneTargets(scenes, targets = LOUDNESS_TARGETS, { stage = 
             detail: `LUFS-I ${f(s.lufsI)}, band stem ST max ${f(s.bandStemStMax)}; want ${t.lufsI} ± ${t.toleranceLu}, band ST max ≤ ${t.bandStemStMax}`,
         });
     }
-    // Each row: pass (the criterion itself), gatedFrom, and outcome at `stage`.
-    return rows.map((row) => {
-        const from = gatedFrom(`scene:${row.scene}`, gated);
-        return { ...row, gatedFrom: from, outcome: stageOutcome(row.pass ? [] : [{ what: row.scene, gatedFrom: from }], stage) };
-    });
+    return rows;
 }
 
 // --------------------------------------------------------- lane windows ----
@@ -105,23 +81,16 @@ export const BUSY_BAND_ERROR_BAND_RULE = Object.freeze({
 
 // placements: [{ margin, bandsOver6dB, presenceRiseDb, grDb }] for one lane
 // over one bed. Median of placements against the window; the band rule and
-// the GR limit apply to urgent lanes only. `probeBed` names the probe's bed
-// (MARGIN_BEDS key): a `margin:<probeBed>:<lane>` GATED_FROM row defers every
-// criterion of that lane on that bed. `ceilingExempt`: the bed is quieter
-// than any S2 row (the Signals preset's silence), where S2 exempts a cue
-// from its ceiling and gates it by the limiter GR alone.
-export function judgeLane(lane, bed, placements, { grMaxDb = LOUDNESS_TARGETS.ceiling.urgentGrMaxDb, bandRule = AUDIBILITY_WINDOWS.urgentBandRule, stage = PLAN_STAGE, probeBed = null, gated = GATED_FROM, ceilingExempt = false } = {}) {
+// GR limit apply to urgent lanes. Over silence the ceiling is exempt.
+export function judgeLane(lane, bed, placements, { grMaxDb = LOUDNESS_TARGETS.ceiling.urgentGrMaxDb, bandRule = AUDIBILITY_WINDOWS.urgentBandRule, ceilingExempt = false } = {}) {
     const win = laneWindow(lane, bed);
     if (ceilingExempt) win.max = null;
     const margin = median(placements.map(p => p.margin));
-    // Every failure carries the wave that gates it (GATED_FROM).
     const failures = [];
-    const row = probeBed ? gatedFrom(`margin:${probeBed}:${lane}`, gated) : 0;
-    const fail = (what, key) => failures.push({ what, gatedFrom: Math.max(row, gatedFrom(key ? `${key}:${lane}` : '', gated)) });
-    if (margin == null) fail('no admitted cue');
+    if (margin == null) failures.push('no admitted cue');
     else {
-        if (win.min != null && margin < win.min) fail(`margin < ${win.min}`);
-        if (win.max != null && margin > win.max) fail(`margin > ${win.max}`, 'ceiling');
+        if (win.min != null && margin < win.min) failures.push(`margin < ${win.min}`);
+        if (win.max != null && margin > win.max) failures.push(`margin > ${win.max}`);
     }
     const urgent = URGENT_LANES.includes(lane);
     let band = null;
@@ -129,16 +98,15 @@ export function judgeLane(lane, bed, placements, { grMaxDb = LOUDNESS_TARGETS.ce
     if (urgent) {
         if (bed === 'music') {
             band = median(placements.map(p => p.presenceRiseDb));
-            if (!(band >= bandRule.overMusic.minRiseDb)) fail(`presence rise < ${bandRule.overMusic.minRiseDb} dB`, 'band');
+            if (!(band >= bandRule.overMusic.minRiseDb)) failures.push(`presence rise < ${bandRule.overMusic.minRiseDb} dB`);
         } else {
             band = median(placements.map(p => p.bandsOver6dB));
-            if (!(band >= bandRule.overBed.thirdOctaveBands)) fail(`< ${bandRule.overBed.thirdOctaveBands} bands rising ${bandRule.overBed.minRiseDb} dB`, 'band');
+            if (!(band >= bandRule.overBed.thirdOctaveBands)) failures.push(`< ${bandRule.overBed.thirdOctaveBands} bands rising ${bandRule.overBed.minRiseDb} dB`);
         }
         gr = Math.max(...placements.map(p => p.grDb ?? 0));
-        if (gr > grMaxDb) fail(`GR > ${grMaxDb} dB`);
+        if (gr > grMaxDb) failures.push(`GR > ${grMaxDb} dB`);
     }
-    const outcome = stageOutcome(failures, stage);
-    return { lane, bed, window: win, margin, band, gr, n: placements.filter(p => Number.isFinite(p.margin)).length, pass: outcome !== 'FAIL', outcome, failures };
+    return { lane, bed, window: win, margin, band, gr, n: placements.filter(p => Number.isFinite(p.margin)).length, pass: failures.length === 0, failures };
 }
 
 // ------------------------------------------------------ limiter GR -------
@@ -338,29 +306,6 @@ export function avSync(pairs) {
     };
 }
 
-// HAR-12 accents over the Town band. A body-anchored cue's carrying note
-// sounds at its declared accent (C-CUE-5), unless S4's grid moved it onto a
-// band grid point within ±`snapSec` of that accent; either way the note is
-// heard where it was published. `frames` are the MusicClock frames the band
-// published ({ originTime, beatSec, until }); every grid division is a
-// multiple of a sixteenth (beatSec / 4).
-// accents: [{ kind, published (the accent), carrying (the published note), heard }]
-// → rows { offsetMs, heardMs, how: 'kept'|'moved'|'off grid'|'unheard', pass }
-export function accentSync(accents, frames, { snapSec, syncMs, tolSec = 0.001 } = {}) {
-    const onGrid = t => (frames || []).some((f) => {
-        if (!(f?.beatSec > 0) || t < f.originTime - tolSec || t > f.until + tolSec) return false;
-        const units = (t - f.originTime) / (f.beatSec / 4);
-        return Math.abs(units - Math.round(units)) * (f.beatSec / 4) <= tolSec;
-    });
-    return accents.map((a) => {
-        if (a.carrying == null || a.heard == null) return { kind: a.kind, offsetMs: null, heardMs: null, how: 'unheard', pass: false };
-        const offset = a.carrying - a.published;
-        const heardMs = (a.heard - a.carrying) * 1000;
-        const how = Math.abs(offset) <= tolSec ? 'kept' : (Math.abs(offset) <= snapSec + tolSec && onGrid(a.carrying) ? 'moved' : 'off grid');
-        return { kind: a.kind, offsetMs: offset * 1000, heardMs, how, pass: how !== 'off grid' && Math.abs(heardMs) <= syncMs };
-    });
-}
-
 // ------------------------------------------------------------ baselines ----
 // Numbers compared against the committed baseline, and how far each may
 // drift before the probe fails (HAR-2: LUFS-I within ±1.5 LU).
@@ -456,8 +401,6 @@ export const ISLAND_AIR = Object.freeze({
     t60Day: Object.freeze({ min: 0.95, max: 1.25 }),
     t60Night: Object.freeze({ min: 1.35, max: 1.75 }),
     hfRatioMax: 0.8,
-    drNearMinDb: 8,
-    drFarMaxDb: 1,
     urgentWetMaxDb: -14,
     programMaxLu: 1,
 });
@@ -513,32 +456,11 @@ export function frameCostDelta(onMs, offMs) {
 // ========================================================== Wave 3 =========
 
 // ------------------------------------------------------ discrimination ----
-// S1 / 3.2 / 3.4: every signal voice differs from every other cue voice in
-// ≥ 2 of contour, rhythm and timbre (metrics/discrim.mjs `differs`); the
-// three urgent families pairwise ≥ 2. 3.4 asks every outcome to differ from
-// needs-you in all 3, written for the door chime's falling opening: the
-// ship's bell (the binding needs-you decision) opens flat, which S1's
-// opening-interval rule scores the same as any single strike, so a
-// one-strike outcome can reach 2/3 at most. Outcomes are gated at the S1
-// rule and their 3/3 count reported. `stratum` maps a feature's label to
-// signal | outcome | routine | scenery. `rows`: discrim.mjs
-// `discriminationMatrix` rows.
-export const DISCRIM_LIMITS = Object.freeze({ minDims: 2, outcomeVsNeedsYouDims: 2 });
-
-export function judgeDiscrimination(rows, { stratum, urgent, needsYou }, limits = DISCRIM_LIMITS) {
-    const signalRows = rows.filter(r => stratum[r.signal] === 'signal');
-    const failures = signalRows.filter(r => r.n < limits.minDims).map(r => `${r.signal} vs ${r.other} ${r.n}/3`);
-    const urgentRows = signalRows.filter(r => urgent.includes(r.signal) && urgent.includes(r.other));
-    const outcomeRows = signalRows.filter(r => r.signal === needsYou && stratum[r.other] === 'outcome');
-    const outcomeShort = outcomeRows.filter(r => r.n < limits.outcomeVsNeedsYouDims).map(r => `${r.other} ${r.n}/3 (${r.dims.join('+') || 'none'})`);
-    const outcomeNot3 = outcomeRows.filter(r => r.n < 3).map(r => `${r.other} ${r.n}/3 (${r.dims.join('+') || 'none'})`);
-    const count = n => signalRows.filter(r => r.n === n).length;
-    return {
-        rows: signalRows.length, three: count(3), two: count(2), below: failures.length, failures,
-        urgentMin: urgentRows.length ? Math.min(...urgentRows.map(r => r.n)) : null,
-        outcomeShort, outcomeNot3, outcomeFull: outcomeRows.filter(r => r.n === 3).length, outcomes: outcomeRows.length,
-        pass: signalRows.length > 0 && failures.length === 0 && urgentRows.length > 0 && outcomeShort.length === 0,
-    };
+// S1: a signal differs from other audible cue families in at least two of
+// contour, rhythm and timbre. The gallery skips pairs from the same family.
+export function judgeDiscrimination(rows) {
+    const failures = rows.filter(r => r.n < 2).map(r => `${r.signal} vs ${r.other} ${r.n}/3`);
+    return { failures, pass: rows.length > 0 && failures.length === 0 };
 }
 
 // S1: the needs-you ship's bell is the only quick same-pitch pair. A
@@ -1003,8 +925,7 @@ export function loopsPerPieceHour(renditions, { max = MUSIC_LIMITS.loopsPerPiece
 // the worklet load included); the program's short-term within 3 dB of steady
 // 4 s after the enable; its M max ≤ the needs-you call's − 12 LU; once per
 // page session. 7.7: Mono's fold compensation within 0.5 LU of Speakers;
-// Soften: struck-bell attacks ≥ 22 ms (a 25 ms ramp reads 24–25 ms, the
-// 12 ms default ≤ 13), non-needs-you ducks at 0.7 × their depth (± 0.05),
+// Soften: struck-bell attacks ≥ 22 ms (the first awakening bell uses the 25 ms ramp), non-needs-you ducks at 0.7 × their depth (± 0.05),
 // the needs-you call whole (M max within 0.2 LU).
 export const WAVE7_LIMITS = Object.freeze({
     signalsFloorDbfs: -80, callOverFloorDb: 20,

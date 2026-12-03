@@ -1,7 +1,7 @@
 // Voicing tables (MUSL-6): who plays each seat of the band, in which
 // register, at what level, in which chair of the square. The score
 // (`bgm/BgmSongbook.js`) is voicing-agnostic: the sequencer maps each score
-// voice to a seat (`SCORE_SEAT`) and plays it on the seat's instrument
+// voice to a seat and plays it on the seat's instrument
 // (`Instruments.js`). Pure; importable from Node.
 //
 // Two voices (D2): the Isle Band — the island's own acoustic players, the
@@ -51,18 +51,6 @@ export const WEATHERS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'fog'])
 export const SEASONS = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
 export const BANDS = Object.freeze(['rest', 'light', 'steady', 'full']);
 export const SEATS = Object.freeze(['lead', 'counter', 'bass', 'engine', 'percussion', 'descant', 'groove']);
-export const PERCUSSION_VOICES = Object.freeze(['brush', 'shaker', 'lowTom', 'rim']);
-
-// Score voice → seat.
-export const SCORE_SEAT = Object.freeze({
-    lead: 'lead', bell: 'lead', melody: 'lead',
-    counter: 'counter', pad: 'counter', chords: 'counter',
-    engine: 'engine', arp: 'engine',
-    bass: 'bass',
-    percussion: 'percussion', hat: 'percussion', perc: 'percussion',
-    descant: 'descant',
-});
-
 // MUSL-2: the melody is the loudest stem; every admitted layer ≥ FLOOR_LU.
 export const STEM_TARGETS = Object.freeze({
     lead: Object.freeze({ lu: 0, tol: 0 }),

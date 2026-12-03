@@ -178,13 +178,11 @@ export async function runOfflineCues(spec) {
     const cues = [...(spec.cues || [])].sort((a, b) => a.at - b.at);
     for (const cue of cues) {
         const at = Math.round(cue.at * sampleRate / 128) * 128 / sampleRate;
-        ctx.suspend(at).then(async () => {
+        ctx.suspend(at).then(() => {
             const payload = { phase: 'day', ...cue.payload };
             payload.lane = laneForCueKind(cue.kind);
             const offsets = cueNoteOffsetsMs(cue.kind, payload);
-            kit._playAccepted({ ...payload, kind: cue.kind }, {});
-            // Arrival/departure schedule on a 0 ms task; let it run.
-            await sleep(5);
+            kit._playAccepted({ ...payload, kind: cue.kind });
             markers.push({ label: cue.label || cue.kind, t: at, kind: 'event', offsetsMs: offsets, lane: payload.lane });
             ctx.resume();
         });

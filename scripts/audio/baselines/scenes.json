@@ -19,33 +19,9 @@
     "margin:music:limit": {
       "margin": 6.69
     },
-    "margin:music:routine": {
-      "margin": 4.95
-    },
-    "margin:music:scenery": {
-      "margin": 2.01
-    },
     "scene:townBand": {
       "lufsI": -31.66,
       "stMax": -26.95
-    },
-    "margin:music:outcomeMinor": {
-      "margin": -0.34
-    },
-    "margin:music:outcomeMedium": {
-      "margin": 4.17
-    },
-    "margin:music:outcomeMedium:longTurn": {
-      "margin": 4.4
-    },
-    "margin:music:outcomeMajor": {
-      "margin": 6.12
-    },
-    "margin:music:routine:council": {
-      "margin": 4.78
-    },
-    "margin:music:routine:departure": {
-      "margin": 4.66
     },
     "margin:bandBusy:needsYou": {
       "margin": 9.06
@@ -55,18 +31,6 @@
     },
     "margin:bandBusy:limit": {
       "margin": 6.39
-    },
-    "margin:music:scenery:hourBell": {
-      "margin": 2.47
-    },
-    "margin:bandBusyChip:needsYou": {
-      "margin": 8.58
-    },
-    "margin:bandBusyChip:error": {
-      "margin": 7.37
-    },
-    "margin:bandBusyChip:limit": {
-      "margin": 6.65
     },
     "margin:signals:needsYou": {
       "margin": 48.22

@@ -4,7 +4,7 @@
 // into PASS/FAIL lines through the pure judges in checks.mjs.
 import { renderAirUnit } from './virtual.mjs';
 import { energyRatioDb, resumeBurst } from './checks.mjs';
-import { AIR_ARRIVALS, AIR_UNIT, HIDDEN_AT, HIDDEN_SECONDS } from './scenes.mjs';
+import { AIR_UNIT, HIDDEN_AT, HIDDEN_SECONDS } from './scenes.mjs';
 import { rt60 } from '../metrics/amb-metrics.mjs';
 
 
@@ -61,20 +61,6 @@ export function airRows(u) {
         return { d: b.d, drDb: energyRatioDb(mono(dry), mono(wet)), placed: u.meta.placements.find(p => p.at === b.at) ?? null };
     });
     return { t60, dr, bank: u.meta.diagnostics?.bank ?? null, timers: u.meta.timers, errors: u.errors };
-}
-
-// Direct-to-reverberant through the cue path: each placed arrival's dry
-// (cue sum) over wet (air return, cue sends only) energy in the 4.4 s from
-// its first published note.
-export function arrivalDrRows(r) {
-    const arrivals = r.meta.scheduled.filter(s => !s.silent && s.kind === 'arrival');
-    return AIR_ARRIVALS.map((a) => {
-        const at = r.meta.warmup + a.at;
-        const s = arrivals.find(x => x.t >= at - 0.01 && x.t <= at + 1);
-        if (!s) return { d: a.d, drDb: null };
-        const t = s.notes[0];
-        return { d: a.d, t, drDb: energyRatioDb(mono(slice(r.stems.cue, r.sr, t, t + 4.4)), mono(slice(r.stems.airWet, r.sr, t, t + 4.4))) };
-    });
 }
 
 // Urgent cues: wet (air return, cue sends only) re dry (cue sum) over each
