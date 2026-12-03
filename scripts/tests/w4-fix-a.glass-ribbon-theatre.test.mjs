@@ -247,9 +247,13 @@ test('P1: every harbour signage guard stands down for Theatre beside its postcar
         '_drawReleaseConvoyCue',
         '_drawCommitPennant',
         '_drawHoverCargoLabel',
-        '_drawFinaleEffect',
         '_drawRepoAnchorage',
         'drawScreenSummary',
+        // Phase 1.5 — the queued summary cards, their `+N more` line and the
+        // cast-off beats' folded `N PUSHES` edge plate.
+        '_drawSummaryCard',
+        '_drawSummaryOverflow',
+        '_drawCastOffs',
     ]) {
         const body = methodBody('HarborTraffic.js', name);
         const postcardGuards = body.match(/postcardFrame\(\)/g) || [];
@@ -268,13 +272,17 @@ test('P1: HarborTraffic.setTheatreMode drops every plate, superscript, caption a
         const ctx = anyCtx();
         harbor._drawRepoShield(ctx, ship, 2);
         harbor._drawAmendSuperscript(ctx, ship, 2);
-        harbor._drawFinaleEffect(ctx, { status: 'success', progress: 0.5, x: 10, y: 10, shipCount: 3 });
         harbor._drawHoverCargoLabel(ctx, ship, 2);
+        const card = { id: 'push-batch:t', project: '/repo/claude-ville', branch: 'main', status: 'success', cargoCount: 3, shipIds: [], startedAt: 0 };
+        harbor._drawSummaryCard(ctx, { width: 1280, height: 720 }, null, card, 1000, {});
+        harbor._drawSummaryOverflow(ctx, { width: 1280, height: 720 }, 2, { left: 20, top: 20, right: 380, bottom: 110 }, {});
         return ctx;
     };
     const live = paint();
     assert.ok(textsOf(live).includes('CV'), 'the live harbour labels its shields');
     assert.ok(textsOf(live).length >= 3);
+    assert.ok(textsOf(live).includes('3 commits pushed'), 'the live harbour shows its summary card');
+    assert.ok(textsOf(live).includes('+2 more'), 'and its overflow line');
     const liveShieldFills = live.calls.filter(([method]) => method === 'fillRect').length;
 
     harbor.setTheatreMode(true);

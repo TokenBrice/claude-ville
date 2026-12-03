@@ -54,13 +54,13 @@ test('no hull moves more than 6 px between frames, moored or sailing', () => {
     }
 });
 
-test('hulls sail bow first: departing, arriving, boomerang and cancel', () => {
+test('hulls sail bow first: departing, arriving, exiting, boomerang and cancel', () => {
     const counts = {};
     for (const track of tracks.values()) {
         for (let i = 1; i < track.length; i++) {
             const a = track[i - 1];
             const b = track[i];
-            if (b.t - a.t > 40 || !['departing', 'arriving', 'rejecting', 'cancelling'].includes(b.status)) continue;
+            if (b.t - a.t > 40 || !['departing', 'arriving', 'exiting', 'rejecting', 'cancelling'].includes(b.status)) continue;
             const vx = b.x - a.x;
             if (Math.hypot(vx, b.y - a.y) < 0.15) continue;
             const c = counts[b.status] ||= { n: 0, stern: 0 };
@@ -68,7 +68,9 @@ test('hulls sail bow first: departing, arriving, boomerang and cancel', () => {
             if (vx * b.bowX < -0.3) c.stern++;
         }
     }
-    for (const status of ['departing', 'arriving', 'rejecting', 'cancelling']) {
+    // Phase 1.6 — an expired pull cutter sails out (`exiting`) on its own
+    // route, never parked at its mooring.
+    for (const status of ['departing', 'arriving', 'exiting', 'rejecting', 'cancelling']) {
         const c = counts[status];
         assert.ok(c?.n > 20, `no ${status} motion sampled`);
         assert.ok(c.stern / c.n < 0.05, `${status}: ${c.stern}/${c.n} stern-first`);
@@ -132,6 +134,13 @@ test('a pull sails in from the horizon to its fleet\'s slot', () => {
     assert.ok(track.some(s => s.status === 'docked'), 'never docked');
     const last = track[track.length - 1];
     assert.ok(['docked', 'exiting'].includes(last.status), `ends ${last.status}`);
+    // Phase 1.6 — it weighs anchor, then sails out along its exit route
+    // (its dissolve at the route's end: harbor-phase1-traffic).
+    const weighed = track.find(s => s.status === 'exiting');
+    const exiting = track.filter(s => s.status === 'exiting' && s.phase === 'exiting');
+    assert.ok(weighed && exiting.length > 0, 'never sailed out');
+    const off = Math.max(...exiting.map(s => Math.hypot(s.x - weighed.x, s.y - weighed.y)));
+    assert.ok(off > 60, `only ${off.toFixed(0)} px from its mooring`);
 });
 
 test('a new commit slides off the slipway instead of popping in', () => {

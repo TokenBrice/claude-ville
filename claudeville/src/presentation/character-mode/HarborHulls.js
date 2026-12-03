@@ -23,7 +23,7 @@
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { materialClassId } from './MaterialRegistry.js';
-import { wakeV } from './EffectStamps.js';
+import { WAKE_TAPER_FULL, wakeV } from './EffectStamps.js';
 
 export const HULL_ROLL_FRAMES = 5;
 export const HULL_ROLL_STEP_DEG = 1.5;
@@ -455,11 +455,15 @@ function dissolveMaskCanvas(strip, keep) {
     return canvas;
 }
 
+function dissolveMaskKey(strip, keep) {
+    return `${imageId(strip.image)}|${keep}|${strip.frameWidth | 0}|${strip.anchorX | 0}|${strip.anchorY | 0}`;
+}
+
 export function bayerDissolveStrip(strip, level) {
     if (!strip?.image) return strip || null;
     const keep = Math.max(0, Math.min(16, Math.round((Number(level) || 0) * 16)));
     if (keep >= 16) return strip;
-    const maskKey = `${imageId(strip.image)}|${keep}|${strip.frameWidth | 0}|${strip.anchorX | 0}|${strip.anchorY | 0}`;
+    const maskKey = dissolveMaskKey(strip, keep);
     let entry = _dissolveMasks.get(maskKey);
     if (entry && entry.source !== strip.image) entry = null;
     if (entry) touch(_dissolveMasks, maskKey, entry, DISSOLVE_MASK_CACHE_LIMIT);
@@ -482,6 +486,31 @@ export function bayerDissolveStrip(strip, level) {
     return revealed;
 }
 
+// Phase 1.3 — the dissolve levels a leaving hull will step through (12, 8
+// and 4 of 16 Bayer texels kept), in the order it reaches them.
+export const BAYER_DISSOLVE_PREBUILD_LEVELS = Object.freeze([12, 8, 4]);
+
+// Whether `strip`'s mask at `keep` (of 16) is already cached.
+export function bayerDissolveLevelReady(strip, keep) {
+    if (!strip?.image || keep >= 16) return true;
+    const entry = _dissolveMasks.get(dissolveMaskKey(strip, keep));
+    return Boolean(entry && entry.source === strip.image);
+}
+
+// Phase 1.3 — lazy pre-build: builds the first dissolve level of `strip` not
+// cached yet (at most one per call, so a convoy of hulls entering their last
+// tiles together never builds every mask on one frame). True when it built
+// one, false when all three are ready.
+export function prebuildBayerDissolveLevel(strip) {
+    if (!strip?.image) return false;
+    for (const keep of BAYER_DISSOLVE_PREBUILD_LEVELS) {
+        if (bayerDissolveLevelReady(strip, keep)) continue;
+        bayerDissolveStrip(strip, keep / 16);
+        return true;
+    }
+    return false;
+}
+
 export function bayerDissolveCacheSize() {
     return _dissolveMasks.size;
 }
@@ -497,8 +526,10 @@ export function hullTintCacheSize() {
 // texels, up), tide (whole texels, up: a moored hull's lunar-tide lift, −L;
 // W6.3), alpha (quantized), reveal (0..1, the share of Bayer texels up; the
 // strip is already a bayerDissolveStrip below 1), wake: null |
-// { dirX, dirY, length } }. A hull never sinks below its waterline: it comes
-// and goes level-keel on the 4-step Bayer order (Phase 0.3). Every value is already whole-texel; the records
+// { dirX, dirY, length, hold, taperStep (3 full, then 2 and 1 as the hull
+// dissolves; Phase 1.3) } }. A hull never sinks below its waterline: it comes
+// and goes level-keel on the 4-step Bayer order (Phase 0.3). Every value is
+// already whole-texel; the records
 // sit on the world texel grid. The tide lifts the hull, its reflection, its
 // waterline collar and its lamps alike (they ride the same water).
 export function hullRise(pose) {
@@ -760,14 +791,19 @@ function collarRecord(pose, g) {
 const _wakes = new Map();
 const WAKE_HEADINGS = 32;
 
-// One cached stamp canvas per (heading bucket, length, fresh span): the bow
-// sits at the canvas centre.
-function wakeStamp(dirX, dirY, length, hold = 0) {
+// One cached stamp canvas per (heading bucket, length, fresh span, taper
+// step): the bow sits at the canvas centre. Phase 1.3 — a leaving hull's
+// wake tapers in 3 steps (`taperStep` 3 → 2 → 1; 0 draws none: `wakeV`), its
+// step in the key so a tapered stamp never stands in for a full one (nor
+// shares its GPU texture).
+export function wakeStamp(dirX, dirY, length, hold = 0, taperStep = WAKE_TAPER_FULL) {
     const angle = Math.atan2(dirY * 2, dirX);
     const bucket = ((Math.round(angle / (Math.PI * 2) * WAKE_HEADINGS) % WAKE_HEADINGS) + WAKE_HEADINGS) % WAKE_HEADINGS;
     const len = Math.max(8, Math.round(length / 4) * 4);
     const fresh = Math.max(0, Math.round(hold / 4) * 4);
-    const key = `${bucket}|${len}|${fresh}`;
+    const step = Number.isFinite(Number(taperStep)) ? Math.max(0, Math.min(WAKE_TAPER_FULL, Math.round(Number(taperStep)))) : WAKE_TAPER_FULL;
+    if (step <= 0) return null;
+    const key = `${bucket}|${len}|${fresh}|t${step}`;
     const hit = _wakes.get(key);
     if (hit) return touch(_wakes, key, hit, WAKE_CACHE_LIMIT);
     const size = len * 2 + 4;
@@ -775,14 +811,14 @@ function wakeStamp(dirX, dirY, length, hold = 0) {
     const ctx = canvas?.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     const a = bucket / WAKE_HEADINGS * Math.PI * 2;
-    wakeV(ctx, size / 2, size / 2, Math.cos(a), Math.sin(a) / 2, { length: len, hold: fresh, color: WAKE_FOAM, crest: WAKE_CREST, thick: 2 });
-    const stamp = { canvas, half: size / 2, key: `harbor-wake:${key}` };
+    wakeV(ctx, size / 2, size / 2, Math.cos(a), Math.sin(a) / 2, { length: len, hold: fresh, color: WAKE_FOAM, crest: WAKE_CREST, thick: 2, taperStep: step });
+    const stamp = { canvas, half: size / 2, key: `harbor-wake:${key}`, taperStep: step };
     return touch(_wakes, key, stamp, WAKE_CACHE_LIMIT);
 }
 
 function wakeRecord(pose) {
     const { wake, strip } = pose;
-    const stamp = wakeStamp(wake.dirX, wake.dirY, wake.length, wake.hold);
+    const stamp = wakeStamp(wake.dirX, wake.dirY, wake.length, wake.hold, wake.taperStep);
     if (!stamp) return null;
     const bow = wakeBow(pose);
     const size = stamp.canvas.width;
@@ -922,7 +958,7 @@ export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrad
     ctx.save();
     ctx.globalAlpha = pose.alpha;
     if (pose.wake) {
-        const stamp = wakeStamp(pose.wake.dirX, pose.wake.dirY, pose.wake.length, pose.wake.hold);
+        const stamp = wakeStamp(pose.wake.dirX, pose.wake.dirY, pose.wake.length, pose.wake.hold, pose.wake.taperStep);
         if (stamp) {
             const bow = wakeBow(pose);
             ctx.drawImage(tinted(stamp.key, stamp.canvas), bow.x - stamp.half, bow.y - stamp.half);

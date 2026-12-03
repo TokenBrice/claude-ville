@@ -303,7 +303,9 @@ test('0.1: reducer and renderer share one clock; the batch ends with its last hu
     assert.equal([...harbor.state.ships.values()].filter(ship => ship.status === 'departing').length, 0);
     const kept = harbor.state.batches.get('push-batch:push');
     assert.equal(kept.shipCount, ships.length, 'the summary keeps the cargo count after the hulls retire');
-    assert.ok(harbor.latestScreenSummary(lastEnd + 2 * S));
+    // Phase 1.5 — the summary card shows from the cast-off, never moved
+    // or recounted as the hulls retire.
+    assert.equal(harbor.latestScreenSummary(kept.startedAt + 2 * S)?.id, 'push-batch:push');
     harbor.reconcile(agents, lastEnd + PUSH_SUMMARY_WINDOW_MS + 1);
     assert.equal(harbor.state.batches.has('push-batch:push'), false);
     harbor.dispose();

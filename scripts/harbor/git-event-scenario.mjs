@@ -13,6 +13,7 @@ const HARBOR_PATH = path.join(
 
 const {
     HarborTraffic,
+    departureTimeline,
     normalizeGitEvent,
     reduceHarborTrafficState,
     snapshotHarborTrafficState,
@@ -180,6 +181,27 @@ const endpointDrawable = harbor._shipDrawable(
 );
 assert.equal(endpointDrawable?.payload?.progress, 1);
 assert.equal(harbor._departureAlpha(endpointDrawable.payload), 0, 'ship should be fully faded when it reaches open water');
+
+// Phase 1.4 — a force push sails the same full open-sea corridor on the
+// shared departure clock (no short fixed run, no sink) and dissolves there.
+const forceShip = state.ships.get('commit-force');
+assert.equal(forceShip?.status, 'departing');
+const forceRoute = harbor._shipRouteTiles(forceShip);
+const forceEnd = forceRoute[forceRoute.length - 1];
+assert.ok(forceEnd.tileY < 0 || forceEnd.tileX > 39, 'a force push sails out to open sea');
+const forceTimeline = departureTimeline(forceShip);
+const forceLast = harbor._shipDrawable(forceShip, forceTimeline.visualEndAt - 1);
+assert.ok(forceLast?.payload?.horizonProgress > 0.9, 'a force-pushed hull dissolves at the end of its corridor');
+assert.ok(harbor._departureAlpha(forceLast.payload) < 1);
+assert.equal(harbor._shipDrawable(forceShip, forceTimeline.visualEndAt + 1), null);
+
+// Phase 1.5 — every landed push casts off with its beat and shows its card
+// at once (the release convoy too: a convoy is not a release tag).
+harbor.state = state;
+const forceBatch = state.batches.get('push-batch:push-force');
+const beats = harbor.castOffMoments(forceBatch.startedAt + 1).map(moment => moment.batch.id);
+assert.ok(beats.includes('push-batch:push-force'), 'the force push casts off with its beat');
+assert.ok(harbor.queuedScreenSummaries(forceBatch.startedAt + 1).some(batch => batch.id === 'push-batch:push-force'), 'its summary card shows at the cast-off');
 
 const fetchShip = ships.get('inbound:fetch-origin-main');
 assert.equal(fetchShip?.arrivingKind, 'fetch');

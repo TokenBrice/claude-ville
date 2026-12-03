@@ -89,10 +89,6 @@ export const MAX_HARBOR_EVENT_IDS_PER_SHIP = 64;
 export const MAX_HARBOR_LANDED_PUSH_REPOS = 512;
 export const HARBOR_OVERFLOW_OTHER_KEY = '\x00other-repositories';
 export const COMMIT_EQUIVALENCE_WINDOW_MS = 10 * 60 * 1000;
-// Legacy force-push constants (pre-Phase 1.4 renderers still read them): a
-// force push now sails its full open-sea corridor at FORCE_SPEED_SCALE.
-export const FORCE_DEPARTURE_MS = 12000;
-export const FORCE_SAIL_TILES_PER_S = 0.8;
 // Phase 1.4 — a force push (`--force`, `--force-with-lease`,
 // `--force-if-includes`) sails at this multiple of its base cruise, on the
 // whole voyage: it replaces the offshore boost, never compounds with it.
@@ -2099,8 +2095,6 @@ function beginInboundExit(state, id, ship, now, expiredAt, motionScale, layout) 
     Object.assign(ship, {
         status: 'exiting',
         exitFromTile: { tileX: from.tileX, tileY: from.tileY },
-        // A renderer that does not sail the exit yet holds the hull here.
-        departFromTile: { tileX: from.tileX, tileY: from.tileY },
         exitToId,
         exitStartedAt,
         exitDuration,
@@ -2586,7 +2580,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 })()
                 : (moored ? moored.inboundRoadsteadTile : null);
             if (moored) {
-                Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null, departFromTile: null });
+                Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
             }
             ship.prUrl = String(event.url || ship.prUrl || '');
             ship.branch = event.branch || ship.branch || '';

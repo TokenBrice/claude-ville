@@ -57,11 +57,10 @@ const SITES = {
     'DebugOverlay.js drawScreen': { debug: true, why: 'debug overlay' },
     'DebugOverlay.js _drawAmbientBlock': { debug: true, why: 'debug overlay' },
     'EffectStamps.js drawMomentEdgePlates': { screen: 'drawMomentEdgePlates(overlayCtx', why: 'docked moment plates' },
-    'HarborTraffic.js _fillReadableText': { helper: true, why: 'harbor text painter: callers below' },
+    'HarborTraffic.js _fillReadableText': { helper: true, why: 'harbor text painter: callers below (incl. the queued summary cards and their `+N more` line)' },
     'HarborTraffic.js _drawShipTierBadge': { flag: true, why: 'ship tier badge' },
     'HarborTraffic.js _drawRepoShield': { flag: true, why: 'repo shield label' },
     'HarborTraffic.js _drawCommitPennant': { flag: true, why: 'commit plate: repo, branch, SHA' },
-    'HarborTraffic.js _drawFinaleEffect': { flag: true, why: 'finale caption' },
     'IsometricRenderer.js _drawAtmosphereDebug': { screen: 'drawDebugOverlay(renderer, overlayCtx', why: 'atmosphere debug' },
     'Postcard.js composePostcard': { caption: true, why: 'the caption band, drawn after the guard' },
     'SharedFileKnot.js drawPlate': { tier: 'if (!postcard) drawSharedFileOverlapLabel(', why: 'shared-file plates: file names, counts' },
@@ -167,13 +166,19 @@ test('helper painters are reached only from locked callers', () => {
     });
     assert.ok(callers.size > 0);
     for (const caller of callers) {
-        if (caller === 'drawScreenSummary') {
+        if (caller === 'drawScreenSummary' || caller === '_drawSummaryCard' || caller === '_drawSummaryOverflow') {
             const frame = body('WorldFrameRenderer.js', 'renderWorldFrame');
             assert.ok(frame.indexOf('drawScreenSummary(') > frame.indexOf('    if (postcard) {'), 'harbor summary is screen tier');
-            continue;
+            if (caller === 'drawScreenSummary') continue;
         }
         assert.match(body('HarborTraffic.js', caller), /postcardFrame\(\)/, `HarborTraffic ${caller}`);
     }
+    // Phase 1.5 — the queued summary cards are reached only through the
+    // screen-tier drawScreenSummary, which stands down on a postcard too.
+    assert.match(body('HarborTraffic.js', 'drawScreenSummary'), /postcardFrame\(\)/);
+    // The cast-off beats' folded `N PUSHES` edge plate is never queued on a
+    // postcard frame (nor on a Pure Stage).
+    assert.match(body('HarborTraffic.js', '_drawCastOffs'), /!postcardFrame\(\) && !this\._theatreMode/);
     const outlined = fs.readdirSync(WORLD, { recursive: true })
         .filter(file => file.endsWith('.js') && file !== 'WorldLabelKit.js' && read(file).includes('paintOutlinedText('));
     assert.deepEqual(outlined, ['AgentSprite.js'], 'only the T4 name paints outlined text');

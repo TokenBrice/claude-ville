@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
-import { departureTimeline } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { SCREEN_SUMMARY_MS, departureTimeline } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { resetMomentLedger } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 
 // VB-12 (lane 03 harnesses harbor/h8, h9): departures last their route at the
-// convoy's cruise speed (20-75 s) and cast off in line astern, so the horizon
-// finale and the batch expiry run from the batch's actual last arrival, not a
-// fixed 48 s departure clock.
+// convoy's cruise speed (20-75 s) and cast off in line astern, so the batch
+// expiry runs from the batch's actual last arrival, not a fixed 48 s
+// departure clock. Phase 1.5 — the push moment and its summary card fire at
+// the cast-off instead of the horizon, and the last hull's last visible
+// frame leaves a quiet farewell where it dissolved offshore.
 
 const T = Date.parse('2026-10-27T10:00:00Z');
 const S = 1000;
@@ -41,23 +44,49 @@ const CASES = [
     ['12 branches x 4', '/w/twelve', 12, 4, 0],
 ];
 
-test('VB-12: the finale fires as the batch\'s last hull reaches the horizon', () => {
+test('Phase 1.5: the cast-off beat and the card start at cast-off, whatever the voyage', () => {
     for (const [label, repo, branches, perBranch, extraRepos] of CASES) {
+        resetMomentLedger();
         const { harbor } = departure(repo, branches, perBranch, extraRepos);
         const batch = harbor.state.batches.get('push-batch:push');
         const ships = [...harbor.state.ships.values()].filter(ship => ship.status === 'departing');
         assert.ok(ships.length > 0, label);
-        const finaleAt = batch.startedAt + harbor._batchFinaleDelay(batch);
-        // Phase 0.1 — the last arrival is the last hull's last visible texel
-        // on the shared departure timeline (cast-off included).
+        // The lead pack casts off at the batch's start: the beat and the card
+        // run from there, independent of how long the voyage lasts.
+        const lead = ships.reduce((a, b) => (departureTimeline(a).slipOriginAt <= departureTimeline(b).slipOriginAt ? a : b));
+        assert.equal(departureTimeline(lead).slipOriginAt, batch.startedAt, `${label}: the lead casts off at the batch's start`);
+        assert.equal(harbor.castOffMoments(batch.startedAt - 1).length, 0, `${label}: no beat before the cast-off`);
+        assert.equal(harbor.castOffMoments(batch.startedAt + 1)[0]?.phase.phase, 'anticipation', `${label}: the beat at the cast-off`);
+        assert.equal(harbor.latestScreenSummary(batch.startedAt + 1)?.id, 'push-batch:push', `${label}: the card at the cast-off`);
+        assert.equal(harbor.latestScreenSummary(batch.startedAt + SCREEN_SUMMARY_MS + 1), null, `${label}: the card ends on its own window`);
+        // No delayed finale effect fires on the card's clock any more.
+        assert.equal(harbor.activeFinaleEffects(batch.startedAt + 1).length, 0, `${label}: no finale at the cast-off`);
+        harbor.dispose();
+    }
+});
+
+test('Phase 1.5: the farewell plays on the last hull\'s last visible frame, at its dissolve point', () => {
+    for (const [label, repo, branches, perBranch, extraRepos] of CASES) {
+        const { harbor } = departure(repo, branches, perBranch, extraRepos);
+        const batch = harbor.state.batches.get('push-batch:push');
+        const ships = [...harbor.state.ships.values()].filter(ship => ship.status === 'departing');
         const last = ships.reduce((a, b) => (departureTimeline(b).visualEndAt > departureTimeline(a).visualEndAt ? b : a));
-        const lastArrival = departureTimeline(last).visualEndAt;
-        assert.equal(batch.lastArrivalAt, lastArrival, `${label}: the batch ends with its last hull`);
-        // As before, 4 % of the last hull's own sail ahead of its arrival.
-        const lead = lastArrival - finaleAt;
-        assert.ok(lead >= 0 && lead <= 0.04 * last.departMsOverride + 1, `${label}: finale ${lead} ms before the last arrival`);
-        assert.equal(harbor.activeFinaleEffects(finaleAt - 1).length, 0, `${label}: no whirlpool before`);
-        assert.equal(harbor.activeFinaleEffects(finaleAt + 1).length, 1, `${label}: the whirlpool at the finale`);
+        const timeline = departureTimeline(last);
+        // Phase 0.1 — the batch ends with its last hull's last visible texel.
+        assert.equal(batch.lastArrivalAt, timeline.visualEndAt, `${label}: the batch ends with its last hull`);
+        // Drawn on its dissolve, not a frame past its last texel.
+        const end = harbor._shipDrawable(last, timeline.visualEndAt - 40);
+        assert.ok(end?.payload, `${label}: drawn on its last stretch`);
+        assert.ok(end.payload.horizonProgress > 0.9, `${label}: dissolving`);
+        assert.equal(harbor._shipDrawable(last, timeline.visualEndAt + 1), null, `${label}: gone past its last texel`);
+        const mine = (now) => harbor.activeFinaleEffects(now).filter(effect => effect.id === last.id);
+        assert.equal(mine(timeline.visualEndAt - 1).length, 0, `${label}: no farewell before its last texel`);
+        const [farewell] = mine(timeline.visualEndAt + 1);
+        assert.ok(farewell, `${label}: the farewell at its last texel`);
+        assert.ok(Math.hypot(farewell.x - end.payload.x, farewell.y - end.payload.y) < 1e-6, `${label}: at the offshore dissolve point`);
+        const slip = harbor._batchOrigin(batch, timeline.visualEndAt);
+        assert.ok(Math.hypot(farewell.x - slip.x, farewell.y - slip.y) > 300, `${label}: never at the slip`);
+        assert.equal(mine(timeline.visualEndAt + 1000).length, 0, `${label}: a quiet, short farewell`);
         harbor.dispose();
     }
 });

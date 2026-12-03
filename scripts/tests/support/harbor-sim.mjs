@@ -54,9 +54,10 @@ export const SIM_T0 = Date.parse('2026-10-15T12:00:00Z');
 
 // `plan`: [{ at (ms), agent (index), event }]; `agents`: [{ project }].
 // Returns the per-frame samples: Map id -> [{ t, x, y, tileX, tileY, status,
-// direction, bowX, alpha, reveal, revealStep, poseHasSink, pushEventId,
-// horizon }].
-export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs = 2000 }) {
+// direction, bowX, alpha, reveal, revealStep, taperStep, wakeTaper,
+// poseHasSink, pushEventId, horizon, phase }]. `onFrame({ harbor, now, t,
+// items, payloads })` runs after every frame's hull pass (Phase 1 probes).
+export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs = 2000, onFrame = null }) {
     const sprites = hullSprites();
     const harbor = new HarborTraffic({ sprites });
     const roster = agents.map((spec, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, provider: 'claude', sessionId: `s-${index}`, projectPath: spec.project, gitEvents: [] }));
@@ -97,15 +98,20 @@ export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs 
                 alpha: item.pose.alpha,
                 reveal: item.pose.reveal,
                 revealStep: item.pose.revealStep,
+                // Phase 1.3 — the wake's taper step on this pose (0 = none).
+                taperStep: item.pose.taperStep,
+                wakeTaper: item.pose.wake ? item.pose.wake.taperStep : 0,
                 // Read off the live pose itself: a level-keel dissolve never
                 // carries a waterline sink (Phase 0.3).
                 poseHasSink: 'sink' in item.pose,
                 pushEventId: payload.pushEventId || '',
                 horizon: payload.horizonProgress || 0,
                 anchorage: payload.anchorageName || '',
+                phase: payload.phase || '',
             });
             tracks.set(item.id, list);
         }
+        onFrame?.({ harbor, now, t, items, payloads });
     }
     return { harbor, tracks };
 }
