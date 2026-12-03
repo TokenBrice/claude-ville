@@ -2,6 +2,29 @@
 
 ---
 
+## v0.70.1 — *The Steward's Folio* · Dec 03, 2026
+
+Rebuilds the right-side Building Panel into a full four-part **Building Sheet** across all nine village landmarks—replacing truncated headers and opaque capacity meters with walnut district crests, KPI strips, clickable villager rosters, and live building-specific domain cards.
+
+- **Building Sheet architecture and header craft.**
+  - Replaces the cramped single-line building header with a 70×70 walnut crest frame (`district-*` SVG at 4×), full 1–2 line wrapped Press Start 2P titles across all nine buildings, concise building taglines, and a valid `<dl>` 2- or 3-column KPI strip (`div > dt + dd`) with clickable focus targets for actionable counts (`NEEDS YOU`, `ERRORS`, `LIMITS`, `DISTRESS`).
+  - Introduces pure, Node-tested `BuildingPanelModel` and signature-gated `BuildingPanelRenderer` modules alongside plain ID-based `IsometricRenderer.getBuildingPanelSnapshot()` snapshots, replacing the legacy raw-capacity view while preserving `BuildingInstrumentModel` arithmetic.
+- **Live domain cards for every landmark.**
+  - **Command Center:** Village-wide roll-call KPIs, `LONGEST WAITING` approval queue (preserving rank-0 `#1` petitioners and pending-tool icons), `CREWS & TEAMS` roll-up, and `IN THE HALL` roster.
+  - **The Tavern:** 8-seat capacity strip (`SEATED`, `IDLE`, live `LONGEST` timer with clock-stable KPI signature), `AT THE TABLES` roster without stray `?` glyphs, and truthful empty states.
+  - **Harbor Master:** Grouped per-repo quay ledger with 3 px repo rails and non-wrapping `N pending` lanes (`minmax(0, 1fr) max-content`), zero-commit failed-push preservation, `HarborFleetCard` focus-key restoration, and compact 2-line `RECENT SHIPMENTS` deduplicated per repo lane.
+  - **Code Forge & Grand Lore Archive:** `ON THE ANVIL` and `MOST CONSULTED` file benches combining `workingSet` with active `currentTool` reads/writes, project-scoped canonical path keys so identically named files across repositories stay distinct, consistent `OVERLAPS` KPI parity with `pencil-double`/`pencil-single` cues and cross-building `read-write` peer chips, and concise over-capacity `(cap N)` brass cues.
+  - **Task Board:** Reported per-session todo plan cards with repo-colored rails, 12-segment progress gauges, expandable phase disclosures, and `todosUpdatedAt` ordering matching the canvas.
+  - **Token Mine (burn-only):** Focused strictly on token burn without duplicating Runic Tide-Terrace provider quotas—featuring `TODAY` and `BURN / HR` KPIs, `LIVE 60S ASSAY`, `BURN TODAY` project/provider breakdowns with cache reads, `TOP SESSIONS TODAY`, and `AT THE SEAM` visitors. Extends `SpendLedger` with non-enumerable `costState` and unpriced-token tracking so unpriced token burn never reports a false `~$0.00`.
+  - **Portal Gate & Pharos Lighthouse:** Host-only Portal destination breakdown excluding unattributed calls from `HOSTS` and grouping known hosts before display redaction; Lighthouse `DISTRESS` / `PUSH FAIL` / `WATCHING` KPIs, static `BEACON` combining standing and recent failed push lanes with run-correlated CI checks, and `LOCAL WATCHTOWERS` health summary.
+- **Lifecycle reliability, accessibility, pin strip, and `/m/` ergonomics.**
+  - Coalesces building refreshes via visibility-guarded `requestAnimationFrame` with per-building event invalidation, hidden-tab first-paint deferral, independent Harbor pending vs. failed-push error isolation, 60 s expiry on cached Mine/Forge event fallbacks, collapsed `<details>` timer disposal, and scoped `data-focus-key` preservation across live updates.
+  - Upgrades pinned agent cells in building mode to clickable `<button>` controls with full raw names (CSS-ellipsized) and active/pending tool icons, hides the pin strip on `/m/` portrait building sheets while raising chips and links to 44 px touch targets under `:root[data-cv-profile="mobile"]`, removes unused legacy `.activity-panel__instrument-*` CSS rules, and keeps 100-agent Forge updates under ~8 ms.
+
+Collected from commits `5976b1ff` through `093525e9`.
+
+---
+
 ## v0.70.0 — *The Admiralty's Chart* · Dec 03, 2026
 
 A five-phase overhaul of ClaudeVille's Git Harbor—rebuilding offshore routing, open-sea reflections and occlusion, titan stack artwork, convoy formations, fleet inspection, story beats, and 4 Hz reducer performance from the keel up—alongside Claude wizards' behind-head arcane effort halos and DeepSeek push-bridge support for Hobotnica.
