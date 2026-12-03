@@ -524,3 +524,57 @@ test('the stored day keeps its 50 costliest sessions (UI-12)', async (t) => {
     assert.equal(stored.length, 50);
     assert.deepEqual([stored[0].key, stored.at(-1).key], ['s59', 's10'], 'the quietest ten stay only in the totals');
 });
+
+test('growth without a known cost stays unpriced, never free, and never backfills a lifetime cost', async () => {
+    const priced = agent('p', { input: 100, cost: 1 });
+    const unpriced = agent('u', { input: 100, cost: null });
+    const cacheOnly = { id: 'c', tokens: { input: 0, output: 0, cacheRead: 500, cacheCreate: 0 }, cost: { usd: null } };
+    const store = countingStore();
+    const ledger = new SpendLedger(worldOf([priced, unpriced, cacheOnly]), { store });
+    ledger.sample(T);
+    assert.equal(ledger.today.costState, 'known', 'an empty day is known');
+
+    unpriced.tokens.input += 300;
+    cacheOnly.tokens.cacheRead += 700;
+    ledger.sample(T + 1_000);
+    assert.deepEqual({ ...ledger.today }, { tokens: 300, cacheRead: 700, cost: 0, unpricedTokens: 1_000 });
+    assert.equal(ledger.today.costState, 'unavailable');
+
+    priced.tokens.input += 50;
+    priced.cost += 0.5;
+    ledger.sample(T + 2_000);
+    assert.equal(ledger.today.costState, 'partial');
+    assert.equal(ledger.today.cost, 0.5);
+
+    // A cost that appears later is a new baseline, not a lifetime jump.
+    unpriced.cost = 42;
+    unpriced.tokens.input += 10;
+    ledger.sample(T + 3_000);
+    assert.equal(ledger.today.cost, 0.5);
+    assert.equal(ledger.today.unpricedTokens, 1_010);
+    unpriced.cost = 42.25;
+    unpriced.tokens.input += 10;
+    ledger.sample(T + 4_000);
+    assert.equal(ledger.today.cost, 0.75);
+
+    const rollups = ledger.rollups(T + 4_000);
+    const session = key => rollups.sessions.find(row => row.key === key);
+    assert.equal(session('c').costState, 'unavailable');
+    assert.equal(session('c').unpricedTokens, 700);
+    assert.equal(session('p').costState, 'known');
+    assert.equal('unpricedTokens' in session('p'), false, 'all-priced rows keep their shape');
+    assert.equal(rollups.providers[0].costState, 'partial');
+    assert.equal(ledger.burnRate(T + 180_000)?.costState, 'partial');
+
+    ledger.flush();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const stored = store.records.at(-1).value;
+    assert.equal(stored.unpricedTokens, 1_010);
+    const reloaded = new SpendLedger(null, { store });
+    reloaded.date = ledger.date;
+    await reloaded._load(T);
+    assert.equal(reloaded.today.unpricedTokens, 1_010);
+    assert.equal(reloaded.today.costState, 'partial');
+    const legacy = new SpendLedger(null);
+    assert.equal(legacy.today.costState, 'known', 'rows without unpricedTokens restore as known');
+});

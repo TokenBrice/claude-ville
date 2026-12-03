@@ -60,24 +60,78 @@ function providerKey(agent) {
     return provider || 'unknown';
 }
 
+// An agent's cost is known only when it reports a finite number (a bare
+// number, or the Agent entity's `{ usd }` cost object, whose `usd` is null
+// when unavailable). Token growth observed while the current or baseline
+// cost was unknown is kept as `unpricedTokens` (new + cache-read) with no
+// cost, so a zero dollar figure never claims that unpriced burn was free.
+function costUsd(agent) {
+    const cost = agent?.cost;
+    const value = cost && typeof cost === 'object' ? cost.usd : cost;
+    if (value === null || value === undefined || value === '') return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+/**
+ * `known | partial | unavailable` for a total `{ tokens, cacheRead, cost,
+ * unpricedTokens? }`: known when every observed token was priced (including
+ * an empty total), unavailable when none was, partial otherwise.
+ */
+export function spendCostState(total) {
+    const volume = (Number(total?.tokens) || 0) + (Number(total?.cacheRead) || 0);
+    const unpriced = Math.max(0, Number(total?.unpricedTokens) || 0);
+    if (volume <= 0 && unpriced <= 0) return 'known';
+    if (unpriced <= 0) return 'known';
+    if (volume > unpriced || (Number(total?.cost) || 0) > 0) return 'partial';
+    return 'unavailable';
+}
+
+// `costState` rides along as a non-enumerable property so the persisted
+// record and every existing `{ tokens, cacheRead, cost }` shape are unchanged.
+function withCostState(target, state) {
+    Object.defineProperty(target, 'costState', { value: state, enumerable: false, configurable: true, writable: true });
+    return target;
+}
+
 function emptyTotal() {
     return { tokens: 0, cacheRead: 0, cost: 0 };
 }
 
-function addTo(map, key, { tokens = 0, cacheRead = 0, cost = 0 }) {
+// The live `today` object: `costState` is a non-enumerable getter over it.
+function todayTotal(source = null) {
+    const total = source ? restoreTotal(source) : emptyTotal();
+    Object.defineProperty(total, 'costState', {
+        get() { return spendCostState(this); },
+        enumerable: false,
+        configurable: true,
+    });
+    return total;
+}
+
+// `unpricedTokens` is sparse: present only once some unpriced growth landed,
+// so all-priced totals keep their historical shape.
+function addUnpriced(total, unpricedTokens) {
+    if (unpricedTokens > 0) total.unpricedTokens = (total.unpricedTokens || 0) + unpricedTokens;
+}
+
+function addTo(map, key, { tokens = 0, cacheRead = 0, cost = 0, unpricedTokens = 0 }) {
     const total = map.get(key) || emptyTotal();
     total.tokens += tokens;
     total.cacheRead += cacheRead;
     total.cost += cost;
+    addUnpriced(total, unpricedTokens);
     map.set(key, total);
 }
 
 function restoreTotal(row) {
-    return {
+    const total = {
         tokens: Number(row.tokens) || 0,
         cacheRead: Number(row.cacheRead) || 0,
         cost: Number(row.cost) || 0,
     };
+    addUnpriced(total, Math.max(0, Number(row.unpricedTokens) || 0));
+    return total;
 }
 
 function restoreTotals(value, { session = false } = {}) {
@@ -119,7 +173,7 @@ export class SpendLedger {
         this.store = store;
         this.running = false;
         this.date = localDateKey();
-        this.today = { tokens: 0, cacheRead: 0, cost: 0 };
+        this.today = todayTotal();
         // UI-15: when today's observation began (this profile's first look
         // today, restored across reloads). Null when a stored day predates
         // the field: its start is unknown, never guessed.
@@ -204,6 +258,7 @@ export class SpendLedger {
             delta.tokens += observed.tokens;
             delta.cacheRead += observed.cacheRead;
             delta.cost += observed.cost;
+            addUnpriced(delta, observed.unpricedTokens);
         }
         for (const id of this._activeAgents.keys()) {
             if (!activeIds.has(id)) this._updateActive(id, null);
@@ -240,11 +295,13 @@ export class SpendLedger {
     _observe(agent) {
         const tokens = newTokens(agent.tokens);
         const cacheRead = cacheReadTokens(agent.tokens);
-        const cost = Number(agent.cost) || 0;
+        const usd = costUsd(agent);
+        const priced = usd !== null;
+        const cost = priced ? usd : 0;
         const project = projectKey(agent);
         const provider = providerKey(agent);
         const previous = this._lastSeen.get(agent.id);
-        this._lastSeen.set(agent.id, { tokens, cacheRead, cost, project, provider });
+        this._lastSeen.set(agent.id, { tokens, cacheRead, cost, priced, project, provider });
         this._updateActive(agent.id, { project, provider });
         // First sight and identity changes are baselines, never backfill.
         if (!previous || previous.project !== project || previous.provider !== provider) return null;
@@ -252,10 +309,18 @@ export class SpendLedger {
         const observed = {
             tokens: tokens > previous.tokens ? tokens - previous.tokens : 0,
             cacheRead: cacheRead > previous.cacheRead ? cacheRead - previous.cacheRead : 0,
-            cost: cost > previous.cost ? cost - previous.cost : 0,
+            cost: 0,
+            unpricedTokens: 0,
             project,
             provider,
         };
+        if (priced && previous.priced) {
+            observed.cost = cost > previous.cost ? cost - previous.cost : 0;
+        } else if (observed.tokens > 0 || observed.cacheRead > 0) {
+            // Growth across an unknown cost (now or at the baseline) is
+            // unpriced: no cost delta, never a lifetime cost jump.
+            observed.unpricedTokens = observed.tokens + observed.cacheRead;
+        }
         return observed.tokens > 0 || observed.cacheRead > 0 || observed.cost > 0 ? observed : null;
     }
 
@@ -285,6 +350,7 @@ export class SpendLedger {
         row.tokens += observed.tokens;
         row.cacheRead += observed.cacheRead;
         row.cost += observed.cost;
+        addUnpriced(row, observed.unpricedTokens);
         row.name = String(agent.displayName || agent.name || '').trim() || row.name;
         row.project = observed.project;
         row.provider = observed.provider;
@@ -308,6 +374,7 @@ export class SpendLedger {
         this.today.tokens += delta.tokens;
         this.today.cacheRead += delta.cacheRead;
         this.today.cost += delta.cost;
+        addUnpriced(this.today, delta.unpricedTokens);
         this._recordRate('total', 'total', delta, now);
         this._persistPending = true;
         this._scheduleCohort();
@@ -318,7 +385,7 @@ export class SpendLedger {
         if (!groups) this._rates.set(dimension, groups = new Map());
         let rate = groups.get(key);
         if (!rate) {
-            rate = { samples: [], head: 0, tokens: 0, cost: 0, count: 0 };
+            rate = { samples: [], head: 0, tokens: 0, cacheRead: 0, unpricedTokens: 0, cost: 0, count: 0 };
             groups.set(key, rate);
         }
         // Merge coincident observations, not differing timestamps: a bucket
@@ -328,15 +395,21 @@ export class SpendLedger {
         if (!cohort) this._cohortSamples.set(rate, cohort = new Map());
         let sample = cohort.get(now);
         if (!sample) {
-            sample = { ts: now, dimension, key, tokens: 0, cost: 0, count: 0 };
+            sample = { ts: now, dimension, key, tokens: 0, cacheRead: 0, unpricedTokens: 0, cost: 0, count: 0 };
             cohort.set(now, sample);
             rate.samples.push(sample);
             this._samples.push(sample);
         }
+        const cacheRead = observed.cacheRead || 0;
+        const unpricedTokens = observed.unpricedTokens || 0;
         sample.tokens += observed.tokens;
+        sample.cacheRead += cacheRead;
+        sample.unpricedTokens += unpricedTokens;
         sample.cost += observed.cost;
         sample.count++;
         rate.tokens += observed.tokens;
+        rate.cacheRead += cacheRead;
+        rate.unpricedTokens += unpricedTokens;
         rate.cost += observed.cost;
         rate.count++;
     }
@@ -349,6 +422,8 @@ export class SpendLedger {
             const rate = groups.get(sample.key);
             this._cohortSamples.get(rate)?.delete(sample.ts);
             rate.tokens -= sample.tokens;
+            rate.cacheRead -= sample.cacheRead;
+            rate.unpricedTokens -= sample.unpricedTokens;
             rate.cost -= sample.cost;
             rate.count -= sample.count;
             rate.head++;
@@ -406,7 +481,7 @@ export class SpendLedger {
             // UI-12: sessions with spend today, costliest first, then by new
             // tokens; `live` while the session is in the village.
             sessions: [...this._todayBySession]
-                .map(([key, row]) => ({ key, ...row, live: this._activeAgents.has(key) }))
+                .map(([key, row]) => withCostState({ key, ...row, live: this._activeAgents.has(key) }, spendCostState(row)))
                 .sort(bySpend),
         };
     }
@@ -417,19 +492,24 @@ export class SpendLedger {
         const span = now - rate.samples[rate.head].ts;
         if (span < RATE_MIN_WINDOW_MS) return null;
         const hours = span / 3_600_000;
-        return { tokensPerHour: rate.tokens / hours, costPerHour: rate.cost / hours };
+        // Float subtraction on expiry can leave a hair above zero.
+        const unpricedTokens = rate.unpricedTokens > 0.5 ? rate.unpricedTokens : 0;
+        return withCostState(
+            { tokensPerHour: rate.tokens / hours, costPerHour: rate.cost / hours },
+            spendCostState({ tokens: rate.tokens, cacheRead: rate.cacheRead, cost: rate.cost, unpricedTokens }),
+        );
     }
 
     _rollupRows(dimension, totals, active, now) {
         const keys = new Set([...totals.keys(), ...active.keys()]);
         return [...keys].map((key) => {
             const total = totals.get(key) || emptyTotal();
-            return {
+            return withCostState({
                 key,
                 ...total,
                 activeSessions: active.get(key) || 0,
                 burnRate: this._rateFor(dimension, key, now),
-            };
+            }, spendCostState(total));
         }).sort((a, b) => {
             const aRate = a.burnRate?.costPerHour || 0;
             const bRate = b.burnRate?.costPerHour || 0;
@@ -478,7 +558,7 @@ export class SpendLedger {
         this.date = date;
         const [year, month, day] = date.split('-').map(Number);
         this.coverageSince = new Date(year, month - 1, day).getTime();
-        this.today = { tokens: 0, cacheRead: 0, cost: 0 };
+        this.today = todayTotal();
         this._todayByProject.clear();
         this._todayByProvider.clear();
         this._todayBySession.clear();
@@ -503,7 +583,7 @@ export class SpendLedger {
         try {
             const value = await this._readStoredDay(this.date);
             if (value) {
-                this.today = restoreTotal(value);
+                this.today = todayTotal(value);
                 this._todayByProject = restoreTotals(value.projects);
                 this._todayByProvider = restoreTotals(value.providers);
                 this._todayBySession = restoreTotals(value.sessions, { session: true });

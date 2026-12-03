@@ -169,6 +169,10 @@ function normalizePanelChecks(event, agent, index) {
         number: pr,
         source,
         watch: event.watch === true,
+        // Run correlation for the Lighthouse beacon: a later pass may clear
+        // only a failure of the same run or command.
+        commandHash: String(event.commandHash || ''),
+        runId: String(event.runId || event.run_id || ''),
         url: safeExternalUrl(event.url),
         branch: String(event.branch || ''),
         label: CHECKS_OUTCOME_LABEL[outcome],

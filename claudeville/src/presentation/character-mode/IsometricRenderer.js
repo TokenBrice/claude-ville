@@ -2,7 +2,7 @@ import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { INCIDENT_COLORS_RGB, THEME, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { drawPixelFlame, fillPixelEllipse, fillTileDiamond } from './PixelShapes.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
-import { inVillageMasonry, PORTAL_SPAWN_TILE, TOWN_ROAD_ROUTES, VILLAGE_GATE, VILLAGE_GATE_BOUNDS, VILLAGE_GATE_GEOMETRY, VILLAGE_WALL_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
+import { inVillageMasonry, PORTAL_SPAWN_TILE, REST_SEATS, TOWN_ROAD_ROUTES, VILLAGE_GATE, VILLAGE_GATE_BOUNDS, VILLAGE_GATE_GEOMETRY, VILLAGE_WALL_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
 import {
     AMBIENT_GROUND_PROPS,
     AMBIENT_SCENIC_POINTS,
@@ -97,7 +97,7 @@ import { VERIFIED_OUTCOME_EVENT } from '../../domain/services/VerifiedOutcome.js
 import { RelationshipState } from './RelationshipState.js';
 import { RitualConductor } from './RitualConductor.js';
 import { VisitIntentManager } from './VisitIntentManager.js';
-import VisitTileAllocator, { FIXTURE_FEET, REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
+import VisitTileAllocator, { COMMAND_QUEUE_BUILDING_TYPE, FIXTURE_FEET, REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
 import {
     ORCA_AGENT_RADIUS,
     ORCA_BRIDGE_PASS_RADIUS,
@@ -7034,6 +7034,163 @@ export class IsometricRenderer {
 
     getPinnedAgentIds() {
         return [...(this._pinnedAgentIds || [])];
+    }
+
+    // Building Sheet (shared/BuildingPanelModel.js) — a narrow, read-only,
+    // plain-data projection for ONE building `type`, so the shared panel never
+    // reaches into sprites, the allocator or RestSeats. Bounded O(agents +
+    // reservations); no village-wide sort; no render state is touched.
+    // Occupants and route agents are agent ID strings (never live entities;
+    // the model resolves them against the world). Occupants use the domain
+    // visit test; route agents are live walkers whose effective intent (the
+    // same one `behaviorByAgentId` reports) names `type`, else a WORKING
+    // agent's current-tool target — never `lastKnownBuildingType` or the
+    // sprite's previous building, so a finished agent walking away is not
+    // inbound. `todosUpdatedAt` copies the Task Board slate's plan clock so
+    // the panel orders plans as the canvas does. Tavern
+    // patrons follow BuildingSprite._arrivedPatronBuilding: seated on a Tavern
+    // REST_SEAT (`_seatedSeat()`), standing in REST_STANDS.tavern room
+    // (`_holdsRestPlace()`), else inbound; a crew wait is `_subagentWait.pint`.
+    getBuildingPanelSnapshot(type, now = Date.now()) {
+        const key = normalizeBuildingType(String(type || '').trim().toLowerCase()) || '';
+        const snapshot = {
+            occupants: [],
+            routeAgents: [],
+            reservations: [],
+            behaviorByAgentId: new Map(),
+            squads: [],
+            tavernPatrons: null,
+            forgeWorkload: null,
+            mineAssay: null,
+            todosUpdatedAt: null,
+        };
+        if (!key) return snapshot;
+        const building = this.world?.buildings?.get?.(key) || null;
+        const agents = this.world?.agents?.values ? [...this.world.agents.values()] : [];
+        const sprites = this.agentSprites;
+        const isLive = agent => Boolean(agent?.id) && !agent.isDeparted;
+        const relevant = new Set();
+        const effectiveIntent = sprite => sprite?.behavior?.currentIntent || sprite?._lastIntentSnapshot || null;
+        const intentBuilding = sprite => effectiveIntent(sprite)?.building || null;
+
+        const tavern = key === 'tavern'
+            ? {
+                seatCapacity: REST_SEATS.filter(seat => seat.building === 'tavern').length,
+                seated: [],
+                standing: [],
+                inbound: [],
+            }
+            : null;
+        const patronIds = new Set();
+
+        for (const agent of agents) {
+            if (!isLive(agent)) continue;
+            const sprite = sprites?.get?.(agent.id) || null;
+            if (tavern && sprite?.visitRole === 'rest') {
+                const seat = sprite._seatedSeat?.() || null;
+                const restAt = seat?.building || sprite._restBuilding || null;
+                if (restAt === 'tavern') {
+                    const wait = sprite._subagentWait;
+                    const waitingOnCrew = wait?.pint === true;
+                    let crewOutCount = 0;
+                    if (waitingOnCrew) {
+                        for (const childId of this.relationshipState?.parentToChildren?.get?.(agent.id) || []) {
+                            const child = this.world?.agents?.get?.(childId);
+                            if (child && !child.isDeparted) crewOutCount++;
+                        }
+                        if (!crewOutCount) crewOutCount = Math.max(0, Number(agent.backgroundPending?.count) || 0);
+                    }
+                    const holds = !sprite.moving && (typeof sprite._holdsRestPlace !== 'function' || sprite._holdsRestPlace());
+                    const seatKind = seat ? (seat.occluder === 'stool' ? 'bar' : 'garden') : holds ? 'standing' : 'inbound';
+                    const entry = {
+                        agentId: agent.id,
+                        seatId: seat?.id || null,
+                        seatKind,
+                        waitingOnCrew,
+                        crewWaitSince: waitingOnCrew && wait.since > 0 ? wait.since : null,
+                        crewOutCount,
+                    };
+                    if (seatKind === 'bar' || seatKind === 'garden') tavern.seated.push(entry);
+                    else if (seatKind === 'standing') tavern.standing.push(entry);
+                    else tavern.inbound.push(entry);
+                    patronIds.add(agent.id);
+                    relevant.add(agent.id);
+                    continue;
+                }
+            }
+            if (building?.isAgentVisiting?.(agent)) {
+                if (!tavern) {
+                    snapshot.occupants.push(agent.id);
+                    relevant.add(agent.id);
+                }
+                continue;
+            }
+            if (!sprite?.moving) continue;
+            const target = normalizeBuildingType(String(
+                intentBuilding(sprite) || (agent.status === 'working' ? agent.targetBuildingType : '') || '',
+            ).trim().toLowerCase());
+            if (target !== key) continue;
+            snapshot.routeAgents.push(agent.id);
+            relevant.add(agent.id);
+        }
+        if (tavern) snapshot.tavernPatrons = tavern;
+
+        for (const reservation of this.visitTileAllocator?.reservations?.values?.() || []) {
+            if (!reservation?.agentId || (Number(reservation.expiresAt) || 0) <= now) continue;
+            const reservationType = String(reservation.buildingType || '');
+            const standard = normalizeBuildingType(reservationType) === key;
+            const queue = key === 'command' && reservationType === COMMAND_QUEUE_BUILDING_TYPE;
+            const rest = key === 'tavern' && reservationType === REST_SEAT_BUILDING_TYPE
+                && (reservation.restBuilding || reservation.seat?.building) === 'tavern';
+            if (!standard && !queue && !rest) continue;
+            snapshot.reservations.push({
+                id: reservation.id || null,
+                agentId: reservation.agentId,
+                buildingType: reservationType,
+                slotId: reservation.slotId || null,
+                queueIndex: Number.isInteger(reservation.queueIndex) ? reservation.queueIndex : null,
+                queueOverflow: Boolean(reservation.queueOverflow),
+                overflow: Boolean(reservation.overflow),
+                restBuilding: rest ? 'tavern' : null,
+                // A petitioner's wait rank; rank 0 is the longest waiter (#1).
+                ...(queue ? { rank: reservation.queueIndex ?? 0 } : {}),
+            });
+            relevant.add(reservation.agentId);
+        }
+
+        for (const agent of agents) {
+            if (isLive(agent) && agent.targetBuildingType === key) relevant.add(agent.id);
+        }
+        for (const id of relevant) {
+            const sprite = sprites?.get?.(id) || null;
+            if (!sprite) continue;
+            const intent = effectiveIntent(sprite);
+            snapshot.behaviorByAgentId.set(id, {
+                currentIntent: intent ? {
+                    reason: intent.reason || null,
+                    label: intent.label || null,
+                    building: intent.building || null,
+                } : null,
+                state: sprite.behavior?.state || null,
+                moving: Boolean(sprite.moving),
+                visitRole: sprite.visitRole || null,
+                patron: patronIds.has(id),
+            });
+        }
+
+        if (key === 'command') {
+            const squads = this.relationshipState?.getSnapshot?.()?.squads;
+            snapshot.squads = Array.isArray(squads) ? squads.map(squad => ({ ...squad })) : [];
+        }
+        if (key === 'forge') snapshot.forgeWorkload = this.landmarkActivity?.getForgeWorkload?.(now) || null;
+        if (key === 'mine') snapshot.mineAssay = this.landmarkActivity?.getMineAssay?.(now) || null;
+        if (key === 'taskboard') {
+            const clock = this.buildingRenderer?._taskboardBoardModel?.todosUpdatedAt
+                || this._taskboardBoard?.todosUpdatedAt
+                || null;
+            if (clock && typeof clock.entries === 'function') snapshot.todosUpdatedAt = new Map(clock.entries());
+        }
+        return snapshot;
     }
 
     _forwardTaskboardCandidates() {
