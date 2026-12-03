@@ -331,7 +331,7 @@ The 2026-10-15 fleet (manifest `prop.harborShip.*`, provenance item `5.1+5.6`) u
 6. npm run sprites:validate; node --test scripts/tests/harbor-motion-directions.test.mjs scripts/tests/harbor-water-bounds.test.mjs
 ```
 
-The runtime mirrors SW and NW for SE and NE by texel copy. Stacks author SW only.
+The runtime mirrors SW and NW for SE and NE by texel copy. Every fleet hull—both class hulls and the `stack5`..`stack50` titan stacks—authors both SW and NW views (10-frame strips with 10-frame emissive lamp sidecars); existing SW strips can add an NW half without touching SW art via `author <key> live --nw nw.png` and `normalize <key> --views nw`.
 
 ## Known issues / TODO
 
