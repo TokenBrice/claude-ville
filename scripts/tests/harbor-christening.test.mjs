@@ -5,7 +5,10 @@ import { ChronicleMonuments } from '../../claudeville/src/presentation/character
 
 // S-L2: a repo is christened once, ever. The christened set lives in the
 // Chronicle store, so a reload (a fresh ChronicleMonuments over the same
-// store) raises no second maiden banner.
+// store) raises no second Home Waters banner. Phase 3.4 — the christening
+// is the `homeWaters` tier ("Home Waters - repo"), never the commit-#1
+// `maiden` cairn ("Keel Laid") nor the first landed push ("Maiden Voyage",
+// a summary-card title).
 
 function memoryStore() {
     const meta = new Map();
@@ -38,7 +41,9 @@ test('a christened repo stays christened across a reload', async () => {
     const before = new ChronicleMonuments({ store, eventTarget: first });
     first.emit('harbor:repo-christened', christen);
     await settle();
-    assert.equal(first.banners.length, 1, 'first sighting raises the maiden banner');
+    assert.equal(first.banners.length, 1, 'first sighting raises the Home Waters banner');
+    assert.equal(first.banners[0].tier, 'homeWaters');
+    assert.equal(first.banners[0].text, 'Home Waters - alpha');
     first.emit('harbor:repo-christened', christen);
     await settle();
     assert.equal(first.banners.length, 1, 'a duplicate emit is a no-op');

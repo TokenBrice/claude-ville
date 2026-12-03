@@ -89,8 +89,6 @@ import {
     ARRIVAL_REVEAL_TILES,
     BOOMERANG_IN_MS,
     BOOMERANG_OUT_MS,
-    BOOMERANG_REACH_TILES,
-    CANCEL_REACH_TILES,
     CANCEL_RETURN_MS,
     CAST_OFF_MS,
     HARBOR_CLEAN_LABEL_CACHE_LIMIT,
@@ -125,12 +123,14 @@ import {
     pullRequestShipLabel,
     reduceHarborTrafficState,
     sampleDepartureFraction,
+    shipReturnReachTiles,
 } from './HarborState.js';
 // The reducer's shared helpers this renderer adopts when present (P1-Fix:
 // `buildProjectedDockTargets`), read off the namespace so a build without
 // one still loads (the renderer keeps its own fallback).
 import * as HarborStateHelpers from './HarborState.js';
 import { postcardFrame } from './Postcard.js';
+import { christeningText } from './ChronicleMonuments.js';
 
 export { normalizeGitEvent } from '../shared/GitEventIdentity.js';
 export { CAST_OFF_MS, departureTimeline, reduceHarborTrafficState, snapshotHarborTrafficState } from './HarborState.js';
@@ -277,6 +277,13 @@ const PR_PENNANT_RIM = '#3a2c1a';
 // hoists a second pennant on the matching PR cutter for up to 60 min (or until
 // next checks event / merge); fail stands the failure bracket on that cutter.
 export const CHECKS_PENNANT_HOLD_MS = 60 * 60 * 1000;
+// Phase 3.4 — "Maiden Voyage": the repos whose first push already landed,
+// persisted under this Chronicle meta key (bounded, oldest out). A repo's
+// first live (non-replayed) landed push folds the words into its summary
+// card's title; a replayed push only records the repo, never the title.
+export const HARBOR_MAIDEN_VOYAGES_META_KEY = 'harborMaidenVoyages';
+const MAX_MAIDEN_VOYAGE_REPOS = 512;
+const MAX_MAIDEN_VOYAGE_BATCHES = 64;
 const CHECKS_PASS_PENNANT_CLOTH = GOLD;
 const CHECKS_PASS_PENNANT_RIM = PR_PENNANT_RIM;
 const MAX_SEEN_CHECKS_IDS = 512;
@@ -652,6 +659,49 @@ function releaseSailOutline(strip, frame) {
     return outline;
 }
 
+// ─── Hull hit masks (Phase 3.3) ──────────────────────────────────────────────
+//
+// A hull strip image's alpha as `{ width, height, data: Uint8Array }` (1 =
+// a drawn texel), read once per image and kept while the image lives. The
+// strip may itself be a canvas (a livery or mirrored copy); an image is read
+// through a scratch canvas. Null (kept) when its pixels cannot be read (a
+// tainted image, no canvas in node); an image not loaded yet is not cached.
+const HULL_HIT_ALPHA_MIN = 24;
+const _hullAlphaMasks = new WeakMap();
+
+export function hullAlphaMask(image) {
+    if (!image || typeof image !== 'object') return null;
+    if (_hullAlphaMasks.has(image)) return _hullAlphaMasks.get(image);
+    const width = Math.floor(Number(image.width) || 0);
+    const height = Math.floor(Number(image.height) || 0);
+    if (width <= 0 || height <= 0) return null;
+    let mask = null;
+    try {
+        let ctx = typeof image.getContext === 'function' ? image.getContext('2d', { willReadFrequently: true }) : null;
+        if (!ctx) {
+            let canvas = null;
+            if (typeof OffscreenCanvas === 'function') canvas = new OffscreenCanvas(width, height);
+            else if (typeof document !== 'undefined') {
+                canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+            }
+            ctx = canvas?.getContext?.('2d', { willReadFrequently: true }) || null;
+            ctx?.drawImage?.(image, 0, 0);
+        }
+        const pixels = ctx?.getImageData?.(0, 0, width, height)?.data;
+        if (pixels && pixels.length >= width * height * 4) {
+            const data = new Uint8Array(width * height);
+            for (let i = 0; i < data.length; i++) data[i] = pixels[i * 4 + 3] >= HULL_HIT_ALPHA_MIN ? 1 : 0;
+            mask = { width, height, data };
+        }
+    } catch {
+        mask = null;
+    }
+    _hullAlphaMasks.set(image, mask);
+    return mask;
+}
+
 // ─── Sailing paths (Phase 3) ─────────────────────────────────────────────────
 //
 // A lane-graph tile path (HarborLayout.composeWaterPath: cached and frozen,
@@ -663,7 +713,54 @@ const SAIL_TAIL_TILES = 0.4;
 // reveals on the 4-step Bayer order (a departure dissolves over its own,
 // longer stretch: HarborState.departureDissolveTiles).
 const HORIZON_DISSOLVE_TILES = ARRIVAL_REVEAL_TILES;
-const CONVOY_ECHELON_TILES = 0.32;
+export const CONVOY_ECHELON_TILES = 0.32;
+// Phase 3.2 — the convoy weave's worst-case ground reach: its ±3 world px
+// of sway, at most 3 px straight down the screen, is 3 / (16 √2) ≈ 0.133 t
+// on the ground. The echelon keeps that much clearance in hand on top of
+// the hull's own, so the weave never carries an echeloned hull ashore.
+export const CONVOY_SWAY_BUDGET_TILES = 3 / (16 * Math.SQRT2);
+
+// Phase 3.2 — a convoy member's isotropic echelon offset: `side` (±1)
+// times up to `maxTiles` (scaled by `ramp`) of ground, perpendicular to its
+// heading `(-dy, dx)` in normalized tile space (the heading from `tail` to
+// `pos`, world px), each step down (full, two thirds, one third) checked
+// with `field.clearance()` at the displaced hull and half-way to it against
+// the hull's clearance plus CONVOY_SWAY_BUDGET_TILES; then projected to
+// world px (`dx`, `dy`), applied to hull and tail alike. Null when no
+// offset fits (the member keeps the lead's track).
+export function convoyEchelonOffset(pos, tail, side, {
+    ramp = 1,
+    hullClearance = 0,
+    field = harborWaterField(),
+    maxTiles = CONVOY_ECHELON_TILES,
+} = {}) {
+    const sign = Math.sign(Number(side) || 0);
+    if (!sign || !pos || !tail) return null;
+    const at = toTile(pos.x, pos.y);
+    const astern = toTile(tail.x, tail.y);
+    let hx = at.tileX - astern.tileX;
+    let hy = at.tileY - astern.tileY;
+    const len = Math.hypot(hx, hy);
+    if (!(len > 1e-6)) return null;
+    hx /= len;
+    hy /= len;
+    const px = -hy * sign;
+    const py = hx * sign;
+    const need = Math.max(0, Number(hullClearance) || 0) + CONVOY_SWAY_BUDGET_TILES;
+    const want = Math.max(0, Number(maxTiles) || 0) * clamp(Number(ramp) || 0, 0, 1);
+    for (const share of [1, 2 / 3, 1 / 3]) {
+        const tiles = want * share;
+        if (tiles <= 1e-4) break;
+        const tileX = at.tileX + px * tiles;
+        const tileY = at.tileY + py * tiles;
+        if (field.clearance(tileX, tileY) < need) continue;
+        if (field.clearance(at.tileX + px * tiles / 2, at.tileY + py * tiles / 2) < need) continue;
+        const from = toWorld(at.tileX, at.tileY);
+        const to = toWorld(tileX, tileY);
+        return { tiles, tileDX: px * tiles, tileDY: py * tiles, dx: to.x - from.x, dy: to.y - from.y };
+    }
+    return null;
+}
 const _sailPaths = new WeakMap();
 const _reversedTiles = new WeakMap();
 
@@ -1077,9 +1174,27 @@ function preferCanonicalRawGitEvent(previous, candidate) {
     return rawGitEventCompletionScore(candidate.event) > rawGitEventCompletionScore(previous.event);
 }
 
+// Phase 3.3 — an event's canonical repo (wire contract v1), as the shared
+// git normalizer resolves it for commits: the event's own `repoRoot`, else
+// the session's when the event came from the session's own checkout. ''
+// when neither is known (the checkout path then keys the repo).
+export function harborCanonicalRepoRoot(event = {}, agent = {}) {
+    const project = String(event?.project || event?.projectPath || event?.repository || event?.repo
+        || agent?.projectPath || agent?.project || '');
+    const sameProjectAsSession = !!agent?.projectPath && project === String(agent.projectPath);
+    return String(event?.repoRoot || (sameProjectAsSession ? agent?.repoRoot : '') || '');
+}
+
+// Whether two checks entries carry the same verdict (no card refresh).
+function sameChecksEntry(a, b) {
+    return Boolean(a && b) && a.id === b.id && a.outcome === b.outcome && a.at === b.at && a.source === b.source;
+}
+
 // W7.9 — `gh pr create|merge` events (the adapter's forge `pr` type) in the
 // harbor's normalized shape. The shared git normalizer has no PR kind.
-function normalizeHarborPullRequestEvent(event, agent = {}, index = 0) {
+// Phase 3.3 — it keeps the canonical `repoRoot` (a PR opened from a linked
+// worktree moors under its repo, where `gh pr checks` finds it).
+export function normalizeHarborPullRequestEvent(event, agent = {}, index = 0) {
     if (String(event?.type || '').toLowerCase() !== 'pr' || event.dryRun === true) return null;
     const action = String(event.action || '').toLowerCase();
     if (action !== 'create' && action !== 'merge') return null;
@@ -1098,6 +1213,7 @@ function normalizeHarborPullRequestEvent(event, agent = {}, index = 0) {
         action,
         number,
         project,
+        repoRoot: harborCanonicalRepoRoot(event, agent),
         timestamp,
         ts: timestamp,
         url: String(event.url || ''),
@@ -1408,6 +1524,23 @@ const CONVOY_DASH = Object.freeze([6, 5]);
 const CONVOY_CHEVRON_LEFT = -15;
 const CONVOY_PLATE_GAP = 3;
 
+// Phase 3.4 — the reserved z1 convoy lead plate's text: `repo → remote/ref
+// · N` (`claude-ville → origin/main · 4`), the repo shrinking from the
+// middle first, then the target; the count never shrinks.
+export function convoyPlateLabel(ship = {}, batch = null, count = 0) {
+    const remote = String(ship.pushRemote || batch?.remote || ship.remote || '').trim() || 'origin';
+    const rawRef = String(ship.pushRef || batch?.targetRef || ship.targetRef || batch?.branch || ship.branch || '');
+    let destination = rawRef.includes(':') ? rawRef.slice(rawRef.lastIndexOf(':') + 1) : rawRef;
+    destination = destination.replace(/^\+/, '');
+    if (destination.startsWith(`${remote}/`)) destination = destination.slice(remote.length + 1);
+    const ref = normalizeRepoBranch(destination) || normalizeRepoBranch(ship.branch) || 'HEAD';
+    const target = middleTruncate(`${remote}/${ref}`, 24);
+    const repo = middleTruncate(repoDisplayName(ship.project) || 'repo', 16);
+    return `${repo} → ${target} · ${Math.max(1, Math.round(Number(count) || 0))}`;
+}
+const CONVOY_PLATE_HEIGHT = 15;
+const CONVOY_PLATE_MAX_W = 260;
+
 // The one world anchor the convoy chevrons and the leader's plate share:
 // the hull's x and the chevrons' top row, in whole world texels.
 function convoyCueAnchor(ship, shipClass) {
@@ -1513,10 +1646,26 @@ export class HarborTraffic {
         this._seenChecksIds = new Set();
         this._checksSnapshotAt = null;
         this._pendingChecksPassFlash = false;
+        // Phase 3.4 — Maiden Voyage: the repos whose first push landed
+        // (persisted once loaded, like ChronicleMonuments' christenings), the
+        // batches whose card carries the title, and the batches decided.
+        this._metaStore = null;
+        this._maidenVoyageRepos = new Set();
+        this._maidenVoyageBatches = new Set();
+        this._maidenVoyageDecided = new Set();
+        this._maidenVoyagesLoaded = false;
+        this._maidenVoyagesLoad = null;
+        this._maidenVoyageGeneration = 0;
+        // Phase 3.3 — orphan checks per repo on its jetty slip, and the
+        // checks version a pinned fleet card refreshes on.
+        this._jettyChecks = new Map();
+        this._checksVersion = 0;
         // #18 — repos seen at least once, so a brand-new repo's first anchorage
-        // can fire a one-time christening (maiden banner) and skip it thereafter.
-        // Compact staggered queue caps simultaneous "Maiden Voyage" banners at
-        // MAX_SIMULTANEOUS_CHRISTENINGS so multi-repo loads never stack 5-6 deep.
+        // can fire a one-time christening (`homeWaters` banner) and skip it
+        // thereafter. Compact staggered queue caps simultaneous "Home Waters"
+        // banners at MAX_SIMULTANEOUS_CHRISTENINGS so multi-repo loads never
+        // stack 5-6 deep. ("Maiden Voyage" is a repo's first landed push,
+        // folded into its summary card's title: _maidenVoyages.)
         this._repoFirstSeen = new Map();
         this._christeningQueue = [];
         this._activeChristenings = [];
@@ -1552,6 +1701,8 @@ export class HarborTraffic {
         this._plateBoxes = [];
         this._plateFrame = -1;
         this._leadPlateLift = new Map();
+        // Phase 3.4 — this frame's reserved convoy lead plates, by leader id.
+        this._convoyPlates = new Map();
         this._repoAnchorageDrawableCache = [];
         this._drawableBuffer = [];
         this._hullItems = [];
@@ -1874,10 +2025,11 @@ export class HarborTraffic {
         this._observeHarborCrates(agents, sourceChanged || force ? events : [], now);
         if (sourceChanged || force) {
             this._observeChecksEvents(agents, now);
-        } else if (this._checksByShipId.size > 0) {
+        } else if (this._checksByShipId.size > 0 || this._jettyChecks.size > 0) {
             this._pruneChecksState(now);
         }
         this._repoAnchorageDrawableCache = this._repoAnchorageDrawables(this._repoDockSummaryCache, now);
+        this._observeMaidenVoyages();
         this._observePeakDensity(now);
         this._enumeratedFrame = -1;
         return this;
@@ -1956,6 +2108,7 @@ export class HarborTraffic {
         this._repoLaneCount.clear();
         this._plateBoxes.length = 0;
         this._leadPlateLift.clear();
+        (this._convoyPlates || (this._convoyPlates = new Map())).clear();
         // A queue the frame never replayed (the resident path) is dropped.
         if (this._postGradePlates) this._postGradePlates.length = 0;
         this._repoAnchorageDrawableCache.length = 0;
@@ -1969,6 +2122,8 @@ export class HarborTraffic {
         this._grade = null;
         this._failureBrackets.clear();
         this._checksByShipId.clear();
+        this._jettyChecks.clear();
+        this._bumpChecksVersion();
         this._seenChecksIds.clear();
         this._pendingChecksPassFlash = false;
         releaseSuccessGrammar(this);
@@ -2838,6 +2993,18 @@ export class HarborTraffic {
         for (const drawable of this._repoAnchorageDrawableCache) {
             visible.push(drawable);
         }
+        // Phase 3.3 — an orphan `gh pr checks` pass (no PR cutter moored)
+        // flies the gold checks pennant on the repo's jetty slip (a failure
+        // stands the bracket there: _failureBracketMarks).
+        for (const mark of this.jettyChecksMarks(now)) {
+            if (mark.outcome !== 'pass') continue;
+            const pos = toWorld(mark.tile.tileX, mark.tile.tileY);
+            visible.push({
+                kind: 'harbor-traffic',
+                sortY: pos.y - 1,
+                payload: { type: 'checks-jetty', project: mark.project, pr: mark.pr, outcome: 'pass', x: pos.x, y: pos.y },
+            });
+        }
 
         visible.sort((a, b) => a.sortY - b.sortY);
         // 3.6 — hover lore: snapshot ship positions in draw order for hit testing.
@@ -2850,23 +3017,97 @@ export class HarborTraffic {
     }
 
     // 3.6 — hover lore: topmost-drawn ship under a world-space point, or null.
-    hitTestShip(worldX, worldY) {
+    // Phase 3.3 — hull-local mask hit-testing. Back to front over this
+    // frame's ships: a hull drawn this frame (its pooled hull item stamped
+    // with the latest hull pass, `item.frame`) and at least half revealed
+    // (`pose.revealStep >= 2`) hits where its own strip frame has a drawn
+    // texel at the point, within `slop` texels (1 for a mouse, about 22
+    // screen px for a finger: the caller passes `ceil(22 / zoom)`). The
+    // mask is the undissolved base strip's alpha (`pose.baseStrip`), so a
+    // dissolving hull hits on its whole silhouette. A hull sorted behind a
+    // building (`item.behindBuilding`) never takes a click where that
+    // building's drawn pixels cover the point (clicks test ships before
+    // buildings). Without a pose or a readable strip (a procedural
+    // stand-in, node tests) the ship keeps the old ellipse.
+    hitTestShip(worldX, worldY, { slop = 1 } = {}) {
         const entries = this._shipHitEntries || [];
+        const reach = Math.max(0, Math.ceil(Number(slop) || 0));
+        const hullPassRan = (this._hullFrameSerial || 0) > 0;
         for (let i = entries.length - 1; i >= 0; i--) {
             const ship = entries[i];
-            const radius = harborShipCollisionRadius(ship) * 0.8;
-            const dx = worldX - ship.x;
-            // Hull sprites sit slightly above the anchor point; bias the hit center up.
-            const dy = (worldY - (ship.y - 8)) * 1.5;
-            if ((dx * dx + dy * dy) <= radius * radius) return ship;
+            const item = hullPassRan ? this._hullItemPool.get(ship.id) : null;
+            if (!item) {
+                // No hull this frame: a hull pass that ran without one drew
+                // no hull here (dissolved, hidden), unless this ship has no
+                // strip at all (a procedural stand-in): the ellipse.
+                if (hullPassRan && this._hullStripFor(ship, harborShipClass(ship))) continue;
+                if (this._ellipseHit(ship, worldX, worldY)) return ship;
+                continue;
+            }
+            if (item.frame !== this._hullFrameSerial || !item.pose) continue;
+            const pose = item.pose;
+            if ((Number(pose.revealStep) || 0) < 2) continue;
+            const verdict = this._hullMaskHit(pose, worldX, worldY, reach);
+            if (verdict === null) {
+                if (!this._ellipseHit(ship, worldX, worldY)) continue;
+            } else if (!verdict) {
+                continue;
+            }
+            if (item.behindBuilding === true) {
+                const cover = this._buildingMaskTest(item.behindBuildingDrawable || null);
+                if (typeof cover === 'function' && cover(worldX, worldY)) continue;
+            }
+            return ship;
         }
         return null;
     }
 
+    // The pre-3.3 hit: an ellipse round the hull's anchor, biased up.
+    _ellipseHit(ship, worldX, worldY) {
+        const radius = harborShipCollisionRadius(ship) * 0.8;
+        const dx = worldX - ship.x;
+        // Hull sprites sit slightly above the anchor point; bias the hit center up.
+        const dy = (worldY - (ship.y - 8)) * 1.5;
+        return (dx * dx + dy * dy) <= radius * radius;
+    }
+
+    // Phase 3.3 — whether a hull pose has a drawn texel within `slop` of
+    // (worldX, worldY): true / false, or null when its strip has no
+    // readable alpha (the caller falls back to the ellipse).
+    _hullMaskHit(pose, worldX, worldY, slop = 1) {
+        const base = pose?.baseStrip || pose?.strip;
+        if (!base?.image || !pose?.strip) return null;
+        const g = hullGeometry(pose);
+        const lx = Math.floor(worldX) - g.x;
+        const ly = Math.floor(worldY) - g.y;
+        if (lx < -slop || lx >= g.width + slop || ly < -slop || ly >= g.height + slop) return false;
+        const mask = hullAlphaMask(base.image);
+        if (!mask) return null;
+        // The frame's own columns only: a neighbouring roll frame never hits.
+        const x0 = Math.max(0, lx - slop);
+        const x1 = Math.min(g.width - 1, lx + slop);
+        const y0 = Math.max(0, ly - slop);
+        const y1 = Math.min(g.height - 1, mask.height - 1, ly + slop);
+        for (let y = y0; y <= y1; y++) {
+            const row = y * mask.width;
+            for (let x = x0; x <= x1; x++) {
+                const sx = g.sx + x;
+                if (sx >= 0 && sx < mask.width && mask.data[row + sx]) return true;
+            }
+        }
+        return false;
+    }
+
     // XP-4 — a ship's world rect, hull to mast head (its class's label lift),
-    // for the hover plate to keep clear of.
+    // for the hover plate to keep clear of. Phase 3.3 — the hull's drawn
+    // frame (hullGeometry) when it has a pose this frame.
     shipWorldBounds(ship) {
         if (!ship) return null;
+        const item = this._hullItemPool?.get(ship.id);
+        if (item?.pose?.strip && item.frame === this._hullFrameSerial) {
+            const g = hullGeometry(item.pose);
+            return { left: g.x, top: g.y, right: g.x + g.width, bottom: g.y + g.height };
+        }
         const radius = harborShipCollisionRadius(ship);
         const lift = Number(harborShipClass(ship)?.labelLift) || 48;
         return { left: ship.x - radius, top: ship.y - lift, right: ship.x + radius, bottom: ship.y + 8 };
@@ -2898,23 +3139,62 @@ export class HarborTraffic {
 
     // U-P3 — the fleet card's data for `{ project, branch, shipId }`
     // (`branch` null = the whole repo); see HarborFleetCard.
+    // Phase 3.3 — with the push batches (the `under-way` card's target and
+    // voyage) and the checks a `pr-cutter` card shows (its own, else the
+    // repo's orphan jetty result for that PR; see getChecksVersion).
     fleetCardModel(query = {}, { agentName = () => '', now = Date.now() } = {}) {
         return buildFleetCardModel({
             ships: this.state.ships.values(),
             pushEvents: [...this.state.pushEvents.values()],
             overflow: [...this.state.overflowDockCounts.values()],
-        }, query, { agentName, now });
+            batches: this.state.batches,
+        }, query, { agentName, now, checks: ship => this.checksForFleetCard(ship, now) });
+    }
+
+    // Phase 3.3 — the query a pinned fleet card should show now. A card
+    // pinned to a departing (or exiting) hull follows it until its Bayer
+    // dissolve begins (`dissolveStartAt`); from then on, or once the hull
+    // retired, it hands off to its repo/branch lane card while that lane
+    // still has docked hulls, else it closes (null). Any other query is
+    // returned unchanged (the same object).
+    fleetCardHandoff(query = {}, now = Date.now()) {
+        if (!query?.shipId) return query;
+        const ship = this.state.ships.get(query.shipId);
+        let leaving = !ship;
+        if (ship?.status === 'departing') {
+            const timeline = Number.isFinite(Number(ship.departStartedAt)) ? departureTimeline(ship) : null;
+            leaving = Boolean(timeline) && now >= Number(timeline.dissolveStartAt);
+        } else if (ship?.status === 'exiting') {
+            const timeline = inboundExitTimeline(ship);
+            leaving = !timeline || now >= Number(timeline.dissolveStartAt);
+        }
+        if (!leaving) return query;
+        const project = String(query.project || ship?.project || '');
+        const branch = normalizeRepoBranch(query.branch ?? ship?.branch ?? '');
+        for (const other of this.state.ships.values()) {
+            if (other.status !== 'docked' || other.isInbound || other.prShip) continue;
+            if (other.project !== project || normalizeRepoBranch(other.branch) !== branch) continue;
+            return { project, branch, shipId: null };
+        }
+        return null;
     }
 
     // Where a fleet card anchors (world px): the clicked hull while it is
     // drawn, else the lane's lead, else the repo fleet's lead; null when the
-    // fleet has nothing docked.
+    // fleet has nothing docked. Phase 3.3 — a hull pinned but not drawn this
+    // frame holds the card at its last drawn point (never a jump to a fleet
+    // it no longer belongs to) until fleetCardHandoff re-targets the card.
     fleetAnchor(query = {}) {
         const project = String(query.project || '');
         if (!project) return null;
         if (query.shipId) {
             const hit = this._shipHitEntries.find(entry => entry.id === query.shipId);
-            if (hit) return { x: hit.x, y: hit.y };
+            if (hit) {
+                this._fleetAnchorLast = { shipId: query.shipId, x: hit.x, y: hit.y };
+                return { x: hit.x, y: hit.y };
+            }
+            const last = this._fleetAnchorLast;
+            if (last?.shipId === query.shipId && this.state.ships.has(query.shipId)) return { x: last.x, y: last.y };
         }
         const branch = query.branch == null ? null : normalizeRepoBranch(query.branch);
         let fallback = null;
@@ -2953,7 +3233,7 @@ export class HarborTraffic {
         let castOffProfile = null;
         const castOffWindow = CAST_OFF_MS + 1400;
         for (const ship of this._activeRenderShips) {
-            if (ship.status !== 'departing') continue;
+            if (ship.status !== 'departing' || ship.lateJoin === true) continue;
             if (Math.max(1, Number(ship.departSquadCount || 1)) < 2) continue;
             const elapsed = now - (Number(ship.departStartedAt) || now);
             if (elapsed < 0 || elapsed > castOffWindow) continue;
@@ -3196,7 +3476,7 @@ export class HarborTraffic {
             const lively = repo.docked > 0 || (now - repo.lastActive) < REPO_ANCHORAGE_ACTIVE_MS;
             // #18 — christening: the first time a repo ever earns an anchorage,
             // enqueue a one-shot christening so ChronicleMonuments raises at most
-            // MAX_SIMULTANEOUS_CHRISTENINGS staggered "Maiden Voyage" banners at once.
+            // MAX_SIMULTANEOUS_CHRISTENINGS staggered "Home Waters" banners at once.
             if (!this._repoFirstSeen.has(repo.key)) {
                 this._repoFirstSeen.set(repo.key, now);
                 if (this._repoFirstSeen.size > MAX_REPO_FIRST_SEEN) {
@@ -3250,6 +3530,64 @@ export class HarborTraffic {
         return drawables;
     }
 
+    // Phase 3.4 — the Chronicle store (`getMeta` / `setMeta`) the Maiden
+    // Voyage history persists in. Without one no card is ever titled (a
+    // repo's first push cannot be told from a reload's first sighting).
+    setMetaStore(store) {
+        this._metaStore = store && typeof store.getMeta === 'function' ? store : null;
+        this._maidenVoyageGeneration++;
+        this._maidenVoyagesLoaded = false;
+        this._maidenVoyagesLoad = null;
+        if (!this._metaStore) return;
+        const generation = this._maidenVoyageGeneration;
+        this._maidenVoyagesLoad = Promise.resolve()
+            .then(() => this._metaStore.getMeta(HARBOR_MAIDEN_VOYAGES_META_KEY, []))
+            .catch(() => [])
+            .then((saved) => {
+                if (this._disposed || generation !== this._maidenVoyageGeneration) return;
+                for (const repo of Array.isArray(saved) ? saved : []) this._maidenVoyageRepos.add(String(repo));
+                this._maidenVoyagesLoaded = true;
+                this._observeMaidenVoyages();
+            });
+    }
+
+    // Whether a push batch's summary card carries "Maiden Voyage".
+    isMaidenVoyage(batchOrId) {
+        const id = typeof batchOrId === 'string' ? batchOrId : batchOrId?.id;
+        return Boolean(id) && this._maidenVoyageBatches.has(id);
+    }
+
+    // Phase 3.4 — decides each landed push batch once, oldest first, after
+    // the history loaded: a replayed one records its repo; a live one whose
+    // repo has never landed a push before is that repo's Maiden Voyage.
+    _observeMaidenVoyages() {
+        if (!this._maidenVoyagesLoaded || !this._metaStore) return;
+        const batches = [...this.state.batches.values()]
+            .filter(batch => batch?.id && !this._maidenVoyageDecided.has(batch.id) && (batch.status || 'unknown') === 'success')
+            .sort((a, b) => ((a.startedAt || 0) - (b.startedAt || 0)) || ((a.sequence || 0) - (b.sequence || 0)));
+        let changed = false;
+        for (const batch of batches) {
+            const push = this._batchPush(batch);
+            if (push?.tagsOnly || push?.deleted) continue;
+            this._maidenVoyageDecided.add(batch.id);
+            const repo = String(batch.project || '');
+            if (!repo || this._maidenVoyageRepos.has(repo)) continue;
+            this._maidenVoyageRepos.add(repo);
+            changed = true;
+            if (!batch.replayed) this._maidenVoyageBatches.add(batch.id);
+        }
+        while (this._maidenVoyageDecided.size > MAX_HARBOR_BATCHES * 4) {
+            this._maidenVoyageDecided.delete(this._maidenVoyageDecided.values().next().value);
+        }
+        while (this._maidenVoyageBatches.size > MAX_MAIDEN_VOYAGE_BATCHES) {
+            this._maidenVoyageBatches.delete(this._maidenVoyageBatches.values().next().value);
+        }
+        while (this._maidenVoyageRepos.size > MAX_MAIDEN_VOYAGE_REPOS) {
+            this._maidenVoyageRepos.delete(this._maidenVoyageRepos.values().next().value);
+        }
+        if (changed) this._metaStore.setMeta?.(HARBOR_MAIDEN_VOYAGES_META_KEY, [...this._maidenVoyageRepos])?.catch?.(() => {});
+    }
+
     setActiveBannerProbe(probe) {
         this._activeBannerProbe = typeof probe === 'function' ? probe : null;
     }
@@ -3279,14 +3617,16 @@ export class HarborTraffic {
         while (this._christeningQueue.length > 0) {
             const head = this._christeningQueue[0];
             // Skip duplicate christening if ChronicleMonuments already raised a
-            // live Maiden Voyage banner for the same repo/project.
+            // live Home Waters (`homeWaters`) banner for the same repo/project.
+            // Phase 3.4 — a live `maiden` banner ("Keel Laid", commit #1) is
+            // a different beat and never swallows the christening.
             if (Array.isArray(externalBanners) && head) {
-                const headText = `Maiden Voyage - ${head.repoName || ''}`;
+                const headText = christeningText(head.repoName || '');
                 let duplicate = false;
                 for (let i = 0; i < externalBanners.length; i++) {
                     const b = externalBanners[i];
                     if (!b || Number(b.expiresAt || 0) <= now) continue;
-                    if (b.tier === 'maiden' && (b.project === head.project || b.text === headText)) {
+                    if (b.tier === 'homeWaters' && (b.project === head.project || b.text === headText)) {
                         duplicate = true;
                         break;
                     }
@@ -3525,6 +3865,10 @@ export class HarborTraffic {
             this._drawLagoonChannelBuoy(ctx, payload, zoom);
             return;
         }
+        if (payload.type === 'checks-jetty') {
+            this._drawChecksJettyPennant(ctx, payload);
+            return;
+        }
         this._drawShip(ctx, payload, zoom);
     }
 
@@ -3759,7 +4103,8 @@ export class HarborTraffic {
         let best = null;
         for (const shipId of batch.shipIds || []) {
             const ship = this.state.ships.get(shipId);
-            if (!ship || ship.status !== 'departing') continue;
+            // Phase 3.1 — late cargo never takes the cast-off beat's mast.
+            if (!ship || ship.status !== 'departing' || ship.lateJoin === true) continue;
             const item = this._hullItemPool.get(ship.id);
             if (!item?.pose || item.frameSerial !== this._hullFrameSerial) continue;
             const at = Number(ship.departStartedAt);
@@ -3965,6 +4310,21 @@ export class HarborTraffic {
                 status: 'failed',
                 agentId: checks.agentId || ship.agentId || null,
                 eventTime: Number(checks.at || 0),
+            });
+        }
+        // Phase 3.3 — an orphan `gh pr checks` failure (no PR cutter moored)
+        // stands its bracket on the repo's jetty slip.
+        for (const mark of this.jettyChecksMarks(now)) {
+            if (mark.outcome !== 'fail') continue;
+            const key = `checks-jetty:${mark.project}`;
+            if (marks.has(key)) continue;
+            marks.set(key, {
+                key,
+                tile: mark.tile,
+                onShip: false,
+                status: 'failed',
+                agentId: mark.agentId || null,
+                eventTime: Number(mark.at || 0),
             });
         }
         for (const key of this._failureBrackets.keys()) {
@@ -4423,7 +4783,11 @@ export class HarborTraffic {
         const count = Number(mark?.cardCargoCount ?? summary.cargoCount ?? summary.shipCount ?? 0);
         const commitLabel = count === 1 ? '1 commit' : `${count} commits`;
         const push = this._batchPush(summary);
-        const title = this._screenSummaryTitle(summary.status, commitLabel);
+        // Phase 3.4 — a repo's first live landed push: "Maiden Voyage" in
+        // its card's title (never a third banner over the harbor).
+        const title = summary.status === 'success' && this.isMaidenVoyage(summary)
+            ? `Maiden Voyage · ${middleTruncate(repoDisplayName(summary.project), 18)} · ${commitLabel}`
+            : this._screenSummaryTitle(summary.status, commitLabel);
         const target = summary.targetRef && normalizeRepoBranch(summary.targetRef) !== branch
             ? ` → ${summary.targetRef}`
             : '';
@@ -4632,15 +4996,20 @@ export class HarborTraffic {
                     const sway = Math.sin(distance * 1.4 + swayPhase) * 3 * Math.min(1, distance / 2);
                     const index = Math.max(0, Number(ship.convoy?.index ?? ship.departSquadIndex) || 0);
                     const side = index === 0 ? 0 : (index % 2 ? 1 : -1);
-                    let echelon = 0;
-                    if (side) {
-                        const tile = toTile(pos.x, pos.y);
-                        const room = harborWaterField().clearance(tile.tileX, tile.tileY) - harborHullClearance(ship);
-                        echelon = side * clamp(room, 0, CONVOY_ECHELON_TILES) * Math.min(1, distance / 3) * HARBOR_GROUND_PX_PER_TILE;
-                    }
+                    // Phase 3.2 — the echelon is laid in tile space (one
+                    // isotropic ground offset, verified clear of land, buoys
+                    // and props with the weave's own reach budgeted), then
+                    // projected to world px: never a screen-space offset
+                    // stretched twice down the iso slope.
+                    const echelon = side
+                        ? convoyEchelonOffset(pos, { x: ship.tailX, y: ship.tailY }, side, {
+                            ramp: Math.min(1, distance / 3),
+                            hullClearance: harborHullClearance(ship),
+                        })
+                        : null;
                     // The tail shifts with the hull: the weave never turns it.
-                    const lateralX = (-hdy / len) * (sway + echelon);
-                    const lateralY = (hdx / len) * (sway + echelon);
+                    const lateralX = (-hdy / len) * sway + (echelon?.dx || 0);
+                    const lateralY = (hdx / len) * sway + (echelon?.dy || 0);
                     x += lateralX;
                     y += lateralY;
                     ship.tailX += lateralX;
@@ -4690,8 +5059,11 @@ export class HarborTraffic {
             const elapsed = Math.max(0, now - startedAt);
             const outMs = rejecting ? BOOMERANG_OUT_MS : CANCEL_RETURN_MS / 2;
             const inMs = rejecting ? BOOMERANG_IN_MS : CANCEL_RETURN_MS / 2;
-            const reach = rejecting ? BOOMERANG_REACH_TILES : CANCEL_REACH_TILES;
-            const apex = Math.min(path.seaLength * (rejecting ? 0.5 : 0.3), reach);
+            // Phase 3.1 — the clearance-verified reach the reducer bound
+            // (`boomerangReachTiles` / `cancelReachTiles`, else the same
+            // verified computation over this route): the drawn apex and
+            // HarborState.returnVoyageTile share one value.
+            const apex = shipReturnReachTiles(ship, { rejecting, startTile, route: path.tiles });
             let phaseProgress;
             let outbound = true;
             if (elapsed < outMs) {
@@ -4927,8 +5299,11 @@ export class HarborTraffic {
     // The cast-off's shrinking mooring tick and puff: only while the hull is
     // in its cast-off phase (`now < timeline.castOffEndAt`, `castingOff`),
     // so a hull turned out of its return, already under way, puffs nothing.
+    // Phase 3.1 — a late joiner (late cargo the push picked up after its
+    // packs cast off) slips quietly: no mooring puff, no shrinking tick.
     _castOffPuff(ship = {}) {
         if (ship.status !== 'departing' || !(this.motionScale > 0) || ship.castingOff !== true) return null;
+        if (ship.lateJoin === true) return null;
         return {
             shrink: 1 - Math.min(1, Math.max(0, Number(ship.castOffProgress) || 0)),
             puff: true,
@@ -5219,6 +5594,9 @@ export class HarborTraffic {
             strip = liveryStrip(strip, accent, 4 + (stableHash(`${ship.id || ''}:skiff`) % 4));
         }
         const reveal = keep / 16;
+        // Phase 3.3 — the undissolved strip (livery included): the hull's
+        // hit mask is its alpha, whatever dissolve step it draws.
+        const baseStrip = strip;
         // Phase 1.3 — a leaving hull builds its dissolve masks ahead of its
         // last stretch, one mask per frame across the harbor.
         if (keep >= 16) this._prebuildDissolve(ship, strip);
@@ -5244,6 +5622,7 @@ export class HarborTraffic {
         return {
             id: ship.id || `${ship.x},${ship.y}`,
             strip,
+            baseStrip,
             lamps,
             direction: strip.direction,
             bowX: strip.bowX,
@@ -5390,6 +5769,9 @@ export class HarborTraffic {
             item.status = ship.status;
             item.releaseSail = ship.releaseSail === true;
             item.frameSerial = this._hullFrameSerial;
+            // Phase 3.3 — the hull pass that drew it (hitTestShip skips a
+            // pooled item this pass did not refresh).
+            item.frame = this._hullFrameSerial;
             hullRecords(pose, item.records);
             items.push(item);
         }
@@ -5689,6 +6071,25 @@ export class HarborTraffic {
         ctx.restore();
     }
 
+    // Phase 3.3 — the orphan checks-pass pennant on a repo's jetty slip: the
+    // gold cloth of the cutter's checks pennant on its own short staff
+    // (physical mark, graded with the others; whole texels).
+    _drawChecksJettyPennant(ctx, payload) {
+        const x = snap(payload.x);
+        const y = snap(payload.y);
+        const windX = currentPennantWind();
+        ctx.save();
+        drawPennant(ctx, x, y - 2, {
+            accent: CHECKS_PASS_PENNANT_CLOTH,
+            rim: CHECKS_PASS_PENNANT_RIM,
+            grade: this._pennantGrade(),
+            frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 5 }),
+            windX,
+            withPole: true,
+        });
+        ctx.restore();
+    }
+
     // Spec 04 §3.3 — Read-only / single-consume hook for the Lighthouse
     // keeper's lamp 1-frame cream flash on verified checks pass.
     consumeChecksPassFlash() {
@@ -5733,37 +6134,100 @@ export class HarborTraffic {
      * when merged, expired (> 60 min), pending, unknown, or absent.
      */
     checksStateForShip(ship, now = Date.now()) {
+        const entry = this._liveCutterChecks(ship, now);
+        if (!entry || (entry.outcome !== 'pass' && entry.outcome !== 'fail')) return null;
+        return { ...entry };
+    }
+
+    // A cutter's newest checks entry of any outcome (pending and unknown
+    // included), or null when merged, gone or expired.
+    _liveCutterChecks(ship, now = Date.now()) {
         if (!ship || this._isPrShipMergedOrGone(ship)) return null;
         const entry = this._checksByShipId.get(ship.id);
         if (!entry) return null;
         if (entry.at > 0 && now - entry.at > CHECKS_PENNANT_HOLD_MS) {
             this._checksByShipId.delete(ship.id);
+            this._bumpChecksVersion();
             return null;
         }
-        if (entry.outcome !== 'pass' && entry.outcome !== 'fail') return null;
-        return { ...entry };
+        return entry;
+    }
+
+    // Phase 3.3 — the checks a fleet card shows for `ship` (a PR cutter):
+    // its own newest entry, else the repo's orphan jetty result for the
+    // same PR. Pending and unknown verdicts read too (the card labels them).
+    checksForFleetCard(ship, now = Date.now()) {
+        const own = this._liveCutterChecks(ship, now);
+        if (own) return { ...own };
+        if (!ship?.prShip) return null;
+        const jetty = this._jettyChecks.get(String(ship.project || ''));
+        if (!jetty || (jetty.at > 0 && now - jetty.at > CHECKS_PENNANT_HOLD_MS)) return null;
+        const pr = this._shipPrNumber(ship);
+        if (jetty.pr != null && pr != null && jetty.pr !== pr) return null;
+        return { ...jetty };
+    }
+
+    // Phase 3.3 — a monotonic counter bumped whenever a checks verdict is
+    // ingested, transferred, cleared or pruned (TTL), so a pinned
+    // `pr-cutter` card refreshes on a checks-only change.
+    getChecksVersion() {
+        return this._checksVersion;
+    }
+
+    _bumpChecksVersion() {
+        this._checksVersion = (this._checksVersion || 0) + 1;
+    }
+
+    // Phase 3.3 — the orphan `gh pr checks` results standing on a repo's
+    // jetty slip (no PR cutter moored to carry them): `{ project, pr,
+    // outcome, at, source, tile }`, pass or fail only.
+    jettyChecksMarks(now = Date.now()) {
+        const list = [];
+        for (const [project, entry] of this._jettyChecks) {
+            if (entry.at > 0 && now - entry.at > CHECKS_PENNANT_HOLD_MS) continue;
+            if (entry.outcome !== 'pass' && entry.outcome !== 'fail') continue;
+            list.push({ ...entry, project, tile: this._repoSlipTile(project) });
+        }
+        return list;
     }
 
     /**
      * Ingest verified `checks` git events directly (called from `reconcile` and
-     * available for focused unit testing).
+     * available for focused unit testing). Phase 3.3 — each event keeps its
+     * `source` (`pr`: `gh pr checks`; `run`: `gh run watch`), and only the
+     * newest result per repo, source and PR is kept. A result whose PR
+     * cutter is moored stands on that cutter; one with no cutter moored
+     * stands on the repo's jetty slip (pass: the gold checks pennant; fail:
+     * the standing failure bracket) until a newer pending or unknown verdict
+     * clears it, its hold expires, or a matching cutter moors (transfer).
      */
     observeChecksEvents(events = [], now = Date.now(), liveAfter = 0) {
-        const list = [];
+        const newest = new Map();
         for (const raw of Array.isArray(events) ? events : []) {
             if (!raw || String(raw.type || '').toLowerCase() !== 'checks') continue;
             const outcome = ['pass', 'fail', 'pending', 'unknown'].includes(raw.outcome)
                 ? raw.outcome
                 : 'unknown';
             const project = String(raw.repoRoot || raw.project || '').trim();
-            const pr = Number.isInteger(raw.pr) && raw.pr > 0 ? raw.pr : null;
+            const rawPr = raw.pr ?? raw.number ?? raw.prNumber;
+            const prNumber = rawPr != null && rawPr !== '' ? Number(rawPr) : NaN;
+            const pr = Number.isInteger(prNumber) && prNumber > 0 ? prNumber : null;
+            const source = String(raw.source || '').toLowerCase() === 'run' ? 'run' : 'pr';
             const at = parseEventTime(raw.completedAt || raw.ts || raw.timestamp, 0);
             const id = String(raw.id || `${project}:${pr ?? ''}:${outcome}:${at}`);
-            list.push({ id, project, pr, outcome, at, agentId: raw.agentId || raw.sessionId || null });
-        }
-        list.sort((a, b) => (a.at - b.at) || a.id.localeCompare(b.id));
-
-        for (const item of list) {
+            const item = {
+                id,
+                project,
+                pr,
+                outcome,
+                at,
+                source,
+                agentId: raw.agentId || raw.sessionId || null,
+                counts: raw.counts && typeof raw.counts === 'object' ? { ...raw.counts } : null,
+                summary: raw.summary ? String(raw.summary) : '',
+                url: raw.url ? String(raw.url) : '',
+            };
+            // The one-shot Lighthouse flash: every distinct live pass, once.
             const expired = item.at > 0 && now - item.at > CHECKS_PENNANT_HOLD_MS;
             if (item.outcome === 'pass' && !this._seenChecksIds.has(item.id)) {
                 this._seenChecksIds.add(item.id);
@@ -5772,18 +6236,60 @@ export class HarborTraffic {
                 }
                 if (!expired && item.at > liveAfter && item.at <= now) this._pendingChecksPassFlash = true;
             }
+            const key = `${project}\x1f${source}\x1f${pr ?? ''}`;
+            const kept = newest.get(key);
+            if (!kept || item.at > kept.at || (item.at === kept.at && item.id.localeCompare(kept.id) > 0)) newest.set(key, item);
+        }
+        const list = [...newest.values()].sort((a, b) => (a.at - b.at) || a.id.localeCompare(b.id));
+
+        for (const item of list) {
+            if (!item.project) continue;
+            const expired = item.at > 0 && now - item.at > CHECKS_PENNANT_HOLD_MS;
             const cutter = this._matchPrCutterForChecks(item.project, item.pr);
-            if (!cutter) continue;
-            if (expired) {
-                this._checksByShipId.delete(cutter.id);
+            if (cutter) {
+                if (expired) {
+                    if (this._checksByShipId.delete(cutter.id)) this._bumpChecksVersion();
+                } else {
+                    const existing = this._checksByShipId.get(cutter.id);
+                    if (!existing || existing.at <= item.at) {
+                        if (!sameChecksEntry(existing, item)) this._bumpChecksVersion();
+                        this._checksByShipId.set(cutter.id, item);
+                    }
+                }
+                // The cutter carries it now: its jetty mark transfers.
+                this._clearJettyChecks(item.project, item.pr, item.at);
                 continue;
             }
-            const existing = this._checksByShipId.get(cutter.id);
-            if (existing && existing.at > item.at) continue;
-            this._checksByShipId.set(cutter.id, item);
+            this._setJettyChecks(item, now);
         }
 
         this._pruneChecksState(now);
+    }
+
+    // Phase 3.3 — the repo's orphan verdict on its jetty: the newest wins;
+    // a newer pending / unknown (or expired) result clears a standing one.
+    _setJettyChecks(item, now = Date.now()) {
+        const existing = this._jettyChecks.get(item.project);
+        if (existing && existing.at > item.at) return;
+        const expired = item.at > 0 && now - item.at > CHECKS_PENNANT_HOLD_MS;
+        if (expired || (item.outcome !== 'pass' && item.outcome !== 'fail')) {
+            if (existing) {
+                this._jettyChecks.delete(item.project);
+                this._bumpChecksVersion();
+            }
+            return;
+        }
+        if (sameChecksEntry(existing, item)) return;
+        this._jettyChecks.set(item.project, item);
+        this._bumpChecksVersion();
+    }
+
+    _clearJettyChecks(project, pr = null, at = Infinity) {
+        const existing = this._jettyChecks.get(project);
+        if (!existing || existing.at > at) return;
+        if (pr != null && existing.pr != null && existing.pr !== pr) return;
+        this._jettyChecks.delete(project);
+        this._bumpChecksVersion();
     }
 
     _pruneChecksState(now = Date.now()) {
@@ -5792,7 +6298,23 @@ export class HarborTraffic {
             const ship = this.state.ships.get(shipId);
             if (!ship || this._isPrShipMergedOrGone(ship) || (entry.at > 0 && now - entry.at > CHECKS_PENNANT_HOLD_MS)) {
                 this._checksByShipId.delete(shipId);
+                this._bumpChecksVersion();
             }
+        }
+        // Phase 3.3 — an orphan jetty verdict expires on the same hold, and
+        // transfers to a matching PR cutter that has moored since.
+        for (const [project, entry] of [...this._jettyChecks.entries()]) {
+            if (entry.at > 0 && now - entry.at > CHECKS_PENNANT_HOLD_MS) {
+                this._jettyChecks.delete(project);
+                this._bumpChecksVersion();
+                continue;
+            }
+            const cutter = this._matchPrCutterForChecks(project, entry.pr);
+            if (!cutter) continue;
+            const existing = this._checksByShipId.get(cutter.id);
+            if (!existing || existing.at <= entry.at) this._checksByShipId.set(cutter.id, entry);
+            this._jettyChecks.delete(project);
+            this._bumpChecksVersion();
         }
     }
 
@@ -5806,16 +6328,21 @@ export class HarborTraffic {
                 seenSources.add(source);
                 for (const event of source) {
                     if (event?.type !== 'checks' && String(event?.type || '').toLowerCase() !== 'checks') continue;
+                    // Phase 3.3 — the canonical repo (wire contract v1), as
+                    // commits and PRs normalize it: a linked worktree's
+                    // checks match the PR cutter moored under its repo.
+                    const checkout = event.project || event.projectPath || agent.projectPath || agent.project || '';
                     checks.push({
                         ...event,
-                        project: event.repoRoot || event.project || agent.repoRoot || agent.projectPath || agent.project || '',
+                        repoRoot: harborCanonicalRepoRoot(event, agent),
+                        project: checkout || agent.repoRoot || '',
                         agentId: event.agentId || agent.id || event.sessionId || null,
                     });
                 }
             }
         }
         if (this._checksSnapshotAt === null && agents?.length) this._checksSnapshotAt = now;
-        if (checks.length || this._checksByShipId.size > 0) {
+        if (checks.length || this._checksByShipId.size > 0 || this._jettyChecks.size > 0) {
             this.observeChecksEvents(checks, now, this._checksSnapshotAt);
         }
     }
@@ -6186,37 +6713,75 @@ export class HarborTraffic {
         }
     }
 
-    // The convoy leader's `CVY N` plate: C5 screen-fixed, whole screen px,
-    // hung from the chevrons' own world anchor (convoyCueAnchor) with the
-    // zoom cancelled only after that translate, so its bottom rim sits
+    // Phase 3.4 — the convoy leader's reserved lead plate, `repo →
+    // origin/main · N`: C5 screen-fixed, whole screen px, hung from the
+    // chevrons' own world anchor (convoyCueAnchor) with the zoom cancelled
+    // only after that translate, so at its home slot its bottom rim sits
     // CONVOY_PLATE_GAP screen px above the chevrons' top row at every zoom
-    // (it never drops across them at z2).
+    // (it never drops across them at z2). Its box is claimed like a fleet
+    // lead's (beginPlateFrame reserves it through _claimPlate, forced: a
+    // convoy always names itself), so no other plate covers it; it stands
+    // down in postcards and Theatre, and on Canvas replays after the grade
+    // on the placement its depth pass recorded (_plateDecide).
     _drawReleaseConvoyPlate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
         if (this._deferPlate(ctx, '_drawReleaseConvoyPlate', [ship, zoom, alpha, profile, shipClass])) return;
         if (postcardFrame() || this._theatreMode) return;
+        const z = zoom || 1;
         const anchor = convoyCueAnchor(ship, shipClass);
-        const count = Math.max(RELEASE_CONVOY_MIN_SHIPS, Number(ship.convoy?.visibleCount || ship.convoy?.count || 0));
-        const label = `CVY ${count}`;
+        const claim = this._plateDecide(() => this._convoyPlates.get(ship.id) || this._reserveConvoyPlate(ship, z, shipClass));
+        if (!claim) return;
+        const { place } = claim;
+        const height = CONVOY_PLATE_HEIGHT;
         ctx.save();
-        ctx.globalAlpha = Math.max(0, alpha) * 0.88;
+        ctx.globalAlpha = Math.max(0, alpha) * 0.94;
         ctx.translate(anchor.x, anchor.y);
         ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
         snapScreenOrigin(ctx);
-        ctx.font = WORLD_DISPLAY_FONT_8;
-        const width = Math.max(36, measureLabelText(ctx, label) + 12);
-        const height = 14;
-        const left = -Math.round(width / 2);
+        ctx.font = WORLD_BODY_FONT_11;
+        // The reservation's estimate, widened to the measured text (as the
+        // fleet lead plates are), never past CONVOY_PLATE_MAX_W.
+        const label = fitLabelText(ctx, claim.label, CONVOY_PLATE_MAX_W - 12);
+        const width = Math.min(CONVOY_PLATE_MAX_W, Math.max(claim.width, Math.ceil(measureLabelText(ctx, label)) + 12));
+        const left = -Math.round(width / 2) + place.dx;
         // Rim bottom (top + height + 1) CONVOY_PLATE_GAP above the anchor.
-        const top = -(height + 1 + CONVOY_PLATE_GAP);
+        const base = -(height + 1 + CONVOY_PLATE_GAP);
+        const top = base - place.lift;
         ctx.fillStyle = profile.accent || '#f6d384';
         ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
-        ctx.fillStyle = 'rgba(24, 42, 39, 0.88)';
+        ctx.fillStyle = profile.panel || 'rgba(24, 42, 39, 0.9)';
         ctx.fillRect(left, top, width, height);
+        ctx.fillStyle = profile.accent || '#f6d384';
+        ctx.fillRect(left, top, 2, height);
         ctx.fillStyle = profile.labelText || '#fff0b8';
-        ctx.textAlign = 'center';
+        ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
-        this._fillReadableText(ctx, label, 0, top + 11);
+        this._fillReadableText(ctx, label, left + 6, top + 11);
+        // A 1-px stem down to the chevrons for a plate lifted off its slot.
+        if (place.lift > 0) {
+            const stemX = Math.max(left + 2, Math.min(left + width - 3, 0));
+            ctx.fillStyle = profile.accent || '#f6d384';
+            ctx.fillRect(stemX, top + height + 1, 1, place.lift);
+        }
         ctx.restore();
+    }
+
+    // Phase 3.4 — claims a convoy leader's plate box (world px, about its
+    // chevrons' anchor) through _claimPlate: `{ label, width, place }`.
+    _reserveConvoyPlate(ship, zoom = 1, shipClass = harborShipClass(ship)) {
+        if (!ship?.id || postcardFrame() || this._theatreMode) return null;
+        const z = Number(zoom) > 0 ? Number(zoom) : 1;
+        const anchor = convoyCueAnchor(ship, shipClass);
+        const count = Math.max(RELEASE_CONVOY_MIN_SHIPS, Number(ship.convoy?.visibleCount || ship.convoy?.count || 0));
+        const batch = ship.batchId ? this.state.batches.get(ship.batchId) : null;
+        const label = convoyPlateLabel(ship, batch, count);
+        const width = Math.min(CONVOY_PLATE_MAX_W, Math.max(48, Math.ceil(label.length * this._plateCharWidth()) + 12));
+        const height = CONVOY_PLATE_HEIGHT;
+        const base = -(height + 1 + CONVOY_PLATE_GAP);
+        const place = this._claimPlate({ id: ship.id, x: anchor.x, y: anchor.y }, -Math.round(width / 2), base, width, height, z, { forced: true });
+        if (!place) return null;
+        const claim = { label, width, place };
+        this._convoyPlates.set(ship.id, claim);
+        return claim;
     }
 
     // U-P6 / V-R4 — plates carry meaning, not hashes. A repo fleet's lead
@@ -6466,6 +7031,14 @@ export class HarborTraffic {
                 }
             }
             this._leadPlateLift.set(ship.id, place);
+        }
+        // Phase 3.4 — each sailing convoy's lead plate is reserved next (a
+        // fleet's name keeps the first claim on its own water).
+        if (postcardFrame() || this._theatreMode) return;
+        for (const list of this._convoyGroups?.values?.() || []) {
+            if (!Array.isArray(list) || list.length < RELEASE_CONVOY_MIN_SHIPS) continue;
+            const leader = list[0]?.payload;
+            if (leader?.convoyLeader) this._reserveConvoyPlate(leader, z);
         }
     }
 

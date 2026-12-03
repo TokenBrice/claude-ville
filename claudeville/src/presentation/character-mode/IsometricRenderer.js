@@ -236,6 +236,9 @@ const HARBOR_SEMANTICS_IDLE_MS = 1000;
 // and keeps this many CSS px clear round a point hit with no drawn bounds.
 const HOVER_PLATE_RESAMPLE_MS = 100;
 const HOVER_PLATE_POINTER_PAD = 24;
+// Phase 3.3 — a pinned fleet card showing a hull under way re-reads its
+// voyage progress (elapsed / remaining) once a second.
+const FLEET_CARD_VOYAGE_REFRESH_MS = 1000;
 const WATER_FRAME_STEP = 0.03;
 const STATIC_WATER_SHIMMER = 0.08;
 const LIGHT_FADE_COLOR_CACHE_LIMIT = 1024;
@@ -1083,6 +1086,8 @@ export class IsometricRenderer {
             harbor: this.harborTraffic,
         });
         this.harborTraffic?.setActiveBannerProbe?.(() => this.chronicleMonuments?._activeBanners || null);
+        // Phase 3.4 — the Maiden Voyage history persists in the Chronicle store.
+        this.harborTraffic?.setMetaStore?.(this.chronicleStore);
         this._deferredChronicleBanners = [];
         this._lastChronicleBannerAt = -Infinity;
         // 6.7 — the Chronicle dressing layers read the planter's lifetime ledger;
@@ -5851,7 +5856,8 @@ export class IsometricRenderer {
         // U-P3 — a ship opens its fleet card and leaves the selection alone:
         // the operator is reading cargo, not dismissing the agent.
         if (!clicked) {
-            const ship = this.harborTraffic?.hitTestShip?.(worldX, worldY) ?? null;
+            // Phase 3.3 — hull-local mask hit, a finger's ~22 screen px of slop.
+            const ship = this.harborTraffic?.hitTestShip?.(worldX, worldY, { slop: this._shipHitSlop(touch) }) ?? null;
             if (ship) {
                 this._closeQuotaLedgerCard();
                 this._openFleetCard({ project: ship.project, branch: ship.branch || '', shipId: ship.id });
@@ -6020,13 +6026,13 @@ export class IsometricRenderer {
     // The scenery under a world point as `{ text, target }`: its lore and the
     // screen rect the plate keeps clear of (the hit's drawn bounds where it
     // has them, else a pointer-sized box round the hit), or null for bare ground.
-    _worldHoverInfo(worldX, worldY) {
+    _worldHoverInfo(worldX, worldY, { touch = false } = {}) {
         const hoveredBuilding = this.buildingRenderer?.hitTest(worldX, worldY) ?? null;
         this.buildingRenderer?.setHovered(hoveredBuilding);
         this.villageDirector?.setHoveredBuilding?.(hoveredBuilding);
         const hoveredShip = hoveredBuilding
             ? null
-            : (this.harborTraffic?.hitTestShip?.(worldX, worldY) ?? null);
+            : (this.harborTraffic?.hitTestShip?.(worldX, worldY, { slop: this._shipHitSlop(touch) }) ?? null);
         this.harborTraffic?.setHoveredShip?.(hoveredShip ? hoveredShip.id : null);
         const bridgeLantern = (hoveredBuilding || hoveredShip)
             ? null
@@ -6071,6 +6077,14 @@ export class IsometricRenderer {
         return { text, key, target: { left: point.x - pad, top: point.y - pad, right: point.x + pad, bottom: point.y + pad } };
     }
 
+    // Phase 3.3 — a ship hit's slop in world texels: 1 for a mouse, about
+    // 22 screen px for a finger at the current zoom.
+    _shipHitSlop(touch = false) {
+        if (!touch) return 1;
+        const zoom = Number(this.camera?.zoom) > 0 ? Number(this.camera.zoom) : 1;
+        return Math.ceil(22 / zoom);
+    }
+
     // ─── U-P3 fleet card ────────────────────────────────────────────────
     _agentNameFor(id) {
         const agent = this.world?.agents?.get?.(id) || this.agentSprites.get(id)?.agent || null;
@@ -6094,6 +6108,9 @@ export class IsometricRenderer {
         });
         this._fleetCardQuery = query;
         this._fleetCardVersion = harbor._stateVersion;
+        this._fleetCardChecksVersion = harbor.getChecksVersion?.() ?? 0;
+        this._fleetCardMode = model.mode || 'lane';
+        this._fleetCardRefreshedAt = Date.now();
         this._fleetCard.open(model, query, { focus });
         this._updateFleetCard();
         this._invalidateIdleFrame();
@@ -6144,18 +6161,40 @@ export class IsometricRenderer {
 
     // Each frame the card follows its fleet on screen; when the harbor's
     // state changes it re-reads its data (a push departs, a commit docks).
+    // Phase 3.3 — it also re-reads on a checks-only change (the harbor's
+    // checks version: a pinned `pr-cutter` card), once a second while it
+    // shows a hull under way (its voyage progress), and a card pinned to a
+    // leaving hull hands off to its lane card at the hull's dissolve (or
+    // closes when the lane has nothing docked).
     _updateFleetCard() {
         const card = this._fleetCard;
-        const query = this._fleetCardQuery;
+        let query = this._fleetCardQuery;
         const harbor = this.harborTraffic;
         if (!card?.isOpen || !query || !harbor) return;
-        if (harbor._stateVersion !== this._fleetCardVersion) {
+        const now = Date.now();
+        const handoff = harbor.fleetCardHandoff ? harbor.fleetCardHandoff(query, now) : query;
+        if (!handoff) {
+            card.close();
+            return;
+        }
+        const retargeted = handoff !== query;
+        if (retargeted) {
+            query = handoff;
+            this._fleetCardQuery = query;
+            card.query = query;
+        }
+        const checksVersion = harbor.getChecksVersion?.() ?? 0;
+        const voyageTick = this._fleetCardMode === 'under-way' && now - (this._fleetCardRefreshedAt || 0) >= FLEET_CARD_VOYAGE_REFRESH_MS;
+        if (retargeted || voyageTick || harbor._stateVersion !== this._fleetCardVersion || checksVersion !== this._fleetCardChecksVersion) {
             this._fleetCardVersion = harbor._stateVersion;
-            const model = harbor.fleetCardModel(query, { agentName: id => this._agentNameFor(id) });
+            this._fleetCardChecksVersion = checksVersion;
+            this._fleetCardRefreshedAt = now;
+            const model = harbor.fleetCardModel(query, { agentName: id => this._agentNameFor(id), now });
             if (!model) {
                 card.close();
                 return;
             }
+            this._fleetCardMode = model.mode || 'lane';
             card.refresh(model);
         }
         const anchor = harbor.fleetAnchor(query);
@@ -6182,7 +6221,7 @@ export class IsometricRenderer {
         // A held finger reads the same plate as mouse hover, ships included
         // (a tap still opens the fleet card). The agent pass uses the same
         // front-most/arrival filters, and a villager wins over the scenery.
-        const lore = this._worldHoverInfo(world.x, world.y);
+        const lore = this._worldHoverInfo(world.x, world.y, { touch: true });
         const plate = this._hoverPlateContent(this._applyAgentHover(world.x, world.y), lore);
         this._onMouseLeaveMain();
         if (!plate.text) return false;
@@ -10194,7 +10233,7 @@ export class IsometricRenderer {
         if (this.buildingRenderer) this.buildingRenderer.attentionWorldRects = attentionWorldRects;
 
         // Deduplicate & cap active Harbor/Chronicle milestone banners (e.g.
-        // Maiden Voyage) at 2 simultaneous so multi-repo bursts never stack 4-6
+        // Home Waters, Keel Laid) at 2 simultaneous so multi-repo bursts never stack 4-6
         // deep over the harbor or world labels, and reserve visible banner rects
         // in the shared world occupancy grid so thoughts never draw over them.
         const activeBanners = this._reconcileChronicleBanners(Date.now());

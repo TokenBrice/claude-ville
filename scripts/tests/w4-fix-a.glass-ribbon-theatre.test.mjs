@@ -245,6 +245,9 @@ test('P1: every harbour signage guard stands down for Theatre beside its postcar
         '_drawAmendSuperscript',
         '_drawRepoShield',
         '_drawReleaseConvoyCue',
+        // Phase 3.4 — the reserved convoy lead plate and its reservation.
+        '_drawReleaseConvoyPlate',
+        '_reserveConvoyPlate',
         '_drawCommitPennant',
         '_drawHoverCargoLabel',
         '_drawRepoAnchorage',
@@ -276,6 +279,8 @@ test('P1: HarborTraffic.setTheatreMode drops every plate, superscript, caption a
         const card = { id: 'push-batch:t', project: '/repo/claude-ville', branch: 'main', status: 'success', cargoCount: 3, shipIds: [], startedAt: 0 };
         harbor._drawSummaryCard(ctx, { width: 1280, height: 720 }, null, card, 1000, {});
         harbor._drawSummaryOverflow(ctx, { width: 1280, height: 720 }, 2, { left: 20, top: 20, right: 380, bottom: 110 }, {});
+        // Phase 3.4 — the reserved convoy lead plate.
+        harbor._drawReleaseConvoyPlate(ctx, { ...ship, id: 'cvy', status: 'departing', convoyLeader: true, convoy: { count: 3 } }, 2);
         return ctx;
     };
     const live = paint();
@@ -283,6 +288,7 @@ test('P1: HarborTraffic.setTheatreMode drops every plate, superscript, caption a
     assert.ok(textsOf(live).length >= 3);
     assert.ok(textsOf(live).includes('3 commits pushed'), 'the live harbour shows its summary card');
     assert.ok(textsOf(live).includes('+2 more'), 'and its overflow line');
+    assert.ok(textsOf(live).includes('claude-ville → origin/main · 3'), 'and its convoy lead plate');
     const liveShieldFills = live.calls.filter(([method]) => method === 'fillRect').length;
 
     harbor.setTheatreMode(true);

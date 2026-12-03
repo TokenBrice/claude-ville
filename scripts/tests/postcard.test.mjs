@@ -179,6 +179,12 @@ test('helper painters are reached only from locked callers', () => {
     // The cast-off beats' folded `N PUSHES` edge plate is never queued on a
     // postcard frame (nor on a Pure Stage).
     assert.match(body('HarborTraffic.js', '_drawCastOffs'), /!postcardFrame\(\) && !this\._theatreMode/);
+    // Phase 3.4 — the reserved convoy lead plate (`repo → origin/main · N`)
+    // is never reserved nor drawn on a postcard frame (nor on a Pure Stage).
+    assert.ok(callers.has('_drawReleaseConvoyPlate'), 'the convoy plate paints through the readable-text helper');
+    assert.match(body('HarborTraffic.js', '_drawReleaseConvoyPlate'), /postcardFrame\(\) \|\| this\._theatreMode/);
+    assert.match(body('HarborTraffic.js', '_reserveConvoyPlate'), /postcardFrame\(\) \|\| this\._theatreMode/);
+    assert.match(body('HarborTraffic.js', 'beginPlateFrame'), /if \(postcardFrame\(\) \|\| this\._theatreMode\) return;\n\s+for \(const list of this\._convoyGroups/);
     const outlined = fs.readdirSync(WORLD, { recursive: true })
         .filter(file => file.endsWith('.js') && file !== 'WorldLabelKit.js' && read(file).includes('paintOutlinedText('));
     assert.deepEqual(outlined, ['AgentSprite.js'], 'only the T4 name paints outlined text');

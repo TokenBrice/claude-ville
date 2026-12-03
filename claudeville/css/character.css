@@ -384,6 +384,153 @@
     cursor: default;
 }
 
+/* Phase 3 — the Under Way card's voyage block: target ref, force badge,
+   status line and a stepped (no gradient, no transition) progress bar in
+   the repo colour. */
+.harbor-fleet-card__under-way {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px 6px;
+    background: var(--bg-1);
+    box-shadow: inset 2px 0 0 var(--cv-repo-color, var(--line-2));
+}
+
+.harbor-fleet-card__under-way--rejecting {
+    box-shadow: inset 2px 0 0 var(--cv-status-errored);
+}
+
+.harbor-fleet-card__under-way--cancelling {
+    box-shadow: inset 2px 0 0 var(--ink-3);
+}
+
+.harbor-fleet-card__under-way-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.harbor-fleet-card__under-way-title {
+    flex-shrink: 0;
+    color: var(--cv-gold);
+    text-transform: uppercase;
+}
+
+.harbor-fleet-card__target {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-1);
+    font: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.harbor-fleet-card__force {
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 0 4px;
+    color: var(--cv-warn-yellow);
+    text-transform: uppercase;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cv-warn-yellow) 55%, transparent);
+}
+
+/* The status line reuses __reason's box; only a rejected voyage reads red. */
+.harbor-fleet-card__voyage-status {
+    padding: 0;
+    color: var(--ink-2);
+    background: none;
+}
+
+.harbor-fleet-card__under-way--rejecting .harbor-fleet-card__voyage-status {
+    color: var(--cv-status-errored);
+}
+
+.harbor-fleet-card__voyage {
+    position: relative;
+    height: 4px;
+    overflow: hidden;
+    background: var(--bg-2);
+    box-shadow: inset 0 0 0 1px var(--line-1);
+}
+
+.harbor-fleet-card__voyage-fill {
+    display: block;
+    height: 100%;
+    background: var(--cv-repo-color, var(--cv-gold));
+}
+
+.harbor-fleet-card__under-way--rejecting .harbor-fleet-card__voyage-fill {
+    background: var(--cv-status-errored);
+}
+
+.harbor-fleet-card__under-way--cancelling .harbor-fleet-card__voyage-fill {
+    background: var(--ink-3);
+}
+
+/* Phase 3 — the PR cutter card: link, state and checks pill. */
+.harbor-fleet-card__pr {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.harbor-fleet-card__pr-link {
+    color: var(--cv-gold);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.harbor-fleet-card__pr-link:hover {
+    color: var(--cv-gold-bright);
+}
+
+.harbor-fleet-card__pr-link:focus-visible {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: 1px;
+}
+
+.harbor-fleet-card__checks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 2px 6px;
+    color: var(--ink-2);
+    background: var(--bg-1);
+    box-shadow: inset 2px 0 0 var(--line-2);
+}
+
+.harbor-fleet-card__checks-label {
+    text-transform: uppercase;
+}
+
+.harbor-fleet-card__checks--pass {
+    box-shadow: inset 2px 0 0 var(--cv-gold);
+}
+
+.harbor-fleet-card__checks--pass .harbor-fleet-card__checks-label {
+    color: var(--cv-gold);
+}
+
+.harbor-fleet-card__checks--fail {
+    background: color-mix(in srgb, var(--cv-status-errored) 12%, var(--bg-1));
+    box-shadow: inset 2px 0 0 var(--cv-status-errored);
+}
+
+.harbor-fleet-card__checks--fail .harbor-fleet-card__checks-label {
+    color: var(--cv-status-errored);
+}
+
+.harbor-fleet-card__checks--pending .harbor-fleet-card__checks-label {
+    color: var(--cv-status-waiting);
+}
+
+.harbor-fleet-card__checks--unknown .harbor-fleet-card__checks-label,
+.harbor-fleet-card__checks--none .harbor-fleet-card__checks-label {
+    color: var(--ink-3);
+}
+
 /* v0.69 E2 — Runic Tide-Terrace 4-provider weekly Quota Ledger popover
    (pure DOM bg2 card beside the clicked pillar; mobile bottom sheet lives
    exclusively in mobile.css under :root[data-cv-profile="mobile"]). */

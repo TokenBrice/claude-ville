@@ -1528,6 +1528,33 @@
     border-color: color-mix(in srgb, var(--cv-green-soft) 40%, transparent);
 }
 
+/* Phase 3 — a PR / checks row's external link (http(s) only). */
+.activity-panel__harbor-link {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--cv-gold);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activity-panel__harbor-link:hover {
+    color: var(--cv-gold-bright);
+}
+
+.activity-panel__harbor-link:focus-visible {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: 1px;
+}
+
+/* Phase 3 — PR and checks badges keep the tone the row sets inline; a
+   failed one gets the faint error wash the fleet card uses. */
+.activity-panel__harbor-chip--pr-failed,
+.activity-panel__harbor-chip--checks-failed {
+    background: color-mix(in srgb, var(--cv-status-errored) 12%, transparent);
+}
+
 /* U-P4 — Harbor building ledger rows are buttons that open the fleet. */
 .activity-panel__harbor-ledger-row {
     width: 100%;

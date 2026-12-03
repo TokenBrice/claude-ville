@@ -495,14 +495,15 @@ test('2.4 (Opus Minor 3): the turn heel is two baked roll steps in code and in t
     assert.match(budget, /`TURN_HEEL_DEG` 3° into the turn \(two 1\.5° `HULL_ROLL_STEP_DEG` steps/);
 });
 
-test('2.4: motion-budget marks the 2-step turn shipped and keeps only the 3.1 reach pending', () => {
+test('2.4: motion-budget marks the 2-step turn shipped (and, since Phase 3.1, the verified reach)', () => {
     const budget = readFileSync(join(ROOT, 'docs/motion-budget.md'), 'utf8');
     const push = budget.split('\n').find(line => line.startsWith('| Push departure (ordinary landed push)'));
     const boomerang = budget.split('\n').find(line => line.startsWith('| Boomerang and cancel turnaround'));
     assert.match(push, /2-step held heading turn/);
     assert.doesNotMatch(push, /2-step held heading turn off the mooring is planned/);
     assert.match(boomerang, /2-step held heading turn \(Phase 2\.4, shipped/);
-    assert.match(boomerang, /planned — Phase 3\.1, not shipped: a verified, clearance-bounded run of ≥ 3\.5 tiles/);
+    assert.doesNotMatch(boomerang, /not shipped/);
+    assert.match(boomerang, /clearance-bounded reach \(Phase 3\.1, shipped\): ≥ 3\.5 tiles for a rejection and ≥ 2\.0 tiles for a cancel/);
 });
 
 // ─── 2.5 — unified item.marksHidden ─────────────────────────────────────────
