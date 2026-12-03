@@ -228,7 +228,7 @@ const RELEASE_SAIL_ARRIVE_STEP_MS = 150;
 const RELEASE_SAIL_LIMIT = 2;
 
 // The release slip: open water clear of the Harbor's South pier and both
-// channel buoys (33.2, 22.2 and 37.1, 22.0), and the one leg out of it
+// channel buoys (33.3, 23.4 and 37.6, 22.0), and the one leg out of it
 // (bow-first, SE) where the sloop joins the channel route every departure takes.
 const RELEASE_SAIL_SLIP = Object.freeze({ tileX: 36.2, tileY: 24.8 });
 const RELEASE_SAIL_OUT = Object.freeze({ tileX: 38.6, tileY: 24.8 });
