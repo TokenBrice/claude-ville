@@ -52,6 +52,8 @@ const {
   recentMcpJobs,
   mcpJobOwnerAlive,
   noteReadFailure,
+  sessionFileReadFailed,
+  sessionFromFiles,
   readByteRangeText,
   readHeadText,
   readJsonLines,
@@ -292,6 +294,7 @@ function readThreads() {
   const behind = Boolean(cursor && cursor.dev === stat.dev && cursor.ino === stat.ino && cursor.size < stat.size);
   if (_journal.key !== key || behind) {
     const folded = foldJournal(_journal.jobs, cursor, stat);
+    if (sessionFileReadFailed(JOURNAL_FILE)) return _journal.threads;
     const after = stateFileStat(path.resolve(JOURNAL_FILE));
     if (!sameStateVersion(stat, after)) {
       deleteTailState(JOURNAL_FILE);
@@ -336,7 +339,7 @@ function readThreadMetadata(threadFile, lstat) {
     const bytesRead = fs.readSync(fd, buffer, 0, length, 0);
     return JSON.parse(buffer.toString('utf8', 0, bytesRead));
   } catch (error) {
-    if (error?.code) noteReadFailure(error);
+    noteReadFailure(error, threadFile);
     return null;
   } finally {
     if (fd !== undefined) {
@@ -358,7 +361,8 @@ function transcriptIdentityAt(file) {
     if (!lstat.isFile()) return null;
     if (fs.realpathSync(file) !== file) return null;
     return { dev: lstat.dev, ino: lstat.ino };
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, file);
     return null;
   }
 }
@@ -395,13 +399,15 @@ function transcriptFile(threadId) {
   try {
     lstat = fs.lstatSync(threadFile);
     key = statCacheKey(threadFile, lstat);
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, threadFile);
     return null;
   }
   const cached = _threadFiles.get(threadId);
   let thread = cached?.key === key ? cached.thread : undefined;
   if (thread === undefined) {
     thread = readThreadMetadata(threadFile, lstat);
+    if (sessionFileReadFailed(threadFile)) return null;
     _threadFiles.delete(threadId);
     _threadFiles.set(threadId, { key, thread });
     trimCache(_threadFiles, CACHE_MAX);
@@ -446,7 +452,9 @@ function readTranscript(target, read) {
 
 function readMission(jobId) {
   if (_missions.has(jobId)) return _missions.get(jobId);
-  const text = readHeadText(path.join(JOBS_DIR, jobId, 'mission.txt'), MISSION_HEAD_BYTES).trim();
+  const file = path.join(JOBS_DIR, jobId, 'mission.txt');
+  const text = readHeadText(file, MISSION_HEAD_BYTES).trim();
+  if (sessionFileReadFailed(file)) return null;
   const mission = text ? text.slice(0, 200) : null;
   _missions.set(jobId, mission);
   trimCache(_missions, CACHE_MAX);
@@ -491,7 +499,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   }
   const failed = FAILED_STATUSES.has(job.status);
 
-  return {
+  return sessionFromFiles({
     ...projection,
     ...turn,
     sessionId,
@@ -522,7 +530,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     gitEvents: target ? readTranscript(target, f => claudeTranscript.gitEvents(f, { provider: 'zai', sessionId, project })) : [],
     subagentKind: 'mcp',
     parentSessionId: null,
-  };
+  }, JOURNAL_FILE, file, path.join(THREADS_DIR, `${threadId}.json`), path.join(JOBS_DIR, job.jobId, 'mission.txt'));
 }
 
 // ─── Standalone ACP GLM JSON sessions ──────────────────
@@ -589,7 +597,7 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
     }
     data = JSON.parse(buffer.toString('utf8', 0, offset));
   } catch (error) {
-    if (error?.code && !['ENOENT', 'ENOTDIR'].includes(error.code)) noteReadFailure(error);
+    noteReadFailure(error, filePath);
     return null;
   } finally {
     if (fd !== undefined) {
@@ -651,7 +659,8 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
     const role = msg.role;
     if (role === 'system') continue;
     lastNonSystemRole = role;
-    const ts = toEpochMs(msg.timestamp || msg.createdAt) || lastActivity;
+    const messageTs = toEpochMs(msg.timestamp || msg.createdAt);
+    const ts = messageTs || lastActivity;
     msgSeq += 1;
 
     if (role === 'user') {
@@ -748,7 +757,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
         lastTool = toolName;
         lastToolInput = summary || null;
         toolHistory.push({ tool: toolName, detail: summary, input: summary, ts });
-        callsById.set(callId, { toolName, args, summary, ts });
+        callsById.set(callId, { toolName, args, summary, messageTs });
         pendingCalls.set(callId, { toolName, ts });
       }
       continue;
@@ -787,6 +796,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
           });
         }
         if (cmd) {
+          const gitTs = call.messageTs || messageTs;
           const extracted = extractGitEventsFromCommandSource(
             { command: cmd, cwd: project },
             {
@@ -794,8 +804,11 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs) {
               provider: 'zai',
               project: project || '',
               cwd: project || '',
-              timestamp: ts,
-              completedAt: ts,
+              ts: gitTs || ts,
+              completedAt: messageTs || gitTs || ts,
+              // Session activity can move on unrelated appends.
+              identityTs: gitTs || 0,
+              sourceId: callId,
               exitCode: exitCode ?? undefined,
               isError: exitCode !== null ? exitCode !== 0 : false,
               output: content,
@@ -898,10 +911,9 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
   const dir = acpGlmSessionDir();
   let entries;
   try {
-    if (!fs.existsSync(dir)) return [];
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch (error) {
-    if (error?.code && !['ENOENT', 'ENOTDIR'].includes(error.code)) noteReadFailure(error);
+    noteReadFailure(error, dir);
     return [];
   }
 
@@ -915,7 +927,8 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
     let lstat;
     try {
       lstat = fs.lstatSync(filePath);
-    } catch {
+    } catch (error) {
+      noteReadFailure(error, filePath);
       continue;
     }
     if (!lstat.isFile()) continue;
@@ -925,7 +938,7 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
     if (excludeNativeIds.has(record.nativeId.toLowerCase())) continue;
     if (threshold != null && now - record.lastActivity > threshold) continue;
     const dialogue = pickDialogue(record.dialogueCandidates, { now });
-    sessions.push({
+    sessions.push(sessionFromFiles({
       ...record.session,
       dialogue: dialogue ? { ...dialogue } : null,
       observedSources: { ...record.session.observedSources },
@@ -933,7 +946,7 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
       lastResults: record.session.lastResults.map(item => ({ ...item })),
       gitEvents: record.session.gitEvents.slice(),
       todos: record.session.todos.map(item => ({ ...item })),
-    });
+    }, filePath));
   }
   return sessions;
 }

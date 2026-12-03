@@ -29,6 +29,8 @@ const {
   recentMcpJobs,
   mcpJobOwnerAlive: ownerAlive,
   noteReadFailure,
+  sessionFileReadFailed,
+  sessionFromFiles,
   readHeadText,
   readJsonLines,
   statCacheKey,
@@ -108,7 +110,8 @@ function openStateFile(filePath, maxBytes) {
   let stat;
   try {
     stat = fs.lstatSync(filePath);
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, filePath);
     return null;
   }
   if (!stat.isFile() || stat.size > maxBytes) return null;
@@ -129,7 +132,7 @@ function openStateFile(filePath, maxBytes) {
     }
     return { fd, stat: fdStat };
   } catch (error) {
-    if (error?.code) noteReadFailure(error);
+    if (error?.code) noteReadFailure(error, filePath);
     return null;
   }
 }
@@ -140,7 +143,8 @@ function openStateFile(filePath, maxBytes) {
 function isStateFile(filePath) {
   try {
     return fs.lstatSync(filePath).isFile();
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, filePath);
     return false;
   }
 }
@@ -208,6 +212,7 @@ function readThreads() {
   const key = statCacheKey(JOURNAL_FILE, stat);
   if (_journal.key !== key) {
     const folded = { threads: foldJournal() };
+    if (sessionFileReadFailed(JOURNAL_FILE)) return _journal.threads;
     const after = stateFileStat(path.resolve(JOURNAL_FILE));
     if (!sameStateVersion(stat, after)) {
       deleteTailState(JOURNAL_FILE);
@@ -321,7 +326,10 @@ function readThreadTail(threadId) {
       };
     }
   } catch (error) {
-    if (error?.code) noteReadFailure(error);
+    if (error?.code) {
+      noteReadFailure(error, filePath);
+      return null;
+    }
   } finally {
     fs.closeSync(fd);
   }
@@ -339,6 +347,7 @@ function readJobHead(jobId, name) {
 function readMission(jobId) {
   if (_missions.has(jobId)) return _missions.get(jobId);
   const text = readJobHead(jobId, 'mission.txt');
+  if (sessionFileReadFailed(jobFile(jobId, 'mission.txt'))) return null;
   const mission = text ? text.slice(0, 200) : null;
   _missions.set(jobId, mission);
   trimCache(_missions, CACHE_MAX);
@@ -421,7 +430,9 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     candidates.push(makeDialogue({ text: tail.content, kind: 'assistant', source: 'deepseek.content', observedAt: tail.at, project }));
   }
 
-  return {
+  const transcriptPaths = jobs.filter(item => item === job || !item.usage)
+    .map(item => jobFile(item.jobId, 'transcript.jsonl'));
+  return sessionFromFiles({
     sessionId,
     provider: 'deepseek',
     agentId: threadId,
@@ -455,7 +466,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     },
     subagentKind: 'mcp',
     parentSessionId: null,
-  };
+  }, JOURNAL_FILE, path.join(THREADS_DIR, `${threadId}.json`), jobFile(job.jobId, 'mission.txt'), ...transcriptPaths);
 }
 
 // ─── Adapter class ──────────────────────────────────────

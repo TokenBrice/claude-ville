@@ -13,7 +13,7 @@
  * Active process index (optional hint, not required for discovery):
  *   ~/.grok/active_sessions.json → [{ session_id, pid, cwd, opened_at }]
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFileReadFailed, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const { deriveTurnState } = require('./turnState');
 const path = require('path');
@@ -118,10 +118,9 @@ function readJsonLines(filePath, { from = 'end', count = 100 } = {}) {
 
 function readJsonFile(filePath) {
   try {
-    if (!fs.existsSync(filePath)) return null;
     return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, filePath);
     return null;
   }
 }
@@ -160,7 +159,7 @@ function getSummary(summaryPath, fileStat = null) {
     trimCache(_summaryCache, SESSION_CACHE_MAX);
     return summary;
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, summaryPath);
     return null;
   }
 }
@@ -241,8 +240,6 @@ function actionIdFromRecord(record, update = null) {
 
 function listSessionDirs() {
   const results = [];
-  if (!fs.existsSync(SESSIONS_DIR)) return results;
-
   let projectDirs = [];
   try {
     projectDirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true })
@@ -259,7 +256,7 @@ function listSessionDirs() {
     try {
       projectMtimeMs = fs.statSync(projectPath).mtimeMs;
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, projectPath);
       continue;
     }
     const cached = _projectSessionsCache.get(projectPath);
@@ -275,7 +272,7 @@ function listSessionDirs() {
       sessionDirs = fs.readdirSync(projectPath, { withFileTypes: true })
         .filter((entry) => entry.isDirectory());
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, projectPath);
       continue;
     }
 
@@ -375,7 +372,7 @@ function sessionActivityMs(entry, summary, { sessionStat = null, summaryStat = n
       } else if (fs.existsSync(filePath)) {
         candidates.push(fs.statSync(filePath).mtimeMs);
       }
-    } catch { /* ignore */ }
+    } catch (error) { noteReadFailure(error, filePath); }
   }
   return Math.max(0, ...candidates.filter((n) => Number.isFinite(n) && n > 0));
 }
@@ -554,6 +551,7 @@ function parseLiveDetail(entry, project = null) {
     }
   }
 
+  if (sessionFileReadFailed(entry.updatesPath) || sessionFileReadFailed(entry.chatPath)) return detail;
   try {
     const stat = fs.statSync(cacheKeyPath);
     _tailParseCache.set(cacheKeyPath, { key: statCacheKey(cacheKeyPath, stat), detail: { ...detail } });
@@ -765,7 +763,7 @@ class GrokAdapter {
   get homeDir() { return GROK_DIR; }
 
   isAvailable() {
-    return fs.existsSync(GROK_DIR);
+    return fs.statSync(GROK_DIR, { throwIfNoEntry: false })?.isDirectory() === true;
   }
 
   getActiveSessions(activeThresholdMs) {
@@ -798,7 +796,7 @@ class GrokAdapter {
         sessionStat = fs.statSync(entry.dir);
         summaryStat = fs.statSync(entry.summaryPath);
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, entry.summaryPath);
         pass.statErrors += 1;
         pass.filesSkippedBeforeRead += 1;
         continue;
@@ -846,7 +844,7 @@ class GrokAdapter {
         || summary.parentSessionId
         || null;
 
-      sessions.push({
+      sessions.push(sessionFromFiles({
         sessionId: prefixedId,
         provider: 'grok',
         agentId: sessionUuid,
@@ -870,7 +868,7 @@ class GrokAdapter {
           sessionId: prefixedId,
           project: projectClean,
         }),
-      });
+      }, entry.summaryPath, entry.updatesPath, entry.chatPath, entry.eventsPath));
     }
 
     const diagnosticsAfter = getJsonlDiagnostics()[this.provider]?.parsedLines || 0;

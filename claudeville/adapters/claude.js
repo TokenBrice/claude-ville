@@ -2,7 +2,7 @@
  * Claude Code CLI adapter
  * Data source: ~/.claude/
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFromFiles, sessionReadPaths } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -2117,7 +2117,7 @@ function getTranscriptAggregate(filePath) {
   try {
     stat = fs.statSync(filePath);
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, filePath);
     deleteTranscriptRecord(filePath);
     return null;
   }
@@ -2161,7 +2161,7 @@ function getTranscriptAggregate(filePath) {
     touchTranscriptRecord(filePath, record);
     return record.aggregate;
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, filePath);
     _transcriptAggregateStats.scanErrors++;
     return cached;
   }
@@ -3136,13 +3136,11 @@ function resolveSessionFilePath(sessionId, project) {
   return safeExistingFile(path.join(projectsDir, `${sessionId}.jsonl`), projectsDir);
 }
 
-function getSessionFileActivity(sessionId, project) {
-  if (!project) return 0;
-  const encoded = claudeProjectDirName(project);
-  const sessionFile = path.join(CLAUDE_DIR, 'projects', encoded, `${sessionId}.jsonl`);
+function getSessionFileActivity(sessionFile) {
+  if (!sessionFile) return 0;
   try {
-    if (fs.existsSync(sessionFile)) return fs.statSync(sessionFile).mtimeMs;
-  } catch { /* ignore */ }
+    return fs.statSync(sessionFile, { throwIfNoEntry: false })?.mtimeMs || 0;
+  } catch (error) { noteReadFailure(error, sessionFile); }
   return 0;
 }
 
@@ -3196,7 +3194,8 @@ function listProjectSessionFiles(projPath) {
   let dirMtime;
   try {
     dirMtime = fs.statSync(projPath).mtimeMs;
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, projPath);
     return [];
   }
   const previous = _orphanScanCache.projectDirMtimes.get(projPath);
@@ -3216,7 +3215,8 @@ function listProjectSessionFiles(projPath) {
   try {
     files = fs.readdirSync(projPath)
       .filter(f => f.endsWith('.jsonl') && !f.startsWith('.'));
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, projPath);
     return cached || [];
   }
   _orphanScanCache.projectDirMtimes.set(projPath, dirMtime);
@@ -3378,7 +3378,7 @@ function buildSubAgentSession({ filePath, agentId, decodedProject, parentSession
   const sessionId = `subagent-${agentId}`;
   const permissionMode = getPermissionMode(filePath);
   const model = detail.model || null;
-  return {
+  return sessionFromFiles({
     ...getClaudeTurnState(filePath, permissionMode),
     ...getTranscriptProjection(filePath, decodedProject, model, 'claude', { isSubagent: true }),
     // A nested crew lives in the same flat `subagents/` directory.
@@ -3413,7 +3413,7 @@ function buildSubAgentSession({ filePath, agentId, decodedProject, parentSession
     rootSessionId,
     workflowId,
     workflowName,
-  };
+  }, filePath);
 }
 
 function readClaudeTaskGroup(groupName) {
@@ -3632,7 +3632,10 @@ class ClaudeAdapter {
 
     const mainSessions = [];
     for (const session of sessionsMap.values()) {
-      const fileMtime = getSessionFileActivity(session.sessionId, session.project);
+      const expectedFile = session.project
+        ? path.join(CLAUDE_DIR, 'projects', claudeProjectDirName(session.project), `${session.sessionId}.jsonl`)
+        : null;
+      const fileMtime = getSessionFileActivity(expectedFile);
       const childMtime = session.project
         ? latestSubAgentActivity(
           path.join(CLAUDE_DIR, 'projects', claudeProjectDirName(session.project), session.sessionId),
@@ -3658,7 +3661,7 @@ class ClaudeAdapter {
         ? this.mainTurn(sessionFilePath, permissionMode, now, session.sessionId, record)
         : getClaudeTurnState(sessionFilePath, permissionMode, now);
       if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates) continue;
-      mainSessions.push({
+      mainSessions.push(sessionFromFiles({
         ...session,
         ...state,
         ...getTranscriptProjection(sessionFilePath, session.project, model),
@@ -3688,7 +3691,7 @@ class ClaudeAdapter {
           sessionId: session.sessionId,
           project: session.project,
         }) : [],
-      });
+      }, sessionFilePath || HISTORY_FILE, expectedFile));
     }
 
     mainSessions.sort((a, b) => b.lastActivity - a.lastActivity);
@@ -3714,8 +3717,10 @@ class ClaudeAdapter {
 
     const subAgents = this._getActiveSubAgents(activeThresholdMs, activeSessionIdsByProject, projectPathMap);
 
-    const sessions = applyT3LineageToClaudeSessions([...mainSessions, ...subAgents, ...orphans]);
-    return projectClaudeExecution(sessions, _adapterShutdown ? [] : readActiveClaudeTaskGroups(sessions));
+    const discovered = [...mainSessions, ...subAgents, ...orphans];
+    const sessions = applyT3LineageToClaudeSessions(discovered);
+    return projectClaudeExecution(sessions, _adapterShutdown ? [] : readActiveClaudeTaskGroups(sessions))
+      .map((session, index) => sessionFromFiles(session, ...sessionReadPaths.get(discovered[index])));
   }
 
   _getActiveSubAgents(activeThresholdMs, activeSessionIdsByProject = new Map(), projectPathMap = new Map()) {
@@ -3745,12 +3750,12 @@ class ClaudeAdapter {
           try {
             agentFiles = fs.readdirSync(subagentsDir)
               .filter(f => f.startsWith('agent-') && f.endsWith('.jsonl'));
-          } catch { agentFiles = []; }
+          } catch (error) { noteReadFailure(error, subagentsDir); agentFiles = []; }
 
           for (const agentFile of agentFiles) {
             const filePath = path.join(subagentsDir, agentFile);
             let stat;
-            try { stat = fs.statSync(filePath); } catch { continue; }
+            try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
 
             if (now - stat.mtimeMs > activeThresholdMs) continue;
 
@@ -3800,7 +3805,7 @@ class ClaudeAdapter {
           try {
             runDirs = fs.readdirSync(workflowsDir, { withFileTypes: true })
               .filter(d => d.isDirectory());
-          } catch { runDirs = []; }
+          } catch (error) { noteReadFailure(error, workflowsDir); runDirs = []; }
 
           for (const runDir of runDirs) {
             const workflowId = runDir.name;
@@ -3816,7 +3821,7 @@ class ClaudeAdapter {
             for (const agentFile of runFiles) {
               const filePath = path.join(runPath, agentFile);
               let stat;
-              try { stat = fs.statSync(filePath); } catch { continue; }
+              try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
 
               if (now - stat.mtimeMs > activeThresholdMs) continue;
 
@@ -3853,8 +3858,6 @@ class ClaudeAdapter {
     t3ActiveDelegates = new Map(),
   ) {
     const projectsDir = path.join(CLAUDE_DIR, 'projects');
-    if (!fs.existsSync(projectsDir)) return [];
-
     const now = Date.now();
     const results = [];
 
@@ -3879,7 +3882,7 @@ class ClaudeAdapter {
 
           const filePath = path.join(projPath, file);
           let stat;
-          try { stat = fs.statSync(filePath); } catch { continue; }
+          try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
 
           // Long-running parents (e.g., orchestrating audit subagents or a workflow
           // swarm) can leave their own .jsonl untouched for minutes while children
@@ -3912,7 +3915,7 @@ class ClaudeAdapter {
             ? this.mainTurn(filePath, permissionMode, now, sessionId, agentType === 'main' ? record : null)
             : getClaudeTurnState(filePath, permissionMode, now);
           if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates) continue;
-          results.push({
+          results.push(sessionFromFiles({
             ...state,
             ...getTranscriptProjection(filePath, project, model),
             backgroundPending: mergeT3BackgroundPending(
@@ -3949,10 +3952,10 @@ class ClaudeAdapter {
               sessionId,
               project,
             }),
-          });
+          }, filePath));
         }
       }
-    } catch { /* ignore */ }
+    } catch (error) { noteReadFailure(error); }
 
     return results;
   }

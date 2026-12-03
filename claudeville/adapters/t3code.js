@@ -169,7 +169,7 @@ function withStateDb(dbPath, fn, fallback = null) {
     return fn(db);
   } catch {
     // Graceful no-op when DB is locked (SQLITE_BUSY/SQLITE_LOCKED), missing,
-    // corrupted, or schema differs. Never poison provider readFailures.
+    // A missing, corrupt, or incompatible mirror must not disrupt other sources.
     return fallback;
   } finally {
     try { db?.close(); } catch { /* ignore */ }
@@ -1384,8 +1384,9 @@ function queryT3AcpGlmRecords(db, schema, {
                   provider: 'zai',
                   project: project || '',
                   cwd: project || '',
-                  timestamp: doneAt || startedAt,
-                  completedAt: doneAt || undefined,
+                  ts: startedAt || doneAt,
+                  completedAt: doneAt,
+                  sourceId: p.nativeItemRef?.nativeId || p.id || `ord-${itemRow.ordinal}`,
                   exitCode: exitCode ?? undefined,
                   isError: exitCode !== null ? exitCode !== 0 : itemStatus === 'failed',
                   output: typeof p.output === 'string' ? p.output : '',

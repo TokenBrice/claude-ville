@@ -81,10 +81,60 @@ delete process.env.USERPROFILE;
 
 const { GlmAdapter } = require('../../claudeville/adapters/glm.js');
 const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');
 
 const adapter = new GlmAdapter();
 const sessions = adapter.getActiveSessions(THRESHOLD_MS);
 const byName = name => sessions.find(session => session.agentName === name);
+
+test('standalone GLM commits survive dedupe and transcript appends, including undated tool messages', () => {
+    const dir = path.join(ROOT, 'standalone-glm');
+    const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const file = path.join(dir, `${id}.json`);
+    const previous = process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+    const iso = (at) => new Date(at).toISOString();
+    const transcript = {
+        sessionId: id, model: 'glm-5.4', cwd: PROJECT, updatedAt: iso(NOW),
+        messages: ['first', 'second', 'undated'].flatMap((callId, index) => {
+            const at = NOW - 65_000 + index * 60_000;
+            return [
+                {
+                    role: 'assistant', ...(index < 2 ? { timestamp: iso(at) } : {}),
+                    tool_calls: [{ id: callId, function: { name: 'run_command', arguments: { command: 'git commit -m repeat' } } }],
+                },
+                {
+                    role: 'tool', tool_call_id: callId, ...(index < 2 ? { timestamp: iso(at + 1_000) } : {}),
+                    content: 'Exit code: 0\n[main 1234567] repeat',
+                },
+            ];
+        }),
+    };
+    process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = dir;
+    fs.mkdirSync(dir, { recursive: true });
+    const commits = () => dedupeGitEvents(adapter.getActiveSessions(THRESHOLD_MS)
+        .find(session => session.sessionId === `zai-${id}`).gitEvents);
+    try {
+        fs.writeFileSync(file, JSON.stringify(transcript));
+        fs.utimesSync(file, NOW / 1000, NOW / 1000);
+        const first = commits();
+        assert.equal(new Set(first.map(event => event.id)).size, 3);
+        assert.deepEqual(first.map(event => event.sourceId), ['first', 'second', 'undated']);
+        assert.deepEqual(first.map(event => event.ts), [NOW - 65_000, NOW - 5_000, NOW]);
+        assert.deepEqual(first.map(event => event.completedAt), [NOW - 64_000, NOW - 4_000, NOW]);
+
+        transcript.messages.push({ role: 'user', content: 'Unrelated follow-up' });
+        transcript.updatedAt = iso(NOW + 5_000);
+        fs.writeFileSync(file, JSON.stringify(transcript));
+        fs.utimesSync(file, (NOW + 5_000) / 1000, (NOW + 5_000) / 1000);
+        const reparsed = commits();
+        assert.ok(reparsed[2].ts > first[2].ts, 'the undated event uses mutable session activity for display');
+        assert.deepEqual(reparsed.map(event => event.id), first.map(event => event.id));
+    } finally {
+        if (previous === undefined) delete process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+        else process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = previous;
+        fs.rmSync(file, { force: true });
+    }
+});
 
 test('the state directory is the provider home, under the z.AI provider', () => {
     assert.equal(adapter.provider, 'zai');

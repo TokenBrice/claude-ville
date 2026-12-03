@@ -107,6 +107,106 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       }
     });
 
+    await t.test('Gemini isolates unreadable and torn files and bounds each stale row from its own scan', (t) => {
+      const root = path.join(tmpHome, '.gemini', 'tmp');
+      const chats = path.join(root, 'project', 'chats');
+      const slow = path.join(chats, 'session-slow.json');
+      const fast = path.join(chats, 'session-fast.json');
+      const torn = path.join(chats, 'session-torn.json');
+      fs.mkdirSync(chats, { recursive: true });
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const writeSession = (file, text) => {
+        fs.writeFileSync(file, JSON.stringify({ messages: [{ type: 'gemini', content: text }] }));
+        fs.utimesSync(file, now / 1000, now / 1000);
+      };
+      const scan = () => new Map(registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .filter(session => session.provider === 'gemini').map(session => [session.sessionId, session]));
+      const deny = () => Object.assign(new Error(`fixture denial at ${root}`), { code: 'EACCES' });
+      const readFileSync = fs.readFileSync;
+      let blockSlow = false;
+      t.mock.method(fs, 'readFileSync', (file, ...args) => {
+        if (blockSlow && file === slow) throw deny();
+        return readFileSync(file, ...args);
+      });
+      writeSession(slow, 'original');
+      writeSession(fast, 'healthy');
+      const initialAt = scan().get('gemini-slow').freshness.observedAt;
+      now += 5_000;
+      scan();
+      const lastSlowScan = now;
+
+      now += 1_000;
+      writeSession(slow, 'unreadable content');
+      writeSession(fast, 'healthy again');
+      blockSlow = true;
+      let rows = scan();
+      assert.equal(rows.get('gemini-fast').lastMessage, 'healthy again');
+      assert.deepEqual(rows.get('gemini-slow').freshness, { state: 'stale', observedAt: lastSlowScan, ageMs: 1_000 });
+      assert.ok(lastSlowScan > initialAt, 'an unchanged successful read still advances the retention clock');
+      assert.equal(healthFor(registry, 'gemini').health, 'degraded');
+      assert.equal(healthFor(registry, 'gemini').errorCode, 'EACCES');
+      assert.ok(!JSON.stringify(healthFor(registry, 'gemini')).includes(root));
+
+      now = lastSlowScan + 59_999;
+      writeSession(fast, 'healthy near expiry');
+      assert.equal(scan().get('gemini-slow').freshness.state, 'stale');
+      now++;
+      writeSession(fast, 'healthy after expiry');
+      rows = scan();
+      assert.equal(rows.has('gemini-slow'), false);
+      assert.equal(rows.get('gemini-fast').lastMessage, 'healthy after expiry');
+      assert.equal(rows.get('gemini-fast').freshness.state, 'fresh');
+
+      blockSlow = false;
+      fs.writeFileSync(torn, '{"messages":[');
+      fs.utimesSync(torn, now / 1000, now / 1000);
+      rows = scan();
+      assert.equal(rows.get('gemini-slow').lastMessage, 'unreadable content');
+      assert.equal(rows.get('gemini-slow').freshness.state, 'fresh');
+      assert.equal(rows.has('gemini-torn'), false, 'a torn file cannot create an active placeholder');
+      assert.equal(rows.get('gemini-fast').freshness.state, 'fresh');
+      assert.equal(healthFor(registry, 'gemini').health, 'degraded');
+
+      writeSession(torn, 'repaired');
+      assert.equal(scan().get('gemini-torn').lastMessage, 'repaired');
+      assert.equal(healthFor(registry, 'gemini').health, 'healthy');
+
+      now += 1_000;
+      const readdirSync = fs.readdirSync;
+      t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+        if (dir === root) throw deny();
+        return readdirSync(dir, ...args);
+      });
+      rows = scan();
+      assert.equal(rows.size, 3);
+      assert.ok([...rows.values()].every(row => row.freshness.state === 'stale'));
+      assert.equal(healthFor(registry, 'gemini').health, 'degraded');
+      assert.equal(healthFor(registry, 'gemini').errorCode, 'EACCES');
+    });
+
+    await t.test('a torn Grok summary leaves its healthy sibling fresh and is retried', () => {
+      const root = path.join(tmpHome, '.grok', 'sessions', 'project');
+      const writeSummary = (id, body) => {
+        const dir = path.join(root, id);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'summary.json'), body);
+      };
+      const scan = () => new Map(registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .filter(session => session.provider === 'grok').map(session => [session.sessionId, session]));
+
+      writeSummary('torn', '{"info":');
+      writeSummary('healthy', JSON.stringify({ info: { id: 'healthy' } }));
+      assert.deepEqual([...scan().keys()], ['grok-healthy']);
+      assert.equal(healthFor(registry, 'grok').health, 'degraded');
+
+      writeSummary('torn', JSON.stringify({ info: { id: 'torn' } }));
+      const recovered = scan();
+      assert.equal(recovered.get('grok-torn').freshness.state, 'fresh');
+      assert.equal(recovered.get('grok-healthy').freshness.state, 'fresh');
+      assert.equal(healthFor(registry, 'grok').health, 'healthy');
+    });
+
     await t.test('a watch-path error degrades only the failing provider', () => {
       const originalGetWatchPaths = omp.getWatchPaths;
       omp.getWatchPaths = () => {

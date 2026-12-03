@@ -1407,6 +1407,9 @@ function rawGitEventEdgeVersion(event) {
         event.exitCode ?? event.exit_code ?? '',
         event.timestamp || event.time || event.ts || '',
         event.completedAt || event.completed_at || '',
+        event.url || '',
+        event.number ?? event.prNumber ?? event.pr ?? '',
+        event.title || '',
         event.sha || event.commit || event.hash || '',
         event.branch || event.targetRef || event.ref || '',
         event.repoRoot || '',
@@ -1501,6 +1504,8 @@ function harborEventsVersion(events) {
         // a re-report that only enriches an event still reaches it.
         mix(event.tag);
         mix(event.url);
+        mix(event.number);
+        mix(event.title);
         mix(event.reason);
         mix(event.stderr);
         mix(event.detached);

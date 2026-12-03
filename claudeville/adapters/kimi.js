@@ -14,7 +14,7 @@
  *   {"timestamp": <unix_ts>, "message": {"type": "ContentPart", "payload": {"type": "text", "text": "..."}}}
  *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -1437,7 +1437,7 @@ function discoverKimiCodeWires() {
     workspaceDirs = fs.readdirSync(KIMI_CODE_SESSIONS_DIR, { withFileTypes: true })
       .filter(d => d.isDirectory());
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, KIMI_CODE_SESSIONS_DIR);
     return records;
   }
 
@@ -1446,7 +1446,7 @@ function discoverKimiCodeWires() {
     let sessionDirs;
     try {
       sessionDirs = fs.readdirSync(wsPath, { withFileTypes: true }).filter(d => d.isDirectory());
-    } catch (error) { noteReadFailure(error); continue; }
+    } catch (error) { noteReadFailure(error, wsPath); continue; }
 
     for (const sDir of sessionDirs) {
       const sessionDirName = sDir.name;
@@ -1455,7 +1455,7 @@ function discoverKimiCodeWires() {
       let agentDirs;
       try {
         agentDirs = fs.readdirSync(agentsDir, { withFileTypes: true }).filter(d => d.isDirectory());
-      } catch (error) { noteReadFailure(error); continue; }
+      } catch (error) { noteReadFailure(error, agentsDir); continue; }
       records.push({
         sessionDirName,
         sessionPath,
@@ -1465,7 +1465,7 @@ function discoverKimiCodeWires() {
           try {
             return [{ agentName: aDir.name, wirePath, stat: fs.statSync(wirePath) }];
           } catch (error) {
-            noteReadFailure(error);
+            noteReadFailure(error, wirePath);
             return [];
           }
         }),
@@ -1554,7 +1554,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       const modelId = (modelEntry && modelEntry.model) || modelKey || modelInfo.model || model;
       const ctxMax = (modelEntry && modelEntry.maxContext) || modelInfo.maxContext || contextWindowForModel(modelId, 'kimi') || 0;
       const sessionId = `kimi-${sessionDirName}`;
-      sessions.push({
+      sessions.push(sessionFromFiles({
         sessionId,
         provider: 'kimi',
         agentId: 'main',
@@ -1573,7 +1573,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         tokenUsage: emptyKimiCodeUsage(ctxMax),
         gitEvents: [],
         parentSessionId: null,
-      });
+      }, path.join(sessionPath, 'agents', 'main', 'wire.jsonl'), statePath));
     }
 
     for (const { agentName, wirePath, stat } of agentRecords) {
@@ -1599,7 +1599,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       const agentLabel = isMain ? title : agentName;
       const turnState = deriveKimiCodeTurnState(wireEntries, now);
 
-      sessions.push({
+      sessions.push(sessionFromFiles({
         sessionId,
         provider: 'kimi',
         agentId: agentName,
@@ -1624,7 +1624,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastResults: kimiCodeToolResults(wireEntries, sessionId),
         ...turnState,
         parentSessionId: kimiCodeParentSessionId(sessionDirName, agentName, stateMeta.agents, activeAgentNames),
-      });
+      }, wirePath, statePath));
     }
   }
 
@@ -1722,7 +1722,7 @@ function discoverLegacyKimiWires() {
     projectDirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true })
       .filter(d => d.isDirectory());
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, SESSIONS_DIR);
     return records;
   }
 
@@ -1733,14 +1733,14 @@ function discoverLegacyKimiWires() {
     try {
       sessionDirs = fs.readdirSync(projPath, { withFileTypes: true })
         .filter(d => d.isDirectory());
-    } catch (error) { noteReadFailure(error); continue; }
+    } catch (error) { noteReadFailure(error, projPath); continue; }
 
     for (const sessionDir of sessionDirs) {
       const sessionId = sessionDir.name;
       const sessionPath = path.join(projPath, sessionId);
       const wirePath = path.join(sessionPath, 'wire.jsonl');
       let stat;
-      try { stat = fs.statSync(wirePath); } catch (error) { noteReadFailure(error); continue; }
+      try { stat = fs.statSync(wirePath); } catch (error) { noteReadFailure(error, wirePath); continue; }
       records.push({
         projectHash,
         sessionId,
@@ -1782,7 +1782,7 @@ class KimiAdapter {
           const wireEntries = readActiveWireTail(wirePath);
           const detail = parseWireDetail(wirePath, project, wireEntries);
 
-          sessions.push({
+          sessions.push(sessionFromFiles({
             sessionId: `kimi-${sessionId}`,
             provider: 'kimi',
             agentId: sessionId,
@@ -1805,7 +1805,7 @@ class KimiAdapter {
               project,
             }, wireEntries),
             parentSessionId: null,
-          });
+          }, wirePath, statePath));
         }
       } catch (error) { noteReadFailure(error); /* ignore */ }
     }

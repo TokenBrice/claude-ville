@@ -8,7 +8,7 @@
  *   {"type":"response_item","payload":{"type":"message","role":"assistant","content":[...]}}
  *   {"type":"event_msg","payload":{"type":"turn_complete","usage":{...}}}
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -2035,7 +2035,7 @@ function readSortedChildDirs(parentDir) {
       .sort()
       .reverse();
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, parentDir === SESSIONS_DIR ? null : parentDir);
     return [];
   }
 }
@@ -2047,7 +2047,7 @@ function readRolloutFileNames(dayDir) {
       .sort()
       .reverse();
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, dayDir);
     return [];
   }
 }
@@ -2056,8 +2056,8 @@ function statMtimeMs(filePath) {
   try {
     return fs.statSync(filePath).mtimeMs;
   } catch (error) {
-    noteReadFailure(error);
-    return null;
+    noteReadFailure(error, filePath);
+    return ['ENOENT', 'ENOTDIR'].includes(error?.code) ? null : undefined;
   }
 }
 
@@ -2129,6 +2129,7 @@ function collectWarmRollouts(activeCutoffMs, recentCutoffMs, counters, activeThr
       _rolloutDiscoveryCache.warmFilePaths.delete(filePath);
       continue;
     }
+    if (mtime === undefined) continue;
 
     const cached = _rolloutDiscoveryCache.filesByPath.get(filePath);
     if (cached) cached.mtime = mtime;
@@ -2161,7 +2162,7 @@ function scanRolloutDayDir(dayDir, activeCutoffMs, recentCutoffMs, resultsByPath
     const filePath = path.join(dayDir, fileName);
     const mtime = statMtimeMs(filePath);
     counters.files++;
-    if (mtime === null) continue;
+    if (mtime == null) continue;
 
     rememberRolloutFile(filePath, fileName, mtime, dayDir);
     const fleet = mtime < activeCutoffMs && mcpRolloutCandidate(fileName, activeThreads);
@@ -2244,7 +2245,7 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
         }
 
         const dayDirMtime = statMtimeMs(dayDir);
-        if (dayDirMtime === null) continue;
+        if (dayDirMtime == null) continue;
 
         counters.dayDirs++;
         const previousDayDirMtime = _rolloutDiscoveryCache.dayDirMtimes.get(dayDir);
@@ -2280,7 +2281,7 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
             }
 
             const dayDirMtime = statMtimeMs(dayDir);
-            if (dayDirMtime === null) continue;
+            if (dayDirMtime == null) continue;
 
             counters.dayDirs++;
             _rolloutDiscoveryCache.dayDirMtimes.set(dayDir, dayDirMtime);
@@ -2436,7 +2437,7 @@ class CodexAdapter {
         : (t3Link
           ? ((t3Link.parentProvider === 'codex' && sessionIdByThreadId.get(t3Link.parentNative)) || t3Link.parentSessionId)
           : null);
-      sessions.push({
+      sessions.push(sessionFromFiles({
         sessionId: fullSessionId,
         provider: 'codex',
         agentId: threadId,
@@ -2498,7 +2499,7 @@ class CodexAdapter {
         } : {}),
         parentSessionId: resolvedParent,
         ...(t3Link ? { rootSessionId: resolvedParent } : {}),
-      });
+      }, filePath));
     }
 
     return sessions.sort((a, b) => b.lastActivity - a.lastActivity);

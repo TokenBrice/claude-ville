@@ -12,7 +12,8 @@ const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'scripts', 'adapters', 'fixtures', 'antigravity');
 
-const { AntigravityAdapter, parseAntigravityModel, cleanUserPrompt } = require('../../claudeville/adapters/antigravity.js');
+const { AntigravityAdapter, parseAntigravityModel, cleanUserPrompt, reduceAntigravityTranscript } = require('../../claudeville/adapters/antigravity.js');
+const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');
 const { normalizeSession } = require('../../claudeville/adapters/index.js');
 const { hookOverlay, mergeOverlay, promptDetailFrom } = require('../../claudeville/adapters/hooks.js');
 const { mapAntigravityHookEvent, runIngest: runAntigravityHookIngest } = require('../../scripts/agent-hooks/antigravity-hook.cjs');
@@ -121,7 +122,7 @@ test('AntigravityAdapter parses transcripts, compact args, tokens, workingSet, g
     assert.equal(failedRun.noOutput, false);
     const silentRun = parent.lastResults.find(r => r.exitCode === 0 && r.noOutput === true);
     assert.ok(silentRun, 'silent run_command with duplicated headers + No output marker sets noOutput: true');
-    assert.ok(parent.gitEvents.some(e => e.type === 'commit'), 'git commit extracted from run_command');
+    assert.ok(parent.gitEvents.some(e => e.type === 'commit' && e.ts > 0 && e.completedAt >= e.ts));
     assert.ok(
       parent.sendMessages.some(m => m.recipient === CHILD_ID),
       'send_message stores raw recipient so RelationshipAffinityService matches child agentId',
@@ -168,6 +169,28 @@ test('AntigravityAdapter parses transcripts, compact args, tokens, workingSet, g
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Antigravity gives repeated commit commands distinct source IDs and timestamps', () => {
+  const first = Date.parse('2026-11-20T19:45:00Z');
+  const steps = [first, first + 60_000].flatMap((at, index) => [
+    {
+      type: 'PLANNER_RESPONSE', status: 'DONE', step_index: index * 2,
+      created_at: new Date(at).toISOString(),
+      tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('git commit -m repeat') } }],
+    },
+    {
+      type: 'GENERIC', status: 'DONE', step_index: index * 2 + 1,
+      created_at: new Date(at + 1_000).toISOString(),
+      content: 'Command exited with code 0.\n[main 1234567] repeat',
+    },
+  ]);
+  const { session } = reduceAntigravityTranscript(steps, { convId: PARENT_ID, fallbackProject: PROJECT });
+  const events = dedupeGitEvents(session.gitEvents);
+  assert.deepEqual(events.map(event => event.ts), [first, first + 60_000]);
+  assert.deepEqual(events.map(event => event.completedAt), [first + 1_000, first + 61_000]);
+  assert.equal(new Set(events.map(event => event.id)).size, 2);
+  assert.equal(new Set(events.map(event => event.sourceId)).size, 2);
 });
 
 test('ToolIdentity maps Antigravity native tools to the expected village buildings', () => {

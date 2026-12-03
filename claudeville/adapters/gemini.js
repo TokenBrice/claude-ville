@@ -16,7 +16,7 @@
  * Restore project paths: projectHash is the SHA-256 hash of cwd
  * Hash known project paths to map them
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const { deriveTurnState } = require('./turnState');
 const path = require('path');
@@ -164,7 +164,7 @@ function getParsedSession(filePath) {
     }
     return session;
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, filePath);
     return null;
   }
 }
@@ -549,8 +549,6 @@ function getGitEvents(filePath, context, parsedSession) {
  */
 function scanActiveSessions(activeThresholdMs) {
   const results = [];
-  if (!fs.existsSync(TMP_DIR)) return results;
-
   const now = Date.now();
 
   try {
@@ -559,18 +557,16 @@ function scanActiveSessions(activeThresholdMs) {
 
     for (const projDir of projectDirs) {
       const chatsDir = path.join(TMP_DIR, projDir.name, 'chats');
-      if (!fs.existsSync(chatsDir)) continue;
-
       let sessionFiles;
       try {
         sessionFiles = fs.readdirSync(chatsDir)
           .filter(f => f.startsWith('session-') && f.endsWith('.json'));
-      } catch (error) { noteReadFailure(error); continue; }
+      } catch (error) { noteReadFailure(error, chatsDir); continue; }
 
       for (const file of sessionFiles) {
         const filePath = path.join(chatsDir, file);
         let stat;
-        try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error); continue; }
+        try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
 
         if (now - stat.mtimeMs > activeThresholdMs) continue;
 
@@ -595,7 +591,7 @@ class GeminiAdapter {
   get homeDir() { return GEMINI_DIR; }
 
   isAvailable() {
-    return fs.existsSync(GEMINI_DIR);
+    return fs.statSync(GEMINI_DIR, { throwIfNoEntry: false })?.isDirectory() === true;
   }
 
   getActiveSessions(activeThresholdMs) {
@@ -604,14 +600,15 @@ class GeminiAdapter {
     const activeSessionIds = new Set();
 
     for (const { filePath, mtime, fileName, projectHash } of sessionFiles) {
-      const parsedSession = getParsedSession(filePath);
-      const project = resolveProjectPath(projectHash);
-      const detail = parseSession(filePath, parsedSession, project);
       const sessionId = fileName.replace('session-', '').replace('.json', '');
       const fullSessionId = `gemini-${sessionId}`;
       activeSessionIds.add(fullSessionId);
       _sessionFileById.set(fullSessionId, filePath);
-      sessions.push({
+      const parsedSession = getParsedSession(filePath);
+      if (!parsedSession) continue;
+      const project = resolveProjectPath(projectHash);
+      const detail = parseSession(filePath, parsedSession, project);
+      sessions.push(sessionFromFiles({
         sessionId: fullSessionId,
         provider: 'gemini',
         sourceSessionId: parsedSession?.sessionId || null,
@@ -634,7 +631,7 @@ class GeminiAdapter {
           project,
         }, parsedSession),
         parentSessionId: null,
-      });
+      }, filePath));
     }
     for (const sessionId of _sessionFileById.keys()) {
       if (!activeSessionIds.has(sessionId)) _sessionFileById.delete(sessionId);

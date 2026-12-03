@@ -51,7 +51,7 @@ import {
     reduceHarborTrafficState,
     sampleDepartureDistance,
 } from '../../claudeville/src/presentation/character-mode/HarborState.js';
-import { HarborTraffic, normalizeGitEvent } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { HarborTraffic, normalizeGitEvent, normalizeHarborPullRequestEvent } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { ambientFrame } from '../../claudeville/src/presentation/character-mode/FramePacing.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 
@@ -344,6 +344,22 @@ const agent = (events) => ({ id: 'a', sessionId: 'a', projectPath: REPO, repoRoo
 const pr = (action, n, at) => ({
     id: `${action}-${n}`, type: 'pr', action, project: REPO, repoRoot: REPO, ts: at, completedAt: at + S,
     success: true, exitCode: 0, url: `https://github.com/o/r/pull/${n}`, inferred: true, observed: false,
+});
+
+test('numbered URL-less cutters match only their own PR and accept metadata on replay', () => {
+    const create = { ...pr('create', 7, T), url: '', number: 7 };
+    const merge = { ...pr('merge', 8, T + 2 * S), url: '', number: 8 };
+    const at = T + 4 * S;
+    const reduce = (state, events, now) => reduceHarborTrafficState(state,
+        events.map(event => normalizeHarborPullRequestEvent(event)), { now, motionScale: 0 });
+    let state = reduce(null, [create, merge], at);
+    assert.equal(state.ships.get('pr:create-7').arrivingKind, 'pr');
+    assert.equal(state.ships.get('pr:merge-8').arrivingKind, 'pr-merge');
+    state = reduce(state, [{ ...create, title: 'Opened seven' }, { ...merge, title: 'Merged eight' }], at + S);
+    assert.equal(state.ships.get('pr:create-7').prTitle, 'Opened seven');
+    assert.equal(state.ships.get('pr:merge-8').prTitle, 'Merged eight');
+    assert.equal(state.ships.get('pr:merge-8').prMergedAt, merge.ts);
+    assert.equal(state.ships.size, 2);
 });
 
 // A PR cutter opened at T, sailed in, moored, and expired: now sailing out.

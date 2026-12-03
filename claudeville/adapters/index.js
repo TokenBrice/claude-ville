@@ -16,7 +16,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getJsonlDiagnostics, trimCache, readFailures, mcpProcessParent } = require('./shared');
+const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionReadPaths } = require('./shared');
 const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue, normalizeObservedSources } = require('./dialogue');
 const { hookOverlay, mergeOverlay, HOOK_MERGE_WINDOW_MS } = require('./hooks');
@@ -93,10 +93,8 @@ const _sessionListCache = {
   normalizedThreshold: null,
 };
 const _sessionsByProvider = new Map();
-// When each provider's slice was last observed successfully. Retention of a
-// failed provider's sessions counts from here, since an unchanged session
-// keeps the stamp of its first observation (SV-5).
-const _providerObservedAt = new Map();
+// Keep the actual per-session scan time and transcript paths off the wire.
+const _sessionObservations = new WeakMap();
 const _dirtySessionProviders = new Set();
 
 function sameObservedValue(left, right) {
@@ -122,6 +120,36 @@ function carryFreshness(previous, session) {
   const same = keys.every(key => key === 'freshness' || (Object.hasOwn(previous, key) && sameObservedValue(previous[key], session[key])));
   if (same) session.freshness = previous.freshness;
   return session;
+}
+
+function retainStaleSessions(sessions, now) {
+  return sessions.flatMap(session => {
+    const observation = _sessionObservations.get(session);
+    const observedAt = observation?.at ?? session.freshness.observedAt;
+    const ageMs = now - observedAt;
+    if (ageMs >= DEGRADED_RETENTION_MS) return [];
+    const stale = { ...session, freshness: { state: 'stale', observedAt, ageMs } };
+    if (observation) _sessionObservations.set(stale, observation);
+    return [stale];
+  });
+}
+
+function sessionReadError(failedPaths, files) {
+  if (!failedPaths.size || !files) return null;
+  for (const file of files) {
+    for (let ancestor = file; ; ancestor = path.dirname(ancestor)) {
+      if (failedPaths.has(ancestor)) return failedPaths.get(ancestor);
+      if (path.dirname(ancestor) === ancestor) break;
+    }
+  }
+  return null;
+}
+
+function checkAvailability(adapter) {
+  const { value, providerError, failedPaths } = observeReads(() => adapter.isAvailable());
+  const code = providerError || failedPaths.values().next().value;
+  if (code) throw Object.assign(new Error('Provider availability failed'), { code });
+  return value;
 }
 
 const _sessionDetailCache = new Map();
@@ -605,20 +633,17 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
   // dirty provider slices, then merge them in the original adapter order.
   for (const adapter of adaptersToScan) {
     const previous = _sessionsByProvider.get(adapter.provider) || [];
-    const retainedAt = session => _providerObservedAt.get(adapter.provider) ?? session.freshness.observedAt;
-    _sessionsByProvider.set(adapter.provider, previous.filter(session => now - retainedAt(session) < DEGRADED_RETENTION_MS)
-      .map(session => ({ ...session, freshness: { ...session.freshness, state: 'stale', observedAt: retainedAt(session), ageMs: now - retainedAt(session) } })));
     const lastScanStartedAt = Date.now();
+    const retainOnProviderFailure = (errorCode) => {
+      const stale = retainStaleSessions(previous, now);
+      _sessionsByProvider.set(adapter.provider, stale);
+      recordProviderFailure(adapter, errorCode, { sessions: stale.length, lastScanStartedAt });
+    };
     let available = false;
-    const failuresBefore = readFailures.count;
     try {
-      available = adapter.isAvailable();
-      if (readFailures.count !== failuresBefore) throw Object.assign(new Error('Provider availability failed'), { code: readFailures.code });
+      available = checkAvailability(adapter);
     } catch (err) {
-      recordProviderFailure(adapter, boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'), {
-        sessions: _sessionsByProvider.get(adapter.provider)?.length || 0,
-        lastScanStartedAt,
-      });
+      retainOnProviderFailure(boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'));
       console.error(`[${adapter.name}] Failed to check availability:`, err.message);
       continue;
     }
@@ -629,40 +654,45 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
       continue;
     }
     try {
-      const sessions = adapter.getActiveSessions(activeThresholdMs);
-      if (readFailures.count !== failuresBefore) throw Object.assign(new Error('Provider observation failed'), { code: readFailures.code });
+      const { value: sessions, failedPaths, providerError } = observeReads(() => adapter.getActiveSessions(activeThresholdMs));
+      if (providerError) {
+        retainOnProviderFailure(boundedErrorCode({ code: providerError }, 'ADAPTER_READ_FAILED'));
+        continue;
+      }
       if (!Array.isArray(sessions)) {
-        recordProviderFailure(adapter, 'INVALID_SESSION_RESULT', {
-          sessions: _sessionsByProvider.get(adapter.provider)?.length || 0,
-          lastScanStartedAt,
-        });
+        retainOnProviderFailure('INVALID_SESSION_RESULT');
         continue;
       }
       const previousById = new Map(previous.map(session => [session.sessionId, session]));
-      _sessionsByProvider.set(
-        adapter.provider,
-        sessions.map((session) => {
-          const normalized = normalizeSession({ ...session, freshness: { state: 'fresh', observedAt: now, ageMs: 0 } }, { provider: adapter.provider });
-          return carryFreshness(previousById.get(normalized.sessionId), normalized);
-        }),
-      );
-      _providerObservedAt.set(adapter.provider, now);
-      const lastSuccessAt = Date.now();
+      const observed = [];
+      for (const session of sessions) {
+        const files = sessionReadPaths.get(session);
+        if (sessionReadError(failedPaths, files)) continue;
+        const normalized = normalizeSession({ ...session, freshness: { state: 'fresh', observedAt: now, ageMs: 0 } }, { provider: adapter.provider });
+        _sessionObservations.set(normalized, { files, at: now });
+        observed.push(carryFreshness(previousById.get(normalized.sessionId), normalized));
+        previousById.delete(normalized.sessionId);
+      }
+      if (failedPaths.size) {
+        observed.push(...retainStaleSessions(
+          [...previousById.values()].filter(session => sessionReadError(failedPaths, _sessionObservations.get(session)?.files)),
+          now,
+        ));
+      }
+      _sessionsByProvider.set(adapter.provider, observed);
+      const [errorCode] = failedPaths.values();
       updateProviderHealth(adapter, {
-        health: sessions.length > 0 ? 'healthy' : 'empty',
-        sessions: sessions.length,
+        health: errorCode ? 'degraded' : sessions.length > 0 ? 'healthy' : 'empty',
+        sessions: observed.length,
         lastScanStartedAt,
-        lastSuccessAt,
-        errorCode: null,
+        ...(errorCode ? {} : { lastSuccessAt: Date.now() }),
+        errorCode: errorCode ? boundedErrorCode({ code: errorCode }, 'ADAPTER_READ_FAILED') : null,
         watchState: _providerHealth.get(adapter.provider)?.watchState === 'unavailable'
           ? 'pending'
           : _providerHealth.get(adapter.provider)?.watchState,
       });
     } catch (err) {
-      recordProviderFailure(adapter, boundedErrorCode(err, 'ADAPTER_READ_FAILED'), {
-        sessions: _sessionsByProvider.get(adapter.provider)?.length || 0,
-        lastScanStartedAt,
-      });
+      retainOnProviderFailure(boundedErrorCode(err, 'ADAPTER_READ_FAILED'));
       console.error(`[${adapter.name}] Failed to fetch sessions:`, err.message);
     }
   }
@@ -740,9 +770,14 @@ function getSessionDetailByProvider(provider, sessionId, project, { force = fals
   }
 
   try {
-    const failuresBefore = readFailures.count;
-    const value = normalizeDetail(adapter.getSessionDetail(sessionId, project), { provider, sessionId, project });
-    if (readFailures.count !== failuresBefore) throw Object.assign(new Error('Detail observation failed'), { code: readFailures.code });
+    const { value: detail, providerError, failedPaths } = observeReads(() => adapter.getSessionDetail(sessionId, project));
+    if (providerError || failedPaths.size) {
+      const session = _sessionsByProvider.get(provider)?.find(row => row.sessionId === sessionId);
+      const files = _sessionObservations.get(session)?.files;
+      const code = providerError || (files?.length ? sessionReadError(failedPaths, files) : failedPaths.values().next().value);
+      if (code) throw Object.assign(new Error('Detail observation failed'), { code });
+    }
+    const value = normalizeDetail(detail, { provider, sessionId, project });
     value.freshness = { state: 'fresh', observedAt: now, ageMs: 0 };
     _sessionDetailCache.set(key, { value, at: now });
     _trimSessionDetailCache();
@@ -865,10 +900,8 @@ function getAllWatchPaths({ sessions = [], activeThresholdMs = null } = {}) {
   const paths = [];
   for (const adapter of adapters) {
     let available = false;
-    const failuresBefore = readFailures.count;
     try {
-      available = adapter.isAvailable();
-      if (readFailures.count !== failuresBefore) throw Object.assign(new Error('Provider availability failed'), { code: readFailures.code });
+      available = checkAvailability(adapter);
     } catch (err) {
       recordProviderFailure(adapter, boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'), {
         watchState: 'failed',

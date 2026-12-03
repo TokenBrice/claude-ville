@@ -32,6 +32,7 @@ import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const portraitRenderer = require('../../claudeville/services/portraitRenderer.js');
+const { decorateSessionPresentation } = require('../../claudeville/adapters/sessionPresentation.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SPRITES_ROOT = path.join(REPO_ROOT, 'claudeville', 'assets', 'sprites');
@@ -384,6 +385,21 @@ test('model identity, effort ladders, .a/.b variants, and OKLab robe shift match
     assert.notEqual(v5.etag, v11.etag, `${spriteId} variant 5 vs 11 must differ`);
     assert.notEqual(Buffer.compare(v0.png, v5.png), 0);
   }
+});
+
+test('the glm provider alias conveys the same unknown-model identity on the wire and in portraits', () => {
+  const session = { provider: 'glm', model: 'unknown-model' };
+  const wire = decorateSessionPresentation(session);
+  const ui = uiGetModelVisualIdentity(session.model, '', session.provider);
+  const portrait = portraitRenderer.getModelVisualIdentity(session.model, '', session.provider);
+  assert.equal(wire.spriteId, 'agent.zai.glm');
+  assert.equal(wire.spriteId, ui.spriteId);
+  assert.equal(wire.spriteId, portrait.spriteId);
+  assert.equal(wire.modelColor, ui.minimapColor);
+  assert.equal(wire.modelColor, decorateSessionPresentation({ ...session, provider: portrait.paletteKey }).modelColor);
+  assert.equal(uiProviderPaletteKey(session), 'zai');
+  assert.equal(ui.paletteKey, 'zai');
+  assert.equal(portrait.paletteKey, 'zai');
 });
 
 test('rendered portrait pixels match AgentLayerRecords recolor + AvatarCanvas nicheRoomy crop byte-for-byte', () => {

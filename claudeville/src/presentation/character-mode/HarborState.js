@@ -1673,6 +1673,8 @@ export function harborEventSignature(event = {}) {
         event.sha || '',
         // VB-3 — a PR URL known only once the command finished.
         event.url || '',
+        event.number ?? '',
+        event.title || '',
         event.branch || event.targetRef || '',
         event.success ?? '',
         event.exitCode ?? '',
@@ -2308,6 +2310,7 @@ export function findMooredPullRequest(state, event) {
         // whatever their numbers (one local project may open PRs on a fork
         // and its upstream).
         if (repo && shipIdentity.repo && repo !== shipIdentity.repo) continue;
+        if (number !== null && shipIdentity.number !== null && number !== shipIdentity.number) continue;
         const exact = (url && ship.prUrl && ship.prUrl === url)
             || (number !== null && shipIdentity.number !== null && number === shipIdentity.number);
         if (exact) return ship;
@@ -2650,6 +2653,16 @@ export function pullRequestShipLabel(event = {}) {
 function pullRequestIdentityFields(item = {}) {
     const identity = pullRequestIdentity(item);
     return { prNumber: identity.number, prRepo: identity.repo, prRef: identity.ref };
+}
+
+function updatePullRequestMetadata(ship, event) {
+    ship.prUrl = String(event.url || ship.prUrl || '');
+    Object.assign(ship, pullRequestIdentityFields({
+        url: ship.prUrl,
+        prNumber: pullRequestNumber(event) ?? ship.prNumber,
+    }));
+    ship.prTitle = String(event.title || ship.prTitle || '');
+    ship.label = pullRequestShipLabel(ship);
 }
 
 export function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName) {
@@ -3038,12 +3051,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             if (event.action === 'create') {
                 const moored = state.ships.get(`pr:${event.id}`);
                 if (moored) {
-                    // A URL reported after the cutter moored still attaches.
-                    if (event.url && !moored.prUrl) {
-                        moored.prUrl = String(event.url);
-                        Object.assign(moored, pullRequestIdentityFields({ ...moored, url: moored.prUrl, prNumber: pullRequestNumber(event) ?? moored.prNumber }));
-                        moored.label = pullRequestShipLabel(moored);
-                    }
+                    updatePullRequestMetadata(moored, { ...event, url: moored.prUrl || event.url });
                     continue;
                 }
                 if (eventAge > PR_SHIP_MOOR_MS) continue;
@@ -3068,7 +3076,11 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             }
             if (event.action !== 'merge') continue;
             // A merge already applied, re-reported richer, sails nothing more.
-            if (shipForEventId(event.id)) continue;
+            const merged = shipForEventId(event.id);
+            if (merged) {
+                updatePullRequestMetadata(merged, event);
+                continue;
+            }
             // Phase 1 fix — an exit already sailed (a suspended tab's first
             // reduce in a while) retires before any match: the merge then
             // arrives fresh from open sea, never resurrecting the hull at its
@@ -3112,11 +3124,8 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
                 else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
             }
-            ship.prUrl = String(event.url || ship.prUrl || '');
-            Object.assign(ship, pullRequestIdentityFields({ ...ship, url: ship.prUrl, prNumber: pullRequestNumber(event) ?? ship.prNumber, prRepo: '' }));
             ship.branch = event.branch || ship.branch || '';
-            ship.prTitle = String(event.title || ship.prTitle || '');
-            ship.label = pullRequestShipLabel(ship);
+            updatePullRequestMetadata(ship, event);
             const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
             Object.assign(ship, {
                 status: sail || turnedBack || diverted ? 'arriving' : 'anchored',

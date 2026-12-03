@@ -339,6 +339,12 @@ function mixDigestKeyedRows(state, rows) {
         mixDigestKeyPart(state, row.exitCode);
         mixDigestKeyPart(state, row.sha);
         mixDigestKeyPart(state, row.url);
+        mixDigestKeyPart(state, row.number ?? row.prNumber ?? row.pr);
+        mixDigestKeyPart(state, row.title);
+        mixDigestKeyPart(state, row.type);
+        mixDigestKeyPart(state, row.ts);
+        mixDigestKeyPart(state, row.completedAt);
+        mixDigestKeyPart(state, row.sessionId);
         mixDigestKeyPart(state, row.label);
         mixDigestKeyPart(state, row.scanSeq);
         mixDigestKeyPart(state, landed ? `${landed.length}:${landed[landed.length - 1] ?? ''}` : undefined);
@@ -499,7 +505,7 @@ export class AgentManager {
                 currentIds.add(session.sessionId);
                 const agent = this.world.agents.get(session.sessionId);
                 if (changedIds && !changedIds.has(String(session.sessionId)) && agent && !agent.isDeparted) {
-                    const { status, activityAgeMs } = this._sessionTiming(session);
+                    const { status, activityAgeMs } = this._sessionTiming(session, agent.gitEvents);
                     const activityAgeMinute = Number.isFinite(activityAgeMs)
                         ? Math.floor(activityAgeMs / 60_000)
                         : null;
@@ -708,8 +714,8 @@ export class AgentManager {
         return digestAgentPayload(payload);
     }
 
-    _sessionTiming(session) {
-        const status = this._resolveStatus(session);
+    _sessionTiming(session, gitEvents) {
+        const status = this._resolveStatus({ ...session, gitEvents });
         const lastSessionActivity = Number(session.lastActivity || 0) || null;
         const activityAgeMs = lastSessionActivity ? Math.max(0, Date.now() - lastSessionActivity) : null;
         return { status, lastSessionActivity, activityAgeMs };
@@ -977,7 +983,8 @@ export class AgentManager {
         const id = session.sessionId;
         const teamInfo = teamMembers ? teamMembers.get(session.agentId) : null;
         const agentName = teamInfo?.name || session.name || session.agentName || session.nickname || null;
-        const { status, lastSessionActivity, activityAgeMs } = this._sessionTiming(session);
+        const gitEvents = this._rehydrateGitEvents(session.gitEvents, gitEventWire);
+        const { status, lastSessionActivity, activityAgeMs } = this._sessionTiming(session, gitEvents);
         const wireScript = session.script;
         const script = isScriptWrapperTool(wireScript?.tool) && Number.isFinite(wireScript.since)
             ? {
@@ -1078,7 +1085,7 @@ export class AgentManager {
             worktree: session.worktree && typeof session.worktree === 'object'
                 ? { name: String(session.worktree.name || ''), path: String(session.worktree.path || ''), isMain: session.worktree.isMain === true }
                 : null,
-            gitEvents: this._rehydrateGitEvents(session.gitEvents, gitEventWire),
+            gitEvents,
             permissionMode: session.permissionMode ?? null,
             turnState: session.turnState ?? 'unknown',
             backgroundPending: normalizeBackgroundPending(session.backgroundPending),

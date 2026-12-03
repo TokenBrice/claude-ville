@@ -27,6 +27,7 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { AgentBiography } from '../../claudeville/src/domain/value-objects/AgentBiography.js';
 
 const require = createRequire(import.meta.url);
+const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const { normalizeSession } = require('../../claudeville/adapters/index.js');
 const { readFailures } = require('../../claudeville/adapters/shared.js');
@@ -394,15 +395,17 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
     insItem.run('it-3', 3, 'file_change', 'completed', iso(12_000), JSON.stringify({
       type: 'file_change', fileName: path.join(worktree, 'src', 'b.js'), startedAt: iso(13_000), completedAt: iso(12_000),
     }));
-    insItem.run('it-4', 4, 'command_execution', 'completed', iso(10_000), JSON.stringify({
-      type: 'command_execution',
-      input: 'git commit -m "feat: glm acp"',
-      output: '[feat/glm-acp 1234567] feat: glm acp\n 1 file changed',
-      exitCode: 0,
-      startedAt: iso(11_000),
-      completedAt: iso(10_000),
-      nativeItemRef: { nativeId: 'call_git_1' },
-    }));
+    for (const [ordinal, doneAgo] of [[0, 70_000], [4, 10_000]]) {
+      insItem.run(`it-${ordinal}`, ordinal, 'command_execution', 'completed', iso(doneAgo), JSON.stringify({
+        type: 'command_execution',
+        input: 'git commit -m "feat: glm acp"',
+        output: '[feat/glm-acp 1234567] feat: glm acp\n 1 file changed',
+        exitCode: 0,
+        startedAt: iso(doneAgo + 1_000),
+        completedAt: iso(doneAgo),
+        nativeItemRef: { nativeId: `call_git_${ordinal}` },
+      }));
+    }
     insItem.run('it-5', 5, 'dynamic_tool', 'completed', iso(8_000), JSON.stringify({
       type: 'dynamic_tool',
       toolName: 'Task list: Auditing crowd simulation modules',
@@ -586,9 +589,13 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
     assert.equal(t3Sess.todos.length, 3);
     assert.deepEqual(t3Sess.todos[1], { subject: 'Check label solvers', status: 'in_progress', phase: null });
     assert.deepEqual(t3Sess.workingSet.map(w => [w.path, w.op]), [['src/b.js', 'write'], ['src/a.js', 'read']]);
-    assert.equal(t3Sess.lastResults.length, 1);
+    assert.equal(t3Sess.lastResults.length, 2);
     assert.equal(t3Sess.lastResults[0].exitCode, 0);
-    assert.ok(t3Sess.gitEvents.some(e => e.type === 'commit'));
+    const commits = dedupeGitEvents(t3Sess.gitEvents).filter(event => event.type === 'commit');
+    assert.equal(new Set(commits.map(event => event.id)).size, 2);
+    assert.equal(new Set(commits.map(event => event.sourceId)).size, 2);
+    assert.deepEqual(commits.map(event => event.ts).sort(), [now - 71_000, now - 11_000]);
+    assert.deepEqual(commits.map(event => event.completedAt).sort(), [now - 70_000, now - 10_000]);
     assert.equal(t3Sess.dialogue?.kind, 'plan');
     assert.equal(t3Sess.dialogue?.text, 'Checking label solvers');
 

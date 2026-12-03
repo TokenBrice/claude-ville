@@ -5,6 +5,7 @@ import { AgentManager, DEPARTED_AGENT_GRACE_MS } from '../../claudeville/src/app
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { VERIFIED_OUTCOME_EVENT } from '../../claudeville/src/domain/services/VerifiedOutcome.js';
+import gitEvents from '../../claudeville/adapters/gitEvents.js';
 
 const START = 1_800_000_000_000;
 const changes = (sessionIds = [], shared = false, order = false) => ({ sessionIds, shared, order });
@@ -235,4 +236,51 @@ test('shared git-wire changes refresh referenced events and outcomes for every s
         Date.now = previousNow;
         Math.random = previousRandom;
     }
+});
+
+test('compact Git failures survive unchanged deltas and clear on repair or expiry', async (t) => {
+    let now = START;
+    t.mock.method(Date, 'now', () => now);
+    const [failed] = gitEvents.parseGitEventsFromCommand('git push', {
+        provider: 'claude', sessionId: 'alpha', project: '/fixture/project', ts: START, completedAt: START, exitCode: 1,
+    });
+    assert.equal(failed.status, 'failed');
+    const compact = (...events) => gitEvents.compactGitEventsForWire([resident('alpha', { gitEvents: events })]);
+    const first = compact(failed);
+    const { sessions, ...tables } = first;
+    assert.match(sessions[0].gitEvents[0], /^[A-Za-z0-9_-]{6}$/);
+    const world = new World();
+    const manager = new AgentManager(world, {
+        getSessions: async () => Object.assign([...sessions], tables),
+        getTeams: async () => [],
+    });
+    t.after(() => manager.stop());
+    const status = () => world.agents.get('alpha').status;
+
+    await manager.loadInitialData();
+    assert.equal(status(), 'errored');
+    manager.handleWebSocketMessage({ ...first, changes: changes() });
+    assert.equal(status(), 'errored');
+
+    now += 1_000;
+    const updated = compact({ ...failed, status: 'success', success: true });
+    assert.deepEqual(updated.sessions, sessions, 'only the shared event row changed');
+    manager.handleWebSocketMessage({ ...updated, changes: changes([], true) });
+    assert.equal(status(), 'working');
+
+    manager.handleWebSocketMessage({ ...first, changes: changes([], true) });
+    assert.equal(status(), 'errored');
+    const [retry] = gitEvents.parseGitEventsFromCommand('git push', {
+        provider: 'claude', sessionId: 'alpha', project: '/fixture/project', ts: now, completedAt: now, exitCode: 0,
+    });
+    manager.handleWebSocketMessage({ ...compact(failed, retry), changes: changes(['alpha'], true) });
+    assert.equal(status(), 'working');
+
+    manager.handleWebSocketMessage({ ...first, changes: changes(['alpha'], true) });
+    now = START + 60_000;
+    manager.handleWebSocketMessage({ ...first, changes: changes() });
+    assert.equal(status(), 'errored');
+    now++;
+    manager.handleWebSocketMessage({ ...first, changes: changes() });
+    assert.notEqual(status(), 'errored');
 });

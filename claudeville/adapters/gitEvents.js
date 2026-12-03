@@ -2168,7 +2168,7 @@ function gitEventIdentity(type, commandHash, context, segmentIndex) {
     context.sessionId || null,
     context.sourceId || null,
     normalizeProjectPath(context.project),
-    parseTimestamp(context.ts),
+    parseTimestamp(context.identityTs ?? context.ts),
     type,
     commandHash,
   ];
@@ -2276,6 +2276,7 @@ function createGitEvent(segmentText, type, dryRun, context, parsed = {}) {
 
   if (forge && parsed.action) event.action = parsed.action;
   if (forge && parsed.url) event.url = parsed.url;
+  if (type === 'pr' && parsed.number) event.number = parsed.number;
   if (!forge && parsed.state) applyIdentityFields(event, parsed.state, parsed.cwd);
   if (parsed.targetRef) event.targetRef = parsed.targetRef;
   if (parsed.refspec) event.refspec = parsed.refspec;
@@ -2716,6 +2717,7 @@ function parseGitEventsFromCommand(command, context = {}, options = {}) {
         // `--disable-auto` only cancels a pending auto-merge: there is no merge
         // outcome to report.
         if (forge.type === 'pr' && forge.action === 'merge' && ghFlagEnabled(scan, '--disable-auto')) return;
+        const merge = forge.type === 'pr' && forge.action === 'merge';
         // GT-1/GT-3 — `--auto` only enables a merge GitHub may never run, and a
         // `--draft` (`-d`) release is not published: the call's own exit 0 is
         // not that outcome, so the event reports no outcome (never a success).
@@ -2723,7 +2725,8 @@ function parseGitEventsFromCommand(command, context = {}, options = {}) {
           type: forge.type,
           forge,
           dryRun,
-          autoEnabled: forge.type === 'pr' && forge.action === 'merge' && ghFlagEnabled(scan, '--auto'),
+          autoEnabled: merge && ghFlagEnabled(scan, '--auto'),
+          number: merge && /^\d+$/.test(scan.positionals[0] || '') ? parseGhChecksPrNumber(scan.positionals[0]) : null,
           deferred: forge.type === 'release' && forge.action === 'create' && ghFlagEnabled(scan, '--draft'),
         };
         return;
@@ -2887,6 +2890,7 @@ function parseGitEventsFromCommand(command, context = {}, options = {}) {
       const urlIndex = forgeUrlIndexes.get(candidate.type) || 0;
       const parsed = { action: candidate.forge.action, segmentIndex: segment.index };
       if (urls[urlIndex]) parsed.url = urls[urlIndex];
+      else if (candidate.number) parsed.number = candidate.number;
       forgeUrlIndexes.set(candidate.type, urlIndex + 1);
       // A deferred forge action carries no outcome from the call: the merge
       // or release it armed may never happen, and the client and monument

@@ -5,7 +5,7 @@
  * ~/.omp/agent/sessions/<project>/<session>.jsonl. Nested task agents are
  * stored below the parent transcript in <session>/<agent-name>.jsonl.
  */
-const { noteReadFailure } = require('./shared');
+const { noteReadFailure, sessionFileReadFailed, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -698,7 +698,7 @@ class OmpAdapter {
       this._discoveryGeneration += 1;
       return listing;
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, directory === this.sessionsDir ? null : directory);
       return cached || null;
     }
   }
@@ -839,6 +839,7 @@ class OmpAdapter {
           detail,
           fileMtimeMs: fileStat.mtimeMs,
         });
+        if (sessionFileReadFailed(filePath)) return null;
         try {
           observed = fs.statSync(filePath);
         } catch (error) {
@@ -846,7 +847,8 @@ class OmpAdapter {
             this._forgetFile(filePath);
             return null;
           }
-          throw error;
+          noteReadFailure(error, filePath);
+          return null;
         }
         if (statIdentity(observed) === signature) break;
         // Retry once with the new metadata; a busy writer is not a read failure.
@@ -912,7 +914,7 @@ class OmpAdapter {
       try {
         fileStat = fs.statSync(filePath);
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, filePath);
         if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') this._forgetFile(filePath);
         else activePaths.add(filePath);
         pass.statErrors += 1;
@@ -944,7 +946,7 @@ class OmpAdapter {
       const rawId = rawSessionId(parsed.session.sessionId);
       activePaths.add(filePath);
       this._index.set(rawId, this._rememberIdentity(rawId, filePath, fileStat));
-      sessions.push(parsed.session);
+      sessions.push(sessionFromFiles(parsed.session, filePath));
     }
     this._activePaths = activePaths;
     this._changedPaths.clear();
@@ -1009,7 +1011,7 @@ class OmpAdapter {
           return discoveredId === rawId ? entry : null;
         }
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, filePath);
         if (error?.code === 'ENOENT') this._forgetFile(filePath);
       } finally {
         if (fd !== undefined) fs.closeSync(fd);
@@ -1034,7 +1036,7 @@ class OmpAdapter {
         try {
           file.stat = fs.statSync(filePath);
         } catch (error) {
-          noteReadFailure(error);
+          noteReadFailure(error, filePath);
           if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') this._forgetFile(filePath);
         }
       }
@@ -1079,7 +1081,7 @@ class OmpAdapter {
     try {
       fileStat = fs.statSync(entry.filePath);
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, entry.filePath);
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
         this._forgetFile(entry.filePath);
         this._detailIndex.delete(rawId);

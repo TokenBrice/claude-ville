@@ -24,6 +24,8 @@ const {
   deleteTailState,
   fileSignature,
   noteReadFailure,
+  sessionFileReadFailed,
+  sessionFromFiles,
   readHeadText,
   readJsonLines,
   stripShellLocationPrefix,
@@ -453,7 +455,7 @@ function reduceAntigravityTranscript(steps, {
   // Background run_command tasks (task id → start), open until a system message reports their end.
   const openTasks = new Map();
 
-  for (const step of steps) {
+  for (const [stepOrdinal, step] of steps.entries()) {
     parked = false;
     const stepTs = parseTimestamp(step.created_at);
     if (stepTs > latestActivity) latestActivity = stepTs;
@@ -639,6 +641,7 @@ function reduceAntigravityTranscript(steps, {
             ts: stepTs || latestActivity,
             stepIndex: step.step_index,
             callIndex: idx,
+            sourceId: step.step_index == null ? `ordinal-${stepOrdinal}-${idx}` : `step-${step.step_index}-${idx}`,
           });
         }
       } else if (step.status === 'DONE') {
@@ -761,7 +764,9 @@ function reduceAntigravityTranscript(steps, {
           commandRecords.push({
             command: call.args.CommandLine,
             cwd: typeof call.args.Cwd === 'string' ? call.args.Cwd : null,
-            timestamp: stepTs || call.ts || latestActivity,
+            ts: call.ts || completedAt,
+            completedAt,
+            sourceId: call.sourceId,
             exitCode,
             isError: !ok,
             output: content,
@@ -833,7 +838,9 @@ function reduceAntigravityTranscript(steps, {
         provider: 'antigravity',
         project: project || '',
         cwd: cmd.cwd || project || '',
-        timestamp: cmd.timestamp,
+        ts: cmd.ts,
+        completedAt: cmd.completedAt,
+        sourceId: cmd.sourceId,
         exitCode: cmd.exitCode,
         isError: cmd.isError,
         output: cmd.output,
@@ -1012,7 +1019,7 @@ function t3AcpDirs() {
   try {
     entries = fs.readdirSync(instancesDir, { withFileTypes: true });
   } catch (error) {
-    noteReadFailure(error);
+    noteReadFailure(error, instancesDir);
     return [];
   }
   return entries
@@ -1029,7 +1036,7 @@ function hobotnicaAcpDirs() {
     try {
       entries = fs.readdirSync(instancesDir, { withFileTypes: true });
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, instancesDir);
       continue;
     }
     for (const entry of entries) {
@@ -1272,7 +1279,7 @@ class AntigravityAdapter {
       try {
         names = fs.readdirSync(presenceDir);
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, presenceDir);
         names = null;
       }
       if (names) {
@@ -1283,7 +1290,7 @@ class AntigravityAdapter {
               presenceHeld.add(name.slice(0, -'.lock'.length).toLowerCase());
             }
           } catch (error) {
-            noteReadFailure(error);
+            noteReadFailure(error, path.join(presenceDir, name));
           }
         }
       }
@@ -1297,7 +1304,7 @@ class AntigravityAdapter {
         try {
           dbNames = fs.readdirSync(convDir);
         } catch (error) {
-          noteReadFailure(error);
+          noteReadFailure(error, convDir);
           dbNames = null;
         }
         if (dbNames) {
@@ -1308,7 +1315,7 @@ class AntigravityAdapter {
                 dbLocked.add(name.slice(0, -'.db'.length).toLowerCase());
               }
             } catch (error) {
-              noteReadFailure(error);
+              noteReadFailure(error, path.join(convDir, name));
             }
           }
         }
@@ -1331,7 +1338,7 @@ class AntigravityAdapter {
     try {
       stat = fs.statSync(transcriptPath);
     } catch (error) {
-      noteReadFailure(error);
+      noteReadFailure(error, transcriptPath);
       return null;
     }
     const cacheKey = `${transcriptPath}::${detail ? 'detail' : 'summary'}`;
@@ -1367,6 +1374,7 @@ class AntigravityAdapter {
       count: detail ? DETAIL_TAIL_LINES : TAIL_LINES,
       source: 'antigravity',
     });
+    if (sessionFileReadFailed(transcriptPath)) return null;
     const steps = mergeStepWindows({ head, tail });
     const reduced = reduceAntigravityTranscript(steps, {
       convId,
@@ -1427,7 +1435,7 @@ class AntigravityAdapter {
       try {
         entries = fs.readdirSync(brainDir, { withFileTypes: true });
       } catch (error) {
-        noteReadFailure(error);
+        noteReadFailure(error, brainDir);
         continue;
       }
 
@@ -1454,7 +1462,7 @@ class AntigravityAdapter {
         try {
           stat = fs.statSync(transcriptPath);
         } catch (error) {
-          noteReadFailure(error);
+          noteReadFailure(error, transcriptPath);
           continue;
         }
 
@@ -1481,6 +1489,7 @@ class AntigravityAdapter {
 
     candidates.sort((a, b) => b.effectiveMtime - a.effectiveMtime);
     const sourceByConvId = new Map();
+    const transcriptByConvId = new Map();
     for (const candidate of candidates.slice(0, MAX_BRAIN_CONVERSATIONS)) {
       const {
         rootDir,
@@ -1505,6 +1514,7 @@ class AntigravityAdapter {
         const prev = reducedByConvId.get(lowerId);
         if (!prev || reduced.session.lastActivity >= prev.session.lastActivity) {
           reducedByConvId.set(lowerId, reduced);
+          transcriptByConvId.set(lowerId, transcriptPath);
           sourceByConvId.set(
             lowerId,
             isHobotnicaAcpRoot(rootDir) ? 'hobotnica' : (isT3AcpRoot(rootDir) ? 't3' : null),
@@ -1689,7 +1699,7 @@ class AntigravityAdapter {
         backgroundPending,
         t3Title: t3Titles.get(id) || null,
       });
-      sessions.push(presented.session);
+      sessions.push(sessionFromFiles(presented.session, transcriptByConvId.get(id)));
     }
 
     sessions.sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0));

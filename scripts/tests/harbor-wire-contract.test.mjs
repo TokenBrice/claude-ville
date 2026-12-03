@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeGitEvent } from '../../claudeville/src/presentation/shared/GitEventIdentity.js';
 import { HarborTraffic, snapshotHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
+import gitEvents from '../../claudeville/adapters/gitEvents.js';
 
 // Harbor wire contract v1 (agents/plans/harbor-wire-contract.md), client side:
 // every server field survives the shared normalizer and reaches the harbor.
@@ -128,6 +131,59 @@ test('the harbor keys ships on repoRoot through the reconcile path', () => {
     harbor.reconcile([agent], T + 1500, { force: true });
     assert.equal(snapshotHarborTrafficState(harbor.state).ships[0].status, 'departing', 'landedShas departs it');
     harbor.dispose();
+});
+
+test('URL-less PR selectors and same-ID metadata reach live cutters through the compact wire', (t) => {
+    const harbor = new HarborTraffic();
+    harbor.setMotionScale(0);
+    const world = new World();
+    const manager = new AgentManager(world, null);
+    t.after(() => { manager.stop(); harbor.dispose(); });
+    const parse = (command, at, project = ROOT) => gitEvents.parseGitEventsFromCommand(command, {
+        provider: 'claude', sessionId: 'pr-agent', project, ts: at, completedAt: at, exitCode: 0,
+    })[0];
+    const create = parse('gh pr create --title "Do not retain title arguments"', T);
+    const merge8 = parse('gh pr merge --subject "999" --squash 8', T + 2_000);
+    const bareMerge = parse('gh pr merge --squash', T + 2_000, '/w/other');
+    assert.equal(create.command, 'gh pr create');
+    assert.equal(create.title, undefined);
+    assert.equal(merge8.command, 'gh pr merge');
+    assert.equal(merge8.number, 8);
+    assert.equal(merge8.url, undefined);
+    for (const invalid of ['0', '8e1', '9007199254740992']) {
+        assert.equal(parse(`gh pr merge ${invalid}`, T).number, undefined);
+    }
+    const ingest = (at, ...events) => {
+        const compact = gitEvents.compactGitEventsForWire([{
+            sessionId: 'pr-agent', project: ROOT, provider: 'claude', model: 'claude', lastActivity: T, gitEvents: events,
+        }]);
+        manager.handleWebSocketMessage({ ...compact, changes: { sessionIds: [], shared: true } });
+        harbor.reconcile([...world.agents.values()], at);
+    };
+    const ship = (event) => harbor.state.ships.get(`pr:${event.id}`);
+
+    ingest(T, create);
+    assert.equal(ship(create).prNumber, null);
+    const numberedCreate = { ...create, number: 7, title: 'Cutter seven' };
+    const arrivedAt = ship(create).arrivedAt;
+    ingest(T + 1_000, numberedCreate);
+    assert.equal(ship(create).prNumber, 7);
+    assert.equal(ship(create).prTitle, 'Cutter seven');
+    assert.equal(ship(create).arrivedAt, arrivedAt);
+
+    ingest(T + 2_000, numberedCreate, merge8, bareMerge);
+    assert.equal(ship(create).arrivingKind, 'pr');
+    assert.equal(ship(merge8).arrivingKind, 'pr-merge');
+    assert.equal(ship(merge8).prNumber, 8);
+    assert.equal(ship(bareMerge).prNumber, null);
+    const mergedAt = ship(bareMerge).prMergedAt;
+    const mergeArrival = ship(bareMerge).arrivedAt;
+    ingest(T + 3_000, numberedCreate, merge8, { ...bareMerge, number: 9, title: 'Cutter nine' });
+    assert.equal(ship(bareMerge).prNumber, 9);
+    assert.equal(ship(bareMerge).prTitle, 'Cutter nine');
+    assert.equal(ship(bareMerge).prMergedAt, mergedAt);
+    assert.equal(ship(bareMerge).arrivedAt, mergeArrival);
+    assert.equal(harbor.state.ships.size, 3);
 });
 
 test('Track A fixture events normalize without losing contract fields', { skip: !fs.existsSync(FIXTURE) && 'fixture not written yet' }, () => {
