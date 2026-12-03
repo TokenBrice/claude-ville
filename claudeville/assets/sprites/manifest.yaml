@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-03-titan-stack-nw"
+  assetVersion: "2026-12-03-titan-stack-nw-keel"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -3615,14 +3615,17 @@ props:
   # SE/NE mirrored in code (HarborHulls). The dreadnought was drawn facing SE,
   # so its SW and NW are both rotation views. 5.2 — the stacks are three
   # flotilla designs (rafted trio; brigantine with boats alongside; flagship
-  # ringed by boats) stepping up in size, SW only. The v0.56 hull and stack art
+  # ringed by boats) stepping up in size, then SW only (4.1 below adds NW). The v0.56 hull and stack art
   # is retired to output/attic/harbor-fleet-v056. Ledger:
   # output/waking-isle/pixellab-ledger.jsonl (agent TrackC-Harbor).
   # 4.1 (2026-12-03) — the stacks gain an authored NW view too (directions
   # [sw, nw], 10 frames): a generate-8-rotations-v3 turn of each shipped SW
   # centre frame (stack50 hand-composited from the stack40 and stack5 NW
   # views), joined beside the shipped SW frames texel for texel on the same
-  # frame width (ledger agent Ships, 13 generations).
+  # frame width (ledger agent Ships, 12 generations). The rotation inputs
+  # kept the SW keel lip (the bake's lip filter then matched only the live
+  # shallowWater stop); the NW keel lips share the SW #91b2a8 and the NW
+  # halves lost their isolated specks and cool stone water fringe (4.1 fix).
   - id: prop.harborShip.skiff
     tool: create_1_direction_object
     prompt: "tiny rowing skiff with one short mast and a small cream lateen sail, bow lower-left, true 2:1 isometric three-quarter view, dark oak plank hull, warm cream canvas sails, 1px warm near-black selective outline, chunky stepped cel shading lit from the upper-left, transparent background"
@@ -3790,7 +3793,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack5.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '73f9f8fb-833e-4a82-a204-c9c95c5a9799', candidate: 'S-0', reviewSize: 84x84, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (lip removed, 79x72 canvas) as first_frame_direction south', seed: 4102, picked: 'south-west', generations: 2, lamps: '10,44;67,50;36,57', timberTarget: 74.2, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '73f9f8fb-833e-4a82-a204-c9c95c5a9799', candidate: 'S-0', reviewSize: 84x84, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (#91b2a8 keel lip kept, 79x72 canvas) as first_frame_direction south', seed: 4102, picked: 'south-west', generations: 2, lamps: '10,44;67,50;36,57', timberTarget: 74.2, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborShip.stack10
     tool: create_1_direction_object
@@ -3812,7 +3815,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack10.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-0', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (lip removed, 111x110 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 2, lamps: '88,75;22,82;58,96', timberTarget: 76, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-0', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (#91b2a8 keel lip kept, 111x110 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 2, lamps: '88,75;22,82;58,96', timberTarget: 76, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborShip.stack20
     tool: create_1_direction_object
@@ -3834,7 +3837,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack20.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-1', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (lip removed, 124x110 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 2, lamps: '86,74;16,78;98,92', timberTarget: 62.4, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-1', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (#91b2a8 keel lip kept, 124x110 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 2, lamps: '86,74;16,78;98,92', timberTarget: 62.4, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborShip.stack30
     tool: create_1_direction_object
@@ -3856,7 +3859,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack30.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-2', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (lip removed, 154x125 canvas) as first_frame_direction south', seed: 4102, picked: 'north-west', generations: 3, lamps: '25,94;75,112;128,100', timberTarget: 62.0, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-2', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (#91b2a8 keel lip kept, 154x125 canvas) as first_frame_direction south', seed: 4102, picked: 'north-west', generations: 3, lamps: '25,94;75,112;128,100', timberTarget: 62.0, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborShip.stack40
     tool: create_1_direction_object
@@ -3878,7 +3881,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack40.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-3', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (lip removed, 158x127 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 3, lamps: '16,72;88,106;146,82', timberTarget: 61.1, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579', candidate: 'L-3', reviewSize: 168x168, generations: 15, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: generate-8-rotations-v3, source: 'shipped SW centre frame (#91b2a8 keel lip kept, 158x127 canvas) as first_frame_direction south', seed: 4102, picked: 'west', generations: 3, lamps: '16,72;88,106;146,82', timberTarget: 61.1, post: 'turquoise water halo dropped; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborShip.stack50
     tool: create_1_direction_object
@@ -3900,7 +3903,7 @@ props:
       strength: 0.8
       sources:
         - { id: emissive.harborShip.stack50.lamps, kind: lantern, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579 + 73f9f8fb-833e-4a82-a204-c9c95c5a9799', candidate: 'L-3 + S-0', reviewSize: 168x168, generations: 0, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: hand composite, source: 'stack40 NW (west) + stack5 NW (south-west) trio off the stern quarter at +112,+72 (bake-harbor-hulls.mjs composite)', generations: 0, lamps: '16,72;88,106;179,122', timberTarget: 64.0, post: 'quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw)', generatedAt: '2026-12-03' } }
+    provenance: { item: '5.2', endpoint: create_1_direction_object, objectId: '81d69de6-a513-4df9-9cb3-d4afa684e579 + 73f9f8fb-833e-4a82-a204-c9c95c5a9799', candidate: 'L-3 + S-0', reviewSize: 168x168, generations: 0, styleImage: 'Set I hulls (B-0 + A-1, C-0 + B-0 + A-5)', post: 'leaked style-hull copies removed; quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author; timber normalised (normalize)', generatedAt: '2026-10-15', nw: { item: '4.1', endpoint: hand composite, source: 'stack40 NW (west) + stack5 NW (south-west) trio off the stern quarter at +112,+72 (bake-harbor-hulls.mjs composite)', generations: 0, lamps: '16,72;88,106;179,122', timberTarget: 64.0, post: 'quantized to the C1 hull pool; lip and roll frames by bake-harbor-hulls.mjs author live --nw; NW timber normalised to the SW value (normalize --views nw); NW keel lip recoloured to #91b2a8, isolated specks and cool stone fringe dropped (dropFringe)', generatedAt: '2026-12-03' } }
 
   - id: prop.harborCrates
     tool: edit_image_pixen

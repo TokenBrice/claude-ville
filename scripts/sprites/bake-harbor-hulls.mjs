@@ -38,7 +38,8 @@
 //       masthead rollPoint.
 //   node scripts/sprites/bake-harbor-hulls.mjs rotate <key> [--from DIR] [--seed N] [--dev-vars PATH] [--ledger PATH]
 //       Phase 4 NW views for the SW-only stacks: PixelLab REST
-//       generate-8-rotations-v3 on the live SW centre frame (lip removed).
+//       generate-8-rotations-v3 on the live SW centre frame (keel lip
+//       removed; the 4.1 stack turns predate that filter and kept it).
 //       --from is the direction the model reads the SW art as (default
 //       south, as the 5.6 class-hull rotations did; their NW was `west`).
 //       Guarded spend, one ledger line; the eight raw views land in
@@ -49,13 +50,15 @@
 //       (X, Y) of `base` and in front of it; the canvas grows to hold both.
 //   node scripts/sprites/bake-harbor-hulls.mjs rebake <key|all> [--directions N]
 //       Re-derive the four rolled frames from each strip's own centre frame
-//       (per authored view of an N-view strip).
+//       (per authored view of an N-view strip; N defaults to the manifest
+//       entry's `directions` count).
 //   node scripts/sprites/bake-harbor-hulls.mjs normalize <key|all> [--target L] [--directions N] [--views nw]
 //       Re-quantize each strip's interior wood texels along the timber ladder
 //       so the upright frame's timber mean lands on the Harbor's (3.8 luma);
 //       prints the manifest `masthead` (flag hoist, frame-local), one per
-//       authored view (`mastheads` for an N-view strip). --views limits the
-//       re-shade to the named views (a `live` SW keeps its shipped texels).
+//       authored view (`mastheads` for an N-view strip; N defaults to the
+//       manifest entry's `directions` count). --views limits the re-shade to
+//       the named views (a `live` SW keeps its shipped texels).
 //   node scripts/sprites/bake-harbor-hulls.mjs sheet [out.png]
 //       Contact sheet of every strip at 2x (review evidence).
 //   node scripts/sprites/bake-harbor-hulls.mjs flowercart
@@ -65,7 +68,8 @@
 // manifest.yaml: `width`, `height`, `frames`, `anchor` (frame-local).
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { resampleCleanEdge } from '../../claudeville/src/presentation/character-mode/CleanEdge.js';
@@ -120,8 +124,13 @@ const HULL_POOL = Object.freeze([
     ART_RAMPS.emissive[1],
 ].map(hexToRgb));
 const MAX_COLOURS = 24;
-// The waterline lip: the pale shallow-water stop the lapping foam uses.
-const LIP = hexToRgb(ART_RAMPS.shallowWater[2]);
+// The waterline lip: one pale keel line every shipped hull shares, SW and NW
+// alike (the pre-relaxation `shallowWater[2]` stop, which sits cleanly under
+// the dark hulls and directly above HarborHulls' moored foam collar). Both it
+// and the live `shallowWater[2]` stop read as keel lip when a shipped frame
+// is stripped back to the hull alone.
+const LIP = hexToRgb('#91b2a8');
+const LIP_COLOURS = Object.freeze([LIP, hexToRgb(ART_RAMPS.shallowWater[2])].map(c => c.join()));
 
 function hexToRgb(hex) {
     const n = parseInt(hex.slice(1), 16);
@@ -399,6 +408,48 @@ function dropBakedWater(src) {
         const c = px(out, x, y);
         if (c[3] && c[1] > c[0] + 24 && c[2] > c[0] + 16) put(out, x, y, [0, 0, 0, 0]);
     }
+    return dropFringe(out);
+}
+
+// Cool grey-blue water fringe: the rotation's anti-aliased water, which the
+// quantizer lands on the stone stops. Blue over red, but near neutral (the
+// keel lip's 33-level chroma stays).
+function coolFringe(c) {
+    return c[2] > c[0] + 10 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) <= 16;
+}
+
+// Generated views also leave 1-px specks off the silhouette and that cool
+// fringe on its outer edge. One pass each, never an erosion: cool fringe
+// texels 4-adjacent to the exterior (the transparent region reached from the
+// frame border) go, then every texel with no 4-connected opaque neighbour.
+// `keep(x, y)` protects a texel (a lamp-backed one). Returns a copy.
+export function dropFringe(src, keep = () => false) {
+    const out = blank(src.width, src.height);
+    src.data.copy(out.data);
+    const w = src.width; const h = src.height;
+    const opaque = (png, x, y) => x >= 0 && y >= 0 && x < w && y < h && png.data[((y * w + x) << 2) + 3] >= 128;
+    const exterior = new Uint8Array(w * h);
+    const stack = [];
+    for (let x = 0; x < w; x++) stack.push([x, 0], [x, h - 1]);
+    for (let y = 0; y < h; y++) stack.push([0, y], [w - 1, y]);
+    while (stack.length) {
+        const [x, y] = stack.pop();
+        if (x < 0 || y < 0 || x >= w || y >= h || exterior[y * w + x] || opaque(src, x, y)) continue;
+        exterior[y * w + x] = 1;
+        stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    const N4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const outside = (x, y) => x < 0 || y < 0 || x >= w || y >= h || exterior[y * w + x] === 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!opaque(src, x, y) || keep(x, y) || !coolFringe(px(src, x, y))) continue;
+        if (N4.some(([dx, dy]) => outside(x + dx, y + dy))) put(out, x, y, [0, 0, 0, 0]);
+    }
+    const fringed = blank(w, h);
+    out.data.copy(fringed.data);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!opaque(fringed, x, y) || keep(x, y)) continue;
+        if (!N4.some(([dx, dy]) => opaque(fringed, x + dx, y + dy))) put(out, x, y, [0, 0, 0, 0]);
+    }
     return out;
 }
 
@@ -418,6 +469,7 @@ function author(hull, sources, { anchorX = null, anchors = [], emissive = null }
     const list = Array.isArray(sources) ? sources : [sources];
     const views = list.map((source, v) => (source === LIVE_SW ? liveSwView(hull) : bakeView(source, anchors[v] ?? anchorX)));
     const baked = views.length > 1 ? joinViews(views) : { ...views[0], offsets: [[0, 0]] };
+    if (views[0].live) assertLiveSwIntact(hull, views[0], baked);
     const sidecar = emissive ? bakeLampSidecar(hull, views, baked, emissive) : null;
     const out = join(PROPS, `prop.harborShip.${hull.key}.png`);
     writePng(out, baked.strip);
@@ -447,8 +499,35 @@ function liveSwView(hull) {
     const strip = readPng(join(PROPS, `prop.harborShip.${hull.key}.png`));
     const frameWidth = strip.width / entry.frames;
     if (!Number.isInteger(frameWidth) || frameWidth !== entry.width / entry.frames) throw new Error(`${hull.key}: strip ${strip.width} px does not match manifest ${entry.width} / ${entry.frames}`);
+    if (strip.height !== entry.height) throw new Error(`${hull.key}: strip ${strip.height} px tall does not match manifest height ${entry.height}`);
+    const [ax, ay] = entry.anchor || [];
+    if (!Number.isInteger(ax) || !Number.isInteger(ay) || ax < 0 || ax >= frameWidth || ay < 0 || ay >= strip.height) {
+        throw new Error(`${hull.key}: manifest anchor ${JSON.stringify(entry.anchor)} lies outside the ${frameWidth}x${strip.height} frame`);
+    }
+    // The anchor is the lip row: the centre frame's waterline sits on it.
+    const centre = centreFrame(splitViews(strip, entry.frames / ROLL_DEGREES.length)[0], frameWidth);
+    const bottom = opaqueBounds(centre)?.maxY;
+    if (bottom !== ay) throw new Error(`${hull.key}: manifest anchor row ${ay} is not the SW centre frame's waterline (${bottom})`);
     const [sw] = splitViews(strip, entry.frames / ROLL_DEGREES.length);
-    return { strip: sw, frameWidth, frameHeight: strip.height, anchor: [...entry.anchor], origin: [0, 0], live: { frames: entry.frames } };
+    return { strip: sw, frameWidth, frameHeight: strip.height, anchor: [ax, ay], origin: [0, 0], live: { frames: entry.frames } };
+}
+
+// The joined strip carries the shipped SW frames texel for texel (shifted
+// by the SW view offset), and nothing else in the SW half.
+function assertLiveSwIntact(hull, sw, baked) {
+    const [dx, dy] = baked.offsets[0];
+    const fw = baked.frameWidth;
+    for (let f = 0; f < ROLL_DEGREES.length; f++) {
+        for (let y = 0; y < baked.frameHeight; y++) for (let x = 0; x < fw; x++) {
+            const sx = x - dx; const sy = y - dy;
+            const inside = sx >= 0 && sy >= 0 && sx < sw.frameWidth && sy < sw.frameHeight;
+            const want = inside ? px(sw.strip, f * sw.frameWidth + sx, sy) : [0, 0, 0, 0];
+            const got = px(baked.strip, f * fw + x, y);
+            if (want[3] !== got[3] || (want[3] && want.join() !== got.join())) {
+                throw new Error(`${hull.key}: SW frame ${f} texel ${x},${y} changed in the join (${want} → ${got})`);
+            }
+        }
+    }
 }
 
 // ─── Lamp sidecar (Phase 4) ──────────────────────────────────────────────────
@@ -756,7 +835,7 @@ async function rotateNw(hull, { seed, devVars, ledger, from = 'south' }) {
     const hullOnly = blank(frame.width, frame.height);
     for (let y = 0; y < frame.height; y++) for (let x = 0; x < frame.width; x++) {
         const c = px(frame, x, y);
-        if (c[3] >= 128 && c.slice(0, 3).join() !== LIP.join()) put(hullOnly, x, y, c);
+        if (c[3] >= 128 && !LIP_COLOURS.includes(c.slice(0, 3).join())) put(hullOnly, x, y, c);
     }
     const b = opaqueBounds(hullOnly);
     const margin = 4;
@@ -876,7 +955,20 @@ function flowerCart() {
 
 function argValue(args, name, fallback) {
     const i = args.indexOf(name);
-    return i >= 0 ? Number(args[i + 1]) : fallback;
+    if (i < 0) return fallback;
+    const value = Number(args[i + 1]);
+    if (args[i + 1] == null || args[i + 1].startsWith('--') || !Number.isFinite(value)) throw new Error(`${name} needs a finite number (got ${args[i + 1] ?? 'nothing'})`);
+    return value;
+}
+
+// An N-view strip's view count: --directions when given, else the manifest
+// entry's `directions` (1 when it has none or no entry), so `rebake all` and
+// `normalize all` never flatten a two-view strip.
+function viewCount(hull, args) {
+    const given = argValue(args, '--directions', null);
+    if (given != null) return given;
+    const entry = (loadSpriteManifest().props || []).find(e => e.id === `prop.harborShip.${hull.key}`);
+    return entry?.directions?.length || 1;
 }
 
 async function main() {
@@ -897,7 +989,7 @@ async function main() {
         const lampsArg = args.indexOf('--nw-lamps');
         const nwLamps = lampsArg >= 0 ? args[lampsArg + 1].split(';').filter(Boolean).map(p => p.split(',').map(Number)) : [];
         author(hullByKey(target), nw >= 0 ? [sw, readPng(args[nw + 1])] : sw, {
-            anchors: [null, args.includes('--nw-anchor-x') ? argValue(args, '--nw-anchor-x', null) : null],
+            anchors: [null, argValue(args, '--nw-anchor-x', null)],
             emissive: args.includes('--emissive') ? { nwLamps } : null,
         });
     } else if (cmd === 'rotate') {
@@ -910,10 +1002,10 @@ async function main() {
         writePng(target, png);
         console.log(`composite → ${target} (${png.width}x${png.height})`);
     } else if (cmd === 'rebake') {
-        for (const hull of targets()) rebake(hull, argValue(args, '--directions', 1));
+        for (const hull of targets()) rebake(hull, viewCount(hull, args));
     } else if (cmd === 'normalize') {
         const only = args.indexOf('--views') >= 0 ? args[args.indexOf('--views') + 1].split(',') : null;
-        for (const hull of targets()) normalize(hull, argValue(args, '--target', HARBOR_TIMBER_LUMA), argValue(args, '--directions', 1), only);
+        for (const hull of targets()) normalize(hull, argValue(args, '--target', HARBOR_TIMBER_LUMA), viewCount(hull, args), only);
     } else if (cmd === 'sheet') {
         sheet(target || join(repoRoot, 'output/waking-isle/Ships/hull-contact-2x.png'));
     } else if (cmd === 'flowercart') {
@@ -926,4 +1018,6 @@ async function main() {
     }
 }
 
-main().catch(err => { console.error(err.message); process.exit(1); });
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    main().catch(err => { console.error(err.message); process.exit(1); });
+}

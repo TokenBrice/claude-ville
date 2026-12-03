@@ -54,9 +54,10 @@ const REFLECTION_TOWARD_STOP = 0.38;
 // sloop's chevrons in HarborTraffic).
 export const WAKE_FOAM = '#c8e4de';
 // Crisp seafoam crest for sailing wakes and moored hull waterline collars.
-// Existing baked hull strips keep their 1-px `#91b2a8` keel lip (pre-relaxation
-// `shallowWater[2]`), which sits cleanly under dark hulls and directly above
-// this moored collar without visible mismatch; future bakes read the live stop.
+// Every baked hull strip, SW and NW alike, carries the same 1-px `#91b2a8`
+// keel lip (pre-relaxation `shallowWater[2]`; bake-harbor-hulls.mjs bakes that
+// colour, never the live stop), which sits cleanly under dark hulls and
+// directly above this moored collar without visible mismatch.
 export const WAKE_CREST = '#eaf4f0';
 const COLLAR_FOAM_RGB = hexRgb(WAKE_FOAM);
 const COLLAR_CREST_RGB = hexRgb(WAKE_CREST);
@@ -745,6 +746,32 @@ export function hullShowsCollar(pose) {
     return !pose?.wake && pose?.collar !== false;
 }
 
+// The collar's column spans for one frame: `data` is the frame's RGBA down to
+// its waterline row (`width` x `height`). A column counts as hull when either
+// of the bottom two rows is opaque there. Each occupied run pads one texel
+// either side (clamped to the frame), and runs whose padded spans would touch
+// (at most two empty columns apart) merge, so every collar texel lies within
+// one column of hull. A single keel is one span; a stack's separate boats
+// moored apart (or a rudder clear of its hull) each get their own, so no foam
+// floats across the open water between them.
+export function hullCollarSpans(data, width, height) {
+    const y0 = Math.max(0, height - 2);
+    const occupied = new Uint8Array(width);
+    for (let y = y0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            if (data[(y * width + x) * 4 + 3] >= 128) occupied[x] = 1;
+        }
+    }
+    const runs = [];
+    for (let x = 0; x < width; x++) {
+        if (!occupied[x]) continue;
+        const last = runs[runs.length - 1];
+        if (last && x - last[1] <= 3) last[1] = x;
+        else runs.push([x, x]);
+    }
+    return runs.map(([left, right]) => [Math.max(0, left - 1), Math.min(width - 1, right + 1)]);
+}
+
 // 1-texel foam waterline collar hugging a moored hull's exact waterline row,
 // cached per strip + roll frame so dark hulls separate cleanly from blue water.
 function collarCanvas(strip, frame) {
@@ -757,34 +784,24 @@ function collarCanvas(strip, frame) {
     const pctx = probe?.getContext('2d', { willReadFrequently: true });
     if (!pctx) return null;
     pctx.drawImage(strip.image, ((strip.frameOffset || 0) + frame) * w, 0, w, h, 0, 0, w, h);
-    const src = pctx.getImageData(0, 0, w, h).data;
-    const y0 = Math.max(0, h - 2);
-    let left = w;
-    let right = -1;
-    for (let y = y0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-            if (src[(y * w + x) * 4 + 3] < 128) continue;
-            if (x < left) left = x;
-            if (x > right) right = x;
-        }
-    }
-    if (right < left) return null;
+    const spans = hullCollarSpans(pctx.getImageData(0, 0, w, h).data, w, h);
+    if (!spans.length) return null;
     const canvas = canvasOf(w, 1);
     const ctx = canvas?.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     const out = ctx.createImageData(w, 1);
-    const xStart = Math.max(0, left - 1);
-    const xEnd = Math.min(w - 1, right + 1);
-    for (let x = xStart; x <= xEnd; x++) {
-        // Subtle 1-texel foam break near stern/ends, solid bright crest along mid/bow.
-        const edge = x === xStart || x === xEnd;
-        const crest = !edge && ((x + frame) % 3 !== 0);
-        const rgb = crest ? COLLAR_CREST_RGB : COLLAR_FOAM_RGB;
-        const di = x * 4;
-        out.data[di] = rgb[0];
-        out.data[di + 1] = rgb[1];
-        out.data[di + 2] = rgb[2];
-        out.data[di + 3] = 255;
+    for (const [xStart, xEnd] of spans) {
+        for (let x = xStart; x <= xEnd; x++) {
+            // Subtle 1-texel foam break near stern/ends, solid bright crest along mid/bow.
+            const edge = x === xStart || x === xEnd;
+            const crest = !edge && ((x + frame) % 3 !== 0);
+            const rgb = crest ? COLLAR_CREST_RGB : COLLAR_FOAM_RGB;
+            const di = x * 4;
+            out.data[di] = rgb[0];
+            out.data[di + 1] = rgb[1];
+            out.data[di + 2] = rgb[2];
+            out.data[di + 3] = 255;
+        }
     }
     ctx.putImageData(out, 0, 0);
     touch(_collars, key, { source: strip.image, canvas }, LIVERY_CACHE_LIMIT);

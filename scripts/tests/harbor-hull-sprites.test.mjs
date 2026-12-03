@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { PNG } from 'pngjs';
 
+import { hullCollarSpans } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import { HARBOR_SHIP_TIERS, HARBOR_STACK_TIERS } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 
@@ -20,7 +21,12 @@ const PROPS = join(ROOT, 'claudeville/assets/sprites/props');
 const HULL_KEYS = ['skiff', 'cutter', 'sloop', 'brigantine', 'galleon', 'dreadnought', 'flagship', 'stack5', 'stack10', 'stack20', 'stack30', 'stack40', 'stack50'];
 const ROLL_DEGREES = [-3, -1.5, 0, 1.5, 3];
 const ROLL_CENTRE = 2;
+const STACK_KEYS = HULL_KEYS.filter(key => key.startsWith('stack'));
 const WEBGL2_MAX_TEXTURE_SIZE = 2048;
+// The one keel lip every baked hull carries, SW and NW alike; the live
+// `shallowWater[2]` stop must never reach a strip.
+const KEEL_LIP = '#91b2a8';
+const RETIRED_LIP = '#96c7be';
 // The lantern hangs a row or two under the masthead texel; a rolled frame
 // adds a texel of rounding either way.
 const MASTHEAD_LAMP_REACH = 3;
@@ -108,3 +114,90 @@ test('each tier draws one frame of its strip at its manifest frame width', () =>
         assert.equal(tier.screenWidth, entry.width / entry.frames, `${tier.key} screenWidth`);
     }
 });
+
+// One frame's RGBA (frame-local), `height` rows from the top.
+function frameData(image, frameWidth, frame, height = image.height) {
+    const out = new Uint8Array(frameWidth * height * 4);
+    for (let y = 0; y < height; y++) {
+        const from = (y * image.width + frame * frameWidth) * 4;
+        out.set(image.data.subarray(from, from + frameWidth * 4), y * frameWidth * 4);
+    }
+    return out;
+}
+
+function hexAt(data, i) {
+    return `#${[0, 1, 2].map(c => data[i + c].toString(16).padStart(2, '0')).join('')}`;
+}
+
+for (const key of HULL_KEYS) {
+    test(`${key}: the moored collar never paints foam over open water`, () => {
+        const entry = entries.get(key);
+        const albedo = png(key);
+        const frameWidth = entry.width / entry.frames;
+        // collarCanvas probes each frame down to its waterline (anchor) row.
+        const height = entry.anchor[1] + 1;
+        for (let frame = 0; frame < entry.frames; frame++) {
+            const data = frameData(albedo, frameWidth, frame, height);
+            const hull = new Uint8Array(frameWidth);
+            for (let y = Math.max(0, height - 2); y < height; y++) {
+                for (let x = 0; x < frameWidth; x++) if (data[(y * frameWidth + x) * 4 + 3] >= 128) hull[x] = 1;
+            }
+            const spans = hullCollarSpans(data, frameWidth, height);
+            const foam = new Uint8Array(frameWidth);
+            for (const [start, end] of spans) {
+                assert.ok(start >= 0 && end < frameWidth && start <= end, `${key} frame ${frame}: span ${start}-${end} inside the frame`);
+                for (let x = start; x <= end; x++) {
+                    foam[x] = 1;
+                    assert.ok(hull[x] || hull[x - 1] || hull[x + 1], `${key} frame ${frame}: collar texel ${x} floats more than 1 px from the hull's bottom two rows (spans ${JSON.stringify(spans)})`);
+                }
+            }
+            for (let x = 0; x < frameWidth; x++) {
+                if (hull[x]) assert.ok(foam[x], `${key} frame ${frame}: keel column ${x} has no collar`);
+            }
+        }
+    });
+
+    test(`${key}: every keel lip is ${KEEL_LIP}, never the retired ${RETIRED_LIP}`, () => {
+        const albedo = png(key);
+        let lip = 0;
+        for (let i = 0; i < albedo.data.length; i += 4) {
+            if (!albedo.data[i + 3]) continue;
+            const hex = hexAt(albedo.data, i);
+            assert.notEqual(hex, RETIRED_LIP, `${key} texel ${(i >> 2) % albedo.width},${Math.floor((i >> 2) / albedo.width)} carries the retired keel colour`);
+            if (hex === KEEL_LIP) lip++;
+        }
+        assert.ok(lip > 0, `${key} carries a ${KEEL_LIP} keel lip`);
+    });
+
+    test(`${key}: both authored views centre on the shared anchor`, () => {
+        const entry = entries.get(key);
+        const albedo = png(key);
+        const frameWidth = entry.width / entry.frames;
+        entry.directions.forEach((view, v) => {
+            const frame = v * ROLL_DEGREES.length + ROLL_CENTRE;
+            let minX = Infinity; let maxX = -1;
+            for (let y = 0; y < albedo.height; y++) for (let x = 0; x < frameWidth; x++) {
+                if (albedo.data[((y * albedo.width + frame * frameWidth + x) << 2) + 3] < 128) continue;
+                minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+            }
+            const mid = (minX + maxX) / 2;
+            assert.ok(Math.abs(mid - entry.anchor[0]) <= 1, `${key} ${view}: upright art centred at ${mid}, anchor x ${entry.anchor[0]}`);
+        });
+    });
+}
+
+for (const key of STACK_KEYS) {
+    test(`${key}: the NW view carries no isolated 1-px specks`, () => {
+        const entry = entries.get(key);
+        const albedo = png(key);
+        const frameWidth = entry.width / entry.frames;
+        for (let frame = ROLL_DEGREES.length; frame < entry.frames; frame++) {
+            const opaque = (x, y) => x >= 0 && y >= 0 && x < frameWidth && y < albedo.height
+                && albedo.data[((y * albedo.width + frame * frameWidth + x) << 2) + 3] >= 128;
+            for (let y = 0; y < albedo.height; y++) for (let x = 0; x < frameWidth; x++) {
+                if (!opaque(x, y)) continue;
+                assert.ok(opaque(x + 1, y) || opaque(x - 1, y) || opaque(x, y + 1) || opaque(x, y - 1), `${key} NW frame ${frame}: isolated texel ${x},${y}`);
+            }
+        }
+    });
+}

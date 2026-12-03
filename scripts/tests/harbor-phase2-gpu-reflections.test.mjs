@@ -535,10 +535,13 @@ test('2.2: bowOffsetY follows the 2:1 iso diagonal for all four views', () => {
     assert.deepEqual(hullBowOffset({ frameWidth: 40, bowX: -1 }), { x: -12, y: 6 });
 });
 
-test('2.2: a single-view hull (stack50) keeps its bow on the painted view across a SW <-> NW turn', () => {
-    // prop.harborShip.stack50: one authored SW view (985 x 143, 5 frames,
-    // bow west). Asked for NW it paints that same SW art (the same-side
-    // fallback), asked for NE / SE its mirror, the SE art.
+test('2.2: a single-view strip keeps its bow on the painted view across a SW <-> NW turn (runtime fallback)', () => {
+    // The runtime's single-view fallback, on a synthetic 5-frame SW-only strip
+    // at the old (pre-4.1) stack50 geometry (985 x 143, bow west). Every
+    // shipped hull, stack50 included, now authors both SW and NW; this pins
+    // the fallback for any strip without a `directions` list. Asked for NW it
+    // paints that same SW art (the same-side fallback), asked for NE / SE its
+    // mirror, the SE art.
     const image = { width: 985, height: 143 };
     const assets = {
         get: () => image,
