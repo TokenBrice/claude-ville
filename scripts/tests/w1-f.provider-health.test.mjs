@@ -252,6 +252,24 @@ test('provider health records distinguish absence, emptiness, parser damage, and
         .find(row => row.sessionId === `antigravity-${nativeId}`);
       assert.equal(session?.freshness.state, 'fresh');
       assert.equal(healthFor(registry, 'antigravity').errorCode, 'EACCES');
+
+      const logsDir = path.dirname(transcript);
+      const statSync = fs.statSync;
+      let denyLogs = true;
+      t.mock.method(fs, 'statSync', (file, ...args) => {
+        if (denyLogs && typeof file === 'string' && file.startsWith(logsDir)) {
+          throw Object.assign(new Error('fixture logs denial'), { code: 'EACCES' });
+        }
+        return statSync(file, ...args);
+      });
+      const stale = registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .find(row => row.sessionId === `antigravity-${nativeId}`);
+      assert.equal(stale?.freshness.state, 'stale');
+      assert.equal(healthFor(registry, 'antigravity').errorCode, 'EACCES');
+      denyLogs = false;
+      const recovered = registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
+        .find(row => row.sessionId === `antigravity-${nativeId}`);
+      assert.equal(recovered?.freshness.state, 'fresh');
     });
 
     await t.test('Codex retries a denied day listing and a failed new rollout stat without another directory change', (t) => {
@@ -325,6 +343,25 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       assert.equal(scan()?.freshness.state, 'stale');
       assert.equal(healthFor(registry, 'claude').health, 'healthy');
       fs.writeFileSync(pidFile, record);
+      assert.equal(scan()?.freshness.state, 'fresh');
+
+      // When the transcript is also active, EACCES on the PID file must still retain
+      // the last known PID-derived state as stale instead of degrading to a fresh fallback.
+      fs.utimesSync(file, now / 1000, now / 1000);
+      assert.equal(scan()?.signalSource, 'registry');
+      fs.utimesSync(pidFile, (now + 5_000) / 1000, (now + 5_000) / 1000);
+      const openSync = fs.openSync;
+      let denyPid = true;
+      t.mock.method(fs, 'openSync', (target, ...args) => {
+        if (denyPid && target === pidFile) throw Object.assign(new Error('fixture pid denial'), { code: 'EACCES' });
+        return openSync(target, ...args);
+      });
+      const deniedRow = scan();
+      assert.equal(deniedRow?.freshness.state, 'stale');
+      assert.equal(deniedRow?.signalSource, 'registry');
+      assert.equal(deniedRow?.agentName, 'Quiet session');
+      assert.equal(healthFor(registry, 'claude').errorCode, 'EACCES');
+      denyPid = false;
       assert.equal(scan()?.freshness.state, 'fresh');
     });
 

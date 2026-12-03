@@ -1328,10 +1328,22 @@ class AntigravityAdapter {
 
   _resolveTranscriptPath(brainDir, convId) {
     const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
-    const compact = path.join(logsDir, 'transcript.jsonl');
-    if (fs.existsSync(compact)) return compact;
-    const full = path.join(logsDir, 'transcript_full.jsonl');
-    if (fs.existsSync(full)) return full;
+    let firstError = null;
+    for (const filename of ['transcript.jsonl', 'transcript_full.jsonl']) {
+      const candidate = path.join(logsDir, filename);
+      try {
+        fs.statSync(candidate);
+        return candidate;
+      } catch (error) {
+        if (error?.code && error.code !== 'ENOENT') {
+          firstError ||= { error, candidate };
+        }
+      }
+    }
+    if (firstError) {
+      noteReadFailure(firstError.error, firstError.candidate);
+      noteReadFailure(firstError.error, logsDir);
+    }
     return null;
   }
 

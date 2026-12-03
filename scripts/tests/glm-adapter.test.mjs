@@ -166,6 +166,60 @@ test('standalone GLM commits survive dedupe and transcript appends, including un
     }
 });
 
+test('standalone GLM does not backdate a newly appended undated failed push to an older dated prompt', () => {
+    const previous = process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+    const dir = path.join(ROOT, 'acp-sessions');
+    const id = 'acp-dated-prompt-undated-push';
+    const file = path.join(dir, `${id}.json`);
+    const iso = ms => new Date(ms).toISOString();
+    const transcript = {
+        sessionId: id,
+        cwd: PROJECT,
+        model: 'glm-5.1',
+        updatedAt: iso(NOW - 180_000),
+        messages: [
+            { role: 'user', timestamp: iso(NOW - 180_000), content: 'Check the branch and push when ready.' },
+        ],
+    };
+    process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = dir;
+    fs.mkdirSync(dir, { recursive: true });
+    const writeAt = (at) => {
+        transcript.updatedAt = iso(at);
+        fs.writeFileSync(file, JSON.stringify(transcript));
+        fs.utimesSync(file, at / 1000, at / 1000);
+    };
+    const eventsFor = () => dedupeGitEvents(adapter.getActiveSessions(THRESHOLD_MS)
+        .find(session => session.sessionId === `zai-${id}`).gitEvents);
+    const statusAt = (events, at) => resolveAgentStatus({
+        status: 'active', lastActivity: at, turnState: 'awaiting_input', gitEvents: events,
+    }, { now: at });
+    try {
+        writeAt(NOW - 180_000);
+        transcript.messages.push(
+            { role: 'assistant', tool_calls: [{ id: 'push-1', function: { name: 'run_command', arguments: { command: 'git push origin main' } } }] },
+            { role: 'tool', tool_call_id: 'push-1', content: 'Exit code: 1\nerror: failed to push some refs' },
+        );
+        writeAt(NOW);
+        const gitEvents = eventsFor();
+        const failedPush = gitEvents.find(event => event.type === 'push');
+        assert.ok(failedPush);
+        assert.equal(failedPush.success, false);
+        assert.equal(failedPush.ts, NOW);
+        assert.equal(failedPush.completedAt, NOW);
+        assert.equal(statusAt(gitEvents, NOW + 1), AgentStatus.ERRORED);
+
+        transcript.messages.push({ role: 'user', content: 'Later prompt' });
+        writeAt(NOW + 120_000);
+        const reparsed = eventsFor();
+        assert.equal(reparsed.find(event => event.type === 'push').completedAt, NOW);
+        assert.equal(statusAt(reparsed, NOW + 120_000), AgentStatus.COMPLETED);
+    } finally {
+        if (previous === undefined) delete process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+        else process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = previous;
+        fs.rmSync(file, { force: true });
+    }
+});
+
 test('the state directory is the provider home, under the z.AI provider', () => {
     assert.equal(adapter.provider, 'zai');
     assert.equal(adapter.name, 'GLM MCP');

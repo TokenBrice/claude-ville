@@ -567,6 +567,22 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
         DatabaseSync.prototype.prepare = prepare;
       }
       assert.equal(scan().freshness.state, 'fresh');
+
+      // Transient SQLITE_BUSY during PRAGMA table_info must not cache an empty column set.
+      clearT3Cache();
+      DatabaseSync.prototype.prepare = function (sql, ...args) {
+        if (typeof sql === 'string' && sql.startsWith('PRAGMA table_info(')) {
+          throw Object.assign(new Error('fixture pragma busy'), { code: 'SQLITE_BUSY' });
+        }
+        return prepare.call(this, sql, ...args);
+      };
+      try {
+        assert.equal(scan().freshness.state, 'stale');
+        assert.equal(getProviderHealth().find(row => row.id === 'zai').errorCode, 'SQLITE_BUSY');
+      } finally {
+        DatabaseSync.prototype.prepare = prepare;
+      }
+      assert.equal(scan().freshness.state, 'fresh');
       process.stdout.write(JSON.stringify({ available, raw, normalized, detailT3, detailSa, watchPaths }));
     `;
     const out = JSON.parse(execFileSync(process.execPath, ['-e', script], {

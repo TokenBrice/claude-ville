@@ -215,11 +215,9 @@ function readSchemaInfo(db, cache) {
   for (const tbl of interesting) {
     if (!tables.has(tbl)) continue;
     const cols = new Set();
-    try {
-      for (const info of db.prepare(`PRAGMA table_info(${tbl})`).all()) {
-        if (typeof info?.name === 'string') cols.add(info.name);
-      }
-    } catch { /* ignore */ }
+    for (const info of db.prepare(`PRAGMA table_info(${tbl})`).all()) {
+      if (typeof info?.name === 'string') cols.add(info.name);
+    }
     columns.set(tbl, cols);
   }
   const schema = { tables, columns };

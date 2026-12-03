@@ -656,14 +656,12 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   let lastNonSystemRole = null;
   let lastAssistantHadTools = false;
   let msgSeq = 0;
-  let lastDatedTs = 0;
   let lastCommandAt = 0;
 
   for (const msg of data.messages) {
     if (!msg || typeof msg !== 'object') continue;
     const role = msg.role;
     const messageTs = toEpochMs(msg.timestamp) || toEpochMs(msg.createdAt);
-    if (messageTs) lastDatedTs = messageTs;
     if (role === 'system') continue;
     lastNonSystemRole = role;
     const ts = messageTs || lastActivity;
@@ -749,7 +747,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
           if (cmd) {
             const previousTime = previousTimes?.get(callId);
             const startedAt = messageTs || previousTime?.startedAt
-              || (lastDatedTs > lastCommandAt ? lastDatedTs : Math.max(lastActivity, lastCommandAt + 1));
+              || Math.max(lastActivity, lastCommandAt + 1);
             callTimes.set(callId, { startedAt });
             lastCommandAt = Math.max(lastCommandAt, startedAt);
           }
@@ -790,7 +788,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
         const timing = callTimes.get(callId);
         const previousTime = previousTimes?.get(callId);
         const completedAt = messageTs || timing?.completedAt || previousTime?.completedAt
-          || Math.max(lastDatedTs, timing?.startedAt || ts, previousTime ? lastActivity : 0);
+          || Math.max(timing?.startedAt || 0, lastActivity);
         if (timing) {
           timing.completedAt = completedAt;
           lastCommandAt = Math.max(lastCommandAt, completedAt);

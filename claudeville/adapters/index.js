@@ -681,7 +681,7 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
         if (sessionReadError(failedPaths, files)) continue;
         const prior = previousById.get(session.sessionId);
         // Optional metadata may leave a usable fallback. Prefer the full row while it can still be retained.
-        if (prior && sessionReadError(failedPaths, _sessionObservations.get(prior)?.files) === TORN_JSON) {
+        if (prior && sessionReadError(failedPaths, _sessionObservations.get(prior)?.files)) {
           const [stale] = retainStaleSessions([prior], now);
           if (stale) {
             observed.push(stale);
