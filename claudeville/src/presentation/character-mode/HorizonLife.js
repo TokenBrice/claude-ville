@@ -14,13 +14,13 @@
 //                   .distantShowerFront): a faint dithered column on the
 //                   upwind horizon, never rain on the island
 //
-// The whale, the pod and the gulls surface at FAR_SEA_STATIONS: the open
-// ocean the whole-island frame shows on its right, past the island's
-// north-east shore (beyond the Lighthouse) and its south-east shore (beyond
-// the Harbor quay), four to twelve tiles outside the map, where no ship lane,
-// anchorage or the release slip reaches (they all lie inside the map) and no
-// landmark stands. They move along their coast (never toward the island) by
-// at most FAR_SEA_TRAVEL_PX. The shower stays a horizon weather mark: it
+// The whale, the pod and the gulls surface at FAR_SEA_STATIONS: open ocean
+// three to five tiles off the island's north-east, north-west, south-west
+// and south-east shores, where no ship lane, anchorage, sea exit or the
+// release slip reaches and no landmark stands (the Runic Tide-Terrace, the
+// sea stacks, the reef wreck, the beacon rock and the far shores). They move
+// along their coast (never toward the island) by at most FAR_SEA_TRAVEL_PX.
+// scripts/tests/water-life.test.mjs checks every station's whole sweep. The shower stays a horizon weather mark: it
 // lies inside HORIZON_BAND_ROWS below the sea horizon and the draw clips it
 // to that band. No ship, hull or sail is ever drawn (hulls are a git
 // channel). The layer sorts under every world drawable. It reads the
@@ -37,20 +37,29 @@ import { tileToWorld } from './Projection.js';
 export const HORIZON_BAND_ROWS = 22;
 /**
  * Where the whale, the pod and the gulls surface (tile coords, outside the
- * map) and the coast each one runs along: `ne` travels on tile x (parallel to
- * the north-east shore), `se` and `nw` on tile y (parallel to the south-east
- * and north-west shores). The first four stations sit inside the 1920×1080
- * AUTO frame's open sea (relaxed 2026-11-23, operator decision), clear of all
- * Harbor ship lanes, anchorages, exits and the release slip; two outer-east
- * stations keep ultrawide views populated as well.
+ * map) and the coast each one runs along: `ne` and `sw` travel on tile x
+ * (parallel to the north-east and south-west shores), `se` and `nw` on tile y
+ * (parallel to the south-east and north-west shores). The first four stations
+ * sit inside the 1920×1080 AUTO frame's open sea (relaxed 2026-11-23,
+ * operator decision); two outer stations past its bottom edge keep taller
+ * views populated as well. Every station's full ±FAR_SEA_TRAVEL_PX sweep,
+ * stamps included, clears the Runic Tide-Terrace, every OFFSHORE_SCENERY
+ * prop, the Harbor ship lanes, anchorages, exits and release slip, and the
+ * open-sea corridors. The open sea past the Harbor inside the 1080p frame
+ * is the fairway and the beacon rock's, so no station stands there.
  */
 export const FAR_SEA_STATIONS = Object.freeze([
-    Object.freeze({ tileX: 19, tileY: -4, coast: 'ne' }),
-    Object.freeze({ tileX: -4, tileY: 18, coast: 'nw' }),
-    Object.freeze({ tileX: 43, tileY: 21, coast: 'se' }),
-    Object.freeze({ tileX: 43, tileY: 23, coast: 'se' }),
-    Object.freeze({ tileX: 23, tileY: -6, coast: 'ne' }),
-    Object.freeze({ tileX: 46, tileY: 15, coast: 'se' }),
+    // North-east, west of the Tide-Terrace and the far shores.
+    Object.freeze({ tileX: 10, tileY: -4, coast: 'ne' }),
+    // North-west, north of the west sea stack.
+    Object.freeze({ tileX: -4, tileY: 11, coast: 'nw' }),
+    // South-west, east of the south-west sea stack.
+    Object.freeze({ tileX: 25, tileY: 43, coast: 'sw' }),
+    // North-east, a little further out than station 0.
+    Object.freeze({ tileX: 11, tileY: -5, coast: 'ne' }),
+    // Outer stations: south-east past the south fairway, and south-west.
+    Object.freeze({ tileX: 43, tileY: 32, coast: 'se' }),
+    Object.freeze({ tileX: 31, tileY: 43, coast: 'sw' }),
 ]);
 /** The farthest a far-sea event moves from its station along its coast (world px). */
 export const FAR_SEA_TRAVEL_PX = 130;
@@ -59,6 +68,7 @@ const KIND_SET = new Set(HORIZON_LIFE_KINDS);
 // World px per px of travel along each coast (the iso tile axes, 2:1).
 const COAST_AXIS = Object.freeze({
     ne: Object.freeze([2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
+    sw: Object.freeze([2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
     nw: Object.freeze([-2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
     se: Object.freeze([-2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
 });
