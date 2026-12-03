@@ -6,7 +6,7 @@ import { collectSpriteEntries, loadSpriteManifest, manifestPath, repoRoot } from
 
 const scanRoots = [
     'claudeville/src',
-    'claudeville/config',
+    'claudeville/services',
 ].filter((rel) => existsSync(join(repoRoot, rel)));
 const prefixes = '(agent|building|prop|veg|terrain|bridge|dock|equipment|overlay|atmosphere|monument)';
 const idBody = '[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*';
@@ -86,7 +86,7 @@ function walk(dir, files = []) {
         const abs = join(dir, name);
         const stat = statSync(abs);
         if (stat.isDirectory()) walk(abs, files);
-        else if (stat.isFile() && abs.endsWith('.js')) files.push(abs);
+        else if (stat.isFile() && /\.m?js$/.test(name)) files.push(abs);
     }
     return files;
 }

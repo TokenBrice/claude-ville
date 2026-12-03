@@ -1829,7 +1829,6 @@ characters:
   # character_ids: base=831e8a22-50bc-4e45-985d-8c32b8e81f6b
   #                composer=f70b6f4c-b250-40bd-b1ad-fcb1a16a17a2
   # Reassemble: node scripts/sprites/generate-character-mcp.mjs --id=<id> --zip=...
-  # Fallback procedural baker: npm run sprites:generate-grok
   - id: agent.grok.base
     tool: create_character
     prompt: "Grok cosmic truthseeker herald, deep void-black traveler coat with glowing electric cyan constellation embroidery, short navy starfield cloak dusted with tiny white stars, confident irreverent smirk on a readable face, silver-white swept hair with one cyan lightning streak, small cyan star mote orbiting near the shoulder, brown leather satchel of cosmic charts at the hip, dark boots, open empty hands, lean upright heroic explorer stance, strong cyan rim light for a crisp readable silhouette, identical outfit and colors from every viewing angle, isolated character on transparent background, no scenery, no ground tile, no plate armor, no wizard hat, no staff, no bow, no daggers, no mask, no horns, 8-direction pixel art"

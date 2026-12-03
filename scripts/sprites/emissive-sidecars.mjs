@@ -151,7 +151,10 @@ const COOL_FAMILY_IDS = new Set(['building.portal']);
 // Sidecars held as authored until their own re-author pass: the Harbor
 // Master house was restored whole from v0.57 (407c1e74, operator decision),
 // sidecar and all, so the ramp rule never rewrites it here.
-const HELD_SIDECAR_IDS = new Set(['building.harbor']);
+const HELD_SIDECAR_IDS = new Set([
+    'building.harbor',
+    'prop.quotaPillarStrip', // Provider rune masks are authored by bake-quota-terrace.mjs.
+]);
 
 export const LIGHT_RAMP = Object.freeze([...ART_RAMPS.emissive, ...EFFECT_COLORS.work]);
 const RAMP_RGB = LIGHT_RAMP.map(hexToRgb);
@@ -330,15 +333,15 @@ function run() {
     const manifest = loadSpriteManifest();
     const changes = [];
     for (const entry of emitterEntries(manifest)) {
+        if (HELD_SIDECAR_IDS.has(entry.id)) {
+            console.log(`[emissive-sidecars] ${entry.id}: held as authored`);
+            continue;
+        }
         const albedoPath = join(spritesRoot, pathForEntry(entry));
         const sidecarPath = albedoPath.replace(/\.png$/, '.emissive.png');
         const albedo = readPng(albedoPath);
         const rule = PROP_SIDECAR_RULES[entry.id];
         const cool = entry.emissiveFamily === 'cool' || COOL_FAMILY_IDS.has(entry.id);
-        if (HELD_SIDECAR_IDS.has(entry.id)) {
-            console.log(`[emissive-sidecars] ${entry.id}: held as authored`);
-            continue;
-        }
         let ramped;
         if (rule) {
             // Re-derived from the albedo's own colours on every run (or from

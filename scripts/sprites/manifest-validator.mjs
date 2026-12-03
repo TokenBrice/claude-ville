@@ -5,6 +5,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { PNG } from 'pngjs';
 import {
@@ -25,14 +26,6 @@ import {
 } from './channel-validation.mjs';
 import { validateTexelTransforms } from './texel-transform-check.mjs';
 
-const args = process.argv.slice(2);
-const orphanAllowlist = new Set([
-    ...args
-        .filter((arg) => arg.startsWith('--allow-orphan='))
-        .flatMap((arg) => arg.slice('--allow-orphan='.length).split(','))
-        .map((rel) => rel.trim())
-        .filter(Boolean),
-]);
 const duplicatePngAllowlist = new Set();
 
 // Heuristic thresholds for the "is it a cube?" warnings below. Calibrated
@@ -42,7 +35,7 @@ const CUBE_FILL_RATIO_WARN = 0.72;
 const CUBE_OPAQUE_CORNERS_WARN = 2;
 const CUBE_CHECK_GROUPS = ['props', 'vegetation', 'accessories', 'statusOverlays', 'equipment'];
 const DIMENSION_CHECK_GROUPS = ['props', 'vegetation', 'accessories', 'statusOverlays', 'bridges'];
-const REFERENCE_CHECK_GROUPS = ['props', 'vegetation', 'bridges', 'atmosphere'];
+const REFERENCE_CHECK_GROUPS = ['props', 'vegetation', 'bridges', 'atmosphere', 'terrain', 'statusOverlays'];
 // Deliberately unreferenced today (documented keeps); everything else in the
 // reference-checked groups should have a live code path.
 const UNREFERENCED_ALLOWLIST = new Set([
@@ -56,19 +49,22 @@ const UNREFERENCED_ALLOWLIST = new Set([
     'prop.interior.instrumentStand',
     'prop.interior.cargoBench',
 ]);
+// Temporary exemptions for dead assets slated for deletion in P1.1.
+const P1_1_UNREFERENCED_ALLOWLIST = new Set([
+    'prop.watermill',
+    'terrain.gravel-yard',
+    'terrain.cinder-slag',
+    'terrain.flagstone',
+    'terrain.cobble-alt',
+    'terrain.forest-duff',
+    'overlay.status.selected',
+]);
 // Visually verified non-cubes that the fill heuristic still flags (bulky by
 // design); keeps the warning channel free of explained noise.
 const CUBE_FILL_ALLOWLIST = new Set([
     'prop.flowerCart', // 75% fill — the cart crate body is boxy by design; re-hued in 6.5
 ]);
 
-const manifest = loadSpriteManifest();
-const palettes = yaml.load(readFileSync(palettesPath, 'utf8'));
-
-const expected = new Set();
-const characterEntries = [];
-const equipmentEntries = [];
-const manifestEntries = [];
 const CHARACTER_DIRECTIONS = 8;
 const CHARACTER_DIRECTION_KEYS = ['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw'];
 const CHARACTER_WALK_FRAMES = 6;
@@ -94,103 +90,121 @@ const REQUIRED_PRO_CHARACTER_IDS = new Set([
     'agent.codex.gpt55',
 ]);
 
-const expectedSurfaceSidecarPaths = new Set();
-for (const e of collectSpriteEntries(manifest)) {
-    manifestEntries.push(e);
-    if (e.id?.startsWith('agent.')) characterEntries.push(e);
-    if (e.id?.startsWith('equipment.')) equipmentEntries.push(e);
-    for (const p of expectedPathsForEntry(e)) expected.add(p);
-    const roomMask = roomMaskPathForEntry(e);
-    if (roomMask) expected.add(roomMask);
-    const surfaceSidecar = surfaceSidecarPathForEntry(e);
-    if (surfaceSidecar) {
-        expected.add(surfaceSidecar);
-        expectedSurfaceSidecarPaths.add(surfaceSidecar);
+function main() {
+    const args = process.argv.slice(2);
+    const orphanAllowlist = new Set([
+        ...args
+            .filter((arg) => arg.startsWith('--allow-orphan='))
+            .flatMap((arg) => arg.slice('--allow-orphan='.length).split(','))
+            .map((rel) => rel.trim())
+            .filter(Boolean),
+    ]);
+
+    const manifest = loadSpriteManifest();
+    const palettes = yaml.load(readFileSync(palettesPath, 'utf8'));
+
+    const expected = new Set();
+    const characterEntries = [];
+    const equipmentEntries = [];
+    const manifestEntries = [];
+    const expectedSurfaceSidecarPaths = new Set();
+    for (const e of collectSpriteEntries(manifest)) {
+        manifestEntries.push(e);
+        if (e.id?.startsWith('agent.')) characterEntries.push(e);
+        if (e.id?.startsWith('equipment.')) equipmentEntries.push(e);
+        for (const p of expectedPathsForEntry(e)) expected.add(p);
+        const roomMask = roomMaskPathForEntry(e);
+        if (roomMask) expected.add(roomMask);
+        const surfaceSidecar = surfaceSidecarPathForEntry(e);
+        if (surfaceSidecar) {
+            expected.add(surfaceSidecar);
+            expectedSurfaceSidecarPaths.add(surfaceSidecar);
+        }
+        const undersideSidecar = undersideSidecarPathForEntry(e);
+        if (undersideSidecar) expected.add(undersideSidecar);
     }
-    const undersideSidecar = undersideSidecarPathForEntry(e);
-    if (undersideSidecar) expected.add(undersideSidecar);
-}
-const expectedMaterialPngPaths = materialExpectedPngPaths(manifest);
-for (const path of expectedMaterialPngPaths) expected.add(path);
-for (const path of expectedSurfaceSidecarPaths) expectedMaterialPngPaths.add(path);
+    const expectedMaterialPngPaths = materialExpectedPngPaths(manifest);
+    for (const path of expectedMaterialPngPaths) expected.add(path);
+    for (const path of expectedSurfaceSidecarPaths) expectedMaterialPngPaths.add(path);
 
-let invalidManifest = 0;
-for (const entry of manifestEntries) {
-    invalidManifest += validateManifestEntry(entry);
-}
-
-let missing = 0;
-for (const rel of expected) {
-    const abs = join(spritesRoot, rel);
-    if (!existsSync(abs)) {
-        console.error(`MISSING: ${rel}`);
-        missing++;
+    let invalidManifest = 0;
+    for (const entry of manifestEntries) {
+        invalidManifest += validateManifestEntry(entry);
     }
-}
 
-const found = new Set();
-function walk(dir) {
-    for (const name of readdirSync(dir)) {
-        if (name === '_placeholder') continue;
-        const p = join(dir, name);
-        if (statSync(p).isDirectory()) walk(p);
-        else if (name.endsWith('.png')) found.add(relative(spritesRoot, p));
-    }
-}
-walk(spritesRoot);
-
-let orphans = 0;
-let allowlistedOrphans = 0;
-for (const f of found) {
-    if (!expected.has(f)) {
-        if (orphanAllowlist.has(f)) {
-            console.warn(`ORPHAN ALLOWLISTED: ${f}`);
-            allowlistedOrphans++;
-        } else {
-            console.error(`ORPHAN: ${f}`);
-            orphans++;
+    let missing = 0;
+    for (const rel of expected) {
+        const abs = join(spritesRoot, rel);
+        if (!existsSync(abs)) {
+            console.error(`MISSING: ${rel}`);
+            missing++;
         }
     }
+
+    const found = new Set();
+    function walk(dir) {
+        for (const name of readdirSync(dir)) {
+            if (name === '_placeholder') continue;
+            const p = join(dir, name);
+            if (statSync(p).isDirectory()) walk(p);
+            else if (name.endsWith('.png')) found.add(relative(spritesRoot, p));
+        }
+    }
+    walk(spritesRoot);
+
+    let orphans = 0;
+    let allowlistedOrphans = 0;
+    for (const f of found) {
+        if (!expected.has(f)) {
+            if (orphanAllowlist.has(f)) {
+                console.warn(`ORPHAN ALLOWLISTED: ${f}`);
+                allowlistedOrphans++;
+            } else {
+                console.error(`ORPHAN: ${f}`);
+                orphans++;
+            }
+        }
+    }
+
+    const { duplicatePngs, allowlistedDuplicatePngGroups } = validateDuplicatePngs(found, expected, expectedMaterialPngPaths);
+
+    let invalidCharacters = 0;
+    for (const entry of characterEntries) {
+        invalidCharacters += validateCharacterSheet(entry);
+    }
+
+    let invalidEquipment = 0;
+    for (const entry of equipmentEntries) {
+        invalidEquipment += validateEquipmentPng(entry);
+    }
+
+    let invalidAtmosphere = 0;
+    for (const entry of manifest.atmosphere || []) {
+        invalidAtmosphere += validateAtmospherePng(entry);
+    }
+
+    const invalidPalettes = validatePaletteParity(manifest, palettes);
+    const materialValidation = validateMaterialContract(manifest);
+    const invalidMaterialAssets = materialValidation.errors;
+    const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
+
+    // Warnings (non-fatal): dimension drift, block-cube heuristic, dead inventory.
+    // These catch the defect classes that shipped silently before (cube layers,
+    // 64px PNG under a 32px manifest size, manifest ids nothing references).
+    let warnings = 0;
+    warnings += warnOnDimensionDrift(manifest);
+    warnings += warnOnBlockCubes(manifest);
+    warnings += warnOnUnreferencedIds(manifest);
+
+    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  allowlisted duplicate PNG groups: ${allowlistedDuplicatePngGroups}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  warnings: ${warnings + materialValidation.warnings}`);
+    process.exit(missing > 0 || orphans > 0 || duplicatePngs > 0 || invalidManifest > 0 || invalidPalettes > 0 || invalidCharacters > 0 || invalidEquipment > 0 || invalidAtmosphere > 0 || invalidMaterialAssets > 0 || invalidTexelTransforms > 0 ? 1 : 0);
 }
-
-const { duplicatePngs, allowlistedDuplicatePngGroups } = validateDuplicatePngs(found);
-
-let invalidCharacters = 0;
-for (const entry of characterEntries) {
-    invalidCharacters += validateCharacterSheet(entry);
-}
-
-let invalidEquipment = 0;
-for (const entry of equipmentEntries) {
-    invalidEquipment += validateEquipmentPng(entry);
-}
-
-let invalidAtmosphere = 0;
-for (const entry of manifest.atmosphere || []) {
-    invalidAtmosphere += validateAtmospherePng(entry);
-}
-
-const invalidPalettes = validatePaletteParity();
-const materialValidation = validateMaterialContract(manifest);
-const invalidMaterialAssets = materialValidation.errors;
-const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
-
-// Warnings (non-fatal): dimension drift, block-cube heuristic, dead inventory.
-// These catch the defect classes that shipped silently before (cube layers,
-// 64px PNG under a 32px manifest size, manifest ids nothing references).
-let warnings = 0;
-warnings += warnOnDimensionDrift();
-warnings += warnOnBlockCubes();
-warnings += warnOnUnreferencedIds();
-
-console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  allowlisted duplicate PNG groups: ${allowlistedDuplicatePngGroups}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  warnings: ${warnings + materialValidation.warnings}`);
-process.exit(missing > 0 || orphans > 0 || duplicatePngs > 0 || invalidManifest > 0 || invalidPalettes > 0 || invalidCharacters > 0 || invalidEquipment > 0 || invalidAtmosphere > 0 || invalidMaterialAssets > 0 || invalidTexelTransforms > 0 ? 1 : 0);
 
 function duplicateGroupKey(paths) {
     return [...paths].sort().join('|');
 }
 
-function validateDuplicatePngs(files) {
+function validateDuplicatePngs(files, expected, expectedMaterialPngPaths) {
     const groups = new Map();
     let errors = 0;
     for (const rel of files) {
@@ -537,7 +551,7 @@ function validateStructureMask(entry, width, height) {
     return errors;
 }
 
-function validatePaletteParity() {
+function validatePaletteParity(manifest, palettes) {
     if (!deepEqualCanonical(manifest.palettes || {}, palettes || {})) {
         console.error(`INVALID PALETTES: palettes.yaml must exactly mirror the palettes block in manifest.yaml`);
         return 1;
@@ -704,7 +718,7 @@ function readPngQuietly(rel) {
 // PNG dimensions vs the manifest `size`/`width`/`height` declaration. Groups
 // with their own hard checks (characters, equipment, atmosphere, terrain,
 // building bases) are skipped here.
-function warnOnDimensionDrift() {
+function warnOnDimensionDrift(manifest) {
     let warnings = 0;
     const check = (entry, rel, label) => {
         const dims = declaredDimensions(entry);
@@ -735,7 +749,7 @@ function warnOnDimensionDrift() {
 // packs ~77%+ of the canvas opaque (the four shipped defects measured
 // 0.77-0.78; healthy sprites sit ≤0.63). Bridges are excluded: per-tile plank
 // assets legitimately fill their tile.
-function warnOnBlockCubes() {
+function warnOnBlockCubes(manifest) {
     let warnings = 0;
     const check = (rel, label) => {
         if (!rel || CUBE_FILL_ALLOWLIST.has(label)) return;
@@ -779,20 +793,17 @@ function alphaCoverage(png) {
     return { fillRatio: opaque / (png.width * png.height), opaqueCorners: corners };
 }
 
-// Dead-inventory warning: manifest ids in the prop/veg/bridge/atmosphere
-// families that no code path can draw. Literal fixed-string matches first,
-// then the known runtime id builders (`veg.tree.${species}.${size}`,
-// `bridge.${orientation}`, `dock.${orientation}`, `bridge.landmark.${...}`,
-// `prop.${type}` from scenery config).
-function warnOnUnreferencedIds() {
+// Look for literal IDs and declared asset URLs before checking the known
+// runtime ID builders.
+export function warnOnUnreferencedIds(manifest) {
     const source = collectSourceText();
-    const internalRefs = manifestInternalReferences();
+    const internalRefs = manifestInternalReferences(manifest);
     let warnings = 0;
     for (const group of REFERENCE_CHECK_GROUPS) {
         for (const entry of manifest[group] || []) {
             const id = entry?.id;
-            if (!id || UNREFERENCED_ALLOWLIST.has(id)) continue;
-            if (internalRefs.has(id) || isReferenced(id, source)) continue;
+            if (!id || UNREFERENCED_ALLOWLIST.has(id) || P1_1_UNREFERENCED_ALLOWLIST.has(id)) continue;
+            if (internalRefs.has(id) || isReferenced(entry, source)) continue;
             console.warn(`WARN UNREFERENCED: ${id} has no code reference (dead inventory — wire it or attic it)`);
             warnings++;
         }
@@ -802,7 +813,7 @@ function warnOnUnreferencedIds() {
 
 // Ids another manifest entry points at (e.g. building `lightOverlay` values are
 // consumed generically by BuildingSprite, so they never appear in source).
-function manifestInternalReferences() {
+function manifestInternalReferences(manifest) {
     const refs = new Set();
     for (const entry of collectSpriteEntries(manifest)) {
         if (typeof entry?.lightOverlay === 'string') refs.add(entry.lightOverlay);
@@ -810,8 +821,13 @@ function manifestInternalReferences() {
     return refs;
 }
 
-function isReferenced(id, source) {
-    if (source.includes(`'${id}'`) || source.includes(`"${id}"`) || source.includes(`\`${id}\``)) return true;
+function isReferenced(entry, source) {
+    const { id, assetPath } = entry;
+    if (hasLiteral(source, id)) return true;
+    if (assetPath) {
+        const url = `assets/sprites/${pathForEntry(entry)}`;
+        if (hasLiteral(source, assetPath) || hasLiteral(source, url) || hasLiteral(source, `/${url}`)) return true;
+    }
     if (/^veg\.tree\.[^.]+\.[^.]+$/.test(id) && source.includes('veg.tree.${')) return true;
     if (/^veg\.boulder\.[^.]+\.[^.]+$/.test(id) && source.includes('veg.boulder.${')) return true;
     if (/^bridge\.(ew|ns)$/.test(id) && source.includes('bridge.${')) return true;
@@ -824,9 +840,13 @@ function isReferenced(id, source) {
     return false;
 }
 
+function hasLiteral(source, value) {
+    return ["'", '"', '`'].some((quote) => source.includes(`${quote}${value}${quote}`));
+}
+
 function collectSourceText() {
     const parts = [];
-    for (const root of ['claudeville/src', 'claudeville/config']) {
+    for (const root of ['claudeville/src', 'claudeville/services']) {
         const abs = join(repoRoot, root);
         if (!existsSync(abs)) continue;
         for (const file of walkJs(abs)) {
@@ -842,7 +862,7 @@ function walkJs(dir, files = []) {
     for (const name of readdirSync(dir)) {
         const abs = join(dir, name);
         if (statSync(abs).isDirectory()) walkJs(abs, files);
-        else if (name.endsWith('.js')) files.push(abs);
+        else if (/\.m?js$/.test(name)) files.push(abs);
     }
     return files;
 }
@@ -1052,3 +1072,5 @@ function symmetricDeltaSize(a, b) {
     }
     return delta;
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
