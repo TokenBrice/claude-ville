@@ -2406,8 +2406,12 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     // LA-6a / LA-6b — the far-sea phenomena, under the offshore backdrop.
     farSeaRecords(renderer, records);
     // W8.5a — the offshore backdrop (`ground:offshore:*`): the open sea's
-    // stacks, wreck and islets, ordered with the ground records right after
-    // the terrain, under the island's casts, haze, fog and every drawable.
+    // far shores and western stacks, ordered with the ground records right
+    // after the terrain, under the island's casts, haze, fog and every
+    // drawable. Phase 2 Track 2B — the east-channel stacks, reef wreck and
+    // beacon rock are `offshore-prop` depth drawables instead: their
+    // `offshore:standing:*` records come from `drawable.buildGpuRecord` in
+    // the loop below and write painter depth at their waterline foot.
     offshoreSceneryRecords(renderer, records);
     const haze = recordForHaze(renderer);
     if (haze) records.push(haze);

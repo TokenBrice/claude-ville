@@ -1311,6 +1311,15 @@ function unionBloomRects(a, b, maxW, maxH) {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
+// Phase 2 — whether a harbor hull item's lamps are hidden this frame: the
+// Harbor's `marksHidden` verdict when written (a building or an occluding
+// prop covers the hull), else the raw `behindBuilding` depth verdict.
+export function shipLampsHidden(item) {
+    if (!item) return false;
+    if (item.marksHidden !== undefined) return item.marksHidden === true;
+    return item.behindBuilding === true;
+}
+
 function signaturesEqual(a, b) {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
@@ -1405,7 +1414,15 @@ export function drawCanvasEmitterCuts(ctx, renderer, atmosphere, bloomScale = 0)
                     const item = items[i];
                     const pose = item?.pose;
                     const lampAlpha = pose ? pose.alpha * core : 0;
-                    if (!pose?.lamps || item.behindBuilding || !(lampAlpha > 0.02)) continue;
+                    // Phase 2 — the Harbor's one per-frame verdict
+                    // (`marksHidden`: a building or an occluding prop covers
+                    // the hull) drops its lamps; the raw depth verdict
+                    // (`behindBuilding`) stands in only while no verdict was
+                    // written, so a hull beside the slim Lighthouse keeps its
+                    // lamps when its marks stay up. A hidden hull leaves the
+                    // signature (ship count and entries), so the cache
+                    // refreshes the frame its lamps hide or return.
+                    if (!pose?.lamps || shipLampsHidden(item) || !(lampAlpha > 0.02)) continue;
                     shipCount++;
                     hasShipLamps = true;
                     const g = hullGeometry(pose);

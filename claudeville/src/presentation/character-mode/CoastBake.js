@@ -46,7 +46,7 @@ import {
 import { YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
 import { HARBOR_PIER_DECKS } from './HarborLayout.js';
-import { offshoreSceneryRecords } from './OffshoreScenery.js';
+import { offshoreSceneryReflectionSources } from './OffshoreScenery.js';
 import * as CanvasGrade from './CanvasGrade.js';
 import { emissiveSidecarFor } from './EmitterCuts.js';
 import { cloudCourseDrift } from './Wind.js';
@@ -2755,7 +2755,10 @@ function reflectionSources(renderer, field) {
             groundedAt: sx => grounded[sx] === 1,
         });
     }
-    for (const record of offshoreSceneryRecords(renderer)) {
+    // Every sea stack mirrors on the bake, whichever layer draws it: the
+    // east-channel stacks are depth-sorted standing drawables (Phase 2 Track
+    // 2B), the western ones ground records; both keep their static reflection.
+    for (const record of offshoreSceneryReflectionSources(renderer)) {
         if (!record.textureKey.startsWith('offshore:prop.seaStack')) continue;
         const pixels = imagePixels(record.source, cache);
         if (!pixels) continue;
@@ -3488,7 +3491,7 @@ function reflectionSourcesKey(renderer) {
             if (layer?.fixture === true && !layer.cycle && renderer.assets.get(`${id}.${name}`)) lamps += 1;
         }
     }
-    return `${trees}:${buildings}:${glows}:${lamps}:${offshoreSceneryRecords(renderer).length}`;
+    return `${trees}:${buildings}:${glows}:${lamps}:${offshoreSceneryReflectionSources(renderer).length}`;
 }
 
 // ---------------------------------------------------------------------------

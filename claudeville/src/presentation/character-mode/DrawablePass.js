@@ -1,6 +1,13 @@
 import { TILE_HALF_HEIGHT, TILE_HALF_WIDTH, worldToTile } from './Projection.js';
 import { frontEdgeFoot, landmarkFootprint } from './FootprintField.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
+import { hullGeometry } from './HarborHulls.js';
+import {
+    OFFSHORE_STANDING_KIND,
+    drawOffshoreStandingProp,
+    offshoreStandingProps,
+    offshoreStandingRecord,
+} from './OffshoreScenery.js';
 
 function finiteSortY(value) {
     return Number.isFinite(value) ? value : 0;
@@ -11,6 +18,9 @@ const KIND_ORDER = Object.freeze({
     'prop-back': 20,
     prop: 30,
     'prop-column': 30,
+    // Phase 2 Track 2B — the east-channel sea stacks, reef wreck and beacon
+    // rock, standing at their waterline foot (OffshoreScenery).
+    [OFFSHORE_STANDING_KIND]: 30,
     'harbor-hulls': 40,
     'harbor-traffic': 40,
     'bridge-lantern': 45,
@@ -121,6 +131,20 @@ function drawProp(ctx, zoom, context, payload) {
     payload?.sprite?.drawPart?.(ctx, payload.part || 'whole', zoom, payload.column);
 }
 
+
+// Canvas: a standing offshore rock at its integer world rect, 1x. On the
+// resident path its record (below) draws it instead.
+function drawOffshoreProp(ctx, zoom, context, payload) {
+    if (context.gpuWorldActive) return;
+    drawOffshoreStandingProp(ctx, payload);
+}
+
+function offshorePropGpuRecord(context, payload) {
+    return offshoreStandingRecord(payload, context?.sequence ?? 0);
+}
+
+const OFFSHORE_PROP_SEMANTICS = Object.freeze({ buildGpuRecord: offshorePropGpuRecord });
+const _offshoreStandingScratch = [];
 
 function drawChronicleMonument(ctx, zoom, context, drawable) {
     context.chronicleMonuments?.draw?.(ctx, drawable, zoom, context.renderNow);
@@ -269,6 +293,22 @@ export function appendDepthSortedDrawables(target, {
         if (sprite?.bridgeWalk) bridgeRails.push(drawable);
         pushDepthDrawable(target, drawable);
     }
+    // Phase 2 Track 2B — the standing offshore rocks (never in the walk grid,
+    // the island box or the camera frame: OffshoreScenery's contract).
+    _offshoreStandingScratch.length = 0;
+    const offshoreProps = offshoreStandingProps(resolvedAssets, _offshoreStandingScratch);
+    for (let index = 0; index < offshoreProps.length; index++) {
+        const payload = offshoreProps[index];
+        pushDepthDrawable(target, pooledDepthDrawable(
+            target,
+            OFFSHORE_STANDING_KIND,
+            payload.sortY,
+            payload,
+            drawOffshoreProp,
+            OFFSHORE_PROP_SEMANTICS,
+        ));
+    }
+    let occludingProps = null;
     for (const sprite of agentSprites) {
         pushDepthDrawable(target, pooledDepthDrawable(target, 'agent', agentSortY(sprite, splitBuildings, allBuildings, bridgeRails, sprites), sprite, drawAgent));
     }
@@ -301,6 +341,13 @@ export function appendDepthSortedDrawables(target, {
                 item.behindBuilding = split != null || columnOcc != null;
                 item.behindBuildingDrawable = split?.drawable ?? columnOcc?.drawable ?? null;
                 if (split != null) sortY = split.backSortY - 0.5;
+                // Phase 2 Track 2B — the standing props that sort in front
+                // of the item and cover its neighbourhood (the Tide-Terrace
+                // apron and pillars, the World Ash in its live lean frame, the
+                // standing offshore rocks). The marks pass decides from their
+                // masks whether they actually hide its flags and plates.
+                occludingProps ??= collectOccludingProps(propDrawables, offshoreProps);
+                item.behindOccludingProps = occludersInFront(item, sortY, occludingProps);
             }
             const drawable = pooledDepthDrawable(
                 target,
@@ -328,6 +375,167 @@ export function appendDepthSortedDrawables(target, {
         clearPooledDrawable(activePool.fallback[index]);
     }
     target.sort(compareDepthDrawables);
+}
+
+// Phase 2 Track 2B — the standing props that can hide a hull's marks: the
+// Runic Tide-Terrace apron (`prop.quotaTerraceApron`) and its pillars
+// (`prop.quotaPillar*`), the World Ash (the `ash`/`world` tree, captured in
+// the lean frame FoliageRenderer shows this frame) and the standing offshore
+// rocks. One descriptor per sprite, refreshed each frame, pooled per sprite:
+// `{ id, kind, sortY, x, y, width, height, sprite, image, sx, sy, sw, sh,
+// anchorX, anchorY, getMask }` with the rect in world px.
+const _occluderScratch = [];
+const _occluderByEntity = new WeakMap();
+
+function occludingPropKind(sprite) {
+    const id = String(sprite?.id || '');
+    if (id === 'prop.quotaTerraceApron') return 'terrace-apron';
+    if (id.startsWith('prop.quotaPillar')) return 'terrace-pillar';
+    const tree = sprite?.tree;
+    if (tree && tree.size === 'world' && (tree.species ?? 'ash') === 'ash') return 'world-ash';
+    return null;
+}
+
+function spriteMask() {
+    return this.sprite?.getAlphaMask?.() ?? null;
+}
+
+function payloadMask() {
+    return this.source?.getMask?.() ?? null;
+}
+
+function pooledOccluder(entity) {
+    let descriptor = _occluderByEntity.get(entity);
+    if (!descriptor) {
+        descriptor = {
+            id: '', kind: '', sortY: 0, x: 0, y: 0, width: 0, height: 0, sprite: null,
+            image: null, sx: 0, sy: 0, sw: 0, sh: 0, anchorX: 0, anchorY: 0, getMask: null, source: null,
+        };
+        _occluderByEntity.set(entity, descriptor);
+    }
+    return descriptor;
+}
+
+function propOccluder(sprite, kind) {
+    const descriptor = pooledOccluder(sprite);
+    const sortY = Number.isFinite(sprite.sortY) ? sprite.sortY : sprite.y;
+    // The live cached frame: for a tree, the shared lean frame of the moment.
+    const cached = sprite._getCachedCanvas?.() ?? null;
+    const image = cached?.canvas ?? null;
+    descriptor.id = kind === 'world-ash' ? 'world-ash' : String(sprite.id || kind);
+    descriptor.kind = kind;
+    descriptor.sortY = sortY;
+    descriptor.sprite = sprite;
+    descriptor.getMask = spriteMask;
+    if (image?.width > 0 && image?.height > 0) {
+        descriptor.image = image;
+        descriptor.x = cached.x;
+        descriptor.y = cached.y;
+        descriptor.width = image.width;
+        descriptor.height = image.height;
+    } else {
+        // No frame yet (sheet loading, or off-DOM): the authored bounds.
+        const bounds = sprite.bounds || { left: -32, right: 32, top: -64, bottom: 12 };
+        descriptor.image = null;
+        descriptor.x = Math.floor(sprite.x + bounds.left);
+        descriptor.y = Math.floor(sprite.y + bounds.top);
+        descriptor.width = Math.max(1, Math.ceil(bounds.right - bounds.left));
+        descriptor.height = Math.max(1, Math.ceil(bounds.bottom - bounds.top));
+    }
+    descriptor.sx = 0;
+    descriptor.sy = 0;
+    descriptor.sw = descriptor.width;
+    descriptor.sh = descriptor.height;
+    descriptor.anchorX = Math.round(sprite.x) - descriptor.x;
+    descriptor.anchorY = Math.round(sprite.y) - descriptor.y;
+    return descriptor;
+}
+
+function offshoreOccluder(payload) {
+    const descriptor = pooledOccluder(payload);
+    descriptor.id = payload.id;
+    descriptor.kind = OFFSHORE_STANDING_KIND;
+    descriptor.sortY = payload.sortY;
+    descriptor.sprite = null;
+    descriptor.image = payload.image;
+    descriptor.x = payload.spriteX;
+    descriptor.y = payload.spriteY;
+    descriptor.width = payload.width;
+    descriptor.height = payload.height;
+    descriptor.sx = 0;
+    descriptor.sy = 0;
+    descriptor.sw = payload.width;
+    descriptor.sh = payload.height;
+    descriptor.anchorX = payload.anchorX;
+    descriptor.anchorY = payload.anchorY;
+    descriptor.source = payload;
+    descriptor.getMask = payloadMask;
+    return descriptor;
+}
+
+function collectOccludingProps(propDrawables, offshoreProps) {
+    const out = _occluderScratch;
+    out.length = 0;
+    const seen = _occluderSeen;
+    seen.clear();
+    for (let index = 0; index < propDrawables.length; index++) {
+        const sprite = propDrawables[index]?.payload?.sprite;
+        if (!sprite || seen.has(sprite)) continue;
+        const kind = occludingPropKind(sprite);
+        if (!kind || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
+        seen.add(sprite);
+        out.push(propOccluder(sprite, kind));
+    }
+    seen.clear();
+    for (let index = 0; index < (offshoreProps?.length || 0); index++) {
+        out.push(offshoreOccluder(offshoreProps[index]));
+    }
+    return out;
+}
+const _occluderSeen = new Set();
+
+// Margin (world px) above a hull's strip where its flags, pennants and plate
+// ride, so a prop covering only the masthead still counts.
+const MARK_HEADROOM_PX = 24;
+
+// The item's world-px neighbourhood: its hull frame (plus mark headroom) when
+// it carries a pose, else a generic hull-sized box over its waterline point.
+function itemNeighbourhood(item, rect) {
+    const pose = item?.pose;
+    if (pose?.strip && Number.isFinite(pose.x) && Number.isFinite(pose.y)) {
+        const g = hullGeometry(pose);
+        rect.x0 = g.x;
+        rect.x1 = g.x + g.width;
+        rect.y0 = g.y - MARK_HEADROOM_PX;
+        rect.y1 = g.y + g.height;
+        return rect;
+    }
+    rect.x0 = item.x - 48;
+    rect.x1 = item.x + 48;
+    rect.y0 = item.y - 96;
+    rect.y1 = item.y + 4;
+    return rect;
+}
+const _itemRect = { x0: 0, x1: 0, y0: 0, y1: 0 };
+
+// The occluders that sort in front of the item (`sortY` greater than its
+// own) and overlap its neighbourhood, in a per-item reused array, else null.
+function occludersInFront(item, sortY, occluders) {
+    if (!occluders?.length || !Number.isFinite(item?.x) || !Number.isFinite(item?.y)) return null;
+    const depth = Number.isFinite(sortY) ? sortY : item.y;
+    const rect = itemNeighbourhood(item, _itemRect);
+    let found = null;
+    for (let index = 0; index < occluders.length; index++) {
+        const occ = occluders[index];
+        if (!(occ.sortY > depth)) continue;
+        if (occ.x >= rect.x1 || occ.x + occ.width <= rect.x0 || occ.y >= rect.y1 || occ.y + occ.height <= rect.y0) continue;
+        if (!found) {
+            found = item._occludingPropsScratch || (item._occludingPropsScratch = []);
+            found.length = 0;
+        }
+        found.push(occ);
+    }
+    return found;
 }
 
 // W-F16 — a legacy split building paints its back half at the back footprint
@@ -1038,7 +1246,8 @@ export function drawDepthSortedDrawables(ctx, drawables, context = {}) {
         }
         if (
             context.gpuWorldActive
-            && (drawable.kind?.startsWith?.('building') || drawable.kind?.startsWith?.('prop'))
+            && (drawable.kind?.startsWith?.('building') || drawable.kind?.startsWith?.('prop')
+                || drawable.kind === OFFSHORE_STANDING_KIND)
         ) {
             continue;
         }
