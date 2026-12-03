@@ -17,12 +17,18 @@ import {
 } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import {
     FAR_SEA_STATIONS,
+    FAR_SEA_TRAVEL_PX,
     HORIZON_BAND_ROWS,
     HORIZON_LIFE_KINDS,
     drawHorizonLife,
     horizonLifeStamps,
 } from '../../claudeville/src/presentation/character-mode/HorizonLife.js';
 import { MAP_SIZE } from '../../claudeville/src/config/constants.js';
+import { readFileSync } from 'node:fs';
+import {
+    HARBOR_INBOUND_ENTRIES,
+    HARBOR_LANE_NODES,
+} from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import {
     WildlifeRenderer,
     dabbleAt,
@@ -37,7 +43,7 @@ import { WIND_SPEED_BY_TYPE } from '../../claudeville/src/presentation/character
 import { AUTHORED_DAY_SITE, createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
-import { CALM_WATER_FAUNA, HERON_SHALLOWS, MARINE_FISH_SCHOOLS, SHORE_FAUNA } from '../../claudeville/src/config/scenery.js';
+import { CALM_WATER_FAUNA, HERON_SHALLOWS, MARINE_FISH_SCHOOLS, OFFSHORE_SCENERY, SHORE_FAUNA } from '../../claudeville/src/config/scenery.js';
 
 const FAIR = Object.freeze({ type: 'clear', nextType: 'clear', cloudCover: 0.1, transitionProgress: 0.4, precipitation: 0 });
 const FRONT = Object.freeze({ type: 'partly-cloudy', nextType: 'overcast', cloudCover: 0.5, transitionProgress: 0.3, precipitation: 0 });
@@ -350,6 +356,11 @@ test('far-sea life surfaces in open sea with 4 stations inside 1920x1080 view, t
         if (wx >= -840 && wx <= 840 && wy >= 83 && wy <= 1115) in1080p++;
     }
     assert.ok(in1080p >= 4, `expected at least 4 stations in 1920x1080 view, got ${in1080p}`);
+    for (const station of FAR_SEA_STATIONS.slice(0, 4)) {
+        const wx = (station.tileX - station.tileY) * 32;
+        const wy = (station.tileX + station.tileY) * 16;
+        assert.ok(wx >= -840 && wx <= 840 && wy >= 83 && wy <= 1115, `station ${station.tileX},${station.tileY} is in the 1920x1080 frame`);
+    }
     const out = [];
     for (const kind of HORIZON_LIFE_KINDS) {
         let drawn = 0;
@@ -410,6 +421,189 @@ test('far-sea life surfaces in open sea with 4 stations inside 1920x1080 view, t
     calls.length = 0;
     drawHorizonLife(ctx, { ...renderer, motionScale: 0 });
     assert.equal(calls.length, 0, 'reduced motion draws nothing');
+});
+
+// --- Far-sea station sweeps -------------------------------------------------
+// The stamp envelope around an event's far-sea point (world px, inclusive of
+// each stamp's far edge): the whale and its plume, the three-dolphin pod
+// (±16 px) and the gull V (up to two ranks either side, flying 8-17 rows up).
+const FAR_SEA_ENVELOPE = Object.freeze({ x0: -24, x1: 25, y0: -18, y1: 3 });
+// The Runic Tide-Terrace's conservative world-space oval (all opaque apron
+// texels lie inside it).
+const TIDE_TERRACE_OVAL = Object.freeze({ x: 784, y: 252, rx: 162, ry: 99 });
+// The open-sea corridors departing hulls take past the roadsteads (tile
+// coords): east via `roadstead.east-far`, north-east past the sea stacks,
+// south-east past the beacon rock and the lagoon's north-east run.
+const OPEN_SEA_CORRIDORS = Object.freeze({
+    east: [[39.0, 14.5], [46.0, 15.0], [52.0, 9.0], [58.0, 3.0]],
+    ne: [[40.0, 9.0], [44.5, 2.0], [47.25, -4.0], [50.0, -10.0]],
+    se: [[37.8, 24.0], [46.0, 24.5], [51.0, 20.25], [56.0, 16.0]],
+    'lagoon-ne': [[25.2, 3.2], [29.5, 3.0], [33.5, -5.5], [38.75, -8.75], [44.0, -12.0]],
+});
+const FAR_SEA_PROP_GAP_PX = 32;
+const FAR_SEA_LANE_GAP_PX = 64;
+const FAR_SEA_COAST_AXIS = Object.freeze({
+    ne: [2 / Math.sqrt(5), 1 / Math.sqrt(5)],
+    sw: [2 / Math.sqrt(5), 1 / Math.sqrt(5)],
+    nw: [-2 / Math.sqrt(5), 1 / Math.sqrt(5)],
+    se: [-2 / Math.sqrt(5), 1 / Math.sqrt(5)],
+});
+const tileWorld = (tileX, tileY) => ({ x: (tileX - tileY) * 32, y: (tileX + tileY) * 16 });
+
+// The offshore props' drawn sprite rects (manifest width, height and anchor,
+// placed as OffshoreScenery places them).
+function offshorePropRects() {
+    const manifest = readFileSync(new URL('../../claudeville/assets/sprites/manifest.yaml', import.meta.url), 'utf8');
+    return OFFSHORE_SCENERY.map(prop => {
+        const block = manifest.split(`\n  - id: ${prop.id}\n`)[1]?.split('\n  - id: ')[0] || '';
+        const width = Number(block.match(/\n {4}width: (\d+)/)?.[1]);
+        const height = Number(block.match(/\n {4}height: (\d+)/)?.[1]);
+        const anchor = block.match(/\n {4}anchor: \[(\d+), (\d+)\]/);
+        assert.ok(width > 0 && height > 0 && anchor, `${prop.id} manifest dims`);
+        const world = tileWorld(prop.tileX, prop.tileY);
+        const x0 = Math.round(world.x) - Number(anchor[1]);
+        const y0 = Math.round(world.y) - Number(anchor[2]);
+        return { key: prop.key || prop.id, x0, y0, x1: x0 + width, y1: y0 + height };
+    });
+}
+
+// Every lane leg a hull could sail: each open-sea corridor leg, plus every
+// pair of Harbor lane nodes / inbound entries within the lane graph's
+// longest leg (a superset of the graph's edges).
+function harborLaneSegments() {
+    const segments = [];
+    for (const [id, points] of Object.entries(OPEN_SEA_CORRIDORS)) {
+        for (let i = 1; i < points.length; i++) segments.push({ id: `corridor.${id}`, a: tileWorld(...points[i - 1]), b: tileWorld(...points[i]) });
+    }
+    const nodes = [
+        ...HARBOR_LANE_NODES,
+        ...HARBOR_INBOUND_ENTRIES.map((entry, i) => ({ id: `inbound.${i}`, ...entry })),
+    ];
+    for (let i = 0; i < nodes.length; i++) {
+        segments.push({ id: nodes[i].id, a: tileWorld(nodes[i].tileX, nodes[i].tileY), b: tileWorld(nodes[i].tileX, nodes[i].tileY) });
+        for (let j = i + 1; j < nodes.length; j++) {
+            if (Math.hypot(nodes[i].tileX - nodes[j].tileX, nodes[i].tileY - nodes[j].tileY) > 11) continue;
+            segments.push({ id: `${nodes[i].id}~${nodes[j].id}`, a: tileWorld(nodes[i].tileX, nodes[i].tileY), b: tileWorld(nodes[j].tileX, nodes[j].tileY) });
+        }
+    }
+    return segments;
+}
+
+const pointRectDistance = (x, y, r) => Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.y0 - y, 0, y - r.y1));
+function pointSegmentDistance(x, y, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = dx * dx + dy * dy;
+    const t = len > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len)) : 0;
+    return Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy));
+}
+// Liang-Barsky: does segment a-b cross the rect?
+function segmentHitsRect(a, b, r) {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    for (const [p, q] of [[-dx, a.x - r.x0], [dx, r.x1 - a.x], [-dy, a.y - r.y0], [dy, r.y1 - a.y]]) {
+        if (p === 0) {
+            if (q < 0) return false;
+        } else {
+            const t = q / p;
+            if (p < 0) t0 = Math.max(t0, t);
+            else t1 = Math.min(t1, t);
+            if (t0 > t1) return false;
+        }
+    }
+    return true;
+}
+function segmentRectDistance(a, b, r) {
+    if (segmentHitsRect(a, b, r)) return 0;
+    return Math.min(
+        pointRectDistance(a.x, a.y, r),
+        pointRectDistance(b.x, b.y, r),
+        ...[[r.x0, r.y0], [r.x1, r.y0], [r.x0, r.y1], [r.x1, r.y1]].map(([x, y]) => pointSegmentDistance(x, y, a, b)),
+    );
+}
+const rectGap = (a, b) => Math.hypot(Math.max(a.x0 - b.x1, 0, b.x0 - a.x1), Math.max(a.y0 - b.y1, 0, b.y0 - a.y1));
+// Normalised distance of the rect's nearest point from the oval's centre
+// (> 1: outside the oval).
+function ovalReach(r, oval) {
+    const x = Math.max(r.x0, Math.min(oval.x, r.x1));
+    const y = Math.max(r.y0, Math.min(oval.y, r.y1));
+    return Math.hypot((x - oval.x) / oval.rx, (y - oval.y) / oval.ry);
+}
+
+// The envelope rect at each 1 px step of a station's ±FAR_SEA_TRAVEL_PX sweep.
+function stationSweep(station) {
+    const origin = tileWorld(station.tileX, station.tileY);
+    const axis = FAR_SEA_COAST_AXIS[station.coast];
+    const rects = [];
+    for (let d = -FAR_SEA_TRAVEL_PX; d <= FAR_SEA_TRAVEL_PX; d++) {
+        const x = Math.round(origin.x + axis[0] * d);
+        const y = Math.round(origin.y + axis[1] * d);
+        rects.push({ d, x0: x + FAR_SEA_ENVELOPE.x0, x1: x + FAR_SEA_ENVELOPE.x1, y0: y + FAR_SEA_ENVELOPE.y0, y1: y + FAR_SEA_ENVELOPE.y1 });
+    }
+    return rects;
+}
+
+test('every far-sea station sweep clears the Tide-Terrace, the offshore props, the shores and every Harbor lane', () => {
+    const props = offshorePropRects();
+    assert.equal(props.length, OFFSHORE_SCENERY.length);
+    for (const key of ['prop.seaStack.a', 'prop.seaStack.b', 'prop.seaStack.c', 'west.seaStack.a', 'west.seaStack.c',
+        'prop.reefWreck', 'prop.beaconRock', 'prop.farShore.a', 'prop.farShore.b', 'west.farShore.a', 'west.farShore.b']) {
+        assert.ok(props.some(prop => prop.key === key), `${key} is checked`);
+    }
+    const lanes = harborLaneSegments();
+    for (const station of FAR_SEA_STATIONS) {
+        const label = `station ${station.tileX},${station.tileY} (${station.coast})`;
+        assert.ok(FAR_SEA_COAST_AXIS[station.coast], `${label} runs along a known coast`);
+        for (const rect of stationSweep(station)) {
+            const at = `${label} at ${rect.d} px`;
+            assert.ok(ovalReach(rect, TIDE_TERRACE_OVAL) > 1, `${at} reaches the Tide-Terrace`);
+            for (const prop of props) assert.ok(rectGap(rect, prop) >= FAR_SEA_PROP_GAP_PX, `${at} is within ${FAR_SEA_PROP_GAP_PX} px of ${prop.key}`);
+            for (const lane of lanes) assert.ok(segmentRectDistance(lane.a, lane.b, rect) >= FAR_SEA_LANE_GAP_PX, `${at} is within ${FAR_SEA_LANE_GAP_PX} px of ${lane.id}`);
+            for (const [x, y] of [[rect.x0, rect.y0], [rect.x1, rect.y0], [rect.x0, rect.y1], [rect.x1, rect.y1]]) {
+                assert.ok(tilesOffShore(x, y) >= 3, `${at} comes within 3 tiles of the island`);
+            }
+        }
+    }
+    // No two stations share a spot.
+    const spots = new Set(FAR_SEA_STATIONS.map(station => `${station.tileX},${station.tileY}`));
+    assert.equal(spots.size, FAR_SEA_STATIONS.length);
+});
+
+test('every far-sea stamp lies inside its station sweep envelope', () => {
+    const sweeps = FAR_SEA_STATIONS.map(station => ({ origin: tileWorld(station.tileX, station.tileY), axis: FAR_SEA_COAST_AXIS[station.coast] }));
+    // Some travel d in ±FAR_SEA_TRAVEL_PX puts the stamp inside the envelope
+    // (1 px slack for the rounding of the far-sea point).
+    const inside = (s, { origin, axis }) => {
+        let lo = -FAR_SEA_TRAVEL_PX;
+        let hi = FAR_SEA_TRAVEL_PX;
+        for (const [k, from, to, env0, env1] of [[0, s.x, s.x + s.w, FAR_SEA_ENVELOPE.x0, FAR_SEA_ENVELOPE.x1], [1, s.y, s.y + s.h, FAR_SEA_ENVELOPE.y0, FAR_SEA_ENVELOPE.y1]]) {
+            const base = k === 0 ? origin.x : origin.y;
+            const a = axis[k];
+            // base + a*d + env0 - 1 <= from and to <= base + a*d + env1 + 1
+            const bounds = [(from - base - env0 + 1) / a, (to - base - env1 - 1) / a];
+            const [min, max] = a > 0 ? [bounds[1], bounds[0]] : [bounds[0], bounds[1]];
+            lo = Math.max(lo, min);
+            hi = Math.min(hi, max);
+        }
+        return lo <= hi;
+    };
+    const out = [];
+    let checked = 0;
+    for (const kind of FAR_SEA_KINDS) {
+        for (let i = 0; i < 40; i++) {
+            const event = { kind, startMs: 0, endMs: 60000 + i * 2997, seed: i / 40 };
+            for (let t = 0; t < event.endMs; t += 250) {
+                horizonLifeStamps(event, t, {}, out);
+                for (const s of out) {
+                    checked++;
+                    assert.ok(sweeps.some(sweep => inside(s, sweep)), `${kind} seed ${i} stamp ${s.x},${s.y} ${s.w}x${s.h} lies outside every station sweep`);
+                }
+            }
+        }
+    }
+    assert.ok(checked > 0);
 });
 
 // A pixel canvas just large enough for the accent cut (alpha only matters).

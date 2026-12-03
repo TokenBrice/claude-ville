@@ -617,10 +617,15 @@ export const DISTRICT_PROPS = [
     { tileX: 12, tileY: 18, id: 'prop.plazaBrazier', layer: 'cache', district: 'command' },
     { tileX: 6.9, tileY: 27.3, id: 'prop.lakeShrine', layer: 'cache', district: 'elderwood' },
     { tileX: 32.3, tileY: 19.6, id: 'prop.netRack', layer: 'cache', district: 'harbor' },
-    { tileX: 33.2, tileY: 22.2, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'harbor' },
-    { tileX: 37.1, tileY: 22.0, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'harbor' },
+    // Beacon buoys stand clear of the hulls' water: the quay-side buoy sits
+    // south of the Quay Pier lead, the South/Quay berths and the release
+    // slipway; the channel buoy east of the `harbor.inner` lane edges and the
+    // Quay slot (36.2, 22.1); the lagoon channel buoy south-west of the
+    // `lagoon.channel-west` lane edges.
+    { tileX: 33.3, tileY: 23.4, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'harbor' },
+    { tileX: 37.6, tileY: 22.0, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'harbor' },
     { tileX: 14.0, tileY: 5.5, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'lagoon' },
-    { tileX: 20.0, tileY: 11.0, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'lagoon' },
+    { tileX: 19.7, tileY: 11.5, id: 'prop.harborBeaconBuoy', layer: 'cache', district: 'lagoon' },
     // Lagoon lilypad drifts: tight 2-3 pad clusters on calm interior water
     // instead of isolated singles.
     { tileX: 12.6, tileY: 8.2, id: 'veg.lilypad', layer: 'cache', district: 'lagoon' },
