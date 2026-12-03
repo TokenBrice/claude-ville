@@ -5,7 +5,7 @@
 // draws what this module places.
 import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
-import { DISTRICT_PROPS, OFFSHORE_SCENERY, WORLD_TREE } from '../../config/scenery.js';
+import { DISTRICT_PROPS, OFFSHORE_SCENERY, QUOTA_TERRACE_CENTER, WATCHTOWER_BEACON_BUOY_TILES, WORLD_TREE } from '../../config/scenery.js';
 import { projectNameFromPath } from '../shared/GitEventIdentity.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 
@@ -167,31 +167,111 @@ export const HARBOR_PIER_DECKS = Object.freeze([
     Object.freeze({ name: 'South', x0: 32.0, x1: 35.3, y0: 20.55, y1: 21.25 }),
 ]);
 
-// HN-2 — the offshore sea stacks are rocks in the east channel: open sea in
-// the water mask, but a hull never sails through them. Water obstacles in
-// the pier-deck pattern, each inflated a tile past the prop's centre, so
-// every route, berth search and taut shortcut keeps a full tile clear of
-// the drawn stack.
-const SEA_STACK_PROP_IDS = new Set(['prop.seaStack.a', 'prop.seaStack.c', 'prop.seaStack.b']);
-export const HARBOR_SEA_STACK_OBSTACLES = Object.freeze(
+// Phase 1.1 — the offshore obstacle field. Every solid thing standing in
+// open sea that the water mask reads as water: a hull never sails through it.
+// Tile rectangles in the HN-2 pattern (the prop's centre ± its half-extent in
+// tiles) for the rocks; world-space ovals for the wide, flat far shores. The
+// lane graph, berth searches and taut shortcuts all keep their clearance from
+// these exactly as they do from land.
+//   - the sea stacks (every `prop.seaStack.*` placement): ±1.0 t
+//   - the reef wreck: ±1.4 t
+//   - the beacon rock: ±1.2 t
+//   - all four far shores (`prop.farShore.*`, the west pair included): an
+//     oval round the drawn sprite (its width across, its height up from
+//     the anchor, a texel of margin)
+const OFFSHORE_RECT_HALF_TILES = Object.freeze({
+    'prop.seaStack.a': 1.0,
+    'prop.seaStack.b': 1.0,
+    'prop.seaStack.c': 1.0,
+    'prop.reefWreck': 1.4,
+    'prop.beaconRock': 1.2,
+});
+// The far shores' sprite sizes (manifest.yaml: width × height, anchored on
+// the bottom centre).
+const FAR_SHORE_SPRITE_PX = Object.freeze({
+    'prop.farShore.a': Object.freeze({ width: 248, height: 44 }),
+    'prop.farShore.b': Object.freeze({ width: 126, height: 31 }),
+});
+export const HARBOR_OFFSHORE_OBSTACLES = Object.freeze(
     OFFSHORE_SCENERY
-        .filter(prop => SEA_STACK_PROP_IDS.has(prop.id))
-        .map(prop => Object.freeze({
-            id: prop.id,
-            x0: prop.tileX - 1,
-            x1: prop.tileX + 1,
-            y0: prop.tileY - 1,
-            y1: prop.tileY + 1,
-        })),
+        .map((prop) => {
+            const key = prop.key || prop.id;
+            const half = OFFSHORE_RECT_HALF_TILES[prop.id];
+            if (half) {
+                return Object.freeze({
+                    id: prop.id,
+                    key,
+                    shape: 'rect',
+                    x0: prop.tileX - half,
+                    x1: prop.tileX + half,
+                    y0: prop.tileY - half,
+                    y1: prop.tileY + half,
+                });
+            }
+            const sprite = FAR_SHORE_SPRITE_PX[prop.id];
+            if (!sprite) return null;
+            const base = tileToWorld(prop.tileX, prop.tileY);
+            return Object.freeze({
+                id: prop.id,
+                key,
+                shape: 'oval',
+                centerX: base.x,
+                centerY: base.y - sprite.height / 2,
+                radiusX: sprite.width / 2 + 1,
+                radiusY: sprite.height / 2 + 1,
+            });
+        })
+        .filter(Boolean),
+);
+// The sea stacks alone (kept for callers of the HN-2 name).
+export const HARBOR_SEA_STACK_OBSTACLES = Object.freeze(
+    HARBOR_OFFSHORE_OBSTACLES.filter(obstacle => obstacle.id.startsWith('prop.seaStack.')),
 );
 
-// The solid offshore props a roadstead mooring must keep clear of: the beacon
-// rock east of the fairway and the Harbor/lagoon beacon buoys (the sea stacks
-// already sit in the water field's obstacles). Rects in the HN-2 pattern, a
-// tile past each prop's centre; the roadstead allocator checks every slot.
-const ROADSTEAD_PROP_OBSTACLE_IDS = new Set(['prop.beaconRock', 'prop.harborBeaconBuoy']);
+// The Runic Tide-Terrace's tide-island, standing in open sea north of the
+// lagoon (QUOTA_TERRACE_CENTER): its conservative world-space oval (centre
+// 36 px below the terrace centre, every opaque apron texel inside it). The
+// water field reads it as land, so no lane, shortcut or mooring reaches it.
+const TERRACE_CENTER_WORLD = tileToWorld(QUOTA_TERRACE_CENTER.tileX, QUOTA_TERRACE_CENTER.tileY);
+export const RUNIC_TIDE_TERRACE_OVAL = Object.freeze({
+    centerX: TERRACE_CENTER_WORLD.x,
+    centerY: TERRACE_CENTER_WORLD.y + 36,
+    radiusX: 162,
+    radiusY: 99,
+});
+
+// Every beacon buoy afloat in the hulls' water: the four `prop.harborBeaconBuoy`
+// placements (Phase 0.6 positions), the watchtower's pair and the lagoon
+// channel buoy HarborTraffic draws at the Commit Lagoon → Harbor seam. One
+// shared table, so the renderer draws the channel buoy where the field
+// keeps hulls off it.
+export const HARBOR_LAGOON_CHANNEL_BUOY_TILE = Object.freeze({ tileX: 26.0, tileY: 6.0 });
+export const HARBOR_BUOY_RADIUS_TILES = 0.55;
+export const HARBOR_BEACON_BUOY_TILES = Object.freeze([
+    ...DISTRICT_PROPS
+        .filter(prop => prop.id === 'prop.harborBeaconBuoy')
+        .map(prop => Object.freeze({ id: prop.id, tileX: prop.tileX, tileY: prop.tileY })),
+    ...WATCHTOWER_BEACON_BUOY_TILES.map(tile => Object.freeze({ id: 'watchtower.beaconBuoy', tileX: tile.tileX, tileY: tile.tileY })),
+    Object.freeze({ id: 'lagoon.channelBuoy', ...HARBOR_LAGOON_CHANNEL_BUOY_TILE }),
+]);
+// Circular water obstacles, a buoy's real size.
+export const HARBOR_BUOY_OBSTACLES = Object.freeze(HARBOR_BEACON_BUOY_TILES.map(buoy => Object.freeze({
+    id: buoy.id,
+    shape: 'circle',
+    tileX: buoy.tileX,
+    tileY: buoy.tileY,
+    radius: HARBOR_BUOY_RADIUS_TILES,
+})));
+
+// The solid offshore prop a roadstead mooring must keep clear of beyond the
+// water field's lane clearance: the tall beacon rock east of the fairway,
+// which the overflow rows reach. Rects a tile past each prop's centre;
+// the roadstead allocator checks every slot. (Phase 1.1 — the buoys left
+// this list: their oversized 4.4 × 4.4 t blocks gave way to the field's
+// 0.55 t circles, which the allocator checks separately.)
+const ROADSTEAD_PROP_OBSTACLE_IDS = new Set(['prop.beaconRock']);
 export const HARBOR_ROADSTEAD_PROP_OBSTACLES = Object.freeze(
-    [...OFFSHORE_SCENERY, ...DISTRICT_PROPS]
+    OFFSHORE_SCENERY
         .filter(prop => ROADSTEAD_PROP_OBSTACLE_IDS.has(prop.id))
         .map(prop => Object.freeze({
             id: prop.id,
@@ -1236,21 +1316,29 @@ export function harborWaterField() {
     return _waterField;
 }
 
+// Ground distance (tiles) from a tile to a world-space oval's rim, measured
+// along the oval's radius (negative inside it; Infinity far off).
+function ovalClearanceTiles(oval, tileX, tileY) {
+    const { centerX, centerY, radiusX, radiusY } = oval;
+    const world = tileToWorld(tileX, tileY);
+    const ux = (world.x - centerX) / radiusX;
+    const uy = (world.y - centerY) / radiusY;
+    const r = Math.hypot(ux, uy);
+    if (r > 6) return Infinity;
+    const angle = Math.atan2(uy, ux);
+    const rim = Math.hypot(Math.cos(angle) * radiusX, 2 * Math.sin(angle) * radiusY) / HARBOR_GROUND_PX_PER_TILE;
+    return (r - 1) * rim;
+}
+
 function buildHarborWaterField(land) {
     const reach = HARBOR_WATER_REACH;
     const isLand = (ix, iy) => ix >= 0 && iy >= 0 && ix < MAP_SIZE && iy < MAP_SIZE && land[iy * MAP_SIZE + ix] === 1;
-    const { centerX, centerY, radiusX, radiusY } = WORLD_TREE.islet;
-    // Ground distance (tiles) outside the islet oval, measured along its radius.
-    const isletClearance = (tileX, tileY) => {
-        const world = tileToWorld(tileX, tileY);
-        const ux = (world.x - centerX) / radiusX;
-        const uy = (world.y - centerY) / radiusY;
-        const r = Math.hypot(ux, uy);
-        if (r > 6) return Infinity;
-        const angle = Math.atan2(uy, ux);
-        const rim = Math.hypot(Math.cos(angle) * radiusX, 2 * Math.sin(angle) * radiusY) / HARBOR_GROUND_PX_PER_TILE;
-        return (r - 1) * rim;
-    };
+    // Ground distance (tiles) outside the world ash's islet oval and the
+    // Runic Tide-Terrace's, measured along each oval's radius.
+    const isletClearance = (tileX, tileY) => Math.min(
+        ovalClearanceTiles(WORLD_TREE.islet, tileX, tileY),
+        ovalClearanceTiles(RUNIC_TIDE_TERRACE_OVAL, tileX, tileY),
+    );
     // Ground tiles from (tileX, tileY) to the nearest land, capped at `reach`
     // (0 on land).
     const clearance = (tileX, tileY) => {
@@ -1272,10 +1360,17 @@ function buildHarborWaterField(land) {
             const d = Math.hypot(dx, dy);
             if (d < best) best = d;
         }
-        for (const stack of HARBOR_SEA_STACK_OBSTACLES) {
-            const dx = Math.max(stack.x0 - tileX, 0, tileX - stack.x1);
-            const dy = Math.max(stack.y0 - tileY, 0, tileY - stack.y1);
-            const d = Math.hypot(dx, dy);
+        for (const obstacle of HARBOR_OFFSHORE_OBSTACLES) {
+            const d = obstacle.shape === 'oval'
+                ? ovalClearanceTiles(obstacle, tileX, tileY)
+                : Math.hypot(
+                    Math.max(obstacle.x0 - tileX, 0, tileX - obstacle.x1),
+                    Math.max(obstacle.y0 - tileY, 0, tileY - obstacle.y1),
+                );
+            if (d < best) best = d;
+        }
+        for (const buoy of HARBOR_BUOY_OBSTACLES) {
+            const d = Math.hypot(tileX - buoy.tileX, tileY - buoy.tileY) - buoy.radius;
             if (d < best) best = d;
         }
         return Math.max(0, Math.min(best, isletClearance(tileX, tileY)));
@@ -1390,23 +1485,116 @@ export const HARBOR_LANE_NODES = Object.freeze([
     { id: 'coast.south-sea', tileX: 38.0, tileY: 29.5 },
     { id: 'coast.reed', tileX: 34.8, tileY: 30.8 },
     { id: 'coast.wall', tileX: 36.4, tileY: 35.0 },
-    // Horizon exits, off the map's north-east edge: a departing hull sinks
-    // below the horizon on its last leg here (HarborTraffic). HN-2 — the
-    // east exit lies beyond the sea stacks, reached round `sea.stack-east`,
-    // so the beacon channel no longer threads the rocks.
-    { id: 'horizon.north', tileX: 29.0, tileY: -7.0 },
-    { id: 'horizon.north-east', tileX: 35.0, tileY: -6.5 },
-    { id: 'horizon.east', tileX: 43.5, tileY: -5.0 },
+    // Phase 1.2 — the open-sea corridors (HARBOR_OPEN_SEA_CORRIDORS): every
+    // node past the roadsteads, each consecutive pair one graph leg under
+    // LANE_MAX_LEG, bending round the reef wreck and the beacon rock and
+    // standing far off the Runic Tide-Terrace. The last node of each is its
+    // exit, out in open sea past the map's edge.
+    { id: 'corridor.east-roadstead', tileX: 39.0, tileY: 14.5 },
+    { id: 'roadstead.east-far', tileX: 46.0, tileY: 15.0 },
+    { id: 'sea.east-far', tileX: 52.0, tileY: 9.0 },
+    { id: 'open-sea.east', tileX: 58.0, tileY: 3.0 },
+    { id: 'roadstead.north-east', tileX: 40.0, tileY: 9.0 },
+    { id: 'sea.north-east-far', tileX: 47.25, tileY: -4.0 },
+    { id: 'open-sea.ne', tileX: 50.0, tileY: -10.0 },
+    { id: 'sea.south-far', tileX: 48.0, tileY: 24.5 },
+    { id: 'sea.south-east-far', tileX: 51.0, tileY: 20.25 },
+    { id: 'open-sea.se', tileX: 56.0, tileY: 16.0 },
+    { id: 'sea.north-clear', tileX: 33.5, tileY: -5.5 },
+    { id: 'sea.north-far', tileX: 38.75, tileY: -8.75 },
+    { id: 'open-sea.lagoon-ne', tileX: 44.0, tileY: -12.0 },
 ]);
 
-export const HARBOR_SEA_EXITS = Object.freeze(['horizon.north-east', 'horizon.north', 'horizon.east']);
-// Closer inbound entry points along the visible eastern fairway edge, so
-// arriving fetch, pull and PR cutters enter view promptly instead of spending
-// half their voyage off-screen past the north-east horizon.
+// Phase 1.2 — the open-sea sail-away corridors. A departure is bound to one
+// (its `departExitId`) and sails through every waypoint after its gate, in
+// order: the composer keeps them across string-pulling, so no shortcut ever
+// cuts back toward the Terrace, the sea stacks, the reef wreck or the beacon
+// rock. `gate` is the lane node the corridor opens from (a hull already past
+// it joins at the next waypoint).
+//   - east (primary pier and release-sloop lane): out of the harbor mouth,
+//     round the reef wreck's south, then north-east to world (1760, 976).
+//   - ne: north of the reef wreck, east of the sea stacks, to (1920, 640).
+//   - se: the south coast lane, south of the beacon rock, to (1280, 1152).
+//   - lagoon-ne: out of the lagoon, west of the sea stacks and well clear of
+//     the Terrace, to (1792, 512).
+export const HARBOR_OPEN_SEA_CORRIDORS = Object.freeze({
+    'open-sea.east': Object.freeze({
+        id: 'open-sea.east',
+        name: 'East Open Sea',
+        gate: 'harbor.mouth',
+        waypoints: Object.freeze(['harbor.mouth', 'corridor.east-roadstead', 'roadstead.east-far', 'sea.east-far', 'open-sea.east']),
+    }),
+    'open-sea.ne': Object.freeze({
+        id: 'open-sea.ne',
+        name: 'North-East Open Sea',
+        gate: 'roadstead.east',
+        waypoints: Object.freeze(['roadstead.east', 'roadstead.north-east', 'sea.stack-east', 'sea.north-east-far', 'open-sea.ne']),
+    }),
+    'open-sea.se': Object.freeze({
+        id: 'open-sea.se',
+        name: 'South-East Open Sea',
+        gate: 'coast.south',
+        waypoints: Object.freeze(['coast.south', 'sea.south-far', 'sea.south-east-far', 'open-sea.se']),
+    }),
+    'open-sea.lagoon-ne': Object.freeze({
+        id: 'open-sea.lagoon-ne',
+        name: 'Lagoon North-East Open Sea',
+        gate: 'lagoon.east',
+        waypoints: Object.freeze(['lagoon.east', 'sea.north', 'sea.north-clear', 'sea.north-far', 'open-sea.lagoon-ne']),
+    }),
+});
+
+// The corridor ids, which are also their exit nodes' ids.
+export const HARBOR_SEA_EXITS = Object.freeze(Object.keys(HARBOR_OPEN_SEA_CORRIDORS));
+
+// Which corridors a departure may take, by where it moors (first = the
+// primary lane): the pier berths and the harbor anchorages, the south coast,
+// the northern coastal slots and the lagoon. A departure's route family
+// (`departRouteIndex`) picks one, once, in the reducer.
+export const HARBOR_CORRIDOR_FAMILIES = Object.freeze({
+    pier: Object.freeze(['open-sea.east', 'open-sea.ne', 'open-sea.se']),
+    south: Object.freeze(['open-sea.se', 'open-sea.east', 'open-sea.ne']),
+    north: Object.freeze(['open-sea.ne', 'open-sea.east']),
+    lagoon: Object.freeze(['open-sea.lagoon-ne', 'open-sea.ne']),
+});
+const NORTH_COAST_ANCHORAGES = new Set(['Pharos Reach', 'North Shoal', 'Far North Sea', 'Pharos Bank']);
+const SOUTH_COAST_ANCHORAGES = new Set(['Southern Strand', 'Reed Point', 'Wall Tower Bank', 'Strand Shallows', 'Outer Fairway']);
+
+// The corridor family of a mooring: by its anchorage's name when known,
+// else by its zone and where it lies.
+export function harborCorridorFamily({ anchorageName = '', zone = '', tile = null } = {}) {
+    if (NORTH_COAST_ANCHORAGES.has(anchorageName)) return 'north';
+    if (SOUTH_COAST_ANCHORAGES.has(anchorageName)) return 'south';
+    if (isCommitLagoonZone(zone) || /^Commit Lagoon/.test(anchorageName)) return 'lagoon';
+    if (/Pier Berth$/.test(anchorageName)) return 'pier';
+    const tileX = Number(tile?.tileX);
+    const tileY = Number(tile?.tileY);
+    if (Number.isFinite(tileX) && Number.isFinite(tileY)) {
+        if (tileX < 27) return 'lagoon';
+        if (tileY >= 23.5) return 'south';
+        if (tileY < 14 && tileX < 37) return 'north';
+    }
+    return 'pier';
+}
+
+// The Middle Pier's lead-out, just past its head on the channel line: a hull
+// still inside the Middle Pier channel sails out through it before any
+// corridor turn, so no taut leg clips the South pier's head. A hull already
+// outside never sails back toward it.
+export const HARBOR_MIDDLE_PIER_LEAD_OUT = Object.freeze({ tileX: 37.2, tileY: 19.85 });
+function insideMiddlePierChannel(tile) {
+    return tile.tileX > 32.0 && tile.tileX < HARBOR_MIDDLE_PIER_LEAD_OUT.tileX - 0.3
+        && tile.tileY > 19.15 && tile.tileY < 20.55;
+}
+
+// Arrival entries, out in open sea past the 1920×1080 (z1) frame's eastern
+// edge (world x 1440–1600), clear of the reef wreck, the beacon rock and the
+// far-sea stations: an arriving fetch, pull or PR cutter reveals out there
+// and sails in through the north-east corridor water.
 export const HARBOR_INBOUND_ENTRIES = Object.freeze([
-    Object.freeze({ tileX: 39.5, tileY: 6.5 }),
-    Object.freeze({ tileX: 40.5, tileY: 8.5 }),
-    Object.freeze({ tileX: 41.5, tileY: 13.5 }),
+    Object.freeze({ tileX: 46.0, tileY: 1.0 }),
+    Object.freeze({ tileX: 48.0, tileY: 0.0 }),
+    Object.freeze({ tileX: 50.0, tileY: 0.0 }),
 ]);
 const LANE_MAX_LEG = 11;
 
@@ -1439,7 +1627,9 @@ function laneEndOpen(field, tile) {
 }
 
 // Dijkstra over the lane graph with the two ends linked in as free points.
-function lanePath(field, from, to) {
+// `strict`: null when no lane links the two (no nearest-node joins, no
+// unchecked chord), so a corridor composer can recover on its own terms.
+function lanePath(field, from, to, strict = false) {
     const { nodes, edges } = field.lanes;
     const fromOpen = laneEndOpen(field, from);
     const toOpen = laneEndOpen(field, to);
@@ -1461,8 +1651,8 @@ function lanePath(field, from, to) {
             if (length <= LANE_MAX_LEG && field.legOpen(point, nodes[i], open, nodes[i].open)) out.push({ to: i, length });
         }
         // A point no lane reaches (it should not happen on clamped water)
-        // still joins the graph at its nearest node.
-        if (!out.length && nearest >= 0) out.push({ to: nearest, length: nearestLength });
+        // still joins the graph at its nearest node (never when strict).
+        if (!out.length && nearest >= 0 && !strict) out.push({ to: nearest, length: nearestLength });
         return out;
     };
     const startLinks = links(from, fromOpen);
@@ -1488,25 +1678,40 @@ function lanePath(field, from, to) {
             prev[GOAL] = u;
         }
     }
-    if (prev[GOAL] < 0) return [from, to];
+    if (prev[GOAL] < 0) return strict ? null : [from, to];
     const path = [];
     for (let v = prev[GOAL]; v !== START && v >= 0; v = prev[v]) path.push(nodes[v]);
     path.reverse();
     return [from, ...path.map(node => ({ tileX: node.tileX, tileY: node.tileY, open: node.open })), to];
 }
 
+// The longest leg string-pulling may lay (ground tiles): a taut shortcut
+// across open sea stays a lane-sized step, never a cross-map chord.
+export const HARBOR_TAUT_MAX_LEG = 16;
+
 // Greedy string-pulling: from each point, jump to the farthest later point
-// whose leg keeps HARBOR_LANE_COMFORT clearance (or each end's own).
+// whose leg keeps HARBOR_LANE_COMFORT clearance (or each end's own) and
+// stays within HARBOR_TAUT_MAX_LEG. A `mandatory` point (a corridor
+// waypoint) is never skipped: no jump reaches past the next one.
 function pullTaut(field, points) {
     if (points.length <= 2) return points;
     const openOf = (index) => (index === 0 || index === points.length - 1
         ? laneEndOpen(field, points[index])
         : Math.min(HARBOR_LANE_COMFORT, points[index].open ?? HARBOR_LANE_CLEARANCE));
+    const legLength = (a, b) => Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY);
     const out = [points[0]];
     let i = 0;
     while (i < points.length - 1) {
-        let j = points.length - 1;
-        while (j > i + 1 && !field.legOpen(points[i], points[j], openOf(i), openOf(j), HARBOR_LANE_COMFORT)) j--;
+        let limit = points.length - 1;
+        for (let k = i + 1; k < points.length - 1; k++) {
+            if (points[k].mandatory) {
+                limit = k;
+                break;
+            }
+        }
+        let j = limit;
+        while (j > i + 1 && (legLength(points[i], points[j]) > HARBOR_TAUT_MAX_LEG
+            || !field.legOpen(points[i], points[j], openOf(i), openOf(j), HARBOR_LANE_COMFORT))) j--;
         out.push(points[j]);
         i = j;
     }
@@ -1565,6 +1770,9 @@ function smoothPath(field, points) {
 export function composeWaterPath(fromTile, toTile) {
     const from = { tileX: Number(fromTile.tileX), tileY: Number(fromTile.tileY) };
     const to = { tileX: Number(toTile.tileX), tileY: Number(toTile.tileY) };
+    // A path to an open-sea exit always sails its corridor.
+    const exitId = corridorExitAt(to);
+    if (exitId) return composeCorridorPath(from, exitId);
     const key = `${_waterFieldVersion}|${from.tileX.toFixed(2)},${from.tileY.toFixed(2)}|${to.tileX.toFixed(2)},${to.tileY.toFixed(2)}`;
     const hit = _pathCache.get(key);
     if (hit) {
@@ -1590,39 +1798,139 @@ export function harborInboundEntry(index = 0) {
     return { tileX: entry.tileX, tileY: entry.tileY };
 }
 
-// An arrival: from the visible fairway entry through the lane graph to the
-// ship's mooring (departures still use composeWaterRouteTiles to the horizon).
-export function composeInboundRouteTiles(dockTile, ship, routeData = null) {
-    const bands = routeBandsFromData(routeData, ship);
-    const routeIndex = Number.isFinite(Number(ship?.departRouteIndex))
+// The corridor whose exit node lies at `tile`, or null.
+function corridorExitAt(tile) {
+    for (const id of HARBOR_SEA_EXITS) {
+        const node = HARBOR_LANE_NODES.find(item => item.id === id);
+        if (Math.abs(node.tileX - tile.tileX) < 1e-9 && Math.abs(node.tileY - tile.tileY) < 1e-9) return id;
+    }
+    return null;
+}
+
+// The tiles of a corridor's waypoints (gate first, exit last).
+export function harborCorridorWaypointTiles(corridorId) {
+    const corridor = HARBOR_OPEN_SEA_CORRIDORS[corridorId];
+    if (!corridor) return [];
+    return corridor.waypoints.map((id) => {
+        const node = HARBOR_LANE_NODES.find(item => item.id === id);
+        return { id, tileX: node.tileX, tileY: node.tileY };
+    });
+}
+
+function routeIndexOf(ship) {
+    return Number.isFinite(Number(ship?.departRouteIndex))
         ? Number(ship.departRouteIndex)
         : Number(ship?.laneIndex || 0);
+}
+
+function finiteTileOf(tile) {
+    const tileX = Number(tile?.tileX);
+    const tileY = Number(tile?.tileY);
+    return Number.isFinite(tileX) && Number.isFinite(tileY) ? { tileX, tileY } : null;
+}
+
+// The open-sea corridor a departure sails: the one the reducer bound
+// (`departExitId`), else its mooring's family (HARBOR_CORRIDOR_FAMILIES)
+// picked by its route family index.
+export function departureCorridorId(ship = {}, startTile = null) {
+    if (HARBOR_OPEN_SEA_CORRIDORS[ship?.departExitId]) return ship.departExitId;
+    // The release sloop always stands out along the primary east lane.
+    if (ship?.releaseSail || String(ship?.id || '').startsWith('release-sail:')) return HARBOR_CORRIDOR_FAMILIES.pier[0];
+    const tile = finiteTileOf(startTile) || finiteTileOf(ship?.sortieFrom) || finiteTileOf(ship?.departFromTile);
+    const family = harborCorridorFamily({
+        anchorageName: ship?.anchorageName || '',
+        zone: ship?.departWaterZone || ship?.waitingZone || '',
+        tile,
+    });
+    const list = HARBOR_CORRIDOR_FAMILIES[family] || HARBOR_CORRIDOR_FAMILIES.pier;
+    return list[Math.abs(Math.floor(routeIndexOf(ship) || 0)) % list.length];
+}
+
+// The mandatory waypoints a hull at `from` sails through on `corridor`:
+// the Middle Pier lead-out while it is still inside that channel, then every
+// corridor waypoint from the gate on. A leading waypoint the hull is already
+// past (the next one lies nearer the hull than to it, or nearer the hull
+// than it does) is dropped, so no hull sails back toward the harbor to
+// rejoin its corridor.
+function corridorMandatoryPoints(field, from, corridor) {
+    const nodeOf = (id) => {
+        const index = field.lanes.byId.get(id);
+        const node = index === undefined ? HARBOR_LANE_NODES.find(item => item.id === id) : field.lanes.nodes[index];
+        return { tileX: node.tileX, tileY: node.tileY, open: node.open ?? HARBOR_LANE_CLEARANCE, mandatory: true, id };
+    };
+    const points = corridor.waypoints.map(nodeOf);
+    const distance = (a, b) => Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY);
+    while (points.length > 1 && (
+        distance(from, points[1]) < distance(points[0], points[1])
+        || distance(from, points[0]) > distance(from, points[1])
+    )) points.shift();
+    if (insideMiddlePierChannel(from)) {
+        points.unshift({ ...HARBOR_MIDDLE_PIER_LEAD_OUT, open: laneEndOpen(field, HARBOR_MIDDLE_PIER_LEAD_OUT), mandatory: true, id: 'harbor.middle-pier-lead-out' });
+    }
+    return points;
+}
+
+// The water path from a tile out along an open-sea corridor to its exit:
+// the lane graph to the first mandatory waypoint (strict: no unchecked
+// chord), then every corridor waypoint in order, pulled taut between them
+// (never past one) and smoothed. Cached per field version; callers must
+// not mutate.
+export function composeCorridorPath(fromTile, corridorId) {
+    const corridor = HARBOR_OPEN_SEA_CORRIDORS[corridorId] || HARBOR_OPEN_SEA_CORRIDORS[HARBOR_SEA_EXITS[0]];
+    const from = { tileX: Number(fromTile.tileX), tileY: Number(fromTile.tileY) };
+    const key = `${_waterFieldVersion}|${corridor.id}|${from.tileX.toFixed(2)},${from.tileY.toFixed(2)}`;
+    const hit = _pathCache.get(key);
+    if (hit) {
+        _pathCache.delete(key);
+        _pathCache.set(key, hit);
+        return hit;
+    }
+    const field = harborWaterField();
+    const mandatory = corridorMandatoryPoints(field, from, corridor);
+    let head = lanePath(field, from, mandatory[0], true);
+    if (!head) {
+        // A start no lane reaches (a mooring tighter than a lane) first
+        // steps out to the nearest lane-clear water.
+        const clear = field.nearestClear(from, HARBOR_LANE_CLEARANCE);
+        const tail = clear ? lanePath(field, clear, mandatory[0], true) : null;
+        head = tail ? [from, ...tail] : lanePath(field, from, mandatory[0]);
+    }
+    const points = head.slice(0, -1).map((point, i) => (i ? { ...point, mandatory: false } : point));
+    for (let i = 0; i < mandatory.length; i++) {
+        points.push(mandatory[i]);
+        const next = mandatory[i + 1];
+        if (!next || field.legOpen(mandatory[i], next, mandatory[i].open, next.open)) continue;
+        // Two waypoints no single lane joins (the lead-out and a gate):
+        // the lane graph between them.
+        const between = lanePath(field, mandatory[i], next, true) || [];
+        for (const point of between.slice(1, -1)) points.push({ ...point, mandatory: false });
+    }
+    const path = Object.freeze(smoothPath(field, pullTaut(field, points)));
+    _pathCache.set(key, path);
+    while (_pathCache.size > PATH_CACHE_LIMIT) _pathCache.delete(_pathCache.keys().next().value);
+    return path;
+}
+
+// An arrival: from the open-sea entry through the lane graph to the ship's
+// mooring (departures use composeWaterRouteTiles out along a corridor).
+export function composeInboundRouteTiles(dockTile, ship, routeData = null) {
+    const bands = routeBandsFromData(routeData, ship);
+    const routeIndex = routeIndexOf(ship);
     const band = bands[Math.abs(routeIndex) % bands.length] || bands[0];
     return composeWaterPath(harborInboundEntry(band.exitIndex ?? routeIndex), dockTile);
 }
 
-// A departure: from the ship's mooring through the lane graph to its route
-// family's horizon exit.
+// A departure: from the ship's mooring out along its open-sea corridor
+// (departureCorridorId) to that corridor's exit.
 export function composeWaterRouteTiles(startTile, ship, routeData = null) {
-    const bands = routeBandsFromData(routeData, ship);
-    const routeIndex = Number.isFinite(Number(ship?.departRouteIndex))
-        ? Number(ship.departRouteIndex)
-        : Number(ship?.laneIndex || 0);
-    const band = bands[Math.abs(routeIndex) % bands.length] || bands[0];
-    return composeWaterPath(startTile, harborSeaExit(band.exitIndex ?? routeIndex));
+    return composeCorridorPath(startTile, departureCorridorId(ship, startTile));
 }
 
-// The sea exit (a HARBOR_SEA_EXITS id) a departure is bound to: the one
+// The corridor (a HARBOR_SEA_EXITS id) a departure is bound to: the one
 // composeWaterRouteTiles steers it to. The reducer records it on the ship
 // once per sortie so the renderer never re-binds a hull under way.
 export function departureExitId(ship, routeData = null) {
-    const bands = routeBandsFromData(routeData, ship);
-    const routeIndex = Number.isFinite(Number(ship?.departRouteIndex))
-        ? Number(ship.departRouteIndex)
-        : Number(ship?.laneIndex || 0);
-    const band = bands[Math.abs(routeIndex) % bands.length] || bands[0];
-    const index = Math.abs(Math.floor(Number(band.exitIndex ?? routeIndex) || 0)) % HARBOR_SEA_EXITS.length;
-    return HARBOR_SEA_EXITS[index];
+    return departureCorridorId(ship);
 }
 
 // Where a route leaves the map (an inset of `margin` tiles inside its edge),

@@ -142,14 +142,20 @@ test('VB-2: a docked pull hull expires on the fetch clock, with or without its r
     const pull = { id: 'pull-1', type: 'pull', remote: 'origin', branch: 'main', targetRef: 'main', success: true, exitCode: 0, timestamp: T };
     let state = reduce([pull], T + S);
     assert.equal(state.ships.get('inbound:pull-1').status, 'arriving');
-    state = reduceHarborTrafficState(state, [], { now: T + 40 * S });
+    // Phase 1.6 — it moors at its planned `arrivedAt` (its route at the
+    // steady cutter cruise), and its dwell counts from there.
+    const mooredAt = state.ships.get('inbound:pull-1').arrivedAt;
+    state = reduceHarborTrafficState(state, [], { now: mooredAt + S });
     assert.equal(state.ships.get('inbound:pull-1').status, 'docked');
     assert.equal(harborStateHasTimedLifecycle(state), true, 'a docked pull hull keeps the reducer on its clock');
-    // Arrival started at T + 1 s: anchored or docked, an inbound hull lies
-    // INBOUND_DURATION_MS after arriving, as a fetch does.
-    state = reduceHarborTrafficState(state, [norm(pull)], { now: T + S + 2 * INBOUND_DURATION_MS - S, complete: true });
+    // Anchored or docked, an inbound hull lies INBOUND_DURATION_MS after
+    // mooring, as a fetch does, then weighs anchor and sails out.
+    state = reduceHarborTrafficState(state, [norm(pull)], { now: mooredAt + INBOUND_DURATION_MS - S, complete: true });
     assert.equal(state.ships.get('inbound:pull-1')?.status, 'docked');
-    state = reduceHarborTrafficState(state, [norm(pull)], { now: T + S + 2 * INBOUND_DURATION_MS + S, complete: true });
+    state = reduceHarborTrafficState(state, [norm(pull)], { now: mooredAt + INBOUND_DURATION_MS + S, complete: true });
+    const exiting = state.ships.get('inbound:pull-1');
+    assert.equal(exiting?.status, 'exiting', 'weighs anchor while still on the wire');
+    state = reduceHarborTrafficState(state, [norm(pull)], { now: exiting.exitStartedAt + exiting.exitDuration, complete: true });
     assert.equal(state.ships.has('inbound:pull-1'), false, 'expired while still on the wire');
     state = reduceHarborTrafficState(state, [norm(pull)], { now: T + 24 * 3600 * S, complete: true });
     assert.equal(state.ships.has('inbound:pull-1'), false, 'a replayed report never re-docks it');
@@ -176,14 +182,16 @@ test('VB-2: a push on the pulled branch never sails an inbound hull', () => {
     const pull = { id: 'pull-x', type: 'pull', remote: 'origin', branch: 'main', targetRef: 'main', success: true, exitCode: 0, timestamp: T };
     const commit = { id: 'c-1', type: 'commit', sha: 'e'.repeat(40), branch: 'main', label: 'local work to publish', timestamp: T + 2 * S, success: true };
     let state = reduce([pull, commit], T + 3 * S);
-    state = reduceHarborTrafficState(state, [], { now: T + 40 * S });
+    // Phase 1.6 — moored at its planned `arrivedAt`.
+    const docked = state.ships.get('inbound:pull-x').arrivedAt + S;
+    state = reduceHarborTrafficState(state, [], { now: docked });
     assert.equal(state.ships.get('inbound:pull-x').status, 'docked');
     // A branch push (no landed shas) and a sha push both leave the pull hull.
     for (const push of [
-        { id: 'p-branch', type: 'push', branch: 'main', timestamp: T + 41 * S, success: true, exitCode: 0, refs: [{ src: 'main', dst: 'main', status: 'ok' }] },
-        { id: 'p-sha', type: 'push', branch: 'main', timestamp: T + 41 * S, success: true, exitCode: 0, landedShas: ['e'.repeat(40)] },
+        { id: 'p-branch', type: 'push', branch: 'main', timestamp: docked + S, success: true, exitCode: 0, refs: [{ src: 'main', dst: 'main', status: 'ok' }] },
+        { id: 'p-sha', type: 'push', branch: 'main', timestamp: docked + S, success: true, exitCode: 0, landedShas: ['e'.repeat(40)] },
     ]) {
-        const after = reduce([pull, commit, push], T + 42 * S, state);
+        const after = reduce([pull, commit, push], docked + 2 * S, state);
         assert.equal(after.ships.get('c-1').status, 'departing', `${push.id} sails the commit`);
         assert.equal(after.ships.get('inbound:pull-x').status, 'docked', `${push.id} leaves the pull hull`);
         assert.equal(after.batches.get(`push-batch:${push.id}`).shipIds.includes('inbound:pull-x'), false);

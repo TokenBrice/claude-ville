@@ -220,7 +220,11 @@ test('0.1: departureTimeline adds CAST_OFF_MS only from rest and retires at the 
 test('0.1: the duration clamp applies to the inner cruise only', () => {
     // A long open-sea leg past an inner run is never compressed into the window.
     const voyage = planDepartureVoyage({ routeLength: 64, offshoreTransitionDistance: 10, speed: 0.7, offshoreSpeedScale: 1 });
-    assert.ok(voyage.innerDurationMs >= HARBOR_SAIL_MIN_MS && voyage.innerDurationMs <= HARBOR_SAIL_MAX_MS);
+    // Phase 1.2 — with an open-sea leg following, only the ceiling holds on
+    // the inner run (the 20 s floor would slow the whole voyage of a hull
+    // moored a few tiles inside the map edge); the inner cruise is the speed.
+    assert.ok(voyage.innerDurationMs > 0 && voyage.innerDurationMs <= HARBOR_SAIL_MAX_MS);
+    assert.ok(Math.abs(harborSailCruiseSpeed(10, voyage.innerDurationMs) - 0.7) < 0.01);
     const innerCruise = harborSailCruiseSpeed(10, voyage.innerDurationMs);
     assert.equal(voyage.offshoreDurationMs, Math.round(54 / innerCruise * 1000));
     assert.ok(voyage.sailMs > HARBOR_SAIL_MAX_MS, 'the full voyage outlasts the inner clamp');
@@ -265,9 +269,12 @@ test('0.1: reducer and renderer share one clock; the batch ends with its last hu
         const timeline = departureTimeline(ship);
         // Route identity and the plan persist on the ship.
         assert.ok(ship.sortieFrom && Number.isFinite(ship.sortieFrom.tileX));
-        assert.match(ship.departExitId, /^horizon\./);
+        // Phase 1.2 — bound to an open-sea corridor; the inner cruise ends
+        // where the route leaves the map (a hull moored past the map's edge
+        // has no crossing: its whole run is the inner cruise).
+        assert.match(ship.departExitId, /^open-sea\./);
         assert.ok(ship.departRouteLength > 0);
-        assert.equal(ship.offshoreTransitionDistance, ship.departRouteLength);
+        assert.ok(ship.offshoreTransitionDistance > 0 && ship.offshoreTransitionDistance <= ship.departRouteLength);
         assert.equal(ship.innerDurationMs + ship.offshoreDurationMs, ship.departMsOverride);
         assert.equal(ship.visualEndAt, timeline.visualEndAt);
         assert.equal(ship.retireAt, timeline.visualEndAt);

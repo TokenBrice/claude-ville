@@ -7,11 +7,12 @@ import {
     HARBOR_SAIL_MIN_MS,
     composeWaterRouteTiles,
     harborCruiseSpeed,
+    harborSailCruiseSpeed,
     harborSailDistance,
     harborSailDurationMs,
     routeLengthTiles,
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
-import { FORCE_DEPARTURE_MS, reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { FORCE_SPEED_SCALE, OFFSHORE_SPEED_SCALE, isForcePush, reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 
 // Phase 3.4 — arc-length sailing: duration from route length and cruise
 // speed, rest → cruise acceleration, and line-astern convoys (P-D6, P-D7).
@@ -62,16 +63,51 @@ test('a convoy casts off nearest-open-water first, one ship at a time, at one sp
     for (let i = 1; i < plans.length; i++) {
         assert.ok(plans[i].start > plans[i - 1].start, 'each ship casts off after the one before');
         assert.ok(plans[i].length >= plans[i - 1].length - 1e-6, 'the ship nearest open water leads');
-        // One convoy speed: duration ∝ route length.
-        const speedA = plans[i - 1].length / (plans[i - 1].ship.departMsOverride / 1000 - HARBOR_SAIL_ACCEL_MS / 2000);
-        const speedB = plans[i].length / (plans[i].ship.departMsOverride / 1000 - HARBOR_SAIL_ACCEL_MS / 2000);
+        // One convoy speed: every hull sails its inner run (to the map
+        // edge) at the same cruise; the open-sea leg runs at the boost.
+        const speedA = harborSailCruiseSpeed(plans[i - 1].ship.offshoreTransitionDistance, plans[i - 1].ship.innerDurationMs);
+        const speedB = harborSailCruiseSpeed(plans[i].ship.offshoreTransitionDistance, plans[i].ship.innerDurationMs);
         assert.ok(Math.abs(speedA - speedB) < 0.02, `convoy speeds ${speedA.toFixed(3)} / ${speedB.toFixed(3)}`);
     }
 });
 
-test('a force-push keeps its short fixed run', () => {
-    const state = fleetPush(2, { force: true, flags: ['--force'], command: 'git push --force' });
-    const forced = [...state.ships.values()].filter(ship => ship.status === 'departing' && ship.pushForce === true);
-    assert.ok(forced.length > 0);
-    for (const ship of forced) assert.equal(ship.departMsOverride, FORCE_DEPARTURE_MS);
-});
+for (const [label, push] of [
+    ['--force', { force: true, flags: ['--force'], command: 'git push --force' }],
+    ['--force-with-lease', { force: 'lease', flags: ['--force-with-lease'], command: 'git push --force-with-lease' }],
+    ['--force-if-includes', { force: 'includes', flags: ['--force-with-lease', '--force-if-includes'], command: 'git push --force-with-lease --force-if-includes' }],
+]) {
+    test(`a ${label} push keeps its convoy at 1.35x, replacing the open-sea boost`, () => {
+        assert.equal(isForcePush(push.force), true);
+        const normal = [...fleetPush(3).ships.values()].filter(ship => ship.status === 'departing');
+        const state = fleetPush(3, push);
+        const forced = [...state.ships.values()].filter(ship => ship.status === 'departing');
+        assert.equal(forced.length, 3, 'the force push keeps every hull in the convoy');
+        const byId = new Map(normal.map(ship => [ship.id, ship]));
+        for (const ship of forced) {
+            // The batch keeps the original wire value.
+            assert.equal(ship.pushForce, push.force);
+            // Full corridor, never a short fixed run.
+            assert.match(ship.departExitId, /^open-sea\./);
+            assert.equal(ship.departExitId, byId.get(ship.id).departExitId);
+            const base = byId.get(ship.id);
+            const forcedInner = harborSailCruiseSpeed(ship.offshoreTransitionDistance, ship.innerDurationMs);
+            const baseInner = harborSailCruiseSpeed(base.offshoreTransitionDistance, base.innerDurationMs);
+            assert.ok(forcedInner > baseInner * 1.2, `force cruise ${forcedInner.toFixed(3)} vs ${baseInner.toFixed(3)}`);
+            const offshore = ship.departRouteLength - ship.offshoreTransitionDistance;
+            if (offshore > 0) {
+                // 1.35x replaces the 1.25x offshore boost: the open-sea leg
+                // sails at the forced inner cruise, never compounded.
+                const offshoreSpeed = offshore / (ship.offshoreDurationMs / 1000);
+                assert.ok(Math.abs(offshoreSpeed - forcedInner) < 0.01, `offshore ${offshoreSpeed.toFixed(3)} vs inner ${forcedInner.toFixed(3)}`);
+                const baseOffshore = (base.departRouteLength - base.offshoreTransitionDistance) / (base.offshoreDurationMs / 1000);
+                assert.ok(Math.abs(baseOffshore - baseInner * OFFSHORE_SPEED_SCALE) < 0.01);
+            }
+        }
+        // Convoy spacing follows the boosted speed: the gaps shrink by 1.35x.
+        const gaps = ships => ships.map(ship => ship.departStartedAt).sort((a, b) => a - b).slice(1).map((t, i, all) => t - (i ? all[i - 1] : Math.min(...ships.map(s => s.departStartedAt))));
+        const forcedGap = gaps(forced)[0];
+        const normalGap = gaps(normal)[0];
+        assert.ok(forcedGap > 0);
+        assert.ok(Math.abs(normalGap / forcedGap - FORCE_SPEED_SCALE) < 0.05, `gap ratio ${(normalGap / forcedGap).toFixed(3)}`);
+    });
+}

@@ -29,6 +29,10 @@ export const AMBIENT_FRAME_PACING_INTERVAL_MS = 1000 / AMBIENT_FRAME_PACING_FPS;
 // first drag frame are never paced.
 export const AMBIENT_INPUT_HOLD_MS = 1000;
 
+// FP-1b — a hull on screen moving faster than this (screen px per 60 Hz
+// frame, the stroll rung) holds the World at 60 fps, like a fast walker.
+export const FAST_VESSEL_PX_PER_FRAME = 0.5625;
+
 export function createFramePacing() {
     return { lastRenderMs: null, lastTickMs: null, carryMs: 0, intervalMs: null, ambient: false };
 }
@@ -36,13 +40,15 @@ export function createFramePacing() {
 /**
  * FP-1b: whether a frame may wait for the ambient (30 fps) cadence. All of
  * these must hold: no body on screen walks above the stroll rung
- * (`fastWalker`), the camera holds (`cameraMoving`: a drag, glide, follow or
+ * (`fastWalker`), no hull on screen sails faster than FAST_VESSEL_PX_PER_FRAME
+ * (`fastVessel`), the camera holds (`cameraMoving`: a drag, glide, follow or
  * zoom ease; the idle breath is allowed), no comet or lightning strike is in
  * flight, no C4 moment is playing, and the last pointer input is at least
  * AMBIENT_INPUT_HOLD_MS old (`msSinceInput`; NaN or Infinity = none).
  */
 export function ambientFrame({
     fastWalker = false,
+    fastVessel = false,
     cameraMoving = false,
     cometInFlight = false,
     strikeActive = false,
@@ -51,6 +57,7 @@ export function ambientFrame({
 } = {}) {
     return AMBIENT_FRAME_PACING
         && !fastWalker
+        && !fastVessel
         && !cameraMoving
         && !cometInFlight
         && !strikeActive

@@ -82,7 +82,8 @@ test('a pushed convoy sails in line astern and leaves over the horizon', () => {
         const last = track[track.length - 1];
         assert.ok(Math.max(...track.map(s => s.horizon)) > 0.9, `${id} never went over the horizon`);
         assert.ok(last.t < 140_000, `${id} is still drawn`);
-        assert.ok(last.tileY < 2, `${id} faded at (${last.tileX.toFixed(1)}, ${last.tileY.toFixed(1)}), not out to sea`);
+        // Phase 1.2 — out along an open-sea corridor, past the map's edge.
+        assert.ok(last.tileY < 0 || last.tileX > 39, `${id} faded at (${last.tileX.toFixed(1)}, ${last.tileY.toFixed(1)}), not out to sea`);
         // Phase 0.3 — level-keel 4-step Bayer dissolve, never a sink.
         assert.ok(track.some(s => s.revealStep > 0 && s.revealStep < 4 && s.alpha === 1), `${id} vanished without dissolving over the horizon`);
         assert.ok(track.every(s => s.poseHasSink === false), `${id}'s live pose still carries a sink`);
@@ -126,8 +127,11 @@ test('a pull sails in from the horizon to its fleet\'s slot', () => {
     assert.ok(inbound, 'no inbound ship');
     const [, track] = inbound;
     assert.ok(track[0].tileY < 2 || track[0].revealStep < 4, 'arrives from the open sea');
+    // It docks; Phase 1.6 — once its dwell has run it weighs anchor
+    // (`exiting`) instead of vanishing at its berth.
+    assert.ok(track.some(s => s.status === 'docked'), 'never docked');
     const last = track[track.length - 1];
-    assert.equal(last.status, 'docked');
+    assert.ok(['docked', 'exiting'].includes(last.status), `ends ${last.status}`);
 });
 
 test('a new commit slides off the slipway instead of popping in', () => {

@@ -17,6 +17,7 @@ import {
     buildDockLayoutFresh,
     composeWaterPath,
     composeWaterRouteTiles,
+    departureCorridorId,
     harborHullClearance,
     harborWaterField,
     hullClearsPiers,
@@ -95,17 +96,30 @@ const ROUTE_STARTS = [
     ...BERTHS.map((b, i) => ({ ...b, name: `berth ${i}`, zone: 'harbor' })),
 ];
 
-test('every departure route stays on water and ends past the north-east horizon', () => {
+test('every departure route stays on water and sails its bound corridor off the map', () => {
+    // Phase 1.2 — four open-sea corridors (east, ne, se, lagoon-ne); a
+    // departure binds one from its anchorage family and ends on that
+    // corridor's exit, past the map edge.
+    const offMap = tile => tile.tileX > MAP_SIZE - 1 || tile.tileY < 0 || tile.tileY > MAP_SIZE - 1 || tile.tileX < 0;
+    const used = new Set();
     for (const start of ROUTE_STARTS) {
         const from = field.nearestClear(start, 0.6);
         for (let routeIndex = 0; routeIndex < 3; routeIndex++) {
-            const route = composeWaterRouteTiles(from, { departWaterZone: start.zone, departRouteIndex: routeIndex });
+            const ship = { departWaterZone: start.zone, departRouteIndex: routeIndex };
+            const corridorId = departureCorridorId(ship, from);
+            assert.ok(HARBOR_SEA_EXITS.includes(corridorId), `${start.name} binds ${corridorId}`);
+            used.add(corridorId);
+            const route = composeWaterRouteTiles(from, ship);
             assertOnWater(route, `${start.name} route ${routeIndex}`, 0.35);
             const end = route[route.length - 1];
-            assert.ok(end.tileY < 0, `${start.name} route ${routeIndex} ends on the map at (${end.tileX}, ${end.tileY})`);
+            const exit = field.lanes.nodes[field.lanes.byId.get(corridorId)];
+            assert.ok(Math.hypot(end.tileX - exit.tileX, end.tileY - exit.tileY) < 1e-6,
+                `${start.name} route ${routeIndex} ends at (${end.tileX}, ${end.tileY}), not on ${corridorId}`);
+            assert.ok(offMap(end), `${start.name} route ${routeIndex} ends on the map at (${end.tileX}, ${end.tileY})`);
             assert.ok(onMap(routeSeaTile(route)), 'the finale anchors on the map');
         }
     }
+    for (const exit of HARBOR_SEA_EXITS) assert.ok(used.has(exit), `no departure ever takes ${exit}`);
 });
 
 // HN-2 — a departing hull never draws over the offshore scenery: every route

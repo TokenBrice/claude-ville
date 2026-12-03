@@ -17,7 +17,7 @@ import { patinaFor } from '../../application/AgentBiographyService.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
 import { createMotionClock, advanceMotionClock, virtualFramesFor, SPEED_RUNGS } from './MotionClock.js';
-import { AMBIENT_FRAME_PACING, admitFrame, ambientFrame, createFramePacing, resetFramePacing } from './FramePacing.js';
+import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, admitFrame, ambientFrame, createFramePacing, resetFramePacing } from './FramePacing.js';
 import { takeLiveMoment } from './EffectStamps.js';
 import {
     createFrameEnvelope,
@@ -6382,6 +6382,7 @@ export class IsometricRenderer {
             const arrival = this.arrivalDeparture;
             this._ambientHint = ambientFrame({
                 fastWalker: this._fastWalkerOnScreen(),
+                fastVessel: this._fastVesselOnScreen(),
                 cameraMoving: this._cameraMovedSinceAmbientFrame() || this._cameraEasing(),
                 cometInFlight: Boolean(arrival?.dispatches?.size || arrival?.merges?.size || arrival?.orphanReturns?.length),
                 strikeActive: this._frameStrikeActive === true,
@@ -6401,6 +6402,25 @@ export class IsometricRenderer {
             if (sprite?.moving && (sprite._running || sprite._gaitSpeed > SPEED_RUNGS[0])) return true;
         }
         return false;
+    }
+
+    // A hull in view sailing faster than FAST_VESSEL_PX_PER_FRAME; the
+    // harbor answers from its own clock (false until it implements the probe).
+    _fastVesselOnScreen() {
+        const camera = this.camera;
+        if (!camera || !this.harborTraffic?.hasFastVisibleHull) return false;
+        const { width, height } = this._screenViewport();
+        const topLeft = camera.screenToWorld(0, 0);
+        const bottomRight = camera.screenToWorld(width, height);
+        const viewport = {
+            left: topLeft.x,
+            top: topLeft.y,
+            right: bottomRight.x,
+            bottom: bottomRight.y,
+            zoom: camera.zoom,
+            thresholdPxPerFrame: FAST_VESSEL_PX_PER_FRAME,
+        };
+        return this.harborTraffic?.hasFastVisibleHull?.(viewport) ?? false;
     }
 
     _cameraEasing() {

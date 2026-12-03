@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { INBOUND_DURATION_MS } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 import {
+    HARBOR_BUOY_OBSTACLES,
+    HARBOR_BUOY_RADIUS_TILES,
     HARBOR_MOORING_CLEARANCE,
     HARBOR_ROADSTEAD_PROP_CLEARANCE,
     HARBOR_ROADSTEAD_PROP_OBSTACLES,
@@ -73,15 +75,26 @@ test('HN-1: a fetch mooring freed by an expired hull is reused', () => {
     harbor.reconcile([agent(events)], T + 5 * S);
     const before = moorings(harbor);
     assert.equal(before.length, 4);
-    // The 72 s lifecycles lapse (a tick to anchor, a tick to retire); a
-    // later fetch takes the first freed slot.
-    harbor.reconcile([], T + 90 * S);
-    harbor.reconcile([], T + 92 * S);
-    assert.equal(moorings(harbor).length, 0, 'the fetches expired');
-    harbor.reconcile([agent([fetch(9, T + 92 * S)])], T + 93 * S);
-    const after = moorings(harbor);
-    assert.equal(after.length, 1);
-    assert.deepEqual(after[0], before[0], 'the new fetch reuses the first freed mooring');
+    // Phase 1.6 — each fetch sails in, moors, dwells 20 s from mooring, then
+    // weighs anchor and sails back out ('exiting'); its mooring is free the
+    // moment it starts out, before the hull has left the map.
+    let at = T + 5 * S;
+    const fetches = () => [...harbor.state.ships.values()].filter(ship => ship.arrivingKind === 'fetch');
+    while (at < T + 120 * S && !fetches().every(ship => ship.status === 'exiting')) {
+        at += S;
+        harbor.reconcile([], at);
+    }
+    assert.ok(fetches().length === 4 && fetches().every(ship => ship.status === 'exiting'), 'every fetch is sailing out');
+    for (const ship of fetches()) assert.ok(ship.isInbound && ship.exitFromTile && ship.exitDuration > 0);
+    harbor.reconcile([agent([fetch(9, at)])], at + S);
+    const fresh = [...harbor.state.ships.values()].filter(ship => ship.arrivingKind === 'fetch' && ship.status !== 'exiting');
+    assert.equal(fresh.length, 1);
+    assert.deepEqual(fresh[0].inboundRoadsteadTile, before[0], 'the new fetch reuses the first freed mooring');
+    // The exiting hulls retire once their sail out ends.
+    const outbound = fetches().filter(ship => ship.status === 'exiting');
+    const exitEnd = Math.max(...outbound.map(ship => ship.exitStartedAt + ship.exitDuration));
+    harbor.reconcile([agent([fetch(9, at)])], exitEnd + S);
+    for (const ship of outbound) assert.ok(!harbor.state.ships.has(ship.id), `${ship.id} retired after its sail out`);
     harbor.dispose();
 });
 
@@ -152,8 +165,33 @@ test('review: overflow moorings past the beacon rock keep hull-dimension clearan
     harbor.dispose();
 });
 
-test('harbor beacon buoys sit in the roadstead obstacle list and inbound sail takes 20 s', () => {
-    const buoys = HARBOR_ROADSTEAD_PROP_OBSTACLES.filter(prop => prop.id === 'prop.harborBeaconBuoy');
-    assert.ok(buoys.length >= 2, `expected harbor beacon buoys in HARBOR_ROADSTEAD_PROP_OBSTACLES, got ${buoys.length}`);
+test('harbor beacon buoys are water-field obstacles and no roadstead mooring sits on one', () => {
+    // Phase 1.1 — the buoys are small circles in the water field (shared
+    // HARBOR_BUOY_OBSTACLES), not a 4.4-tile block in the roadstead list.
+    assert.equal(HARBOR_ROADSTEAD_PROP_OBSTACLES.filter(prop => prop.id === 'prop.harborBeaconBuoy').length, 0);
+    assert.equal(HARBOR_BUOY_OBSTACLES.length, 7);
+    assert.ok(HARBOR_BUOY_OBSTACLES.some(buoy => buoy.tileX === 26 && buoy.tileY === 6), 'the lagoon channel buoy');
+    const field = harborWaterField();
+    for (const buoy of HARBOR_BUOY_OBSTACLES) {
+        assert.equal(buoy.radius, HARBOR_BUOY_RADIUS_TILES);
+        assert.ok(field.clearance(buoy.tileX, buoy.tileY) <= 0, `buoy ${buoy.tileX},${buoy.tileY} is solid`);
+    }
+    const harbor = new HarborTraffic({});
+    const prs = Array.from({ length: 40 }, (_, n) => ({
+        id: `pr-buoy-${n}`, type: 'pr', action: 'create', project: `/w/repo-buoy-${n}`,
+        repoRoot: `/w/repo-buoy-${n}`, branch: 'main', targetRef: 'main',
+        ts: T + n * S, completedAt: T + (n + 1) * S, status: 'success', success: true, exitCode: 0,
+        url: `https://github.com/o/r/pull/${n + 200}`,
+    }));
+    harbor.reconcile([agent(prs)], T + 42 * S);
+    for (const ship of harbor.state.ships.values()) {
+        const tile = ship.inboundRoadsteadTile;
+        if (!tile) continue;
+        for (const buoy of HARBOR_BUOY_OBSTACLES) {
+            assert.ok(Math.hypot(tile.tileX - buoy.tileX, tile.tileY - buoy.tileY) >= buoy.radius + HARBOR_MOORING_CLEARANCE,
+                `mooring ${tile.tileX},${tile.tileY} sits on buoy ${buoy.tileX},${buoy.tileY}`);
+        }
+    }
+    harbor.dispose();
     assert.equal(INBOUND_DURATION_MS, 20000);
 });

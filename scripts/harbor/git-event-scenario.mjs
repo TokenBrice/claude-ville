@@ -167,10 +167,10 @@ const successShip = state.ships.get('commit-success');
 const successRoute = harbor._shipRouteTiles(successShip);
 const routeEndpoint = successRoute[successRoute.length - 1];
 // Phase 3.6 — a departure still leaves by a sea lane: through open water to
-// one of the horizon exits off the map's north-east edge.
+// one of the open-sea corridor exits past the map's edge (Phase 1.2).
 const exits = HARBOR_SEA_EXITS.map(id => HARBOR_LANE_NODES.find(node => node.id === id));
-assert.ok(exits.some(exit => exit.tileX === routeEndpoint?.tileX && exit.tileY === routeEndpoint?.tileY), 'successful departure should end at a horizon sea exit');
-assert.ok(routeEndpoint.tileY < 0, 'the horizon exit lies past the map\'s north-east edge');
+assert.ok(exits.some(exit => exit.tileX === routeEndpoint?.tileX && exit.tileY === routeEndpoint?.tileY), 'successful departure should end at an open-sea corridor exit');
+assert.ok(routeEndpoint.tileY < 0 || routeEndpoint.tileX > 39, 'the open-sea exit lies past the map\'s edge');
 const seaTile = routeSeaTile(successRoute);
 assert.ok(seaTile.tileX >= 0 && seaTile.tileY >= 0 && seaTile.tileX < 40 && seaTile.tileY < 40, 'the route crosses the map edge at sea');
 for (const point of successRoute) assert.ok(harborWaterField().clearance(point.tileX, point.tileY) > 0.05, 'the sea lane never crosses land');
