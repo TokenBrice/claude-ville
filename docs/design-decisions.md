@@ -32,7 +32,7 @@ If you change this, update: `claudeville/server.js`, `claudeville/adapters/hooks
 
 This makes the dashboard clone-and-run on any machine with Node 18+. There is no install step for `npm run dev`, no bundler config to maintain, no JSX, no TypeScript, no module aliasing, and a typo in any browser module breaks page boot at runtime.
 
-The repo does have `devDependencies` for sprite validation, screenshot capture, and visual diffs (`js-yaml`, `pngjs`, `pixelmatch`, `playwright`). Those are development tools, not runtime requirements.
+The repo does have `devDependencies` for sprite validation, screenshot capture, and visual diffs (`js-yaml`, `pngjs`, `playwright`). Those are development tools, not runtime requirements.
 
 If you change this, update: `claudeville/CLAUDE.md` (runtime/development dependency split), `docs/troubleshooting.md` (syntax-check and sprite-tool guidance), and add the relevant install/build steps to README.
 

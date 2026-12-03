@@ -409,10 +409,6 @@
       "maxColours": 88,
       "reason": "pre-Wave-0 statusOverlays baseline; ratchet down on touch"
     },
-    "overlay.status.selected": {
-      "maxSemiAlpha": 0.7669,
-      "reason": "pre-Wave-0 statusOverlays baseline; ratchet down on touch"
-    },
     "prop.anchorChain": {
       "maxGrainRatio": 1.3607,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -774,10 +770,6 @@
       "minGrainRatio": 0.3193,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.watermill": {
-      "maxColours": 51,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.well": {
       "maxColours": 107,
       "maxTierA": 0.0577,
@@ -791,35 +783,9 @@
       "maxColours": 62,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "terrain.cinder-slag": {
-      "maxTierA": 0.1839,
-      "maxOffRamp": 0.8201,
-      "minEdgeContinuity": 0.6647,
-      "minGrainRatio": 0.0549,
-      "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
-    },
-    "terrain.cobble-alt": {
-      "maxColours": 67,
-      "maxTierA": 0.1438,
-      "maxOffRamp": 0.9908,
-      "minEdgeContinuity": 0.3703,
-      "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
-    },
     "terrain.cobble-square": {
       "maxOffRamp": 0.5716,
       "minEdgeContinuity": 0.548,
-      "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
-    },
-    "terrain.flagstone": {
-      "maxOffRamp": 0.4701,
-      "minEdgeContinuity": 0.1876,
-      "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
-    },
-    "terrain.forest-duff": {
-      "maxTierA": 0.0958,
-      "maxOffRamp": 0.9157,
-      "minEdgeContinuity": 0.4633,
-      "minGrainRatio": 0.0672,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.grass-cobble": {
@@ -842,12 +808,6 @@
       "maxOffRamp": 0.8777,
       "minEdgeContinuity": 0.6401,
       "minGrainRatio": 0.3566,
-      "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
-    },
-    "terrain.gravel-yard": {
-      "maxOffRamp": 0.4733,
-      "minEdgeContinuity": 0.405,
-      "minGrainRatio": 0.4989,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.marsh-reed": {
@@ -1055,7 +1015,7 @@
   "legacyPooledGroundSaturationBand": {
     "summer": [
       0.45,
-      0.5059
+      0.5176
     ]
   },
   "tavernGrainBenchmark": {

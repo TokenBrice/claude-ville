@@ -359,7 +359,7 @@ For frontend modules, open the browser devtools console. There is no build step 
 
 ## Sprite validation scripts fail with missing packages
 
-Runtime does not require installed npm packages, but sprite validation and visual-diff scripts do. If `npm run sprites:validate`, `sprites:capture-*`, or `sprites:visual-diff` fails with `ERR_MODULE_NOT_FOUND`, run `npm install` when dependency installation is in scope.
+Sprite validation and visual QA use development dependencies. If `npm run sprites:validate`, `npm run verify:render`, `npm run visual:capture`, or `npm run visual:gate` fails with `ERR_MODULE_NOT_FOUND`, run `npm ci` from the repository root.
 
 If installing dependencies is out of scope, fall back to:
 

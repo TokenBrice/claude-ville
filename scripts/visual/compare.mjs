@@ -13,7 +13,7 @@
 //
 // Usage:
 //   node scripts/visual/compare.mjs --gate [--golden-dir <dir>] [--candidate-dir <dir>] [--json]
-//   node scripts/visual/compare.mjs --base <png> --head <png> [--meta <json>] [--attribution <bin>] [--out <verdict.json>]
+//   node scripts/visual/compare.mjs --base <png> --head <png> [--meta <json>] [--attribution <bin[.gz]>] [--out <verdict.json>]
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -476,6 +476,16 @@ function readPngFile(filePath) {
     return PNG.sync.read(readFileSync(filePath));
 }
 
+function readAttributionFile(filePath, maxOutputLength) {
+    const bytes = readFileSync(filePath);
+    if (!filePath.endsWith('.gz')) return bytes;
+    try {
+        return gunzipSync(bytes, { maxOutputLength });
+    } catch (error) {
+        throw new Error(`${filePath}: ${error.message}`, { cause: error });
+    }
+}
+
 function firstFinite(...values) {
     for (const v of values) {
         if (Number.isFinite(v)) return v;
@@ -666,9 +676,11 @@ export function runVisualGate({
             const refPng = readPngFile(path.join(refDir, 'composite.png'));
             const candPng = readPngFile(path.join(candDir, 'composite.png'));
             const candMeta = JSON.parse(readFileSync(path.join(candDir, 'meta.json'), 'utf8'));
-            const attrPath = path.join(candDir, 'attribution.bin');
+            const attrPath = ['attribution.bin.gz', 'attribution.bin']
+                .map((file) => path.join(candDir, file))
+                .find((file) => existsSync(file));
             const cmp = comparePngBuffers(refPng, candPng, {
-                attribution: existsSync(attrPath) ? readFileSync(attrPath) : null,
+                attribution: attrPath ? readAttributionFile(attrPath, candPng.data.length) : null,
                 attributionFormat: candMeta.attributionFormat || 'auto',
                 records: candMeta.records || [],
             });
@@ -743,7 +755,7 @@ function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
         console.log('Usage: node scripts/visual/compare.mjs --gate [--golden-dir <dir>] [--candidate-dir <dir>] [--json]');
-        console.log('       node scripts/visual/compare.mjs --base <png> --head <png> [--meta <json>] [--attribution <bin>] [--out <verdict.json>]');
+        console.log('       node scripts/visual/compare.mjs --base <png> --head <png> [--meta <json>] [--attribution <bin[.gz]>] [--out <verdict.json>]');
         return;
     }
 
@@ -757,7 +769,7 @@ function main() {
             throw new Error(`Attribution file not found: ${opts.attribution}`);
         }
         const meta = opts.meta ? JSON.parse(readFileSync(opts.meta, 'utf8')) : null;
-        const attribution = opts.attribution ? readFileSync(opts.attribution) : null;
+        const attribution = opts.attribution ? readAttributionFile(opts.attribution, candPng.data.length) : null;
         const cmp = comparePngBuffers(refPng, candPng, {
             attribution,
             attributionFormat: meta?.attributionFormat || 'auto',

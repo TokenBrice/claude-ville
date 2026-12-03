@@ -77,9 +77,6 @@
     "sprites:channels-contact-sheet": "NODE_NO_WARNINGS=1 node scripts/sprites/channel-contact-sheet.mjs",
     "sprites:sidecar-mask-fix": "NODE_NO_WARNINGS=1 node scripts/sprites/sidecar-mask-fix.mjs",
     "sprites:harmonize-roofs": "NODE_NO_WARNINGS=1 node scripts/sprites/harmonize-roofs.mjs",
-    "sprites:visual-diff": "node scripts/sprites/visual-diff.mjs",
-    "sprites:capture-baseline": "node scripts/sprites/capture-baseline.mjs",
-    "sprites:capture-fresh": "node scripts/sprites/capture-baseline.mjs --fresh",
     "world:validate-buildings": "node scripts/world/validate-buildings.mjs && NODE_NO_WARNINGS=1 node scripts/sprites/harmonize-roofs.mjs --check && NODE_NO_WARNINGS=1 node scripts/sprites/outline-landmarks.mjs --check",
     "world:validate-terrain": "node scripts/world/validate-terrain.mjs",
     "world:validate-ambient": "node scripts/world/validate-ambient.mjs",
@@ -98,7 +95,6 @@
   },
   "devDependencies": {
     "js-yaml": "^4.3.2",
-    "pixelmatch": "^7.1.0",
     "playwright": "^1.59.1",
     "pngjs": "^7.0.0"
   }

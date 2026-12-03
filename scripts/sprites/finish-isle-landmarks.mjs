@@ -3,11 +3,10 @@
 // their PixelLab candidates, and bake the windmill's sail strip.
 //
 // Inputs are the raw downloads cached under output/landmarks/ (the manifest
-// `provenance` names each job). The windmill and the watermill
-// (`create_map_object`, <id>.a.raw):
+// `provenance` names each job). The windmill (`create_map_object`, <id>.a.raw):
 //   1. Strip the baked ground plate (docs/building-style-contract.md,
 //      Grounding): below the plate's top row, every texel outside an authored
-//      keep polygon (the structure's own footing, steps and the wheel) is
+//      keep polygon (the structure's own footing and steps) is
 //      cleared, and grass inside it too. Islands under
 //      6 texels go, and a column whose foot lost a plate texel under it takes
 //      that texel two stops darker, so no wall ends in a raw cut.
@@ -88,8 +87,6 @@ function inPolygon(x, y, poly) {
 const ASSETS = [
     { id: 'prop.windmill', band: 152,
         keep: [[26, 140], [100, 140], [100, 178], [95, 186], [76, 188], [68, 181], [52, 180], [38, 176], [27, 170]] },
-    { id: 'prop.watermill', band: 98,
-        keep: [[30, 40], [30, 112], [46, 112], [46, 130], [60, 140], [90, 140], [100, 133], [112, 142], [134, 133], [162, 118], [162, 40]] },
 ];
 
 function readRaw(id) {

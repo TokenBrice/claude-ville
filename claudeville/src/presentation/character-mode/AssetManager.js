@@ -490,9 +490,11 @@ export class AssetManager {
         const entries = this._entriesCache || [];
         this._loadMisses = [];
         const criticalEntries = entries.filter((entry) => (
-            !this._isCharacterEntry(entry)
-            || !this._characterSelectionProvided
-            || this._requestedCharacterIds.has(entry.id)
+            entry?.sourceOnly !== true && (
+                !this._isCharacterEntry(entry)
+                || !this._characterSelectionProvided
+                || this._requestedCharacterIds.has(entry.id)
+            )
         ));
         await Promise.all(criticalEntries.map(entry => this._loadEntry(entry, { signal, generation })));
         if (!this._canCommitLoad(signal, generation)) return false;
@@ -1058,11 +1060,9 @@ export class AssetManager {
 
     async _decodeMaterialAssets({ signal, generation }) {
         this._optionalLoadMisses = [];
-        const entries = [...this._entryById.values()].filter((entry) => (
-            !this._isCharacterEntry(entry) || this.bitmaps.has(entry.id)
-        ));
         const sidecarLoads = [];
-        for (const entry of entries) {
+        for (const entry of this._entryById.values()) {
+            if (entry?.sourceOnly === true || (this._isCharacterEntry(entry) && !this.bitmaps.has(entry.id))) continue;
             const basePath = this._pathFor(entry);
             for (const channel of MATERIAL_CHANNELS) {
                 if (channel === 'albedo') continue;

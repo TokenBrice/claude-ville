@@ -49,16 +49,6 @@ const UNREFERENCED_ALLOWLIST = new Set([
     'prop.interior.instrumentStand',
     'prop.interior.cargoBench',
 ]);
-// Temporary exemptions for dead assets slated for deletion in P1.1.
-const P1_1_UNREFERENCED_ALLOWLIST = new Set([
-    'prop.watermill',
-    'terrain.gravel-yard',
-    'terrain.cinder-slag',
-    'terrain.flagstone',
-    'terrain.cobble-alt',
-    'terrain.forest-duff',
-    'overlay.status.selected',
-]);
 // Visually verified non-cubes that the fill heuristic still flags (bulky by
 // design); keeps the warning channel free of explained noise.
 const CUBE_FILL_ALLOWLIST = new Set([
@@ -100,7 +90,10 @@ function main() {
             .filter(Boolean),
     ]);
 
-    const manifest = loadSpriteManifest();
+    process.exitCode = validateManifest(loadSpriteManifest(), orphanAllowlist);
+}
+
+export function validateManifest(manifest, orphanAllowlist = new Set()) {
     const palettes = yaml.load(readFileSync(palettesPath, 'utf8'));
 
     const expected = new Set();
@@ -188,16 +181,13 @@ function main() {
     const invalidMaterialAssets = materialValidation.errors;
     const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
 
-    // Warnings (non-fatal): dimension drift, block-cube heuristic, dead inventory.
-    // These catch the defect classes that shipped silently before (cube layers,
-    // 64px PNG under a 32px manifest size, manifest ids nothing references).
-    let warnings = 0;
-    warnings += warnOnDimensionDrift(manifest);
-    warnings += warnOnBlockCubes(manifest);
-    warnings += warnOnUnreferencedIds(manifest);
+    const unreferencedIds = validateReferencedIds(manifest);
+    const warnings = warnOnDimensionDrift(manifest) + warnOnBlockCubes(manifest) + materialValidation.warnings;
 
-    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  allowlisted duplicate PNG groups: ${allowlistedDuplicatePngGroups}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  warnings: ${warnings + materialValidation.warnings}`);
-    process.exit(missing > 0 || orphans > 0 || duplicatePngs > 0 || invalidManifest > 0 || invalidPalettes > 0 || invalidCharacters > 0 || invalidEquipment > 0 || invalidAtmosphere > 0 || invalidMaterialAssets > 0 || invalidTexelTransforms > 0 ? 1 : 0);
+    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  allowlisted duplicate PNG groups: ${allowlistedDuplicatePngGroups}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
+    const errors = missing + orphans + duplicatePngs + invalidManifest + invalidPalettes + invalidCharacters
+        + invalidEquipment + invalidAtmosphere + invalidMaterialAssets + invalidTexelTransforms + unreferencedIds;
+    return errors > 0 ? 1 : 0;
 }
 
 function duplicateGroupKey(paths) {
@@ -795,20 +785,20 @@ function alphaCoverage(png) {
 
 // Look for literal IDs and declared asset URLs before checking the known
 // runtime ID builders.
-export function warnOnUnreferencedIds(manifest) {
+function validateReferencedIds(manifest) {
     const source = collectSourceText();
     const internalRefs = manifestInternalReferences(manifest);
-    let warnings = 0;
+    let errors = 0;
     for (const group of REFERENCE_CHECK_GROUPS) {
         for (const entry of manifest[group] || []) {
             const id = entry?.id;
-            if (!id || UNREFERENCED_ALLOWLIST.has(id) || P1_1_UNREFERENCED_ALLOWLIST.has(id)) continue;
+            if (!id || UNREFERENCED_ALLOWLIST.has(id)) continue;
             if (internalRefs.has(id) || isReferenced(entry, source)) continue;
-            console.warn(`WARN UNREFERENCED: ${id} has no code reference (dead inventory — wire it or attic it)`);
-            warnings++;
+            console.error(`UNREFERENCED: ${id} has no code reference`);
+            errors++;
         }
     }
-    return warnings;
+    return errors;
 }
 
 // Ids another manifest entry points at (e.g. building `lightOverlay` values are

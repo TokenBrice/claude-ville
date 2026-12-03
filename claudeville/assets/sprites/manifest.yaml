@@ -42,20 +42,6 @@ atlases:
       - atmosphere.light.lighthouse-beam
       - atmosphere.light.fire-glow
       - atmosphere.light.lantern-glow
-  - id: world-pilot-characters
-    maxWidth: 2048
-    padding: 2
-    powerOfTwo: false
-    metadata: assets/sprites/atlases/world-pilot-characters.json
-    channels:
-      albedo: assets/sprites/atlases/world-pilot-characters.albedo.png
-      material: assets/sprites/atlases/world-pilot-characters.material.png
-      emissive: assets/sprites/atlases/world-pilot-characters.emissive.png
-      occluder: assets/sprites/atlases/world-pilot-characters.occluder.png
-    ids:
-      - agent.claude.opus
-      - agent.codex.gpt56sol
-
 # ─── CHARACTERS ──────────────────────────────────────────────────────────────
 # Character sheets are 8 direction columns by 10 animation rows:
 # 6 walk rows followed by 4 breathing-idle rows, with 92px square cells.
@@ -275,7 +261,6 @@ characters:
     materialSidecar: true
     emissiveSidecar: true
     occluderSidecar: true
-    atlasFrame: { atlas: world-pilot-characters, keyPrefix: agent.claude.opus }
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive:
       strength: 0.45
@@ -732,7 +717,6 @@ characters:
     materialSidecar: true
     emissiveSidecar: true
     occluderSidecar: true
-    atlasFrame: { atlas: world-pilot-characters, keyPrefix: agent.codex.gpt56sol }
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive:
       strength: 0
@@ -2320,12 +2304,6 @@ accessories:
 
 # ─── STATUS OVERLAYS ─────────────────────────────────────────────────────────
 statusOverlays:
-  - id: overlay.status.selected
-    tool: isometric_tile
-    prompt: "magical selection ring at feet, glowing golden runes, faint pulse, transparent background"
-    size: 64
-    animation: pulse
-
   - id: overlay.status.effortLow
     tool: isometric_tile
     prompt: "flat ground decal viewed from directly above: ONE single thin bronze metal band forming an open elliptical ring, hollow transparent center, faint amber pixel glow along the band, low reasoning effort marker, thin tile, ring only, no objects, no structures, no buildings, no arch, no doorway, no floor tile, no filled disk"
@@ -3320,36 +3298,42 @@ props:
   # into buildings/building.command/interior.png for the Command pilot and
   # reusable for the next building aperture.
   - id: prop.interior.readingDesk
+    sourceOnly: true
     tool: map_object
     prompt: "small slanted reading desk with an open book and a lit candle stub, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
     provenance: { generationSize: 32 }
 
   - id: prop.interior.anvilBench
+    sourceOnly: true
     tool: map_object
     prompt: "low smith work bench with a small iron anvil and a hammer laid across it, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
     provenance: { generationSize: 32 }
 
   - id: prop.interior.planningTable
+    sourceOnly: true
     tool: map_object
     prompt: "small square planning table with an unrolled parchment map and two markers, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
     provenance: { generationSize: 32 }
 
   - id: prop.interior.archiveShelf
+    sourceOnly: true
     tool: map_object
     prompt: "narrow two-shelf bookcase packed with leather ledgers and rolled scrolls, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
     provenance: { generationSize: 32 }
 
   - id: prop.interior.instrumentStand
+    sourceOnly: true
     tool: map_object
     prompt: "slim wooden stand holding a brass astrolabe instrument, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
     provenance: { generationSize: 32 }
 
   - id: prop.interior.cargoBench
+    sourceOnly: true
     tool: map_object
     prompt: "low timber cargo bench with two stacked crates and a coil of rope, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     size: 32
@@ -3462,15 +3446,6 @@ props:
     anchor: [56, 56]
     materialClass: timber
     provenance: { item: 'W8.5b', source: 'scripts/sprites/finish-isle-landmarks.mjs', generations: 0, generatedAt: '2026-10-09', frames: '8 (MB-7, 2026-11-03)' }
-
-  - id: prop.watermill
-    tool: map_object
-    prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a small old stone watermill house: walls of cool pale grey dressed ashlar stone, a steep slate-blue tiled gable roof with a thin gold ridge trim and a short stone chimney, a dark walnut timber door and shutters, small windows of unlit dark slate glass, a large dark walnut timber water wheel with flat paddles standing upright against the long wall that faces the lower-left, the wheel's lower rim reaching below the footing line, warm key light from the upper-left, cool shade on the right, stepped cel shading, 1px selective dark outline, structure only, walls end directly at their footings, empty transparent background, no water, no ground tile, no grass, no slab, no plinth, no platform, no baked shadow, empty transparent corners"
-    width: 176
-    height: 160
-    anchor: [79, 116]
-    materialClass: stone
-    provenance: { item: 'W8.5b', tool: create_map_object, objectId: 5bc38f00-7d60-4cd9-91ac-84383be697cf, finish: 'scripts/sprites/finish-isle-landmarks.mjs (plate strip, ashlar snap, mirrored to the upper-left key)', generatedAt: '2026-10-09' }
 
   # Runic Tide-Terrace (v0.69 E2) — modular N-provider weekly quota monument on
   # its own offshore Runic Tide-Island NE of the village. Drawn by
@@ -5350,62 +5325,12 @@ terrain:
   # ground ramps, so the sheets' own colours never reach the screen. Upper
   # texts ask for stationary grain (no centre wear, ruts or single blobs):
   # each cell repeats once per tile, so a non-stationary feature draws the grid.
-  - id: terrain.gravel-yard
-    tool: tileset
-    lower: "ancient forest grass, painterly hand-textured blades, scattered wildflowers and moss clumps, soft dappled color variation, rich olive-green ground"
-    upper: "crushed grey quarry gravel yard, small angular chippings evenly spread, fine dust between stones, uniform all-over texture"
-    size: 32
-    materialClass: stone
-    elevation: { base: 0, top: 0, unit: sprite-px }
-    emissive: { strength: 0, sources: [] }
-    occluder: { mode: none, strength: 0 }
-
-  - id: terrain.cinder-slag
-    tool: tileset
-    lower: "ancient forest grass, painterly hand-textured blades, scattered wildflowers and moss clumps, soft dappled color variation, rich olive-green ground"
-    upper: "dark forge cinder and slag yard, charcoal grit, small fused black clinker lumps, soft grey ash dusting, uniform all-over texture"
-    size: 32
-    materialClass: earth
-    elevation: { base: 0, top: 0, unit: sprite-px }
-    emissive: { strength: 0, sources: [] }
-    occluder: { mode: none, strength: 0 }
-
-  - id: terrain.flagstone
-    tool: tileset
-    lower: "weathered cobblestone road, varied grey-blue stones with worn edges, carved guild marks, moss in the cracks"
-    upper: "large dressed flagstone paving, irregular rectangular slabs, narrow sanded joints, faint chisel marks, evenly worn surface"
-    size: 32
-    materialClass: cobble
-    elevation: { base: 0, top: 0, unit: sprite-px }
-    emissive: { strength: 0, sources: [] }
-    occluder: { mode: none, strength: 0 }
-
-  - id: terrain.cobble-alt
-    tool: tileset
-    lower: "ancient forest grass, painterly hand-textured blades, scattered wildflowers and moss clumps, soft dappled color variation, rich olive-green ground"
-    upper: "older rounded river-cobble lane, mixed stone sizes packed tightly, thin mossy joints, uniform all-over texture"
-    size: 32
-    materialClass: cobble
-    elevation: { base: 0, top: 0, unit: sprite-px }
-    emissive: { strength: 0, sources: [] }
-    occluder: { mode: none, strength: 0 }
-
   - id: terrain.sand-alt
     tool: tileset
     lower: "pale limestone harbor shore, glossy wet sand band, pebbles, broken sea foam lace"
     upper: "coarse shell-and-shingle beach, fine sand with broken shell flecks and scattered small dark pebbles, uniform all-over texture"
     size: 32
     materialClass: earth
-    elevation: { base: 0, top: 0, unit: sprite-px }
-    emissive: { strength: 0, sources: [] }
-    occluder: { mode: none, strength: 0 }
-
-  - id: terrain.forest-duff
-    tool: tileset
-    lower: "ancient forest grass, painterly hand-textured blades, scattered wildflowers and moss clumps, soft dappled color variation, rich olive-green ground"
-    upper: "deep forest floor duff, scattered pine needles, small fallen twigs, leaf mould, little moss tufts, uniform all-over texture"
-    size: 32
-    materialClass: foliage
     elevation: { base: 0, top: 0, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }

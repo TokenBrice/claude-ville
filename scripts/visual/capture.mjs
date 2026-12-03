@@ -30,10 +30,11 @@
 //     --headed                Show browser window
 //     --help                  Show help
 
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { launchChromium } from '../smoke/support/chromium.mjs';
 import { BENCH_WEATHER, benchLaunchArgs, resolveServer } from '../smoke/support/world-bench.mjs';
@@ -1059,8 +1060,10 @@ export async function captureVisualRun(options) {
                         writeFileSync(path.join(caseDir, 'emission.png'), encodePngBuffer(emBytes, captured.width, captured.height));
                     }
                     if (captured.attributionBase64) {
-                        writeFileSync(path.join(caseDir, 'attribution.bin'), Buffer.from(captured.attributionBase64, 'base64'));
+                        const attribution = Buffer.from(captured.attributionBase64, 'base64');
+                        writeFileSync(path.join(caseDir, 'attribution.bin.gz'), gzipSync(attribution, { level: 9 }));
                     }
+                    rmSync(path.join(caseDir, 'attribution.bin'), { force: true });
 
                     const meta = {
                         schemaVersion: 1,
@@ -1116,6 +1119,7 @@ export async function captureVisualRun(options) {
                         const goldenCaseDir = path.join(options.goldenDir, caseId);
                         mkdirSync(goldenCaseDir, { recursive: true });
                         cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
+                        rmSync(path.join(goldenCaseDir, 'attribution.bin'), { force: true });
                     }
 
                     results.push({ caseId, status: 'ok', caseDir, meta });

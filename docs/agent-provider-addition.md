@@ -92,9 +92,10 @@ Sprite changes:
 
 ```bash
 npm run sprites:audit-refresh
-npm run sprites:capture-fresh
-npm run sprites:visual-diff
+npm run verify:render
 ```
+
+On a hardware WebGPU host, run `npm run visual:capture -- --out=<dir>` and `npm run visual:gate -- --candidate-dir <dir>` to compare the frozen world frames.
 
 Docs-only changes:
 

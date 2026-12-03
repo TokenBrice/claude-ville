@@ -291,8 +291,8 @@ before authoring a companion channel.
 
 The committed `world-pilot` atlas holds all nine landmarks, their overlay
 layers and the reviewed light and water assets. Terrain retains all 16 Wang
-masks. The two pilot character sheets live in `world-pilot-characters`, with
-the same eight directions and ten animation rows.
+masks. Characters use standalone sheets with eight directions and ten animation
+rows.
 
 ```bash
 # Deterministic dry-run; no files written.
@@ -300,7 +300,6 @@ npm run sprites:atlas-plan -- --atlas=world-pilot
 
 # Bake albedo + default/authored material, emissive, and occluder channels.
 npm run sprites:atlas-bake -- --atlas=world-pilot
-npm run sprites:atlas-bake -- --atlas=world-pilot-characters
 
 # Schema, source hash, dimensions, alpha bounds, matching rectangles, frame
 # tags, nearest sampling, padding extrusion, and orphan checks.
@@ -353,7 +352,7 @@ initialize -> tools/list -> tools/call(create_isometric_tile) -> poll get_isomet
 Do not regenerate by manifest order. Rank candidates by runtime impact:
 
 1. Missing PNGs for currently referenced manifest IDs.
-2. Globally visible UI/status assets such as `overlay.status.selected`.
+2. Globally visible UI/status assets such as `overlay.status.effortLow`.
 3. Size or shape mismatches against `manifest.yaml` and `SpriteSheet.js`.
 4. Hero buildings and high-traffic props.
 5. Decorative vegetation/atmosphere.
@@ -368,18 +367,20 @@ Run after sprite changes:
 npm run sprites:validate
 ```
 
-The validator checks expected paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet shape/motion, equipment PNG dimensions, and atmosphere PNG dimensions. It also prints non-fatal warnings for: PNG dimensions that disagree with the manifest `size`/`width`/`height` declaration, a corner-alpha/fill-ratio "is it a cube?" heuristic on isolated-object sprites (would have caught the four shipped block-cube layers), and manifest ids with no code reference (dead inventory). It does not prove that an asset is artistically correct; inspect important regenerated assets in the browser or via `scripts/sprites/contact-sheet.mjs`.
+The validator checks expected paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and unreferenced IDs in runtime inventory groups. The six `sourceOnly` interior kit props are kept for baking and exempt from the reference check. Dimension drift and the corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review regenerated assets in the browser or with `scripts/sprites/contact-sheet.mjs`.
 
 For visual regression checks:
 
 ```bash
-npm run dev
-npm run sprites:capture-baseline   # once, when accepting a new local baseline
-npm run sprites:capture-fresh
-npm run sprites:visual-diff
+npm run verify:render
 ```
 
-`sprites:capture-baseline` and `sprites:capture-fresh` write to `scripts/sprites/baselines/`; `sprites:visual-diff` compares `<pose>.png` against `<pose>-fresh.png` in that directory. If the baseline directory or individual baseline images are missing, visual diff fails unless you pass `--allow-missing-baselines` directly to `scripts/sprites/visual-diff.mjs`.
+On a hardware WebGPU host, compare frozen world frames against the goldens:
+
+```bash
+npm run visual:capture -- --out=output/visual-capture/sprite-review
+npm run visual:gate -- --candidate-dir output/visual-capture/sprite-review
+```
 
 If dependencies are unavailable and installing them is out of scope, use fallback validation:
 

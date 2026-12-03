@@ -878,9 +878,8 @@ actionStrip:
 ## Pilot
 
 `world-pilot` contains all nine landmarks and their overlay layers, the lamp
-and brazier props, three light overlays and two water transitions. The Opus and
-GPT-5.6 Sol character sheets live in `world-pilot-characters`. This keeps the
-160 character frames out of the four channel textures uploaded for landmarks.
+and brazier props, three light overlays and two water transitions. Characters
+use their standalone sheets and any authored companion channels.
 
 ## Tooling
 
@@ -890,7 +889,6 @@ npm run sprites:atlas-plan -- --atlas=world-pilot
 
 # Rebuild committed atlas channels and metadata from existing source PNGs.
 npm run sprites:atlas-bake -- --atlas=world-pilot
-npm run sprites:atlas-bake -- --atlas=world-pilot-characters
 
 # Validate schema, dimensions, anchors, hashes, alpha bounds, frame tags,
 # matching rectangles, nearest gutters, and orphan/missing channels.

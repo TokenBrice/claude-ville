@@ -10,7 +10,6 @@ smoke-*.png
 /*.png
 scripts/sprites/baselines/*-diff.png
 scripts/sprites/baselines/*-fresh.png
-!scripts/sprites/baselines/.gitkeep
 .playwright-cli/
 .playwright-mcp/
 .worktrees/

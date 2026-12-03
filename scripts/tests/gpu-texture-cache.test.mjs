@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 
+import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
 import {
     GpuTextureCacheState,
     STALE_COLD_FRAMES,
@@ -826,15 +828,12 @@ test('Astra P2: revision-only divergence and re-alias refresh textureBytes, cach
     }
 });
 
-test('world-pilot splits zero-GPU-reference character sheets into world-pilot-characters while preserving all lookups and saving >23 MiB', () => {
+test('world-pilot retains its landmark and prop lookups with zero agent cells', () => {
     const root = new URL('../../claudeville/assets/sprites/atlases/', import.meta.url);
     const pilot = JSON.parse(readFileSync(new URL('world-pilot.json', root), 'utf8'));
-    const chars = JSON.parse(readFileSync(new URL('world-pilot-characters.json', root), 'utf8'));
 
     assert.equal(pilot.width, 2039);
     assert.equal(pilot.height, 944);
-    assert.equal(chars.width, 2016);
-    assert.equal(chars.height, 768);
 
     const pilot4chBytes = pilot.width * pilot.height * 16;
     const baseline4chBytes = 2046 * 1693 * 16; // previous combined world-pilot
@@ -850,11 +849,58 @@ test('world-pilot splits zero-GPU-reference character sheets into world-pilot-ch
     ]) {
         assert.ok(pilot.frames[key]?.rect, `${key} remains in world-pilot`);
     }
-    // Zero agent cells remain in world-pilot; all 160 cells live in world-pilot-characters.
     assert.equal(Object.keys(pilot.frames).some(k => k.startsWith('agent.')), false);
-    assert.equal(Object.keys(chars.frames).length, 160);
-    assert.ok(chars.frames['agent.claude.opus/walk/s/0']?.rect);
-    assert.ok(chars.frames['agent.codex.gpt56sol/idle/ne/3']?.rect);
+});
+
+test('AssetManager boots with standalone character sheets and skips source-only and retired assets', async (t) => {
+    const appRoot = new URL('../../claudeville/', import.meta.url);
+    const manager = new AssetManager({ materialAssets: true });
+    t.after(() => manager.dispose());
+    manager.manifest = loadSpriteManifest();
+    const kit = manager.manifest.props.filter(({ id }) => id.startsWith('prop.interior.'));
+    assert.equal(kit.length, 6);
+    for (const entry of kit) {
+        assert.equal(entry.sourceOnly, true, entry.id);
+        // A declared sidecar exercises the material preload filter as well.
+        entry.materialSidecar = true;
+    }
+    manager._entriesCache = manager._flattenManifest(manager.manifest);
+    manager._entryById = manager._indexManifestEntries(manager._entriesCache);
+
+    const requests = [];
+    const readAsset = (path) => {
+        requests.push(path);
+        return readFileSync(new URL(path.replace(/^\//, ''), appRoot));
+    };
+    const loadImage = async (path) => {
+        const png = readAsset(path);
+        return { ok: true, img: { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } };
+    };
+    t.mock.method(manager, '_fetchText', async (path) => readAsset(path).toString('utf8'));
+    t.mock.method(manager, '_loadImage', loadImage);
+    t.mock.method(manager, '_loadOptionalImage', loadImage);
+    t.mock.method(manager, '_normalizeImageToManifestSize', (_entry, img) => img);
+    t.mock.method(manager, '_applyStructureMask', (_entry, img) => img);
+    t.mock.method(manager, '_buildAlphaMask', () => new Uint8Array());
+
+    const characterIds = ['agent.claude.opus', 'agent.codex.gpt56sol'];
+    assert.equal(await manager.load({ characterIds }), true);
+    assert.ok(manager.getAtlas('world-pilot'));
+    for (const id of characterIds) {
+        assert.ok(requests.includes(`assets/sprites/characters/${id}/sheet.png`));
+        const channels = manager.resolveMaterialChannels(id, 'walk/s/0');
+        assert.ok(channels.albedo);
+        assert.equal(channels.albedo, manager.get(id));
+        assert.equal(channels.origin, 'sidecar');
+        assert.equal(channels.atlas, null);
+    }
+
+    const excluded = [
+        'prop.interior.', 'prop.watermill', 'terrain.gravel-yard', 'terrain.cinder-slag',
+        'terrain.flagstone', 'terrain.cobble-alt', 'terrain.forest-duff',
+        'overlay.status.selected', 'world-pilot-characters',
+    ];
+    assert.deepEqual(requests.filter((path) => excluded.some((id) => path.includes(id))), []);
 });
 
 test('WebGPU accounts for Frontier and live uniform buffers before trimming to 160 MiB', () => {

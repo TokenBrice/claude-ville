@@ -757,6 +757,50 @@ test('candidate comparison requires capture files and metadata and rejects one c
     assert.match(report.verdicts[0].failures.join('\n'), /p999DeltaE .* > 3/);
 });
 
+test('candidate and explicit comparisons read gzip and raw attribution and reject corrupt gzip', (t) => {
+    const root = makeTempDir('cv-w0d-attribution-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const png = makePng(16, 12, () => [80, 120, 90]);
+    const options = { goldenDir, candidateDir };
+    const ref = writeVisualCase(goldenDir, NOON_GOLDEN, png);
+    const candidate = writeVisualCase(candidateDir, NOON_GOLDEN, png, { attributionFormat: 'r32uint' });
+    const raw = path.join(candidate, 'attribution.bin');
+    const compressed = `${raw}.gz`;
+    const word = encodeAttributionWord({ recordIndex: 0, regionClass: REGION_CLASS.landGround });
+    const bytes = Buffer.alloc(png.data.length);
+    for (let offset = 0; offset < bytes.length; offset += 4) bytes.writeUInt32LE(word, offset);
+    const compareFile = (file) => spawnSync(process.execPath, [
+        path.join(ROOT, 'scripts/visual/compare.mjs'),
+        '--base', path.join(ref, 'composite.png'), '--head', path.join(candidate, 'composite.png'),
+        '--meta', path.join(candidate, 'meta.json'), '--attribution', file,
+    ], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 });
+
+    writeFileSync(raw, bytes);
+    for (const file of [raw, compressed]) {
+        if (file === compressed) {
+            writeFileSync(raw, 'stale raw attribution');
+            writeFileSync(compressed, gzipSync(bytes));
+        }
+        const gate = runVisualGate(options);
+        assert.equal(gate.pass, true, JSON.stringify(gate.verdicts));
+        assert.equal(gate.verdicts[0].perceptualByRegion.landGround.pixels, 192);
+        const cli = compareFile(file);
+        assert.equal(cli.status, 0, cli.stderr);
+        assert.equal(JSON.parse(cli.stdout).perceptualByRegion.landGround.pixels, 192);
+    }
+
+    writeFileSync(raw, bytes);
+    writeFileSync(compressed, 'corrupt gzip');
+    const gate = runVisualGate(options);
+    assert.equal(gate.pass, false);
+    assert.match(gate.verdicts[0].failures.join('\n'), /attribution\.bin\.gz: incorrect header check/);
+    const cli = compareFile(compressed);
+    assert.equal(cli.status, 1, cli.stdout);
+    assert.match(cli.stderr, /attribution\.bin\.gz: incorrect header check/);
+});
+
 // ---------------------------------------------------------------------------
 // 6. board.mjs nearest-neighbor 1x/2x/3x PNG + HTML generation
 // ---------------------------------------------------------------------------

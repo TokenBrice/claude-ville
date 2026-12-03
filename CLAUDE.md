@@ -44,7 +44,7 @@ Match the command to the change:
 | Structure / docs | `npm run verify:architecture` (includes root-doc parity) |
 | Agent scratch | `npm run check:artifacts` (`/agents/` stays ignored and untracked) |
 | Integration replay | `npm run test:integration` |
-| Sprite assets / `manifest.yaml` | `npm run sprites:audit-refresh`; art budget: `npm run art:gate` (ratchets `scripts/sprites/art-budget.json`; CI); visuals: `npm run sprites:capture-fresh` then `npm run sprites:visual-diff` |
+| Sprite assets / `manifest.yaml` | `npm run sprites:audit-refresh`; art budget: `npm run art:gate` (ratchets `scripts/sprites/art-budget.json`; CI); visuals: `npm run verify:render` and, on a hardware WebGPU host, `visual:capture` + `visual:gate` |
 | World visuals (frozen frames) | `npm run visual:gate` checks tracked golden integrity in CI. On a real WebGPU host, run `npm run visual:capture -- --out=<dir>` then `npm run visual:gate -- --candidate-dir <dir>` for OKLab ΔE and SSIM against `claudeville/visual/golden/`. |
 | World buildings / terrain config | `npm run world:validate-buildings`; `npm run world:validate-terrain` |
 | Sound / audio | `npm run audio:probe` (local gate; not in CI) |
