@@ -1,4 +1,4 @@
-import { MonumentPlanter, MonumentRules } from '../../application/MonumentRules.js';
+import { MonumentPlanter, MonumentRules, milestoneTitle } from '../../application/MonumentRules.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { RepoStones } from './RepoStones.js';
 import { collectCommitEvents } from './ChronicleEvents.js';
@@ -25,6 +25,7 @@ import {
 } from './EffectStamps.js';
 import { scheduleAccent } from '../shared/audio/CueScore.js';
 import { WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
+import { ART_RAMPS } from '../../config/artPalette.js';
 import { LABEL_INK, measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { noteMoment } from './MomentTally.js';
@@ -89,12 +90,40 @@ const MAX_COMMIT_SEEN = 4096;
 const MAX_CHRISTENED_REPOS = 512;
 const CHRISTENED_REPOS_META_KEY = 'harbor.christenedRepos';
 
-const MILESTONE_DURATIONS_MS = {
+// Story-beat banner tiers. `homeWaters` is the one-time christening of a
+// repo's first coastal anchorage; `maiden` is its lifetime commit #1 (the
+// RepoStones cairn tier, banner "Keel Laid"); `ribbon` / `flagship` / `aurora`
+// are commits 10 / 100 / 1000. "Maiden Voyage" is reserved for a repo's first
+// landed push and is never raised by either tier here.
+export const MILESTONE_DURATIONS_MS = Object.freeze({
+    homeWaters: 6000,
     maiden: 6000,
     ribbon: 8000,
     flagship: 12000,
     aurora: 10000,
-};
+});
+
+// Per-tier banner plate style: rim/ink accent and the lift (px above the
+// anchor). Keep `lift` in step with IsometricRenderer's banner reservation,
+// which lifts flagship -84, ribbon -56 and every other tier -48. Home Waters
+// takes the pale sea-path stop so the anchorage christening reads as water,
+// not as the commit-count maiden cairn green.
+export const BANNER_TIER_STYLES = Object.freeze({
+    homeWaters: Object.freeze({ accent: ART_RAMPS.seaPath[3], lift: -48 }),
+    maiden: Object.freeze({ accent: '#e8f6c8', lift: -48 }),
+    ribbon: Object.freeze({ accent: '#ffea9b', lift: -56 }),
+    flagship: Object.freeze({ accent: '#ffd27a', lift: -84 }),
+    aurora: Object.freeze({ accent: '#bff0ff', lift: -48 }),
+});
+
+function bannerTierStyle(tier) {
+    return BANNER_TIER_STYLES[tier] || BANNER_TIER_STYLES.maiden;
+}
+
+/** The Home Waters christening banner text for a repo's first anchorage. */
+export function christeningText(repo) {
+    return `Home Waters - ${repo}`;
+}
 
 function toWorld(tileX, tileY) {
     return tileToWorld(tileX, tileY);
@@ -169,8 +198,8 @@ export class ChronicleMonuments {
         this._activeBanners = [];
         this._pendingMilestones = [];
         // #18 — christening: HarborTraffic fires `harbor:repo-christened` the
-        // first time a repo earns a Home-Waters anchorage. Raise a maiden banner
-        // over its buoy. Christened repos persist in the Chronicle store (S-L2),
+        // first time a repo earns a Home-Waters anchorage. Raise a homeWaters
+        // banner over its buoy. Christened repos persist in the Chronicle store (S-L2),
         // so a reload never christens a repo twice; emits that arrive before
         // that set loads wait for it.
         this._christenedRepos = new Set();
@@ -673,9 +702,9 @@ export class ChronicleMonuments {
         this.eventBus?.emit?.('chronicle:milestone-banner', banner);
     }
 
-    // #18 — first-sighting christening. Raises a maiden banner over the repo's
-    // own buoy (the event carries its anchorage tile), distinct from the
-    // commit-count maiden milestone which sits at the inner quay basin.
+    // #18 — first-sighting christening. Raises a `homeWaters` banner over the
+    // repo's own buoy (the event carries its anchorage tile), distinct from the
+    // commit-#1 `maiden` milestone ("Keel Laid") at the inner quay basin.
     _loadChristenings(generation) {
         if (this._christeningsLoaded || this._christeningsLoad) return;
         this._christeningsLoad = Promise.resolve()
@@ -706,18 +735,18 @@ export class ChronicleMonuments {
         this.store?.setMeta?.(CHRISTENED_REPOS_META_KEY, [...this._christenedRepos])?.catch?.(() => {});
         const repo = event.repoName || projectName(project);
         const now = Number(event.ts) || Date.now();
-        const duration = MILESTONE_DURATIONS_MS.maiden || 6000;
+        const duration = MILESTONE_DURATIONS_MS.homeWaters || 6000;
         const tileX = Number.isFinite(Number(event.tileX)) ? Number(event.tileX) : INNER_QUAY_BASIN_TILE.tileX;
         const tileY = Number.isFinite(Number(event.tileY)) ? Number(event.tileY) : INNER_QUAY_BASIN_TILE.tileY;
         const banner = {
-            tier: 'maiden',
+            tier: 'homeWaters',
             project,
             repo,
             startedAt: now,
             expiresAt: now + duration,
             tileX,
             tileY,
-            text: `Maiden Voyage - ${repo}`,
+            text: christeningText(repo),
         };
         this._activeBanners.push(banner);
         if (this._activeBanners.length > 6) {
@@ -727,13 +756,7 @@ export class ChronicleMonuments {
     }
 
     _milestoneText(tier, repo, count) {
-        switch (tier) {
-            case 'maiden': return `Maiden Voyage - ${repo}`;
-            case 'ribbon': return `${repo} - 10 commits`;
-            case 'flagship': return `${repo} - 100 commits`;
-            case 'aurora': return `${repo} - 1000 commits`;
-            default: return `${repo} - ${count} commits`;
-        }
+        return milestoneTitle(tier, repo, count);
     }
 
     // Draws active milestone banners on the ungraded upper overlay (WebGPU,
@@ -768,7 +791,7 @@ export class ChronicleMonuments {
             const bgW = measureLabelText(ctx, text) + 16;
             const pennantExtra = !reduced && tier === 'ribbon' ? 12 : 0;
             const totalW = bgW + pennantExtra;
-            const lift = tier === 'flagship' ? -84 : tier === 'ribbon' ? -56 : -48;
+            const lift = bannerTierStyle(tier).lift;
             let box = null;
             let anchorScreenX = 0;
             let anchorScreenY = 0;
@@ -831,13 +854,7 @@ export class ChronicleMonuments {
         if (fade <= 0) return;
         const text = payload.text || '';
         const tier = payload.tier || 'maiden';
-        const accent = tier === 'aurora'
-            ? '#bff0ff'
-            : tier === 'flagship'
-                ? '#ffd27a'
-                : tier === 'ribbon'
-                    ? '#ffea9b'
-                    : '#e8f6c8';
+        const { accent, lift } = bannerTierStyle(tier);
         // Screen-fixed square plate, 8 px Press Start 2P (5.4): 1 px accent
         // rim, integer geometry, no stroke or blur.
         const z = zoom > 0 ? zoom : 1;
@@ -849,7 +866,6 @@ export class ChronicleMonuments {
         ctx.font = WORLD_DISPLAY_FONT_8;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
-        const lift = tier === 'flagship' ? -84 : tier === 'ribbon' ? -56 : -48;
         const bgW = measureLabelText(ctx, text) + 16;
         const bgH = 18;
         let x = -Math.round(bgW / 2);

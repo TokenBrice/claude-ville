@@ -281,9 +281,9 @@ test('Chronicle banners render on drawMoments (not enumerateDrawables), stacked 
     const monuments = new ChronicleMonuments({ eventTarget: { on: () => () => {}, emit() {} } });
     const now = 5000;
     monuments._activeBanners = [
-        { id: 'b1', tier: 'maiden', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Maiden Voyage - alpha' },
-        { id: 'b2', tier: 'maiden', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Maiden Voyage - beta' },
-        { id: 'b3', tier: 'maiden', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Maiden Voyage - gamma' },
+        { id: 'b1', tier: 'homeWaters', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Home Waters - alpha' },
+        { id: 'b2', tier: 'homeWaters', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Home Waters - beta' },
+        { id: 'b3', tier: 'homeWaters', tileX: 35, tileY: 22, startedAt: now - 1000, expiresAt: now + 5000, text: 'Home Waters - gamma' },
     ];
     // Never emitted as depth drawables (invisible on WebGPU/WebGL2, water-warped on Canvas).
     assert.equal(monuments.enumerateDrawables(now).filter(d => d.kind === 'chronicle-banner').length, 0);

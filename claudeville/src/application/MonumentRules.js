@@ -78,6 +78,22 @@ const MILESTONE_TIERS = Object.freeze([
     { count: 1, tier: 'maiden' },
 ]);
 
+/**
+ * Lifetime-commit milestone banner title for `tier`. Commit #1 is "Keel Laid"
+ * (tier `maiden`, the RepoStones cairn); "Maiden Voyage" is reserved for a
+ * repo's first landed push, and "Home Waters" for its first anchorage
+ * christening, so no two story beats share a title.
+ */
+export function milestoneTitle(tier, repo, count) {
+    switch (tier) {
+        case 'maiden': return `Keel Laid - ${repo}`;
+        case 'ribbon': return `${repo} - 10 commits`;
+        case 'flagship': return `${repo} - 100 commits`;
+        case 'aurora': return `${repo} - 1000 commits`;
+        default: return `${repo} - ${count} commits`;
+    }
+}
+
 /** 6.7 — the highest lifetime tier `count` has earned (1 / 10 / 100 / 1000), or null. */
 export function lifetimeTierFor(count) {
     const value = Number(count);
@@ -467,6 +483,9 @@ export class MonumentRules {
         };
     }
 
+    // The lifetime tier crossed at exactly `projectCommitCount` (1 / 10 / 100 /
+    // 1000 -> maiden / ribbon / flagship / aurora), or null. The tier names
+    // are shared with RepoStones; banner copy comes from `milestoneTitle`.
     classifyMilestone(projectCommitCount) {
         const count = Number(projectCommitCount);
         if (!Number.isFinite(count) || count <= 0) return null;
