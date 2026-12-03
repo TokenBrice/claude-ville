@@ -45,7 +45,8 @@ import {
     toolHistoryNodes,
     toolHistorySignature,
 } from './AgentPresentation.js';
-import { normalizeGitEvent, normalizeRepoBranch } from './GitEventIdentity.js';
+import { normalizeRepoBranch } from './GitEventIdentity.js';
+import { harborCommitCargo, normalizeHarborPanelEvent } from './HarborPanelEvents.js';
 import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, ledgerLaneLabel, middleTruncate } from './HarborLedger.js';
 import { repoDisplayName, repoProfile } from './RepoColor.js';
 import { contextWindowLimitForModel } from './ModelVisualIdentity.js';
@@ -3213,7 +3214,7 @@ export class ActivityPanel {
             return;
         }
         const events = (Array.isArray(agent.gitEvents) ? agent.gitEvents : [])
-            .map((event, index) => normalizeGitEvent(event, agent, index, {
+            .map((event, index) => normalizeHarborPanelEvent(event, agent, index, {
                 maxLabelChars: 42,
                 ellipsis: '...',
                 subjectBeforeMessage: true,
@@ -3226,9 +3227,11 @@ export class ActivityPanel {
             this._renderSignatures.harborLog = '';
             return;
         }
-        // #9 — the cargo state (docked / sailed) is part of what a row says,
-        // so it is part of the signature: a departure re-renders the rows.
-        const cargo = this._harborCargoStatus();
+        // #9 — the cargo state (docked / sailed / published) is part of what
+        // a row says, so it is part of the signature: a departure, or the
+        // harbor's publication evidence landing, re-renders the rows. PR and
+        // checks rows re-render on their action, outcome and number.
+        const cargo = this._harborCargoStatus(events);
         const signature = hashRows(events, [
             event => event.id,
             event => event.type,
@@ -3237,6 +3240,11 @@ export class ActivityPanel {
             event => event.sha,
             event => event.force,
             event => event.inferred,
+            event => event.action || '',
+            event => event.outcome || '',
+            event => event.pr ?? '',
+            event => event.url || '',
+            event => event.title || '',
             event => cargo.get(event.id) || '',
         ]);
         this._harborLogSectionEl.style.display = '';
@@ -3246,18 +3254,29 @@ export class ActivityPanel {
     }
 
     // U-P5 — a commit is `unpushed` while its ship is docked and `pushed` once
-    // it has sailed (or is gone after a landed push); the dock is the truth.
-    _harborCargoStatus() {
-        const byEventId = new Map();
-        for (const ship of this._getHarborTraffic()?.state?.ships?.values?.() || []) {
+    // it has sailed; the dock is the truth while a hull lives. Phase 3 — the
+    // `pushed` state is sticky: after the hull retires (or never animated,
+    // under reduced motion) the harbor's publication evidence (published
+    // shas/ids, else the commit's own lane replay floor) keeps it.
+    _harborCargoStatus(events = []) {
+        const state = this._getHarborTraffic()?.state || null;
+        const live = new Map();
+        for (const ship of state?.ships?.values?.() || []) {
             const status = ship.status === 'docked' ? 'unpushed' : ship.status === 'departing' ? 'pushed' : '';
             if (!status) continue;
-            for (const id of ship.eventIds || [ship.id]) byEventId.set(id, status);
+            for (const id of ship.eventIds || [ship.id]) live.set(id, status);
+        }
+        const byEventId = new Map(live);
+        for (const event of events) {
+            if (event?.type !== 'commit' || byEventId.has(event.id)) continue;
+            const status = harborCommitCargo(event, live, state);
+            if (status) byEventId.set(event.id, status);
         }
         return byEventId;
     }
 
     _harborLogRow(event, cargo = new Map()) {
+        if (event?.type === 'pr' || event?.type === 'checks') return this._harborForgeRow(event);
         const status = this._gitEventStatus(event, cargo);
         const shortSha = event.sha ? event.sha.slice(0, 7) : '';
         const branch = normalizeRepoBranch(event.branch);
@@ -3296,6 +3315,61 @@ export class ActivityPanel {
             );
         }
         return row;
+    }
+
+    // Phase 3 — panel-only PR and checks rows: `PR #N opened|merged` and
+    // `Checks passed|failed|pending`, a badge naming the state, the PR title
+    // (or the checks' source) as the subject, and an http(s) link when known.
+    _harborForgeRow(event) {
+        const tone = this._harborForgeTone(event);
+        const subject = event.type === 'pr'
+            ? (event.title || (event.branch ? normalizeRepoBranch(event.branch) : ''))
+            : [event.pr ? `PR #${event.pr}` : '', event.source === 'run' ? 'workflow run' : 'PR checks', event.watch ? 'watched' : '']
+                .filter(Boolean).join(' · ');
+        const subjectEl = el('span', { className: 'activity-panel__token-value activity-panel__harbor-subject' }, [
+            event.url ? this._harborExternalLink(event.url, subject || event.url) : el('span', { text: subject }),
+            el('span', {
+                className: ['activity-panel__harbor-chip', `activity-panel__harbor-chip--${event.type}-${tone.chip}`],
+                style: { color: tone.color, borderColor: tone.color },
+                text: tone.chip,
+            }),
+        ]);
+        return el('div', {
+            className: ['activity-panel__token-row', 'activity-panel__harbor-row', `activity-panel__harbor-row--${event.type}`],
+            title: [event.repoRoot || event.project, tone.title].filter(Boolean).join(' - '),
+            style: event.inferred && event.type !== 'pr' ? { opacity: '0.68' } : undefined,
+        }, [
+            el('span', { className: 'activity-panel__token-label' }, [
+                marginaliaGlyph(tone.chip === 'failed' ? 'incident-bracket' : 'anchor', tone.title),
+                el('span', { className: 'activity-panel__harbor-dot', style: { background: tone.color } }),
+                el('span', { text: event.label }),
+            ]),
+            subjectEl,
+        ]);
+    }
+
+    // `url` is already http(s)-only (safeExternalUrl).
+    _harborExternalLink(url, text) {
+        const link = el('a', { className: 'activity-panel__harbor-link', text, title: url });
+        link.setAttribute('href', url);
+        link.setAttribute('target', '_blank');
+        link.setAttribute('rel', 'noopener noreferrer');
+        return link;
+    }
+
+    _harborForgeTone(event) {
+        if (event.type === 'checks') {
+            if (event.outcome === 'pass') return { chip: 'passed', color: 'var(--cv-green-soft)', title: 'checks passed' };
+            if (event.outcome === 'fail') return { chip: 'failed', color: 'var(--cv-status-errored)', title: 'checks failed' };
+            if (event.outcome === 'pending') return { chip: 'pending', color: 'var(--cv-gold)', title: 'checks still running' };
+            return { chip: 'unknown', color: 'var(--ink-3)', title: 'checks ran, outcome not reported' };
+        }
+        if (event.status === 'failed') return { chip: 'failed', color: 'var(--cv-status-errored)', title: `pull request ${event.action} failed` };
+        if (event.status === 'cancelled') return { chip: 'cancelled', color: 'var(--cv-status-waiting)', title: `pull request ${event.action} cancelled` };
+        if (event.status !== 'success') return { chip: 'sent', color: 'var(--cv-status-waiting)', title: 'pull request command sent, no outcome yet' };
+        return event.action === 'merge'
+            ? { chip: 'merged', color: 'var(--cv-green-soft)', title: 'pull request merged' }
+            : { chip: 'open', color: 'var(--cv-gold)', title: 'pull request opened' };
     }
 
     _gitEventStatus(event, cargo = new Map()) {
