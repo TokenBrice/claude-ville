@@ -50,6 +50,7 @@ const GOLD = { hue: [20, 60], minSat: 0.45, minValue: 0.2 };
 
 // Every coordinate is a sprite px of the landmark's base.png. `base` is the
 // visual base (where the art meets the ground); regions are first-match.
+// The Forge's open-front occluder is owned by bake-forge-openfront.mjs.
 export const SURFACE_SPECS = Object.freeze({
     command: {
         // EN-3 — shared with the ground bake's contact AO (buildingGrounding.js).
@@ -96,15 +97,6 @@ export const SURFACE_SPECS = Object.freeze({
         regions: [
             // Portal steps under the SE gable door.
             { face: 'up', poly: [[222, 215], [262, 197], [284, 205], [284, 214], [248, 234], [222, 228]], height: { ramp: [[248, 232, 0], [250, 206, 8]] } },
-        ],
-    },
-    forge: {
-        // B3-04 (draft D) — measured on the 2026-10-24 re-author.
-        base: BUILDING_GROUNDING_PROFILES.forge.plinth,
-        roof: [SLATE],
-        regions: [
-            // Chimney stack above the roof: its own corner at the back right.
-            { face: 'auto', poly: [[158, 6], [214, 6], [214, 126], [158, 126]], base: { corner: [178, 204] } },
         ],
     },
     taskboard: {

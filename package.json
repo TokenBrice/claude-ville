@@ -77,7 +77,6 @@
     "sprites:channels-contact-sheet": "NODE_NO_WARNINGS=1 node scripts/sprites/channel-contact-sheet.mjs",
     "sprites:sidecar-mask-fix": "NODE_NO_WARNINGS=1 node scripts/sprites/sidecar-mask-fix.mjs",
     "sprites:harmonize-roofs": "NODE_NO_WARNINGS=1 node scripts/sprites/harmonize-roofs.mjs",
-    "sprites:generate-grok": "node scripts/sprites/generate-grok-procedural.mjs",
     "sprites:visual-diff": "node scripts/sprites/visual-diff.mjs",
     "sprites:capture-baseline": "node scripts/sprites/capture-baseline.mjs",
     "sprites:capture-fresh": "node scripts/sprites/capture-baseline.mjs --fresh",

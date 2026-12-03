@@ -53,17 +53,6 @@ Every generated PNG must land at the path implied by its manifest ID:
 
 If the runtime cannot load an image, `AssetManager` falls back to `assets/sprites/_placeholder/checker-64.png`. Checkerboard output in the browser usually means a manifest/path/PNG problem.
 
-## Procedural Grok fallback
-
-The shipped Grok sheets are PixelLab bakes (manifest `tool: create_character`). When PixelLab is unavailable, an offline procedural baker remains:
-
-```bash
-npm run sprites:generate-grok
-# or: node scripts/sprites/generate-grok-procedural.mjs --id=agent.grok.base --preview
-```
-
-It overwrites the `agent.grok.base` and `agent.grok.composer` sheets (8×10 × 92px; `--id=` limits it to one) and `--preview` also writes `output/grok-procedural-preview-<variant>.png`. Use it only as a stand-in; review the diff before committing over the PixelLab sheets.
-
 ## Generation Rules
 
 1. Read the current `style.anchor` from `manifest.yaml`.
