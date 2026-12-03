@@ -1,4 +1,3 @@
-import { ART_RAMPS } from '../../config/artPalette.js';
 import { WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { pulseValue, pulseAlpha } from './PulsePolicy.js';
@@ -50,7 +49,7 @@ import {
 import { drawPixelFlame, fillPixelEllipse } from './PixelShapes.js';
 import { PENNANT_REST_FRAME, currentPennantTime, currentPennantWind, drawBranchPennon, drawPennant, pennantFrame } from './PixelPennant.js';
 
-import { BAYER4, anchorLampStrip, bayerDissolveStrip, prebuildBayerDissolveLevel, drawHullFallback, drawHullLamps, drawTideOverlayFallback, hullGeometry, hullHeadingDirection, hullLampPoints, hullLampStrip, hullMasthead, hullRecords, hullStrip, hullWaterlineY, liveryStrip, rollFrameIndex, tideOverlayRecord } from './HarborHulls.js';
+import { BAYER4, WAKE_CREST, WAKE_FOAM, anchorLampStrip, bayerDissolveStrip, prebuildBayerDissolveLevel, drawHullFallback, drawHullLamps, drawTideOverlayFallback, hullGeometry, hullHeadingDirection, hullLampPoints, hullLampStrip, hullMasthead, hullRecords, hullStrip, hullWaterlineY, liveryStrip, rollFrameIndex, tideOverlayRecord } from './HarborHulls.js';
 import { tideOverlayLayers } from './CoastBake.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
@@ -58,6 +57,10 @@ import { applyGradeToRgb } from './GradeEvaluator.js';
 import {
     BERTHS,
     HARBOR_PIER_DECKS,
+    HARBOR_PIER_DECK_LIFT_PX,
+    HARBOR_ROADSTEAD_FALLBACK_TILE,
+    HARBOR_SHIP_TIERS,
+    HARBOR_STACK_TIERS,
     boxHitsHarborPierPolygons,
     composeInboundRouteTiles,
     COAST_ANCHORAGE_SLOTS,
@@ -92,6 +95,7 @@ import {
     CANCEL_RETURN_MS,
     CAST_OFF_MS,
     HARBOR_CLEAN_LABEL_CACHE_LIMIT,
+    HARBOR_FLEET_HOLD_MS,
     INBOUND_DURATION_MS,
     MAX_HARBOR_BATCHES,
     MAX_HARBOR_COMMIT_REPLAY_FLOORS,
@@ -118,6 +122,7 @@ import {
     harborOverflowDockCount,
     harborStateHasTimedLifecycle,
     inboundExitRouteTiles,
+    nextLifecycleTransitionAt,
     inboundExitTimeline,
     isForcePush,
     pullRequestShipLabel,
@@ -138,8 +143,6 @@ export { COMMIT_LAGOON_SQUAD_ANCHORAGES, clearOfWorldTreeIslet, composeWaterRout
 
 const STORAGE_TRANSFER_MS = 9000;
 const STORAGE_TRANSFER_MAX_MS = 40000;
-// A docked fleet holds its formation this long after a ship casts off.
-const FLEET_HOLD_MS = 5000;
 const STORAGE_TRANSFER_STAGGER_MS = 220;
 
 // 3.6 / 6.5 — the untethered broken-rope chevron: two polylines in texels
@@ -270,7 +273,6 @@ export function forcePennantFlies(ship = {}, flagged = true) {
         && (ship.pushStatus == null || ship.pushStatus === 'success')
         && isForcePush(ship.pushForce);
 }
-const INBOUND_SHIP_CLASS_KEY = 'cutter';
 const PR_PENNANT_CLOTH = '#e8dcb8';
 const PR_PENNANT_RIM = '#3a2c1a';
 // Spec 04 §3.3 — `gh pr checks` / `gh run watch --exit-status`: verified pass
@@ -343,8 +345,6 @@ const RELEASE_SAIL_OUT = Object.freeze({ tileX: 38.6, tileY: 24.8 });
 // second a further 8 back; foam and crest match the bright hull wake tones.
 const RELEASE_SAIL_CHEVRON_LENGTH = 7;
 const RELEASE_SAIL_CHEVRON_GAP = 8;
-const RELEASE_SAIL_FOAM = '#c8e4de';
-const RELEASE_SAIL_CREST = '#eaf4f0';
 
 // The rejected caution beat: one 2 Hz step of four is the lit tone (V4).
 const CAUTION_BEAT_STEP_MS = 500;
@@ -356,31 +356,44 @@ const REPO_DOCK_SHIP_SORT_OFFSET = 8;
 // label lift is the hull's height above its waterline (world px; the strip
 // anchor overrides it once loaded) and the flag offsets sit the repo flag at
 // the mast head of the scale-1 hull.
-const HARBOR_SHIP_CLASSES = Object.freeze([
-    { key: 'flagship', spriteId: 'prop.harborShip.flagship', minCommits: 10, wakeScale: 2.38, cargoRows: 7, mastCount: 5, labelLift: 84, flagOffsetX: 8, flagOffsetY: 50, badge: '10+' },
-    { key: 'dreadnought', spriteId: 'prop.harborShip.dreadnought', minCommits: 8, wakeScale: 2.12, cargoRows: 7, mastCount: 5, labelLift: 74, flagOffsetX: 8, flagOffsetY: 42, badge: '8+' },
-    { key: 'galleon', spriteId: 'prop.harborShip.galleon', minCommits: 6, wakeScale: 1.86, cargoRows: 6, mastCount: 4, labelLift: 62, flagOffsetX: 6, flagOffsetY: 30, badge: '6+' },
-    { key: 'brigantine', spriteId: 'prop.harborShip.brigantine', minCommits: 4, wakeScale: 1.56, cargoRows: 5, mastCount: 3, labelLift: 63, flagOffsetX: 6, flagOffsetY: 30, badge: '4+' },
-    { key: 'sloop', spriteId: 'prop.harborShip.sloop', minCommits: 3, wakeScale: 1.32, cargoRows: 3, mastCount: 2, labelLift: 59, flagOffsetX: 4, flagOffsetY: 26, badge: '3+' },
-    { key: 'cutter', spriteId: 'prop.harborShip.cutter', minCommits: 2, wakeScale: 1.15, cargoRows: 1, mastCount: 1, labelLift: 45, flagOffsetX: 2, flagOffsetY: 12, badge: '2+' },
-    { key: 'skiff', spriteId: 'prop.harborShip.skiff', minCommits: 1, wakeScale: 0.88, cargoRows: 0, mastCount: 1, labelLift: 38, flagOffsetX: 0, flagOffsetY: 6, badge: '' },
-]);
+// Phase 4.2 — the art half of each hull class only: which tier a ship
+// sails as (and its `minCommits` / footprint-as-`wakeScale`) is HarborLayout's
+// one tier lookup (`harborShipTier`), so formations, speeds and hulls always
+// agree. Every tier key resolves to exactly one class record below.
+const HARBOR_SHIP_ART = Object.freeze({
+    flagship: { cargoRows: 7, mastCount: 5, labelLift: 84, flagOffsetX: 8, flagOffsetY: 50, badge: '10+' },
+    dreadnought: { cargoRows: 7, mastCount: 5, labelLift: 74, flagOffsetX: 8, flagOffsetY: 42, badge: '8+' },
+    galleon: { cargoRows: 6, mastCount: 4, labelLift: 62, flagOffsetX: 6, flagOffsetY: 30, badge: '6+' },
+    brigantine: { cargoRows: 5, mastCount: 3, labelLift: 63, flagOffsetX: 6, flagOffsetY: 30, badge: '4+' },
+    sloop: { cargoRows: 3, mastCount: 2, labelLift: 59, flagOffsetX: 4, flagOffsetY: 26, badge: '3+' },
+    cutter: { cargoRows: 1, mastCount: 1, labelLift: 45, flagOffsetX: 2, flagOffsetY: 12, badge: '2+' },
+    skiff: { cargoRows: 0, mastCount: 1, labelLift: 38, flagOffsetX: 0, flagOffsetY: 6, badge: '' },
+    // Stack hulls (titan packs): the badge carries the exact count instead.
+    stack50: { cargoRows: 10, mastCount: 7, labelLift: 154, flagOffsetX: 40, flagOffsetY: 118 },
+    stack40: { cargoRows: 9, mastCount: 6, labelLift: 145, flagOffsetX: 30, flagOffsetY: 110 },
+    stack30: { cargoRows: 8, mastCount: 6, labelLift: 119, flagOffsetX: 28, flagOffsetY: 86 },
+    stack20: { cargoRows: 7, mastCount: 5, labelLift: 106, flagOffsetX: 24, flagOffsetY: 74 },
+    stack10: { cargoRows: 5, mastCount: 4, labelLift: 80, flagOffsetX: 18, flagOffsetY: 48 },
+    stack5: { cargoRows: 3, mastCount: 3, labelLift: 65, flagOffsetX: 14, flagOffsetY: 34 },
+});
+const HARBOR_SHIP_CLASS_BY_KEY = new Map([...HARBOR_SHIP_TIERS, ...HARBOR_STACK_TIERS].map((tier) => {
+    const art = HARBOR_SHIP_ART[tier.key];
+    if (!art) throw new Error(`HarborTraffic: hull tier ${tier.key} has no class art`);
+    return [tier.key, Object.freeze({
+        key: tier.key,
+        spriteId: `prop.harborShip.${tier.key}`,
+        minCommits: tier.minCommits,
+        wakeScale: tier.footprint,
+        ...art,
+    })];
+}));
+const FALLBACK_SHIP_CLASS = HARBOR_SHIP_CLASS_BY_KEY.get(HARBOR_SHIP_TIERS[HARBOR_SHIP_TIERS.length - 1].key);
 
 const RELEASE_SAIL_CLASS = Object.freeze({
-    ...HARBOR_SHIP_CLASSES.find(item => item.key === 'sloop'),
+    ...HARBOR_SHIP_CLASS_BY_KEY.get('sloop'),
     packSize: 1,
     trim: 0,
 });
-
-// Stack hull per titan tier, chosen by the pack's exact commit count.
-const HARBOR_SHIP_STACK_CLASSES = Object.freeze([
-    { key: 'stack50', spriteId: 'prop.harborShip.stack50', minCommits: 50, wakeScale: 2.80, cargoRows: 10, mastCount: 7, labelLift: 154, flagOffsetX: 40, flagOffsetY: 118 },
-    { key: 'stack40', spriteId: 'prop.harborShip.stack40', minCommits: 40, wakeScale: 2.60, cargoRows: 9, mastCount: 6, labelLift: 145, flagOffsetX: 30, flagOffsetY: 110 },
-    { key: 'stack30', spriteId: 'prop.harborShip.stack30', minCommits: 30, wakeScale: 2.38, cargoRows: 8, mastCount: 6, labelLift: 119, flagOffsetX: 28, flagOffsetY: 86 },
-    { key: 'stack20', spriteId: 'prop.harborShip.stack20', minCommits: 20, wakeScale: 2.12, cargoRows: 7, mastCount: 5, labelLift: 106, flagOffsetX: 24, flagOffsetY: 74 },
-    { key: 'stack10', spriteId: 'prop.harborShip.stack10', minCommits: 10, wakeScale: 1.72, cargoRows: 5, mastCount: 4, labelLift: 80, flagOffsetX: 18, flagOffsetY: 48 },
-    { key: 'stack5', spriteId: 'prop.harborShip.stack5', minCommits: 1, wakeScale: 1.30, cargoRows: 3, mastCount: 3, labelLift: 65, flagOffsetX: 14, flagOffsetY: 34 },
-]);
 
 // S9 — the Harbor jetty's tie-up posts (the timber deck south of the master's
 // office), one per quay group, where a failed push with no docked ship is
@@ -820,7 +833,6 @@ export function convoyLateralOffset(pos, tail, {
 }
 
 const _sailPaths = new WeakMap();
-const _reversedTiles = new WeakMap();
 
 export function sailPath(tiles) {
     let path = _sailPaths.get(tiles);
@@ -919,7 +931,6 @@ const HARBOR_LAMP_HALO = Object.freeze([3, 5]);
 const LAMP_SHIMMER_STEP_MS = 250;
 // World px a Harbor pier deck stands above the water (Track C's surface
 // channel), where a pier berth's marker post stands.
-const PIER_DECK_LIFT_PX = 12;
 const MARKER_FADE_MS = 600;
 const PACK_GHOST_REACH_PX = 110;
 const HARBOR_SLIPWAY = Object.freeze({ tileX: 33.8, tileY: 22.0 });
@@ -964,15 +975,6 @@ function springOffset(m, dt) {
         m.ovx = 0;
         m.ovy = 0;
     }
-}
-
-function reversedTiles(tiles) {
-    let reversed = _reversedTiles.get(tiles);
-    if (!reversed) {
-        reversed = Object.freeze([...tiles].reverse());
-        if (Object.isFrozen(tiles)) _reversedTiles.set(tiles, reversed);
-    }
-    return reversed;
 }
 
 function commitIdFragment(value = '') {
@@ -1105,28 +1107,21 @@ export function pendingRepoSummariesFromDockSummaries(summaries, pushEvents = []
             || a.repoName.localeCompare(b.repoName));
 }
 
-// `tierKey` (a frozen `departTierKey`, Phase 3.1) picks the strip the hull
-// wore at the dock — a `stack10` lead leaving with 1 commit still sails the
-// stack10 hull — while the badge carries the exact count.
-function harborShipStackClass(packSize, tierKey = null) {
-    const count = Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, Math.round(Number(packSize) || 1)));
-    const variant = (tierKey && HARBOR_SHIP_STACK_CLASSES.find(item => item.key === tierKey))
-        || HARBOR_SHIP_STACK_CLASSES.find(item => count >= item.minCommits);
-    if (!variant) return null;
-    return {
-        ...variant,
-        packSize: count,
-        trim: 0,
-        badge: `${count}x`,
-    };
-}
-
+// The hull class a ship sails as: HarborLayout picks the tier
+// (`harborShipTier` — the release sloop, the inbound cutter, a frozen
+// `departTierKey` under way, a true visual pack's stack tier for its exact
+// count, else the commit tier for its fleet or pack size), and this adds the
+// tier's art. Stack sprites are reserved for true visual packs — one drawable
+// standing in for hidden overflow ships — so the harbor never double-counts
+// (e.g. 12 skiffs plus a "12x" stack); a frozen stack tier (a `stack10` lead
+// leaving with 1 commit) keeps its hull while the badge carries the count.
 export function harborShipClass(ship = {}) {
     // 8.2 — the release sloop is always the one sloop hull.
     if (ship.releaseSail) return RELEASE_SAIL_CLASS;
+    const tier = harborShipTier(ship);
+    const variant = HARBOR_SHIP_CLASS_BY_KEY.get(tier.key) || FALLBACK_SHIP_CLASS;
     // 3.2 — inbound ships use a small fixed class so the inbound ramp is visually consistent.
     if (ship.isInbound) {
-        const variant = inboundShipClass();
         return {
             ...variant,
             packSize: 1,
@@ -1136,30 +1131,47 @@ export function harborShipClass(ship = {}) {
             ...(ship.prShip ? { badge: '' } : null),
         };
     }
-    // Stack sprites are reserved for true visual packs — one drawable standing
-    // in for hidden overflow ships. A fleet lead whose flock is individually
-    // visible keeps a commit-count class hull instead, so the harbor never
-    // double-counts (e.g. 12 skiffs plus a "12x" stack). HarborLayout picks
-    // the tier, so formations and hulls always agree.
-    const tier = harborShipTier(ship);
-    if (tier.stack) return harborShipStackClass(tier.packSize, tier.key);
-    const packSize = tier.packSize;
-    const variant = HARBOR_SHIP_CLASSES.find(item => item.key === tier.key)
-        || HARBOR_SHIP_CLASSES[HARBOR_SHIP_CLASSES.length - 1];
+    if (tier.stack) {
+        return {
+            ...variant,
+            packSize: tier.packSize,
+            trim: 0,
+            badge: `${tier.packSize}x`,
+        };
+    }
     const trim = stableHash(`${ship.project || ''}:${ship.branch || ''}:${ship.id || ''}:harbor-ship-trim`) % 4;
     const skiffScale = [0.88, 0.94, 0.90, 0.86][trim] || variant.scale;
     return {
         ...variant,
-        packSize,
+        packSize: tier.packSize,
         trim,
         scale: variant.key === 'skiff' ? skiffScale : variant.scale,
     };
 }
 
-// 3.2 — inbound ship class lookup
-function inboundShipClass() {
-    return HARBOR_SHIP_CLASSES.find(item => item.key === INBOUND_SHIP_CLASS_KEY)
-        || HARBOR_SHIP_CLASSES[HARBOR_SHIP_CLASSES.length - 1];
+// Phase 4.3 — a hull's deterministic per-id phases (the swing at anchor,
+// the convoy weave, the weathervane settle and the turn side), hashed once
+// per motion record instead of on every frame.
+function shipHashPhases(id = '') {
+    const swingHash = stableHash(`${id}:swing`);
+    const idHash = stableHash(id);
+    return {
+        idHash,
+        // The heave and roll phase (both off the bare id).
+        bobPhase: (idHash % 1000) / 1000 * Math.PI * 2,
+        swingHash,
+        swingPhase: (swingHash % 1000) / 1000 * Math.PI * 2,
+        swayPhase: (stableHash(`${id}:sway`) % 1000) / 1000 * Math.PI * 2,
+        weathervaneMs: WEATHERVANE_MS + (stableHash(`${id}:weathervane`) % WEATHERVANE_STAGGER_MS),
+        turnSide: stableHash(`${id}:turn`) % 2 ? -1 : 1,
+    };
+}
+
+// Phase 4.3 — the reducer gate's cheap fingerprint of a state's collections:
+// a test or tool that edits `harbor.state` in place (a ship or batch added
+// or dropped) reduces on the next reconcile, as it did before the gate.
+function harborStateShape(state) {
+    return `${state?.ships?.size || 0}:${state?.batches?.size || 0}:${state?.pushEvents?.size || 0}`;
 }
 
 // A persisted `{ tileX, tileY }` (a reducer-bound tile), or null.
@@ -1709,7 +1721,6 @@ export class HarborTraffic {
         this._shipHitEntries = [];
         this.motionScale = 1;
         this.frame = 0;
-        this.waterRouteData = null;
         // #3 — active atmosphere grade; anchorage glows lerp toward worldTint.
         this._grade = null;
         // 6.5 — first sighting of each repo's failure bracket: { firstSeen, fresh }.
@@ -1762,7 +1773,27 @@ export class HarborTraffic {
         this._reconcileCalls = 0;
         this._lastRawEventCount = 0;
         this._lastNormalizedEventCount = 0;
+        // Read by the renderer's idle gate (a frame is due while anything
+        // sails); no longer a reduction trigger (Phase 4.3).
         this._hasTimedLifecycle = false;
+        // Phase 4.3 — the reducer-only gate: the earliest instant the state
+        // can change on its own (nextLifecycleTransitionAt), and the state
+        // object and collection sizes it was computed for (a replaced or
+        // externally edited state reduces at once).
+        this._nextTransitionAt = -Infinity;
+        this._transitionState = null;
+        this._transitionShape = '';
+        // Non-reducer clocks a skipped reduction still honours: a clearing
+        // departure releasing its held berth (dock targets) and a fleet
+        // crossing the untethered threshold (render window).
+        this._nextDockTargetsAt = Infinity;
+        this._untetheredDueAt = Infinity;
+        // The render window's state version (`_refreshRenderWindow`): -1
+        // until it first materializes, so an all-underway fleet with no
+        // docked entry still builds it once per state, never per frame.
+        this._renderWindowVersion = -1;
+        this._renderWindowState = null;
+        this._renderWindowShips = -1;
         this._dockLayout = buildDockSquadLayout(this.state);
         this._repoDockSummaryCache = new Map();
         // The semantic state retains replay history, but frames only need the
@@ -1837,10 +1868,6 @@ export class HarborTraffic {
         ctx.restore();
     }
 
-    setWaterRouteData(routeData) {
-        this.waterRouteData = routeData || null;
-        this._enumeratedFrame = -1;
-    }
 
     // Phase 3.2 — the live water mask (scenery water minus bridge spans):
     // when it differs from the baked one, every fleet is re-laid on it.
@@ -1875,6 +1902,9 @@ export class HarborTraffic {
             this._nextMaintenanceAt = 0;
             this._hasTimedLifecycle = true;
         }
+        // Phase 4.3 — every live toggle re-derives the lifecycle deadline
+        // (reduced motion settles at once; full motion runs the clocks).
+        if (changed) this._nextTransitionAt = -Infinity;
         this._enumeratedFrame = -1;
     }
 
@@ -2067,11 +2097,19 @@ export class HarborTraffic {
         const activeProjects = [...this._activeRepoAnchorages.values()].map(entry => entry.project);
         const activeProjectsKey = [...activeProjects].sort().join('\x1f');
         const activeChanged = activeProjectsKey !== this._activeProjectsKey;
+        // Phase 4.3 — only the reducer is gated: it runs on a forced pass, a
+        // change of events or of live repos, a recorded-replay feed, the
+        // maintenance pass, a replaced or externally edited state, or once
+        // the next lifecycle deadline is due. Between deadlines the state
+        // (and its clone) is left alone; every observer below still runs.
         const shouldReduce = force
             || eventsChanged
             || activeChanged
-            || this._hasTimedLifecycle
-            || now >= this._nextMaintenanceAt;
+            || incremental
+            || now >= this._nextMaintenanceAt
+            || now >= this._nextTransitionAt
+            || this._transitionState !== this.state
+            || this._transitionShape !== harborStateShape(this.state);
         if (shouldReduce) {
             const complete = force || eventsChanged;
             this.state = reduceHarborTrafficState(this.state, complete ? events : [], {
@@ -2088,6 +2126,7 @@ export class HarborTraffic {
             this._activeProjectsKey = activeProjectsKey;
             this._nextMaintenanceAt = now + HARBOR_MAINTENANCE_INTERVAL_MS;
             this._hasTimedLifecycle = harborStateHasTimedLifecycle(this.state);
+            this._cacheTransitionGate();
             this._stateVersion++;
             this._stateReductions++;
             this._dockLayout = buildDockSquadLayout(this.state);
@@ -2098,6 +2137,10 @@ export class HarborTraffic {
             this._refreshRenderWindow(now);
         } else {
             this._unchangedReconciliations++;
+            // The state stands, but the clocks the observers read run on.
+            if (now >= this._nextDockTargetsAt) this._observeDockTargets(now);
+            if (this.storageTransfers.size) this._pruneStorageTransfers(now);
+            if (now >= this._untetheredDueAt) this._refreshRenderWindow(now);
         }
         this._observeHarborCrates(agents, sourceChanged || force ? events : [], now);
         if (sourceChanged || force) {
@@ -2112,11 +2155,20 @@ export class HarborTraffic {
         return this;
     }
 
+    // Phase 4.3 — after each reduction: the next instant the reducer could
+    // change this state on its own, and the state it was computed for.
+    _cacheTransitionGate() {
+        this._nextTransitionAt = nextLifecycleTransitionAt(this.state, { motionScale: this.motionScale });
+        this._transitionState = this.state;
+        this._transitionShape = harborStateShape(this.state);
+    }
+
     getDiagnostics() {
         return {
             stateVersion: this._stateVersion,
             stateReductions: this._stateReductions,
             unchangedReconciliations: this._unchangedReconciliations,
+            nextTransitionAt: this._nextTransitionAt,
             sourceNormalizations: this._sourceNormalizations,
             sourceCacheHits: this._sourceCacheHits,
             animationAdvances: this._advanceCalls,
@@ -2177,6 +2229,14 @@ export class HarborTraffic {
         this._lastRawEventCount = 0;
         this._lastNormalizedEventCount = 0;
         this._hasTimedLifecycle = false;
+        this._nextTransitionAt = -Infinity;
+        this._transitionState = null;
+        this._transitionShape = '';
+        this._nextDockTargetsAt = Infinity;
+        this._untetheredDueAt = Infinity;
+        this._renderWindowVersion = -1;
+        this._renderWindowState = null;
+        this._renderWindowShips = -1;
         this._dockLayout = null;
         this._repoDockSummaryCache?.clear?.();
         this._packedDockedEntries.length = 0;
@@ -2195,7 +2255,6 @@ export class HarborTraffic {
         this._departingBuffer.length = 0;
         this._convoyGroups.clear();
         this._enumeratedFrame = -1;
-        this.waterRouteData = null;
         this._grade = null;
         this._failureBrackets.clear();
         this._checksByShipId.clear();
@@ -2335,20 +2394,27 @@ export class HarborTraffic {
         for (const ship of this.state.ships.values()) {
             if (ship.status !== 'docked') continue;
             const projectKey = String(ship.project || 'unknown');
-            const entry = dockedByProject.get(projectKey) || { count: 0, oldest: now };
+            const entry = dockedByProject.get(projectKey) || { count: 0, oldest: now, created: Infinity };
             entry.count += 1;
             entry.oldest = Math.min(entry.oldest, ship.createdAt || now);
+            if (Number.isFinite(ship.createdAt) && ship.createdAt) entry.created = Math.min(entry.created, ship.createdAt);
             dockedByProject.set(projectKey, entry);
             if (ship.hasUpstreamHint === false) {
                 untethered.add(projectKey);
             }
         }
+        let nextDue = Infinity;
         for (const [project, entry] of dockedByProject) {
             if (pushedProjects.has(project)) continue;
             if (entry.count >= UNTETHERED_MIN_COMMITS && (now - entry.oldest) >= UNTETHERED_HOLD_MS) {
                 untethered.add(project);
+            } else if (entry.count >= UNTETHERED_MIN_COMMITS && Number.isFinite(entry.created)) {
+                // Phase 4.3 — the fleet crosses the threshold later: the
+                // render window refreshes then, reduction or not.
+                nextDue = Math.min(nextDue, entry.created + UNTETHERED_HOLD_MS);
             }
         }
+        this._untetheredDueAt = nextDue;
         return untethered;
     }
 
@@ -2425,18 +2491,23 @@ export class HarborTraffic {
             transferIndex += 1;
         }
 
-        for (const [id, transfer] of this.storageTransfers) {
+        for (const id of this.storageTransfers.keys()) {
             const current = next.get(id);
-            if (!current || !isCommitLagoonZone(current.waitingZone)) {
-                this.storageTransfers.delete(id);
-                continue;
-            }
+            if (!current || !isCommitLagoonZone(current.waitingZone)) this.storageTransfers.delete(id);
+        }
+        this._pruneStorageTransfers(now);
+
+        this._lastDockLayoutByShipId = next;
+    }
+
+    // A transfer whose passage (plus a short settle) is over ends; run on
+    // every reconcile, a skipped reduction included.
+    _pruneStorageTransfers(now = Date.now()) {
+        for (const [id, transfer] of this.storageTransfers) {
             if (now - (transfer.startedAt || now) > (transfer.duration || STORAGE_TRANSFER_MS) + 250) {
                 this.storageTransfers.delete(id);
             }
         }
-
-        this._lastDockLayoutByShipId = next;
     }
 
     // P-D1 — the moorings as they will be: the dock layout with every
@@ -2448,6 +2519,16 @@ export class HarborTraffic {
     // state; empty when nothing is out.
     _observeDockTargets(now = Date.now()) {
         this._dockTargets.clear();
+        // A clearing departure holds its slot until `departStartedAt +
+        // CAST_OFF_MS + HARBOR_FLEET_HOLD_MS` (buildProjectedDockTargets):
+        // the next such release re-runs this even between reductions.
+        let nextRelease = Infinity;
+        for (const ship of this.state.ships.values()) {
+            if (ship.status !== 'departing') continue;
+            const releaseAt = (Number(ship.departStartedAt) || 0) + CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
+            if (releaseAt > now && releaseAt < nextRelease) nextRelease = releaseAt;
+        }
+        this._nextDockTargetsAt = nextRelease;
         // Astra 4 — the reducer's projected dock targets when it shares
         // them (one helper for both sides), else this renderer's own.
         if (!this._observeSharedDockTargets(now)) this._observeLocalDockTargets(now);
@@ -2490,7 +2571,7 @@ export class HarborTraffic {
         let ships = null;
         for (const [id, ship] of this.state.ships) {
             const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
-            const clearing = ship.status === 'departing' && now - (Number(ship.departStartedAt) || 0) < CAST_OFF_MS + FLEET_HOLD_MS;
+            const clearing = ship.status === 'departing' && now - (Number(ship.departStartedAt) || 0) < CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
             if (!pull && !clearing && ship.status !== 'rejecting' && ship.status !== 'cancelling') continue;
             ships ||= new Map(this.state.ships);
             ships.set(id, {
@@ -2518,7 +2599,7 @@ export class HarborTraffic {
         const moored = (payload.status === 'docked' || payload.status === 'anchored' || payload.status === 'scuttling') && !payload.storageTransfer;
         let m = this._motion.get(id);
         if (!m) {
-            m = { x: tx, y: ty, tx, ty, ox: 0, oy: 0, ovx: 0, ovy: 0, vx: 0, vy: 0, at: now, heading: null, stillSince: now, launchAt: 0 };
+            m = { x: tx, y: ty, tx, ty, ox: 0, oy: 0, ovx: 0, ovy: 0, vx: 0, vy: 0, at: now, heading: null, stillSince: now, launchAt: 0, phases: shipHashPhases(id), shipClassCache: null };
             this._motion.set(id, m);
             const recent = (time) => Number.isFinite(Number(time)) && now - Number(time) < LAUNCH_WINDOW_MS;
             if (this._motionPrimed && moored && payload.status === 'docked' && this.motionScale > 0
@@ -2624,7 +2705,7 @@ export class HarborTraffic {
         } else {
             // Bow into the wind, or bow in to the quay at a pier berth.
             const windHeading = payload.moorHeading || (currentPennantWind() >= 0 ? 'sw' : 'se');
-            const settle = WEATHERVANE_MS + (stableHash(`${id}:weathervane`) % WEATHERVANE_STAGGER_MS);
+            const settle = (m.phases || shipHashPhases(id)).weathervaneMs;
             if (!m.heading || (m.heading !== windHeading && now - m.stillSince > settle)) m.heading = windHeading;
         }
 
@@ -2638,8 +2719,7 @@ export class HarborTraffic {
         payload.launchAlpha = m.launchAt ? clamp((now - m.launchAt) / LAUNCH_FADE_MS, 0, 1) : 1;
         if (moored && !relocating && this.motionScale > 0) {
             const t = this.frame * 16 / 1000;
-            const hash = stableHash(`${id}:swing`);
-            const phase = (hash % 1000) / 1000 * Math.PI * 2;
+            const { swingHash: hash, swingPhase: phase } = m.phases || shipHashPhases(id);
             m.swingX = Math.sin(t * Math.PI * 2 / (9 + (hash % 5)) + phase) * SWING_X_PX;
             m.swingY = Math.sin(t * Math.PI * 2 / (12 + (hash % 7)) + phase * 1.7) * SWING_Y_PX;
             payload.x += m.swingX;
@@ -2681,7 +2761,7 @@ export class HarborTraffic {
         }
         const from = m.heading;
         if (!from || from === desired || !(legChanged || retarget) || !this._turnBeatEligible(payload)) return desired;
-        const side = stableHash(`${payload.id || ''}:turn`) % 2 ? -1 : 1;
+        const side = (m.phases || shipHashPhases(payload.id || '')).turnSide;
         const beats = headingTurnBeats(from, desired, side);
         if (!beats) return desired;
         m.turn = { from, to: desired, beats, startedAt: now };
@@ -2866,6 +2946,9 @@ export class HarborTraffic {
         const dockLayout = this._dockLayout || buildDockSquadLayout(this.state);
         const visualPackByShipId = dockLayout.visualPackByShipId || new Map();
         const untetheredProjects = this._computeUntetheredProjects(now);
+        this._renderWindowVersion = this._stateVersion;
+        this._renderWindowState = this.state;
+        this._renderWindowShips = this.state.ships.size;
         const packed = this._packedDockedEntries;
         const active = this._activeRenderShips;
         packed.length = 0;
@@ -2973,7 +3056,12 @@ export class HarborTraffic {
 
     enumerateDrawables(now = Date.now()) {
         if (this._enumeratedFrame === this.frame) return this._drawableBuffer;
-        if (!this._packedDockedEntries.length && this.state.ships.size) {
+        // Phase 4.3 — materialize once per state version (or replaced
+        // state), never on a sentinel an empty dock can't clear: an
+        // all-underway fleet has no docked entry at all.
+        if (this._renderWindowVersion !== this._stateVersion
+            || this._renderWindowState !== this.state
+            || this._renderWindowShips !== this.state.ships.size) {
             this._refreshRenderWindow(now);
         }
         const departing = this._departingBuffer;
@@ -3117,7 +3205,7 @@ export class HarborTraffic {
                 // No hull this frame: a hull pass that ran without one drew
                 // no hull here (dissolved, hidden), unless this ship has no
                 // strip at all (a procedural stand-in): the ellipse.
-                if (hullPassRan && this._hullStripFor(ship, harborShipClass(ship))) continue;
+                if (hullPassRan && this._hullStripFor(ship, this._shipClass(ship))) continue;
                 if (this._ellipseHit(ship, worldX, worldY)) return ship;
                 continue;
             }
@@ -3189,7 +3277,7 @@ export class HarborTraffic {
             return { left: g.x, top: g.y, right: g.x + g.width, bottom: g.y + g.height };
         }
         const radius = harborShipCollisionRadius(ship);
-        const lift = Number(harborShipClass(ship)?.labelLift) || 48;
+        const lift = Number(this._shipClass(ship)?.labelLift) || 48;
         return { left: ship.x - radius, top: ship.y - lift, right: ship.x + radius, bottom: ship.y + 8 };
     }
 
@@ -3586,7 +3674,7 @@ export class HarborTraffic {
                     lively,
                     slot: repo.slot,
                     present: repo.docked > 0 || afloat.has(repo.key),
-                    deckLift: onPier ? PIER_DECK_LIFT_PX : 0,
+                    deckLift: onPier ? HARBOR_PIER_DECK_LIFT_PX : 0,
                     x: pos.x,
                     y: pos.y,
                 },
@@ -3986,9 +4074,9 @@ export class HarborTraffic {
     _shipRouteTiles(ship) {
         // A live turn sails to the exit the reducer bound once.
         if (ship?.status === 'departing' && ship.turnedFromReturn) {
-            return departureRouteTiles(ship, this._shipStartTile(ship), this.waterRouteData);
+            return departureRouteTiles(ship, this._shipStartTile(ship));
         }
-        return composeWaterRouteTiles(this._shipStartTile(ship), ship, this.waterRouteData);
+        return composeWaterRouteTiles(this._shipStartTile(ship), ship);
     }
 
     // Phase 2.3 — C2 parity. `context.ungradedOverlay` (DrawablePass
@@ -4148,8 +4236,8 @@ export class HarborTraffic {
                 length,
                 halfAngle: 0.7,
                 thick: 1,
-                color: RELEASE_SAIL_FOAM,
-                crest: step === 0 ? RELEASE_SAIL_CREST : null,
+                color: WAKE_FOAM,
+                crest: step === 0 ? WAKE_CREST : null,
             });
         }
         ctx.globalAlpha = 1;
@@ -4790,8 +4878,8 @@ export class HarborTraffic {
                     length: RELEASE_SAIL_CHEVRON_LENGTH,
                     halfAngle: 0.7,
                     thick: 2,
-                    color: RELEASE_SAIL_FOAM,
-                    crest: RELEASE_SAIL_CREST,
+                    color: WAKE_FOAM,
+                    crest: WAKE_CREST,
                 });
             }
         }
@@ -5160,7 +5248,7 @@ export class HarborTraffic {
                 // of a tile to either side of the lead's track where the water
                 // is wide enough.
                 if (this.motionScale > 0) {
-                    const swayPhase = (stableHash(`${ship.id || ''}:sway`) % 1000) / 1000 * Math.PI * 2;
+                    const { swayPhase } = this._shipPhases(ship);
                     const sway = Math.sin(distance * 1.4 + swayPhase) * 3 * Math.min(1, distance / 2);
                     const index = Math.max(0, Number(ship.convoy?.index ?? ship.departSquadIndex) || 0);
                     const side = index === 0 ? 0 : (index % 2 ? 1 : -1);
@@ -5236,7 +5324,7 @@ export class HarborTraffic {
             const returnFrom = boundFrom || startTile;
             const routeShip = boundExit ? { ...ship, departExitId: boundExit } : ship;
             const path = sailPath(boundFrom || boundExit
-                ? composeWaterRouteTiles(returnFrom, routeShip, this.waterRouteData)
+                ? composeWaterRouteTiles(returnFrom, routeShip)
                 : this._shipRouteTiles(ship));
             const startedAt = (rejecting ? ship.boomerangStartedAt : ship.cancelReturnStartedAt) || now;
             const elapsed = Math.max(0, now - startedAt);
@@ -5282,13 +5370,13 @@ export class HarborTraffic {
             const moorsOut = ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr';
             const field = harborWaterField();
             const dockTile = moorsOut
-                ? field.nearestClear(ship.inboundRoadsteadTile || { tileX: 38.05, tileY: 13.15 }, harborHullClearance(ship))
+                ? field.nearestClear(ship.inboundRoadsteadTile || HARBOR_ROADSTEAD_FALLBACK_TILE, harborHullClearance(ship))
                 : (this._dockTargets.get(ship.id) || field.nearestClear(startTile, harborHullClearance(ship)));
             let path;
             if (ship.arrivingKind === 'pr-merge' && ship.prFromTile) {
                 path = sailPath(composeWaterPath(ship.prFromTile, dockTile));
             } else {
-                path = sailPath(composeInboundRouteTiles(dockTile, { ...ship, departFromTile: dockTile }, this.waterRouteData));
+                path = sailPath(composeInboundRouteTiles(dockTile, { ...ship, departFromTile: dockTile }));
             }
             const startedAt = ship.arrivingStartedAt || now;
             const duration = Math.max(1, Number(ship.arrivingDuration) || INBOUND_DURATION_MS);
@@ -5512,7 +5600,7 @@ export class HarborTraffic {
             return;
         }
         const profile = trafficProfile(ship.project, ship.branch);
-        const shipClass = harborShipClass(ship);
+        const shipClass = this._shipClass(ship);
 
         // 3.8 — the hull, its reflection and its V wake are the harbor-hulls
         // scene category (records on the resident path). This pass draws the
@@ -5684,7 +5772,7 @@ export class HarborTraffic {
     // Departing hulls heave harder. Zero under reduced motion.
     _shipHeave(ship = {}) {
         if (this.motionScale <= 0) return 0;
-        const phase = (stableHash(ship.id || '') % 1000) / 1000 * Math.PI * 2;
+        const phase = this._shipPhases(ship).bobPhase;
         const heave = ship.status === 'departing' ? 1.7 : 1;
         return Math.round(Math.sin(this.frame * 0.08 + phase) * 1.2 * heave);
     }
@@ -5697,7 +5785,7 @@ export class HarborTraffic {
         if (this.motionScale <= 0) return 0;
         // Phase 2.4 — a turn beat holds its heel (one baked frame per beat).
         if (ship.turnHeel) return ship.turnHeel;
-        const phase = (stableHash(ship.id || '') % 1000) / 1000 * Math.PI * 2;
+        const phase = this._shipPhases(ship).bobPhase;
         const heave = ship.status === 'departing' ? 1.9 : 1;
         return Math.sin(this.frame * 0.065 + phase + 0.7) * 1.5 * heave;
     }
@@ -5771,7 +5859,7 @@ export class HarborTraffic {
     // reveal level (`reveal` 0..1, `revealStep` 0..4), level-keel and at
     // full strength, its lamps out until it is whole again.
     _hullPose(ship) {
-        const shipClass = harborShipClass(ship);
+        const shipClass = this._shipClass(ship);
         let strip = this._hullStripFor(ship, shipClass);
         if (!strip) return null;
         const alpha = Math.round(this._shipAlpha(ship) * 4) / 4;
@@ -5970,7 +6058,7 @@ export class HarborTraffic {
         return items;
     }
 
-    _drawShipClassOverlay(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship), zoom = 1) {
+    _drawShipClassOverlay(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship), zoom = 1) {
         if (hullStrip(this.sprites?.assets, shipClass.spriteId)) {
             this._drawShipTierBadge(ctx, ship, alpha, profile, shipClass, zoom);
             return;
@@ -6038,13 +6126,44 @@ export class HarborTraffic {
 
     // Phase 3.5 — the hull strip in the view the ship faces (`heading`, set
     // by _settleShipMotion; SW until it has one).
-    _hullStripFor(ship, shipClass = harborShipClass(ship)) {
+    // A ship's hashed phases: its motion record's, else hashed afresh (a
+    // ship this renderer has not drawn yet, or a bare test instance).
+    _shipPhases(ship = {}) {
+        return this._motion?.get(ship.id)?.phases || shipHashPhases(ship.id || '');
+    }
+
+    // Phase 4.3 — the hull class, resolved once per drawable payload and
+    // kept on the ship's motion record: a docked payload lives for its whole
+    // state version, an under-way one for its frame. Any change of payload,
+    // status, branch, project, pack or frozen tier resolves it again.
+    _shipClass(ship = {}) {
+        const m = ship?.id && !ship.releaseSail ? this._motion?.get(ship.id) : null;
+        if (!m) return harborShipClass(ship);
+        const c = m.shipClassCache;
+        if (c && c.payload === ship && c.status === ship.status && c.branch === ship.branch
+            && c.project === ship.project && c.packSize === ship.visualPackSize
+            && c.tierKey === ship.departTierKey && c.cargo === ship.departCargoCount) return c.value;
+        const value = harborShipClass(ship);
+        m.shipClassCache = {
+            payload: ship,
+            status: ship.status,
+            branch: ship.branch,
+            project: ship.project,
+            packSize: ship.visualPackSize,
+            tierKey: ship.departTierKey,
+            cargo: ship.departCargoCount,
+            value,
+        };
+        return value;
+    }
+
+    _hullStripFor(ship, shipClass = this._shipClass(ship)) {
         return hullStrip(this.sprites?.assets, shipClass.spriteId, ship.heading || 'sw');
     }
 
     // 3.8 — the hull's height above its waterline in world px (the strip's
     // waterline anchor), falling back to the class table.
-    _hullLift(ship, shipClass = harborShipClass(ship)) {
+    _hullLift(ship, shipClass = this._shipClass(ship)) {
         const strip = this._hullStripFor(ship, shipClass);
         return strip ? strip.anchorY : Math.max(0, Number(shipClass.labelLift || 0));
     }
@@ -6069,7 +6188,7 @@ export class HarborTraffic {
     // A titan pack's exact `Nx` count (it stands in for hidden hulls). Class
     // badges (`4+`) and the old `N⚓` fleet banner are retired (V-R4): the
     // lane lead's plate carries the lane's count.
-    _drawShipTierBadge(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship), zoom = 1) {
+    _drawShipTierBadge(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship), zoom = 1) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
         if (this._deferPlate(ctx, '_drawShipTierBadge', [ship, alpha, profile, shipClass, zoom])) return;
         // XP-5 — a postcard frame (or a Pure Stage) flies no plates.
@@ -6114,7 +6233,7 @@ export class HarborTraffic {
     // overlay), or a rimmed whole-texel box while it loads, and its accent
     // band. Phase 2.4 (Rule 1) — world texels at every zoom: no 1/zoom
     // shrink, no AA stroke.
-    _drawHarborCrate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawHarborCrate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const bob = this._shipBob(ship);
         const shipLift = Math.max(0, Number(shipClass.labelLift || 0)) * 0.35;
         const x = Math.round(ship.x - (18 + shipLift * 0.35));
@@ -6175,7 +6294,7 @@ export class HarborTraffic {
     // The mooring tick: a 2 x 5 texel post in the push's status colour by
     // the hull; casting off, it shrinks row by row with a small 4-texel puff.
     // Phase 2.4 (Rule 1) — world texels at every zoom (no 1/zoom shrink).
-    _drawMooringTick(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship), options = {}) {
+    _drawMooringTick(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship), options = {}) {
         const style = PUSH_STATUS_STYLE[ship.pushStatus] || PUSH_STATUS_STYLE.success;
         const offsetX = Math.max(0, Number(shipClass.flagOffsetX || 0));
         const offsetY = Math.max(0, Number(shipClass.flagOffsetY || 0)) * 0.45;
@@ -6205,7 +6324,7 @@ export class HarborTraffic {
     // on every hull class (the shared pixel strip, flying downwind): the
     // storm pennant for `--force`, the warning yellow for
     // `--force-with-lease` and `--force-if-includes` (FORCE_PENNANT_STYLE).
-    _drawForcePennant(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawForcePennant(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const style = FORCE_PENNANT_STYLE[String(ship.pushForce)];
         if (!style) return;
         const { x, y: top } = this._flagAnchor(ship, shipClass);
@@ -6227,7 +6346,7 @@ export class HarborTraffic {
     // repo flag (the shared pixel strip, flying downwind; the rest frame in
     // calm air and under reduced motion), so a PR reads apart from a
     // pull/fetch cutter on the same hull.
-    _drawPullRequestPennant(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawPullRequestPennant(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const { x, y } = this._flagAnchor(ship, shipClass);
         const windX = currentPennantWind();
         ctx.save();
@@ -6244,7 +6363,7 @@ export class HarborTraffic {
 
     // Spec 04 §3.3 — second pennant hoisted above a PR cutter's parchment
     // pennant when verified checks pass.
-    _drawChecksPassPennant(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawChecksPassPennant(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const { x, y } = this._flagAnchor(ship, shipClass);
         const windX = currentPennantWind();
         ctx.save();
@@ -6572,7 +6691,7 @@ export class HarborTraffic {
     }
 
     // 3.1 — thin yellow underline beneath the flag for --force-if-includes.
-    _drawForceIncludesUnderline(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawForceIncludesUnderline(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         // One texel under the repo flag's cloth (cloth rows 2-10 of the strip).
         const { x, y } = this._flagAnchor(ship, shipClass);
         ctx.save();
@@ -6583,7 +6702,7 @@ export class HarborTraffic {
 
     // Secondary pennon hoisted on flagship/dreadnought at cast-off end (6.5:
     // the shared pixel strip, flying downwind).
-    _drawSecondaryPennon(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawSecondaryPennon(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const { x, y: top } = this._flagAnchor(ship, shipClass);
         const y = top - 21;
         const windX = currentPennantWind();
@@ -6602,7 +6721,7 @@ export class HarborTraffic {
     // rejected status colour). The caution beat is a V4 palette step, not a
     // fade: every 2 s the cloth swaps to its rim tone for one 0.5 s step on
     // the pennant clock; reduced motion holds the rest tones.
-    _drawRejectedCautionFlag(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawRejectedCautionFlag(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const { x, y: top } = this._flagAnchor(ship, shipClass);
         const y = top - 7;
         const style = PUSH_STATUS_STYLE.rejected;
@@ -6639,7 +6758,7 @@ export class HarborTraffic {
     // 3.6 / 6.5 — broken-rope chevron above the repo flag for untethered (no
     // remote): two whole-texel polylines on the art grid, riding the flag's
     // pole and bob and mirrored with the wind like the cloth.
-    _drawUntetheredFlag(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawUntetheredFlag(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const { x, y: top } = this._flagAnchor(ship, shipClass);
         const y = top - 16;
         const dir = currentPennantWind() < 0 ? -1 : 1;
@@ -6655,7 +6774,7 @@ export class HarborTraffic {
 
     // 3.6 / 6.5 — checkered black-and-white band across the flag's hoist for
     // detached HEAD: five 2×2-texel cells on the cloth side of the pole.
-    _drawDetachedHeadBand(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawDetachedHeadBand(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const { x: pole, y: top } = this._flagAnchor(ship, shipClass);
         const y = top + 4;
         const mirror = currentPennantWind() < 0;
@@ -6668,7 +6787,7 @@ export class HarborTraffic {
     }
 
     // 3.6 — small superscript on the flag indicating amend count (²).
-    _drawAmendSuperscript(ctx, ship, zoom, shipClass = harborShipClass(ship)) {
+    _drawAmendSuperscript(ctx, ship, zoom, shipClass = this._shipClass(ship)) {
         const count = Math.max(1, Number(ship.amendCount || 0));
         if (count <= 0 || postcardFrame() || this._theatreMode) return;
         const labels = ['', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
@@ -6691,7 +6810,7 @@ export class HarborTraffic {
     // commit count. Phase 2.4 (Rule 1) — rimmed 4 x 4 texel boxes on the art
     // grid at every zoom (no 1/zoom shrink, no AA stroke), graded with the
     // other physical marks.
-    _drawInboundCrates(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawInboundCrates(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const count = Math.min(4, Math.max(1, Number(ship.inboundCargoCount || 0)));
         const baseY = Math.round(ship.y - Math.max(8, this._hullLift(ship, shipClass) * 0.4) - this._shipBob(ship));
         const body = this._tone('#8a5530');
@@ -6777,7 +6896,7 @@ export class HarborTraffic {
     // top-left x at the pole and its top row (the pole foot is y + 16); every
     // other mark on the flag hangs off this. A hull still loading its strip
     // falls back to the class offsets.
-    _flagAnchor(ship, shipClass = harborShipClass(ship)) {
+    _flagAnchor(ship, shipClass = this._shipClass(ship)) {
         const bob = this._shipBob(ship);
         const strip = this._hullStripFor(ship, shipClass);
         if (!strip?.mastheads) {
@@ -6799,10 +6918,10 @@ export class HarborTraffic {
     // the default branch, burgee for a feature branch, notched triangle for a
     // branch checked out in a linked worktree. Stepped at 4 fps downwind with
     // the one wind; the rest frame in calm air and under reduced motion.
-    _drawRepoFlag(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawRepoFlag(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const { x, y } = this._flagAnchor(ship, shipClass);
         const windX = currentPennantWind();
-        const phase = stableHash(ship.id || '') % 4;
+        const phase = this._shipPhases(ship).idHash % 4;
         ctx.save();
         ctx.globalAlpha = 0.94 * alpha;
         drawBranchPennon(ctx, x, y + 16, {
@@ -6820,7 +6939,7 @@ export class HarborTraffic {
     // covers the sails. Whole-texel row runs (no path): a dark field, a chief
     // and rim in the repo colour, and the collision-checked monogram (`CV`,
     // `CV2`) as a screen-fixed C5 glyph run.
-    _drawRepoShield(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawRepoShield(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
         if (this._deferPlate(ctx, '_drawRepoShield', [ship, zoom, alpha, profile, shipClass])) return;
         const label = String(ship.monogram || '').slice(0, 3);
@@ -6921,7 +7040,7 @@ export class HarborTraffic {
     // graded) and, on the convoy's leader, its `CVY N` plate (semantic:
     // ungraded, held for drawPostGradePlates on Canvas). Phase 2.4 (Rule 1)
     // — fillConvex rows at world texels, no path, no 1/zoom shrink.
-    _drawReleaseConvoyCue(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawReleaseConvoyCue(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         const anchor = convoyCueAnchor(ship, shipClass);
         ctx.save();
         ctx.translate(anchor.x, anchor.y);
@@ -6947,7 +7066,7 @@ export class HarborTraffic {
     // convoy always names itself), so no other plate covers it; it stands
     // down in postcards and Theatre, and on Canvas replays after the grade
     // on the placement its depth pass recorded (_plateDecide).
-    _drawReleaseConvoyPlate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawReleaseConvoyPlate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         if (this._deferPlate(ctx, '_drawReleaseConvoyPlate', [ship, zoom, alpha, profile, shipClass])) return;
         if (postcardFrame() || this._theatreMode) return;
         const z = zoom || 1;
@@ -6991,7 +7110,7 @@ export class HarborTraffic {
 
     // Phase 3.4 — claims a convoy leader's plate box (world px, about its
     // chevrons' anchor) through _claimPlate: `{ label, width, place }`.
-    _reserveConvoyPlate(ship, zoom = 1, shipClass = harborShipClass(ship)) {
+    _reserveConvoyPlate(ship, zoom = 1, shipClass = this._shipClass(ship)) {
         if (!ship?.id || postcardFrame() || this._theatreMode) return null;
         const z = Number(zoom) > 0 ? Number(zoom) : 1;
         const anchor = convoyCueAnchor(ship, shipClass);
@@ -7021,7 +7140,7 @@ export class HarborTraffic {
     // failed or rejected hull always shows its plate in the failure ink. No
     // plate overlaps another: lead plates reserve theirs first
     // (beginPlateFrame), the rest take the first free lift or stay hidden.
-    _drawCommitPennant(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawCommitPennant(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
         if (this._deferPlate(ctx, '_drawCommitPennant', [ship, zoom, alpha, profile, shipClass])) return;
         const spec = postcardFrame() || this._theatreMode ? null : this._plateSpec(ship, zoom);
@@ -7080,7 +7199,7 @@ export class HarborTraffic {
     // z1 — a failed or rejected hull, or a PR cutter, carries a 7 × 9
     // screen-px glyph over its masthead instead of a plate: `!` on the
     // failure (or caution) colour, a parchment tab for a pull request.
-    _drawCompactGlyph(ctx, ship, zoom, alpha = 1, shipClass = harborShipClass(ship)) {
+    _drawCompactGlyph(ctx, ship, zoom, alpha = 1, shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
         if (this._deferPlate(ctx, '_drawCompactGlyph', [ship, zoom, alpha, shipClass])) return;
         const failed = ship.status === 'docked' && (ship.pushStatus === 'failed' || ship.pushStatus === 'rejected');
@@ -7235,7 +7354,7 @@ export class HarborTraffic {
         const hasViewport = Boolean(camera?.worldToScreen && viewport?.width > 0 && viewport?.height > 0);
         const edgeMargin = 8;
         for (const { ship, spec } of leads) {
-            const shipClass = harborShipClass(ship);
+            const shipClass = this._shipClass(ship);
             const width = Math.min(168, spec.text.length * charWidth) + 12 + String(spec.count).length * charWidth + 8;
             const left = -Math.round(width / 2);
             const base = this._plateBase(ship, shipClass, z) - (this._hasShipBadge(ship, shipClass, z) ? 18 : 0) - 15;
@@ -7308,7 +7427,7 @@ export class HarborTraffic {
     }
 
     // 3.6 — hover lore: cargo label above the hovered ship carrying the commit subject.
-    _drawHoverCargoLabel(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+    _drawHoverCargoLabel(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
         if (this._deferPlate(ctx, '_drawHoverCargoLabel', [ship, zoom, alpha, profile, shipClass])) return;
         const label = shortGitLabel(this._hoverCargoText(ship), 44, '…');
@@ -7590,7 +7709,7 @@ export class HarborTraffic {
 
     // A hull still loading its strip: a whole-texel stand-in (Phase 2.4,
     // Rule 1: fillConvex hull and sail, rimmed crates; graded with the marks).
-    _drawFallbackBoat(ctx, x, y, alpha, shipClass = HARBOR_SHIP_CLASSES[HARBOR_SHIP_CLASSES.length - 1], profile = { accent: '#9fb9b5' }) {
+    _drawFallbackBoat(ctx, x, y, alpha, shipClass = FALLBACK_SHIP_CLASS, profile = { accent: '#9fb9b5' }) {
         const sx = Math.round(x);
         const sy = Math.round(y);
         ctx.save();

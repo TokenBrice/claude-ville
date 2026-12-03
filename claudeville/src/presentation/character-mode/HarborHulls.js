@@ -50,12 +50,14 @@ const FOAM_MATERIAL = materialClassId('unlit');
 const REFLECTION_ALPHAS = Object.freeze([0.42, 0.28, 0.16]);
 const REFLECTION_STOP = hexRgb(ART_RAMPS.shallowWater[1]);
 const REFLECTION_TOWARD_STOP = 0.38;
-const WAKE_FOAM = '#c8e4de';
+// One foam pair every harbor wake shares (hull wakes, collars, the release
+// sloop's chevrons in HarborTraffic).
+export const WAKE_FOAM = '#c8e4de';
 // Crisp seafoam crest for sailing wakes and moored hull waterline collars.
 // Existing baked hull strips keep their 1-px `#91b2a8` keel lip (pre-relaxation
 // `shallowWater[2]`), which sits cleanly under dark hulls and directly above
 // this moored collar without visible mismatch; future bakes read the live stop.
-const WAKE_CREST = '#eaf4f0';
+export const WAKE_CREST = '#eaf4f0';
 const COLLAR_FOAM_RGB = hexRgb(WAKE_FOAM);
 const COLLAR_CREST_RGB = hexRgb(WAKE_CREST);
 const GRADE_PROBES = Object.freeze([[0.92, 0.94, 0.95], [0.5, 0.5, 0.5], [0.45, 0.62, 0.8]]);

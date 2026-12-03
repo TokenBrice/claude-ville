@@ -349,42 +349,75 @@ export const HARBOR_ROADSTEAD_PROP_OBSTACLES = Object.freeze(
 // past the one-tile rect, so no drawn hull touches the drawn prop.
 export const HARBOR_ROADSTEAD_PROP_CLEARANCE = 1.2;
 
+// The roadstead mooring a fetch or open-PR cutter planned before it bound
+// its own `inboundRoadsteadTile` falls back to (reducer and renderer alike).
+export const HARBOR_ROADSTEAD_FALLBACK_TILE = Object.freeze({ tileX: 38.05, tileY: 13.15 });
+
 export const COAST_ANCHORAGE_ZONE = 'coast';
 
-export const SEA_LANES = [
-    [
-        { tileX: 36.2, tileY: 21.1 },
-        { tileX: 37.1, tileY: 19.2 },
-        { tileX: 38.0, tileY: 15.7 },
-        { tileX: 37.6, tileY: 12.8 },
-        { tileX: 38.1, tileY: 9.4 },
-        { tileX: 38.2, tileY: 6.6 },
-    ],
-    [
-        { tileX: 34.8, tileY: 20.6 },
-        { tileX: 36.9, tileY: 18.8 },
-        { tileX: 38.1, tileY: 14.7 },
-        { tileX: 37.7, tileY: 12.1 },
-        { tileX: 38.3, tileY: 8.8 },
-        { tileX: 38.5, tileY: 5.8 },
-    ],
-    [
-        { tileX: 33.5, tileY: 20.5 },
-        { tileX: 36.6, tileY: 18.3 },
-        { tileX: 37.8, tileY: 14.2 },
-        { tileX: 37.3, tileY: 11.8 },
-        { tileX: 38.0, tileY: 8.4 },
-        { tileX: 38.3, tileY: 4.9 },
-    ],
-    [
-        { tileX: 38.2, tileY: 21.0 },
-        { tileX: 38.0, tileY: 18.7 },
-        { tileX: 38.0, tileY: 15.8 },
-        { tileX: 37.5, tileY: 13.2 },
-        { tileX: 38.1, tileY: 9.9 },
-        { tileX: 38.4, tileY: 7.0 },
-    ],
-];
+// ─── Lane graph (Phase 3.3) ──────────────────────────────────────────────────
+//
+// Channel-centre waypoints; the field links every pair it can sail between
+// (HARBOR_LANE_CLEARANCE, or a pinch node's own clearance at its end). Routes
+// run Dijkstra from any slot to any slot or horizon exit, are pulled taut
+// where the water is open, and are smoothed with a centripetal Catmull-Rom
+// spline checked against the field.
+export const HARBOR_LANE_NODES = Object.freeze([
+    { id: 'lagoon.west', tileX: 6.8, tileY: 7.9 },
+    { id: 'lagoon.basin', tileX: 10.4, tileY: 8.6 },
+    { id: 'lagoon.spring', tileX: 11.6, tileY: 5.4 },
+    { id: 'lagoon.spit', tileX: 14.6, tileY: 9.4 },
+    { id: 'lagoon.center', tileX: 17.6, tileY: 10.6 },
+    { id: 'lagoon.channel-west', tileX: 20.4, tileY: 10.4 },
+    // The south channel's pinch between the islet and the Tavern shore
+    // (about 0.95 tile wide): nodes ride its clearance ridge.
+    { id: 'lagoon.pinch-west', tileX: 21.2, tileY: 10.1 },
+    { id: 'lagoon.pinch', tileX: 21.85, tileY: 9.55 },
+    { id: 'lagoon.pinch-east', tileX: 22.6, tileY: 9.3 },
+    { id: 'lagoon.channel-east', tileX: 23.4, tileY: 9.0 },
+    { id: 'lagoon.islet-east', tileX: 24.9, tileY: 6.6 },
+    { id: 'lagoon.east', tileX: 25.2, tileY: 3.2 },
+    { id: 'sea.north', tileX: 29.5, tileY: 3.0 },
+    { id: 'sea.north-east', tileX: 35.5, tileY: 5.0 },
+    // HN-2 — open water east of the sea stacks: the waypoint that bends the
+    // east channel round the rocks to the east horizon exit.
+    { id: 'sea.stack-east', tileX: 44.5, tileY: 2.0 },
+    { id: 'roadstead.far-north', tileX: 38.2, tileY: 8.5 },
+    { id: 'roadstead.north', tileX: 37.6, tileY: 12.4 },
+    { id: 'coast.pharos', tileX: 32.8, tileY: 11.0 },
+    { id: 'coast.pharos-bank', tileX: 31.6, tileY: 14.6 },
+    { id: 'roadstead.east', tileX: 38.4, tileY: 16.2 },
+    { id: 'harbor.mouth', tileX: 37.6, tileY: 19.4 },
+    { id: 'harbor.pier-north', tileX: 36.6, tileY: 17.6 },
+    { id: 'harbor.pier-middle', tileX: 36.4, tileY: 19.85 },
+    { id: 'harbor.pier-pharos', tileX: 36.6, tileY: 15.2 },
+    { id: 'harbor.inner', tileX: 36.3, tileY: 21.9 },
+    { id: 'harbor.west', tileX: 31.4, tileY: 22.6 },
+    { id: 'strait.mouth', tileX: 30.0, tileY: 24.2 },
+    { id: 'coast.south', tileX: 37.8, tileY: 24.0 },
+    { id: 'coast.strand', tileX: 34.6, tileY: 26.8 },
+    { id: 'coast.south-sea', tileX: 38.0, tileY: 29.5 },
+    { id: 'coast.reed', tileX: 34.8, tileY: 30.8 },
+    { id: 'coast.wall', tileX: 36.4, tileY: 35.0 },
+    // Phase 1.2 — the open-sea corridors (HARBOR_OPEN_SEA_CORRIDORS): every
+    // node past the roadsteads, each consecutive pair one graph leg under
+    // LANE_MAX_LEG, bending round the reef wreck and the beacon rock and
+    // standing far off the Runic Tide-Terrace. The last node of each is its
+    // exit, out in open sea past the map's edge.
+    { id: 'corridor.east-roadstead', tileX: 39.0, tileY: 14.5 },
+    { id: 'roadstead.east-far', tileX: 46.0, tileY: 15.0 },
+    { id: 'sea.east-far', tileX: 52.0, tileY: 9.0 },
+    { id: 'open-sea.east', tileX: 58.0, tileY: 3.0 },
+    { id: 'roadstead.north-east', tileX: 39.6, tileY: 8.4 },
+    { id: 'sea.north-east-far', tileX: 47.25, tileY: -4.0 },
+    { id: 'open-sea.ne', tileX: 50.0, tileY: -10.0 },
+    { id: 'sea.south-far', tileX: 48.0, tileY: 24.5 },
+    { id: 'sea.south-east-far', tileX: 51.0, tileY: 20.25 },
+    { id: 'open-sea.se', tileX: 56.0, tileY: 16.0 },
+    { id: 'sea.north-clear', tileX: 30.5, tileY: -6.5 },
+    { id: 'sea.north-far', tileX: 38.75, tileY: -8.75 },
+    { id: 'open-sea.lagoon-ne', tileX: 44.0, tileY: -12.0 },
+]);
 
 // Departure route families. A push picks one by hash (the reducer's
 // `departRouteIndex`); each family stands out to sea through its own horizon
@@ -405,23 +438,46 @@ export const COMMIT_LAGOON_ROUTE_BANDS = Object.freeze([
 export const DEPARTURE_EDGE_Y = 2.8;
 export const HARBOR_ROUTE_GRAPH_VERSION = 1;
 
-export const HARBOR_ROUTE_WAYPOINTS = Object.freeze({
-    'berth.quay': { id: 'berth.quay', name: 'Repo Berth', zone: 'berth' },
-    'berth.pull': { id: 'berth.pull', name: 'Pull Berth', zone: 'berth' },
-    'harbor.inner-basin': { id: 'harbor.inner-basin', name: 'Inner Basin', zone: 'harbor', tileX: 36.4, tileY: 22.05 },
-    'harbor.mouth': { id: 'harbor.mouth', name: 'Harbor Mouth', zone: 'harbor', tileX: 38.05, tileY: 20.35 },
-    'roadstead.north': { id: 'roadstead.north', name: 'North Roadstead', zone: 'roadstead', tileX: 38.05, tileY: 13.15 },
-    'roadstead.east': { id: 'roadstead.east', name: 'East Roadstead', zone: 'roadstead', tileX: 38.75, tileY: 16.15 },
-    'roadstead.south': { id: 'roadstead.south', name: 'South Roadstead', zone: 'roadstead', tileX: 38.90, tileY: 21.20 },
-    'roadstead.outer': { id: 'roadstead.outer', name: 'Outer Fairway', zone: 'roadstead', tileX: 38.25, tileY: 24.05 },
-    'sea.exit': { id: 'sea.exit', name: 'Departure Edge', zone: 'sea', tileY: DEPARTURE_EDGE_Y },
-    'lagoon.west': { id: 'lagoon.west', name: 'Commit Lagoon West', zone: 'commit-lagoon', tileX: 7.75, tileY: 8.55 },
-    'lagoon.spring': { id: 'lagoon.spring', name: 'Commit Lagoon Spring', zone: 'commit-lagoon', tileX: 12.30, tileY: 5.75 },
-    'lagoon.center': { id: 'lagoon.center', name: 'Commit Lagoon Center', zone: 'commit-lagoon', tileX: 14.20, tileY: 9.30 },
-    'lagoon.south-channel': { id: 'lagoon.south-channel', name: 'Islet South Channel', zone: 'commit-lagoon', tileX: 21.00, tileY: 9.75 },
-    'lagoon.east': { id: 'lagoon.east', name: 'Commit Lagoon East', zone: 'commit-lagoon', tileX: 25.60, tileY: 3.90 },
-    'lagoon.channel-buoy': { id: 'lagoon.channel-buoy', name: 'Lagoon Channel Buoy', zone: 'commit-lagoon', tileX: 26.0, tileY: 6.0 },
-});
+// Phase 4.2 — the route graph's waypoints are semantic descriptors; each
+// one that names a place on the water takes its tile from that place's one
+// source (`at`): a lane node (HARBOR_LANE_NODES), a roadstead anchorage
+// (HARBOR_SQUAD_ANCHORAGES) or the lagoon channel buoy. The berths and the
+// departure edge stay semantic endpoints (`sea.exit` keeps only its edge
+// row). Panels and snapshots read these tiles, so they can never drift from
+// the water the hulls actually sail.
+const ROUTE_WAYPOINT_SOURCES = Object.freeze([
+    { id: 'berth.quay', name: 'Repo Berth', zone: 'berth' },
+    { id: 'berth.pull', name: 'Pull Berth', zone: 'berth' },
+    { id: 'harbor.inner-basin', name: 'Inner Basin', zone: 'harbor', at: { laneNode: 'harbor.inner' } },
+    { id: 'harbor.mouth', name: 'Harbor Mouth', zone: 'harbor', at: { laneNode: 'harbor.mouth' } },
+    { id: 'roadstead.north', name: 'North Roadstead', zone: 'roadstead', at: { laneNode: 'roadstead.north' } },
+    { id: 'roadstead.east', name: 'East Roadstead', zone: 'roadstead', at: { laneNode: 'roadstead.east' } },
+    { id: 'roadstead.south', name: 'South Roadstead', zone: 'roadstead', at: { anchorage: 'South Roadstead' } },
+    { id: 'roadstead.outer', name: 'Outer Fairway', zone: 'roadstead', at: { anchorage: 'Outer Fairway' } },
+    { id: 'sea.exit', name: 'Departure Edge', zone: 'sea', tileY: DEPARTURE_EDGE_Y },
+    { id: 'lagoon.west', name: 'Commit Lagoon West', zone: 'commit-lagoon', at: { laneNode: 'lagoon.west' } },
+    { id: 'lagoon.spring', name: 'Commit Lagoon Spring', zone: 'commit-lagoon', at: { laneNode: 'lagoon.spring' } },
+    { id: 'lagoon.center', name: 'Commit Lagoon Center', zone: 'commit-lagoon', at: { laneNode: 'lagoon.center' } },
+    { id: 'lagoon.south-channel', name: 'Islet South Channel', zone: 'commit-lagoon', at: { laneNode: 'lagoon.pinch' } },
+    { id: 'lagoon.east', name: 'Commit Lagoon East', zone: 'commit-lagoon', at: { laneNode: 'lagoon.east' } },
+    { id: 'lagoon.channel-buoy', name: 'Lagoon Channel Buoy', zone: 'commit-lagoon', at: { buoy: 'lagoon.channelBuoy' } },
+]);
+
+function routeWaypointTile(at) {
+    if (!at) return null;
+    const source = at.laneNode
+        ? HARBOR_LANE_NODES.find(node => node.id === at.laneNode)
+        : at.anchorage
+            ? HARBOR_SQUAD_ANCHORAGES.find(anchorage => anchorage.name === at.anchorage)
+            : HARBOR_BEACON_BUOY_TILES.find(buoy => buoy.id === at.buoy);
+    if (!source) throw new Error(`HarborLayout: route waypoint source ${JSON.stringify(at)} is missing`);
+    return { tileX: source.tileX, tileY: source.tileY };
+}
+
+export const HARBOR_ROUTE_WAYPOINTS = Object.freeze(Object.fromEntries(ROUTE_WAYPOINT_SOURCES.map(({ at, ...waypoint }) => [
+    waypoint.id,
+    Object.freeze({ ...waypoint, ...(at ? { source: Object.freeze({ ...at }) } : null), ...routeWaypointTile(at) }),
+])));
 
 export const HARBOR_ROUTE_GRAPH = Object.freeze({
     version: HARBOR_ROUTE_GRAPH_VERSION,
@@ -1662,67 +1718,8 @@ function buildHarborWaterField(land) {
 
 // ─── Lane graph (Phase 3.3) ──────────────────────────────────────────────────
 //
-// Channel-centre waypoints; the field links every pair it can sail between
-// (HARBOR_LANE_CLEARANCE, or a pinch node's own clearance at its end). Routes
-// run Dijkstra from any slot to any slot or horizon exit, are pulled taut
-// where the water is open, and are smoothed with a centripetal Catmull-Rom
-// spline checked against the field.
-export const HARBOR_LANE_NODES = Object.freeze([
-    { id: 'lagoon.west', tileX: 6.8, tileY: 7.9 },
-    { id: 'lagoon.basin', tileX: 10.4, tileY: 8.6 },
-    { id: 'lagoon.spring', tileX: 11.6, tileY: 5.4 },
-    { id: 'lagoon.spit', tileX: 14.6, tileY: 9.4 },
-    { id: 'lagoon.center', tileX: 17.6, tileY: 10.6 },
-    { id: 'lagoon.channel-west', tileX: 20.4, tileY: 10.4 },
-    // The south channel's pinch between the islet and the Tavern shore
-    // (about 0.95 tile wide): nodes ride its clearance ridge.
-    { id: 'lagoon.pinch-west', tileX: 21.2, tileY: 10.1 },
-    { id: 'lagoon.pinch', tileX: 21.85, tileY: 9.55 },
-    { id: 'lagoon.pinch-east', tileX: 22.6, tileY: 9.3 },
-    { id: 'lagoon.channel-east', tileX: 23.4, tileY: 9.0 },
-    { id: 'lagoon.islet-east', tileX: 24.9, tileY: 6.6 },
-    { id: 'lagoon.east', tileX: 25.2, tileY: 3.2 },
-    { id: 'sea.north', tileX: 29.5, tileY: 3.0 },
-    { id: 'sea.north-east', tileX: 35.5, tileY: 5.0 },
-    // HN-2 — open water east of the sea stacks: the waypoint that bends the
-    // east channel round the rocks to the east horizon exit.
-    { id: 'sea.stack-east', tileX: 44.5, tileY: 2.0 },
-    { id: 'roadstead.far-north', tileX: 38.2, tileY: 8.5 },
-    { id: 'roadstead.north', tileX: 37.6, tileY: 12.4 },
-    { id: 'coast.pharos', tileX: 32.8, tileY: 11.0 },
-    { id: 'coast.pharos-bank', tileX: 31.6, tileY: 14.6 },
-    { id: 'roadstead.east', tileX: 38.4, tileY: 16.2 },
-    { id: 'harbor.mouth', tileX: 37.6, tileY: 19.4 },
-    { id: 'harbor.pier-north', tileX: 36.6, tileY: 17.6 },
-    { id: 'harbor.pier-middle', tileX: 36.4, tileY: 19.85 },
-    { id: 'harbor.pier-pharos', tileX: 36.6, tileY: 15.2 },
-    { id: 'harbor.inner', tileX: 36.3, tileY: 21.9 },
-    { id: 'harbor.west', tileX: 31.4, tileY: 22.6 },
-    { id: 'strait.mouth', tileX: 30.0, tileY: 24.2 },
-    { id: 'coast.south', tileX: 37.8, tileY: 24.0 },
-    { id: 'coast.strand', tileX: 34.6, tileY: 26.8 },
-    { id: 'coast.south-sea', tileX: 38.0, tileY: 29.5 },
-    { id: 'coast.reed', tileX: 34.8, tileY: 30.8 },
-    { id: 'coast.wall', tileX: 36.4, tileY: 35.0 },
-    // Phase 1.2 — the open-sea corridors (HARBOR_OPEN_SEA_CORRIDORS): every
-    // node past the roadsteads, each consecutive pair one graph leg under
-    // LANE_MAX_LEG, bending round the reef wreck and the beacon rock and
-    // standing far off the Runic Tide-Terrace. The last node of each is its
-    // exit, out in open sea past the map's edge.
-    { id: 'corridor.east-roadstead', tileX: 39.0, tileY: 14.5 },
-    { id: 'roadstead.east-far', tileX: 46.0, tileY: 15.0 },
-    { id: 'sea.east-far', tileX: 52.0, tileY: 9.0 },
-    { id: 'open-sea.east', tileX: 58.0, tileY: 3.0 },
-    { id: 'roadstead.north-east', tileX: 39.6, tileY: 8.4 },
-    { id: 'sea.north-east-far', tileX: 47.25, tileY: -4.0 },
-    { id: 'open-sea.ne', tileX: 50.0, tileY: -10.0 },
-    { id: 'sea.south-far', tileX: 48.0, tileY: 24.5 },
-    { id: 'sea.south-east-far', tileX: 51.0, tileY: 20.25 },
-    { id: 'open-sea.se', tileX: 56.0, tileY: 16.0 },
-    { id: 'sea.north-clear', tileX: 30.5, tileY: -6.5 },
-    { id: 'sea.north-far', tileX: 38.75, tileY: -8.75 },
-    { id: 'open-sea.lagoon-ne', tileX: 44.0, tileY: -12.0 },
-]);
+// The channel-centre nodes (HARBOR_LANE_NODES) sit near the top of this
+// module, beside the route graph whose waypoints read their tiles.
 
 // Phase 1.2 — the open-sea sail-away corridors. A departure is bound to one
 // (its `departExitId`) and sails through every waypoint after its gate, in
@@ -1776,6 +1773,18 @@ export const HARBOR_CORRIDOR_FAMILIES = Object.freeze({
     north: Object.freeze(['open-sea.ne', 'open-sea.east']),
     lagoon: Object.freeze(['open-sea.lagoon-ne', 'open-sea.ne']),
 });
+// Phase 4.2 — the hash range a constructor seeds a ship's fallback
+// `laneIndex` from (`stableHash(...) % HARBOR_LANE_BAND_COUNT`): the least
+// common multiple of every route-band and corridor-family size, so whichever
+// list the index later picks from (`routeIndexOf`: index % list.length) each
+// entry is equally likely. (The retired four-lane `SEA_LANES` count put half
+// of every three-way pick on its first band.)
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+export const HARBOR_LANE_BAND_COUNT = [
+    LOCAL_WATER_ROUTE_BANDS.length,
+    COMMIT_LAGOON_ROUTE_BANDS.length,
+    ...Object.values(HARBOR_CORRIDOR_FAMILIES).map(list => list.length),
+].reduce((lcm, size) => (lcm * size) / gcd(lcm, size), 1);
 const NORTH_COAST_ANCHORAGES = new Set(['Pharos Reach', 'North Shoal', 'Far North Sea', 'Pharos Bank']);
 const SOUTH_COAST_ANCHORAGES = new Set(['Southern Strand', 'Reed Point', 'Wall Tower Bank', 'Strand Shallows', 'Outer Fairway']);
 
