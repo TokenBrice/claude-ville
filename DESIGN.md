@@ -167,7 +167,7 @@ Canonical in `STATUS_VISUALS` (`claudeville/src/config/theme.js`), stamped onto 
 Depth is a single milled edge, not a carving. A panel is a flat `--bg-1` plane; where it meets another plane it shows one 1px `--line-2` lit bevel on its own side and one 1px black seam on the outside. Tonal steps (`--bg-0` wells below the panel, `--bg-2` and `--bg-3` plates above it) do the rest.
 
 ### Shadow Vocabulary
-- **Bevel** (`--bevel-bottom: inset 0 -1px 0 var(--line-2), 0 1px 0 #000`; `--bevel-top` mirrors it): the top bar, the sidebar and the activity panel (the three big columns).
+- **Bevel** (`--bevel-bottom: inset 0 -1px 0 var(--line-2), 0 1px 0 #000`): the top bar, the sidebar and the activity panel (the three big columns).
 - **Well**: the frame kit's recessed `well` slice (below) around segmented tab groups; inputs keep a `--bg-0` fill with a 1px `--line-1` inset.
 - **Plate** (`--bg-2` on hover, `--bg-3` when engaged): ghost buttons have no plate at rest.
 

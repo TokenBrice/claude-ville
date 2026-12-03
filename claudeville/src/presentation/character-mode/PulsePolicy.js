@@ -64,10 +64,6 @@ export function pulseValueMs(bandName = 'intrinsic', nowMs = 0, motionScale = 1,
     return band.base + Math.sin(frames * band.rate + band.phase + (Number(phase) || 0)) * band.amplitude;
 }
 
-export function pulseValueFromClock(bandName = 'intrinsic', clock, motionScale = 1, phase = 0) {
-    return pulseValueMs(bandName, clock?.elapsedMs, motionScale, phase);
-}
-
 // Normalized 0..1 read of a band (base±amplitude mapped to 0..1), for callers
 // replacing a legacy `0.5 + Math.sin(now / speed) * 0.5` cadence. Reduced
 // motion returns 0.5 — the same static mid-value those cadences used.

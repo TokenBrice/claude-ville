@@ -489,7 +489,6 @@ async function checkpointWorldSuspendResume(page) {
 function assertBrowserBounds(sample) {
   const state = sample.boundedState || {};
   assert.ok(state.lightFadeColors <= state.lightFadeColorLimit, 'light fade cache exceeded its cap');
-  assert.ok(state.crowdBumpCooldowns <= state.crowdBumpCooldownLimit, 'crowd cooldowns exceeded their cap');
   const harbor = sample.harbor || {};
   for (const [countKey, limitKey] of [
     ['seenEventIds', 'maxSeenEventIds'],

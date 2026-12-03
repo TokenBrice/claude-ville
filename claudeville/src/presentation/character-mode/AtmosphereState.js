@@ -224,16 +224,6 @@ export function dayShiftFor(atmosphere) {
         : BASELINE_DAY_SHIFT;
 }
 
-// 1.8 — shared phase resolution for non-world surfaces (dashboard ambience
-// sync): one canonical table and the same real-sun shift, so the dashboard
-// clock can never drift from the world sky. Returns the phase name only;
-// render consumers keep using the full snapshot's phase/phaseProgress.
-export function phaseNameForDate(date) {
-    const minute = minutesSinceMidnight(date);
-    const phases = phasesForShift(solarStateForDate(date).shift);
-    return resolvePhase(minute, phases).phase;
-}
-
 export const WEATHER_TYPES = ['clear', 'partly-cloudy', 'overcast', 'rain', 'fog', 'storm'];
 const WEATHER_TYPE_SET = new Set(WEATHER_TYPES);
 

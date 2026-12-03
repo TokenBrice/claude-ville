@@ -1328,15 +1328,6 @@ function publicationIsOld(publication, now) {
     return Boolean(publication) && publication.completedAt > 0 && now - publication.completedAt > RECENT_PUSH_REPLAY_MS;
 }
 
-// A commit an old publication already carried: the first publication that
-// would sail it (firstPublicationForCommit), aged by that publication's
-// completion. A later, older-completing push never overrides the one that
-// wins, and a branchless commit from another linked checkout is never
-// carried by it.
-export function isHistoricalCommittedBeforePush(event, history, now, containment = false) {
-    return publicationIsOld(firstPublicationForCommit(event, history, containment), now);
-}
-
 // How a push reaches a ship: 'sha' when the server verified the ship's commit
 // landed, 'branch' when the ship sits on a pushed branch, null otherwise.
 // A push with no target departs only branch-less work from its own checkout

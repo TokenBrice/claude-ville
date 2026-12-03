@@ -28,7 +28,6 @@ import { STATUS_VISUALS } from '../../config/theme.js';
 export const TAPE_BUCKETS = 40;
 export const TAPE_SHORT_BUCKETS = 20;
 export const TAPE_BUCKET_MS = 15_000;
-export const TAPE_WINDOW_MS = TAPE_BUCKETS * TAPE_BUCKET_MS;
 export const TAPE_SHORT_WINDOW_MS = TAPE_SHORT_BUCKETS * TAPE_BUCKET_MS; // 5 min
 export const TAPE_PITCH = 4; // a 3 px block and a 1 px gap per bucket
 export const TAPE_WIDTH = TAPE_BUCKETS * TAPE_PITCH; // 160

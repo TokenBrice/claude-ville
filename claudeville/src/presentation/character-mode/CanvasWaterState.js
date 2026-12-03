@@ -742,11 +742,6 @@ function seaField(drift = 0) {
     return field;
 }
 
-// The open sea's stop at a world texel (the resident `openSeaStop`).
-function seaStopAt(x, y) {
-    return y - OCEAN_HORIZON_WORLD_Y >= SEA_FLAT_ROWS ? OPEN_SEA_DEEPEST : openSeaStop(x, y);
-}
-
 const posMod = (a, n) => ((a % n) + n) % n;
 const chunkId = (cx, cy) => (cx + 32768) * 65536 + (cy + 32768);
 

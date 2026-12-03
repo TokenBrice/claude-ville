@@ -364,10 +364,6 @@ export function auroraPhaseIndex(ribbon, timeMs, motionScale = 1) {
     return (((step + ribbon) % phases) + phases) % phases;
 }
 
-// Weather plate is a vertical, canvas-wide sky condition. Spatial ground
-// haze lives in WorldFrameRenderer (ground-atmosphere stage).
-export const SKY_WEATHER_PLATE_SPACE = 'vertical-canvas';
-
 // W6.3 — the sky keys (`atmosphere.skyKeys`, config/villageCalendar.js):
 // Lantern Night, the Solstice Terrace Alignment and the 2026–2027 eclipses.
 // Every key leans named sky-plate stops toward a master-palette ramp stop by

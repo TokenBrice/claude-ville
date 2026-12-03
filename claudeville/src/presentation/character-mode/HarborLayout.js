@@ -614,17 +614,6 @@ export function harborShipClassFormationSpacing(ship = {}) {
     return Math.max(1.05, Math.min(2.28, 0.82 + footprint * 0.56));
 }
 
-export function dockSquadFormationSpacing(ships = [], repoDockOffset = 0, repoDockCount = ships.length) {
-    return ships.reduce((spacing, ship, shipIndex) => (
-        Math.max(spacing, harborShipClassFormationSpacing({
-            ...ship,
-            repoDockIndex: repoDockOffset + shipIndex,
-            repoDockCount,
-            repoDockVisibleCount: ships.length,
-        }))
-    ), 1);
-}
-
 export function anchoragesForWaitingZone(waitingZone) {
     return isCommitLagoonZone(waitingZone)
         ? COMMIT_LAGOON_SQUAD_ANCHORAGES
@@ -638,10 +627,6 @@ export function harborShipCollisionRadius(ship = {}) {
 
 export function isCommitLagoonZone(zone) {
     return zone === 'commit-lagoon';
-}
-
-export function isCoastZone(zone) {
-    return zone === COAST_ANCHORAGE_ZONE;
 }
 
 // World px a lagoon ship keeps from the world ash's islet (WORLD_TREE.islet):
@@ -1563,10 +1548,6 @@ export function setHarborWaterMask(waterTiles = null, bridgeTiles = null) {
     return true;
 }
 
-export function harborWaterFieldVersion() {
-    return _waterFieldVersion;
-}
-
 export function harborWaterField() {
     _waterField ||= buildHarborWaterField(_registeredLand || defaultLand());
     return _waterField;
@@ -2235,16 +2216,6 @@ function corridorExitAt(tile) {
     return null;
 }
 
-// The tiles of a corridor's waypoints (gate first, exit last).
-export function harborCorridorWaypointTiles(corridorId) {
-    const corridor = HARBOR_OPEN_SEA_CORRIDORS[corridorId];
-    if (!corridor) return [];
-    return corridor.waypoints.map((id) => {
-        const node = HARBOR_LANE_NODES.find(item => item.id === id);
-        return { id, tileX: node.tileX, tileY: node.tileY };
-    });
-}
-
 function routeIndexOf(ship) {
     return Number.isFinite(Number(ship?.departRouteIndex))
         ? Number(ship.departRouteIndex)
@@ -2751,10 +2722,6 @@ export function cutterFrameBox(world) {
 // real cutter's width and body height.
 export function cutterBodyBox(world) {
     return hullScreenBox(world, { hullHalfPx: HARBOR_CUTTER_BODY_PX.width / 2, hullBodyPx: HARBOR_CUTTER_BODY_PX.height });
-}
-
-export function screenBoxesOverlap(a, b) {
-    return boxesOverlap(a, b);
 }
 
 // The designed roadstead lattice, in fill order.

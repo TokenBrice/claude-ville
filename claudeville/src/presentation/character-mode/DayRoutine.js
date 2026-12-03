@@ -14,7 +14,6 @@
 //   night   (21–05)  fewer strollers, longer sits, idles gather at the
 //                    Tavern's tables under its lit windows
 
-export const DAYPARTS = Object.freeze(['morning', 'midday', 'golden', 'night']);
 
 // Score delta per doubling of a scenic weight. The renderer's scenic scorer
 // spreads candidates over ~0‥36 by seed plus 1.4 per tile of distance, so a

@@ -6,7 +6,6 @@
 //
 // Roof-fade behaviour is intentionally dropped per spec §3.
 
-import { TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_BODY_FONT_22, WORLD_DISPLAY_FONT_8, WORLD_DISPLAY_FONT_16 } from '../../config/theme.js';
@@ -43,7 +42,6 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { castLightingFor, castOverWater, stampCastFor, structureCast, sunSweepFor } from './RakingLight.js';
 import { massingFacets } from './ShadeField.js';
 import { LANDMARK_MASSING } from '../../config/landmarkMassing.js';
-import { getActiveMarkGovernor, MarkTier } from './MarkGovernor.js';
 import { buildingCenterToWorld, TILE_HALF_HEIGHT, TILE_HALF_WIDTH, tileToWorld, worldToTile } from './Projection.js';
 import { frontEdgeFoot, landmarkFootprint } from './FootprintField.js';
 import { lineOcclusionColumns } from './StaticPropDrawables.js';

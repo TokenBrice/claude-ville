@@ -62,38 +62,11 @@ export function worktreeLabel(agent) {
     return name ? `wt ${name}` : '';
 }
 
-export function groupAgentsByProject(agents) {
-    const groups = new Map();
-    for (const agent of agents || []) {
-        const key = projectKeyForAgent(agent);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(agent);
-    }
-    return groups;
-}
-
 export function projectProfile(projectPath, { surface = 'dashboard' } = {}) {
     if (!projectPath || projectPath === UNKNOWN_PROJECT_KEY) {
         return surface === 'sidebar' ? UNKNOWN_PROJECT_SIDEBAR_PROFILE : UNKNOWN_PROJECT_PROFILE;
     }
     return repoProfile(projectPath);
-}
-
-export function sortAgentsByStatus(agents) {
-    const order = {
-        errored: 0,
-        waiting_on_user: 1,
-        working: 2,
-        waiting: 3,
-        rate_limited: 4,
-        idle: 5,
-        completed: 6,
-    };
-    return agents.sort((a, b) => {
-        const statusA = normalizeStatus(a.status);
-        const statusB = normalizeStatus(b.status);
-        return (order[statusA] ?? 6) - (order[statusB] ?? 6);
-    });
 }
 
 export function providerPresentation(provider, identity = null) {

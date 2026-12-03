@@ -20,7 +20,6 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { postcardFrame } from './Postcard.js';
 
 export const GLASS_STORAGE_KEY = 'claudeville.world.glass';
-export const GLASS_MODES = Object.freeze(['off', 'on']);
 export const GLASS_DEFAULT_MODE = 'off';
 export const GLASS_EVENT = 'world:glass-setting';
 

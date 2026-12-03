@@ -827,9 +827,6 @@ export class VisitIntentManager {
                     payload: { throttle: true },
                 }, now);
                 nextActive.add(agent.id);
-                if (!this.throttleAgents.has(agent.id)) {
-                    eventBus.emit('agent:throttle-tint', { agentId: agent.id, active: true });
-                }
                 if (agent.behavior && typeof agent.behavior === 'object') {
                     agent.behavior.quotaThrottle = true;
                 }
@@ -837,7 +834,6 @@ export class VisitIntentManager {
         }
         for (const previousId of this.throttleAgents) {
             if (nextActive.has(previousId)) continue;
-            eventBus.emit('agent:throttle-tint', { agentId: previousId, active: false });
             const agent = agents.find((a) => a?.id === previousId);
             if (agent?.behavior && typeof agent.behavior === 'object') {
                 agent.behavior.quotaThrottle = false;

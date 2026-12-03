@@ -9,12 +9,10 @@
 // occluded screen.
 
 const entries = new Map();
-const listeners = new Set();
 let snapshot = Object.freeze([]);
 
 function rebuildSnapshot() {
     snapshot = Object.freeze([...entries.values()].map(entry => entry.rect).filter(Boolean));
-    for (const listener of listeners) listener(snapshot);
 }
 
 function measure(element, frame) {
@@ -105,10 +103,4 @@ export function getReservedRects() {
 
 export function getReservedRect(name) {
     return entries.get(name)?.rect || null;
-}
-
-// `listener(rects)` runs after every change; returns an unsubscribe.
-export function subscribeReservedRects(listener) {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
 }

@@ -390,8 +390,7 @@
     border-color: var(--line-2);
 }
 
-.activity-panel__icon-btn:focus-visible,
-.activity-panel__occupant:focus-visible {
+.activity-panel__icon-btn:focus-visible {
     outline: 1px solid var(--gold-hi);
     outline-offset: 1px;
 }
@@ -807,10 +806,6 @@
 
 .activity-panel__msg--assistant {
     border-left-color: var(--cv-green-soft);
-}
-
-.activity-panel__msg--user {
-    border-left-color: var(--cv-blue-soft);
 }
 
 .activity-panel__msg-role {
@@ -2106,30 +2101,6 @@
     background: color-mix(in srgb, var(--cv-status-errored) 12%, transparent);
 }
 
-/* U-P4 — Harbor building ledger rows are buttons that open the fleet. */
-.activity-panel__harbor-ledger-row {
-    width: 100%;
-    color: inherit;
-    background: none;
-    border: 0;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-}
-
-.activity-panel__harbor-ledger-row:hover {
-    background: var(--bg-2);
-}
-
-.activity-panel__harbor-ledger-row:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
-}
-
-.activity-panel__harbor-ledger-row--failed .activity-panel__token-value {
-    color: var(--cv-status-errored);
-}
-
 .activity-panel__journey {
     gap: 4px;
 }
@@ -2474,7 +2445,7 @@
 /* ─── Empty ────────────────────────────────── */
 
 .activity-panel__empty {
-    color: var(--ink-4);
+    color: var(--ink-3);
     font-size: var(--fs-body);
     padding: 4px 0;
 }
@@ -2555,8 +2526,6 @@
 .activity-panel__tool-item.cv-inspection[open] > summary::before { content: '▾'; }
 .activity-panel__tool-input:has(.cv-inspection) { white-space: normal; overflow: visible; max-height: none; }
 .activity-panel__msg.cv-inspection { font: var(--fs-body)/var(--lh-body) var(--font-body); }
-
-.activity-panel__empty { color: var(--ink-3); }
 
 /* Cost provenance (`estimate`, `provider`, `partial`, `default rate`) reads
    as a quiet caption word under the cost numeral, verbatim. */

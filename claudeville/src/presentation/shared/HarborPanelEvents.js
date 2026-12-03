@@ -23,7 +23,6 @@ import {
 } from '../character-mode/HarborState.js';
 
 export const HARBOR_PANEL_PR_ACTIONS = Object.freeze(['create', 'merge']);
-export const HARBOR_CHECKS_OUTCOMES = Object.freeze(['pass', 'fail', 'pending', 'unknown']);
 
 const CHECKS_OUTCOME_ALIASES = Object.freeze({
     pass: 'pass', passed: 'pass', passing: 'pass', success: 'pass', succeeded: 'pass', ok: 'pass', green: 'pass',

@@ -158,13 +158,6 @@ export function virtualFramesFor(elapsedMs) {
     return ms / REF_DT_MS;
 }
 
-/** 60 Hz frames expressed as milliseconds. */
-export function msForVirtualFrames(frames) {
-    const f = Number(frames);
-    if (!Number.isFinite(f) || f <= 0) return 0;
-    return f * REF_DT_MS;
-}
-
 /**
  * V7 — travel speed rungs, in world px per 16.67 ms. Each rung covers one
  * 4.5 px walk frame of stride in a whole number of 60 Hz refreshes (3, 4, 5,

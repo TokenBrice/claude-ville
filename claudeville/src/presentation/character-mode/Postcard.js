@@ -1,5 +1,5 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
-import { WORLD_BODY_FONT, WORLD_DISPLAY_FACE } from '../../config/theme.js';
+import { WORLD_BODY_FONT } from '../../config/theme.js';
 
 // XP-5 — Postcards. `P` strikes one frame of the World as a PNG: the
 // village with its weather, light and marks, and no chrome, speech, villager

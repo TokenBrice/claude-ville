@@ -40,14 +40,10 @@
     --ink-4: #5f5344;   /* zeros, dashes, disabled (non-essential only) */
     --gold: #f2c75c;    /* light: wordmark, selected, active tab */
     --gold-hi: #ffe08a; /* light: hover on interactive text, focus */
-    --bevel-top: inset 0 1px 0 var(--line-2), 0 -1px 0 var(--seam);
     --bevel-bottom: inset 0 -1px 0 var(--line-2), 0 1px 0 var(--seam);
 
     /* Legacy names now resolve onto the ramp above; new code uses the ramp. */
-    --cv-bg: var(--bg-0);
     --cv-panel: var(--bg-1);
-    --cv-panel-deep: var(--bg-0);
-    --cv-panel-warm: var(--bg-2);
     --cv-gold: var(--gold);
     --cv-gold-deep: var(--brass);
     --cv-gold-bright: var(--gold-hi);
@@ -57,9 +53,6 @@
     --cv-tan: var(--ink-2);
     --cv-text-muted: var(--ink-3);
     --cv-text-gray: var(--ink-3);
-    --cv-border: var(--line-2);
-    --cv-border-soft: var(--line-1);
-    --cv-shadow: rgba(0, 0, 0, 0.38);
     --cv-active-ink: #241812;
     --cv-active-top: #fff0b0;
     --cv-active-mid: #d6a951;
@@ -99,28 +92,21 @@
        multiples only (PS2P 8/16/24, DM 11/22/33); line-heights are integer px;
        never bold (each face ships one weight, bold is a synthesized smear). ─── */
     --font-display: 'Press Start 2P', monospace;                 /* PS2P: labels, wordmark, titles */
-    --font-pixel: var(--font-display);                           /* legacy display alias */
     --font-body: 'Departure Mono', ui-monospace, SFMono-Regular, Menlo, monospace; /* DM: everything readable */
     --fs-label: 8px;    --lh-label: 8px;     /* PS2P 1x, UPPERCASE, letter-spacing 1px */
     --fs-display: 16px; --lh-display: 16px;  /* PS2P 2x: wordmark, panel name, modal title */
     --fs-body: 11px;    --lh-body: 16px;     /* DM 1x: prose, data, paths, names, inputs */
     --fs-numeral: 22px; --lh-numeral: 22px;  /* DM 2x: hero numbers only */
-    --fs-data: var(--fs-body);   /* legacy alias: DM data text */
-    --fs-title: var(--fs-label); /* legacy alias: PS2P section headings */
 
     /* ─── Spacing scale ─── */
-    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px;
+    --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
 
     /* ─── Surfaces / elevation (one treatment per surface; replaces the
        duplicated per-file "refinement layer" stacks) ─── */
     --cv-surface-1: var(--bg-2);
     --cv-surface-2: var(--bg-3);
     --cv-surface-3: var(--bg-1);
-    --cv-elev-1: 0 1px 0 var(--seam);
-    --cv-elev-2: 0 1px 0 var(--seam), 0 4px 0 rgba(0, 0, 0, 0.25);
-    --cv-divider: var(--line-1);
     --cv-focus: var(--gold-hi);   /* global focus ring color */
-    --cv-texture: none;           /* 7.2: the 18px stripe texture is retired */
 
     /* ─── Motion (9.6). One stepped curve for every chrome surface that
        enters or leaves: three steps in 120 ms, so a 12px travel moves in

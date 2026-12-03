@@ -44,18 +44,11 @@ export class World {
             const load = Number.isFinite(Number(entry?.load))
                 ? Number(entry.load)
                 : Math.max(Number(entry?.reserved) || 0, Number(entry?.occupied) || 0);
-            const changed = building.updateVisitLoad({
+            building.updateVisitLoad({
                 load,
                 capacity: entry?.capacity ?? null,
                 now,
             });
-            if (changed) {
-                eventBus.emit('building:congestion', {
-                    buildingType: building.type,
-                    building,
-                    congestion: { ...building.congestion },
-                });
-            }
         }
     }
 

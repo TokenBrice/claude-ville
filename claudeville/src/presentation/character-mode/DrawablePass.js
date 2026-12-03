@@ -1,4 +1,4 @@
-import { TILE_HALF_HEIGHT, TILE_HALF_WIDTH, worldToTile } from './Projection.js';
+import { TILE_HALF_HEIGHT, worldToTile } from './Projection.js';
 import { frontEdgeFoot, landmarkFootprint } from './FootprintField.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
 import { hullGeometry } from './HarborHulls.js';
@@ -1349,18 +1349,6 @@ export function drawDepthSortedDrawables(ctx, drawables, context = {}) {
             drawable.draw(ctx, zoom, context);
             if (paintCounts) paintCounts.lower[drawable.kind] += 1;
         }
-    }
-}
-
-// Legacy selective-draw helper retained for non-category callers. Scene backend
-// fallback must use drawSceneCategoryOverlays() so policy stays in the registry.
-export function drawDepthSortedDrawableKinds(ctx, drawables, kinds, context = {}) {
-    const accepted = kinds || [];
-    if (!accepted.size && !accepted.length) return;
-    const zoom = context.zoom || 1;
-    for (const drawable of drawables || []) {
-        if (accepted instanceof Set ? !accepted.has(drawable?.kind) : !accepted.includes(drawable?.kind)) continue;
-        drawable.draw?.(ctx, zoom, context);
     }
 }
 

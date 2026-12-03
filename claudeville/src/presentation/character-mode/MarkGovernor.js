@@ -36,7 +36,6 @@ export function formatComposingSliver(elapsedMs) {
     return `composing ${Math.floor(seconds / 60)}m${seconds % 60}s`;
 }
 
-export const SALIENCE_ORDER = Object.freeze([MarkTier.PRIMARY, MarkTier.RECENT, MarkTier.WORKING, MarkTier.AMBIENT]);
 const POLICY = Object.freeze({ primary: { alphaCap: 1, soft: Infinity, hard: Infinity }, recent: { alphaCap: .92, soft: 4, hard: 8 }, working: { alphaCap: .78, soft: 3, hard: 7 }, ambient: { alphaCap: .5, soft: 2, hard: 5 } });
 const DEFAULT_REGION_SIZE = 200;
 

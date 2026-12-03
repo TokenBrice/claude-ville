@@ -6,7 +6,6 @@ import {
     summarizeDay,
 } from '../../application/ChronicleLog.js';
 import {
-    DIURNAL_BANDS,
     DIURNAL_BAND_LABELS,
     diurnalBandForMinute,
     diurnalBandForTimestamp,
@@ -47,7 +46,7 @@ export const SUN_ARC_DEFAULT_WIDTH = 648;
 export const LOOM_STRIP_WIDTH = LOOM_HOURS_PER_DAY * LOOM_PANEL_WIDTH; // 2304 px (24 x 96)
 export const LOOM_STRIP_HEIGHT = LOOM_PANEL_HEIGHT;                    // 72 px
 export const COVERAGE_QUARTERS = 96;
-export { DIURNAL_BANDS, DIURNAL_BAND_LABELS };
+export { DIURNAL_BAND_LABELS };
 
 const KIND_GLYPH = {
     [ChronicleEventKind.ARRIVED]: '→',
