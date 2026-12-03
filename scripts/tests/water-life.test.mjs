@@ -21,13 +21,23 @@ import {
     HORIZON_BAND_ROWS,
     HORIZON_LIFE_KINDS,
     drawHorizonLife,
+    farSeaTravelPx,
     horizonLifeStamps,
 } from '../../claudeville/src/presentation/character-mode/HorizonLife.js';
 import { MAP_SIZE } from '../../claudeville/src/config/constants.js';
 import { readFileSync } from 'node:fs';
 import {
+    BERTHS,
+    COAST_ANCHORAGE_SLOTS,
+    COMMIT_LAGOON_SQUAD_ANCHORAGES,
     HARBOR_INBOUND_ENTRIES,
     HARBOR_LANE_NODES,
+    HARBOR_SEA_EXITS,
+    HARBOR_SQUAD_ANCHORAGES,
+    composeWaterPath,
+    harborInboundEntry,
+    harborSeaExit,
+    harborWaterField,
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import {
     WildlifeRenderer,
@@ -345,21 +355,11 @@ const FAR_SEA_KINDS = ['whale-spout', 'dolphin-pod', 'far-gull-wisp'];
 test('far-sea life surfaces in open sea with 4 stations inside 1920x1080 view, the shower in the horizon band, never a vessel', () => {
     const top = OCEAN_HORIZON_WORLD_Y + 1;
     const bottom = OCEAN_HORIZON_WORLD_Y + HORIZON_BAND_ROWS;
-    let in1080p = 0;
     for (const station of FAR_SEA_STATIONS) {
         assert.ok(
             station.tileY <= -3 || station.tileX >= MAP_SIZE + 2 || station.tileX <= -3 || station.tileY >= MAP_SIZE + 2,
             `station ${station.tileX},${station.tileY} is off the island shores`,
         );
-        const wx = (station.tileX - station.tileY) * 32;
-        const wy = (station.tileX + station.tileY) * 16;
-        if (wx >= -840 && wx <= 840 && wy >= 83 && wy <= 1115) in1080p++;
-    }
-    assert.ok(in1080p >= 4, `expected at least 4 stations in 1920x1080 view, got ${in1080p}`);
-    for (const station of FAR_SEA_STATIONS.slice(0, 4)) {
-        const wx = (station.tileX - station.tileY) * 32;
-        const wy = (station.tileX + station.tileY) * 16;
-        assert.ok(wx >= -840 && wx <= 840 && wy >= 83 && wy <= 1115, `station ${station.tileX},${station.tileY} is in the 1920x1080 frame`);
     }
     const out = [];
     for (const kind of HORIZON_LIFE_KINDS) {
@@ -442,6 +442,12 @@ const OPEN_SEA_CORRIDORS = Object.freeze({
 });
 const FAR_SEA_PROP_GAP_PX = 32;
 const FAR_SEA_LANE_GAP_PX = 64;
+// The 1920×1080 AUTO frame in world px, and the typical sweep (a seeded
+// start within ±30 px plus a minute of travel) that must stay inside it.
+const FRAME_1080P = Object.freeze({ x0: -840, x1: 840, y0: 83, y1: 1115 });
+const FAR_SEA_TYPICAL_SWEEP_PX = 60;
+const FAR_SEA_IN_FRAME_STATIONS = 4;
+const FAR_SEA_STATION_SPACING_PX = 150;
 const FAR_SEA_COAST_AXIS = Object.freeze({
     ne: [2 / Math.sqrt(5), 1 / Math.sqrt(5)],
     sw: [2 / Math.sqrt(5), 1 / Math.sqrt(5)],
@@ -484,6 +490,39 @@ function harborLaneSegments() {
         for (let j = i + 1; j < nodes.length; j++) {
             if (Math.hypot(nodes[i].tileX - nodes[j].tileX, nodes[i].tileY - nodes[j].tileY) > 11) continue;
             segments.push({ id: `${nodes[i].id}~${nodes[j].id}`, a: tileWorld(nodes[i].tileX, nodes[i].tileY), b: tileWorld(nodes[j].tileX, nodes[j].tileY) });
+        }
+    }
+    return segments;
+}
+
+// Every smoothed polyline the production route composer sails: departures
+// from every mooring to every horizon exit, arrivals from every inbound
+// entry, and transfers between the lagoon and coast moorings.
+function productionRouteSegments() {
+    const field = harborWaterField();
+    const moorings = [
+        ...COAST_ANCHORAGE_SLOTS.map(slot => ({ name: slot.name, tileX: slot.tileX + (slot.leadDx || 0), tileY: slot.tileY + (slot.leadDy || 0) })),
+        ...COMMIT_LAGOON_SQUAD_ANCHORAGES,
+        ...HARBOR_SQUAD_ANCHORAGES,
+        ...BERTHS.map((berth, i) => ({ ...berth, name: `berth ${i}` })),
+    ].map(mooring => ({ name: mooring.name, ...field.nearestClear(mooring, 0.6) }));
+    const routes = [];
+    for (const mooring of moorings) {
+        for (let i = 0; i < HARBOR_SEA_EXITS.length; i++) {
+            routes.push({ id: `depart ${mooring.name}→${HARBOR_SEA_EXITS[i]}`, path: composeWaterPath(mooring, harborSeaExit(i)) });
+        }
+        for (let i = 0; i < HARBOR_INBOUND_ENTRIES.length; i++) {
+            routes.push({ id: `inbound ${i}→${mooring.name}`, path: composeWaterPath(harborInboundEntry(i), mooring) });
+        }
+        for (const other of moorings) {
+            if (other !== mooring) routes.push({ id: `transfer ${mooring.name}→${other.name}`, path: composeWaterPath(mooring, other) });
+        }
+    }
+    const segments = [];
+    for (const { id, path } of routes) {
+        assert.ok(path.length >= 2, `${id} composes a path`);
+        for (let i = 1; i < path.length; i++) {
+            segments.push({ id, a: tileWorld(path[i - 1].tileX, path[i - 1].tileY), b: tileWorld(path[i].tileX, path[i].tileY) });
         }
     }
     return segments;
@@ -532,12 +571,14 @@ function ovalReach(r, oval) {
     return Math.hypot((x - oval.x) / oval.rx, (y - oval.y) / oval.ry);
 }
 
-// The envelope rect at each 1 px step of a station's ±FAR_SEA_TRAVEL_PX sweep.
-function stationSweep(station) {
+// The envelope rect at each 1 px step of a station's sweep: its full
+// ±travel by default, or only |d| <= `reach`.
+function stationSweep(station, reach = farSeaTravelPx(station)) {
     const origin = tileWorld(station.tileX, station.tileY);
     const axis = FAR_SEA_COAST_AXIS[station.coast];
+    const travel = Math.min(reach, farSeaTravelPx(station));
     const rects = [];
-    for (let d = -FAR_SEA_TRAVEL_PX; d <= FAR_SEA_TRAVEL_PX; d++) {
+    for (let d = -travel; d <= travel; d++) {
         const x = Math.round(origin.x + axis[0] * d);
         const y = Math.round(origin.y + axis[1] * d);
         rects.push({ d, x0: x + FAR_SEA_ENVELOPE.x0, x1: x + FAR_SEA_ENVELOPE.x1, y0: y + FAR_SEA_ENVELOPE.y0, y1: y + FAR_SEA_ENVELOPE.y1 });
@@ -556,6 +597,7 @@ test('every far-sea station sweep clears the Tide-Terrace, the offshore props, t
     for (const station of FAR_SEA_STATIONS) {
         const label = `station ${station.tileX},${station.tileY} (${station.coast})`;
         assert.ok(FAR_SEA_COAST_AXIS[station.coast], `${label} runs along a known coast`);
+        assert.ok(farSeaTravelPx(station) >= FAR_SEA_TYPICAL_SWEEP_PX && farSeaTravelPx(station) <= FAR_SEA_TRAVEL_PX, `${label} travel cap`);
         for (const rect of stationSweep(station)) {
             const at = `${label} at ${rect.d} px`;
             assert.ok(ovalReach(rect, TIDE_TERRACE_OVAL) > 1, `${at} reaches the Tide-Terrace`);
@@ -571,13 +613,60 @@ test('every far-sea station sweep clears the Tide-Terrace, the offshore props, t
     assert.equal(spots.size, FAR_SEA_STATIONS.length);
 });
 
+test('every far-sea station sweep clears the production route composer\'s smoothed polylines', () => {
+    const segments = productionRouteSegments();
+    assert.ok(segments.length > 1000, `${segments.length} route legs composed`);
+    for (const station of FAR_SEA_STATIONS) {
+        const label = `station ${station.tileX},${station.tileY} (${station.coast})`;
+        const sweep = stationSweep(station);
+        const box = {
+            x0: Math.min(...sweep.map(r => r.x0)), x1: Math.max(...sweep.map(r => r.x1)),
+            y0: Math.min(...sweep.map(r => r.y0)), y1: Math.max(...sweep.map(r => r.y1)),
+        };
+        // Only legs near the whole sweep's box can come within the gap.
+        const near = segments.filter(leg => segmentRectDistance(leg.a, leg.b, box) < FAR_SEA_LANE_GAP_PX);
+        for (const rect of sweep) {
+            for (const leg of near) {
+                assert.ok(segmentRectDistance(leg.a, leg.b, rect) >= FAR_SEA_LANE_GAP_PX, `${label} at ${rect.d} px is within ${FAR_SEA_LANE_GAP_PX} px of ${leg.id}`);
+            }
+        }
+    }
+});
+
+test('four far-sea stations keep their typical sweep inside the 1920x1080 frame, all spaced apart', () => {
+    assert.ok(FAR_SEA_STATIONS.length > FAR_SEA_IN_FRAME_STATIONS);
+    for (const station of FAR_SEA_STATIONS.slice(0, FAR_SEA_IN_FRAME_STATIONS)) {
+        const label = `station ${station.tileX},${station.tileY} (${station.coast})`;
+        const sweep = stationSweep(station, FAR_SEA_TYPICAL_SWEEP_PX);
+        assert.equal(sweep.length, 2 * FAR_SEA_TYPICAL_SWEEP_PX + 1, `${label} sweeps the whole typical |d| <= ${FAR_SEA_TYPICAL_SWEEP_PX}`);
+        for (const rect of sweep) {
+            assert.ok(
+                rect.x0 >= FRAME_1080P.x0 && rect.x1 <= FRAME_1080P.x1 && rect.y0 >= FRAME_1080P.y0 && rect.y1 <= FRAME_1080P.y1,
+                `${label} at ${rect.d} px (${rect.x0}..${rect.x1}, ${rect.y0}..${rect.y1}) leaves the 1920x1080 frame`,
+            );
+        }
+    }
+    for (let i = 0; i < FAR_SEA_STATIONS.length; i++) {
+        for (let j = i + 1; j < FAR_SEA_STATIONS.length; j++) {
+            const a = tileWorld(FAR_SEA_STATIONS[i].tileX, FAR_SEA_STATIONS[i].tileY);
+            const b = tileWorld(FAR_SEA_STATIONS[j].tileX, FAR_SEA_STATIONS[j].tileY);
+            const gap = Math.hypot(a.x - b.x, a.y - b.y);
+            assert.ok(gap >= FAR_SEA_STATION_SPACING_PX, `stations ${i} and ${j} are only ${gap.toFixed(1)} px apart`);
+        }
+    }
+});
+
 test('every far-sea stamp lies inside its station sweep envelope', () => {
-    const sweeps = FAR_SEA_STATIONS.map(station => ({ origin: tileWorld(station.tileX, station.tileY), axis: FAR_SEA_COAST_AXIS[station.coast] }));
-    // Some travel d in ±FAR_SEA_TRAVEL_PX puts the stamp inside the envelope
-    // (1 px slack for the rounding of the far-sea point).
-    const inside = (s, { origin, axis }) => {
-        let lo = -FAR_SEA_TRAVEL_PX;
-        let hi = FAR_SEA_TRAVEL_PX;
+    const sweeps = FAR_SEA_STATIONS.map(station => ({
+        origin: tileWorld(station.tileX, station.tileY),
+        axis: FAR_SEA_COAST_AXIS[station.coast],
+        travel: farSeaTravelPx(station),
+    }));
+    // Some travel d within the station's ±travel cap puts the stamp inside
+    // the envelope (1 px slack for the rounding of the far-sea point).
+    const inside = (s, { origin, axis, travel }) => {
+        let lo = -travel;
+        let hi = travel;
         for (const [k, from, to, env0, env1] of [[0, s.x, s.x + s.w, FAR_SEA_ENVELOPE.x0, FAR_SEA_ENVELOPE.x1], [1, s.y, s.y + s.h, FAR_SEA_ENVELOPE.y0, FAR_SEA_ENVELOPE.y1]]) {
             const base = k === 0 ? origin.x : origin.y;
             const a = axis[k];

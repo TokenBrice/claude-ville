@@ -15,12 +15,13 @@
 //                   upwind horizon, never rain on the island
 //
 // The whale, the pod and the gulls surface at FAR_SEA_STATIONS: open ocean
-// three to five tiles off the island's north-east, north-west, south-west
+// three to six tiles off the island's north-east, north-west, south-west
 // and south-east shores, where no ship lane, anchorage, sea exit or the
 // release slip reaches and no landmark stands (the Runic Tide-Terrace, the
 // sea stacks, the reef wreck, the beacon rock and the far shores). They move
-// along their coast (never toward the island) by at most FAR_SEA_TRAVEL_PX.
-// scripts/tests/water-life.test.mjs checks every station's whole sweep. The shower stays a horizon weather mark: it
+// along their coast (never toward the island) by at most FAR_SEA_TRAVEL_PX
+// (or a station's own `travelPx`). scripts/tests/water-life.test.mjs checks
+// every station's whole sweep. The shower stays a horizon weather mark: it
 // lies inside HORIZON_BAND_ROWS below the sea horizon and the draw clips it
 // to that band. No ship, hull or sail is ever drawn (hulls are a git
 // channel). The layer sorts under every world drawable. It reads the
@@ -41,28 +42,40 @@ export const HORIZON_BAND_ROWS = 22;
  * (parallel to the north-east and south-west shores), `se` and `nw` on tile y
  * (parallel to the south-east and north-west shores). The first four stations
  * sit inside the 1920×1080 AUTO frame's open sea (relaxed 2026-11-23,
- * operator decision); two outer stations past its bottom edge keep taller
- * views populated as well. Every station's full ±FAR_SEA_TRAVEL_PX sweep,
- * stamps included, clears the Runic Tide-Terrace, every OFFSHORE_SCENERY
- * prop, the Harbor ship lanes, anchorages, exits and release slip, and the
- * open-sea corridors. The open sea past the Harbor inside the 1080p frame
- * is the fairway and the beacon rock's, so no station stands there.
+ * operator decision), each with its typical ±60 px sweep, stamps included,
+ * wholly in frame; two outer stations past its bottom edge keep taller views
+ * populated as well. Stations stand at least 150 px apart. Every station's
+ * full sweep (±FAR_SEA_TRAVEL_PX, or its own `travelPx` cap), stamps
+ * included, clears the Runic Tide-Terrace, every OFFSHORE_SCENERY prop, the
+ * Harbor ship lanes and every route the production composer smooths,
+ * anchorages, exits and release slip, and the open-sea corridors. Inside the
+ * 1080p frame only three pockets of open sea qualify (north-east, north-west
+ * and south-west); the south-west one holds two stations, the western one
+ * on a shorter sweep. The open sea past the Harbor inside the frame is the
+ * fairway and the beacon rock's, so no station stands there.
  */
 export const FAR_SEA_STATIONS = Object.freeze([
-    // North-east, west of the Tide-Terrace and the far shores.
-    Object.freeze({ tileX: 10, tileY: -4, coast: 'ne' }),
-    // North-west, north of the west sea stack.
-    Object.freeze({ tileX: -4, tileY: 11, coast: 'nw' }),
-    // South-west, east of the south-west sea stack.
-    Object.freeze({ tileX: 25, tileY: 43, coast: 'sw' }),
-    // North-east, a little further out than station 0.
-    Object.freeze({ tileX: 11, tileY: -5, coast: 'ne' }),
+    // North-east, west of the Tide-Terrace and the far shores (84% of the
+    // full sweep in frame).
+    Object.freeze({ tileX: 12.25, tileY: -3.5, coast: 'ne' }),
+    // North-west, north of the west sea stack (100% in frame).
+    Object.freeze({ tileX: -3.5, tileY: 13.5, coast: 'nw' }),
+    // South-west, east of the south-west sea stack (81% in frame).
+    Object.freeze({ tileX: 24.25, tileY: 43, coast: 'sw' }),
+    // South-west, 159 px west along the same shore: the pocket's west end,
+    // so its sweep is capped at 100 px (84% in frame).
+    Object.freeze({ tileX: 20.875, tileY: 44.5, coast: 'sw', travelPx: 100 }),
     // Outer stations: south-east past the south fairway, and south-west.
     Object.freeze({ tileX: 43, tileY: 32, coast: 'se' }),
     Object.freeze({ tileX: 31, tileY: 43, coast: 'sw' }),
 ]);
 /** The farthest a far-sea event moves from its station along its coast (world px). */
 export const FAR_SEA_TRAVEL_PX = 130;
+/** A station's own travel cap (a tight pocket may set `travelPx` below the default). */
+export function farSeaTravelPx(station) {
+    const travel = Number(station?.travelPx);
+    return Number.isFinite(travel) && travel > 0 ? Math.min(FAR_SEA_TRAVEL_PX, travel) : FAR_SEA_TRAVEL_PX;
+}
 export const HORIZON_LIFE_KINDS = Object.freeze(['whale-spout', 'dolphin-pod', 'far-gull-wisp', 'distant-shower']);
 const KIND_SET = new Set(HORIZON_LIFE_KINDS);
 // World px per px of travel along each coast (the iso tile axes, 2:1).
@@ -72,7 +85,11 @@ const COAST_AXIS = Object.freeze({
     nw: Object.freeze([-2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
     se: Object.freeze([-2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
 });
-const STATION_WORLD = FAR_SEA_STATIONS.map(s => ({ ...tileToWorld(s.tileX, s.tileY), axis: COAST_AXIS[s.coast] }));
+const STATION_WORLD = FAR_SEA_STATIONS.map(s => ({
+    ...tileToWorld(s.tileX, s.tileY),
+    axis: COAST_AXIS[s.coast],
+    travel: farSeaTravelPx(s),
+}));
 // Tones: the open sea's own ramp. Against the far water (about deepWater[1]
 // once graded) the backs sit two to three steps darker (`back`, the void
 // ramp's sea-toned top), the plume, the splashes and the birds two to three
@@ -109,13 +126,13 @@ function push(out, x, y, w, h, tone) {
 
 // The seeded far-sea point of an event that has come `distance` px along its
 // station's coast in `heading` (±1) (from a seeded start within ±30 px, the
-// total held to FAR_SEA_TRAVEL_PX), and the screen-x sign of that heading for
+// total held to the station's travel cap), and the screen-x sign of that heading for
 // mirroring a stamp.
 const farPoint = { x: 0, y: 0, facing: 1 };
 function farSeaPoint(seed, salt, heading, distance) {
     const station = STATION_WORLD[Math.min(STATION_WORLD.length - 1, Math.floor(unit(seed, salt) * STATION_WORLD.length))];
     const start = Math.round((unit(seed, salt + 0.5) - 0.5) * 60);
-    const d = Math.max(-FAR_SEA_TRAVEL_PX, Math.min(FAR_SEA_TRAVEL_PX, start + heading * distance));
+    const d = Math.max(-station.travel, Math.min(station.travel, start + heading * distance));
     farPoint.x = Math.round(station.x + station.axis[0] * d);
     farPoint.y = Math.round(station.y + station.axis[1] * d);
     farPoint.facing = station.axis[0] * heading < 0 ? -1 : 1;
