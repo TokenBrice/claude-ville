@@ -11,6 +11,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Compositor, HEAD_APEX_COLUMNS, STRIP_HEAD_MATCHED, sourceList } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { DIRECTIONS, WALK_FRAMES } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
 import { CODEX_CELESTIAL_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexCelestialGrips.js';
@@ -26,8 +27,6 @@ import {
     pathForEntry,
     spritesRoot,
 } from './manifest-utils.mjs';
-
-const check = process.argv.includes('--check');
 
 // Exact source colors keep glow semantic and sparse. Contribution is encoded
 // in emissive alpha and deliberately remains below 0.20 for daylight restraint.
@@ -109,42 +108,79 @@ const PROFILES = Object.freeze({
     'terrain.cobble-square': terrain('cobble'),
 });
 
-const entries = new Map(collectSpriteEntries(loadSpriteManifest()).map((entry) => [entry.id, entry]));
-let failures = 0;
-if (check) {
-    const missingProfiles = [...entries.values()]
-        .filter((entry) => entry.id?.startsWith('agent.') && requiresSidecarProfile(entry))
-        .filter((entry) => !PROFILES[entry.id])
-        .map((entry) => entry.id);
-    if (missingProfiles.length) {
-        console.error(`[author-roster-channels] missing required character profiles: ${missingProfiles.join(', ')}`);
-        failures += missingProfiles.length;
+function main() {
+    const check = process.argv.includes('--check');
+    const entries = new Map(collectSpriteEntries(loadSpriteManifest()).map((entry) => [entry.id, entry]));
+    let failures = 0;
+    if (check) {
+        const missingProfiles = [...entries.values()]
+            .filter((entry) => entry.id?.startsWith('agent.') && requiresSidecarProfile(entry))
+            .filter((entry) => !PROFILES[entry.id])
+            .map((entry) => entry.id);
+        if (missingProfiles.length) {
+            console.error(`[author-roster-channels] missing required character profiles: ${missingProfiles.join(', ')}`);
+            failures += missingProfiles.length;
+        }
     }
+    const palettes = {};
+    const anchors = {};
+    for (const id of Object.keys(PROFILES).sort()) {
+        const profile = PROFILES[id];
+        const entry = entries.get(id);
+        if (!entry) throw new Error(`missing manifest entry ${id}`);
+        if (id.startsWith('agent.') && !declaresSidecarFile(entry)) continue;
+        // The same reviewed colour classification serves the base sheet and the
+        // optional C2 action strip; both are the same character's albedo pixels.
+        const sources = [pathForEntry(entry), ...actionStripPathsForEntry(entry).slice(0, 1)];
+        const images = sources.map(path => PNG.sync.read(readFileSync(join(spritesRoot, path))));
+        let codes;
+        if (id.startsWith('agent.')) {
+            const palette = paletteFor(entry, images);
+            palettes[id] = palette.model;
+            codes = palette.codes;
+            anchors[id] = anchorsFor(entry, images);
+        }
+        const sheets = sources.map((sourcePath, i) => ({ sourcePath, albedo: images[i] }));
+        failures += authorSidecars(entry, profile, sheets, { check, codes });
+    }
+
+    for (const [name, models] of [['roster-palettes', palettes], ['anchors', anchors]]) {
+        const path = join(spritesRoot, 'characters', name + '.json');
+        const firelight = name === 'roster-palettes'
+            ? ',"firelight":' + JSON.stringify([...PNG.sync.read(readFileSync(join(spritesRoot, 'luts/light-ramp.command.png'))).data])
+            : '';
+        const json = '{"version":1' + firelight + ',"models":{\n' + Object.entries(models)
+            .map(([id, model]) => JSON.stringify(id) + ':' + JSON.stringify(model)).join(',\n') + '\n}}\n';
+        if (check) {
+            if (!existsSync(path) || readFileSync(path, 'utf8') !== json) {
+                console.error('[author-roster-channels] STALE ' + path);
+                failures++;
+            }
+        } else writeFileSync(path, json);
+    }
+    if (failures) {
+        console.error(`[author-roster-channels] ${failures} stale or missing channel file(s)`);
+        process.exit(1);
+    }
+    console.log(`[author-roster-channels] ${check ? 'check passed' : 'done'}: ${Object.keys(PROFILES).length} ids`);
 }
-const palettes = {};
-const anchors = {};
-for (const id of Object.keys(PROFILES).sort()) {
-    const profile = PROFILES[id];
-    const entry = entries.get(id);
-    if (!entry) throw new Error(`missing manifest entry ${id}`);
-    if (id.startsWith('agent.') && !declaresSidecarFile(entry)) continue;
-    // The same reviewed colour classification serves the base sheet and the
-    // optional C2 action strip; both are the same character's albedo pixels.
-    const sources = [pathForEntry(entry), ...actionStripPathsForEntry(entry).slice(0, 1)];
-    const images = sources.map(path => PNG.sync.read(readFileSync(join(spritesRoot, path))));
-    let codes;
-    if (id.startsWith('agent.')) {
-        const palette = paletteFor(entry, images);
-        palettes[id] = palette.model;
-        codes = palette.codes;
-        anchors[id] = anchorsFor(entry, images);
-    }
-    for (const [i, sourcePath] of sources.entries()) {
-        const channels = authorChannels(images[i], profile, codes);
+
+export function authorSidecars(entry, profile, sheets, { root = spritesRoot, check = false, codes } = {}) {
+    let failures = 0;
+    const authored = sheets.map(({ sourcePath, albedo }) => {
+        const channels = authorChannels(albedo, profile, codes);
         const emissivePixels = channels.emissive ? countContributingPixels(channels.emissive) : 0;
-        const expected = { material: true, emissive: emissivePixels > 0, occluder: profile.occluder !== 'none' };
+        return { sourcePath, channels, emissivePixels };
+    });
+    // Both character sheets share one manifest declaration.
+    const expected = {
+        material: true,
+        emissive: authored.some(({ emissivePixels }) => emissivePixels > 0),
+        occluder: profile.occluder !== 'none',
+    };
+    for (const { sourcePath, channels, emissivePixels } of authored) {
         for (const [channel, png] of Object.entries(channels)) {
-            const outputPath = join(spritesRoot, sourcePath.replace(/\.png$/, `.${channel}.png`));
+            const outputPath = join(root, sourcePath.replace(/\.png$/, `.${channel}.png`));
             const declaration = `${channel}Sidecar`;
             if (check && Boolean(entry[declaration]) !== expected[channel]) {
                 console.error(`[author-roster-channels] ${sourcePath}:${channel} must ${expected[channel] ? 'declare' : 'omit'} ${declaration}`);
@@ -171,27 +207,8 @@ for (const id of Object.keys(PROFILES).sort()) {
         }
         console.log(`[author-roster-channels] ${check ? 'checked' : 'authored'} ${sourcePath}: ${profile.material}, ${emissivePixels} emissive pixels`);
     }
+    return failures;
 }
-
-for (const [name, models] of [['roster-palettes', palettes], ['anchors', anchors]]) {
-    const path = join(spritesRoot, 'characters', name + '.json');
-    const firelight = name === 'roster-palettes'
-        ? ',"firelight":' + JSON.stringify([...PNG.sync.read(readFileSync(join(spritesRoot, 'luts/light-ramp.command.png'))).data])
-        : '';
-    const json = '{"version":1' + firelight + ',"models":{\n' + Object.entries(models)
-        .map(([id, model]) => JSON.stringify(id) + ':' + JSON.stringify(model)).join(',\n') + '\n}}\n';
-    if (check) {
-        if (!existsSync(path) || readFileSync(path, 'utf8') !== json) {
-            console.error('[author-roster-channels] STALE ' + path);
-            failures++;
-        }
-    } else writeFileSync(path, json);
-}
-if (failures) {
-    console.error(`[author-roster-channels] ${failures} stale or missing channel file(s)`);
-    process.exit(1);
-}
-console.log(`[author-roster-channels] ${check ? 'check passed' : 'done'}: ${Object.keys(PROFILES).length} ids`);
 
 function declaresSidecarFile(entry) {
     return Object.entries(entry).some(([key, value]) => key.endsWith('Sidecar') && value === true);
@@ -334,3 +351,5 @@ function countContributingPixels(png) {
     }
     return count;
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

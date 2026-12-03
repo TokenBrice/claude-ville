@@ -633,18 +633,17 @@ export class VisitIntentManager {
         const sourceSnapshot = [];
         for (const agent of agents) {
             if (!agent?.id) continue;
-            const sources = [agent.gitEvents, agent.git?.events, agent.vcsEvents].filter(Array.isArray);
-            for (const source of sources) {
-                const last = source.at(-1) || null;
-                sourceSnapshot.push({
-                    agentId: agent.id,
-                    source,
-                    length: source.length,
-                    last,
-                    lastStatus: last?.status ?? last?.success ?? last?.exitCode ?? null,
-                    lastActivity: agent.lastSessionActivity || null,
-                });
-            }
+            const source = agent.gitEvents;
+            if (!Array.isArray(source)) continue;
+            const last = source.at(-1) || null;
+            sourceSnapshot.push({
+                agentId: agent.id,
+                source,
+                length: source.length,
+                last,
+                lastStatus: last?.status ?? last?.success ?? last?.exitCode ?? null,
+                lastActivity: agent.lastSessionActivity || null,
+            });
         }
         if (this._sameGitReplaySources(sourceSnapshot)) {
             this._gitReplayStats.hits++;
@@ -655,26 +654,25 @@ export class VisitIntentManager {
         const rawCandidates = new Map();
         for (const agent of agents) {
             if (!agent?.id) continue;
-            const sources = [agent.gitEvents, agent.git?.events, agent.vcsEvents].filter(Array.isArray);
-            for (const source of sources) {
-                const start = Math.max(0, source.length - MAX_SEEN_GIT_EVENTS);
-                source.slice(start).forEach((event, offset) => {
-                    // A git event moves only the session that made it. Git
-                    // enrichment hands every session in a repository the
-                    // repository's scanned commits and ref transitions
-                    // (`git-repo-*`) and other sessions' pushes; a carrier
-                    // that is not the event's own session is no evidence.
-                    const owner = event?.sessionId || event?.session_id || null;
-                    if (owner && owner !== agent.id) return;
-                    const index = start + offset;
-                    const key = this._rawGitReplayKey(event, agent, index);
-                    if (rawCandidates.has(key)) {
-                        this._gitReplayStats.rawDuplicates++;
-                        return;
-                    }
-                    rawCandidates.set(key, { event, agent, index });
-                });
-            }
+            const source = agent.gitEvents;
+            if (!Array.isArray(source)) continue;
+            const start = Math.max(0, source.length - MAX_SEEN_GIT_EVENTS);
+            source.slice(start).forEach((event, offset) => {
+                // A git event moves only the session that made it. Git
+                // enrichment hands every session in a repository the
+                // repository's scanned commits and ref transitions
+                // (`git-repo-*`) and other sessions' pushes; a carrier
+                // that is not the event's own session is no evidence.
+                const owner = event?.sessionId || event?.session_id || null;
+                if (owner && owner !== agent.id) return;
+                const index = start + offset;
+                const key = this._rawGitReplayKey(event, agent, index);
+                if (rawCandidates.has(key)) {
+                    this._gitReplayStats.rawDuplicates++;
+                    return;
+                }
+                rawCandidates.set(key, { event, agent, index });
+            });
         }
 
         const candidatesByKey = new Map();

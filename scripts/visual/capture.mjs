@@ -910,6 +910,27 @@ async function waitForStrictCaptureFence(page, { expectedSeason, expectedBackend
     );
 }
 
+export function writeCaseAttribution(caseDir, base64) {
+    const rawPath = path.join(caseDir, 'attribution.bin');
+    if (base64) {
+        const attribution = Buffer.from(base64, 'base64');
+        writeFileSync(`${rawPath}.gz`, gzipSync(attribution, { level: 9 }));
+    } else {
+        rmSync(`${rawPath}.gz`, { force: true });
+    }
+    rmSync(rawPath, { force: true });
+}
+
+export function acceptVisualCase(caseDir, goldenCaseDir) {
+    mkdirSync(goldenCaseDir, { recursive: true });
+    cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
+    const rawPath = path.join(caseDir, 'attribution.bin');
+    const goldenRawPath = path.join(goldenCaseDir, 'attribution.bin');
+    const compressed = existsSync(`${rawPath}.gz`);
+    if (!compressed) rmSync(`${goldenRawPath}.gz`, { force: true });
+    if (compressed || !existsSync(rawPath)) rmSync(goldenRawPath, { force: true });
+}
+
 export async function captureVisualRun(options) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const outDir = path.resolve(ROOT, options.out || path.join('output', 'visual-capture', stamp));
@@ -1059,11 +1080,7 @@ export async function captureVisualRun(options) {
                         const emBytes = Buffer.from(captured.emissionBase64, 'base64');
                         writeFileSync(path.join(caseDir, 'emission.png'), encodePngBuffer(emBytes, captured.width, captured.height));
                     }
-                    if (captured.attributionBase64) {
-                        const attribution = Buffer.from(captured.attributionBase64, 'base64');
-                        writeFileSync(path.join(caseDir, 'attribution.bin.gz'), gzipSync(attribution, { level: 9 }));
-                    }
-                    rmSync(path.join(caseDir, 'attribution.bin'), { force: true });
+                    writeCaseAttribution(caseDir, captured.attributionBase64);
 
                     const meta = {
                         schemaVersion: 1,
@@ -1116,10 +1133,7 @@ export async function captureVisualRun(options) {
                         if (!captured.selfStableBytes) {
                             throw new Error(`Refusing --accept for ${caseId}: readback was not byte-identical across settle passes (selfStableBytes=false)`);
                         }
-                        const goldenCaseDir = path.join(options.goldenDir, caseId);
-                        mkdirSync(goldenCaseDir, { recursive: true });
-                        cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
-                        rmSync(path.join(goldenCaseDir, 'attribution.bin'), { force: true });
+                        acceptVisualCase(caseDir, path.join(options.goldenDir, caseId));
                     }
 
                     results.push({ caseId, status: 'ok', caseDir, meta });

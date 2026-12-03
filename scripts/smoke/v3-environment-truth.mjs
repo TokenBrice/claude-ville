@@ -161,6 +161,7 @@ const IGNORED_PATHS = [
   /^weatherRenderer\.sceneContext\.camera\./,
   /^skyRenderer\.(deckBakes|plateBakes|_frameCacheKey)$/,
   /^wildlife\.(_landBirdLastNow|_sceneFrameToken|_sceneFrameNow|_duckCoverAt|_livestockAt)$/,
+  /^postFx\.emissionRevision$/,
   /^postFx\.(light|attention|poolMask|hazeValues|maskRevision|_frameMaskUploadMs|textureBytes|resourceBytes|pendingGpuQueries|unifiedResources|gpuMs|cpuMs|frames|upload|_upload|timings|lastUpload|sourceUpload|maskUpload|diagnostics)/,
   /^postFx\.\w*(CpuMs|GpuMs|UploadMs|GapMs|EndMs)$/,
 ];
@@ -461,10 +462,12 @@ function reassertPose(page, pose, zoom) {
 }
 
 function setScenario(page, id) {
-  return page.evaluate((id) => {
+  return page.evaluate(async (id) => {
+    const { loadAuthoredScenario } = await import('/src/presentation/character-mode/__simfixture__/AgentSimulator.js');
+    const scenario = await loadAuthoredScenario(id);
     const sim = window.__claudeVilleApp.agentSimulator;
     sim.stop();
-    sim.start(id);
+    sim.start(scenario);
   }, id);
 }
 

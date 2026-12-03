@@ -33,9 +33,11 @@ import {
 } from '../visual/attribution.mjs';
 import {
     GREEN_SWATCH_RGB,
+    acceptVisualCase,
     analyzeFrameReadback,
     evaluateCaptureFenceState,
     resolveRecordFlags,
+    writeCaseAttribution,
 } from '../visual/capture.mjs';
 import {
     DEFAULT_TELEMETRY_CAPS,
@@ -755,6 +757,24 @@ test('candidate comparison requires capture files and metadata and rejects one c
     assert.equal(report.mode, 'golden-diff');
     assert.equal(report.pass, false);
     assert.match(report.verdicts[0].failures.join('\n'), /p999DeltaE .* > 3/);
+});
+
+test('captures and accepted goldens discard stale attribution when the new frame has none', (t) => {
+    const root = makeTempDir('cv-w0d-stale-attribution-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const caseDir = path.join(root, 'capture');
+    const goldenDir = path.join(root, 'golden');
+    const files = ['attribution.bin', 'attribution.bin.gz'];
+    for (const dir of [caseDir, goldenDir]) {
+        mkdirSync(dir);
+        for (const file of files) writeFileSync(path.join(dir, file), 'stale');
+    }
+    writeFileSync(path.join(caseDir, 'meta.json'), '{}');
+    writeCaseAttribution(caseDir, null);
+    for (const file of files) assert.equal(existsSync(path.join(caseDir, file)), false, file);
+    acceptVisualCase(caseDir, goldenDir);
+    for (const file of files) assert.equal(existsSync(path.join(goldenDir, file)), false, file);
+    assert.equal(readFileSync(path.join(goldenDir, 'meta.json'), 'utf8'), '{}');
 });
 
 test('candidate and explicit comparisons read gzip and raw attribution and reject corrupt gzip', (t) => {

@@ -286,7 +286,7 @@ export class AgentBiographyService {
             firstObservation = true;
         }
         session.identityKey = identityKey;
-        session.parentId = agent.parentSessionId || agent.parentId || null;
+        session.parentId = agent.parentSessionId || null;
         session.cleanReturn = isCleanReturn(agent);
         session.sessionKey = AgentBiography.sessionIdentityKeyFor(agent);
         this._ensureFounding(identityKey, agent);
@@ -367,7 +367,7 @@ export class AgentBiographyService {
         this._pruneBiographyCache();
         if (!session || !this._holdsWriteLease()) return;
         const now = Date.now();
-        const subagent = Boolean(agent.isSubagent || agent.parentSessionId || agent.parentId
+        const subagent = Boolean(agent.isSubagent || agent.parentSessionId
             || (agent.agentType && agent.agentType !== 'main'));
         if (subagent) {
             session.cleanReturn = isCleanReturn(agent);

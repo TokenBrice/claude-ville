@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildChronicleScenario, loadChronicleScenario } from '../../claudeville/src/application/ChronicleScenario.js';
 import { dayBounds } from '../../claudeville/src/application/ChronicleLog.js';
 import { VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
@@ -8,6 +11,23 @@ import { releaseShadeField } from '../../claudeville/src/presentation/character-
 import { setFrameCastLighting, releaseFrameShade, stampCastFor } from '../../claudeville/src/presentation/character-mode/RakingLight.js';
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import AgentSimulator from '../../claudeville/src/presentation/character-mode/__simfixture__/AgentSimulator.js';
+
+test('Chronicle playback keeps the authored catalog lazy and simulator callers use materialized scenarios', () => {
+    const root = fileURLToPath(new URL('../..', import.meta.url));
+    const simulator = readFileSync(new URL(
+        '../../claudeville/src/presentation/character-mode/__simfixture__/AgentSimulator.js', import.meta.url,
+    ), 'utf8');
+    assert.doesNotMatch(simulator, /^\s*import\s+(?:[\w*{},\s]+?\s+from\s*)?['"][^'"]*\/WorldScenarios\.js['"]/m);
+
+    const stringStart = /\b(?:sim(?:\s*\(\s*\))?|agentSimulator)\s*\.\s*start\s*\(\s*['"`]/;
+    for (const dir of ['claudeville/src', 'scripts']) {
+        for (const entry of readdirSync(join(root, dir), { recursive: true, withFileTypes: true })) {
+            if (!entry.isFile() || !/\.(?:[cm]?js|html)$/.test(entry.name)) continue;
+            const path = join(entry.parentPath, entry.name);
+            assert.doesNotMatch(readFileSync(path, 'utf8'), stringStart, relative(root, path));
+        }
+    }
+});
 
 const bounds = dayBounds('2026-11-17');
 const time = minute => bounds.lower + minute * 60_000;

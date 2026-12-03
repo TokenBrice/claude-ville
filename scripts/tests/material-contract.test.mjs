@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
 
 import {
@@ -24,7 +24,10 @@ import {
     packFrames,
     stableJson,
 } from '../sprites/atlas-packing.mjs';
-import { loadSpriteManifest, spritesRoot } from '../sprites/manifest-utils.mjs';
+import { authorSidecars } from '../sprites/author-roster-channels.mjs';
+import { validateMaterialContract } from '../sprites/channel-validation.mjs';
+import { loadSpriteManifest, pathForEntry, spritesRoot } from '../sprites/manifest-utils.mjs';
+import { makeTempDir } from './support/tmp.mjs';
 
 test('material class ids and generated default pixels stay stable', () => {
     assert.deepEqual(MATERIAL_CLASS_IDS, {
@@ -60,6 +63,55 @@ test('missing companion declarations stay absent and true uses deterministic pat
         companionPathFor({ ...entry, emissiveSidecar: 'custom/glow.png' }, 'emissive', 'ignored.png'),
         'custom/glow.png',
     );
+});
+
+test('an emissive character keeps a blank companion for its unlit action strip', (t) => {
+    const root = makeTempDir('cv-character-emissive-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const entry = {
+        id: 'agent.test',
+        materialClass: 'fabric',
+        materialSidecar: true,
+        emissiveSidecar: true,
+        actionStrip: { path: 'characters/agent.test/actions.png' },
+    };
+    const profile = {
+        material: 'fabric', emissiveContribution: 0.1, emissiveColors: ['#ff0000'], occluder: 'none',
+    };
+    const sheets = [pathForEntry(entry), entry.actionStrip.path].map((sourcePath, i) => {
+        const albedo = new PNG({ width: 1, height: 1 });
+        albedo.data.set(i === 0 ? [255, 0, 0, 255] : [0, 255, 0, 255]);
+        const file = join(root, sourcePath);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, PNG.sync.write(albedo));
+        return { sourcePath, albedo };
+    });
+    const validate = (logger = console) => validateMaterialContract({ characters: [entry] }, { root, logger });
+    const sheetSidecar = join(root, 'characters/agent.test/sheet.emissive.png');
+    const stripSidecar = join(root, 'characters/agent.test/actions.emissive.png');
+
+    assert.equal(authorSidecars(entry, profile, sheets, { root }), 0);
+    assert.deepEqual([...PNG.sync.read(readFileSync(stripSidecar)).data], [0, 0, 0, 0]);
+    assert.equal(authorSidecars(entry, profile, sheets, { root, check: true }), 0);
+    assert.equal(validate().errors, 0);
+
+    rmSync(stripSidecar);
+    const errors = [];
+    assert.equal(validate({ error: message => errors.push(message) }).errors, 1);
+    assert.match(errors[0], /MISSING SIDECAR.*actions\.emissive\.png/);
+
+    const blank = PNG.sync.write(new PNG({ width: 1, height: 1 }));
+    for (const file of [sheetSidecar, stripSidecar]) writeFileSync(file, blank);
+    assert.equal(validate({ error: message => errors.push(message) }).errors, 1);
+    assert.match(errors.at(-1), /emissive must omit blank sidecars/);
+
+    const blankProfile = { ...profile, emissiveColors: [] };
+    delete entry.emissiveSidecar;
+    assert.equal(authorSidecars(entry, blankProfile, sheets, { root }), 0);
+    assert.equal(existsSync(sheetSidecar), false);
+    assert.equal(existsSync(stripSidecar), false);
+    assert.equal(authorSidecars(entry, blankProfile, sheets, { root, check: true }), 0);
+    assert.equal(validate().errors, 0);
 });
 
 test('material normalization supplies safe non-emissive defaults', () => {

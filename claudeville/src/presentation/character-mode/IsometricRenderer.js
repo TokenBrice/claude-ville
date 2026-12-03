@@ -2483,7 +2483,7 @@ export class IsometricRenderer {
         this._deferPortalRelease = true;
         for (const agent of this.world.agents.values()) {
             this._addAgentSprite(agent);
-            if (agent?.parentSessionId || agent?.parentId || agent?.parentAgentId) {
+            if (agent?.parentSessionId) {
                 const sprite = this.agentSprites.get(agent.id);
                 if (sprite) initialSubagents.push(sprite);
             }
@@ -5186,7 +5186,7 @@ export class IsometricRenderer {
     }
 
     _parentSpriteFor(agent, { requireWorldAgent = false } = {}) {
-        const parentId = agent?.parentSessionId || agent?.parentId || agent?.parentAgentId;
+        const parentId = agent?.parentSessionId;
         if (requireWorldAgent && parentId && !this.world?.agents?.has?.(parentId)) return null;
         return parentId ? this.agentSprites.get(parentId) : null;
     }
@@ -5369,7 +5369,7 @@ export class IsometricRenderer {
 
         // Orphan subagent: parent vanished mid-flight. Animate a return wisp to
         // the Portal Gate instead of fading in place at the child's last tile.
-        const parentRef = agent?.parentSessionId || agent?.parentId || agent?.parentAgentId;
+        const parentRef = agent?.parentSessionId;
         if (parentRef) {
             const portalScreenPoint = this._tileToWorld(PORTAL_SPAWN_TILE.tileX, PORTAL_SPAWN_TILE.tileY);
             this.arrivalDeparture?.recordOrphanReturn?.(agent, lastTile, portalScreenPoint, { now });
@@ -5402,7 +5402,7 @@ export class IsometricRenderer {
         // queue (matching the village gate queue) so simultaneous arrivals
         // never stack on PORTAL_SPAWN_TILE; with motion, mid-session dispatch
         // comets (6.3) relocate them beside the parent instead.
-        const parentRef = agent?.parentSessionId || agent?.parentId || agent?.parentAgentId;
+        const parentRef = agent?.parentSessionId;
         if (parentRef) {
             if (this.motionScale <= 0) {
                 sprite.setTilePosition?.(
@@ -14541,13 +14541,13 @@ export class IsometricRenderer {
         );
         if (!hasSquadInput) {
             for (const agent of this.world?.agents?.values?.() || []) {
-                if (agent?.parentSessionId || agent?.parentId) { hasSquadInput = true; break; }
+                if (agent?.parentSessionId) { hasSquadInput = true; break; }
             }
         }
         if (!hasSquadInput) {
             for (const sprite of sortedSprites) {
                 const agent = sprite?.agent;
-                if (agent?.parentSessionId || agent?.parentId) { hasSquadInput = true; break; }
+                if (agent?.parentSessionId) { hasSquadInput = true; break; }
             }
         }
         if (!hasSquadInput) {
@@ -14598,7 +14598,7 @@ export class IsometricRenderer {
 
         const retainedChildIds = new Set();
         for (const agent of agentsById.values()) {
-            const parentId = agent.parentSessionId || agent.parentId || null;
+            const parentId = agent.parentSessionId || null;
             if (!parentId) continue;
             const childSprite = spriteById.get(agent.id) || null;
             const trim = childSprite?._providerTrimColor?.() || null;

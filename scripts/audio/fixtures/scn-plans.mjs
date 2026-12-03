@@ -7,7 +7,7 @@
 //   add    → app.agentSimulator._addAgent(spec)
 //   remove → app.agentSimulator._removeAgent(id)
 //   hour / weather → window.__claudeVilleAtmosphere
-//   scenario → agentSimulator.stop(); agentSimulator.start(id)  (replay a QA fixture with sound on)
+//   scenario → await loadAuthoredScenario(id), then stop the simulator and start it with the loaded scenario
 //   mode   → the preset picked in the SOUND panel (#soundPresets) at the enable: 'bgm' (Town band) | 'signals'
 //   blur / focus → the controller's own window handlers (init.js swallows real blur events)
 //   hide / show  → document.hidden override + a real visibilitychange event

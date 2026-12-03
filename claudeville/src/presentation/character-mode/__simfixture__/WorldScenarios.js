@@ -1886,16 +1886,6 @@ export function getWorldScenario(id = DEFAULT_WORLD_SCENARIO_ID) {
     return WORLD_SCENARIO_BY_ID.get(id) || WORLD_SCENARIO_BY_ID.get(DEFAULT_WORLD_SCENARIO_ID);
 }
 
-export function cloneWorldScenario(idOrScenario = DEFAULT_WORLD_SCENARIO_ID) {
-    const scenario = typeof idOrScenario === 'string'
-        ? getWorldScenario(idOrScenario)
-        : idOrScenario;
-    if (!scenario || typeof scenario !== 'object') {
-        return clonePlain(getWorldScenario(DEFAULT_WORLD_SCENARIO_ID));
-    }
-    return clonePlain(scenario);
-}
-
 export function listWorldScenarios() {
     return WORLD_SCENARIOS.map((scenario) => ({
         id: scenario.id,

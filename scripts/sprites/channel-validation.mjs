@@ -302,6 +302,7 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
         });
     }
     const checked = new Set();
+    let characterEmissiveHasPixels = false;
     for (const frame of frames) {
         for (const [channel, path] of Object.entries(frame.sidecars || {})) {
             const key = `${frame.sourcePath}:${channel}:${path}`;
@@ -323,7 +324,10 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
                 if (alphaExtends(sidecar, albedo)) {
                     errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} alpha extends outside albedo`);
                 }
-                const omitIfBlank = (channel === 'emissive' && (character || terrain))
+                if (character && channel === 'emissive') {
+                    characterEmissiveHasPixels ||= sidecar.data.some((value, index) => index % 4 === 3 && value > 0);
+                }
+                const omitIfBlank = (channel === 'emissive' && terrain)
                     || (channel === 'occluder' && terrain && entry.occluder?.mode === 'none');
                 if (omitIfBlank && !sidecar.data.some((value, index) => index % 4 === 3 && value > 0)) {
                     errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} must omit blank ${path}`);
@@ -332,6 +336,9 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
                 errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} cannot decode (${err.message})`);
             }
         }
+    }
+    if (character && entry.emissiveSidecar && !characterEmissiveHasPixels && !errors) {
+        errors += fail(logger, `INVALID SIDECAR: ${entry.id}:emissive must omit blank sidecars`);
     }
     return errors;
 }

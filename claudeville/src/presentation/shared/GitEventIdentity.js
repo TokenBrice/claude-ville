@@ -325,19 +325,13 @@ function optionalWireFields(event) {
 export function collectGitEventsFromAgents(agents, options = {}) {
     const events = [];
     for (const agent of agents || []) {
-        const sources = [
-            agent?.gitEvents,
-            agent?.git?.events,
-            agent?.vcsEvents,
-        ].filter(Array.isArray);
-        for (const source of sources) {
-            source.forEach((event, index) => {
-                const normalized = normalizeGitEvent(event, agent, index, options);
-                if (normalized && (!options.type || normalized.type === options.type)) {
-                    events.push(normalized);
-                }
-            });
-        }
+        if (!Array.isArray(agent?.gitEvents)) continue;
+        agent.gitEvents.forEach((event, index) => {
+            const normalized = normalizeGitEvent(event, agent, index, options);
+            if (normalized && (!options.type || normalized.type === options.type)) {
+                events.push(normalized);
+            }
+        });
     }
     events.sort((a, b) => (a.timestamp - b.timestamp) || a.id.localeCompare(b.id));
     return events;

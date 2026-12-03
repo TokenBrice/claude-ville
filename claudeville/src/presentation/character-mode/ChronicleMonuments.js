@@ -897,21 +897,20 @@ export class ChronicleMonuments {
     _collectPushEvents(agents) {
         const events = [];
         for (const agent of agents || []) {
-            const sources = [agent?.gitEvents, agent?.git?.events, agent?.vcsEvents].filter(Array.isArray);
-            for (const source of sources) {
-                for (const event of source) {
-                    const type = String(event?.type || event?.kind || '').toLowerCase();
-                    // W7.9 — a `gh pr merge` is a pr-merge stone candidate.
-                    const prMerge = type === 'pr' && String(event?.action || '').toLowerCase() === 'merge';
-                    if (type === 'push' || type === 'tag' || prMerge) {
-                        events.push({
-                            ...event,
-                            ...(prMerge ? { type: 'pr-merge' } : null),
-                            project: event.project || agent.project,
-                            provider: event.provider || agent.provider,
-                            agentId: event.agentId ?? agent.id ?? null,
-                        });
-                    }
+            const source = agent?.gitEvents;
+            if (!Array.isArray(source)) continue;
+            for (const event of source) {
+                const type = String(event?.type || event?.kind || '').toLowerCase();
+                // W7.9 — a `gh pr merge` is a pr-merge stone candidate.
+                const prMerge = type === 'pr' && String(event?.action || '').toLowerCase() === 'merge';
+                if (type === 'push' || type === 'tag' || prMerge) {
+                    events.push({
+                        ...event,
+                        ...(prMerge ? { type: 'pr-merge' } : null),
+                        project: event.project || agent.project,
+                        provider: event.provider || agent.provider,
+                        agentId: event.agentId ?? agent.id ?? null,
+                    });
                 }
             }
         }

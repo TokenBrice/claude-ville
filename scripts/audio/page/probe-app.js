@@ -209,9 +209,11 @@
             return (p?.samples || []).map(s => s.totalMs).filter(Number.isFinite);
         },
 
-        restartScenario(id) {
+        async restartScenario(id) {
+            const { loadAuthoredScenario } = await import('/src/presentation/character-mode/__simfixture__/AgentSimulator.js');
+            const scenario = await loadAuthoredScenario(id);
             sim().stop();
-            sim().start(id);
+            sim().start(scenario);
             return performance.now();
         },
 

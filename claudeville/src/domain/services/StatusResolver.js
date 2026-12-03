@@ -26,8 +26,7 @@ const ERROR_MESSAGE_PATTERN = /^FAIL[: ]|error:|exception\b|timeout/i;
 const GIT_FAIL_WINDOW_MS = 60_000;
 
 function isRateLimited(session) {
-    if (session.rateLimit?.enforced === true) return true;
-    return false;
+    return session.rateLimit?.enforced === true;
 }
 
 function isErrored(session, now) {

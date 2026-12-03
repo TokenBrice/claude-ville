@@ -259,7 +259,7 @@ export class AgentBiography {
             || agent.agentType === 'workflow-subagent'
             || agent.agentType === 'repository'
             || Boolean(agent.subagentKind)
-            || (Boolean(agent.parentSessionId || agent.parentId) && agent.userNamed === false)
+            || (agent.parentSessionId && agent.userNamed === false)
         );
         const isAutoNamedMain = !isTeamMember
             && agent.agentType === 'main'
@@ -271,7 +271,7 @@ export class AgentBiography {
         );
         if (isDurableName) return compactEventKey(`named:${provider}:${slug(givenName)}`);
         const repo = String(agent.projectPath || '').trim().split(/[\\/]/).filter(Boolean).pop();
-        if (agent.agentType === 'main' && !agent.parentSessionId && !agent.parentId && repo) {
+        if (agent.agentType === 'main' && !agent.parentSessionId && repo) {
             return compactEventKey(`project:${provider}:${slug(repo)}`);
         }
         return AgentBiography.sessionIdentityKeyFor(agent);

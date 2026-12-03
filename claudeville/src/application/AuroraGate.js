@@ -18,8 +18,8 @@ function quotaNumber(value) {
 function quotaNumbers(usage = {}) {
     const quota = usage.quota || usage;
     return {
-        fiveHour: quotaNumber(quota.fiveHour ?? quota.five_hour ?? quota.fiveHourRemaining),
-        sevenDay: quotaNumber(quota.sevenDay ?? quota.seven_day ?? quota.sevenDayRemaining),
+        fiveHour: quotaNumber(quota.fiveHour),
+        sevenDay: quotaNumber(quota.sevenDay),
     };
 }
 

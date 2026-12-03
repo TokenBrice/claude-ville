@@ -1350,34 +1350,33 @@ function collectHarborGitEvents(agents, options = {}, stats = null) {
     const seenSourceArrays = new Set();
     let rawCount = 0;
     for (const agent of agents || []) {
-        const sources = [agent?.gitEvents, agent?.git?.events, agent?.vcsEvents].filter(Array.isArray);
-        for (const source of sources) {
-            if (seenSourceArrays.has(source)) continue;
-            seenSourceArrays.add(source);
-            source.forEach((event, index) => {
-                rawCount++;
-                const canonicalKey = canonicalRawGitEventKey(event, agent);
-                const candidate = { event, agent, index, order: candidates.length };
-                if (!canonicalKey) {
-                    candidates.push(candidate);
-                    return;
-                }
-                const previous = canonicalCandidates.get(canonicalKey);
-                if (!previous) {
-                    canonicalCandidates.set(canonicalKey, candidate);
-                    candidates.push(candidate);
-                    return;
-                }
-                const [kept, dropped] = preferCanonicalRawGitEvent(previous, candidate)
-                    ? [candidate, previous]
-                    : [previous, candidate];
-                kept.order = previous.order;
-                // An older scan's branch never overrides a newer scan's membership.
-                if (rawGitEventScanOrder(dropped.event, kept.event) >= 0) kept.event = withAdoptedBranch(kept.event, dropped.event);
-                canonicalCandidates.set(canonicalKey, kept);
-                candidates[previous.order] = kept;
-            });
-        }
+        const source = agent?.gitEvents;
+        if (!Array.isArray(source)) continue;
+        if (seenSourceArrays.has(source)) continue;
+        seenSourceArrays.add(source);
+        source.forEach((event, index) => {
+            rawCount++;
+            const canonicalKey = canonicalRawGitEventKey(event, agent);
+            const candidate = { event, agent, index, order: candidates.length };
+            if (!canonicalKey) {
+                candidates.push(candidate);
+                return;
+            }
+            const previous = canonicalCandidates.get(canonicalKey);
+            if (!previous) {
+                canonicalCandidates.set(canonicalKey, candidate);
+                candidates.push(candidate);
+                return;
+            }
+            const [kept, dropped] = preferCanonicalRawGitEvent(previous, candidate)
+                ? [candidate, previous]
+                : [previous, candidate];
+            kept.order = previous.order;
+            // An older scan's branch never overrides a newer scan's membership.
+            if (rawGitEventScanOrder(dropped.event, kept.event) >= 0) kept.event = withAdoptedBranch(kept.event, dropped.event);
+            canonicalCandidates.set(canonicalKey, kept);
+            candidates[previous.order] = kept;
+        });
     }
     const events = [];
     for (const candidate of candidates) {
@@ -1429,21 +1428,20 @@ function rawGitEventEdgeVersion(event) {
 function harborEventSourceSnapshot(agents) {
     const snapshot = [];
     for (const agent of agents || []) {
-        const sources = [agent?.gitEvents, agent?.git?.events, agent?.vcsEvents].filter(Array.isArray);
-        for (const source of sources) {
-            snapshot.push({
-                agent,
-                source,
-                length: source.length,
-                first: source[0] || null,
-                last: source[source.length - 1] || null,
-                firstVersion: rawGitEventEdgeVersion(source[0]),
-                lastVersion: rawGitEventEdgeVersion(source[source.length - 1]),
-                project: agent?.projectPath || agent?.project || '',
-                sessionId: agent?.sessionId || agent?.agentId || agent?.id || '',
-                provider: agent?.provider || '',
-            });
-        }
+        const source = agent?.gitEvents;
+        if (!Array.isArray(source)) continue;
+        snapshot.push({
+            agent,
+            source,
+            length: source.length,
+            first: source[0] || null,
+            last: source[source.length - 1] || null,
+            firstVersion: rawGitEventEdgeVersion(source[0]),
+            lastVersion: rawGitEventEdgeVersion(source[source.length - 1]),
+            project: agent?.projectPath || agent?.project || '',
+            sessionId: agent?.sessionId || agent?.agentId || agent?.id || '',
+            provider: agent?.provider || '',
+        });
     }
     return snapshot;
 }
@@ -6748,23 +6746,22 @@ export class HarborTraffic {
         const checks = [];
         const seenSources = new Set();
         for (const agent of agents || []) {
-            const sources = [agent?.gitEvents, agent?.git?.events, agent?.vcsEvents].filter(Array.isArray);
-            for (const source of sources) {
-                if (seenSources.has(source)) continue;
-                seenSources.add(source);
-                for (const event of source) {
-                    if (event?.type !== 'checks' && String(event?.type || '').toLowerCase() !== 'checks') continue;
-                    // Phase 3.3 — the canonical repo (wire contract v1), as
-                    // commits and PRs normalize it: a linked worktree's
-                    // checks match the PR cutter moored under its repo.
-                    const checkout = event.project || event.projectPath || agent.projectPath || agent.project || '';
-                    checks.push({
-                        ...event,
-                        repoRoot: harborCanonicalRepoRoot(event, agent),
-                        project: checkout || agent.repoRoot || '',
-                        agentId: event.agentId || agent.id || event.sessionId || null,
-                    });
-                }
+            const source = agent?.gitEvents;
+            if (!Array.isArray(source)) continue;
+            if (seenSources.has(source)) continue;
+            seenSources.add(source);
+            for (const event of source) {
+                if (event?.type !== 'checks' && String(event?.type || '').toLowerCase() !== 'checks') continue;
+                // Phase 3.3 — the canonical repo (wire contract v1), as
+                // commits and PRs normalize it: a linked worktree's
+                // checks match the PR cutter moored under its repo.
+                const checkout = event.project || event.projectPath || agent.projectPath || agent.project || '';
+                checks.push({
+                    ...event,
+                    repoRoot: harborCanonicalRepoRoot(event, agent),
+                    project: checkout || agent.repoRoot || '',
+                    agentId: event.agentId || agent.id || event.sessionId || null,
+                });
             }
         }
         if (this._checksSnapshotAt === null && agents?.length) this._checksSnapshotAt = now;
