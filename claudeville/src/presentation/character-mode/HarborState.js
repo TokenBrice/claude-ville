@@ -30,6 +30,7 @@ import {
     harborCruiseSpeed,
     harborSailCruiseSpeed,
     harborSailDistance,
+    harborSailRunMs,
     harborSailTimeAtDistance,
     harborWaterField,
     HARBOR_MOORING_CLEARANCE,
@@ -42,6 +43,7 @@ import {
     composeWaterPath,
     harborCorridorFamily,
     harborHullClearance,
+    harborMooringConnects,
     planPackThresholds,
     harborHullLengthTiles,
     harborSailDurationMs,
@@ -1639,6 +1641,16 @@ export function dynamicDepartureMs(ship = {}, force = null, lengthTiles = null, 
 // The reducer plans it once per visible pack and persists it on the ship;
 // the renderer samples the same plan, so the hull's last visible texel and
 // its retirement land on the same frame.
+//
+// Phase 1 fix — one kinematic profile, planned and sampled alike: the hull
+// gathers way at one acceleration (its cruise over HARBOR_SAIL_ACCEL_MS).
+// An inner run shorter than that ramp ends while it is still gathering way
+// and the offshore leg keeps ramping, at the same rate, up to the offshore
+// cruise; a hull that reached cruise inside steps to the offshore cruise at
+// the map edge. A start already offshore (`innerLength === 0`) ramps from
+// rest straight to the offshore cruise. The tier/convoy cruise (×1.35 for a
+// force push, its offshore leg unboosted; ×1.25 offshore otherwise) is held
+// whatever the inner length.
 export function planDepartureVoyage({
     routeLength = 0,
     offshoreTransitionDistance = null,
@@ -1660,19 +1672,65 @@ export function planDepartureVoyage({
     // (and every convoy hull differently). Only the ceiling holds then.
     const innerDurationMs = transition <= 0 ? 0
         : offshore > 0
-            ? Math.round(Math.min(HARBOR_SAIL_MAX_MS, (transition / cruise + HARBOR_SAIL_ACCEL_MS / 2000) * 1000))
+            ? Math.round(Math.min(HARBOR_SAIL_MAX_MS, harborSailRunMs(transition, cruise)))
             : harborSailDurationMs(transition, cruise);
     const innerCruise = transition > 0 ? harborSailCruiseSpeed(transition, innerDurationMs) : cruise;
     const scale = forced ? 1 : Math.max(0.05, Number(offshoreSpeedScale) || 1);
-    const offshoreDurationMs = offshore > 0 ? Math.round(offshore / (innerCruise * scale) * 1000) : 0;
+    const offshoreSpeed = innerCruise * scale;
+    const profile = voyageProfile({ routeLength: fullLength, offshoreTransitionDistance: transition, innerDurationMs, offshoreSpeed });
+    const offshoreDurationMs = offshore > 0 ? Math.round(offshoreRunSeconds(profile, offshore) * 1000) : 0;
     return voyageWithDissolve({
         routeLength: fullLength,
         offshoreTransitionDistance: transition,
         innerDurationMs,
         offshoreDurationMs,
         offshoreSpeedScale: scale,
+        cruiseSpeed: innerCruise,
+        offshoreSpeed,
         force: forced,
     });
+}
+
+// The kinematics of a voyage: its inner run (length, ms, cruise), the
+// acceleration it gathers way at, its speed at the map edge, the offshore
+// cruise it holds and whether it steps to it (cruising) or keeps ramping.
+// `offshoreSpeed` null: a voyage planned before the fix, whose offshore leg
+// is its constant average.
+function voyageProfile(voyage = {}) {
+    const inner = Math.max(0, Number(voyage.offshoreTransitionDistance) || 0);
+    const innerMs = Math.max(0, Number(voyage.innerDurationMs) || 0);
+    const accelS = HARBOR_SAIL_ACCEL_MS / 1000;
+    const innerCruise = inner > 0 && innerMs > 0 ? harborSailCruiseSpeed(inner, innerMs) : 0;
+    const offshoreSpeed = Number(voyage.offshoreSpeed);
+    const known = Number.isFinite(offshoreSpeed) && offshoreSpeed > 0;
+    const rate = (inner > 0 && innerCruise > 0 ? innerCruise : (known ? offshoreSpeed : 0)) / accelS;
+    const innerS = innerMs / 1000;
+    const edgeSpeed = inner > 0 ? Math.min(innerCruise, rate * innerS) : 0;
+    const ramping = known && edgeSpeed < offshoreSpeed && (inner <= 0 || edgeSpeed < innerCruise - 1e-9);
+    return { inner, innerMs, innerCruise, rate, edgeSpeed, offshoreSpeed: known ? offshoreSpeed : null, ramping };
+}
+
+// Seconds to sail `distance` of the offshore leg (the raw kinematics, before
+// the persisted duration's rounding).
+function offshoreRunSeconds(profile, distance) {
+    const d = Math.max(0, distance);
+    if (!(d > 0)) return 0;
+    const { edgeSpeed: v0, offshoreSpeed: v1, rate, ramping } = profile;
+    if (!ramping) return d / Math.max(1e-9, v1);
+    const rampS = (v1 - v0) / rate;
+    const rampDistance = v0 * rampS + rate * rampS * rampS / 2;
+    if (d >= rampDistance) return rampS + (d - rampDistance) / v1;
+    return (-v0 + Math.sqrt(v0 * v0 + 2 * rate * d)) / rate;
+}
+
+// Distance into the offshore leg `seconds` after the map edge (raw).
+function offshoreRunDistance(profile, seconds) {
+    const t = Math.max(0, seconds);
+    const { edgeSpeed: v0, offshoreSpeed: v1, rate, ramping } = profile;
+    if (!ramping) return v1 * t;
+    const rampS = (v1 - v0) / rate;
+    if (t <= rampS) return v0 * t + rate * t * t / 2;
+    return v0 * rampS + rate * rampS * rampS / 2 + v1 * (t - rampS);
 }
 
 // The dissolve stretch of a route `routeLength` tiles long: the locked
@@ -1703,7 +1761,14 @@ export function sampleDepartureDistance(voyage, sailElapsedMs) {
     const offshore = Math.max(0, (Number(voyage.routeLength) || 0) - inner);
     const offshoreMs = Number(voyage.offshoreDurationMs) || 0;
     if (!(offshore > 0) || !(offshoreMs > 0)) return inner;
-    return inner + offshore * Math.min(1, (ms - innerMs) / offshoreMs);
+    const elapsed = ms - innerMs;
+    if (elapsed >= offshoreMs) return inner + offshore;
+    const profile = voyageProfile(voyage);
+    if (profile.offshoreSpeed === null) return inner + offshore * (elapsed / offshoreMs);
+    // The raw kinematics, scaled onto the persisted (rounded) duration so
+    // the leg ends exactly at its end.
+    const rawS = offshoreRunSeconds(profile, offshore);
+    return inner + Math.min(offshore, offshoreRunDistance(profile, (elapsed / 1000) * (rawS * 1000 / offshoreMs)));
 }
 
 // The share of the route (0..1) sailed `sailElapsedMs` after the cast-off:
@@ -1727,7 +1792,12 @@ export function departureTimeAtDistance(voyage, distance) {
     const offshore = Math.max(0, (Number(voyage.routeLength) || 0) - inner);
     const offshoreMs = Number(voyage.offshoreDurationMs) || 0;
     if (!(offshore > 0)) return innerMs;
-    return innerMs + offshoreMs * Math.min(1, (d - inner) / offshore);
+    const into = Math.min(offshore, d - inner);
+    const profile = voyageProfile(voyage);
+    if (profile.offshoreSpeed === null) return innerMs + offshoreMs * (into / offshore);
+    const rawS = offshoreRunSeconds(profile, offshore);
+    if (!(rawS > 0)) return innerMs + offshoreMs;
+    return innerMs + offshoreMs * Math.min(1, offshoreRunSeconds(profile, into) / rawS);
 }
 
 // The voyage a departing ship carries (persisted by the reducer), or one
@@ -1745,6 +1815,8 @@ export function departureVoyageOf(ship = {}) {
             offshoreDurationMs: Math.max(0, Number(ship.offshoreDurationMs) || 0),
             force: isForcePush(ship.pushForce),
         };
+        const offshoreSpeed = Number(ship.offshoreCruiseSpeed);
+        if (Number.isFinite(offshoreSpeed) && offshoreSpeed > 0) voyage.offshoreSpeed = offshoreSpeed;
         return voyageWithDissolve(voyage);
     }
     const sailMs = Math.max(1, Number(ship.departMsOverride) || dynamicDepartureMs(ship, ship.pushForce));
@@ -1917,6 +1989,18 @@ export function pullRequestNumber(item = {}) {
     return match ? Number(match[1]) : null;
 }
 
+// Phase 1 fix — a pull request's repo-qualified identity: `repo` (the
+// lower-cased `host/owner/repo` its pull URL names, '' when none), its
+// number (pullRequestNumber) and `ref` (`owner/repo#N` when both are known).
+export function pullRequestIdentity(item = {}) {
+    const url = String(item.prUrl || item.url || '');
+    const match = url.match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pull\/(\d+)(?:[/?#]|$)/i);
+    const repo = match ? `${match[1]}/${match[2]}/${match[3]}`.toLowerCase() : String(item.prRepo || '').toLowerCase();
+    const number = pullRequestNumber(item);
+    const shortRepo = match ? `${match[2]}/${match[3]}` : repo.split('/').slice(-2).join('/');
+    return { repo, number, ref: shortRepo && number !== null ? `${shortRepo}#${number}` : '' };
+}
+
 // W7.9 — the moored PR cutter a `gh pr merge` sends in: the one whose scraped
 // pull URL (or PR number) matches, else the project's newest moored PR with
 // no URL to contradict it. Null when no cutter is waiting (a PR opened
@@ -1925,13 +2009,17 @@ export function pullRequestNumber(item = {}) {
 // ambiguous URL-less merge.
 export function findMooredPullRequest(state, event) {
     const url = String(event?.url || '');
-    const number = pullRequestNumber(event);
+    const { repo, number } = pullRequestIdentity(event || {});
     let best = null;
     for (const ship of state.ships.values()) {
         if (!ship.prShip || ship.arrivingKind !== 'pr' || ship.project !== event.project) continue;
-        const shipNumber = pullRequestNumber(ship);
+        const shipIdentity = pullRequestIdentity(ship);
+        // Phase 1 fix — two different repositories' pull URLs never match,
+        // whatever their numbers (one local project may open PRs on a fork
+        // and its upstream).
+        if (repo && shipIdentity.repo && repo !== shipIdentity.repo) continue;
         const exact = (url && ship.prUrl && ship.prUrl === url)
-            || (number !== null && shipNumber !== null && number === shipNumber);
+            || (number !== null && shipIdentity.number !== null && number === shipIdentity.number);
         if (exact) return ship;
         if (ship.status === 'exiting') continue;
         if (url && ship.prUrl) continue;
@@ -1964,6 +2052,9 @@ export function inboundArrivalDurationMs(lengthTiles) {
 export function inboundMooringTile(state, ship) {
     const field = harborWaterField();
     const clearance = harborHullClearance(ship);
+    // A pull's mooring resolved once by the reducer (buildProjectedDockTargets).
+    const resolved = ship.arrivingKind === 'pull' ? finiteTile(ship.arrivingToTile) : null;
+    if (resolved) return resolved;
     if (ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr') {
         return field.nearestClear(ship.inboundRoadsteadTile || { tileX: 38.05, tileY: 13.15 }, clearance);
     }
@@ -1975,6 +2066,40 @@ export function inboundMooringTile(state, ship) {
         if (meta) return { tileX: meta.tileX, tileY: meta.tileY };
     }
     return field.nearestClear(berth, clearance);
+}
+
+// A docked fleet holds its formation this long after a ship casts off
+// (HarborTraffic's FLEET_HOLD_MS): a clearing departure keeps its slot in the
+// projected dock layout until then.
+export const HARBOR_FLEET_HOLD_MS = 5000;
+
+// Phase 1 fix — the moorings as they will be (HarborTraffic's dock
+// targets): the dock layout with every arriving pull and every returning
+// rejected or cancelled ship already docked (with the push status it redocks
+// with), and a ship that has just cast off (`now - departStartedAt <
+// CAST_OFF_MS + HARBOR_FLEET_HOLD_MS`) still holding its place. A Map of
+// ship id → { tileX, tileY, x, y }; empty when nothing is out. The reducer
+// stamps each new pull's `arrivingToTile` from it once per pass, and the
+// renderer resolves the very same targets.
+export function buildProjectedDockTargets(state, now = Date.now()) {
+    const targets = new Map();
+    if (!state?.ships) return targets;
+    let ships = null;
+    for (const [id, ship] of state.ships) {
+        const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
+        const clearing = ship.status === 'departing' && now - (Number(ship.departStartedAt) || 0) < CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
+        if (!pull && !clearing && ship.status !== 'rejecting' && ship.status !== 'cancelling') continue;
+        ships ||= new Map(state.ships);
+        ships.set(id, {
+            ...ship,
+            status: 'docked',
+            pushStatus: ship.status === 'rejecting' ? 'rejected' : ship.status === 'cancelling' ? 'cancelled' : ship.pushStatus,
+        });
+    }
+    if (!ships) return targets;
+    const layout = buildDockLayoutFresh({ ...state, ships });
+    for (const [id, meta] of layout.byShipId) targets.set(id, { tileX: meta.tileX, tileY: meta.tileY, x: meta.x, y: meta.y });
+    return targets;
 }
 
 // The water route an inbound cutter sails in on: a merged PR from its
@@ -1998,6 +2123,44 @@ function planInboundArrival(state, ship, startedAt) {
     ship.arrivedAt = startedAt + ship.arrivingDuration;
     ship.seaEntry = !(ship.arrivingKind === 'pr-merge' && finiteTile(ship.prFromTile));
     ship.fromSea = ship.seaEntry;
+}
+
+// The distance (ground tiles) an arriving cutter has sailed along its
+// arrival route at `now`, as the renderer draws it (the departure profile
+// run backwards: it slows into its mooring), and that route.
+function inboundArrivalProgress(state, ship, now) {
+    const dock = inboundMooringTile(state, ship);
+    const route = inboundArrivalRouteTiles(ship, dock);
+    const length = routeLengthTiles(route);
+    const duration = Math.max(1, Number(ship.arrivingDuration) || INBOUND_DURATION_MS);
+    const elapsed = Math.max(0, now - (Number(ship.arrivingStartedAt) || now));
+    const distance = elapsed >= duration ? length : length - harborSailDistance(duration - elapsed, length, duration);
+    return { route, length, distance: Math.max(0, Math.min(length, distance)) };
+}
+
+// Where an arriving cutter lies at `now` along its arrival route.
+export function inboundArrivalTile(state, ship = {}, now = Date.now()) {
+    const { route, distance } = inboundArrivalProgress(state, ship, now);
+    return sampleTileRoute(route, distance);
+}
+
+// The texels (of 16) an arriving sea-entry cutter shows at `now`: its reveal
+// over the first ARRIVAL_REVEAL_TILES of its route, the dissolve read
+// backwards.
+function inboundArrivalKeepLevel(state, ship, now) {
+    if (ship.seaEntry === false) return 16;
+    const { distance } = inboundArrivalProgress(state, ship, now);
+    return dissolveKeepLevel(1 - distance / ARRIVAL_REVEAL_TILES);
+}
+
+// The texels (of 16) an exiting cutter shows at `now`: whole until its
+// dissolve, then 12, 8 and 4 over its thirds.
+function inboundExitKeepLevel(ship, now) {
+    const timeline = inboundExitTimeline(ship);
+    if (!timeline) return 16;
+    const span = timeline.visualEndAt - timeline.dissolveStartAt;
+    if (!(span > 0) || now < timeline.dissolveStartAt) return 16;
+    return Math.max(4, dissolveKeepLevel((now - timeline.dissolveStartAt) / span));
 }
 
 // When an inbound cutter moored: its planned `arrivedAt`, else (a hull
@@ -2029,6 +2192,7 @@ export function inboundExitTimeline(ship = {}) {
         innerDurationMs: Number(plan.innerDurationMs) || 0,
         offshoreDurationMs: Number(plan.offshoreDurationMs) || 0,
         offshoreSpeedScale: Number(plan.offshoreSpeedScale) || 1,
+        ...(Number(plan.offshoreSpeed) > 0 ? { offshoreSpeed: Number(plan.offshoreSpeed) } : null),
         force: false,
     });
     const weighMs = Math.max(0, Number(plan.weighMs) || 0);
@@ -2104,6 +2268,7 @@ function beginInboundExit(state, id, ship, now, expiredAt, motionScale, layout) 
             innerDurationMs: voyage.innerDurationMs,
             offshoreDurationMs: voyage.offshoreDurationMs,
             offshoreSpeedScale: voyage.offshoreSpeedScale,
+            offshoreSpeed: voyage.offshoreSpeed,
             weighMs: INBOUND_EXIT_WEIGH_MS,
             dissolveStartDistance: voyage.dissolveStartDistance,
         },
@@ -2119,7 +2284,25 @@ function beginInboundExit(state, id, ship, now, expiredAt, motionScale, layout) 
 // and those additional moorings must sit on open water (the designed rows
 // already do), clear of the solid offshore props the outward rows reach (the
 // beacon rock), so every hull keeps its own buoy however many arrive.
-function firstFreeRoadsteadTile(state) {
+// Phase 1 fix — an exiting cutter keeps its roadstead berth claimed until it
+// has sailed this far (ground tiles) from where it weighed anchor: through
+// its weigh-anchor hold and its first strokes it still lies on the buoy.
+export const INBOUND_EXIT_BERTH_CLEAR_TILES = 1.2;
+
+// Whether an exiting cutter still lies within its berth's clearance radius
+// at `now` (sampled the way the renderer draws its exit).
+export function inboundExitHoldsBerth(ship = {}, now = Date.now()) {
+    if (ship.status !== 'exiting') return false;
+    const from = finiteTile(ship.exitFromTile);
+    const timeline = inboundExitTimeline(ship);
+    if (!from || !timeline) return false;
+    if (now >= timeline.retireAt) return false;
+    if (now <= timeline.weighEndAt) return true;
+    const at = inboundExitTile(ship, now);
+    return !at || Math.hypot(at.tileX - from.tileX, at.tileY - from.tileY) < INBOUND_EXIT_BERTH_CLEAR_TILES;
+}
+
+function firstFreeRoadsteadTile(state, now = Date.now()) {
     const anchorages = HARBOR_SQUAD_ANCHORAGES.filter(anchorage => anchorage.zone === 'outer-roadstead');
     const tileAt = (slot) => {
         const anchorage = anchorages[slot % anchorages.length] || HARBOR_SQUAD_ANCHORAGES[0];
@@ -2129,8 +2312,9 @@ function firstFreeRoadsteadTile(state) {
     const taken = new Set();
     for (const ship of state.ships.values()) {
         // Phase 1.6 — a cutter that has weighed anchor (`exiting`) frees its
-        // mooring at once.
-        if (ship.status === 'exiting') continue;
+        // mooring once it has sailed clear of the berth (Phase 1 fix: never
+        // during its weigh-anchor hold, while it still lies on the buoy).
+        if (ship.status === 'exiting' && !inboundExitHoldsBerth(ship, now)) continue;
         const atRoadstead = ship.arrivingKind === 'fetch' || (ship.prShip && ship.arrivingKind === 'pr');
         const tile = atRoadstead ? ship.inboundRoadsteadTile : null;
         if (tile) taken.add(`${tile.tileX},${tile.tileY}`);
@@ -2147,6 +2331,7 @@ function firstFreeRoadsteadTile(state) {
     ));
     const designed = Math.max(1, anchorages.length) * PR_ROADSTEAD_ROWS;
     const field = harborWaterField();
+    const roadsteadClearance = harborHullClearance({ isInbound: true, prShip: true });
     // The roadstead can hold at most `taken.size` hulls, so a free tile is
     // always reached before the rows run off the map: the loop ends (a prop
     // rect only skips slots, and the rows extend outward past it).
@@ -2154,21 +2339,28 @@ function firstFreeRoadsteadTile(state) {
         const tile = tileAt(slot);
         if (taken.has(`${tile.tileX},${tile.tileY}`)) continue;
         if (hitsOffshoreProp(tile)) continue;
-        if (slot >= designed && field.clearance(tile.tileX, tile.tileY) < HARBOR_MOORING_CLEARANCE) continue;
+        if (slot >= designed) {
+            if (field.clearance(tile.tileX, tile.tileY) < HARBOR_MOORING_CLEARANCE) continue;
+            // Phase 1 fix — an overflow berth must join the lane graph by a
+            // verified leg, its arrivals and exits clear of land (the
+            // outward rows reach past the south shore, where the nearest
+            // lane node lies across land).
+            if (!harborMooringConnects(tile, roadsteadClearance)) continue;
+        }
         return tile;
     }
 }
 
-export function pullRequestRoadsteadTile(state) {
-    return firstFreeRoadsteadTile(state);
+export function pullRequestRoadsteadTile(state, now = Date.now()) {
+    return firstFreeRoadsteadTile(state, now);
 }
 
 // HN-1 — inbound fetch hulls take the first free mooring on the same
 // outer-roadstead lattice, counting the tiles of fetches still sailing in or
 // at anchor — and of moored PR cutters, the lattice the two kinds share — so
 // concurrent fetches never stack on one buoy.
-export function fetchRoadsteadTile(state) {
-    return firstFreeRoadsteadTile(state);
+export function fetchRoadsteadTile(state, now = Date.now()) {
+    return firstFreeRoadsteadTile(state, now);
 }
 
 export function pullRequestShipLabel(event = {}) {
@@ -2176,6 +2368,12 @@ export function pullRequestShipLabel(event = {}) {
     if (match) return `PR #${match[1]}`;
     const detail = String(event.branch || event.prTitle || event.title || '').trim();
     return detail ? `PR ${detail}` : 'PR';
+}
+
+// The identity fields a PR cutter carries (pullRequestIdentity).
+function pullRequestIdentityFields(item = {}) {
+    const identity = pullRequestIdentity(item);
+    return { prNumber: identity.number, prRepo: identity.repo, prRef: identity.ref };
 }
 
 export function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName) {
@@ -2199,6 +2397,7 @@ export function pullRequestShip(state, event, now, displayName = defaultRepoDisp
         isInbound: true,
         prShip: true,
         prUrl: String(event.url || ''),
+        ...pullRequestIdentityFields(event),
         prTitle: String(event.title || ''),
         prCreatedAt: event.timestamp || now,
         detachedHead: false,
@@ -2248,6 +2447,9 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         return shipsByEventId.get(id) || null;
     };
     let scuttleLayout = null;
+    // Pulls and fetches set sailing on this pass: each arriving pull's
+    // mooring is resolved once, at the end (buildProjectedDockTargets).
+    const freshPulls = [];
     const returningHull = ship => ship.status === 'rejecting' || ship.status === 'cancelling';
     const scuttle = (ship) => {
         // VB-10 — a hull still sailing home from a rejected or cancelled push
@@ -2461,7 +2663,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // VB-3 — it sails in only on its reported success; a pending or
             // failed command brings nothing in.
             if (!gitEventLanded(event)) continue;
-            if (motionScale === 0) continue;
             // Aged from its result, as a push is (VB-1): one held by an
             // approval still landed just now.
             const resultAt = event.completedAt || event.timestamp;
@@ -2495,7 +2696,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 arrivingKind: isFetch ? 'fetch' : 'pull',
                 route: routeGraphMetadata(isFetch ? 'inbound.fetch-roadstead' : 'inbound.pull'),
                 inboundCargoCount: cargoCount,
-                inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state) : null,
+                inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state, now) : null,
                 berthIndex: berthIndex >= 0 ? berthIndex : (state.nextSequence % BERTHS.length),
                 laneIndex,
                 eventTime: event.timestamp || now,
@@ -2508,6 +2709,16 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // Phase 1.6 — the arrival lasts its route to the mooring it will
             // take; it rises out of open sea.
             planInboundArrival(state, ship, now);
+            if (motionScale === 0) {
+                // Phase 1 fix — under reduced motion the cutter lies at its
+                // mooring at once (no sail in), its dwell running from now;
+                // it retires in place when that dwell ends.
+                ship.status = isFetch ? 'anchored' : 'docked';
+                ship.arrivingStartedAt = now - ship.arrivingDuration;
+                ship.arrivedAt = now;
+            } else {
+                freshPulls.push(ship);
+            }
             state.ships.set(inboundId, ship);
             occupiedBerths.add(ship.berthIndex);
             indexCommitShip(commitIdentityIndex, ship);
@@ -2532,6 +2743,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     // A URL reported after the cutter moored still attaches.
                     if (event.url && !moored.prUrl) {
                         moored.prUrl = String(event.url);
+                        Object.assign(moored, pullRequestIdentityFields({ ...moored, url: moored.prUrl, prNumber: pullRequestNumber(event) ?? moored.prNumber }));
                         moored.label = pullRequestShipLabel(moored);
                     }
                     continue;
@@ -2542,7 +2754,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     status: sail ? 'arriving' : 'anchored',
                     arrivingKind: 'pr',
                     route: routeGraphMetadata('inbound.fetch-roadstead'),
-                    inboundRoadsteadTile: pullRequestRoadsteadTile(state),
+                    inboundRoadsteadTile: pullRequestRoadsteadTile(state, now),
                     prMooredAt: sail ? 0 : (event.timestamp || now),
                 });
                 // Phase 1.6 — an explicit arrival from open sea; one already
@@ -2559,6 +2771,16 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             if (event.action !== 'merge') continue;
             // A merge already applied, re-reported richer, sails nothing more.
             if (shipForEventId(event.id)) continue;
+            // Phase 1 fix — an exit already sailed (a suspended tab's first
+            // reduce in a while) retires before any match: the merge then
+            // arrives fresh from open sea, never resurrecting the hull at its
+            // long-left mooring.
+            for (const [id, ship] of [...state.ships]) {
+                if (ship.status !== 'exiting' || !ship.prShip || ship.project !== event.project) continue;
+                const timeline = inboundExitTimeline(ship);
+                const endsAt = timeline?.retireAt ?? ((Number(ship.exitStartedAt) || 0) + (Number(ship.exitDuration) || 0));
+                if (now >= endsAt) retireHarborShip(state, id, ship, now, { recordFloor: false });
+            }
             const moored = findMooredPullRequest(state, event);
             if (eventAge > PR_QUAY_HOLD_MS) {
                 if (moored) retireHarborShip(state, moored.id, moored, now, { recordFloor: false });
@@ -2568,27 +2790,38 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const ship = moored || pullRequestShip(state, event, now, displayName);
             if (moored && !ship.eventIds.includes(event.id)) ship.eventIds.push(event.id);
             // Phase 1.6 — a cutter already sailing out turns back for its
-            // merge from where it is now, its exit forgotten.
+            // merge from where it is now, its exit forgotten. Phase 1 fix —
+            // one still sailing in to its roadstead turns for the quay from
+            // where it is on its arrival, never from the mooring it has not
+            // reached; a turn mid-dissolve (or mid-reveal) records the
+            // texels it still shows so the renderer reveals it back from
+            // there.
             const turnedBack = moored?.status === 'exiting';
-            const fromTile = turnedBack
-                ? (() => {
-                    const live = inboundExitTile(moored, now) || moored.exitFromTile;
-                    return harborWaterField().nearestClear({
-                        tileX: Math.round(live.tileX * 100) / 100,
-                        tileY: Math.round(live.tileY * 100) / 100,
-                    }, 0.3);
-                })()
+            const diverted = moored?.status === 'arriving';
+            const liveTile = turnedBack
+                ? (inboundExitTile(moored, now) || moored.exitFromTile)
+                : (diverted ? inboundArrivalTile(state, moored, now) : null);
+            const fromTile = liveTile
+                ? harborWaterField().nearestClear({
+                    tileX: Math.round(liveTile.tileX * 100) / 100,
+                    tileY: Math.round(liveTile.tileY * 100) / 100,
+                }, 0.3)
                 : (moored ? moored.inboundRoadsteadTile : null);
+            const revealFromKeep = turnedBack ? inboundExitKeepLevel(moored, now)
+                : (diverted ? inboundArrivalKeepLevel(state, moored, now) : 16);
             if (moored) {
                 Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
+                if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
+                else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
             }
             ship.prUrl = String(event.url || ship.prUrl || '');
+            Object.assign(ship, pullRequestIdentityFields({ ...ship, url: ship.prUrl, prNumber: pullRequestNumber(event) ?? ship.prNumber, prRepo: '' }));
             ship.branch = event.branch || ship.branch || '';
             ship.prTitle = String(event.title || ship.prTitle || '');
             ship.label = pullRequestShipLabel(ship);
             const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
             Object.assign(ship, {
-                status: sail || turnedBack ? 'arriving' : 'anchored',
+                status: sail || turnedBack || diverted ? 'arriving' : 'anchored',
                 arrivingKind: 'pr-merge',
                 route: routeGraphMetadata('inbound.pull'),
                 prFromTile: fromTile ? { tileX: fromTile.tileX, tileY: fromTile.tileY } : null,
@@ -2603,7 +2836,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // transfer, fully visible), or in from open sea when no cutter
             // was waiting.
             planInboundArrival(state, ship, now);
-            if (!sail && !turnedBack) {
+            if (!sail && !turnedBack && !diverted) {
                 const quayedAt = event.timestamp || now;
                 ship.arrivingStartedAt = quayedAt - ship.arrivingDuration;
                 ship.arrivedAt = quayedAt;
@@ -2998,6 +3231,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.offshoreTransitionDistance = voyage.offshoreTransitionDistance;
                 ship.innerDurationMs = voyage.innerDurationMs;
                 ship.offshoreDurationMs = voyage.offshoreDurationMs;
+                ship.offshoreCruiseSpeed = voyage.offshoreSpeed;
                 ship.departMsOverride = plan.durationMs;
                 ship.departStartedAt = skipDepartureAnimation
                     // Settled at once: its whole clock lies in the past.
@@ -3199,6 +3433,23 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     syncRepoAnchorages(state, activeProjects);
     pruneHarborReplayState(state, now);
     state.packThresholds = planPackThresholds(state, state.packThresholds);
+
+    // Phase 1 fix — every pull set sailing on this pass sails to the one
+    // mooring the renderer will draw it into: the projected dock layout with
+    // every arriving pull, returning hull and clearing departure in place,
+    // resolved once after the pass's final anchorage allocation.
+    const arrivingPulls = freshPulls.filter(ship => (
+        ship.status === 'arriving' && ship.arrivingKind === 'pull' && state.ships.get(ship.id) === ship
+    ));
+    if (arrivingPulls.length) {
+        const targets = buildProjectedDockTargets(state, now);
+        for (const ship of arrivingPulls) {
+            const target = targets.get(ship.id);
+            if (!target) continue;
+            ship.arrivingToTile = { tileX: target.tileX, tileY: target.tileY };
+            planInboundArrival(state, ship, Number(ship.arrivingStartedAt) || now);
+        }
+    }
 
     return state;
 }

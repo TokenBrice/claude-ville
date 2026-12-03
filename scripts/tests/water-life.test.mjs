@@ -436,9 +436,9 @@ const TIDE_TERRACE_OVAL = Object.freeze({ x: 784, y: 252, rx: 162, ry: 99 });
 // south-east past the beacon rock and the lagoon's north-east run.
 const OPEN_SEA_CORRIDORS = Object.freeze({
     east: [[39.0, 14.5], [46.0, 15.0], [52.0, 9.0], [58.0, 3.0]],
-    ne: [[40.0, 9.0], [44.5, 2.0], [47.25, -4.0], [50.0, -10.0]],
+    ne: [[39.6, 8.4], [44.5, 2.0], [47.25, -4.0], [50.0, -10.0]],
     se: [[37.8, 24.0], [46.0, 24.5], [51.0, 20.25], [56.0, 16.0]],
-    'lagoon-ne': [[25.2, 3.2], [29.5, 3.0], [33.5, -5.5], [38.75, -8.75], [44.0, -12.0]],
+    'lagoon-ne': [[25.2, 3.2], [29.5, 3.0], [30.5, -6.5], [38.75, -8.75], [44.0, -12.0]],
 });
 const FAR_SEA_PROP_GAP_PX = 32;
 const FAR_SEA_LANE_GAP_PX = 64;

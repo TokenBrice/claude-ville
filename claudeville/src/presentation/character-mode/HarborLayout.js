@@ -169,16 +169,20 @@ export const HARBOR_PIER_DECKS = Object.freeze([
 
 // Phase 1.1 — the offshore obstacle field. Every solid thing standing in
 // open sea that the water mask reads as water: a hull never sails through it.
-// Tile rectangles in the HN-2 pattern (the prop's centre ± its half-extent in
-// tiles) for the rocks; world-space ovals for the wide, flat far shores. The
-// lane graph, berth searches and taut shortcuts all keep their clearance from
-// these exactly as they do from land.
-//   - the sea stacks (every `prop.seaStack.*` placement): ±1.0 t
-//   - the reef wreck: ±1.4 t
-//   - the beacon rock: ±1.2 t
-//   - all four far shores (`prop.farShore.*`, the west pair included): an
-//     oval round the drawn sprite (its width across, its height up from
-//     the anchor, a texel of margin)
+// Each prop is the union of two envelopes, and the lane graph, berth
+// searches and taut shortcuts all keep their clearance from it exactly as
+// they do from land:
+//   - its foot on the water: a tile rectangle in the HN-2 pattern (the
+//     prop's centre ± its half-extent in tiles) for the rocks — the sea
+//     stacks ±1.0 t, the reef wreck ±1.4 t, the beacon rock ±1.2 t — and a
+//     world-space oval round the drawn sprite for the wide, flat far shores;
+//   - Phase 1 fix — its drawn sprite: the opaque texels of its PNG, which
+//     rise up the screen far past its foot. Hulls draw over the offshore
+//     scenery, so a centreline crossing those texels would sail a hull
+//     across the rock. HARBOR_OFFSHORE_SPRITE_BANDS is each sprite's opaque
+//     profile in 16-row bands (world px from its anchor, a texel of margin,
+//     placed as OffshoreScenery places it); the PNG alpha masks are checked
+//     against it in harbor-water-bounds.test.mjs.
 const OFFSHORE_RECT_HALF_TILES = Object.freeze({
     'prop.seaStack.a': 1.0,
     'prop.seaStack.b': 1.0,
@@ -192,10 +196,35 @@ const FAR_SHORE_SPRITE_PX = Object.freeze({
     'prop.farShore.a': Object.freeze({ width: 248, height: 44 }),
     'prop.farShore.b': Object.freeze({ width: 126, height: 31 }),
 });
+// [x0, x1, y0, y1] world px relative to the sprite's anchor (opaque texel
+// bounds of each 16-row band of the checked-in PNG).
+export const HARBOR_OFFSHORE_SPRITE_BANDS = Object.freeze({
+    'prop.seaStack.a': [[-23, 19, -124, -108], [-23, 22, -108, -92], [-23, 22, -92, -76], [-24, 26, -76, -60], [-25, 26, -60, -44], [-26, 26, -44, -28], [-29, 30, -28, -12], [-32, 33, -12, 2]],
+    'prop.seaStack.b': [[-28, 7, -100, -84], [-28, 18, -84, -68], [-27, 21, -68, -52], [-26, 20, -52, -36], [-24, 19, -36, -20], [-23, 23, -20, -4], [-26, 28, -4, 2]],
+    'prop.seaStack.c': [[-7, 16, -61, -45], [-10, 17, -45, -29], [-20, 22, -29, -13], [-25, 26, -13, 2]],
+    'prop.reefWreck': [[37, 45, -88, -72], [5, 45, -72, -56], [-38, 45, -56, -40], [-40, 44, -40, -24], [-53, 39, -24, -8], [-54, 55, -8, 2]],
+    'prop.beaconRock': [[-11, 14, -113, -97], [-21, 26, -97, -81], [-23, 33, -81, -65], [-26, 35, -65, -49], [-35, 39, -49, -33], [-44, 44, -33, -17], [-44, 44, -17, -1], [-7, 22, -1, 2]],
+    'prop.farShore.a': [[-77, -30, -43, -27], [-80, 60, -27, -11], [-124, 124, -11, 1]],
+    'prop.farShore.b': [[-25, 3, -30, -14], [-63, 63, -14, 1]],
+    'prop.quotaTerraceApron': [[-48, 29, -38, -30], [-76, 61, -30, -14], [-82, 76, -14, 2], [-100, 96, 2, 18], [-120, 114, 18, 34], [-121, 112, 34, 50], [-116, 135, 50, 66], [-106, 136, 66, 82], [-102, 113, 82, 98], [-40, 114, 98, 113]],
+});
+const OFFSHORE_SPRITE_MARGIN_PX = 1;
+// The world-space rects of a prop's drawn sprite (OffshoreScenery places the
+// anchor on the rounded world point of its tile).
+export function offshoreSpriteRects(prop) {
+    const bands = HARBOR_OFFSHORE_SPRITE_BANDS[prop?.id];
+    if (!bands) return [];
+    const base = tileToWorld(prop.tileX, prop.tileY);
+    const ax = Math.round(base.x);
+    const ay = Math.round(base.y);
+    const m = OFFSHORE_SPRITE_MARGIN_PX;
+    return bands.map(([x0, x1, y0, y1]) => Object.freeze({ x0: ax + x0 - m, x1: ax + x1 + m, y0: ay + y0 - m, y1: ay + y1 + m }));
+}
 export const HARBOR_OFFSHORE_OBSTACLES = Object.freeze(
     OFFSHORE_SCENERY
         .map((prop) => {
             const key = prop.key || prop.id;
+            const spriteRects = Object.freeze(offshoreSpriteRects(prop));
             const half = OFFSHORE_RECT_HALF_TILES[prop.id];
             if (half) {
                 return Object.freeze({
@@ -206,6 +235,7 @@ export const HARBOR_OFFSHORE_OBSTACLES = Object.freeze(
                     x1: prop.tileX + half,
                     y0: prop.tileY - half,
                     y1: prop.tileY + half,
+                    spriteRects,
                 });
             }
             const sprite = FAR_SHORE_SPRITE_PX[prop.id];
@@ -219,6 +249,7 @@ export const HARBOR_OFFSHORE_OBSTACLES = Object.freeze(
                 centerY: base.y - sprite.height / 2,
                 radiusX: sprite.width / 2 + 1,
                 radiusY: sprite.height / 2 + 1,
+                spriteRects,
             });
         })
         .filter(Boolean),
@@ -239,6 +270,13 @@ export const RUNIC_TIDE_TERRACE_OVAL = Object.freeze({
     radiusX: 162,
     radiusY: 99,
 });
+// Phase 1 fix — the apron's drawn texels, a few of which (its south-east
+// rocks) stand just past that oval: the field reads both as land.
+export const RUNIC_TIDE_TERRACE_SPRITE_RECTS = Object.freeze(offshoreSpriteRects({
+    id: 'prop.quotaTerraceApron',
+    tileX: QUOTA_TERRACE_CENTER.tileX,
+    tileY: QUOTA_TERRACE_CENTER.tileY,
+}));
 
 // Every beacon buoy afloat in the hulls' water: the four `prop.harborBeaconBuoy`
 // placements (Phase 0.6 positions), the watchtower's pair and the lagoon
@@ -1330,6 +1368,22 @@ function ovalClearanceTiles(oval, tileX, tileY) {
     return (r - 1) * rim;
 }
 
+// Ground distance (tiles) from a tile to the nearest of a sprite's
+// world-space rects (0 inside one). A world offset (dx, dy) spans
+// hypot(dx, 2·dy) / HARBOR_GROUND_PX_PER_TILE ground tiles.
+function spriteClearanceTiles(rects, tileX, tileY) {
+    if (!rects?.length) return Infinity;
+    const world = tileToWorld(tileX, tileY);
+    let best = Infinity;
+    for (const rect of rects) {
+        const dx = Math.max(rect.x0 - world.x, 0, world.x - rect.x1);
+        const dy = Math.max(rect.y0 - world.y, 0, world.y - rect.y1);
+        const d = Math.hypot(dx, 2 * dy) / HARBOR_GROUND_PX_PER_TILE;
+        if (d < best) best = d;
+    }
+    return best;
+}
+
 function buildHarborWaterField(land) {
     const reach = HARBOR_WATER_REACH;
     const isLand = (ix, iy) => ix >= 0 && iy >= 0 && ix < MAP_SIZE && iy < MAP_SIZE && land[iy * MAP_SIZE + ix] === 1;
@@ -1338,6 +1392,7 @@ function buildHarborWaterField(land) {
     const isletClearance = (tileX, tileY) => Math.min(
         ovalClearanceTiles(WORLD_TREE.islet, tileX, tileY),
         ovalClearanceTiles(RUNIC_TIDE_TERRACE_OVAL, tileX, tileY),
+        spriteClearanceTiles(RUNIC_TIDE_TERRACE_SPRITE_RECTS, tileX, tileY),
     );
     // Ground tiles from (tileX, tileY) to the nearest land, capped at `reach`
     // (0 on land).
@@ -1368,6 +1423,8 @@ function buildHarborWaterField(land) {
                     Math.max(obstacle.y0 - tileY, 0, tileY - obstacle.y1),
                 );
             if (d < best) best = d;
+            const sprite = spriteClearanceTiles(obstacle.spriteRects, tileX, tileY);
+            if (sprite < best) best = sprite;
         }
         for (const buoy of HARBOR_BUOY_OBSTACLES) {
             const d = Math.hypot(tileX - buoy.tileX, tileY - buoy.tileY) - buoy.radius;
@@ -1494,13 +1551,13 @@ export const HARBOR_LANE_NODES = Object.freeze([
     { id: 'roadstead.east-far', tileX: 46.0, tileY: 15.0 },
     { id: 'sea.east-far', tileX: 52.0, tileY: 9.0 },
     { id: 'open-sea.east', tileX: 58.0, tileY: 3.0 },
-    { id: 'roadstead.north-east', tileX: 40.0, tileY: 9.0 },
+    { id: 'roadstead.north-east', tileX: 39.6, tileY: 8.4 },
     { id: 'sea.north-east-far', tileX: 47.25, tileY: -4.0 },
     { id: 'open-sea.ne', tileX: 50.0, tileY: -10.0 },
     { id: 'sea.south-far', tileX: 48.0, tileY: 24.5 },
     { id: 'sea.south-east-far', tileX: 51.0, tileY: 20.25 },
     { id: 'open-sea.se', tileX: 56.0, tileY: 16.0 },
-    { id: 'sea.north-clear', tileX: 33.5, tileY: -5.5 },
+    { id: 'sea.north-clear', tileX: 30.5, tileY: -6.5 },
     { id: 'sea.north-far', tileX: 38.75, tileY: -8.75 },
     { id: 'open-sea.lagoon-ne', tileX: 44.0, tileY: -12.0 },
 ]);
@@ -1685,6 +1742,161 @@ function lanePath(field, from, to, strict = false) {
     return [from, ...path.map(node => ({ tileX: node.tileX, tileY: node.tileY, open: node.open })), to];
 }
 
+// Phase 1 fix — the water path between two tiles with every leg verified:
+// the lane graph (strict), else each end stepped out to its nearest
+// lane-clear water (a step whose segment is checked clear) and the lane graph
+// between, else a clearance-weighted grid search over the water field. No
+// unchecked nearest-node join or chord across land is ever emitted.
+const GRID_STEP = 0.5;
+const GRID_MARGIN = 8;
+const GRID_BOUND = Object.freeze({ min: -30, max: MAP_SIZE + 35 });
+const STEP_CLEAR = 0.05;
+
+function stepClear(field, a, b) {
+    if (Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY) < 1e-9) return true;
+    return field.segmentClearance(a, b) > STEP_CLEAR;
+}
+
+function verifiedLanePath(field, from, to) {
+    const direct = lanePath(field, from, to, true);
+    if (direct) return direct;
+    const fromClear = field.nearestClear(from, HARBOR_LANE_CLEARANCE);
+    const toClear = field.nearestClear(to, HARBOR_LANE_CLEARANCE);
+    if (stepClear(field, from, fromClear) && stepClear(field, toClear, to)) {
+        const mid = lanePath(field, fromClear, toClear, true);
+        if (mid) {
+            const out = [from];
+            for (const point of mid) {
+                const last = out[out.length - 1];
+                if (Math.hypot(point.tileX - last.tileX, point.tileY - last.tileY) > 1e-6) out.push(point);
+            }
+            const last = out[out.length - 1];
+            if (Math.hypot(to.tileX - last.tileX, to.tileY - last.tileY) > 1e-6) out.push(to);
+            return out;
+        }
+    }
+    return gridWaterPath(field, from, to) || [from, to];
+}
+
+// A* over a GRID_STEP lattice of the water field, cells kept off land (and a
+// tile of comfort preferred), its end links checked clear. Null when no
+// water joins the two (an end enclosed by land).
+function gridWaterPath(field, from, to, bounds = null) {
+    const lo = bounds?.min ?? Math.max(GRID_BOUND.min, Math.floor(Math.min(from.tileX, to.tileX, from.tileY, to.tileY) - GRID_MARGIN));
+    const hi = bounds?.max ?? Math.min(GRID_BOUND.max, Math.ceil(Math.max(from.tileX, to.tileX, from.tileY, to.tileY) + GRID_MARGIN));
+    const size = Math.floor((hi - lo) / GRID_STEP) + 1;
+    const at = (i) => lo + i * GRID_STEP;
+    const clearCache = new Float32Array(size * size).fill(-1);
+    const clearOf = (ix, iy) => {
+        const k = iy * size + ix;
+        if (clearCache[k] < 0) clearCache[k] = field.clearance(at(ix), at(iy));
+        return clearCache[k];
+    };
+    const passable = (ix, iy) => ix >= 0 && iy >= 0 && ix < size && iy < size && clearOf(ix, iy) > STEP_CLEAR * 2;
+    const nearestCells = (tile) => {
+        const cx = Math.round((tile.tileX - lo) / GRID_STEP);
+        const cy = Math.round((tile.tileY - lo) / GRID_STEP);
+        const out = [];
+        for (let r = 0; r <= 4 && !out.length; r++) {
+            for (let iy = cy - r; iy <= cy + r; iy++) {
+                for (let ix = cx - r; ix <= cx + r; ix++) {
+                    if (Math.max(Math.abs(ix - cx), Math.abs(iy - cy)) !== r || !passable(ix, iy)) continue;
+                    const cell = { tileX: at(ix), tileY: at(iy) };
+                    if (stepClear(field, tile, cell)) out.push(iy * size + ix);
+                }
+            }
+        }
+        return out;
+    };
+    const starts = nearestCells(from);
+    const goals = new Set(nearestCells(to));
+    if (!starts.length || !goals.size) {
+        if (!bounds && (lo > GRID_BOUND.min || hi < GRID_BOUND.max)) return gridWaterPath(field, from, to, GRID_BOUND);
+        return null;
+    }
+    const cost = (ix, iy) => 1 + 2 * Math.max(0, 1 - clearOf(ix, iy));
+    const g = new Float64Array(size * size).fill(Infinity);
+    const prev = new Int32Array(size * size).fill(-1);
+    const closed = new Uint8Array(size * size);
+    const heap = [];
+    const push = (k, f) => {
+        heap.push([f, k]);
+        let i = heap.length - 1;
+        while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (heap[p][0] <= heap[i][0]) break;
+            [heap[p], heap[i]] = [heap[i], heap[p]];
+            i = p;
+        }
+    };
+    const pop = () => {
+        const top = heap[0];
+        const last = heap.pop();
+        if (heap.length) {
+            heap[0] = last;
+            let i = 0;
+            for (;;) {
+                const l = 2 * i + 1;
+                const r = l + 1;
+                let m = i;
+                if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+                if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+                if (m === i) break;
+                [heap[m], heap[i]] = [heap[i], heap[m]];
+                i = m;
+            }
+        }
+        return top;
+    };
+    const h = (k) => Math.hypot(at(k % size) - to.tileX, at(Math.floor(k / size)) - to.tileY);
+    for (const k of starts) {
+        g[k] = 0;
+        push(k, h(k));
+    }
+    let found = -1;
+    while (heap.length) {
+        const [, k] = pop();
+        if (closed[k]) continue;
+        closed[k] = 1;
+        if (goals.has(k)) {
+            found = k;
+            break;
+        }
+        const ix = k % size;
+        const iy = Math.floor(k / size);
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = ix + dx;
+                const ny = iy + dy;
+                if (!passable(nx, ny)) continue;
+                // A diagonal step never cuts a land corner.
+                if (dx && dy && (!passable(ix + dx, iy) || !passable(ix, iy + dy))) continue;
+                const nk = ny * size + nx;
+                if (closed[nk]) continue;
+                const step = Math.hypot(dx, dy) * GRID_STEP * cost(nx, ny);
+                if (g[k] + step < g[nk]) {
+                    g[nk] = g[k] + step;
+                    prev[nk] = k;
+                    push(nk, g[nk] + h(nk));
+                }
+            }
+        }
+    }
+    if (found < 0) {
+        if (!bounds && (lo > GRID_BOUND.min || hi < GRID_BOUND.max)) return gridWaterPath(field, from, to, GRID_BOUND);
+        return null;
+    }
+    const cells = [];
+    for (let k = found; k >= 0; k = prev[k]) {
+        const tileX = at(k % size);
+        const tileY = at(Math.floor(k / size));
+        cells.push({ tileX, tileY, open: Math.min(HARBOR_LANE_CLEARANCE, field.clearance(tileX, tileY) * 0.9) });
+    }
+    cells.reverse();
+    return [from, ...cells, to];
+}
+
 // The longest leg string-pulling may lay (ground tiles): a taut shortcut
 // across open sea stays a lane-sized step, never a cross-map chord.
 export const HARBOR_TAUT_MAX_LEG = 16;
@@ -1781,10 +1993,55 @@ export function composeWaterPath(fromTile, toTile) {
         return hit;
     }
     const field = harborWaterField();
-    const path = Object.freeze(smoothPath(field, pullTaut(field, lanePath(field, from, to))));
+    const path = Object.freeze(smoothPath(field, pullTaut(field, verifiedLanePath(field, from, to))));
     _pathCache.set(key, path);
     while (_pathCache.size > PATH_CACHE_LIMIT) _pathCache.delete(_pathCache.keys().next().value);
     return path;
+}
+
+// Phase 1 fix — whether a mooring at `tile` (a cutter's hull `clearance`)
+// is reachable by water: it lies on water with that clearance, a lane leg
+// links it straight into the lane graph (checked clear of land and every
+// obstacle at the lane clearance), and every arrival from each open-sea
+// entry and every exit along its corridor family keeps clear of land. An
+// overflow roadstead berth is only handed out when this holds. Cached per
+// field version.
+const _mooringConnectCache = new Map();
+const MOORING_ROUTE_MIN_CLEARANCE = 0.25;
+export function harborMooringConnects(tile, clearance = HARBOR_MOORING_CLEARANCE) {
+    const tileX = Number(tile?.tileX);
+    const tileY = Number(tile?.tileY);
+    if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) return false;
+    const key = `${_waterFieldVersion}|${tileX.toFixed(3)},${tileY.toFixed(3)}|${Number(clearance).toFixed(3)}`;
+    if (_mooringConnectCache.has(key)) return _mooringConnectCache.get(key);
+    const field = harborWaterField();
+    const moor = field.nearestClear({ tileX, tileY }, clearance);
+    let ok = field.clearance(moor.tileX, moor.tileY) >= clearance - 1e-6;
+    if (ok) {
+        const open = Math.min(laneEndOpen(field, moor), clearance);
+        ok = field.lanes.nodes.some(node => (
+            Math.hypot(node.tileX - moor.tileX, node.tileY - moor.tileY) <= LANE_MAX_LEG
+            && field.legOpen(moor, node, open, node.open)
+        ));
+    }
+    const routeClear = (path) => {
+        for (let i = 1; i < path.length; i++) {
+            if (field.segmentClearance(path[i - 1], path[i]) < MOORING_ROUTE_MIN_CLEARANCE) return false;
+        }
+        return path.length >= 2;
+    };
+    if (ok) {
+        for (let i = 0; ok && i < HARBOR_INBOUND_ENTRIES.length; i++) ok = routeClear(composeWaterPath(harborInboundEntry(i), moor));
+    }
+    if (ok) {
+        const family = harborCorridorFamily({ tile: moor });
+        for (const corridorId of HARBOR_CORRIDOR_FAMILIES[family] || HARBOR_CORRIDOR_FAMILIES.pier) {
+            if (!(ok = routeClear(composeCorridorPath(moor, corridorId)))) break;
+        }
+    }
+    _mooringConnectCache.set(key, ok);
+    while (_mooringConnectCache.size > PATH_CACHE_LIMIT) _mooringConnectCache.delete(_mooringConnectCache.keys().next().value);
+    return ok;
 }
 
 export function harborSeaExit(index = 0) {
@@ -1887,14 +2144,9 @@ export function composeCorridorPath(fromTile, corridorId) {
     }
     const field = harborWaterField();
     const mandatory = corridorMandatoryPoints(field, from, corridor);
-    let head = lanePath(field, from, mandatory[0], true);
-    if (!head) {
-        // A start no lane reaches (a mooring tighter than a lane) first
-        // steps out to the nearest lane-clear water.
-        const clear = field.nearestClear(from, HARBOR_LANE_CLEARANCE);
-        const tail = clear ? lanePath(field, clear, mandatory[0], true) : null;
-        head = tail ? [from, ...tail] : lanePath(field, from, mandatory[0]);
-    }
+    // A start no lane reaches (a mooring tighter than a lane) first steps
+    // out to the nearest lane-clear water, every step verified.
+    const head = verifiedLanePath(field, from, mandatory[0]);
     const points = head.slice(0, -1).map((point, i) => (i ? { ...point, mandatory: false } : point));
     for (let i = 0; i < mandatory.length; i++) {
         points.push(mandatory[i]);
@@ -1902,7 +2154,7 @@ export function composeCorridorPath(fromTile, corridorId) {
         if (!next || field.legOpen(mandatory[i], next, mandatory[i].open, next.open)) continue;
         // Two waypoints no single lane joins (the lead-out and a gate):
         // the lane graph between them.
-        const between = lanePath(field, mandatory[i], next, true) || [];
+        const between = verifiedLanePath(field, mandatory[i], next);
         for (const point of between.slice(1, -1)) points.push({ ...point, mandatory: false });
     }
     const path = Object.freeze(smoothPath(field, pullTaut(field, points)));
@@ -2013,21 +2265,41 @@ export function harborSailDurationMs(lengthTiles, speed) {
 }
 
 // Distance sailed (tiles) `elapsedMs` into a `durationMs` run of
-// `lengthTiles`: rest → cruise over the accel window, cruise after.
+// `lengthTiles`: rest → cruise over a fixed `accelMs` window, cruise after.
+// Phase 1 fix — one integral for planning and sampling: a run shorter than
+// its accel window is all ramp (the hull is still gathering way when it
+// ends, at the same acceleration a full window would have), never a
+// shortened window that collapses its cruise.
 export function harborSailDistance(elapsedMs, lengthTiles, durationMs, accelMs = HARBOR_SAIL_ACCEL_MS) {
     const total = Math.max(0.001, durationMs / 1000);
-    const accel = Math.min(accelMs / 1000, total * 0.5);
-    const speed = lengthTiles / Math.max(0.001, total - accel / 2);
+    const accel = Math.max(0.001, accelMs / 1000);
     const t = clamp(elapsedMs / 1000, 0, total);
+    if (total < accel) return Math.min(lengthTiles, lengthTiles * (t / total) * (t / total));
+    const speed = lengthTiles / Math.max(0.001, total - accel / 2);
     return t < accel ? speed * t * t / (2 * accel) : Math.min(lengthTiles, speed * (t - accel / 2));
 }
 
 // The cruise speed (tiles/s) a `durationMs` run of `lengthTiles` holds once
-// past its accel window (harborSailDistance's profile).
+// past its accel window (harborSailDistance's profile); for an all-ramp run,
+// the speed its acceleration would reach at the end of a full window.
 export function harborSailCruiseSpeed(lengthTiles, durationMs, accelMs = HARBOR_SAIL_ACCEL_MS) {
     const total = Math.max(0.001, durationMs / 1000);
-    const accel = Math.min(accelMs / 1000, total * 0.5);
+    const accel = Math.max(0.001, accelMs / 1000);
+    if (total < accel) return 2 * lengthTiles * accel / (total * total);
     return lengthTiles / Math.max(0.001, total - accel / 2);
+}
+
+// The duration (ms, unrounded) of a run of `lengthTiles` from rest at
+// `speed` cruise with harborSailDistance's fixed accel window: all ramp when
+// the run ends inside it.
+export function harborSailRunMs(lengthTiles, speed, accelMs = HARBOR_SAIL_ACCEL_MS) {
+    const length = Math.max(0, Number(lengthTiles) || 0);
+    if (!(length > 0)) return 0;
+    const cruise = Math.max(1e-6, Number(speed) || 0);
+    const accel = accelMs / 1000;
+    const rampDistance = cruise * accel / 2;
+    if (length >= rampDistance) return (length / cruise + accel / 2) * 1000;
+    return Math.sqrt(2 * length * accel / cruise) * 1000;
 }
 
 // The inverse of harborSailDistance: ms into the run at which the hull has
@@ -2036,7 +2308,8 @@ export function harborSailTimeAtDistance(distanceTiles, lengthTiles, durationMs,
     const total = Math.max(0.001, durationMs / 1000);
     if (!(lengthTiles > 0)) return 0;
     const d = clamp(distanceTiles, 0, lengthTiles);
-    const accel = Math.min(accelMs / 1000, total * 0.5);
+    const accel = Math.max(0.001, accelMs / 1000);
+    if (total < accel) return Math.min(total, total * Math.sqrt(d / lengthTiles)) * 1000;
     const speed = harborSailCruiseSpeed(lengthTiles, durationMs, accelMs);
     const accelDistance = speed * accel / 2;
     const t = d < accelDistance

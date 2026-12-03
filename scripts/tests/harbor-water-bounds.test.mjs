@@ -1,31 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
 
 import { MAP_SIZE } from '../../claudeville/src/config/constants.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
-import { OFFSHORE_SCENERY } from '../../claudeville/src/config/scenery.js';
+import { OFFSHORE_SCENERY, QUOTA_TERRACE_CENTER } from '../../claudeville/src/config/scenery.js';
 import {
     COAST_ANCHORAGE_SLOTS,
     COMMIT_LAGOON_SQUAD_ANCHORAGES,
     BERTHS,
+    HARBOR_CORRIDOR_FAMILIES,
+    HARBOR_INBOUND_ENTRIES,
     HARBOR_LANE_NODES,
+    HARBOR_OFFSHORE_OBSTACLES,
     HARBOR_PIER_DECKS,
     HARBOR_SEA_EXITS,
     HARBOR_SLOT_FILL_ORDER,
     HARBOR_WATER_MASK,
     boxHitsHarborPierPolygons,
+    RUNIC_TIDE_TERRACE_OVAL,
+    RUNIC_TIDE_TERRACE_SPRITE_RECTS,
     buildDockLayoutFresh,
+    composeCorridorPath,
     composeWaterPath,
     composeWaterRouteTiles,
     departureCorridorId,
+    harborCorridorFamily,
     harborHullClearance,
+    harborInboundEntry,
+    harborMooringConnects,
     harborWaterField,
     hullClearsPiers,
     hullScreenBox,
     routeSeaTile,
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
-import { reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { pullRequestRoadsteadTile, reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 
 // Phase 3.2 / 3.3 lint: the water field, the lane graph and every route and
 // mooring the harbor can produce stay on navigable water (P-D4, P-D5).
@@ -277,6 +288,133 @@ test('under load no hull body overlaps a pier, a wall or another hull on screen'
             const b = hullScreenBox(leads[j], leads[j]);
             const overlap = a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
             assert.ok(!overlap, `${leads[i].id} (${leads[i].anchorageName}) and ${leads[j].id} (${leads[j].anchorageName}) overlap on screen`);
+        }
+    }
+});
+
+// ─── Phase 1 fix — overflow berths and the drawn offshore scenery ────────────
+
+function minRouteClearance(path) {
+    let min = Infinity;
+    for (let i = 1; i < path.length; i++) min = Math.min(min, field.segmentClearance(path[i - 1], path[i]));
+    return min;
+}
+
+// The first `count` roadstead allocations, each claimed in turn.
+function roadsteadAllocations(count) {
+    const ships = new Map();
+    const tiles = [];
+    for (let i = 0; i < count; i++) {
+        const tile = pullRequestRoadsteadTile({ ships }, T0);
+        tiles.push(tile);
+        ships.set(`overflow-${i}`, { id: `overflow-${i}`, prShip: true, arrivingKind: 'pr', status: 'anchored', inboundRoadsteadTile: tile });
+    }
+    return tiles;
+}
+const T0 = Date.parse('2026-12-01T10:00:00Z');
+const CUTTER_CLEARANCE = harborHullClearance({ isInbound: true, prShip: true });
+
+test('the 65th roadstead allocation joins the lane graph and every route to and from it stays on water', () => {
+    const tiles = roadsteadAllocations(65);
+    const tile65 = tiles[64];
+    // The outward Outer Fairway row's tile past the south shore, whose
+    // nearest lane node lies across land, is never handed out.
+    assert.ok(!tiles.some(tile => Math.abs(tile.tileX - 33.77) < 0.01 && Math.abs(tile.tileY - 40.69) < 0.01),
+        'the unreachable overflow berth (33.77, 40.69) was allocated');
+    assert.equal(harborMooringConnects({ tileX: 33.77, tileY: 40.69 }, CUTTER_CLEARANCE), false);
+    for (const [label, tile] of [['allocation 65', tile65], ['the rejected (33.77, 40.69)', { tileX: 33.77, tileY: 40.69 }]]) {
+        const moor = field.nearestClear(tile, CUTTER_CLEARANCE);
+        if (tile === tile65) assert.ok(harborMooringConnects(tile, CUTTER_CLEARANCE), `${label} has no verified lane link`);
+        // Even a berth no lane reaches never gets an unchecked chord: every
+        // composed path keeps clear of land.
+        const family = harborCorridorFamily({ tile: moor });
+        for (const corridorId of HARBOR_CORRIDOR_FAMILIES[family]) {
+            const route = composeCorridorPath(moor, corridorId);
+            assert.ok(minRouteClearance(route) > 0, `${label} → ${corridorId} crosses land`);
+            assertOnWater(route, `${label} → ${corridorId}`, 0.3);
+        }
+        for (let entry = 0; entry < HARBOR_INBOUND_ENTRIES.length; entry++) {
+            const route = composeWaterPath(harborInboundEntry(entry), moor);
+            assert.ok(minRouteClearance(route) > 0, `entry ${entry} → ${label} crosses land`);
+            assertOnWater(route, `entry ${entry} → ${label}`, 0.3);
+        }
+    }
+    // Every allocation is distinct.
+    assert.equal(new Set(tiles.map(tile => `${tile.tileX},${tile.tileY}`)).size, tiles.length);
+});
+
+// The drawn offshore sprites and the Tide-Terrace apron, placed as the
+// renderer places them (OffshoreScenery / IsleLandmarks: the anchor on the
+// rounded world point), with their checked-in PNG alpha masks.
+const SPRITES_DIR = new URL('../../claudeville/assets/sprites/props/', import.meta.url);
+const MANIFEST = readFileSync(new URL('../../claudeville/assets/sprites/manifest.yaml', import.meta.url), 'utf8');
+function manifestAnchor(id) {
+    const block = MANIFEST.split(`\n  - id: ${id}\n`)[1]?.split('\n  - id: ')[0] || '';
+    const anchor = block.match(/\n {4}anchor: \[(\d+), (\d+)\]/);
+    assert.ok(anchor, `${id} manifest anchor`);
+    return [Number(anchor[1]), Number(anchor[2])];
+}
+const DRAWN_PROPS = [
+    ...OFFSHORE_SCENERY,
+    { id: 'prop.quotaTerraceApron', tileX: QUOTA_TERRACE_CENTER.tileX, tileY: QUOTA_TERRACE_CENTER.tileY },
+].map((prop) => {
+    const png = PNG.sync.read(readFileSync(new URL(`${prop.id}.png`, SPRITES_DIR)));
+    const [ax, ay] = manifestAnchor(prop.id);
+    const world = tileToWorld(prop.tileX, prop.tileY);
+    return { ...prop, key: prop.key || prop.id, png, x0: Math.round(world.x) - ax, y0: Math.round(world.y) - ay };
+});
+const opaqueAt = (prop, px, py) => px >= 0 && py >= 0 && px < prop.png.width && py < prop.png.height
+    && prop.png.data[(py * prop.png.width + px) * 4 + 3] > 0;
+function opaqueHit(tile) {
+    const world = tileToWorld(tile.tileX, tile.tileY);
+    for (const prop of DRAWN_PROPS) {
+        if (opaqueAt(prop, Math.floor(world.x - prop.x0), Math.floor(world.y - prop.y0))) return { key: prop.key, x: world.x, y: world.y };
+    }
+    return null;
+}
+
+test('every opaque offshore texel lies inside its obstacle envelope, every apron texel inside the Terrace envelope', () => {
+    for (const prop of DRAWN_PROPS) {
+        const obstacle = HARBOR_OFFSHORE_OBSTACLES.find(item => item.key === prop.key);
+        for (let py = 0; py < prop.png.height; py++) {
+            for (let px = 0; px < prop.png.width; px++) {
+                if (!opaqueAt(prop, px, py)) continue;
+                const x = prop.x0 + px + 0.5;
+                const y = prop.y0 + py + 0.5;
+                if (prop.id === 'prop.quotaTerraceApron') {
+                    const r = Math.hypot((x - RUNIC_TIDE_TERRACE_OVAL.centerX) / RUNIC_TIDE_TERRACE_OVAL.radiusX, (y - RUNIC_TIDE_TERRACE_OVAL.centerY) / RUNIC_TIDE_TERRACE_OVAL.radiusY);
+                    const inRects = RUNIC_TIDE_TERRACE_SPRITE_RECTS.some(rect => x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1);
+                    assert.ok(r <= 1 || inRects, `apron texel (${px}, ${py}) lies outside the Terrace envelope`);
+                    continue;
+                }
+                assert.ok(obstacle, `${prop.key} has no obstacle`);
+                const inside = obstacle.spriteRects.some(rect => x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1);
+                assert.ok(inside, `${prop.key} texel (${px}, ${py}) lies outside its envelope`);
+                const tile = { tileX: (x / 32 + y / 16) / 2, tileY: (y / 16 - x / 32) / 2 };
+                assert.equal(field.clearance(tile.tileX, tile.tileY), 0, `${prop.key} texel (${px}, ${py}) reads as water`);
+            }
+        }
+    }
+});
+
+test('no smoothed route centreline crosses an opaque texel of the drawn offshore scenery', () => {
+    const routes = [];
+    const departureStarts = [
+        ...ROUTE_STARTS.map(start => ({ name: start.name, zone: start.zone, tile: field.nearestClear(start, 0.6) })),
+        ...roadsteadAllocations(70).map((tile, i) => ({ name: `roadstead ${i + 1}`, zone: '', tile: field.nearestClear(tile, CUTTER_CLEARANCE) })),
+    ];
+    for (const { name, zone, tile } of departureStarts) {
+        const family = harborCorridorFamily({ anchorageName: name, zone, tile });
+        for (const corridorId of HARBOR_CORRIDOR_FAMILIES[family]) routes.push({ label: `${name} → ${corridorId}`, path: composeCorridorPath(tile, corridorId) });
+        for (let entry = 0; entry < HARBOR_INBOUND_ENTRIES.length; entry++) {
+            routes.push({ label: `entry ${entry} → ${name}`, path: composeWaterPath(harborInboundEntry(entry), tile) });
+        }
+    }
+    assert.ok(routes.length > 500, `${routes.length} routes`);
+    for (const { label, path } of routes) {
+        for (const point of sample(path, 0.05)) {
+            const hit = opaqueHit(point);
+            assert.equal(hit, null, hit && `${label} crosses ${hit.key} at world (${hit.x.toFixed(0)}, ${hit.y.toFixed(0)})`);
         }
     }
 });
