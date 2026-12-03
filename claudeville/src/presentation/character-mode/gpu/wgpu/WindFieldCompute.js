@@ -48,7 +48,6 @@ export const WIND_EMITTER_BUFFER_BYTES = WIND_EMITTER_CAPACITY * WIND_EMITTER_ST
 
 export const WIND_STEP_HZ = 20;
 export const WIND_FIXED_DT_S = 1 / WIND_STEP_HZ;
-export const WIND_FIXED_DT_MS = 1000 / WIND_STEP_HZ;
 export const WIND_MAX_CATCHUP_STEPS = 2;
 export const WIND_WORKGROUP_SIZE = 8;
 export const WIND_EMBER_WORKGROUP_SIZE = 64;
@@ -381,13 +380,6 @@ function clamp(value, min, max) {
     return value < min ? min : value > max ? max : value;
 }
 
-function clampVecLen2(x, y, maxLen) {
-    const lenSq = x * x + y * y;
-    if (lenSq <= maxLen * maxLen || lenSq <= 1e-12) return [x, y];
-    const scale = maxLen / Math.sqrt(lenSq);
-    return [x * scale, y * scale];
-}
-
 /** Convert world art coordinates `(worldX, worldY)` to continuous grid cell coordinates. */
 export function worldToWindCell(worldX, worldY, bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
     const u = (finite(worldX) - bounds.originX) / Math.max(1, bounds.width);
@@ -395,25 +387,6 @@ export function worldToWindCell(worldX, worldY, bounds = WIND_WORLD_BOUNDS, size
     return {
         x: clamp(u * size, 0, size - 1),
         y: clamp(v * size, 0, size - 1),
-    };
-}
-
-/** Convert continuous grid cell coordinates `(cellX, cellY)` back to world art coordinates. */
-export function windCellToWorld(cellX, cellY, bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
-    return {
-        x: bounds.originX + (finite(cellX) / Math.max(1, size)) * bounds.width,
-        y: bounds.originY + (finite(cellY) / Math.max(1, size)) * bounds.height,
-    };
-}
-
-/** Allocate CPU reference wind/mist simulation buffers (`128 x 128`). */
-export function createWindFieldState(size = WIND_FIELD_SIZE) {
-    const texels = size * size;
-    return {
-        size,
-        current: new Float32Array(texels * 4),
-        next: new Float32Array(texels * 4),
-        obstacle: new Uint8Array(texels * 4),
     };
 }
 
@@ -494,7 +467,7 @@ export function buildWindObstacleField(buildings = BUILDING_DEFS, {
     return out;
 }
 
-function normalizeEmitters(emitters = [], bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
+export function normalizeEmitters(emitters = [], bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
     const list = [];
     for (const raw of Array.isArray(emitters) ? emitters : []) {
         if (!raw || list.length >= WIND_EMITTER_CAPACITY) break;
@@ -519,292 +492,6 @@ function normalizeEmitters(emitters = [], bounds = WIND_WORLD_BOUNDS, size = WIN
         list.push({ cellX, cellY, radius, gustStrength, mistStrength, dirX, dirY, flags, height16 });
     }
     return list;
-}
-
-/**
- * Pure CPU reference stepper matching `WIND_FIELD_COMPUTE_WGSL` cell-for-cell.
- * Used by Node unit tests to verify geographic downwind gust propagation,
- * leeward building shelter damping, bounded velocity/mist over 200+ steps,
- * and reduced-motion freeze without requiring a GPU context.
- */
-export function stepWindFieldCpu(prevField, nextField, obstacleField, params = {}, emitters = []) {
-    const size = Math.max(1, Math.floor(finite(params.size, WIND_FIELD_SIZE)));
-    const expectedLen = size * size * 4;
-    if (!prevField || prevField.length < expectedLen) {
-        throw new Error(`stepWindFieldCpu: prevField requires ${expectedLen} floats`);
-    }
-    if (!nextField || nextField.length < expectedLen) {
-        throw new Error(`stepWindFieldCpu: nextField requires ${expectedLen} floats`);
-    }
-
-    const reducedMotion = Boolean(params.reducedMotion);
-    if (reducedMotion) {
-        nextField.set(prevField.subarray(0, expectedLen));
-        let maxSpeed = 0;
-        let maxGust = 0;
-        let maxMist = 0;
-        for (let i = 0; i < expectedLen; i += 4) {
-            const spd = Math.hypot(nextField[i], nextField[i + 1]);
-            if (spd > maxSpeed) maxSpeed = spd;
-            if (nextField[i + 2] > maxGust) maxGust = nextField[i + 2];
-            if (nextField[i + 3] > maxMist) maxMist = nextField[i + 3];
-        }
-        return { stepped: false, maxSpeed, maxGust, maxMist };
-    }
-
-    const dt = clamp(finite(params.dt, WIND_FIXED_DT_S), 1e-4, 0.25);
-    const baseVx = clamp(finite(params.baseWindX, finite(params.baseWind?.[0], 0.55)), -C.velocityClamp, C.velocityClamp);
-    const baseVy = clamp(finite(params.baseWindY, finite(params.baseWind?.[1], 0)), -C.velocityClamp, C.velocityClamp);
-    const mistAmbient = clamp(finite(params.mistAmbient, 0), 0, 1);
-    const advectRate = Math.max(0, finite(params.advectRate, C.advectCellsPerSec));
-    const gustDecayRate = Math.max(0, finite(params.gustDecay, C.gustDecayPerSec));
-    const mistDecayRate = Math.max(0, finite(params.mistDecay, C.mistDecayPerSec));
-    const bounds = params.worldBounds || WIND_WORLD_BOUNDS;
-    const normEmitters = normalizeEmitters(emitters, bounds, size);
-
-    const maxC = size - 1;
-    const windMag = Math.hypot(baseVx, baseVy);
-    const windDirX = windMag > 1e-4 ? baseVx / windMag : 1;
-    const windDirY = windMag > 1e-4 ? baseVy / windMag : 0;
-    const gustDecay = Math.exp(-gustDecayRate * dt);
-    const mistDecay = Math.exp(-mistDecayRate * dt);
-    const mistRelax = clamp(C.mistRelaxPerSec * dt, 0, 1);
-
-    const obsScale = obstacleField instanceof Uint8Array ? 1 / 255 : 1;
-    const obsAt = (ix, iy, channel) => {
-        if (!obstacleField) return 0;
-        const cx = clamp(ix, 0, maxC);
-        const cy = clamp(iy, 0, maxC);
-        return obstacleField[(cy * size + cx) * 4 + channel] * obsScale;
-    };
-    const obsSolidity = (px, py) => {
-        const ix = Math.floor(clamp(px, 0, maxC) + 0.5);
-        const iy = Math.floor(clamp(py, 0, maxC) + 0.5);
-        return obsAt(ix, iy, 0);
-    };
-
-    const samplePrev = (px, py, out) => {
-        const clampedX = clamp(px, 0, maxC);
-        const clampedY = clamp(py, 0, maxC);
-        const x0 = Math.floor(clampedX);
-        const y0 = Math.floor(clampedY);
-        const x1 = Math.min(x0 + 1, maxC);
-        const y1 = Math.min(y0 + 1, maxC);
-        const fx = clampedX - x0;
-        const fy = clampedY - y0;
-        const i00 = (y0 * size + x0) * 4;
-        const i10 = (y0 * size + x1) * 4;
-        const i01 = (y1 * size + x0) * 4;
-        const i11 = (y1 * size + x1) * 4;
-        for (let ch = 0; ch < 4; ch++) {
-            const top = prevField[i00 + ch] + (prevField[i10 + ch] - prevField[i00 + ch]) * fx;
-            const bot = prevField[i01 + ch] + (prevField[i11 + ch] - prevField[i01 + ch]) * fx;
-            out[ch] = top + (bot - top) * fy;
-        }
-    };
-
-    const adv = [0, 0, 0, 0];
-    let maxSpeed = 0;
-    let maxGust = 0;
-    let maxMist = 0;
-
-    for (let cy = 0; cy < size; cy++) {
-        for (let cx = 0; cx < size; cx++) {
-            const idx = (cy * size + cx) * 4;
-            const prevVx = prevField[idx];
-            const prevVy = prevField[idx + 1];
-            const prevMist = prevField[idx + 3];
-
-            const solidity = obsAt(cx, cy, 0);
-            const staticShelter = obsAt(cx, cy, 1);
-            const dampSource = obsAt(cx, cy, 2);
-            const drag = obsAt(cx, cy, 3);
-
-            if (solidity >= 0.5) {
-                const solidMist = clamp(prevMist * 0.5, 0, 1);
-                nextField[idx] = 0;
-                nextField[idx + 1] = 0;
-                nextField[idx + 2] = 0;
-                nextField[idx + 3] = solidMist;
-                if (solidMist > maxMist) maxMist = solidMist;
-                continue;
-            }
-
-            const s1 = obsSolidity(cx - windDirX * 1.0, cy - windDirY * 1.0);
-            const s2 = obsSolidity(cx - windDirX * 2.0, cy - windDirY * 2.0);
-            const s3 = obsSolidity(cx - windDirX * 3.0, cy - windDirY * 3.0);
-            const wakeShelter = clamp(
-                Math.max(s1 * C.wakeWeights[0], s2 * C.wakeWeights[1], s3 * C.wakeWeights[2]),
-                0,
-                1,
-            );
-            const shelter = clamp(Math.max(staticShelter, wakeShelter), 0, 1);
-
-            const shelterFactor = 1 - C.shelterVelDamp * shelter;
-            const dragFactor = 1 - C.dragVelDamp * drag;
-            const localBaseX = baseVx * shelterFactor * dragFactor;
-            const localBaseY = baseVy * shelterFactor * dragFactor;
-
-            const [traceX, traceY] = clampVecLen2(
-                localBaseX + (prevVx - localBaseX) * 0.5,
-                localBaseY + (prevVy - localBaseY) * 0.5,
-                C.maxTraceSpeed,
-            );
-            const [dispX, dispY] = clampVecLen2(
-                traceX * dt * advectRate,
-                traceY * dt * advectRate,
-                C.maxAdvectCells,
-            );
-            samplePrev(cx - dispX, cy - dispY, adv);
-
-            let emitGust = 0;
-            let emitMist = 0;
-            let emitVelX = 0;
-            let emitVelY = 0;
-            for (let e = 0; e < normEmitters.length; e++) {
-                const em = normEmitters[e];
-                const dist = Math.hypot(cx - em.cellX, cy - em.cellY);
-                if (dist <= em.radius) {
-                    const w = 1 - dist / Math.max(em.radius, 0.001);
-                    if ((em.flags & WIND_EMITTER_FLAGS.gust) !== 0) {
-                        const g = em.gustStrength * w;
-                        if (g > emitGust) emitGust = g;
-                        emitVelX += em.dirX * g;
-                        emitVelY += em.dirY * g;
-                    }
-                    const m = em.mistStrength * w;
-                    if (m > emitMist) emitMist = m;
-                }
-            }
-
-            const advectedGust = adv[2] * gustDecay * (1 - C.shelterGustDamp * shelter);
-            const nextGust = clamp(Math.max(advectedGust, emitGust), 0, 1);
-
-            const targetVx = localBaseX * (1 + C.gustGain * nextGust) + emitVelX * shelterFactor;
-            const targetVy = localBaseY * (1 + C.gustGain * nextGust) + emitVelY * shelterFactor;
-            const velRelax = clamp(C.velRelaxPerSec * dt * (1 + shelter), 0, 1);
-            const blendVx = adv[0] + (targetVx - adv[0]) * velRelax;
-            const blendVy = adv[1] + (targetVy - adv[1]) * velRelax;
-            const [nextVx, nextVy] = clampVecLen2(
-                blendVx * (1 - 0.08 * drag),
-                blendVy * (1 - 0.08 * drag),
-                C.velocityClamp,
-            );
-
-            const baseMistForcing = mistAmbient * (0.25 + 0.75 * dampSource);
-            const mistTarget = clamp(Math.max(baseMistForcing, emitMist), 0, 1);
-            const nextMist = clamp(
-                (adv[3] * mistDecay) + (mistTarget - adv[3] * mistDecay) * mistRelax + emitMist * 0.35,
-                0,
-                1,
-            );
-
-            nextField[idx] = nextVx;
-            nextField[idx + 1] = nextVy;
-            nextField[idx + 2] = nextGust;
-            nextField[idx + 3] = nextMist;
-
-            const spd = Math.hypot(nextVx, nextVy);
-            if (spd > maxSpeed) maxSpeed = spd;
-            if (nextGust > maxGust) maxGust = nextGust;
-            if (nextMist > maxMist) maxMist = nextMist;
-        }
-    }
-
-    return { stepped: true, maxSpeed, maxGust, maxMist };
-}
-
-function emberHashCpu(v) {
-    let x = v >>> 0;
-    x ^= x >>> 16;
-    x = Math.imul(x, 0x7feb352d) >>> 0;
-    x ^= x >>> 15;
-    x = Math.imul(x, 0x846ca68b) >>> 0;
-    x ^= x >>> 16;
-    return (x >>> 8) / 16777216;
-}
-
-/**
- * Pure CPU reference stepper for GPU decorative embers (32 B = 8 floats/ember).
- * Strictly decorative — carries zero gameplay/truth state.
- */
-export function stepEmbersCpu(embers, windField, params = {}, emitters = []) {
-    const count = Math.floor(embers.length / 8);
-    if (params.reducedMotion) return { stepped: false, activeCount: count };
-    const size = Math.max(1, Math.floor(finite(params.size, WIND_FIELD_SIZE)));
-    const dt = clamp(finite(params.dt, WIND_FIXED_DT_S), 1e-4, 0.25);
-    const stepIndex = Math.max(0, Math.floor(finite(params.stepIndex, 0))) >>> 0;
-    const bounds = params.worldBounds || WIND_WORLD_BOUNDS;
-    const normEmitters = normalizeEmitters(emitters, bounds, size);
-    const maxC = size - 1;
-    let activeCount = 0;
-
-    for (let idx = 0; idx < count; idx++) {
-        const off = idx * 8;
-        let x = embers[off];
-        let y = embers[off + 1];
-        let vx = embers[off + 2];
-        let vy = embers[off + 3];
-        let age = embers[off + 4] + dt;
-        let life = Math.max(embers[off + 5], 0.5);
-        let heat = embers[off + 6];
-
-        if (age >= life || heat <= 0.01) {
-            let hearth = null;
-            let found = 0;
-            for (let i = 0; i < normEmitters.length; i++) {
-                const em = normEmitters[i];
-                if ((em.flags & WIND_EMITTER_FLAGS.hearth) !== 0 && em.gustStrength > 0.05) {
-                    if (found === (idx % Math.max(1, normEmitters.length)) || !hearth) hearth = em;
-                    found++;
-                }
-            }
-            const births = Math.max(1, normEmitters.length);
-            if (hearth && Math.floor(idx / births) === stepIndex % Math.ceil(count / births)) {
-                const h0 = emberHashCpu(Math.imul(idx + 1, 73856093) ^ Math.imul(stepIndex, 19349663));
-                const h1 = emberHashCpu(Math.imul(idx + 1, 83492791) ^ Math.imul(stepIndex, 2971215073));
-                const origin = windCellToWorld(hearth.cellX, hearth.cellY, bounds, size);
-                x = origin.x + (h0 - 0.5) * 3;
-                y = origin.y + (h1 - 0.5) * 3;
-                embers[off + 7] = origin.y + hearth.height16 / 16;
-                vx = (h0 - 0.5) * 8;
-                vy = -14 - h1 * 12;
-                age = 0;
-                life = 0.9 + h0 * 1.4;
-                heat = clamp(hearth.gustStrength, 0.2, 1);
-            } else {
-                heat = 0;
-                age = life;
-            }
-        } else {
-            const u = clamp((x - bounds.originX) / Math.max(1, bounds.width), 0, 1);
-            const v = clamp((y - bounds.originY) / Math.max(1, bounds.height), 0, 1);
-            const cx = clamp(Math.floor(u * size), 0, maxC);
-            const cy = clamp(Math.floor(v * size), 0, maxC);
-            const fIdx = (cy * size + cx) * 4;
-            const fx = windField ? windField[fIdx] : 0;
-            const fy = windField ? windField[fIdx + 1] : 0;
-            const fg = windField ? windField[fIdx + 2] : 0;
-            const pushX = fx * (26 + 18 * fg);
-            const pushY = fy * (26 + 18 * fg) - 10 * heat;
-            const k = clamp(3 * dt, 0, 1);
-            vx = clamp(vx + (pushX - vx) * k, -96, 96);
-            vy = clamp(vy + (pushY - vy) * k, -96, 96);
-            x += vx * dt;
-            y += vy * dt;
-            heat = clamp(1 - age / life, 0, 1);
-        }
-
-        embers[off] = x;
-        embers[off + 1] = y;
-        embers[off + 2] = vx;
-        embers[off + 3] = vy;
-        embers[off + 4] = age;
-        embers[off + 5] = life;
-        embers[off + 6] = heat;
-        if (heat > 0.01) activeCount++;
-    }
-    return { stepped: true, activeCount };
 }
 
 async function compileComputeModule(device, code, label) {

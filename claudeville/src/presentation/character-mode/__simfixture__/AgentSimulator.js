@@ -17,17 +17,6 @@ import { ReplayClock } from './ReplayClock.js';
 import { Agent } from '../../../domain/entities/Agent.js';
 import { AgentStatus } from '../../../domain/value-objects/AgentStatus.js';
 import { Position } from '../../../domain/value-objects/Position.js';
-import {
-    DEFAULT_WORLD_SCENARIO_ID,
-    cloneWorldScenario,
-} from './WorldScenarios.js';
-
-export {
-    DEFAULT_WORLD_SCENARIO_ID,
-    getWorldScenario,
-    listWorldScenarios,
-    WORLD_SCENARIOS,
-} from './WorldScenarios.js';
 
 const SIM_DEBUG = false;
 const SCENARIO_TIMESTAMP_REBASE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -38,16 +27,6 @@ function debug(...args) {
 
 function clonePlain(value) {
     return JSON.parse(JSON.stringify(value));
-}
-
-function browserScenarioId() {
-    try {
-        if (typeof location === 'undefined' || !location.search) return null;
-        const params = new URLSearchParams(location.search);
-        return params.get('scenario') || params.get('simScenario') || null;
-    } catch {
-        return null;
-    }
 }
 
 function positionFromSpec(value) {
@@ -129,35 +108,31 @@ function buildAgent(spec, timeBase, rebase = value => value) {
     return agent;
 }
 
-function materializeScenario(input, fallbackId = DEFAULT_WORLD_SCENARIO_ID) {
+export async function loadAuthoredScenario(input) {
+    const { getWorldScenario } = await import('./WorldScenarios.js');
     if (Array.isArray(input)) {
-        const base = cloneWorldScenario(fallbackId);
-        base.id = 'custom-timeline';
-        base.label = 'Custom timeline';
-        base.timeline = clonePlain(input);
-        return base;
+        return { ...getWorldScenario(), id: 'custom-timeline', label: 'Custom timeline', timeline: input };
     }
 
     if (input && typeof input === 'object') {
-        const base = cloneWorldScenario(input.extends || fallbackId);
-        const custom = clonePlain(input);
+        const base = getWorldScenario(input.extends);
         return {
             ...base,
-            ...custom,
-            agents: Array.isArray(custom.agents) ? custom.agents : base.agents,
-            timeline: Array.isArray(custom.timeline) ? custom.timeline : base.timeline,
+            ...input,
+            agents: Array.isArray(input.agents) ? input.agents : base.agents,
+            timeline: Array.isArray(input.timeline) ? input.timeline : base.timeline,
             metadata: {
                 ...(base.metadata || {}),
-                ...(custom.metadata || {}),
+                ...(input.metadata || {}),
             },
         };
     }
 
-    return cloneWorldScenario(input || fallbackId);
+    return getWorldScenario(input);
 }
 
 export default class AgentSimulator {
-    constructor({ world, agentManager = null, eventBus = null, scenario = null, scenarioId = null, recordedDay = null, timelapse = false } = {}) {
+    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false } = {}) {
         if (!world || typeof world.addAgent !== 'function') {
             throw new Error('AgentSimulator requires a World with addAgent()');
         }
@@ -167,7 +142,7 @@ export default class AgentSimulator {
         this.recorded = Boolean(recordedDay);
         this.replayClock = timelapse || recordedDay ? new ReplayClock(recordedDay) : null;
         this.pendingGit = [];
-        this._scenarioInput = recordedDay?.scenario || scenario || scenarioId || browserScenarioId() || DEFAULT_WORLD_SCENARIO_ID;
+        this._scenarioInput = recordedDay ? recordedDay.scenario : scenario;
         this._scenario = null;
         this._timeBase = Date.now();
         this._scenarioTimeBase = this._timeBase;
@@ -191,8 +166,12 @@ export default class AgentSimulator {
             debug('start() ignored — already active');
             return;
         }
+        const source = this.recorded ? this._scenarioInput : input ?? this._scenarioInput;
+        if (!source || typeof source !== 'object' || Array.isArray(source)) {
+            throw new Error('AgentSimulator.start() requires a materialized scenario');
+        }
+        const scenario = this.recorded ? source : clonePlain(source);
         this._active = true;
-        const scenario = this.recorded ? this._scenarioInput : materializeScenario(input || this._scenarioInput);
         this._scenario = scenario;
         const configuredTimeBase = Number(scenario.timeBase);
         const liveTimeBase = Date.now();

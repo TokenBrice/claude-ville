@@ -14,7 +14,6 @@ import {
     FULL_TILE_POLY,
     assertSemanticLandmark,
     canonicalTile,
-    createE2PilotTerrain,
     createSurfaceRegistry,
     depthToNormalized,
     faceStopIndex,
@@ -31,6 +30,7 @@ import {
     tileIndex,
     validateTerrainDef,
 } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
+import { createE2PilotTerrain } from './support/e2-pilot-terrain.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const propsDir = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');

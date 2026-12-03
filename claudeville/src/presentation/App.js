@@ -856,6 +856,9 @@ export class App {
                 const recordedDay = retold
                     ? await (await import('../application/ChronicleScenario.js')).loadChronicleScenario(params.get('retold'))
                     : null;
+                const scenario = retold
+                    ? null
+                    : await mod.loadAuthoredScenario(params.get('scenario') || params.get('simScenario'));
                 if (this._destroyed) return null;
                 if (retold && !recordedDay) {
                     this._dispatchVillage({ type: 'no-recorded-samples' });
@@ -865,7 +868,7 @@ export class App {
                 this.retoldDay = recordedDay;
                 this.agentSimulator = new mod.default({
                     world: this.world, agentManager: this.agentManager, eventBus,
-                    recordedDay, timelapse: params.get('timelapse') === '1',
+                    recordedDay, scenario, timelapse: params.get('timelapse') === '1',
                 });
                 this.agentSimulator.start();
             }

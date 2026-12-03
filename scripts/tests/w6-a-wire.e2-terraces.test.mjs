@@ -5,8 +5,9 @@ import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/confi
 import { APPROACH_FILES, VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
 import { AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
-import { createE2PilotTerrain, createSurfaceRegistry, createVillageTerrain, projectSurface,
+import { createSurfaceRegistry, createVillageTerrain, projectSurface,
     spillContact, supportHeight, tileCoords, VILLAGE_SURFACES as village } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
+import { createE2PilotTerrain } from './support/e2-pilot-terrain.mjs';
 import { buildingCenterToWorld, pickSurfaceAtWorld, tileToWorld, tileToWorldElevated, worldToTile } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { Pathfinder } from '../../claudeville/src/presentation/character-mode/Pathfinder.js';

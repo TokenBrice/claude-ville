@@ -1,8 +1,7 @@
 // Wave 5-A — WebGPU 30 Hz Shallow-Water Compute Ripple Pass (Spec 01 §1, §3, §5).
 //
 // Self-contained modular WebGPU compute pass (`{ prepare, encode, release,
-// queueImpulse, stepAccumulator, getDiagnostics }`) plus exact pure-JS CPU
-// wave-equation stepper (`stepRippleFieldCpu`) for deterministic verification.
+// queueImpulse, stepAccumulator, getDiagnostics }`) for shallow-water ripples.
 //
 // Resource budget (Spec 01 §3 / §5):
 //   Ping-pong state pair : 2 x 256 x 256 rgba16float = 1,048,576 B (1.0 MiB)
@@ -326,36 +325,6 @@ fn waterRippleMain(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
-// ------------------------------------------------------------ Pure CPU stepper
-
-/**
- * Allocates a pure-JS ripple simulation field matching the GPU ping-pong
- * `rgba16float` pair and `rgba8unorm` boundary/flow grid.
- * Boundary defaults to open water (R=255), zero flow (G=128, B=128), full
- * open damping weight (A=255).
- */
-export function createRippleFieldCpu(width = RIPPLE_GRID_WIDTH, height = RIPPLE_GRID_HEIGHT) {
-    const count = width * height;
-    const prev = new Float32Array(count * 4);
-    const next = new Float32Array(count * 4);
-    const boundary = new Uint8Array(count * 4);
-    for (let i = 0; i < count; i++) {
-        const o = i * 4;
-        boundary[o] = 255;     // water mask (>= 128 = water, < 128 = solid wall)
-        boundary[o + 1] = 128; // flow X = 0
-        boundary[o + 2] = 128; // flow Y = 0
-        boundary[o + 3] = 255; // local damping weight = 1.0
-    }
-    return {
-        width,
-        height,
-        prev,
-        next,
-        boundary,
-        stepCount: 0,
-    };
-}
-
 export function setBoundaryWallCpu(field, x, y, solid = true) {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
@@ -393,159 +362,6 @@ export function normalizeImpulse(impulse = {}) {
     const vx = Number.isFinite(Number(impulse.vx)) ? Number(impulse.vx) : 0;
     const vy = Number.isFinite(Number(impulse.vy)) ? Number(impulse.vy) : 0;
     return { x, y, radius, strength, kind, vx, vy };
-}
-
-/**
- * Computes total discrete wave energy, max |h|, and NaN presence on a CPU field.
- */
-export function computeRippleEnergyCpu(field, courant = RIPPLE_DEFAULT_COURANT) {
-    const { width, height, prev, boundary } = field;
-    const c = Math.max(0, Math.min(RIPPLE_MAX_COURANT, Number(courant) || 0));
-    const c2 = c * c;
-    let energy = 0;
-    let maxAbsHeight = 0;
-    let hasNaN = false;
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const o = (y * width + x) * 4;
-            if (boundary[o] < 128) continue;
-            const hC = prev[o];
-            const hP = prev[o + 1];
-            const dhDx = prev[o + 2];
-            const dhDy = prev[o + 3];
-            if (!Number.isFinite(hC) || !Number.isFinite(hP) || !Number.isFinite(dhDx) || !Number.isFinite(dhDy)) {
-                hasNaN = true;
-                continue;
-            }
-            const absH = Math.abs(hC);
-            if (absH > maxAbsHeight) maxAbsHeight = absH;
-            const vel = hC - hP;
-            energy += 0.5 * (vel * vel + c2 * (dhDx * dhDx + dhDy * dhDy));
-        }
-    }
-    return { energy, maxAbsHeight, hasNaN };
-}
-
-/**
- * Pure-JS reference wave stepper matching `WATER_RIPPLE_COMPUTE_WGSL`
- * equation-for-equation:
- *   - Enforces Courant <= 0.5 (`c^2 <= 0.25`)
- *   - Enforces zero normal flow across solid walls & borders (Neumann BC)
- *   - Freezes displacement under `reducedMotion` (0 steps, state untouched)
- *   - Ping-pongs `field.prev` and `field.next` after each step
- */
-export function stepRippleFieldCpu(field, {
-    impulses = [],
-    courant = RIPPLE_DEFAULT_COURANT,
-    damping = RIPPLE_DEFAULT_DAMPING,
-    maxAmplitude = RIPPLE_MAX_AMPLITUDE,
-    flowScale = 0,
-    reducedMotion = false,
-} = {}) {
-    if (reducedMotion) {
-        const stats = computeRippleEnergyCpu(field, courant);
-        return { stepped: false, ...stats };
-    }
-
-    const { width, height, prev, next, boundary } = field;
-    const c = Math.max(0, Math.min(RIPPLE_MAX_COURANT, Number.isFinite(courant) ? courant : RIPPLE_DEFAULT_COURANT));
-    const c2 = c * c;
-    const baseDamp = Math.max(0, Math.min(1, Number.isFinite(damping) ? damping : RIPPLE_DEFAULT_DAMPING));
-    const amp = Math.max(0.01, Number.isFinite(maxAmplitude) ? maxAmplitude : RIPPLE_MAX_AMPLITUDE);
-    const fScale = Math.max(0, Math.min(0.15, Number.isFinite(flowScale) ? flowScale : 0));
-
-    const validImpulses = [];
-    if (Array.isArray(impulses)) {
-        for (let i = 0; i < impulses.length && validImpulses.length < RIPPLE_MAX_IMPULSES; i++) {
-            const norm = normalizeImpulse(impulses[i]);
-            if (norm) validImpulses.push(norm);
-        }
-    }
-
-    const isWater = (nx, ny) => (
-        nx >= 0 && ny >= 0 && nx < width && ny < height && boundary[(ny * width + nx) * 4] >= 128
-    );
-
-    let maxAbsHeight = 0;
-    let hasNaN = false;
-
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const o = (y * width + x) * 4;
-            if (boundary[o] < 128) {
-                next[o] = 0;
-                next[o + 1] = 0;
-                next[o + 2] = 0;
-                next[o + 3] = 0;
-                continue;
-            }
-            const hC = prev[o];
-            const hP = prev[o + 1];
-            const hL = isWater(x - 1, y) ? prev[(y * width + (x - 1)) * 4] : hC;
-            const hR = isWater(x + 1, y) ? prev[(y * width + (x + 1)) * 4] : hC;
-            const hU = isWater(x, y - 1) ? prev[((y - 1) * width + x) * 4] : hC;
-            const hD = isWater(x, y + 1) ? prev[((y + 1) * width + x) * 4] : hC;
-
-            const lap = (hL + hR + hU + hD) - 4 * hC;
-            let advection = 0;
-            if (fScale > 0) {
-                const fx = ((boundary[o + 1] / 255) * 2 - 1) * fScale;
-                const fy = ((boundary[o + 2] / 255) * 2 - 1) * fScale;
-                const advX = fx >= 0 ? (hC - hL) : (hR - hC);
-                const advY = fy >= 0 ? (hC - hU) : (hD - hC);
-                advection = -(fx * advX + fy * advY);
-            }
-
-            const localDamp = Math.max(0, Math.min(1, baseDamp * (0.92 + 0.08 * (boundary[o + 3] / 255))));
-            let hNext = (2 * hC - hP + c2 * lap + advection) * localDamp;
-
-            if (validImpulses.length > 0) {
-                const px = x + 0.5;
-                const py = y + 0.5;
-                for (let k = 0; k < validImpulses.length; k++) {
-                    const imp = validImpulses[k];
-                    const dx = px - imp.x;
-                    const dy = py - imp.y;
-                    const dist2 = dx * dx + dy * dy;
-                    const r2 = imp.radius * imp.radius;
-                    if (dist2 < r2) {
-                        const falloff = 1 - dist2 / r2;
-                        hNext += imp.strength * falloff * falloff;
-                    }
-                }
-            }
-
-            if (!Number.isFinite(hNext)) {
-                hasNaN = true;
-                hNext = 0;
-            } else {
-                hNext = Math.max(-amp, Math.min(amp, hNext));
-            }
-            const dhDx = 0.5 * (hR - hL);
-            const dhDy = 0.5 * (hD - hU);
-
-            next[o] = hNext;
-            next[o + 1] = hC;
-            next[o + 2] = dhDx;
-            next[o + 3] = dhDy;
-
-            const absH = Math.abs(hNext);
-            if (absH > maxAbsHeight) maxAbsHeight = absH;
-        }
-    }
-
-    // Strict ping-pong swap
-    field.prev = next;
-    field.next = prev;
-    field.stepCount++;
-
-    const stats = computeRippleEnergyCpu(field, c);
-    return {
-        stepped: true,
-        energy: stats.energy,
-        maxAbsHeight: Math.max(maxAbsHeight, stats.maxAbsHeight),
-        hasNaN: hasNaN || stats.hasNaN,
-    };
 }
 
 // ------------------------------------------------------------ WebGPU Pass class

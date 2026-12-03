@@ -167,7 +167,7 @@ test('sim tool steps apply token counters to a live agent', () => {
         status: 'working',
         tokens: { input: 100, output: 20, cacheRead: 400, availability: 'observed' },
     }));
-    const simulator = new AgentSimulator({ world, scenarioId: 'cache-ore' });
+    const simulator = new AgentSimulator({ world });
     simulator._applyToolStep({
         agentId: 'sim-token-agent',
         tool: 'Read',
