@@ -67,8 +67,6 @@ Use `curl --fail` when downloading direct Pixellab URLs. Pixellab may return non
 
 Use `npm run sprites:plan -- --ids=<manifest-id>` for a manifest-backed dry run before generating. The plan prints the selected IDs, expected output paths, tool names, dimensions, and style-anchored prompts without calling external services.
 
-`scripts/sprites/generate-pixellab-revamp.mjs` is a legacy REST helper with a static asset inventory. It now fails unless run with an explicit, reviewed `--ids` list.
-
 ## Add One Character
 
 This is the canonical character procedure. PixelLab parameter definitions and lifecycle details live in [`docs/pixellab-reference.md`](../../docs/pixellab-reference.md).
@@ -274,6 +272,8 @@ silhouette outline restored, which also cleared its `flicker`). The recipe:
 
 `scripts/sprites/bake-manifest.mjs` is the supported bulk-rebake path: it reads prompt, dimensions, and output path straight from `manifest.yaml` (`style.anchor` + entry prompt), calls REST pixflux, keys out the edge background, and writes the manifest-implied PNG. Building overlay layers are addressed as `--ids=building.<id>.<layerName>`. Raw API responses cache under `output/pixellab-cache/bake/`; `--force` ignores the cache, `--dry-run` prints the plan. Characters and terrain tilesets are out of scope (different generation surfaces).
 
+For a cached raw with an opaque near-black matte, run `node scripts/sprites/key-out-bg.mjs --dark --raw=<raw.png> --out=<final.png>`. This preserves the raw and uses a tighter RGB distance of 36. Use `--tol=<distance>` to adjust it, or pass positional PNG paths with `--dark` to key them in place.
+
 After a batch, produce review evidence without opening individual files:
 
 ```bash
@@ -281,7 +281,7 @@ node scripts/sprites/bake-manifest.mjs --ids=prop.well,prop.runestone
 node scripts/sprites/contact-sheet.mjs --groups=props   # or all families
 ```
 
-Contact sheets land in `output/sprite-contact-sheets/<family>.png` (pngjs montage, manifest order, dark checkerboard so alpha reads). `scripts/sprites/pixellab-rest.mjs` holds the shared REST/key-out helpers for new bake scripts; `scripts/sprites/rehue-flowercart.mjs` is a single-purpose hue-mask re-hue used for plan 6.5.
+Contact sheets land in `output/sprite-contact-sheets/<family>.png` (pngjs montage, manifest order, dark checkerboard so alpha reads). `scripts/sprites/pixellab-rest.mjs` holds the shared REST/key-out helpers for new bake scripts.
 
 ## Material Sidecars And Deterministic Atlases
 

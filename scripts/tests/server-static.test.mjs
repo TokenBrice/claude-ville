@@ -134,14 +134,14 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
         assert.notEqual(productionPort, 4000);
         for (const pathname of [
           '/', '/m', '/m/', '/src/presentation/App.js', '/css/reset.css', '/assets/sprites/manifest.yaml',
-          '/vendor/js-yaml.min.js', '/tools/model-roster.html', '/favicon.svg', '/favicon-alert.svg',
+          '/vendor/js-yaml.min.js', '/favicon.svg', '/favicon-alert.svg',
           '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/m.webmanifest',
         ]) {
           assert.equal((await request(productionPort, pathname)).status, 200, pathname);
         }
         for (const pathname of [
           '/server.js', '/CLAUDE.md', '/adapters/claude.js', '/adapters/', '/services/usageQuota.js',
-          '/%73erver.js', '/src/%2e%2e/server.js', '/src', '/assets',
+          '/%73erver.js', '/src/%2e%2e/server.js', '/src', '/assets', '/tools/model-roster.html',
         ]) {
           const response = await request(productionPort, pathname);
           assert.equal(response.status, 404, pathname);
@@ -153,6 +153,7 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
       const allowed = runtime._staticTest.isClientStaticPath;
       assert.equal(allowed('index.html'), true);
       assert.equal(allowed('src/a.js'), true);
+      assert.equal(allowed('tools/model-roster.html'), false);
       for (const blocked of ['', 'server.js', 'CLAUDE.md', 'notes.html', 'services/usageQuota.js', '../package.json', 'src']) {
         assert.equal(allowed(blocked), false, blocked);
       }

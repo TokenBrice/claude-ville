@@ -1,10 +1,6 @@
 #!/usr/bin/env node
 // Shared PixelLab REST helpers for sprite bake scripts.
 //
-// Single-sourced here so new bake drivers do not copy/paste the pixflux call,
-// the edge-background key-out, or the .dev.vars token read from
-// generate-pixellab-revamp.mjs (which keeps its own legacy copies).
-//
 // Usage: import { pixflux, keyOutEdgeBackground, ... } from './pixellab-rest.mjs';
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -209,10 +205,10 @@ async function pollTileset(token, tilesetId, { label, pollIntervalMs, maxWaitMs 
     }
 }
 
-// Flood-fill background key-out seeded from the image border (same algorithm
-// as generate-pixellab-revamp.mjs / key-out-bg.mjs): clears the connected
-// edge background to transparent, then darkens the 1px alpha fringe.
-export function keyOutEdgeBackground(src) {
+// Clear the connected edge background, then darken the 1px alpha fringe.
+// Dark mattes need a tighter tolerance to preserve dark subject pixels.
+export function keyOutEdgeBackground(src, { dark = false, tolerance = 36 } = {}) {
+    const maxDistanceSq = dark ? tolerance ** 2 : 85 ** 2 * 3;
     const out = clonePng(src);
     const edgeSeedColors = sampleEdgeBackgroundColors(out);
     if (edgeSeedColors.length === 0) return out;
@@ -224,7 +220,7 @@ export function keyOutEdgeBackground(src) {
         const idx = y * out.width + x;
         if (visited[idx]) return;
         visited[idx] = 1;
-        if (!isBackgroundPixel(out, x, y, edgeSeedColors)) return;
+        if (!isBackgroundPixel(out, x, y, edgeSeedColors, maxDistanceSq)) return;
         queue.push([x, y]);
     };
 
@@ -270,7 +266,7 @@ function sampleEdgeBackgroundColors(png) {
     return samples;
 }
 
-function isBackgroundPixel(png, x, y, seedColors) {
+function isBackgroundPixel(png, x, y, seedColors, maxDistanceSq) {
     const i = (png.width * y + x) << 2;
     if (png.data[i + 3] < 8) return true;
     let best = Infinity;
@@ -280,7 +276,7 @@ function isBackgroundPixel(png, x, y, seedColors) {
         const db = png.data[i + 2] - b;
         best = Math.min(best, dr * dr + dg * dg + db * db);
     }
-    return best <= 85 * 85 * 3;
+    return best <= maxDistanceSq;
 }
 
 export function trimAlphaFringe(png) {
@@ -542,8 +538,7 @@ export function writePng(path, png) {
     writeFileSync(path, PNG.sync.write(png));
 }
 
-// Deterministic per-id seed (same FNV-1a variant as generate-pixellab-revamp.mjs
-// so rebakes of an id stay in the same seed family).
+// Deterministic FNV-1a seed so rebakes of an id stay in the same seed family.
 export function hashSeed(text) {
     let hash = 2166136261;
     for (let i = 0; i < text.length; i++) {

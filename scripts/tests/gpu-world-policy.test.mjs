@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  FRONTIER_SHED_ORDER,
   GPU_MATERIAL_CLASSES,
   buildStableGpuBatches,
   clampGpuLights,
@@ -11,6 +12,7 @@ import {
   isSoftwareRasterizer,
   forcedGpuWorldRendererMode,
   isChromiumBrowser,
+  resolveFrontierPolicy,
   resolveGpuWorldRendererMode,
   shouldProbeWebGpu,
   webGpuOutcomeSkipsProbe,
@@ -116,6 +118,38 @@ test('a software rasterizer defaults to the Canvas world unless WebGL is forced'
     'Apple GPU',
     '',
   ]) assert.equal(isSoftwareRasterizer(name), false, name);
+});
+
+test('each over-budget p95 sample sheds exactly one enabled feature in order', () => {
+  assert.deepEqual(FRONTIER_SHED_ORDER, ['shafts', 'gi', 'mirrorCadence', 'windRippleDensity']);
+  assert.ok(Object.isFrozen(FRONTIER_SHED_ORDER));
+  for (const [ultrawide, frameCeilingMs] of [[false, 8.50], [true, 12.90]]) {
+    const options = {
+      backend: 'webgpu', qualityTier: 'FULL', giEvidencePromoted: true, ultrawide,
+      frontierFlags: { surfaceDepth: true, waterlineContact: true },
+    };
+    let policy = resolveFrontierPolicy({ ...options, frameTimeMs: frameCeilingMs });
+    assert.equal(policy.shed, null);
+    assert.equal(policy.frameCeilingMs, frameCeilingMs);
+    for (const key of FRONTIER_SHED_ORDER) {
+      const prev = policy.frontierFlags;
+      policy = resolveFrontierPolicy({ ...options, frontierFlags: prev, frameTimeMs: frameCeilingMs + 0.01 });
+      assert.equal(policy.shed, key);
+      assert.deepEqual(policy.frontierFlags, { ...prev, [key]: false });
+      assert.ok(policy.depthCorrectness && policy.waterlineContact);
+      assert.ok(policy.frontierFlags.surfaceDepth && policy.frontierFlags.waterlineContact);
+    }
+  }
+  const webgpu = { backend: 'webgpu' };
+  assert.equal(resolveFrontierPolicy(webgpu).frontierFlags.gi, false);
+  assert.equal(resolveFrontierPolicy({ ...webgpu, frontierFlags: { gi: true }, giEvidencePromoted: false }).frontierFlags.gi, false);
+  assert.equal(resolveFrontierPolicy({ ...webgpu, frontierFlags: { giPilot: true } }).frontierFlags.gi, true);
+  assert.equal(resolveFrontierPolicy({ ...webgpu, frontierFlags: { gi: false, giPilot: true } }).frontierFlags.gi, false);
+  for (const backend of ['canvas', 'webgl']) {
+    assert.equal(resolveFrontierPolicy({ backend, giEvidencePromoted: true }).frontierFlags.gi, false);
+  }
+  assert.equal(resolveFrontierPolicy({ ...webgpu, qualityTier: 'REDUCED', giEvidencePromoted: true }).frontierFlags.gi, false);
+  assert.equal(resolveFrontierPolicy({ ...webgpu, reducedMotion: true }).frontierFlags.mirrorCadence, false);
 });
 
 test('stable GPU batches merge only consecutive compatible records', () => {

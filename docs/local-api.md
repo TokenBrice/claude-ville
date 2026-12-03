@@ -80,7 +80,7 @@ The village adapts forecast data from [Open-Meteo](https://open-meteo.com/) unde
 - `{ type: 'focus', sessionId, timestamp }` is pushed by the server in response to `POST /api/focus`. The client selects and frames that agent, queuing the command for up to 5 s if the agent has yet to arrive. With `mode: "follow"`, the frame carries the mode and the client uses its in-app camera follow.
 - `{ type: 'focus-external', threadId, subagentId?, childThreadId? }` relays from the browser to Hobotnica's fixed loopback `http://127.0.0.1:${CLAUDEVILLE_HOBOTNICA_PORT || 3873}/api/cockpit/focus` with `Authorization: Bearer <token>` read from the `0600` bridge token file, replying `{ type: 'focus-external-result', ok, statusCode?, reason? }`.
 
-The server does not enable CORS and rejects `OPTIONS` requests. Missing or invalid routes receive JSON error responses. Static routes serve only the client: `/` and `/m` (the shell), its manifests and icons, and `src/`, `css/`, `assets/`, `vendor/` and `tools/`. Server source and agent docs under `claudeville/` return 404.
+The server does not enable CORS and rejects `OPTIONS` requests. Missing or invalid routes receive JSON error responses. Static routes serve only the client: `/` and `/m` (the shell), its manifests and icons, and `src/`, `css/`, `assets/` and `vendor/`. Server source and agent docs under `claudeville/` return 404.
 
 With `npm run dev` running, inspect provider detection and session discovery:
 
