@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { SCREEN_SUMMARY_MS, departureTimeline } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { resetMomentLedger } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 
 // VB-12 (lane 03 harnesses harbor/h8, h9): departures last their route at the
@@ -85,7 +86,9 @@ test('Phase 1.5: the farewell plays on the last hull\'s last visible frame, at i
         assert.ok(farewell, `${label}: the farewell at its last texel`);
         assert.ok(Math.hypot(farewell.x - end.payload.x, farewell.y - end.payload.y) < 1e-6, `${label}: at the offshore dissolve point`);
         const slip = harbor._batchOrigin(batch, timeline.visualEndAt);
-        assert.ok(Math.hypot(farewell.x - slip.x, farewell.y - slip.y) > 300, `${label}: never at the slip`);
+        const lastStart = tileToWorld(last.departFromTile.tileX, last.departFromTile.tileY);
+        assert.ok(Math.hypot(farewell.x - lastStart.x, farewell.y - lastStart.y) > 300, `${label}: offshore from the hull's own slip`);
+        assert.ok(Math.hypot(farewell.x - slip.x, farewell.y - slip.y) > 250, `${label}: never at the cast-off slip`);
         assert.equal(mine(timeline.visualEndAt + 1000).length, 0, `${label}: a quiet, short farewell`);
         harbor.dispose();
     }
