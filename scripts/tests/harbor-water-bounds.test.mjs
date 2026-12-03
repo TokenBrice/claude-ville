@@ -15,6 +15,9 @@ import {
     HARBOR_LANE_NODES,
     HARBOR_OFFSHORE_OBSTACLES,
     HARBOR_PIER_DECKS,
+    HARBOR_PIER_HEAD_TILE_X,
+    HARBOR_PIER_LINE_MAX_TILE_X,
+    HARBOR_PIER_OVERFLOW_WATER,
     HARBOR_SEA_EXITS,
     HARBOR_SLOT_FILL_ORDER,
     HARBOR_WATER_MASK,
@@ -290,6 +293,76 @@ test('under load no hull body overlaps a pier, a wall or another hull on screen'
             const b = hullScreenBox(leads[j], leads[j]);
             const overlap = a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
             assert.ok(!overlap, `${leads[i].id} (${leads[i].anchorageName}) and ${leads[j].id} (${leads[j].anchorageName}) overlap on screen`);
+        }
+    }
+});
+
+// Phase 3.2 — a pier fleet's line runs out at most HARBOR_PIER_LINE_REACH
+// past the pier heads (x = 36): no pier berth east of x = 40.5. What does not
+// fit moors in its pier's designated overflow water, never on a ring round
+// its own formation tile (the old fallback threw l-1-1-0 to (32.18, 22.67),
+// inside the harbor), and no hull there overlaps another or a pier.
+const CUTTER_CLEARANCE_EARLY = harborHullClearance({ isInbound: true, prShip: true });
+test('Phase 3.2: pier berths stop at x 40.5 and the excess moors in designated overflow water', () => {
+    assert.equal(HARBOR_PIER_HEAD_TILE_X, 36);
+    assert.equal(HARBOR_PIER_LINE_MAX_TILE_X, 40.5);
+    for (const water of HARBOR_PIER_OVERFLOW_WATER) {
+        assert.ok(field.clearance(water.tileX, water.tileY) >= 1.5, `${water.name} lies on open water`);
+        assert.ok(harborMooringConnects(water, CUTTER_CLEARANCE_EARLY), `${water.name} joins the lane graph`);
+        for (const slot of COAST_ANCHORAGE_SLOTS) {
+            const lead = { tileX: slot.tileX + (slot.leadDx || 0), tileY: slot.tileY + (slot.leadDy || 0) };
+            assert.ok(Math.hypot(water.tileX - lead.tileX, water.tileY - lead.tileY) >= 3, `${water.name} crowds ${slot.name}`);
+        }
+    }
+    const T = Date.parse('2026-10-15T10:00:00Z');
+    const events = [];
+    let seq = 0;
+    for (let r = 0; r < 9; r++) {
+        const project = `/w/load-${r}`;
+        for (let b = 0; b < 1 + (r % 3); b++) {
+            const branch = b === 0 ? 'main' : `feat/${r}-${b}`;
+            const count = [2, 4, 9, 18, 3, 6, 15, 1, 11][(r + b) % 9];
+            for (let c = 0; c < count; c++) {
+                seq += 1;
+                events.push({ id: `l-${r}-${b}-${c}`, type: 'commit', project, branch, targetRef: branch, sha: seq.toString(16).padStart(40, '0'), label: `l ${seq}`, timestamp: T + seq * 1000, success: true, status: 'success' });
+            }
+            if ((r + b) % 4 === 1) events.push({ id: `lp-${r}-${b}`, type: 'push', project, branch, targetRef: branch, timestamp: T + seq * 1000 + 500, success: false, stderr: 'fatal: unable to access' });
+        }
+    }
+    const state = reduceHarborTrafficState(null, events, { now: T + 3_600_000, motionScale: 0 });
+    const layout = buildDockLayoutFresh(state);
+    const leads = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
+    const overflow = leads.filter(meta => meta.pierOverflow);
+    assert.ok(overflow.length >= 1, 'the load overflows at least one pier line');
+    for (const meta of leads) {
+        if (/Pier Berth$/.test(meta.anchorageName)) {
+            assert.ok(meta.tileX <= HARBOR_PIER_LINE_MAX_TILE_X + 1e-9, `${meta.id} berths at x ${meta.tileX.toFixed(2)}, past the pier cap`);
+            assert.equal(meta.pierOverflow, false);
+        }
+    }
+    for (const meta of overflow) {
+        const water = HARBOR_PIER_OVERFLOW_WATER.find(item => item.name === meta.anchorageName);
+        assert.ok(water, `${meta.id} moors in designated overflow water, not ${meta.anchorageName}`);
+        assert.ok(water.piers.includes(meta.pierAnchorageName), `${meta.id} overflows from ${meta.pierAnchorageName} to its own pier's water`);
+        assert.ok(Math.hypot(meta.tileX - water.tileX, meta.tileY - water.tileY) <= 5 + 1e-9, `${meta.id} strays from ${water.name}`);
+        assert.ok(meta.tileX > HARBOR_PIER_LINE_MAX_TILE_X || meta.tileY < 13 || meta.tileY > 23, `${meta.id} at (${meta.tileX.toFixed(2)}, ${meta.tileY.toFixed(2)}) moors inside the harbor`);
+        assert.ok(field.clearance(meta.tileX, meta.tileY) >= meta.clearance - 1e-6, `${meta.id} too close to land`);
+        assert.ok(hullClearsPiers(meta, meta), `${meta.id} overlaps a pier`);
+        assert.equal(meta.moorHeading, '');
+    }
+    // The old fallback spot is gone.
+    const l110 = layout.byShipId.get('l-1-1-0');
+    assert.ok(!(Math.abs(l110.tileX - 32.179) < 0.05 && Math.abs(l110.tileY - 22.671) < 0.05), 'l-1-1-0 thrown into the inner harbor');
+    // Hidden pack members ride with their lead into the overflow water.
+    for (const meta of layout.byShipId.values()) {
+        const lead = layout.byShipId.get(meta.visualLeadId);
+        assert.equal(meta.anchorageName, lead.anchorageName);
+    }
+    for (let i = 0; i < leads.length; i++) {
+        for (let j = i + 1; j < leads.length; j++) {
+            const a = hullScreenBox(leads[i], leads[i]);
+            const b = hullScreenBox(leads[j], leads[j]);
+            assert.ok(!(a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1), `${leads[i].id} and ${leads[j].id} overlap on screen`);
         }
     }
 });

@@ -6,7 +6,10 @@ import { INBOUND_DURATION_MS } from '../../claudeville/src/presentation/characte
 import {
     HARBOR_BUOY_OBSTACLES,
     HARBOR_BUOY_RADIUS_TILES,
+    HARBOR_CUTTER_BODY_PX,
+    HARBOR_CUTTER_FRAME_PX,
     HARBOR_MOORING_CLEARANCE,
+    HARBOR_ROADSTEAD_BUOY_SEPARATION,
     HARBOR_ROADSTEAD_PROP_CLEARANCE,
     HARBOR_ROADSTEAD_PROP_OBSTACLES,
     harborWaterField,
@@ -31,6 +34,24 @@ const moorings = (harbor) => [...harbor.state.ships.values()]
     .filter(ship => ship.arrivingKind === 'fetch')
     .map(ship => ship.inboundRoadsteadTile);
 const overlap = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+// Phase 3.2 — the real moored cutter on screen: its 42 x 17 px hull body
+// (hullScreenBox at the cutter's half width and body height) and its whole
+// 42 x 49 px upright frame (waterline pivot (20, 45), x = 21 mirrored).
+const CUTTER_BODY = { hullHalfPx: 21, hullBodyPx: 17 };
+const cutterBody = (tile) => hullScreenBox(tileToWorld(tile.tileX, tile.tileY), CUTTER_BODY);
+const cutterFrame = (tile) => {
+    const w = tileToWorld(tile.tileX, tile.tileY);
+    return { x0: w.x - 21, x1: w.x + 22, y0: w.y - 45, y1: w.y + 4 };
+};
+const cuttersOverlap = (a, b) => overlap(cutterBody(a), cutterBody(b)) || overlap(cutterFrame(a), cutterFrame(b));
+
+test('Phase 3.2: the test cutter geometry is the real cutter art', () => {
+    assert.deepEqual({ ...HARBOR_CUTTER_FRAME_PX }, { width: 42, height: 49, anchorX: 20, anchorY: 45 });
+    assert.deepEqual({ ...HARBOR_CUTTER_BODY_PX }, { width: 42, height: 17 });
+    assert.equal(CUTTER_BODY.hullHalfPx * 2, HARBOR_CUTTER_BODY_PX.width);
+    assert.equal(CUTTER_BODY.hullBodyPx, HARBOR_CUTTER_BODY_PX.height);
+    assert.ok(Math.abs(HARBOR_ROADSTEAD_BUOY_SEPARATION - 1.25) < 1e-9);
+});
 
 test('HN-1: concurrent fetches take distinct roadstead moorings, never one tile', () => {
     for (const count of [5, 12]) {
@@ -43,9 +64,7 @@ test('HN-1: concurrent fetches take distinct roadstead moorings, never one tile'
             `count ${count}: two fetches share a mooring`);
         for (let i = 0; i < tiles.length; i++) {
             for (let j = i + 1; j < tiles.length; j++) {
-                const a = hullScreenBox(tileToWorld(tiles[i].tileX, tiles[i].tileY));
-                const b = hullScreenBox(tileToWorld(tiles[j].tileX, tiles[j].tileY));
-                assert.ok(!overlap(a, b), `count ${count}: hulls ${i} and ${j} overlap on screen`);
+                assert.ok(!cuttersOverlap(tiles[i], tiles[j]), `count ${count}: cutters ${i} and ${j} overlap on screen`);
             }
         }
         harbor.dispose();
@@ -120,9 +139,7 @@ test('review: the shared lattice extends outward at saturation, never wraps onto
         assert.ok(field.clearance(tiles[i].tileX, tiles[i].tileY) >= HARBOR_MOORING_CLEARANCE,
             `mooring ${i} is not on open water`);
         for (let j = i + 1; j < tiles.length; j++) {
-            const a = hullScreenBox(tileToWorld(tiles[i].tileX, tiles[i].tileY));
-            const b = hullScreenBox(tileToWorld(tiles[j].tileX, tiles[j].tileY));
-            assert.ok(!overlap(a, b), `hulls ${i} and ${j} overlap on screen`);
+            assert.ok(!cuttersOverlap(tiles[i], tiles[j]), `cutters ${i} and ${j} overlap on screen`);
         }
     }
     harbor.dispose();
@@ -157,9 +174,7 @@ test('review: overflow moorings past the beacon rock keep hull-dimension clearan
                 `mooring ${i} sits on the solid prop ${prop.id}`);
         }
         for (let j = i + 1; j < tiles.length; j++) {
-            const a = hullScreenBox(tileToWorld(tiles[i].tileX, tiles[i].tileY));
-            const b = hullScreenBox(tileToWorld(tiles[j].tileX, tiles[j].tileY));
-            assert.ok(!overlap(a, b), `hulls ${i} and ${j} overlap on screen`);
+            assert.ok(!cuttersOverlap(tiles[i], tiles[j]), `cutters ${i} and ${j} overlap on screen`);
         }
     }
     harbor.dispose();
@@ -188,7 +203,7 @@ test('harbor beacon buoys are water-field obstacles and no roadstead mooring sit
         const tile = ship.inboundRoadsteadTile;
         if (!tile) continue;
         for (const buoy of HARBOR_BUOY_OBSTACLES) {
-            assert.ok(Math.hypot(tile.tileX - buoy.tileX, tile.tileY - buoy.tileY) >= buoy.radius + HARBOR_MOORING_CLEARANCE,
+            assert.ok(Math.hypot(tile.tileX - buoy.tileX, tile.tileY - buoy.tileY) >= HARBOR_ROADSTEAD_BUOY_SEPARATION - 1e-9,
                 `mooring ${tile.tileX},${tile.tileY} sits on buoy ${buoy.tileX},${buoy.tileY}`);
         }
     }

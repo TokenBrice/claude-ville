@@ -38,12 +38,28 @@ export const HARBOR_STACK_TIERS = Object.freeze([
 const RELEASE_SAIL_TIER = HARBOR_SHIP_TIERS.find(tier => tier.key === 'sloop');
 const INBOUND_TIER = HARBOR_SHIP_TIERS.find(tier => tier.key === 'cutter');
 
+// Phase 3.1 — a hull under way for a push (departing, or out and home on a
+// rejected or cancelled one) sails as the tier it wore at the dock
+// (`departTierKey`, frozen by the reducer at cast-off), whatever its place
+// in the whole push; its badge carries its exact departing count.
+const FROZEN_TIER_STATUSES = new Set(['departing', 'rejecting', 'cancelling']);
+export function harborTierByKey(key) {
+    return HARBOR_SHIP_TIERS.find(tier => tier.key === key) || HARBOR_STACK_TIERS.find(tier => tier.key === key) || null;
+}
+
 // The tier a ship sails as: a true visual pack (one drawable standing in for
 // hidden ships) takes the stack tier for its exact count; anything else the
 // commit tier for its fleet or pack size.
 export function harborShipTier(ship = {}) {
     if (ship.releaseSail) return { ...RELEASE_SAIL_TIER, packSize: 1, stack: false };
     if (ship.isInbound) return { ...INBOUND_TIER, packSize: 1, stack: false };
+    if (ship.departTierKey && FROZEN_TIER_STATUSES.has(ship.status)) {
+        const frozen = harborTierByKey(ship.departTierKey);
+        if (frozen) {
+            const count = Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, Math.round(Number(ship.departCargoCount ?? ship.visualPackSize) || 1)));
+            return { ...frozen, packSize: count, stack: HARBOR_STACK_TIERS.includes(frozen) };
+        }
+    }
     const packSize = harborShipPackSize(ship);
     if (Number(ship.visualPackSize) > 1) {
         const count = Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, Math.round(Number(packSize) || 1)));
@@ -80,10 +96,16 @@ export const HARBOR_SQUAD_ANCHORAGES = Object.freeze([
     { name: 'Inner Quay Basin', zone: 'inner-harbor', tileX: 35.15, tileY: 22.55, columns: 2, columnDx: 1.12, columnDy: -0.12, rowDx: -0.40, rowDy: 1.04 },
     { name: 'Harbor Mouth', zone: 'inner-harbor', tileX: 37.15, tileY: 20.50, columns: 2, columnDx: 0.52, columnDy: -1.08, rowDx: 0.88, rowDy: 0.26 },
     { name: 'Beacon Reach', zone: 'inner-harbor', tileX: 37.55, tileY: 17.25, columns: 2, columnDx: -0.32, columnDy: -1.18, rowDx: 0.84, rowDy: 0.18 },
-    { name: 'North Roadstead', zone: 'outer-roadstead', tileX: 38.05, tileY: 13.15, columns: 2, columnDx: -0.34, columnDy: -1.26, rowDx: 0.86, rowDy: 0.10 },
-    { name: 'East Roadstead', zone: 'outer-roadstead', tileX: 38.75, tileY: 16.15, columns: 2, columnDx: 0.86, columnDy: -0.70, rowDx: 0.54, rowDy: 0.76 },
-    { name: 'South Roadstead', zone: 'outer-roadstead', tileX: 38.90, tileY: 21.20, columns: 2, columnDx: 1.04, columnDy: 0.08, rowDx: 0.38, rowDy: 0.98 },
-    { name: 'Outer Fairway', zone: 'outer-roadstead', tileX: 38.25, tileY: 24.05, columns: 2, columnDx: 1.06, columnDy: 0.20, rowDx: -0.28, rowDy: 1.04 },
+    // Phase 3.2 — each roadstead row steps a full cutter frame (42 x 49 px,
+    // HARBOR_CUTTER_FRAME_PX) clear of the last on screen, and the four
+    // lattices interleave without one frame touching another: the North
+    // rows run out east (rowDx 1.45), the East rows north-east up the open
+    // fairway, the South rows level east, past the beacon buoy, and the
+    // Outer Fairway rows south-west down the shore.
+    { name: 'North Roadstead', zone: 'outer-roadstead', tileX: 38.05, tileY: 13.15, columns: 2, columnDx: -0.34, columnDy: -1.26, rowDx: 1.45, rowDy: 0.10 },
+    { name: 'East Roadstead', zone: 'outer-roadstead', tileX: 38.75, tileY: 16.15, columns: 2, columnDx: 0.86, columnDy: -0.70, rowDx: 1.05, rowDy: -0.45 },
+    { name: 'South Roadstead', zone: 'outer-roadstead', tileX: 38.90, tileY: 21.20, columns: 2, columnDx: 1.04, columnDy: 0.08, rowDx: 0.75, rowDy: -0.70 },
+    { name: 'Outer Fairway', zone: 'outer-roadstead', tileX: 38.25, tileY: 24.05, columns: 2, columnDx: 1.06, columnDy: 0.20, rowDx: -0.32, rowDy: 1.06 },
 ]);
 
 export const COMMIT_LAGOON_SQUAD_ANCHORAGES = Object.freeze([
@@ -642,10 +664,27 @@ export function dockSquadFormationTile(anchor, shipIndex, shipCount, squadCycle 
 const DOCK_ROOM_FORE_AFT = 0.8;
 const DOCK_PLACE_STEP = 0.2;
 // The pier heads' tileX (Track C's decks end by 35.8).
-const HARBOR_PIER_HEAD_TILE_X = 36.0;
-// How far (tiles) a pier fleet's line runs on out past its pier heads.
-const DOCK_PLACE_LINE_REACH = 14;
+export const HARBOR_PIER_HEAD_TILE_X = 36.0;
+// Phase 3.2 — how far (tiles) a pier fleet's line runs on out past its pier
+// heads, measured from the heads themselves (never from each hull's own
+// formation tile): no pier berth lies east of HARBOR_PIER_LINE_MAX_TILE_X.
+export const HARBOR_PIER_LINE_REACH = 4.5;
+export const HARBOR_PIER_LINE_MAX_TILE_X = HARBOR_PIER_HEAD_TILE_X + HARBOR_PIER_LINE_REACH;
 const DOCK_PLACE_REACH = 5;
+// Phase 3.2 — the designated overflow water for pier fleets whose line is
+// full to its cap: open sea north and south of the roadsteads, clear of the
+// pier lines, the roadstead lattice and the coastal anchorages. A pier fleet
+// that cannot berth on its line moors there (ring search round the anchor,
+// every hull checked against land, the piers and every hull placed), never
+// on a ring round its own unreachable formation tile.
+export const HARBOR_PIER_OVERFLOW_WATER = Object.freeze([
+    Object.freeze({ name: 'Pier Overflow North', zone: 'coast', tileX: 38.6, tileY: 10.6, piers: Object.freeze(['Pharos Pier Berth', 'North Pier Berth']) }),
+    Object.freeze({ name: 'Pier Overflow South', zone: 'coast', tileX: 40.8, tileY: 23.8, piers: Object.freeze(['Middle Pier Berth', 'Quay Pier Berth']) }),
+]);
+
+export function pierOverflowWaterFor(anchorageName = '') {
+    return HARBOR_PIER_OVERFLOW_WATER.find(water => water.piers.includes(anchorageName)) || HARBOR_PIER_OVERFLOW_WATER[0];
+}
 
 function dockRoomFree(entry, x, y, placed) {
     const box = hullScreenBox({ x, y }, entry);
@@ -660,6 +699,64 @@ function dockRoomFree(entry, x, y, placed) {
     return true;
 }
 
+// A ring search round `center` (out to DOCK_PLACE_REACH): the first point
+// that keeps the hull's clearance, its body off the piers and its berth room
+// from every hull placed, else the roomiest clear point seen.
+function ringPlace(entry, center, clearance, placed, field) {
+    let fallback = null;
+    let fallbackRoom = -Infinity;
+    for (let ring = 0; ring * DOCK_PLACE_STEP <= DOCK_PLACE_REACH; ring++) {
+        const radius = ring * DOCK_PLACE_STEP;
+        const count = ring === 0 ? 1 : Math.ceil(Math.PI * 2 * radius / DOCK_PLACE_STEP);
+        // Each ring starts on the formation's own row line (stable).
+        for (let i = 0; i < count; i++) {
+            const angle = (i / count) * Math.PI * 2;
+            const tile = { tileX: center.tileX + Math.cos(angle) * radius, tileY: center.tileY + Math.sin(angle) * radius };
+            if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
+            const world = toWorld(tile.tileX, tile.tileY);
+            if (!hullClearsPiers(world, entry)) continue;
+            if (dockRoomFree(entry, world.x, world.y, placed)) return { chosen: tile, fallback };
+            // The roomiest clear point seen, should every ring be full.
+            let room = Infinity;
+            for (const other of placed) room = Math.min(room, Math.hypot(world.x - other.x, (world.y - other.y) / DOCK_ROOM_FORE_AFT));
+            if (room > fallbackRoom) {
+                fallback = tile;
+                fallbackRoom = room;
+            }
+        }
+    }
+    return { chosen: null, fallback };
+}
+
+// A berth on a pier fleet's channel line, from `from` out to the line's
+// cap (HARBOR_PIER_LINE_MAX_TILE_X): past the pier heads the line loosens
+// like an open anchorage, each hull standing off it by its own hash. The
+// largest hulls (`berthOutside`) only take the line past the heads.
+function pierLinePlace(entry, from, clearance, placed, field) {
+    const along = entry.placeAlong;
+    const sway = ((stableHash(`${entry.id}:pier-line`) % 1000) / 1000 - 0.5) * 2 * DOCK_FORMATION_LOOSENESS;
+    const alongX = Number(along.tileX) || 0;
+    if (!(alongX > 0)) return null;
+    for (let step = 0; ; step++) {
+        const point = {
+            tileX: from.tileX + along.tileX * step * DOCK_PLACE_STEP,
+            tileY: from.tileY + along.tileY * step * DOCK_PLACE_STEP,
+        };
+        if (point.tileX > HARBOR_PIER_LINE_MAX_TILE_X + 1e-9) return null;
+        if (entry.berthOutside && point.tileX < HARBOR_PIER_HEAD_TILE_X + 0.4) continue;
+        const open = point.tileX > HARBOR_PIER_HEAD_TILE_X ? sway : 0;
+        const tile = {
+            tileX: point.tileX - along.tileY * open,
+            tileY: point.tileY + along.tileX * open,
+        };
+        if (tile.tileX > HARBOR_PIER_LINE_MAX_TILE_X) return null;
+        if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
+        const world = toWorld(tile.tileX, tile.tileY);
+        if (!hullClearsPiers(world, entry)) continue;
+        if (dockRoomFree(entry, world.x, world.y, placed)) return tile;
+    }
+}
+
 export function relaxDockShipLayout(entries = []) {
     if (!Array.isArray(entries) || !entries.length) return;
     const field = harborWaterField();
@@ -669,50 +766,27 @@ export function relaxDockShipLayout(entries = []) {
         const intended = toTile(entry.x, entry.y);
         let chosen = null;
         let fallback = null;
-        let fallbackRoom = -Infinity;
         if (entry.placeAlong) {
-            // Past the pier heads the line loosens like an open anchorage:
-            // each hull stands off it by its own hash.
-            const sway = ((stableHash(`${entry.id}:pier-line`) % 1000) / 1000 - 0.5) * 2 * DOCK_FORMATION_LOOSENESS;
-            for (let step = 0; step * DOCK_PLACE_STEP <= DOCK_PLACE_LINE_REACH && !chosen; step++) {
-                const along = {
-                    tileX: intended.tileX + entry.placeAlong.tileX * step * DOCK_PLACE_STEP,
-                    tileY: intended.tileY + entry.placeAlong.tileY * step * DOCK_PLACE_STEP,
-                };
-                if (entry.berthOutside && along.tileX < HARBOR_PIER_HEAD_TILE_X + 0.4) continue;
-                const open = along.tileX > HARBOR_PIER_HEAD_TILE_X ? sway : 0;
-                const tile = {
-                    tileX: along.tileX - entry.placeAlong.tileY * open,
-                    tileY: along.tileY + entry.placeAlong.tileX * open,
-                };
-                if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
-                const world = toWorld(tile.tileX, tile.tileY);
-                if (!hullClearsPiers(world, entry)) continue;
-                if (dockRoomFree(entry, world.x, world.y, placed)) chosen = tile;
+            // Phase 3.2 — a pier fleet berths on its channel line only, out
+            // to the cap past the pier heads: first from its own formation
+            // tile, then any gap from the line's inner end; past that it
+            // moors in its pier's designated overflow water.
+            chosen = pierLinePlace(entry, intended, clearance, placed, field);
+            if (!chosen && entry.placeLineStart) chosen = pierLinePlace(entry, entry.placeLineStart, clearance, placed, field);
+            if (!chosen) {
+                const water = pierOverflowWaterFor(entry.anchorageName);
+                const ring = ringPlace(entry, water, clearance, placed, field);
+                chosen = ring.chosen;
+                fallback = ring.fallback || field.nearestClear(water, clearance);
+                entry.pierOverflow = true;
+                entry.pierAnchorageName = entry.anchorageName;
+                entry.anchorageName = water.name;
+                entry.moorHeading = '';
             }
-        }
-        for (let ring = 0; ring * DOCK_PLACE_STEP <= DOCK_PLACE_REACH && !chosen; ring++) {
-            const radius = ring * DOCK_PLACE_STEP;
-            const count = ring === 0 ? 1 : Math.ceil(Math.PI * 2 * radius / DOCK_PLACE_STEP);
-            // Each ring starts on the formation's own row line (stable).
-            for (let i = 0; i < count; i++) {
-                const angle = (i / count) * Math.PI * 2;
-                const tile = { tileX: intended.tileX + Math.cos(angle) * radius, tileY: intended.tileY + Math.sin(angle) * radius };
-                if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
-                const world = toWorld(tile.tileX, tile.tileY);
-                if (!hullClearsPiers(world, entry)) continue;
-                if (dockRoomFree(entry, world.x, world.y, placed)) {
-                    chosen = tile;
-                    break;
-                }
-                // The roomiest clear point seen, should every ring be full.
-                let room = Infinity;
-                for (const other of placed) room = Math.min(room, Math.hypot(world.x - other.x, (world.y - other.y) / DOCK_ROOM_FORE_AFT));
-                if (room > fallbackRoom) {
-                    fallback = tile;
-                    fallbackRoom = room;
-                }
-            }
+        } else {
+            const ring = ringPlace(entry, intended, clearance, placed, field);
+            chosen = ring.chosen;
+            fallback = ring.fallback;
         }
         const tile = chosen || fallback || field.nearestClear(intended, clearance);
         const world = toWorld(tile.tileX, tile.tileY);
@@ -1012,6 +1086,8 @@ export function buildDockLayoutFresh(state) {
         fleet.visibleCount = packs.length;
         fleet.spacing = Math.max(1.05, (spacings.length >= 3 ? spacings[1] : spacings[0]) || 1);
         fleet.cursor = 0;
+        // Phase 3.2 — a pier fleet's rows already placed on its channel line.
+        fleet.rowCursor = 0;
     }
     const zoneSquadCounts = new Map();
     const anchorageCycles = new Map();
@@ -1031,11 +1107,26 @@ export function buildDockLayoutFresh(state) {
             // shifts another branch's ships.
             const block = fleet.cursor++;
             const width = Math.max(1, Number(fleet.anchor.columns) || 1) * fleet.spacing;
-            anchor = {
-                ...fleet.anchor,
-                tileX: fleet.anchor.tileX + block * width * (Number(fleet.anchor.columnDx) || 0),
-                tileY: fleet.anchor.tileY + block * width * (Number(fleet.anchor.columnDy) || 0),
-            };
+            if (fleet.anchor.pier) {
+                // Phase 3.2 — a pier berth is one line (its column vector is
+                // zero): each branch squad queues on down the line's row
+                // vector after the squads before it, never onto their
+                // initial anchor.
+                const rows = fleet.rowCursor;
+                fleet.rowCursor += Math.ceil(squad.packs.length / Math.max(1, Number(fleet.anchor.columns) || 1));
+                anchor = {
+                    ...fleet.anchor,
+                    tileX: fleet.anchor.tileX + rows * fleet.spacing * (Number(fleet.anchor.rowDx) || 0),
+                    tileY: fleet.anchor.tileY + rows * fleet.spacing * (Number(fleet.anchor.rowDy) || 0),
+                    lineStart: { tileX: fleet.anchor.tileX, tileY: fleet.anchor.tileY },
+                };
+            } else {
+                anchor = {
+                    ...fleet.anchor,
+                    tileX: fleet.anchor.tileX + block * width * (Number(fleet.anchor.columnDx) || 0),
+                    tileY: fleet.anchor.tileY + block * width * (Number(fleet.anchor.columnDy) || 0),
+                };
+            }
             anchorIndex = fleet.slot;
             spacing = fleet.spacing;
         } else {
@@ -1098,7 +1189,15 @@ export function buildDockLayoutFresh(state) {
                 // A pier fleet that overflows its channel moors on along
                 // the channel line, past the pier heads (see placement).
                 placeAlong: anchor.pier ? { tileX: Number(anchor.rowDx) || 0, tileY: Number(anchor.rowDy) || 0 } : null,
+                placeLineStart: anchor.pier ? (anchor.lineStart || { tileX: anchor.tileX, tileY: anchor.tileY }) : null,
                 berthOutside: anchor.pier ? harborBerthsOutsidePiers(layoutShip) : false,
+                // Phase 3.2 — flagship identity (the squad's lead hull) is
+                // its own fact: where it berths on the line (inside or past
+                // the pier heads) and the order the squad casts off in
+                // (nearest open water first, HarborState) never derive from
+                // it.
+                squadFlagship: packIndex === 0,
+                pierOverflow: false,
                 repoDockIndex,
                 repoDockCount,
                 repoTotalDockCount: squad.repoTotalDockCount,
@@ -1148,6 +1247,10 @@ export function buildDockLayoutFresh(state) {
         meta.y = lead.y;
         meta.tileX = lead.tileX;
         meta.tileY = lead.tileY;
+        meta.anchorageName = lead.anchorageName;
+        meta.moorHeading = lead.moorHeading;
+        meta.pierOverflow = lead.pierOverflow;
+        if (lead.pierAnchorageName) meta.pierAnchorageName = lead.pierAnchorageName;
     }
 
     return {
@@ -2514,11 +2617,15 @@ export function harborShipPackSize(ship = {}) {
         return Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, harborFleetCount(ship)));
     }
     if (ship.status === 'departing') {
-        const departIndex = Number.isFinite(Number(ship.departSquadIndex))
-            ? Math.max(0, Number(ship.departSquadIndex))
+        // Phase 3.1 — a hull with no frozen tier sizes by its place in its
+        // own lane (departLaneIndex), never the whole push.
+        const lane = Number.isFinite(Number(ship.departLaneIndex));
+        const indexValue = lane ? ship.departLaneIndex : ship.departSquadIndex;
+        const departIndex = Number.isFinite(Number(indexValue))
+            ? Math.max(0, Number(indexValue))
             : 0;
         if (departIndex !== 0) return 1;
-        const squadCount = Math.max(1, Number(ship.departSquadCount || 0));
+        const squadCount = Math.max(1, Number((lane ? ship.departLaneCount : ship.departSquadCount) || 0));
         return Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, squadCount));
     }
     const repoIndex = Number.isFinite(Number(ship.repoDockIndex))
@@ -2526,4 +2633,253 @@ export function harborShipPackSize(ship = {}) {
         : 0;
     if (repoIndex !== 0) return 1;
     return Math.max(1, Math.min(MAX_HARBOR_SHIP_PACK_SIZE, harborFleetCount(ship)));
+}
+
+// ─── Roadstead moorings (Phase 3.2) ──────────────────────────────────────────
+//
+// Moored PR cutters and inbound fetch hulls share the outer roadsteads. Every
+// candidate mooring is checked against the real cutter art, not a nominal
+// box: its upright frame (`prop.harborShip.cutter`, 42 x 49 px, waterline
+// pivot at (20, 45); its mirrored view pivots at x = 21) and its hull body
+// (42 x 17 px above the waterline). Two moored cutters never share a frame
+// texel, and every mooring stands HARBOR_ROADSTEAD_BUOY_SEPARATION from a
+// buoy's centre (its 0.55 t circle plus a 0.7 t gap).
+export const HARBOR_CUTTER_FRAME_PX = Object.freeze({ width: 42, height: 49, anchorX: 20, anchorY: 45 });
+export const HARBOR_CUTTER_BODY_PX = Object.freeze({ width: 42, height: 17 });
+export const HARBOR_ROADSTEAD_BUOY_GAP_TILES = 0.7;
+export const HARBOR_ROADSTEAD_BUOY_SEPARATION = HARBOR_BUOY_RADIUS_TILES + HARBOR_ROADSTEAD_BUOY_GAP_TILES;
+// The designed lattice: each outer-roadstead anchorage holds this many rows
+// (anchorages in fill order, a row further out each lap).
+export const HARBOR_ROADSTEAD_DESIGNED_ROWS = 3;
+
+// A moored cutter's whole frame on screen (world px), the union of both
+// painted views' pivots, so either view fits inside it.
+export function cutterFrameBox(world) {
+    const { width, height, anchorX, anchorY } = HARBOR_CUTTER_FRAME_PX;
+    const left = Math.max(anchorX, width - 1 - anchorX);
+    const right = Math.max(width - anchorX, anchorX + 1);
+    return { x0: world.x - left, x1: world.x + right, y0: world.y - anchorY, y1: world.y + (height - anchorY) };
+}
+
+// A moored cutter's hull body on screen (world px): hullScreenBox at the
+// real cutter's width and body height.
+export function cutterBodyBox(world) {
+    return hullScreenBox(world, { hullHalfPx: HARBOR_CUTTER_BODY_PX.width / 2, hullBodyPx: HARBOR_CUTTER_BODY_PX.height });
+}
+
+export function screenBoxesOverlap(a, b) {
+    return boxesOverlap(a, b);
+}
+
+// The designed roadstead lattice, in fill order.
+export function roadsteadLatticeTiles(rows = HARBOR_ROADSTEAD_DESIGNED_ROWS) {
+    const anchorages = HARBOR_SQUAD_ANCHORAGES.filter(anchorage => anchorage.zone === 'outer-roadstead');
+    const out = [];
+    for (let row = 0; row < rows; row++) {
+        for (const anchorage of anchorages) {
+            out.push({
+                tileX: anchorage.tileX + anchorage.rowDx * row,
+                tileY: anchorage.tileY + anchorage.rowDy * row,
+                anchorageName: anchorage.name,
+                row,
+            });
+        }
+    }
+    return out;
+}
+
+// Whether a roadstead mooring at `tile` lies on open water at a cutter's
+// clearance, HARBOR_ROADSTEAD_BUOY_SEPARATION from every buoy and
+// HARBOR_ROADSTEAD_PROP_CLEARANCE from the solid offshore props.
+export function roadsteadMooringWaterClear(tile) {
+    const field = harborWaterField();
+    const clearance = harborHullClearance({ isInbound: true, prShip: true });
+    if (field.clearance(tile.tileX, tile.tileY) < clearance) return false;
+    for (const buoy of HARBOR_BUOY_OBSTACLES) {
+        if (Math.hypot(tile.tileX - buoy.tileX, tile.tileY - buoy.tileY) < HARBOR_ROADSTEAD_BUOY_SEPARATION) return false;
+    }
+    for (const prop of HARBOR_ROADSTEAD_PROP_OBSTACLES) {
+        const dx = Math.max(prop.x0 - tile.tileX, 0, tile.tileX - prop.x1);
+        const dy = Math.max(prop.y0 - tile.tileY, 0, tile.tileY - prop.y1);
+        if (Math.hypot(dx, dy) < HARBOR_ROADSTEAD_PROP_CLEARANCE) return false;
+    }
+    return true;
+}
+
+// The designated overflow water past the designed lattice: a fixed
+// world-px grid one cutter frame (and a texel) apart, so no two overflow
+// moorings ever touch, over the open sea east of the harbor mouth, nearest
+// the roadsteads first. Only open, buoy- and prop-clear points are listed;
+// reachability (harborMooringConnects) is checked as each is handed out.
+const ROADSTEAD_OVERFLOW_STEP_PX = Object.freeze({ x: HARBOR_CUTTER_FRAME_PX.width + 2, y: HARBOR_CUTTER_FRAME_PX.height + 1 });
+const ROADSTEAD_OVERFLOW_BOUNDS = Object.freeze({ x0: 38.0, x1: 54.0, y0: 9.0, y1: 32.0 });
+const ROADSTEAD_OVERFLOW_ORIGIN = Object.freeze({ tileX: 39.2, tileY: 18.6 });
+let _roadsteadOverflow = null;
+export function roadsteadOverflowTiles() {
+    if (_roadsteadOverflow?.version === _waterFieldVersion) return _roadsteadOverflow.tiles;
+    const b = ROADSTEAD_OVERFLOW_BOUNDS;
+    const corners = [toWorld(b.x0, b.y0), toWorld(b.x1, b.y0), toWorld(b.x0, b.y1), toWorld(b.x1, b.y1)];
+    const wx0 = Math.min(...corners.map(c => c.x));
+    const wx1 = Math.max(...corners.map(c => c.x));
+    const wy0 = Math.min(...corners.map(c => c.y));
+    const wy1 = Math.max(...corners.map(c => c.y));
+    const origin = toWorld(ROADSTEAD_OVERFLOW_ORIGIN.tileX, ROADSTEAD_OVERFLOW_ORIGIN.tileY);
+    const stepX = ROADSTEAD_OVERFLOW_STEP_PX.x;
+    const stepY = ROADSTEAD_OVERFLOW_STEP_PX.y;
+    const tiles = [];
+    const iStart = Math.floor((wx0 - origin.x) / stepX);
+    const jStart = Math.floor((wy0 - origin.y) / stepY);
+    for (let j = jStart; origin.y + j * stepY <= wy1; j++) {
+        for (let i = iStart; origin.x + i * stepX <= wx1; i++) {
+            const tile = toTile(origin.x + i * stepX, origin.y + j * stepY);
+            const rounded = { tileX: Math.round(tile.tileX * 1000) / 1000, tileY: Math.round(tile.tileY * 1000) / 1000 };
+            if (rounded.tileX < b.x0 || rounded.tileX > b.x1 || rounded.tileY < b.y0 || rounded.tileY > b.y1) continue;
+            if (!roadsteadMooringWaterClear(rounded)) continue;
+            tiles.push(rounded);
+        }
+    }
+    const o = ROADSTEAD_OVERFLOW_ORIGIN;
+    tiles.sort((a, c) => (Math.hypot(a.tileX - o.tileX, a.tileY - o.tileY) - Math.hypot(c.tileX - o.tileX, c.tileY - o.tileY))
+        || (a.tileY - c.tileY) || (a.tileX - c.tileX));
+    _roadsteadOverflow = { version: _waterFieldVersion, tiles: Object.freeze(tiles.map(tile => Object.freeze(tile))) };
+    return _roadsteadOverflow.tiles;
+}
+
+// Whether a cutter moored at `tile` keeps its whole frame clear of every
+// occupied mooring's frame.
+export function roadsteadMooringUnoccupied(tile, occupied = []) {
+    const box = cutterFrameBox(toWorld(tile.tileX, tile.tileY));
+    for (const other of occupied) {
+        if (!other) continue;
+        if (boxesOverlap(box, cutterFrameBox(toWorld(other.tileX, other.tileY)))) return false;
+    }
+    return true;
+}
+
+// The first free roadstead mooring given the moorings already held: the
+// designed lattice in fill order, then the designated overflow water. Every
+// candidate (designed or overflow) must be open water at a cutter's
+// clearance, buoy- and prop-clear, reachable by a verified lane leg, and
+// clear of every occupied cutter frame. Never returns an occupied mooring
+// while a free one exists; when the whole roadstead is held it returns the
+// overflow point standing furthest from any held mooring.
+export function roadsteadMooringTile(occupied = []) {
+    const clearance = harborHullClearance({ isInbound: true, prShip: true });
+    const held = occupied.filter(tile => Number.isFinite(Number(tile?.tileX)) && Number.isFinite(Number(tile?.tileY)));
+    for (const slot of roadsteadLatticeTiles()) {
+        const tile = { tileX: slot.tileX, tileY: slot.tileY };
+        if (!roadsteadMooringWaterClear(tile)) continue;
+        if (!roadsteadMooringUnoccupied(tile, held)) continue;
+        if (!harborMooringConnects(tile, clearance)) continue;
+        return tile;
+    }
+    let roomiest = null;
+    let roomiestDistance = -Infinity;
+    for (const candidate of roadsteadOverflowTiles()) {
+        const tile = { tileX: candidate.tileX, tileY: candidate.tileY };
+        if (!roadsteadMooringUnoccupied(tile, held)) continue;
+        if (!harborMooringConnects(tile, clearance)) continue;
+        return tile;
+    }
+    for (const candidate of roadsteadOverflowTiles()) {
+        let distance = Infinity;
+        for (const other of held) distance = Math.min(distance, Math.hypot(candidate.tileX - other.tileX, candidate.tileY - other.tileY));
+        if (distance > roomiestDistance) {
+            roomiest = candidate;
+            roomiestDistance = distance;
+        }
+    }
+    const fallback = roomiest || roadsteadLatticeTiles()[0];
+    return { tileX: fallback.tileX, tileY: fallback.tileY };
+}
+
+// ─── Return reach (Phase 3.1) ────────────────────────────────────────────────
+//
+// How far (ground tiles along its departure route) a hull behind a rejected
+// or cancelled push stands out before it turns home. Never a fraction of
+// the distance to the map edge (a roadstead that close to the edge made a
+// rejection a 0.29 t hop): a rejected push stands out at least
+// HARBOR_BOOMERANG_MIN_REACH_TILES, a cancelled one at least
+// HARBOR_CANCEL_MIN_REACH_TILES (each up to its cap where the route runs
+// long), clamped to the verified outbound route when that is shorter. Both
+// the outbound prefix and the return path from the apex are verified at the
+// hull's clearance (capped at the lane clearance the route composer keeps:
+// a hull leaving a pier channel sails narrower water than it moors in),
+// stepping the apex back until both hold. The reducer persists the result
+// on the hull (`boomerangReachTiles` / `cancelReachTiles`) and the renderer
+// samples the same apex.
+export const HARBOR_BOOMERANG_MIN_REACH_TILES = 3.5;
+export const HARBOR_BOOMERANG_MAX_REACH_TILES = 6;
+export const HARBOR_CANCEL_MIN_REACH_TILES = 2.0;
+export const HARBOR_CANCEL_MAX_REACH_TILES = 2.6;
+const RETURN_REACH_SAMPLE_TILES = 0.1;
+const RETURN_REACH_BACKOFF_TILES = 0.25;
+// The first and last stretch of a leg (tiles) its mooring may sit tighter
+// than a lane: not held to the lane clearance.
+const RETURN_REACH_BERTH_TILES = 0.6;
+
+function routeClearAlong(field, route, from, to, required, skipStart = 0, skipEnd = 0) {
+    const total = routeLengthTiles(route);
+    const end = Math.min(to, total);
+    for (let d = Math.max(0, from); d <= end + 1e-9; d += RETURN_REACH_SAMPLE_TILES) {
+        if (d < skipStart || d > total - skipEnd) continue;
+        const point = sampleRouteTile(route, d);
+        if (!point) continue;
+        if (field.clearance(point.tileX, point.tileY) < required - 1e-6) return d;
+    }
+    return Infinity;
+}
+
+function sampleRouteTile(tiles = [], distance = 0) {
+    if (!tiles.length) return null;
+    let left = Math.max(0, Number(distance) || 0);
+    for (let i = 1; i < tiles.length; i++) {
+        const a = tiles[i - 1];
+        const b = tiles[i];
+        const span = Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY);
+        if (left <= span && span > 0) {
+            const t = left / span;
+            return { tileX: a.tileX + (b.tileX - a.tileX) * t, tileY: a.tileY + (b.tileY - a.tileY) * t };
+        }
+        left -= span;
+    }
+    const last = tiles[tiles.length - 1];
+    return { tileX: last.tileX, tileY: last.tileY };
+}
+
+// `route`: the hull's departure route tiles (from its slip). Options:
+// `rejecting` (true: a boomerang; false: a cancelled stand-off), `ship` (its
+// hull clearance), `homeTile` (where the return leg ends; the route's start
+// by default). Returns { reachTiles, minTiles, outboundTiles, verified }.
+export function harborReturnReach(route = [], { rejecting = true, ship = {}, homeTile = null } = {}) {
+    const field = harborWaterField();
+    const minTiles = rejecting ? HARBOR_BOOMERANG_MIN_REACH_TILES : HARBOR_CANCEL_MIN_REACH_TILES;
+    const maxTiles = rejecting ? HARBOR_BOOMERANG_MAX_REACH_TILES : HARBOR_CANCEL_MAX_REACH_TILES;
+    const length = routeLengthTiles(route);
+    if (!(length > 0)) return { reachTiles: 0, minTiles, outboundTiles: 0, verified: false };
+    const required = Math.min(harborHullClearance(ship), HARBOR_LANE_CLEARANCE);
+    // The outbound prefix the hull can sail at that clearance.
+    const blockedAt = routeClearAlong(field, route, 0, Math.min(length, maxTiles), required, RETURN_REACH_BERTH_TILES);
+    const outboundTiles = Math.min(length, Number.isFinite(blockedAt) ? Math.max(0, blockedAt - RETURN_REACH_SAMPLE_TILES) : length);
+    const fraction = routeSeaLength(route) * (rejecting ? 0.5 : 0.3);
+    const desired = Math.max(minTiles, Math.min(fraction, maxTiles));
+    let reach = Math.min(desired, outboundTiles);
+    const home = finiteTileOf(homeTile) || route[0];
+    // The return leg from the apex home must hold the same clearance.
+    let verified = false;
+    for (; reach > 0; reach -= RETURN_REACH_BACKOFF_TILES) {
+        const apex = sampleRouteTile(route, reach);
+        const back = composeWaterPath(apex, home);
+        const blocked = routeClearAlong(field, back, 0, routeLengthTiles(back), required, RETURN_REACH_BERTH_TILES, RETURN_REACH_BERTH_TILES);
+        if (!Number.isFinite(blocked)) {
+            verified = true;
+            break;
+        }
+    }
+    reach = Math.max(0, reach);
+    return { reachTiles: Math.round(reach * 1000) / 1000, minTiles, outboundTiles, verified };
+}
+
+export function harborReturnReachTiles(route = [], options = {}) {
+    return harborReturnReach(route, options).reachTiles;
 }

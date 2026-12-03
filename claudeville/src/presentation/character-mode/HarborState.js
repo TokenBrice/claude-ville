@@ -17,7 +17,6 @@ import {
     COMMIT_LAGOON_ROUTE_BANDS,
     HARBOR_ANCHORAGE_VERSION,
     HARBOR_SLOT_FILL_ORDER,
-    HARBOR_SQUAD_ANCHORAGES,
     LOCAL_WATER_ROUTE_BANDS,
     QUAY_GROUPS,
     SEA_LANES,
@@ -33,17 +32,17 @@ import {
     harborSailRunMs,
     harborSailTimeAtDistance,
     harborWaterField,
-    HARBOR_MOORING_CLEARANCE,
     HARBOR_SAIL_ACCEL_MS,
     HARBOR_SAIL_MAX_MS,
-    HARBOR_ROADSTEAD_PROP_CLEARANCE,
-    HARBOR_ROADSTEAD_PROP_OBSTACLES,
-    HARBOR_BUOY_OBSTACLES,
     HARBOR_CORRIDOR_FAMILIES,
     composeWaterPath,
     harborCorridorFamily,
     harborHullClearance,
-    harborMooringConnects,
+    roadsteadMooringTile,
+    harborReturnReachTiles,
+    HARBOR_BOOMERANG_MAX_REACH_TILES,
+    HARBOR_CANCEL_MAX_REACH_TILES,
+    harborShipTier,
     planPackThresholds,
     harborHullLengthTiles,
     harborSailDurationMs,
@@ -89,6 +88,9 @@ export const MAX_HARBOR_COMMIT_REPLAY_FLOORS = 1024;
 export const MAX_HARBOR_OVERFLOW_DOCK_COUNTS = 512;
 export const MAX_HARBOR_EVENT_IDS_PER_SHIP = 64;
 export const MAX_HARBOR_LANDED_PUSH_REPOS = 512;
+// Phase 3.1 — the landed-SHA publication history (`publishedCommitShas`,
+// `publishedCommitIds`): bounded, oldest first out.
+export const MAX_HARBOR_PUBLISHED_COMMITS = 512;
 export const HARBOR_OVERFLOW_OTHER_KEY = '\x00other-repositories';
 export const COMMIT_EQUIVALENCE_WINDOW_MS = 10 * 60 * 1000;
 // Phase 1.4 — a force push (`--force`, `--force-with-lease`,
@@ -122,9 +124,12 @@ export const OFFSHORE_SPEED_SCALE = 1.25;
 export const BOOMERANG_OUT_MS = 16000;
 export const BOOMERANG_IN_MS = 12000;
 // How far (ground tiles) a rejected push stands out before it turns home,
-// and a cancelled one (each also capped at a share of its sea run).
-export const BOOMERANG_REACH_TILES = 6;
-export const CANCEL_REACH_TILES = 2.6;
+// and a cancelled one, at most. Phase 3.1 — each also stands out at least
+// HARBOR_BOOMERANG_MIN_REACH_TILES / HARBOR_CANCEL_MIN_REACH_TILES along a
+// clearance-verified route (HarborLayout.harborReturnReach), persisted on
+// the hull as `boomerangReachTiles` / `cancelReachTiles`.
+export const BOOMERANG_REACH_TILES = HARBOR_BOOMERANG_MAX_REACH_TILES;
+export const CANCEL_REACH_TILES = HARBOR_CANCEL_MAX_REACH_TILES;
 
 // 5.11 — cancelled pushes return to berth half-speed with no collision flare.
 export const CANCEL_RETURN_MS = 12000;
@@ -407,6 +412,8 @@ export function cloneState(previous = {}) {
         if (!identity || count <= 0) continue;
         overflowDockCounts.set(identity, { ...overflow, count });
     }
+    const publishedCommitShas = clonePublishedHistory(previous.publishedCommitShas, normalizeSha);
+    const publishedCommitIds = clonePublishedHistory(previous.publishedCommitIds, id => String(id || ''));
     const sourceRepoAnchorages = previous.repoAnchorages instanceof Map
         ? previous.repoAnchorages.entries()
         : Object.entries(previous.repoAnchorages || {});
@@ -424,6 +431,8 @@ export function cloneState(previous = {}) {
         containmentRepos,
         eventTombstones,
         commitReplayFloors,
+        publishedCommitShas,
+        publishedCommitIds,
         overflowDockCounts,
         ships,
         batches,
@@ -437,6 +446,70 @@ export function cloneState(previous = {}) {
     };
     if ((Number(previous.anchorageVersion) || 1) < HARBOR_ANCHORAGE_VERSION) migrateRepoAnchorages(state);
     return state;
+}
+
+// Phase 3.1 — a published-history map (key → { project, branch,
+// pushEventId, publishedAt }) from a Map, an entries object or an array of
+// keys, its keys normalized, its newest MAX_HARBOR_PUBLISHED_COMMITS kept.
+function clonePublishedHistory(source, normalizeKey) {
+    const entries = source instanceof Map
+        ? [...source.entries()]
+        : Array.isArray(source)
+            ? source.map(item => (Array.isArray(item) ? item : [item, null]))
+            : Object.entries(source || {});
+    const out = new Map();
+    for (const [rawKey, record] of entries) {
+        const key = normalizeKey(rawKey);
+        if (!key) continue;
+        out.delete(key);
+        out.set(key, record && typeof record === 'object' ? { ...record } : { publishedAt: Number(record) || 0 });
+    }
+    while (out.size > MAX_HARBOR_PUBLISHED_COMMITS) out.delete(out.keys().next().value);
+    return out;
+}
+
+function rememberPublished(map, key, record) {
+    if (!key) return;
+    if (map.has(key)) return;
+    map.set(key, record);
+    while (map.size > MAX_HARBOR_PUBLISHED_COMMITS) map.delete(map.keys().next().value);
+}
+
+// Phase 3.1 — the landed-SHA publication history: every commit SHA and
+// commit event id a successful push carried (its verified `landedShas`
+// and the hulls it sailed), kept apart from the scuttle/eviction
+// tombstones and the lane floors, so a commit reads as pushed after its
+// hull retired, under reduced motion, or after capacity eviction.
+export function recordPublishedCommits(state, event, ships = [], target = pushTarget(event), now = Date.now()) {
+    if (!state.publishedCommitShas) state.publishedCommitShas = new Map();
+    if (!state.publishedCommitIds) state.publishedCommitIds = new Map();
+    const record = {
+        project: String(event?.project || ''),
+        pushEventId: String(event?.id || ''),
+        publishedAt: pushCompletedAt(event) || now,
+    };
+    for (const sha of target?.landed || []) rememberPublished(state.publishedCommitShas, normalizeSha(sha), { ...record });
+    for (const ship of ships) {
+        if (!ship || ship.isInbound) continue;
+        const shipRecord = { ...record, branch: ship.branch || '' };
+        for (const sha of shipShas(ship)) rememberPublished(state.publishedCommitShas, normalizeSha(sha), { ...shipRecord });
+        for (const id of new Set([ship.id, ...(ship.eventIds || [])].filter(Boolean))) {
+            rememberPublished(state.publishedCommitIds, String(id), { ...shipRecord });
+        }
+    }
+}
+
+// Whether a commit event (its id or its sha, short or full) is in the
+// landed-SHA publication history. Guarded for states without one.
+export function harborCommitPublished(state, event = {}) {
+    const ids = state?.publishedCommitIds;
+    if (ids?.has?.(String(event?.id || ''))) return true;
+    const shas = state?.publishedCommitShas;
+    const sha = normalizeSha(event?.sha);
+    if (!sha || !shas?.size) return false;
+    if (shas.has(sha)) return true;
+    for (const published of shas.keys()) if (shasMatch(published, sha)) return true;
+    return false;
 }
 
 // D2 — a state laid out under an older claim order (before the pier berths)
@@ -1544,6 +1617,13 @@ export function snapshotHarborTrafficState(state) {
                     zoneSquadIndex: meta.zoneSquadIndex ?? ship.zoneSquadIndex ?? null,
                     departSquadIndex: ship.departSquadIndex ?? null,
                     departSquadCount: ship.departSquadCount ?? null,
+                    departLaneIndex: ship.departLaneIndex ?? null,
+                    departLaneCount: ship.departLaneCount ?? null,
+                    departTierKey: ship.departTierKey || null,
+                    departCargoCount: ship.departCargoCount ?? null,
+                    lateJoin: ship.lateJoin === true,
+                    boomerangReachTiles: ship.boomerangReachTiles ?? null,
+                    cancelReachTiles: ship.cancelReachTiles ?? null,
                     departRouteIndex: ship.departRouteIndex ?? null,
                     route: compactRouteMetadata(ship.route),
                     convoy: ship.convoy ? { ...ship.convoy } : null,
@@ -1586,6 +1666,7 @@ export function snapshotHarborTrafficState(state) {
                 shipCount: batch.shipCount || 0,
                 eventTime: batch.eventTime || 0,
                 startedAt: batch.startedAt || 0,
+                lateJoinCount: batch.lateJoinCount || 0,
                 shipIds: [...(batch.shipIds || [])].sort(),
             }))
             .sort((a, b) => (a.eventTime - b.eventTime) || a.id.localeCompare(b.id)),
@@ -1615,6 +1696,8 @@ export function snapshotHarborTrafficState(state) {
                 settledAt: push.settledAt || null,
             }))
             .sort((a, b) => (a.eventTime - b.eventTime) || a.id.localeCompare(b.id)),
+        publishedCommitShas: [...cloned.publishedCommitShas.keys()],
+        publishedCommitIds: [...cloned.publishedCommitIds.keys()],
     };
 }
 
@@ -1921,6 +2004,20 @@ export function sampleTileRoute(tiles = [], distance = 0) {
     return { tileX: last.tileX, tileY: last.tileY };
 }
 
+// Phase 3.1 — how far a hull behind a rejected (`rejecting`) or cancelled
+// push stands out along its departure route before it turns home: the
+// reach the reducer persisted on it (`boomerangReachTiles` /
+// `cancelReachTiles`), else the clearance-verified reach of its route
+// (HarborLayout.harborReturnReach). The renderer samples the same apex.
+export function shipReturnReachTiles(ship = {}, { rejecting = ship.status !== 'cancelling', startTile = null, route = null, homeTile = null } = {}) {
+    const raw = rejecting ? ship.boomerangReachTiles : ship.cancelReachTiles;
+    const persisted = raw == null || raw === '' ? NaN : Number(raw);
+    if (Number.isFinite(persisted) && persisted >= 0) return persisted;
+    const start = finiteTile(startTile) || shipSlipTile(ship);
+    const tiles = Array.isArray(route) && route.length ? route : composeWaterRouteTiles(start, ship);
+    return harborReturnReachTiles(tiles, { rejecting, ship, homeTile: finiteTile(homeTile) || start });
+}
+
 // Where a hull sailing out and home from a rejected or cancelled push lies
 // at `now`, sampled the way the renderer draws it (out to its apex on its
 // departure route, then home along the lane graph). Deterministic: the
@@ -1934,8 +2031,7 @@ export function returnVoyageTile(ship = {}, now = Date.now(), { startTile = null
     const elapsed = Math.max(0, now - startedAt);
     const outMs = rejecting ? BOOMERANG_OUT_MS : CANCEL_RETURN_MS / 2;
     const inMs = rejecting ? BOOMERANG_IN_MS : CANCEL_RETURN_MS / 2;
-    const reach = rejecting ? BOOMERANG_REACH_TILES : CANCEL_REACH_TILES;
-    const apex = Math.min(routeSeaLength(route) * (rejecting ? 0.5 : 0.3), reach);
+    const apex = shipReturnReachTiles(ship, { rejecting, startTile: start, route, homeTile });
     if (elapsed < outMs) return sampleTileRoute(route, apex * easedSailProgress(elapsed / outMs));
     const back = composeWaterPath(sampleTileRoute(route, apex), finiteTile(homeTile) || start);
     return sampleTileRoute(back, routeLengthTiles(back) * easedSailProgress((elapsed - outMs) / inMs));
@@ -2280,10 +2376,11 @@ function beginInboundExit(state, id, ship, now, expiredAt, motionScale, layout) 
 // hulls never moor on one tile. VB-13 — a new hull takes the first free
 // mooring: one a merged or expired hull left is reused, never the tile of
 // one still moored. HN-1 — at saturation the lattice never wraps onto an
-// occupied tile: further rows extend it outward as an overflow anchorage,
-// and those additional moorings must sit on open water (the designed rows
-// already do), clear of the solid offshore props the outward rows reach (the
-// beacon rock), so every hull keeps its own buoy however many arrive.
+// occupied mooring: past its designed rows the roadstead hands out its
+// designated overflow water (open sea, clear of the solid offshore props
+// and the buoys), so every hull keeps its own buoy however many arrive.
+// Phase 3.2 — every candidate, designed or overflow, is checked against the
+// real 42 x 49 px cutter frame of each mooring already held.
 // Phase 1 fix — an exiting cutter keeps its roadstead berth claimed until it
 // has sailed this far (ground tiles) from where it weighed anchor: through
 // its weigh-anchor hold and its first strokes it still lies on the buoy.
@@ -2303,52 +2400,20 @@ export function inboundExitHoldsBerth(ship = {}, now = Date.now()) {
 }
 
 function firstFreeRoadsteadTile(state, now = Date.now()) {
-    const anchorages = HARBOR_SQUAD_ANCHORAGES.filter(anchorage => anchorage.zone === 'outer-roadstead');
-    const tileAt = (slot) => {
-        const anchorage = anchorages[slot % anchorages.length] || HARBOR_SQUAD_ANCHORAGES[0];
-        const row = Math.floor(slot / Math.max(1, anchorages.length));
-        return { tileX: anchorage.tileX + anchorage.rowDx * row, tileY: anchorage.tileY + anchorage.rowDy * row };
-    };
-    const taken = new Set();
+    const occupied = [];
     for (const ship of state.ships.values()) {
         // Phase 1.6 — a cutter that has weighed anchor (`exiting`) frees its
         // mooring once it has sailed clear of the berth (Phase 1 fix: never
         // during its weigh-anchor hold, while it still lies on the buoy).
         if (ship.status === 'exiting' && !inboundExitHoldsBerth(ship, now)) continue;
         const atRoadstead = ship.arrivingKind === 'fetch' || (ship.prShip && ship.arrivingKind === 'pr');
-        const tile = atRoadstead ? ship.inboundRoadsteadTile : null;
-        if (tile) taken.add(`${tile.tileX},${tile.tileY}`);
+        const tile = atRoadstead ? finiteTile(ship.inboundRoadsteadTile) : null;
+        if (tile) occupied.push(tile);
     }
-    // A mooring tile keeps a hull's footprint off a solid offshore prop rect
-    // (HN-2 obstacle pattern); unreachable props simply never match.
-    const hitsOffshoreProp = (tile) => HARBOR_ROADSTEAD_PROP_OBSTACLES.some((prop) => {
-        const dx = Math.max(prop.x0 - tile.tileX, 0, tile.tileX - prop.x1);
-        const dy = Math.max(prop.y0 - tile.tileY, 0, tile.tileY - prop.y1);
-        return Math.hypot(dx, dy) < HARBOR_ROADSTEAD_PROP_CLEARANCE;
-    }) || HARBOR_BUOY_OBSTACLES.some(buoy => (
-        // A buoy's own 0.55 t circle plus a moored hull's clearance.
-        Math.hypot(tile.tileX - buoy.tileX, tile.tileY - buoy.tileY) < buoy.radius + HARBOR_MOORING_CLEARANCE
-    ));
-    const designed = Math.max(1, anchorages.length) * PR_ROADSTEAD_ROWS;
-    const field = harborWaterField();
-    const roadsteadClearance = harborHullClearance({ isInbound: true, prShip: true });
-    // The roadstead can hold at most `taken.size` hulls, so a free tile is
-    // always reached before the rows run off the map: the loop ends (a prop
-    // rect only skips slots, and the rows extend outward past it).
-    for (let slot = 0; ; slot++) {
-        const tile = tileAt(slot);
-        if (taken.has(`${tile.tileX},${tile.tileY}`)) continue;
-        if (hitsOffshoreProp(tile)) continue;
-        if (slot >= designed) {
-            if (field.clearance(tile.tileX, tile.tileY) < HARBOR_MOORING_CLEARANCE) continue;
-            // Phase 1 fix — an overflow berth must join the lane graph by a
-            // verified leg, its arrivals and exits clear of land (the
-            // outward rows reach past the south shore, where the nearest
-            // lane node lies across land).
-            if (!harborMooringConnects(tile, roadsteadClearance)) continue;
-        }
-        return tile;
-    }
+    // Phase 3.2 — occupancy-aware: the designed lattice, then the
+    // designated overflow water, each candidate checked against the real
+    // cutter frame of every mooring held (HarborLayout.roadsteadMooringTile).
+    return roadsteadMooringTile(occupied);
 }
 
 export function pullRequestRoadsteadTile(state, now = Date.now()) {
@@ -2948,6 +3013,10 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 continue;
             }
 
+            // Phase 3.1 — the landed-SHA publication history, written whenever
+            // a push lands (reduced motion and historical replays included).
+            if (status === 'success' && target.cargo) recordPublishedCommits(state, event, selectedShips, target, now);
+
             if (!existingBatch && selectedShips.length === 0) {
                 // A non-success push with nothing to sail settles at once.
                 state.pushEvents.set(event.id, pushRecord({ settledAt: status === 'success' ? null : now }));
@@ -3024,17 +3093,79 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             };
 
             const departSquadCount = Math.max(1, selectedShips.length);
+            // Phase 3.1 — a pack this push already launched is frozen: its
+            // membership, tier, start, plan and bound corridor never change
+            // when late cargo joins the same batch, and it never regroups.
+            // A genuine status correction (statusChanged) re-plans as before.
+            const launchedOnThisPush = (ship) => status === 'success' && !statusChanged
+                && ship.status === 'departing' && ship.departEventId === event.id
+                && Number.isFinite(Number(ship.departStartedAt)) && Number(ship.departMsOverride) > 0;
+            const frozenShips = selectedShips.filter(launchedOnThisPush);
+            const frozenIds = new Set(frozenShips.map(ship => ship.id));
+            // Late joiners: hulls this already-launched success push picks up
+            // on a later reduce. They sail in the next free cast-off slots
+            // and never fire a second cast-off moment (`lateJoin`).
+            const extendingLaunched = Boolean(existingBatch) && status === 'success' && previousStatus === 'success' && !statusChanged
+                && (frozenShips.length > 0 || Number.isFinite(Number(existingBatch.lastArrivalAt)));
+            // Lane-local squad order (per branch), for any reader that sizes
+            // a departing hull by its place in its own lane.
+            const laneOrder = new Map();
+            const laneCounts = new Map();
+            for (const ship of selectedShips) {
+                const lane = normalizeRepoBranch(ship.branch || '');
+                laneOrder.set(ship.id, laneCounts.get(lane) || 0);
+                laneCounts.set(lane, (laneCounts.get(lane) || 0) + 1);
+            }
             // Titan packs sail as one hull: members of a docked pack that leave
             // together stay hidden behind the first selected member of that pack.
             const departPacks = new Map();
             for (const ship of selectedShips) {
+                if (frozenIds.has(ship.id)) continue;
                 const key = dockLayout.byShipId.get(ship.id)?.visualLeadId || ship.id;
-                const pack = departPacks.get(key) || { leadId: ship.id, size: 0, visibleIndex: departPacks.size };
+                const pack = departPacks.get(key) || { key, leadId: ship.id, size: 0, visibleIndex: departPacks.size };
                 pack.size += 1;
                 departPacks.set(key, pack);
             }
+            // Phase 3.1 — pre-cast-off hull-class continuity: each departing
+            // pack sails as the tier its visible representative wore at the
+            // dock (never re-sized by its place in the whole push), carrying
+            // its exact departing count. A partial pack (only some of a
+            // docked stack's SHAs landed) sails as the tier of the count it
+            // carries; the members left behind re-form at the dock.
+            for (const pack of departPacks.values()) {
+                const lead = state.ships.get(pack.leadId);
+                const dockMeta = dockLayout.byShipId.get(pack.key);
+                const dockPack = dockLayout.visualPackByShipId.get(pack.key);
+                const dockPackSize = Math.max(1, Number(dockPack?.visualPackSize) || 1);
+                const representative = state.ships.get(pack.key);
+                if (!dockMeta || !representative) {
+                    pack.tierKey = lead?.departTierKey || harborShipTier(lead || {}).key;
+                } else if (pack.size === dockPackSize) {
+                    pack.tierKey = harborShipTier({
+                        ...representative,
+                        status: 'docked',
+                        departTierKey: null,
+                        repoDockIndex: dockMeta.repoDockIndex,
+                        repoDockCount: dockMeta.repoDockCount,
+                        repoTotalDockCount: dockMeta.repoTotalDockCount,
+                        repoDockVisibleCount: dockPack?.visibleCount ?? dockMeta.repoDockVisibleCount,
+                        squadShipCount: dockPack?.visibleCount ?? dockMeta.squadShipCount,
+                        visualPackSize: dockPackSize,
+                    }).key;
+                } else {
+                    pack.partial = true;
+                    pack.tierKey = harborShipTier({
+                        status: 'docked',
+                        repoDockIndex: 0,
+                        repoDockCount: pack.size,
+                        visualPackSize: pack.size > 1 ? pack.size : 1,
+                    }).key;
+                }
+            }
             const departing = [];
             selectedShips.forEach((ship, departSquadIndex) => {
+                // Phase 3.1 — a launched pack of this push sails on untouched.
+                if (frozenIds.has(ship.id)) return;
                 // A ship a later publication already sent to sea never turns
                 // back for this failed push (#3).
                 if (status !== 'success' && ship.status === 'departing' && ship.pushEventId && ship.pushEventId !== event.id) return;
@@ -3067,6 +3198,20 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 if (placeFromDock) {
                     ship.visualPackLeadId = departPack.leadId;
                     ship.visualPackSize = departPack.leadId === ship.id ? departPack.size : 1;
+                    // Phase 3.1 — the frozen pre-cast-off tier and the exact
+                    // departing count its badge carries (speed, spacing,
+                    // clearance and art all read the tier).
+                    ship.departTierKey = departPack.tierKey || null;
+                    ship.departCargoCount = departPack.leadId === ship.id ? departPack.size : 1;
+                    ship.departPartialPack = departPack.partial === true;
+                    ship.departLaneIndex = laneOrder.get(ship.id) ?? 0;
+                    ship.departLaneCount = laneCounts.get(normalizeRepoBranch(ship.branch || '')) || 1;
+                }
+                if (extendingLaunched) {
+                    ship.lateJoin = true;
+                    ship.departBatchStartedAt = batch.startedAt;
+                } else if (placeFromDock) {
+                    ship.lateJoin = false;
                 }
                 const berth = BERTHS[ship.berthIndex % BERTHS.length] || BERTHS[0];
                 const departWaterZone = dockMeta?.waitingZone || ship.waitingZone || 'harbor';
@@ -3141,24 +3286,35 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 }
                 // Rejected push boomerangs: out then back, redocks with caution flag.
                 if (status === 'rejected') {
-                    if (statusChanged || !ship.boomerangStartedAt) {
+                    const restart = statusChanged || !ship.boomerangStartedAt;
+                    if (restart) {
                         ship.boomerangStartedAt = skipDepartureAnimation
                             ? now - BOOMERANG_OUT_MS - BOOMERANG_IN_MS - 1
                             : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
                     }
                     ship.status = skipDepartureAnimation ? 'docked' : 'rejecting';
+                    // Phase 3.1 — the clearance-verified reach, bound once.
+                    if (skipDepartureAnimation) ship.boomerangReachTiles = null;
+                    else if (restart || ship.boomerangReachTiles == null) {
+                        ship.boomerangReachTiles = shipReturnReachTiles({ ...ship, boomerangReachTiles: null }, { rejecting: true });
+                    }
                     ship.departEventId = event.id;
                     ship.departEventTime = event.timestamp || now;
                     return;
                 }
                 // 5.11 — cancelled push: half-speed return to berth, no collision flare.
                 if (status === 'cancelled') {
-                    if (statusChanged || !ship.cancelReturnStartedAt) {
+                    const restart = statusChanged || !ship.cancelReturnStartedAt;
+                    if (restart) {
                         ship.cancelReturnStartedAt = skipDepartureAnimation
                             ? now - CANCEL_RETURN_MS - 1
                             : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
                     }
                     ship.status = skipDepartureAnimation ? 'docked' : 'cancelling';
+                    if (skipDepartureAnimation) ship.cancelReachTiles = null;
+                    else if (restart || ship.cancelReachTiles == null) {
+                        ship.cancelReachTiles = shipReturnReachTiles({ ...ship, cancelReachTiles: null }, { rejecting: false });
+                    }
                     ship.departEventId = event.id;
                     ship.departEventTime = event.timestamp || now;
                     return;
@@ -3205,11 +3361,30 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 });
             }
             const plans = [...packPlans.values()];
-            const convoySpeed = Math.min(1, ...plans.map(plan => plan.speed));
+            // Phase 3.1 — late joiners never sail faster than the packs
+            // already launched (no overtaking), and keep their cast-off
+            // spacing from them.
+            const frozenLeads = frozenShips.filter(ship => !ship.visualPackLeadId || ship.visualPackLeadId === ship.id);
+            const frozenSpeed = Number(existingBatch?.convoySpeed) > 0
+                ? Number(existingBatch.convoySpeed)
+                : (frozenLeads.length ? Math.min(...frozenLeads.map(ship => harborCruiseSpeed(ship))) : null);
+            const convoySpeed = Math.min(1, ...plans.map(plan => plan.speed), ...(extendingLaunched && frozenSpeed ? [frozenSpeed] : []));
             const forced = isForcePush(forceFlag);
             // Spaced at the speed the convoy actually sails its inner run.
             const sailSpeed = convoySpeed * (forced ? FORCE_SPEED_SCALE : 1);
-            const spacingMs = (1.5 * Math.max(0, ...plans.map(plan => plan.hull)) / sailSpeed) * 1000;
+            const spacingMs = (1.5 * Math.max(0, ...plans.map(plan => plan.hull), ...frozenLeads.map(ship => harborHullLengthTiles(ship))) / sailSpeed) * 1000;
+            // The first cast-off slot a late joiner may take: never in the
+            // past (no hull teleports along its route) and one spacing past
+            // the last pack already launched or scheduled.
+            let slotBase = startedAt;
+            if (extendingLaunched) {
+                const lastLaunched = Math.max(
+                    Number(existingBatch?.lastCastOffAt) || 0,
+                    ...frozenShips.map(ship => Number(ship.departStartedAt) || 0),
+                );
+                const nextFreeSlot = lastLaunched > 0 ? lastLaunched + spacingMs : startedAt;
+                slotBase = Math.max(now, nextFreeSlot);
+            }
             plans
                 .sort((a, b) => a.length - b.length)
                 .forEach((plan, rank) => {
@@ -3236,7 +3411,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.departStartedAt = skipDepartureAnimation
                     // Settled at once: its whole clock lies in the past.
                     ? now - CAST_OFF_MS - ship.departMsOverride - DEPARTURE_WAKE_TAIL_MS - 1
-                    : ship.departStartedAt || Math.round(startedAt + plan.offset);
+                    : ship.departStartedAt || Math.round(slotBase + plan.offset);
                 // Cast-off phase: hold at berth briefly before the proper departure.
                 if (!skipDepartureAnimation && (statusChanged || !ship.castOffStartedAt)) {
                     ship.castOffStartedAt = ship.departStartedAt;
@@ -3251,12 +3426,29 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             // VB-12 — the finale and the batch's expiry run from its last
             // hull's last visible texel (the latest absolute end across every
             // staggered pack), not a fixed 48 s departure.
+            // Phase 3.1 — a late joiner only ever extends the batch's end.
             if (!skipDepartureAnimation && departing.length) {
                 const last = departing.reduce((latest, { ship }) => (
                     !latest || ship.visualEndAt > latest.visualEndAt ? ship : latest
                 ), null);
-                batch.lastArrivalAt = last.visualEndAt;
-                batch.lastSailMs = last.departMsOverride;
+                const previousEnd = extendingLaunched ? Number(existingBatch?.lastArrivalAt) : NaN;
+                if (!Number.isFinite(previousEnd) || last.visualEndAt >= previousEnd) {
+                    batch.lastArrivalAt = last.visualEndAt;
+                    batch.lastSailMs = last.departMsOverride;
+                }
+            }
+            if (departing.length) {
+                batch.convoySpeed = extendingLaunched && Number(existingBatch?.convoySpeed) > 0
+                    ? Number(existingBatch.convoySpeed)
+                    : convoySpeed;
+                const lastCastOff = Math.max(0, ...departing.map(({ ship }) => Number(ship.departStartedAt) || 0));
+                batch.lastCastOffAt = Math.max(Number(existingBatch?.lastCastOffAt) || 0, lastCastOff);
+            }
+            if (extendingLaunched && departing.length) {
+                // The batch keeps its first cast-off (`startedAt`); late
+                // joiners are counted, never celebrated again.
+                batch.lateJoinCount = (Number(existingBatch?.lateJoinCount) || 0) + departing.length;
+                batch.lateJoinedAt = now;
             }
         }
     }
@@ -3287,9 +3479,12 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.pushStatus = 'rejected';
                 ship.rejectedAt = now;
                 ship.boomerangStartedAt = null;
+                ship.boomerangReachTiles = null;
                 ship.departStartedAt = null;
                 ship.visualPackLeadId = null;
                 ship.visualPackSize = null;
+                ship.departTierKey = null;
+                ship.departCargoCount = null;
                 ship.departEventId = null;
                 scuttleHeld(ship);
             }
@@ -3303,9 +3498,12 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.pushStatus = 'cancelled';
                 ship.cancelledAt = now;
                 ship.cancelReturnStartedAt = null;
+                ship.cancelReachTiles = null;
                 ship.departStartedAt = null;
                 ship.visualPackLeadId = null;
                 ship.visualPackSize = null;
+                ship.departTierKey = null;
+                ship.departCargoCount = null;
                 ship.departEventId = null;
                 scuttleHeld(ship);
             }
