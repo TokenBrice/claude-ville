@@ -42,7 +42,7 @@ import {
 import { createAtmosphereSnapshot, createLiveAtmosphereSnapshot } from '../../character-mode/AtmosphereState.js';
 import { cueLifecycleDecision, longTurnDetails } from './CueGovernor.js';
 import { expectCueScore } from './CueScore.js';
-import { cuePlacementKind, laneForCueKind } from './cues/CueKit.js';
+import { URGENT_SOUNDING, cuePlacementKind, laneForCueKind } from './cues/CueKit.js';
 import { buildingOf, explicitSpot, resolveCueSpot } from './SpatialField.js';
 import { ActionableCueRouter, attentionStatus, familyCuePayload } from './ActionableRouting.js';
 import { LinkHealth, digestNotes, isAudibleAgent, waitState } from './AudibleWorld.js';
@@ -53,9 +53,7 @@ const DIRECTOR_ID = 'signals';
 const PAUSE_CLOSE_SEC = 0.08;
 const RESUME_OPEN_SEC = 0.25;
 const ATMO_FRESH_MS = 3000;
-// Unified urgent-only sounding cues (v0.69 3.B): only these five kinds
-// synthesize sound in Signals and Town band; every other kind captions only.
-export const URGENT_SOUNDING = Object.freeze(new Set(['summons', 'distress', 'limit', 'reminder', 'linkLost']));
+export { URGENT_SOUNDING };
 // The bed-aware trim's window (CueLevel) for a cue with no music under it.
 const NO_MUSIC_BED = 'village';
 

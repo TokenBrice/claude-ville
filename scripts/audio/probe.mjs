@@ -6,22 +6,12 @@
 //   node scripts/audio/probe.mjs [--only a,b] [--jobs N] [--seed N] [--out dir]
 //                                [--no-worklets] [--update] [--soak [--soak-seconds N]]
 //
-// Default: the gate at PLAN_STAGE (lib/checks.mjs; criteria owned by a later
-// wave print DEFER and never fail) on the virtual clock (HAR-1: the shipped
-// controller rendered on an OfflineAudioContext, identical per seed to within
-// the renderer's jitter)
-// plus the Wave-0 checks on the live app. The presets are Signals (the
-// attention voices over silence) and the Town band. Checks (PASS/FAIL/INFO
-// lines; any FAIL exits 1; WARN flags a finding that is not a verdict):
+// Renders the shipped controller on a virtual audio clock and runs the
+// live-app checks. Every FAIL sets exit code 1.
 //   scenes       S2's Town band row (Loudness.js) at the standard step, the
 //                band stem's ST max; HAR-5 stems and the level map
-//   margins      cue lanes (needs-you, error, limit, routine, scenery, the
-//                three outcome tiers) over the Town band, the busy Isle band
-//                (urgent lanes) and the Signals bed (the no-music
-//                bed: urgent lanes, ceiling exempt over its silence): median
-//                of 3 placements in the full S2 window, the band rule and
-//                urgent limiter GR ≤ 3 dB; the Minor outcome ≥ 3 LU under
-//                routine
+//   margins      three urgent lanes over the Town band, busy Isle Band and
+//                Signals: median of three placements, spectral rise and GR
 //   limiter      a +12 dBFS burst → the worklet's LIMITER_CEILING_DBFS (+0.1)
 //                and ≤ −1 dBTP, the native fallback ≤ −0.9 dBFS; static gain
 //                0 ± 0.2 dB on both
@@ -29,10 +19,8 @@
 //                out: no bump, faded ≥ 20 dB by its end, silent, no click;
 //                in: no bump, the band heard by the fade's end
 //   ducks        ducked time ≤ 5 % of the music bus (Town band busy)
-//   avsync       HAR-12: published notes vs heard onsets; each accent's
-//                carrying note at the accent or moved ≤ 60 ms onto the
-//                band's grid (S4), heard there; the release crown's accent
-//                vs its peal note (± 15 ms)
+//   avsync       published vs heard live notes, plus the silent arrival's
+//                carrying note at its declared accent
 //   determinism  two renders of one scene agree within 0.2 LU (Town band,
 //                Signals)
 //   baseline     scene and margin numbers within tolerance of the committed
@@ -45,9 +33,7 @@
 //   air          2.4: IR T60 at 1/4 kHz day and night, D/R at d = 0 / 1,
 //                urgent wet re dry, what the air adds to the Town band
 //   bank         2.6: resident bytes vs MEMORY_BUDGET, bake slices ≤ 5 ms
-//   discrim      3.1–3.5 (S1): every cue voice governor-free — signal vs
-//                every other voice ≥ 2/3, urgent pairwise ≥ 2/3, outcomes
-//                vs needs-you, no quick same-pitch opening outside signals
+//   discrim      live cue timbre and pitch; retired score and caption parity
 //   ladder       3.3: 61 min sound off per family (D6 schedule, S7 caps,
 //                Toast captions), acknowledgement, held trim (sound on, in
 //                Signals and over the Town band), hidden-tab wakes within 60 s
@@ -76,9 +62,9 @@ import { writeWavFloat } from './lib/analyze.mjs';
 import { BACKGROUND_ARGS, DEFAULT_SEED, HARNESS_CHROME_ARGS } from './lib/capture.mjs';
 import { fmt, signed } from './lib/format.mjs';
 import {
-    BASELINE_TOLERANCE, BUSY_BAND_ERROR_BAND_RULE, CROWN_SYNC_MS, CUE_STRATUM, ISLAND_AIR, LADDER, PLAN_STAGE,
+    BASELINE_TOLERANCE, BUSY_BAND_ERROR_BAND_RULE, CROWN_SYNC_MS, CUE_STRATUM, ISLAND_AIR, LADDER,
     compareBaseline, energyMeanLufs, expectedLadder, judgeAirT60, judgeBank, judgeCaptionParity, judgeCluster, judgeDiscrimination,
-    judgeDuckedTime, judgeHeldTrim, judgeLadder, judgeLane, judgeSceneTargets, judgeTransport, judgeWakes, median, onsetNear,
+    judgeDuckedTime, judgeHeldTrim, judgeLadder, judgeLane, judgeSceneTargets, judgeTransport, judgeWakes, median,
     QUIET_MIX_LIMITS, judgeQuietMix, quietStemRow,
     MUSIC_LIMITS, arrangementSwitch, bandStep, breathsPerWindow, earlyReturns, judgeIsleArm, judgeStemBalance, laneWindow,
     loopsPerPieceHour, nightDarker, spearman,
@@ -86,15 +72,15 @@ import {
 } from './lib/checks.mjs';
 import {
     AIR_CUE_SCENE, CAPTION_MODES, CAPTION_SETTINGS, DASHBOARD_SCENE, GALLERY_VOICES, LADDER_OPEN_SEC, LADDER_SECONDS, LADDER_TRIM_BAND_SCENE,
-    LADDER_TRIM_SCENE, MARGIN_BEDS, OUTCOME_SCENE, SIGNALS_LONG_TURN_SCENE, STALE_SCENE, TOWN_DRY_SCENE, TRANSPORT_SCENE,
-    WAKE_SCENE, captionScene, clusterScene, galleryScene, hiddenScene, ladderSilentScene, marginKeys, marginLanes, marginVoices,
+    LADDER_TRIM_SCENE, MARGIN_BEDS, MARGIN_LANES, OUTCOME_SCENE, SIGNALS_LONG_TURN_SCENE, STALE_SCENE, TOWN_DRY_SCENE, TRANSPORT_SCENE,
+    WAKE_SCENE, captionScene, clusterScene, galleryScene, hiddenScene, ladderSilentScene,
     QUIET_MIX, quietMixScene,
     PERCUSSION_SEGMENTS, RAIN_SWITCH_AT, TOWN_SESSION, WAIT_CADENCE, musicStemScene, percussionScene, rainSwitchScene,
     townSessionScene, waitCadenceScene,
     AWAKEN, AWAKEN_SCENE, SIGNALS_ANSWER_AT, outputBusyScene, outputScene, signalsScene, softenScene, townBandOnlyScene,
 } from './lib/scenes.mjs';
 import {
-    captionRows, clusterRow, crownRow, galleryRows, ladderCalls, ladderCaptioned, ladderTrimRows, laneEvents, wakeRows,
+    captionRows, clusterRow, galleryRows, ladderCalls, ladderCaptioned, ladderTrimRows, laneEvents, retiredAccentRows, retiredCueRow, retiredGalleryRows, wakeRows,
 } from './lib/probe-wave3.mjs';
 import { renderSilent, renderVirtual } from './lib/virtual.mjs';
 import { discriminationMatrix } from './metrics/discrim.mjs';
@@ -103,7 +89,7 @@ import {
     sceneMetrics, sceneSpec, stemReport, switchRows,
 } from './lib/probe-virtual.mjs';
 import {
-    airRows, arrivalDrRows, pauseRows, renderAir, transportRows, urgentWetRows,
+    airRows, pauseRows, renderAir, transportRows, urgentWetRows,
 } from './lib/probe-wave2.mjs';
 import {
     appAwakeningUnit, appBusyUnit, appCaptionUnit, appCeremonyUnit, appContinuityUnit, appFrameCostUnit, judgeAwakening, judgeBusy, judgeCaption, judgeCeremony,
@@ -125,7 +111,6 @@ import { PIECES, PLAYLISTS } from '../../claudeville/src/presentation/shared/aud
 import { voicingFor } from '../../claudeville/src/presentation/shared/audio/music/Voicings.js';
 import { AUDIBILITY_WINDOWS, LIMITER_CEILING_DBFS, LOUDNESS_TARGETS, MEMORY_BUDGET, PROGRAM_TRIM_DB, STANDARD_VOLUME_STEP } from '../../claudeville/src/presentation/shared/audio/Loudness.js';
 import { SIGNALS_FADE_SEC } from '../../claudeville/src/presentation/shared/AmbientAudioController.js';
-import { BODY_SNAP_SEC } from '../../claudeville/src/presentation/shared/audio/cues/CueKit.js';
 
 const APP_CHROME_ARGS = ['--autoplay-policy=user-gesture-required', ...BACKGROUND_ARGS];
 const BASELINE_FILE = path.join(AUDIO_DIR, 'baselines/scenes.json');
@@ -178,16 +163,6 @@ function info(check, detail) {
     results.push({ check, pass: null, detail });
     console.log(`${stamp()} INFO  ${check}  ${detail}`);
 }
-// A criterion gated in a later wave (checks.mjs GATED_FROM): measured and
-// printed, never a failure until PLAN_STAGE reaches `wave`.
-function defer(check, wave, detail) {
-    results.push({ check, pass: null, deferred: wave, detail });
-    console.log(`${stamp()} DEFER ${check}  ${detail} [gated from Wave ${wave}; stage ${PLAN_STAGE}]`);
-}
-function outcome(check, result, detail, wave) {
-    if (result === 'DEFER') defer(check, wave, detail);
-    else verdict(check, result === 'PASS', detail);
-}
 const reporter = { seed: SEED, only: ONLY, out: OUT, verdict, info, log };
 
 // Numbers kept in the baseline, keyed `scene:<name>` / `margin:<bed>:<lane>`.
@@ -227,7 +202,7 @@ function virtualUnits(render, browser, baseUrl) {
                     info('scenes', `${name}: LUFS-I ${fmt(m.lufsI)}, ST max ${fmt(m.stMax)}, LRA ${fmt(m.lra)} LU, TP ${fmt(m.truePeakDbtp)} dBTP${m.grMaxDb != null ? `, limiter GR max ${fmt(m.grMaxDb)} dB` : ''} (${m.limiterKind}, rendered ${fmt(m.renderMs / 1000)} s); errors ${r.errors.length}${r.errors.length ? `: ${r.errors.slice(0, 2).join(' | ')}` : ''}`);
                 }
                 if (!has('scenes')) return;
-                for (const row of judgeSceneTargets(measured)) outcome('scenes', row.outcome, `${row.scene}: ${row.detail}`, row.gatedFrom);
+                for (const row of judgeSceneTargets(measured)) verdict('scenes', row.pass, `${row.scene}: ${row.detail}`);
                 const busy = await scene('townBand');
                 const stems = stemReport(busy);
                 info('scenes', `HAR-5 stems, Town band busy (LUFS-I at the output; share of program energy): ${Object.entries(stems.stems).map(([k, v]) => `${k} ${fmt(v.lufsI)} (${signed(v.shareOfProgramDb)} dB)`).join(', ')}`);
@@ -247,33 +222,24 @@ function virtualUnits(render, browser, baseUrl) {
     // under a placement depends on the cues before it; lib/scenes.mjs
     // marginScene), reduced to its rows and, over the band, the band each
     // placement meets; shared by margins and townband.
-    // A lane's other voices (MARGIN_VOICES: council, departure, the hour
-    // bell) render apart; the hour bell one placement per render (its 55-min
-    // cooldown).
     const laneMemo = new Map();
     const bandBefore = (r, rows) => rows.filter(x => Number.isFinite(x.at)).map((x) => {
         const m = r.stems.music;
         const lou = loudness(m.L.subarray(Math.round((x.at - 3) * r.sr), Math.round(x.at * r.sr)), m.R.subarray(Math.round((x.at - 3) * r.sr), Math.round(x.at * r.sr)), r.sr);
         return energyMeanLufs(lou.momentaryCurve.map(([, v]) => v)) + outputGainDb(r);
     });
-    const marginRender = (bedName, lane, key) => {
+    const marginLane = (bedName, lane) => {
+        const key = `margin:${bedName}:${lane}`;
         if (!laneMemo.has(key)) {
-            laneMemo.set(key, renderOnce(key, sceneSpec(key)).then(r => ({
-                rows: marginRows(r, bedName), errors: r.errors,
-                // The band each placement meets: the music stem's energy mean
-                // over the 3 s before its onset, at the output.
-                bandLufs: MARGIN_BEDS[bedName].bed === 'music' && r.stems.music ? bandBefore(r, marginRows(r, bedName)) : [],
-            })));
+            laneMemo.set(key, renderOnce(key, sceneSpec(key)).then(r => {
+                const rows = marginRows(r, bedName);
+                const bandLufs = MARGIN_BEDS[bedName].bed === 'music' ? bandBefore(r, rows).filter(Number.isFinite) : [];
+                return { rows, errors: r.errors, bandLufs };
+            }));
         }
         return laneMemo.get(key);
     };
-    const marginLane = async (bedName, lane, voice = marginVoices(lane)[0]) => {
-        const parts = [];
-        for (const key of marginKeys(bedName, lane, voice)) parts.push(await marginRender(bedName, lane, key));
-        return { rows: parts.flatMap(x => x.rows), errors: parts.flatMap(x => x.errors), bandLufs: parts.flatMap(x => x.bandLufs).filter(Number.isFinite) };
-    };
-    // Each lane's default voice (the rows the other checks share).
-    const marginBed = async (bedName, lanes = marginLanes(bedName)) => {
+    const marginBed = async (bedName, lanes = MARGIN_LANES) => {
         const each = [];
         for (const lane of lanes) each.push(await marginLane(bedName, lane));
         return { rows: each.flatMap(x => x.rows), errors: each.flatMap(x => x.errors), bandLufs: each.flatMap(x => x.bandLufs) };
@@ -283,44 +249,20 @@ function virtualUnits(render, browser, baseUrl) {
             units.push({
                 name: `margins over ${bedName}`,
                 async run() {
-                    const lanes = marginLanes(bedName);
-                    const ctx = MARGIN_BEDS[bedName].bed;
+                    const { bed: ctx, busy, silent } = MARGIN_BEDS[bedName];
                     const { rows, errors, bandLufs } = await marginBed(bedName);
-                    for (const lane of lanes) {
-                        const voices = marginVoices(lane);
-                        for (const voice of voices) {
-                            const own = voice === voices[0];
-                            const placements = own ? rows.filter(x => x.lane === lane) : (await marginLane(bedName, lane, voice)).rows;
-                            // S2 at closure: the error over a busy Town band clears ≥ +5 dB of presence.
-                            const bandRule = MARGIN_BEDS[bedName].busy && lane === 'error' ? BUSY_BAND_ERROR_BAND_RULE : undefined;
-                            const j = judgeLane(lane, ctx, placements, { probeBed: bedName, ceilingExempt: Boolean(MARGIN_BEDS[bedName].silent), ...(bandRule ? { bandRule } : {}) });
-                            summary[own ? `margin:${bedName}:${lane}` : `margin:${bedName}:${lane}:${voice}`] = { margin: j.margin };
-                            if (!has('margins')) continue;
-                            const win = `${j.window.min != null ? `≥ ${signed(j.window.min, 0)}` : ''}${j.window.min != null && j.window.max != null ? ', ' : ''}${j.window.max != null ? `≤ ${signed(j.window.max, 0)}` : ''}`;
-                            const each = placements.map(p => signed(p.margin)).join(' / ');
-                            const trims = placements.map(p => signed(p.trimDb)).join(' / ');
-                            const extra = j.gr != null ? `; ${ctx === 'music' ? `presence rise ${fmt(j.band)} dB (≥ ${(bandRule ?? AUDIBILITY_WINDOWS.urgentBandRule).overMusic.minRiseDb})` : `${fmt(j.band, 0)} bands ≥ +6 dB`}, GR ${fmt(j.gr)} dB` : '';
-                            const why = j.failures.map(f => (f.gatedFrom > PLAN_STAGE ? `${f.what} (Wave ${f.gatedFrom})` : f.what)).join(', ');
-                            const name = voices.length > 1 ? `${lane} (${voice})` : lane;
-                            outcome('margins', j.outcome, `${name} over ${bedName}: median ${signed(j.margin)} LU (${each}; cue trims ${trims} dB, ${j.n} admitted), want ${win}${extra}${why ? ` — ${why}` : ''}`, Math.max(...j.failures.map(f => f.gatedFrom), 0));
-                        }
-                    }
-                    // S2: a Minor outcome also sits ≥ 3 LU under the routine cue,
-                    // both as the cue's own level over the bed stems.
-                    if (has('margins') && lanes.includes('outcomeMinor') && lanes.includes('routine')) {
-                        const stemMedian = lane => median(rows.filter(x => x.lane === lane).map(x => x.stemMargin));
-                        const minor = stemMedian('outcomeMinor');
-                        const routine = stemMedian('routine');
-                        const under = minor != null && routine != null ? routine - minor : null;
-                        verdict('margins', under != null && under >= 3, `outcome Minor under routine over ${bedName} (cue stem over the bed stems): ${fmt(under)} LU (turn done ${signed(minor)} vs arrival ${signed(routine)}); want ≥ 3`);
-                        // Would the stem measure flip any other lane's verdict?
-                        const flips = lanes.filter(l => l !== 'outcomeMinor').map((lane) => {
-                            const placements = rows.filter(x => x.lane === lane);
-                            const a = judgeLane(lane, ctx, placements, { probeBed: bedName }).outcome;
-                            const b = judgeLane(lane, ctx, placements.map(p => ({ ...p, margin: p.stemMargin })), { probeBed: bedName }).outcome;
-                            return a !== b ? `${lane} ${a}→${b} (${signed(median(placements.map(p => p.margin)))} → ${signed(median(placements.map(p => p.stemMargin)))} LU)` : null;
-                        }).filter(Boolean);
-                        info('margins', `${bedName}: the cue-stem-over-bed-stems margin for every lane (judged for Minor outcomes only): ${lanes.map(l => `${l} ${signed(stemMedian(l))}`).join(', ')}; verdicts it would flip: ${flips.join('; ') || 'none'}`);
+                    for (const lane of MARGIN_LANES) {
+                        const placements = rows.filter(x => x.lane === lane);
+                        const bandRule = busy && lane === 'error' ? BUSY_BAND_ERROR_BAND_RULE : AUDIBILITY_WINDOWS.urgentBandRule;
+                        const j = judgeLane(lane, ctx, placements, { ceilingExempt: Boolean(silent), bandRule });
+                        summary[`margin:${bedName}:${lane}`] = { margin: j.margin };
+                        if (!has('margins')) continue;
+                        const win = j.window.max == null ? `≥ ${signed(j.window.min, 0)}` : `${signed(j.window.min, 0)}…${signed(j.window.max, 0)}`;
+                        const each = placements.map(p => signed(p.margin)).join(' / ');
+                        const trims = placements.map(p => signed(p.trimDb)).join(' / ');
+                        const band = ctx === 'music' ? `presence rise ${fmt(j.band)} dB (≥ ${bandRule.overMusic.minRiseDb})` : `${fmt(j.band, 0)} bands ≥ +6 dB`;
+                        const why = j.failures.join(', ');
+                        verdict('margins', j.pass, `${lane} over ${bedName}: median ${signed(j.margin)} LU (${each}; cue trims ${trims} dB, ${j.n} admitted), want ${win}; ${band}, GR ${fmt(j.gr)} dB${why ? ` — ${why}` : ''}`);
                     }
                     if (has('margins') && bandLufs.length) info('margins', `${bedName}: the band each placement meets (music stem, 3 s before the onset, at the output) ${fmt(Math.min(...bandLufs))}…${fmt(Math.max(...bandLufs))} LUFS, median ${fmt(median(bandLufs))} (${bandLufs.length} placements)`);
                     if (errors.length) info('margins', `${bedName}: page errors: ${errors.slice(0, 3).join(' | ')}`);
@@ -391,13 +333,12 @@ function virtualUnits(render, browser, baseUrl) {
             name: 'AV sync',
             async run() {
                 const r = await scene('avSync');
-                const a = avSyncRows(r, { syncMs: AV_SYNC.p95AbsMs });
-                const line = (s) => `${s.n} notes, ${s.missed} unheard, median |err| ${fmt(s.medianAbsMs)} ms, p95 ${fmt(s.p95AbsMs)} ms (signed median ${signed(s.medianMs)} ms)`;
-                verdict('avsync', a.notes.n > 0 && a.notes.missed === 0 && a.notes.medianAbsMs <= AV_SYNC.medianAbsMs && a.notes.p95AbsMs <= AV_SYNC.p95AbsMs,
-                    `published vs heard: ${line(a.notes)}; want median ≤ ${AV_SYNC.medianAbsMs}, p95 ≤ ${AV_SYNC.p95AbsMs}`);
-                const accentLine = row => `${row.how}${row.offsetMs != null ? ` ${signed(row.offsetMs, 1)} ms, heard ${signed(row.heardMs, 1)} ms` : ''}`;
-                verdict('avsync', a.accents.length > 0 && a.accents.every(row => row.pass),
-                    `accents over the Town band (carrying note − accent, heard − carrying note): ${a.accents.map(accentLine).join('; ')}; want each carrying note at its accent (C-CUE-5) or moved onto the band's grid within ±${fmt(BODY_SNAP_SEC * 1000, 0)} ms (S4), heard within ±${AV_SYNC.p95AbsMs} ms of it`);
+                const a = avSyncRows(r);
+                verdict('avsync', a.n > 0 && a.missed === 0 && a.medianAbsMs <= AV_SYNC.medianAbsMs && a.p95AbsMs <= AV_SYNC.p95AbsMs,
+                    `published vs heard: ${a.n} notes, ${a.missed} unheard, median |err| ${fmt(a.medianAbsMs)} ms, p95 ${fmt(a.p95AbsMs)} ms; want median ≤ ${AV_SYNC.medianAbsMs}, p95 ≤ ${AV_SYNC.p95AbsMs}`);
+                const arrivals = retiredAccentRows(r, 'arrival');
+                verdict('avsync', arrivals.length === 3 && arrivals.every(row => row.pass && row.offsetMs != null && Math.abs(row.offsetMs) <= CROWN_SYNC_MS),
+                    `silent arrival accents: score offsets ${arrivals.map(row => signed(row.offsetMs, 1)).join(' / ')} ms; want each score on its accent (±${CROWN_SYNC_MS} ms), with a caption, zero synth starts and zero ducks`);
                 info('avsync', `cue score: ${r.meta.cueScore.published} published, ${r.meta.cueScore.anchored} anchored, ${r.meta.cueScore.snapped} snapped, ${r.meta.cueScore.dropped} dropped`);
             },
         });
@@ -478,7 +419,7 @@ function wave2Units(render, browser, baseUrl, scene) {
                     verdict('air', Boolean(t) && j.pass, `${phase} IR: T60 1 kHz ${fmt(t?.t60_1000, 2)} s, 4 kHz ${fmt(t?.t60_4000, 2)} s (ratio ${fmt(j.ratio, 2)}); want ${j.want.min}–${j.want.max} s and ratio ≤ ${ISLAND_AIR.hfRatioMax}`);
                 }
                 const place = x => (x.placed ? `pan ${fmt(x.placed.pan, 2)}, gain ${fmt(x.placed.gain, 2)}, LP ${fmt(x.placed.lowpassHz, 0)} Hz, air ${fmt(x.placed.air, 3)}` : 'unplaced');
-                info('air', `raw place() sends on the music bus (8 ms burst through connectVoice): ${a.dr.map(x => `d = ${x.d} D/R ${signed(x.drDb)} dB (${place(x)})`).join('; ')} — the gate is the cue path below`);
+                info('air', `raw place() sends on the music bus (8 ms burst through connectVoice): ${a.dr.map(x => `d = ${x.d} D/R ${signed(x.drDb)} dB (${place(x)})`).join('; ')}`);
                 if (a.errors.length) info('air', `unit page errors: ${a.errors.slice(0, 3).join(' | ')}`);
             },
         });
@@ -488,10 +429,9 @@ function wave2Units(render, browser, baseUrl, scene) {
             name: 'Island Air in the mix (urgent wet, program)',
             async run() {
                 const r = await render('airCue', AIR_CUE_SCENE);
-                for (const row of arrivalDrRows(r)) {
-                    const ok = row.drDb != null && (row.d === 0 ? row.drDb >= ISLAND_AIR.drNearMinDb : row.drDb <= ISLAND_AIR.drFarMaxDb);
-                    verdict('air', ok, `arrival at d = ${row.d} through CueKit: D/R ${row.drDb == null ? 'no arrival scheduled' : `${signed(row.drDb)} dB`} (cue sum vs air return over 4.4 s); want ${row.d === 0 ? `≥ +${ISLAND_AIR.drNearMinDb}` : `≤ +${ISLAND_AIR.drFarMaxDb}`}`);
-                }
+                const arrival = r.meta.markers.find(m => m.label === 'arrival');
+                const quiet = arrival && retiredCueRow(r, { ...arrival, cueKind: 'arrival' });
+                verdict('air', quiet?.pass === true, `arrival: silent score ${quiet?.score?.silent === true}, caption ${quiet?.caption ? 'shown' : 'missing'}, ${quiet?.synthStarts ?? '—'} synth starts, ${quiet?.ducks ?? '—'} ducks`);
                 const wet = urgentWetRows(r);
                 const worst = wet.length && wet.every(w => Number.isFinite(w.wetDb)) ? Math.max(...wet.map(w => w.wetDb)) : null;
                 verdict('air', worst != null && worst <= ISLAND_AIR.urgentWetMaxDb, `needs-you wet re dry: ${wet.map(w => signed(w.wetDb)).join(' / ') || 'no cue'} dB (— = a silent dry or wet tap); want ≤ ${ISLAND_AIR.urgentWetMaxDb} each`);
@@ -525,44 +465,37 @@ function wave3Units(render, browser, baseUrl) {
     const renderOff = (key, spec) => (wave3.silent[key] ||= renderSilent(browser, baseUrl, spec, { seed: SEED }));
     if (has('discrim')) {
         units.push({
-            name: 'discrim (every cue voice, governor-free)',
+            name: 'discrim (live voices and retired scores)',
             async run() {
-                const r = await render('gallery', galleryScene());
-                const rows = galleryRows(r);
+                const live = GALLERY_VOICES.filter(v => !v.semis);
+                const retired = GALLERY_VOICES.filter(v => v.semis);
+                const r = await render('gallery', galleryScene(live));
+                const rows = galleryRows(r, live);
                 const ok = rows.filter(x => !x.missing);
-                const missing = rows.filter(x => x.missing).map(x => x.label);
-                const pitched = ok.filter(x => x.pitchSource === 'published').length;
-                verdict('discrim', missing.length === 0, `${ok.length}/${rows.length} gallery voices sounded${missing.length ? ` (silent: ${missing.join(', ')})` : ''}; pitches from the published scores for ${pitched}, measured at onsets for ${ok.length - pitched}; want every voice`);
+                const missing = rows.filter(x => x.missing).map(x => `${x.label} (${x.missing})`);
+                verdict('discrim', missing.length === 0, `${ok.length}/${live.length} live gallery voices sounded${missing.length ? `; missing: ${missing.join(', ')}` : ''}`);
                 for (const x of ok) {
                     const f = x.features;
                     info('discrim', `${x.label} [${x.stratum}]: ${x.notes.map(n => `${n.ms}:${n.name ?? '·'}`).join(' ')}; brightness ${fmt(f.bright, 2)}, strike ${fmt(f.strike)} dB, ring ${fmt(f.ring, 2)} s, M-max ${lufs(x.momentaryMaxLufs)} LUFS at the output`);
                 }
-                const stratum = Object.fromEntries(ok.map(x => [x.label, x.stratum]));
-                const family = Object.fromEntries(ok.map(x => [x.label, x.family ?? x.label]));
-                const signals = ok.filter(x => x.stratum === 'signal').map(x => x.features);
-                const others = ok.filter(x => x.stratum !== 'signal').map(x => x.features);
-                const signalsOnly = new Set(ok.filter(x => x.signalsOnly).map(x => x.label));
-                const matrix = discriminationMatrix(signals, others)
-                    .filter(m => family[m.signal] !== family[m.other])
-                    .filter(m => !signalsOnly.has(m.signal) || stratum[m.other] === 'signal');
-                const j = judgeDiscrimination(matrix, { stratum, urgent: URGENT_LABELS, needsYou: 'needs you' });
-                verdict('discrim', j.rows > 0 && j.below === 0, `signal vs every other cue voice: ${j.rows} pairs, ${j.three} × 3/3, ${j.two} × 2/3, ${j.below} below 2/3${j.failures.length ? `: ${j.failures.slice(0, 8).join('; ')}` : ''}; want every pair ≥ 2/3 (S1)`);
+                const family = new Map(ok.map(x => [x.label, x.family ?? x.label]));
+                const features = stratum => ok.filter(x => x.stratum === stratum).map(x => x.features);
+                const matrix = discriminationMatrix(features('signal'), features('scenery'));
+                const compared = matrix.filter(m => family.get(m.signal) !== family.get(m.other));
+                const j = judgeDiscrimination(compared);
+                verdict('discrim', j.pass, `live signal families: ${compared.length} pairs, want ≥ 2/3${j.failures.length ? `; below: ${j.failures.join(', ')}` : ''}`);
                 const urgent = matrix.filter(m => URGENT_LABELS.includes(m.signal) && URGENT_LABELS.includes(m.other));
-                verdict('discrim', urgent.length === 6 && urgent.every(m => m.n >= 2), `needs-you / error / limit pairwise: ${urgent.map(m => `${m.signal} vs ${m.other} ${m.n}/3 (${m.dims.join('+') || 'none'})`).join('; ') || 'not rendered'}; want each ≥ 2/3 (3.2)`);
-                const outcomes = matrix.filter(m => m.signal === 'needs you' && stratum[m.other] === 'outcome');
-                verdict('discrim', outcomes.length > 0 && j.outcomeShort.length === 0, `every outcome vs needs-you: ${outcomes.length} outcomes, ${j.outcomeFull} × 3/3${j.outcomeNot3.length ? ` (under 3/3: ${j.outcomeNot3.join('; ')})` : ''}${j.outcomeShort.length ? `; below 2/3: ${j.outcomeShort.join('; ')}` : ''}; want ≥ 2/3 (3.4's 3/3 is unreachable for a single strike against the ship's bell's flat opening; checks.mjs DISCRIM_LIMITS)`);
-                const quick = ok.filter(x => x.quickPair).map(x => `${x.label} (${x.notes.slice(0, 2).map(n => `${n.ms}:${n.name}`).join(' ')})`);
-                verdict('discrim', quick.length === 0, `non-signal cues opening with a quick same-pitch pair (< 1 s on one pitch; the ship's bell's figure): ${quick.length ? quick.join(', ') : 'none'}; want none (S1)`);
-                // S1: signal pitches and rhythm are fixed, the same by day and night.
-                const signalVoices = GALLERY_VOICES.filter(v => v.stratum === 'signal');
+                verdict('discrim', urgent.length === 6 && urgent.every(m => m.n >= 2), `needs-you / error / limit pairwise: ${urgent.map(m => `${m.signal} vs ${m.other} ${m.n}/3 (${m.dims.join('+') || 'none'})`).join('; ') || 'none rendered'}; want each ≥ 2/3 (3.2)`);
+                const signalVoices = live.filter(v => v.stratum === 'signal');
                 const night = galleryRows(await render('gallery:night', galleryScene(signalVoices, { night: true })), signalVoices);
-                const moved = night.map((n) => {
+                const moved = night.filter(n => {
                     const d = ok.find(x => x.label === n.label);
-                    if (!d || n.missing) return `${n.label}: not sounded`;
-                    const same = d.notes.length === n.notes.length && d.notes.every((x, i) => x.ms === n.notes[i].ms && x.name === n.notes[i].name);
-                    return same ? null : `${n.label}: ${d.notes.map(x => `${x.ms}:${x.name}`).join(' ')} → ${n.notes.map(x => `${x.ms}:${x.name}`).join(' ')}`;
-                }).filter(Boolean);
-                verdict('discrim', moved.length === 0, `signal voices by night vs day (${night.length}): ${moved.length ? moved.join('; ') : 'identical notes and times'}; want the same (S1: fixed pitches, never phase-dependent)`);
+                    return !d || n.missing || d.notes.length !== n.notes.length || !d.notes.every((x, i) => x.ms === n.notes[i].ms && x.name === n.notes[i].name);
+                }).map(n => n.label);
+                verdict('discrim', moved.length === 0, `signal voices by night vs day (${night.length}): ${moved.length ? moved.join(', ') : 'identical notes and times'}`);
+                const silent = retiredGalleryRows(await render('gallery:retired', galleryScene(retired, { mode: 'bgm' })), retired);
+                const wrong = silent.filter(x => !x.pass);
+                verdict('discrim', wrong.length === 0, `${silent.length - wrong.length}/${silent.length} retired score fixtures preserve pitches, timing, identity and captions with zero synth starts and ducks${wrong.length ? `; failed: ${wrong.map(x => `${x.label} (pitch ${x.pitchPass}, timing ${x.timingPass}, caption ${x.caption ?? '—'}, quick pair ${x.quickPair}, starts ${x.synthStarts}, ducks ${x.ducks})`).join(', ')}` : ''}`);
                 const quoting = matrix.filter(m => m.sameOpening).map(m => `${m.signal} ~ ${m.other}`);
                 info('discrim', `same opening interval on the same pitch class (quotes the call): ${quoting.join(', ') || 'none'}`);
                 if (r.errors.length) info('discrim', `page errors: ${r.errors.slice(0, 3).join(' | ')}`);
@@ -673,6 +606,10 @@ function wave3Units(render, browser, baseUrl) {
                     const sounding = e.scores.filter(s => !s.silent).length;
                     verdict('outcomes', e.cues.length === 1 && sounding === 0, `World: ${lane} → ${e.cues.length} cue(s)${e.cues[0] ? ` "${e.cues[0].label}"` : ''}, ${sounding} sounding score(s); want 1 silent (announceOnly)`);
                 }
+                const crowns = retiredAccentRows(r, 'release');
+                const crown = crowns[0];
+                verdict('outcomes', crowns.length === 1 && crown.pass && crown.offsetMs != null && Math.abs(crown.offsetMs) <= CROWN_SYNC_MS,
+                    `release crown: silent carrying note ${signed(crown?.offsetMs, 1)} ms from the declared accent; want ±${CROWN_SYNC_MS} ms, a caption, zero synth starts and zero ducks`);
                 const d = await render('outcomes:dashboard', DASHBOARD_SCENE);
                 for (const lane of ['turnDone', 'subagentReturn']) {
                     const e = laneEvents(d, lane, { withinSec: 5 });
@@ -976,8 +913,8 @@ function wave6Units(render, renderOnce, scene, marginBed) {
                 const margin = call ? marginAt(full.momentaryCurve, call.notes[0], MUSIC_MARGIN).margin : null;
                 info('townband', `needs-you at ${TOWN_SESSION.waitAt / 60} min over the band: ${signed(margin)} LU in the ${r.sr / 1000} kHz session (the bell's partials above ${r.sr / 2000} kHz are cut here; judged at 48 kHz below)`);
                 const { rows } = await marginBed('music', ['needsYou']);
-                const j = judgeLane('needsYou', 'music', rows, { probeBed: 'music' });
-                verdict('townband', j.outcome === 'PASS', `needs-you over the Town band (the \`margins\` needs-you render over music, 48 kHz): median ${signed(j.margin)} LU, want ${signed(win.min, 0)}…${signed(win.max, 0)} (S2 over music)${j.failures.length ? ` — ${j.failures.map(f => f.what).join(', ')}` : ''}`);
+                const j = judgeLane('needsYou', 'music', rows);
+                verdict('townband', j.pass, `needs-you over the Town band (the \`margins\` needs-you render over music, 48 kHz): median ${signed(j.margin)} LU, want ${signed(win.min, 0)}…${signed(win.max, 0)} (S2 over music)${j.failures.length ? ` — ${j.failures.join(', ')}` : ''}`);
             },
         });
         units.push({
@@ -1146,7 +1083,7 @@ function wave7Units(renderOnce) {
             async run() {
                 const off = softenRow(await renderOnce('soften:off', softenScene(false)));
                 const on = softenRow(await renderOnce('soften:on', softenScene(true)));
-                verdict('listening', on.bell?.riseMs != null && on.bell.riseMs >= L.softBellAttackMinMs, `Soften: the arrival bell's attack ${fmt(on.bell?.riseMs, 0)} ms (off ${fmt(off.bell?.riseMs, 0)} ms, −40 → −1 dB re peak); want ≥ ${L.softBellAttackMinMs} ms`);
+                verdict('listening', on.bell?.riseMs != null && on.bell.riseMs >= L.softBellAttackMinMs, `Soften: the awakening bell's attack ${fmt(on.bell?.riseMs, 0)} ms (off ${fmt(off.bell?.riseMs, 0)} ms, −40 → −1 dB re peak); want ≥ ${L.softBellAttackMinMs} ms`);
                 const pairs = on.ducks.map((d, i) => ({ d, o: off.ducks[i] })).filter(p => p.o && p.d.kind === p.o.kind && p.d.kind !== 'summons');
                 const ratios = pairs.flatMap(({ d, o }) => Object.keys(o.depths).filter(k => o.depths[k] < 0).map(k => ({ kind: d.kind, bus: k, ratio: (d.depths[k] ?? 0) / o.depths[k] })));
                 const bad = ratios.filter(x => Math.abs(x.ratio - L.softDuckScale) > L.softDuckTol);
@@ -1268,15 +1205,13 @@ async function main() {
 function finish() {
     const failed = results.filter(r => r.pass === false);
     const passed = results.filter(r => r.pass === true);
-    const deferred = results.filter(r => r.deferred != null);
     const warned = results.filter(r => r.warn);
     if (OUT) {
         fs.mkdirSync(OUT, { recursive: true });
-        fs.writeFileSync(path.join(OUT, 'probe-report.json'), JSON.stringify({ seed: SEED, planStage: PLAN_STAGE, jobs: JOBS, only: ONLY, soak: Boolean(args.soak), seconds: (Date.now() - t0) / 1000, programTrimDb: PROGRAM_TRIM_DB, targets: LOUDNESS_TARGETS, summary, results }, null, 2));
+        fs.writeFileSync(path.join(OUT, 'probe-report.json'), JSON.stringify({ seed: SEED, jobs: JOBS, only: ONLY, soak: Boolean(args.soak), seconds: (Date.now() - t0) / 1000, programTrimDb: PROGRAM_TRIM_DB, targets: LOUDNESS_TARGETS, summary, results }, null, 2));
     }
-    console.log(`\naudio:probe ${failed.length ? 'FAILED' : 'passed'} at plan stage ${PLAN_STAGE}: ${passed.length} pass, ${failed.length} fail, ${deferred.length} deferred, ${warned.length} warned in ${((Date.now() - t0) / 1000).toFixed(0)} s (seed ${SEED}, --jobs ${JOBS}${args.soak ? ', --soak' : ''})`);
+    console.log(`\naudio:probe ${failed.length ? 'FAILED' : 'passed'}: ${passed.length} pass, ${failed.length} fail, ${warned.length} warned in ${((Date.now() - t0) / 1000).toFixed(0)} s (seed ${SEED}, --jobs ${JOBS}${args.soak ? ', --soak' : ''})`);
     for (const f of failed) console.log(`  FAIL ${f.check}: ${f.detail}`);
-    for (const d of deferred) console.log(`  DEFER ${d.check} (Wave ${d.deferred}): ${d.detail}`);
     for (const w of warned) console.log(`  WARN ${w.check}: ${w.detail}`);
     process.exitCode = failed.length ? 1 : 0;
 }

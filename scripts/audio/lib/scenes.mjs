@@ -14,19 +14,14 @@ const NIGHT = Object.freeze({ phase: 'night', progress: 0.5, weather: { type: 'c
 // One lane's cue through the real producers (the harness page has no
 // AttentionService or VillageDirector, so the probe emits their events):
 // the agent's status is set first, so bucket routing sees it.
-export const LANE_CUE_KIND = Object.freeze({
-    needsYou: 'summons', error: 'distress', limit: 'limit', routine: 'arrival', scenery: 'aurora',
-    outcomeMinor: 'turnDone', outcomeMedium: 'push', outcomeMajor: 'release',
-});
+export const LANE_CUE_KIND = Object.freeze({ needsYou: 'summons', error: 'distress', limit: 'limit' });
 const LANE_STATUS = { needsYou: 'waiting_on_user', error: 'errored', limit: 'rate_limited' };
 // A long turn (≥ 20 s, 3.4) ends: the agent is seen working, then idle.
 const LONG_TURN_MS = 25000;
 // SND-1: a turn of two minutes or more finishes out loud ("your move").
 const YOUR_MOVE_TURN_MS = 150000;
 
-// `voice` (MARGIN_VOICES) picks one of the lane's cue kinds; `atmosphere` is
-// the bed's, which an hour bell's clock step must keep.
-export function laneActions(lane, at, agentIndex, { voice = null, atmosphere = DAY } = {}) {
+export function laneActions(lane, at, agentIndex) {
     const tag = { lane, label: `${lane}#${agentIndex}` };
     if (lane === 'needsYou') {
         return [
@@ -39,44 +34,6 @@ export function laneActions(lane, at, agentIndex, { voice = null, atmosphere = D
             { at, status: { index: agentIndex, status: LANE_STATUS[lane] } },
             { at: at + 0.01, emit: 'distress:watchtower', payload: { kind: LANE_STATUS[lane] }, agentIndex, ...tag },
         ];
-    }
-    if (lane === 'routine') {
-        const v = voice ?? 'arrival';
-        const vtag = { ...tag, voice: v, label: `${lane}:${v}#${agentIndex}` };
-        if (v === 'arrival' || v === 'departure') return [{ at, emit: 'village:scene', payload: { kind: v }, agentIndex, ...vtag }];
-        if (v === 'council') return [{ at, emit: 'team:gather', payload: { teamName: `probe-${agentIndex}`, members: COUNCIL_MEMBERS }, ...vtag }];
-        throw new Error(`unknown routine voice ${v}`);
-    }
-    if (lane === 'scenery') {
-        const v = voice ?? 'aurora';
-        const vtag = { ...tag, voice: v, label: `${lane}:${v}#${agentIndex}` };
-        if (v === 'aurora') return [{ at, emit: 'chronicle:aurora', payload: {}, ...vtag }];
-        // The hour bell rings on the director's own tick when the scene's
-        // clock reaches the hour (D7: the phrase, count off), then moves on.
-        if (v === 'hourBell') {
-            return [
-                { at, atmosphere: { ...atmosphere, hour: CHIME_HOUR }, ...vtag },
-                { at: at + 1.5, atmosphere: { ...atmosphere, hour: CHIME_HOUR + 0.02 }, label: 'clock past the hour' },
-            ];
-        }
-        throw new Error(`unknown scenery voice ${v}`);
-    }
-    if (lane === 'outcomeMinor') {
-        return [
-            { at: at - 1, status: { index: agentIndex, status: 'working' } },
-            { at, status: { index: agentIndex, status: 'idle', fields: { lastTurnDurationMs: LONG_TURN_MS } }, ...tag },
-        ];
-    }
-    if (lane === 'outcomeMedium' && voice === 'longTurn') {
-        // The marker names the cue kind the long turn sounds as.
-        const vtag = { ...tag, voice: 'turnDone', label: `${lane}:${voice}#${agentIndex}` };
-        return [
-            { at: at - 1, status: { index: agentIndex, status: 'working' } },
-            { at, status: { index: agentIndex, status: 'idle', fields: { lastTurnDurationMs: YOUR_MOVE_TURN_MS } }, ...vtag },
-        ];
-    }
-    if (lane === 'outcomeMedium' || lane === 'outcomeMajor') {
-        return [{ at, emit: 'outcome:verified', payload: { kind: lane === 'outcomeMedium' ? 'push' : 'release', project: 'probe' }, agentIndex, ...tag }];
     }
     throw new Error(`unknown lane ${lane}`);
 }
@@ -113,20 +70,14 @@ export const SCENES = {
         mode: 'signals', world: { counts: { working: 4, idle: 1 } }, atmosphere: DAY, warmup: 15, seconds: 65,
         actions: [{ at: 15, mode: 'bgm' }, { at: 45, mode: 'signals' }],
     },
-    // HAR-12: body-anchored arrivals whose accent the "renderer" declares
-    // 450–800 ms ahead (sooner than the cue's own lead, the sound follows the
-    // body and lands late by design), plus free cues; published and accent
-    // times vs heard. Cues sit 16 s apart — within the routine lane's 4/min
-    // (6/min with 2/min reserved for outcomes) — and each kind ≥ its CueKit
-    // cooldown (arrival and departure 20 s), so every one is admitted. Over
-    // the Town band (Signals sounds no arrival): 3.5's grid may move a
-    // body-anchored cue by up to 60 ms onto the band's grid, and the
-    // published notes carry it; the MusicClock frames (musicProbe) let the
-    // gate check each move landed on that grid.
+    // Audible note onsets and the silent arrival's body accent.
     avSync: {
-        mode: 'bgm', world: { counts: { working: 12 } }, atmosphere: DAY, warmup: 8, seconds: 140, stems: ['cue'], musicProbe: {},
+        mode: 'bgm', world: { counts: { working: 9 } }, atmosphere: DAY, warmup: 8, seconds: 92,
+        stems: ['cue'], captions: ['all'], collect: ['starts'],
         actions: [
-            ...[0, 1, 2, 3].map(i => ({ at: 2 + i * 32, accent: { kind: 'arrival', leadMs: 450 + 110 * i }, play: { kind: 'arrival' }, agentIndex: i, label: `arrival (accent +${450 + 110 * i} ms)`, lane: 'routine' })),
+            ...[[0, 2, 450], [1, 34, 560], [2, 66, 670]].map(([agentIndex, at, leadMs]) => ({
+                at, accent: { kind: 'arrival', leadMs }, play: { kind: 'arrival' }, agentIndex, label: 'arrival',
+            })),
             ...laneActions('needsYou', 18, 6),
             ...laneActions('error', 50, 7),
             ...laneActions('limit', 82, 8),
@@ -134,107 +85,39 @@ export const SCENES = {
     },
 };
 
-// Cue lanes over each probe bed: 3 placements per lane, each on its own
-// agent, on a slot grid 7 s apart with the lanes interleaved (so a lane's
-// own placements sit 42–56 s apart, clear of CueKit's per-kind cooldowns and
-// the governor's spacing). Each lane renders alone on that grid: the bed
-// under a placement depends on the cues before it (their ducks, and the
-// music, which takes different turns for good after the first cue), so a
-// lane over one shared render moved whenever another lane's voice changed
-// (limit's presence rise over music read 6.8, then 6.0 dB, its voice
-// untouched). Scenery (the aurora) has a 120 s CueKit cooldown and the
-// release is the one Major outcome, so each is placed once.
-export const MARGIN_LANES = ['needsYou', 'error', 'limit', 'routine', 'scenery', 'outcomeMinor', 'outcomeMedium', 'outcomeMajor'];
-const URGENT_MARGIN_LANES = ['needsYou', 'error', 'limit'];
-// Every cue kind a lane carries that S2's row names, each judged on its own
-// placements (reel v3: council, departure and the hour bell sat over their
-// windows where the lane's one voice passed). The first is the lane's
-// default voice (the `margin:<bed>:<lane>` render); the others render as
-// `margin:<bed>:<lane>:<voice>`.
-// The long turn (SND-1) is the oak knock levelled as a Medium outcome.
-export const MARGIN_VOICES = Object.freeze({
-    routine: Object.freeze(['arrival', 'council', 'departure']),
-    scenery: Object.freeze(['aurora', 'hourBell']),
-    outcomeMedium: Object.freeze(['push', 'longTurn']),
-});
-export function marginVoices(lane) {
-    return MARGIN_VOICES[lane] ?? [LANE_CUE_KIND[lane]];
-}
-// The beds: `signals` is S2's no-music bed (CueLevel's `village` context)
-// as the Signals preset plays it — silence between the urgent attention
-// voices; `music` is the Town band (which shares the urgent-only signal
-// diet); `bandBusy` is the Town band over the busy island (every building
-// working, Willowbrook pinned, Isle Band).
+// Three placements per audible lane, each rendered alone to keep prior
+// cues and their ducks from changing the music under subsequent placements.
+export const MARGIN_LANES = Object.keys(LANE_CUE_KIND);
 export const MARGIN_BEDS = {
-    signals: { bed: 'village', mode: 'signals', atmosphere: DAY, silent: true, lanes: URGENT_MARGIN_LANES },
-    music: { bed: 'music', mode: 'bgm', atmosphere: DAY, lanes: URGENT_MARGIN_LANES, gridLanes: MARGIN_LANES },
-    bandBusy: { bed: 'music', mode: 'bgm', atmosphere: DAY, busy: true, piece: 'willowbrook', lanes: URGENT_MARGIN_LANES },
+    signals: { bed: 'village', mode: 'signals', silent: true },
+    music: { bed: 'music', mode: 'bgm' },
+    bandBusy: { bed: 'music', mode: 'bgm', busy: true, piece: 'willowbrook' },
 };
-export function marginLanes(bedName) {
-    return MARGIN_BEDS[bedName]?.lanes ?? MARGIN_LANES;
-}
-export const MARGIN_PLACEMENTS = 3;
-const MARGIN_SPACING = 7;
-const PLACEMENTS_BY_LANE = { scenery: 1, outcomeMajor: 1 };
-// Voices whose CueKit cooldown outlasts the lane grid: the council (60 s)
-// keeps its three placements 63 s apart; the hour bell (55 min) renders one
-// placement per scene (`margin:<bed>:scenery:hourBell#<p>`), at its slot;
-// the long turn keeps its 63 s past the governor's 60 s long-turn gap.
-const VOICE_SPACING = Object.freeze({ council: 63, longTurn: 63 });
-export const PER_RENDER_VOICES = Object.freeze(['hourBell']);
-const PLACEMENTS_BY_VOICE = Object.freeze({ aurora: 1, hourBell: MARGIN_PLACEMENTS });
-const COUNCIL_MEMBERS = Object.freeze(['probe-a', 'probe-b', 'probe-c', 'probe-d']);
-const CHIME_HOUR = 13;
-// After a lane's last placement: its onset (≤ 5 s after the marker when
-// the score waits for a beat) and the 2.5 s margin window.
+// Keep the established offsets and world sizes of the calibrated beds.
+const MARGIN_GRID = {
+    signals: { slots: [0, 3, 6], crowd: 11 },
+    music: { slots: [0, 8, 14], crowd: 22 },
+    bandBusy: { slots: [0, 3, 6], crowd: 11 },
+};
 const MARGIN_TAIL_SEC = 8;
 
-// The margin render keys of one lane's voice over one bed.
-export function marginKeys(bedName, lane, voice = marginVoices(lane)[0]) {
-    const base = voice === marginVoices(lane)[0] ? `margin:${bedName}:${lane}` : `margin:${bedName}:${lane}:${voice}`;
-    if (!PER_RENDER_VOICES.includes(voice)) return [base];
-    return Array.from({ length: PLACEMENTS_BY_VOICE[voice] ?? MARGIN_PLACEMENTS }, (_, p) => `${base}#${p}`);
-}
-
-export function marginScene(bedName, lane, voice = null, only = null) {
+export function marginScene(bedName, lane) {
     const bed = MARGIN_BEDS[bedName];
-    if (!bed || !marginLanes(bedName).includes(lane)) throw new Error(`unknown margin scene ${bedName}:${lane}`);
-    const v = voice ?? marginVoices(lane)[0];
-    if (!marginVoices(lane).includes(v)) throw new Error(`unknown margin voice ${lane}:${v}`);
-    const lanes = bed.gridLanes ?? marginLanes(bedName);
-    const placements = [];
-    let agent = 0;
-    let slot = 0;
-    for (let p = 0; p < MARGIN_PLACEMENTS; p++) {
-        for (const l of lanes) {
-            if (p >= (PLACEMENTS_BY_LANE[l] ?? MARGIN_PLACEMENTS)) continue;
-            if (l === lane) placements.push({ p, at: 3 + slot * MARGIN_SPACING, agent });
-            slot++;
-            agent++;
-        }
-    }
-    // A voice keeps its lane's slots (and agents) unless its cooldown or
-    // placement count says otherwise; a per-render voice (the hour bell)
-    // takes the p-th slot of the 7 s grid in its own render.
-    const n = PLACEMENTS_BY_VOICE[v] ?? placements.length;
-    const spots = Array.from({ length: n }, (_, p) => placements[p] ?? { p, at: 3 + p * MARGIN_SPACING * lanes.length, agent: placements[0].agent + p })
-        .map(s => (VOICE_SPACING[v] ? { ...s, at: 3 + s.p * VOICE_SPACING[v] } : s))
-        .map(s => (PER_RENDER_VOICES.includes(v) ? { ...s, at: 3 + s.p * MARGIN_SPACING } : s))
-        .filter(s => only == null || s.p === only);
-    // The busy Town band: the island's tool fixture (every building working)
-    // leads the world; the lane's agents are idle bystanders after it.
-    const lead = bed.busy ? workFixture(TOWN_BUSY, { seconds: Math.max(...spots.map(s => s.at)) + MARGIN_TAIL_SEC, seed: 71 }) : null;
-    const offset = lead ? lead.world.agents.length : 0;
-    const actions = spots.flatMap(s => laneActions(lane, s.at, s.agent + offset, { voice: v, atmosphere: bed.atmosphere }));
+    const laneIndex = MARGIN_LANES.indexOf(lane);
+    if (!bed || laneIndex < 0) throw new Error(`unknown margin scene ${bedName}:${lane}`);
+    const { slots, crowd } = MARGIN_GRID[bedName];
+    const spots = slots.map(slot => slot + laneIndex);
+    const lead = bed.busy ? workFixture(TOWN_BUSY, { seconds: 3 + spots.at(-1) * 7 + MARGIN_TAIL_SEC, seed: 71 }) : null;
+    const offset = lead?.world.agents.length ?? 0;
+    const actions = spots.flatMap(slot => laneActions(lane, 3 + slot * 7, slot + offset));
     const seconds = Math.max(...actions.map(a => a.at)) + MARGIN_TAIL_SEC;
-    const crowd = agent + 2;
     const world = lead ? { agents: [...lead.world.agents, ...Array.from({ length: crowd }, () => ({ status: 'idle' }))] }
         : { counts: { working: crowd } };
     return {
-        mode: bed.mode, world, atmosphere: bed.atmosphere,
+        mode: bed.mode, world, atmosphere: DAY,
         ...(bed.piece ? { bgm: { piece: bed.piece } } : {}),
         warmup: 10, seconds, actions: [...(lead?.actions ?? []), ...actions].sort((a, b) => a.at - b.at),
-        stems: ['cue', 'music', 'limiterIn', 'limiterOut'],
+        stems: ['music', 'limiterIn', 'limiterOut'],
     };
 }
 
@@ -293,19 +176,14 @@ export const AIR_UNIT = {
     ],
 };
 
-// Through the real cue path over the Town band with its air sends cut (the
-// wet return carries cue sends only): an arrival placed at d = 0 and one at
-// d = 1 (their direct-to-reverberant ratio), and three needs-you calls
-// (urgent wet re dry). Arrivals sit 28 s apart (CueKit's 20 s arrival
-// cooldown).
-export const AIR_ARRIVALS = [{ at: 3, d: 0, x: 0.5 }, { at: 31, d: 1, x: 1 }];
+// The Town band's air sends are cut so the wet stem carries cue sends only.
 export const AIR_CUE_SCENE = {
     mode: 'bgm', world: { counts: { working: 6 } }, atmosphere: DAY, warmup: 10, seconds: 38,
     actions: [
-        ...AIR_ARRIVALS.map(a => ({ at: a.at, play: { kind: 'arrival', payload: { normalizedScreenX: a.x, normalizedScreenY: 0.5 } }, agentIndex: 4 + a.d, label: `arrival d = ${a.d}`, lane: 'routine' })),
+        { at: 3, emit: 'village:scene', payload: { kind: 'arrival' }, agentIndex: 4, label: 'arrival' },
         ...[0, 1, 2].flatMap(i => laneActions('needsYou', 10 + i * 7, i)),
     ],
-    stems: ['cue', 'airWet'], airOff: 'bed',
+    stems: ['cue', 'airWet'], airOff: 'bed', captions: ['all'], collect: ['starts'],
 };
 
 // Air contribution: the Town band scene with every air send cut.
@@ -313,43 +191,34 @@ export const TOWN_DRY_SCENE = { ...SCENES.townBand, stems: [], airOff: 'all' };
 
 // ================================================================ Wave 3 ====
 
-// 3.1–3.6 / S1: every cue voice once, governor-free (the capture tool's
-// path: what a voice sounds like once admitted), in Signals (nothing
-// sounds between the cues) on the cue stem, each in its own slot.
-// `stratum` is S1's; `family` groups a reminder with its family's entry
-// voice (the same figure by design, never judged against it);
-// `signalsOnly` marks a voice heard only where nothing but signals plays
-// (`answered`, the Signals preset: judged against the signal voices
-// alone); `sec` the slot (the counted hour needs its strikes ≥ 1 s apart).
-// Providers carry the four routine alloys.
+// The audible gallery measures the live palette. The retired entries record
+// the original score pitches in semitones from A4, including unpitched notes
+// and the release's closing chord.
 export const GALLERY_VOICES = Object.freeze([
     { label: 'needs you', kind: 'summons', payload: { level: 1 }, stratum: 'signal' },
     { label: 'error', kind: 'distress', stratum: 'signal' },
     { label: 'rate limit', kind: 'limit', stratum: 'signal' },
     { label: 'reminder L4', kind: 'reminder', payload: { level: 4, family: 'needsYou', count: 1, oldestMs: 900000 }, stratum: 'signal', family: 'needs you', sec: 8 },
-    { label: 'answered', kind: 'answered', stratum: 'signal', signalsOnly: true },
-    { label: 'turn done', kind: 'turnDone', payload: { count: 1 }, stratum: 'outcome' },
-    { label: 'sub-agent return', kind: 'subagentReturn', payload: { count: 1 }, stratum: 'outcome' },
-    { label: 'tool failed', kind: 'toolFailed', payload: { count: 1 }, stratum: 'outcome' },
-    { label: 'commit', kind: 'commit', stratum: 'outcome' },
-    { label: 'mended', kind: 'mended', stratum: 'outcome' },
-    { label: 'push', kind: 'push', stratum: 'outcome' },
-    { label: 'release', kind: 'release', stratum: 'outcome', sec: 9 },
-    { label: 'push failed', kind: 'pushFailed', stratum: 'outcome' },
-    { label: 'dispatch', kind: 'dispatch', payload: { count: 3 }, stratum: 'outcome' },
-    { label: 'arrival (claude)', kind: 'arrival', provider: 'claude', stratum: 'routine' },
-    { label: 'arrival (codex)', kind: 'arrival', provider: 'codex', stratum: 'routine' },
-    { label: 'arrival (gemini)', kind: 'arrival', provider: 'gemini', stratum: 'routine' },
-    { label: 'arrival (kimi)', kind: 'arrival', provider: 'kimi', stratum: 'routine' },
-    { label: 'departure', kind: 'departure', stratum: 'routine' },
-    { label: 'recovery', kind: 'recovery', stratum: 'routine' },
-    { label: 'council', kind: 'council', payload: { teamName: 'probe', teamSize: 3 }, stratum: 'routine' },
-    { label: 'hour 9', kind: 'hourBell', payload: { hour: 9, count: false }, stratum: 'scenery', sec: 7 },
-    { label: 'hour 12 counted', kind: 'hourBell', payload: { hour: 12, count: true }, stratum: 'scenery', sec: 18 },
-    { label: 'aurora', kind: 'aurora', stratum: 'scenery' },
     { label: 'link lost', kind: 'linkLost', stratum: 'scenery' },
-    { label: 'link restored', kind: 'linkRestored', stratum: 'scenery' },
-    { label: 'digest', kind: 'digest', payload: { notes: ['gold', 'stone', 'red', 'amber'] }, stratum: 'scenery' },
+    { label: 'answered', kind: 'answered', semis: [0] },
+    { label: 'turn done', kind: 'turnDone', payload: { count: 1 }, semis: [-5] },
+    { label: 'sub-agent return', kind: 'subagentReturn', payload: { count: 1 }, semis: [null, null] },
+    { label: 'tool failed', kind: 'toolFailed', payload: { count: 1 }, semis: [-5, -12] },
+    { label: 'commit', kind: 'commit', semis: [12] },
+    { label: 'mended', kind: 'mended', semis: [14, 12] },
+    { label: 'push', kind: 'push', semis: [12, 19] },
+    { label: 'release', kind: 'release', semis: [-12, 12, 19, 24, [-5, 24, 19]] },
+    { label: 'push failed', kind: 'pushFailed', semis: [-5, -12] },
+    { label: 'dispatch', kind: 'dispatch', payload: { count: 3 }, semis: [null] },
+    { label: 'arrival', kind: 'arrival', semis: [-12, -5] },
+    { label: 'departure', kind: 'departure', semis: [-5, -12] },
+    { label: 'recovery', kind: 'recovery', semis: [-8, 0] },
+    { label: 'council', kind: 'council', payload: { teamName: 'probe', teamSize: 3 }, semis: [-12, -5, 0] },
+    { label: 'hour 9', kind: 'hourBell', payload: { hour: 9, count: false }, semis: [-5, -8, -10, -12] },
+    { label: 'hour 12 counted', kind: 'hourBell', payload: { hour: 12, count: true }, semis: [-5, -8, -10, -12, -24, -12, -12, -12, -12, -12, -12] },
+    { label: 'aurora', kind: 'aurora', semis: [0, 4, 7, 4] },
+    { label: 'link restored', kind: 'linkRestored', semis: [-5, 0] },
+    { label: 'digest', kind: 'digest', payload: { notes: ['gold', 'stone', 'red', 'amber'] }, semis: [12, 0, -5, 7] },
 ]);
 const GALLERY_SLOT_SEC = 6;
 
@@ -364,13 +233,16 @@ export function gallerySlots(voices = GALLERY_VOICES) {
 
 // `night`: the same voices in a night atmosphere (S1: signal pitches are the
 // same by day and night).
-export function galleryScene(voices = GALLERY_VOICES, { night = false } = {}) {
+export function galleryScene(voices, { night = false, mode = 'signals' } = {}) {
     const slots = gallerySlots(voices);
     return {
-        mode: 'signals', atmosphere: night ? NIGHT : DAY, warmup: 4, seconds: Math.ceil(slots[slots.length - 1].end + 1),
-        world: { agents: slots.map(s => ({ status: 'working', provider: s.provider || 'claude' })) },
-        actions: slots.map(s => ({ at: s.at, play: { kind: s.kind, payload: { phase: night ? 'night' : 'day', ...(s.payload || {}), ...(s.provider ? { provider: s.provider } : {}) } }, agentIndex: s.index, label: s.label, voice: s.label })),
-        stems: ['cue'],
+        mode, atmosphere: night ? NIGHT : DAY, warmup: 4, seconds: Math.ceil(slots.at(-1).end + 1),
+        world: { counts: { idle: slots.length } },
+        actions: slots.map(s => ({
+            at: s.at, agentIndex: s.index, label: s.label,
+            play: { kind: s.kind, payload: { phase: night ? 'night' : 'day', ...s.payload, sourceEventId: `gallery:${s.label}` } },
+        })),
+        stems: ['cue'], captions: ['all'], collect: ['starts'],
     };
 }
 
@@ -469,7 +341,7 @@ export const STALE_SCENE = {
 // Agents: 0–3 workers, 4 a parent with sub-agents added below.
 const OUTCOME_WORLD = { counts: { working: 5 } };
 export const OUTCOME_SCENE = {
-    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 150, stems: ['cue'], captions: ['auto', 'events'],
+    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 150, stems: ['cue'], captions: ['auto', 'events'], collect: ['starts'],
     actions: [
         // A verified push: silent under the v0.69 calm signal diet, captioned when events are opted in.
         { at: 3, emit: 'outcome:verified', payload: { kind: 'push', project: 'probe' }, agentIndex: 0, label: 'push', lane: 'push' },
@@ -764,18 +636,16 @@ export function outputBusyScene(listening = {}) {
     };
 }
 
-// 7.7 soften: the Town band with a struck bell (direct voice check), a
+// 7.7 soften: the Town band with the awakening bells, a
 // needs-you (stays whole) and an error, rendered with Soften on and off; the
 // band's note-timed ducks under non-needs-you cues carry Soften's duck scale.
-export const SOFTEN = Object.freeze({ arrivalAt: 4, needsYouAt: 22, errorAt: 32 });
 export function softenScene(soften) {
     return {
         mode: 'bgm', world: { counts: { working: 4, idle: 1 } }, atmosphere: DAY, warmup: 10, seconds: 42,
         stems: ['cue'], storage: listeningStorage({ soften: soften ? 'on' : 'off' }),
         actions: [
-            { at: SOFTEN.arrivalAt, play: { kind: 'arrival' }, agentIndex: 3, label: 'arrival', lane: 'routine' },
-            ...laneActions('needsYou', SOFTEN.needsYouAt, 0),
-            ...laneActions('error', SOFTEN.errorAt, 1),
+            ...laneActions('needsYou', 22, 0),
+            ...laneActions('error', 32, 1),
         ],
     };
 }

@@ -300,7 +300,8 @@ function logCues(log, now, kitOf) {
         const notes = p?.notes || [];
         log.scheduled.push({
             t: now(), perf: vc.now, kind: p?.kind ?? null, agentId: p?.agentId ?? null, silent: Boolean(p?.silent),
-            notesMs: notes.map(n => n.atMs), hz: notes.map(n => (Number.isFinite(n.hz) ? n.hz : null)),
+            sourceEventId: p?.sourceEventId ?? null,
+            notesMs: notes.map(n => n.atMs), hz: notes.map(n => n.hz ?? null), chordHz: notes.map(n => n.chordHz ?? []),
         });
     });
 }
@@ -386,18 +387,16 @@ function scheduleActions(actions, { world, mark, controller, captions, at, onAcc
                 onAccent?.({ kind: action.accent.kind, agentId: agent?.id ?? null }, drawAt);
             }
             if (action.play) {
-                // Governor-free (the capture tool's path): what the voice
-                // sounds like once admitted — the discrimination gallery.
+                // Measure the normal post-admission path, including silent scores.
                 const agent = action.agentIndex != null ? [...world.agents.values()][action.agentIndex] : null;
                 const payload = { phase: 'day', ...(agent ? { agentId: agent.id, provider: agent.provider } : {}), ...(action.play.payload || {}) };
                 payload.spot ??= resolveCueSpot(payload, { agentId: payload.agentId ?? null, world });
-                mark(action.label || `play:${action.play.kind}`, { kind: 'event', cueKind: action.play.kind, agentId: agent?.id ?? null, voice: action.voice ?? null });
-                controller.cues.kit._playAccepted({ ...payload, kind: action.play.kind, lane: laneForCueKind(action.play.kind) }, {});
+                mark(action.label || `play:${action.play.kind}`, { kind: 'event', cueKind: action.play.kind, agentId: payload.agentId ?? null, sourceEventId: payload.sourceEventId ?? null });
+                const kind = action.play.kind;
+                controller.cues.kit._playAccepted({ ...payload, kind, preset: controller.preset, lane: laneForCueKind(kind) });
                 return;
             }
-            // A lane placement names its cue kind (`voice`, lib/scenes.mjs
-            // MARGIN_VOICES) on its markers, for the margin rows.
-            runAction(action, { world, mark: action.voice ? (label, extra = {}) => mark(label, { ...extra, laneVoice: action.voice }) : mark, controller });
+            runAction(action, { world, mark, controller });
         }, Math.max(0, at(action.at) - vc.now));
     }
 }

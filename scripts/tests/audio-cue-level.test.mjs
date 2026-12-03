@@ -138,62 +138,48 @@ function soundingEngine({ now = 0, bedLufs = -45 } = {}) {
     return { engine, ducks };
 }
 
-const nextTick = () => new Promise(resolve => { setTimeout(resolve, 0); });
-const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
-
-test('a prepared routine cue pre-empted by an urgent one takes its duck with it', async () => {
-    const { engine, ducks } = soundingEngine();
-    const governor = new CueGovernor({ minSpacingMs: 0, aggregationWindowMs: 50 });
-    const kit = new CueKit(engine, governor);
-    try {
-        assert.equal(kit.play('arrival', { agentId: 'ada', preset: 'townBand' }), true);
-        await nextTick(); // arrival waits out the dispatch before it schedules
-        assert.equal(ducks.length, 1);
-        assert.equal(ducks[0].depths, DUCK_DEPTHS.townBand);
-        assert.ok(ducks[0].from > engine.now(), 'the prepared bell is still ahead of the clock');
-
-        assert.equal(kit.play('summons', { agentId: 'bram' }), true);
-        assert.equal(ducks.length, 2);
-        assert.equal(ducks[0].cancelled, true, 'the pre-empted cue leaves no dip');
-        assert.equal(ducks[1].cancelled, false);
-        assert.equal(ducks[1].depths, DUCK_DEPTHS.urgent);
-        assert.ok(ducks[1].until > ducks[1].from, 'the duck holds past the last note');
-    } finally {
-        governor.destroy();
+test('link loss keeps its light duck over the Town band and no duck in Signals', () => {
+    for (const preset of ['townBand', 'signals']) {
+        const { engine, ducks } = soundingEngine();
+        const governor = new CueGovernor({ minSpacingMs: 0 });
+        const kit = new CueKit(engine, governor);
+        try {
+            assert.equal(kit.play('linkLost', { preset }), true);
+            if (preset === 'signals') assert.equal(ducks.length, 0);
+            else {
+                assert.equal(ducks.length, 1);
+                assert.equal(ducks[0].depths, DUCK_DEPTHS.townBand);
+                assert.ok(ducks[0].until > ducks[0].from);
+            }
+        } finally {
+            governor.destroy();
+        }
     }
 });
 
-test('a withdrawn cue whose first note already sounded keeps its duck', async () => {
+test('a prepared silent arrival keeps its score and deferred caption without a cue sink or duck', () => {
     const { engine, ducks } = soundingEngine();
-    const governor = new CueGovernor({ minSpacingMs: 0, aggregationWindowMs: 50 });
-    const kit = new CueKit(engine, governor);
+    engine.context.createGain = () => assert.fail('a retired cue opened a synth sink');
+    const kit = new CueKit(engine, new CueGovernor());
+    const cue = { kind: 'arrival', agentId: 'ada', sourceEventId: 'arrival:1', preset: 'townBand' };
+    const scores = [];
+    const captions = [];
+    const offScore = eventBus.on('audio:cue-scheduled', score => scores.push(score));
+    const offCaption = eventBus.on('audio:cue-played', caption => captions.push(caption));
     try {
-        kit.play('recovery', { agentId: 'ada', preset: 'townBand' });
-        assert.equal(ducks.length, 1);
-        engine.clock = ducks[0].from + 0.01;
-        governor.clearRoutine();
-        assert.equal(ducks[0].cancelled, false);
+        const cancel = kit._playAccepted(cue, { prepare: true });
+        assert.equal(typeof cancel, 'function');
+        assert.equal(scores.length, 1);
+        assert.equal(scores[0].silent, true);
+        assert.equal(scores[0].sourceEventId, 'arrival:1');
+        assert.equal(captions.length, 0);
+        kit._playAccepted(cue, { announceOnly: true });
+        assert.equal(scores.length, 1);
+        assert.equal(captions[0].label, 'Agent arrived');
+        assert.equal(ducks.length, 0);
     } finally {
-        governor.destroy();
-    }
-});
-
-test('Town band cues duck the band; with no band under it a routine cue ducks nothing', async () => {
-    const { engine, ducks } = soundingEngine();
-    const governor = new CueGovernor({ minSpacingMs: 0, aggregationWindowMs: 5 });
-    const kit = new CueKit(engine, governor);
-    try {
-        kit.play('hourBell', { preset: 'townBand' });
-        await wait(20);
-        assert.equal(ducks.length, 1);
-        assert.equal(ducks[0].depths, DUCK_DEPTHS.townBand);
-
-        assert.equal(kit.play('council', { teamName: 'crew' }), true);
-        await wait(20);
-        assert.equal(kit.lastCue?.kind, 'council', 'the council sounded');
-        assert.equal(ducks.length, 1, 'no music, nothing to duck');
-    } finally {
-        governor.destroy();
+        offScore();
+        offCaption();
     }
 });
 

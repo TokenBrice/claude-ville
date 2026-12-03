@@ -5,10 +5,11 @@
 import { analyze, loudness, noteName, peaks } from './analyze.mjs';
 import { marginAt } from './timeline.mjs';
 import { limiterGainReduction, maxGrIn, phaseLockedPairs, quickSamePitchOpening } from './checks.mjs';
-import { CLUSTER_AT, CLUSTER_KIND, GALLERY_VOICES, gallerySlots } from './scenes.mjs';
+import { CLUSTER_AT, CLUSTER_KIND, gallerySlots } from './scenes.mjs';
 import { cueFeatures } from '../metrics/discrim.mjs';
 import { AUDIBILITY_WINDOWS, PROGRAM_TRIM_DB } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
-import { CUE_ACCENT_NOTE } from '../../../claudeville/src/presentation/shared/audio/CueScore.js';
+import { noteHz } from '../../../claudeville/src/presentation/shared/audio/MusicalScale.js';
+import { CUE_ACCENT_NOTE, cueNoteOffsetsMs } from '../../../claudeville/src/presentation/shared/audio/CueScore.js';
 
 const MARGIN = { bedWindowSec: AUDIBILITY_WINDOWS.bedWindowSec, cueWindowSec: 2.5, silenceFloorLufs: -80 };
 const volumeDb = step => (step > 0 ? (step - 10) * 3.6 : -Infinity);
@@ -34,42 +35,28 @@ function scoreIn(scheduled, kinds, t0, t1, agentId = null) {
 }
 
 // ------------------------------------------------------------- gallery ----
-// Each gallery voice: its published notes (ms from the first, with the
-// resolved pitch the tree publishes; a tree that publishes no pitch falls
-// back to the pitch measured at the nearest onset) and its render's
-// discrimination features.
-export function galleryRows(r, voices = GALLERY_VOICES) {
+// Each audible voice contributes published pitches and rendered timbre.
+export function galleryRows(r, voices) {
     const slots = gallerySlots(voices);
     const warm = r.meta.warmup;
     return slots.map((slot) => {
         const t0 = warm + slot.at;
         const t1 = warm + slot.end;
-        const score = scoreIn(r.meta.scheduled, [slot.kind], t0 - 0.01, t0 + 2);
+        const score = scoreIn(r.meta.scheduled, [slot.kind], t0 - 0.02, t0 + 2);
         if (!score) return { ...slot, missing: 'no sounding score' };
         const start = score.notes[0];
         const cut = slice(r.stems.cue, r.sr, start - 0.25, t1);
         const { metrics } = analyze(cut.L, cut.R, r.sr);
-        const measured = (metrics.onsets.pitches || []).map((p, i) => ({ t: metrics.onsets.times[i] - 0.25, note: p?.note ?? null }));
-        const published = score.hz?.some(h => h > 0);
+        if (!Number.isFinite(metrics.loudness.momentaryMaxLUFS)) return { ...slot, missing: 'no audible cue' };
         const notes = score.notes.map((t, i) => {
             const ms = Math.round((t - start) * 1000);
-            const hz = score.hz?.[i] ?? null;
-            if (hz > 0) return { ms, hz, name: noteName(hz).name };
-            if (published) return { ms, hz: null, name: null };
-            const near = measured.filter(m => m.note).sort((a, b) => Math.abs(a.t - ms / 1000) - Math.abs(b.t - ms / 1000))[0];
-            return { ms, hz: null, name: near?.note ?? null };
+            return { ms, name: score.hz[i] > 0 ? noteName(score.hz[i]).name : null };
         });
-        // Unpitched notes (ticks, clicks, whooshes) take the last pitch
-        // before them, else the first after, else A4: they add no interval.
-        const firstName = notes.find(n => n.name)?.name ?? 'A4';
-        let last = firstName;
-        const named = notes.map((n) => { if (n.name) last = n.name; return [n.ms, n.name ?? last]; });
-        const melody = [];
-        for (const n of notes) if (!melody.some(m => m.ms === n.ms)) melody.push(n);
+        if (notes.some(n => n.name == null)) return { ...slot, missing: 'missing published pitch' };
+        const named = notes.map(n => [n.ms, n.name]);
         const features = cueFeatures({ label: slot.label, notes: named }, { ...cut, sampleRate: r.sr, metrics });
         return {
-            ...slot, notes, pitchSource: published ? 'published' : 'measured', features,
-            quickPair: slot.stratum !== 'signal' && quickSamePitchOpening(melody),
+            ...slot, notes, features,
             momentaryMaxLufs: metrics.loudness.momentaryMaxLUFS + outputGainDb(r),
         };
     });
@@ -174,20 +161,54 @@ export function laneEvents(r, lane, { withinSec = 4, kinds = null } = {}) {
     };
 }
 
-// The release crown (HAR-12): the published carrying note of the peal vs
-// the accent the "renderer" declared, and the note as heard on the cue stem.
-export function crownRow(r, onsetNear) {
-    const a = r.meta.accents.find(x => x.kind === 'release');
-    if (!a) return null;
-    const s = r.meta.scheduled.find(x => !x.silent && x.kind === 'release' && x.t >= a.t - 0.002);
-    const index = CUE_ACCENT_NOTE.release ?? null;
-    const note = s && index != null ? s.notes[index] : null;
-    const heard = note != null ? onsetNear(mono(r.stems.cue), r.sr, note) : null;
-    return {
-        index, accent: a.accentT, published: note,
-        publishedMs: note != null ? (note - a.accentT) * 1000 : null,
-        heardMs: heard != null ? (heard - a.accentT) * 1000 : null,
-    };
+// Count sources and duck requests at scheduling time, including starts
+// scheduled for an audio time after the observation window.
+export function retiredCueRow(r, marker, { end = marker.t + 2, setting = 'all' } = {}) {
+    const from = marker.t - 0.002;
+    const inWindow = t => t >= from && t < end;
+    const kind = marker.cueKind;
+    const matches = x => x.kind === kind && x.agentId === marker.agentId && inWindow(x.t);
+    const scores = r.meta.scheduled.filter(matches);
+    const score = scores.length === 1 ? scores[0] : null;
+    const cue = r.meta.cues.find(matches);
+    const caption = r.meta.captions?.find(c => c.cueKind === kind && c.setting === setting && inWindow(c.wall));
+    const synthStarts = r.meta.starts?.filter(s => s.cue && inWindow(s.at)).length;
+    const ducks = r.meta.ducks.filter(d => inWindow(d.at)).length;
+    const sourceEventId = marker.sourceEventId ?? `${kind}:${marker.agentId ?? 'world'}`;
+    const pass = score?.silent === true && score.sourceEventId === sourceEventId
+        && Boolean(cue?.label) && (kind === 'digest' ? cue.soundOnly && !caption : Boolean(caption?.message))
+        && synthStarts === 0 && ducks === 0;
+    return { score, caption: caption?.message ?? null, synthStarts, ducks, pass };
+}
+
+export function retiredGalleryRows(r, voices) {
+    return gallerySlots(voices).map(slot => {
+        const marker = r.meta.markers.find(m => m.label === slot.label && m.cueKind === slot.kind);
+        if (!marker) return { kind: slot.kind, label: slot.label, pass: false };
+        const row = retiredCueRow(r, marker, { end: r.meta.warmup + slot.end - 0.02 });
+        const notes = row.score?.notes.map((t, i) => ({ ms: Math.round((t - row.score.notes[0]) * 1000), hz: row.score.hz[i] }));
+        const expectedOffsets = cueNoteOffsetsMs(slot.kind, slot.payload);
+        const pitchPass = notes?.length === slot.semis.length && slot.semis.every((semi, i) => {
+            const wanted = Array.isArray(semi) ? semi : [semi];
+            const actual = [notes[i].hz, ...row.score.chordHz[i]];
+            return actual.length === wanted.length && wanted.every((n, j) => actual[j] === (n == null ? null : noteHz(n)));
+        });
+        const timingPass = notes?.length === expectedOffsets.length && notes.every((n, i) => n.ms === expectedOffsets[i]);
+        const quickPair = notes && quickSamePitchOpening(notes);
+        return { kind: slot.kind, label: slot.label, ...row, pitchPass, timingPass, quickPair, pass: row.pass && pitchPass && timingPass && !quickPair };
+    });
+}
+
+// The declared body accent and its carrying note on the same clock.
+export function retiredAccentRows(r, kind) {
+    return r.meta.accents.filter(a => a.kind === kind).map(accent => {
+        const marker = [...r.meta.markers].reverse().find(m => (m.cueKind ?? m.lane) === kind
+            && m.agentId === accent.agentId && m.t <= accent.t + 0.002);
+        if (!marker) return { pass: false };
+        const row = retiredCueRow(r, { ...marker, cueKind: kind }, { end: accent.accentT + 1, setting: kind === 'release' ? 'events' : 'all' });
+        const note = row.score?.notes[CUE_ACCENT_NOTE[kind]];
+        return { ...row, offsetMs: note != null ? (note - accent.accentT) * 1000 : null };
+    });
 }
 
 // -------------------------------------------------------------- captions ----

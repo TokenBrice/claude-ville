@@ -577,7 +577,7 @@ const bankStates = new WeakMap();
 function stateOf(bank) {
     let s = bankStates.get(bank);
     if (!s) {
-        s = { queue: [], queued: new Set(), busy: false, waiters: [], notes: 0, live: 0, skipped: 0 };
+        s = { queue: [], queued: new Set(), busy: false, waiters: [] };
         bankStates.set(bank, s);
     }
     return s;
@@ -643,22 +643,6 @@ export function bakeInstrument(bank, name) {
     const promise = new Promise(resolve => s.waiters.push({ keys: new Set(all), all, ok: true, resolve }));
     pump(bank, s);
     return promise;
-}
-
-// Resident music bakes and bytes on `bank`, and note counters (diagnostics).
-export function instrumentStats(bank) {
-    if (!bank) return { bakes: 0, bytes: 0, queued: 0, notes: 0, live: 0, skipped: 0 };
-    const s = bankStates.get(bank);
-    let bakes = 0;
-    for (const name of Object.keys(INSTRUMENTS)) for (const spec of bakeSpecs(name)) if (bank.has(spec.key)) bakes++;
-    return {
-        bakes,
-        bytes: bank.ledger?.clientBytes?.(MUSIC_BANK_CLIENT) ?? 0,
-        queued: s?.queue.length ?? 0,
-        notes: s?.notes ?? 0,
-        live: s?.live ?? 0,
-        skipped: s?.skipped ?? 0,
-    };
 }
 
 // ------------------------------------------------------------------ live waves
@@ -749,7 +733,6 @@ class Instrument {
         if (!ctx || !this.dest || !(hz > 0 || this.row.kind === 'perc')) return null;
         const bank = this.engine.bank;
         const s = bank ? stateOf(bank) : null;
-        if (s) s.notes++;
         const kind = this.row.kind;
         if (kind === 'wind') return this._whistle(ctx, t, hz, dur, vel, opts);
         if (kind === 'bowed') return this._fiddle(ctx, t, hz, dur, vel, opts);
@@ -839,7 +822,6 @@ class Instrument {
             if (bank && s) {
                 enqueue(bank, s, bakeSpecs(this.name).find(spec => spec.key === key), { first: true });
                 pump(bank, s);
-                s.live++;
             }
             return this._standIn(ctx, t, hz, level, attack, articulation);
         }
@@ -927,7 +909,6 @@ class Instrument {
                 const spec = bakeSpecs(this.name).find(sp => sp.key === key);
                 if (spec) enqueue(bank, s, spec, { first: true });
                 pump(bank, s);
-                s.skipped++;
             }
             return null;
         }

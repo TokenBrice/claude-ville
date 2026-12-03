@@ -92,19 +92,13 @@ test('caption parity fails on a caption shown against its setting, a caption mis
     assert.equal(judgeCaptionParity([{ ...row, played: false, shown: false }]).pass, true);
 });
 
-test('discrimination gates signal pairs at 2 of 3 dimensions and reports the urgent minimum', () => {
-    const row = (signal, other, n) => ({ signal, other, n, dims: ['contour', 'rhythm', 'timbre'].slice(0, n), sameOpening: false });
-    const stratum = { 'needs you': 'signal', error: 'signal', 'rate limit': 'signal', oak: 'outcome', arrival: 'routine' };
-    const opts = { stratum, urgent: ['needs you', 'error', 'rate limit'], needsYou: 'needs you' };
-    const rows = [row('needs you', 'error', 3), row('needs you', 'rate limit', 2), row('error', 'rate limit', 3), row('needs you', 'oak', 2), row('error', 'arrival', 3)];
-    const j = judgeDiscrimination(rows, opts);
-    assert.equal(j.pass, true);
-    assert.equal(j.urgentMin, 2);
-    assert.equal(j.outcomeFull, 0);
-    assert.deepEqual(j.outcomeNot3, ['oak 2/3 (contour+rhythm)']);
-    const bad = judgeDiscrimination([...rows, row('rate limit', 'arrival', 1)], opts);
+test('discrimination gates every live signal pair at two of three dimensions', () => {
+    const rows = [{ signal: 'needs you', other: 'error', n: 2 }, { signal: 'rate limit', other: 'link lost', n: 3 }];
+    assert.equal(judgeDiscrimination(rows).pass, true);
+    const bad = judgeDiscrimination([...rows, { signal: 'error', other: 'link lost', n: 1 }]);
     assert.equal(bad.pass, false);
-    assert.deepEqual(bad.failures, ['rate limit vs arrival 1/3']);
+    assert.deepEqual(bad.failures, ['error vs link lost 1/3']);
+    assert.equal(judgeDiscrimination([]).pass, false);
 });
 
 test('only a quick opening on one pitch is the needs-you figure', () => {

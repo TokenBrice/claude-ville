@@ -119,7 +119,6 @@ export function chordPitchClasses(name) {
 
 // ── bands and percussion ──
 
-export const BAND_NAMES = Object.freeze(['rest', 'light', 'steady', 'full']);
 // MUSL-3: a resting village is a duet; work brings in the counter and the
 // workshop percussion, then the engine, then the descant. At night the
 // percussion is a shimmer that only the full band admits.
@@ -146,7 +145,6 @@ export const PERCUSSION_VOICE = Object.freeze({
     command: 'lowTom',
     harbor: 'brush',
 });
-export const PERCUSSION_STEPS_PER_BEAT = 4;
 
 // ── meters, engines, feels ──
 

@@ -67,7 +67,7 @@ async function timedStep(name, operation) {
 // finding, no density change in this wave), so there the sound group must
 // keep one box in every state and the overflow stay within HEAD's plus the
 // 16 px the 44 px group adds over the old 28 px note. Then the keyboard
-// walk (7.6): 14 Tabs from `#topbarAlertsToggle` visit ≥ 5 top-bar controls
+// walk (7.6): 14 Tabs from `#topbarChronicle` visit ≥ 5 top-bar controls
 // without changing the selected agent, the presets are a radiogroup
 // "Listen to" of 3 radios, the volume carries `aria-valuetext`, and `M`
 // toggles sound in World and Dashboard.
@@ -307,7 +307,12 @@ async function keyboardWalk(browser, baseUrl) {
   try {
     const selected = () => page.evaluate(() => document.body.getAttribute('data-cv-selected'));
     const before = await selected();
-    await page.locator('#topbarAlertsToggle').focus();
+    const focused = await page.evaluate(() => {
+      const button = document.getElementById('topbarChronicle');
+      button?.focus();
+      return Boolean(button && document.activeElement === button);
+    });
+    assert.ok(focused, 'keyboard walk starts with focus on Chronicle');
     const visited = [];
     for (let i = 0; i < 14; i++) {
       await page.keyboard.press('Tab');
@@ -317,7 +322,7 @@ async function keyboardWalk(browser, baseUrl) {
       }));
     }
     const distinct = [...new Set(visited.filter(Boolean))];
-    assert.ok(distinct.length >= 5, `14 Tabs from #topbarAlertsToggle visited ${distinct.length} top-bar controls (${distinct.join(', ')}), want ≥ 5`);
+    assert.ok(distinct.length >= 5, `14 Tabs from #topbarChronicle visited ${distinct.length} top-bar controls (${distinct.join(', ')}), want ≥ 5`);
     assert.equal(await selected(), before, 'the keyboard walk changed the selected agent');
 
     await settledClick(page, '#topbarSoundToggle');

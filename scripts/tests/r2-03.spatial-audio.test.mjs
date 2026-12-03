@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import { SignalDirector } from '../../claudeville/src/presentation/shared/audio/SignalDirector.js';
 import { CueGovernor } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
-import { CueKit, laneForCueKind } from '../../claudeville/src/presentation/shared/audio/cues/CueKit.js';
+import { CueKit } from '../../claudeville/src/presentation/shared/audio/cues/CueKit.js';
+import { cueNoteCount } from '../../claudeville/src/presentation/shared/audio/CueScore.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
 class FakeNode {
@@ -80,37 +81,13 @@ function captureDirectorCalls(world = null) {
     return { director, calls };
 }
 
-// Arrival and departure bells belong to a moving body: they wait out the
-// current event dispatch so the renderer can declare its accent, then ring on
-// it (CueScore.CUE_ACCENT_NOTE). One macrotask drains that wait.
-const nextTick = () => new Promise(resolve => { setTimeout(resolve, 0); });
-
-const near = (actual, expected, epsilon = 1e-9) => Math.abs(actual - expected) <= epsilon;
-
-test('a routine cue is placed once: pan within ±0.75, farther is duller, quieter and wetter', async () => {
-    const centre = fakeAudioKit();
-    centre.kit.play('arrival', { spot: { screenX: 0.5 }, provider: 'claude' });
-    await nextTick();
-    const edge = fakeAudioKit();
-    edge.kit.play('arrival', { spot: { screenX: 0 }, provider: 'claude' });
-    await nextTick();
-
-    // One placed chain per cue, however many notes it strikes.
-    assert.equal(centre.voices.length, 1);
-    assert.equal(edge.voices.length, 1);
-    const [c] = centre.voices;
-    const [e] = edge.voices;
-    assert.equal(c.bus, 'cue');
-    assert.equal(c.pan, 0);
-    assert.equal(c.lowpassHz, null);
-    assert.ok(near(c.air, 0.18));
-    assert.equal(e.pan, -0.75);
-    assert.ok(e.lowpassHz < 9000);
-    // The distance gain is on the direct path only; the send keeps the
-    // cue's level (send × direct gain = the ENG-6 table value at d = 1).
-    assert.ok(e.level < c.level);
-    const directGain = e.level / c.level;
-    assert.ok(near(e.air * directGain, 0.63, 1e-6));
+test('a retired arrival does not create a positioned voice at any distance', () => {
+    for (const screenX of [0, 0.5]) {
+        const { kit, voices } = fakeAudioKit();
+        kit.play('arrival', { spot: { screenX }, provider: 'claude' });
+        assert.equal(voices.length, 0);
+        kit.governor.destroy();
+    }
 });
 
 test('signal cues stay close and dry: no distance gain or low-pass, |pan| ≤ 0.3, air ≤ 0.12', () => {
@@ -128,15 +105,15 @@ test('signal cues stay close and dry: no distance gain or low-pass, |pan| ≤ 0.
     assert.ok(s.air <= 0.12);
 });
 
-test('scenery cues sound from the island with their fixed sends', () => {
+test('link loss sounds from the island with its fixed send', () => {
     const bell = fakeAudioKit();
-    bell.kit.play('hourBell', { spot: { screenX: 0 } });
-    const [hour] = bell.voices;
-    assert.equal(hour.pan, 0);
-    assert.equal(hour.air, 0.45);
+    bell.kit.play('linkLost', { spot: { screenX: 0 } });
+    const [link] = bell.voices;
+    assert.equal(link.pan, 0);
+    assert.equal(link.air, 0.2);
 });
 
-test('SignalDirector threads the scene position and provider, then places Dashboard cues on the island map', () => {
+test('SignalDirector threads live cue position and provider, then places Dashboard cues on the island map', () => {
     const world = {
         agents: new Map([
             ['left-agent', {
@@ -150,19 +127,15 @@ test('SignalDirector threads the scene position and provider, then places Dashbo
     };
     const { director, calls } = captureDirectorCalls(world);
     try {
-        eventBus.emit('village:scene', {
-            kind: 'arrival',
-            agentId: 'left-agent',
-            screenX: 0.12,
-        });
-        assert.equal(calls[0].kind, 'arrival');
+        director.cue('distress', { agentId: 'left-agent', screenX: 0.12 });
+        assert.equal(calls[0].kind, 'distress');
         assert.deepEqual(calls[0].payload.spot, { screenX: 0.12, viewportW: 1, viewportH: 1 });
         assert.equal(calls[0].payload.provider, 'codex');
 
         eventBus.emit('mode:changed', 'dashboard');
         eventBus.emit('attention:raised', {
             agentId: 'left-agent',
-            agent: { id: 'left-agent', provider: 'codex', screenX: 0.04 },
+            agent: { id: 'left-agent', provider: 'codex', screenX: 0.04, status: 'waiting_on_user' },
         });
         assert.equal(calls[1].kind, 'summons');
         // Dashboard has no camera: the agent's building, never its old screen X.
@@ -187,58 +160,23 @@ test('tile position is a graceful World-mode placement fallback', () => {
     };
     const { director, calls } = captureDirectorCalls(world);
     try {
-        eventBus.emit('village:scene', { kind: 'arrival', agentId: 'left-agent' });
+        eventBus.emit('attention:raised', { agentId: 'left-agent' });
         assert.ok(calls[0].payload.spot.screenX < 0.5);
     } finally {
         director.destroy();
     }
 });
 
-test('a provider tints the routine chime only: same pitches, four alloys, signal voices untouched', async () => {
-    const strikes = (kind, provider, payload = {}) => {
-        const kit = new CueKit({
-            context: { createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }) },
-            started: true,
-            now: () => 0,
-            connectVoice: () => ({ dispose() {} }),
-            bedLoudness: () => null,
-            duck: () => ({ cancel() {} }),
-        }, new CueGovernor({ maxPerMinute: 60, minSpacingMs: 0 }));
-        const struck = [];
-        kit._strike = (sink, t, hz, recipe) => { struck.push({ hz, recipe }); return hz; };
-        kit._playAccepted({ kind, lane: laneForCueKind(kind), provider, ...payload });
-        return struck;
+test('council score note count follows team size', () => {
+    const noteCount = teamSize => {
+        const { kit, voices } = fakeAudioKit();
+        const teamName = `team-${teamSize}`;
+        kit.play('council', { teamName, teamSize });
+        assert.equal(voices.length, 0);
+        kit.governor.destroy();
+        return cueNoteCount('council', teamName);
     };
-    const providers = ['claude', 'codex', 'gemini', 'grok', 'kimi', 'omp', 'opencode', 'deepseek', 'zai', null];
-    const councils = providers.map(provider => strikes('council', provider, { teamSize: 3 }));
-    for (const struck of councils) {
-        assert.deepEqual(struck.map(s => s.hz), councils[0].map(s => s.hz), 'register and pitches never follow the provider');
-    }
-    assert.equal(new Set(councils.map(struck => struck[0].recipe)).size, 4, 'four alloys');
-
-    const calls = providers.map(provider => strikes('summons', provider));
-    for (const struck of calls) {
-        assert.deepEqual(struck, calls[0], 'the needs-you figure is the same bronze handbell for everyone');
-    }
-});
-
-test('council bell count follows team size', () => {
-    const bellCount = (teamSize) => {
-        const kit = new CueKit({
-            context: { createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }) },
-            started: true,
-            now: () => 0,
-            connectVoice: () => ({ dispose() {} }),
-            bedLoudness: () => null,
-            duck: () => ({ cancel() {} }),
-        }, new CueGovernor({ maxPerMinute: 6, minSpacingMs: 0 }));
-        const bells = [];
-        kit._strike = (...args) => bells.push(args);
-        kit.play('council', { teamSize });
-        return bells.length;
-    };
-
-    assert.deepEqual([bellCount(1), bellCount(3), bellCount(5), bellCount(9)], [2, 3, 5, 5]);
+    assert.deepEqual([1, 3, 5, 9].map(noteCount), [2, 3, 5, 5]);
 });
 
 test('team:gather forwards its member count without changing governor limits', () => {
