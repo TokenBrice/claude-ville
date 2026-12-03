@@ -1497,7 +1497,6 @@ export const RAIN_MAX_INSTANCES = 65536;
 export const RAIN_UNIFORM_FLAGS = Object.freeze({ static: 1, mask: 2 });
 // The streak's sideways drift per px of fall (the overlay's `fall * drift * 0.34`).
 export const RAIN_DRIFT_SLOPE = 0.34;
-export const RAIN_SPLASH_FRAME_MS = SPLASH_FRAME_MS;
 
 export function createGpuRainField() {
     return {

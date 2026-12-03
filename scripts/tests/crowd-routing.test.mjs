@@ -431,7 +431,6 @@ test('local avoidance separates stacked walkers (< 6 px) instead of freezing the
     renderer._pairDuplicatePairs = new Set();
     renderer._localAvoidanceMetrics = { separationPushes: 0, progressClamps: 0, zeroDistancePairs: 0 };
     renderer._markSpritesDirty = () => {};
-    renderer._emitCrowdBumpFeedback = () => {};
     renderer._isSpritePositionWalkable = () => true;
     renderer._isPlanted = () => false;
     renderer._fanArrivals = () => {};

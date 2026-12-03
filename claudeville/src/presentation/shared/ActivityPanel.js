@@ -15,7 +15,6 @@ import {
     costSourceTitle,
     formatElapsed,
     formatRelative,
-    formatStatusElapsed,
     formatTokens,
     formatToolDetail,
     hashRows,

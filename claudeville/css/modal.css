@@ -569,16 +569,9 @@
 }
 
 .settings-roster,
-.settings-ledger,
-.settings-section--health,
-.settings-section--pricing {
+.settings-ledger {
     display: grid;
     gap: 8px;
-}
-
-.settings-section--health,
-.settings-section--pricing {
-    align-content: start;
 }
 
 .settings-provider,

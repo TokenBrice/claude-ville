@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { departureTimeline } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const HARBOR_PATH = path.join(
@@ -13,7 +15,6 @@ const HARBOR_PATH = path.join(
 
 const {
     HarborTraffic,
-    departureTimeline,
     normalizeGitEvent,
     reduceHarborTrafficState,
     snapshotHarborTrafficState,

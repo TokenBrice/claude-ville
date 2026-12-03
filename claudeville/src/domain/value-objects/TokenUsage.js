@@ -1,6 +1,4 @@
 import {
-    MODEL_DEFAULTS,
-    MODEL_REGISTRY,
     MODEL_REVISION,
     ratesForModel,
 } from '../../config/models.generated.js';

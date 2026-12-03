@@ -225,11 +225,6 @@ const GARLAND_BOUNDS = Object.freeze({ left: -56, right: 56, top: -64, bottom: 1
 // tests build the sprite set without assets).
 const SPRITE_FALLBACK_BOUNDS = Object.freeze({ left: -24, right: 24, top: -48, bottom: 8, splitY: -16 });
 
-/** Paint one code-drawn prop dressing (the gate garland) at its world origin. */
-export function paintCalendarStamp(ctx, row, x, y, { lit = false } = {}) {
-    if (row.stamp === 'gateGarland') paintGateGarland(ctx, row.variant, { lit });
-}
-
 // A prop dressing's tile, snapped so its world origin is a whole px. The
 // stamps paint `fillRect` texels and the sprites blit whole texels, and
 // StaticPropSprite bakes its cache with the origin's fraction in the

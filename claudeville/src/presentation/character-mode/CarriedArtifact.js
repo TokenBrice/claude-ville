@@ -252,7 +252,6 @@ const PLAN_TOOLS = new Set([
 const PROOF_FRESH_MS = 90_000;
 
 const stampCache = new Map();
-let bundleCanvasCache = null;
 
 function clampNotches(notches) {
     const n = Math.round(Number(notches) || 1);
@@ -307,16 +306,6 @@ export function carriedArtifactStamp(kind, { notches = 1 } = {}) {
     if (!canvas) return null;
     canvas.__cvGroundKey = `carried-artifact:${key}`;
     stampCache.set(key, canvas);
-    return canvas;
-}
-
-/** Cached 5×6 bound report bundle canvas (for cairns with total > 5). */
-export function reportCairnBundleStamp() {
-    if (bundleCanvasCache) return bundleCanvasCache;
-    const canvas = paintRows(CAIRN_BUNDLE_ROWS, code => PALETTE[code] || null);
-    if (!canvas) return null;
-    canvas.__cvGroundKey = 'report-cairn:bundle';
-    bundleCanvasCache = canvas;
     return canvas;
 }
 
@@ -748,24 +737,6 @@ export function reportCairnStamp(cairn) {
         cairnStampCache.delete(cairnStampCache.keys().next().value);
     }
     return canvas;
-}
-
-/**
- * Draw an admitted report cairn on the world art-pixel grid (`fillRect` only).
- */
-export function drawReportCairn(ctx, cairn) {
-    if (!ctx || !cairn?.rect) return;
-    const ox = Math.round(cairn.rect.x);
-    const bottomY = Math.round(cairn.rect.y + cairn.rect.h);
-    if (cairn.mode === 'bundle') {
-        const stamp = reportCairnBundleStamp();
-        if (stamp) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(stamp, ox, bottomY - CAIRN_BUNDLE_HEIGHT);
-            return;
-        }
-    }
-    paintReportCairn(ctx, cairn, ox, bottomY);
 }
 
 // ---------------------------------------------------------------------------

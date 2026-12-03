@@ -97,10 +97,6 @@ export function seatLineOffset(seat) {
     return Math.round(kind.depth * 2 * TILE_HALF_H - kind.height - (kind.lift || 0));
 }
 
-export function restSeatById(id) {
-    return REST_SEATS.find((seat) => seat.id === id) || null;
-}
-
 // ─── the Tavern's oak trestle tables (W1-D 1.6) ──────────────────────────────
 
 // Tile units around the seat point (`along` the seat's long axis, `across`

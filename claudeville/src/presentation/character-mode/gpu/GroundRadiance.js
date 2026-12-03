@@ -43,7 +43,6 @@ import { LIGHT_ROLE_CODES } from './GpuWorldPolicy.js';
 export const RADIANCE_CELL = 8;
 export const RADIANCE_PROBE = 16;
 export const RADIANCE_CASCADES = 4;
-export const RADIANCE_BASE_RAYS = 4;
 export const RADIANCE_BASE_INTERVAL = 8;
 // 4 Hz: a gate that opens re-lights the bounce within a quarter second.
 export const RADIANCE_MIN_SOLVE_MS = 250;

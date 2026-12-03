@@ -33,7 +33,6 @@ export const CUTAWAY_LAYERS_3 = APERTURE_LAYERS_3;
 export const CUTAWAY_MIN_ZOOM = APERTURE_MIN_ZOOM; // 2
 export const BAYER_PEEL_STEP_MS = 150;
 export const BAYER_PEEL_STEPS = 4;
-export const BAYER_PEEL_TOTAL_MS = BAYER_PEEL_STEP_MS * BAYER_PEEL_STEPS; // 600 ms
 
 // Canonical 4x4 Bayer rank matrix (row-major, ranks 0..15; matches CoastBake
 // and Spec 01 §3).
@@ -45,7 +44,6 @@ export const BAYER_4X4 = Object.freeze([
 ]);
 
 export const WAR_TABLE_MAX_PAWNS = 8;
-export const ARCHIVE_BAY_COUNT = 5;
 export const ARCHIVE_NAMED_BAY_COUNT = 4;
 export const ARCHIVE_MAX_SPINES = 12;
 export const HARBOR_MAX_LANTERNS = 4;

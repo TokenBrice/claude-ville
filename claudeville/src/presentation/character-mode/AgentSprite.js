@@ -1513,7 +1513,6 @@ export class AgentSprite {
         this.labelAlpha = 1;
         this.plateOffFrame = false;
         this.gpuActionOverlay = false;
-        this.bumpFlash = 0;
         // #28 — handoff acknowledgement bob. A child agent gives a short upward
         // dip when a parent's handoff baton lands on it. Timestamp of the most
         // recent ack; 0 means inactive. Reduced motion never sets it.
@@ -3980,7 +3979,6 @@ export class AgentSprite {
         this._trackStillness();
         const frameScale = Math.max(0, Math.min(3, dt / 16));
         this.statusAnim += 0.05 * this.motionScale * frameScale;
-        this.bumpFlash = Math.max(0, this.bumpFlash - 0.08 * frameScale);
         this._advanceMoodPostureMotes(particleSystem);
         this._advanceContextStrainSweat(particleSystem);
         this._advanceDistressRecovery(particleSystem);

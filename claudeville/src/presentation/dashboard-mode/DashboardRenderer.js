@@ -19,7 +19,6 @@ import {
     TAPE_BUCKET_MS,
     TAPE_HEIGHT,
     TAPE_SHORT_WIDTH,
-    TAPE_WIDTH,
     tapeSpanForAge,
 } from './ObservedCallTape.js';
 import { i18n } from '../../config/i18n.js';
@@ -33,7 +32,6 @@ import {
     codexQuotaFacts,
     collisionsForAgent,
     formatCost,
-    formatCreditChange,
     costSourceTitle,
     formatElapsed,
     formatQuotaErrorStatus,

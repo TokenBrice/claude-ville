@@ -17,9 +17,7 @@ const DESKTOP_ALERTS_KEY = 'claudeville.alerts.desktop';
 // to represent a real absence while avoiding a digest for a quick glance at
 // another window.
 export const UNATTENDED_DIGEST_THRESHOLD_MS = 60_000;
-export const UNATTENDED_DIGEST_MIN_AWAY_MS = UNATTENDED_DIGEST_THRESHOLD_MS;
 export const UNATTENDED_DIGEST_EVENT = 'attention:digest';
-export const ATTENTION_DIGEST_EVENT = UNATTENDED_DIGEST_EVENT;
 
 // Acknowledgement (plan 3.3, SIG-2): selecting an agent that needs a person
 // — by click, the `A` key or its desktop notification — tells the audio
@@ -311,7 +309,6 @@ export class AttentionService {
             if (!ids.has(id)) {
                 this._closeNotification(id);
                 this._dropFromDesktopSummary(id);
-                eventBus.emit('attention:cleared', { agentId: id });
             }
         }
         this._known = ids;

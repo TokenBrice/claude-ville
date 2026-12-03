@@ -41,7 +41,6 @@ import { baseWindX, windAt } from './Wind.js';
 import { DISTRICT_PROPS, QUOTA_TERRACE_CENTER, QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import { tileToWorld } from './Projection.js';
 import {
-    QUOTA_PILLAR_LEVELS,
     QUOTA_PILLAR_STATES,
     QUOTA_PILLAR_STREAM_PHASES,
     QUOTA_PILLAR_STRIP_FRAME,

@@ -110,10 +110,6 @@ export function canvasPixelCount(canvas) {
     return Math.max(0, width * height);
 }
 
-export function canvasByteCount(canvas, bytesPerPixel = BYTES_PER_RGBA_PIXEL) {
-    return canvasPixelCount(canvas) * Math.max(0, Number(bytesPerPixel) || 0);
-}
-
 function normalizedResourceGroup(group = {}) {
     const out = {};
     if (!group || typeof group !== 'object') return out;

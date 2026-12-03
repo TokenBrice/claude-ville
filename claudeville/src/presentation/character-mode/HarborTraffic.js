@@ -137,7 +137,7 @@ import { postcardFrame } from './Postcard.js';
 import { christeningText } from './ChronicleMonuments.js';
 
 export { normalizeGitEvent } from '../shared/GitEventIdentity.js';
-export { CAST_OFF_MS, departureTimeline, reduceHarborTrafficState, snapshotHarborTrafficState } from './HarborState.js';
+export { CAST_OFF_MS, reduceHarborTrafficState, snapshotHarborTrafficState } from './HarborState.js';
 export { COMMIT_LAGOON_SQUAD_ANCHORAGES, clearOfWorldTreeIslet, composeWaterRouteTiles } from './HarborLayout.js';
 
 const STORAGE_TRANSFER_MS = 9000;
@@ -4467,18 +4467,6 @@ export class HarborTraffic {
             queueMomentEdgePlate(edges[0].anchor, { word, color: GOLD, peak: edges.some(edge => edge.peak), ctx });
         }
         return { drawn, edges: edges.length, word };
-    }
-
-    // One cast-off beat, placed and painted (tests and callers that draw a
-    // single beat). Returns `{ anchor, peak }` when it must dock as an edge
-    // plate, else null.
-    _drawCastOff(ctx, moment, zoom = 1) {
-        const placement = this._castOffPlacement(moment, zoom);
-        if (placement.anchor.mode === 'edge') {
-            return moment.phase.phase === 'residue' ? null : { anchor: placement.anchor, peak: moment.phase.phase === 'peak' };
-        }
-        this._paintCastOff(ctx, moment, placement);
-        return null;
     }
 
     // Whether a batch flies a force pennant at cast-off: a force push, or

@@ -704,11 +704,6 @@ button.topbar__spend-session:hover {
     display: none;
 }
 
-/* A number the reader should weigh less: present, legible, not a headline. */
-.topbar__seg-stat--muted .topbar__stat-value {
-    color: var(--ink-2);
-}
-
 /* The TOKENS SEEN TODAY KPI opens the Spend Map, so it must read as actionable. */
 #statRateWrap[role="button"] {
     cursor: pointer;

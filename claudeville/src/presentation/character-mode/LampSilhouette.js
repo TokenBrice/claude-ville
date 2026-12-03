@@ -113,14 +113,6 @@ const RASTER_CACHE_MAX = 64;
 const ANGLE_BUCKETS = 16;
 const REACH_BUCKET = 2;
 
-export function lampSilhouetteCacheStats() {
-    let bytes = 0;
-    for (const slot of _canvases) bytes += slot.canvas.width * slot.canvas.height * 4;
-    let texels = 0;
-    for (const entry of _rasters.values()) texels += entry.texels.length / 2;
-    return { canvases: _canvases.length, canvasBytes: bytes, rasters: _rasters.size, cachedTexels: texels };
-}
-
 function readFrame(record) {
     const ctx = record.source?.getContext?.('2d', { willReadFrequently: true });
     if (!ctx) return null;

@@ -48,7 +48,7 @@ import { groundOptionsFor, groundStateAt, liquidPrecipitation } from './GroundSt
 import { ungradeRgb } from './CanvasGrade.js';
 import { PEAK, armPeakMarks, drawMomentEdgePlates, setMomentStage, takePeakMarks } from './EffectStamps.js';
 import { drawCouncilScrim, RETOLD_SCRUBBER_RESERVED_NAME, COUNCIL_RIBBON_RESERVED_NAME } from './CouncilRibbon.js';
-import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, usesScribeLine, THOUGHT_PAINT } from './ThoughtColumn.js';
+import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, THOUGHT_PAINT } from './ThoughtColumn.js';
 import { getReservedRect, getReservedRects, publishReservedBox } from '../shared/ReservedRects.js';
 import { postcardFrame } from './Postcard.js';
 

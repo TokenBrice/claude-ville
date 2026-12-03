@@ -698,10 +698,6 @@ export function getBuildingLabelAccent(type, fallback = '#d6a951') {
     return getBuildingVisual(type)?.labelAccent || fallback;
 }
 
-export function getBuildingLabelEmblem(type, fallback = 'mark') {
-    return getBuildingVisual(type)?.emblem || fallback;
-}
-
 export function getBuildingLabelPriority(type, fallback = 'normal') {
     return getBuildingVisual(type)?.labelPriority || fallback;
 }
@@ -919,11 +915,7 @@ export function getBuildingOccupancyState(type, { count = 0, capacity = 0, alert
     return 'full';
 }
 
-export {
-    MIDNIGHT_OIL_FALL_MS,
-    MIDNIGHT_OIL_RISE_MS,
-    nightWindowGate,
-} from './NightOccupancyGate.js';
+export { nightWindowGate } from './NightOccupancyGate.js';
 
 function cutawaySlot(slot) {
     return {

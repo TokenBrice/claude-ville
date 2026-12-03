@@ -91,12 +91,6 @@ import {
     reserveAttentionPlates,
 } from './SlotAuction.js';
 
-export const ATTENTION_STATUSES = Object.freeze([
-    AgentStatus.WAITING_ON_USER,
-    AgentStatus.ERRORED,
-    AgentStatus.RATE_LIMITED,
-]);
-
 const KIND = Object.freeze({
     [AgentStatus.WAITING_ON_USER]: { word: statusWord(AgentStatus.WAITING_ON_USER, 'upper'), motif: 'needs-you', color: STATUS_VISUALS.waiting_on_user.color, rank: 1 },
     [AgentStatus.ERRORED]: { word: statusWord(AgentStatus.ERRORED, 'upper'), motif: 'alert', color: STATUS_VISUALS.errored.color, rank: 0 },

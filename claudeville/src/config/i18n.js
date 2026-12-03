@@ -4,15 +4,11 @@
  */
 
 const STRINGS = {
-    tokens: 'TOKENS',
-    cost: 'COST',
-    time: 'TIME',
     working: 'WORKING',
     idle: 'IDLE',
     waiting: 'WAITING',
     world: 'WORLD',
     dashboard: 'DASHBOARD',
-    settings: 'SETTINGS',
 
     agents: 'AGENTS',
     unknownProject: 'Unknown Project',
@@ -24,12 +20,8 @@ const STRINGS = {
     toolRunningScript: 'Running a script',
     nAgents: (n) => `${n} agents`,
 
-    model: 'MODEL',
-    role: 'ROLE',
     team: 'TEAM',
 
-    statusWorking: 'WORKING',
-    statusIdle: 'IDLE',
     statusWaiting: 'WAITING',
 
     agentJoined: (name) => `${name} joined the village`,

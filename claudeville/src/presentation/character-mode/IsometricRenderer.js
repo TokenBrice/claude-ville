@@ -1,6 +1,5 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { INCIDENT_COLORS_RGB, THEME, WORLD_BODY_FONT_11 } from '../../config/theme.js';
-import { drawPixelFlame, fillPixelEllipse, fillTileDiamond } from './PixelShapes.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { inVillageMasonry, PORTAL_SPAWN_TILE, REST_SEATS, TOWN_ROAD_ROUTES, VILLAGE_GATE, VILLAGE_GATE_BOUNDS, VILLAGE_GATE_GEOMETRY, VILLAGE_WALL_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
 import {
@@ -60,7 +59,7 @@ import { BehaviorTelemetry } from './BehaviorTelemetry.js';
 import { SceneryEngine } from './SceneryEngine.js';
 import { Pathfinder } from './Pathfinder.js';
 import { createWalkClearance } from './WalkClearance.js';
-import { bridgeCrossingTiles, bridgeLaneOffsetFor, constrainSteeringInto, constrainSteeringToTarget, laneAxisForBridgeOrientation } from './MovementSteering.js';
+import { bridgeCrossingTiles, bridgeLaneOffsetFor, laneAxisForBridgeOrientation } from './MovementSteering.js';
 import { BridgeTrafficController } from './BridgeTrafficController.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { DIRECTIONS, dirFromVelocity } from './SpriteSheet.js';
@@ -97,7 +96,7 @@ import { VERIFIED_OUTCOME_EVENT } from '../../domain/services/VerifiedOutcome.js
 import { RelationshipState } from './RelationshipState.js';
 import { RitualConductor } from './RitualConductor.js';
 import { VisitIntentManager } from './VisitIntentManager.js';
-import VisitTileAllocator, { COMMAND_QUEUE_BUILDING_TYPE, FIXTURE_FEET, REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
+import VisitTileAllocator, { COMMAND_QUEUE_BUILDING_TYPE, REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
 import {
     ORCA_AGENT_RADIUS,
     ORCA_BRIDGE_PASS_RADIUS,
@@ -144,7 +143,7 @@ import { VILLAGE_SURFACES, spillContact, supportHeight, tileCoords, planeHeight 
 import { TERRACE_ANCHORS } from './TerraceWallPattern.js';
 import { tileToWorld, worldToTile, worldTileX, worldTileY, buildingCenterToWorld, tileToWorldElevated, pickSurfaceAtWorld } from './Projection.js';
 import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
-import { attentionKeyAt, attentionScreenRects, isAttentionStatus, layoutAttentionPlates, reserveAttentionLayoutInGrid } from './AttentionPlates.js';
+import { attentionKeyAt, attentionScreenRects, isAttentionStatus, layoutAttentionPlates } from './AttentionPlates.js';
 import { IDENTITY_LABEL, identityLabelTop, identityLabelWidth } from './WorldLabelKit.js';
 import {
     THOUGHT_CANDIDATE_COUNT,
@@ -244,7 +243,6 @@ const STATIC_WATER_SHIMMER = 0.08;
 const LIGHT_FADE_COLOR_CACHE_LIMIT = 1024;
 const LIGHT_COLOR_RGB_CACHE_LIMIT = 256;
 const LIGHT_COLOR_QUANTIZATION_STEPS = 32;
-const LIGHT_COLOR_MIX_STEPS = 16;
 const NICKNAME_CACHE_LIMIT = 256;
 const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
 const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
@@ -585,7 +583,6 @@ const AGENT_RENDER_MINIMAL_COUNT = 96;
 const AGENT_RENDER_MINIMAL_CSS_PIXELS = 1_700_000;
 const CROWD_CLUSTER_TILE_SIZE = 4;
 const CROWD_CLUSTER_TOP_LIMIT = 12;
-const CROWD_BUMP_COOLDOWN_LIMIT = 512;
 
 // Body LOD for villager sprites (AgentSprite's 28px compact silhouette). Gated
 // on population and CSS viewport only; never on frame-to-frame scene pressure.
@@ -1138,7 +1135,6 @@ export class IsometricRenderer {
         this.onAgentSelect = null;
         this._chatMatchAccumulator = 250;
         this._activeAgentsSnapshot = [];
-        this._crowdBumpCooldowns = new Map();
         this._stationaryOverlapAccumulator = 0;
         this._rainSplashAccumulator = 0;
         this._localAvoidanceMetrics = {
@@ -3137,7 +3133,6 @@ export class IsometricRenderer {
         this.villageDirector = null;
         this.visitIntentManager?.dispose?.();
         this.visitTileAllocator?.dispose?.();
-        this._crowdBumpCooldowns.clear();
         this._pairBuckets.clear();
         this._pairIds.clear();
         this._pairIdentityRanks.clear();
@@ -4600,9 +4595,7 @@ export class IsometricRenderer {
             pathfinder: this.pathfinder,
         });
         this._dispatchVisitSlotBatches(agents, now);
-        // 3.13 — feed allocator occupancy into domain congestion state.
-        // Building.updateVisitLoad emits 'building:congestion' on level
-        // transitions; sprites read building.congestion directly per frame.
+        // 3.13 — sprites read congestion computed from allocator occupancy.
         const buildingLoads = this.visitTileAllocator?.getBuildingLoads?.();
         if (buildingLoads) this.world?.applyVisitLoads?.(buildingLoads, now);
         return agents;
@@ -7269,7 +7262,6 @@ export class IsometricRenderer {
             this.relationshipState?.reconcile?.({ agentSprites: this.agentSprites, now });
             applyTeamPlazaPreferences(this.relationshipState, this.agentSprites);
         }
-        this._pruneCrowdBumpCooldowns(now);
         this._releaseGateEntries();
         this._releasePortalEntries();
         if (!this._coldPortalSettled && this.agentSprites.size > 0) this._coldPortalSettled = true;
@@ -9704,37 +9696,6 @@ export class IsometricRenderer {
         return true;
     }
 
-    _pruneCrowdBumpCooldowns(now = performance.now()) {
-        for (const [key, expiresAt] of this._crowdBumpCooldowns) {
-            if (expiresAt <= now) this._crowdBumpCooldowns.delete(key);
-        }
-        while (this._crowdBumpCooldowns.size > CROWD_BUMP_COOLDOWN_LIMIT) {
-            this._crowdBumpCooldowns.delete(this._crowdBumpCooldowns.keys().next().value);
-        }
-    }
-
-    _emitCrowdBumpFeedback(a, b, overlap = 0) {
-        const now = performance.now();
-        // FP-8 — the sorted pair key without an array, a sort and a join
-        // (the default sort's code-unit order is `<` on the two strings).
-        const idA = String(a.agent?.id || a.x);
-        const idB = String(b.agent?.id || b.x);
-        const key = idA <= idB ? `${idA}|${idB}` : `${idB}|${idA}`;
-        if ((this._crowdBumpCooldowns.get(key) || 0) > now) return;
-        while (this._crowdBumpCooldowns.size >= CROWD_BUMP_COOLDOWN_LIMIT) {
-            this._crowdBumpCooldowns.delete(this._crowdBumpCooldowns.keys().next().value);
-        }
-        this._crowdBumpCooldowns.set(key, now + 650);
-        a.bumpFlash = Math.max(a.bumpFlash || 0, Math.min(1, 0.4 + overlap));
-        b.bumpFlash = Math.max(b.bumpFlash || 0, Math.min(1, 0.4 + overlap));
-        if (this.motionScale > 0) {
-            // 0.6 — the bump sorts with the nearer of the two bodies.
-            this.particleSystem.spawn('crowdBump', (a.x + b.x) / 2, (a.y + b.y) / 2 + 6, 2, {
-                sortY: Math.max(a._depthSortY ?? a.y, b._depthSortY ?? b.y),
-            });
-        }
-    }
-
     _updateAmbientEffects(dt = 16) {
         if (!this.motionScale || this.ambientEmitters.length === 0) return;
 
@@ -9942,35 +9903,6 @@ export class IsometricRenderer {
             ].join(':'))
             .sort()
             .join('|');
-    }
-
-    _drawFamiliarMotesForFamilies(ctx, _sortedSprites, atmosphere = null) {
-        const snapshot = this.relationshipState?.getSnapshot?.();
-        if (!snapshot?.parentToChildren?.size) return;
-        const now = performance.now();
-        for (const [parentId, childIds] of snapshot.parentToChildren.entries()) {
-            const parentSprite = this.agentSprites.get(parentId);
-            if (!parentSprite || parentSprite.isArrivalPending?.()) continue;
-            const childSprites = Array.from(childIds || [])
-                .map(id => this.agentSprites.get(id))
-                .filter(sprite => sprite && !sprite.isArrivalPending?.());
-            const departedChildren = (snapshot.recentDepartures || [])
-                .filter(item => item.parentSessionId === parentId)
-                .map(item => ({
-                    id: item.agentId,
-                    provider: item.provider,
-                    name: item.name,
-                }));
-            drawFamiliarMotes(ctx, {
-                parentSprite,
-                childSprites,
-                childAgents: departedChildren,
-                zoom: this.camera?.zoom || 1,
-                now,
-                motionScale: this.motionScale,
-                lighting: atmosphere?.lighting,
-            });
-        }
     }
 
     _enumerateFamiliarMoteDrawables(atmosphere = null) {
@@ -13288,32 +13220,6 @@ export class IsometricRenderer {
         };
     }
 
-    _scaledAssetPropBounds(id, scaleX = 1, scaleY = scaleX, splitRatio = 0.58) {
-        const bounds = this._assetPropBounds(id, splitRatio);
-        const factorX = Number.isFinite(Number(scaleX)) ? Math.max(0.1, Number(scaleX)) : 1;
-        const factorY = Number.isFinite(Number(scaleY)) ? Math.max(0.1, Number(scaleY)) : factorX;
-        return {
-            left: bounds.left * factorX,
-            right: bounds.right * factorX,
-            top: bounds.top * factorY,
-            bottom: bounds.bottom * factorY,
-            splitY: bounds.splitY * factorY,
-        };
-    }
-
-    _drawScaledSprite(ctx, id, x, y, scaleX = 1, scaleY = scaleX) {
-        const img = this.assets?.get?.(id);
-        if (!img) return;
-        const [ax, ay] = this.assets?.getAnchor?.(id) || [Math.round(img.width / 2), img.height];
-        const factorX = Number.isFinite(Number(scaleX)) ? Math.max(0.1, Number(scaleX)) : 1;
-        const factorY = Number.isFinite(Number(scaleY)) ? Math.max(0.1, Number(scaleY)) : factorX;
-        ctx.save();
-        ctx.translate(Math.round(x), Math.round(y));
-        ctx.scale(factorX, factorY);
-        ctx.drawImage(img, Math.round(-ax), Math.round(-ay));
-        ctx.restore();
-    }
-
     // The gatehouse (prop.villageGate, baked at scale 1 from
     // VILLAGE_GATE_GEOMETRY by scripts/sprites/bake-village-gate.mjs): the
     // curtain's two stubs, the door leaves, then the towers and the arch
@@ -14199,22 +14105,6 @@ export class IsometricRenderer {
         const region = this._waterRegionAt(tileX, tileY, key);
         const profile = this._waterProfileAt(tileX, tileY, key);
         return region === 'openSea' || region === 'sea' || profile === 'openSea';
-    }
-
-    _drawFishSchools(ctx) {
-        this.wildlifeRenderer.drawFishSchools(ctx);
-    }
-
-    _drawWaterfowl(ctx) {
-        this.wildlifeRenderer.drawWaterfowl(ctx);
-    }
-
-    _drawLandBirds(ctx) {
-        this.wildlifeRenderer.drawLandBirds(ctx);
-    }
-
-    _drawOpenSeaGulls(ctx) {
-        this.wildlifeRenderer.drawOpenSeaGulls(ctx);
     }
 
     _drawSkyCanopy(ctx, atmosphere = null, dt = 16, motionScale = null) {
@@ -15960,8 +15850,6 @@ export class IsometricRenderer {
                 lightColorRgbEntries: this.lightColorRgbCache?.size || 0,
                 lightColorRgbLimit: LIGHT_COLOR_RGB_CACHE_LIMIT,
                 lightColorRgbEvictions: this._lightColorRgbCacheEvictions || 0,
-                crowdBumpCooldowns: this._crowdBumpCooldowns?.size || 0,
-                crowdBumpCooldownLimit: CROWD_BUMP_COOLDOWN_LIMIT,
                 nicknames: this._nicknames?.size || 0,
                 nicknameLimit: NICKNAME_CACHE_LIMIT,
                 liveSpriteCanvases: liveSpriteCanvases.size,
@@ -16129,13 +16017,6 @@ export class IsometricRenderer {
         );
     }
 
-    _quantizedColorMix(value) {
-        return Math.max(
-            0,
-            Math.min(1, Math.round((Number(value) || 0) * LIGHT_COLOR_MIX_STEPS) / LIGHT_COLOR_MIX_STEPS),
-        );
-    }
-
     _cacheLightFadeColor(key, value) {
         if (!this.lightFadeColorCache.has(key) && this.lightFadeColorCache.size >= LIGHT_FADE_COLOR_CACHE_LIMIT) {
             this.lightFadeColorCache.delete(this.lightFadeColorCache.keys().next().value);
@@ -16154,19 +16035,6 @@ export class IsometricRenderer {
         if (this.lightFadeColorCache.has(key)) return this.lightFadeColorCache.get(key);
         const [r, g, b] = this._parseLightColor(normalizedColor);
         const out = `rgba(${r}, ${g}, ${b}, ${normalizedAlpha})`;
-        return this._cacheLightFadeColor(key, out);
-    }
-
-    // Mix a colour toward white by `t` (0 = unchanged, 1 = white). Used for the
-    // hot light-glow cores; memoized in the shared colour cache.
-    _mixToWhite(color, t) {
-        const normalizedColor = String(color || '#ffffff');
-        const mixAmount = this._quantizedColorMix(t);
-        const key = `mw|${normalizedColor}|${mixAmount}`;
-        if (this.lightFadeColorCache.has(key)) return this.lightFadeColorCache.get(key);
-        const [r, g, b] = this._parseLightColor(normalizedColor);
-        const mix = (c) => Math.round(c + (255 - c) * mixAmount);
-        const out = `rgb(${mix(r)}, ${mix(g)}, ${mix(b)})`;
         return this._cacheLightFadeColor(key, out);
     }
 

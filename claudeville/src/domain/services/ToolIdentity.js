@@ -434,9 +434,6 @@ const NORMALIZED_INPUT_FIELDS = Object.freeze([
     'recipient_name',
 ]);
 
-const SHELL_WRAPPER_PREFIXES = new Set(['bash', 'sh', 'zsh', 'fish', 'exec_command', 'shell', 'command_execution']);
-const BOUNDARY_CHARS = ['/', '.', ' ', ':'];
-const SHELL_LIKE_INPUT_PATTERN = /^(?:bash|sh|zsh|fish|exec_command|shell|command_execution|git|gh|wrangler|vercel|npm|node|pnpm|yarn|bun|python|pytest|playwright|curl|wget|rg|grep|find|fd|ls|cat|sed|head|tail|jq|pharos-watch)\b/;
 const DOCUMENTATION_INPUT_PATTERN = /\b(agents|docs|doc|documentation|readme|changelog|handover|plan|spec|adr)\b|(?:^|[\/\s"'=])(?:agents|readme|changelog|contributing|license)(?:\.md)?\b|\.mdx?\b/;
 const CODE_INPUT_PATTERN = /\b(src|server\.js|adapters|services|claudeville\/src|claudeville\/server\.js)\b|\.([cm]?js|ts|tsx|jsx|css|html|json|yaml|yml)\b/;
 const JSONISH_INPUT_PATTERN = /^[\[{]/;
@@ -549,61 +546,6 @@ export function compactToolLabel(value, fallback = '', maxChars = 18) {
     const lastSlash = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
     const base = (lastSlash >= 0 ? text.slice(lastSlash + 1) : text).split(/\s+/)[0] || text;
     return base.length > maxChars ? `${base.slice(0, Math.max(1, maxChars - 3))}...` : base;
-}
-
-function snapToBoundary(text, maxLength) {
-    if (text.length <= maxLength) return text;
-    const window = Math.max(1, Math.floor(maxLength / 4));
-    let bestIndex = -1;
-    for (let i = maxLength; i >= Math.max(1, maxLength - window); i--) {
-        if (BOUNDARY_CHARS.includes(text[i - 1])) { bestIndex = i - 1; break; }
-    }
-    if (bestIndex < 0) {
-        const forwardLimit = Math.min(text.length, maxLength + 4);
-        for (let i = maxLength; i < forwardLimit; i++) {
-            if (BOUNDARY_CHARS.includes(text[i])) { bestIndex = i; break; }
-        }
-    }
-    if (bestIndex > 0) {
-        const snapped = text.slice(0, bestIndex).replace(/[\s./:]+$/, '');
-        if (snapped.length >= Math.max(3, maxLength - window)) return `${snapped}...`;
-    }
-    return `${text.slice(0, Math.max(1, maxLength - 3))}...`;
-}
-
-export function compactShellInputPreview(input, maxLength = 18) {
-    if (input == null) return '';
-    const raw = String(input).trim();
-    if (!raw) return '';
-    const tokens = raw.split(/\s+/);
-    let head = tokens[0] || '';
-    if (SHELL_WRAPPER_PREFIXES.has(head.toLowerCase()) && tokens[1]) head = tokens[1];
-    if (!head) return '';
-    if (head.length <= maxLength) return head;
-    return snapToBoundary(head, maxLength);
-}
-
-function isShellLikeTool(input) {
-    if (input && typeof input === 'object') {
-        if (typeof input.cmd === 'string' || typeof input.command === 'string' || typeof input.CommandLine === 'string' || typeof input.script === 'string') return true;
-    }
-    if (typeof input !== 'string') return false;
-    return SHELL_LIKE_INPUT_PATTERN.test(input.trim());
-}
-
-export function compactToolInput(input, maxChars = 18) {
-    if (input == null) return '';
-    const raw = String(input).trim();
-    if (!raw) return '';
-    if (isShellLikeTool(input)) {
-        const preview = compactShellInputPreview(raw, maxChars);
-        if (preview) return preview;
-    }
-    const lastSlash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
-    const base = (lastSlash >= 0 ? raw.slice(lastSlash + 1) : raw).split(/\s+/)[0] || '';
-    if (base.length > 8 && /^[a-z0-9-]+$/i.test(base) && !/[aeiou]/i.test(base)) return '';
-    if (base.length <= maxChars) return base;
-    return snapToBoundary(base, maxChars);
 }
 
 export function isDocumentationToolInput(input) {

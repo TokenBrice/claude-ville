@@ -10,7 +10,7 @@
 // the scene and composite modules; ATMOSPHERE_SCENE_WGSL reads the scene's
 // `var<private> v_originFrac` and `seaOpenWater` (RG-5's `applySeaCourses`,
 // the squall on open water) and the batch block, so it is scene-only.
-import { CLOUD_INT_CONSTANTS, CLOUD_PLANE, CLOUD_SECOND_OCTAVE, CLOUD_TILE_SIZE, CLOUD_TILE_WORLD_SCALE } from '../GpuWorldPolicy.js';
+import { CLOUD_INT_CONSTANTS, CLOUD_PLANE } from '../GpuWorldPolicy.js';
 import { MIST } from '../GpuFrameState.js';
 
 const mistNumber = value => value.toFixed(2);

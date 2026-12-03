@@ -659,31 +659,6 @@
     color: var(--ink-2);
 }
 
-.sidebar__empty-legend {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-3);
-    background: var(--bg-0);
-    border: 1px solid var(--line-1);
-}
-
-.sidebar__empty-legend-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    font: var(--fs-body)/var(--lh-body) var(--font-body);
-}
-
-.sidebar__empty-legend-name {
-    color: var(--ink-1);
-}
-
-.sidebar__empty-legend-desc {
-    color: var(--ink-3);
-}
-
 .sidebar__empty-cta {
     font: var(--fs-body)/var(--lh-body) var(--font-body);
     text-align: center;

@@ -71,7 +71,6 @@ export const PATRON_MOTIF = 'district-tavern';
 
 // §4.2 — the Settings value (`claudeville.world.signage`). Pure Stage is no
 // value: it is what Theatre (`H`) and postcards show.
-export const SIGNAGE_MODES = Object.freeze(['compact', 'motifs']);
 export const SIGNAGE_DEFAULT_MODE = 'compact';
 
 export function normalizeSignageMode(value) {
