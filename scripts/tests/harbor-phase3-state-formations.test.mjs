@@ -6,6 +6,7 @@ import {
     BOOMERANG_OUT_MS,
     CANCEL_RETURN_MS,
     MAX_HARBOR_PUBLISHED_COMMITS,
+    MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO,
     cloneState,
     departureTimeline,
     harborCommitPublished,
@@ -14,6 +15,7 @@ import {
     reduceHarborTrafficState,
     retireHarborShip,
     returnVoyageTile,
+    shipReturnPlan,
     sampleTileRoute,
     shipReturnReachTiles,
     snapshotHarborTrafficState,
@@ -26,6 +28,7 @@ import {
     HARBOR_CUTTER_BODY_PX,
     HARBOR_CUTTER_FRAME_PX,
     HARBOR_LANE_CLEARANCE,
+    HARBOR_MOORING_PAD_PX,
     HARBOR_PIER_HEAD_TILE_X,
     HARBOR_PIER_LINE_MAX_TILE_X,
     HARBOR_PIER_OVERFLOW_WATER,
@@ -37,15 +40,18 @@ import {
     buildDockLayoutFresh,
     composeWaterPath,
     composeWaterRouteTiles,
+    departureCorridorId,
     cutterBodyBox,
     cutterFrameBox,
     harborHullClearance,
     harborMooringConnects,
+    harborReturnPlan,
     harborReturnReach,
     harborShipTier,
     harborWaterField,
     hullClearsPiers,
     hullScreenBox,
+    padMooringBox,
     roadsteadLatticeTiles,
     roadsteadMooringTile,
     routeLengthTiles,
@@ -366,12 +372,12 @@ test('3.1: published commit SHAs and ids survive reduced motion, retirement and 
     const events = [commit(R, 'pub-1', 61, T - 30 * S), commit(R, 'pub-2', 62, T - 20 * S), push(R, 'p-pub', T)];
     let state = reduceHarborTrafficState(null, events, { now: T + S, motionScale: 0 });
     for (const id of ['pub-1', 'pub-2']) {
-        assert.ok(state.publishedCommitIds.has(id), `${id} recorded under reduced motion`);
-        assert.ok(harborCommitPublished(state, { id }));
+        assert.ok(state.publishedCommitIds.get(R).has(id), `${id} recorded under reduced motion`);
+        assert.ok(harborCommitPublished(state, { id, project: R }));
     }
-    assert.ok(state.publishedCommitShas.has(sha(61)));
-    assert.ok(harborCommitPublished(state, { id: 'other', sha: sha(62).slice(0, 7) }), 'a short sha matches');
-    assert.equal(state.publishedCommitShas.get(sha(61)).pushEventId, 'p-pub');
+    assert.ok(state.publishedCommitShas.get(R).has(sha(61)));
+    assert.ok(harborCommitPublished(state, { id: 'other', project: R, sha: sha(62).slice(0, 7) }), 'a short sha matches');
+    assert.equal(state.publishedCommitShas.get(R).get(sha(61)).pushEventId, 'p-pub');
 
     // An unpushed commit that is scuttled leaves a tombstone, never a
     // publication.
@@ -380,36 +386,57 @@ test('3.1: published commit SHAs and ids survive reduced motion, retirement and 
     assert.equal(lost.status, 'docked');
     retireHarborShip(state, 'lost', lost, T + 4 * S);
     assert.ok(state.eventTombstones.has('lost'), 'the scuttled commit is tombstoned');
-    assert.equal(harborCommitPublished(state, { id: 'lost', sha: sha(63) }), false, 'a tombstone is not a publication');
-    assert.equal(state.publishedCommitIds.has('lost'), false);
+    assert.equal(harborCommitPublished(state, { id: 'lost', project: R, sha: sha(63) }), false, 'a tombstone is not a publication');
+    assert.equal(state.publishedCommitIds.get(R).has('lost'), false);
 
     // Retired, evicted and cloned: the history persists on its own.
     state = reduceHarborTrafficState(state, [], { now: T + 10 * 60 * S });
     assert.equal(state.ships.has('pub-1'), false, 'the hull retired');
     for (const [id, ship] of [...state.ships]) retireHarborShip(state, id, ship, T + 10 * 60 * S);
     const cloned = cloneState(state);
-    assert.ok(harborCommitPublished(cloned, { id: 'pub-1' }));
-    assert.ok(harborCommitPublished(cloned, { sha: sha(62) }));
+    assert.ok(harborCommitPublished(cloned, { id: 'pub-1', project: R }));
+    assert.ok(harborCommitPublished(cloned, { sha: sha(62), project: R }));
     const snapshot = snapshotHarborTrafficState(cloned);
     assert.ok(snapshot.publishedCommitShas.includes(sha(61)));
     assert.ok(snapshot.publishedCommitIds.includes('pub-2'));
+    assert.deepEqual(snapshot.publishedCommitShasByRepo[R].sort(), [sha(61), sha(62)].sort());
     // A plain serialized copy (entries objects) clones back too.
-    const revived = cloneState({ ...cloned, publishedCommitShas: Object.fromEntries(cloned.publishedCommitShas), publishedCommitIds: [...cloned.publishedCommitIds.keys()] });
-    assert.ok(harborCommitPublished(revived, { id: 'pub-2' }));
-    assert.ok(harborCommitPublished(revived, { sha: sha(61) }));
+    const revived = cloneState({
+        ...cloned,
+        publishedCommitShas: Object.fromEntries([...cloned.publishedCommitShas].map(([repo, keys]) => [repo, Object.fromEntries(keys)])),
+        publishedCommitIds: { [R]: [...cloned.publishedCommitIds.get(R).keys()] },
+    });
+    assert.ok(harborCommitPublished(revived, { id: 'pub-2', project: R }));
+    assert.ok(harborCommitPublished(revived, { sha: sha(61), project: R }));
+    // A legacy flat history (sha → record naming its repo) is re-scoped.
+    const legacy = cloneState({ publishedCommitShas: new Map([[sha(64), { project: R, pushEventId: 'old', publishedAt: T }]]) });
+    assert.ok(harborCommitPublished(legacy, { sha: sha(64), project: R }));
+    assert.equal(harborCommitPublished(legacy, { sha: sha(64), project: '/w/elsewhere' }), false);
     // Guarded for a state stub without the history.
-    assert.equal(harborCommitPublished({}, { id: 'pub-1', sha: sha(61) }), false);
+    assert.equal(harborCommitPublished({}, { id: 'pub-1', project: R, sha: sha(61) }), false);
 });
 
-test('3.1: the publication history is bounded, oldest first out', () => {
+test('3.1: the publication history is bounded per repo and in total, oldest first out', () => {
     const state = cloneState(null);
-    const ships = Array.from({ length: MAX_HARBOR_PUBLISHED_COMMITS + 40 }, (_, k) => ({ id: `bound-${k}`, branch: 'main', shas: [sha(1000 + k, 'e')] }));
+    const count = MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO + 40;
+    const ships = Array.from({ length: count }, (_, k) => ({ id: `bound-${k}`, project: '/w/bound', branch: 'main', shas: [sha(100000 + k, 'e')] }));
     recordPublishedCommits(state, { id: 'p-bound', project: '/w/bound', timestamp: T, completedAt: T }, ships, { landed: [] }, T);
-    assert.equal(state.publishedCommitIds.size, MAX_HARBOR_PUBLISHED_COMMITS);
-    assert.equal(state.publishedCommitShas.size, MAX_HARBOR_PUBLISHED_COMMITS);
-    assert.equal(state.publishedCommitIds.has('bound-0'), false);
-    assert.ok(state.publishedCommitIds.has(`bound-${MAX_HARBOR_PUBLISHED_COMMITS + 39}`));
-    assert.equal(cloneState(state).publishedCommitIds.size, MAX_HARBOR_PUBLISHED_COMMITS);
+    const ids = state.publishedCommitIds.get('/w/bound');
+    assert.equal(ids.size, MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO);
+    assert.equal(state.publishedCommitShas.get('/w/bound').size, MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO);
+    assert.equal(ids.has('bound-0'), false);
+    assert.ok(ids.has(`bound-${count - 1}`));
+    assert.equal(cloneState(state).publishedCommitIds.get('/w/bound').size, MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO);
+    // A second and third full repo: the total stays bounded, the oldest
+    // repo's oldest entries leaving first.
+    for (const repo of ['/w/bound-2', '/w/bound-3']) {
+        const more = Array.from({ length: MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO }, (_, k) => ({ id: `${repo}-${k}`, project: repo, branch: 'main', shas: [] }));
+        recordPublishedCommits(state, { id: `p-${repo}`, project: repo, timestamp: T, completedAt: T }, more, { landed: [] }, T);
+    }
+    const total = [...state.publishedCommitIds.values()].reduce((sum, keys) => sum + keys.size, 0);
+    assert.equal(total, MAX_HARBOR_PUBLISHED_COMMITS);
+    assert.equal(state.publishedCommitIds.has('/w/bound'), false, 'the oldest repo left first');
+    assert.equal(state.publishedCommitIds.get('/w/bound-3').size, MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO);
 });
 
 // ─── 3.2 Occupancy-aware roadstead moorings ──────────────────────────────────
@@ -452,7 +479,7 @@ test('3.2: the cutter geometry helpers are the real 42 x 49 frame and 42 x 17 bo
 
 test('3.2: North, East and South Roadstead rows never overlap a neighbouring cutter', () => {
     const north = HARBOR_SQUAD_ANCHORAGES.find(a => a.name === 'North Roadstead');
-    assert.equal(north.rowDx, 1.45, 'North Roadstead widened from 0.86');
+    assert.equal(north.rowDx, 1.65, 'North Roadstead widened from 0.86 (1.45), then for anchor swing');
     const lattice = roadsteadLatticeTiles();
     assert.equal(lattice.length, 12);
     for (const name of ['North Roadstead', 'East Roadstead', 'South Roadstead']) {
@@ -580,4 +607,277 @@ test('3.2: a pier flagship outside the heads keeps clean berths, and cast-off go
     assert.equal(byCastOff[byCastOff.length - 1].id, followers.find(meta => meta.tileX < HARBOR_PIER_HEAD_TILE_X).id,
         'the innermost hull casts off last');
     assert.equal(state.ships.get('main-0').departTierKey, 'sloop', 'the flagship sails as its dock tier');
+});
+
+// ─── Phase 3 review fixes ────────────────────────────────────────────────────
+
+const MIDDLE_PIER_SLIP = Object.freeze({ tileX: 34.5128, tileY: 19.85 });
+
+function assertReturnLegsClear(plan, ship, label) {
+    const route = composeWaterRouteTiles(plan.fromTile, { ...ship, status: ship.status || 'rejecting', boomerangExitId: plan.exitId });
+    const required = harborHullClearance(ship);
+    assertRouteClear(route, 0.6, plan.reachTiles, required, `${label} outbound`);
+    const back = composeWaterPath(sampleTileRoute(route, plan.reachTiles), plan.homeTile);
+    assertRouteClear(back, 0.6, routeLengthTiles(back) - 0.6, required, `${label} return`);
+}
+
+test('Astra #1: a Middle Pier return finds a corridor with the full minimum reach at true hull clearance', () => {
+    const ship = { id: 'mp', departFromTile: MIDDLE_PIER_SLIP, anchorageName: 'Middle Pier Berth' };
+    // The bug: the south-east lane leaves the channel past the South pier
+    // and verifies only 1.2 t.
+    const se = composeWaterRouteTiles(MIDDLE_PIER_SLIP, { departExitId: 'open-sea.se' });
+    assert.ok(harborReturnReach(se, { rejecting: true, ship, clearance: harborHullClearance(ship) }).reachTiles < HARBOR_BOOMERANG_MIN_REACH_TILES);
+    for (const preferredExitId of HARBOR_SEA_EXITS) {
+        const rejected = harborReturnPlan(MIDDLE_PIER_SLIP, { ...ship, status: 'rejecting' }, { rejecting: true, preferredExitId });
+        const cancelled = harborReturnPlan(MIDDLE_PIER_SLIP, { ...ship, status: 'cancelling' }, { rejecting: false, preferredExitId });
+        for (const [label, plan, min] of [['rejected', rejected, HARBOR_BOOMERANG_MIN_REACH_TILES], ['cancelled', cancelled, HARBOR_CANCEL_MIN_REACH_TILES]]) {
+            assert.ok(plan.verified, `${preferredExitId} ${label}: verified`);
+            assert.ok(plan.reachTiles >= min - 1e-9, `${preferredExitId} ${label}: reach ${plan.reachTiles} via ${plan.exitId}`);
+            assert.equal(plan.clearance, harborHullClearance(ship), `${preferredExitId} ${label}: held to the hull's true clearance`);
+            assert.notEqual(plan.exitId, 'open-sea.se', `${preferredExitId} ${label}: never the 1.2 t lane`);
+            assert.deepEqual(plan.fromTile, MIDDLE_PIER_SLIP);
+            assertReturnLegsClear({ ...plan }, { ...ship, status: label === 'rejected' ? 'rejecting' : 'cancelling' }, `${preferredExitId} ${label}`);
+        }
+    }
+});
+
+test('Astra #1: the reducer persists the verified Middle Pier return and the renderer route samples it', () => {
+    const R = '/w/mp-b';
+    const commits = [
+        commit('/w/mp-a', 'mpa0', 700, T - 100 * S),
+        ...Array.from({ length: 4 }, (_, k) => commit(R, `mpb${k}`, 701 + k, T - (99 - k) * S)),
+    ];
+    const docked = reduceHarborTrafficState(null, commits, { now: T - S });
+    const slip = buildDockLayoutFresh(docked).byShipId.get('mpb1');
+    assert.ok(Math.abs(slip.tileX - MIDDLE_PIER_SLIP.tileX) < 1e-3 && Math.abs(slip.tileY - MIDDLE_PIER_SLIP.tileY) < 1e-3,
+        `mpb1 moors at the Middle Pier slip (${slip.tileX}, ${slip.tileY})`);
+    let sawSouthEast = false;
+    for (let k = 0; k < 12; k++) {
+        for (const [status, rejecting] of [['rejected', true], ['cancelled', false]]) {
+            const state = reduceHarborTrafficState(docked, [...commits, push(R, `p-mp-${status}-${k}`, T, { success: false, status, exitCode: 1 })], { now: T });
+            const ship = state.ships.get('mpb1');
+            assert.equal(ship.status, rejecting ? 'rejecting' : 'cancelling');
+            const preferred = departureCorridorId({ ...ship, status: 'docked', departExitId: null, boomerangExitId: null }, ship.departFromTile);
+            if (preferred === 'open-sea.se') sawSouthEast = true;
+            const reach = rejecting ? ship.boomerangReachTiles : ship.cancelReachTiles;
+            assert.ok(reach >= (rejecting ? HARBOR_BOOMERANG_MIN_REACH_TILES : HARBOR_CANCEL_MIN_REACH_TILES) - 1e-9,
+                `${status} ${k}: persisted reach ${reach} via ${ship.boomerangExitId} (its own lane ${preferred})`);
+            assert.ok(HARBOR_SEA_EXITS.includes(ship.boomerangExitId));
+            assert.deepEqual(ship.boomerangFromTile, ship.departFromTile);
+            assert.deepEqual(ship.boomerangHomeTile, ship.departFromTile);
+            assert.deepEqual(shipReturnPlan({ ...ship, boomerangExitId: null }, { rejecting }).exitId, ship.boomerangExitId);
+            // The renderer's route (composeWaterRouteTiles from the hull's
+            // start) sails the bound corridor out to the persisted apex.
+            const route = composeWaterRouteTiles(ship.boomerangFromTile, ship);
+            assert.equal(departureCorridorId(ship), ship.boomerangExitId);
+            const startedAt = rejecting ? ship.boomerangStartedAt : ship.cancelReturnStartedAt;
+            const outMs = rejecting ? BOOMERANG_OUT_MS : CANCEL_RETURN_MS / 2;
+            const apex = returnVoyageTile(ship, startedAt + outMs - 1);
+            const expected = sampleTileRoute(route, reach);
+            assert.ok(Math.hypot(apex.tileX - expected.tileX, apex.tileY - expected.tileY) < 0.05, `${status} ${k}: out to the persisted apex`);
+            assertReturnLegsClear({ exitId: ship.boomerangExitId, fromTile: ship.boomerangFromTile, homeTile: ship.boomerangHomeTile, reachTiles: reach },
+                ship, `${status} ${k}`);
+            // Home again: the bound return is cleared with the voyage.
+            const home = reduceHarborTrafficState(state, [], { now: startedAt + (rejecting ? BOOMERANG_OUT_MS + BOOMERANG_IN_MS : CANCEL_RETURN_MS) + S });
+            assert.equal(home.ships.get('mpb1').status, 'docked');
+            assert.equal(home.ships.get('mpb1').boomerangExitId, null);
+            assert.equal(home.ships.get('mpb1').boomerangFromTile, null);
+        }
+    }
+    assert.ok(sawSouthEast, 'at least one push bound the Middle Pier hull to its south-east lane first');
+});
+
+test('Astra #2: every hull a superseding push turns out of its return starts now, with no stagger', () => {
+    const R = '/w/supersede';
+    const commits = Array.from({ length: 4 }, (_, k) => commit(R, `sup${k}`, 720 + k, T - (40 - k) * S));
+    const rejected = push(R, 'p-sup-rej', T, { success: false, status: 'rejected', exitCode: 1, stderr: '! [rejected] main -> main (non-fast-forward)' });
+    const state1 = reduceHarborTrafficState(null, [...commits, rejected], { now: T + S });
+    for (const c of commits) assert.equal(state1.ships.get(c.id).status, 'rejecting');
+    const now = T + 9 * S;
+    const landed = push(R, 'p-sup-ok', T + 8 * S);
+    const state2 = reduceHarborTrafficState(state1, [...commits, rejected, landed], { now });
+    for (const c of commits) {
+        const ship = state2.ships.get(c.id);
+        assert.equal(ship.status, 'departing', `${c.id} sails`);
+        assert.equal(ship.turnedFromReturn, true);
+        assert.equal(ship.departStartedAt, now, `${c.id} starts at once (no future stagger stops it at sea)`);
+        const timeline = departureTimeline(ship);
+        assert.equal(timeline.castOffMs, 0);
+        assert.equal(timeline.castOffEndAt, now);
+        assert.equal(ship.boomerangExitId, null, 'the return plan is dropped');
+    }
+});
+
+test('Astra #3: the first late cargo of a push seen with no ships starts at discovery', () => {
+    const R = '/w/late-first';
+    const landed = push(R, 'p-empty', T);
+    const s1 = reduceHarborTrafficState(null, [landed], { now: T });
+    const record1 = s1.pushEvents.get('p-empty');
+    assert.ok(record1, 'a push record, no batch');
+    assert.equal(s1.batches.size, 0);
+    assert.equal(record1.observedAt, T);
+    assert.equal(record1.celebrated, false, 'nothing has sailed or celebrated yet');
+    const later = T + 20 * S;
+    const s2 = reduceHarborTrafficState(s1, [commit(R, 'first-late', 730, T - 5 * S), landed], { now: later });
+    const ship = s2.ships.get('first-late');
+    assert.equal(ship.status, 'departing');
+    assert.equal(ship.departStartedAt, later, 'the first visible pack starts at discovery, not at the push');
+    assert.equal(s2.batches.get('push-batch:p-empty').startedAt, later);
+    const record2 = s2.pushEvents.get('p-empty');
+    assert.equal(record2.observedAt, T, 'the push keeps when it was first observed');
+    assert.equal(record2.celebrated, true, 'its first visible pack celebrates');
+});
+
+test('Astra #4: a slower late pack lowers the convoy speed so later extensions never overtake it', () => {
+    const R = '/w/three-stage';
+    const all = [commit(R, 'st-a', 740, T - 90 * S)];
+    const stack = Array.from({ length: 20 }, (_, k) => commit(R, `st-b${k}`, 741 + k, T - (80 - k) * S));
+    const tail = commit(R, 'st-c', 770, T - 30 * S);
+    const landed = push(R, 'p-stage', T, { landedShas: [all[0], ...stack, tail].map(c => c.sha) });
+    const s1 = reduceHarborTrafficState(null, [...all, landed], { now: T + S });
+    const skiff = { ...s1.ships.get('st-a') };
+    assert.equal(harborShipTier(skiff).key, 'skiff');
+    const firstSpeed = s1.batches.get('push-batch:p-stage').convoySpeed;
+    const s2 = reduceHarborTrafficState(s1, [...all, ...stack, landed], { now: T + 4 * S });
+    const stackLead = s2.ships.get('st-b0');
+    assert.equal(stackLead.status, 'departing');
+    assert.equal(stackLead.departTierKey, 'stack20');
+    const secondSpeed = s2.batches.get('push-batch:p-stage').convoySpeed;
+    assert.ok(secondSpeed < firstSpeed, `the stack20 lowers the convoy (${firstSpeed} → ${secondSpeed})`);
+    for (const key of ['departStartedAt', 'departMsOverride', 'innerDurationMs', 'offshoreCruiseSpeed', 'retireAt']) {
+        assert.equal(s2.ships.get('st-a')[key], skiff[key], `the launched skiff keeps its frozen ${key}`);
+    }
+    const s3 = reduceHarborTrafficState(s2, [...all, ...stack, tail, landed], { now: T + 8 * S });
+    const late = s3.ships.get('st-c');
+    assert.equal(late.status, 'departing');
+    assert.equal(s3.batches.get('push-batch:p-stage').convoySpeed, secondSpeed);
+    assert.ok(late.offshoreCruiseSpeed <= stackLead.offshoreCruiseSpeed + 1e-4,
+        `the third-stage skiff (${late.offshoreCruiseSpeed}) never sails faster than the stack20 ahead (${stackLead.offshoreCruiseSpeed})`);
+    assert.ok(late.departStartedAt > stackLead.departStartedAt, 'it casts off behind it');
+});
+
+test('Astra #5: a stack10 lead leaving on a partial push keeps its dock tier and carries one commit', () => {
+    const R = '/w/stack10-split';
+    const commits = stackFleet(R, 12);
+    const docked = reduceHarborTrafficState(null, commits, { now: T - S });
+    const layout = buildDockLayoutFresh(docked);
+    const leadId = commits[0].id;
+    assert.equal(layout.visualPackByShipId.get(leadId)?.visualPackSize, 12);
+    assert.equal(dockTier(docked, layout, leadId), 'stack10');
+    const state = reduceHarborTrafficState(docked, [...commits, push(R, 'p-split', T, { landedShas: [commits[0].sha] })], { now: T + S });
+    const lead = state.ships.get(leadId);
+    assert.equal(lead.status, 'departing');
+    assert.equal(lead.departTierKey, 'stack10', 'art, speed and clearance stay the dock tier');
+    assert.equal(lead.departCargoCount, 1, 'its badge carries the one commit');
+    assert.equal(lead.departPartialPack, true);
+    const tier = harborShipTier(lead);
+    assert.equal(tier.key, 'stack10');
+    assert.equal(tier.packSize, 1);
+    for (const c of commits.slice(1)) assert.equal(state.ships.get(c.id).status, 'docked');
+});
+
+// ─── Astra #6/#7/#9 — cross-population occupancy and saturation ──────────────
+
+const fetchEvent = (n, at) => ({
+    id: `xfetch-${n}`, type: 'fetch', project: `/w/xfetch-${n}`, branch: 'main', targetRef: 'main',
+    timestamp: at, completedAt: at, status: 'success', success: true, exitCode: 0,
+});
+const padded = box => padMooringBox(box, HARBOR_MOORING_PAD_PX);
+
+function assertNoCrossOverlap(state, label) {
+    const layout = buildDockLayoutFresh(state);
+    const hulls = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
+    const cutters = [...state.ships.values()].filter(ship => ship.arrivingKind === 'fetch' && ship.inboundRoadsteadTile);
+    assert.ok(cutters.length >= 5, `${label}: five fetch cutters moored`);
+    let near = 0;
+    for (const cutter of cutters) {
+        const world = tileToWorld(cutter.inboundRoadsteadTile.tileX, cutter.inboundRoadsteadTile.tileY);
+        const body = padded(cutterBodyBox(world));
+        for (const hull of hulls) {
+            const hullBody = padded(hullScreenBox(hull, hull));
+            if (Math.hypot(world.x - hull.x, world.y - hull.y) < 160) near += 1;
+            assert.ok(!overlap(body, hullBody), `${label}: ${cutter.id} overlaps docked ${hull.id} (${hull.anchorageName})`);
+        }
+    }
+    return { hulls, cutters, near };
+}
+
+function pierBranchCommits(project, branches, at) {
+    return Array.from({ length: branches }, (_, b) => commit(project, `${project.split('/').pop()}-br${b}`, 900 + b, at - (200 - b) * S, `feature/${b}`));
+}
+
+test('Astra #6: pier overflow skiffs and fetch cutters never overlap, in either arrival order', () => {
+    const P = '/w/x-pier';
+    const fetches = Array.from({ length: 5 }, (_, n) => fetchEvent(n, T + n * 100));
+    // 24 branches first, then five fetches.
+    const branches = pierBranchCommits(P, 24, T);
+    const docked = reduceHarborTrafficState(null, branches, { now: T });
+    assert.ok([...buildDockLayoutFresh(docked).byShipId.values()].some(meta => meta.pierOverflow), 'the pier line overflows');
+    const first = reduceHarborTrafficState(docked, [...branches, ...fetches], { now: T + 2 * S });
+    const a = assertNoCrossOverlap(first, 'branches then fetches');
+    // Five fetches first, then 24 branches.
+    const moored = reduceHarborTrafficState(null, fetches, { now: T + 2 * S });
+    const second = reduceHarborTrafficState(moored, [...fetches, ...pierBranchCommits(P, 24, T + 2 * S)], { now: T + 3 * S });
+    const b = assertNoCrossOverlap(second, 'fetches then branches');
+    assert.ok(a.near + b.near > 0, 'the two populations share water');
+});
+
+function assertHullsApart(metas, label) {
+    for (let i = 0; i < metas.length; i++) {
+        assert.ok(hullClearsPiers(metas[i], metas[i]), `${label}: ${metas[i].id} overlaps a pier`);
+        assert.ok(field.clearance(metas[i].tileX, metas[i].tileY) >= metas[i].clearance - 1e-6, `${label}: ${metas[i].id} not on open water`);
+        for (let j = i + 1; j < metas.length; j++) {
+            assert.ok(!overlap(hullScreenBox(metas[i], metas[i]), hullScreenBox(metas[j], metas[j])),
+                `${label}: ${metas[i].id} (${metas[i].anchorageName}) and ${metas[j].id} (${metas[j].anchorageName}) overlap`);
+        }
+    }
+}
+
+test('Astra #7: a 72-branch pier saturation never stacks two hull bodies', () => {
+    const branches = Array.from({ length: 72 }, (_, b) => `sat/${b}`);
+    const { layout } = pierLayout(branches, branches.map(() => 1), '/w/pier-saturation');
+    const leads = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
+    assert.equal(leads.length, 72);
+    assert.ok(leads.filter(meta => meta.pierOverflow).length > 40, 'most of the fleet moors in overflow water');
+    assertHullsApart(leads, '72 branches');
+});
+
+test('Astra #7: roadstead saturation grows the overflow water and never reuses an occupied mooring', () => {
+    const tiles = allocate(160);
+    for (let i = 0; i < tiles.length; i++) {
+        assertMooring(tiles[i], `mooring ${i}`);
+        assert.ok(harborMooringConnects(tiles[i], CUTTER_CLEARANCE), `mooring ${i} joins the lanes`);
+        const a = padded(cutterFrameBox(tileToWorld(tiles[i].tileX, tiles[i].tileY)));
+        for (let j = i + 1; j < tiles.length; j++) {
+            const b = padded(cutterFrameBox(tileToWorld(tiles[j].tileX, tiles[j].tileY)));
+            assert.ok(!overlap(a, b), `moorings ${i} and ${j} overlap (allocation ${j})`);
+        }
+    }
+});
+
+test('Astra #9: neighbouring roadstead rows never touch under opposing maximum anchor swing', () => {
+    const lattice = roadsteadLatticeTiles();
+    const swings = [-1, 1].flatMap(sx => [-1, 1].map(sy => ({ x: sx * 2, y: sy * 1 })));
+    const frame = (tile, swing) => {
+        const w = tileToWorld(tile.tileX, tile.tileY);
+        // Swung, then rounded to whole pixels on screen (the worse way).
+        const box = cutterFrameBox({ x: w.x + swing.x, y: w.y + swing.y });
+        return { x0: Math.floor(box.x0), x1: Math.ceil(box.x1), y0: Math.floor(box.y0), y1: Math.ceil(box.y1) };
+    };
+    const fairway = lattice.filter(slot => slot.anchorageName === 'Outer Fairway');
+    assert.equal(fairway.length, 3);
+    for (let i = 0; i < lattice.length; i++) {
+        for (let j = i + 1; j < lattice.length; j++) {
+            for (const a of swings) {
+                for (const b of swings) {
+                    assert.ok(!overlap(frame(lattice[i], a), frame(lattice[j], b)),
+                        `${lattice[i].anchorageName} ${lattice[i].row} / ${lattice[j].anchorageName} ${lattice[j].row} touch under swing`);
+                }
+            }
+        }
+    }
+    const row0 = tileToWorld(fairway[0].tileX, fairway[0].tileY);
+    const row1 = tileToWorld(fairway[1].tileX, fairway[1].tileY);
+    assert.ok(Math.abs(row1.x - row0.x) >= HARBOR_CUTTER_FRAME_PX.width + 1 + 2 * HARBOR_MOORING_PAD_PX.x,
+        'Outer Fairway rows 0 and 1 stand a padded frame apart');
 });

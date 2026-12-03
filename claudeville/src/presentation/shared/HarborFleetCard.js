@@ -148,8 +148,11 @@ function voyageWindow(ship) {
         const startAt = Number(ship.cancelReturnStartedAt) || 0;
         return startAt > 0 ? { startAt, endAt: startAt + CANCEL_RETURN_MS } : null;
     }
-    const startAt = Number(ship.castOffStartedAt || ship.departStartedAt) || 0;
-    const endAt = Number(ship.visualEndAt) || 0;
+    // A departure runs from its own start (`departStartedAt`, the one clock
+    // the reducer keeps) to its dissolve handoff (`dissolveStartAt`): the
+    // card reads 100 % the moment the hull hands off to the horizon.
+    const startAt = Number(ship.departStartedAt) || 0;
+    const endAt = Number(ship.dissolveStartAt) || Number(ship.visualEndAt) || 0;
     return startAt > 0 && endAt > startAt ? { startAt, endAt } : null;
 }
 

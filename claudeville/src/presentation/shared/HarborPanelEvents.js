@@ -8,14 +8,17 @@
 // 2. Sticky publication: a commit stays `pushed` after its hull retires
 //    (reduced-motion instant retirement included, and when the panel first
 //    opens long after the hull left) from the harbor's persisted evidence:
-//    published shas/ids, else its own (repo, branch) lane's replay floor.
+//    its repo's published shas/ids (HarborState.harborCommitPublished, the
+//    one symmetric, repo-scoped matcher), else its own (repo, branch) lane's
+//    push floor. Capacity eviction never reads as a push: an evicted docked
+//    commit stays `unpushed` (its lane's overflow dock count).
 
-import { normalizeGitEvent, parseEventTime } from './GitEventIdentity.js';
+import { normalizeGitEvent, normalizeRepoBranch, parseEventTime } from './GitEventIdentity.js';
 import {
     eventBranch,
+    harborCommitPublished,
     harborRepoKey,
     normalizeSha,
-    shasMatch,
     trafficIdentity,
 } from '../character-mode/HarborState.js';
 
@@ -194,53 +197,70 @@ function collectionHas(collection, key) {
     return false;
 }
 
-function collectionValues(collection) {
-    if (!collection) return [];
-    if (collection instanceof Map) return collection.keys();
-    if (typeof collection.values === 'function') return collection.values();
-    return Array.isArray(collection) ? collection : [];
-}
-
-// The replay floor of the commit's own (repo, branch) lane, 0 when none.
-// Floors are `{ eventTime }` records (a bare number is accepted too); a
-// state without `commitReplayFloors` (a test stub) simply has none.
-export function harborCommitReplayFloor(state, event = {}) {
-    const floors = state?.commitReplayFloors;
+function floorValue(floors, event) {
     if (!floors || typeof floors.get !== 'function') return 0;
     const floor = floors.get(trafficIdentity(harborRepoKey(event), eventBranch(event)));
     const value = Number(floor && typeof floor === 'object' ? floor.eventTime : floor);
     return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function shaIsPublished(shas, sha) {
-    if (!sha || !shas) return false;
-    if (collectionHas(shas, sha)) return true;
-    if (sha.length >= 40) return false;
-    // A short sha against full published ones (bounded set).
-    for (const value of collectionValues(shas)) {
-        if (shasMatch(normalizeSha(value), sha)) return true;
+// The replay floor of the commit's own (repo, branch) lane, 0 when none.
+// Floors are `{ eventTime }` records (a bare number is accepted too); a
+// state without `commitReplayFloors` (a test stub) simply has none. Replay
+// floors are also written by capacity eviction and scuttling: they are not
+// publication evidence on a state that keeps push floors.
+export function harborCommitReplayFloor(state, event = {}) {
+    return floorValue(state?.commitReplayFloors, event);
+}
+
+/**
+ * Whether the harbor evicted `event` (a commit) from a docked fleet under
+ * its ship cap: its own (repo, branch) lane holds an overflow dock count
+ * whose event-time span covers it. Such a commit was never pushed.
+ */
+export function harborCommitEvictedDocked(state, event = {}) {
+    const records = state?.overflowDockCounts;
+    if (!records || typeof records.values !== 'function') return false;
+    const timestamp = Number(event.timestamp);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return false;
+    const repo = harborRepoKey(event);
+    const branch = eventBranch(event);
+    for (const record of records.values()) {
+        if (!record || record.aggregate || String(record.project || '') !== repo) continue;
+        if (normalizeRepoBranch(record.branch || '') !== branch) continue;
+        const earliest = Number(record.earliestEventTime || 0);
+        const latest = Number(record.latestEventTime || 0);
+        if (earliest > 0 && timestamp >= earliest && timestamp <= latest) return true;
     }
     return false;
 }
 
+// The push floor of the commit's own (repo, branch) lane: written only when
+// a push lands (`commitPushFloors`). A minimal stub without push floors
+// falls back to its replay floors, unless the commit is an evicted docked
+// one (harborCommitEvictedDocked).
+export function harborCommitPushFloor(state, event = {}) {
+    if (state?.commitPushFloors && typeof state.commitPushFloors.get === 'function') return floorValue(state.commitPushFloors, event);
+    if (harborCommitEvictedDocked(state, event)) return 0;
+    return harborCommitReplayFloor(state, event);
+}
+
 /**
  * True when the harbor holds evidence that `event` (a normalized commit) was
- * published: its id or sha is in `publishedCommitIds` / `publishedCommitShas`,
- * or its timestamp is at or below its own lane's replay floor. A repo whose
- * pushes carry verified landed shas (`containmentRepos`) judges a
- * sha-bearing commit by sha publication only, as the harbor does.
+ * published: its id or sha is in its repo's published history
+ * (HarborState.harborCommitPublished), or its timestamp is at or below its
+ * own lane's push floor. A repo whose pushes carry verified landed shas
+ * (`containmentRepos`) judges a sha-bearing commit by sha publication only,
+ * as the harbor does.
  */
 export function harborCommitIsPublished(state, event) {
     if (!state || !event || event.type !== 'commit') return false;
-    const id = String(event.id || '');
-    if (id && collectionHas(state.publishedCommitIds, id)) return true;
+    if (harborCommitPublished(state, event)) return true;
     const sha = normalizeSha(event.sha);
-    const shas = state.publishedCommitShas;
-    if (shaIsPublished(shas, sha)) return true;
-    if (sha && shas && collectionHas(state.containmentRepos, harborRepoKey(event))) return false;
+    if (sha && state.publishedCommitShas && collectionHas(state.containmentRepos, harborRepoKey(event))) return false;
     const timestamp = Number(event.timestamp);
     if (!Number.isFinite(timestamp) || timestamp <= 0) return false;
-    const floor = harborCommitReplayFloor(state, event);
+    const floor = harborCommitPushFloor(state, event);
     return floor > 0 && timestamp <= floor;
 }
 
@@ -254,5 +274,6 @@ export function harborCommitCargo(event, cargo, state) {
     if (!event || event.type !== 'commit') return '';
     const live = cargo?.get?.(event.id) || '';
     if (live) return live;
-    return harborCommitIsPublished(state, event) ? 'pushed' : '';
+    if (harborCommitIsPublished(state, event)) return 'pushed';
+    return harborCommitEvictedDocked(state, event) ? 'unpushed' : '';
 }

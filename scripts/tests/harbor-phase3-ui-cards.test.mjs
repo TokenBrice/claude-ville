@@ -82,14 +82,21 @@ const {
     isUnderWayShip,
 } = await import('../../claudeville/src/presentation/shared/HarborFleetCard.js');
 const {
+    harborCommitCargo,
     harborCommitIsPublished,
+    harborCommitPushFloor,
     harborCommitReplayFloor,
     normalizeChecksOutcome,
     normalizeHarborPanelEvent,
     safeExternalUrl,
 } = await import('../../claudeville/src/presentation/shared/HarborPanelEvents.js');
 const { gitEventKind } = await import('../../claudeville/src/presentation/shared/GitEventIdentity.js');
-const { trafficIdentity } = await import('../../claudeville/src/presentation/character-mode/HarborState.js');
+const {
+    MAX_HARBOR_SHIPS,
+    harborCommitPublished,
+    reduceHarborTrafficState,
+    trafficIdentity,
+} = await import('../../claudeville/src/presentation/character-mode/HarborState.js');
 const { ActivityPanel } = await import('../../claudeville/src/presentation/shared/ActivityPanel.js');
 
 const PROJECT = '/w/cv';
@@ -380,7 +387,7 @@ test('sticky pushed: departing → retired → still pushed; reduced motion and 
 
 test('sticky pushed: published shas and ids work on a stub without commitReplayFloors', () => {
     const full = 'abcdef1234567890abcdef1234567890abcdef12';
-    const panel = harborLogPanel({ ships: new Map(), publishedCommitShas: new Set([full]), publishedCommitIds: new Set(['by-id']) });
+    const panel = harborLogPanel({ ships: new Map(), publishedCommitShas: new Map([[PROJECT, new Set([full])]]), publishedCommitIds: new Map([[PROJECT, new Set(['by-id'])]]) });
     const agent = {
         id: 'wren',
         gitEvents: [
@@ -395,14 +402,14 @@ test('sticky pushed: published shas and ids work on a stub without commitReplayF
     assert.equal(chipOf(panel, 'subject other'), '');
 
     // A live docked hull is the truth while it lives.
-    const docked = harborLogPanel({ ships: new Map([['x', { id: 'x', eventIds: ['other'], status: 'docked' }]]), publishedCommitIds: new Set(['other']) });
+    const docked = harborLogPanel({ ships: new Map([['x', { id: 'x', eventIds: ['other'], status: 'docked' }]]), publishedCommitIds: new Map([[PROJECT, new Set(['other'])]]) });
     docked._updateHarborLog(agent);
     assert.equal(chipOf(docked, 'subject other'), 'unpushed');
 
     // Containment repos judge a sha-bearing commit by sha publication only.
     const contained = {
         containmentRepos: new Set([PROJECT]),
-        publishedCommitShas: new Set(),
+        publishedCommitShas: new Map(),
         commitReplayFloors: new Map([[trafficIdentity(PROJECT, 'main'), { eventTime: 5000 }]]),
     };
     assert.equal(harborCommitIsPublished(contained, { type: 'commit', id: 'q', sha: 'deadbeef', project: PROJECT, branch: 'main', timestamp: 1000 }), false);
@@ -496,4 +503,114 @@ test('Harbor Log renders PR / checks rows and re-renders on action, outcome, pr 
     panel._updateHarborLog(agent);
     assert.notEqual(panel._renderSignatures.harborLog, beforePushed, 'a pushed flip re-renders');
     assert.equal(chipOf(panel, 'subject aa1'), 'pushed');
+});
+
+// ─── Phase 3 review fixes: push floors, repo-scoped evidence, refspecs ─────
+
+const T0 = Date.parse('2026-12-01T10:00:00Z');
+const fullSha = (n, fill = 'a') => String(n).padStart(40, fill);
+const stateCommit = (project, id, n, at, branch = 'main', extra = {}) => ({
+    id, type: 'commit', project, branch, targetRef: branch, sha: fullSha(n), label: `subject ${id}`,
+    timestamp: at, success: true, status: 'success', ...extra,
+});
+const statePush = (project, id, at, extra = {}) => ({
+    id, type: 'push', project, branch: 'main', targetRef: 'main', timestamp: at, completedAt: at,
+    success: true, status: 'success', exitCode: 0, ...extra,
+});
+const liveCargo = (state) => {
+    const live = new Map();
+    for (const ship of state.ships.values()) {
+        const status = ship.status === 'docked' ? 'unpushed' : ship.status === 'departing' ? 'pushed' : '';
+        if (status) for (const id of ship.eventIds || [ship.id]) live.set(id, status);
+    }
+    return live;
+};
+
+test('Astra #10: 2,049 docked commits — the one evicted by capacity stays unpushed', () => {
+    const R = '/w/evicted';
+    const events = Array.from({ length: MAX_HARBOR_SHIPS + 1 }, (_, k) => stateCommit(R, `ev-${k}`, k + 1, T0 - (5000 - k) * 1000));
+    const state = reduceHarborTrafficState(null, events, { now: T0 });
+    assert.equal(state.ships.size, MAX_HARBOR_SHIPS);
+    const evicted = events.find(event => !state.ships.has(event.id));
+    assert.ok(evicted, 'one commit was evicted');
+    assert.ok(state.commitReplayFloors.size > 0, 'eviction wrote a replay floor');
+    assert.equal(state.commitPushFloors.size, 0, 'but no push floor: nothing was pushed');
+    assert.equal(harborCommitPushFloor(state, evicted), 0);
+    assert.equal(harborCommitIsPublished(state, evicted), false);
+    assert.equal(harborCommitCargo(evicted, liveCargo(state), state), 'unpushed');
+    // A minimal stub with only replay floors and the overflow count agrees.
+    const stub = { commitReplayFloors: state.commitReplayFloors, overflowDockCounts: state.overflowDockCounts };
+    assert.equal(harborCommitIsPublished(stub, evicted), false);
+    // Once a push lands, it reads pushed.
+    const pushed = reduceHarborTrafficState(state, [...events, statePush(R, 'p-evicted', T0 + 1000)], { now: T0 + 2000, motionScale: 0 });
+    assert.ok(harborCommitPushFloor(pushed, evicted) >= evicted.timestamp);
+    assert.equal(harborCommitCargo(evicted, liveCargo(pushed), pushed), 'pushed');
+});
+
+test('Astra #11: a 513-commit reduced-motion push keeps every sha; a 7-char sha stays in its own repo', () => {
+    const R = '/w/five-thirteen';
+    const events = Array.from({ length: 513 }, (_, k) => stateCommit(R, `big-${k}`, 10000 + k, T0 - (1000 - k) * 1000));
+    const landed = statePush(R, 'p-513', T0, { landedShas: events.map(event => event.sha) });
+    const state = reduceHarborTrafficState(null, [...events, landed], { now: T0 + 1000, motionScale: 0 });
+    assert.equal(state.publishedCommitShas.get(R).size, 513);
+    for (const event of events) {
+        assert.equal(harborCommitCargo(event, liveCargo(state), state), 'pushed', `${event.id} pushed`);
+        // Matched by sha alone, short or full, whatever its id.
+        assert.ok(harborCommitPublished(state, { project: R, sha: event.sha.slice(0, 7) }));
+        assert.ok(harborCommitPublished(state, { project: R, sha: event.sha }));
+    }
+    // Repo B's commit shares a 7-char prefix with a repo A publication.
+    const collision = { type: 'commit', id: 'b-collide', project: '/w/repo-b', branch: 'main', sha: events[0].sha.slice(0, 7), timestamp: T0 };
+    assert.equal(harborCommitPublished(state, collision), false);
+    assert.equal(harborCommitIsPublished(state, collision), false, 'repo B stays unpushed');
+    assert.equal(harborCommitPublished(state, { ...collision, sha: events[0].sha }), false, 'a full sha too');
+});
+
+test('Astra #11: a full event sha matches a stored 7-char sha (and the reverse)', () => {
+    const full = 'abcdef1234567890abcdef1234567890abcdef12';
+    const stub = { ships: new Map(), publishedCommitShas: new Map([[PROJECT, new Set(['abcdef1'])]]) };
+    const event = commit('full', 'main', 1000, { sha: full });
+    assert.equal(harborCommitIsPublished(stub, event), true);
+    assert.equal(harborCommitIsPublished(stub, { ...event, project: '/w/other' }), false);
+    const panel = harborLogPanel(stub);
+    panel._updateHarborLog({ id: 'wren', gitEvents: [event] });
+    assert.equal(chipOf(panel, 'subject full'), 'pushed');
+    // Through the reducer: a push whose landed set names a short sha.
+    const R = '/w/short-landed';
+    const c = stateCommit(R, 'short-landed', 77, T0 - 1000);
+    const state = reduceHarborTrafficState(null, [statePush(R, 'p-short', T0, { landedShas: [c.sha.slice(0, 7)] })], { now: T0 });
+    assert.ok(harborCommitPublished(state, { project: R, sha: c.sha }), 'the stored short sha matches the full one');
+    assert.ok(harborCommitPublished({ publishedCommitShas: new Map([[R, new Set([c.sha])]]) }, { project: R, sha: c.sha.slice(0, 9) }));
+});
+
+test('Astra #14: on a multi-ref push each hull sails for its own refspec', () => {
+    const R = '/w/multi-ref';
+    const events = [stateCommit(R, 'alpha-1', 91, T0 - 20000, 'alpha'), stateCommit(R, 'beta-1', 92, T0 - 10000, 'beta')];
+    const multi = statePush(R, 'p-multi', T0, {
+        branch: 'alpha', targetRef: 'alpha',
+        refs: [
+            { src: 'refs/heads/alpha', dst: 'refs/heads/alpha', status: 'ok' },
+            { src: 'refs/heads/beta', dst: 'refs/heads/beta-prod', status: 'ok' },
+        ],
+    });
+    const state = reduceHarborTrafficState(null, [...events, multi], { now: T0 + 1000 });
+    assert.equal(state.ships.get('beta-1').pushRef, 'beta:beta-prod');
+    assert.equal(state.ships.get('alpha-1').pushRef, 'alpha:alpha');
+    const beta = buildFleetCardModel({ ships: state.ships.values(), batches: state.batches }, { project: R, shipId: 'beta-1' }, { ...OPTIONS, now: T0 + 2000 });
+    assert.equal(beta.mode, 'under-way');
+    assert.equal(beta.underWay.target, '→ origin/beta-prod');
+    const alpha = buildFleetCardModel({ ships: state.ships.values(), batches: state.batches }, { project: R, shipId: 'alpha-1' }, { ...OPTIONS, now: T0 + 2000 });
+    assert.equal(alpha.underWay.target, '→ origin/alpha');
+});
+
+test('Opus nit: Under Way progress runs from departStartedAt to the dissolve handoff', () => {
+    const ship = {
+        id: 'u1', project: PROJECT, branch: 'main', status: 'departing', sha: 'u1uuuuuu', label: 'under way', eventTime: 1,
+        batchId: 'push-batch:pu', castOffStartedAt: 500, departStartedAt: 1000, dissolveStartAt: 9000, visualEndAt: 11000,
+    };
+    const at = now => buildFleetCardModel({ ships: [ship] }, { shipId: 'u1' }, { ...OPTIONS, now }).underWay;
+    assert.equal(at(5000).progress, 0.5, 'castOffStartedAt is never read');
+    assert.equal(at(9000).progress, 1, '100 % right at the dissolve handoff');
+    assert.equal(at(9000).remainingMs, 0);
+    assert.equal(at(1000).progress, 0);
 });
