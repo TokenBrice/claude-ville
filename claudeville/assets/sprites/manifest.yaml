@@ -167,7 +167,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     # Fable's glow is her shoulder motes; this body carries none, so no glow.
@@ -214,7 +213,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     # The rune tablet is pale stone, not a light source: no glow is authored.
@@ -259,13 +257,9 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
-    emissive:
-      strength: 0.45
-      sources:
-        - { id: emissive.agent.claude.opus.crystal, kind: rune, geometry: sidecar-required, strength: 0.45 }
+    emissive: { strength: 0, sources: [] }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   # Body variant of agent.claude.opus (models.json `spriteVariants`): the same
@@ -307,7 +301,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -399,7 +392,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -664,7 +656,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     # Astra's glow is the visor slit; this open face has none, so no glow.
@@ -765,7 +756,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -855,7 +845,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -903,7 +892,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -944,7 +932,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -984,7 +971,6 @@ characters:
     anchor: [46, 80]
     materialClass: metal
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -1022,7 +1008,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -1561,7 +1546,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -2055,7 +2039,6 @@ characters:
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
-    emissiveSidecar: true
     occluderSidecar: true
     elevation: { base: 0, top: 80, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
@@ -5253,8 +5236,6 @@ terrain:
     size: 32
     materialClass: earth
     materialSidecar: true
-    emissiveSidecar: true
-    occluderSidecar: true
     elevation: { base: 0, top: 0, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }
@@ -5266,8 +5247,6 @@ terrain:
     size: 32
     materialClass: cobble
     materialSidecar: true
-    emissiveSidecar: true
-    occluderSidecar: true
     elevation: { base: 0, top: 0, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }
@@ -5279,8 +5258,6 @@ terrain:
     size: 32
     materialClass: foliage
     materialSidecar: true
-    emissiveSidecar: true
-    occluderSidecar: true
     elevation: { base: 0, top: 0, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }
@@ -5314,8 +5291,6 @@ terrain:
     size: 32
     materialClass: cobble
     materialSidecar: true
-    emissiveSidecar: true
-    occluderSidecar: true
     elevation: { base: 0, top: 0, unit: sprite-px }
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }

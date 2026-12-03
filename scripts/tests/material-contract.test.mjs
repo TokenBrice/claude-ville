@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
 
 import {
     MATERIAL_CLASS_IDS,
@@ -21,6 +24,7 @@ import {
     packFrames,
     stableJson,
 } from '../sprites/atlas-packing.mjs';
+import { loadSpriteManifest, spritesRoot } from '../sprites/manifest-utils.mjs';
 
 test('material class ids and generated default pixels stay stable', () => {
     assert.deepEqual(MATERIAL_CLASS_IDS, {
@@ -211,6 +215,84 @@ test('AssetManager optional material misses never enter the albedo placeholder s
     assert.equal(manager.cacheStats().atlasImages, 0);
 });
 
+test('AssetManager skips omitted character and terrain sidecars and loads Sonnet emission', async t => {
+    const unlitIds = [
+        'agent.claude.base', 'agent.claude.fable.b', 'agent.claude.haiku', 'agent.claude.mythos',
+        'agent.claude.opus', 'agent.claude.opus.b', 'agent.codex.gpt53spark', 'agent.codex.gpt54',
+        'agent.codex.gpt56luna', 'agent.codex.gpt56luna.b', 'agent.codex.gpt56sol.b',
+        'agent.codex.gpt6astra.b', 'agent.kimi.base', 'agent.zai.flash',
+    ];
+    const terrainIds = ['terrain.cobble-square', 'terrain.grass-cobble', 'terrain.grass-dirt', 'terrain.grass-shore'];
+    const litId = 'agent.claude.sonnet';
+    const characterIds = [...unlitIds, litId];
+    const manifest = loadSpriteManifest();
+    const manager = new AssetManager({ materialAssets: true });
+    manager.manifest = {
+        characters: manifest.characters.filter(entry => characterIds.includes(entry.id)),
+        terrain: manifest.terrain.filter(entry => terrainIds.includes(entry.id)),
+    };
+    manager._entriesCache = manager._flattenManifest(manager.manifest);
+    manager._entryById = manager._indexManifestEntries(manager._entriesCache);
+
+    const requests = [];
+    const originalImage = globalThis.Image;
+    globalThis.Image = class {
+        set src(url) {
+            if (!url) return;
+            const path = url.split('?')[0].replace(/^assets\/sprites\//, '');
+            requests.push(path);
+            const file = join(spritesRoot, path);
+            if (!existsSync(file)) {
+                queueMicrotask(() => this.onerror?.());
+                return;
+            }
+            const { width, height, data } = PNG.sync.read(readFileSync(file));
+            this.width = width;
+            this.height = height;
+            if (path.endsWith('.emissive.png')) this.pixels = data;
+            queueMicrotask(() => this.onload?.());
+        }
+    };
+    t.after(() => {
+        if (originalImage === undefined) delete globalThis.Image;
+        else globalThis.Image = originalImage;
+        manager.dispose();
+    });
+
+    assert.equal(await manager.load({ characterIds: [] }), true);
+    for (const id of characterIds) {
+        assert.equal(await manager.requestCharacterAssets(id), true, id);
+    }
+    for (const id of unlitIds) {
+        const base = manager.resolveMaterialChannels(id);
+        const actions = manager.getActionStrip(id, { request: false }).channels;
+        for (const channels of [base, actions]) {
+            assert.ok(channels.material, `${id} retains material`);
+            assert.ok(channels.occluder, `${id} retains occlusion`);
+            assert.equal(channels.emissive, null, `${id} has no emissive source`);
+        }
+    }
+    for (const id of terrainIds) {
+        assert.ok(manager.has(id, { request: false }), id);
+        const channels = manager.resolveMaterialChannels(id);
+        assert.equal(channels.origin, 'sidecar', `${id} retains authored material`);
+        assert.equal(channels.emissive, null);
+        assert.equal(channels.occluder, null);
+    }
+    assert.deepEqual(requests.filter(path => path.endsWith('.emissive.png')).sort(), [
+        `characters/${litId}/actions.emissive.png`,
+        `characters/${litId}/sheet.emissive.png`,
+    ]);
+    assert.deepEqual(requests.filter(path => path.startsWith('terrain/') && path.endsWith('.occluder.png')), []);
+    assert.deepEqual(manager.materialDebugSnapshot().optionalMisses, []);
+
+    const base = manager.resolveMaterialChannels(litId).emissive;
+    const actions = manager.getActionStrip(litId, { request: false }).channels.emissive;
+    for (const image of [base, actions]) {
+        assert.ok(image?.pixels.some((value, index) => index % 4 === 3 && value > 0), 'Sonnet exposes non-zero emission');
+    }
+});
+
 test('atlas packing and canonical metadata are deterministic', () => {
     const frames = [
         { key: 'small', w: 8, h: 8 },
@@ -298,14 +380,10 @@ test('Command and Tavern fittings sit on the oak and iron ramps', async () => {
 // and Mine emissive sidecars match world-pilot.emissive.png and the
 // emissive-sidecars rule while daytime remains low/unlit.
 test('NE v0.67.1 E: boosted lantern, Forge, and Mine emissive sidecars match world-pilot atlas while daytime stays gated', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { createRequire } = await import('node:module');
-    const { PNG } = createRequire(import.meta.url)('pngjs');
     const { ART_RAMPS } = await import('../../claudeville/src/config/artPalette.js');
     const { SOURCE_ENERGY_BUCKETS } = await import('../../claudeville/src/presentation/character-mode/AtmosphereState.js');
     const { lampsLitAt } = await import('../../claudeville/src/presentation/character-mode/BuildingSprite.js');
     const { PROP_SIDECAR_RULES, hexToRgb } = await import('../sprites/emissive-sidecars.mjs');
-    const { loadSpriteManifest } = await import('../sprites/manifest-utils.mjs');
 
     const root = new URL('../../claudeville/assets/sprites/', import.meta.url);
     const readPng = (rel) => PNG.sync.read(readFileSync(new URL(rel, root)));

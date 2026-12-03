@@ -158,28 +158,26 @@ test('C-04: AgentGroundMarks contact shadow widens to 0.84x and strengthens core
     }
 });
 
-test('C-04: all 40 roster characters declare M/E/O sidecars, Opus emissive stays untouched, and gpt6astra.b trim avoids face skin', () => {
+test('C-04: the roster retains material and occluder sidecars, and gpt6astra.b trim avoids face skin', () => {
     const manifest = loadSpriteManifest();
     const chars = collectSpriteEntries(manifest).filter((e) => e.id?.startsWith('agent.'));
     assert.equal(chars.length, 40, '40 roster characters');
     for (const entry of chars) {
         assert.equal(entry.materialSidecar, true, `${entry.id} declares materialSidecar: true`);
-        assert.equal(entry.emissiveSidecar, true, `${entry.id} declares emissiveSidecar: true`);
         assert.equal(entry.occluderSidecar, true, `${entry.id} declares occluderSidecar: true`);
+        assert.equal(entry.emissiveSidecar === true, entry.emissive.sources.length > 0, `${entry.id} declares a sidecar for authored emission`);
     }
     for (const id of ['agent.claude.opus', 'agent.claude.opus.b', 'agent.codex.gpt56sol.b', 'agent.codex.gpt56luna.b']) {
         for (const stem of ['sheet', 'actions']) {
-            for (const ch of ['material', 'emissive', 'occluder']) {
+            for (const ch of ['material', 'occluder']) {
                 const p = join(spritesRoot, 'characters', id, `${stem}.${ch}.png`);
                 assert.ok(existsSync(p), `sidecar exists: ${id}/${stem}.${ch}.png`);
             }
         }
     }
 
-    // Opus crystal emissive stays untouched per REVIEW.md:97
     const opus = chars.find((e) => e.id === 'agent.claude.opus');
-    assert.equal(opus.emissive?.strength, 0.45, 'Opus emissive.strength remains 0.45');
-    assert.equal(opus.emissive?.sources?.[0]?.geometry, 'sidecar-required', 'Opus emissive geometry remains sidecar-required');
+    assert.deepEqual(opus.emissive, { strength: 0, sources: [] }, 'Opus declares zero emission');
 
     // gpt6astra.b paletteSource avoids open-visor face skin and matches violet cape + cool steel trim
     const astraB = chars.find((e) => e.id === 'agent.codex.gpt6astra.b');

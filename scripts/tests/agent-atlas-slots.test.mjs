@@ -45,7 +45,7 @@ const record = (id, sx = 0) => ({
     textureRevision: `rev:${id}`,
 });
 
-test('a replacement slot clears both channels in a same-sized atlas upload', t => {
+test('replacing a lit agent with one that omits emissive clears the reused atlas slot', t => {
     globalThis.document = { createElement: () => fakeCanvas() };
     t.after(() => { delete globalThis.document; });
     const renderer = { agentSprites: new Map([['b', {}], ['z', {}]]) };
@@ -56,9 +56,11 @@ test('a replacement slot clears both channels in a same-sized atlas upload', t =
         return { ...frame, materialSource: sheet, emissiveSource: sheet };
     };
     const [b] = packGpuAgentFrameAtlas(renderer, [lit('b'), lit('z')]);
+    assert.equal(b.emissiveSource.alphaAt(b.sx, b.sy), 255, 'the departing agent occupied a lit slot');
     renderer.agentSprites.delete('b');
     renderer.agentSprites.set('a', {});
     const [a, z] = packGpuAgentFrameAtlas(renderer, [record('agent:a'), lit('z')]);
+    assert.deepEqual([a.sx, a.sy], [b.sx, b.sy], 'the unlit agent reuses the departing agent’s cell');
     for (const channel of ['material', 'emissive']) {
         const page = a[`${channel}Source`];
         assert.equal(page, b[`${channel}Source`], 'grid size holds');

@@ -7,6 +7,7 @@
 import {
     existsSync,
     readFileSync,
+    rmSync,
     writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -140,8 +141,24 @@ for (const id of Object.keys(PROFILES).sort()) {
     }
     for (const [i, sourcePath] of sources.entries()) {
         const channels = authorChannels(images[i], profile, codes);
+        const emissivePixels = channels.emissive ? countContributingPixels(channels.emissive) : 0;
+        const expected = { material: true, emissive: emissivePixels > 0, occluder: profile.occluder !== 'none' };
         for (const [channel, png] of Object.entries(channels)) {
             const outputPath = join(spritesRoot, sourcePath.replace(/\.png$/, `.${channel}.png`));
+            const declaration = `${channel}Sidecar`;
+            if (check && Boolean(entry[declaration]) !== expected[channel]) {
+                console.error(`[author-roster-channels] ${sourcePath}:${channel} must ${expected[channel] ? 'declare' : 'omit'} ${declaration}`);
+                failures++;
+            }
+            if (!expected[channel]) {
+                if (check) {
+                    if (existsSync(outputPath)) {
+                        console.error(`[author-roster-channels] STALE blank sidecar ${outputPath}`);
+                        failures++;
+                    }
+                } else rmSync(outputPath, { force: true });
+                continue;
+            }
             const bytes = PNG.sync.write(png, { colorType: 6 });
             if (check) {
                 if (!existsSync(outputPath) || !readFileSync(outputPath).equals(bytes)) {
@@ -152,7 +169,6 @@ for (const id of Object.keys(PROFILES).sort()) {
                 if (!existsSync(outputPath) || !readFileSync(outputPath).equals(bytes)) writeFileSync(outputPath, bytes);
             }
         }
-        const emissivePixels = channels.emissive ? countContributingPixels(channels.emissive) : 0;
         console.log(`[author-roster-channels] ${check ? 'checked' : 'authored'} ${sourcePath}: ${profile.material}, ${emissivePixels} emissive pixels`);
     }
 }

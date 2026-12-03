@@ -19,6 +19,7 @@ import {
     resolveAtlasDefinition,
 } from './atlas-layout.mjs';
 import {
+    actionStripPathsForEntry,
     collectSpriteEntries,
     pathForEntry,
     spritesRoot,
@@ -289,11 +290,23 @@ function validateFramePixels(metadata, channels, logger, channelNames) {
 function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANNELS) {
     let errors = 0;
     const frames = frameSpecsForEntry(entry, channels);
+    const character = entry.id.startsWith('agent.');
+    const terrain = entry.id.startsWith('terrain.');
+    const [stripPath] = character ? actionStripPathsForEntry(entry) : [];
+    if (stripPath) {
+        frames.push({
+            sourcePath: stripPath,
+            sidecars: Object.fromEntries(companionChannels(channels).map((channel) => [
+                channel, companionPathForChannel(entry, channel, stripPath),
+            ])),
+        });
+    }
     const checked = new Set();
     for (const frame of frames) {
         for (const [channel, path] of Object.entries(frame.sidecars || {})) {
-            if (!path || checked.has(`${channel}:${path}`)) continue;
-            checked.add(`${channel}:${path}`);
+            const key = `${frame.sourcePath}:${channel}:${path}`;
+            if (!path || checked.has(key)) continue;
+            checked.add(key);
             const absolute = join(root, path);
             const albedoPath = join(root, frame.sourcePath);
             if (!existsSync(absolute)) {
@@ -309,6 +322,11 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
                 }
                 if (alphaExtends(sidecar, albedo)) {
                     errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} alpha extends outside albedo`);
+                }
+                const omitIfBlank = (channel === 'emissive' && (character || terrain))
+                    || (channel === 'occluder' && terrain && entry.occluder?.mode === 'none');
+                if (omitIfBlank && !sidecar.data.some((value, index) => index % 4 === 3 && value > 0)) {
+                    errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} must omit blank ${path}`);
                 }
             } catch (err) {
                 errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} cannot decode (${err.message})`);
