@@ -19,13 +19,17 @@ test('Chronicle playback keeps the authored catalog lazy and simulator callers u
     ), 'utf8');
     assert.doesNotMatch(simulator, /^\s*import\s+(?:[\w*{},\s]+?\s+from\s*)?['"][^'"]*\/WorldScenarios\.js['"]/m);
 
-    const stringStart = /\b(?:sim(?:\s*\(\s*\))?|agentSimulator)\s*\.\s*start\s*\(\s*['"`]/;
+    const rawIdStart = /\b(?:sim(?:\s*\(\s*\))?|agentSimulator)\s*\.\s*start\s*\(\s*(?:['"`]|(?:scenario)?[iI]d\b)/;
     for (const dir of ['claudeville/src', 'scripts']) {
         for (const entry of readdirSync(join(root, dir), { recursive: true, withFileTypes: true })) {
             if (!entry.isFile() || !/\.(?:[cm]?js|html)$/.test(entry.name)) continue;
             const path = join(entry.parentPath, entry.name);
-            assert.doesNotMatch(readFileSync(path, 'utf8'), stringStart, relative(root, path));
+            assert.doesNotMatch(readFileSync(path, 'utf8'), rawIdStart, relative(root, path));
         }
+    }
+    for (const rel of ['scripts/smoke/v3-environment-truth.mjs', 'scripts/audio/page/probe-app.js']) {
+        const src = readFileSync(join(root, rel), 'utf8');
+        assert.match(src, /await\s+loadAuthoredScenario\s*\(/, `${rel} must materialize authored scenarios before start()`);
     }
 });
 
