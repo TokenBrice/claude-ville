@@ -2310,6 +2310,10 @@ export class App {
         this._eventUnsubscribers.push(eventBus.on(BUILDING_EVENTS.DESELECTED, () => {
             if (this._pendingActivitySelection?.kind === 'building') this._pendingActivitySelection = null;
         }));
+        // A building panel never opens over the Dashboard once the import settles.
+        this._eventUnsubscribers.push(eventBus.on('mode:changed', (mode) => {
+            if (mode === 'dashboard' && this._pendingActivitySelection?.kind === 'building') this._pendingActivitySelection = null;
+        }));
     }
 
     _loadActivityPanel() {
@@ -2324,6 +2328,8 @@ export class App {
                 world: () => this.world,
                 renderer: () => this.renderer,
                 harborTraffic: () => this.renderer?.harborTraffic || null,
+                spendLedger: () => this.spendLedger,
+                villageState: () => this.villageState,
                 biographyService: () => this.biographyService,
                 affinityService: () => this.affinityService,
                 toast: this.toast,

@@ -657,3 +657,37 @@
 :root[data-cv-profile="mobile"] .dashboard-quota__age {
     display: none;
 }
+
+/* ── Building Sheet: the portrait sheet leads with the KPI strip ──
+   The pin strip yields its row so the KPI strip and the primary card sit
+   above the 55dvh fold; every Building Sheet button is finger-sized in
+   both orientations. */
+@media (orientation: portrait) {
+    :root[data-cv-profile="mobile"] .activity-panel[data-mode="building"] .activity-panel__pin-strip {
+        display: none;
+    }
+}
+
+:root[data-cv-profile="mobile"] .activity-panel__roster-row,
+:root[data-cv-profile="mobile"] .activity-panel__harbor-lane,
+:root[data-cv-profile="mobile"] .activity-panel__kpi-cell--interactive,
+:root[data-cv-profile="mobile"] .activity-panel__kv-row--interactive,
+:root[data-cv-profile="mobile"] .activity-panel__building .activity-panel__list-more-summary,
+:root[data-cv-profile="mobile"] .activity-panel__plan-owner {
+    min-height: 44px;
+}
+
+:root[data-cv-profile="mobile"] .activity-panel__building .activity-panel__list-more-summary {
+    display: flex;
+    align-items: center;
+}
+
+/* Agent chips (Forge writers, Archive readers, Portal callers) and the
+   Building Sheet's inline links are finger-sized too. */
+:root[data-cv-profile="mobile"] .activity-panel__bench-writer,
+:root[data-cv-profile="mobile"] .activity-panel__building .activity-panel__kv-sub a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+}

@@ -47,7 +47,7 @@ import {
 } from './AgentPresentation.js';
 import { normalizeRepoBranch } from './GitEventIdentity.js';
 import { harborCommitCargo, normalizeHarborPanelEvent } from './HarborPanelEvents.js';
-import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, ledgerLaneLabel, middleTruncate } from './HarborLedger.js';
+import { middleTruncate } from './HarborLedger.js';
 import { repoDisplayName, repoProfile } from './RepoColor.js';
 import { contextWindowLimitForModel } from './ModelVisualIdentity.js';
 import { AvatarCanvas } from '../dashboard-mode/AvatarCanvas.js';
@@ -55,7 +55,8 @@ import { annotateMendBrackets, buildExecutionTree } from '../dashboard-mode/Dash
 import { eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
 import { narrativeFeedEntries } from '../character-mode/VillageDirector.js';
 import { groupTodosByPhase } from '../character-mode/TaskboardBoardModel.js';
-import { buildBuildingInstrumentModel, BUILDING_INSTRUMENT_NAME_LIMIT } from './BuildingInstrumentModel.js';
+import { buildBuildingPanelModel } from './BuildingPanelModel.js';
+import { BuildingPanelRenderer } from './BuildingPanelRenderer.js';
 import { buildCausalWaterfall, causalTimestamp } from './WorkWaterfallModel.js';
 
 const PANEL_TOOL_LIMIT = 30;
@@ -72,7 +73,6 @@ const DIRECTOR_FEED_LIMIT = 12;
 export const PANEL_DIRECTOR_FEED_VISIBLE = 5;
 const BUILDING_SIGNAL_REFRESH_INTERVAL = 5000;
 const JOURNEY_BREADCRUMB_LIMIT = 5;
-const BUILDING_RECENT_WORK_LIMIT = 3;
 const PIN_COMPARE_LIMIT = 2;
 const NARRATION_ENTRY_LIMIT = 20;
 export const PANEL_NARRATION_VISIBLE = 4;
@@ -90,6 +90,10 @@ const VILLAGE_BUILDING_SIGNAL_EVENT = 'village:building-signal';
 const CONFIGURED_BUILDING_TYPES = new Set(BUILDING_DEFS.map(def => normalizeBuildingType(def.type)));
 const BUILDING_PAYLOAD_STRING_LIMIT = 512;
 const BUILDING_PAYLOAD_ARRAY_LIMIT = 3;
+// VillageDirector `recentTools` keeps BuildingPanelModel's DIRECTOR_TOOL_LIMIT.
+const BUILDING_PAYLOAD_TOOL_LIMIT = 4;
+// A cached `building:mine-assay` / `building:forge-workload` reading.
+const BUILDING_EVENT_READING_TTL_MS = 60_000;
 const BUILDING_PAYLOAD_DEPTH_LIMIT = 3;
 const BUILDING_PAYLOAD_NODE_LIMIT = 64;
 const BUILDING_PAYLOAD_FIELD_LIMIT = 128;
@@ -536,10 +540,14 @@ function hasOpenPopover(documentRef = globalThis.document) {
     });
 }
 
+// `recentTools`, `working`, `updatedAt`, `agentId`, `reason` and `ts` are the
+// VillageDirector building-signal schema (`counts`, `recentTools[]`), read by
+// BuildingPanelModel.projectBuildingDirectorSignal.
 const BUILDING_PAYLOAD_FIELDS = new Set([
     'active',
     'activeAgents',
     'activity',
+    'agentId',
     'alert',
     'alerts',
     'count',
@@ -571,7 +579,9 @@ const BUILDING_PAYLOAD_FIELDS = new Set([
     'queueDepth',
     'queued',
     'queues',
+    'reason',
     'recent',
+    'recentTools',
     'recentWork',
     'recency',
     'recencyScore',
@@ -585,11 +595,16 @@ const BUILDING_PAYLOAD_FIELDS = new Set([
     'text',
     'tier',
     'title',
+    'ts',
+    'updatedAt',
     'waiting',
     'warning',
     'warnings',
     'work',
+    'working',
 ]);
+// The director keeps its newest tool events last: keep that tail.
+const BUILDING_PAYLOAD_TAIL_FIELDS = new Set(['recentTools']);
 
 const BEHAVIOR_STATE_LABELS = Object.freeze({
     blocked: 'Blocked',
@@ -652,7 +667,7 @@ export function relationshipLoreLine(bond, now = Date.now()) {
 }
 
 export class ActivityPanel {
-    constructor({ world = null, renderer = null, harborTraffic = null, biographyService = null, affinityService = null, toast = null, onFocusExternal = null } = {}) {
+    constructor({ world = null, renderer = null, harborTraffic = null, spendLedger = null, villageState = null, biographyService = null, affinityService = null, toast = null, onFocusExternal = null } = {}) {
         const getterFor = (value) => (typeof value === 'function' ? value : () => value);
         this._onFocusExternal = typeof onFocusExternal === 'function' ? onFocusExternal : null;
         this.panelEl = document.getElementById('activityPanel');
@@ -666,6 +681,8 @@ export class ActivityPanel {
             world: getterFor(world),
             renderer: getterFor(renderer),
             harborTraffic: getterFor(harborTraffic),
+            spendLedger: getterFor(spendLedger),
+            villageState: getterFor(villageState),
             biographyService: getterFor(biographyService),
             affinityService: getterFor(affinityService),
         };
@@ -676,7 +693,13 @@ export class ActivityPanel {
         this._heroAvatar = null;
         this._heroPortraitEl = null;
         this._selectedBuilding = null;
-        this._latestUsage = null;
+        // Building Sheet: the latest event-pushed readings (fallbacks for the
+        // renderer snapshot and the App getters) and one pending refresh frame.
+        this._mineAssay = null;
+        this._forgeWorkload = null;
+        this._latestVillageState = null;
+        this._buildingRefreshFrame = null;
+        this._buildingRefreshGeneration = 0;
         this.toast = toast || new Toast();
         this._ownsToast = !toast;
         this._buildingSignalByType = new Map();
@@ -848,6 +871,7 @@ export class ActivityPanel {
         }
         // Building-mode content container is created on demand and inserted after the header.
         this._buildingContentEl = null;
+        this._buildingRenderer = new BuildingPanelRenderer({ getWorld: () => this._getWorld() });
         this._renderSignatures = this._emptyRenderSignatures();
         this._destroyed = false;
         this._selectionIntent = null;
@@ -888,6 +912,13 @@ export class ActivityPanel {
             }
         };
         this._onWorkingDirectoryCopyClick = () => this._copyWorkingDirectory();
+        this._onPinStripClick = (event) => {
+            const cell = event.target?.closest?.('.activity-panel__pin-cell');
+            const id = cell?.dataset?.agentId;
+            if (!id || !this._pinStripEl?.contains(cell)) return;
+            const agent = this._getWorld()?.agents?.get?.(id);
+            if (agent) emitAgentSelected(agent);
+        };
         this._onInteractionClick = (event) => {
             this._recordSelectionIntent(event.detail === 0 ? 'keyboard' : 'pointer', event.target);
         };
@@ -922,6 +953,7 @@ export class ActivityPanel {
             if (this._mode === 'agent' && this.currentAgent) this._close({ origin: 'event' });
         };
         this._onAgentUpdated = (agent) => {
+            this._scheduleBuildingRefresh();
             if (agent?.id && this._pinned.has(agent.id)) {
                 this._refreshPinCompare({ fetch: true });
             }
@@ -956,6 +988,7 @@ export class ActivityPanel {
             }
         };
         this._onAgentRemoved = (agent) => {
+            this._scheduleBuildingRefresh();
             // UI-13 — the open record outlives its session: the panel says the
             // villager left, stops polling and waits for the operator to close
             // it, instead of vanishing mid-read.
@@ -1003,17 +1036,27 @@ export class ActivityPanel {
         this._onBuildingDeselected = () => {
             if (this._mode === 'building') this.hide();
         };
-        this._onBuildingPresence = () => {
-            if (this._mode === 'building') {
-                this._renderBuildingSignal();
-            }
-        };
+        this._onBuildingPresence = () => this._scheduleBuildingRefresh();
         this._onBuildingSignal = (payload) => {
             this._cacheBuildingPayload(payload, this._buildingSignalByType);
-            if (this._mode === 'building') {
-                this._renderBuildingSignal();
-            }
+            this._scheduleBuildingRefresh();
         };
+        // Each building reading refreshes only the building that shows it.
+        // Event readings carry their arrival time: a fresh snapshot reading
+        // wins, and a cached one expires after BUILDING_EVENT_READING_TTL_MS.
+        this._onMineAssay = (assay) => {
+            this._mineAssay = assay && typeof assay === 'object' ? { value: assay, observedAt: Date.now() } : null;
+            if (this._selectedBuildingType() === 'mine') this._scheduleBuildingRefresh();
+        };
+        this._onForgeWorkload = (workload) => {
+            this._forgeWorkload = workload && typeof workload === 'object' ? { value: workload, observedAt: Date.now() } : null;
+            if (this._selectedBuildingType() === 'forge') this._scheduleBuildingRefresh();
+        };
+        this._onVillageState = (state) => {
+            this._latestVillageState = state && typeof state === 'object' ? state : null;
+            if (this._selectedBuildingType() === 'watchtower') this._scheduleBuildingRefresh();
+        };
+        this._onAgentRoster = () => this._scheduleBuildingRefresh();
         this._onVillageDirector = (payload) => {
             this._cacheVillageDirectorPayload(payload);
             // #47 — fold the snapshot's narrative scenes into the bounded feed
@@ -1023,15 +1066,7 @@ export class ActivityPanel {
             if (this._mode === 'agent') {
                 this._renderDirectorFeed();
             }
-            if (this._mode === 'building') {
-                this._renderBuildingSignal();
-            }
-        };
-        this._onUsageUpdated = (usage) => {
-            this._latestUsage = usage || null;
-            if (this._mode === 'building') {
-                this._renderBuildingSignal();
-            }
+            this._scheduleBuildingRefresh();
         };
         this._onMoodChanged = ({ agent } = {}) => {
             if (agent?.id && this._pinned.has(agent.id)) this._refreshPinCompare();
@@ -1069,6 +1104,7 @@ export class ActivityPanel {
         this._onVisibilityChange = () => this._syncPollingForVisibility();
 
         this.closeBtn.addEventListener('click', this._onCloseClick);
+        this._pinStripEl?.addEventListener('click', this._onPinStripClick);
         this._pinToggleBtn?.addEventListener('click', this._onPinToggleClick);
         this._openHobotnicaBtn?.addEventListener('click', this._onOpenHobotnicaClick);
         this._workingDirectoryCopyBtn?.addEventListener('click', this._onWorkingDirectoryCopyClick);
@@ -1079,6 +1115,8 @@ export class ActivityPanel {
         // without touching the agent's events.
         this._onHarborUpdated = () => {
             if (this._mode === 'agent' && this.currentAgent) this._updateHarborLog(this.currentAgent);
+            const type = this._selectedBuildingType();
+            if (type === 'harbor' || type === 'watchtower') this._scheduleBuildingRefresh();
         };
         eventBus.on('harbor:updated', this._onHarborUpdated);
         eventBus.on('agent:deselected', this._onAgentDeselected);
@@ -1090,7 +1128,10 @@ export class ActivityPanel {
         eventBus.on(BUILDING_EVENTS.ACTIVE_AGENTS, this._onBuildingPresence);
         eventBus.on(VILLAGE_BUILDING_SIGNAL_EVENT, this._onBuildingSignal);
         eventBus.on(VILLAGE_DIRECTOR_EVENT, this._onVillageDirector);
-        eventBus.on('usage:updated', this._onUsageUpdated);
+        eventBus.on('building:mine-assay', this._onMineAssay);
+        eventBus.on('building:forge-workload', this._onForgeWorkload);
+        eventBus.on('village:state', this._onVillageState);
+        eventBus.on('agent:added', this._onAgentRoster);
         eventBus.on('mood:changed', this._onMoodChanged);
         eventBus.on('biography:updated', this._onBiographyUpdated);
         eventBus.on('affinity:changed', this._onAffinityChanged);
@@ -1163,8 +1204,6 @@ export class ActivityPanel {
             workingSet: '',
             promptPlan: '',
             pins: '',
-            buildingSignal: '',
-            buildingDetail: '',
         };
     }
 
@@ -1688,11 +1727,17 @@ export class ActivityPanel {
                         rateRevision: TokenUsage.rateRevision,
                     }
                     : { usd: 0, source: 'estimate', rateMatch: null, unknownModel: false };
+            // The live tool, or the pending one while it waits on the user;
+            // none renders no icon (never a `?`).
+            const pinTool = agent
+                ? (agent.currentTool || (agent.status === 'waiting_on_user' ? agent.pendingTool : '') || '')
+                : '';
             return {
                 id,
                 agent,
                 status,
                 tool,
+                pinTool,
                 contextPct,
                 cost,
             };
@@ -1702,6 +1747,7 @@ export class ActivityPanel {
             row => row.id,
             row => row.agent?.name || '',
             row => row.agent?.status || '',
+            row => row.pinTool,
             row => row.tool?.icon || '',
             row => row.tool?.name || '',
             row => Math.round(row.contextPct),
@@ -1736,25 +1782,41 @@ export class ActivityPanel {
                 el('span', { className: 'activity-panel__pin-tool', text: '-' }),
             ]);
         }
-        const name = truncateText(row.agent.displayName || row.agent.name || row.id, 8);
         const pct = Math.max(0, Math.min(100, row.contextPct));
         const statusColor = row.status?.color || '#8b8b9e';
         const estimated = row.cost.source !== 'provider';
-        return el('div', {
+        const toolName = row.pinTool ? (row.tool?.name || row.pinTool) : '';
+        const name = row.agent.name || row.agent.displayName || row.id;
+        const costText = row.cost.usd == null
+            ? 'Cost unavailable'
+            : `${estimated ? '~' : ''}${formatCost(row.cost.usd)}${row.cost.availability === 'partial' ? ' · partial' : ''}`;
+        // A button: a pinned villager opens from any panel mode. The raw name
+        // ellipsizes in CSS at the cell's real width; the tool is a 16px
+        // pixel icon of its category (none when idle); the status pip is a
+        // flat square.
+        const cell = el('button', {
             className: 'activity-panel__pin-cell',
-            title: row.agent.name || row.id,
+            title: name,
+            ariaLabel: [
+                `Select ${name}`,
+                row.status?.label || '',
+                toolName,
+                row.cost.usd == null ? 'cost unavailable' : `cost ${costText}`,
+            ].filter(Boolean).join(' · '),
         }, [
             el('span', {
                 className: 'activity-panel__pin-dot',
-                style: { background: statusColor, boxShadow: `0 0 5px ${statusColor}` },
+                style: { background: statusColor },
             }),
             el('span', { className: 'activity-panel__pin-name', text: name }),
-            el('span', { className: 'activity-panel__pin-tool', text: row.tool?.icon || '-' }),
+            el('span', { className: 'activity-panel__pin-tool', title: toolName || null }, [
+                row.pinTool ? pixelIcon(toolCategory(row.pinTool)) : null,
+            ]),
             el('span', {
                 className: 'activity-panel__pin-cost',
                 title: costSourceTitle(row.cost),
             }, [
-                row.cost.usd == null ? 'Cost unavailable' : `${estimated ? '~' : ''}${formatCost(row.cost.usd)}${row.cost.availability === 'partial' ? ' · partial' : ''}`,
+                costText,
                 row.cost.unknownModel ? ' ' : null,
                 row.cost.unknownModel ? el('span', { className: 'activity-panel__cost-source', text: 'default rate' }) : null,
             ]),
@@ -1765,6 +1827,10 @@ export class ActivityPanel {
                 }),
             ]),
         ]);
+        cell.type = 'button';
+        // Clicks reach `_onPinStripClick`, one listener on the strip.
+        cell.dataset.agentId = String(row.id);
+        return cell;
     }
 
     show(agent) {
@@ -1785,6 +1851,7 @@ export class ActivityPanel {
             this._stopBuildingPolling();
             this._teardownBuildingView();
         }
+        if (this.panelEl?.dataset) delete this.panelEl.dataset.mode;
         this._mode = 'agent';
         this.currentAgent = agent;
         this._causalWaterfallToolHistory = [];
@@ -1824,6 +1891,8 @@ export class ActivityPanel {
 
     showBuilding(building) {
         if (this._destroyed) return;
+        // A lazily loaded panel can settle after the Dashboard took over.
+        if (this._viewMode === 'dashboard') return;
         this._flushExitCleanup();
         this._preparePanelFocus();
         this._detailFetchSeq++;
@@ -1840,11 +1909,20 @@ export class ActivityPanel {
             emitAgentDeselected();
         }
         this._teardownHeroPortrait();
+        // Another building: its sections, handles and pending frame go first.
+        if (this._mode === 'building' && this._buildingKey(this._selectedBuilding) !== this._buildingKey(building)) {
+            this._cancelBuildingRefresh();
+            this._buildingRenderer?.clear();
+        }
         this._mode = 'building';
         this._selectedBuilding = building;
+        if (this.panelEl?.dataset) this.panelEl.dataset.mode = 'building';
+        // Agent-mode waterfall tickers never run behind a building (its
+        // signature resets, so the next agent paint rebuilds them).
+        this._updateCausalWaterfall(null);
+        // The agent's time-in-state never lingers beside a building tagline.
+        if (this._statusElapsedEl) this._statusElapsedEl.textContent = '';
         this._updateCallCard(null);
-        this._renderSignatures.buildingSignal = '';
-        this._renderSignatures.buildingDetail = '';
         this._hideAgentSections();
         this._updatePinToggle(null);
         this._updateOpenExternalBtn(null);
@@ -1852,9 +1930,13 @@ export class ActivityPanel {
         this._refreshPinCompare({ fetch: this._pinCompareDirty });
         this._ensureBuildingContentEl();
         this._revealPanel();
+        this.panelEl.scrollTop = 0;
+        if (this._bodyEl) this._bodyEl.scrollTop = 0;
         document.body.classList.add('cv-panel-open');
         this._startPanelKeyboardHandling();
-        this._renderBuildingView();
+        // A hidden tab defers the first paint to the visibility resume
+        // (`_syncPollingForVisibility`), which paints the selected building.
+        if (!document.hidden) this._renderBuildingView();
         this._startBuildingPolling();
     }
 
@@ -1883,7 +1965,14 @@ export class ActivityPanel {
             this._updateOpenExternalBtn(retainedAgent);
             this._updateWorkingDirectory(retainedAgent);
             if (wasBuilding) this._teardownBuildingView();
+            if (this._mode === null && this.panelEl?.dataset) delete this.panelEl.dataset.mode;
         });
+        // The building's handles and pending frame stop with the panel, not
+        // after its exit has played.
+        if (wasBuilding) {
+            this._cancelBuildingRefresh();
+            this._buildingRenderer?.releaseElapsed();
+        }
         this._concealPanel({ cut: origin === 'mode' });
         document.body.classList.remove('cv-panel-open');
         this.currentAgent = retainedAgent;
@@ -2713,6 +2802,7 @@ export class ActivityPanel {
         if (document.hidden) {
             this._stopPolling();
             this._stopBuildingPolling();
+            this._cancelBuildingRefresh();
             return;
         }
         if (this._mode === 'agent') {
@@ -4372,6 +4462,9 @@ export class ActivityPanel {
     }
 
     _teardownBuildingView() {
+        this._cancelBuildingRefresh();
+        this._buildingRenderer?.clear();
+        this._buildingRenderer?.teardownCrest();
         if (this._buildingContentEl && this._buildingContentEl.parentNode) {
             this._buildingContentEl.parentNode.removeChild(this._buildingContentEl);
         }
@@ -4381,134 +4474,121 @@ export class ActivityPanel {
     }
 
     _renderBuildingView() {
-        const building = this._selectedBuilding;
-        if (!building) return;
-        // Header title doubles as the building label (reuse the agent name slot).
-        const labelText = building.label || building.shortLabel || building.type || 'BUILDING';
-        const iconText = building.icon || '';
-        this.dom.panelAgentName.textContent = iconText ? `${iconText}  ${labelText}` : labelText;
-        const statusEl = this.dom.panelAgentStatus;
-        statusEl.textContent = (building.district || 'BUILDING').toUpperCase();
-        const statusLine = statusEl.parentElement || statusEl;
-        statusLine.style.color = '';
-        delete statusLine.dataset.status;
-        if (this.dom.panelProvenance) {
-            this.dom.panelProvenance.textContent = '';
-            this.dom.panelProvenance.removeAttribute('title');
-        }
-
-        this._renderBuildingBody();
+        if (!this._selectedBuilding) return;
         this._renderBuildingSignal();
     }
 
-    _renderBuildingBody() {
-        if (!this._buildingContentEl) return;
-        this._renderSignatures.buildingSignal = '';
-        this._renderSignatures.buildingDetail = '';
-        replaceChildren(this._buildingContentEl, [
-            el('div', { className: 'activity-panel__section', dataset: { role: 'instrument' } }),
-            el('div', { className: 'activity-panel__section', dataset: { role: 'building-detail' } }),
-        ]);
-    }
-
+    // One Building Sheet paint: read every source now (renderer snapshot,
+    // Harbor, spend ledger, village state), build the model, let the renderer
+    // reconcile. Also the 5 s fallback tick and the visibility resume.
     _renderBuildingSignal() {
-        if (!this._buildingContentEl || !this._selectedBuilding) return;
-        const context = this._buildingContext(this._selectedBuilding);
-        const model = buildBuildingInstrumentModel(context);
-        this._renderBuildingInstrument(model);
-        this._renderBuildingDetail(context, model.purpose);
-    }
-
-    // Counts and selectable names. Kept on its own signature so the interactive
-    // name rows survive refreshes that only changed recent-work text.
-    _renderBuildingInstrument(model) {
-        const host = this._buildingContentEl.querySelector('[data-role="instrument"]');
-        if (!host) return;
-        const signature = JSON.stringify([model.presence, model.signal, model.queue]);
-        if (signature === this._renderSignatures.buildingSignal) return;
-        this._renderSignatures.buildingSignal = signature;
-        const wasOpen = host.querySelector('details')?.open || false;
-        const names = model.queue.slice(0, BUILDING_INSTRUMENT_NAME_LIMIT)
-            .map(entry => this._buildingQueueName(entry));
-        const overflow = model.queue.length - names.length;
-        if (overflow > 0) {
-            const disclosure = el('details', { className: 'activity-panel__instrument-overflow' }, [
-                el('summary', { text: `+${overflow} more` }),
-                ...model.queue.slice(BUILDING_INSTRUMENT_NAME_LIMIT)
-                    .map(entry => this._buildingQueueName(entry)),
-            ]);
-            disclosure.open = wasOpen;
-            names.push(disclosure);
-        }
-        if (!names.length) names.push(this._emptyState('No inbound or waiting agents'));
-        replaceChildren(host, [
-            this._buildingMetric('VISITING', model.presence, 'seats', 'Physical visits / all configured visit slots'),
-            this._buildingMetric('WORK SIGNAL', model.signal, 'work', 'Working assignments / work capacity'),
-            el('div', { className: 'activity-panel__instrument-queue' }, [
-                el('div', { className: 'activity-panel__section-title', text: 'Queue & assignments' }),
-                ...names,
-            ]),
-        ]);
-    }
-
-    _buildingMetric(label, value, kind, explanation) {
-        const nodes = [
-            el('div', { className: 'activity-panel__instrument-heading' }, [
-                el('span', { text: label }),
-                el('span', { text: `${value.count} / ${value.capacity ?? 'unavailable'}` }),
-            ]),
-        ];
-        // Static count ticks, never a percentage and never an empty unknown gauge.
-        // Over-capacity counts keep their extra ticks so 6 / 5 cannot read as full.
-        const ticks = value.capacity === null ? 0 : Math.min(64, Math.max(value.count, value.capacity));
-        if (ticks > 0) {
-            const row = el('div', {
-                className: `activity-panel__instrument-ticks activity-panel__instrument-ticks--${kind}`,
-            }, Array.from({ length: ticks }, (_, index) => el('span', {
-                className: [
-                    index < value.count ? 'is-filled' : '',
-                    index >= value.capacity ? 'is-over' : '',
-                ],
-            })));
-            row.setAttribute('aria-hidden', 'true');
-            nodes.push(row);
-        }
-        nodes.push(el('div', { className: 'activity-panel__instrument-note', text: explanation }));
-        return el('div', { className: 'activity-panel__instrument-metric' }, nodes);
-    }
-
-    _buildingQueueName(entry) {
-        const button = el('button', {
-            className: 'activity-panel__instrument-name',
-            ariaLabel: `Switch to ${entry.name}`,
-        }, [
-            el('span', { text: entry.name }),
-            el('span', { className: 'activity-panel__instrument-note', text: entry.state }),
-        ]);
-        button.type = 'button';
-        button.addEventListener('click', () => {
-            const agent = this._getWorld()?.agents?.get?.(entry.agentId);
-            if (agent) emitAgentSelected(agent);
+        if (this._destroyed || this._mode !== 'building' || !this._buildingContentEl || !this._selectedBuilding) return;
+        const model = buildBuildingPanelModel(this._buildingPanelInput(this._selectedBuilding, Date.now()));
+        this._buildingRenderer?.renderHeader(model, {
+            dom: this.dom,
+            panelEl: this.panelEl,
+            statusElapsedEl: this._statusElapsedEl,
         });
-        return button;
+        this._buildingRenderer?.render(this._buildingContentEl, model);
     }
 
-    _renderBuildingDetail(context, purpose) {
-        const host = this._buildingContentEl.querySelector('[data-role="building-detail"]');
-        if (!host) return;
-        const rows = [];
-        const recent = this._formatBuildingRecentWork(context);
-        if (recent) rows.push(this._buildingRow('Recent work', recent));
-        const exceptions = Number(context.external?.counts?.errored);
-        if (Number.isFinite(exceptions) && exceptions > 0) {
-            rows.push(this._buildingRow('Error / rate limit', String(exceptions)));
+    _selectedBuildingType() {
+        return this._mode === 'building' ? this._buildingKey(this._selectedBuilding) : '';
+    }
+
+    // Coalesce every synchronous building event (director + building signal +
+    // presence + agent updates) into at most one paint per animation frame;
+    // nothing while the tab is hidden (the visibility resume paints once).
+    _scheduleBuildingRefresh() {
+        if (this._destroyed || this._mode !== 'building' || document.hidden) return;
+        if (this._buildingRefreshFrame !== null && this._buildingRefreshFrame !== undefined) return;
+        const generation = ++this._buildingRefreshGeneration;
+        const callback = () => {
+            if (generation !== this._buildingRefreshGeneration) return;
+            this._buildingRefreshFrame = null;
+            if (this._destroyed || this._mode !== 'building' || document.hidden) return;
+            this._renderBuildingSignal();
+        };
+        if (typeof requestAnimationFrame !== 'function') {
+            // Browsers targeted by ClaudeVille provide rAF; a non-browser
+            // harness paints at once instead of adding a timer.
+            callback();
+            return;
         }
-        rows.push(...this._buildingSpecificStateRows(context.building));
-        rows.push(el('div', { className: 'activity-panel__instrument-purpose', text: purpose }));
-        const signature = hashRows(rows, [row => row.textContent || '']);
-        if (signature === this._renderSignatures.buildingDetail) return;
-        this._renderSignatures.buildingDetail = signature;
-        replaceChildren(host, rows);
+        this._buildingRefreshFrame = requestAnimationFrame(callback);
+    }
+
+    _cancelBuildingRefresh() {
+        this._buildingRefreshGeneration = (this._buildingRefreshGeneration || 0) + 1;
+        const frame = this._buildingRefreshFrame;
+        this._buildingRefreshFrame = null;
+        if (frame !== null && frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    }
+
+    _buildingPanelInput(building, now) {
+        const type = this._buildingKey(building);
+        const world = this._getWorld();
+        let snapshot = null;
+        try {
+            snapshot = this._getRenderer()?.getBuildingPanelSnapshot?.(type, now) || null;
+        } catch {
+            snapshot = null;
+        }
+        const harbor = this._getHarborTraffic();
+        const readsHarbor = type === 'harbor' || type === 'watchtower';
+        // Pending commits and failed pushes fail independently.
+        let harborPendingAvailable = typeof harbor?.getPendingRepoSummaries === 'function';
+        let harborFailedAvailable = typeof harbor?.getFailedPushState === 'function';
+        let harborRepos = [];
+        let failedPushState = null;
+        if (readsHarbor && harborPendingAvailable) {
+            try {
+                harborRepos = harbor.getPendingRepoSummaries() || [];
+            } catch {
+                harborRepos = [];
+                harborPendingAvailable = false;
+            }
+        }
+        if (readsHarbor && harborFailedAvailable) {
+            try {
+                failedPushState = harbor.getFailedPushState(now) || null;
+            } catch {
+                failedPushState = null;
+                harborFailedAvailable = false;
+            }
+        }
+        const harborAvailable = harborPendingAvailable && harborFailedAvailable;
+        return {
+            building,
+            now,
+            agents: world?.agents || [],
+            occupants: snapshot ? snapshot.occupants : this._buildingOccupants(building),
+            routeAgents: snapshot?.routeAgents || [],
+            reservations: snapshot?.reservations || [],
+            behaviorByAgentId: snapshot?.behaviorByAgentId || null,
+            squads: snapshot?.squads || [],
+            tavernPatrons: snapshot?.tavernPatrons || null,
+            todosUpdatedAt: snapshot?.todosUpdatedAt || null,
+            forgeWorkload: snapshot?.forgeWorkload || this._cachedBuildingReading(this._forgeWorkload, now),
+            mineAssay: snapshot?.mineAssay || this._cachedBuildingReading(this._mineAssay, now),
+            external: this._buildingExternalData(type),
+            harborAvailable,
+            harborPendingAvailable,
+            harborFailedAvailable,
+            harborRepos,
+            failedPushState,
+            harborCargo: type === 'harbor' && harborPendingAvailable ? this._harborCargoStatus([]) : null,
+            harborState: type === 'harbor' ? (harbor?.state || null) : null,
+            spend: type === 'mine' ? this._getSpendLedger() : null,
+            villageState: type === 'watchtower' ? this._getVillageState() : null,
+        };
+    }
+
+    // A cached event reading while it is at most a minute old; then unavailable.
+    _cachedBuildingReading(reading, now) {
+        if (!reading?.value) return null;
+        const age = now - (reading.observedAt || 0);
+        return age >= 0 && age <= BUILDING_EVENT_READING_TTL_MS ? reading.value : null;
     }
 
     _buildingOccupants(building) {
@@ -4519,162 +4599,6 @@ export class ActivityPanel {
             if (building.isAgentVisiting(agent)) occupants.push(agent);
         }
         return occupants;
-    }
-
-    _buildingContext(building) {
-        const type = this._buildingKey(building);
-        const occupants = this._buildingOccupants(building);
-        const allocator = this._buildingAllocatorSnapshot();
-        const reservations = (Array.isArray(allocator?.reservations) ? allocator.reservations : [])
-            .filter(reservation => this._buildingKey(reservation?.buildingType || reservation?.building) === type);
-        const routeAgents = this._buildingRouteAgents(building, occupants);
-        const recentWork = this._buildingRecentWork(building, occupants, routeAgents);
-        const external = this._buildingExternalData(type);
-        const assignedAgents = [...(this._getWorld()?.agents?.values?.() || [])].filter(agent => (
-            this._buildingKey(agent.targetBuildingType || agent.lastKnownBuildingType || agent.buildingType || agent.building) === type
-        ));
-        return {
-            building,
-            type,
-            occupants,
-            reservations,
-            routeAgents,
-            assignedAgents,
-            recentWork,
-            external,
-        };
-    }
-
-    _buildingSpecificStateRows(building) {
-        const type = building.type;
-        if (type === 'mine') {
-            const fiveHour = Number(this._latestUsage?.quota?.fiveHour);
-            if (!Number.isFinite(fiveHour)) return [this._buildingRow('5h quota', 'unknown')];
-            const pct = Math.max(0, Math.min(100, fiveHour * 100));
-            return [this._buildingRow('5h quota', `${pct.toFixed(1)}%`)];
-        }
-        if (type === 'watchtower') {
-            const harbor = this._getHarborTraffic();
-            const failed = harbor?.getFailedPushState?.();
-            const active = !!(failed && failed.hasFailedPush);
-            return [this._buildingRow('Push issue', active ? 'Push failed' : 'clear')];
-        }
-        if (type === 'harbor') {
-            // U-P4 — the shared ledger: one row per lane (`repo · branch`),
-            // failures first, an explicit `+N more`; a row opens its fleet.
-            const now = Date.now();
-            const ledger = harborLedger(this._getHarborTraffic()?.getPendingRepoSummaries?.() || [], { now, maxGroups: 6, maxLanes: 3 });
-            if (!ledger.groups.length) return [this._buildingRow('Pending repos', 'none')];
-            const rows = [];
-            for (const group of ledger.groups) {
-                for (const lane of group.lanes) {
-                    rows.push(this._harborLedgerButton({
-                        label: `${middleTruncate(group.name, 18)} · ${ledgerLaneLabel(lane, { branchChars: 18, worktreeChars: 10 })}`,
-                        value: lane.failure ? `${lane.count} · ${ledgerFailureText(lane.failure, now, { reasonChars: 28 })}` : `${lane.count} pending`,
-                        failed: Boolean(lane.failure),
-                        accent: group.profile?.accent,
-                        project: lane.project,
-                        branch: lane.branch,
-                    }));
-                }
-                if (group.hiddenLanes > 0) rows.push(this._buildingRow('', `+${group.hiddenLanes} more branches`));
-            }
-            if (ledger.hiddenGroups > 0) rows.push(this._buildingRow('', `+${ledger.hiddenGroups} more repos · ${ledger.hiddenCommits}`));
-            return rows;
-        }
-        return [];
-    }
-
-    _formatBuildingRecentWork(context) {
-        const external = this._externalFieldText(context.external, [
-            'recent',
-            'recentWork',
-            'work',
-            'activity',
-            'lastWork',
-        ]);
-        if (external) return truncateText(this._formatExternalSignalText(external), 80);
-        if (!context.recentWork.length) return '';
-        return truncateText(context.recentWork.slice(0, BUILDING_RECENT_WORK_LIMIT).join('; '), 86);
-    }
-
-    _buildingRouteAgents(building, occupants = []) {
-        const type = this._buildingKey(building);
-        const occupantIds = new Set(occupants.map(agent => agent?.id).filter(Boolean));
-        const routes = [];
-        const world = this._getWorld();
-        for (const agent of world?.agents?.values?.() || []) {
-            if (!agent?.id || occupantIds.has(agent.id)) continue;
-            const snapshot = this._getAgentBehaviorSnapshot(agent);
-            const target = this._agentTargetBuildingKey(agent, snapshot);
-            const state = String(snapshot?.behaviorState || snapshot?.behavior?.state || '').toLowerCase();
-            if (target !== type) continue;
-            if (snapshot?.moving || state === 'traveling') routes.push(agent);
-        }
-        return routes;
-    }
-
-    _buildingRecentWork(building, occupants = [], routeAgents = []) {
-        const type = this._buildingKey(building);
-        const candidates = new Map();
-        for (const agent of occupants) if (agent?.id) candidates.set(agent.id, agent);
-        for (const agent of routeAgents) if (agent?.id) candidates.set(agent.id, agent);
-        const world = this._getWorld();
-        for (const agent of world?.agents?.values?.() || []) {
-            if (!agent?.id || candidates.has(agent.id)) continue;
-            const snapshot = this._getAgentBehaviorSnapshot(agent);
-            if (this._agentTouchesBuilding(agent, snapshot, type)) candidates.set(agent.id, agent);
-        }
-        const rows = [];
-        for (const agent of candidates.values()) {
-            const tool = currentToolPresentation(agent);
-            const age = Number(agent.activityAgeMs);
-            if (tool.isIdle && Number.isFinite(age) && age > 300000) continue;
-            if (tool.isIdle && !agent.currentTool) continue;
-            const name = agent.displayName || agent.name || agent.id;
-            rows.push(`${truncateText(name, 14)}: ${truncateText(tool.name || 'Work', 18)}`);
-            if (rows.length >= BUILDING_RECENT_WORK_LIMIT) break;
-        }
-        return rows;
-    }
-
-    _agentTouchesBuilding(agent, snapshot, type) {
-        const behavior = snapshot?.behavior || {};
-        const intent = behavior.currentIntent || snapshot?.routeIntent || {};
-        const recent = Array.isArray(behavior.recentBuildings)
-            ? behavior.recentBuildings
-            : (Array.isArray(snapshot?.recentBuildings) ? snapshot.recentBuildings : []);
-        const candidates = [
-            snapshot?.building,
-            behavior.building,
-            intent.building,
-            agent?.targetBuildingType,
-            agent?.lastKnownBuildingType,
-            ...recent.slice(-2),
-        ];
-        return candidates.some(candidate => this._buildingKey(candidate) === type);
-    }
-
-    _agentTargetBuildingKey(agent, snapshot) {
-        const behavior = snapshot?.behavior || {};
-        const intent = behavior.currentIntent || snapshot?.routeIntent || {};
-        return this._buildingKey(
-            intent.building
-            || snapshot?.routeIntent?.building
-            || agent?.targetBuildingType
-            || snapshot?.building
-            || agent?.lastKnownBuildingType,
-        );
-    }
-
-    _buildingAllocatorSnapshot() {
-        const allocator = this._getRenderer()?.visitTileAllocator;
-        if (!allocator || typeof allocator.snapshot !== 'function') return null;
-        try {
-            return allocator.snapshot() || null;
-        } catch {
-            return null;
-        }
     }
 
     _buildingExternalData(type) {
@@ -4707,8 +4631,21 @@ export class ActivityPanel {
         }
     }
 
+    // Each director snapshot is whole: a building it no longer names drops
+    // out instead of keeping its last reading forever.
+    // A per-building overlay older than the snapshot gives way to it (kept
+    // only when its own `updatedAt` is newer than the snapshot's).
     _cacheVillageDirectorPayload(payload) {
-        this._cacheBuildingPayload(payload, this._villageDirectorByType);
+        const next = new Map();
+        this._cacheBuildingPayload(payload, next);
+        this._villageDirectorByType = next;
+        for (const [key, snapshot] of next) {
+            const overlay = this._buildingSignalByType?.get(key);
+            if (!overlay) continue;
+            const overlayAt = Number(overlay.updatedAt) || 0;
+            const snapshotAt = Number(snapshot.updatedAt) || 0;
+            if (!(overlayAt > snapshotAt)) this._buildingSignalByType.delete(key);
+        }
     }
 
     _buildingPayloadEntries(payload, depth = 0, budget = null) {
@@ -4869,6 +4806,10 @@ export class ActivityPanel {
         if (typeof value !== 'object' || Array.isArray(value)) return {};
         remaining.nodes++;
         const projected = {};
+        // The director's own building `type` rides at the top level only.
+        if (depth === 0 && typeof value.type === 'string' && value.type.trim()) {
+            projected.type = truncateText(value.type.trim(), 32);
+        }
         for (const [key, fieldValue] of Object.entries(value)) {
             if (!BUILDING_PAYLOAD_FIELDS.has(key)) continue;
             if (remaining.fields >= BUILDING_PAYLOAD_FIELD_LIMIT) break;
@@ -4886,8 +4827,9 @@ export class ActivityPanel {
             } else if (typeof fieldValue === 'boolean') {
                 projected[key] = fieldValue;
             } else if (Array.isArray(fieldValue)) {
-                const items = fieldValue
-                    .slice(0, BUILDING_PAYLOAD_ARRAY_LIMIT)
+                const items = (BUILDING_PAYLOAD_TAIL_FIELDS.has(key)
+                    ? fieldValue.slice(-BUILDING_PAYLOAD_TOOL_LIMIT)
+                    : fieldValue.slice(0, BUILDING_PAYLOAD_ARRAY_LIMIT))
                     .map(item => {
                         if (typeof item === 'string') {
                             const available = BUILDING_PAYLOAD_CHARACTER_LIMIT - remaining.characters;
@@ -4929,55 +4871,6 @@ export class ActivityPanel {
         return merged;
     }
 
-    _externalFieldText(source, keys, depth = 0) {
-        if (source === null || source === undefined || depth > 3) return '';
-        if (typeof source !== 'object') return this._formatExternalSignalText(source);
-        for (const key of keys) {
-            if (!this._hasOwn(source, key)) continue;
-            const text = this._formatExternalSignalText(source[key]);
-            if (text) return text;
-        }
-        for (const key of ['signal', 'status', 'state', 'detail', 'queue', 'route', 'routes', 'recent', 'work', 'activity', 'payload', 'data']) {
-            const nested = source[key];
-            if (!nested || typeof nested !== 'object') continue;
-            const text = this._externalFieldText(nested, keys, depth + 1);
-            if (text) return text;
-        }
-        return '';
-    }
-
-    _formatExternalSignalText(value) {
-        if (value === null || value === undefined) return '';
-        if (typeof value === 'string') return value.trim();
-        if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
-        if (typeof value === 'boolean') return value ? 'active' : '';
-        if (Array.isArray(value)) {
-            return value
-                .map(item => this._formatExternalSignalText(item))
-                .filter(Boolean)
-                .slice(0, 3)
-                .join('; ');
-        }
-        if (typeof value !== 'object') return '';
-        for (const key of ['headline', 'summary', 'message', 'label', 'text', 'name', 'status', 'state', 'phase', 'detail']) {
-            if (!this._hasOwn(value, key)) continue;
-            const text = this._formatExternalSignalText(value[key]);
-            if (text) return text;
-        }
-        const waiting = this._firstFiniteNumber([value.waiting, value.queued, value.queueDepth]);
-        if (Number.isFinite(waiting)) return `${waiting} waiting`;
-        const count = this._firstFiniteNumber([value.count, Array.isArray(value.agents) ? value.agents.length : NaN]);
-        return Number.isFinite(count) ? String(count) : '';
-    }
-
-    _firstFiniteNumber(values) {
-        for (const value of values) {
-            const number = Number(value);
-            if (Number.isFinite(number)) return number;
-        }
-        return NaN;
-    }
-
     _hasAnyKey(source, keys) {
         if (!source || typeof source !== 'object') return false;
         return keys.some(key => this._hasOwn(source, key));
@@ -4985,22 +4878,6 @@ export class ActivityPanel {
 
     _hasOwn(source, key) {
         return Object.prototype.hasOwnProperty.call(source, key);
-    }
-
-    _harborLedgerButton({ label, value, failed, accent, project, branch }) {
-        const button = el('button', {
-            className: ['activity-panel__token-row', 'activity-panel__harbor-ledger-row', failed ? 'activity-panel__harbor-ledger-row--failed' : ''],
-            title: `${project}${branch ? ` (${branch})` : ''} - show fleet`,
-        }, [
-            el('span', { className: 'activity-panel__token-label' }, [
-                el('span', { className: 'activity-panel__harbor-dot', style: { background: accent || '' } }),
-                el('span', { text: label }),
-            ]),
-            el('span', { className: 'activity-panel__token-value', text: value }),
-        ]);
-        button.type = 'button';
-        button.addEventListener('click', () => eventBus.emit(HARBOR_FOCUS_FLEET_EVENT, { project, branch }));
-        return button;
     }
 
     _buildingRow(label, value) {
@@ -5029,6 +4906,15 @@ export class ActivityPanel {
         return this._dependencies.harborTraffic?.() || this._getRenderer()?.harborTraffic || null;
     }
 
+    _getSpendLedger() {
+        return this._dependencies?.spendLedger?.() || null;
+    }
+
+    // The App's reduced state, else the latest `village:state` broadcast.
+    _getVillageState() {
+        return this._dependencies?.villageState?.() || this._latestVillageState || null;
+    }
+
     _getBiographyService() {
         return this._dependencies.biographyService?.() || null;
     }
@@ -5051,10 +4937,13 @@ export class ActivityPanel {
         this._focusRequestVersion++;
         this._stopPolling();
         this._stopBuildingPolling();
+        this._cancelBuildingRefresh();
         this._stopPanelKeyboardHandling();
         this._flushExitCleanup();
         this._teardownHeroPortrait();
         this._teardownBuildingView();
+        this._buildingRenderer?.destroy();
+        this._buildingRenderer = null;
         this._elapsedUnsubscribe?.();
         this._elapsedUnsubscribe = null;
         this._callAgeUnsubscribe?.();
@@ -5063,6 +4952,7 @@ export class ActivityPanel {
         if (this.panelEl) {
             this.panelEl.setAttribute('data-cut', '');
             this.panelEl.style.display = 'none';
+            if (this.panelEl.dataset) delete this.panelEl.dataset.mode;
         }
         document.body.classList.remove('cv-panel-open');
         this.currentAgent = null;
@@ -5072,6 +4962,7 @@ export class ActivityPanel {
         this._selectedBuilding = null;
         this._mode = null;
         this.closeBtn?.removeEventListener('click', this._onCloseClick);
+        this._pinStripEl?.removeEventListener('click', this._onPinStripClick);
         this._pinToggleBtn?.removeEventListener('click', this._onPinToggleClick);
         this._openHobotnicaBtn?.removeEventListener('click', this._onOpenHobotnicaClick);
         this._workingDirectoryCopyBtn?.removeEventListener('click', this._onWorkingDirectoryCopyClick);
@@ -5088,7 +4979,10 @@ export class ActivityPanel {
         eventBus.off(BUILDING_EVENTS.ACTIVE_AGENTS, this._onBuildingPresence);
         eventBus.off(VILLAGE_BUILDING_SIGNAL_EVENT, this._onBuildingSignal);
         eventBus.off(VILLAGE_DIRECTOR_EVENT, this._onVillageDirector);
-        eventBus.off('usage:updated', this._onUsageUpdated);
+        eventBus.off('building:mine-assay', this._onMineAssay);
+        eventBus.off('building:forge-workload', this._onForgeWorkload);
+        eventBus.off('village:state', this._onVillageState);
+        eventBus.off('agent:added', this._onAgentRoster);
         eventBus.off('mood:changed', this._onMoodChanged);
         eventBus.off('biography:updated', this._onBiographyUpdated);
         eventBus.off('affinity:changed', this._onAffinityChanged);
@@ -5157,6 +5051,9 @@ export class ActivityPanel {
         this._pinned.clear();
         this._buildingSignalByType.clear();
         this._villageDirectorByType.clear();
+        this._mineAssay = null;
+        this._forgeWorkload = null;
+        this._latestVillageState = null;
         this._directorFeed = [];
         this._directorFeedIds.clear();
         this._dependencies = null;

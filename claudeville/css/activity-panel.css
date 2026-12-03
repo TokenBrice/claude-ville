@@ -179,7 +179,11 @@
 .activity-panel__list-more-summary:focus-visible {
     color: var(--gold-hi);
     border-color: var(--line-2);
-    outline: none;
+}
+
+.activity-panel__list-more-summary:focus-visible {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: -1px;
 }
 
 .activity-panel__list-more-body {
@@ -423,12 +427,31 @@
     gap: 4px 4px;
     align-items: center;
     padding: 4px 8px;
+    border: 0;
     background: var(--bg-2);
     box-shadow: inset 0 0 0 1px var(--line-1);
+    color: inherit;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    text-align: left;
+    cursor: pointer;
+}
+
+.activity-panel__pin-cell:hover {
+    background: var(--bg-3);
+}
+
+.activity-panel__pin-cell:focus-visible {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: -1px;
 }
 
 .activity-panel__pin-cell--missing {
     opacity: 0.58;
+    cursor: default;
+}
+
+.activity-panel__pin-cell--missing:hover {
+    background: var(--bg-2);
 }
 
 .activity-panel__pin-dot {
@@ -448,6 +471,20 @@
 .activity-panel__pin-cost {
     color: var(--ink-3);
     white-space: nowrap;
+}
+
+/* A crisp 16px pixel icon in the tool slot (no emoji). */
+.activity-panel__pin-tool {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+}
+
+.activity-panel__pin-tool .cv-pixel-icon {
+    display: block;
+    width: 16px;
+    height: 16px;
 }
 
 .activity-panel__pin-context {
@@ -781,117 +818,6 @@
     color: var(--ink-1);
     text-transform: uppercase;
     margin-bottom: 2px;
-}
-
-/* Building instrument: static count ticks in every motion mode. */
-.activity-panel__instrument-metric {
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line-1);
-}
-
-.activity-panel__instrument-heading {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 6px;
-    color: var(--ink-1);
-    font-family: var(--font-body);
-    font-size: var(--fs-body);
-}
-
-.activity-panel__instrument-ticks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin: 8px 0;
-}
-
-.activity-panel__instrument-ticks > span {
-    width: 12px;
-    height: 9px;
-    border: 1px solid var(--ink-3);
-    background: var(--bg-0);
-}
-
-.activity-panel__instrument-ticks--seats > span {
-    border-top: 0;
-    border-bottom-width: 3px;
-}
-
-.activity-panel__instrument-ticks--work > span {
-    width: 22px;
-}
-
-.activity-panel__instrument-ticks > .is-filled {
-    background: var(--cv-green-soft);
-    border-color: var(--cv-green-soft);
-}
-
-/* Beyond the declared capacity: still counted, marked as over. */
-.activity-panel__instrument-ticks > .is-over {
-    border-color: var(--cv-status-waiting);
-}
-
-.activity-panel__instrument-ticks > .is-filled.is-over {
-    background: var(--cv-status-waiting);
-}
-
-.activity-panel__instrument-note {
-    color: var(--ink-3);
-    font-size: var(--fs-body);
-    line-height: var(--lh-body);
-}
-
-.activity-panel__instrument-queue {
-    padding: 12px 0;
-}
-
-.activity-panel__instrument-name {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 8px;
-    width: 100%;
-    padding: 6px 0;
-    border: 0;
-    border-bottom: 1px solid var(--line-1);
-    background: transparent;
-    color: var(--ink-1);
-    font: inherit;
-    font-size: var(--fs-body);
-    text-align: left;
-    cursor: pointer;
-}
-
-.activity-panel__instrument-name > span:first-child {
-    overflow-wrap: anywhere;
-    min-width: 0;
-}
-
-.activity-panel__instrument-name > span:last-child {
-    flex-shrink: 0;
-}
-
-.activity-panel__instrument-name:focus-visible,
-.activity-panel__instrument-overflow > summary:focus-visible {
-    outline: 2px solid var(--cv-focus);
-    outline-offset: 2px;
-}
-
-.activity-panel__instrument-overflow > summary {
-    padding: 7px 0;
-    color: var(--ink-1);
-    font-size: var(--fs-body);
-    cursor: pointer;
-}
-
-.activity-panel__instrument-purpose {
-    margin-top: 12px;
-    padding-top: 10px;
-    border-top: 1px solid var(--line-1);
-    color: var(--ink-2);
-    font-size: var(--fs-body);
-    line-height: var(--lh-body);
 }
 
 /* ─── Token usage ─────────────────────────────── */
@@ -1261,13 +1187,638 @@
     border-bottom: 0;
 }
 
-.activity-panel__building .activity-panel__token-row {
+/* ─── Building Sheet (building mode) ─────────────────────────────────
+   Scoped to `[data-mode="building"]` or to building-only classes so the
+   Agent Sheet is unchanged. One scroller (`.activity-panel__body`), no
+   motion: every frame here is static, including the lit beacon. */
+
+/* Header: the 70px walnut frame holds a 4x district crest instead of the
+   agent portrait; the title wraps to two PS2P-16 lines on a 24px leading,
+   and the tagline drops the status-pip hanging indent. */
+.activity-panel__crest {
+    display: grid;
+    place-items: center;
+}
+
+.activity-panel__crest .cv-pixel-icon {
+    display: block;
+    width: 32px;
+    height: 32px;
+    color: var(--cv-building-accent, var(--brass));
+}
+
+.activity-panel[data-mode="building"] .activity-panel__name-row {
     align-items: flex-start;
 }
 
-.activity-panel__building .activity-panel__token-value {
+.activity-panel[data-mode="building"] .activity-panel__name {
     white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 24px;
+    overflow-wrap: normal;
+    word-break: normal;
+}
+
+.activity-panel[data-mode="building"] .activity-panel__status-line {
+    padding-left: 0;
+    text-indent: 0;
+    color: var(--ink-2);
+}
+
+/* Sheet column and card head: eyebrow left, scope/meta right. */
+.activity-panel__building {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.activity-panel__building-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    row-gap: 4px;
+    margin-bottom: 8px;
+    min-width: 0;
+}
+
+.activity-panel__building-head > .activity-panel__section-title {
+    margin-bottom: 0;
+    line-height: 12px;
+    white-space: nowrap;
+}
+
+.activity-panel__building-meta {
+    margin-left: auto;
+    color: var(--ink-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.activity-panel__building-truth {
+    color: var(--ink-3);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    margin-bottom: 6px;
+}
+
+/* Over the work cap only `(cap N)` takes the brass; the line stays quiet. */
+.activity-panel__building-truth-cap {
+    color: var(--brass);
+}
+
+.activity-panel__building-quiet {
+    color: var(--ink-3);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    padding: 4px 0;
+}
+
+/* Shared focus ring for every Building Sheet button. */
+.activity-panel__roster-row:focus-visible,
+.activity-panel__harbor-lane:focus-visible,
+.activity-panel__kv-row--interactive:focus-visible,
+.activity-panel__plan-owner:focus-visible,
+.activity-panel__bench-writer:focus-visible {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: -1px;
+}
+
+/* ─── KPI strip: DM 22 numerals over PS2P 8 labels ───
+   Sits in `cv-frame cv-frame--well`; 3-up (96px cells) or 2-up (144px).
+   Zeros and dashes dim to ink-4; status hue only on actionable counts. */
+.activity-panel__kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0;
+}
+
+.activity-panel__kpi-strip--2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.activity-panel__kpi-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 6px 6px 8px;
+    min-width: 0;
+    margin: 0;
+    text-align: left;
+}
+
+.activity-panel__kpi-cell + .activity-panel__kpi-cell {
+    box-shadow: inset 1px 0 0 var(--line-1);
+}
+
+.activity-panel__kpi-cell--interactive:hover {
+    background: var(--bg-2);
+}
+
+.activity-panel__kpi-value {
+    margin: 0;
+    font: var(--fs-numeral)/var(--lh-numeral) var(--font-body);
+    color: var(--ink-1);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* A clickable KPI: a button inside its `<dd>` whose hit area covers the
+   whole cell; a dotted underline marks it, the gold ring wraps the cell. */
+.activity-panel__kpi-hit {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+.activity-panel__kpi-hit::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+}
+
+.activity-panel__kpi-cell--interactive:hover .activity-panel__kpi-hit::after {
+    box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.activity-panel__kpi-hit:focus-visible {
+    outline: none;
+}
+
+.activity-panel__kpi-hit:focus-visible::after {
+    outline: 1px solid var(--gold-hi);
+    outline-offset: -1px;
+}
+
+.activity-panel__kpi-value--quiet { color: var(--ink-4); }
+.activity-panel__kpi-value--unavailable { color: var(--ink-3); }
+.activity-panel__kpi-value--needs-you { color: var(--cv-status-waiting-user); }
+.activity-panel__kpi-value--error { color: var(--cv-status-errored); }
+.activity-panel__kpi-value--limit { color: var(--cv-status-rate-limited); }
+
+.activity-panel__kpi-cap {
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    color: var(--ink-3);
+    margin-left: 1px;
+}
+
+.activity-panel__kpi-label {
+    order: 2;
+    margin: 0;
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+/* ─── Building roster: pip · name · presence tag, then intent · age ─── */
+.activity-panel__roster {
+    display: flex;
+    flex-direction: column;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.activity-panel__roster-item {
+    border-bottom: 1px solid var(--line-1);
+}
+
+.activity-panel__roster-item:last-child {
+    border-bottom: 0;
+}
+
+.activity-panel__roster-row {
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 2px;
+    align-items: center;
+    width: 100%;
+    padding: 6px 2px;
+    border: 0;
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    cursor: pointer;
+}
+
+.activity-panel__roster-row:hover {
+    background: var(--bg-2);
+}
+
+.activity-panel__roster-pip {
+    width: 8px;
+    height: 8px;
+    background: var(--ink-4);
+}
+
+.activity-panel__roster-pip--working { background: var(--cv-status-working); }
+.activity-panel__roster-pip--idle { background: var(--cv-status-idle); }
+.activity-panel__roster-pip--waiting { background: var(--cv-status-waiting); }
+.activity-panel__roster-pip--waiting_on_user { background: var(--cv-status-waiting-user); }
+.activity-panel__roster-pip--errored { background: var(--cv-status-errored); }
+.activity-panel__roster-pip--rate_limited { background: var(--cv-status-rate-limited); }
+.activity-panel__roster-pip--completed { background: var(--cv-status-completed); }
+
+.activity-panel__roster-name {
+    color: var(--ink-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.activity-panel__roster-tag {
+    color: var(--ink-3);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__roster-tag--urgent { color: var(--cv-status-waiting-user); }
+.activity-panel__roster-tag--urgent.activity-panel__roster-tag--errored { color: var(--cv-status-errored); }
+.activity-panel__roster-tag--urgent.activity-panel__roster-tag--rate_limited { color: var(--cv-status-rate-limited); }
+
+.activity-panel__roster-detail {
+    grid-column: 2 / -1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-2);
+}
+
+.activity-panel__roster-detail .cv-pixel-icon {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+}
+
+/* The blank 16px slot of a row with no tool. */
+.activity-panel__roster-glyph {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+}
+
+.activity-panel__roster-detail-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activity-panel__roster-age {
+    flex-shrink: 0;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* ─── Harbor grouped ledger: repo header, then indented lane buttons ───
+   Lanes sit on `minmax(0, 1fr) max-content`, so the branch ellipsizes and
+   the `N pending` count never wraps. */
+.activity-panel__harbor-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.activity-panel__harbor-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.activity-panel__harbor-repo {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 4px 6px 4px 8px;
+    background: var(--bg-2);
+    border-left: 3px solid var(--cv-repo-color, var(--line-2));
+    margin-bottom: 2px;
+}
+
+.activity-panel__harbor-repo-name {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activity-panel__harbor-repo-total {
+    flex-shrink: 0;
+    color: var(--ink-2);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__harbor-lane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    column-gap: 8px;
+    row-gap: 2px;
+    width: 100%;
+    padding: 5px 4px 5px 14px;
+    border: 0;
+    border-bottom: 1px solid var(--line-1);
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    cursor: pointer;
+}
+
+.activity-panel__harbor-lane:hover {
+    background: var(--bg-2);
+}
+
+.activity-panel__harbor-branch {
+    min-width: 0;
+    color: var(--ink-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activity-panel__harbor-count {
+    color: var(--ink-2);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__harbor-lane-meta {
+    grid-column: 1 / -1;
+    min-width: 0;
+    color: var(--ink-3);
     overflow-wrap: anywhere;
+}
+
+.activity-panel__harbor-lane--failed .activity-panel__harbor-count,
+.activity-panel__harbor-lane--failed .activity-panel__harbor-lane-meta {
+    color: var(--cv-status-errored);
+}
+
+/* ─── Generic key/value rows: metrics, sessions, squads, hosts, files ─── */
+.activity-panel__kv-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.activity-panel__kv-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 2px;
+    align-items: baseline;
+    width: 100%;
+    padding: 5px 2px;
+    border-bottom: 1px solid var(--line-1);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.activity-panel__kv-row:last-child {
+    border-bottom: 0;
+}
+
+.activity-panel__kv-row--interactive {
+    position: relative;
+    padding-right: 14px;
+    border-top: 0;
+    border-right: 0;
+    border-left: 0;
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+/* A trailing `›` tells a clickable row from a plain one. */
+.activity-panel__kv-row--interactive::after {
+    content: '›';
+    position: absolute;
+    top: 5px;
+    right: 3px;
+    color: var(--ink-3);
+}
+
+.activity-panel__kv-row--interactive:hover::after {
+    color: var(--gold-hi);
+}
+
+.activity-panel__kv-row--interactive:hover {
+    background: var(--bg-2);
+}
+
+.activity-panel__kv-row--accent {
+    padding-left: 8px;
+    border-left: 3px solid var(--cv-row-accent, var(--line-2));
+}
+
+.activity-panel__kv-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-1);
+}
+
+.activity-panel__kv-label--muted {
+    color: var(--ink-3);
+}
+
+.activity-panel__kv-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activity-panel__kv-swatch {
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+    background: var(--cv-row-accent, var(--ink-4));
+}
+
+.activity-panel__kv-value {
+    color: var(--ink-2);
+    white-space: nowrap;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__kv-value--error { color: var(--cv-status-errored); }
+.activity-panel__kv-value--unavailable { color: var(--ink-3); }
+
+.activity-panel__kv-sub {
+    grid-column: 1 / -1;
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
+}
+
+/* ─── Task Board plan cards with a 12-segment neutral gauge ─── */
+.activity-panel__plan-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.activity-panel__plan-card {
+    min-width: 0;
+    padding: 6px 0 6px 8px;
+    border-left: 3px solid var(--cv-repo-color, var(--line-2));
+    border-bottom: 1px solid var(--line-1);
+}
+
+.activity-panel__plan-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.activity-panel__plan-owner {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: transparent;
+    color: var(--ink-1);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    text-align: left;
+    cursor: pointer;
+}
+
+.activity-panel__plan-owner:hover {
+    color: var(--gold-hi);
+}
+
+.activity-panel__plan-count {
+    flex-shrink: 0;
+    color: var(--ink-2);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__plan-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.activity-panel__seg-gauge {
+    display: inline-flex;
+    gap: 2px;
+}
+
+.activity-panel__seg-gauge > span {
+    width: 6px;
+    height: 8px;
+    background: var(--line-2);
+}
+
+.activity-panel__seg-gauge > span.on {
+    background: var(--ink-2);
+}
+
+.activity-panel__plan-now {
+    margin-top: 4px;
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Plan disclosure reuses `.activity-panel__list-more` (+ summary). */
+.activity-panel__plan-details {
+    margin-top: 4px;
+}
+
+.activity-panel__plan-phases {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 4px;
+}
+
+/* ─── Lighthouse beacon: a static frame, never blinking ───
+   Lit pairs with `cv-frame cv-frame--attn-error`; on that fill every ink
+   stays ink-2 or brighter (ink-3 falls under 4.5:1). */
+.activity-panel__beacon {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px;
+    min-width: 0;
+    animation: none;
+}
+
+.activity-panel__beacon--lit {
+    color: var(--ink-1);
+}
+
+.activity-panel__beacon--lit .activity-panel__section-title {
+    color: var(--cv-status-errored);
+}
+
+.activity-panel__beacon--lit .activity-panel__kv-label--muted,
+.activity-panel__beacon--lit .activity-panel__kv-sub,
+.activity-panel__beacon--lit .activity-panel__roster-tag,
+.activity-panel__beacon--lit .activity-panel__roster-age {
+    color: var(--ink-2);
+}
+
+.activity-panel__beacon--dark {
+    padding: 0;
+    color: var(--ink-3);
+}
+
+/* ─── Forge bench writer chips (bench tiles reused from 4.5) ─── */
+.activity-panel__bench-writers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 3px;
+}
+
+.activity-panel__bench-writer {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
+.activity-panel__bench-writer:hover {
+    color: var(--gold-hi);
 }
 
 .activity-panel__chronicle-body {
@@ -2072,6 +2623,20 @@
 .activity-panel__bench-overlap-note {
     color: var(--ink-3);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.activity-panel__bench-tile > .activity-panel__bench-writers {
+    padding-left: 22px;
+}
+
+/* The repository when the same relative path is open in two. */
+.activity-panel__bench-project {
+    padding-left: 22px;
+    color: var(--ink-3);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .activity-panel__bench-tile--write-write { border-left-color: var(--ink-2); }

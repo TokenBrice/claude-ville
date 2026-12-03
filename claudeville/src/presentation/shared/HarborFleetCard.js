@@ -478,6 +478,7 @@ export class HarborFleetCard {
         this.model = null;
         this.query = null;
         this._returnFocus = null;
+        this._returnFocusKey = '';
         // 'left' | 'right' once placed (side hysteresis), null before.
         this._placedSide = null;
         this._onKeyDown = (event) => {
@@ -511,6 +512,7 @@ export class HarborFleetCard {
         this._render(model);
         if (focus && !sameCard) {
             this._returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            this._returnFocusKey = this._returnFocus?.dataset?.focusKey || '';
             this.el.focus({ preventScroll: true });
         }
     }
@@ -530,9 +532,22 @@ export class HarborFleetCard {
         this.model = null;
         this.query = null;
         this._placedSide = null;
-        if ((restoreFocus || hadFocus) && this._returnFocus?.isConnected) this._returnFocus.focus({ preventScroll: true });
+        if (restoreFocus || hadFocus) this._returnFocusTarget()?.focus({ preventScroll: true });
         this._returnFocus = null;
+        this._returnFocusKey = '';
         this.onClose();
+    }
+
+    // The trigger, or, when a live refresh replaced it while the card was
+    // open (a Harbor quay lane rebuilt), its successor by `data-focus-key`.
+    _returnFocusTarget() {
+        if (this._returnFocus?.isConnected) return this._returnFocus;
+        const key = this._returnFocusKey;
+        if (!key) return null;
+        for (const node of document.querySelectorAll('[data-focus-key]')) {
+            if (node.dataset?.focusKey === key && node.isConnected && node !== this.el) return node;
+        }
+        return null;
     }
 
     // Anchors the card beside a screen point (the fleet's lead), clamped
