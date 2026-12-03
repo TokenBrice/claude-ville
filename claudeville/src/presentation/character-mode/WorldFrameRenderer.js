@@ -14,6 +14,7 @@ import {
     cullDepthSortedDrawables,
     drawDepthSortedDrawables,
     drawSceneCategoryOverlays,
+    resolveSceneCategoryOcclusion,
     summarizeDrawableLayers,
 } from './DrawablePass.js';
 import {
@@ -670,6 +671,22 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     renderer.harborTraffic?.setGradeState?.(atmosphere?.grade);
     // 5.3 — ship lamps burn on the village lamp clock.
     renderer.harborTraffic?.setLampsLit?.(renderer.villageLampsLit?.() === true);
+    // Phase 2 — this frame's hull occlusion, resolved against this frame's
+    // poses, buildings and standing props before anything reads it: the
+    // Harbor's one `marksHidden` verdict per hull (and the native hull
+    // records' emissive gate) feeds the lamp light sources just below, the
+    // marks pass, the lamp glow and cuts and the bloom signature, on both
+    // backends. The depth pass reuses this context (no second resolve).
+    const buildingDrawables = renderer.buildingRenderer?.enumerateDrawables() ?? [];
+    const propDrawables = renderer._enumeratePropDrawables();
+    const frameOcclusion = resolveSceneCategoryOcclusion({
+        buildingDrawables,
+        propDrawables,
+        sceneCategoryFrame,
+        sprites: renderer.sprites || null,
+        assets: renderer.assets || null,
+    });
+    renderer.harborTraffic?.resolveHullOcclusion?.();
     const perfNow = performance.now();
     renderer._frameLightSources = renderer._computeFrameLightSources(atmosphere, perfNow, {
         planWetReflections: !gpuWorldActive,
@@ -803,7 +820,6 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     }
     markFrameTiming(frameTimer, 'prelayers');
 
-    const buildingDrawables = renderer.buildingRenderer?.enumerateDrawables() ?? [];
     const sortedSprites = renderer._snapshotSortedSprites();
     const agentLighting = atmosphere?.lighting || null;
     for (const sprite of sortedSprites) {
@@ -811,7 +827,6 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
         sprite.setGpuWorldEnabled?.(gpuWorldActive);
         sprite._lowZoomImpostor = false;
     }
-    const propDrawables = renderer._enumeratePropDrawables();
     const harborPendingRepos = renderer.harborTraffic?.getPendingRepoSummaries?.() ?? [];
     renderer.bridgeLanterns?.update?.(harborPendingRepos, renderNow);
     const harborSignature = renderer._harborPendingReposSignature(harborPendingRepos);
@@ -839,6 +854,7 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     drawableAssembly.sprites = renderer.sprites || null;
     drawableAssembly.assets = renderer.assets || null;
     drawableAssembly.zoom = zoom;
+    drawableAssembly.occlusion = frameOcclusion;
     // 0.6 — Canvas paints world particles as small depth drawables at their
     // painter sortY; the resident path draws them in its own depth pass.
     drawableAssembly.particles = gpuWorldActive ? null : renderer.particleSystem?.particles || null;

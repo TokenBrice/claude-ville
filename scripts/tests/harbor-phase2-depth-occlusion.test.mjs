@@ -18,7 +18,9 @@ import {
 import {
     appendDepthSortedDrawables,
     drawDepthSortedDrawables,
+    resolveSceneCategoryOcclusion,
 } from '../../claudeville/src/presentation/character-mode/DrawablePass.js';
+import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { FoliageRenderer } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { shipLampsHidden } from '../../claudeville/src/presentation/character-mode/EmitterCuts.js';
 
@@ -250,8 +252,12 @@ test('the harbor-lamp bloom reads marksHidden, with behindBuilding only as the f
     assert.equal(shipLampsHidden({}), false);
     assert.equal(shipLampsHidden(null), false);
     const source = readFileSync(new URL('../../claudeville/src/presentation/character-mode/EmitterCuts.js', import.meta.url), 'utf8');
-    assert.match(source, /if \(!pose\?\.lamps \|\| shipLampsHidden\(item\) \|\| !\(lampAlpha > 0\.02\)\) continue;/,
-        'the bloom signature loop gates each hull on shipLampsHidden');
+    assert.match(source, /if \(!pose\?\.lamps \|\| shipLampsHidden\(item, harbor\) \|\| !\(lampAlpha > 0\.02\)\) continue;/,
+        'the bloom signature loop gates each hull on the Harbor\'s own verdict');
+    // With the Harbor at hand its per-frame verdict wins over a stale field.
+    const harbor = { _marksHidden: item => item.id === 'hidden' };
+    assert.equal(shipLampsHidden({ id: 'hidden', marksHidden: false }, harbor), true);
+    assert.equal(shipLampsHidden({ id: 'shown', marksHidden: true }, harbor), false);
     assert.ok(!/item\.behindBuilding \|\|/.test(source), 'no raw behindBuilding gate remains');
 });
 
@@ -265,4 +271,107 @@ test('offshore standing payloads stay out of the walk grid, island box and camer
     for (const name of ['_fullIslandWorldBox', 'walkGrid', 'contentFrame']) {
         assert.ok(!source.includes(`${name}(`) && !source.includes(`.${name}`), `OffshoreScenery never reads ${name}`);
     }
+});
+
+// ─── Astra MAJOR 1 — frame-current occlusion, in-place list reuse ──────────
+
+// A harbour hull item on a 40 x 25 frame anchored at (20, 24), masthead at
+// (20, 2): the frame spans x 480..519, y 376..400 for a hull at (500, 400).
+function posedHull(id, x = 500, y = 400) {
+    const strip = {
+        key: `strip-${id}`, frameWidth: 40, frameHeight: 25, frameOffset: 0, anchorX: 20, anchorY: 24,
+        mastheads: Array.from({ length: 5 }, () => [20, 2]), image: { width: 200, height: 25 },
+    };
+    return {
+        kind: 'harbor-hulls', id, x, y, sortY: y, fleetLead: false, records: [],
+        pose: { id, strip, frame: 2, x, y, bob: 0, tide: 0, alpha: 1, lamps: { image: { id: `lamps-${id}` }, strength: 1 } },
+    };
+}
+
+// One frame in WorldFrameRenderer's order: the Harbor enumerates (a new
+// hull frame serial and pose), DrawablePass resolves occlusion, the Harbor
+// resolves its verdicts, the lamp light reads them, the depth pass reuses
+// the prepass. `earlyRead` replays the old order's stale read first.
+function runFrame(harbor, item, propDrawables, { earlyRead = false } = {}) {
+    harbor._hullFrameSerial += 1;
+    item.pose = { ...item.pose };
+    item.frameSerial = harbor._hullFrameSerial;
+    const early = earlyRead ? harbor._marksHidden(item) : null;
+    const frame = { entries: [{ category: HULL_CATEGORY, items: [item], native: true }] };
+    const buildingDrawables = [];
+    const occlusion = resolveSceneCategoryOcclusion({ buildingDrawables, propDrawables, sceneCategoryFrame: frame });
+    harbor.resolveHullOcclusion();
+    const lights = harbor.lampLightSources(1).map(source => source.id);
+    const version = item.behindOccludingPropsVersion;
+    appendDepthSortedDrawables([], { buildingDrawables, propDrawables, sceneCategoryFrame: frame, occlusion });
+    assert.equal(item.behindOccludingPropsVersion, version, 'the depth pass reuses the prepass (no second resolve)');
+    return { early, lights, bloomHidden: shipLampsHidden(item, harbor) };
+}
+
+test('replacing one nonempty occluder list with another in the same pooled array updates every reader that frame', () => {
+    // Frame 1: the Terrace apron covers the whole hull. Frame 2: only a slim
+    // pillar column past the stern sorts in front (masthead and grid clear).
+    const apron = standingProp('prop.quotaTerraceApron', 500, 420, 420, 60, 80);
+    const pillar = standingProp('prop.quotaPillar', 482, 420, 420, 4, 60);
+    const item = posedHull('pooled');
+    const harbor = new HarborTraffic({});
+    harbor._lampsLit = true;
+    harbor._hullItems = [item];
+    harbor._hullItemPool.set(item.id, item);
+    harbor._hullFrameSerial = 0;
+
+    const one = runFrame(harbor, item, [propDrawable(apron)]);
+    const list = item.behindOccludingProps;
+    assert.deepEqual(list.map(occ => occ.id), ['prop.quotaTerraceApron']);
+    assert.equal(item.marksHidden, true, 'frame 1: the apron hides the marks');
+    assert.deepEqual(one.lights, [], 'frame 1: no lamp light');
+    assert.equal(one.bloomHidden, true, 'frame 1: no lamp in the bloom signature');
+
+    // Frame 2, with the old order's early read first (it still sees the
+    // apron in the pooled list and stamps this frame's serial).
+    const two = runFrame(harbor, item, [propDrawable(pillar)], { earlyRead: true });
+    assert.equal(two.early, true, 'the early read saw last frame\'s list');
+    assert.equal(item.behindOccludingProps, list, 'the same pooled array, refilled in place');
+    assert.deepEqual(list.map(occ => occ.id), ['prop.quotaPillar']);
+    assert.equal(item.marksHidden, false, 'frame 2: the version stamp invalidates the cached verdict');
+    assert.deepEqual(two.lights, ['harbor-lamp:pooled'], 'frame 2: the lamp light returns that frame');
+    assert.equal(two.bloomHidden, false, 'frame 2: the bloom signature carries the lamp that frame');
+
+    // And back: frame 3 hides again on its own frame.
+    const three = runFrame(harbor, item, [propDrawable(apron)]);
+    assert.equal(item.marksHidden, true);
+    assert.deepEqual(three.lights, []);
+    assert.equal(three.bloomHidden, true);
+    harbor.dispose();
+});
+
+test('the frame resolves hull occlusion before the lamp light sources and reuses it in the depth pass', () => {
+    const frame = readFileSync(new URL('../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js', import.meta.url), 'utf8');
+    const resolve = frame.indexOf('resolveSceneCategoryOcclusion({');
+    const verdicts = frame.indexOf('renderer.harborTraffic?.resolveHullOcclusion?.();');
+    const lights = frame.indexOf('renderer._frameLightSources = renderer._computeFrameLightSources(');
+    const depth = frame.indexOf('appendDepthSortedDrawables(drawables, drawableAssembly);');
+    const cuts = frame.indexOf('drawCanvasEmitterCuts(overlayCtx, renderer, atmosphere);');
+    assert.ok(resolve > 0 && resolve < verdicts && verdicts < lights, 'occlusion → verdicts → lamp light');
+    assert.ok(lights < depth && depth < cuts, 'then the depth pass and the bloom signature');
+    assert.match(frame, /drawableAssembly\.occlusion = frameOcclusion;/, 'the depth pass gets the prepass');
+    assert.equal((frame.match(/buildingRenderer\?\.enumerateDrawables\(\)/g) || []).length, 1, 'buildings enumerated once');
+    assert.equal((frame.match(/_enumeratePropDrawables\(\)/g) || []).length, 1, 'props enumerated once');
+    // The shared occluder scratch never outlives the pass that filled it.
+    const pass = readFileSync(new URL('../../claudeville/src/presentation/character-mode/DrawablePass.js', import.meta.url), 'utf8');
+    assert.ok((pass.match(/_occluderScratch\.length = 0;/g) || []).length >= 2, 'the prepass and the depth pass each clear it after use');
+});
+
+test('an occluder list in the depth pass without a prepass still resolves (and bumps its version)', () => {
+    const apron = standingProp('prop.quotaTerraceApron', 500, 420, 420, 60, 80);
+    const item = posedHull('inline');
+    const frame = { entries: [{ category: HULL_CATEGORY, items: [item], native: true }] };
+    appendDepthSortedDrawables([], { propDrawables: [propDrawable(apron)], sceneCategoryFrame: frame });
+    const v1 = item.behindOccludingPropsVersion;
+    assert.ok(v1 >= 1);
+    // A stale prepass (made for other drawables) is not reused.
+    const stale = resolveSceneCategoryOcclusion({ propDrawables: [], sceneCategoryFrame: frame });
+    appendDepthSortedDrawables([], { propDrawables: [propDrawable(apron)], sceneCategoryFrame: frame, occlusion: stale });
+    assert.deepEqual(item.behindOccludingProps.map(occ => occ.id), ['prop.quotaTerraceApron'], 'resolved against the depth pass\'s own props');
+    assert.ok(item.behindOccludingPropsVersion > v1);
 });

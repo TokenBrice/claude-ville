@@ -1312,10 +1312,13 @@ function unionBloomRects(a, b, maxW, maxH) {
 }
 
 // Phase 2 — whether a harbor hull item's lamps are hidden this frame: the
-// Harbor's `marksHidden` verdict when written (a building or an occluding
-// prop covers the hull), else the raw `behindBuilding` depth verdict.
-export function shipLampsHidden(item) {
+// Harbor's own per-frame verdict (`harbor._marksHidden`, cached on this
+// frame's poses and occluders, so a field left from the previous frame is
+// never read), else its `marksHidden` field when written (a building or an
+// occluding prop covers the hull), else the raw `behindBuilding` verdict.
+export function shipLampsHidden(item, harbor = null) {
     if (!item) return false;
+    if (typeof harbor?._marksHidden === 'function') return harbor._marksHidden(item) === true;
     if (item.marksHidden !== undefined) return item.marksHidden === true;
     return item.behindBuilding === true;
 }
@@ -1422,7 +1425,7 @@ export function drawCanvasEmitterCuts(ctx, renderer, atmosphere, bloomScale = 0)
                     // lamps when its marks stay up. A hidden hull leaves the
                     // signature (ship count and entries), so the cache
                     // refreshes the frame its lamps hide or return.
-                    if (!pose?.lamps || shipLampsHidden(item) || !(lampAlpha > 0.02)) continue;
+                    if (!pose?.lamps || shipLampsHidden(item, harbor) || !(lampAlpha > 0.02)) continue;
                     shipCount++;
                     hasShipLamps = true;
                     const g = hullGeometry(pose);
