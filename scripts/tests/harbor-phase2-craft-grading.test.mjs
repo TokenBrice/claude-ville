@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+    HARBOR_HULL_SCENE_CATEGORY,
     HarborTraffic,
     TURN_BEAT_MS,
     TURN_BEATS,
@@ -14,6 +15,7 @@ import {
 import { branchPennonTones, drawBranchPennon } from '../../claudeville/src/presentation/character-mode/PixelPennant.js';
 import { gradeTone } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 import { withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
+import { SpriteRenderer } from '../../claudeville/src/presentation/character-mode/SpriteRenderer.js';
 import { transformViolations } from '../sprites/texel-transform-check.mjs';
 
 // Phase 2 Track 2C — C2 night-grading parity for the harbour's physical
@@ -396,21 +398,23 @@ test('2.4: a boomerang turnaround steps about on held beats; reduced motion snap
     const harbor = new HarborTraffic({});
     harbor.motionScale = 1;
     const t0 = 2_000_000;
+    const OUT = { boomerangOutbound: true };
+    const HOME = { boomerangOutbound: false };
     // Already out on its run, heading NE (past the outbound swing).
-    for (let dt = 0; dt <= 1000; dt += 50) sortie(harbor, t0 + dt, 'rejecting', NE);
-    assert.equal(sortie(harbor, t0 + 1016, 'rejecting', NE).heading, 'ne');
-    // About at the apex: the return heads SW.
+    for (let dt = 0; dt <= 1000; dt += 50) sortie(harbor, t0 + dt, 'rejecting', NE, OUT);
+    assert.equal(sortie(harbor, t0 + 1016, 'rejecting', NE, OUT).heading, 'ne');
+    // About at the apex (`boomerangOutbound` flips): the return heads SW.
     const at = t0 + 1100;
-    const beat1 = sortie(harbor, at, 'rejecting', SW);
+    const beat1 = sortie(harbor, at, 'rejecting', SW, HOME);
     assert.equal(beat1.heading, 'ne', 'beat 1 holds the old view');
-    const beat2 = sortie(harbor, at + TURN_BEAT_MS + 10, 'rejecting', SW);
+    const beat2 = sortie(harbor, at + TURN_BEAT_MS + 10, 'rejecting', SW, HOME);
     assert.ok(['se', 'nw'].includes(beat2.heading), 'beat 2 the quarter view');
-    assert.equal(sortie(harbor, at + TURN_BEAT_MS * 2 + 10, 'rejecting', SW).heading, 'sw', 'then home');
-    // A cancel turns the same way.
+    assert.equal(sortie(harbor, at + TURN_BEAT_MS * 2 + 10, 'rejecting', SW, HOME).heading, 'sw', 'then home');
+    // A cancel turns the same way, at half its clock.
     const cancel = new HarborTraffic({});
     cancel.motionScale = 1;
-    for (let dt = 0; dt <= 1000; dt += 50) sortie(cancel, t0 + dt, 'cancelling', NE);
-    assert.equal(sortie(cancel, at, 'cancelling', SW).heading, 'ne');
+    for (let dt = 0; dt <= 1000; dt += 50) sortie(cancel, t0 + dt, 'cancelling', NE, { cancelPhaseProgress: 0.2 + dt / 5000 });
+    assert.equal(sortie(cancel, at, 'cancelling', SW, { cancelPhaseProgress: 0.55 }).heading, 'ne');
     cancel.dispose();
 
     // Reduced motion: the new heading at once, no heel.
@@ -420,8 +424,8 @@ test('2.4: a boomerang turnaround steps about on held beats; reduced motion snap
     const snap = sortie(still, t0 + 16, 'departing', NE, { castingOff: true });
     assert.equal(snap.heading, 'ne');
     assert.equal(snap.turnHeel, 0);
-    for (let dt = 0; dt <= 300; dt += 50) sortie(still, t0 + 100 + dt, 'rejecting', NE);
-    assert.equal(sortie(still, t0 + 500, 'rejecting', SW).heading, 'sw');
+    for (let dt = 0; dt <= 300; dt += 50) sortie(still, t0 + 100 + dt, 'rejecting', NE, OUT);
+    assert.equal(sortie(still, t0 + 500, 'rejecting', SW, HOME).heading, 'sw');
     still.dispose();
     harbor.dispose();
 });
@@ -433,6 +437,62 @@ test('2.4: a hull turned from its return (no cast-off) and an under-way course c
     harbor._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
     assert.equal(sortie(harbor, t0 + 16, 'departing', NE, { castingOff: false }).heading, 'ne');
     harbor.dispose();
+});
+
+test('2.4 (Opus Minor 2): beats fire only leaving rest and at the apex, never on a route bend mid-leg', () => {
+    const harbor = new HarborTraffic({});
+    harbor.motionScale = 1;
+    const t0 = 4_000_000;
+    const SE = [32, 16];
+    const OUT = { boomerangOutbound: true };
+    const HOME = { boomerangOutbound: false };
+    // Leaving rest: a boomerang from its mooring (SW) onto NE beats.
+    harbor._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    const leave = sortie(harbor, t0 + 16, 'rejecting', NE, OUT);
+    assert.equal(leave.heading, 'sw', 'leaving rest: beat 1 holds the moored view');
+    assert.notEqual(leave.turnHeel, 0);
+    // Out on its run, a bend NE → SE (> 60 degrees on screen) mid-leg: at once.
+    let t = t0 + 16 + TURN_BEAT_MS * TURN_BEATS + 50;
+    assert.equal(sortie(harbor, t, 'rejecting', NE, OUT).heading, 'ne');
+    const bendOut = sortie(harbor, t + 16, 'rejecting', SE, OUT);
+    assert.equal(bendOut.heading, 'se', 'an outbound bend takes its view at once');
+    assert.equal(bendOut.turnHeel, 0, 'and never heels');
+    // The apex (`boomerangOutbound` flips): SE → NW beats.
+    t += 100;
+    const apex = sortie(harbor, t, 'rejecting', [-32, -16], HOME);
+    assert.equal(apex.heading, 'se', 'apex: beat 1 holds the old view');
+    assert.notEqual(apex.turnHeel, 0);
+    t += TURN_BEAT_MS * TURN_BEATS + 50;
+    assert.equal(sortie(harbor, t, 'rejecting', [-32, -16], HOME).heading, 'nw');
+    // Mid-return, the route bends NW → SW → SE: each view at once, no 440 ms beat.
+    for (const [dir, view] of [[SW, 'sw'], [SE, 'se']]) {
+        t += 16;
+        const bend = sortie(harbor, t, 'rejecting', dir, HOME);
+        assert.equal(bend.heading, view, `the return bends to ${view} at once`);
+        assert.equal(bend.turnHeel, 0);
+        assert.equal(harbor._motion.get('turner').turn, null, 'no turn is running');
+    }
+    // A departure under way (past its cast-off) bends without a beat too.
+    const dep = new HarborTraffic({});
+    dep.motionScale = 1;
+    dep._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    assert.equal(sortie(dep, t0 + 16, 'departing', NE, { castingOff: true }).heading, 'sw', 'cast-off beats');
+    const sail = t0 + 16 + TURN_BEAT_MS * TURN_BEATS + 50;
+    assert.equal(sortie(dep, sail, 'departing', NE, { castingOff: false }).heading, 'ne');
+    const turnUnderWay = sortie(dep, sail + 16, 'departing', SW, { castingOff: false });
+    assert.equal(turnUnderWay.heading, 'sw', 'a course change under way never beats');
+    assert.equal(turnUnderWay.turnHeel, 0);
+    dep.dispose();
+    harbor.dispose();
+});
+
+test('2.4 (Opus Minor 3): the turn heel is two baked roll steps in code and in the budget', () => {
+    const source = readFileSync(join(WORLD, 'HarborTraffic.js'), 'utf8');
+    assert.match(source, /const TURN_HEEL_DEG = 3;/);
+    assert.ok(headingTurnBeats('sw', 'ne', 1).every(beat => Math.abs(beat.heel) === 3));
+    const budget = readFileSync(join(ROOT, 'docs/motion-budget.md'), 'utf8');
+    assert.doesNotMatch(budget, /heeled one baked roll frame/);
+    assert.match(budget, /`TURN_HEEL_DEG` 3° into the turn \(two 1\.5° `HULL_ROLL_STEP_DEG` steps/);
 });
 
 test('2.4: motion-budget marks the 2-step turn shipped and keeps only the 3.1 reach pending', () => {
@@ -589,4 +649,226 @@ test('2.5: every lamp path reads item.marksHidden (no bare behindBuilding test l
         assert.equal(/item\.behindBuilding/.test(body), false, `${name} has no bare behindBuilding test`);
         assert.match(body, /_marksHidden(BehindBuilding)?\(/, `${name} reads the unified answer`);
     }
+});
+
+test('2.5 (Astra MAJOR 2): a covered masthead zeroes the native hull emissive gate and every Canvas lamp cut', () => {
+    // A two-lamp hull (stern lantern and masthead light on one lamp sidecar)
+    // whose masthead alone is under the Harbor house's mask: the stern lamp
+    // is uncovered, yet the whole hull's lamps hide on both backends.
+    let covering = true;
+    const masks = { 'building.harbor': (x, y) => covering && x >= 495 && x <= 505 && y >= 370 && y <= 382 };
+    const lamps = { image: { id: 'lamps-mast' }, strength: 0.8 };
+    const hull = { emissiveSource: lamps.image, emissiveGate: lamps.strength, id: 'harbor:hull:mast' };
+    const reflect = { id: 'harbor:hull:mast:reflect' };
+    const item = hullItem('mast', 500, 400, {
+        behindBuilding: true,
+        behindBuildingDrawable: { entry: { id: 'building.harbor' }, wx: 0, wy: 0 },
+        records: [reflect, hull],
+    });
+    item.pose.lamps = lamps;
+    const open = hullItem('open', 800, 400, { records: [] });
+    const harbor = harborWith([item, open], masks);
+    // The frame resolves occlusion, then the record build emits the hull.
+    harbor.resolveHullOcclusion();
+    assert.equal(item.marksHidden, true, 'the masthead under the house hides the marks');
+    const emitted = HARBOR_HULL_SCENE_CATEGORY.emitSceneCommands(item, { renderer: { harborTraffic: harbor }, sequence: 3 });
+    assert.equal(emitted.find(record => record.id === 'harbor:hull:mast').emissiveGate, 0, 'GPU: no lamp texel emits');
+    assert.equal('emissiveGate' in reflect, false, 'the reflection twin takes no gate');
+    const cut = [];
+    const cutCtx = { get globalAlpha() { return 1; }, set globalAlpha(v) {}, drawImage: (image) => cut.push(image.id) };
+    harbor.drawLampCuts(cutCtx, 1, null);
+    assert.deepEqual(cut, ['lamps-open'], 'Canvas: the hull drops all of its lamps');
+    // Next frame the house no longer covers it: the pooled record's gate
+    // returns to the lamp strength (never stuck at 0).
+    covering = false;
+    harbor._hullFrameSerial += 1;
+    harbor.resolveHullOcclusion();
+    assert.equal(item.marksHidden, false);
+    assert.equal(hull.emissiveGate, 0.8, 'unhidden: the lamp strength again');
+    cut.length = 0;
+    harbor.drawLampCuts(cutCtx, 1, null);
+    assert.deepEqual(cut.sort(), ['lamps-mast', 'lamps-open']);
+    // Before the frame resolved occlusion (the registry's enumerate) the
+    // category leaves the fresh records alone.
+    harbor._hullFrameSerial += 1;
+    covering = true;
+    hull.emissiveGate = 0.8;
+    HARBOR_HULL_SCENE_CATEGORY.emitSceneCommands(item, { renderer: { harborTraffic: harbor } });
+    assert.equal(hull.emissiveGate, 0.8, 'no verdict before this frame\'s occlusion');
+    harbor.dispose();
+});
+
+test('2.5 (Astra Minor): behind a building whose mask has not loaded, the marks hide (real SpriteRenderer)', () => {
+    const masks = new Map();
+    const assets = {
+        getMask: id => masks.get(id) || null,
+        getDims: () => ({ w: 600, h: 500 }),
+        getAnchor: () => [0, 0],
+        get: () => null,
+    };
+    const sprites = new SpriteRenderer(assets);
+    assert.equal(sprites.hitTest('building.lighthouse', 500, 380, 0, 0), false, 'hitTest answers false without a mask');
+    const tower = { entry: { id: 'building.lighthouse' }, wx: 0, wy: 0 };
+    const item = hullItem('beside-tower', 500, 400, { behindBuilding: true, behindBuildingDrawable: tower });
+    const harbor = new HarborTraffic({ sprites });
+    harbor._hullItems = [item];
+    harbor._hullItemPool.set(item.id, item);
+    harbor._hullFrameSerial = 1;
+    assert.equal(harbor._marksHidden(item), true, 'mask still loading: hidden behind the building');
+    // Loaded: the slim tower (a 4 px column past the stern) hides nothing.
+    const mask = new Uint8Array(600 * 500);
+    for (let y = 300; y <= 420; y++) for (let x = 482; x <= 486; x++) mask[y * 600 + x] = 1;
+    masks.set('building.lighthouse', mask);
+    harbor._hullFrameSerial += 1;
+    assert.equal(harbor._marksHidden(item), false, 'mask loaded: beside the slim tower the marks stay');
+    harbor.dispose();
+});
+
+test('2.3 (Astra Minor): the fleet shield body survives Theatre and postcards on Canvas, as on the GPU overlay', () => {
+    const profile = { accent: '#4aa0d0', panel: '#14232a', labelText: '#f4df9f' };
+    const lead = ship({ id: 'shield-lead', monogram: 'CV', repoFleetLead: true });
+    for (const [name, wrap, theatre] of [['Theatre', fn => fn(), true], ['postcard', fn => withPostcardFrame(fn).result, false]]) {
+        const harbor = new HarborTraffic({});
+        harbor.setTheatreMode(theatre);
+        // GPU overlay: the shield paints at once, its monogram gated.
+        const overlay = recordingCtx();
+        wrap(() => harbor._drawRepoShield(overlay, lead, 2, 1, profile));
+        assert.ok(overlay.rects.length > 0, `${name}: GPU shield body`);
+        assert.equal(overlay.texts.length, 0, `${name}: GPU monogram stands down`);
+        // Canvas depth pass: held (nothing painted inside the graded pass).
+        harbor._deferPlates = true;
+        const depth = recordingCtx();
+        wrap(() => harbor._drawRepoShield(depth, lead, 2, 1, profile));
+        harbor._deferPlates = false;
+        assert.equal(depth.rects.length, 0, `${name}: depth pass paints nothing`);
+        assert.equal(harbor._postGradePlates.length, 1, `${name}: the shield is queued`);
+        // Post-grade replay: the body lands, the monogram stays gated.
+        const post = recordingCtx();
+        assert.equal(wrap(() => harbor.drawPostGradePlates(post, 2)), 1, `${name}: the shield replays`);
+        assert.deepEqual(post.rects, overlay.rects, `${name}: Canvas body matches the GPU overlay`);
+        assert.equal(post.texts.length, 0, `${name}: no monogram`);
+        // Plates still stand down in the same frame.
+        harbor.hoveredShipId = lead.id;
+        harbor._deferPlates = true;
+        harbor._drawHoverCargoLabel(recordingCtx(), { ...lead, label: 'Cargo' }, 2, 1, profile);
+        harbor._deferPlates = false;
+        assert.equal(wrap(() => harbor.drawPostGradePlates(recordingCtx(), 2)), 0, `${name}: plates stay down`);
+        harbor.dispose();
+    }
+    // Outside the stage both replay as before (the monogram included).
+    const harbor = new HarborTraffic({});
+    harbor._deferPlates = true;
+    harbor._drawRepoShield(recordingCtx(), lead, 2, 1, profile);
+    harbor._deferPlates = false;
+    const post = recordingCtx();
+    assert.equal(harbor.drawPostGradePlates(post, 2), 1);
+    assert.ok(post.texts.some(t => t.text === 'CV'), 'monogram on an ordinary frame');
+    harbor.dispose();
+});
+
+test('2.3 (Astra Minor): the channel buoy lantern lands ungraded after the grade on Canvas (night parity)', () => {
+    const lanternFills = new Set(['#4aa0d0', '#fff6c8']);
+    const lanternRects = ctx => ctx.rects.filter(r => lanternFills.has(r.fill));
+    const payload = { type: 'lagoon-channel-buoy', x: 200, y: 200, profile: { accent: '#4aa0d0' }, castOff: 0.5, castOffAccent: '#4aa0d0' };
+    const harbor = new HarborTraffic({});
+    harbor.motionScale = 0;
+    // GPU overlay: post and pennant graded, lantern and halo authored.
+    const overlay = recordingCtx();
+    harbor.draw(overlay, { payload }, 1, overlayContext());
+    assert.ok(overlay.fills.includes(gradeTone('#1a1209', NIGHT)), 'GPU post graded');
+    // On the overlay the pennant is graded, so the authored-colour texels
+    // there are the lantern, its halo and the flare alone.
+    const gpuLantern = lanternRects(overlay);
+    const gpuPhysical = overlay.rects.filter(r => !lanternFills.has(r.fill));
+    assert.ok(gpuLantern.some(r => r.fill === '#fff6c8'), 'GPU lantern core');
+    // Canvas depth pass: the post and pennant only (the multiply grades
+    // them once); no lantern or halo texel inside the graded pass.
+    const depth = recordingCtx();
+    harbor.draw(depth, { payload }, 1, canvasContext());
+    assert.ok(depth.fills.includes('#1a1209'), 'Canvas post authored in the depth pass');
+    assert.equal(depth.rects.some(r => r.fill === '#fff6c8'), false, 'no lantern core painted in the graded pass');
+    assert.equal(depth.rects.length, gpuPhysical.length, 'the graded pass paints the physical texels only');
+    assert.deepEqual(depth.rects.map(({ x, y, w, h }) => ({ x, y, w, h })), gpuPhysical.map(({ x, y, w, h }) => ({ x, y, w, h })),
+        'the same base, post and pennant texels as the overlay');
+    assert.equal(harbor._postGradePlates.length, 1, 'the lantern is held');
+    // After the grade: the lantern, halo and flare exactly as on the overlay.
+    const post = recordingCtx();
+    assert.equal(harbor.drawPostGradePlates(post, 1), 1);
+    assert.deepEqual(post.rects, gpuLantern, 'final night parity: same ungraded lantern texels, nothing else');
+    assert.equal(post.fills.some(fill => fill === gradeTone('#fff6c8', NIGHT)), false, 'never night-graded');
+    // A light, not a plate: it replays in Theatre and postcards too.
+    for (const [name, wrap, theatre] of [['Theatre', fn => fn(), true], ['postcard', fn => withPostcardFrame(fn).result, false]]) {
+        harbor.setTheatreMode(theatre);
+        harbor.draw(recordingCtx(), { payload }, 1, canvasContext());
+        const staged = recordingCtx();
+        assert.equal(wrap(() => harbor.drawPostGradePlates(staged, 1)), 1, `${name}: lantern replays`);
+        assert.deepEqual(lanternRects(staged), gpuLantern, `${name}: same lantern`);
+        harbor.setTheatreMode(false);
+    }
+    harbor.dispose();
+});
+
+// A 2D context tracking a scale + translate transform; fillRect lands in
+// screen px. Starts under the camera's zoom scale.
+function screenCtx(zoom) {
+    const rects = [];
+    const stack = [];
+    let t = { a: zoom, d: zoom, e: 0, f: 0 };
+    let fillStyle = '#000000';
+    return {
+        rects, globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
+        shadowColor: '', shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0,
+        get fillStyle() { return fillStyle; },
+        set fillStyle(v) { fillStyle = v; },
+        getTransform: () => ({ a: t.a, b: 0, c: 0, d: t.d, e: t.e, f: t.f }),
+        save() { stack.push({ ...t }); },
+        restore() { t = stack.pop() || t; },
+        translate(x, y) { t.e += x * t.a; t.f += y * t.d; },
+        scale(x, y) { t.a *= x; t.d *= y; },
+        measureText: text => ({ width: String(text).length * 6 }),
+        fillRect(x, y, w, h) { rects.push({ x: t.e + x * t.a, y: t.f + y * t.d, w: w * t.a, h: h * t.d, fill: fillStyle }); },
+        fillText() {},
+    };
+}
+
+test('2.4 (Astra Minor): the convoy plate hangs from the chevrons\' anchor, clear above them at z1 and z2', () => {
+    const harbor = new HarborTraffic({});
+    const profile = { accent: '#4aa0d0', labelText: '#fff0b8' };
+    const leader = ship({ id: 'cvy', x: 403, y: 297, convoyLeader: true, convoy: { count: 3 } });
+    for (const zoom of [1, 2]) {
+        const chevrons = screenCtx(zoom);
+        harbor._drawReleaseConvoyCue(chevrons, { ...leader, convoyLeader: false }, zoom, 1, profile);
+        const plate = screenCtx(zoom);
+        harbor._drawReleaseConvoyPlate(plate, leader, zoom, 1, profile);
+        assert.ok(chevrons.rects.length > 0 && plate.rects.length > 0);
+        const chevronTop = Math.min(...chevrons.rects.map(r => r.y));
+        const plateBottom = Math.max(...plate.rects.map(r => r.y + r.h));
+        assert.equal(chevronTop - plateBottom, 3, `z${zoom}: the plate rim sits 3 screen px above the chevrons`);
+        // Both on the same anchor column: the plate centred on the hull x.
+        const plateLeft = Math.min(...plate.rects.map(r => r.x));
+        const plateRight = Math.max(...plate.rects.map(r => r.x + r.w));
+        assert.equal(Math.round((plateLeft + plateRight) / 2), Math.round(403 * zoom), `z${zoom}: centred on the anchor`);
+        for (const r of plate.rects) assert.ok(Number.isInteger(r.x) && Number.isInteger(r.y), 'whole screen px');
+    }
+    harbor.dispose();
+});
+
+test('2.3 (Opus Minor 4): the anchorage water patch is authored on Canvas and C2-graded only on the overlay', () => {
+    const harbor = new HarborTraffic({});
+    harbor.motionScale = 0;
+    // A warm time-of-day tint must not reach either pass any more.
+    harbor.setGradeState({ worldTint: 'rgba(40, 20, 80, 0.5)' });
+    const glow = 'rgba(122, 200, 216, 0.32)';
+    const payload = { type: 'repo-anchorage', project: '/w/anchor', x: 300, y: 300, present: true, lively: true, profile: { accent: '#4aa0d0', glow } };
+    harbor._markerFade = () => 1;
+    const canvas = recordingCtx();
+    harbor.draw(canvas, { payload }, 1, canvasContext());
+    assert.ok(canvas.fills.includes(glow), 'Canvas depth pass: the authored glow (graded once by the frame)');
+    const overlay = recordingCtx();
+    harbor.draw(overlay, { payload }, 1, overlayContext());
+    const graded = gradeTone('#7ac8d8', NIGHT);
+    const n = Number.parseInt(graded.slice(1), 16);
+    assert.ok(overlay.fills.includes(`rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.32)`), 'overlay: C2-graded glow, alpha kept');
+    assert.equal(overlay.fills.includes(glow), false);
+    harbor.dispose();
 });

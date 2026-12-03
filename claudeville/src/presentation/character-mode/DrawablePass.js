@@ -260,6 +260,7 @@ export function appendDepthSortedDrawables(target, {
     sprites = null,
     assets = null,
     zoom = 1,
+    occlusion = null,
 } = {}) {
     const pool = _framePools.get(target);
     if (pool) {
@@ -273,10 +274,15 @@ export function appendDepthSortedDrawables(target, {
     for (const drawable of buildingDrawables) {
         pushDepthDrawable(target, pooledDepthDrawable(target, drawable.kind, drawable.sortY, drawable, drawBuilding));
     }
-    const resolvedAssets = assets || sprites?.assets || null;
-    const splitBuildings = collectSplitBuildings(buildingDrawables, resolvedAssets);
-    const allBuildings = collectAllBuildings(buildingDrawables);
-    const columnBuildings = collectColumnBuildings(buildingDrawables, resolvedAssets);
+    // The frame's occlusion context: the one resolveSceneCategoryOcclusion
+    // prepared earlier this frame for these drawables (so the hull verdicts
+    // the lamp light read hold here, with no second pass), else a fresh one.
+    const frame = preparedOcclusionFrame(occlusion, buildingDrawables, propDrawables, sprites, assets)
+        || prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets);
+    frame.consumed = true;
+    const resolvedAssets = frame.resolvedAssets;
+    const splitBuildings = frame.splitBuildings;
+    const allBuildings = frame.allBuildings;
     const bridgeRails = _bridgeRailScratch;
     bridgeRails.length = 0;
     for (const drawable of propDrawables) {
@@ -295,8 +301,7 @@ export function appendDepthSortedDrawables(target, {
     }
     // Phase 2 Track 2B — the standing offshore rocks (never in the walk grid,
     // the island box or the camera frame: OffshoreScenery's contract).
-    _offshoreStandingScratch.length = 0;
-    const offshoreProps = offshoreStandingProps(resolvedAssets, _offshoreStandingScratch);
+    const offshoreProps = frame.offshoreProps;
     for (let index = 0; index < offshoreProps.length; index++) {
         const payload = offshoreProps[index];
         pushDepthDrawable(target, pooledDepthDrawable(
@@ -327,27 +332,16 @@ export function appendDepthSortedDrawables(target, {
         const category = entry.category;
         for (const item of entry.items) {
             // 3.8 — a hull on the water behind a building (the Harbor on its
-            // piers) records `behindBuilding` for its marks pass; legacy split
-            // buildings also sort it before the back half, while column-sorted
-            // buildings naturally depth-sort it by column.
+            // piers) sorts before a legacy split building's back half; its
+            // occlusion (resolveItemOcclusion) is normally already resolved
+            // by this frame's prepass and only read here.
             let sortY = item?.sortY;
             if (category.behindSplitBuildings === true && item) {
-                const split = behindSplit(item.x, item.y, splitBuildings, sprites);
-                const columnOcc = split ? null : behindColumnBuilding(item.x, item.y, columnBuildings, sortY);
-                // Read by the category's own marks pass (flags, plates): the
-                // depth verdict plus the building that sorts over the item,
-                // so the marks pass can test whether its silhouette actually
-                // covers the hull on screen before hiding them.
-                item.behindBuilding = split != null || columnOcc != null;
-                item.behindBuildingDrawable = split?.drawable ?? columnOcc?.drawable ?? null;
-                if (split != null) sortY = split.backSortY - 0.5;
-                // Phase 2 Track 2B — the standing props that sort in front
-                // of the item and cover its neighbourhood (the Tide-Terrace
-                // apron and pillars, the World Ash in its live lean frame, the
-                // standing offshore rocks). The marks pass decides from their
-                // masks whether they actually hide its flags and plates.
-                occludingProps ??= collectOccludingProps(propDrawables, offshoreProps);
-                item.behindOccludingProps = occludersInFront(item, sortY, occludingProps);
+                if (item._occlusionToken !== frame.token) {
+                    occludingProps ??= collectOccludingProps(frame.propDrawables, offshoreProps);
+                    resolveItemOcclusion(item, frame, occludingProps);
+                }
+                sortY = item._occlusionSortY;
             }
             const drawable = pooledDepthDrawable(
                 target,
@@ -363,6 +357,9 @@ export function appendDepthSortedDrawables(target, {
             pushDepthDrawable(target, drawable);
         }
     }
+    // The per-item lists hold what they need: the shared scratch keeps no
+    // descriptor (and so no prop sprite or world host) past this frame.
+    _occluderScratch.length = 0;
     for (const drawable of chronicleMonumentDrawables) {
         pushDepthDrawable(target, pooledDepthDrawable(target, 'chronicle-monument', drawable.sortY, drawable, drawChronicleMonument));
     }
@@ -375,6 +372,100 @@ export function appendDepthSortedDrawables(target, {
         clearPooledDrawable(activePool.fallback[index]);
     }
     target.sort(compareDepthDrawables);
+}
+
+// Phase 2 — the frame's occlusion context: the building splits and columns,
+// every building, and the standing offshore rocks, collected once per frame
+// from the frame's building and prop drawables (module scratch, reused).
+const _occlusionFrame = {
+    token: 0,
+    consumed: true,
+    buildingDrawables: null,
+    propDrawables: null,
+    sprites: null,
+    resolvedAssets: null,
+    splitBuildings: null,
+    allBuildings: null,
+    columnBuildings: null,
+    offshoreProps: null,
+};
+
+function prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets) {
+    const frame = _occlusionFrame;
+    const resolvedAssets = assets || sprites?.assets || null;
+    frame.token += 1;
+    frame.consumed = false;
+    frame.buildingDrawables = buildingDrawables;
+    frame.propDrawables = propDrawables;
+    frame.sprites = sprites;
+    frame.resolvedAssets = resolvedAssets;
+    frame.splitBuildings = collectSplitBuildings(buildingDrawables, resolvedAssets);
+    frame.allBuildings = collectAllBuildings(buildingDrawables);
+    frame.columnBuildings = collectColumnBuildings(buildingDrawables, resolvedAssets);
+    _offshoreStandingScratch.length = 0;
+    frame.offshoreProps = offshoreStandingProps(resolvedAssets, _offshoreStandingScratch);
+    return frame;
+}
+
+// The prepass's context when it was made this frame for these very
+// drawables and not yet used by a depth pass; else null.
+function preparedOcclusionFrame(occlusion, buildingDrawables, propDrawables, sprites, assets) {
+    if (!occlusion || occlusion !== _occlusionFrame || occlusion.consumed) return null;
+    if (occlusion.buildingDrawables !== buildingDrawables || occlusion.propDrawables !== propDrawables) return null;
+    if (occlusion.sprites !== sprites || occlusion.resolvedAssets !== (assets || sprites?.assets || null)) return null;
+    return occlusion;
+}
+
+// One scene item's occlusion this frame: `behindBuilding` and the building
+// drawable that sorts over it (the marks pass tests whether its silhouette
+// actually covers the hull before hiding them), the standing props sorted
+// in front of it (`behindOccludingProps`, Phase 2 Track 2B: the Tide-Terrace
+// apron and pillars, the World Ash in its live lean frame, the standing
+// offshore rocks; the marks pass decides from their masks) and the painter
+// sortY it takes (a legacy split building's back half less half a row).
+function resolveItemOcclusion(item, frame, occludingProps) {
+    let sortY = item.sortY;
+    const split = behindSplit(item.x, item.y, frame.splitBuildings, frame.sprites);
+    const columnOcc = split ? null : behindColumnBuilding(item.x, item.y, frame.columnBuildings, sortY);
+    item.behindBuilding = split != null || columnOcc != null;
+    item.behindBuildingDrawable = split?.drawable ?? columnOcc?.drawable ?? null;
+    if (split != null) sortY = split.backSortY - 0.5;
+    item.behindOccludingProps = occludersInFront(item, sortY, occludingProps);
+    // Bumped on every write: the list may be the same pooled array with new
+    // contents, so its identity alone never tells a reader it changed.
+    item.behindOccludingPropsVersion = (item.behindOccludingPropsVersion || 0) + 1;
+    item._occlusionSortY = sortY;
+    item._occlusionToken = frame.token;
+}
+
+/**
+ * Phase 2 — resolve this frame's occlusion for the scene items that sort
+ * behind buildings (the harbour hulls) before anything reads it: the lamp
+ * light sources, the emissive gate of the native hull records and the bloom
+ * signature read the Harbor's `marksHidden` verdict, which is built from
+ * `behindBuilding` / `behindOccludingProps`. Returns the frame context;
+ * pass it to appendDepthSortedDrawables as `occlusion` (with the same
+ * drawables) and the depth pass reuses it instead of resolving again.
+ */
+export function resolveSceneCategoryOcclusion({
+    buildingDrawables = [],
+    propDrawables = [],
+    sceneCategoryFrame = null,
+    sprites = null,
+    assets = null,
+} = {}) {
+    const frame = prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets);
+    let occludingProps = null;
+    for (const entry of sceneCategoryFrame?.entries || []) {
+        if (entry.category?.behindSplitBuildings !== true) continue;
+        for (const item of entry.items) {
+            if (!item) continue;
+            occludingProps ??= collectOccludingProps(propDrawables, frame.offshoreProps);
+            resolveItemOcclusion(item, frame, occludingProps);
+        }
+    }
+    _occluderScratch.length = 0;
+    return frame;
 }
 
 // Phase 2 Track 2B — the standing props that can hide a hull's marks: the

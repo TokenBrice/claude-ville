@@ -382,6 +382,11 @@ const HARBOR_CRATE_QUAY = Object.freeze({ tileX: 30.4, tileY: 20.4 });
 // An agent's repo stays "home" (a lit anchorage) this long after its last update.
 const REPO_ANCHORAGE_ACTIVE_MS = 5 * 60 * 1000;
 
+// Phase 2.3 — the held Canvas records drawPostGradePlates replays even in a
+// postcard frame or Theatre Pure Stage: they are not plates (the shield's
+// body is heraldry, its monogram gates itself; the buoy lantern is light).
+const POST_GRADE_STAGE_SAFE = new Set(['_drawRepoShield', '_drawLagoonBuoyLantern']);
+
 // Harbor marks (flags, plates, buoys, labels) and wildlife stay overlay-safe:
 // their routes stay in open water and they are marks, not matter. Wildlife
 // and waterfalls share the same resolved category so the existing registry
@@ -424,8 +429,16 @@ export const HARBOR_HULL_SCENE_CATEGORY = Object.freeze({
         for (let index = 0; index < hulls.length; index++) items.push(hulls[index]);
         return items;
     },
-    emitSceneCommands(item) {
-        return item?.records?.length ? item.records : null;
+    emitSceneCommands(item, context) {
+        if (!item?.records?.length) return null;
+        // Phase 2 — once this frame's occlusion is resolved (the record
+        // build after the depth sort), the Harbor's verdict gates the hull
+        // record's emissive channel: a hull whose marks hide shows no lamp
+        // on any texel, as the Canvas cuts drop all of its lamps. Before it
+        // (the registry's enumerate) the fresh records keep their strength.
+        const harbor = context?.harborTraffic || context?.renderer?.harborTraffic || null;
+        if (item.pose && harbor && harbor._hullOcclusionSerial === harbor._hullFrameSerial) harbor._marksHidden(item);
+        return item.records;
     },
     canvasFallback(ctx, item, zoom, context = {}) {
         if (item?.tideLayer) {
@@ -547,21 +560,18 @@ function parseColorRgba(value) {
     };
 }
 
-// #3 — Grade authority. Lerp a color string (hex or rgba) toward the active
-// `grade.worldTint`, preserving the source alpha, so harbor anchorage glows
-// pick up the time-of-day cast. Pure color transform with no time component —
-// identical under reduced motion. Returns the input unchanged when it can't
-// parse, or when no grade is supplied.
-function gradeColorString(value, grade) {
+// Phase 2.3 — a physical mark's CSS colour (hex or rgba) under the frame's
+// C2 grade (gradeTone on its rgb, its alpha kept), for the marks painted on
+// the ungraded resident overlay. Returns the input unchanged when it can't
+// parse or no grade is supplied.
+function gradeRgbaTone(value, lightGrade) {
+    if (!lightGrade) return value;
     const base = parseColorRgba(value);
-    const tint = parseColorRgba(grade?.worldTint);
-    if (!base || !tint) return value;
-    const w = clamp(tint.a, 0, 1);
-    if (w <= 0) return value;
-    const r = Math.round(base.r + (tint.r - base.r) * w);
-    const g = Math.round(base.g + (tint.g - base.g) * w);
-    const b = Math.round(base.b + (tint.b - base.b) * w);
-    return `rgba(${r}, ${g}, ${b}, ${base.a})`;
+    if (!base) return value;
+    const hex = `#${[base.r, base.g, base.b].map(c => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
+    const graded = parseColorRgba(gradeTone(hex, lightGrade));
+    if (!graded) return value;
+    return `rgba(${graded.r}, ${graded.g}, ${graded.b}, ${base.a})`;
 }
 
 // Repo profiles resolve live: RepoColor's visible-repo registry can move a
@@ -1392,14 +1402,27 @@ export function bayerHalo(ctx, cx, cy, inner, outer, color, alpha = 1) {
 
 // A convoy tow line's dash: texels on, texels off.
 const CONVOY_DASH = Object.freeze([6, 5]);
+// The convoy cue's two chevrons start this many world texels left of the
+// anchor (their pair spans -15..+1); the leader's `CVY N` plate keeps its
+// bottom rim this many screen px above the chevrons' top row.
+const CONVOY_CHEVRON_LEFT = -15;
+const CONVOY_PLATE_GAP = 3;
+
+// The one world anchor the convoy chevrons and the leader's plate share:
+// the hull's x and the chevrons' top row, in whole world texels.
+function convoyCueAnchor(ship, shipClass) {
+    const lift = Math.max(0, Number(shipClass?.labelLift || 0));
+    return { x: Math.round(ship.x), y: Math.round(ship.y - (49 + lift * 0.55)) };
+}
 
 // Phase 2.4 — the 2-step held heading turn. The hull strips author four
 // views on the tile diagonals (a quarter turn apart in tile space), so a
 // hull that must swing more than TURN_BEAT_MIN_DEG on screen (a cast-off
 // from rest onto a first leg off its moored heading, a boomerang or cancel
-// turnaround) steps through TURN_BEATS held beats of TURN_BEAT_MS before it
-// takes its new heading: helm over (the old heading, heeled one baked roll
-// frame into the turn), then the swing (the quarter view between, for a
+// turnaround at its apex; never a bend of the route under way) steps through
+// TURN_BEATS held beats of TURN_BEAT_MS before it takes its new heading:
+// helm over (the old heading, heeled TURN_HEEL_DEG into the turn: the
+// outermost baked roll frame, two HULL_ROLL_STEP_DEG steps), then the swing (the quarter view between, for a
 // reversal; the new view still heeled, for a quarter turn). Whole views and
 // baked roll frames only: nothing rotates. Reduced motion takes the new
 // heading at once.
@@ -1414,7 +1437,8 @@ const TURN_SCREEN_ANGLE = Object.freeze({
     nw: Math.atan2(-16, -32),
     ne: Math.atan2(-16, 32),
 });
-// Heel of a turn beat (degrees): two baked roll steps (HULL_ROLL_STEP_DEG 1.5).
+// Heel of a turn beat (degrees): two baked roll steps (HULL_ROLL_STEP_DEG
+// 1.5), i.e. the outermost of the five baked roll frames (rollFrameIndex).
 const TURN_HEEL_DEG = 3;
 
 function screenTurnDegrees(from, to) {
@@ -2351,6 +2375,7 @@ export class HarborTraffic {
         if (moored) {
             m.sortieFrom = undefined;
             m.turn = null;
+            m.turnLeg = 'rest';
         }
         payload.turnHeel = 0;
         if (!moored || relocating) {
@@ -2391,17 +2416,24 @@ export class HarborTraffic {
     }
 
     // Phase 2.4 — the heading a hull shows while it swings onto `desired`:
-    // a turn starts when a hull casting off from rest, or a boomerang or
-    // cancel run (out from rest, about at its apex), must swing more than
+    // a turn starts only where a sortie changes leg (_turnLeg) — a hull
+    // casting off from rest, a boomerang or cancel run leaving rest or
+    // coming about at its apex — and must swing more than
     // TURN_BEAT_MIN_DEG; its TURN_BEATS held beats (headingTurnBeats) show
-    // in turn for TURN_BEAT_MS each, then the new heading. A new target mid
-    // turn starts over from the view shown. Reduced motion skips the beats.
+    // in turn for TURN_BEAT_MS each, then the new heading. A bend of the
+    // route within a leg (out or home) takes its new view at once. A new
+    // target mid turn starts over from the view shown. Reduced motion skips
+    // the beats.
     _stepTurnBeat(m, desired, payload, now) {
+        const leg = this._turnLeg(payload);
+        const legChanged = leg !== null && m.turnLeg !== leg;
+        m.turnLeg = leg;
         if (!(this.motionScale > 0)) {
             m.turn = null;
             return desired;
         }
         const turn = m.turn;
+        let retarget = false;
         if (turn) {
             if (turn.to === desired) {
                 const beat = Math.floor((now - turn.startedAt) / TURN_BEAT_MS);
@@ -2413,15 +2445,29 @@ export class HarborTraffic {
                 return desired;
             }
             m.turn = null;
+            retarget = true;
         }
         const from = m.heading;
-        if (!from || from === desired || !this._turnBeatEligible(payload)) return desired;
+        if (!from || from === desired || !(legChanged || retarget) || !this._turnBeatEligible(payload)) return desired;
         const side = stableHash(`${payload.id || ''}:turn`) % 2 ? -1 : 1;
         const beats = headingTurnBeats(from, desired, side);
         if (!beats) return desired;
         m.turn = { from, to: desired, beats, startedAt: now };
         payload.turnHeel = beats[0].heel;
         return beats[0].heading;
+    }
+
+    // The sortie leg a turn may start on: 'out' (a departure, a boomerang
+    // or cancel run outbound) and 'in' (the run home after its apex: the
+    // boomerang's `boomerangOutbound` flips, a cancel passes half its
+    // clock); null for every other status. A change of leg (from 'rest' at
+    // the mooring, or 'out' to 'in' at the apex) is the only moment a turn
+    // may start.
+    _turnLeg(payload = {}) {
+        if (payload.status === 'departing') return 'out';
+        if (payload.status === 'rejecting') return payload.boomerangOutbound === false ? 'in' : 'out';
+        if (payload.status === 'cancelling') return Number(payload.cancelPhaseProgress) >= 0.5 ? 'in' : 'out';
+        return null;
     }
 
     // Which sorties swing on held beats: a departure casting off from rest
@@ -3533,14 +3579,20 @@ export class HarborTraffic {
     // plates the depth pass held back (fleet shields and plates, SHA
     // plates, hover cargo labels, the convoy plate, pack badges, z1 glyphs,
     // anchorage labels) onto the ungraded overlay, under the same postcard
-    // and Pure Stage gates. Returns the count replayed.
+    // and Pure Stage gates. The stage-safe records (POST_GRADE_STAGE_SAFE:
+    // the fleet shield, whose body flies in Pure Stage and postcards and
+    // whose monogram gates itself, and the channel buoy's lantern, a light)
+    // replay under those gates too, as on the resident overlay. Returns the
+    // count replayed.
     drawPostGradePlates(ctx, zoom = 1) {
         const queue = this._postGradePlates;
         if (!queue?.length) return 0;
         const records = queue.splice(0, queue.length);
-        if (!ctx || postcardFrame() || this._theatreMode) return 0;
+        if (!ctx) return 0;
+        const staged = postcardFrame() || this._theatreMode;
         let count = 0;
         for (const record of records) {
+            if (staged && !POST_GRADE_STAGE_SAFE.has(record.method)) continue;
             this._plateReplay = { decisions: record.decisions, cursor: 0 };
             try {
                 this[record.method](ctx, ...record.args);
@@ -4732,14 +4784,22 @@ export class HarborTraffic {
     // screen: the masthead (where flag and anchor light fly) or most of a
     // 3 x 3 grid over the frame. A hull beside the slim Lighthouse tower
     // keeps its flag, plate and night lamps.
+    //
+    // The verdict is cached per frame on everything it reads; the occluder
+    // list is a pooled array DrawablePass refills in place, so its
+    // `behindOccludingPropsVersion` (bumped on every write) is part of the
+    // stamp. Each fresh verdict also gates the hull's native record
+    // emission (_gateHullEmissive), so GPU and Canvas drop the same lamps.
     _marksHidden(item) {
         if (!item) return false;
         const props = Array.isArray(item.behindOccludingProps) && item.behindOccludingProps.length ? item.behindOccludingProps : null;
+        const propsVersion = item.behindOccludingPropsVersion || 0;
         const behind = item.behindBuilding === true;
         const building = behind ? item.behindBuildingDrawable || null : null;
         const stamp = item._marksHiddenStamp;
         if (stamp && stamp.serial === this._hullFrameSerial && stamp.pose === item.pose
-            && stamp.behind === behind && stamp.building === building && stamp.props === props) {
+            && stamp.behind === behind && stamp.building === building && stamp.props === props
+            && stamp.propsVersion === propsVersion) {
             return item.marksHidden === true;
         }
         let hidden = false;
@@ -4750,8 +4810,34 @@ export class HarborTraffic {
             hidden = hit.some(test => this._poseCovered(item.pose, test));
         }
         item.marksHidden = hidden;
-        item._marksHiddenStamp = { serial: this._hullFrameSerial, pose: item.pose, behind, building, props };
+        item._marksHiddenStamp = { serial: this._hullFrameSerial, pose: item.pose, behind, building, props, propsVersion };
+        this._gateHullEmissive(item, hidden);
         return hidden;
+    }
+
+    // Phase 2 — the native `harbor:hull:*` record's emissive gate follows
+    // the verdict: 0 while the hull's marks hide (no uncovered stern lamp
+    // on GPU while Canvas drops every lamp of the hull), the lamp strength
+    // again once they show.
+    _gateHullEmissive(item, hidden) {
+        const lamps = item?.pose?.lamps;
+        const records = item?.records;
+        if (!lamps || !records?.length) return;
+        const gate = hidden ? 0 : lamps.strength;
+        for (const record of records) {
+            if (record && record.emissiveSource !== undefined) record.emissiveGate = gate;
+        }
+    }
+
+    // Phase 2 — called by the frame once DrawablePass resolved this frame's
+    // hull occlusion (resolveSceneCategoryOcclusion) and before the lamp
+    // light sources: one verdict per hull, against this frame's poses, for
+    // every reader after it (lamp light, records, marks, glow, cuts, bloom).
+    resolveHullOcclusion() {
+        for (const item of this._hullItems || []) {
+            if (item?.pose) this._marksHidden(item);
+        }
+        this._hullOcclusionSerial = this._hullFrameSerial;
     }
 
     // The ship's hull item this frame (marks follow their hull).
@@ -4761,10 +4847,13 @@ export class HarborTraffic {
 
     // (x, y) → covered by the building's drawn pixels; `true` (covers all)
     // when no mask can be read, as a body behind a building drops its name.
+    // That includes a mask still loading: SpriteRenderer.hitTest answers
+    // false without one, which would fly the marks through the building.
     _buildingMaskTest(building) {
         const sprites = this.sprites;
         if (!building?.entry?.id || typeof sprites?.hitTest !== 'function') return true;
         const id = building.entry.id;
+        if (sprites.assets?.getMask?.(id) == null) return true;
         const [ax, ay] = sprites.assets?.getAnchor?.(id) || [0, 0];
         const dx = Math.round(building.wx - ax);
         const dy = Math.round(building.wy - ay);
@@ -5891,6 +5980,24 @@ export class HarborTraffic {
         ctx.fillRect(x + 3, y - 15, 1, 13);
         ctx.fillStyle = this._tone(accent);
         fillConvex(ctx, [[x + 4, y - 15], [x + 9, y - 13], [x + 4, y - 11]]);
+        ctx.restore();
+        this._drawLagoonBuoyLantern(ctx, payload, pulse);
+    }
+
+    // The channel buoy's lantern, its Bayer halo and the cast-off flare: its
+    // own light, never graded. On the Canvas depth pass (graded whole by the
+    // atmosphere multiply afterwards) it is held, like a plate, and replayed
+    // by drawPostGradePlates on the ungraded overlay, so the night grade
+    // never darkens it; on the resident overlay and direct calls it paints
+    // at once.
+    _drawLagoonBuoyLantern(ctx, payload, pulse) {
+        if (this._deferPlate(ctx, '_drawLagoonBuoyLantern', [payload, pulse])) return;
+        const profile = payload.profile;
+        const muted = !profile;
+        const accent = muted ? '#8c95a0' : profile.accent;
+        const x = Math.round(payload.x);
+        const y = Math.round(payload.y);
+        ctx.save();
         // Lantern — pulses in the active repo accent (or muted when idle).
         ctx.globalAlpha = pulse;
         ctx.fillStyle = accent;
@@ -6064,15 +6171,14 @@ export class HarborTraffic {
     // ungraded, held for drawPostGradePlates on Canvas). Phase 2.4 (Rule 1)
     // — fillConvex rows at world texels, no path, no 1/zoom shrink.
     _drawReleaseConvoyCue(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
-        const lift = Math.max(0, Number(shipClass.labelLift || 0));
-        const x = Math.round(ship.x - 15);
-        const y = Math.round(ship.y - (49 + lift * 0.55));
+        const anchor = convoyCueAnchor(ship, shipClass);
         ctx.save();
+        ctx.translate(anchor.x, anchor.y);
         ctx.globalAlpha = Math.max(0, alpha) * 0.88;
         ctx.fillStyle = this._tone(profile.accent || '#f6d384');
         for (let i = 0; i < 2; i++) {
-            const dx = i * 9;
-            fillConvex(ctx, [[x + dx, y], [x + dx + 7, y + 4], [x + dx, y + 8]]);
+            const dx = CONVOY_CHEVRON_LEFT + i * 9;
+            fillConvex(ctx, [[dx, 0], [dx + 7, 4], [dx, 8]]);
         }
         ctx.restore();
         if (ship.convoyLeader && !postcardFrame() && !this._theatreMode) {
@@ -6080,23 +6186,28 @@ export class HarborTraffic {
         }
     }
 
-    // The convoy leader's `CVY N` plate: C5 screen-fixed, whole screen px.
+    // The convoy leader's `CVY N` plate: C5 screen-fixed, whole screen px,
+    // hung from the chevrons' own world anchor (convoyCueAnchor) with the
+    // zoom cancelled only after that translate, so its bottom rim sits
+    // CONVOY_PLATE_GAP screen px above the chevrons' top row at every zoom
+    // (it never drops across them at z2).
     _drawReleaseConvoyPlate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
         if (this._deferPlate(ctx, '_drawReleaseConvoyPlate', [ship, zoom, alpha, profile, shipClass])) return;
         if (postcardFrame() || this._theatreMode) return;
-        const lift = Math.max(0, Number(shipClass.labelLift || 0));
+        const anchor = convoyCueAnchor(ship, shipClass);
         const count = Math.max(RELEASE_CONVOY_MIN_SHIPS, Number(ship.convoy?.visibleCount || ship.convoy?.count || 0));
         const label = `CVY ${count}`;
         ctx.save();
         ctx.globalAlpha = Math.max(0, alpha) * 0.88;
-        ctx.translate(ship.x, ship.y);
+        ctx.translate(anchor.x, anchor.y);
         ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
         snapScreenOrigin(ctx);
         ctx.font = WORLD_DISPLAY_FONT_8;
         const width = Math.max(36, measureLabelText(ctx, label) + 12);
         const height = 14;
         const left = -Math.round(width / 2);
-        const top = -Math.round(49 + lift * 0.55) - 17;
+        // Rim bottom (top + height + 1) CONVOY_PLATE_GAP above the anchor.
+        const top = -(height + 1 + CONVOY_PLATE_GAP);
         ctx.fillStyle = profile.accent || '#f6d384';
         ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
         ctx.fillStyle = 'rgba(24, 42, 39, 0.88)';
@@ -6534,9 +6645,11 @@ export class HarborTraffic {
         // troubled anchorage.
         if (!deckLift) {
             const rx = lively ? 17 : 13;
-            const waterGlow = failed
-                ? 'rgba(96, 104, 110, 0.30)'
-                : gradeColorString(profile.glow || 'rgba(122, 200, 216, 0.32)', this._grade);
+            // Opus Minor 4 — a physical wash: authored on the Canvas depth
+            // pass (the frame's multiply grades it once afterwards), C2
+            // graded only on the ungraded resident overlay (`_markGrade`).
+            const authoredGlow = failed ? 'rgba(96, 104, 110, 0.30)' : (profile.glow || 'rgba(122, 200, 216, 0.32)');
+            const waterGlow = this._markGrade ? gradeRgbaTone(authoredGlow, this._markGrade) : authoredGlow;
             ctx.globalAlpha = (failed ? 0.5 : (lively ? 0.85 : 0.45)) * fade;
             fillPixelEllipse(ctx, bx, snap(y), rx, Math.round(rx / 2), waterGlow);
             ctx.globalAlpha = fade;
