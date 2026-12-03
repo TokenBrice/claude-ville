@@ -19,7 +19,8 @@ import {
     HARBOR_SLOT_FILL_ORDER,
     LOCAL_WATER_ROUTE_BANDS,
     QUAY_GROUPS,
-    SEA_LANES,
+    HARBOR_LANE_BAND_COUNT,
+    HARBOR_ROADSTEAD_FALLBACK_TILE,
     buildDockLayoutFresh,
     buildDockSquadLayout,
     compactRouteMetadata,
@@ -2345,7 +2346,7 @@ export function inboundMooringTile(state, ship) {
     const resolved = ship.arrivingKind === 'pull' ? finiteTile(ship.arrivingToTile) : null;
     if (resolved) return resolved;
     if (ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr') {
-        return field.nearestClear(ship.inboundRoadsteadTile || { tileX: 38.05, tileY: 13.15 }, clearance);
+        return field.nearestClear(ship.inboundRoadsteadTile || HARBOR_ROADSTEAD_FALLBACK_TILE, clearance);
     }
     const berth = BERTHS[(Number(ship.berthIndex) || 0) % BERTHS.length] || BERTHS[0];
     if (ship.arrivingKind === 'pull' && state?.ships) {
@@ -2652,7 +2653,7 @@ export function pullRequestShip(state, event, now, displayName = defaultRepoDisp
         label: pullRequestShipLabel(event),
         inboundCargoCount: 0,
         berthIndex: state.nextSequence % BERTHS.length,
-        laneIndex: stableHash(`${event.project}:${event.id}:pr`) % SEA_LANES.length,
+        laneIndex: stableHash(`${event.project}:${event.id}:pr`) % HARBOR_LANE_BAND_COUNT,
         eventTime: event.timestamp || now,
         createdAt: now,
         eventIds: [event.id],
@@ -2815,7 +2816,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const branch = eventBranch(event);
             const sha = normalizeSha(event.sha);
             const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
-            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}`) % SEA_LANES.length;
+            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}`) % HARBOR_LANE_BAND_COUNT;
             state.nextSequence++;
             const ship = {
                 id: event.id,
@@ -2935,7 +2936,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const inboundId = `inbound:${event.id}`;
             if (state.ships.has(inboundId)) continue;
             const branch = eventBranch(event);
-            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % SEA_LANES.length;
+            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % HARBOR_LANE_BAND_COUNT;
             const cargoCount = parseIncomingCommits(event);
             // A fetch anchors at the outer roadstead (first free mooring,
             // HN-1); a pull sails to a berth.
@@ -3451,7 +3452,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.pushRef = shipPushRef(event, ship, status) || pushMetadata.ref || '';
                 ship.batchId = batchId;
                 ship.pushEventId = event.id;
-                ship.pushSeenAt = now;
                 if (placeFromDock) {
                     ship.waitingZone = departWaterZone;
                     ship.departWaterZone = departWaterZone;
@@ -3459,8 +3459,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     ship.departSquadCount = departSquadCount;
                     ship.departRouteIndex = routeIndex;
                     ship.route = route;
-                    ship.departRouteOffset = departSquadIndex - (departSquadCount - 1) / 2;
-                    ship.departStaggerMs = DEPARTURE_STAGGER_MS;
                     ship.departFromTile = dockMeta
                         ? { tileX: dockMeta.tileX, tileY: dockMeta.tileY }
                         : { tileX: berth.tileX, tileY: berth.tileY };
@@ -3500,7 +3498,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     ship.failedAt = failedAt;
                     ship.departEventId = null;
                     ship.departStartedAt = null;
-                    ship.departEventTime = null;
                     return;
                 }
                 // Rejected push boomerangs: out then back, redocks with caution flag.
@@ -3520,7 +3517,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                         bindReturnPlan(ship, true);
                     }
                     ship.departEventId = event.id;
-                    ship.departEventTime = event.timestamp || now;
                     return;
                 }
                 // 5.11 — cancelled push: half-speed return to berth, no collision flare.
@@ -3539,7 +3535,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                         bindReturnPlan(ship, false);
                     }
                     ship.departEventId = event.id;
-                    ship.departEventTime = event.timestamp || now;
                     return;
                 }
                 ship.status = 'departing';
@@ -3547,7 +3542,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 if (status === 'success' && previousStatus !== 'success') {
                     ship.departStartedAt = null;
                 }
-                ship.departEventTime = event.timestamp || now;
                 departing.push({ ship, departPack });
             });
             // P-D6/P-D7 — the convoy sails at its slowest hull's cruise speed,
@@ -3642,10 +3636,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     ? now - CAST_OFF_MS - ship.departMsOverride - DEPARTURE_WAKE_TAIL_MS - 1
                     // A hull turned out of its return sails on from now.
                     : (plan.turned ? now : ship.departStartedAt || Math.round(slotBase + plan.offset));
-                // Cast-off phase: hold at berth briefly before the proper departure.
-                if (!skipDepartureAnimation && (statusChanged || !ship.castOffStartedAt)) {
-                    ship.castOffStartedAt = ship.departStartedAt;
-                }
                 const timeline = departureTimeline(ship);
                 ship.castOffEndAt = timeline.castOffEndAt;
                 ship.dissolveStartDistance = timeline.dissolveStartDistance;
@@ -3706,15 +3696,28 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     }
 
     let inboundLayout = null;
+    // Phase 4.3 — a stage that ended before this pass (a suspended tab
+    // resuming hours later) settles from when it was due, never from now: a
+    // return redocks at its due time, and the scuttle it held starts there
+    // too, retiring on this very pass once its fade is over.
+    const dueAt = (due) => (Number.isFinite(due) ? Math.min(now, due) : now);
+    const settleHeldScuttle = (id, ship, at) => {
+        if (ship.status !== 'scuttling') return;
+        ship.scuttleStartedAt = at;
+        if (now - at < SCUTTLE_MS) return;
+        if (ship.vanished) forgetHarborShip(state, id, ship);
+        else retireHarborShip(state, id, ship, now, { recordFloor: false });
+    };
     for (const [id, ship] of state.ships) {
         // Boomerang lifecycle: out then back, then redock with caution flag.
         if (ship.status === 'rejecting') {
             const startedAt = ship.boomerangStartedAt || now;
             const totalMs = BOOMERANG_OUT_MS + BOOMERANG_IN_MS;
             if (motionScale === 0 || now - startedAt >= totalMs) {
+                const at = dueAt(startedAt + totalMs);
                 ship.status = 'docked';
                 ship.pushStatus = 'rejected';
-                ship.rejectedAt = now;
+                ship.rejectedAt = at;
                 ship.boomerangStartedAt = null;
                 ship.boomerangReachTiles = null;
                 clearReturnPlan(ship);
@@ -3725,6 +3728,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.departCargoCount = null;
                 ship.departEventId = null;
                 scuttleHeld(ship);
+                settleHeldScuttle(id, ship, at);
             }
             continue;
         }
@@ -3732,9 +3736,10 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         if (ship.status === 'cancelling') {
             const startedAt = ship.cancelReturnStartedAt || now;
             if (motionScale === 0 || now - startedAt >= CANCEL_RETURN_MS) {
+                const at = dueAt(startedAt + CANCEL_RETURN_MS);
                 ship.status = 'docked';
                 ship.pushStatus = 'cancelled';
-                ship.cancelledAt = now;
+                ship.cancelledAt = at;
                 ship.cancelReturnStartedAt = null;
                 ship.cancelReachTiles = null;
                 clearReturnPlan(ship);
@@ -3745,6 +3750,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 ship.departCargoCount = null;
                 ship.departEventId = null;
                 scuttleHeld(ship);
+                settleHeldScuttle(id, ship, at);
             }
             continue;
         }
@@ -3900,6 +3906,111 @@ export function harborStateHasTimedLifecycle(state) {
         return true;
     }
     return false;
+}
+
+// Phase 4.3 — the earliest instant (ms) at or after which a reduction with
+// no new events (`reduceHarborTrafficState(state, [], { now })`) could
+// change `state`; `Infinity` when nothing in it runs on a clock, `-Infinity`
+// when a reduction is due at once (reduced motion settles every voyage on
+// the next pass). HarborTraffic skips its 4 Hz reduction while `now` lies
+// before it. Deadlines the reducer tests strictly (`now > expiresAt`) are
+// returned as the deadline itself: a reduction exactly on it changes
+// nothing and the next one (a tick later) settles it, so the gate never
+// skips past a transition. Every deadline is the stage's own due time, so a
+// tab resuming after several of them reduces once and settles them all
+// (the reducer chains arrival → mooring → dwell expiry → exit in one pass,
+// from their due times).
+//   - arriving: moors at `inboundMooredAt` (its planned `arrivedAt`);
+//   - rejecting / cancelling: redocks when its return is sailed;
+//   - scuttling: retires SCUTTLE_MS after its fade began;
+//   - departing: retires at its timeline's `retireAt`;
+//   - a docked pull or anchored fetch: its dwell; a moored PR cutter its
+//     two-hour hold, a quayed merged PR its ten-minute hold;
+//   - exiting: retires once its exit voyage is sailed;
+//   - a batch: expires its summary window after its last arrival (its
+//     static summary card, `summaryStartAt + SCREEN_SUMMARY_MS`, always
+//     ends inside that window) or, with no departure, its fixed clock;
+//   - push records and seen events no live hull or batch names: their
+//     replay retention (HARBOR_REPLAY_RETENTION_MS) runs out.
+// Size caps and anchorage bookkeeping run on HarborTraffic's maintenance
+// pass, which this gate never suppresses.
+export function nextLifecycleTransitionAt(state, { motionScale = 1 } = {}) {
+    if (!state?.ships) return Infinity;
+    const reduced = motionScale === 0;
+    let next = Infinity;
+    // NaN (an unparseable clock) never transitions: the reducer's own
+    // comparisons against it are all false.
+    const due = (at) => {
+        if (at < next) next = at;
+    };
+    for (const ship of state.ships.values()) {
+        switch (ship.status) {
+        case 'rejecting':
+        case 'cancelling': {
+            if (reduced) return -Infinity;
+            const startedAt = ship.status === 'rejecting' ? ship.boomerangStartedAt : ship.cancelReturnStartedAt;
+            // A return with no start clock never completes on time.
+            if (startedAt) due(Number(startedAt) + (ship.status === 'rejecting' ? BOOMERANG_OUT_MS + BOOMERANG_IN_MS : CANCEL_RETURN_MS));
+            break;
+        }
+        case 'arriving':
+            if (reduced) return -Infinity;
+            due(inboundMooredAt(ship));
+            break;
+        case 'docked':
+            if (ship.isInbound) due(inboundMooredAt(ship) + INBOUND_MOORED_DWELL_MS);
+            break;
+        case 'anchored': {
+            const mooredAt = inboundMooredAt(ship);
+            due(ship.arrivingKind === 'pr'
+                ? (ship.prMooredAt || mooredAt) + PR_SHIP_MOOR_MS
+                : ship.arrivingKind === 'pr-merge'
+                    ? (ship.prQuayedAt || mooredAt) + PR_QUAY_HOLD_MS
+                    : mooredAt + INBOUND_MOORED_DWELL_MS);
+            break;
+        }
+        case 'exiting': {
+            if (reduced) return -Infinity;
+            const duration = Number(ship.exitDuration) || 0;
+            const startedAt = Number(ship.exitStartedAt);
+            if (startedAt) due(startedAt + duration);
+            else if (duration <= 0) return -Infinity;
+            break;
+        }
+        case 'scuttling':
+            if (reduced) return -Infinity;
+            if (ship.scuttleStartedAt) due(Number(ship.scuttleStartedAt) + SCUTTLE_MS);
+            break;
+        case 'departing': {
+            if (reduced) return -Infinity;
+            const timeline = departureTimeline(ship);
+            if (timeline) due(timeline.retireAt);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    for (const batch of state.batches?.values?.() || []) {
+        if (Number.isFinite(batch.lastArrivalAt)) due(batch.lastArrivalAt + PUSH_SUMMARY_WINDOW_MS);
+        else if (batch.startedAt) due(batch.startedAt + PUSH_SUMMARY_WINDOW_MS + DEPARTURE_MS);
+    }
+    if (state.pushEvents?.size || state.seenEventIds?.size) {
+        const liveIds = harborLiveEventIds(state);
+        for (const [id, push] of state.pushEvents || []) {
+            if (liveIds.has(id)) continue;
+            const retainedFrom = harborPushRetentionTime(push);
+            if (!Number.isFinite(retainedFrom)) return -Infinity;
+            due(retainedFrom + HARBOR_REPLAY_RETENTION_MS);
+        }
+        for (const id of state.seenEventIds || []) {
+            if (liveIds.has(id)) continue;
+            const seenAt = Number(state.seenEventTimes?.get(id) || 0);
+            if (!Number.isFinite(seenAt)) return -Infinity;
+            due(seenAt + HARBOR_REPLAY_RETENTION_MS);
+        }
+    }
+    return next;
 }
 
 export function cleanCommitLabelCacheSize() {
