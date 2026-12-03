@@ -37,6 +37,8 @@ import {
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { pullRequestRoadsteadTile, reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { appendDepthSortedDrawables } from '../../claudeville/src/presentation/character-mode/DrawablePass.js';
+import { OFFSHORE_STANDING_KIND, offshorePlacements } from '../../claudeville/src/presentation/character-mode/OffshoreScenery.js';
 
 // Phase 3.2 / 3.3 lint: the water field, the lane graph and every route and
 // mooring the harbor can produce stay on navigable water (P-D4, P-D5).
@@ -415,6 +417,127 @@ test('no smoothed route centreline crosses an opaque texel of the drawn offshore
         for (const point of sample(path, 0.05)) {
             const hit = opaqueHit(point);
             assert.equal(hit, null, hit && `${label} crosses ${hit.key} at world (${hit.x.toFixed(0)}, ${hit.y.toFixed(0)})`);
+        }
+    }
+});
+
+// ─── Phase 2 Track 2B — hull and reflection rects vs the offshore sprites ────
+//
+// The largest hull frame (any `prop.harborShip.*` strip, placed by its
+// manifest anchor at the waterline) and its reflection (the same frame
+// mirrored below the waterline, a ground record) along every route: they
+// never touch a ground-layer offshore sprite's opaque rect (a ground sprite
+// cannot sort against a hull), and wherever they cross a depth-sorted rock,
+// the real depth pass sorts the hull behind the rock exactly when its
+// waterline lies north of the rock's foot.
+function largestHullFrame() {
+    let best = null;
+    for (const block of MANIFEST.split('\n  - id: ').slice(1)) {
+        const id = block.slice(0, block.indexOf('\n'));
+        if (!id.startsWith('prop.harborShip.') || id.includes('.lamps')) continue;
+        const width = Number(block.match(/\n {4}width: (\d+)/)?.[1]);
+        const height = Number(block.match(/\n {4}height: (\d+)/)?.[1]);
+        const frames = Number(block.match(/\n {4}frames: (\d+)/)?.[1]);
+        const anchor = block.match(/\n {4}anchor: \[(\d+), (\d+)\]/);
+        if (!width || !height || !frames || !anchor) continue;
+        const frameWidth = Math.floor(width / frames);
+        if (!best || frameWidth * height > best.width * best.height) {
+            best = { id, width: frameWidth, height, anchorX: Number(anchor[1]), anchorY: Number(anchor[2]) };
+        }
+    }
+    return best;
+}
+
+function opaqueRect(prop) {
+    let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+    for (let py = 0; py < prop.png.height; py++) {
+        for (let px = 0; px < prop.png.width; px++) {
+            if (!opaqueAt(prop, px, py)) continue;
+            x0 = Math.min(x0, px); x1 = Math.max(x1, px + 1);
+            y0 = Math.min(y0, py); y1 = Math.max(y1, py + 1);
+        }
+    }
+    return { x0: prop.x0 + x0, x1: prop.x0 + x1, y0: prop.y0 + y0, y1: prop.y0 + y1 };
+}
+
+test('the largest hull and its reflection never touch a ground-layer offshore sprite, and sort validly against every standing rock', () => {
+    const hull = largestHullFrame();
+    assert.ok(hull && hull.width >= 150, `largest hull frame ${hull?.id} ${hull?.width}x${hull?.height}`);
+    const placements = offshorePlacements();
+    const props = DRAWN_PROPS.filter(prop => prop.id !== 'prop.quotaTerraceApron').map((prop) => {
+        const placement = placements.find(item => item.key === prop.key);
+        assert.ok(placement, `${prop.key} placement`);
+        return { ...prop, depthSorted: placement.depthSorted, foot: placement.worldY, rect: opaqueRect(prop) };
+    });
+    assert.equal(props.filter(prop => prop.depthSorted).length, 5);
+
+    const routes = [];
+    for (const start of ROUTE_STARTS) {
+        const tile = field.nearestClear(start, 0.6);
+        const family = harborCorridorFamily({ anchorageName: start.name, zone: start.zone, tile });
+        for (const corridorId of HARBOR_CORRIDOR_FAMILIES[family]) routes.push(composeCorridorPath(tile, corridorId));
+        for (let entry = 0; entry < HARBOR_INBOUND_ENTRIES.length; entry++) routes.push(composeWaterPath(harborInboundEntry(entry), tile));
+    }
+    for (const tile of roadsteadAllocations(70)) {
+        const moor = field.nearestClear(tile, CUTTER_CLEARANCE);
+        const family = harborCorridorFamily({ tile: moor });
+        for (const corridorId of HARBOR_CORRIDOR_FAMILIES[family]) routes.push(composeCorridorPath(moor, corridorId));
+    }
+    assert.ok(routes.length > 100, `${routes.length} routes`);
+
+    // Waterline points (world px, rounded as a pose rounds) whose hull or
+    // reflection rect crosses a standing rock, deduplicated per rock.
+    const crossings = new Map();
+    for (const path of routes) {
+        for (const point of sample(path, 0.1)) {
+            const world = tileToWorld(point.tileX, point.tileY);
+            const wx = Math.round(world.x);
+            const wy = Math.round(world.y);
+            const x0 = wx - hull.anchorX;
+            const x1 = x0 + hull.width;
+            const y0 = wy - hull.anchorY; // the hull frame top
+            const y1 = wy + hull.anchorY + 2; // the reflection's mirrored foot
+            for (const prop of props) {
+                const { rect } = prop;
+                if (x0 >= rect.x1 || rect.x0 >= x1 || y0 >= rect.y1 || rect.y0 >= y1) continue;
+                assert.ok(prop.depthSorted,
+                    `the ${hull.id} hull or its reflection at world (${wx}, ${wy}) overlaps ground-layer ${prop.key}`);
+                const seen = crossings.get(prop.key) || new Map();
+                seen.set(`${wx},${wy}`, { x: wx, y: wy });
+                crossings.set(prop.key, seen);
+            }
+        }
+    }
+    assert.ok(crossings.size > 0, 'the east channel passes the standing rocks');
+
+    // Resolve every crossing through the real depth pass, with the rocks as
+    // standing drawables (a dims-only asset store over the checked-in PNGs).
+    const byId = new Map(props.filter(prop => prop.depthSorted).map(prop => [prop.id, prop]));
+    const assets = {
+        has: id => byId.has(id),
+        get: id => (byId.has(id) ? { id, width: byId.get(id).png.width, height: byId.get(id).png.height } : null),
+        getDims: id => (byId.has(id) ? { w: byId.get(id).png.width, h: byId.get(id).png.height } : null),
+        getAnchor: id => manifestAnchor(id),
+        getEntry: id => ({ id, materialClass: 'stone' }),
+    };
+    const category = { id: 'harbor-hulls', sortBand: 40, behindSplitBuildings: true };
+    for (const [key, points] of crossings) {
+        const prop = props.find(item => item.key === key);
+        const items = [...points.values()].map((p, i) => ({ kind: 'harbor-hulls', id: `${key}:${i}`, x: p.x, y: p.y, sortY: p.y, pose: null, records: [] }));
+        const target = [];
+        appendDepthSortedDrawables(target, { assets, sceneCategoryFrame: { entries: [{ category, items, native: true }] } });
+        const rockIndex = target.findIndex(drawable => drawable.kind === OFFSHORE_STANDING_KIND && drawable.payload.key === key);
+        assert.ok(rockIndex >= 0, `${key} is a standing drawable`);
+        assert.equal(target[rockIndex].sortY, prop.foot);
+        for (let index = 0; index < target.length; index++) {
+            const item = target[index].payload;
+            if (target[index].kind !== 'harbor-hulls') continue;
+            const behind = item.y < prop.foot;
+            assert.equal(index < rockIndex, behind,
+                `a hull at world (${item.x}, ${item.y}) sorts ${index < rockIndex ? 'behind' : 'in front of'} ${key} (foot ${prop.foot})`);
+            // A hull the rock hides records it for its marks pass.
+            const occluded = (item.behindOccludingProps || []).some(occ => occ.id === `offshore:standing:${key}`);
+            if (!behind) assert.equal(occluded, false, `a hull in front of ${key} never counts it as an occluder`);
         }
     }
 });
