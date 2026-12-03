@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 import { classifyTool, toolActionCategory } from '../../claudeville/src/domain/services/ToolIdentity.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
@@ -11,6 +12,11 @@ import { resolveAgentStatus } from '../../claudeville/src/domain/services/Status
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'scripts', 'adapters', 'fixtures', 'antigravity');
+
+const home = makeTempDir('claudeville-antigravity-home-');
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
 
 const { AntigravityAdapter, parseAntigravityModel, cleanUserPrompt, reduceAntigravityTranscript } = require('../../claudeville/adapters/antigravity.js');
 const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');

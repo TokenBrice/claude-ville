@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 import { classifyTool } from '../../claudeville/src/domain/services/ToolIdentity.js';
 
 const require = createRequire(import.meta.url);

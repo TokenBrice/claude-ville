@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import {
@@ -29,6 +28,10 @@ function fixture(changelog, packageVersion = '0.38.0', uiVersion = 'v0.38') {
   "name": "fixture",
   "version": "${packageVersion}"
 }\n`);
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({
+        version: packageVersion,
+        packages: { '': { version: packageVersion }, 'node_modules/fixture': { version: '1.0.0' } },
+    }));
     writeFileSync(join(root, 'claudeville/index.html'),
         `<span class="topbar__version" tabindex="0">${uiVersion}</span>\n`);
     return root;
@@ -105,7 +108,7 @@ test('parses historical date ranges but rejects one as the top entry', () => {
     assert.throws(() => inspectRelease(root, '0.5.1.1'), /single date/);
 });
 
-test('dry-run is read-only and write mode updates both versions and exact notes', () => {
+test('dry-run is read-only and write mode syncs all version fields and exact notes', () => {
     const changelog = `# Changelog
 
 ---
@@ -121,18 +124,39 @@ Release body.
 Old body.\n`;
     const root = fixture(changelog);
     const packagePath = join(root, 'package.json');
+    const lockPath = join(root, 'package-lock.json');
     const indexPath = join(root, 'claudeville/index.html');
     const packageBefore = readFileSync(packagePath, 'utf8');
+    const lockBefore = readFileSync(lockPath, 'utf8');
     const indexBefore = readFileSync(indexPath, 'utf8');
 
     const dryRun = prepareRelease(root, '0.40.0');
     assert.equal(readFileSync(packagePath, 'utf8'), packageBefore);
+    assert.equal(readFileSync(lockPath, 'utf8'), lockBefore);
     assert.equal(readFileSync(indexPath, 'utf8'), indexBefore);
     assert.equal(dryRun.notes, extractReleaseSection(changelog, '0.40.0'));
 
     const written = prepareRelease(root, '0.40.0', { write: true, notesDirectory: root });
     assert.match(readFileSync(packagePath, 'utf8'), /"version": "0\.40\.0"/);
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+    assert.equal(lock.version, '0.40.0');
+    assert.equal(lock.packages[''].version, '0.40.0');
+    assert.equal(lock.packages['node_modules/fixture'].version, '1.0.0');
     assert.match(readFileSync(indexPath, 'utf8'), />v0\.40<\/span>/);
     assert.equal(readFileSync(written.notesPath, 'utf8'), written.notes);
     assert.equal(verifyRelease(root).release.version, '0.40.0');
+});
+
+test('release verification rejects either stale lockfile version independently', () => {
+    const root = fixture('## v0.40.0 — *River Roads* · Sep 03, 2026\n', '0.40.0', 'v0.40');
+    const lockPath = join(root, 'package-lock.json');
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+    lock.version = '0.39.0';
+    writeFileSync(lockPath, JSON.stringify(lock));
+    assert.throws(() => verifyRelease(root), /package-lock\.json version does not match/);
+
+    lock.version = '0.40.0';
+    lock.packages[''].version = '0.39.0';
+    writeFileSync(lockPath, JSON.stringify(lock));
+    assert.throws(() => verifyRelease(root), /package-lock\.json packages\[""\]\.version does not match/);
 });

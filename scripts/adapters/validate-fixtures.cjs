@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('../tests/support/tmp.cjs');
 
+require('../tests/support/adapter-fixture-env.cjs');
+
 const kimiFixture = buildKimiCodeFixture();
 if (kimiFixture) {
   process.env.HOME = kimiFixture.root;

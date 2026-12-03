@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 const require = createRequire(import.meta.url);
 const ACTIVE_THRESHOLD_MS = 120_000;

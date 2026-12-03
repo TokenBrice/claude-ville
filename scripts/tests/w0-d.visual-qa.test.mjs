@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { makeTempDir } from './support/tmp.mjs';
 import {
@@ -629,86 +630,131 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
     assert.ok(vNestedFail.failures.some((f) => f.includes('gpuEquippedMaxComposeMs')));
     assert.ok(vNestedFail.failures.some((f) => f.includes('pathLookupAvgMs')));
     assert.ok(vNestedFail.failures.some((f) => f.includes('greenFillShare')));
+});
 
-    // CI --gate on empty golden dir passes cleanly via schema self-test,
-    // but FAILS loudly under --require-goldens!
-    const tmpDir = makeTempDir('cv-w0d-golden-');
-    try {
-        const emptyGate = runVisualGate({ goldenDir: tmpDir });
-        assert.equal(emptyGate.pass, true);
-        assert.equal(emptyGate.mode, 'schema-self-test');
+const NOON_GOLDEN = 'readme-noon-1920x1080-webgpu';
+const NIGHT_GOLDEN = 'readme-night-1920x1080-webgpu';
 
-        const strictEmpty = runVisualGate({ goldenDir: tmpDir, requireGoldens: true });
-        assert.equal(strictEmpty.pass, false);
-        assert.equal(strictEmpty.mode, 'missing-goldens');
+function writeVisualCase(root, caseId, png, metadata = {}) {
+    const dir = path.join(root, caseId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'composite.png'), PNG.sync.write(png));
+    writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+        schemaVersion: 1,
+        caseId,
+        backend: 'webgpu',
+        backing: [png.width, png.height],
+        adapter: { vendor: 'nvidia', architecture: 'blackwell', fallback: false },
+        determinism: { selfStableBytes: true, ladderLevel: 0, nondeterministicMasks: [] },
+        fence: { greenFillShare: 0.02, terrainKey: 'fixture:summer', presentGeneration: 3 },
+        ...metadata,
+    }));
+    return dir;
+}
 
-        const cliStrict = spawnSync(
-            process.execPath,
-            [path.join(ROOT, 'scripts', 'visual', 'compare.mjs'), '--gate', '--require-goldens', `--golden-dir=${tmpDir}`],
-            { cwd: ROOT, encoding: 'utf8' },
-        );
-        assert.equal(cliStrict.status, 1, '--require-goldens must exit 1 on 0 goldens');
+function runGateCli(...args) {
+    return spawnSync(process.execPath, [path.join(ROOT, 'scripts/visual/compare.mjs'), '--gate', ...args], {
+        cwd: ROOT, encoding: 'utf8', timeout: 10_000,
+    });
+}
 
-        // CLI invocation with --allow-empty-goldens exits 0 cleanly
-        const cli = spawnSync(
-            process.execPath,
-            [path.join(ROOT, 'scripts', 'visual', 'compare.mjs'), '--gate', '--allow-empty-goldens', `--golden-dir=${tmpDir}`],
-            { cwd: ROOT, encoding: 'utf8' },
-        );
-        assert.equal(cli.status, 0, cli.stderr);
-
-        // Add one valid golden case and verify golden-verify mode passes
-        const caseDir = path.join(tmpDir, 'readme-noon');
-        mkdirSync(caseDir, { recursive: true });
-        writeFileSync(path.join(caseDir, 'composite.png'), PNG.sync.write(base));
-        writeFileSync(path.join(caseDir, 'meta.json'), JSON.stringify({
-            schemaVersion: 1,
-            caseId: 'readme-noon',
-            backend: 'webgpu',
-            adapter: { vendor: 'nvidia', architecture: 'blackwell', fallback: false },
-            determinism: { selfStableBytes: true, ladderLevel: 0, nondeterministicMasks: [] },
-            fence: { greenFillShare: 0.02 },
-            structural: { labelCollisionPairs: 0, bodyOverlapPairs: 0 },
-        }));
-        const goldenGate = runVisualGate({ goldenDir: tmpDir, requireGoldens: true });
-        assert.equal(goldenGate.pass, true);
-        assert.equal(goldenGate.mode, 'golden-verify');
-        assert.equal(goldenGate.goldenCases, 1);
-
-        // Missing candidate directory or missing candidate composite.png / meta.json MUST fail loudly!
-        const missingCandDirGate = runVisualGate({
-            goldenDir: tmpDir,
-            candidateDir: path.join(tmpDir, 'does-not-exist'),
-        });
-        assert.equal(missingCandDirGate.pass, false);
-        assert.equal(missingCandDirGate.mode, 'missing-candidate-dir');
-
-        const partialCandRoot = path.join(tmpDir, 'cand-empty-case');
-        mkdirSync(path.join(partialCandRoot, 'readme-noon'), { recursive: true });
-        const missingFilesGate = runVisualGate({
-            goldenDir: tmpDir,
-            candidateDir: partialCandRoot,
-        });
-        assert.equal(missingFilesGate.pass, false);
-        assert.ok(missingFilesGate.verdicts[0].failures.some((f) => f.includes('composite.png missing')));
-        assert.ok(missingFilesGate.verdicts[0].failures.some((f) => f.includes('meta.json missing')));
-
-        // Missing determinism/adapter/fence metadata in candidate meta.json MUST fail loudly!
-        const badMetaCandRoot = path.join(tmpDir, 'cand-bad-meta');
-        mkdirSync(path.join(badMetaCandRoot, 'readme-noon'), { recursive: true });
-        writeFileSync(path.join(badMetaCandRoot, 'readme-noon', 'composite.png'), PNG.sync.write(base));
-        writeFileSync(path.join(badMetaCandRoot, 'readme-noon', 'meta.json'), JSON.stringify({ caseId: 'readme-noon' }));
-        const badMetaGate = runVisualGate({
-            goldenDir: tmpDir,
-            candidateDir: badMetaCandRoot,
-        });
-        assert.equal(badMetaGate.pass, false);
-        assert.ok(badMetaGate.verdicts[0].failures.some((f) => f.includes('selfStableBytes')));
-        assert.ok(badMetaGate.verdicts[0].failures.some((f) => f.includes('adapter.fallback')));
-        assert.ok(badMetaGate.verdicts[0].failures.some((f) => f.includes('greenFillShare')));
-    } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
+test('golden-integrity fails on missing or empty golden directories and requires both tracked cases', (t) => {
+    const goldenDir = makeTempDir('cv-w0d-empty-golden-');
+    t.after(() => rmSync(goldenDir, { recursive: true, force: true }));
+    for (const dir of [goldenDir, path.join(goldenDir, 'absent')]) {
+        const report = runVisualGate({ goldenDir: dir });
+        assert.equal(report.mode, 'golden-integrity');
+        assert.equal(report.pass, false);
+        assert.equal(report.goldenCases, 0);
+        assert.equal(report.failures.length, 2);
     }
+    const cli = runGateCli(`--golden-dir=${goldenDir}`);
+    assert.equal(cli.status, 1, cli.stdout);
+    assert.match(cli.stdout, /mode: golden-integrity \(pass --candidate-dir <dir> for checkout pixel diff\)/);
+    assert.match(cli.stderr, new RegExp(NOON_GOLDEN));
+
+    writeVisualCase(goldenDir, NOON_GOLDEN, makePng(16, 12, () => [80, 120, 90]));
+    const partial = runVisualGate({ goldenDir });
+    assert.equal(partial.pass, false);
+    assert.equal(partial.verdicts[0].verdict, 'pass');
+    assert.match(partial.failures[0], new RegExp(NIGHT_GOLDEN));
+});
+
+test('golden-integrity checks all PNGs, backing size, attribution and capture metadata without pixel metrics', (t) => {
+    const goldenDir = makeTempDir('cv-w0d-golden-');
+    t.after(() => rmSync(goldenDir, { recursive: true, force: true }));
+    const base = makePng(16, 12, () => [80, 120, 90]);
+    const noon = writeVisualCase(goldenDir, NOON_GOLDEN, base);
+    const night = writeVisualCase(goldenDir, NIGHT_GOLDEN, base);
+    const scene = path.join(noon, 'scene.png');
+    const attribution = path.join(noon, 'attribution.bin.gz');
+    const rawAttribution = path.join(night, 'attribution.bin');
+    writeFileSync(scene, PNG.sync.write(base));
+    writeFileSync(attribution, gzipSync(Buffer.alloc(base.data.length)));
+    writeFileSync(rawAttribution, Buffer.alloc(base.data.length));
+
+    const valid = runVisualGate({ goldenDir });
+    assert.equal(valid.pass, true, JSON.stringify(valid.verdicts));
+    assert.equal(valid.goldenCases, 2);
+    assert.ok(valid.verdicts.every((v) => !Object.hasOwn(v, 'perceptualByRegion')));
+
+    writeFileSync(scene, PNG.sync.write(base).subarray(0, -1));
+    writeFileSync(path.join(noon, 'emission.png'), PNG.sync.write(makePng(8, 6, () => [0, 0, 0])));
+    writeFileSync(attribution, gzipSync(Buffer.alloc(base.data.length - 4)));
+    writeFileSync(rawAttribution, Buffer.alloc(base.data.length + 4));
+    writeVisualCase(goldenDir, NIGHT_GOLDEN, base, { determinism: { selfStableBytes: false }, fence: null });
+    const invalid = runVisualGate({ goldenDir });
+    assert.equal(invalid.pass, false);
+    const failures = invalid.verdicts.flatMap((v) => v.failures).join('\n');
+    assert.match(failures, /scene\.png:/);
+    assert.match(failures, /emission\.png: 8x6 does not match meta\.backing 16x12/);
+    assert.match(failures, /attribution\.bin\.gz: expected 768 bytes, got 764/);
+    assert.match(failures, /attribution\.bin: expected 768 bytes, got 772/);
+    assert.match(failures, /determinism\.selfStableBytes/);
+    assert.match(failures, /fence\.greenFillShare/);
+});
+
+test('candidate comparison requires capture files and metadata and rejects a one-pixel regression', (t) => {
+    const root = makeTempDir('cv-w0d-candidate-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const options = { goldenDir, candidateDir };
+    const baseColor = [80, 120, 90];
+    const changedColor = [250, 250, 250];
+    const base = makePng(16, 12, () => baseColor);
+    writeVisualCase(goldenDir, NOON_GOLDEN, base);
+
+    const missingDir = runVisualGate(options);
+    assert.equal(missingDir.pass, false);
+    assert.match(missingDir.failures[0], /candidate directory does not exist/);
+
+    mkdirSync(path.join(candidateDir, NOON_GOLDEN), { recursive: true });
+    const missingFiles = runVisualGate(options);
+    assert.equal(missingFiles.pass, false);
+    assert.match(missingFiles.verdicts[0].failures.join('\n'), /composite\.png/);
+    assert.match(missingFiles.verdicts[0].failures.join('\n'), /meta\.json/);
+
+    writeVisualCase(candidateDir, NOON_GOLDEN, base, { adapter: null, determinism: null, fence: null });
+    const invalidMeta = runVisualGate(options);
+    assert.equal(invalidMeta.pass, false);
+    const failures = invalidMeta.verdicts[0].failures.join('\n');
+    assert.match(failures, /selfStableBytes/);
+    assert.match(failures, /adapter\.fallback/);
+    assert.match(failures, /greenFillShare/);
+
+    writeVisualCase(candidateDir, NOON_GOLDEN, base);
+    assert.equal(runVisualGate(options).pass, true);
+
+    assert.ok(oklabDeltaEJnd(...baseColor, ...changedColor) > 3);
+    const head = makePng(base.width, base.height, (x, y) => x === 0 && y === 0 ? changedColor : baseColor);
+    writeVisualCase(candidateDir, NOON_GOLDEN, head);
+    const cli = runGateCli(`--golden-dir=${goldenDir}`, `--candidate-dir=${candidateDir}`, '--json');
+    assert.equal(cli.status, 1, cli.stderr || cli.stdout);
+    const report = JSON.parse(cli.stdout);
+    assert.equal(report.mode, 'golden-diff');
+    assert.equal(report.pass, false);
+    assert.match(report.verdicts[0].failures.join('\n'), /p999DeltaE .* > 3/);
 });
 
 // ---------------------------------------------------------------------------

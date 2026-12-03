@@ -5,12 +5,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
 import { resolveObservation } from '../../claudeville/src/presentation/character-mode/ObservationCertainty.js';
 
 const home = makeTempDir('claudeville-lineage-');
 process.env.HOME = home;
-delete process.env.HOBOTNICA_HOME;
 process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
 const state = name => path.join(home, '.local', 'state', name + '-cc-mcp');
 for (const name of ['codex', 'glm', 'deepseek']) process.env['CLAUDEVILLE_' + name.toUpperCase() + '_STATE_DIR'] = state(name);

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { AgentEventStream } from '../../claudeville/src/presentation/character-mode/AgentEventStream.js';

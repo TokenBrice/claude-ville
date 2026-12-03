@@ -18,6 +18,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import {
     REGION_CLASS_NAMES,
@@ -28,6 +29,7 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEFAULT_GOLDEN_DIR = path.join(ROOT, 'claudeville', 'visual', 'golden');
+const REQUIRED_GOLDEN_CASES = ['readme-night-1920x1080-webgpu', 'readme-noon-1920x1080-webgpu'];
 
 // 100 * OKLab Euclidean distance: 2.3 corresponds to 1 perceptual JND (Spec 03 §3.3).
 export const OKLAB_JND_SCALE = 100;
@@ -470,48 +472,6 @@ export function evaluateVerdict({
     };
 }
 
-function makeSolidPng(width, height, rgba) {
-    const data = new Uint8Array(width * height * 4);
-    for (let i = 0; i < data.length; i += 4) {
-        data[i] = rgba[0];
-        data[i + 1] = rgba[1];
-        data[i + 2] = rgba[2];
-        data[i + 3] = rgba[3];
-    }
-    return { width, height, data };
-}
-
-/**
- * Pure-Node schema and metric self-test run by `--gate` when
- * `claudeville/visual/golden/` does not yet contain committed Wave 0 goldens.
- */
-export function runSchemaSelfTest() {
-    const a = makeSolidPng(16, 16, [80, 120, 90, 255]);
-    const b = makeSolidPng(16, 16, [80, 120, 90, 255]);
-    const c = makeSolidPng(16, 16, [220, 40, 180, 255]);
-
-    const sameCmp = comparePngBuffers(a, b);
-    const sameVerdict = evaluateVerdict({
-        caseId: 'self-test-identical',
-        perceptualByRegion: sameCmp.perceptualByRegion,
-        parityAttribution: sameCmp.parityAttribution,
-    });
-    if (sameVerdict.verdict !== 'pass') {
-        throw new Error(`Schema self-test failed: identical buffers did not pass (${sameVerdict.failures.join('; ')})`);
-    }
-
-    const diffCmp = comparePngBuffers(a, c);
-    const diffVerdict = evaluateVerdict({
-        caseId: 'self-test-regressed',
-        perceptualByRegion: diffCmp.perceptualByRegion,
-        parityAttribution: diffCmp.parityAttribution,
-    });
-    if (diffVerdict.verdict !== 'fail') {
-        throw new Error('Schema self-test failed: strongly shifted buffers did not fail');
-    }
-    return { ok: true, identicalVerdict: sameVerdict.verdict, regressedVerdict: diffVerdict.verdict };
-}
-
 function readPngFile(filePath) {
     return PNG.sync.read(readFileSync(filePath));
 }
@@ -591,144 +551,153 @@ export function extractTelemetryBudgets(meta) {
     return out;
 }
 
-/**
- * Run CI `--gate` verification over `goldenDir` (and optional `candidateDir`).
- */
+function checkGoldenCase(goldenDir, caseId, thresholds) {
+    const dir = path.join(goldenDir, caseId);
+    const extraFailures = [];
+    let meta;
+    try {
+        meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+    } catch (error) {
+        extraFailures.push(`meta.json: ${error.message}`);
+    }
+    if (meta?.schemaVersion !== 1 || meta?.caseId !== caseId
+        || !['webgpu', 'webgl', 'canvas'].includes(meta?.backend)
+        || (REQUIRED_GOLDEN_CASES.includes(caseId) && meta.backend !== 'webgpu')) {
+        extraFailures.push('meta.json must identify the case, backend and schema version 1');
+    }
+    if (meta?.determinism?.ladderLevel !== 0 || !Array.isArray(meta?.determinism?.nondeterministicMasks)) {
+        extraFailures.push('determinism must report ladder level 0 and a nondeterministicMasks array');
+    }
+    const fence = meta?.fence;
+    if (typeof fence?.terrainKey !== 'string' || !fence.terrainKey.trim()
+        || !Number.isSafeInteger(fence.presentGeneration) || fence.presentGeneration < 1
+        || !Number.isFinite(fence.greenFillShare) || fence.greenFillShare < 0) {
+        extraFailures.push('fence must report a terrain key, positive present generation and valid green-fill share');
+    }
+
+    const backing = meta?.backing;
+    const validBacking = Array.isArray(backing) && backing.length === 2
+        && backing.every((size) => Number.isSafeInteger(size) && size > 0)
+        && Number.isSafeInteger(backing[0] * backing[1] * 4);
+    if (!validBacking) extraFailures.push('meta.backing must contain two positive pixel dimensions');
+
+    const files = readdirSync(dir).sort();
+    if (!files.includes('composite.png')) extraFailures.push('golden composite.png missing');
+    for (const file of files.filter((name) => name.endsWith('.png'))) {
+        try {
+            const png = readPngFile(path.join(dir, file));
+            if (validBacking && (png.width !== backing[0] || png.height !== backing[1])) {
+                extraFailures.push(`${file}: ${png.width}x${png.height} does not match meta.backing ${backing.join('x')}`);
+            }
+        } catch (error) {
+            extraFailures.push(`${file}: ${error.message}`);
+        }
+    }
+
+    for (const file of ['attribution.bin', 'attribution.bin.gz']) {
+        if (!validBacking || !files.includes(file)) continue;
+        const expected = backing[0] * backing[1] * 4;
+        const filePath = path.join(dir, file);
+        try {
+            const bytes = file.endsWith('.gz')
+                ? gunzipSync(readFileSync(filePath), { maxOutputLength: expected }).length
+                : statSync(filePath).size;
+            if (bytes !== expected) extraFailures.push(`${file}: expected ${expected} bytes, got ${bytes}`);
+        } catch (error) {
+            extraFailures.push(`${file}: ${error.message}`);
+        }
+    }
+
+    const { verdict, failures } = evaluateVerdict({
+        caseId,
+        adapter: meta?.adapter ?? null,
+        determinism: meta?.determinism ?? null,
+        fence,
+        requireFenceMetadata: true,
+        structural: meta?.structural,
+        telemetryBudgets: extractTelemetryBudgets(meta),
+        thresholds,
+        extraFailures,
+    });
+    return { caseId, verdict, failures };
+}
+
 export function runVisualGate({
     goldenDir = DEFAULT_GOLDEN_DIR,
     candidateDir = null,
-    requireGoldens = false,
-    allowEmptyGoldens = !requireGoldens,
     thresholds = DEFAULT_THRESHOLDS,
 } = {}) {
-    if (candidateDir && !existsSync(candidateDir)) {
+    const directories = statSync(goldenDir, { throwIfNoEntry: false })?.isDirectory()
+        ? readdirSync(goldenDir, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => entry.name).sort()
+        : [];
+
+    if (!candidateDir) {
+        const failures = REQUIRED_GOLDEN_CASES.filter((id) => !directories.includes(id))
+            .map((id) => `required golden case missing: ${path.join(goldenDir, id)}`);
+        const verdicts = directories.map((id) => checkGoldenCase(goldenDir, id, thresholds));
         return {
-            pass: false,
-            mode: 'missing-candidate-dir',
+            pass: failures.length === 0 && verdicts.every((v) => v.verdict === 'pass'),
+            mode: 'golden-integrity',
             goldenDir,
-            candidateDir,
-            goldenCases: 0,
-            failures: [`candidate directory does not exist: ${candidateDir}`],
-            verdicts: [],
+            goldenCases: directories.length,
+            failures,
+            verdicts,
         };
     }
 
-    const cases = [];
-    if (existsSync(goldenDir)) {
-        for (const entry of readdirSync(goldenDir).sort()) {
-            const dir = path.join(goldenDir, entry);
-            if (!statSync(dir).isDirectory()) continue;
-            if (existsSync(path.join(dir, 'meta.json')) || existsSync(path.join(dir, 'composite.png'))) {
-                cases.push({ caseId: entry, dir });
-            }
+    const cases = directories.filter((id) =>
+        ['meta.json', 'composite.png'].some((file) => existsSync(path.join(goldenDir, id, file))));
+    const failures = [];
+    if (!existsSync(candidateDir)) failures.push(`candidate directory does not exist: ${candidateDir}`);
+    if (cases.length === 0) failures.push(`0 golden cases found under ${goldenDir}`);
+    const verdicts = failures.length ? [] : cases.map((caseId) => {
+        const refDir = path.join(goldenDir, caseId);
+        const candDir = path.join(candidateDir, caseId);
+        const required = ['composite.png', 'meta.json'];
+        const missing = [refDir, candDir].flatMap((dir) =>
+            required.map((file) => path.join(dir, file)).filter((file) => !existsSync(file)));
+        if (missing.length) {
+            return { caseId, verdict: 'fail', failures: missing.map((file) => `${file} missing`) };
         }
-    }
+        try {
+            JSON.parse(readFileSync(path.join(refDir, 'meta.json'), 'utf8'));
+            const refPng = readPngFile(path.join(refDir, 'composite.png'));
+            const candPng = readPngFile(path.join(candDir, 'composite.png'));
+            const candMeta = JSON.parse(readFileSync(path.join(candDir, 'meta.json'), 'utf8'));
+            const attrPath = path.join(candDir, 'attribution.bin');
+            const cmp = comparePngBuffers(refPng, candPng, {
+                attribution: existsSync(attrPath) ? readFileSync(attrPath) : null,
+                attributionFormat: candMeta.attributionFormat || 'auto',
+                records: candMeta.records || [],
+            });
 
-    if (cases.length === 0) {
-        if (requireGoldens || !allowEmptyGoldens || candidateDir) {
-            return {
-                pass: false,
-                mode: 'missing-goldens',
-                goldenDir,
-                candidateDir,
-                goldenCases: 0,
-                failures: [`0 golden cases found under ${goldenDir} (pass --allow-empty-goldens only when bootstrapping without goldens)`],
-                verdicts: [],
-            };
-        }
-        const selfTest = runSchemaSelfTest();
-        return {
-            pass: true,
-            mode: 'schema-self-test',
-            goldenDir,
-            goldenCases: 0,
-            selfTest,
-            verdicts: [],
-        };
-    }
-
-    const verdicts = [];
-    for (const item of cases) {
-        const metaPath = path.join(item.dir, 'meta.json');
-        const goldenPngPath = path.join(item.dir, 'composite.png');
-        const missingGolden = [];
-        if (!existsSync(metaPath)) missingGolden.push('golden meta.json missing');
-        if (!existsSync(goldenPngPath)) missingGolden.push('golden composite.png missing');
-        if (missingGolden.length > 0) {
-            verdicts.push(evaluateVerdict({
-                caseId: item.caseId,
-                adapter: null,
-                determinism: { selfStableBytes: false, ladderLevel: null, nondeterministicMasks: [] },
-                fence: null,
+            return evaluateVerdict({
+                caseId,
+                backend: candMeta.backend || 'unknown',
+                adapter: candMeta.adapter ?? null,
+                determinism: candMeta.determinism ?? null,
+                fence: candMeta.fence ?? null,
                 requireFenceMetadata: true,
-                extraFailures: missingGolden,
+                perceptualByRegion: cmp.perceptualByRegion,
+                parityAttribution: cmp.parityAttribution,
+                structural: candMeta.structural || {},
+                telemetryBudgets: extractTelemetryBudgets(candMeta),
                 thresholds,
-            }));
-            continue;
+            });
+        } catch (error) {
+            return { caseId, verdict: 'fail', failures: [error.message] };
         }
-        const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-        const refPng = readPngFile(goldenPngPath);
+    });
 
-        let candDir = item.dir;
-        let candPng = refPng;
-        let candMeta = meta;
-        if (candidateDir) {
-            candDir = path.join(candidateDir, item.caseId);
-            const candPngPath = path.join(candDir, 'composite.png');
-            const candMetaPath = path.join(candDir, 'meta.json');
-            const missingCandidate = [];
-            if (!existsSync(candDir)) missingCandidate.push(`candidate case directory missing: ${candDir}`);
-            else {
-                if (!existsSync(candPngPath)) missingCandidate.push(`candidate composite.png missing: ${candPngPath}`);
-                if (!existsSync(candMetaPath)) missingCandidate.push(`candidate meta.json missing: ${candMetaPath}`);
-            }
-            if (missingCandidate.length > 0) {
-                verdicts.push(evaluateVerdict({
-                    caseId: item.caseId,
-                    adapter: null,
-                    determinism: { selfStableBytes: false, ladderLevel: null, nondeterministicMasks: [] },
-                    fence: null,
-                    requireFenceMetadata: true,
-                    extraFailures: missingCandidate,
-                    thresholds,
-                }));
-                continue;
-            }
-            candPng = readPngFile(candPngPath);
-            candMeta = JSON.parse(readFileSync(candMetaPath, 'utf8'));
-        }
-
-        const attrPath = path.join(candDir, 'attribution.bin');
-        const attribution = existsSync(attrPath) ? readFileSync(attrPath) : null;
-
-        const cmp = comparePngBuffers(refPng, candPng, {
-            attribution,
-            attributionFormat: candMeta.attributionFormat || 'auto',
-            records: candMeta.records || [],
-        });
-
-        verdicts.push(evaluateVerdict({
-            caseId: candMeta.caseId || item.caseId,
-            backend: candMeta.backend || 'unknown',
-            adapter: candMeta.adapter ?? null,
-            determinism: candMeta.determinism ?? null,
-            fence: candMeta.fence ?? null,
-            requireFenceMetadata: true,
-            perceptualByRegion: cmp.perceptualByRegion,
-            parityAttribution: cmp.parityAttribution,
-            structural: candMeta.structural || {},
-            telemetryBudgets: extractTelemetryBudgets(candMeta),
-            thresholds,
-        }));
-    }
-
-    const pass = verdicts.every((v) => v.verdict === 'pass');
     return {
-        pass,
-        mode: candidateDir ? 'golden-diff' : 'golden-verify',
+        pass: failures.length === 0 && verdicts.every((v) => v.verdict === 'pass'),
+        mode: 'golden-diff',
         goldenDir,
-        ...(candidateDir ? { candidateDir } : {}),
+        candidateDir,
         goldenCases: cases.length,
+        failures,
         verdicts,
     };
 }
@@ -739,8 +708,6 @@ function parseArgs(argv) {
     const opts = {
         gate: false,
         json: false,
-        requireGoldens: false,
-        allowEmptyGoldens: null,
         goldenDir: DEFAULT_GOLDEN_DIR,
         candidateDir: null,
         base: null,
@@ -754,8 +721,6 @@ function parseArgs(argv) {
         const arg = argv[i];
         if (arg === '--gate') { opts.gate = true; continue; }
         if (arg === '--json') { opts.json = true; continue; }
-        if (arg === '--require-goldens') { opts.requireGoldens = true; continue; }
-        if (arg === '--allow-empty-goldens') { opts.allowEmptyGoldens = true; continue; }
         if (arg === '--help' || arg === '-h') { opts.help = true; continue; }
         const [flag, inline] = arg.split('=', 2);
         const value = inline ?? argv[++i];
@@ -777,7 +742,7 @@ function parseArgs(argv) {
 function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
-        console.log('Usage: node scripts/visual/compare.mjs --gate [--golden-dir <dir>] [--candidate-dir <dir>] [--require-goldens|--allow-empty-goldens] [--json]');
+        console.log('Usage: node scripts/visual/compare.mjs --gate [--golden-dir <dir>] [--candidate-dir <dir>] [--json]');
         console.log('       node scripts/visual/compare.mjs --base <png> --head <png> [--meta <json>] [--attribution <bin>] [--out <verdict.json>]');
         return;
     }
@@ -823,24 +788,16 @@ function main() {
         return;
     }
 
-    const report = runVisualGate({
-        goldenDir: opts.goldenDir,
-        candidateDir: opts.candidateDir,
-        requireGoldens: opts.requireGoldens,
-        allowEmptyGoldens: opts.allowEmptyGoldens !== null ? opts.allowEmptyGoldens : !opts.requireGoldens,
-    });
+    const report = runVisualGate({ goldenDir: opts.goldenDir, candidateDir: opts.candidateDir });
     if (opts.json) {
         console.log(JSON.stringify(report, null, 2));
-    } else if (report.mode === 'schema-self-test') {
-        console.log(`[visual:gate] PASS — 0 golden cases under ${path.relative(ROOT, report.goldenDir)}; pure-Node schema & metric self-test passed.`);
-    } else if (report.mode === 'missing-goldens' || report.mode === 'missing-candidate-dir') {
-        console.error(`[visual:gate] FAIL — ${(report.failures || []).join('; ')}`);
     } else {
+        const hint = report.mode === 'golden-integrity' ? ' (pass --candidate-dir <dir> for checkout pixel diff)' : '';
+        console.log(`[visual:gate] mode: ${report.mode}${hint}`);
         const failed = report.verdicts.filter((v) => v.verdict !== 'pass');
-        console.log(`[visual:gate] ${report.pass ? 'PASS' : 'FAIL'} — ${report.goldenCases} golden case(s) checked (${failed.length} failed).`);
-        for (const f of failed) {
-            console.error(`  - ${f.caseId}: ${f.failures.join('; ')}`);
-        }
+        console.log(`[visual:gate] ${report.pass ? 'PASS' : 'FAIL'} — ${report.verdicts.length} of ${report.goldenCases} golden case(s) checked.`);
+        for (const failure of report.failures) console.error(`  - ${failure}`);
+        for (const f of failed) console.error(`  - ${f.caseId}: ${f.failures.join('; ')}`);
     }
     if (!report.pass) process.exitCode = 1;
 }

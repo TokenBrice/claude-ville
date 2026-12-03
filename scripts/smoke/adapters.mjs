@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import '../tests/support/adapter-fixture-env.cjs';
 
 const SCRIPT_NAME = 'adapters.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));

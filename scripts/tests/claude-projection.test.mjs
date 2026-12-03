@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 import { MODEL_REVISION } from '../../claudeville/src/config/models.generated.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');

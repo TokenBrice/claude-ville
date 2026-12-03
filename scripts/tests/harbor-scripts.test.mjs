@@ -17,5 +17,8 @@ for (const script of ['scripts/harbor/git-event-scenario.mjs', 'scripts/smoke/ha
             timeout: 60_000,
         });
         assert.equal(result.status, 0, `${script} failed:\n${result.stdout}\n${result.stderr}`);
+        if (script.endsWith('harbor-traffic-bounds.mjs')) {
+            assert.match(result.stdout, /harbor traffic bounds smoke passed/);
+        }
     });
 }

@@ -1733,7 +1733,7 @@ The village becomes more extraordinary by becoming more truthful: bodies whose h
 - Visual accents land on the cue score's real note times — the recovery bracket closes on the first bell, its diamond on the octave, one council notch per gathered member on successive bells — and a muted village gets the same score on the monotonic clock, so nothing waits for sound. BGM thins at the next four-bar boundary when the village rests and states `Working N · Waiting M` beside the music control.
 - On request (SCORE), the selected run's last 20 minutes become a badged spatial score over the village: tool glyphs at their semantic buildings, scrubbable cursor, approvals as long brackets, children beside their real parent, unknown time as gaps — one shared pure waterfall with the panel, never a claim that the agent walked there.
 
-**Not shipped:** the authored `wait` held-palm row — four generations across two pilot rigs kept re-drawing the staff into the hand, so waiting agents keep the procedural held pose; six characters are strip-less; 3.3 window light reaching the street was built and cut because its scene-pass apply produced no measurable output ([OF-009](agents/plans/open-followups.md), [OF-010](agents/plans/open-followups.md)).
+**Not shipped:** the authored `wait` held-palm row — four generations across two pilot rigs kept re-drawing the staff into the hand, so waiting agents keep the procedural held pose; six characters are strip-less; 3.3 window light reaching the street was built and cut because its scene-pass apply produced no measurable output (follow-ups OF-009 and OF-010).
 
 ---
 
@@ -2832,7 +2832,7 @@ The village becomes **one lit place, breathing with its fleet** — and every ne
 
 - Dashboard **reskinned to the village house style** with district washes and status rails, a **selection echo** that lights the same agent across panel/card/sidebar, an Activity-Panel **hero portrait** and **director scene-log ribbon**, a **topbar activity rail**, and **felt connection-loss** chrome.
 
-*Built via a council-designed plan ([`agents/claudeville-visual-upgrade-top-50.md`](agents/claudeville-visual-upgrade-top-50.md)) and an orchestrated, file-disjoint parallel build (23 waves). Runtime-verified — zero console errors across World and the 24-agent stress sim, `validate:quick` green; every motion feature ships a reduced-motion fallback. Per-item visual polish QA is ongoing.*
+*Built via the council-designed ClaudeVille Visual Upgrade Top 50 plan and an orchestrated, file-disjoint parallel build (23 waves). Runtime-verified — zero console errors across World and the 24-agent stress sim, `validate:quick` green; every motion feature ships a reduced-motion fallback. Per-item visual polish QA is ongoing.*
 
 ---
 

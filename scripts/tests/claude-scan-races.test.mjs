@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 // Regression tests for the SV-1 settle() commit rule: an async transcript
 // scan that raced a producer — a truncation that ends the stream early, or a

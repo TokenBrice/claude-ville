@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stableSessionObservation } from '../tests/support/session-contract.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import { waitForExit } from './support/isolated-server.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
@@ -584,7 +585,7 @@ function startIsolatedServer(fixtures) {
       CLAUDEVILLE_CODEX_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'codex-cc-mcp'),
       CLAUDEVILLE_DEEPSEEK_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'deepseek-cc-mcp'),
       CLAUDEVILLE_GLM_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'glm-cc-mcp'),
-      ACP_GLM_SESSION_DIR: path.join(fixtures.home, '.local', 'state', 'glm-acp-agent', 'sessions'),
+      CLAUDEVILLE_GLM_ACP_SESSION_DIR: path.join(fixtures.home, '.local', 'state', 'glm-acp-agent', 'sessions'),
       CLAUDEVILLE_ANTIGRAVITY_DIR: path.join(fixtures.home, '.gemini', 'antigravity-cli'),
       CLAUDEVILLE_T3_DIR: path.join(fixtures.home, '.t3'),
     };
@@ -609,6 +610,7 @@ function startIsolatedServer(fixtures) {
       env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.stdin.on('error', () => {});
 
     let stdout = '';
     let stderr = '';
@@ -668,16 +670,11 @@ function startIsolatedServer(fixtures) {
 }
 
 async function stopIsolatedServer(processHandle) {
-  if (!processHandle?.child || processHandle.child.exitCode !== null) return;
-  const child = processHandle.child;
-  const exited = new Promise(resolve => child.once('exit', resolve));
+  const child = processHandle?.child;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   child.stdin.write('shutdown\n');
   child.stdin.end();
-  const result = await Promise.race([
-    exited.then(() => 'exited'),
-    sleep(8_000).then(() => 'timeout'),
-  ]);
-  if (result === 'timeout') {
+  if (!(await waitForExit(child, 8_000))) {
     throw new Error('Isolated server did not complete its graceful shutdown');
   }
 }
@@ -818,6 +815,7 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     assert.equal(Array.isArray(initial.sessions), true);
     assert.equal(Array.isArray(initial.teams), true);
     assert.ok(initial.usage && typeof initial.usage === 'object');
+    assert.equal(initial.usage.antigravity, null, 'Replay fixture does not supply Antigravity quota');
     assertProviderPayload(initial.sessions, fixtures);
 
     const initialApi = await requestJson(serverProcess.port, '/api/sessions?force=1');

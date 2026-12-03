@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import * as HarborLayout from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
@@ -578,17 +577,6 @@ test('4.2: one tier lookup, one Bayer table, one foam pair, one pier deck lift',
     assert.equal(/\bfunction reversedTiles\b|_reversedTiles/.test(traffic), false);
     assert.equal(/from '\.\.\/\.\.\/config\/artPalette\.js'/.test(traffic), false, 'no unused ART_RAMPS import');
     assert.equal(/const HARBOR_SHIP_CLASSES\b|HARBOR_SHIP_STACK_CLASSES/.test(traffic), false, 'no second tier table');
-});
-
-test('4.2/4.3: the harbor traffic bounds smoke still passes', () => {
-    const run = spawnSync(process.execPath, ['scripts/smoke/harbor-traffic-bounds.mjs'], {
-        cwd: ROOT,
-        env: { ...process.env, NODE_NO_WARNINGS: '1' },
-        encoding: 'utf8',
-        timeout: 120_000,
-    });
-    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-    assert.match(run.stdout, /harbor traffic bounds smoke passed/);
 });
 
 // ─── Phase 4 fix — wake-up settlement ───────────────────────────────────────

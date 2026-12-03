@@ -12,7 +12,7 @@ rules and `CHANGELOG.md` are authoritative. The script owns grammar and version 
 run `node scripts/release/prepare.mjs --help` for its current contract.
 
 Mutation boundary: edit only the new `CHANGELOG.md` section by hand. The prepare
-script may update `package.json`, `claudeville/index.html`, a temp notes file, and,
+script may update `package.json`, `package-lock.json`, `claudeville/index.html`, a temp notes file, and,
 with `--tag`, a local Git tag.
 
 ## Inputs
@@ -29,8 +29,9 @@ with `--tag`, a local Git tag.
 1. Inspect the shared tree: `git status --short`.
 2. Choose the tier and prepend the matching `CHANGELOG.md` entry.
 3. Validate and preview: `npm run release:check -- <version>`.
-4. Apply both version edits and write release notes: `npm run release:prepare -- <version> --write`.
-5. Run the release gate: `npm run gate:release` (it runs `release:verify` and then everything CI's `validate:full` runs).
+4. Apply the version edits and write release notes: `npm run release:prepare -- <version> --write`.
+5. Run `npm run gate:release` for `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates.
+   - CI runs `visual:gate` in browser-free golden-integrity mode. For a checkout pixel comparison on a real WebGPU host, run `npm run visual:capture -- --out=<dir>` followed by `npm run visual:gate -- --candidate-dir <dir>`.
    - When the release touches rendering, also run the manual render pins on a WebGPU-capable host: `npm run smoke:webgpu-parity -- --case=git-harbor:12:clear:1` and `npm run smoke:v3-truth -- --renderers=webgl --timelines=partly-noon`. An exit 2 from `smoke:webgpu-parity` means n/a (no WebGPU adapter), not a pass. These stay manual; CI and `gate:release` are browser-free.
 6. Review status and commit only the intended release files.
 7. If publication was requested, push the release commit to `main`.
@@ -40,14 +41,13 @@ with `--tag`, a local Git tag.
 
 ## Verification
 
-- `npm run release:verify` confirms the top changelog, package version, and UI version agree.
-- `npm run gate:release` runs `npm run release:verify` and then everything `npm run validate:full` runs, so a release passes the same checks CI does.
+- `npm run release:verify` confirms the package version, both root lockfile version fields, and the UI version agree with the top changelog entry.
 - The printed notes must equal that changelog section verbatim.
 - The UI version is always `v<major>.<minor>`.
 
 ## Never
 
-- Never hand-edit `package.json` or the `.topbar__version` for a release.
+- Use the release script for version edits in `package.json`, `package-lock.json`, and the `.topbar__version`.
 - Never start or stop the maintained server or touch port 4000.
 - Never push, invoke `gh`, or create a release unless the operator asked to publish (see Inputs); once they have, do not stop to ask again.
 - Never rewrite an existing tag; the script creates only a local annotated tag at HEAD.

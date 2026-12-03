@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 // SV-3 and SV-4: an unchanged Claude rescan must not re-read what cannot have
 // changed (a sub-agent's first prompt) or what it never uses (task groups of

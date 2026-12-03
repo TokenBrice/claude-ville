@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 // SV-5: a rescan that observes a session exactly as before keeps its
 // freshness, so a delta never reports an unchanged villager as changed. A

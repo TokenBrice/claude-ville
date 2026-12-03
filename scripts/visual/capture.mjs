@@ -913,18 +913,20 @@ export async function captureVisualRun(options) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const outDir = path.resolve(ROOT, options.out || path.join('output', 'visual-capture', stamp));
     mkdirSync(outDir, { recursive: true });
-    const server = await resolveServer(options.url);
-    const browser = await launchChromium({
-        headless: !options.headed,
-        args: benchLaunchArgs({
-            headed: options.headed,
-            renderer: options.backend,
-            postfx: options.disablePostFx ? 'off' : 'default',
-        }),
-    });
+    let server;
+    let browser;
     const results = [];
 
     try {
+        server = await resolveServer(options.url);
+        browser = await launchChromium({
+            headless: !options.headed,
+            args: benchLaunchArgs({
+                headed: options.headed,
+                renderer: options.backend,
+                postfx: options.disablePostFx ? 'off' : 'default',
+            }),
+        });
         for (const size of options.sizes) {
             for (const item of options.scenarios) {
                 const caseId = `${item.id}-${size.label.replace('@', 'dpr')}-${options.backend}${options.disablePostFx ? '-no-postfx' : ''}`;
@@ -935,26 +937,27 @@ export async function captureVisualRun(options) {
                 // work: an unknown weather key or a snow case off-winter throws.
                 const weather = resolveCaptureWeather(item.weather);
                 const effectiveDate = resolveCaptureDate({ optionDate: options.date, itemDate: item.date, weather });
-                const context = await browser.newContext({
-                    viewport: { width: size.width, height: size.height },
-                    deviceScaleFactor: size.dpr,
-                    reducedMotion: options.reducedMotion ? 'reduce' : 'no-preference',
-                    // W2-Fix-B — the village's zone, never the host's.
-                    timezoneId: CAPTURE_TIMEZONE,
-                });
-                await context.addInitScript(() => {
-                    try { localStorage.setItem('cv-auto-camera', '0'); } catch {}
-                });
-                const page = await context.newPage();
-                const expectedSeason = inferSeasonFromDate(effectiveDate) || item.season || null;
-                await page.clock.setFixedTime(captureInstant(effectiveDate));
-                const pageErrors = [];
-                page.on('pageerror', (err) => pageErrors.push(String(err?.message || err).slice(0, 300)));
-                page.on('console', (msg) => {
-                    if (msg.type() === 'error') pageErrors.push(msg.text().slice(0, 300));
-                });
-
+                let context;
                 try {
+                    context = await browser.newContext({
+                        viewport: { width: size.width, height: size.height },
+                        deviceScaleFactor: size.dpr,
+                        reducedMotion: options.reducedMotion ? 'reduce' : 'no-preference',
+                        // W2-Fix-B — the village's zone, never the host's.
+                        timezoneId: CAPTURE_TIMEZONE,
+                    });
+                    await context.addInitScript(() => {
+                        try { localStorage.setItem('cv-auto-camera', '0'); } catch {}
+                    });
+                    const page = await context.newPage();
+                    const expectedSeason = inferSeasonFromDate(effectiveDate) || item.season || null;
+                    await page.clock.setFixedTime(captureInstant(effectiveDate));
+                    const pageErrors = [];
+                    page.on('pageerror', (err) => pageErrors.push(String(err?.message || err).slice(0, 300)));
+                    page.on('console', (msg) => {
+                        if (msg.type() === 'error') pageErrors.push(msg.text().slice(0, 300));
+                    });
+
                     const url = new URL(`${server.baseUrl}/`);
                     url.searchParams.set('sim', '1');
                     if (options.disablePostFx) url.searchParams.set('postfx', '0');
@@ -1118,13 +1121,16 @@ export async function captureVisualRun(options) {
                     results.push({ caseId, status: 'ok', caseDir, meta });
                     console.log(`[visual:capture] OK ${caseId} (${captured.width}x${captured.height}, stable=${captured.selfStableBytes}, distinct=${guard.distinctInteriorColors})`);
                 } finally {
-                    await context.close();
+                    await context?.close();
                 }
             }
         }
     } finally {
-        await browser.close();
-        await server.stop();
+        try {
+            await browser?.close();
+        } finally {
+            await server?.stop();
+        }
     }
 
     const manifestPath = path.join(outDir, 'manifest.json');

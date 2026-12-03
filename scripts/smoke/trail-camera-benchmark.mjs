@@ -195,28 +195,28 @@ async function measureMode(page, mode, durationMs) {
 
 async function main() {
     const options = parseArgs(process.argv.slice(2));
-    const server = await resolveServer(options.url);
-    const browser = await launchChromium({ headless: !options.headed }).catch(async (error) => {
-        await server.stop();
-        throw error;
-    });
-    const context = await browser.newContext({
-        viewport: { width: 1920, height: 1080 },
-        deviceScaleFactor: 1,
-        reducedMotion: 'no-preference',
-    });
-    await context.addInitScript(() => {
-        try { localStorage.setItem('cv-auto-camera', '0'); } catch {}
-    });
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    const url = new URL(server.baseUrl);
-    url.searchParams.set('sim', '1');
-    url.searchParams.set('scenario', 'dense-100-agents');
-
+    let server;
+    let browser;
+    let page;
     try {
+        server = await resolveServer(options.url);
+        browser = await launchChromium({ headless: !options.headed });
+        const context = await browser.newContext({
+            viewport: { width: 1920, height: 1080 },
+            deviceScaleFactor: 1,
+            reducedMotion: 'no-preference',
+        });
+        await context.addInitScript(() => {
+            try { localStorage.setItem('cv-auto-camera', '0'); } catch {}
+        });
+        page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+        const url = new URL(server.baseUrl);
+        url.searchParams.set('sim', '1');
+        url.searchParams.set('scenario', 'dense-100-agents');
+
         await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 60_000 });
         await page.waitForFunction(() => {
             const app = window.__claudeVilleApp;
@@ -273,10 +273,12 @@ async function main() {
         process.stdout.write(json);
         if (!report.acceptance.passes) process.exitCode = 1;
     } finally {
-        await page.evaluate(() => window.__cvStopTrailBenchmarkMotion?.()).catch(() => {});
-        await context.close();
-        await browser.close();
-        await server.stop();
+        await page?.evaluate(() => window.__cvStopTrailBenchmarkMotion?.()).catch(() => {});
+        try {
+            await browser?.close();
+        } finally {
+            await server?.stop();
+        }
     }
 }
 

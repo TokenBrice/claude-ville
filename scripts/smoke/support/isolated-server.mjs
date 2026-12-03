@@ -16,8 +16,8 @@ function recentOutput(value, chunk) {
   return `${value}${chunk}`.slice(-OUTPUT_LIMIT);
 }
 
-function waitForExit(child, timeoutMs) {
-  if (!child || child.exitCode !== null) return Promise.resolve(true);
+export function waitForExit(child, timeoutMs) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
   return new Promise((resolve) => {
     let settled = false;
     const finish = (exited) => {
@@ -30,7 +30,7 @@ function waitForExit(child, timeoutMs) {
     const onExit = () => finish(true);
     const timer = setTimeout(() => finish(false), timeoutMs);
     child.once('exit', onExit);
-    if (child.exitCode !== null) finish(true);
+    if (child.exitCode !== null || child.signalCode !== null) finish(true);
   });
 }
 
@@ -38,7 +38,7 @@ function signalChildTree(child, signal) {
   if (!child) return;
   try {
     if (process.platform !== 'win32') process.kill(-child.pid, signal);
-    else if (child.exitCode === null) child.kill(signal);
+    else if (child.exitCode === null && child.signalCode === null) child.kill(signal);
   } catch {
     // The child may have exited between the state check and the signal.
   }
@@ -46,7 +46,7 @@ function signalChildTree(child, signal) {
 
 async function stopChildTree(child) {
   if (!child) return;
-  if (child.exitCode === null) {
+  if (child.exitCode === null && child.signalCode === null) {
     try {
       child.stdin.write('shutdown\n');
       child.stdin.end();
@@ -59,7 +59,7 @@ async function stopChildTree(child) {
   if (exitedGracefully) return;
   if (await waitForExit(child, 1_000)) return;
   signalChildTree(child, 'SIGKILL');
-  if (!(await waitForExit(child, 1_000)) && child.exitCode === null) {
+  if (!(await waitForExit(child, 1_000))) {
     throw new Error('Isolated server child tree did not exit after forced cleanup');
   }
 }
@@ -69,8 +69,6 @@ export async function startIsolatedServer({ home, env } = {}) {
   const isolatedHome = home || makeTempDir('claudeville-server-');
   const binDir = path.join(isolatedHome, 'bin');
   const repositoryRoot = path.join(isolatedHome, 'repositories');
-  fs.mkdirSync(binDir, { recursive: true });
-  fs.mkdirSync(repositoryRoot, { recursive: true });
 
   const childEnv = {
     ...process.env,
@@ -88,7 +86,7 @@ export async function startIsolatedServer({ home, env } = {}) {
     CLAUDEVILLE_CODEX_STATE_DIR: path.join(isolatedHome, '.local', 'state', 'codex-cc-mcp'),
     CLAUDEVILLE_DEEPSEEK_STATE_DIR: path.join(isolatedHome, '.local', 'state', 'deepseek-cc-mcp'),
     CLAUDEVILLE_GLM_STATE_DIR: path.join(isolatedHome, '.local', 'state', 'glm-cc-mcp'),
-    ACP_GLM_SESSION_DIR: path.join(isolatedHome, '.local', 'state', 'glm-acp-agent', 'sessions'),
+    CLAUDEVILLE_GLM_ACP_SESSION_DIR: path.join(isolatedHome, '.local', 'state', 'glm-acp-agent', 'sessions'),
     CLAUDEVILLE_ANTIGRAVITY_DIR: path.join(isolatedHome, '.gemini', 'antigravity-cli'),
     CLAUDEVILLE_T3_DIR: path.join(isolatedHome, '.t3'),
   };
@@ -106,14 +104,7 @@ export async function startIsolatedServer({ home, env } = {}) {
   }
   if (env) Object.assign(childEnv, env);
 
-  const child = spawn(process.execPath, [SERVER_BOOTSTRAP, SERVER_MODULE], {
-    cwd: REPO_ROOT,
-    detached: process.platform !== 'win32',
-    env: childEnv,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  child.stdin.on('error', () => {});
-
+  let child;
   let stdout = '';
   let stderr = '';
   let stdoutRemainder = '';
@@ -139,6 +130,16 @@ export async function startIsolatedServer({ home, env } = {}) {
   };
 
   try {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(repositoryRoot, { recursive: true });
+    child = spawn(process.execPath, [SERVER_BOOTSTRAP, SERVER_MODULE], {
+      cwd: REPO_ROOT,
+      detached: process.platform !== 'win32',
+      env: childEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child.stdin.on('error', () => {});
+
     const port = await new Promise((resolve, reject) => {
       let settled = false;
       const finish = (error, value) => {

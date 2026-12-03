@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import '../tests/support/adapter-fixture-env.cjs';
 
 const tmpHome = makeTempDir('claudeville-transcript-');
 const project = path.join(tmpHome, 'workspace', 'project-alpha');

@@ -250,12 +250,14 @@ async function prepare(page, backend, pose) {
   return posed;
 }
 
-const server = await resolveServer(args.url);
-const browser = await launchBenchBrowser();
+let server;
+let browser;
 const failures = [];
 let absent = false;
 const rows = [];
 try {
+  server = await resolveServer(args.url);
+  browser = await launchBenchBrowser();
   const cases = BACKENDS.flatMap(backend => SCENARIOS.map(scenario => ({ backend, scenario, dpr })));
   // One DPR 2 case: the T1 probes read the overlay in backing px (Canvas
   // keeps its beacons on the overlay, so a mis-scaled probe misses them).
@@ -347,8 +349,11 @@ try {
     }
   }
 } finally {
-  await browser.close();
-  await server.stop();
+  try {
+    await browser?.close();
+  } finally {
+    await server?.stop();
+  }
 }
 if (failures.length) {
   console.log(JSON.stringify(failures, null, 1));

@@ -15,14 +15,14 @@ The top CHANGELOG entry must use exactly one of:
   ## v0.X.Y — *Release Name* · Mon DD, YYYY
   ## v0.X.Y.Z · Mon DD, YYYY — Hotfix
 
-Dry-run is the default. It validates the top entry, previews both version edits,
+Dry-run is the default. It validates the top entry, previews the version edits,
 prints the release notes and exact gh command, and changes no files.
 
-  --write   Write package.json, claudeville/index.html, and the notes temp file.
+  --write   Write package.json, package-lock.json, claudeville/index.html, and the notes temp file.
   --tag     With a clean worktree, create an annotated local tag at HEAD.
             It never pushes and never invokes gh. Cannot be combined with --write.
-  --verify  With no version argument, verify package.json and the UI version agree
-            with the top CHANGELOG entry. Suitable for a no-argument release gate.
+  --verify  With no version argument, verify the package, lockfile, and UI versions
+            against the top CHANGELOG entry. Suitable for a no-argument release gate.
 
 The UI displays v<major>.<minor>; package.json stores the full release version.`;
 
@@ -95,6 +95,7 @@ export function inspectRelease(root, requestedVersion, notesDirectory = tmpdir()
     const version = parseVersion(requestedVersion);
     const changelogPath = join(root, 'CHANGELOG.md');
     const packagePath = join(root, 'package.json');
+    const lockPath = join(root, 'package-lock.json');
     const indexPath = join(root, 'claudeville/index.html');
     const changelog = readFileSync(changelogPath, 'utf8');
     const release = topRelease(changelog);
@@ -105,6 +106,13 @@ export function inspectRelease(root, requestedVersion, notesDirectory = tmpdir()
     const notes = extractReleaseSection(changelog, version.value);
     if (notes === null) fail(`Could not extract CHANGELOG section for ${version.value}.`);
     const packageText = readFileSync(packagePath, 'utf8');
+    const lockText = readFileSync(lockPath, 'utf8');
+    const lock = JSON.parse(lockText);
+    const lockVersions = { version: lock?.version, 'packages[""].version': lock?.packages?.['']?.version };
+    for (const [field, value] of Object.entries(lockVersions)) {
+        if (typeof value !== 'string' || !value) fail(`Could not find package-lock.json ${field}.`);
+    }
+    lock.version = lock.packages[''].version = version.value;
     const indexText = readFileSync(indexPath, 'utf8');
 
     return {
@@ -113,6 +121,10 @@ export function inspectRelease(root, requestedVersion, notesDirectory = tmpdir()
         notes,
         notesPath: join(notesDirectory, `claudeville-release-v${version.value}.md`),
         packagePath,
+        lockPath,
+        lockVersions,
+        lockText: Object.values(lockVersions).every((value) => value === version.value)
+            ? lockText : `${JSON.stringify(lock, null, 2)}\n`,
         indexPath,
         packageChange: replacePackageVersion(packageText, version.value),
         indexChange: replaceUiVersion(indexText, version.ui),
@@ -125,6 +137,11 @@ export function verifyRelease(root) {
     const inspected = inspectRelease(root, release.version);
     if (inspected.packageChange.before !== inspected.packageChange.after) {
         fail(`package.json does not match top CHANGELOG version ${release.version}.`);
+    }
+    for (const [field, value] of Object.entries(inspected.lockVersions)) {
+        if (value !== release.version) {
+            fail(`package-lock.json ${field} does not match top CHANGELOG version ${release.version}.`);
+        }
     }
     if (inspected.indexChange.before !== inspected.indexChange.after) {
         fail(`claudeville/index.html does not match UI version ${inspected.version.ui}.`);
@@ -139,6 +156,7 @@ export function prepareRelease(root, requestedVersion, {
     const inspected = inspectRelease(root, requestedVersion, notesDirectory);
     if (write) {
         writeFileSync(inspected.packagePath, inspected.packageChange.text);
+        writeFileSync(inspected.lockPath, inspected.lockText);
         writeFileSync(inspected.indexPath, inspected.indexChange.text);
         writeFileSync(inspected.notesPath, inspected.notes);
     }
@@ -195,13 +213,16 @@ export function main(args = process.argv.slice(2), root = process.cwd(), output 
     }
     if (options.verify) {
         const inspected = verifyRelease(root);
-        output(`Validation passed: CHANGELOG.md, package.json, and UI agree on v${inspected.version.value} (${inspected.version.ui}).`);
+        output(`Validation passed: CHANGELOG.md, package.json, package-lock.json, and UI agree on v${inspected.version.value} (${inspected.version.ui}).`);
         return;
     }
 
     const inspected = prepareRelease(root, options.version, { write: options.write });
     output(`Validation passed: top CHANGELOG entry is v${inspected.version.value} (${inspected.release.type}).`);
     printDiff('package.json', inspected.packageChange, output);
+    for (const [field, value] of Object.entries(inspected.lockVersions)) {
+        output(`package-lock.json ${field}: ${value} → ${inspected.version.value}`);
+    }
     printDiff('claudeville/index.html', inspected.indexChange, output);
     output('');
     output('Release notes:');

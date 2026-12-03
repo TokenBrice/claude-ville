@@ -256,9 +256,10 @@ test('2.3: draw() defers plates only on the Canvas depth pass; the frame replays
     // WorldFrameRenderer replays them on the Canvas branch, after the grade.
     const frame = readFileSync(join(WORLD, 'WorldFrameRenderer.js'), 'utf8');
     const replay = frame.indexOf('renderer.harborTraffic?.drawPostGradePlates?.(overlayCtx, zoom);');
-    assert.ok(replay > 0, 'the frame replays the held plates');
-    assert.ok(replay > frame.indexOf('renderer._drawAtmosphere('), 'after the atmosphere grade');
-    assert.ok(replay > frame.indexOf('drawWildlifeFireflies') || replay > frame.indexOf('drawFireflies?.(overlayCtx'), 'on the Canvas overlay branch');
+    const atmosphere = frame.indexOf('renderer._drawAtmosphere(');
+    const fireflies = frame.indexOf('renderer.wildlifeRenderer?.drawFireflies?.(overlayCtx');
+    assert.ok(atmosphere >= 0 && replay > atmosphere, 'plates replay after the atmosphere grade');
+    assert.ok(fireflies >= 0 && replay > fireflies, 'plates replay after fireflies on the Canvas overlay');
     harbor.dispose();
 });
 

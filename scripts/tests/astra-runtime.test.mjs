@@ -6,6 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 import { TokenUsage } from '../../claudeville/src/domain/value-objects/TokenUsage.js';
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';

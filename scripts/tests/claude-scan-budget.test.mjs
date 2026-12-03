@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
 
 // SV-1 / SV-13: a Claude rescan costs what changed. An unchanged rescan of
 // twenty 1 MB transcript tails reads nothing and finishes well under 100 ms;

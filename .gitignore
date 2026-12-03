@@ -8,8 +8,6 @@ docs/superpowers/
 output/
 smoke-*.png
 /*.png
-widget/ClaudeVilleWidget
-widget/ClaudeVilleWidget.app/
 scripts/sprites/baselines/*-diff.png
 scripts/sprites/baselines/*-fresh.png
 !scripts/sprites/baselines/.gitkeep
@@ -18,6 +16,7 @@ scripts/sprites/baselines/*-fresh.png
 .worktrees/
 # Claude Code agent worktrees (RG-9): untracked, they block `release:prepare --tag`.
 .claude/worktrees/
+.claude/settings.local.json
 .superpowers/
 .env
 .env.*
