@@ -112,6 +112,7 @@ import {
     OPEN_SEA_DEEPEST,
     OPEN_SEA_LIGHT_REACH,
     OPEN_SEA_STOP_SEAM,
+    OUTER_SHELF_TILES,
     SEA_SEAM_BAND,
     SEA_SEAM_OCTAVES,
     SEA_SEAM_PERIOD,
@@ -1896,6 +1897,24 @@ bool coastFieldAt(vec2 world, out float sd, out uint flags) {
     return true;
 }
 
+// Phase 2 (2.1) — whether a reflect record's texel lies over the open sea
+// (WGSL twin: wgsl/scene.js reflectOverOpenSea; Canvas: HarborHulls
+// hullReflectionGate): at or below the horizon, with the coast field bound,
+// either off the coast lattice or on a lattice cell without the painted-water
+// flag whose centre lies past the outer shelf's tile diamond (u or v outside
+// [-0.5 - OUTER_SHELF_TILES, MAP_SIZE - 0.5 + OUTER_SHELF_TILES]). The cell
+// centre (an odd world px) keeps the diamond test exact in f32 and aligned
+// with the bake's own per-cell water flag, so no seam row opens at the edge.
+bool reflectOverOpenSea(vec2 world, bool inField, uint flags) {
+    if (u_coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) return false;
+    if (!inField) return true;
+    if ((flags & ${COAST_FIELD_FLAGS.water}u) != 0u) return false;
+    vec2 c = floor((world - u_coastRect.xy) * 0.5) * 2.0 + u_coastRect.xy + 1.0;
+    float u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
+    float v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
+    return min(u, v) < ${(-0.5 - OUTER_SHELF_TILES).toFixed(1)} || max(u, v) > ${(MAP_SIZE - 0.5 + OUTER_SHELF_TILES).toFixed(1)};
+}
+
 float cycleOffsetAt(vec2 world) {
     if (u_coastRect.z <= 0.0) return 255.0;
     ivec2 cell = ivec2(floor((world - u_coastRect.xy) * 0.5));
@@ -2608,10 +2627,12 @@ void main() {
         if (terraceHit.y == 1.0) fatOn = false;
     }
     // 3.8 / 3.11 — reflect records (hull and body water twins): only over
-    // painted water (3.6's coast field, flag 4), every fifth row dropped, a
+    // painted water (3.6's coast field, flag 4) or, Phase 2 (2.1), the open
+    // sea past the outer shelf (reflectOverOpenSea), every fifth row dropped, a
     // whole-texel row ripple on the shared palette tick (a fixed per-row
     // offset under reduced motion), three Bayer alpha courses by depth below
-    // the axis and 38 % toward the local water stop. No render target.
+    // the axis and 38 % toward the local water stop (the open sea's stop,
+    // openSeaStop, past the shelf). No render target.
     bool reflectRecord = (v_flags & ${GPU_RECORD_FLAGS.reflect}u) != 0u;
     float reflectRow = 0.0;
     float reflectSd = 0.0;
@@ -2619,6 +2640,7 @@ void main() {
     // at a flight frame's seam pixel a dropped world row keeps alpha by the
     // share of the pixel it covers instead of a hard 2- or 3-px row.
     float rowKeep = 1.0;
+    bool reflectOpen = false;
     if (reflectRecord) {
         reflectRow = floor(v_world.y - v_reflect.x);
         FatTaps reflectTaps = FatTaps(vec2(0.0, reflectRow), vec2(0.0));
@@ -2626,7 +2648,11 @@ void main() {
         rowKeep = mix(step(mod(reflectTaps.base.y, 5.0), 3.5), step(mod(reflectTaps.base.y + 1.0, 5.0), 3.5), reflectTaps.w.y);
         if (rowKeep <= 0.0) discard;
         uint reflectFlags = 0u;
-        if (!coastFieldAt(v_world, reflectSd, reflectFlags) || (reflectFlags & 4u) == 0u) discard;
+        bool reflectInField = coastFieldAt(v_world, reflectSd, reflectFlags);
+        // Phase 2 (2.1) — past the outer shelf the hull reflects on the open
+        // sea too (reflectOverOpenSea), tinted toward the open sea's stop.
+        reflectOpen = reflectOverOpenSea(v_world, reflectInField, reflectFlags);
+        if (!reflectOpen && (!reflectInField || (reflectFlags & 4u) == 0u)) discard;
         float tick = u_motionScale <= 0.0 ? 0.0 : floor(u_time * 0.004 * u_motionScale);
         float ripple = clamp(floor(1.5 * sin(reflectRow * 0.9 + tick * 0.7)), -1.0, 1.0);
         uv.x = clamp(uv.x + ripple * uvStepX, v_uvClamp.x, v_uvClamp.z);
@@ -2665,7 +2691,9 @@ void main() {
     if (reflectRecord) {
         float course = clamp(floor(reflectRow / max(1.0, v_reflect.y) * 3.0 + bayer4(floor(v_world)) - 0.5), 0.0, 2.0);
         alpha *= course < 0.5 ? 0.42 : course < 1.5 ? 0.28 : 0.16;
-        albedo.rgb = mix(albedo.rgb, WATER_STOPS[waterStopForSd(reflectSd)], 0.38);
+        vec2 reflectCell = floor(v_world);
+        vec3 reflectStop = reflectOpen ? seaStopRgb(openSeaStop(openSeaDepth(reflectCell), waterBayer4(reflectCell))) : WATER_STOPS[waterStopForSd(reflectSd)];
+        albedo.rgb = mix(albedo.rgb, reflectStop, 0.38);
     }
     bool recolorRecord = (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u;
     vec4 sidecar = u_hasMaterialMap && !(reflectRecord && recolorRecord) ? textureLod(u_materialMap, uv, 0.0) : vec4(0.0);

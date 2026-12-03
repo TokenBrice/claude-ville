@@ -235,8 +235,10 @@ async function prepareTerraceRain(device, layouts, roles, pipelines) {
 }
 
 export function planarMirrorFoot(record, waterZ) {
-    // Unproject the final visible hull row, which already includes its tide.
-    if (waterZ && record.id?.startsWith('harbor:hull:')) return record.y + record.height - 1 + waterZ;
+    // Unproject the final visible hull row, which already includes its tide
+    // and its heave. Phase 2 (2.2): at every tide level, L = 0 included, so a
+    // heaving hull's mirror meets its lip with no 1-2 px gap at the waterline.
+    if (record.id?.startsWith('harbor:hull:')) return record.y + record.height - 1 + (Number(waterZ) || 0);
     return record.mirrorFootY ?? record.footY ?? record.y + record.height;
 }
 
@@ -2298,9 +2300,12 @@ export class GpuWorldRendererWebGPU {
             };
             for (const r of records) {
                 if (!r.mirrorSource || !r.id?.startsWith('harbor:hull:')) continue;
-                const bow = r.bowOffsetX || r.width * 0.3;
-                impulseAt(r.frontCornerX + bow, r.footY, 'boat', 3, 1, r.id + ':bow');
-                impulseAt(r.frontCornerX - bow, r.footY, 'wake', 2, 0.65, r.id + ':stern');
+                // Phase 2 (2.2) — bow and stern sit along the hull's 2:1 iso
+                // axis (HarborHulls hullBowOffset), not on its foot row.
+                const bowX = r.bowOffsetX || r.width * 0.3;
+                const bowY = r.bowOffsetY || 0;
+                impulseAt(r.frontCornerX + bowX, r.footY + bowY, 'boat', 3, 1, r.id + ':bow');
+                impulseAt(r.frontCornerX - bowX, r.footY - bowY, 'wake', 2, 0.65, r.id + ':stern');
             }
             if (water.spillwaySplashes?.length) {
                 water.spillElapsed = motion.reducedMotion || motion.visibilityReturned ? 0 : (water.spillElapsed || 0) + dtSec;

@@ -24,6 +24,17 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { WAKE_TAPER_FULL, wakeV } from './EffectStamps.js';
+// CoastBake imports EmitterCuts, which imports this module: every CoastBake
+// binding below is read at call time only, never while the module evaluates.
+import {
+    COAST_FIELD_FLAGS,
+    OCEAN_HORIZON_WORLD_Y,
+    OPEN_SEA_STOPS,
+    OUTER_SHELF_TILES,
+    openSeaDepthAt,
+    openSeaStopAt,
+} from './CoastBake.js';
+import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 
 export const HULL_ROLL_FRAMES = 5;
 export const HULL_ROLL_STEP_DEG = 1.5;
@@ -565,6 +576,17 @@ export function hullGeometry(pose) {
     };
 }
 
+// Phase 2 (2.2) — the bow's offset (world px) from the waterline pivot along
+// the hull's tile diagonal: x on the screen side the bow points (`bowX`), y
+// half of it (2:1 iso), down for a south view and up for a north one, so
+// sw = (-x, +y), se = (+x, +y), nw = (-x, -y), ne = (+x, -y). The stern is
+// the opposite point.
+export function hullBowOffset(strip) {
+    const x = (strip?.bowX || 1) * Math.round((strip?.frameWidth || 0) * 0.30);
+    const north = String(strip?.direction || 'sw').startsWith('n');
+    return { x, y: (north ? -1 : 1) * Math.round(Math.abs(x) / 2) };
+}
+
 export function hullRecords(pose, out = []) {
     out.length = 0;
     const { strip } = pose;
@@ -605,6 +627,7 @@ export function hullRecords(pose, out = []) {
     }
     const collar = hullShowsCollar(pose) ? collarRecord(pose, g) : null;
     if (collar) out.push(collar);
+    const bow = hullBowOffset(strip);
     // The hull is a receiver with a vertical axis (V5): its waterline centre
     // (the roll pivot) and foot row, so a lamp beside it lights the lamp
     // side of the planking, with no owner slot (never an attention target).
@@ -627,7 +650,11 @@ export function hullRecords(pose, out = []) {
         frontCornerX: Math.round(pose.x),
         frontCornerY: -1,
         receiverAxis: true,
-        bowOffsetX: (strip.bowX || 1) * Math.round(strip.frameWidth * 0.30),
+        // Phase 2 (2.2) — the bow's offset from the waterline pivot along the
+        // hull's 2:1 iso axis (hullBowOffset); WebGPU's bow and stern ripple
+        // impulses read both.
+        bowOffsetX: bow.x,
+        bowOffsetY: bow.y,
         // 5.3 — lit lamps: the sidecar is the record's emissive channel (same
         // source rect as the albedo), so they bloom and skip the grade like
         // a building's windows; its gate is the lamp strength (the record's
@@ -914,6 +941,76 @@ function tinted(key, image) {
 }
 
 const _reflections = new Map();
+const _gatedReflections = new Map();
+const GATED_REFLECTION_CACHE_LIMIT = 24;
+
+// Phase 2 (2.1) — the reflection gate every backend shares (GLSL and WGSL
+// `reflectOverOpenSea` plus the shallow-water flag test). For world texel
+// (x, y) (whole px; the shaders read its centre) and the coast bake's water
+// fields: HULL_REFLECTION_NONE above the horizon or over a lattice cell that
+// is neither painted water nor past the outer shelf (land, beach, a map
+// cell); HULL_REFLECTION_WATER over painted water (the shallow stop tint);
+// HULL_REFLECTION_OPEN_SEA off the lattice, or on a lattice cell without the
+// water flag whose centre lies past the outer shelf's tile diamond (the open
+// sea's stop tint, `hullReflectionOpenSeaRgb`). Without fields (no coast
+// bake handed in) the Canvas keeps its old behaviour below the horizon:
+// every texel reads as water.
+export const HULL_REFLECTION_NONE = 0;
+export const HULL_REFLECTION_WATER = 1;
+export const HULL_REFLECTION_OPEN_SEA = 2;
+
+export function hullReflectionGate(x, y, fields = null) {
+    if (y + 0.5 < OCEAN_HORIZON_WORLD_Y) return HULL_REFLECTION_NONE;
+    if (!fields?.coastField) return HULL_REFLECTION_WATER;
+    const col = Math.floor((x + 0.5 - fields.x) * 0.5);
+    const row = Math.floor((y + 0.5 - fields.y) * 0.5);
+    if (col < 0 || row < 0 || col >= fields.cols || row >= fields.rows) return HULL_REFLECTION_OPEN_SEA;
+    const flags = fields.coastField[(row * fields.cols + col) * 2 + 1];
+    if (flags & COAST_FIELD_FLAGS.water) return HULL_REFLECTION_WATER;
+    const cx = fields.x + col * 2 + 1;
+    const cy = fields.y + row * 2 + 1;
+    const u = cy / TILE_HEIGHT + cx / TILE_WIDTH;
+    const v = cy / TILE_HEIGHT - cx / TILE_WIDTH;
+    const lo = -0.5 - OUTER_SHELF_TILES;
+    const hi = MAP_SIZE - 0.5 + OUTER_SHELF_TILES;
+    return Math.min(u, v) < lo || Math.max(u, v) > hi ? HULL_REFLECTION_OPEN_SEA : HULL_REFLECTION_NONE;
+}
+
+// SEA_SWELL_GLSL waterBayer4 on a whole world texel (exact in IEEE-754).
+function waterBayer4At(x, y) {
+    const b2 = (ax, ay) => {
+        const fx = Math.floor(ax);
+        const fy = Math.floor(ay);
+        const t = fx * 0.5 + fy * fy * 0.75;
+        return t - Math.floor(t);
+    };
+    return b2(x * 0.5, y * 0.5) * 0.25 + b2(x, y);
+}
+
+// The open sea's stop at world texel (x, y), 0..255 RGB: the shaders'
+// seaStopRgb(openSeaStop(openSeaDepth(cell), waterBayer4(cell))).
+export function hullReflectionOpenSeaRgb(x, y) {
+    return OPEN_SEA_STOPS[openSeaStopAt(openSeaDepthAt(x, y), waterBayer4At(x, y))];
+}
+
+// The gate over a reflection's whole rect: 'water' when every texel reads
+// painted water (the cached reflection draws as is), 'none' when none may
+// draw, else 'mixed' (a per-position gated copy).
+export function hullReflectionCoverage(x0, y0, width, height, fields = null) {
+    let water = 0;
+    let none = 0;
+    for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+            const gate = hullReflectionGate(x0 + c, y0 + r, fields);
+            if (gate === HULL_REFLECTION_WATER) water++;
+            else if (gate === HULL_REFLECTION_NONE) none++;
+        }
+    }
+    const total = width * height;
+    if (water === total) return 'water';
+    if (none === total) return 'none';
+    return 'mixed';
+}
 
 // The Canvas twin of the resident `reflect` record: the frame's rows through
 // the lip, mirrored by row copy (no transform), every fifth row dropped,
@@ -930,6 +1027,9 @@ function reflectionCanvas(strip, frame) {
     ctx.drawImage(strip.image, ((strip.frameOffset || 0) + frame) * w, 0, w, h, 0, 0, w, h);
     const src = ctx.getImageData(0, 0, w, h);
     const out = ctx.createImageData(w, h);
+    // The mirrored, row-dropped, alpha-coursed texels before the stop tint:
+    // the gated copy (Phase 2) tints each texel toward its own stop.
+    const raw = new Uint8ClampedArray(w * h * 4);
     for (let r = 0; r < h; r++) {
         if (r % 5 === 4) continue;
         const sy = h - 1 - r;
@@ -941,19 +1041,66 @@ function reflectionCanvas(strip, frame) {
             const level = Math.min(2, Math.floor(course + threshold - 0.5));
             const di = (r * w + x) * 4;
             for (let c = 0; c < 3; c++) {
-                out.data[di + c] = Math.round(src.data[si + c] + (REFLECTION_STOP[c] - src.data[si + c]) * REFLECTION_TOWARD_STOP);
+                raw[di + c] = src.data[si + c];
+                out.data[di + c] = towardStop(src.data[si + c], REFLECTION_STOP[c]);
             }
-            out.data[di + 3] = Math.round(255 * REFLECTION_ALPHAS[Math.max(0, level)]);
+            raw[di + 3] = out.data[di + 3] = Math.round(255 * REFLECTION_ALPHAS[Math.max(0, level)]);
         }
     }
     ctx.putImageData(out, 0, 0);
-    touch(_reflections, key, { source: strip.image, canvas }, LIVERY_CACHE_LIMIT);
+    touch(_reflections, key, { source: strip.image, canvas, raw, width: w, height: h }, LIVERY_CACHE_LIMIT);
     return canvas;
 }
 
+function towardStop(value, stop) {
+    return Math.round(value + (stop - value) * REFLECTION_TOWARD_STOP);
+}
+
+// Phase 2 (2.1) — the Canvas twin of the shaders' gate for a reflection at
+// world (x0, y0) that is not wholly over painted water: texels the gate
+// drops stay clear, water texels take the shallow stop, open-sea texels the
+// open sea's stop at their own world texel. Cached per strip, frame,
+// position and fields revision (a moving hull rebuilds it as it moves).
+function gatedReflectionCanvas(strip, frame, x0, y0, fields) {
+    const stripKey = `${strip.liveryKey || strip.key || strip.spriteId}|${frame}`;
+    if (!reflectionCanvas(strip, frame)) return null;
+    const base = _reflections.get(stripKey);
+    if (!base?.raw) return null;
+    const key = `${stripKey}|${x0},${y0}|${fields?.revision ?? fields?.key ?? ''}`;
+    const hit = _gatedReflections.get(key);
+    if (hit && hit.source === strip.image) return touch(_gatedReflections, key, hit, GATED_REFLECTION_CACHE_LIMIT);
+    const { raw, width: w, height: h } = base;
+    const canvas = canvasOf(w, h);
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    const out = ctx.createImageData(w, h);
+    for (let r = 0; r < h; r++) {
+        for (let x = 0; x < w; x++) {
+            const i = (r * w + x) * 4;
+            if (raw[i + 3] === 0) continue;
+            const gate = hullReflectionGate(x0 + x, y0 + r, fields);
+            if (gate === HULL_REFLECTION_NONE) continue;
+            const stop = gate === HULL_REFLECTION_OPEN_SEA ? hullReflectionOpenSeaRgb(x0 + x, y0 + r) : REFLECTION_STOP;
+            for (let c = 0; c < 3; c++) out.data[i + c] = towardStop(raw[i + c], stop[c]);
+            out.data[i + 3] = raw[i + 3];
+        }
+    }
+    ctx.putImageData(out, 0, 0);
+    return touch(_gatedReflections, key, { source: strip.image, canvas, key }, GATED_REFLECTION_CACHE_LIMIT);
+}
+
+export function gatedReflectionCacheSize() {
+    return _gatedReflections.size;
+}
+
 // Draws the wake, the reflection and the hull of one pose with plain
-// whole-pixel `drawImage` (no rotate, no scale).
-export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrade = null } = {}) {
+// whole-pixel `drawImage` (no rotate, no scale). Phase 2 (2.1): the
+// reflection takes the resident gate (`hullReflectionGate`) against
+// `waterFields` (the coast bake's `renderer._coastBake.waterFields`; without
+// them only the horizon gates it), so no texel lands above the horizon or on
+// a land or beach cell, and texels past the outer shelf tint toward the open
+// sea's stop.
+export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrade = null, waterFields = null } = {}) {
     const { strip } = pose;
     const g = hullGeometry(pose);
     prepareTint(ungradedOverlay ? lightGrade : null);
@@ -967,9 +1114,18 @@ export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrad
         }
     }
     if (pose.reflect !== false) {
-        const reflection = reflectionCanvas(strip, pose.frame);
-        if (reflection) {
-            ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|r${pose.frame}`, reflection), g.x, g.reflectY + g.reflectHeight);
+        const ry = g.reflectY + g.reflectHeight;
+        const coverage = hullReflectionCoverage(g.x, ry, g.width, g.reflectHeight, waterFields);
+        if (coverage === 'water') {
+            const reflection = reflectionCanvas(strip, pose.frame);
+            if (reflection) {
+                ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|r${pose.frame}`, reflection), g.x, ry);
+            }
+        } else if (coverage === 'mixed') {
+            const gated = gatedReflectionCanvas(strip, pose.frame, g.x, ry, waterFields);
+            // One tint slot per hull: a moved hull's new copy replaces it
+            // (the tint cache checks its source) instead of filling the LRU.
+            if (gated) ctx.drawImage(tinted(`g|${pose.id}`, gated.canvas), g.x, ry);
         }
     }
     if (hullShowsCollar(pose)) {

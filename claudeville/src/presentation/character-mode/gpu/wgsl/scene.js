@@ -64,7 +64,7 @@ import {
 } from '../GpuWorldRenderer.js';
 import { GRASS_GUST_STOPS } from '../../GroundBake.js';
 import { GROUND_WET_WGSL } from '../GroundWetShader.js';
-import { COAST_FIELD_FLAGS, DRY_SAND_NIGHT_SCALE } from '../../CoastBake.js';
+import { COAST_FIELD_FLAGS, DRY_SAND_NIGHT_SCALE, OUTER_SHELF_TILES } from '../../CoastBake.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../../config/constants.js';
 import { GROUND_CAST_WATER_SHARE } from '../../RakingLight.js';
 import { APERTURE_SPILL } from '../../LightSourceRegistry.js';
@@ -592,6 +592,19 @@ fn seaFretAlpha(world: vec2f, landShare: f32) -> f32 {
   return landShare;
 }
 
+// Phase 2 (2.1) — whether a reflect record's texel lies over the open sea
+// past the outer shelf (GLSL twin: SCENE_FRAGMENT reflectOverOpenSea; Canvas:
+// HarborHulls hullReflectionGate). Same expression, same constants.
+fn reflectOverOpenSea(world: vec2f, inField: bool, flags: u32) -> bool {
+  if (frame.coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) { return false; }
+  if (!inField) { return true; }
+  if ((flags & ${COAST_FIELD_FLAGS.water}u) != 0u) { return false; }
+  let c = floor((world - frame.coastRect.xy) * 0.5) * 2.0 + frame.coastRect.xy + 1.0;
+  let u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
+  let v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
+  return min(u, v) < ${(-0.5 - OUTER_SHELF_TILES).toFixed(1)} || max(u, v) > ${(MAP_SIZE - 0.5 + OUTER_SHELF_TILES).toFixed(1)};
+}
+
 // main() up to the receiver knee's floor: the sampled, weathered, water-state
 // and graded surface.
 ${cleanBed ? `fn planarOwns(world: vec2f) -> bool {
@@ -642,6 +655,7 @@ fn sceneSurface() -> SurfaceSample {
   var reflectRow = 0.0;
   var reflectSd = 0.0;
   var rowKeep = 1.0;
+  var reflectOpen = false;
   if (reflectRecord) {
     ${cleanBed ? 'if (planarOwns(v_world)) { discard; }' : ''}
     reflectRow = floor(v_world.y - v_reflect.x);
@@ -650,7 +664,10 @@ fn sceneSurface() -> SurfaceSample {
     rowKeep = mix(step(glslMod(reflectTaps.base.y, 5.0), 3.5), step(glslMod(reflectTaps.base.y + 1.0, 5.0), 3.5), reflectTaps.w.y);
     if (rowKeep <= 0.0) { discard; }
     var reflectFlags = 0u;
-    if (!coastFieldAt(v_world, &reflectSd, &reflectFlags) || (reflectFlags & 4u) == 0u) { discard; }
+    let reflectInField = coastFieldAt(v_world, &reflectSd, &reflectFlags);
+    // Phase 2 (2.1) — past the outer shelf the hull reflects on the open sea.
+    reflectOpen = reflectOverOpenSea(v_world, reflectInField, reflectFlags);
+    if (!reflectOpen && (!reflectInField || (reflectFlags & 4u) == 0u)) { discard; }
     let tick = select(floor(frame.timeMs * 0.004 * frame.motionScale), 0.0, frame.motionScale <= 0.0);
     let ripple = clamp(floor(1.5 * sin(reflectRow * 0.9 + tick * 0.7)), -1.0, 1.0);
     uv.x = clamp(uv.x + ripple * uvStepX, v_uvClamp.x, v_uvClamp.z);
@@ -684,7 +701,10 @@ fn sceneSurface() -> SurfaceSample {
   if (reflectRecord) {
     let course = clamp(floor(reflectRow / max(1.0, v_reflect.y) * 3.0 + bayer4(floor(v_world)) - 0.5), 0.0, 2.0);
     alpha *= select(select(0.16, 0.28, course < 1.5), 0.42, course < 0.5);
-    albedoRgba = vec4f(mix(albedoRgba.rgb, waterStopRgb(waterStopForSd(reflectSd)), 0.38), albedoRgba.a);
+    let reflectCell = floor(v_world);
+    var reflectStop = waterStopRgb(waterStopForSd(reflectSd));
+    if (reflectOpen) { reflectStop = seaStopRgb(openSeaStop(openSeaDepth(reflectCell), waterBayer4(reflectCell))); }
+    albedoRgba = vec4f(mix(albedoRgba.rgb, reflectStop, 0.38), albedoRgba.a);
   }
   var sidecar = vec4f(0.0);
   let recolorRecord = (v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u;
