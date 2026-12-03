@@ -440,6 +440,7 @@ export const HARBOR_HULL_SCENE_CATEGORY = Object.freeze({
         drawHullFallback(ctx, item.pose, {
             ungradedOverlay: context.ungradedOverlay === true,
             lightGrade: renderer?._lastAtmosphere?.lightGrade || null,
+            waterFields: renderer?._coastBake?.waterFields || null,
         });
     },
     unsupported: 'overlay-safe',
@@ -4775,20 +4776,43 @@ export class HarborTraffic {
     _propMaskTest(prop) {
         if (!prop || typeof prop !== 'object') return null;
         if (typeof prop.hitTest === 'function') return (x, y) => prop.hitTest(x, y) === true;
+        if (typeof prop.getMask === 'function') {
+            const alpha = prop.getMask();
+            const w = Number(alpha?.w ?? alpha?.width);
+            const h = Number(alpha?.h ?? alpha?.height);
+            const ox = Number(alpha?.x ?? prop.x);
+            const oy = Number(alpha?.y ?? prop.y);
+            if (alpha?.mask && w > 0 && h > 0 && Number.isFinite(ox) && Number.isFinite(oy)) {
+                const rx = Math.round(ox);
+                const ry = Math.round(oy);
+                const mask = alpha.mask;
+                return (x, y) => {
+                    const lx = Math.floor(x) - rx;
+                    const ly = Math.floor(y) - ry;
+                    if (lx < 0 || lx >= w || ly < 0 || ly >= h) return false;
+                    return mask[ly * w + lx] > 0;
+                };
+            }
+        }
         const id = prop.id || prop.entry?.id || prop.spriteId || null;
         const sprites = this.sprites;
-        const wx = Number(prop.wx ?? prop.x);
-        const wy = Number(prop.wy ?? prop.y);
-        if (id && typeof sprites?.hitTest === 'function' && Number.isFinite(wx) && Number.isFinite(wy)
-            && sprites.assets?.getMask?.(id) !== null) {
+        if (id && typeof sprites?.hitTest === 'function' && Number.isFinite(Number(prop.wx)) && Number.isFinite(Number(prop.wy))
+            && sprites.assets?.getMask?.(id) != null) {
             const [ax, ay] = sprites.assets?.getAnchor?.(id) || [0, 0];
-            const dx = Math.round(wx - ax + (Number(prop.dx) || 0));
-            const dy = Math.round(wy - ay + (Number(prop.dy) || 0));
+            const dx = Math.round(Number(prop.wx) - ax + (Number(prop.dx) || 0));
+            const dy = Math.round(Number(prop.wy) - ay + (Number(prop.dy) || 0));
             return (x, y) => sprites.hitTest(id, x, y, dx, dy);
         }
         const b = prop.bounds;
         if (b && [b.x0, b.y0, b.x1, b.y1].every(Number.isFinite)) {
             return (x, y) => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+        }
+        if (Number.isFinite(prop.x) && Number.isFinite(prop.y) && prop.width > 0 && prop.height > 0) {
+            const x0 = prop.x;
+            const y0 = prop.y;
+            const x1 = x0 + prop.width;
+            const y1 = y0 + prop.height;
+            return (x, y) => x >= x0 && x < x1 && y >= y0 && y < y1;
         }
         return null;
     }

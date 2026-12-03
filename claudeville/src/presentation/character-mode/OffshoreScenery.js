@@ -268,7 +268,7 @@ function imageAlphaMask(image) {
 function standingMask() {
     const base = imageAlphaMask(this.image);
     if (!base) return null;
-    return { canvas: this.image, x: this.x, y: this.y, w: base.w, h: base.h, mask: base.mask };
+    return { canvas: this.image, x: this.spriteX, y: this.spriteY, w: base.w, h: base.h, mask: base.mask };
 }
 
 const standingPools = new WeakMap();
