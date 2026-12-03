@@ -30,6 +30,7 @@ import {
     diamond,
     ellipseArcDots,
     fillConvex,
+    gradeTone,
     createCueGate,
     cueGatedAge,
     drawMomentThread,
@@ -52,6 +53,7 @@ import { PENNANT_REST_FRAME, currentPennantTime, currentPennantWind, drawBranchP
 import { BAYER4, anchorLampStrip, bayerDissolveStrip, prebuildBayerDissolveLevel, drawHullFallback, drawHullLamps, drawTideOverlayFallback, hullGeometry, hullHeadingDirection, hullLampPoints, hullLampStrip, hullMasthead, hullRecords, hullStrip, hullWaterlineY, liveryStrip, rollFrameIndex, tideOverlayRecord } from './HarborHulls.js';
 import { tideOverlayLayers } from './CoastBake.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
+import { applyGradeToRgb } from './GradeEvaluator.js';
 
 import {
     BERTHS,
@@ -471,7 +473,10 @@ export const HARBOR_TRAFFIC_SCENE_CATEGORY = Object.freeze({
             return;
         }
         const harborTraffic = context.renderer?.harborTraffic || context.harborTraffic;
-        harborTraffic?.draw?.(ctx, drawable, zoom);
+        // Phase 2.3 — the context says which pass this is: the ungraded GPU
+        // overlay (marks take the C2 grade themselves) or the graded Canvas
+        // depth pass (semantic plates wait for drawPostGradePlates).
+        harborTraffic?.draw?.(ctx, drawable, zoom, context);
     },
     unsupported: 'overlay-safe',
     overlayBand: 40,
@@ -1313,6 +1318,134 @@ function buntingSpan(meta, next) {
     return true;
 }
 
+// Phase 2.3 — a paint-free view of a 2D context for a semantic plate that
+// waits for drawPostGradePlates: state, transforms and measurement reach
+// the real context (so widths, snaps and claims are exact), every paint
+// call is dropped. One view per context, its bound methods cached.
+const PLATE_SINK_DROPS = new Set(['fillRect', 'fillText', 'strokeText', 'strokeRect', 'drawImage', 'fill', 'stroke', 'clearRect', 'putImageData']);
+const PLATE_SINK_NOOP = () => {};
+const plateSinks = new WeakMap();
+
+export function plateSink(ctx) {
+    if (!ctx || typeof ctx !== 'object') return ctx;
+    let sink = plateSinks.get(ctx);
+    if (sink) return sink;
+    const bound = new Map();
+    sink = new Proxy(ctx, {
+        get(target, key) {
+            if (PLATE_SINK_DROPS.has(key)) return PLATE_SINK_NOOP;
+            const value = target[key];
+            if (typeof value !== 'function') return value;
+            let fn = bound.get(key);
+            if (!fn) {
+                fn = value.bind(target);
+                bound.set(key, fn);
+            }
+            return fn;
+        },
+        set(target, key, value) {
+            target[key] = value;
+            return true;
+        },
+    });
+    plateSinks.set(ctx, sink);
+    return sink;
+}
+
+// Phase 2.4 (Medium Contract Rule 1) — whole-texel prop primitives for the
+// harbor marks: a box with a one-texel rim (the old fill + 0.5-inset stroke,
+// texel for texel), and a lantern halo of Bayer-dithered texels (half within
+// `inner`, a quarter within `outer`): light in the pixel grid, never an
+// additive wash.
+function rimmedBox(ctx, x, y, w, h, body, rim) {
+    const left = Math.round(x);
+    const top = Math.round(y);
+    const width = Math.max(1, Math.round(w));
+    const height = Math.max(1, Math.round(h));
+    ctx.fillStyle = body;
+    ctx.fillRect(left, top, width, height);
+    ctx.fillStyle = rim;
+    ctx.fillRect(left, top, width, 1);
+    ctx.fillRect(left, top + height - 1, width, 1);
+    ctx.fillRect(left, top, 1, height);
+    ctx.fillRect(left + width - 1, top, 1, height);
+}
+
+export function bayerHalo(ctx, cx, cy, inner, outer, color, alpha = 1) {
+    if (!(alpha > 0.01) || !(outer >= 1)) return;
+    const previous = ctx.globalAlpha;
+    ctx.globalAlpha = previous * Math.min(1, alpha);
+    ctx.fillStyle = color;
+    for (let dy = -outer; dy <= outer; dy++) {
+        for (let dx = -outer; dx <= outer; dx++) {
+            const d = Math.hypot(dx, dy);
+            if (d < 1 || d > outer) continue;
+            const x = cx + dx;
+            const y = cy + dy;
+            if (BAYER4[((y & 3) << 2) | (x & 3)] >= (d <= inner ? 8 : 4)) continue;
+            ctx.fillRect(x, y, 1, 1);
+        }
+    }
+    ctx.globalAlpha = previous;
+}
+
+// A convoy tow line's dash: texels on, texels off.
+const CONVOY_DASH = Object.freeze([6, 5]);
+
+// Phase 2.4 — the 2-step held heading turn. The hull strips author four
+// views on the tile diagonals (a quarter turn apart in tile space), so a
+// hull that must swing more than TURN_BEAT_MIN_DEG on screen (a cast-off
+// from rest onto a first leg off its moored heading, a boomerang or cancel
+// turnaround) steps through TURN_BEATS held beats of TURN_BEAT_MS before it
+// takes its new heading: helm over (the old heading, heeled one baked roll
+// frame into the turn), then the swing (the quarter view between, for a
+// reversal; the new view still heeled, for a quarter turn). Whole views and
+// baked roll frames only: nothing rotates. Reduced motion takes the new
+// heading at once.
+export const TURN_BEAT_MS = 220;
+export const TURN_BEATS = 2;
+const TURN_BEAT_MIN_DEG = 60;
+// Clockwise on screen (y down): screen angle of travel along each view.
+const TURN_ORDER = Object.freeze(['se', 'sw', 'nw', 'ne']);
+const TURN_SCREEN_ANGLE = Object.freeze({
+    se: Math.atan2(16, 32),
+    sw: Math.atan2(16, -32),
+    nw: Math.atan2(-16, -32),
+    ne: Math.atan2(-16, 32),
+});
+// Heel of a turn beat (degrees): two baked roll steps (HULL_ROLL_STEP_DEG 1.5).
+const TURN_HEEL_DEG = 3;
+
+function screenTurnDegrees(from, to) {
+    const a = TURN_SCREEN_ANGLE[from];
+    const b = TURN_SCREEN_ANGLE[to];
+    if (a === undefined || b === undefined) return 0;
+    const d = Math.abs(a - b) % (Math.PI * 2);
+    return (d > Math.PI ? Math.PI * 2 - d : d) * 180 / Math.PI;
+}
+
+/**
+ * The held beats of a heading turn `from` → `to` ([{ heading, heel }] of
+ * TURN_BEATS), or null when the swing needs none (the same view, an unknown
+ * view, or a turn of at most TURN_BEAT_MIN_DEG on screen). `side` (+1 / -1)
+ * picks which way a reversal swings.
+ */
+export function headingTurnBeats(from, to, side = 1) {
+    const i = TURN_ORDER.indexOf(from);
+    const j = TURN_ORDER.indexOf(to);
+    if (i < 0 || j < 0 || i === j) return null;
+    if (screenTurnDegrees(from, to) <= TURN_BEAT_MIN_DEG) return null;
+    const steps = (j - i + 4) % 4;
+    // Clockwise (+1) or anticlockwise (-1); a reversal swings to `side`.
+    const dir = steps === 1 ? 1 : steps === 3 ? -1 : (side < 0 ? -1 : 1);
+    const heel = dir * TURN_HEEL_DEG;
+    const swing = steps === 2 ? TURN_ORDER[(i + dir + 4) % 4] : to;
+    return [
+        Object.freeze({ heading: from, heel }),
+        Object.freeze({ heading: swing, heel }),
+    ];
+}
+
 export class HarborTraffic {
     constructor({ sprites } = {}) {
         this.sprites = sprites || null;
@@ -1320,6 +1453,13 @@ export class HarborTraffic {
         // on, every plate, badge, caption and summary stands down — the
         // postcard guards' twin (`setTheatreMode`).
         this._theatreMode = false;
+        // Phase 2.3 — the frame's mark grade (ungraded overlay only) and the
+        // Canvas semantic plates held for drawPostGradePlates.
+        this._markGrade = null;
+        this._deferPlates = false;
+        this._postGradePlates = [];
+        this._plateRecord = null;
+        this._plateReplay = null;
         this.state = cloneState();
         this._pendingRepoSummaries = [];
         this.harborCrates = new Map();
@@ -1432,21 +1572,15 @@ export class HarborTraffic {
         ctx.restore();
     }
 
+    // Phase 2.4 (Rule 1) — the cargo label's repo mark: a rimmed pixel
+    // diamond on the plate's whole-pixel grid (no path, no AA stroke).
     _drawRepoLabelIcon(ctx, x, y, size, profile = null) {
-        const r = size / 2;
+        const r = Math.max(2, Math.round(size / 2));
         ctx.save();
-        this._applyReadableTextShadow(ctx);
-        ctx.fillStyle = profile?.accent || '#f6d384';
-        ctx.strokeStyle = 'rgba(255, 240, 184, 0.9)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, y - r);
-        ctx.lineTo(x + r, y);
-        ctx.lineTo(x, y + r);
-        ctx.lineTo(x - r, y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+        diamond(ctx, Math.round(x), Math.round(y), r, {
+            color: '#fff0b8',
+            fill: profile?.accent || '#f6d384',
+        });
         ctx.restore();
     }
 
@@ -1540,7 +1674,7 @@ export class HarborTraffic {
         const lit = [];
         for (const item of this._hullItems || []) {
             const pose = item.pose;
-            if (!pose?.lamps || item.behindBuilding || !(pose.alpha >= 0.5)) continue;
+            if (!pose?.lamps || !(pose.alpha >= 0.5) || this._marksHidden(item)) continue;
             lit.push(item);
         }
         lit.sort((a, b) => (Number(b.fleetLead) - Number(a.fleetLead))
@@ -1567,7 +1701,7 @@ export class HarborTraffic {
         ctx.save();
         for (const item of this._hullItems || []) {
             const pose = item.pose;
-            if (!pose?.lamps || item.behindBuilding || !(pose.alpha > 0.02)) continue;
+            if (!pose?.lamps || !(pose.alpha > 0.02) || this._marksHidden(item)) continue;
             const points = hullLampPoints(pose);
             if (!points.length) continue;
             const alpha = Math.min(1, pose.alpha * core);
@@ -1630,7 +1764,7 @@ export class HarborTraffic {
         if (!this._lampsLit) return;
         for (const item of this._hullItems || []) {
             const pose = item.pose;
-            if (!pose?.lamps || item.behindBuilding) continue;
+            if (!pose?.lamps || this._marksHidden(item)) continue;
             const alpha = pose.alpha * core;
             drawHullLamps(ctx, pose, alpha);
             if (bloomCtx) drawHullLamps(bloomCtx, pose, alpha);
@@ -1797,6 +1931,8 @@ export class HarborTraffic {
         this._repoLaneCount.clear();
         this._plateBoxes.length = 0;
         this._leadPlateLift.clear();
+        // A queue the frame never replayed (the resident path) is dropped.
+        if (this._postGradePlates) this._postGradePlates.length = 0;
         this._repoAnchorageDrawableCache.length = 0;
         this._drawableBuffer.length = 0;
         this._hullItems.length = 0;
@@ -2211,11 +2347,18 @@ export class HarborTraffic {
 
         const speed = Math.hypot(m.vx, m.vy);
         m.status = payload.status;
-        if (moored) m.sortieFrom = undefined;
+        if (moored) {
+            m.sortieFrom = undefined;
+            m.turn = null;
+        }
+        payload.turnHeel = 0;
         if (!moored || relocating) {
             const hx = (relocating ? x : tx) - (Number.isFinite(payload.tailX) ? payload.tailX : tx);
             const hy = (relocating ? y : ty) - (Number.isFinite(payload.tailY) ? payload.tailY : ty);
-            if (Math.hypot(hx, hy) > 0.5) m.heading = hullHeadingDirection(hx, hy, m.heading);
+            if (Math.hypot(hx, hy) > 0.5) {
+                const desired = hullHeadingDirection(hx, hy, m.turn?.to || m.heading);
+                m.heading = this._stepTurnBeat(m, desired, payload, now);
+            }
             m.stillSince = now;
         } else if (speed > MOORED_HEADING_SPEED) {
             m.heading = hullHeadingDirection(m.vx, m.vy, m.heading);
@@ -2244,6 +2387,48 @@ export class HarborTraffic {
             payload.x += m.swingX;
             payload.y += m.swingY;
         }
+    }
+
+    // Phase 2.4 — the heading a hull shows while it swings onto `desired`:
+    // a turn starts when a hull casting off from rest, or a boomerang or
+    // cancel run (out from rest, about at its apex), must swing more than
+    // TURN_BEAT_MIN_DEG; its TURN_BEATS held beats (headingTurnBeats) show
+    // in turn for TURN_BEAT_MS each, then the new heading. A new target mid
+    // turn starts over from the view shown. Reduced motion skips the beats.
+    _stepTurnBeat(m, desired, payload, now) {
+        if (!(this.motionScale > 0)) {
+            m.turn = null;
+            return desired;
+        }
+        const turn = m.turn;
+        if (turn) {
+            if (turn.to === desired) {
+                const beat = Math.floor((now - turn.startedAt) / TURN_BEAT_MS);
+                if (beat >= 0 && beat < turn.beats.length) {
+                    payload.turnHeel = turn.beats[beat].heel;
+                    return turn.beats[beat].heading;
+                }
+                m.turn = null;
+                return desired;
+            }
+            m.turn = null;
+        }
+        const from = m.heading;
+        if (!from || from === desired || !this._turnBeatEligible(payload)) return desired;
+        const side = stableHash(`${payload.id || ''}:turn`) % 2 ? -1 : 1;
+        const beats = headingTurnBeats(from, desired, side);
+        if (!beats) return desired;
+        m.turn = { from, to: desired, beats, startedAt: now };
+        payload.turnHeel = beats[0].heel;
+        return beats[0].heading;
+    }
+
+    // Which sorties swing on held beats: a departure casting off from rest
+    // (a hull turned out of its return is already under way), and the
+    // boomerang and cancel runs, out from rest and about at the apex.
+    _turnBeatEligible(payload = {}) {
+        if (payload.status === 'departing') return payload.castingOff === true;
+        return payload.status === 'rejecting' || payload.status === 'cancelling';
     }
 
     // P-D9 — a sortie (departure, boomerang, cancel) starts from where the
@@ -3258,23 +3443,112 @@ export class HarborTraffic {
         return composeWaterRouteTiles(this._shipStartTile(ship), ship, this.waterRouteData);
     }
 
-    draw(ctx, drawable, zoom = 1) {
+    // Phase 2.3 — C2 parity. `context.ungradedOverlay` (DrawablePass
+    // drawSceneCategoryOverlays) marks the resident path's ungraded overlay:
+    // there the physical marks (pennons, pennants, bunting, chevrons, bands,
+    // crates, buoys) take the frame's grade through `_tone` / `_markGrade`,
+    // and the semantic plates stay ungraded. On the Canvas depth pass (no
+    // flag) the whole frame is graded afterwards, so marks paint authored
+    // tones (never graded twice) and the semantic plates are held back for
+    // drawPostGradePlates, after the multiply grade: crisp on both backends.
+    draw(ctx, drawable, zoom = 1, context = null) {
         if (!drawable?.payload) return;
-        if (drawable.payload.type === 'repo-anchorage') {
-            this._drawRepoAnchorage(ctx, drawable.payload, zoom);
+        const gradeMarks = context?.ungradedOverlay === true;
+        this._markGrade = gradeMarks ? (context?.renderer?._lastAtmosphere?.lightGrade || null) : null;
+        this._deferPlates = !gradeMarks && Boolean(context?.renderer);
+        try {
+            this._drawPayload(ctx, drawable.payload, zoom);
+        } finally {
+            this._markGrade = null;
+            this._deferPlates = false;
+        }
+    }
+
+    _drawPayload(ctx, payload, zoom) {
+        if (payload.type === 'repo-anchorage') {
+            this._drawRepoAnchorage(ctx, payload, zoom);
             return;
         }
-        if (drawable.payload.type === 'crate') {
-            const payload = drawable.payload;
+        if (payload.type === 'crate') {
             const profile = payload.profile || repoProfile(payload.project);
             this._drawHarborCrate(ctx, payload, zoom, 1, profile);
             return;
         }
-        if (drawable.payload.type === 'lagoon-channel-buoy') {
-            this._drawLagoonChannelBuoy(ctx, drawable.payload, zoom);
+        if (payload.type === 'lagoon-channel-buoy') {
+            this._drawLagoonChannelBuoy(ctx, payload, zoom);
             return;
         }
-        this._drawShip(ctx, drawable.payload, zoom);
+        this._drawShip(ctx, payload, zoom);
+    }
+
+    // A physical mark's `#rrggbb` tone in this pass: graded on the ungraded
+    // overlay, authored on the Canvas depth pass (graded whole afterwards).
+    _tone(hex) {
+        return this._markGrade ? gradeTone(hex, this._markGrade) : hex;
+    }
+
+    // The pennant strip's `grade(css)` hook for this pass (null: authored).
+    _pennantGrade() {
+        const grade = this._markGrade;
+        if (!grade) return null;
+        if (this._pennantGradeFor !== grade) {
+            this._pennantGradeFor = grade;
+            this._pennantGradeFn = (css) => gradeTone(css, grade);
+        }
+        return this._pennantGradeFn;
+    }
+
+    // Phase 2.3 — a semantic plate painter called inside the graded Canvas
+    // depth pass runs now against a paint-free view of `ctx` (so its
+    // measurements and placement claims land in depth order, recorded) and
+    // queues itself for drawPostGradePlates. Returns true when deferred: the
+    // caller returns at once. Replays and direct calls paint as before.
+    _deferPlate(ctx, method, args) {
+        if (!this._deferPlates || this._plateRecord || this._plateReplay) return false;
+        const record = { method, args, decisions: [] };
+        this._plateRecord = record;
+        try {
+            this[method](plateSink(ctx), ...args);
+        } finally {
+            this._plateRecord = null;
+        }
+        (this._postGradePlates || (this._postGradePlates = [])).push(record);
+        return true;
+    }
+
+    // A plate's placement decision (claims, scenery and box tests): computed
+    // (and recorded) in the depth pass, read back verbatim on replay, so a
+    // replayed plate lands exactly where it claimed and claims nothing twice.
+    _plateDecide(compute) {
+        const replay = this._plateReplay;
+        if (replay) return replay.decisions[replay.cursor++];
+        const value = compute();
+        if (this._plateRecord) this._plateRecord.decisions.push(value);
+        return value;
+    }
+
+    // Phase 2.3 — the Canvas half of the ungraded-plate contract: after the
+    // atmosphere's multiply grade, WorldFrameRenderer replays the semantic
+    // plates the depth pass held back (fleet shields and plates, SHA
+    // plates, hover cargo labels, the convoy plate, pack badges, z1 glyphs,
+    // anchorage labels) onto the ungraded overlay, under the same postcard
+    // and Pure Stage gates. Returns the count replayed.
+    drawPostGradePlates(ctx, zoom = 1) {
+        const queue = this._postGradePlates;
+        if (!queue?.length) return 0;
+        const records = queue.splice(0, queue.length);
+        if (!ctx || postcardFrame() || this._theatreMode) return 0;
+        let count = 0;
+        for (const record of records) {
+            this._plateReplay = { decisions: record.decisions, cursor: 0 };
+            try {
+                this[record.method](ctx, ...record.args);
+                count++;
+            } finally {
+                this._plateReplay = null;
+            }
+        }
+        return count;
     }
 
     // Phase 1.5 — the quiet offshore farewells (world space): two small wake
@@ -3901,6 +4175,7 @@ export class HarborTraffic {
             drawPennant(ctx, x, y + 16 + RELEASE_SAIL_HOIST_DROP[Math.min(3, ship.hoist)], {
                 accent: GOLD,
                 shade: GOLD_RAMP[0],
+                grade: this._pennantGrade(),
                 frame: flown ? pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 1 }) : PENNANT_REST_FRAME,
                 windX,
                 withPole: flown,
@@ -4439,30 +4714,98 @@ export class HarborTraffic {
         };
     }
 
-    // DrawablePass sorts a hull behind a split building by depth
-    // (`behindBuilding`, with the building drawable that sorts over it); the
-    // marks drop only where that building's silhouette covers the hull on
-    // screen: its masthead (where the flag flies) or most of a 3 x 3 grid
-    // over the frame. A hull passing behind the Lighthouse footprint beside
-    // the slim tower stays in view, and so do its flag and plate.
+    // Phase 2.5 — one answer per hull per frame to "does scenery in front
+    // of it hide its marks and lamps?", stored on `item.marksHidden` and read
+    // by the marks pass (_drawShip), the lamp budget (_litLampItems, so
+    // lampLightSources), drawLampGlow and drawLampCuts alike. Two occluder
+    // families:
+    // - DrawablePass sorts a hull behind a split building by depth
+    //   (`behindBuilding`, with the building drawable that sorts over it);
+    // - `behindOccludingProps`: the standing props sorted in front of it
+    //   (the Terrace apron and pillars, the World Ash in its live lean
+    //   frame), each a descriptor with a `hitTest(x, y)` (its own alpha
+    //   mask, lean included), or a sprite id (`id` / `entry.id`) at
+    //   `wx`/`wy` (+ `dx`/`dy`, the lean offset) tested against that
+    //   sprite's mask, or failing both its `bounds` box.
+    // Either hides the marks only where its drawn pixels cover the hull on
+    // screen: the masthead (where flag and anchor light fly) or most of a
+    // 3 x 3 grid over the frame. A hull beside the slim Lighthouse tower
+    // keeps its flag, plate and night lamps.
+    _marksHidden(item) {
+        if (!item) return false;
+        const props = Array.isArray(item.behindOccludingProps) && item.behindOccludingProps.length ? item.behindOccludingProps : null;
+        const behind = item.behindBuilding === true;
+        const building = behind ? item.behindBuildingDrawable || null : null;
+        const stamp = item._marksHiddenStamp;
+        if (stamp && stamp.serial === this._hullFrameSerial && stamp.pose === item.pose
+            && stamp.behind === behind && stamp.building === building && stamp.props === props) {
+            return item.marksHidden === true;
+        }
+        let hidden = false;
+        if (behind || props) {
+            const hit = [];
+            if (behind) hit.push(this._buildingMaskTest(building));
+            if (props) for (const prop of props) hit.push(this._propMaskTest(prop));
+            hidden = hit.some(test => this._poseCovered(item.pose, test));
+        }
+        item.marksHidden = hidden;
+        item._marksHiddenStamp = { serial: this._hullFrameSerial, pose: item.pose, behind, building, props };
+        return hidden;
+    }
+
+    // The ship's hull item this frame (marks follow their hull).
     _marksHiddenBehindBuilding(ship) {
-        const item = this._hullItemPool?.get(ship.id);
-        if (!item?.behindBuilding) return false;
-        const building = item.behindBuildingDrawable;
+        return this._marksHidden(this._hullItemPool?.get(ship?.id));
+    }
+
+    // (x, y) → covered by the building's drawn pixels; `true` (covers all)
+    // when no mask can be read, as a body behind a building drops its name.
+    _buildingMaskTest(building) {
         const sprites = this.sprites;
-        const pose = item.pose;
-        if (!building?.entry?.id || typeof sprites?.hitTest !== 'function' || !pose?.strip) return true;
+        if (!building?.entry?.id || typeof sprites?.hitTest !== 'function') return true;
         const id = building.entry.id;
         const [ax, ay] = sprites.assets?.getAnchor?.(id) || [0, 0];
         const dx = Math.round(building.wx - ax);
         const dy = Math.round(building.wy - ay);
+        return (x, y) => sprites.hitTest(id, x, y, dx, dy);
+    }
+
+    // (x, y) → covered by an occluding prop's drawn pixels, or null when the
+    // descriptor names no mask, sprite or box (it hides nothing).
+    _propMaskTest(prop) {
+        if (!prop || typeof prop !== 'object') return null;
+        if (typeof prop.hitTest === 'function') return (x, y) => prop.hitTest(x, y) === true;
+        const id = prop.id || prop.entry?.id || prop.spriteId || null;
+        const sprites = this.sprites;
+        const wx = Number(prop.wx ?? prop.x);
+        const wy = Number(prop.wy ?? prop.y);
+        if (id && typeof sprites?.hitTest === 'function' && Number.isFinite(wx) && Number.isFinite(wy)
+            && sprites.assets?.getMask?.(id) !== null) {
+            const [ax, ay] = sprites.assets?.getAnchor?.(id) || [0, 0];
+            const dx = Math.round(wx - ax + (Number(prop.dx) || 0));
+            const dy = Math.round(wy - ay + (Number(prop.dy) || 0));
+            return (x, y) => sprites.hitTest(id, x, y, dx, dy);
+        }
+        const b = prop.bounds;
+        if (b && [b.x0, b.y0, b.x1, b.y1].every(Number.isFinite)) {
+            return (x, y) => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+        }
+        return null;
+    }
+
+    // Whether a mask test covers a hull pose's masthead or 5 of 9 grid
+    // points over its frame.
+    _poseCovered(pose, test) {
+        if (test === true) return true;
+        if (typeof test !== 'function') return false;
+        if (!pose?.strip) return true;
         const mast = hullMasthead(pose);
-        if (sprites.hitTest(id, mast.x, mast.y, dx, dy)) return true;
+        if (test(mast.x, mast.y)) return true;
         const g = hullGeometry(pose);
         let covered = 0;
         for (let j = 1; j <= 3; j++) {
             for (let i = 1; i <= 3; i++) {
-                if (sprites.hitTest(id, g.x + g.width * i / 4, g.y + g.height * j / 4, dx, dy)) covered++;
+                if (test(g.x + g.width * i / 4, g.y + g.height * j / 4)) covered++;
             }
         }
         return covered >= 5;
@@ -4675,6 +5018,8 @@ export class HarborTraffic {
     // time. Upright under reduced motion.
     _shipRoll(ship = {}) {
         if (this.motionScale <= 0) return 0;
+        // Phase 2.4 — a turn beat holds its heel (one baked frame per beat).
+        if (ship.turnHeel) return ship.turnHeel;
         const phase = (stableHash(ship.id || '') % 1000) / 1000 * Math.PI * 2;
         const heave = ship.status === 'departing' ? 1.9 : 1;
         return Math.sin(this.frame * 0.065 + phase + 0.7) * 1.5 * heave;
@@ -4949,99 +5294,59 @@ export class HarborTraffic {
         }
 
         // No hull art (asset missing or no sprite system): a procedural
-        // stand-in at scale 1.
-        const scale = 1;
+        // stand-in at world texels. Phase 2.4 (Rule 1) — rimmed boxes, a
+        // 2-texel mast, fillConvex sails and a pixelLine rail: no path, no
+        // AA stroke; graded with the other physical marks.
         const cargoRows = Math.max(0, Number(shipClass.cargoRows || 0));
         const mastCount = Math.max(1, Number(shipClass.mastCount || 1));
         const bob = this._shipBob(ship);
+        const sx = Math.round(ship.x);
+        const sy = Math.round(ship.y);
+        const accent = this._tone(profile.accent);
         ctx.save();
         ctx.globalAlpha = 0.92 * alpha;
-        ctx.lineWidth = Math.max(1, Math.round(1.2 * scale));
 
-        if (scale > 1.02) {
-            const deckY = ship.y - (13 + bob) * scale;
-            ctx.fillStyle = 'rgba(27, 38, 42, 0.82)';
-            ctx.strokeStyle = 'rgba(245, 217, 139, 0.62)';
-            ctx.beginPath();
-            ctx.moveTo(ship.x - 24 * scale, deckY + 11 * scale);
-            ctx.lineTo(ship.x + 24 * scale, deckY - 1 * scale);
-            ctx.lineTo(ship.x + 30 * scale, deckY + 7 * scale);
-            ctx.lineTo(ship.x - 18 * scale, deckY + 19 * scale);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = profile.accent;
-            ctx.fillRect(Math.round(ship.x - 18 * scale), Math.round(deckY + 6 * scale), Math.max(2, Math.round(36 * scale)), Math.max(1, Math.round(2 * scale)));
-        } else {
-            const trim = Number(shipClass.trim || 0);
-            const deckY = ship.y - (8 + bob) * scale;
-            ctx.fillStyle = trim % 2 === 0 ? profile.accent : 'rgba(245, 217, 139, 0.86)';
-            ctx.fillRect(Math.round(ship.x - 15 * scale), Math.round(deckY + 7 * scale), Math.max(8, Math.round(24 * scale)), Math.max(1, Math.round(2 * scale)));
-            if (trim >= 2) {
-                ctx.fillStyle = '#8a5530';
-                ctx.strokeStyle = 'rgba(32, 20, 14, 0.78)';
-                const crateX = Math.round(ship.x - 7 * scale);
-                const crateY = Math.round(ship.y - (16 + bob) * scale);
-                ctx.fillRect(crateX, crateY, Math.max(5, Math.round(7 * scale)), Math.max(4, Math.round(6 * scale)));
-                ctx.strokeRect(crateX + 0.5, crateY + 0.5, Math.max(5, Math.round(7 * scale)) - 1, Math.max(4, Math.round(6 * scale)) - 1);
-            }
-        }
+        const trim = Number(shipClass.trim || 0);
+        const deckY = sy - (8 + bob);
+        ctx.fillStyle = trim % 2 === 0 ? accent : this._tone('#f5d98b');
+        ctx.fillRect(sx - 15, deckY + 7, 24, 2);
+        if (trim >= 2) rimmedBox(ctx, sx - 7, sy - (16 + bob), 7, 6, this._tone('#8a5530'), this._tone('#20140e'));
 
         for (let i = 0; i < cargoRows; i++) {
             const row = Math.floor(i / 2);
             const side = i % 2 === 0 ? -1 : 1;
-            const w = (8 + row * 2) * scale;
-            const h = (7 + row) * scale;
-            const x = Math.round(ship.x + side * (5 + row * 4) * scale - w / 2);
-            const y = Math.round(ship.y - (19 + row * 7 + bob) * scale);
-            ctx.fillStyle = i === 0 ? '#8a5530' : '#6f472d';
-            ctx.strokeStyle = 'rgba(32, 20, 14, 0.86)';
-            ctx.fillRect(x, y, Math.round(w), Math.round(h));
-            ctx.strokeRect(x + 0.5, y + 0.5, Math.round(w) - 1, Math.round(h) - 1);
-            ctx.fillStyle = profile.accent;
-            ctx.fillRect(x + Math.round(2 * scale), y + Math.round(3 * scale), Math.max(2, Math.round(w - 4 * scale)), Math.max(1, Math.round(scale)));
+            const w = 8 + row * 2;
+            const h = 7 + row;
+            const x = Math.round(sx + side * (5 + row * 4) - w / 2);
+            const y = sy - (19 + row * 7 + bob);
+            rimmedBox(ctx, x, y, w, h, this._tone(i === 0 ? '#8a5530' : '#6f472d'), this._tone('#20140e'));
+            ctx.fillStyle = accent;
+            ctx.fillRect(x + 2, y + 3, Math.max(2, w - 4), 1);
         }
 
         if (shipClass.key !== 'skiff') for (let i = 0; i < mastCount; i++) {
-            const mastX = ship.x + (i === 0 ? 2 : -13) * scale;
-            const mastTop = ship.y - (39 + i * 5 + bob) * scale;
-            const mastBase = ship.y - (13 + bob) * scale;
-            ctx.strokeStyle = 'rgba(30, 22, 16, 0.92)';
-            ctx.lineWidth = Math.max(1, Math.round(2 * scale));
-            ctx.beginPath();
-            ctx.moveTo(Math.round(mastX), Math.round(mastBase));
-            ctx.lineTo(Math.round(mastX), Math.round(mastTop));
-            ctx.stroke();
-            ctx.fillStyle = i === 0 ? 'rgba(238, 230, 189, 0.94)' : 'rgba(177, 209, 214, 0.90)';
-            ctx.strokeStyle = 'rgba(53, 69, 70, 0.78)';
-            ctx.beginPath();
-            ctx.moveTo(mastX + 1 * scale, mastTop + 4 * scale);
-            ctx.lineTo(mastX + (15 - i * 3) * scale, mastTop + (15 + i * 2) * scale);
-            ctx.lineTo(mastX + 1 * scale, mastTop + (22 + i * 3) * scale);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = profile.accent;
-            ctx.fillRect(Math.round(mastX + 3 * scale), Math.round(mastTop + (12 + i * 2) * scale), Math.max(5, Math.round(11 * scale)), Math.max(1, Math.round(2 * scale)));
+            const mastX = sx + (i === 0 ? 2 : -13);
+            const mastTop = sy - (39 + i * 5 + bob);
+            const mastBase = sy - (13 + bob);
+            ctx.fillStyle = this._tone('#1e1610');
+            ctx.fillRect(mastX - 1, mastTop, 2, mastBase - mastTop);
+            ctx.fillStyle = this._tone(i === 0 ? '#eee6bd' : '#b1d1d6');
+            fillConvex(ctx, [[mastX + 1, mastTop + 4], [mastX + 15 - i * 3, mastTop + 15 + i * 2], [mastX + 1, mastTop + 22 + i * 3]]);
+            ctx.fillStyle = accent;
+            ctx.fillRect(mastX + 3, mastTop + 12 + i * 2, 11, 2);
         }
 
         this._drawShipTierBadge(ctx, ship, alpha, profile, shipClass, zoom);
 
         if (shipClass.key === 'galleon' || shipClass.key === 'dreadnought' || shipClass.key === 'flagship') {
-            const railY = ship.y - (3 + bob) * scale;
-            ctx.strokeStyle = 'rgba(244, 220, 151, 0.72)';
-            ctx.lineWidth = Math.max(1, Math.round(1.4 * scale));
-            ctx.beginPath();
-            ctx.moveTo(ship.x - 28 * scale, railY + 11 * scale);
-            ctx.lineTo(ship.x + 33 * scale, railY - 3 * scale);
-            ctx.stroke();
-            ctx.fillStyle = profile.accent;
+            const railY = sy - (3 + bob);
+            ctx.fillStyle = this._tone('#f4dc97');
+            pixelLine(ctx, sx - 28, railY + 11, sx + 33, railY - 3);
+            ctx.fillStyle = accent;
             const lanternCount = shipClass.key === 'flagship' ? 5 : 3;
             for (let i = 0; i < lanternCount; i++) {
                 const t = lanternCount === 1 ? 0 : i / (lanternCount - 1);
-                const lx = ship.x + (-23 + t * 48) * scale;
-                const ly = railY + (8 - t * 11) * scale;
-                ctx.fillRect(Math.round(lx), Math.round(ly), Math.max(2, Math.round(3 * scale)), Math.max(2, Math.round(3 * scale)));
+                ctx.fillRect(Math.round(sx - 23 + t * 48), Math.round(railY + 8 - t * 11), 3, 3);
             }
         }
 
@@ -5082,6 +5387,8 @@ export class HarborTraffic {
     // badges (`4+`) and the old `N⚓` fleet banner are retired (V-R4): the
     // lane lead's plate carries the lane's count.
     _drawShipTierBadge(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship), zoom = 1) {
+        // Phase 2.3 — a semantic plate: ungraded on both backends.
+        if (this._deferPlate(ctx, '_drawShipTierBadge', [ship, alpha, profile, shipClass, zoom])) return;
         // XP-5 — a postcard frame (or a Pure Stage) flies no plates.
         if (postcardFrame() || this._theatreMode || !this._hasShipBadge(ship, shipClass, zoom)) return;
         const badge = shipClass.badge;
@@ -5100,11 +5407,15 @@ export class HarborTraffic {
         // lane lead's plate still carries the count); else it claims its box.
         const z = zoom || 1;
         const box = { x0: ship.x + (left - 1) / z, x1: ship.x + (left + width + 1) / z, y0: ship.y + (top - 1) / z, y1: ship.y + (top + height + 1) / z };
-        if (this._plateOverScenery(box)) {
+        const hidden = this._plateDecide(() => {
+            if (this._plateOverScenery(box)) return true;
+            this._plateBoxes.push(box);
+            return false;
+        });
+        if (hidden) {
             ctx.restore();
             return;
         }
-        this._plateBoxes.push(box);
         ctx.fillStyle = profile.accent;
         ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
         ctx.fillStyle = 'rgba(24, 33, 36, 0.92)';
@@ -5116,26 +5427,60 @@ export class HarborTraffic {
         ctx.restore();
     }
 
+    // A harbor crate on the quay: the crate sprite (graded on the ungraded
+    // overlay), or a rimmed whole-texel box while it loads, and its accent
+    // band. Phase 2.4 (Rule 1) — world texels at every zoom: no 1/zoom
+    // shrink, no AA stroke.
     _drawHarborCrate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
-        const s = 1 / Math.max(1, zoom || 1);
         const bob = this._shipBob(ship);
         const shipLift = Math.max(0, Number(shipClass.labelLift || 0)) * 0.35;
-        const x = Math.round(ship.x - (18 + shipLift * 0.35) * s);
-        const y = Math.round(ship.y - (19 + bob + shipLift) * s);
+        const x = Math.round(ship.x - (18 + shipLift * 0.35));
+        const y = Math.round(ship.y - (19 + bob + shipLift));
         ctx.save();
         ctx.globalAlpha = 0.94 * alpha;
+        const image = this.sprites ? this._gradedSprite('prop.harborCrates') : null;
         if (this.sprites) {
-            this.sprites.drawSprite(ctx, 'prop.harborCrates', x, y + 11 * s, { alpha: 0.96 * alpha });
+            this.sprites.drawSprite(ctx, 'prop.harborCrates', x, y + 11, image ? { alpha: 0.96 * alpha, image } : { alpha: 0.96 * alpha });
         } else {
-            ctx.fillStyle = '#8a5530';
-            ctx.strokeStyle = '#2d1c12';
-            ctx.lineWidth = Math.max(1, Math.round(1.5 * s));
-            ctx.fillRect(x - 9 * s, y - 7 * s, 18 * s, 14 * s);
-            ctx.strokeRect(x - 9 * s + 0.5, y - 7 * s + 0.5, 18 * s - 1, 14 * s - 1);
+            rimmedBox(ctx, x - 9, y - 7, 18, 14, this._tone('#8a5530'), this._tone('#2d1c12'));
         }
-        ctx.fillStyle = profile.accent;
-        ctx.fillRect(Math.round(x - 7 * s), Math.round(y - 1 * s), Math.max(1, Math.round(14 * s)), Math.max(1, Math.round(2 * s)));
+        ctx.fillStyle = this._tone(profile.accent);
+        ctx.fillRect(x - 7, y - 1, 14, 2);
         ctx.restore();
+    }
+
+    // A sprite's graded copy for the ungraded overlay (null: draw the
+    // authored art). One copy per sprite, rebuilt when the grade steps.
+    _gradedSprite(id) {
+        const grade = this._markGrade;
+        if (!grade || typeof document === 'undefined') return null;
+        const image = this.sprites?.assets?.get?.(id);
+        if (!image?.width || !image?.height) return null;
+        const cache = this._gradedSprites || (this._gradedSprites = new Map());
+        const hit = cache.get(id);
+        if (hit && hit.source === image && hit.grade === grade) return hit.canvas;
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const gctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!gctx) return null;
+        gctx.drawImage(image, 0, 0);
+        const data = gctx.getImageData(0, 0, canvas.width, canvas.height);
+        const px = data.data;
+        const rgb = [0, 0, 0];
+        for (let i = 0; i < px.length; i += 4) {
+            if (!px[i + 3]) continue;
+            rgb[0] = px[i] / 255;
+            rgb[1] = px[i + 1] / 255;
+            rgb[2] = px[i + 2] / 255;
+            const out = applyGradeToRgb(rgb, grade);
+            px[i] = Math.round(out[0] * 255);
+            px[i + 1] = Math.round(out[1] * 255);
+            px[i + 2] = Math.round(out[2] * 255);
+        }
+        gctx.putImageData(data, 0, 0);
+        cache.set(id, { source: image, grade, canvas });
+        return canvas;
     }
 
     // The share of a departing hull still up (its Bayer reveal): 0 at its
@@ -5144,28 +5489,30 @@ export class HarborTraffic {
         return this._shipRevealLevel(ship) / 16;
     }
 
+    // The mooring tick: a 2 x 5 texel post in the push's status colour by
+    // the hull; casting off, it shrinks row by row with a small 4-texel puff.
+    // Phase 2.4 (Rule 1) — world texels at every zoom (no 1/zoom shrink).
     _drawMooringTick(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship), options = {}) {
-        const s = 1 / Math.max(1, zoom || 1);
         const style = PUSH_STATUS_STYLE[ship.pushStatus] || PUSH_STATUS_STYLE.success;
         const offsetX = Math.max(0, Number(shipClass.flagOffsetX || 0));
         const offsetY = Math.max(0, Number(shipClass.flagOffsetY || 0)) * 0.45;
         const shrink = Math.max(0, Math.min(1, Number(options.shrink ?? 1)));
         if (shrink <= 0.02 && !options.puff) return;
         ctx.save();
-        ctx.fillStyle = ship.pushStatus ? style.accent : profile.accent;
-        const fullHeight = Math.max(1, Math.round(5 * s));
+        ctx.fillStyle = this._tone(ship.pushStatus ? style.accent : profile.accent);
+        const fullHeight = 5;
         const height = Math.max(1, Math.round(fullHeight * shrink));
-        const baseY = Math.round(ship.y - (23 + offsetY) * s) + (fullHeight - height);
-        ctx.fillRect(Math.round(ship.x + (17 + offsetX) * s), baseY, Math.max(1, Math.round(2 * s)), height);
+        const px = Math.round(ship.x + 17 + offsetX);
+        const baseY = Math.round(ship.y - (23 + offsetY)) + (fullHeight - height);
+        ctx.fillRect(px, baseY, 2, height);
         // Small puff when cast-off begins shrinking the mooring tick.
         if (options.puff && this.motionScale > 0) {
-            ctx.globalAlpha = 0.45 * (1 - (1 - shrink));
-            ctx.fillStyle = 'rgba(225, 225, 225, 0.65)';
-            const px = Math.round(ship.x + (17 + offsetX) * s);
+            ctx.globalAlpha = 0.45 * shrink * 0.65;
+            ctx.fillStyle = this._tone('#e1e1e1');
             for (let i = 0; i < 4; i++) {
-                const dx = ((i % 2 === 0) ? -1 : 1) * (1 + i) * s;
-                const dy = -i * 1.5 * s;
-                ctx.fillRect(px + dx, baseY + dy, Math.max(1, Math.round(1.5 * s)), Math.max(1, Math.round(1.5 * s)));
+                const dx = ((i % 2 === 0) ? -1 : 1) * (1 + i);
+                const dy = -Math.round(i * 1.5);
+                ctx.fillRect(px + dx, baseY + dy, 1, 1);
             }
         }
         ctx.restore();
@@ -5185,6 +5532,7 @@ export class HarborTraffic {
         drawPennant(ctx, x, y + 14, {
             accent: style.accent,
             rim: style.rim,
+            grade: this._pennantGrade(),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 1 }),
             windX,
             withPole: false,
@@ -5203,6 +5551,7 @@ export class HarborTraffic {
         drawPennant(ctx, x, y, {
             accent: PR_PENNANT_CLOTH,
             rim: PR_PENNANT_RIM,
+            grade: this._pennantGrade(),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 2 }),
             windX,
             withPole: false,
@@ -5219,6 +5568,7 @@ export class HarborTraffic {
         drawPennant(ctx, x, y - 9, {
             accent: CHECKS_PASS_PENNANT_CLOTH,
             rim: CHECKS_PASS_PENNANT_RIM,
+            grade: this._pennantGrade(),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 3 }),
             windX,
             withPole: false,
@@ -5362,7 +5712,7 @@ export class HarborTraffic {
         // One texel under the repo flag's cloth (cloth rows 2-10 of the strip).
         const { x, y } = this._flagAnchor(ship, shipClass);
         ctx.save();
-        ctx.fillStyle = '#ffd34a';
+        ctx.fillStyle = this._tone('#ffd34a');
         ctx.fillRect(x + 3, y + 11, 11, 1);
         ctx.restore();
     }
@@ -5376,6 +5726,7 @@ export class HarborTraffic {
         ctx.save();
         drawPennant(ctx, x, y + 14, {
             accent: profile.accent,
+            grade: this._pennantGrade(),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 2 }),
             windX,
             withPole: false,
@@ -5399,6 +5750,7 @@ export class HarborTraffic {
         drawPennant(ctx, x, y + 14, {
             accent: lit ? rim : style.accent,
             rim: lit ? style.accent : rim,
+            grade: this._pennantGrade(),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 3 }),
             windX,
             withPole: false,
@@ -5428,7 +5780,7 @@ export class HarborTraffic {
         const y = top - 16;
         const dir = currentPennantWind() < 0 ? -1 : 1;
         ctx.save();
-        ctx.fillStyle = '#d6dadf';
+        ctx.fillStyle = this._tone('#d6dadf');
         for (const run of UNTETHERED_CHEVRON) {
             for (let i = 1; i < run.length; i++) {
                 pixelLine(ctx, x + dir * run[i - 1][0], y + run[i - 1][1], x + dir * run[i][0], y + run[i][1]);
@@ -5445,7 +5797,7 @@ export class HarborTraffic {
         const mirror = currentPennantWind() < 0;
         ctx.save();
         for (let i = 0; i < 5; i++) {
-            ctx.fillStyle = i % 2 === 0 ? '#1a1a1a' : '#f4f0e6';
+            ctx.fillStyle = this._tone(i % 2 === 0 ? '#1a1a1a' : '#f4f0e6');
             ctx.fillRect(mirror ? pole - 2 - i * 2 : pole + 2 + i * 2, y, 2, 2);
         }
         ctx.restore();
@@ -5463,7 +5815,7 @@ export class HarborTraffic {
         ctx.translate(x + 21, y + 2);
         ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
         snapScreenOrigin(ctx);
-        ctx.fillStyle = '#f6cf60';
+        ctx.fillStyle = this._tone('#f6cf60');
         ctx.font = WORLD_DISPLAY_FONT_8;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
@@ -5471,29 +5823,30 @@ export class HarborTraffic {
         ctx.restore();
     }
 
-    // 3.2 — small crates ride along inbound ships proportional to incoming commit count.
+    // 3.2 — small crates ride along inbound ships proportional to incoming
+    // commit count. Phase 2.4 (Rule 1) — rimmed 4 x 4 texel boxes on the art
+    // grid at every zoom (no 1/zoom shrink, no AA stroke), graded with the
+    // other physical marks.
     _drawInboundCrates(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
-        const s = 1 / Math.max(1, zoom || 1);
         const count = Math.min(4, Math.max(1, Number(ship.inboundCargoCount || 0)));
         const baseY = Math.round(ship.y - Math.max(8, this._hullLift(ship, shipClass) * 0.4) - this._shipBob(ship));
+        const body = this._tone('#8a5530');
+        const rim = this._tone('#2d1c12');
+        const left = Math.round(ship.x - 8);
         ctx.save();
-        ctx.fillStyle = '#8a5530';
-        ctx.strokeStyle = '#2d1c12';
-        ctx.lineWidth = Math.max(1, Math.round(1 * s));
-        for (let i = 0; i < count; i++) {
-            const cx = Math.round(ship.x - 8 * s + i * 5 * s);
-            const cy = baseY - i * 2 * s;
-            ctx.fillRect(cx, cy, Math.round(4 * s), Math.round(4 * s));
-            ctx.strokeRect(cx + 0.5, cy + 0.5, Math.round(4 * s) - 1, Math.round(4 * s) - 1);
-        }
-        ctx.fillStyle = profile.accent;
-        ctx.fillRect(Math.round(ship.x - 8 * s), Math.round(baseY + 5 * s), Math.max(2, Math.round(count * 5 * s)), 1);
+        for (let i = 0; i < count; i++) rimmedBox(ctx, left + i * 5, baseY - i * 2, 4, 4, body, rim);
+        ctx.fillStyle = this._tone(profile.accent);
+        ctx.fillRect(left, baseY + 5, Math.max(2, count * 5), 1);
         ctx.restore();
     }
 
-    // 3.7 — single channel buoy pulsing in the active storage-transfer repo accent.
+    // 3.7 — single channel buoy pulsing in the active storage-transfer repo
+    // accent. Phase 2.4 (Rule 1) — whole texels at every zoom: a rimmed
+    // pylon and post (graded with the other physical marks on the ungraded
+    // overlay), a pennant in the repo accent off the post, and the lantern
+    // (its own light, never graded) with a Bayer-dithered stepped halo, not
+    // an additive wash. The cast-off flare is the same dithered halo grown.
     _drawLagoonChannelBuoy(ctx, payload, zoom) {
-        const s = 1 / Math.max(1, zoom || 1);
         const profile = payload.profile;
         const muted = !profile;
         const accent = muted ? '#8c95a0' : profile.accent;
@@ -5505,41 +5858,32 @@ export class HarborTraffic {
         const x = Math.round(payload.x);
         const y = Math.round(payload.y);
         ctx.save();
-        // Base — pylon shape rooted into the water.
-        ctx.fillStyle = 'rgba(38, 50, 58, 0.95)';
-        ctx.strokeStyle = 'rgba(15, 22, 28, 0.92)';
-        ctx.lineWidth = Math.max(1, Math.round(1 * s));
-        ctx.fillRect(x - 4 * s, y - 2 * s, 8 * s, 6 * s);
-        ctx.strokeRect(x - 4 * s + 0.5, y - 2 * s + 0.5, 8 * s - 1, 6 * s - 1);
+        // Base — pylon rooted into the water, rimmed on the art grid.
+        ctx.globalAlpha = 0.95;
+        rimmedBox(ctx, x - 4, y - 2, 8, 6, this._tone('#26323a'), this._tone('#0f161c'));
+        // Post and pennant (physical: graded).
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = this._tone('#1a1209');
+        ctx.fillRect(x + 3, y - 15, 1, 13);
+        ctx.fillStyle = this._tone(accent);
+        fillConvex(ctx, [[x + 4, y - 15], [x + 9, y - 13], [x + 4, y - 11]]);
         // Lantern — pulses in the active repo accent (or muted when idle).
         ctx.globalAlpha = pulse;
         ctx.fillStyle = accent;
-        ctx.fillRect(x - 3 * s, y - 10 * s, 6 * s, 7 * s);
+        ctx.fillRect(x - 3, y - 10, 6, 7);
         ctx.globalAlpha = Math.min(1, pulse * 1.2);
-        ctx.fillStyle = muted ? 'rgba(140, 149, 160, 0.6)' : 'rgba(255, 246, 200, 0.9)';
-        ctx.fillRect(x - 2 * s, y - 9 * s, 4 * s, 5 * s);
-        // Glow halo when active: two stepped pixel discs, additive.
-        if (!muted) {
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.13 * pulse;
-            fillPixelEllipse(ctx, x, y - 7 * s, 22 * s, 22 * s, accent);
-            ctx.globalAlpha = 0.19 * pulse;
-            fillPixelEllipse(ctx, x, y - 7 * s, 11 * s, 11 * s, accent);
-            ctx.globalCompositeOperation = 'source-over';
-        }
-        // v0.23 A5 — cast-off flare: an additive stepped disc in the departing
+        ctx.fillStyle = muted ? '#8c95a0' : '#fff6c8';
+        ctx.fillRect(x - 2, y - 9, 4, 5);
+        // Glow halo when active: Bayer-dithered lantern texels, half within
+        // 5 texels, a quarter within 9.
+        if (!muted) bayerHalo(ctx, x, y - 7, 5, 9, accent, 0.55 * pulse);
+        // v0.23 A5 — cast-off flare: the dithered halo grown in the departing
         // push's accent, even when the buoy is otherwise idle. Reduced motion
         // leaves castOff at 0 so nothing is drawn.
         const castOff = Math.max(0, Number(payload.castOff) || 0);
         if (castOff > 0) {
-            const ringAccent = payload.castOffAccent || accent;
-            const r = (16 + 18 * castOff) * s;
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.2 * castOff;
-            fillPixelEllipse(ctx, x, y - 7 * s, r, r, ringAccent);
-            ctx.globalAlpha = 0.3 * castOff;
-            fillPixelEllipse(ctx, x, y - 7 * s, r * 0.5, r * 0.5, ringAccent);
-            ctx.globalCompositeOperation = 'source-over';
+            const outer = Math.round(8 + 9 * castOff);
+            bayerHalo(ctx, x, y - 7, Math.round(outer / 2), outer, payload.castOffAccent || accent, 0.6 * castOff);
         }
         ctx.restore();
     }
@@ -5581,6 +5925,7 @@ export class HarborTraffic {
         ctx.globalAlpha = 0.94 * alpha;
         drawBranchPennon(ctx, x, y + 16, {
             accent: profile.accent,
+            lightGrade: this._markGrade,
             kind: ship.pennonKind || branchPennonKind(ship.branch, ship.worktree),
             frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase }),
             windX,
@@ -5594,6 +5939,8 @@ export class HarborTraffic {
     // and rim in the repo colour, and the collision-checked monogram (`CV`,
     // `CV2`) as a screen-fixed C5 glyph run.
     _drawRepoShield(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+        // Phase 2.3 — a semantic plate: ungraded on both backends.
+        if (this._deferPlate(ctx, '_drawRepoShield', [ship, zoom, alpha, profile, shipClass])) return;
         const label = String(ship.monogram || '').slice(0, 3);
         const h = 16;
         ctx.save();
@@ -5647,7 +5994,7 @@ export class HarborTraffic {
         const at = (t) => [Math.round(ax + (bx - ax) * t), Math.round(ay + (by - ay) * t + 4 * sag * t * (1 - t))];
         ctx.save();
         ctx.globalAlpha = Math.max(0, alpha) * 0.82;
-        ctx.fillStyle = profile.accent || '#f6d384';
+        ctx.fillStyle = this._tone(profile.accent || '#f6d384');
         let [px0, py0] = at(0);
         for (let i = 1; i <= steps; i++) {
             const [px1, py1] = at(i / steps);
@@ -5662,67 +6009,78 @@ export class HarborTraffic {
         ctx.restore();
     }
 
+    // A release convoy's tow line to the next hull astern: Phase 2.4 (Rule 1)
+    // — a dashed run of whole texels on the art grid (6 on, 5 off, by
+    // pixelLine), at a fixed world height at every zoom, graded with the
+    // other physical marks. No setLineDash, no AA stroke.
     _drawReleaseConvoyLine(ctx, ship, neighbor, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch)) {
         if (!neighbor || !Number.isFinite(neighbor.x) || !Number.isFinite(neighbor.y)) return;
-        const s = 1 / Math.max(1, zoom || 1);
-        const ax = ship.x;
-        const ay = ship.y - 18 * s;
-        const bx = neighbor.x;
-        const by = neighbor.y - 18 * s;
+        const ax = Math.round(ship.x);
+        const ay = Math.round(ship.y - 18);
+        const bx = Math.round(neighbor.x);
+        const by = Math.round(neighbor.y - 18);
         const distance = Math.hypot(bx - ax, by - ay);
         if (distance < 8) return;
         ctx.save();
-        ctx.globalAlpha = Math.max(0, alpha) * 0.50;
-        ctx.strokeStyle = profile.accent || '#f6d384';
-        ctx.lineWidth = Math.max(1, Math.round(1.2 * s));
-        ctx.setLineDash([Math.max(4, 6 * s), Math.max(3, 5 * s)]);
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+        ctx.globalAlpha = Math.max(0, alpha) * 0.5;
+        ctx.fillStyle = this._tone(profile.accent || '#f6d384');
+        const steps = Math.max(1, Math.round(Math.max(Math.abs(bx - ax), Math.abs(by - ay))));
+        const at = (i) => [Math.round(ax + (bx - ax) * i / steps), Math.round(ay + (by - ay) * i / steps)];
+        for (let start = 0; start < steps; start += CONVOY_DASH[0] + CONVOY_DASH[1]) {
+            const end = Math.min(steps, start + CONVOY_DASH[0] - 1);
+            const [x0, y0] = at(start);
+            const [x1, y1] = at(end);
+            pixelLine(ctx, x0, y0, x1, y1);
+        }
         ctx.restore();
     }
 
+    // The convoy cue: two whole-texel chevrons over a convoy hull (physical,
+    // graded) and, on the convoy's leader, its `CVY N` plate (semantic:
+    // ungraded, held for drawPostGradePlates on Canvas). Phase 2.4 (Rule 1)
+    // — fillConvex rows at world texels, no path, no 1/zoom shrink.
     _drawReleaseConvoyCue(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
-        const s = 1 / Math.max(1, zoom || 1);
         const lift = Math.max(0, Number(shipClass.labelLift || 0));
-        const x = Math.round(ship.x - 15 * s);
-        const y = Math.round(ship.y - (49 + lift * 0.55) * s);
+        const x = Math.round(ship.x - 15);
+        const y = Math.round(ship.y - (49 + lift * 0.55));
         ctx.save();
         ctx.globalAlpha = Math.max(0, alpha) * 0.88;
-        ctx.fillStyle = profile.accent || '#f6d384';
+        ctx.fillStyle = this._tone(profile.accent || '#f6d384');
         for (let i = 0; i < 2; i++) {
-            const dx = i * 9 * s;
-            ctx.beginPath();
-            ctx.moveTo(x + dx, y);
-            ctx.lineTo(x + dx + 7 * s, y + 4 * s);
-            ctx.lineTo(x + dx, y + 8 * s);
-            ctx.closePath();
-            ctx.fill();
+            const dx = i * 9;
+            fillConvex(ctx, [[x + dx, y], [x + dx + 7, y + 4], [x + dx, y + 8]]);
         }
+        ctx.restore();
         if (ship.convoyLeader && !postcardFrame() && !this._theatreMode) {
-            const count = Math.max(RELEASE_CONVOY_MIN_SHIPS, Number(ship.convoy?.visibleCount || ship.convoy?.count || 0));
-            const label = `CVY ${count}`;
-            // C5 — screen-fixed plate at the ship anchor, whole screen px.
-            ctx.save();
-            ctx.translate(ship.x, ship.y);
-            ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
-            snapScreenOrigin(ctx);
-            ctx.font = WORLD_DISPLAY_FONT_8;
-            const width = Math.max(36, measureLabelText(ctx, label) + 12);
-            const height = 14;
-            const left = -Math.round(width / 2);
-            const top = -Math.round(49 + lift * 0.55) - 17;
-            ctx.fillStyle = profile.accent || '#f6d384';
-            ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
-            ctx.fillStyle = 'rgba(24, 42, 39, 0.88)';
-            ctx.fillRect(left, top, width, height);
-            ctx.fillStyle = profile.labelText || '#fff0b8';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'alphabetic';
-            this._fillReadableText(ctx, label, 0, top + 11);
-            ctx.restore();
+            this._drawReleaseConvoyPlate(ctx, ship, zoom, alpha, profile, shipClass);
         }
+    }
+
+    // The convoy leader's `CVY N` plate: C5 screen-fixed, whole screen px.
+    _drawReleaseConvoyPlate(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+        if (this._deferPlate(ctx, '_drawReleaseConvoyPlate', [ship, zoom, alpha, profile, shipClass])) return;
+        if (postcardFrame() || this._theatreMode) return;
+        const lift = Math.max(0, Number(shipClass.labelLift || 0));
+        const count = Math.max(RELEASE_CONVOY_MIN_SHIPS, Number(ship.convoy?.visibleCount || ship.convoy?.count || 0));
+        const label = `CVY ${count}`;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha) * 0.88;
+        ctx.translate(ship.x, ship.y);
+        ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
+        snapScreenOrigin(ctx);
+        ctx.font = WORLD_DISPLAY_FONT_8;
+        const width = Math.max(36, measureLabelText(ctx, label) + 12);
+        const height = 14;
+        const left = -Math.round(width / 2);
+        const top = -Math.round(49 + lift * 0.55) - 17;
+        ctx.fillStyle = profile.accent || '#f6d384';
+        ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
+        ctx.fillStyle = 'rgba(24, 42, 39, 0.88)';
+        ctx.fillRect(left, top, width, height);
+        ctx.fillStyle = profile.labelText || '#fff0b8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        this._fillReadableText(ctx, label, 0, top + 11);
         ctx.restore();
     }
 
@@ -5733,6 +6091,8 @@ export class HarborTraffic {
     // plate overlaps another: lead plates reserve theirs first
     // (beginPlateFrame), the rest take the first free lift or stay hidden.
     _drawCommitPennant(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+        // Phase 2.3 — a semantic plate: ungraded on both backends.
+        if (this._deferPlate(ctx, '_drawCommitPennant', [ship, zoom, alpha, profile, shipClass])) return;
         const spec = postcardFrame() || this._theatreMode ? null : this._plateSpec(ship, zoom);
         if (!spec) return;
         const z = zoom || 1;
@@ -5750,7 +6110,7 @@ export class HarborTraffic {
         const height = 15;
         const centred = -Math.round(width / 2);
         const base = this._plateBase(ship, shipClass, z) + Math.round(bob * z) - (this._hasShipBadge(ship, shipClass, z) ? 18 : 0) - height;
-        const place = this._claimPlate(ship, centred, base, width, height, z, spec);
+        const place = this._plateDecide(() => this._claimPlate(ship, centred, base, width, height, z, spec));
         if (!place) {
             ctx.restore();
             return;
@@ -5790,6 +6150,8 @@ export class HarborTraffic {
     // screen-px glyph over its masthead instead of a plate: `!` on the
     // failure (or caution) colour, a parchment tab for a pull request.
     _drawCompactGlyph(ctx, ship, zoom, alpha = 1, shipClass = harborShipClass(ship)) {
+        // Phase 2.3 — a semantic plate: ungraded on both backends.
+        if (this._deferPlate(ctx, '_drawCompactGlyph', [ship, zoom, alpha, shipClass])) return;
         const failed = ship.status === 'docked' && (ship.pushStatus === 'failed' || ship.pushStatus === 'rejected');
         if (!failed && !ship.prShip) return;
         const z = zoom || 1;
@@ -5920,6 +6282,8 @@ export class HarborTraffic {
         this._plateViewport = viewport;
         this._plateBoxes.length = 0;
         this._leadPlateLift.clear();
+        // A queue the frame never replayed (the resident path) is dropped.
+        if (this._postGradePlates) this._postGradePlates.length = 0;
         const leads = [];
         for (const entry of this._packedDockedEntries) {
             const ship = entry.drawable?.payload;
@@ -5986,6 +6350,8 @@ export class HarborTraffic {
 
     // 3.6 — hover lore: cargo label above the hovered ship carrying the commit subject.
     _drawHoverCargoLabel(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = harborShipClass(ship)) {
+        // Phase 2.3 — a semantic plate: ungraded on both backends.
+        if (this._deferPlate(ctx, '_drawHoverCargoLabel', [ship, zoom, alpha, profile, shipClass])) return;
         const label = shortGitLabel(this._hoverCargoText(ship), 44, '…');
         if (!label || postcardFrame() || this._theatreMode) return;
         const base = this._plateBase(ship, shipClass, zoom) - (this._hasShipBadge(ship, shipClass, zoom) ? 18 : 0);
@@ -6074,6 +6440,8 @@ export class HarborTraffic {
 
         // Overflow chip — repos that did not get their own anchorage slot.
         if (payload.overflowMore) {
+            // Phase 2.3 — the overflow chip is a semantic plate.
+            if (this._deferPlate(ctx, '_drawRepoAnchorage', [payload, zoom])) return;
             if (postcardFrame() || this._theatreMode) return;
             const text = payload.repoName || `+${payload.overflowMore}`;
             // C5 — screen-fixed chip: zoom cancelled, whole screen px.
@@ -6150,12 +6518,15 @@ export class HarborTraffic {
             ctx.globalAlpha = fade;
         }
 
-        // Mooring buoy post + pennant in the repo accent (rides the bob).
+        // Mooring buoy post + pennant in the repo accent (rides the bob):
+        // physical marks, graded on the ungraded overlay (Phase 2.3).
         const topY = buoyY - 13;
-        ctx.fillStyle = 'rgba(24, 16, 10, 0.85)';
+        ctx.fillStyle = this._tone('#18100a');
+        ctx.globalAlpha = 0.85 * fade;
         ctx.fillRect(bx, topY, 1, 13);
+        ctx.globalAlpha = fade;
         // Failed pennant droops — a slack triangle hanging off the post tip.
-        ctx.fillStyle = failed ? PUSH_STATUS_STYLE.failed.accent : profile.accent;
+        ctx.fillStyle = this._tone(failed ? PUSH_STATUS_STYLE.failed.accent : profile.accent);
         fillConvex(ctx, failed
             ? [[bx + 1, topY], [bx + 7, topY + 6], [bx + 1, topY + 7]]
             : [[bx + 1, topY], [bx + 10, topY + 3], [bx + 1, topY + 6]]);
@@ -6171,24 +6542,31 @@ export class HarborTraffic {
 
         // Crest float at the waterline (rides the bob): a rimmed pixel diamond.
         diamond(ctx, bx, buoyY - 2, lively ? 4 : 3, {
-            color: 'rgba(255, 240, 184, 0.9)',
-            fill: profile.accent || '#f6d384',
+            color: this._tone('#fff0b8'),
+            fill: this._tone(profile.accent || '#f6d384'),
         });
+        ctx.restore();
 
-        // U-P4 / U-P7 — the repo's name and its whole fleet's count in the
-        // ledger grammar (`claude-ville · 7`: the name shrinks from the
-        // middle, the count never does), set on the fleet's leading edge
-        // (under its lead hull) so it sits with its ships, not off the slot.
+        // The name and count plate: semantic, ungraded on both backends.
+        this._drawRepoAnchoragePlate(ctx, payload, zoom, { fade, lively, failed, deckLift, profile });
+    }
+
+    // U-P4 / U-P7 — the repo's name and its whole fleet's count in the
+    // ledger grammar (`claude-ville · 7`: the name shrinks from the middle,
+    // the count never does), set on the fleet's leading edge (under its lead
+    // hull) so it sits with its ships, not off the slot. Phase 2.3 — a
+    // semantic plate: held for drawPostGradePlates on Canvas.
+    _drawRepoAnchoragePlate(ctx, payload, zoom, { fade = 1, lively = true, failed = false, deckLift = 0, profile = repoProfile(payload.project) } = {}) {
+        if (this._deferPlate(ctx, '_drawRepoAnchoragePlate', [payload, zoom, { fade, lively, failed, deckLift, profile }])) return;
+        const x = payload.x;
+        const y = payload.y;
         const label = ledgerBuoyLabel(payload.repoName || profile.shortName || 'repo', payload.docked);
         const at = payload.docked > 0 && payload.labelAt ? payload.labelAt : null;
         // A one-lane fleet's lead plate already reads `repo · branch N`; a
         // label that would cover a plate, a pier deck or the house is left
         // out (the lead plate and the ledgers still say it).
         // At z1 that plate carries the repo's total (`repo 18 · 3 br`).
-        if (at && (payload.laneCount <= 1 || (zoom || 1) < 2)) {
-            ctx.restore();
-            return;
-        }
+        if (at && (payload.laneCount <= 1 || (zoom || 1) < 2)) return;
         const anchorX = at ? at.x : x;
         const anchorY = at ? at.y : y - deckLift;
         const vp = this._plateViewport;
@@ -6215,16 +6593,14 @@ export class HarborTraffic {
                 y0: at.y + (9 + dy) / z,
                 y1: at.y + (25 + dy) / z,
             };
-            if (this._plateBoxesHit(box) || this._plateOverScenery(box)) {
-                ctx.restore();
-                return;
-            }
-            this._plateBoxes.push(box);
+            const hidden = this._plateDecide(() => {
+                if (this._plateBoxesHit(box) || this._plateOverScenery(box)) return true;
+                this._plateBoxes.push(box);
+                return false;
+            });
+            if (hidden) return;
         }
-        if (postcardFrame() || this._theatreMode) {
-            ctx.restore();
-            return;
-        }
+        if (postcardFrame() || this._theatreMode) return;
         // C5 screen-fixed plate: zoom cancelled, whole screen px.
         ctx.save();
         ctx.translate(anchorX, anchorY);
@@ -6249,43 +6625,29 @@ export class HarborTraffic {
         ctx.textBaseline = 'alphabetic';
         this._fillReadableText(ctx, label, left + Math.round(w / 2), top + 11);
         ctx.restore();
-        ctx.restore();
     }
 
+    // A hull still loading its strip: a whole-texel stand-in (Phase 2.4,
+    // Rule 1: fillConvex hull and sail, rimmed crates; graded with the marks).
     _drawFallbackBoat(ctx, x, y, alpha, shipClass = HARBOR_SHIP_CLASSES[HARBOR_SHIP_CLASSES.length - 1], profile = { accent: '#9fb9b5' }) {
-        const scale = 1;
+        const sx = Math.round(x);
+        const sy = Math.round(y);
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = '#6a3f2a';
-        ctx.beginPath();
-        ctx.moveTo(x - 20 * scale, y + 5 * scale);
-        ctx.lineTo(x + 17 * scale, y - 4 * scale);
-        ctx.lineTo(x + 10 * scale, y + 10 * scale);
-        ctx.lineTo(x - 13 * scale, y + 14 * scale);
-        ctx.closePath();
-        ctx.fill();
+        ctx.fillStyle = this._tone('#6a3f2a');
+        fillConvex(ctx, [[sx - 20, sy + 5], [sx + 17, sy - 4], [sx + 10, sy + 10], [sx - 13, sy + 14]]);
         if ((shipClass.cargoRows || 0) > 0) {
-            ctx.fillStyle = '#8a5530';
-            ctx.strokeStyle = '#2d1c12';
             for (let i = 0; i < Math.min(3, shipClass.cargoRows); i++) {
-                const cx = x - (8 - i * 7) * scale;
-                const cy = y - (9 + i * 2) * scale;
-                ctx.fillRect(Math.round(cx), Math.round(cy), Math.round(7 * scale), Math.round(6 * scale));
-                ctx.strokeRect(Math.round(cx) + 0.5, Math.round(cy) + 0.5, Math.round(7 * scale) - 1, Math.round(6 * scale) - 1);
+                rimmedBox(ctx, sx - (8 - i * 7), sy - (9 + i * 2), 7, 6, this._tone('#8a5530'), this._tone('#2d1c12'));
             }
         }
-        ctx.fillStyle = '#d9c99a';
-        ctx.fillRect(Math.round(x - 3 * scale), Math.round(y - 23 * scale), Math.max(2, Math.round(3 * scale)), Math.round(22 * scale));
-        ctx.fillStyle = '#9fb9b5';
-        ctx.beginPath();
-        ctx.moveTo(x, y - 22 * scale);
-        ctx.lineTo(x + 13 * scale, y - 9 * scale);
-        ctx.lineTo(x + 1 * scale, y - 7 * scale);
-        ctx.closePath();
-        ctx.fill();
+        ctx.fillStyle = this._tone('#d9c99a');
+        ctx.fillRect(sx - 3, sy - 23, 3, 22);
+        ctx.fillStyle = this._tone('#9fb9b5');
+        fillConvex(ctx, [[sx, sy - 22], [sx + 13, sy - 9], [sx + 1, sy - 7]]);
         if (shipClass.badge) {
-            ctx.fillStyle = profile.accent || '#f4df9f';
-            ctx.fillRect(Math.round(x - 14 * scale), Math.round(y - 2 * scale), Math.round(24 * scale), Math.max(2, Math.round(2 * scale)));
+            ctx.fillStyle = this._tone(profile.accent || '#f4df9f');
+            ctx.fillRect(sx - 14, sy - 2, 24, 2);
         }
         ctx.restore();
     }

@@ -1181,6 +1181,13 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
         // (graded after the fact) and land here, after the grade, as on the
         // resident overlay.
         renderer.wildlifeRenderer?.drawFireflies?.(overlayCtx, perfNow);
+        // Phase 2.3 — C2 parity for the harbour's semantic plates: the
+        // Canvas depth pass (graded whole by the atmosphere multiply above)
+        // held its fleet shields and plates, SHA plates, hover cargo labels,
+        // the convoy plate, pack badges and anchorage labels back; they land
+        // here, after the grade, crisp and ungraded as on the resident
+        // overlay (drawPostGradePlates keeps the postcard and Theatre gates).
+        renderer.harborTraffic?.drawPostGradePlates?.(overlayCtx, zoom);
     }
     drawSelectedAgentXray(renderer, overlayCtx, sortedSprites, zoom);
     // 0.7 — re-strike the selected agent's chevron AFTER the Canvas
