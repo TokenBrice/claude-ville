@@ -21,7 +21,7 @@ Required session-list fields:
 | `tokenUsage` | `null` | Use normalized aliases documented in `claudeville/adapters/README.md`. |
 | `gitEvents` | `[]` | Commit/push events only; omit dry-runs. |
 | `turnState` | `'unknown'` | Derive through `turnState.js` from recorded lifecycle only; never guess from elapsed time. |
-| `dialogue` / `observedSources` | `null` / all `false` | Only text the model wrote, built with `dialogue.js`; nothing invented. |
+| `dialogue` | `null` | Only text the model wrote, built with `dialogue.js`; nothing invented. |
 | `lastResults` | `[]` | Only outcomes the provider recorded (see `toolResults.js`); never synthesized. |
 
 Detail payloads should return `{ sessionId, toolHistory, messages, tokenUsage }` with empty arrays or `null` for unsupported sections.

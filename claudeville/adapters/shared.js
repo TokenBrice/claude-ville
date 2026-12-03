@@ -257,36 +257,10 @@ function readTailRaw(filePath, count, chunkBytes, maxBytes) {
   }
 }
 
-function splitLineBuffer(buffer) {
-  const lines = [];
-  let start = 0;
-  for (let index = 0; index < buffer.length; index++) {
-    if (buffer[index] !== 10) continue;
-    lines.push(buffer.toString('utf-8', start, index));
-    start = index + 1;
-  }
-  const pendingBuffer = Buffer.from(buffer.subarray(start));
-  return {
-    lines,
-    pendingBuffer,
-  };
-}
-
-function finalizeTailLines(lines, pendingBuffer, count) {
-  const pending = pendingBuffer?.length ? pendingBuffer.toString('utf-8') : '';
-  const all = pending ? lines.concat(pending) : lines;
-  let start = 0;
-  let end = all.length;
-  while (start < end && !all[start].trim()) start += 1;
-  while (end > start && !all[end - 1].trim()) end -= 1;
-  return all.slice(Math.max(start, end - count), end);
-}
-
 function tailStateBytes(entry) {
   if (!entry) return 0;
   let bytes = entry.guard?.byteLength || 0;
   bytes += entry.pendingBuffer?.byteLength || 0;
-  for (const line of entry.lines || []) bytes += Buffer.byteLength(line, 'utf-8');
   bytes += entry.jsonView?.estimatedBytes || 0;
   return bytes;
 }
@@ -345,105 +319,6 @@ function cacheTailState(filePath, entry) {
   }
 }
 
-function readTailLines(filePath, count, {
-  chunkBytes = DEFAULT_TAIL_CHUNK_BYTES,
-  maxBytes = DEFAULT_TAIL_BYTES,
-} = {}) {
-  const requestedCount = Math.max(1, Number(count) || 1);
-  try {
-    let stat;
-    try {
-      stat = fs.statSync(filePath);
-    } catch {
-      deleteTailState(filePath);
-      return [];
-    }
-    if (stat.size === 0) {
-      deleteTailState(filePath);
-      return [];
-    }
-
-    // A JSON tail keeps records, not raw lines: a raw read starts over.
-    const found = _tailStateCache.get(filePath);
-    const cached = found?.kind === 'json' ? null : found;
-    const cacheCoversRequest = cached
-      && cached.capacity >= requestedCount
-      && (cached.lines.length >= requestedCount || cached.maxBytes >= maxBytes);
-    if (cacheCoversRequest && cached.dev === stat.dev && cached.ino === (stat.ino || 0) && stat.size >= cached.size) {
-      if (
-        stat.size === cached.size
-        && stat.mtimeMs === cached.mtimeMs
-        && stat.ctimeMs === cached.ctimeMs
-      ) {
-        // File has not grown: serve the cached tail without touching the file.
-        cacheTailState(filePath, cached);
-        return finalizeTailLines(cached.lines, cached.pendingBuffer, requestedCount);
-      }
-      const appendedBytes = stat.size - cached.size;
-      const pendingBytes = cached.pendingBuffer?.byteLength || 0;
-      if (appendedBytes > 0 && appendedBytes <= maxBytes && pendingBytes <= maxBytes) {
-        // Re-read the guard window just before the cached offset; a mismatch
-        // means the prefix was rewritten in place, so take the full-read path.
-        const guard = Buffer.isBuffer(cached.guard) ? cached.guard : Buffer.alloc(0);
-        const window = readByteRangeText(filePath, cached.size - guard.length, guard.length + appendedBytes);
-        _parsedTailStats.bytesRead += window.bytesRead;
-        const prefixIntact = window.bytesRead >= guard.length
-          && window.buffer.subarray(0, guard.length).equals(guard);
-        if (prefixIntact && window.bytesRead > guard.length) {
-          const appendedBuffer = window.buffer.subarray(guard.length);
-          const carried = cached.pendingBuffer || Buffer.alloc(0);
-          const split = splitLineBuffer(Buffer.concat([carried, appendedBuffer]));
-          const lines = cached.lines.concat(split.lines).slice(-cached.capacity);
-          const entry = {
-            size: cached.size + appendedBuffer.length,
-            mtimeMs: stat.mtimeMs,
-            ctimeMs: stat.ctimeMs,
-            dev: stat.dev,
-            ino: cached.ino,
-            guard: tailGuard(Buffer.concat([guard, appendedBuffer])),
-            lines,
-            pendingBuffer: split.pendingBuffer,
-            capacity: cached.capacity,
-            maxBytes: Math.max(cached.maxBytes, maxBytes),
-            jsonView: cached.jsonView || null,
-          };
-          cacheTailState(filePath, entry);
-          return finalizeTailLines(lines, split.pendingBuffer, requestedCount);
-        }
-      }
-    }
-
-    // Full tail read: first sight, shrink/rotation, or oversized append.
-    const capacity = Math.max(requestedCount, cached?.capacity || 0);
-    const readMaxBytes = Math.max(maxBytes, cached?.maxBytes || 0);
-    const { stat: readStat, buffer } = readTailRaw(filePath, capacity, chunkBytes, readMaxBytes);
-    if (!buffer.length) {
-      deleteTailState(filePath);
-      return [];
-    }
-    const split = splitLineBuffer(buffer);
-    const lines = split.lines.slice(-capacity);
-    const entry = {
-      size: readStat.size,
-      mtimeMs: readStat.mtimeMs,
-      ctimeMs: readStat.ctimeMs,
-      dev: readStat.dev,
-      ino: readStat.ino || 0,
-      guard: tailGuard(buffer),
-      lines,
-      pendingBuffer: split.pendingBuffer,
-      capacity,
-      maxBytes: readMaxBytes,
-      jsonView: cached?.jsonView || null,
-    };
-    cacheTailState(filePath, entry);
-    return finalizeTailLines(lines, split.pendingBuffer, requestedCount);
-  } catch (error) {
-    noteReadFailure(error, filePath);
-    return [];
-  }
-}
-
 function getTailCacheDiagnostics() {
   let projectionBytes = 0;
   for (const state of _tailStateCache.values()) {
@@ -459,17 +334,6 @@ function getTailCacheDiagnostics() {
       projectionBytes,
     },
   };
-}
-
-function readLines(filePath, {
-  from = 'end',
-  count = 50,
-  headMaxBytes = DEFAULT_HEAD_BYTES,
-  tailChunkBytes = DEFAULT_TAIL_CHUNK_BYTES,
-  tailMaxBytes = DEFAULT_TAIL_BYTES,
-} = {}) {
-  if (from === 'start') return readHeadLines(filePath, count, { maxBytes: headMaxBytes });
-  return readTailLines(filePath, count, { chunkBytes: tailChunkBytes, maxBytes: tailMaxBytes });
 }
 
 // Per-source JSONL parse diagnostics, surfaced via /api/perf as jsonlDiagnostics.
@@ -708,7 +572,6 @@ function buildJsonTailState(base, split, identity, ctx) {
     : null;
   const estimatedBytes = 64 + (records.length * 8) + recordBytes + (pendingRecord ? pendingRecord.bytes : 0);
   return {
-    kind: 'json',
     ...identity,
     capacity,
     maxBytes: ctx.maxBytes,
@@ -748,8 +611,7 @@ function readJsonTailState(filePath, options) {
     }
     const ctx = { source, file: filePath, project: options.project, projectionKey };
     const found = _tailStateCache.get(filePath);
-    const cached = found?.kind === 'json'
-      && found.jsonView.source === source
+    const cached = found?.jsonView.source === source
       && found.jsonView.projectionKey === projectionKey
       ? found
       : null;
@@ -826,8 +688,7 @@ function retainJsonTailState(filePath, state) {
   return state;
 }
 
-// The newest `count` lines of a JSON tail, with blank edges trimmed exactly
-// as a raw tail read trims them.
+// The newest `count` lines of a JSON tail, with blank edges trimmed.
 function jsonTailWindow(state, count) {
   const all = state.pendingRecord ? state.records.concat(state.pendingRecord) : state.records;
   let start = 0;
@@ -855,7 +716,9 @@ function jsonRecordWindows(records, counts) {
 
 function readJsonLines(filePath, options = {}) {
   if (options.from === 'start') {
-    return parseJsonLines(readLines(filePath, options), {
+    const { count = 50, headMaxBytes = DEFAULT_HEAD_BYTES } = options;
+    const lines = readHeadLines(filePath, count, { maxBytes: headMaxBytes });
+    return parseJsonLines(lines, {
       source: options.source,
       file: filePath,
       project: options.project,
@@ -1191,8 +1054,6 @@ module.exports = {
   readHeadText,
   readJsonLineWindows,
   readJsonLines,
-  readLines,
-  readTailLines,
   shellLocationOf,
   statCacheKey,
   stripShellLocationPrefix,

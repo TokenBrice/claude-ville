@@ -930,7 +930,7 @@ export class AgentManager {
             const identityKey = AgentBiography.identityKeyFor({
                 id: session.sessionId,
                 provider: session.provider || 'claude',
-                agentName: teamInfo?.name || session.name || session.agentName || session.nickname || null,
+                agentName: teamInfo?.name || session.name || session.agentName || null,
                 projectPath: session.project || null,
                 agentType: session.agentType || null,
                 parentSessionId: session.parentSessionId || null,
@@ -977,7 +977,7 @@ export class AgentManager {
     _sessionToAgentPayload(session, teamMembers, gitEventWire = null, collisions = []) {
         const id = session.sessionId;
         const teamInfo = teamMembers ? teamMembers.get(session.agentId) : null;
-        const agentName = teamInfo?.name || session.name || session.agentName || session.nickname || null;
+        const agentName = teamInfo?.name || session.name || session.agentName || null;
         const gitEvents = this._rehydrateGitEvents(session.gitEvents, gitEventWire);
         const { status, lastSessionActivity, activityAgeMs } = this._sessionTiming(session, gitEvents);
         const wireScript = session.script;
@@ -1047,7 +1047,7 @@ export class AgentManager {
             agentColor: typeof session.agentColor === 'string' && session.agentColor.trim()
                 ? session.agentColor.trim().toLowerCase().slice(0, 32)
                 : null,
-            tokens: session.tokenUsage || session.tokens || session.usage || null,
+            tokens: session.tokenUsage || null,
             estimatedCost: session.estimatedCost !== null
                 && session.estimatedCost !== undefined
                 && Number.isFinite(Number(session.estimatedCost))
@@ -1132,7 +1132,6 @@ export class AgentManager {
             _lastMessage: session.lastMessage || null,
             lastMessage: session.lastMessage,
             dialogue: this._retainedDialogue(session, status, id),
-            observedSources: session.observedSources ?? null,
             name: agentName || null,
             _customName: !!agentName,
             userNamed: session.userNamed === true,
@@ -1190,7 +1189,7 @@ export class AgentManager {
 
     _rehydrateGitEvents(gitEvents, wire) {
         if (!Array.isArray(gitEvents)) return [];
-        if (!gitEvents.some(reference => typeof reference === 'string' || Number.isInteger(reference))) {
+        if (gitEvents.every(reference => reference && typeof reference === 'object' && !Array.isArray(reference))) {
             return gitEvents;
         }
 
@@ -1207,10 +1206,10 @@ export class AgentManager {
     }
 
     _gitEventFromReference(reference, wire) {
-        const directKey = typeof reference === 'string' ? reference : null;
-        const key = directKey && Object.prototype.hasOwnProperty.call(wire?.eventsById || {}, directKey)
-            ? directKey
-            : wire?.idsByReference?.[directKey];
+        if (typeof reference !== 'string' || !reference) return null;
+        const key = Object.prototype.hasOwnProperty.call(wire?.eventsById || {}, reference)
+            ? reference
+            : wire?.idsByReference?.[reference];
         if (
             typeof key !== 'string'
             || !wire?.eventsById

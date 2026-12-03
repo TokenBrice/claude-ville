@@ -13,7 +13,6 @@
  * Active process index (optional hint, not required for discovery):
  *   ~/.grok/active_sessions.json → [{ session_id, pid, cwd, opened_at }]
  */
-const { noteReadFailure, sessionFileReadFailed, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const { deriveTurnState } = require('./turnState');
 const path = require('path');
@@ -28,8 +27,11 @@ const {
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
   statCacheKey,
+  noteReadFailure,
+  sessionFileReadFailed,
+  sessionFromFiles,
 } = require('./shared');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
 
 const MAX_DIALOGUE_CANDIDATES_PER_KIND = 8;
@@ -392,14 +394,11 @@ function parseLiveDetail(entry, project = null) {
     contextTokens: 0,
     lifecycle: deriveTurnState({ known: false }),
     dialogueCandidates: [],
-    observedSources: emptyObservedSources(),
   };
   const dialogueCounts = { thinking: 0, assistant: 0 };
 
   const addDialogue = ({ text, kind, source, record, update, actionId = undefined }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    if (kind === 'thinking') detail.observedSources.thinkingPlaintext = true;
-    else if (kind === 'assistant') detail.observedSources.assistantText = true;
     if (dialogueCounts[kind] >= MAX_DIALOGUE_CANDIDATES_PER_KIND) return;
 
     const candidate = makeDialogue({
@@ -858,7 +857,6 @@ class GrokAdapter {
         lastToolInput: live.lastToolInput,
         lastMessage: live.lastMessage,
         dialogue: pickDialogue(live.dialogueCandidates, { now: Date.now() }),
-        observedSources: live.observedSources,
         ...live.lifecycle,
         tokenUsage: buildTokenUsage(summary, live),
         parentSessionId: parentUuid ? `grok-${parentUuid}` : null,

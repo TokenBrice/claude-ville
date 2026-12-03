@@ -23,7 +23,7 @@ const path = require('path');
 const os = require('os');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.cjs');
 const { deriveTurnState } = require('./turnState');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const {
   createDetailResponse,
   recentMcpJobs,
@@ -419,15 +419,12 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   const pending = turn.pendingTool;
   const { usage, costUsd } = threadUsage(jobs, job, fold);
 
-  const observedSources = emptyObservedSources();
   const candidates = [];
   const tail = readThreadTail(threadId);
   if (tail?.reasoning) {
-    observedSources.thinkingPlaintext = true;
     candidates.push(makeDialogue({ text: tail.reasoning, kind: 'thinking', source: 'deepseek.reasoning', observedAt: tail.at, project }));
   }
   if (tail?.content) {
-    observedSources.assistantText = true;
     candidates.push(makeDialogue({ text: tail.content, kind: 'assistant', source: 'deepseek.content', observedAt: tail.at, project }));
   }
 
@@ -455,7 +452,6 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     // The server's own failure record: the turn is over, in error.
     apiError: failed ? { kind: job.errorKind || job.status, status: null, at: job.finishedAt } : null,
     dialogue: pickDialogue(candidates.filter(Boolean), { now }),
-    observedSources,
     tokenUsage: usage,
     cost: {
       usd: costUsd,

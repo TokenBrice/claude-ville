@@ -14,13 +14,12 @@
  *   {"timestamp": <unix_ts>, "message": {"type": "ContentPart", "payload": {"type": "text", "text": "..."}}}
  *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
  */
-const { noteReadFailure, readFailures, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
 const { deriveTurnState } = require('./turnState');
 const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
@@ -30,6 +29,9 @@ const {
   normalizeCacheTokens,
   readJsonLines: readSharedJsonLines,
   summarizeToolInput: summarizeSharedToolInput,
+  noteReadFailure,
+  readFailures,
+  sessionFromFiles,
 } = require('./shared');
 
 const KIMI_DIR = path.join(os.homedir(), '.kimi');
@@ -647,14 +649,11 @@ function parseWireDetail(filePath, project = null, wireEntries = null) {
     lastToolInput: null,
     lastMessage: null,
     dialogueCandidates: [],
-    observedSources: emptyObservedSources(),
   };
   const candidateCounts = { intent: 0, assistant: 0 };
   let collectDialogue = true;
   const addDialogueCandidate = ({ text, kind, source, observedAt, actionId = null }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    if (kind === 'intent') detail.observedSources.toolIntent = true;
-    if (kind === 'assistant') detail.observedSources.assistantText = true;
     if (!collectDialogue || candidateCounts[kind] >= DIALOGUE_CANDIDATE_LIMIT) return;
     const candidate = makeDialogue({
       text,
@@ -994,14 +993,11 @@ function parseWireDetailV2(filePath, project = null, wireEntries = null) {
     lastToolInput: null,
     lastMessage: null,
     dialogueCandidates: [],
-    observedSources: emptyObservedSources(),
   };
   const candidateCounts = { intent: 0, assistant: 0 };
   let collectDialogue = true;
   const addDialogueCandidate = ({ text, kind, source, observedAt, actionId = null }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    if (kind === 'intent') detail.observedSources.toolIntent = true;
-    if (kind === 'assistant') detail.observedSources.assistantText = true;
     if (!collectDialogue || candidateCounts[kind] >= DIALOGUE_CANDIDATE_LIMIT) return;
     const candidate = makeDialogue({
       text,
@@ -1575,7 +1571,6 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastTool: null,
         lastToolInput: null,
         dialogue: null,
-        observedSources: emptyObservedSources(),
         tokenUsage: emptyKimiCodeUsage(ctxMax),
         gitEvents: [],
         parentSessionId: null,
@@ -1620,7 +1615,6 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
         dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-        observedSources: detail.observedSources,
         tokenUsage: getTokenUsageV2(wirePath, ctxMax, wireEntries),
         gitEvents: getGitEventsV2(wirePath, {
           provider: 'kimi',
@@ -1807,7 +1801,6 @@ class KimiAdapter {
             lastTool: detail.lastTool,
             lastToolInput: detail.lastToolInput,
             dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-            observedSources: detail.observedSources,
             tokenUsage: getTokenUsage(wirePath, wireEntries),
             gitEvents: getGitEvents(wirePath, {
               provider: 'kimi',

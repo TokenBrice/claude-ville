@@ -23,7 +23,7 @@ import {
 import { isAttentionStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { sectionHealthCounts } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
-import { operatorStatusLabel, sortAttentionAgents } from '../../claudeville/src/presentation/shared/SemanticTriage.js';
+import { statusWord } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 
 const FIXTURE = Object.freeze([
     fixtureAgent('working', AgentStatus.WORKING, 700, 1),
@@ -308,16 +308,15 @@ test('attention membership and traversal agree across the ledger and resolver', 
     assert.deepEqual(listed, ['quota', 'error', 'needs-you'], 'traversal must be longest-waiting first');
     assert.equal(listed.includes('waiting'), false, 'generic waiting must not enter attention traversal');
 
-    const semanticOrder = sortAttentionAgents(
-        FIXTURE.filter(agent => isAttentionStatus(agent.status)),
-    ).map(agent => agent.id);
+    const buckets = bucketAgents(FIXTURE);
+    const displayOrder = ACTIONABLE_BUCKETS.flatMap(bucket => buckets[bucket]).map(agent => agent.id);
     assert.deepEqual(
-        new Set(semanticOrder),
+        new Set(displayOrder),
         new Set(expected),
         'semantic urgency sorting must preserve the same actionable membership',
     );
     assert.deepEqual(
-        semanticOrder,
+        displayOrder,
         ['needs-you', 'error', 'quota'],
         'semantic display precedence is distinct from age-based attention traversal',
     );
@@ -351,7 +350,7 @@ test('operator labels distinguish every actionable status and generic waiting', 
         AgentStatus.WAITING_ON_USER,
         AgentStatus.WAITING,
     ];
-    const labels = statuses.map(operatorStatusLabel);
+    const labels = statuses.map(status => statusWord(status));
 
     assert.equal(new Set(labels).size, statuses.length, 'no actionable state may share an operator label');
     // UI-1 (Q4): the operator label is the one status word every surface reads.

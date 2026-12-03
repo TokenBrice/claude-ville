@@ -18,14 +18,13 @@ const os = require('os');
 const path = require('path');
 const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionReadPaths, TORN_JSON } = require('./shared');
 const { decorateSessionPresentation } = require('./sessionPresentation');
-const { normalizeDialogue, normalizeObservedSources } = require('./dialogue');
+const { normalizeDialogue } = require('./dialogue');
 const { hookOverlay, mergeOverlay, HOOK_MERGE_WINDOW_MS } = require('./hooks');
 const { foldHobotnicaPush, getHobotnicaDetail } = require('./hobotnicaPush');
 const { normalizeToolResults } = require('./toolResults');
 const {
   getGitEnrichmentPerfStats,
   invalidateGitStatusCaches,
-  inferPushedGitEventsForSessions,
   inferUnpushedGitEventsForSessions,
   isGitEnrichmentDisabled,
   normalizeProjectPath,
@@ -366,11 +365,8 @@ function normalizeSession(rawSession, context = {}) {
     lastTool: session?.lastTool ?? null,
     lastToolInput: session?.lastToolInput ?? null,
     lastMessage: session?.lastMessage ?? null,
-    // Provenance-tagged speech. Adapters that cannot supply it normalize to
-    // null dialogue with every observed source false, so the world view stays
-    // silent instead of inventing a line.
+    // Null dialogue keeps the world silent when the adapter has no speech.
     dialogue: normalizeDialogue(session?.dialogue),
-    observedSources: normalizeObservedSources(session?.observedSources),
     tokenUsage: session?.tokenUsage ?? session?.tokens ?? session?.usage ?? null,
     parentSessionId: session?.parentSessionId ?? null,
     subagentKind: typeof session?.subagentKind === 'string' && session.subagentKind.trim()
@@ -741,9 +737,9 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
     })
     : allSessions;
   const repositoryScanProjects = isGitEnrichmentDisabled() ? [] : getRepositoryScanProjects();
-  const normalizedSessions = inferPushedGitEventsForSessions(inferUnpushedGitEventsForSessions(resolvedSessions, {
+  const normalizedSessions = inferUnpushedGitEventsForSessions(resolvedSessions, {
     projects: repositoryScanProjects,
-  })).map((session) => {
+  }).map((session) => {
     const linked = linkMcpSession(session);
     return alreadyNormalized.has(linked) ? linked : normalizeSession(linked);
   });

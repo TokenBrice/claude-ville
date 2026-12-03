@@ -9,10 +9,8 @@ const require = createRequire(import.meta.url);
 const {
     DIALOGUE_MAX_AGE_MS,
     DIALOGUE_TIE_WINDOW_MS,
-    emptyObservedSources,
     makeDialogue,
     normalizeDialogue,
-    normalizeObservedSources,
     pickDialogue,
     sanitizeDialogueText,
     trimToCap,
@@ -174,23 +172,6 @@ test('empty candidate sets stay silent', () => {
     assert.equal(pickDialogue([], { now: NOW }), null);
     assert.equal(pickDialogue(null, { now: NOW }), null);
     assert.equal(pickDialogue([null, undefined], { now: NOW }), null);
-});
-
-test('observed sources are a strict boolean record, never a capability guess', () => {
-    assert.deepEqual(emptyObservedSources(), {
-        toolIntent: false,
-        planStep: false,
-        thinkingPlaintext: false,
-        assistantText: false,
-    });
-    // Truthy-but-not-true values do not count as an observation.
-    assert.deepEqual(normalizeObservedSources({ toolIntent: 'yes', planStep: 1, thinkingPlaintext: true }), {
-        toolIntent: false,
-        planStep: false,
-        thinkingPlaintext: true,
-        assistantText: false,
-    });
-    assert.deepEqual(normalizeObservedSources(undefined), emptyObservedSources());
 });
 
 test('wire normalization rejects malformed dialogue rather than passing it through', () => {

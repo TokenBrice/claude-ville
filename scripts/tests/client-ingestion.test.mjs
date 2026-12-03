@@ -238,6 +238,28 @@ test('shared git-wire changes refresh referenced events and outcomes for every s
     }
 });
 
+test('client ingests normalized names, ancestry and usage and drops integer git references', (t) => {
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => START });
+    t.after(() => manager.stop());
+    manager.handleWebSocketMessage({
+        teams: [],
+        sessions: [
+            resident('parent'),
+            resident('child', {
+                name: null, agentName: 'Scout', userNamed: true, parentSessionId: 'parent', gitEvents: [0],
+            }),
+        ],
+    });
+
+    const child = world.agents.get('child');
+    assert.equal(child.name, 'Scout');
+    assert.equal(child.userNamed, true);
+    assert.equal(child.parentSessionId, 'parent');
+    assert.equal(child.tokens.input, 12);
+    assert.deepEqual(child.gitEvents, []);
+});
+
 test('compact Git failures survive unchanged deltas and clear on repair or expiry', async (t) => {
     let now = START;
     t.mock.method(Date, 'now', () => now);

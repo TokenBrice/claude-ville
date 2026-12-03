@@ -128,7 +128,7 @@ if (kimiFixture) {
   for (const row of first) {
     assert.equal(row.model, model);
     assert.equal(row.reasoningEffort, 'xhigh');
-    assert.ok(row.modelHistory.every(item => item.model === model));
+    assert.equal(Object.hasOwn(row, 'modelHistory'), false);
     assert.equal(row.tokenUsage.contextWindow, 1200);
     assert.equal(row.tokenUsage.turnCount, 2);
     assert.equal(row.lastToolInput, 'node fixture.js 8');

@@ -12,22 +12,14 @@ import {
     quotaPillarReadings,
     quotaPillarTooltip,
 } from '../../claudeville/src/presentation/character-mode/QuotaTerrace.js';
-import {
-    BELFRY_DRAIN_MS,
-    BELFRY_LEVELS,
-    belfryGlass,
-    belfryLevel,
-} from '../../claudeville/src/presentation/character-mode/BelfryQuota.js';
 
 const HOUR = 3_600_000;
 
 test('quota left maps to five hard runic steps, and spent is level 0', () => {
     assert.equal(QUOTA_PILLAR_LEVELS, 5);
-    assert.equal(BELFRY_LEVELS, 5);
     const cases = [[1, 5], [0.8, 5], [0.79, 4], [0.6, 4], [0.59, 3], [0.4, 3], [0.39, 2], [0.2, 2], [0.19, 1], [0.01, 1], [0, 0], [-0.2, 0], [null, 0]];
     for (const [left, level] of cases) {
         assert.equal(quotaPillarLevel(left), level, `${left} left`);
-        assert.equal(belfryLevel(left), level, `compat alias ${left} left`);
     }
 });
 
@@ -50,7 +42,6 @@ test('Claude pillar reads weekly (sevenDay) quota left, keeps fiveHour metadata,
     }
     // A throttled check (429) keeps its last weekly reading.
     assert.equal(quotaPillarReading('claude', { quota: { sevenDay: 0.5 }, quotaError: { status: 429, at: 1 } }).state, 'level');
-    assert.equal(belfryGlass('claude', { quota: { sevenDay: 0.38 } }).level, 4);
 });
 
 test('Codex, GLM, and Antigravity pillars read weekly quota, LIMIT seals, and unknown shrouds', () => {
@@ -177,7 +168,6 @@ test('per-pillar hover plates return crisp 2-line copy for all four providers', 
 // within the last 10 minutes. Only `/api/usage` readings feed it.
 test('each pillar drains independently for ten minutes after its reading rises, and a fall or no reading stops it', () => {
     assert.equal(QUOTA_PILLAR_DRAIN_MS, 10 * 60_000);
-    assert.equal(BELFRY_DRAIN_MS, QUOTA_PILLAR_DRAIN_MS);
     const read = (claude, codex, glm = 10, ag = 20) => quotaPillarReadings({
         quota: { sevenDay: claude },
         codex: codex === null ? null : { usedPercent: codex, limitReached: false },

@@ -3,20 +3,8 @@ const MAX_STALE_MS = 3 * HOUR_MS;
 const MAX_BYTES = 64 * 1024;
 const HOURLY_FIELDS = ['weather_code', 'cloud_cover', 'precipitation', 'snowfall', 'wind_speed_10m', 'wind_direction_10m', 'visibility'];
 const OPTIONAL_FIELDS = ['temperature_2m'];
-const FREEZING_C = 0.0;
-const FREEZING_EXIT_C = 1.0;
 const PAST_HOURS = 72;
 const FORECAST_HOURS = 48;
-
-function isFreezingBreathTemp({
-  temperatureC, wasFreezing = false, stale = false, modelledSky = false,
-  frostQuarters = 0, snowBucket = 0, isNightOrDawn = false,
-} = {}) {
-  if (stale || modelledSky || !Number.isFinite(temperatureC)) {
-    return frostQuarters > 0 || (snowBucket >= 1 && isNightOrDawn);
-  }
-  return wasFreezing ? temperatureC < FREEZING_EXIT_C : temperatureC <= FREEZING_C;
-}
 
 function readHourly(hourly) {
   const time = hourly?.time;
@@ -104,4 +92,4 @@ function createVillageWeather({
   };
 }
 
-module.exports = { FREEZING_C, FREEZING_EXIT_C, isFreezingBreathTemp, readHourly, createVillageWeather, getForecast: createVillageWeather() };
+module.exports = { readHourly, createVillageWeather, getForecast: createVillageWeather() };

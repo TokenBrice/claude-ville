@@ -19,7 +19,7 @@ const {
   stripShellLocationPrefix,
   summarizeToolInput,
 } = require('./shared');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState, toEpochMs } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
@@ -97,10 +97,6 @@ function t3StateDbExists(source = 'all', { reportFailure = false } = {}) {
   return resolveSourceDbPaths(source).some(dbPath => reportFailure ? Boolean(statPart(dbPath, dbPath)) : dbPathExists(dbPath));
 }
 
-function hobotnicaStateDbExists() {
-  return dbPathExists(hobotnicaStateDbPath());
-}
-
 let _nodeSqlite;
 function loadNodeSqlite() {
   if (_nodeSqlite === undefined) {
@@ -130,19 +126,6 @@ function stateDbSignature(dbPath, reportFailure = false) {
   if (!main) return null;
   const wal = statPart(`${dbPath}-wal`, failurePath) || 'none';
   return `${dbPath}|${main}|${wal}`;
-}
-
-function t3StateSignature(source = 't3') {
-  if (source === 'hobotnica') return stateDbSignature(hobotnicaStateDbPath());
-  if (source === 'all') {
-    const sigs = resolveSourceDbPaths('all').map(stateDbSignature).filter(Boolean);
-    return sigs.length > 0 ? sigs.join('||') : null;
-  }
-  return stateDbSignature(t3StateDbPath());
-}
-
-function hobotnicaStateSignature() {
-  return stateDbSignature(hobotnicaStateDbPath());
 }
 
 const _cachesByPath = new Map();
@@ -223,17 +206,6 @@ function readSchemaInfo(db, cache) {
   const schema = { tables, columns };
   if (cache) cache.schema = schema;
   return schema;
-}
-
-function queryT3State(sql, ...params) {
-  const key = `raw:${sql}:${JSON.stringify(params)}`;
-  return cachedStateQuery(t3StateDbPath(), key, (db) => {
-    try {
-      return db.prepare(sql).all(...params);
-    } catch {
-      return T3_QUERY_FAILED;
-    }
-  }, []);
 }
 
 function safeJsonParse(raw) {
@@ -1308,7 +1280,6 @@ function queryT3AcpGlmRecords(db, schema, {
 
     // Turn items reduction
     const items = itemsByThread.get(row.threadId) || [];
-    const observedSources = emptyObservedSources();
     const dialogueRaw = [];
     const workingSetRaw = [];
     const lastResults = [];
@@ -1432,7 +1403,6 @@ function queryT3AcpGlmRecords(db, schema, {
               const activeTodo = input.todos.find(t => String(t?.status || '').toLowerCase() === 'in_progress');
               const planText = activeTodo?.activeForm || activeTodo?.active_form || activeTodo?.content || activeTodo?.subject || null;
               if (typeof planText === 'string' && planText.trim()) {
-                observedSources.planStep = true;
                 dialogueRaw.push({
                   kind: 'plan',
                   source: 'glm.todowrite',
@@ -1489,7 +1459,6 @@ function queryT3AcpGlmRecords(db, schema, {
             pendingSince = startedAt || itemTs || null;
           }
         } else if (itemType === 'reasoning' && typeof p.text === 'string' && p.text.trim()) {
-          observedSources.thinkingPlaintext = true;
           dialogueRaw.push({
             kind: 'thinking',
             source: 'glm.reasoning',
@@ -1498,7 +1467,6 @@ function queryT3AcpGlmRecords(db, schema, {
             actionId: p.nativeItemRef?.nativeId || `item-${itemRow.ordinal}`,
           });
         } else if (itemType === 'assistant_message' && typeof p.text === 'string' && p.text.trim()) {
-          observedSources.assistantText = true;
           lastMessage = p.text.trim().slice(0, 400);
           dialogueRaw.push({
             kind: 'assistant',
@@ -1635,7 +1603,6 @@ function queryT3AcpGlmRecords(db, schema, {
           lastMessage,
           lastPrompt,
           dialogue: null,
-          observedSources,
           workingSet,
           lastResults: normalizedResults,
           gitEvents: dedupedGitEvents,
@@ -1704,7 +1671,6 @@ function readT3AcpGlmSessions(activeThresholdMs, { now = Date.now(), keepSession
       const session = sessionFromFiles({
         ...record.session,
         dialogue: dialogue ? { ...dialogue } : null,
-        observedSources: { ...record.session.observedSources },
         workingSet: record.session.workingSet.map(item => ({ ...item })),
         lastResults: record.session.lastResults.map(item => ({ ...item })),
         gitEvents: record.session.gitEvents.slice(),
@@ -1752,12 +1718,9 @@ module.exports = {
   clearT3Cache,
   cleanT3UserPrompt,
   hobotnicaHomeDir,
-  hobotnicaStateDbExists,
   hobotnicaStateDbPath,
-  hobotnicaStateSignature,
   hobotnicaUserDataDir,
   projectT3Todos,
-  queryT3State,
   readT3AcpGlmSessionDetail,
   readT3AcpGlmSessions,
   readT3ActiveDelegates,
@@ -1767,6 +1730,5 @@ module.exports = {
   readT3RootThreadState,
   t3StateDbExists,
   t3StateDbPath,
-  t3StateSignature,
   t3UserDataDir,
 };

@@ -162,7 +162,11 @@ function readInitFrame(port) {
 function sessionsById(sessions, source) {
   assert.ok(Array.isArray(sessions), `${source}.sessions must be an array`);
   const entries = sessions.map(session => {
-    assertSessionContract(session, `${source}.sessions[${session?.sessionId || '?'}]`);
+    const label = `${source}.sessions[${session?.sessionId || '?'}]`;
+    assertSessionContract(session, label);
+    for (const field of ['observedSources', 'linesAdded', 'linesRemoved', 'hookErrors', 'modelHistory']) {
+      assert.equal(Object.hasOwn(session, field), false, `${label} must omit ${field}`);
+    }
     return [session.sessionId, session];
   });
   const result = new Map(entries);

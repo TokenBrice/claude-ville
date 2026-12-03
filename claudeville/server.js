@@ -27,6 +27,7 @@ const { clearTailCache, getTailCacheDiagnostics, pruneTailStates } = require('./
 const {
   compactGitEventsForWire,
   configureGitEnrichmentWorker,
+  projectGitStateSignature,
   shutdownGitEnrichmentWorker,
 } = require('./adapters/gitEvents');
 
@@ -545,10 +546,6 @@ function ingestTokenAccepted(req) {
  * Accept a normalized, transient provider lifecycle event.
  */
 function handlePostIngestHook(req, res) {
-  const localRequest = validateLocalRequest(req, { requireOrigin: false });
-  if (!localRequest.ok) {
-    return sendError(res, localRequest.statusCode, localRequest.message);
-  }
   if (!ingestTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
   readJsonBody(req, (err, body) => {
@@ -710,10 +707,6 @@ function bridgeTokenAccepted(req) {
  * Accept instance-scoped `hobotnica-telemetry.v1` snapshot/delta/heartbeat frames.
  */
 function handlePostIngestHobotnica(req, res) {
-  const localRequest = validateLocalRequest(req, { requireOrigin: false });
-  if (!localRequest.ok) {
-    return sendError(res, localRequest.statusCode, localRequest.message);
-  }
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
   readJsonBody(req, (err, body) => {
@@ -773,10 +766,6 @@ function boundedFocusId(value, maxLen = 256) {
  * Broadcast an outbound WebSocket `focus` command to open ClaudeVille tabs.
  */
 function handlePostFocus(req, res) {
-  const localRequest = validateLocalRequest(req, { requireOrigin: false });
-  if (!localRequest.ok) {
-    return sendError(res, localRequest.statusCode, localRequest.message);
-  }
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
   readJsonBody(req, (err, body) => {
@@ -904,7 +893,6 @@ async function handleGetWeather(req, res) {
  */
 function handleGetPerf(req, res) {
   const gitEnrichment = getGitEnrichmentPerfStats();
-  const gitWorker = gitEnrichment.worker || null;
   sendApiPayload(res, 'Failed to fetch perf counters', () => ({
     websocketClients: wsClients.size,
     activeWatchPaths: serverPerf.activeWatchPaths,
@@ -923,7 +911,6 @@ function handleGetPerf(req, res) {
     })),
     providers: getAdapterPerfStats(),
     gitEnrichment,
-    gitWorker,
     gitRate: perfDiagnostics.gitRate,
     tailRate: perfDiagnostics.tailRate,
     jsonlDiagnostics: getJsonlDiagnostics(),
@@ -1921,10 +1908,7 @@ function createWebSocketFrame(data, opcode = 0x1) {
 function wsSend(socket, data) {
   try {
     writeWebSocketFrame(socket, createWebSocketFrame(JSON.stringify(data)));
-  } catch (err) {
-    if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') {
-      // Ignore send errors.
-    }
+  } catch {
     closeWebSocket(socket, null, { sendFrame: false });
   }
 }
@@ -2167,8 +2151,6 @@ let lastBroadcastStamp = -1;
 let providerDataDirty = true;
 let providerSessionsDirty = true;
 let teamsDirty = true;
-let lastFullDiscoveryAt = 0;
-let lastFullBroadcastAt = 0;
 let lastReconciliationAt = 0;
 // Delta broadcasting: canonical {sessions, teams, usage} state matching the
 // last frame sent to clients, plus a monotonic sequence number so delta
@@ -2750,7 +2732,6 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
       // Stamp or payload matched; nothing changed since the last broadcast.
       if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
       lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
-      lastFullBroadcastAt = now;
       return;
     }
 
@@ -2779,7 +2760,6 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
       lastBroadcastState = nextState;
       lastBroadcastKeyedState = nextKeyedState;
       if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
-      lastFullBroadcastAt = now;
       return;
     }
 
@@ -2802,7 +2782,6 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
     wsBroadcast(payload, serializedDelta);
     if (!payload.scanning) provisionalInitPending = false;
     if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
-    lastFullBroadcastAt = now;
     const elapsed = Date.now() - collectStart;
     serverPerf.lastBroadcast = { elapsed, stages, reason, sessions: payload.sessions.length, clients: wsClients.size, mode: serializedDelta ? 'delta' : 'full', deltaOps: patch ? patch.length : null, ts: now };
     serverPerf.broadcasts.push(serverPerf.lastBroadcast);
@@ -3385,7 +3364,6 @@ function refreshWatchPaths(initialWatchPaths = null, { sessions = null } = {}) {
   serverPerf.dynamicWatchPathsDropped = Math.max(0, selection.requestedDynamic.length - selection.dynamic.length);
   serverPerf.probeWatchPaths = probes.length;
   serverPerf.recursiveWatchFallbacks = recursiveWatchFallbacks.size;
-  lastFullDiscoveryAt = Date.now();
   // Use the diagnostic TTL when the watcher set did not change.
   sampleLinuxWatcherCount(Date.now(), { force: added > 0 || removed > 0 });
   return true;
@@ -3663,14 +3641,11 @@ function startRuntimePerfSampling() {
   perfSampleTimer = setInterval(sampleRuntimePerf, PERF_SAMPLE_INTERVAL_MS);
 }
 
-// Share bounded ref metadata with enrichment without adding watchers or
-// changing the five-second invalidation backstop below.
-const { projectGitStateSignature } = require('./adapters/gitEvents');
-
 function activeGitProjects() {
   return Array.from(lastCanonicalActiveProjects).slice(0, GIT_STATE_MAX_PROJECTS);
 }
 
+// Share bounded ref metadata with enrichment without adding watchers.
 function scanActiveProjectGitState() {
   if (wsClients.size === 0) return;
   const now = Date.now();

@@ -1639,8 +1639,7 @@ const MODEL_REGISTRY = [
         "id": "grok.4-5",
         "label": "Grok",
         "match": [
-            "grok-4-5",
-            "grok-4.5"
+            "grok-4-5"
         ],
         "modelClass": "base",
         "modelTier": "apex",
@@ -1706,8 +1705,7 @@ const MODEL_REGISTRY = [
         "id": "grok.4-3",
         "label": "Grok",
         "match": [
-            "grok-4-3",
-            "grok-4.3"
+            "grok-4-3"
         ],
         "modelClass": "base",
         "modelTier": "apex",

@@ -21,10 +21,8 @@ import { AgentStatus, normalizeAgentStatus } from '../value-objects/AgentStatus.
  *   - Each bucket array is sorted by the same comparator, so a rendered list
  *     is deterministic across polls.
  *
- * Bucket *declaration* order (`SIGNAL_BUCKETS`) is the display precedence
- * already shipped in `SemanticTriage.attentionRank()` — waiting_on_user,
- * errored, rate_limited, waiting. It orders segments and labels; it does not
- * reorder the `A` traversal.
+ * Bucket declaration order (`SIGNAL_BUCKETS`) sets display precedence for
+ * segments and labels. The `A` traversal follows wait age.
  *
  * Pure: no DOM, no timers, no event bus, no mutation of inputs.
  */

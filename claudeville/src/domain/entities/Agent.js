@@ -110,7 +110,6 @@ export class Agent {
         userNamed,
         departedAt,
         dialogue,
-        observedSources,
     }) {
         this.id = id;
         this._customName = !!name; // Whether the name was assigned by a team
@@ -225,7 +224,6 @@ export class Agent {
         // redacted. Null means the agent said nothing we can attribute, and the
         // villager stays silent rather than reciting filler.
         this.dialogue = dialogue || null;
-        this.observedSources = observedSources || null;
         this.refreshIdentityAppearance();
         this.position = new Position(20 + Math.random() * 10, 20 + Math.random() * 10);
         this.targetPosition = null;

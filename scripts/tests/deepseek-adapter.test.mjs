@@ -149,10 +149,8 @@ test('speech is the last assistant message, found past quoted JSON in a tool res
     assert.equal(session.dialogue.kind, 'thinking');
     assert.equal(session.dialogue.source, 'deepseek.reasoning');
     assert.equal(session.dialogue.text, 'Check the scripts in package.json before running the tests.');
-    assert.equal(session.observedSources.thinkingPlaintext, true);
     // That message wrote no prose; an earlier job's answer is not current.
     assert.equal(session.lastMessage, null);
-    assert.equal(session.observedSources.assistantText, false);
 });
 
 test('a failed job ends its turn in error, naming its last call without the cd hop', () => {
@@ -358,7 +356,6 @@ test('symlinked thread, transcript and mission files are not read', () => {
     assert.equal(session.lastPrompt, null);
     assert.equal(session.lastMessage, null);
     assert.equal(session.dialogue, null);
-    assert.equal(session.observedSources.assistantText, false);
     assert.equal(session.lastTool, null);
     assert.equal(session.pendingTool, null);
     assert.equal(session.tokenUsage.turnCount, 0);
@@ -384,7 +381,6 @@ test('a thread file beyond the size cap is not read', () => {
     assert.equal(session.agentName, 'hostile');
     assert.equal(session.lastMessage, null);
     assert.equal(session.dialogue, null);
-    assert.equal(session.observedSources.assistantText, false);
     // The valid transcript is still read: rejection is per file, not global.
     assert.equal(session.tokenUsage.turnCount, 1);
 });
@@ -423,8 +419,6 @@ test('a thread file swapped for a symlink after lstat is not read', (t) => {
         assert.equal(session.agentName, 'hostile');
         assert.equal(session.lastMessage, null);
         assert.equal(session.dialogue, null);
-        assert.equal(session.observedSources.assistantText, false);
-        assert.equal(session.observedSources.thinkingPlaintext, false);
         // The untouched transcript is still read: rejection is per file.
         assert.equal(session.tokenUsage.turnCount, 1);
     } finally {

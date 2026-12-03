@@ -5,7 +5,6 @@
  * ~/.omp/agent/sessions/<project>/<session>.jsonl. Nested task agents are
  * stored below the parent transcript in <session>/<agent-name>.jsonl.
  */
-const { noteReadFailure, sessionFileReadFailed, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -16,8 +15,11 @@ const {
   normalizeCacheTokens,
   readJsonLines,
   summarizeToolInput,
+  noteReadFailure,
+  sessionFileReadFailed,
+  sessionFromFiles,
 } = require('./shared');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
 const { normalizeToolResults, toolResultId, TOOL_RESULT_LIMIT } = require('./toolResults');
 
@@ -303,10 +305,8 @@ function reduceOmpTranscript(records, {
     turnCount: 0,
   };
   const dialogueBuckets = new Map();
-  const observedSources = emptyObservedSources();
-  const rememberDialogue = ({ text, kind, source, observedAt, actionId = null, observedKey }) => {
+  const rememberDialogue = ({ text, kind, source, observedAt, actionId = null }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    observedSources[observedKey] = true;
     let bucket = dialogueBuckets.get(kind);
     if (!bucket) {
       bucket = [];
@@ -379,7 +379,6 @@ function reduceOmpTranscript(records, {
           kind: 'assistant',
           source: 'omp.message',
           observedAt: messageTs,
-          observedKey: 'assistantText',
         });
         if (detail) messages.push({ role: 'assistant', text: compactText(text), ts: messageTs });
       }
@@ -391,7 +390,6 @@ function reduceOmpTranscript(records, {
             kind: 'thinking',
             source: 'omp.thinking',
             observedAt: messageTs,
-            observedKey: 'thinkingPlaintext',
           });
           continue;
         }
@@ -410,7 +408,6 @@ function reduceOmpTranscript(records, {
             source: 'omp.tool.i',
             observedAt: messageTs,
             actionId: part.id ?? null,
-            observedKey: 'toolIntent',
           });
         }
         const entry = {
@@ -545,7 +542,6 @@ function reduceOmpTranscript(records, {
       lastToolInput: latestToolInput,
       lastMessage: latestAssistantText,
       dialogue: null,
-      observedSources,
       tokenUsage,
       parentSessionId: parentSessionId ? transcriptId(parentSessionId) : null,
       lastPrompt,
@@ -579,7 +575,6 @@ function presentOmpTranscript(reduced, { now = Date.now(), activeThresholdMs = n
     session: {
       ...reduced.session,
       tokenUsage,
-      observedSources: { ...reduced.session.observedSources },
       todos: reduced.session.todos.map(item => ({ ...item })),
       workingSet: reduced.session.workingSet.map(item => ({ ...item })),
       dialogue: dialogue ? { ...dialogue } : null,

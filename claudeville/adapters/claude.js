@@ -2,7 +2,6 @@
  * Claude Code CLI adapter
  * Data source: ~/.claude/
  */
-const { noteReadFailure, sessionFromFiles, sessionReadPaths, TORN_JSON } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -18,12 +17,16 @@ const {
   readJsonLines: readSharedJsonLines,
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
+  noteReadFailure,
+  sessionFromFiles,
+  sessionReadPaths,
+  TORN_JSON,
 } = require('./shared');
 const { deriveTurnState, toEpochMs } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const { estimateCost } = require('./sessionPresentation');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
-const { emptyObservedSources, makeDialogue, pickDialogue, sanitizeDialogueText } = require('./dialogue');
+const { makeDialogue, pickDialogue, sanitizeDialogueText } = require('./dialogue');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.cjs');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
@@ -475,7 +478,7 @@ function cloneTranscriptProjection(projection) {
   return {
     ...projection,
     todos: projection.todos.map(todo => ({ ...todo })),
-    modelHistory: projection.modelHistory.map(item => ({ ...item })),
+    ...(projection.modelHistory ? { modelHistory: projection.modelHistory.map(item => ({ ...item })) } : {}),
     workingSet: projection.workingSet.map(item => ({ ...item })),
     cost: projection.cost ? { ...projection.cost } : null,
     compactions: Array.isArray(projection.compactions)
@@ -2331,7 +2334,6 @@ function getClaudeTranscriptSummary(filePath, tailCount, project = null) {
     model,
     lastTool: summary.detail.lastTool || turn?.lastTool || null,
     lastToolInput: summary.detail.lastTool ? summary.detail.lastToolInput : turn?.lastToolInput ?? null,
-    observedSources: { ...summary.detail.observedSources },
     dialogue: pickDialogue(summary.candidates, { now: Date.now() }),
   };
 }
@@ -2344,17 +2346,11 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
     lastMessage: null,
     lastToolInput: null,
     dialogue: null,
-    observedSources: emptyObservedSources(),
   };
   const candidates = [];
   const candidateCounts = { intent: 0, plan: 0, thinking: 0, assistant: 0 };
   const addCandidate = ({ text, kind, source, actionId = null, observedAt }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-
-    if (kind === 'intent') detail.observedSources.toolIntent = true;
-    if (kind === 'plan') detail.observedSources.planStep = true;
-    if (kind === 'thinking') detail.observedSources.thinkingPlaintext = true;
-    if (kind === 'assistant') detail.observedSources.assistantText = true;
 
     if (candidateCounts[kind] >= 8 || !Number.isFinite(observedAt)) return;
     const candidate = makeDialogue({
@@ -2583,6 +2579,10 @@ function isSubagentTranscriptPath(sessionFilePath) {
 
 function stripInternalProjectionFields(projection) {
   const {
+    linesAdded,
+    linesRemoved,
+    hookErrors,
+    modelHistory,
     _compactionUuids,
     _allCompactions,
     _allCompactionCount,
@@ -3411,7 +3411,6 @@ function buildSubAgentSession({ filePath, agentId, decodedProject, parentSession
     lastTool: detail.lastTool,
     lastToolInput: detail.lastToolInput,
     dialogue: detail.dialogue,
-    observedSources: detail.observedSources,
     tokenUsage: getTokenUsage(filePath, model),
     permissionMode,
     sendMessages: getSendMessageEdges(filePath),
@@ -3633,7 +3632,6 @@ class ClaudeAdapter {
           project: entry.project || null,
           lastMessage: entry.display ? entry.display.substring(0, 100) : null,
           dialogue: null,
-          observedSources: emptyObservedSources(),
         });
       }
     }
@@ -3950,7 +3948,6 @@ class ClaudeAdapter {
             lastTool: detail.lastTool,
             lastToolInput: detail.lastToolInput,
             dialogue: detail.dialogue,
-            observedSources: detail.observedSources,
             tokenUsage: getTokenUsage(filePath, model),
             permissionMode,
             sendMessages: getSendMessageEdges(filePath),
@@ -4242,7 +4239,7 @@ class ClaudeAdapter {
 
 module.exports = {
   ClaudeAdapter,
-  _test: { claudeProjectDirName, encodeClaudeProjectDir, foldBackgroundWork, getGitEvents, getTranscriptProjection, parseCompactBoundary, projectClaudeTailEntry },
+  _test: { encodeClaudeProjectDir, getGitEvents, getTranscriptProjection, projectClaudeTailEntry },
   // Path-based transcript readers for Claude Code runs kept outside
   // ~/.claude (glm.js: one CLAUDE_CONFIG_DIR per glm-cc-mcp thread).
   claudeTranscript: {

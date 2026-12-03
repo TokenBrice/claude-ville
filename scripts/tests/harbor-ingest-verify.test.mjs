@@ -31,7 +31,7 @@ function execGit(cwd, env, ...args) {
   return execFileSync('git', args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-const enrich = (g, sessions) => g.inferPushedGitEventsForSessions(g.inferUnpushedGitEventsForSessions(sessions));
+const enrich = (g, sessions) => g.inferUnpushedGitEventsForSessions(sessions);
 const byType = (events, type) => (events || []).filter((event) => event.type === type);
 const ctx = (project, sourceId, extra = {}) => ({ provider: 'claude', sessionId: 's', sourceId, ts: Date.now(), project, ...extra });
 

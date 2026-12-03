@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { claudeTranscript } = require('./claude');
 const { deriveTurnState, toEpochMs } = require('./turnState');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
   dedupeGitEvents,
@@ -82,7 +82,6 @@ function acpGlmSessionDir() {
     || path.join(os.homedir(), '.local', 'state', 'glm-acp-agent', 'sessions');
 }
 
-const ACP_GLM_SESSION_DIR = acpGlmSessionDir();
 
 // Ids the server mints (`<prefix>_<base36 ms>_<8 hex>`); anything else in the
 // journal never becomes a path.
@@ -525,7 +524,6 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
       ? { kind: job.errorKind || job.status, status: null, at: job.endedAt }
       : (job.endedAt ? null : turn.apiError || null),
     dialogue: summary.dialogue,
-    observedSources: summary.observedSources,
     tokenUsage: target ? readTranscript(target, f => claudeTranscript.tokenUsage(f, model, 'zai')) : null,
     lastResults: readTranscript(target, f => claudeTranscript.toolResults(f, sessionId)),
     gitEvents: target ? readTranscript(target, f => claudeTranscript.gitEvents(f, { provider: 'zai', sessionId, project })) : [],
@@ -638,7 +636,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   const previousTimes = previous?.nativeId === nativeId ? previous.callTimes : null;
   const callTimes = new Map();
 
-  const observedSources = emptyObservedSources();
   const dialogueRaw = [];
   const workingSetRaw = [];
   const lastResults = [];
@@ -684,7 +681,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
 
     if (role === 'assistant') {
       if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
-        observedSources.thinkingPlaintext = true;
         dialogueRaw.push({
           kind: 'thinking',
           source: 'glm.reasoning',
@@ -694,7 +690,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
         });
       }
       if (typeof msg.content === 'string' && msg.content.trim()) {
-        observedSources.assistantText = true;
         lastMessage = msg.content.trim().slice(0, 400);
         detailMessages.push({ role: 'assistant', text: msg.content.trim().slice(0, 1600), ts });
         dialogueRaw.push({
@@ -724,7 +719,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
             const activeTodo = args.todos.find(t => String(t?.status || '').toLowerCase() === 'in_progress');
             const planText = activeTodo?.activeForm || activeTodo?.active_form || activeTodo?.content || activeTodo?.subject || null;
             if (typeof planText === 'string' && planText.trim()) {
-              observedSources.planStep = true;
               dialogueRaw.push({
                 kind: 'plan',
                 source: 'glm.todowrite',
@@ -903,7 +897,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       lastMessage,
       lastPrompt,
       dialogue: null,
-      observedSources,
       workingSet,
       lastResults: normalizedResults,
       gitEvents: dedupedGitEvents,
@@ -961,7 +954,6 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
     sessions.push(sessionFromFiles({
       ...record.session,
       dialogue: dialogue ? { ...dialogue } : null,
-      observedSources: { ...record.session.observedSources },
       workingSet: record.session.workingSet.map(item => ({ ...item })),
       lastResults: record.session.lastResults.map(item => ({ ...item })),
       gitEvents: record.session.gitEvents.slice(),
@@ -1138,4 +1130,4 @@ class GlmAdapter {
   }
 }
 
-module.exports = { GlmAdapter, ACP_GLM_SESSION_DIR };
+module.exports = { GlmAdapter };

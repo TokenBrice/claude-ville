@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { annotationModeForPressure, calculateScenePressure, MarkGovernor, MarkTier, salienceTierFor } from '../../claudeville/src/presentation/character-mode/MarkGovernor.js';
-import { operatorStatusLabel, sortAttentionAgents } from '../../claudeville/src/presentation/shared/SemanticTriage.js';
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { SIGNAL_BUCKETS, bucketAgents } from '../../claudeville/src/domain/services/SignalLedger.js';
+import { statusWord } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 import { AgentAction, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
 
 test('semantic tiers preserve primary ordering and vocabulary', () => {
     assert.equal(salienceTierFor({ status: 'waiting_on_user' }), MarkTier.PRIMARY);
     assert.equal(salienceTierFor({ recent: true }), MarkTier.RECENT);
     assert.equal(salienceTierFor({ status: 'working' }), MarkTier.WORKING);
-    assert.equal(operatorStatusLabel('waiting_on_user'), 'Needs you');
-    assert.equal(operatorStatusLabel('idle'), 'Idle');
+    assert.equal(statusWord(AgentStatus.WAITING_ON_USER), 'Needs you');
+    assert.equal(statusWord(AgentStatus.IDLE), 'Idle');
 });
 
 test('primary reservations reject overlapping routine labels', () => {
@@ -28,9 +30,13 @@ test('pressure transitions are deterministic and hysteretic', () => {
     assert.equal(annotationModeForPressure(.39, 'compact'), 'compact');
 });
 
-test('attention queue sorts human intervention before errors and waits', () => {
-    const sorted = sortAttentionAgents([{ id: 'w', status: 'waiting' }, { id: 'e', status: 'errored' }, { id: 'n', status: 'waiting_on_user' }]);
-    assert.deepEqual(sorted.map(item => item.id), ['n', 'e', 'w']);
+test('signal display orders human intervention before errors and waits', () => {
+    const buckets = bucketAgents([
+        { id: 'w', status: AgentStatus.WAITING },
+        { id: 'e', status: AgentStatus.ERRORED },
+        { id: 'n', status: AgentStatus.WAITING_ON_USER },
+    ]);
+    assert.deepEqual(SIGNAL_BUCKETS.flatMap(bucket => buckets[bucket]).map(agent => agent.id), ['n', 'e', 'w']);
 });
 
 test('six-action vocabulary maps semantic work without provider branches', () => {

@@ -17,7 +17,6 @@ import { formatStatusElapsed, formatTokens } from '../../claudeville/src/present
 import { TokenUsage } from '../../claudeville/src/domain/value-objects/TokenUsage.js';
 import { childRowVisible, codexQuotaFacts, leadIdFor, quotaCardsSignature, rowTokenCells } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
 import { sessionDetailsService } from '../../claudeville/src/presentation/shared/SessionDetailsService.js';
-import { operatorStatusLabel } from '../../claudeville/src/presentation/shared/SemanticTriage.js';
 import { offFrameTallyText } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 
 const SESSION_STATUSES = [
@@ -39,7 +38,6 @@ test('UI-1: each status has one word, and every surface helper reads it', () => 
         assert.equal(statusWord(status, 'upper'), word.toUpperCase());
         assert.equal(statusWord(status, 'lower'), word.toLowerCase());
         assert.equal(statusPresentation(status).label, word, 'panel and row label');
-        assert.equal(operatorStatusLabel(status), word, 'Dashboard detail and child strip');
         assert.equal(bucketWord(bucketForStatus(status)), word, 'chips and section counts');
         assert.equal(formatStatusElapsed({ status, statusSince: now - 5_000 }, now).split(' for ')[0], word, 'sidebar age prefix');
     }

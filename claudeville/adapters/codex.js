@@ -8,7 +8,6 @@
  *   {"type":"response_item","payload":{"type":"message","role":"assistant","content":[...]}}
  *   {"type":"event_msg","payload":{"type":"turn_complete","usage":{...}}}
  */
-const { noteReadFailure, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -29,9 +28,11 @@ const {
   readJsonLines: readSharedJsonLines,
   stripShellLocationPrefix,
   summarizeToolInput: summarizeSharedToolInput,
+  noteReadFailure,
+  sessionFromFiles,
 } = require('./shared');
 const { WaitReason, deriveTurnState, toEpochMs } = require('./turnState');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { TOOL_RESULT_LIMIT, toolResultId, toolResultLocation } = require('./toolResults');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
 
@@ -1085,7 +1086,6 @@ function parseRollout(filePath, scanContext = null) {
   const entries = scanContext?.summaryEntries
     || readJsonLines(filePath, { from: 'end', count: SUMMARY_SCAN_LINES });
   const candidates = [];
-  const observedSources = emptyObservedSources();
   const candidateCounts = { plan: 0, thinking: 0, assistant: 0 };
   const workingSet = [];
   const workingSetPaths = new Set();
@@ -1097,10 +1097,6 @@ function parseRollout(filePath, scanContext = null) {
 
   const addDialogue = (text, kind, source, entry, payload) => {
     if (typeof text !== 'string' || !text.trim()) return;
-
-    if (kind === 'plan') observedSources.planStep = true;
-    if (kind === 'thinking') observedSources.thinkingPlaintext = true;
-    if (kind === 'assistant') observedSources.assistantText = true;
 
     if (!collectDialogue || candidateCounts[kind] >= 8) return;
 
@@ -1280,7 +1276,6 @@ function parseRollout(filePath, scanContext = null) {
   detail.workingSet = workingSet;
   detail.lastResults = lastResults;
   detail.dialogue = pickDialogue(candidates, { now: Date.now() });
-  detail.observedSources = observedSources;
 
   return detail;
 }
@@ -2482,7 +2477,6 @@ class CodexAdapter {
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
         dialogue: detail.dialogue,
-        observedSources: detail.observedSources,
         workingSet: detail.workingSet,
         lastResults: detail.lastResults,
         lastPrompt: detail.lastPrompt,

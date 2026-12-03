@@ -27,7 +27,7 @@ class SessionResidency {
     this.registrySettled = registrySettled;
     this.ttlMs = ttlMs;
     this.maxResidents = maxResidents;
-    this._residents = new Map(); // sessionId → { session, residentSince, lastLiveAt }
+    this._residents = new Map(); // sessionId → { session, lastLiveAt, absent }
     this._stats = { admitted: 0, resumed: 0, expired: 0, capEvictions: 0 };
   }
 
@@ -61,7 +61,6 @@ class SessionResidency {
         if (!previous) this._stats.admitted++;
         this._residents.set(id, {
           session: { ...session },
-          residentSince: previous?.residentSince ?? now,
           lastLiveAt: now,
           absent: false,
         });
@@ -138,10 +137,6 @@ class SessionResidency {
       maxResidents: this.maxResidents,
       ...this._stats,
     };
-  }
-
-  clear() {
-    this._residents.clear();
   }
 }
 

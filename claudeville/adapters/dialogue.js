@@ -11,8 +11,7 @@
  *   1. Nothing is invented. Adapters emit only strings the model itself wrote.
  *   2. Altered text says so. Trimming sets `fidelity: 'excerpt'`; redaction
  *      sets `redacted: true`. Only untouched text is `'verbatim'`.
- *   3. Absence is reported, never faked. `observedSources` records what the
- *      bounded tail scan actually saw; it is not a provider capability claim.
+ *   3. When the adapter observes no dialogue, it emits null.
  *
  * Harness-derived labels (tool names, phases) are NOT produced here. The
  * presentation layer derives those from `lastTool` and renders them as status
@@ -59,11 +58,9 @@ const DIALOGUE_KINDS = Object.freeze(Object.keys(KIND_RANK));
 /**
  * Server-side source gate.
  *
- * Every kind is enabled by default: the operator's chosen posture is "all
- * observed sources on, sanitized". The gate exists here, at extraction time,
- * rather than in the renderer because a disabled source must never be
- * serialized to the browser in the first place — hiding already-transmitted
- * reasoning in the UI would be theatre.
+ * Every dialogue kind is enabled by default and its text is sanitized. The
+ * adapter applies the allowlist during extraction so disabled kinds never
+ * reach the browser.
  *
  * Override with CLAUDEVILLE_DIALOGUE_SOURCES as a comma-separated allowlist of
  * kinds, e.g. `intent,plan` to keep tool intent while withholding reasoning
@@ -87,10 +84,6 @@ function enabledKinds() {
 
 function isKindEnabled(kind) {
   return enabledKinds().has(String(kind));
-}
-
-function emptyObservedSources() {
-  return { toolIntent: false, planStep: false, thinkingPlaintext: false, assistantText: false };
 }
 
 let _segmenter;
@@ -275,13 +268,6 @@ function pickDialogue(candidates, { now = Date.now() } = {}) {
   return best;
 }
 
-function normalizeObservedSources(value) {
-  const base = emptyObservedSources();
-  if (!value || typeof value !== 'object') return base;
-  for (const key of Object.keys(base)) base[key] = value[key] === true;
-  return base;
-}
-
 /** Shape gate for dialogue arriving from an adapter or over the wire. */
 function normalizeDialogue(value) {
   if (!value || typeof value !== 'object') return null;
@@ -325,10 +311,8 @@ module.exports = {
   KIND_RANK,
   enabledKinds,
   isKindEnabled,
-  emptyObservedSources,
   makeDialogue,
   normalizeDialogue,
-  normalizeObservedSources,
   pickDialogue,
   sanitizeDialogueText,
   trimToCap,

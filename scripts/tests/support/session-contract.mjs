@@ -9,7 +9,6 @@ export const SESSION_FIELD_CONTRACT = Object.freeze([
   { key: 'subagentKind', requirement: 'nullable', types: ['string'] },
   { key: 'name', requirement: 'optional', types: ['string'], nullable: true },
   { key: 'agentName', requirement: 'nullable', types: ['string'] },
-  { key: 'nickname', requirement: 'optional', types: ['string'], nullable: true },
   { key: 'agentType', requirement: 'required', types: ['string'] },
   { key: 'parentSessionId', requirement: 'nullable', types: ['string'] },
   { key: 'workflowId', requirement: 'nullable', types: ['string'] },
@@ -20,8 +19,6 @@ export const SESSION_FIELD_CONTRACT = Object.freeze([
   { key: 'status', requirement: 'required', types: ['string'] },
   { key: 'teamName', requirement: 'optional', types: ['string'], nullable: true },
   { key: 'tokenUsage', requirement: 'nullable', types: ['object'] },
-  { key: 'tokens', requirement: 'optional', types: ['object'], nullable: true },
-  { key: 'usage', requirement: 'optional', types: ['object'], nullable: true },
   { key: 'estimatedCost', requirement: 'nullable', types: ['number'] },
   { key: 'cost', requirement: 'required', types: ['object'] },
   { key: 'taskProgress', requirement: 'nullable', types: ['object'] },
@@ -56,7 +53,6 @@ export const SESSION_FIELD_CONTRACT = Object.freeze([
   { key: 'lastActivity', requirement: 'required', types: ['number'] },
   { key: 'lastMessage', requirement: 'nullable', types: ['string'] },
   { key: 'dialogue', requirement: 'nullable', types: ['object'] },
-  { key: 'observedSources', requirement: 'required', types: ['object'] },
   { key: 'project', requirement: 'nullable', types: ['string'] },
   { key: 'provider', requirement: 'required', types: ['string'] },
 ]);
@@ -120,9 +116,8 @@ export function assertSessionContract(session, label = 'session') {
     if (field.wireReferences) {
       for (const [index, reference] of value.entries()) {
         assert.ok(
-          (typeof reference === 'string' && reference.length > 0 && reference.length <= 128)
-            || (Number.isInteger(reference) && reference >= 0),
-          `${fieldLabel}[${index}] must be a bounded string or non-negative integer reference`,
+          typeof reference === 'string' && reference.length > 0 && reference.length <= 128,
+          `${fieldLabel}[${index}] must be a bounded string reference`,
         );
       }
     }

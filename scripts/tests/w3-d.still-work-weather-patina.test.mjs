@@ -137,20 +137,6 @@ test('optional temperatures reject malformed entries independently of all seven 
     assert.equal(weather.readHourly({ ...fixture, snowfall: [], temperature_2m: valid }), null);
 });
 
-test('breath uses 0°C entry and 1°C exit, then frost or night snow for unknown forecasts', () => {
-    assert.equal(weather.FREEZING_C, 0);
-    assert.equal(weather.FREEZING_EXIT_C, 1);
-    for (const [temperatureC, wasFreezing, expected] of [[0, false, true], [0.1, false, false],
-        [0.99, true, true], [1, true, false]]) {
-        assert.equal(weather.isFreezingBreathTemp({ temperatureC, wasFreezing }), expected);
-    }
-    for (const fallback of [{ temperatureC: null }, { temperatureC: 12, stale: true }, { temperatureC: -2, modelledSky: true }]) {
-        assert.equal(weather.isFreezingBreathTemp({ ...fallback, frostQuarters: 1 }), true);
-        assert.equal(weather.isFreezingBreathTemp({ ...fallback, snowBucket: 1, isNightOrDawn: true }), true);
-        assert.equal(weather.isFreezingBreathTemp({ ...fallback, snowBucket: 1, wasFreezing: true }), false);
-    }
-});
-
 function paintedPixels() {
     const fills = [];
     return { fills, globalAlpha: 1, save() {}, restore() {}, fillRect(x, y, w, h) {

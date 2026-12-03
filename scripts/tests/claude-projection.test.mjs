@@ -66,16 +66,15 @@ test('Claude projects provider records, turn timing, and a canonical working set
       unknownModel: false,
     });
     assert.equal(all.estimatedCost, 12.34);
-    assert.equal(all.linesAdded, 27);
-    assert.equal(all.linesRemoved, 9);
     assert.equal(all.lastTurnDurationMs, 12345);
     assert.equal(all.lastPrompt.length, 200);
     assert.equal(all.todos.length, 13);
     assert.deepEqual(all.todos[1], { subject: 'Task 2', status: 'in_progress', phase: null });
     assert.equal(all.gitBranch, 'feature/transcript-projection');
-    assert.equal(all.hookErrors, 2);
-    assert.deepEqual(all.modelHistory.map(item => item.effort), ['low', 'high']);
-    assert.ok(all.modelHistory.length <= 8);
+    assert.equal(all.reasoningEffort, 'high');
+    for (const field of ['linesAdded', 'linesRemoved', 'hookErrors', 'modelHistory']) {
+      assert.equal(Object.hasOwn(all, field), false, field);
+    }
     assert.equal(all.contextWindowMax, 1_000_000);
     assert.equal(all.tokenUsage.contextWindowMax, 1_000_000);
     assert.equal(all.signalSource, 'transcript');
@@ -93,9 +92,6 @@ test('Claude projects provider records, turn timing, and a canonical working set
     assert.ok(minimal.estimatedCost > 0);
     assert.equal(minimal.lastPrompt, null);
     assert.deepEqual(minimal.todos, []);
-    assert.deepEqual(models.modelHistory.map(item => item.model), [
-      'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5',
-    ]);
     assert.equal(models.model, 'claude-haiku-5-5');
     assert.equal(models.contextWindowMax, 1_000_000);
     assert.equal(models.cost.rateMatch, 'haiku-5-5');

@@ -16,14 +16,13 @@
  * Restore project paths: projectHash is the SHA-256 hash of cwd
  * Hash known project paths to map them
  */
-const { noteReadFailure, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const { deriveTurnState } = require('./turnState');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
 const {
   createDetailResponse,
@@ -31,6 +30,8 @@ const {
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
+  noteReadFailure,
+  sessionFromFiles,
 } = require('./shared');
 
 const GEMINI_DIR = path.join(os.homedir(), '.gemini');
@@ -338,14 +339,11 @@ function parseSession(filePath, parsedSession, project = null) {
     lastToolInput: null,
     lastMessage: null,
     dialogueCandidates: [],
-    observedSources: emptyObservedSources(),
   };
   const candidateCounts = { intent: 0, assistant: 0 };
   let collectDialogue = true;
   const addDialogueCandidate = ({ text, kind, source, observedAt, actionId = null }) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    if (kind === 'intent') detail.observedSources.toolIntent = true;
-    if (kind === 'assistant') detail.observedSources.assistantText = true;
     if (!collectDialogue || candidateCounts[kind] >= DIALOGUE_CANDIDATE_LIMIT) return;
     const candidate = makeDialogue({
       text,
@@ -623,7 +621,6 @@ class GeminiAdapter {
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
         dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-        observedSources: detail.observedSources,
         tokenUsage: getTokenUsage(filePath, parsedSession),
         gitEvents: getGitEvents(filePath, {
           provider: 'gemini',

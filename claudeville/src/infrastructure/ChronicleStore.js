@@ -490,13 +490,6 @@ export class ChronicleStore {
         return requestToPromise(tx.objectStore(storeName).get(key));
     }
 
-    async deleteKey(storeName, key) {
-        await this.open();
-        const tx = this.db.transaction(storeName, 'readwrite');
-        tx.objectStore(storeName).delete(key);
-        await txDone(tx);
-    }
-
     async queryRange(storeName, indexOrOptions = 'ts', lowerArg = null, upperArg = null, optsArg = {}) {
         const options = typeof indexOrOptions === 'object'
             ? indexOrOptions
@@ -563,14 +556,6 @@ export class ChronicleStore {
             };
         });
         return accumulator;
-    }
-
-    async count(storeName, indexName = null, range = null) {
-        await this.open();
-        const tx = this.db.transaction(storeName, 'readonly');
-        const store = tx.objectStore(storeName);
-        const source = indexName && store.indexNames.contains(indexName) ? store.index(indexName) : store;
-        return requestToPromise(source.count(range));
     }
 
     async prune(now = nowMs()) {

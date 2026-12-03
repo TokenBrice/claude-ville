@@ -24,7 +24,7 @@ function freshGit() {
 }
 
 function enrich(g, sessions) {
-  return g.inferPushedGitEventsForSessions(g.inferUnpushedGitEventsForSessions(sessions));
+  return g.inferUnpushedGitEventsForSessions(sessions);
 }
 
 const byType = (events, type) => (events || []).filter((event) => event.type === type);

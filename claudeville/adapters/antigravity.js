@@ -32,7 +32,7 @@ const {
   summarizeToolInput,
   trimCache,
 } = require('./shared');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
@@ -408,7 +408,6 @@ function reduceAntigravityTranscript(steps, {
   geminiRoot = null,
 } = {}) {
   const sessionId = sessionIdFor(convId);
-  const observedSources = emptyObservedSources();
   const dialogueRaw = [];
   const messages = [];
   const toolHistory = [];
@@ -511,7 +510,6 @@ function reduceAntigravityTranscript(steps, {
       }
 
       if (typeof step.thinking === 'string' && step.thinking.trim()) {
-        observedSources.thinkingPlaintext = true;
         dialogueRaw.push({
           kind: 'thinking',
           source: 'antigravity.thinking',
@@ -522,7 +520,6 @@ function reduceAntigravityTranscript(steps, {
       }
 
       if (typeof step.content === 'string' && step.content.trim()) {
-        observedSources.assistantText = true;
         lastMessage = step.content.trim().slice(0, 400);
         messages.push({
           role: 'assistant',
@@ -560,7 +557,6 @@ function reduceAntigravityTranscript(steps, {
           });
 
           if (typeof args.toolSummary === 'string' && args.toolSummary.trim()) {
-            observedSources.toolIntent = true;
             dialogueRaw.push({
               kind: 'intent',
               source: 'antigravity.toolSummary',
@@ -594,7 +590,6 @@ function reduceAntigravityTranscript(steps, {
               todos = projected;
               const activeStep = projected.find(item => item.status === 'in_progress');
               if (activeStep) {
-                observedSources.planStep = true;
                 dialogueRaw.push({
                   kind: 'plan',
                   source: 'antigravity.update_steps',
@@ -920,7 +915,6 @@ function reduceAntigravityTranscript(steps, {
       lastPrompt,
       promptDetail: pending?.name === 'ask_question' ? promptDetail : null,
       dialogue: null,
-      observedSources,
       tokenUsage,
       parentSessionId: null,
       rootSessionId: null,
@@ -973,7 +967,6 @@ function presentReducedEntry(reduced, { now = Date.now(), lineage = null, backgr
       rootSessionId,
       backgroundPending: backgroundPending || reduced.session.backgroundPending || null,
       tokenUsage,
-      observedSources: { ...reduced.session.observedSources },
       workingSet: reduced.session.workingSet.map(item => ({ ...item })),
       lastResults: reduced.session.lastResults.map(item => ({ ...item })),
       gitEvents: reduced.session.gitEvents.slice(),

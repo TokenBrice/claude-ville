@@ -7,7 +7,6 @@
  *   part: structured tool/text/reasoning/step rows keyed by session_id
  *   message: role metadata keyed by session_id
  */
-const { noteReadFailure, readFailures, sessionFromFiles } = require('./shared');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -19,8 +18,11 @@ const {
   statCacheKey,
   normalizeCacheTokens,
   summarizeToolInput: summarizeSharedToolInput,
+  noteReadFailure,
+  readFailures,
+  sessionFromFiles,
 } = require('./shared');
-const { emptyObservedSources, makeDialogue, pickDialogue } = require('./dialogue');
+const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
 const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
 
@@ -545,7 +547,6 @@ function toolInputForPart(part) {
 
 function getDialogue(parts, project) {
   const candidates = [];
-  const observedSources = emptyObservedSources();
   const counts = { intent: 0, thinking: 0, assistant: 0 };
   const projectedParts = Array.isArray(parts) ? parts : [];
 
@@ -559,14 +560,12 @@ function getDialogue(parts, project) {
     if (part.type === 'reasoning') {
       text = part.data && typeof part.data.text === 'string' ? part.data.text : '';
       if (!text.trim()) continue;
-      observedSources.thinkingPlaintext = true;
       kind = 'thinking';
       source = 'opencode.reasoning';
     } else if (part.type === 'text') {
       if (!modelAuthoredRole(part.role)) continue;
       text = part.data && typeof part.data.text === 'string' ? part.data.text : '';
       if (!text.trim()) continue;
-      observedSources.assistantText = true;
       kind = 'assistant';
       source = 'opencode.message';
     } else if (part.type === 'tool') {
@@ -575,7 +574,6 @@ function getDialogue(parts, project) {
         ? input.description
         : '';
       if (!description.trim()) continue;
-      observedSources.toolIntent = true;
       text = description;
       kind = 'intent';
       source = 'opencode.tool.description';
@@ -608,10 +606,7 @@ function getDialogue(parts, project) {
     }
   }
 
-  return {
-    dialogue: pickDialogue(candidates, { now: Date.now() }),
-    observedSources,
-  };
+  return pickDialogue(candidates, { now: Date.now() });
 }
 
 function getTextMessages(parts, maxItems = DETAIL_MESSAGE_OUTPUT_LIMIT) {
@@ -768,8 +763,7 @@ function buildOpenCodeSession(row, parts, now = Date.now()) {
     lastTool: tool.lastTool,
     lastToolInput: tool.lastToolInput,
     lastMessage: getLastMessage(parts),
-    dialogue: dialogue.dialogue,
-    observedSources: dialogue.observedSources,
+    dialogue,
     tokenUsage: tokenUsageFromSession(row, parts),
     ...(cost ? { cost } : {}),
     ...turn,

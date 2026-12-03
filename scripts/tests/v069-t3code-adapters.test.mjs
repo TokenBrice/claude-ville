@@ -839,7 +839,6 @@ test('Antigravity reduceAntigravityTranscript parses update_steps into todos, pl
   ]);
   assert.equal(reduced.session.lastTool, 'update_steps');
   assert.equal(reduced.session.lastToolInput, 'Wire GLM ACP support (2/4)');
-  assert.equal(reduced.session.observedSources.planStep, true);
   assert.ok(reduced.dialogueCandidates.some(d => d.kind === 'plan' && d.text === 'Wire GLM ACP support'));
 });
 

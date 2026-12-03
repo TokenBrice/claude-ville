@@ -140,7 +140,6 @@ const _gitWorker = {
   activeJobs: 0,
   activeChildren: new Set(),
   states: new Map(),
-  retryTimers: new Map(),
   onDataReady: null,
   requests: 0,
   refreshes: 0,
@@ -983,8 +982,6 @@ function shutdownGitEnrichmentWorker() {
   _gitWorker.onDataReady = null;
   _gitWorker.droppedOnShutdown += _gitWorker.queue.length;
   _gitWorker.queue.length = 0;
-  for (const timer of _gitWorker.retryTimers.values()) clearTimeout(timer);
-  _gitWorker.retryTimers.clear();
   for (const state of _gitWorker.states.values()) {
     if (state.retryTimer) clearTimeout(state.retryTimer);
     state.retryTimer = null;
@@ -4667,29 +4664,6 @@ function inferUnpushedGitEventsForSessions(sessions, options = {}) {
   );
 }
 
-// Push inference now happens with the repository scan (landed shas on
-// transitions, verified containment of observed commits). This stage is kept
-// for the registry's pipeline and callers that still chain it.
-function inferPushedGitEventsForSessions(sessions) {
-  if (!Array.isArray(sessions) || sessions.length === 0) return sessions;
-  if (isGitEnrichmentDisabled()) recordGitEnrichment('pushed', 0, () => sessions);
-  return sessions;
-}
-
-// Pushes for a list of events, from verified remote containment only: the
-// cached result of earlier scans, never the current HEAD.
-function inferPushedGitEvents(events) {
-  const list = Array.isArray(events) ? events : [];
-  const { repos } = collectRepositories([{ gitEvents: list }], []);
-  const additions = [];
-  for (const [repoRoot, info] of repos) {
-    const state = _repoScans.get(repoRoot);
-    if (!state) continue;
-    additions.push(...repositoryContribution(state, info, Date.now()).inferred.map(({ commitIds, ...push }) => push));
-  }
-  return additions.length ? dedupeGitEvents([...list, ...additions]) : list;
-}
-
 function extractGitEventsFromCommandSource(source, context = {}, options = {}) {
   const parsedSource = tryParseJson(source);
   const command = extractCommand(parsedSource);
@@ -4722,8 +4696,6 @@ module.exports = {
   getGitEnrichmentPerfStats,
   getGitWorkerPerfStats,
   invalidateGitStatusCaches,
-  inferPushedGitEvents,
-  inferPushedGitEventsForSessions,
   inferUnpushedGitEventsForSessions,
   isGitEnrichmentDisabled,
   mergeUnpushedGitEvents,
