@@ -11,7 +11,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { PNG } from 'pngjs';
 
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
@@ -836,24 +835,4 @@ test('postcard safety: BuildingSprite has no new text site, and the sill bar reu
     assert.equal(owners.has('_drawApertureLegend'), true);
     const cutaways = readFileSync(path.join(ROOT, 'claudeville/src/presentation/character-mode/BuildingCutaways.js'), 'utf8');
     assert.doesNotMatch(cutaways, /\.(fillText|strokeText)\(/);
-});
-
-test('manifest patch: the integrator snippet lists every new layer and sidecar (when present)', () => {
-    const patchPath = path.join(ROOT, 'agents/visual-ultimate/evidence/w5/w5-b.manifest-patch.yaml');
-    let text = null;
-    try {
-        text = readFileSync(patchPath, 'utf8');
-    } catch {
-        // The patch is gitignored agent scratch; absent in CI checkouts.
-    }
-    if (text === null) return;
-    for (const type of CUTAWAY_BUILDINGS) {
-        for (const name of LAYERS) assert.match(text, new RegExp(`building\\.${type}[\\s\\S]*?${name}:`), `${type}.${name}`);
-    }
-    assert.match(text, /surfaceSidecar: true/);
-    assert.match(text, /undersideSidecar: true/);
-    // Sanity: the PNGs it names are on disk at their manifest-implied paths.
-    for (const type of CUTAWAY_BUILDINGS) {
-        for (const name of LAYERS) assert.ok(PNG.sync.read(readFileSync(path.join(SPRITES, `building.${type}`, `${name}.png`))).width > 0);
-    }
 });

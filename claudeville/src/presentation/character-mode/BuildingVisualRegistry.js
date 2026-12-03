@@ -100,7 +100,7 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         // W5.3 — the attention banner (manifest layers banner / bannerError /
         // bannerLimit, status gates): `at` is the cloth's top-centre under
         // the rod on the flag tower's front face, `drops` the cloth rows per
-        // wait-age tier (frames 1–4; bake-banner-stones.mjs BANNER_DROPS).
+        // wait-age tier (frames 1–4).
         // The walnut count board hangs `boardGap` px under the cloth's tip.
         attentionBanner: { at: [89, 70], drops: [25, 45, 65, 85], boardGap: 2 },
         // 4.2 — drawing anchors on the re-authored keep: `keep` is the dome

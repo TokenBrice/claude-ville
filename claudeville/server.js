@@ -1400,7 +1400,7 @@ function handleGetPortrait(req, res, parsedUrl) {
 // manifests and icons, and the client roots. Server source (`server.js`,
 // `adapters/`, `services/`) and agent docs (`CLAUDE.md`) live in the same
 // directory and are never served, nor is anything dropped there later.
-const CLIENT_STATIC_DIRECTORIES = new Set(['src', 'css', 'assets', 'vendor', 'tools']);
+const CLIENT_STATIC_DIRECTORIES = new Set(['src', 'css', 'assets', 'vendor']);
 const CLIENT_STATIC_FILES = new Set([
   'index.html',
   'favicon.svg',

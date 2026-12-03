@@ -6,8 +6,6 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
-import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
@@ -207,7 +205,6 @@ test('Claude quota exposes the active weekly limit and fills five hours from the
       usedPercent: 68, resetsAt: Date.UTC(2026, 9, 29, 9, 30),
     },
   });
-  assert.equal(resolveAgentStatus({ provider: 'claude', model: 'claude-opus-5-5', turnState: 'working' }, { usage }), AgentStatus.WORKING);
 });
 
 test('Claude quota prefers explicit windows and uses only a single unscoped session limit as fallback', () => {
@@ -611,19 +608,6 @@ test('PV-7 / Q3: LIMIT at 100 % or a reached type, the binding window, and reset
   assert.equal(bare.weekly, null);
   assert.equal(bare.fiveHour, null);
   assert.equal(bare.limitReached, true, 'a reached type alone is a LIMIT');
-});
-
-test('Q3: an account LIMIT never changes a Codex session\'s own status', () => {
-  const usage = {
-    provider: 'claude',
-    quota: { provider: 'claude', fiveHour: 0.2, sevenDay: 0.5 },
-    codex: { usedPercent: 100, windowMinutes: 10080, resetsAt: FAR_RESET_MS, credits: {}, limitReached: true, observedAt: 1 },
-  };
-  const now = Date.now();
-  const working = { provider: 'codex', sessionId: 'codex-a', turnState: 'working', lastActivity: now };
-  assert.equal(resolveAgentStatus(working, { usage, now }), AgentStatus.WORKING);
-  const idle = { provider: 'codex', sessionId: 'codex-b', turnState: 'awaiting_input', lastActivity: now };
-  assert.equal(resolveAgentStatus(idle, { usage, now }), AgentStatus.COMPLETED);
 });
 
 // PV-14 on the detail path: a rollout with no token_count yet borrows its

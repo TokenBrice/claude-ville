@@ -410,7 +410,6 @@ export class AgentManager {
         this.dataSource = dataSource;
         this._clock = typeof clock === 'function' ? clock : Date.now;
         this._teamMembers = new Map();
-        this._usageGetter = null;
         this._agentSignatures = new Map();
         this._generatedNames = new Map();
         this._generatedNamesMigrationDone = false;
@@ -424,10 +423,6 @@ export class AgentManager {
             eventBus.on('chronicle:milestone', (record) => this._noteVerifiedMilestone(record)),
             eventBus.on('chronicle:milestone-banner', (record) => this._noteVerifiedMilestone(record)),
         ];
-    }
-
-    setUsageGetter(fn) {
-        this._usageGetter = typeof fn === 'function' ? fn : null;
     }
 
     _buildTeamMembers(teams) {
@@ -715,7 +710,7 @@ export class AgentManager {
     }
 
     _sessionTiming(session, gitEvents) {
-        const status = this._resolveStatus({ ...session, gitEvents });
+        const status = resolveAgentStatus({ ...session, gitEvents });
         const lastSessionActivity = Number(session.lastActivity || 0) || null;
         const activityAgeMs = lastSessionActivity ? Math.max(0, Date.now() - lastSessionActivity) : null;
         return { status, lastSessionActivity, activityAgeMs };
@@ -1284,11 +1279,4 @@ export class AgentManager {
         if (!previous) return null;
         return dialogueIsHeldable(status, previous.kind) ? previous : null;
     }
-
-    _resolveStatus(session) {
-        return resolveAgentStatus(session, {
-            usage: this._usageGetter ? this._usageGetter() : null,
-        });
-    }
-
 }

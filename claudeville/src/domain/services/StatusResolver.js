@@ -24,21 +24,10 @@ const WAITING_ON_USER_TOOLS = new Set([
 export const ENABLE_ERROR_HEURISTIC = false;
 const ERROR_MESSAGE_PATTERN = /^FAIL[: ]|error:|exception\b|timeout/i;
 const GIT_FAIL_WINDOW_MS = 60_000;
-export const RATE_LIMIT_THRESHOLD = 0.95;
 
-export function quotaPressure(session, usage) {
-    const quota = usage?.quota;
-    if (!quota || (quota.provider || usage.provider) !== session.provider) return null;
-    if (quota.accountId !== session.accountId) return null;
-    const value = quota.fiveHour;
-    return typeof value === 'number' && Number.isFinite(value) && value > RATE_LIMIT_THRESHOLD ? value : null;
-}
-
-function isRateLimited(session, usage) {
+function isRateLimited(session) {
     if (session.rateLimit?.enforced === true) return true;
-    const quota = usage?.quota;
-    return quota?.enforced === true && (quota.provider || usage.provider) === session.provider
-        && !!quota.accountId && quota.accountId === session.accountId;
+    return false;
 }
 
 function isErrored(session, now) {
@@ -129,11 +118,10 @@ function looksLikeAskWithoutTurnState(session, baseStatus) {
  *
  * @param {object} session normalized session payload
  * @param {object} options
- * @param {object} options.usage  latest /api/usage payload, for quota pressure
  * @param {number} options.now
  * @returns {string} AgentStatus
  */
-export function resolveAgentStatus(session = {}, { usage = null, now = Date.now() } = {}) {
+export function resolveAgentStatus(session = {}, { now = Date.now() } = {}) {
     const base = statusFromSessionActivity(session, now);
     const turnState = session.turnState || TurnState.UNKNOWN;
     const known = turnState !== TurnState.UNKNOWN;
@@ -148,7 +136,7 @@ export function resolveAgentStatus(session = {}, { usage = null, now = Date.now(
     // PV-6 — a Codex question asked without blocking (`openQuestion`) while
     // the agent keeps working is still waiting on you until answered.
     if (session.openQuestion && turnState !== TurnState.AWAITING_INPUT) return AgentStatus.WAITING_ON_USER;
-    if (busy && isRateLimited(session, usage)) return AgentStatus.RATE_LIMITED;
+    if (busy && isRateLimited(session)) return AgentStatus.RATE_LIMITED;
     if (isErrored(session, now)) return AgentStatus.ERRORED;
 
     if (known) {

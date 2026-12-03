@@ -79,7 +79,7 @@ The PixelLab MCP server (configured via `claude mcp add --transport http pixella
 - Maps: `create-map`, `create-map-new`, `extend-map`, `extend-map-v2`, `create-large-image`, `create-texture`
 - Other: `create-instant-character`, `create-ui-elements`, `create-ui-elements-pro`, `create-sl-image-pro`, `create-character-with-4-directions`, `create-character-with-8-directions` (the MCP `create_character` wraps these last two)
 
-**Why ClaudeVille uses both:** MCP `create_isometric_tile` caps at 64 px, and the repo's bake scripts call REST directly. The Painted Isle landmarks (Command, Archive, Task Board, Forge, Mine) were re-authored with REST `generate-image-v2` using the since-retired `building.observatory` as the style image (the Forge again on 2026-10-24, B3-04: a native 256×232 `create_image_pro` final with `building.tavern` as the style image and the operator-picked draft as the reference); the Portal (2026-10-01) was re-authored the same way with `building.command` as the style image; the Watchtower (288×384) is a single `create_map_object` image (manifest `tool: map_object`); the Tavern (296×288, open-front) and the Harbor (384×284, 2026-10-15, quay and piers) are `create_image_pro` images with `building.command` as the style image. `scripts/sprites/generate-pixellab-revamp.mjs` calls REST directly and reads `PIXELLAB_API_TOKEN` or `PIXELLAB_AUTHORIZATION` from `.dev.vars`; its building specs come from the manifest, but its character/prop inventories are still code-defined. Run it only with an explicit, reviewed `--ids` list.
+**Why ClaudeVille uses both:** MCP `create_isometric_tile` caps at 64 px, and the repo's bake scripts call REST directly. The Painted Isle landmarks (Command, Archive, Task Board, Forge, Mine) were re-authored with REST `generate-image-v2` using the since-retired `building.observatory` as the style image (the Forge again on 2026-10-24, B3-04: a native 256×232 `create_image_pro` final with `building.tavern` as the style image and the operator-picked draft as the reference); the Portal (2026-10-01) was re-authored the same way with `building.command` as the style image; the Watchtower (288×384) is a single `create_map_object` image (manifest `tool: map_object`); the Tavern (296×288, open-front) and the Harbor (384×284, 2026-10-15, quay and piers) are `create_image_pro` images with `building.command` as the style image. `scripts/sprites/bake-manifest.mjs` reads the manifest and calls REST directly using `PIXELLAB_API_TOKEN` or `PIXELLAB_AUTHORIZATION` from `.dev.vars`.
 
 ## Tool catalog
 
@@ -139,7 +139,7 @@ You need to bake or edit X. Use this branching:
 - **Head accessory overlay (32 px, on top of head):** MCP `create_isometric_tile` `size` 32, `tile_shape: thin tile`. Differentiate with explicit shape words ("vertical pillar", "wreath", "halo") so overlays read distinctly at small size.
 - **Terrain transition (Wang):** MCP `create_topdown_tileset` with `lower_description` + `upper_description` + optional `transition_description`. Pick `tile_size: 32` for 24+px legibility.
 - **Multi-shape terrain set (hex, octagon, square at angle):** MCP `create_tiles_pro`. Use `tile_view_angle` for fine control.
-- **Map concept image / freeform scene:** REST `create-image-pixflux` with `isometric: true`, `view: 'low top-down'`. Used in `generate-pixellab-revamp.mjs` for the town concept.
+- **Map concept image / freeform scene:** REST `create-image-pixflux` with `isometric: true`, `view: 'low top-down'`.
 - **Equipment or prop with transparent BG, larger than 64 px:** MCP `create_map_object`.
 - **Edit/inpaint an existing PNG:** MCP `edit_image`, `edit_image_pixen`, or `inpaint_image`, or the REST edit/inpaint endpoints (the Command gate was re-cut with REST `inpaint-v3`). Decide whether the cost of an edit is worth it vs. regenerating from scratch.
 
@@ -223,7 +223,7 @@ Humanoid `template_animation_id` values are enumerated in the MCP `animate_chara
 
 The `manifest.yaml` `style.anchor` field is the intended source of truth for generation prompt tone. Use it when making MCP calls manually or writing new generators, and do not duplicate its content into per-asset prompts.
 
-`scripts/sprites/generate-pixellab-revamp.mjs` now reads `style.anchor` (and per-building subject-only prompts) directly from `manifest.yaml` — there is no longer a divergent hardcoded `STYLE` constant. Building specs are built from the manifest with target dims taken from the current on-disk `base.png`; all buildings are single-image (`composeGrid` is retired).
+`scripts/sprites/bake-manifest.mjs` combines the manifest’s `style.anchor` with each subject-only prompt and reads target dimensions from the manifest.
 
 **Encode in the prompt (description):**
 
@@ -249,22 +249,21 @@ Keep negative descriptions short and concrete: `"no text, no logo, no UI"` works
 2. **Isometric tiles cap at 64 px.** Above 64 px you must use REST `create-image-pixflux` or MCP `create_map_object` (32–400 px, but not the isometric tile model).
 3. **Tile sizes <24 px give weaker results** even though 16 is allowed. Prefer 32+ for production assets.
 4. **`'highly detailed'` is mandatory for REST pixflux `detail`.** The pixflux endpoint 422s on `'high detail'` (verified 2026-07-17); MCP `create_character` and `create_map_object` take `'high detail'` instead. `scripts/sprites/pixellab-rest.mjs` passes the pixflux-canonical string.
-5. **Background bleed.** REST `create-image-pixflux` with `no_background: true` can return near-transparent gray pixels at edges. `generate-pixellab-revamp.mjs` handles this with `keyOutEdgeBackground` + `trimAlphaFringe`. Re-use that logic when writing new REST callers.
+5. **Background bleed.** REST `create-image-pixflux` with `no_background: true` can return near-transparent gray pixels at edges. `keyOutEdgeBackground` in `scripts/sprites/pixellab-rest.mjs` clears the connected matte and trims the alpha fringe. `key-out-bg.mjs --dark` uses a tighter tolerance for near-black mattes.
 6. **MCP returns a job; REST `pixflux` returns the image.** Plan async polling for MCP and synchronous handling for REST. Don't mix patterns.
 7. **`tile_shape` defaults to `block`.** That gives ~50% canvas height of "depth" and clips small icons. For overlays and floor rings, pass `thin tile` explicitly.
 8. **Direction set must match across `create_character` and `animate_character`.** If create was 8-directional, animate must request the same 8 directions, or the sheet is incomplete.
 9. **Cache busting / `assetVersion` policy.** Bump `style.assetVersion` in `manifest.yaml` only when PNGs on disk actually change. Manifest-only edits (prompts, `# NOTE:` comments, anchors, palette tweaks that don't touch images) must not bump it — every bump invalidates the browser cache for all sprites. Browsers cache aggressively; agents should never claim "the change is live" without confirming the version bump.
-10. **Response wrapper shape varies.** The API standard wrapper is `{ success, data, error, usage }`, but some endpoints return image data at top level while others put it under `data`. `generate-pixellab-revamp.mjs` handles common variants in `pixflux()` with the fallback chain `json?.image || json?.data?.image || json?.images?.[0] || json?.data?.images?.[0]`. Re-use that pattern for new REST callers.
+10. **Response wrapper shape varies.** The API standard wrapper is `{ success, data, error, usage }`, but some endpoints return image data at top level while others put it under `data`. `pixflux()` in `scripts/sprites/pixellab-rest.mjs` handles common variants with the fallback chain `json?.image || json?.data?.image || json?.images?.[0] || json?.data?.images?.[0]`. Re-use that pattern for new REST callers.
 
 ## Existing repo scripts
 
 | Script | Path used | Authentication | When to invoke |
 | --- | --- | --- | --- |
-| `scripts/sprites/generate-pixellab-revamp.mjs` | REST `/v2/create-image-pixflux` | `.dev.vars` → `PIXELLAB_API_TOKEN` or `PIXELLAB_AUTHORIZATION` | Legacy bake helper. Building specs (subject-only prompts, dims from the on-disk `base.png`) come from `manifest.yaml`; character/prop inventories remain code-defined. It asserts selected IDs exist in `manifest.yaml`. Use only with explicit reviewed `--ids`. |
-| `scripts/sprites/bake-manifest.mjs` | REST `/v2/create-image-pixflux` | same | Manifest-driven bulk bake (prompt/dims/path from `manifest.yaml`, building-layer addressing via `building.<id>.<layer>`, raw cache in `output/pixellab-cache/bake/`). The supported rebake path for props/veg/overlays/layers/atmosphere. |
+| `scripts/sprites/bake-manifest.mjs` | REST `/v2/create-image-pixflux` | `.dev.vars` → `PIXELLAB_API_TOKEN` or `PIXELLAB_AUTHORIZATION` | Manifest-driven bulk bake (prompt/dims/path from `manifest.yaml`, building-layer addressing via `building.<id>.<layer>`, raw cache in `output/pixellab-cache/bake/`). The supported rebake path for props/veg/overlays/layers/atmosphere. |
 | `scripts/sprites/pixellab-rest.mjs` | shared module | same | Shared pixflux call + edge-background key-out + token read for bake scripts; do not copy/paste these into new scripts. |
 | `scripts/sprites/contact-sheet.mjs` | None (filesystem) | n/a | One montage PNG per sprite family in `output/sprite-contact-sheets/` for bake-review evidence. |
-| `scripts/sprites/rehue-flowercart.mjs` | None (filesystem) | n/a | Single-purpose hue-mask re-hue (plan 6.5 flowerCart body magenta → weathered oak). |
+| `scripts/sprites/key-out-bg.mjs` | None (filesystem) | n/a | Key out PNG mattes in place or with `--raw` and `--out`. Use `--dark` for near-black mattes. |
 | `scripts/sprites/generate-character-mcp.mjs` | MCP ZIP assembly only (you call MCP first) | Inherits from MCP server (token in MCP config) | After `mcp__pixellab__create_character` + `animate_character` complete, to assemble into the 736×920 sheet. |
 | `scripts/sprites/manifest-validator.mjs` | None (filesystem) | n/a | After any sprite change. `npm run sprites:validate`. Also warns on dimension drift, block-cube fill heuristics, and unreferenced ids. |
 
@@ -311,7 +310,7 @@ curl --fail -X POST https://api.pixellab.ai/v2/create-image-pixflux \
   }' | jq -r '.image.base64 // .data.image.base64' | base64 -d > out.png
 ```
 
-For the full revamp script that handles edge-colour cleanup, see `scripts/sprites/generate-pixellab-revamp.mjs`.
+For edge-colour cleanup, use `node scripts/sprites/key-out-bg.mjs out.png`.
 
 ### Directional harbor hull (two authored views)
 
@@ -336,7 +335,6 @@ The runtime mirrors SW and NW for SE and NE by texel copy. Every fleet hull—bo
 ## Known issues / TODO
 
 - Character bakes still need the ZIP fetched and assembled by hand once `get_character` reports every animation complete; MCP `wait_for_jobs` removes the sleep-and-poll loop but not the download/assembly step.
-- ~~`generate-pixellab-revamp.mjs` and the MCP character path duplicate the style-anchor logic.~~ New bake scripts import the shared helpers in `scripts/sprites/pixellab-rest.mjs` (pixflux call, key-out, token read, anchor-prepend lives in `bake-manifest.mjs`). The legacy revamp script keeps its own copies intentionally.
 - The `detail` enum for REST pixflux is 422-verified (2026-07-17): `low detail` / `medium detail` / **`highly detailed`** — `high detail` is rejected by `create-image-pixflux`. `scripts/sprites/pixellab-rest.mjs` passes the canonical string.
 - ~~No automated check that on-disk PNG dimensions match the manifest `size` field.~~ `manifest-validator.mjs` now warns on dimension drift, block-cube fill ratios, and unreferenced ids.
 

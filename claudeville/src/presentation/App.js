@@ -1151,7 +1151,6 @@ export class App {
         // 4. Initialize application services
         if (!this.agentManager) {
             this.agentManager = new AgentManager(this.world, this.dataSource);
-            this.agentManager.setUsageGetter(() => this.latestUsage);
             this.agentManager.startDepartureSweep();
         }
         if (!this.modeManager) this.modeManager = new ModeManager();
