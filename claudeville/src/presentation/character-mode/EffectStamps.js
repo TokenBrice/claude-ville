@@ -1426,6 +1426,35 @@ export function pixelLine(ctx, x0, y0, x1, y1, thick = 1) {
     }
 }
 
+// The V wake's 3-step taper (Medium Contract Rule 2: stepped, never a
+// fractional fade). Step 3 is the full wake; steps 2 and 1 shorten it to
+// 0.65× and 0.35× of its length; step 0 draws nothing. The fresh crest
+// (`hold`) shrinks by the square of the length factor, so the bright share of
+// the wake falls with each step (0.65× → 0.42× of the hold, 0.35× → 0.12×):
+// the wake softens as well as shortens, and never reads brighter than the
+// full one. Only the wake's length, its crest hold and its courses change;
+// the courses keep their ALPHA_QUANTA alphas.
+export const WAKE_TAPER = Object.freeze([0, 0.35, 0.65, 1]);
+export const WAKE_TAPER_FULL = WAKE_TAPER.length - 1;
+
+/**
+ * The stepped `{ length, hold, step }` a V wake draws at taper `step`
+ * (0–3, rounded and clamped; non-numeric reads as full), or null at step 0.
+ * Step 3 returns the inputs untouched, so a full wake is byte-identical.
+ */
+export function wakeTaperParams(length, hold = 0, step = WAKE_TAPER_FULL) {
+    const n = Number(step);
+    const s = Number.isFinite(n) ? Math.max(0, Math.min(WAKE_TAPER_FULL, Math.round(n))) : WAKE_TAPER_FULL;
+    if (s === WAKE_TAPER_FULL) return { length, hold, step: s };
+    if (s === 0) return null;
+    const f = WAKE_TAPER[s];
+    return {
+        length: Math.max(4, Math.round((Number(length) || 0) * f)),
+        hold: Math.max(0, Math.round((Number(hold) || 0) * f * f)),
+        step: s,
+    };
+}
+
 // 3.8 — the V wake a moving hull throws, as two arms on the art grid
 // trailing from the bow (x, y) opposite the heading (dirX, dirY, world px).
 // The arms open ±`halfAngle` in ground space (the Kelvin wedge, ~19.5°) and
@@ -1436,6 +1465,10 @@ export function pixelLine(ctx, x0, y0, x1, y1, thick = 1) {
 // `length`. Opaque courses keep the wake legible against the water at z3;
 // it reads as water closing behind the hull with no animation (the shape
 // rides with the ship; reduced motion needs no other frame).
+//
+// `taperStep` (3 → 2 → 1 → 0) is the wake's 3-step taper for a hull that is
+// leaving the water (the departure dissolve): see `wakeTaperParams`. Omitted
+// or 3 draws the full wake, unchanged.
 export function wakeV(ctx, x, y, dirX, dirY, {
     length = 24,
     hold = 0,
@@ -1443,15 +1476,18 @@ export function wakeV(ctx, x, y, dirX, dirY, {
     color = '#91b2a8',
     crest = null,
     thick = 1,
+    taperStep = WAKE_TAPER_FULL,
 } = {}) {
     let gx = Number(dirX) || 0;
     let gy = (Number(dirY) || 0) * 2;
     const len = Math.hypot(gx, gy);
     if (len < 1e-6) return;
+    const taper = wakeTaperParams(length, hold, taperStep);
+    if (!taper) return;
     gx /= -len;
     gy /= -len;
-    const steps = Math.max(4, Math.round(length));
-    const fresh = Math.max(0, Math.min(steps - 3, Math.round(hold)));
+    const steps = Math.max(4, Math.round(taper.length));
+    const fresh = Math.max(0, Math.min(steps - 3, Math.round(taper.hold)));
     const baseAlpha = ctx.globalAlpha;
     for (const side of [-1, 1]) {
         const cs = Math.cos(halfAngle * side);

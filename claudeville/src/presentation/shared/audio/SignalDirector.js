@@ -31,14 +31,17 @@
 import { eventBus } from '../../../domain/events/DomainEvent.js';
 import { UNATTENDED_DIGEST_THRESHOLD_MS } from '../../../application/AttentionService.js';
 import {
+    OUTCOME_AGGREGATE_MS,
     OutcomeRouter,
     OutcomeTracker,
     failedPushFacts,
+    isAggregatedOutcome,
     toolFailedFact,
     verifiedOutcomeFact,
 } from '../../../application/OutcomeSignals.js';
 import { createAtmosphereSnapshot, createLiveAtmosphereSnapshot } from '../../character-mode/AtmosphereState.js';
 import { cueLifecycleDecision, longTurnDetails } from './CueGovernor.js';
+import { expectCueScore } from './CueScore.js';
 import { cuePlacementKind, laneForCueKind } from './cues/CueKit.js';
 import { buildingOf, explicitSpot, resolveCueSpot } from './SpatialField.js';
 import { ActionableCueRouter, attentionStatus, familyCuePayload } from './ActionableRouting.js';
@@ -55,6 +58,38 @@ const ATMO_FRESH_MS = 3000;
 export const URGENT_SOUNDING = Object.freeze(new Set(['summons', 'distress', 'limit', 'reminder', 'linkLost']));
 // The bed-aware trim's window (CueLevel) for a cue with no music under it.
 const NO_MUSIC_BED = 'village';
+
+// 8.3 — how long an admitted aggregated outcome holds its moment's peak for
+// its score: the aggregation window plus CueKit's lead and the band's grid
+// wait. A moment never waits longer than its own cap (`CUE_MAX_HOLD_MS`).
+export const OUTCOME_EXPECT_MS = OUTCOME_AGGREGATE_MS + 600;
+
+/**
+ * The score key an admitted aggregated outcome is expected under. A push
+ * batch aggregates by repo, not agent (several agents pushing one repo
+ * publish with `agentId: null`), the harbor's cast-off gate reads any push
+ * score (`createCueGate('push', null)`), and the push cooldown (3 s) lets one
+ * push cue sound per batch window, so a push is expected under `null`: the
+ * first push score clears it whatever its key, and a push the governor drops
+ * on cooldown leaves no agent-keyed expectation holding other ships to the
+ * cap. Every other kind keeps its agent key.
+ */
+export function outcomeExpectationKey(fact) {
+    if (!fact || fact.kind === 'push') return null;
+    return fact.agentId ?? null;
+}
+
+/**
+ * Declare the score a sounding director will publish for an admitted fact
+ * (CueScore.expectCueScore). Only aggregated kinds: an outcome emitted at
+ * once publishes inside `submit`, so an expectation registered after it
+ * would hold its moment to the cap.
+ */
+export function expectOutcomeScore(fact) {
+    if (!fact || !isAggregatedOutcome(fact.kind)) return false;
+    expectCueScore(fact.kind, outcomeExpectationKey(fact), OUTCOME_EXPECT_MS);
+    return true;
+}
 
 // The page's app (mode manager): the one seam the audio side reads the
 // renderer through, as SpatialField does for cue spots.
@@ -489,7 +524,16 @@ export class SignalDirector {
 
     _submitOutcomes(facts) {
         if (!this._signalRouting) return;
-        for (const fact of facts) this._outcomes.submit(fact);
+        for (const fact of facts) {
+            // 8.3 — the Signals preset captions an outcome through a silent
+            // score published when its batch closes (OUTCOME_AGGREGATE_MS
+            // after its first fact). Declared like the band's, the moment
+            // that carries it (the harbor's cast-off peak on `push`) waits
+            // for that score instead of peaking ~1.3 s before it. Only while
+            // the engine sounds: a muted village never waits.
+            const admitted = this._outcomes.submit(fact);
+            if (admitted && this.cueKit && this.engine?.started) expectOutcomeScore(fact);
+        }
     }
 
     // One aggregated outcome → one cue with its exact count. A batch that

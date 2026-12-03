@@ -43,19 +43,16 @@
 import { eventBus } from '../../../domain/events/DomainEvent.js';
 import { bucketCounts } from '../../../domain/services/SignalLedger.js';
 import {
-    OUTCOME_AGGREGATE_MS,
     OutcomeRouter,
     OutcomeTracker,
     failedPushFacts,
-    isAggregatedOutcome,
     toolFailedFact,
     verifiedOutcomeFact,
 } from '../../../application/OutcomeSignals.js';
-import { expectCueScore } from './CueScore.js';
 import { longTurnDetails } from './CueGovernor.js';
 import { createLiveAtmosphereSnapshot, dayShiftFor } from '../../character-mode/AtmosphereState.js';
 import { seasonTokenForAtmosphere } from '../../character-mode/SeasonalAmbience.js';
-import { URGENT_SOUNDING } from './SignalDirector.js';
+import { URGENT_SOUNDING, expectOutcomeScore } from './SignalDirector.js';
 import {
     ActionableCueRouter,
     attentionStatus,
@@ -488,10 +485,9 @@ export class BgmDirector {
             // once (release, failed push) publishes its score inside `submit`,
             // so it needs no expectation — one registered after it would hold
             // its moment to the cap.
+            // A push is expected under `null` (outcomeExpectationKey).
             const admitted = this._outcomes.submit(fact);
-            if (admitted && isAggregatedOutcome(fact.kind) && this.engine?.started) {
-                expectCueScore(fact.kind, fact.agentId ?? null, OUTCOME_AGGREGATE_MS + 600);
-            }
+            if (admitted && this.engine?.started) expectOutcomeScore(fact);
         }
     }
 
