@@ -13,6 +13,7 @@
 // flutter reads only the village's own weather, never agent state.
 
 import { baseWindX } from './Wind.js';
+import { gradeTone } from './EffectStamps.js';
 
 export const PENNANT_STRIP_URL = 'assets/sprites/overlays/pennant.strip.png';
 export const PENNANT_FRAME_W = 24;
@@ -303,33 +304,66 @@ export const BRANCH_PENNON_SHAPES = Object.freeze({
     worktree: Object.freeze([[0, 4], [0, 7], [0, 10], [0, 7], [0, 10], [0, 7], [0, 4]]),
 });
 const BRANCH_PENNON_POLE_H = 14;
-const KEY_FINIAL_CSS = `rgb(${KEY.finial.join(', ')})`;
+
+function cssOf(hex) {
+    const rgb = parseHex(hex);
+    return rgb ? `rgb(${rgb.join(', ')})` : hex;
+}
+
+function hexOf(rgb) {
+    return `#${rgb.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * Phase 2.3 (C2 parity) — the five `#rrggbb` tones a branch pennon paints:
+ * cloth, hem, rim edge, staff and finial. With a frame `lightGrade` (the
+ * ungraded resident overlay) every tone, staff and finial included, takes the
+ * C2 grade through `gradeTone` BEFORE the pennon is rasterized, so the raster
+ * cache keys on the graded tones and a dusk pennon never reuses a noon one.
+ * Without one (the Canvas depth pass, graded whole afterwards) the tones are
+ * the authored ones.
+ */
+export function branchPennonTones({ accent, shade = null, rim = null, pole = '#4a3322', lightGrade = null } = {}) {
+    const base = parseHex(accent) || KEY.accent;
+    const tones = {
+        cloth: hexOf(base),
+        hem: hexOf(parseHex(shade) || scaled(base, 0.62)),
+        edge: hexOf(parseHex(rim) || scaled(base, 0.3)),
+        pole: hexOf(parseHex(pole) || KEY.pole),
+        finial: hexOf(KEY.finial),
+    };
+    if (!lightGrade || typeof lightGrade !== 'object') return tones;
+    for (const name of Object.keys(tones)) tones[name] = gradeTone(tones[name], lightGrade);
+    return tones;
+}
 
 /**
  * Draws a branch pennon with its staff foot at the art-grid point (x, y).
  * `kind` picks the shape (`default` | `feature` | `worktree`; anything else
  * flies the burgee). The cloth flies toward +x when `windX >= 0`.
+ * `lightGrade` (optional) grades every tone for the ungraded overlay.
  */
 export function drawBranchPennon(ctx, x, y, options = {}) {
     if (!ctx || !options.accent) return;
+    const tones = branchPennonTones(options);
     // A fleet of a hundred hulls flies a handful of distinct pennons: each
-    // (tones, shape, frame, side) is rastered once into a small canvas and
-    // blitted at whole texels after that (bounded LRU).
-    const raster = branchPennonRaster(options);
+    // (graded tones, shape, frame, side) is rastered once into a small
+    // canvas and blitted at whole texels after that (bounded LRU).
+    const raster = branchPennonRaster(tones, options);
     if (raster) {
         ctx.drawImage(raster.canvas, Math.round(x) - raster.originX, Math.round(y) - raster.originY);
         return;
     }
-    paintBranchPennon(ctx, x, y, options);
+    paintBranchPennon(ctx, x, y, tones, options);
 }
 
 const pennonRasters = new Map();
 const PENNON_RASTER_LIMIT = 96;
 
-function branchPennonRaster({ accent, shade = null, rim = null, kind = 'default', frame = PENNANT_REST_FRAME, windX = 1, pole = '#4a3322' }) {
+function branchPennonRaster(tones, { kind = 'default', frame = PENNANT_REST_FRAME, windX = 1 } = {}) {
     if (typeof document === 'undefined') return null;
     const dir = Number(windX) < 0 ? -1 : 1;
-    const key = `${accent}|${shade}|${rim}|${kind}|${frame}|${dir}|${pole}`;
+    const key = `${tones.cloth}|${tones.hem}|${tones.edge}|${tones.pole}|${tones.finial}|${kind}|${frame}|${dir}`;
     let raster = pennonRasters.get(key);
     if (raster) {
         pennonRasters.delete(key);
@@ -345,27 +379,23 @@ function branchPennonRaster({ accent, shade = null, rim = null, kind = 'default'
     canvas.height = originY + 1;
     const rctx = canvas.getContext('2d');
     if (!rctx) return null;
-    paintBranchPennon(rctx, originX, originY, { accent, shade, rim, kind, frame, windX, pole });
+    paintBranchPennon(rctx, originX, originY, tones, { kind, frame, windX });
     raster = { canvas, originX, originY };
     pennonRasters.set(key, raster);
     while (pennonRasters.size > PENNON_RASTER_LIMIT) pennonRasters.delete(pennonRasters.keys().next().value);
     return raster;
 }
 
-function paintBranchPennon(ctx, x, y, {
-    accent,
-    shade = null,
-    rim = null,
+function paintBranchPennon(ctx, x, y, tones, {
     kind = 'default',
     frame = PENNANT_REST_FRAME,
     windX = 1,
-    pole = '#4a3322',
 } = {}) {
     const rows = BRANCH_PENNON_SHAPES[kind] || BRANCH_PENNON_SHAPES.feature;
-    const base = parseHex(accent) || KEY.accent;
-    const cloth = `rgb(${base.join(', ')})`;
-    const hem = shade || `rgb(${scaled(base, 0.62).join(', ')})`;
-    const edge = rim || `rgb(${scaled(base, 0.3).join(', ')})`;
+    // Painted as `rgb(r, g, b)`, the strings the pennon has always filled.
+    const cloth = cssOf(tones.cloth);
+    const hem = cssOf(tones.hem);
+    const edge = cssOf(tones.edge);
     const dir = Number(windX) < 0 ? -1 : 1;
     const px = Math.round(x);
     const top = Math.round(y) - BRANCH_PENNON_POLE_H;
@@ -394,8 +424,8 @@ function paintBranchPennon(ctx, x, y, {
             ctx.fillRect(col(cx), top + 1 + cy + lift(cx), 1, 1);
         }
     });
-    ctx.fillStyle = pole;
+    ctx.fillStyle = cssOf(tones.pole);
     ctx.fillRect(px, top, 1, BRANCH_PENNON_POLE_H);
-    ctx.fillStyle = KEY_FINIAL_CSS;
+    ctx.fillStyle = cssOf(tones.finial);
     ctx.fillRect(px, top - 1, 1, 1);
 }
