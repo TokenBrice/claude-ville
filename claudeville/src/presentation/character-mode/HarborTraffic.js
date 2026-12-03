@@ -361,27 +361,26 @@ const REPO_DOCK_SHIP_SORT_OFFSET = 8;
 // one tier lookup (`harborShipTier`), so formations, speeds and hulls always
 // agree. Every tier key resolves to exactly one class record below.
 const HARBOR_SHIP_ART = Object.freeze({
-    flagship: { cargoRows: 7, mastCount: 5, labelLift: 84, flagOffsetX: 8, flagOffsetY: 50, badge: '10+' },
-    dreadnought: { cargoRows: 7, mastCount: 5, labelLift: 74, flagOffsetX: 8, flagOffsetY: 42, badge: '8+' },
-    galleon: { cargoRows: 6, mastCount: 4, labelLift: 62, flagOffsetX: 6, flagOffsetY: 30, badge: '6+' },
-    brigantine: { cargoRows: 5, mastCount: 3, labelLift: 63, flagOffsetX: 6, flagOffsetY: 30, badge: '4+' },
-    sloop: { cargoRows: 3, mastCount: 2, labelLift: 59, flagOffsetX: 4, flagOffsetY: 26, badge: '3+' },
-    cutter: { cargoRows: 1, mastCount: 1, labelLift: 45, flagOffsetX: 2, flagOffsetY: 12, badge: '2+' },
-    skiff: { cargoRows: 0, mastCount: 1, labelLift: 38, flagOffsetX: 0, flagOffsetY: 6, badge: '' },
+    flagship: { spriteId: 'prop.harborShip.flagship', cargoRows: 7, mastCount: 5, labelLift: 84, flagOffsetX: 8, flagOffsetY: 50, badge: '10+' },
+    dreadnought: { spriteId: 'prop.harborShip.dreadnought', cargoRows: 7, mastCount: 5, labelLift: 74, flagOffsetX: 8, flagOffsetY: 42, badge: '8+' },
+    galleon: { spriteId: 'prop.harborShip.galleon', cargoRows: 6, mastCount: 4, labelLift: 62, flagOffsetX: 6, flagOffsetY: 30, badge: '6+' },
+    brigantine: { spriteId: 'prop.harborShip.brigantine', cargoRows: 5, mastCount: 3, labelLift: 63, flagOffsetX: 6, flagOffsetY: 30, badge: '4+' },
+    sloop: { spriteId: 'prop.harborShip.sloop', cargoRows: 3, mastCount: 2, labelLift: 59, flagOffsetX: 4, flagOffsetY: 26, badge: '3+' },
+    cutter: { spriteId: 'prop.harborShip.cutter', cargoRows: 1, mastCount: 1, labelLift: 45, flagOffsetX: 2, flagOffsetY: 12, badge: '2+' },
+    skiff: { spriteId: 'prop.harborShip.skiff', cargoRows: 0, mastCount: 1, labelLift: 38, flagOffsetX: 0, flagOffsetY: 6, badge: '' },
     // Stack hulls (titan packs): the badge carries the exact count instead.
-    stack50: { cargoRows: 10, mastCount: 7, labelLift: 154, flagOffsetX: 40, flagOffsetY: 118 },
-    stack40: { cargoRows: 9, mastCount: 6, labelLift: 145, flagOffsetX: 30, flagOffsetY: 110 },
-    stack30: { cargoRows: 8, mastCount: 6, labelLift: 119, flagOffsetX: 28, flagOffsetY: 86 },
-    stack20: { cargoRows: 7, mastCount: 5, labelLift: 106, flagOffsetX: 24, flagOffsetY: 74 },
-    stack10: { cargoRows: 5, mastCount: 4, labelLift: 80, flagOffsetX: 18, flagOffsetY: 48 },
-    stack5: { cargoRows: 3, mastCount: 3, labelLift: 65, flagOffsetX: 14, flagOffsetY: 34 },
+    stack50: { spriteId: 'prop.harborShip.stack50', cargoRows: 10, mastCount: 7, labelLift: 154, flagOffsetX: 40, flagOffsetY: 118 },
+    stack40: { spriteId: 'prop.harborShip.stack40', cargoRows: 9, mastCount: 6, labelLift: 145, flagOffsetX: 30, flagOffsetY: 110 },
+    stack30: { spriteId: 'prop.harborShip.stack30', cargoRows: 8, mastCount: 6, labelLift: 119, flagOffsetX: 28, flagOffsetY: 86 },
+    stack20: { spriteId: 'prop.harborShip.stack20', cargoRows: 7, mastCount: 5, labelLift: 106, flagOffsetX: 24, flagOffsetY: 74 },
+    stack10: { spriteId: 'prop.harborShip.stack10', cargoRows: 5, mastCount: 4, labelLift: 80, flagOffsetX: 18, flagOffsetY: 48 },
+    stack5: { spriteId: 'prop.harborShip.stack5', cargoRows: 3, mastCount: 3, labelLift: 65, flagOffsetX: 14, flagOffsetY: 34 },
 });
 const HARBOR_SHIP_CLASS_BY_KEY = new Map([...HARBOR_SHIP_TIERS, ...HARBOR_STACK_TIERS].map((tier) => {
     const art = HARBOR_SHIP_ART[tier.key];
     if (!art) throw new Error(`HarborTraffic: hull tier ${tier.key} has no class art`);
     return [tier.key, Object.freeze({
         key: tier.key,
-        spriteId: `prop.harborShip.${tier.key}`,
         minCommits: tier.minCommits,
         wakeScale: tier.footprint,
         ...art,
