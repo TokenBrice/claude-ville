@@ -1347,7 +1347,7 @@ test('W5-Fix-C P1-6: 150ms thought hold never overlaps Layer 1 plaques or Layer 
     assert.ok(t2.overlaySlot >= 1, `T2 focused identity plate must step off overlapping Layer 1 building plaque (got slot ${t2.overlaySlot})`);
 });
 
-test('W5-Fix-C P1-6 (Fable P2): HarborTraffic caps simultaneous Maiden Voyage christening banners to 2 with stagger', () => {
+test('W5-Fix-C P1-6 (Fable P2): HarborTraffic caps simultaneous Home Waters christening banners to 2 with stagger', () => {
     const emitted = [];
     const off = eventBus.on('harbor:repo-christened', (payload) => emitted.push(payload));
     const harbor = new HarborTraffic();
@@ -1379,7 +1379,7 @@ test('W5-Fix-C P1-6 (Fable P2): HarborTraffic caps simultaneous Maiden Voyage ch
 
         // At 14_000ms (both active within 6000ms TTL): cap holds at 2!
         harbor._flushChristeningQueue(14_000);
-        assert.equal(emitted.length, 2, 'must never exceed 2 simultaneous Maiden Voyage banners');
+        assert.equal(emitted.length, 2, 'must never exceed 2 simultaneous Home Waters banners');
 
         // At 16_050ms (first banner expired after 6000ms): 3rd banner emits cleanly!
         harbor._flushChristeningQueue(16_050);
