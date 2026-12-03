@@ -54,7 +54,8 @@ export const SIM_T0 = Date.parse('2026-10-15T12:00:00Z');
 
 // `plan`: [{ at (ms), agent (index), event }]; `agents`: [{ project }].
 // Returns the per-frame samples: Map id -> [{ t, x, y, tileX, tileY, status,
-// direction, bowX, alpha, reveal, revealStep, pushEventId, horizon }].
+// direction, bowX, alpha, reveal, revealStep, poseHasSink, pushEventId,
+// horizon }].
 export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs = 2000 }) {
     const sprites = hullSprites();
     const harbor = new HarborTraffic({ sprites });
@@ -96,6 +97,9 @@ export function simulateHarbor({ agents, plan, durationMs, dt = 33, reconcileMs 
                 alpha: item.pose.alpha,
                 reveal: item.pose.reveal,
                 revealStep: item.pose.revealStep,
+                // Read off the live pose itself: a level-keel dissolve never
+                // carries a waterline sink (Phase 0.3).
+                poseHasSink: 'sink' in item.pose,
                 pushEventId: payload.pushEventId || '',
                 horizon: payload.horizonProgress || 0,
                 anchorage: payload.anchorageName || '',

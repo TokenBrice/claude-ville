@@ -5,25 +5,50 @@ import {
     BAYER4,
     bayerDissolveCacheSize,
     bayerDissolveStrip,
+    drawHullFallback,
+    drawTideOverlayFallback,
+    hullGeometry,
     hullHeadingDirection,
     hullRecords,
     hullStrip,
+    hullTintCacheSize,
 } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import {
+    ARRIVAL_REVEAL_TILES,
     CAST_OFF_MS,
-    DEPARTURE_DISSOLVE_TILES,
     DEPARTURE_WAKE_TAIL_MS,
     PUSH_SUMMARY_WINDOW_MS,
+    SCREEN_SUMMARY_MS,
+    SCUTTLE_MS,
+    departureRouteTiles,
     departureTimeAtDistance,
     departureTimeline,
     dissolveKeepLevel,
+    easedSailProgress,
     historicalReplayClock,
     planDepartureVoyage,
     reduceHarborTrafficState,
+    returnVoyageTile,
     sampleDepartureDistance,
+    sampleTileRoute,
 } from '../../claudeville/src/presentation/character-mode/HarborState.js';
-import { CAST_OFF_MS as TRAFFIC_CAST_OFF_MS, HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
-import { HARBOR_SAIL_MAX_MS, HARBOR_SAIL_MIN_MS, harborSailCruiseSpeed } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import {
+    CAST_OFF_MS as TRAFFIC_CAST_OFF_MS,
+    HarborTraffic,
+    sailPath,
+    sailTail,
+    sampleSailPath,
+} from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import {
+    BERTHS,
+    HARBOR_SAIL_MAX_MS,
+    HARBOR_SAIL_MIN_MS,
+    composeStorageTransferTiles,
+    composeWaterPath,
+    harborSailCruiseSpeed,
+    routeLengthTiles,
+    toWorld,
+} from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { worldToTile } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { hullSprites } from './support/harbor-sim.mjs';
 
@@ -183,9 +208,11 @@ test('0.1: departureTimeline adds CAST_OFF_MS only from rest and retires at the 
         assert.equal(timeline.slipOriginAt, T);
         assert.equal(timeline.summaryEndAt, timeline.visualEndAt + VILLAGE_PUSH_FAILURE_WINDOW_MS);
         assert.ok(timeline.dissolveStartAt < timeline.visualEndAt && timeline.dissolveStartAt > timeline.castOffEndAt);
-        // The dissolve starts exactly DEPARTURE_DISSOLVE_TILES before the end of the same distance function.
+        // The dissolve starts 6–8 ground tiles (the locked spec) before the
+        // end of the same distance function.
         const at = timeline.dissolveStartAt - timeline.castOffEndAt;
-        assert.ok(Math.abs(sampleDepartureDistance(voyage, at) - (30 - DEPARTURE_DISSOLVE_TILES)) < 1e-6);
+        const remaining = 30 - sampleDepartureDistance(voyage, at);
+        assert.ok(remaining >= 6 && remaining <= 8, `dissolves over the last ${remaining.toFixed(2)} tiles`);
     }
     assert.equal(PUSH_SUMMARY_WINDOW_MS, VILLAGE_PUSH_FAILURE_WINDOW_MS);
 });
@@ -376,9 +403,17 @@ test('0.2: a live toggle to reduced motion settles departing and staggered hulls
     const future = departing.filter(ship => ship.departStartedAt > T + 2 * S);
     assert.ok(future.length > 0, 'a staggered hull has not cast off yet');
     const ids = departing.map(ship => ship.id);
+    const slips = new Map(future.map(ship => [ship.id, toWorld(ship.departFromTile.tileX, ship.departFromTile.tileY)]));
     const cargo = harbor.state.batches.get('push-batch:push').shipCount;
     harbor.setMotionScale(0);
     harbor.reconcile(agents, T + 2 * S);
+    // A staggered hull that never cast off seals at its slip, not at sea.
+    const sealedAt = new Map(harbor.state.batches.get('push-batch:push').sealedOriginPoints.map(point => [point.shipId, point]));
+    for (const [id, slip] of slips) {
+        const point = sealedAt.get(id);
+        assert.ok(point, `${id} sealed`);
+        assert.ok(Math.hypot(point.x - slip.x, point.y - slip.y) < 1e-6, `${id} sealed at sea, not its slip`);
+    }
     assert.equal([...harbor.state.ships.values()].filter(ship => ship.status === 'departing').length, 0);
     for (const id of ids) {
         assert.equal(harbor.state.ships.has(id), false);
@@ -397,24 +432,121 @@ test('0.2: a live toggle to reduced motion settles departing and staggered hulls
 
 // ─── 0.4 / 0.5 — headings never drop out ─────────────────────────────────────
 
+const unit = (hx, hy) => {
+    const length = Math.hypot(hx, hy);
+    return { hx: hx / length, hy: hy / length, length };
+};
+const sameHeading = (a, b, eps = 1e-6) => Math.abs(a.hx - b.hx) < eps && Math.abs(a.hy - b.hy) < eps;
+
 test('0.5: the first leg keeps a constant heading through distance 0.4', () => {
     const { harbor } = departureScenario({ branches: 1, perBranch: 1 });
     const ship = [...harbor.state.ships.values()].find(item => item.status === 'departing');
     const timeline = departureTimeline(ship);
-    let samples = 0;
+    // The harness draws from the slip the reducer planned from: one route.
+    assert.ok(Math.abs(routeLengthTiles(harbor._shipRouteTiles(ship)) - ship.departRouteLength) < 1e-6);
     let first = null;
-    for (let t = timeline.castOffEndAt; t < timeline.castOffEndAt + 4000; t += 20) {
+    let opening = 0;
+    let samples = 0;
+    for (let t = timeline.slipOriginAt; t < timeline.castOffEndAt + 6000; t += 20) {
         const drawable = harbor._shipDrawable({ ...ship }, t);
         const { x, y, tailX, tailY } = drawable.payload;
-        const hx = x - tailX;
-        const hy = y - tailY;
-        const length = Math.hypot(hx, hy);
-        assert.ok(length > 5, `heading dropped to ${length.toFixed(2)} px at +${t - timeline.castOffEndAt} ms`);
-        first ||= { hx: hx / length, hy: hy / length };
+        const heading = unit(x - tailX, y - tailY);
+        assert.ok(heading.length > 5, `heading dropped to ${heading.length.toFixed(2)} px at +${t - timeline.castOffEndAt} ms`);
         samples++;
+        const distance = sampleDepartureDistance(timeline.voyage, Math.max(0, t - timeline.castOffEndAt));
+        if (distance >= 0.4 - 1e-9) continue;
+        // Cast-off and the first 0.4 tiles: one constant heading (the weave
+        // and echelon shift hull and tail alike).
+        first ||= heading;
+        assert.ok(sameHeading(heading, first), `heading turned at distance ${distance.toFixed(3)}`);
+        opening++;
     }
     assert.ok(samples > 100 && first);
+    assert.ok(opening > 60, `${opening} samples inside the opening 0.4 tiles`);
     harbor.dispose();
+});
+
+// Every sampled heading of `sample(t)` -> { x, y, tailX, tailY, distance }
+// while distance < 0.4 is one constant, non-zero vector.
+function assertOpeningHeading(label, sample, times) {
+    let first = null;
+    let opening = 0;
+    for (const t of times) {
+        const s = sample(t);
+        if (!s) continue;
+        const heading = unit(s.x - s.tailX, s.y - s.tailY);
+        assert.ok(heading.length > 1, `${label}: heading dropped to ${heading.length.toFixed(2)} px`);
+        if (s.distance >= 0.4 - 1e-9) continue;
+        first ||= heading;
+        assert.ok(sameHeading(heading, first), `${label}: heading turned at distance ${s.distance.toFixed(3)}`);
+        opening++;
+    }
+    assert.ok(opening >= 5, `${label}: ${opening} samples inside the opening 0.4 tiles`);
+}
+
+test('0.5: berth moves and storage transfers keep a constant heading through distance 0.4', () => {
+    const harbor = new HarborTraffic({});
+    const from = { tileX: BERTHS[0].tileX, tileY: BERTHS[0].tileY };
+    const goal = { tileX: BERTHS[3].tileX, tileY: BERTHS[3].tileY };
+    // A berth move: the moored hull's slot moved across the water.
+    const path = sailPath(composeWaterPath(from, goal));
+    assert.ok(path.length > 1.25, `relocation of ${path.length.toFixed(2)} tiles`);
+    const goalWorld = toWorld(goal.tileX, goal.tileY);
+    const startWorld = toWorld(from.tileX, from.tileY);
+    const duration = 6000;
+    const m = {
+        x: startWorld.x, y: startWorld.y, tx: goalWorld.x, ty: goalWorld.y, ox: 0, oy: 0, ovx: 0, ovy: 0, vx: 0, vy: 0,
+        at: T - 33, heading: null, stillSince: T, launchAt: 0, status: 'docked',
+        relocation: { path, goal: worldToTile(goalWorld.x, goalWorld.y), startedAt: T, duration },
+    };
+    harbor._motion.set('mover', m);
+    const times = Array.from({ length: 120 }, (_, i) => T + i * 33);
+    assertOpeningHeading('berth move', (now) => {
+        if (!m.relocation) return null;
+        const payload = { id: 'mover', status: 'docked', x: goalWorld.x, y: goalWorld.y };
+        harbor._settleShipMotion(payload, now);
+        if (!payload.relocating) return null;
+        const distance = easedSailProgress((now - T) / duration) * path.length;
+        return { x: payload.x, y: payload.y, tailX: payload.tailX, tailY: payload.tailY, distance };
+    }, times);
+    // A storage transfer into the commit lagoon.
+    const route = sailPath(composeStorageTransferTiles(from, goal));
+    harbor.storageTransfers.set('stored', { id: 'stored', startedAt: T, duration: 6000, route });
+    assertOpeningHeading('storage transfer', (now) => {
+        const pos = harbor._storageTransferPosition('stored', goalWorld, now);
+        if (!pos || pos.progress === 1) return null;
+        return { ...pos, distance: easedSailProgress((now - T) / 6000) * route.length };
+    }, times);
+    harbor.dispose();
+});
+
+test('0.5: a first leg shorter than 0.4 tiles still holds one heading', () => {
+    // A 0.2-tile first leg, then a turn: the opening heading is the chord to
+    // the point 0.4 tiles along, constant and non-zero, and continuous where
+    // the trailing tail takes over.
+    const tiles = Object.freeze([
+        Object.freeze({ tileX: 10, tileY: 10 }),
+        Object.freeze({ tileX: 10.2, tileY: 10 }),
+        Object.freeze({ tileX: 10.2, tileY: 13 }),
+    ]);
+    const path = sailPath(tiles);
+    const at = (distance) => {
+        const pos = sampleSailPath(path, distance);
+        const tail = sailTail(path, distance, pos);
+        return { x: pos.x, y: pos.y, tailX: tail.x, tailY: tail.y, distance };
+    };
+    const distances = Array.from({ length: 41 }, (_, i) => i * 0.01);
+    assertOpeningHeading('short first leg', at, distances);
+    const opening = unit(at(0).x - at(0).tailX, at(0).y - at(0).tailY);
+    const handover = at(0.4);
+    assert.ok(sameHeading(opening, unit(handover.x - handover.tailX, handover.y - handover.tailY)), 'the heading jumps at 0.4 tiles');
+    // A whole route shorter than 0.4 tiles keeps its chord too.
+    const stub = sailPath(Object.freeze([Object.freeze({ tileX: 4, tileY: 4 }), Object.freeze({ tileX: 4.1, tileY: 4.05 })]));
+    for (const d of [0, 0.05, 0.1]) {
+        const pos = sampleSailPath(stub, d);
+        const tail = sailTail(stub, d, pos);
+        assert.ok(Math.hypot(pos.x - tail.x, pos.y - tail.y) > 1);
+    }
 });
 
 test('0.4: the release sloop sails on its live tangent at ground speed, lamps out below full reveal', () => {
@@ -471,4 +603,379 @@ test('0.4: the release sloop sails on its live tangent at ground speed, lamps ou
     assert.ok(headings.size > 1, 'the bow follows the channel\'s turns');
     assert.ok(dissolving, 'it dissolves over its last stretch');
     harbor.dispose();
+});
+
+// ─── Phase 0 review fixes ────────────────────────────────────────────────────
+
+const departingIds = state => [...state.ships.values()]
+    .filter(ship => ship.status === 'departing')
+    .map(ship => [ship.id, ship.pushEventId, ship.departStartedAt, ship.departMsOverride])
+    .sort((a, b) => a[0].localeCompare(b[0]));
+const dockedIds = state => [...state.ships.values()].filter(ship => ship.status === 'docked').map(ship => ship.id).sort();
+
+test('fix: cold and warm loads assign a commit to the first publication in reducer order', () => {
+    // A commit at -8 min; push 1 requested at -6 min, completed now; push 2
+    // requested at -4 min, completed at -3 min. In reducer order push 1
+    // carries the commit, and it landed just now: the commit sails now on
+    // both loads (a later, older-completing push never overrides it).
+    const c = commit('ord-1', 41, T - 8 * MIN);
+    const p1 = push('push-first', T - 6 * MIN, { completedAt: T });
+    const p2 = push('push-second', T - 4 * MIN, { completedAt: T - 3 * MIN });
+    let warm = reduceHarborTrafficState(null, [c], { now: T - 7 * MIN });
+    warm = reduceHarborTrafficState(warm, [c, p1, p2], { now: T, complete: true });
+    const cold = reduceHarborTrafficState(null, [c, p1, p2], { now: T, complete: true });
+    assert.deepEqual(departingIds(warm).map(row => row.slice(0, 2)), [['ord-1', 'push-first']]);
+    assert.deepEqual(departingIds(cold), departingIds(warm));
+    // Order reversed (the old push wins in reducer order): historical alike.
+    const q1 = push('push-old-first', T - 6 * MIN, { completedAt: T - 5 * MIN });
+    const q2 = push('push-new-second', T - 4 * MIN, { completedAt: T });
+    let warmOld = reduceHarborTrafficState(null, [c], { now: T - 7 * MIN });
+    warmOld = reduceHarborTrafficState(warmOld, [c, q1], { now: T - 5 * MIN, complete: true });
+    warmOld = reduceHarborTrafficState(warmOld, [c, q1, q2], { now: T, complete: true });
+    const coldOld = reduceHarborTrafficState(null, [c, q1, q2], { now: T, complete: true });
+    assert.equal(coldOld.ships.size, 0, 'the old first publication already carried it');
+    assert.equal(departingIds(warmOld).length, 0);
+});
+
+test('fix: branchless cargo survives a cold load past an old push from another linked checkout', () => {
+    const repo = '/w/phase0';
+    const linked = (id, n, at, checkout) => ({ ...commit(id, n, at, checkout, ''), repoRoot: repo, branch: '', targetRef: '' });
+    const otherPush = (id, at, completedAt, checkout) => ({
+        ...push(id, at, { completedAt, repo: checkout, branch: '' }),
+        repoRoot: repo,
+        branch: '',
+        targetRef: '',
+        refs: [],
+    });
+    const c = linked('detached-1', 51, T - 8 * MIN, '/w/phase0-wt-a');
+    const elsewhere = otherPush('push-wt-b', T - 6 * MIN, T - 5 * MIN, '/w/phase0-wt-b');
+    let warm = reduceHarborTrafficState(null, [c], { now: T - 7 * MIN, complete: true });
+    warm = reduceHarborTrafficState(warm, [c, elsewhere], { now: T - 5 * MIN, complete: true });
+    warm = reduceHarborTrafficState(warm, [c, elsewhere], { now: T, complete: true });
+    const cold = reduceHarborTrafficState(null, [c, elsewhere], { now: T, complete: true });
+    assert.deepEqual(dockedIds(warm), ['detached-1'], 'the other checkout\'s push never carried it');
+    assert.deepEqual(dockedIds(cold), dockedIds(warm));
+    // Control: an old push from its own checkout did carry it (gone on both).
+    const own = otherPush('push-wt-a', T - 6 * MIN, T - 5 * MIN, '/w/phase0-wt-a');
+    let warmOwn = reduceHarborTrafficState(null, [c], { now: T - 7 * MIN, complete: true });
+    warmOwn = reduceHarborTrafficState(warmOwn, [c, own], { now: T - 5 * MIN, complete: true });
+    warmOwn = reduceHarborTrafficState(warmOwn, [c, own], { now: T, complete: true });
+    const coldOwn = reduceHarborTrafficState(null, [c, own], { now: T, complete: true });
+    assert.deepEqual(dockedIds(coldOwn), []);
+    assert.deepEqual(dockedIds(warmOwn), []);
+});
+
+test('fix: a slow push completing now is retained for its commit report a second later', () => {
+    const c = commit('slow-1', 61, T - 8 * MIN);
+    const slow = push('push-slow-retained', T - 5 * MIN, { completedAt: T });
+    // Warm: the push lands with no cargo on the wire yet.
+    let warm = reduceHarborTrafficState(null, [slow], { now: T, complete: true });
+    assert.ok(warm.pushEvents.has('push-slow-retained'), 'kept from its completion');
+    assert.equal(warm.eventTombstones.has('push-slow-retained'), false, 'not tombstoned on completion');
+    warm = reduceHarborTrafficState(warm, [c, slow], { now: T + S, complete: true });
+    const cold = reduceHarborTrafficState(null, [c, slow], { now: T + S, complete: true });
+    for (const [label, state] of [['warm', warm], ['cold', cold]]) {
+        const ship = state.ships.get('slow-1');
+        assert.equal(ship?.status, 'departing', `${label}: the commit sails`);
+        assert.equal(ship.pushEventId, 'push-slow-retained');
+    }
+    // Still retired on its completion's clock.
+    const later = reduceHarborTrafficState(warm, [], { now: T + 4 * MIN });
+    assert.equal(later.pushEvents.has('push-slow-retained'), false);
+});
+
+test('fix: a live turn binds its start once and sails it, with no mooring puff', () => {
+    const harbor = new HarborTraffic({});
+    const commits = [commit('turn-1', 71, T - 5 * MIN)];
+    const rejected = push('push-rejected', T, { status: 'rejected' });
+    harbor.reconcile([agent(commits)], T - S);
+    harbor.reconcile([agent([...commits, rejected])], T);
+    const returning = harbor.state.ships.get('turn-1');
+    assert.equal(returning.status, 'rejecting');
+    const slip = { ...returning.departFromTile };
+    const turnAt = T + 10 * S;
+    const expected = returnVoyageTile(harbor.state.ships.get('turn-1'), turnAt);
+    const accepted = push('push-accepted', turnAt);
+    harbor.reconcile([agent([...commits, rejected, accepted])], turnAt);
+    const ship = harbor.state.ships.get('turn-1');
+    assert.equal(ship.status, 'departing');
+    assert.equal(ship.turnedFromReturn, true);
+    // Bound where the return voyage had it, out at sea, not at its slip.
+    assert.ok(Math.hypot(ship.sortieFrom.tileX - expected.tileX, ship.sortieFrom.tileY - expected.tileY) < 0.35);
+    assert.ok(Math.hypot(ship.sortieFrom.tileX - slip.tileX, ship.sortieFrom.tileY - slip.tileY) > 0.5, 'planned from its far slip');
+    // One route, from the bound start to the bound exit, for plan and draw.
+    const route = departureRouteTiles(ship, ship.sortieFrom);
+    assert.ok(Math.abs(routeLengthTiles(route) - ship.departRouteLength) < 1e-6, 'the plan measures the route it draws');
+    assert.ok(Math.abs(routeLengthTiles(harbor._shipRouteTiles(ship)) - ship.departRouteLength) < 1e-6);
+    const timeline = departureTimeline(ship);
+    assert.equal(timeline.castOffEndAt, ship.departStartedAt, 'no cast-off when already under way');
+    // The drawn hull sits on the plan's distance along that route all the way out.
+    for (let t = timeline.castOffEndAt; t < timeline.visualEndAt; t += 500) {
+        const drawable = harbor._shipDrawable({ ...ship }, t);
+        assert.ok(drawable, `drawn at +${t - timeline.castOffEndAt} ms`);
+        const planned = sampleTileRoute(route, sampleDepartureDistance(timeline.voyage, t - timeline.castOffEndAt));
+        const world = toWorld(planned.tileX, planned.tileY);
+        const off = Math.hypot(drawable.payload.x - world.x, drawable.payload.y - world.y);
+        assert.ok(off <= 3.5, `${off.toFixed(1)} px off its planned distance at +${t - timeline.castOffEndAt} ms`);
+        // Zero mooring puff: it never cast off from a mooring.
+        assert.equal(harbor._castOffPuff(drawable.payload), null, `mooring puff at +${t - timeline.castOffEndAt} ms`);
+    }
+    // Sealed at its bound route's end, once.
+    harbor.reconcile([agent([...commits, rejected, accepted])], timeline.visualEndAt);
+    const sealed = harbor.state.batches.get('push-batch:push-accepted').sealedOriginPoints.filter(point => point.shipId === 'turn-1');
+    assert.equal(sealed.length, 1);
+    harbor.dispose();
+});
+
+test('fix: a departure from rest puffs its mooring only during its cast-off', () => {
+    const { harbor } = departureScenario({ branches: 1, perBranch: 1 });
+    const ship = [...harbor.state.ships.values()].find(item => item.status === 'departing');
+    const timeline = departureTimeline(ship);
+    const puff = t => harbor._castOffPuff(harbor._shipDrawable({ ...ship }, t).payload);
+    assert.ok(puff(timeline.castOffStartedAt + 10));
+    assert.ok(puff(timeline.castOffEndAt - 10).shrink < 0.05);
+    assert.equal(puff(timeline.castOffEndAt + 10), null);
+    harbor.dispose();
+});
+
+test('fix: one 25 s failure window across batch, docked hull and push record', () => {
+    const harbor = new HarborTraffic({});
+    const commits = [commit('fail-1', 81, T - 5 * MIN)];
+    const failed = push('push-fail-once', T, { status: 'failed' });
+    harbor.reconcile([agent(commits)], T - S);
+    harbor.reconcile([agent([...commits, failed])], T);
+    assert.equal(harbor.state.ships.get('fail-1')?.pushStatus, 'failed');
+    const state = harbor.getFailedPushState(T + 24_999);
+    assert.equal(state.hasFailedPush, true);
+    assert.equal(state.repos.length, 1);
+    assert.equal(state.repos[0].failedPushes, 1, 'the batch, the docked hull and the record are one push');
+    assert.equal(state.intensity, 1 / 4);
+    assert.equal(harbor.getFailedPushState(T + 25_001).hasFailedPush, false);
+    assert.equal(harbor.getFailedPushState(T + 100_000).hasFailedPush, false);
+    harbor.reconcile([agent([...commits, failed])], T + 100_000);
+    assert.equal(harbor.getFailedPushState(T + 100_000).hasFailedPush, false, 'the docked hull outlives the window, not the failure');
+    // A cargo-less failure stands on the same clock.
+    const lone = new HarborTraffic({});
+    lone.reconcile([agent([push('push-fail-lone', T, { status: 'failed' })])], T);
+    assert.equal(lone.getFailedPushState(T + 24_999).hasFailedPush, true);
+    assert.equal(lone.getFailedPushState(T + 25_001).hasFailedPush, false);
+    // Historical failures on load never stand.
+    for (const age of [10 * MIN, MIN]) {
+        const cold = new HarborTraffic({});
+        const old = push(`push-fail-old-${age}`, T - age, { status: 'failed' });
+        cold.reconcile([agent([commit(`old-${age}`, 90 + age / MIN, T - age - MIN), old])], T);
+        assert.equal(cold.getFailedPushState(T).hasFailedPush, false, `a failure ${age / MIN} min old on load`);
+        cold.dispose();
+    }
+    harbor.dispose();
+    lone.dispose();
+});
+
+test('fix: a live reduced-motion toggle past the summary window keeps the static card', () => {
+    const { harbor, agents } = departureScenario({ branches: 2, perBranch: 1 });
+    const batch = harbor.state.batches.get('push-batch:push');
+    const toggleAt = T + 20 * S;
+    assert.ok(batch.lastArrivalAt > toggleAt, 'still sailing at the toggle');
+    assert.ok(toggleAt - batch.startedAt > SCREEN_SUMMARY_MS, 'past the 16 s window from its start');
+    harbor.setMotionScale(0);
+    harbor.reconcile(agents, toggleAt);
+    const settled = harbor.state.batches.get('push-batch:push');
+    assert.equal(settled.summaryStartAt, toggleAt);
+    assert.equal(harbor.latestScreenSummary(toggleAt)?.id, 'push-batch:push');
+    // Motion re-enabled a second later: the card keeps its settlement clock.
+    harbor.setMotionScale(1);
+    assert.equal(harbor.latestScreenSummary(toggleAt + S)?.id, 'push-batch:push');
+    assert.equal(harbor.latestScreenSummary(toggleAt + SCREEN_SUMMARY_MS + S), null);
+    harbor.dispose();
+});
+
+test('fix: late verified cargo under reduced motion counts once', () => {
+    const c1 = commit('late-1', 101, T - 2 * MIN);
+    const c2 = commit('late-2', 102, T - MIN);
+    const both = push('push-late', T, { shas: [c1.sha, c2.sha] });
+    let state = reduceHarborTrafficState(null, [c1], { now: T - 30 * S, motionScale: 0 });
+    state = reduceHarborTrafficState(state, [c1, both], { now: T, motionScale: 0, complete: true });
+    assert.equal(state.batches.get('push-batch:push-late').cargoCount, 1);
+    // The second verified sha's report arrives late.
+    state = reduceHarborTrafficState(state, [c1, c2, both], { now: T + 5 * S, motionScale: 0, complete: true });
+    const batch = state.batches.get('push-batch:push-late');
+    assert.equal(batch.cargoCount, 2);
+    assert.equal(batch.shipCount, 2);
+    assert.deepEqual([...batch.acceptedShipIds].sort(), ['late-1', 'late-2']);
+    // Replaying either report changes nothing.
+    for (const replay of [[c1, both], [c2, both], [c1, c2, both]]) {
+        const again = reduceHarborTrafficState(state, replay, { now: T + 6 * S, motionScale: 0, complete: true });
+        assert.equal(again.batches.get('push-batch:push-late').cargoCount, 2);
+    }
+});
+
+test('fix: departure dissolve and arrival reveal stretches stay apart', () => {
+    // The arrival reveal holds the locked 3–4 t; the departure dissolve 6–8 t.
+    assert.ok(ARRIVAL_REVEAL_TILES >= 3 && ARRIVAL_REVEAL_TILES <= 4);
+    for (const length of [20, 30, 64]) {
+        const voyage = planDepartureVoyage({ routeLength: length, speed: 0.7 });
+        const remaining = length - sampleDepartureDistance(voyage, voyage.dissolveStartMs);
+        assert.ok(remaining >= 6 && remaining <= 8, `${length} t route dissolves over ${remaining.toFixed(2)} t`);
+    }
+    // A short route holds it to half its length: the hull leaves its slip whole.
+    const short = planDepartureVoyage({ routeLength: 6, speed: 0.7 });
+    const remaining = 6 - sampleDepartureDistance(short, short.dissolveStartMs);
+    assert.ok(remaining > 0 && remaining <= 3 + 1e-6, `a 6 t route dissolves over ${remaining.toFixed(2)} t`);
+    assert.ok(short.dissolveStartMs > 0);
+});
+
+// A fuller 2D canvas than withFakeCanvas: source rects, image data, so the
+// collar and tint caches can build in node.
+function withPixelCanvas(fn) {
+    const make = () => {
+        const canvas = { width: 0, height: 0, data: null };
+        const ensure = () => {
+            if (!canvas.data || canvas.data.length !== canvas.width * canvas.height * 4) canvas.data = new Uint8ClampedArray(canvas.width * canvas.height * 4);
+        };
+        canvas.getContext = () => ({
+            drawImage(src, ...args) {
+                ensure();
+                const [sx, sy, sw, sh, dx, dy] = args.length >= 8 ? args : [0, 0, src.width, src.height, args[0] || 0, args[1] || 0];
+                for (let y = 0; y < sh; y++) {
+                    for (let x = 0; x < sw; x++) {
+                        const tx = dx + x;
+                        const ty = dy + y;
+                        if (tx < 0 || ty < 0 || tx >= canvas.width || ty >= canvas.height) continue;
+                        const si = ((sy + y) * src.width + sx + x) * 4;
+                        const di = (ty * canvas.width + tx) * 4;
+                        for (let c = 0; c < 4; c++) canvas.data[di + c] = src.data?.[si + c] ?? 0;
+                    }
+                }
+            },
+            getImageData(x = 0, y = 0, w = canvas.width, h = canvas.height) {
+                ensure();
+                const out = new Uint8ClampedArray(w * h * 4);
+                for (let r = 0; r < h; r++) out.set(canvas.data.subarray(((y + r) * canvas.width + x) * 4, ((y + r) * canvas.width + x + w) * 4), r * w * 4);
+                return { width: w, height: h, data: out };
+            },
+            createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+            fillRect() {},
+            clearRect() {},
+            putImageData(image, dx = 0, dy = 0) {
+                ensure();
+                for (let r = 0; r < image.height; r++) canvas.data.set(image.data.subarray(r * image.width * 4, (r + 1) * image.width * 4), ((dy + r) * canvas.width + dx) * 4);
+            },
+        });
+        return canvas;
+    };
+    const previous = globalThis.document;
+    globalThis.document = { createElement: make };
+    try {
+        return fn();
+    } finally {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    }
+}
+
+function solidStrip(key) {
+    const frameWidth = 12;
+    const height = 8;
+    const width = frameWidth * 5;
+    const image = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) };
+    return { key, spriteId: key, direction: 'sw', image, frameWidth, frameHeight: height, frameOffset: 0, anchorX: 6, anchorY: 6, bowX: -1 };
+}
+
+test('fix: the waterline collar hugs only a whole hull at rest, and never pages from a dissolve', () => {
+    withPixelCanvas(() => {
+        const strip = solidStrip('collar-test@sw');
+        const pose = { id: 'c', strip, frame: 0, x: 100, y: 200, bob: 0, alpha: 1, wake: null };
+        const collarOf = p => hullRecords(p).find(record => record.id.startsWith('ground:collar:'));
+        assert.ok(collarOf(pose), 'a whole moored hull keeps its collar');
+        assert.equal(collarOf({ ...pose, collar: false }), undefined, 'a collar-less pose');
+        assert.equal(collarOf({ ...pose, wake: { dirX: 1, dirY: 0, hold: 8, length: 30 } }), undefined, 'under way');
+        const dissolving = collarOf({ ...pose, strip: bayerDissolveStrip(strip, 0.5), collar: true });
+        assert.ok(dissolving, 'a scuttled hull dissolving where it lay');
+        assert.equal(dissolving.pageable, false, 'its collar never pages either');
+        assert.equal(collarOf(pose).pageable, undefined);
+        // The Canvas fallback draws the collar on the same rule.
+        const draws = (p) => {
+            const calls = [];
+            drawHullFallback({ save() {}, restore() {}, drawImage: (...args) => calls.push(args) }, p);
+            const g = hullGeometry(p);
+            // The collar is the one-row image laid under the waterline row.
+            return calls.filter(args => args.length === 3 && args[0]?.height === 1 && args[2] === g.y + g.height).length;
+        };
+        assert.equal(draws(pose), 1);
+        assert.equal(draws({ ...pose, collar: false }), 0);
+    });
+    // The renderer's poses: whole and docked keep it; dissolving over the
+    // horizon, a pack ghost or the dissolving release sloop never do.
+    const sprites = hullSprites();
+    const harbor = new HarborTraffic({ sprites });
+    const base = { id: 'pose', type: 'ship', project: '/w/phase0', branch: 'main', heading: 'sw', x: 400, y: 300, tailX: 400, tailY: 300 };
+    assert.equal(harbor._hullPose({ ...base, status: 'docked' }).collar, true);
+    assert.equal(harbor._hullPose({ ...base, status: 'departing', horizonProgress: 0.4 }).collar, false);
+    assert.equal(harbor._hullPose({ ...base, status: 'scuttling', scuttleElapsed: SCUTTLE_MS * 0.5 }).collar, true);
+    assert.equal(harbor._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 1 }).collar, false);
+    assert.equal(harbor._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 0.5 }).collar, false);
+    harbor.dispose();
+});
+
+test('fix: every ship mark waits on its reveal step', () => {
+    const harbor = new HarborTraffic({});
+    const calls = new Set();
+    const marks = [
+        '_drawFallbackBoat', '_drawShipClassOverlay', '_drawRepoFlag', '_drawRepoShield', '_drawSquadBunting',
+        '_drawReleaseConvoyLine', '_drawReleaseConvoyCue', '_drawRedSprayParticles', '_drawMistFade', '_drawMooringTick',
+        '_drawRejectedCautionFlag', '_drawPullRequestPennant', '_drawChecksPassPennant', '_drawCollisionFlare',
+        '_drawForceLeaseBanner', '_drawForceIncludesUnderline', '_drawSecondaryPennon', '_drawUntetheredFlag',
+        '_drawDetachedHeadBand', '_drawAmendSuperscript', '_drawInboundCrates', '_drawCommitPennant',
+        '_drawCompactGlyph', '_drawHoverCargoLabel',
+    ];
+    for (const name of marks) harbor[name] = () => calls.add(name);
+    harbor.checksStateForShip = () => ({ outcome: 'pass' });
+    harbor.hoveredShipId = 'marked';
+    const ctx = new Proxy({}, { get: (target, key) => (key in target ? target[key] : () => {}), set: (target, key, value) => { target[key] = value; return true; } });
+    const ship = {
+        id: 'marked', type: 'ship', project: '/w/phase0', branch: '', status: 'departing', x: 300, y: 300,
+        convoy: { id: 'convoy', index: 1 }, convoyNext: { x: 320, y: 300 }, prShip: true, pushForce: 'includes',
+        untetheredFlag: true, detachedHead: true, amendCount: 1, isInbound: true, inboundCargoCount: 2,
+    };
+    const whole = ['_drawCommitPennant', '_drawCompactGlyph', '_drawInboundCrates', '_drawHoverCargoLabel', '_drawReleaseConvoyLine', '_drawReleaseConvoyCue'];
+    const flagged = ['_drawPullRequestPennant', '_drawChecksPassPennant', '_drawForceIncludesUnderline', '_drawUntetheredFlag', '_drawDetachedHeadBand', '_drawAmendSuperscript', '_drawRepoFlag'];
+    const drawn = (horizonProgress) => {
+        calls.clear();
+        harbor._drawShip(ctx, { ...ship, horizonProgress }, 1);
+        return calls;
+    };
+    // Step 4 (whole): every mark.
+    let seen = drawn(0);
+    for (const name of [...whole, ...flagged]) assert.ok(seen.has(name), `${name} missing on a whole hull`);
+    // Step 3: flags and pennants, no plate, glyph, crates, label or convoy line.
+    seen = drawn(0.1);
+    for (const name of whole) assert.equal(seen.has(name), false, `${name} on reveal step 3`);
+    for (const name of flagged) assert.ok(seen.has(name), `${name} missing on reveal step 3`);
+    // Steps 2 and 1: none of them.
+    for (const progress of [0.4, 0.7]) {
+        seen = drawn(progress);
+        for (const name of [...whole, ...flagged]) assert.equal(seen.has(name), false, `${name} on reveal step ${dissolveKeepLevel(progress) >> 2}`);
+    }
+    // A force-lease banner on a flagship-class hull follows the flags too.
+    harbor.dispose();
+});
+
+test('fix: the ungraded overlay\'s tint cache stays bounded across dissolve levels', () => {
+    const grade = {
+        gain: [0.9, 0.95, 1], purkinje: [1, 1, 1], saturation: 1, exposure: 1, lift: [0, 0, 0], gamma: [1, 1, 1],
+        shadowTint: [1, 1, 1], highlightTint: [1, 1, 1], faceMix: 0,
+    };
+    withPixelCanvas(() => {
+        const ctx = { save() {}, restore() {}, drawImage() {} };
+        for (let i = 0; i < 400; i++) {
+            const canvas = { width: 2, height: 2, data: new Uint8ClampedArray(16).fill(200) };
+            drawTideOverlayFallback(ctx, { canvas, textureKey: `tint-test-${i}` }, { ungradedOverlay: true, lightGrade: grade });
+        }
+        const strip = solidStrip('tint-hull@sw');
+        for (const level of [0.75, 0.5, 0.25]) {
+            drawHullFallback(ctx, { id: 't', strip: bayerDissolveStrip(strip, level), frame: 0, x: 50, y: 50, bob: 0, alpha: 1, wake: null }, { ungradedOverlay: true, lightGrade: grade });
+        }
+    });
+    assert.ok(hullTintCacheSize() > 0);
+    assert.ok(hullTintCacheSize() <= 96, `${hullTintCacheSize()} graded copies cached`);
 });

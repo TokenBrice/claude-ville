@@ -79,11 +79,13 @@ import {
     toWorld,
 } from './HarborLayout.js';
 import {
+    ARRIVAL_REVEAL_TILES,
     BOOMERANG_IN_MS,
     BOOMERANG_OUT_MS,
+    BOOMERANG_REACH_TILES,
+    CANCEL_REACH_TILES,
     CANCEL_RETURN_MS,
     CAST_OFF_MS,
-    DEPARTURE_DISSOLVE_TILES,
     DEPARTURE_MS,
     FINALE_EFFECT_MS,
     FORCE_DEPARTURE_MS,
@@ -106,8 +108,11 @@ import {
     cachedCleanCommitSubject,
     cleanCommitLabelCacheSize,
     cloneState,
+    departureRouteTiles,
+    departureStartTile,
     departureTimeline,
     dissolveKeepLevel,
+    easedSailProgress,
     gitEventStatusLabel,
     harborOverflowDockCount,
     harborStateHasTimedLifecycle,
@@ -559,16 +564,15 @@ function releaseSailOutline(strip, frame) {
 // ground length in tiles, so speeds read true on the ground whatever the
 // leg's screen slope.
 const SAIL_TAIL_TILES = 0.4;
-// The last stretch of a departure (tiles) over which the hull dissolves on
-// the 4-step Bayer order; an arrival reveals over the same stretch.
-const HORIZON_DISSOLVE_TILES = DEPARTURE_DISSOLVE_TILES;
+// The first stretch of an arrival (tiles) over which an inbound hull
+// reveals on the 4-step Bayer order (a departure dissolves over its own,
+// longer stretch: HarborState.departureDissolveTiles).
+const HORIZON_DISSOLVE_TILES = ARRIVAL_REVEAL_TILES;
 const CONVOY_ECHELON_TILES = 0.32;
-const BOOMERANG_REACH_TILES = 6;
-const CANCEL_REACH_TILES = 2.6;
 const _sailPaths = new WeakMap();
 const _reversedTiles = new WeakMap();
 
-function sailPath(tiles) {
+export function sailPath(tiles) {
     let path = _sailPaths.get(tiles);
     if (path) return path;
     const points = tiles.map(point => toWorld(point.tileX, point.tileY));
@@ -596,7 +600,7 @@ function sailPathSegment(path, distance) {
 }
 
 // World point `distance` ground tiles along a sail path (clamped to it).
-function sampleSailPath(path, distance) {
+export function sampleSailPath(path, distance) {
     if (path.points.length < 2) return path.points[0] || { x: 0, y: 0 };
     const { lo, hi, t } = sailPathSegment(path, distance);
     const a = path.points[lo];
@@ -608,7 +612,7 @@ function sampleSailPath(path, distance) {
 // SAIL_TAIL_TILES back along the path, or, within the first leg's opening
 // SAIL_TAIL_TILES, the hull minus that opening's constant vector, so the
 // heading (and the wake) never collapses to zero as the tail leaves the start.
-function sailTail(path, distance, pos = sampleSailPath(path, distance)) {
+export function sailTail(path, distance, pos = sampleSailPath(path, distance)) {
     if (distance >= SAIL_TAIL_TILES) return sampleSailPath(path, distance - SAIL_TAIL_TILES);
     const start = sampleSailPath(path, 0);
     const ahead = sampleSailPath(path, SAIL_TAIL_TILES);
@@ -896,10 +900,9 @@ function inboundShipClass() {
         || HARBOR_SHIP_CLASSES[HARBOR_SHIP_CLASSES.length - 1];
 }
 
-function easedDeparture(progress) {
-    const t = Math.max(0, Math.min(1, progress));
-    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-}
+// The return legs' ease, shared with the reducer's deterministic sample
+// (HarborState.returnVoyageTile).
+const easedDeparture = easedSailProgress;
 
 function rawGitEventProject(event, agent) {
     return String(event?.project
@@ -1586,6 +1589,9 @@ export class HarborTraffic {
                 activeProjects,
                 repoDisplayName: trafficShortName,
                 complete: complete && !incremental,
+                // #3 — a publication that turns a returning hull binds its
+                // live start where the hull is drawn.
+                liveShipTile: (ship, at) => this._liveReturnTile(ship, at),
             });
             this._lastEventsVersion = eventsVersion;
             this._activeProjectsKey = activeProjectsKey;
@@ -1727,96 +1733,81 @@ export class HarborTraffic {
         return this._pendingRepoSummaries || [];
     }
 
+    // The standing failed pushes: ONE freshness window (PUSH_SUMMARY_WINDOW_MS,
+    // VillageDirector's 25 s) from when each push failed, applied alike to
+    // its batch, a docked hull it left behind and a cargo-less push record;
+    // each push counts once whichever of them names it, and a historical
+    // replay (no failure clock) never stands.
     getFailedPushState(now = Date.now()) {
         const repos = new Map();
+        const counted = new Set();
         let latest = null;
+        const fresh = (at) => Number.isFinite(at) && at > 0 && now - at <= PUSH_SUMMARY_WINDOW_MS;
+        const record = ({ pushId, project, branch, eventTime, failedAt, id, targetRef = '', label = '' }) => {
+            if (!pushId || counted.has(pushId) || !fresh(failedAt)) return;
+            counted.add(pushId);
+            const profile = trafficProfile(project, branch);
+            const current = repos.get(profile.key) || {
+                project,
+                branch: branch || '',
+                repoName: trafficLabel(project, branch),
+                shortName: profile.shortName,
+                profile,
+                failedPushes: 0,
+                latestEventTime: 0,
+            };
+            current.failedPushes += 1;
+            current.latestEventTime = Math.max(current.latestEventTime, eventTime || 0);
+            repos.set(profile.key, current);
+            if (!latest || (eventTime || 0) > (latest.eventTime || 0)) {
+                latest = {
+                    id,
+                    project,
+                    branch: branch || '',
+                    repoName: current.repoName,
+                    shortName: current.shortName,
+                    targetRef,
+                    label,
+                    eventTime: eventTime || 0,
+                };
+            }
+        };
         for (const batch of this.state.batches.values()) {
             // A historical replay is never a standing failure (Phase 0.2).
             if ((batch.status || 'unknown') !== 'failed' || batch.replayed) continue;
-            const age = this._batchSummaryAge(batch, now);
-            if (age > PUSH_SUMMARY_WINDOW_MS) continue;
-            const profile = trafficProfile(batch.project, batch.branch);
-            const current = repos.get(profile.key) || {
+            record({
+                pushId: String(batch.id || '').replace(/^push-batch:/, ''),
                 project: batch.project,
-                branch: batch.branch || '',
-                repoName: trafficLabel(batch.project, batch.branch),
-                shortName: profile.shortName,
-                profile,
-                failedPushes: 0,
-                latestEventTime: 0,
-            };
-            current.failedPushes += 1;
-            current.latestEventTime = Math.max(current.latestEventTime, batch.eventTime || batch.startedAt || 0);
-            repos.set(profile.key, current);
-            if (!latest || current.latestEventTime > (latest.eventTime || 0)) {
-                latest = {
-                    id: batch.id,
-                    project: batch.project,
-                    branch: batch.branch || '',
-                    repoName: current.repoName,
-                    shortName: current.shortName,
-                    targetRef: batch.targetRef || '',
-                    label: batch.label || '',
-                    eventTime: current.latestEventTime,
-                };
-            }
+                branch: batch.branch,
+                eventTime: batch.eventTime || batch.startedAt || 0,
+                failedAt: Number(batch.failedAt) || this._batchClockStart(batch, now),
+                id: batch.id,
+                targetRef: batch.targetRef || '',
+                label: batch.label || '',
+            });
         }
         for (const ship of this.state.ships.values()) {
             if (ship.status !== 'docked' || ship.pushStatus !== 'failed') continue;
-            const profile = trafficProfile(ship.project, ship.branch);
-            const eventTime = Math.max(ship.eventTime || 0, ship.failedAt || 0);
-            const current = repos.get(profile.key) || {
+            record({
+                pushId: ship.pushEventId || `ship:${ship.id}`,
                 project: ship.project,
-                branch: ship.branch || '',
-                repoName: trafficLabel(ship.project, ship.branch),
-                shortName: profile.shortName,
-                profile,
-                failedPushes: 0,
-                latestEventTime: 0,
-            };
-            current.failedPushes += 1;
-            current.latestEventTime = Math.max(current.latestEventTime, eventTime);
-            repos.set(profile.key, current);
-            if (!latest || eventTime > (latest.eventTime || 0)) {
-                latest = {
-                    id: ship.pushEventId || ship.id,
-                    project: ship.project,
-                    branch: ship.branch || '',
-                    repoName: current.repoName,
-                    shortName: current.shortName,
-                    targetRef: '',
-                    label: ship.label || '',
-                    eventTime,
-                };
-            }
+                branch: ship.branch,
+                eventTime: Math.max(ship.eventTime || 0, ship.failedAt || 0),
+                failedAt: Number(ship.failedAt),
+                id: ship.pushEventId || ship.id,
+                label: ship.label || '',
+            });
         }
         for (const push of this.state.pushEvents.values()) {
-            if ((push.status || 'unknown') !== 'failed' || push.batchId || !push.project) continue;
-            const profile = trafficProfile(push.project, push.branch);
-            const current = repos.get(profile.key) || {
+            if ((push.status || 'unknown') !== 'failed' || !push.project) continue;
+            record({
+                pushId: push.id,
                 project: push.project,
-                branch: push.branch || '',
-                repoName: trafficLabel(push.project, push.branch),
-                shortName: profile.shortName,
-                profile,
-                failedPushes: 0,
-                latestEventTime: 0,
-            };
-            current.failedPushes += 1;
-            current.latestEventTime = Math.max(current.latestEventTime, push.eventTime || 0);
-            repos.set(profile.key, current);
-            if (!latest || (push.eventTime || 0) > (latest.eventTime || 0)) {
-                latest = {
-                    id: push.id,
-                    project: push.project,
-                    branch: push.branch || '',
-                    repoName: current.repoName,
-                    shortName: current.shortName,
-                    targetRef: '',
-                    label: '',
-                    eventTime: push.eventTime || 0,
-                };
-            }
+                branch: push.branch,
+                eventTime: push.eventTime || 0,
+                failedAt: Number(push.failedAt),
+                id: push.id,
+            });
         }
         const list = [...repos.values()]
             .sort((a, b) => (b.latestEventTime - a.latestEventTime) || a.repoName.localeCompare(b.repoName));
@@ -2121,6 +2112,12 @@ export class HarborTraffic {
         // #3 — a publication that supersedes a return turns the hull back
         // out to sea from where it is drawn, on a fresh course.
         if (ship.status === 'departing' && (m.status === 'rejecting' || m.status === 'cancelling')) {
+            // The reducer bound the live start once (planned from it, sealed
+            // from it): draw from the very same tile.
+            if (ship.turnedFromReturn && Number.isFinite(Number(ship.sortieFrom?.tileX)) && Number.isFinite(Number(ship.sortieFrom?.tileY))) {
+                m.sortieFrom = { tileX: Number(ship.sortieFrom.tileX), tileY: Number(ship.sortieFrom.tileY) };
+                return;
+            }
             const drawn = toTile(m.x, m.y);
             m.sortieFrom = harborWaterField().nearestClear({ tileX: Math.round(drawn.tileX * 100) / 100, tileY: Math.round(drawn.tileY * 100) / 100 }, 0.3);
             return;
@@ -2134,6 +2131,17 @@ export class HarborTraffic {
         }
         const drawn = toTile(m.x, m.y);
         m.sortieFrom = harborWaterField().nearestClear({ tileX: Math.round(drawn.tileX * 100) / 100, tileY: Math.round(drawn.tileY * 100) / 100 }, 0.3);
+    }
+
+    // Where a hull sailing home from a rejected or cancelled push is drawn
+    // (its last settled frame), for the reducer to bind a live turn's start;
+    // null when it has not been drawn lately (the reducer then samples its
+    // return voyage).
+    _liveReturnTile(ship, now = Date.now()) {
+        const m = this._motion?.get(ship?.id);
+        if (!m || (m.status !== 'rejecting' && m.status !== 'cancelling')) return null;
+        if (!(Math.abs(now - (m.at || 0)) <= MOTION_RESYNC_S * 1000)) return null;
+        return toTile(m.x, m.y);
     }
 
     // Phase 3.1 — pack consolidation: a moored hull folded into a titan
@@ -2984,6 +2992,11 @@ export class HarborTraffic {
     }
 
     _batchSummaryAge(batch, now = Date.now()) {
+        // A batch settled under reduced motion (a live toggle included) runs
+        // its static card from that settlement, whatever the motion
+        // preference does afterwards.
+        const settledAt = Number(batch?.summaryStartAt);
+        if (Number.isFinite(settledAt) && settledAt > 0) return now - settledAt;
         return now - this._batchClockStart(batch, now) - this._batchFinaleDelay(batch);
     }
 
@@ -3018,6 +3031,9 @@ export class HarborTraffic {
     }
 
     _shipStartTile(ship) {
+        // #3 — a hull turned out of its return sails from the live start the
+        // reducer bound and planned its voyage on.
+        if (ship?.status === 'departing' && ship.turnedFromReturn) return departureStartTile(ship);
         const sortieFrom = this._motion?.get(ship?.id)?.sortieFrom;
         if (sortieFrom && ship.status !== 'docked') return sortieFrom;
         if (Number.isFinite(Number(ship?.departFromTile?.tileX)) && Number.isFinite(Number(ship?.departFromTile?.tileY))) {
@@ -3031,6 +3047,10 @@ export class HarborTraffic {
     }
 
     _shipRouteTiles(ship) {
+        // A live turn sails to the exit the reducer bound once.
+        if (ship?.status === 'departing' && ship.turnedFromReturn) {
+            return departureRouteTiles(ship, this._shipStartTile(ship), this.waterRouteData);
+        }
         return composeWaterRouteTiles(this._shipStartTile(ship), ship, this.waterRouteData);
     }
 
@@ -3807,6 +3827,17 @@ export class HarborTraffic {
         return covered >= 5;
     }
 
+    // The cast-off's shrinking mooring tick and puff: only while the hull is
+    // in its cast-off phase (`now < timeline.castOffEndAt`, `castingOff`),
+    // so a hull turned out of its return, already under way, puffs nothing.
+    _castOffPuff(ship = {}) {
+        if (ship.status !== 'departing' || !(this.motionScale > 0) || ship.castingOff !== true) return null;
+        return {
+            shrink: 1 - Math.min(1, Math.max(0, Number(ship.castOffProgress) || 0)),
+            puff: true,
+        };
+    }
+
     _drawShip(ctx, ship, zoom) {
         // A pack ghost (Phase 3.1) is hull only.
         if (ship.ghost) return;
@@ -3825,10 +3856,14 @@ export class HarborTraffic {
         // 3.8 — the hull, its reflection and its V wake are the harbor-hulls
         // scene category (records on the resident path). This pass draws the
         // ship's marks: flags, badges, plates and moorings. Phase 0.3 — a
-        // dissolving hull drops its badge, shield and bunting from the first
-        // dissolve step and its repo flag from the second (whole marks, never
-        // a translucent wash, never hanging over vanished texels).
+        // dissolving hull drops its badge, shield, bunting, plate, glyph,
+        // crates, hover label and convoy line from the first dissolve step
+        // (`whole`), and its flags, pennants, banners and flag marks from the
+        // second (`flagged`): whole marks, never a translucent wash, never
+        // hanging over vanished texels.
         const revealStep = this._shipRevealLevel(ship) >> 2;
+        const whole = revealStep > 3;
+        const flagged = revealStep > 2;
         if (revealStep <= 0) return;
         ctx.save();
         // 3.6 — amended commit flash hull in repo accent for 400ms.
@@ -3859,7 +3894,7 @@ export class HarborTraffic {
         }
         ctx.restore();
 
-        if (ship.status === 'departing' && ship.convoy) {
+        if (ship.status === 'departing' && ship.convoy && whole) {
             if (ship.convoyNext) {
                 this._drawReleaseConvoyLine(ctx, ship, ship.convoyNext, zoom, markAlpha, profile);
             }
@@ -3893,18 +3928,16 @@ export class HarborTraffic {
             this._drawMooringTick(ctx, ship, zoom, profile, shipClass);
             // Cast-off phase: shrinking mooring tick + puff handled via _drawMooringTick variant.
         }
-        if (ship.status === 'departing' && this.motionScale > 0 && Number(ship.elapsed || 0) < CAST_OFF_MS) {
+        const castOffPuff = this._castOffPuff(ship);
+        if (castOffPuff) {
             // mooring tick shrinks as the cast-off animates.
-            this._drawMooringTick(ctx, ship, zoom, profile, shipClass, {
-                shrink: 1 - Math.min(1, Number(ship.elapsed || 0) / CAST_OFF_MS),
-                puff: true,
-            });
+            this._drawMooringTick(ctx, ship, zoom, profile, shipClass, castOffPuff);
         }
         // Rejected ships docked back with caution flag overlay.
-        if (ship.status === 'docked' && ship.pushStatus === 'rejected') {
+        if (ship.status === 'docked' && ship.pushStatus === 'rejected' && flagged) {
             this._drawRejectedCautionFlag(ctx, ship, zoom, shipClass);
         }
-        if (ship.prShip) {
+        if (ship.prShip && flagged) {
             this._drawPullRequestPennant(ctx, ship, zoom, shipClass);
             if (this.checksStateForShip(ship)?.outcome === 'pass') {
                 this._drawChecksPassPennant(ctx, ship, zoom, shipClass);
@@ -3915,30 +3948,34 @@ export class HarborTraffic {
             this._drawCollisionFlare(ctx, ship.x, ship.y, Math.min(1, (Number(ship.boomerangPhaseProgress) - 0.92) / 0.08));
         }
         // 3.1 — force flag heraldic decorations (only on flagship/dreadnought).
-        if (ship.pushForce === 'lease' && (shipClass.key === 'flagship' || shipClass.key === 'dreadnought')) {
+        if (!flagged) {
+            // Dissolved past its flags: no banner, pennant or flag mark.
+        } else if (ship.pushForce === 'lease' && (shipClass.key === 'flagship' || shipClass.key === 'dreadnought')) {
             this._drawForceLeaseBanner(ctx, ship, zoom, shipClass);
         } else if (ship.pushForce === 'includes') {
             this._drawForceIncludesUnderline(ctx, ship, zoom, shipClass);
         }
         // Flagship/dreadnought hoist a secondary pennon at cast-off end.
-        if ((shipClass.key === 'flagship' || shipClass.key === 'dreadnought')
+        if (flagged && (shipClass.key === 'flagship' || shipClass.key === 'dreadnought')
             && ship.status === 'departing'
             && Number(ship.elapsed || 0) >= CAST_OFF_MS
             && Number(ship.elapsed || 0) < CAST_OFF_MS + 1200) {
             this._drawSecondaryPennon(ctx, ship, zoom, profile, shipClass);
         }
         // 3.6 — untethered (no remote) flagship gets a broken-rope chevron.
-        if (ship.untetheredFlag) {
+        if (ship.untetheredFlag && flagged) {
             this._drawUntetheredFlag(ctx, ship, zoom, profile, shipClass);
         }
         // 3.6 — detached HEAD ships get a checkered band on the flag.
-        if (ship.detachedHead && !ship.branch) {
+        if (ship.detachedHead && !ship.branch && flagged) {
             this._drawDetachedHeadBand(ctx, ship, zoom, shipClass);
         }
         // 3.6 — amended commits show a superscript on the flag.
-        if (Number(ship.amendCount || 0) > 0) {
+        if (Number(ship.amendCount || 0) > 0 && flagged) {
             this._drawAmendSuperscript(ctx, ship, zoom, shipClass);
         }
+        // Plates, glyphs, crates and the hover label need the whole hull.
+        if (!whole) return;
         // 3.2 — inbound pull/fetch ships carry crates per incoming-commit count.
         if (ship.isInbound && Number(ship.inboundCargoCount || 0) > 0) {
             this._drawInboundCrates(ctx, ship, zoom, profile, shipClass);
@@ -4095,6 +4132,10 @@ export class HarborTraffic {
             alpha,
             reveal,
             revealStep: keep >> 2,
+            // The waterline collar hugs a whole hull at rest, or a scuttled
+            // one dissolving where it lay; never a pack ghost, a hull
+            // dissolving over the horizon or the dissolving release sloop.
+            collar: !ship.ghost && (keep >= 16 || ship.status === 'scuttling'),
             // On the last dissolve step the V wake is lost with the hull.
             wake: this._shipUnderWay(ship) && keep > 4 ? this._wakeHeading(ship, shipClass) : null,
         };

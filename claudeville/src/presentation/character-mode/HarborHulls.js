@@ -55,6 +55,9 @@ const WAKE_CACHE_LIMIT = 96;
 // the 4-step hull dissolve, lamp haloes).
 export const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
 const DISSOLVE_MASK_CACHE_LIMIT = 36;
+// Graded copies the ungraded overlay keeps per grade bucket (hull strips at
+// each dissolve level, collars, reflections, wakes, tide layers), LRU.
+const TINT_CACHE_LIMIT = 96;
 
 function hexRgb(hex) {
     const n = parseInt(String(hex).slice(1), 16);
@@ -483,6 +486,11 @@ export function bayerDissolveCacheSize() {
     return _dissolveMasks.size;
 }
 
+// The ungraded overlay's graded-copy count (bounded by TINT_CACHE_LIMIT).
+export function hullTintCacheSize() {
+    return _tint.cache.size;
+}
+
 // ─── Pose → records ──────────────────────────────────────────────────────────
 
 // `pose`: { id, strip, frame, x, y (waterline anchor, world px), bob (whole
@@ -563,7 +571,7 @@ export function hullRecords(pose, out = []) {
             footY: -1,
         });
     }
-    const collar = !pose.wake ? collarRecord(pose, g) : null;
+    const collar = hullShowsCollar(pose) ? collarRecord(pose, g) : null;
     if (collar) out.push(collar);
     // The hull is a receiver with a vertical axis (V5): its waterline centre
     // (the roll pivot) and foot row, so a lamp beside it lights the lamp
@@ -662,6 +670,13 @@ export function drawHullLamps(ctx, pose, alpha = 1) {
 
 const _collars = new Map();
 
+// The foam collar hugs a hull lying still at its waterline: never one under
+// way (its V wake carries the foam) nor one the pose marks collar-less (a
+// hull dissolving over the horizon, a pack ghost, the release sloop).
+export function hullShowsCollar(pose) {
+    return !pose?.wake && pose?.collar !== false;
+}
+
 // 1-texel foam waterline collar hugging a moored hull's exact waterline row,
 // cached per strip + roll frame so dark hulls separate cleanly from blue water.
 function collarCanvas(strip, frame) {
@@ -734,6 +749,9 @@ function collarRecord(pose, g) {
         occluder: 0,
         footY: -1,
         textureRevision: 0,
+        // A collar read off a dissolve step's masked strip never pages
+        // onto the albedo atlas either.
+        ...(strip.pageable === false ? { pageable: false } : null),
     };
 }
 
@@ -831,7 +849,7 @@ function tinted(key, image) {
     const grade = _tint.grade;
     if (!grade) return image;
     const hit = _tint.cache.get(key);
-    if (hit && hit.source === image) return hit.canvas;
+    if (hit && hit.source === image) return touch(_tint.cache, key, hit, TINT_CACHE_LIMIT).canvas;
     const canvas = canvasOf(image.width, image.height);
     const ctx = canvas?.getContext('2d', { willReadFrequently: true });
     if (!ctx) return image;
@@ -853,7 +871,7 @@ function tinted(key, image) {
         px[i] = (out >> 16) & 255; px[i + 1] = (out >> 8) & 255; px[i + 2] = out & 255;
     }
     ctx.putImageData(data, 0, 0);
-    _tint.cache.set(key, { source: image, canvas });
+    touch(_tint.cache, key, { source: image, canvas }, TINT_CACHE_LIMIT);
     return canvas;
 }
 
@@ -916,7 +934,7 @@ export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrad
             ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|r${pose.frame}`, reflection), g.x, g.reflectY + g.reflectHeight);
         }
     }
-    if (!pose.wake) {
+    if (hullShowsCollar(pose)) {
         const collar = collarCanvas(strip, pose.frame);
         if (collar) {
             ctx.drawImage(tinted(`${strip.liveryKey || strip.key || strip.spriteId}|c${pose.frame}`, collar), g.x, g.y + g.height);

@@ -85,7 +85,7 @@ test('a pushed convoy sails in line astern and leaves over the horizon', () => {
         assert.ok(last.tileY < 2, `${id} faded at (${last.tileX.toFixed(1)}, ${last.tileY.toFixed(1)}), not out to sea`);
         // Phase 0.3 — level-keel 4-step Bayer dissolve, never a sink.
         assert.ok(track.some(s => s.revealStep > 0 && s.revealStep < 4 && s.alpha === 1), `${id} vanished without dissolving over the horizon`);
-        assert.ok(track.every(s => s.sink === undefined), `${id} still carries a sink`);
+        assert.ok(track.every(s => s.poseHasSink === false), `${id}'s live pose still carries a sink`);
     }
     // Same-push hulls never sail within 20 px of each other.
     const byTime = new Map();
