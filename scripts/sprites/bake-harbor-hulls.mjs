@@ -18,21 +18,44 @@
 //       art at display size, colour image = the hull palette. Guarded spend
 //       (balance before/after, ledger line, the lane's 40-generation cap).
 //       Writes the raw candidate to output/pixellab-cache/hulls/.
-//   node scripts/sprites/bake-harbor-hulls.mjs author <key> <source.png> [--nw <source-nw.png>]
+//   node scripts/sprites/bake-harbor-hulls.mjs author <key> <source.png|live> [--nw <source-nw.png>]
+//           [--nw-anchor-x N] [--emissive [--nw-lamps "x,y;x,y"]]
 //       Quantize a reviewed candidate, bake the lip and the roll strip into
 //       claudeville/assets/sprites/props/prop.harborShip.<key>.png. With
 //       --nw (Phase 3.5 directional hulls) the strip carries two authored
 //       views, SW then NW, five roll frames each on one shared frame and
 //       anchor; the runtime mirrors them for SE and NE. Prints the manifest
 //       `frames` and `directions`.
+//       `live` keeps the shipped SW roll strip texel for texel (its five
+//       hand-cleaned frames and manifest anchor) and only adds the NW view.
+//       --nw-anchor-x pins the NW waterline pivot (NW source x) instead of
+//       the bounds centre. --emissive (Phase 4) rewrites the lamp sidecar
+//       beside the strip: the shipped SW lamps shift with the SW frames onto
+//       the joined frame (no lamp drifts against its hull), and the NW lamps
+//       (--nw-lamps, NW source coordinates, each the top texel of a 2-texel
+//       lantern; the masthead lamp is added under the NW masthead) roll per
+//       frame about the shared waterline pivot exactly like the runtime's
+//       masthead rollPoint.
+//   node scripts/sprites/bake-harbor-hulls.mjs rotate <key> [--from DIR] [--seed N] [--dev-vars PATH] [--ledger PATH]
+//       Phase 4 NW views for the SW-only stacks: PixelLab REST
+//       generate-8-rotations-v3 on the live SW centre frame (lip removed).
+//       --from is the direction the model reads the SW art as (default
+//       south, as the 5.6 class-hull rotations did; their NW was `west`).
+//       Guarded spend, one ledger line; the eight raw views land in
+//       output/pixellab-cache/hulls/ for review, named by direction.
+//   node scripts/sprites/bake-harbor-hulls.mjs composite <out.png> <base.png> <over.png> --at X,Y
+//       Hand composite of two reviewed source views (stack50 = stack40 +
+//       the stack5 trio): both lose their baked water first, `over` lands at
+//       (X, Y) of `base` and in front of it; the canvas grows to hold both.
 //   node scripts/sprites/bake-harbor-hulls.mjs rebake <key|all> [--directions N]
 //       Re-derive the four rolled frames from each strip's own centre frame
 //       (per authored view of an N-view strip).
-//   node scripts/sprites/bake-harbor-hulls.mjs normalize <key|all> [--target L] [--directions N]
+//   node scripts/sprites/bake-harbor-hulls.mjs normalize <key|all> [--target L] [--directions N] [--views nw]
 //       Re-quantize each strip's interior wood texels along the timber ladder
 //       so the upright frame's timber mean lands on the Harbor's (3.8 luma);
 //       prints the manifest `masthead` (flag hoist, frame-local), one per
-//       authored view (`mastheads` for an N-view strip).
+//       authored view (`mastheads` for an N-view strip). --views limits the
+//       re-shade to the named views (a `live` SW keeps its shipped texels).
 //   node scripts/sprites/bake-harbor-hulls.mjs sheet [out.png]
 //       Contact sheet of every strip at 2x (review evidence).
 //   node scripts/sprites/bake-harbor-hulls.mjs flowercart
@@ -46,8 +69,9 @@ import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { resampleCleanEdge } from '../../claudeville/src/presentation/character-mode/CleanEdge.js';
+import { loadSpriteManifest } from './manifest-utils.mjs';
 import { readPixellabToken, repoRoot } from './pixellab-rest.mjs';
-import { api, createSpend, DEFAULT_LEDGER } from './pixellab-spend.mjs';
+import { api, createSpend, DEFAULT_LEDGER, waitForBackgroundJob } from './pixellab-spend.mjs';
 
 const LEGACY = join(repoRoot, 'output/waking-isle/Ships/legacy');
 const CACHE = join(repoRoot, 'output/pixellab-cache/hulls');
@@ -260,7 +284,8 @@ export function bakeRollStrip(authored, anchor) {
             if (c[3]) put(strip, i * fw + x, y, c);
         }
     });
-    return { strip, frameWidth: fw, frameHeight: fh, anchor: [anchor[0] + padX - minX, anchor[1] + padY - minY] };
+    // `origin`: where the authored sprite's (0, 0) lands in each frame.
+    return { strip, frameWidth: fw, frameHeight: fh, anchor: [anchor[0] + padX - minX, anchor[1] + padY - minY], origin: [padX - minX, padY - minY] };
 }
 
 export function centreFrame(strip, frameWidth) {
@@ -295,8 +320,9 @@ export function joinViews(baked) {
     const fh = Math.max(...baked.map(b => ay - b.anchor[1] + b.frameHeight));
     const frames = ROLL_DEGREES.length;
     const strip = blank(fw * frames * baked.length, fh);
+    const offsets = baked.map(b => [ax - b.anchor[0], ay - b.anchor[1]]);
     baked.forEach((b, v) => {
-        const dx = ax - b.anchor[0]; const dy = ay - b.anchor[1];
+        const [dx, dy] = offsets[v];
         for (let f = 0; f < frames; f++) {
             for (let y = 0; y < b.frameHeight; y++) for (let x = 0; x < b.frameWidth; x++) {
                 const c = px(b.strip, f * b.frameWidth + x, y);
@@ -304,7 +330,8 @@ export function joinViews(baked) {
             }
         }
     });
-    return { strip, frameWidth: fw, frameHeight: fh, anchor: [ax, ay] };
+    // `offsets[v]`: each view's (dx, dy) shift onto the shared frame.
+    return { strip, frameWidth: fw, frameHeight: fh, anchor: [ax, ay], offsets };
 }
 
 function joinStrips(groups) {
@@ -365,6 +392,13 @@ function dropBakedWater(src) {
         const c = px(src, x, y);
         if (c[3] && (c[2] >= c[0] || y > warmBottom)) put(out, x, y, [0, 0, 0, 0]);
     }
+    // Rotations also ring each moored boat with a turquoise water halo:
+    // turquoise is no hull hue (the stone and snow stops sit within a few
+    // levels of neutral), so it goes wherever it lies.
+    for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++) {
+        const c = px(out, x, y);
+        if (c[3] && c[1] > c[0] + 24 && c[2] > c[0] + 16) put(out, x, y, [0, 0, 0, 0]);
+    }
     return out;
 }
 
@@ -377,16 +411,130 @@ function bakeView(source, anchorX = null) {
     return bakeRollStrip(lipped, [ax, waterline + 1]);
 }
 
-// `sources`: the SW view, then (optionally) the NW view.
-function author(hull, sources, anchorX = null) {
+// `sources`: the SW view, then (optionally) the NW view. A source is a PNG
+// to bake, or `LIVE_SW` to keep the shipped SW roll strip as it is.
+// `anchors[v]` pins view v's waterline pivot x (source coordinates).
+function author(hull, sources, { anchorX = null, anchors = [], emissive = null } = {}) {
     const list = Array.isArray(sources) ? sources : [sources];
-    const views = list.map(source => bakeView(source, anchorX));
-    const baked = views.length > 1 ? joinViews(views) : views[0];
+    const views = list.map((source, v) => (source === LIVE_SW ? liveSwView(hull) : bakeView(source, anchors[v] ?? anchorX)));
+    const baked = views.length > 1 ? joinViews(views) : { ...views[0], offsets: [[0, 0]] };
+    const sidecar = emissive ? bakeLampSidecar(hull, views, baked, emissive) : null;
     const out = join(PROPS, `prop.harborShip.${hull.key}.png`);
     writePng(out, baked.strip);
     const frames = ROLL_DEGREES.length * views.length;
-    console.log(`${hull.key}: ${baked.frameWidth}x${baked.frameHeight} x${frames} → ${baked.strip.width}x${baked.strip.height}, frames: ${frames}, directions: [${HULL_VIEWS.slice(0, views.length).join(', ')}], anchor [${baked.anchor.join(', ')}], colours ${colourCount(baked.strip)}`);
+    console.log(`${hull.key}: ${baked.frameWidth}x${baked.frameHeight} x${frames} → ${baked.strip.width}x${baked.strip.height}, frames: ${frames}, directions: [${HULL_VIEWS.slice(0, views.length).join(', ')}], anchor [${baked.anchor.join(', ')}], view offsets ${JSON.stringify(baked.offsets)}, colours ${colourCount(baked.strip)}`);
+    if (sidecar) {
+        writePng(join(PROPS, `prop.harborShip.${hull.key}.emissive.png`), sidecar.png);
+        console.log(`${hull.key}: lamps → ${sidecar.png.width}x${sidecar.png.height}, ${sidecar.texels} texels; topmost per frame ${JSON.stringify(sidecar.tops)}`);
+    }
     return baked;
+}
+
+// ─── Live SW view (Phase 4) ──────────────────────────────────────────────────
+
+export const LIVE_SW = Symbol('live-sw');
+
+function manifestEntry(hull) {
+    const entry = (loadSpriteManifest().props || []).find(e => e.id === `prop.harborShip.${hull.key}`);
+    if (!entry) throw new Error(`prop.harborShip.${hull.key} is not in manifest.yaml`);
+    return entry;
+}
+
+// The shipped SW roll strip (the first five frames), its frame-local anchor
+// from the manifest, untouched: the hand-cleaned SW art never re-bakes.
+function liveSwView(hull) {
+    const entry = manifestEntry(hull);
+    const strip = readPng(join(PROPS, `prop.harborShip.${hull.key}.png`));
+    const frameWidth = strip.width / entry.frames;
+    if (!Number.isInteger(frameWidth) || frameWidth !== entry.width / entry.frames) throw new Error(`${hull.key}: strip ${strip.width} px does not match manifest ${entry.width} / ${entry.frames}`);
+    const [sw] = splitViews(strip, entry.frames / ROLL_DEGREES.length);
+    return { strip: sw, frameWidth, frameHeight: strip.height, anchor: [...entry.anchor], origin: [0, 0], live: { frames: entry.frames } };
+}
+
+// ─── Lamp sidecar (Phase 4) ──────────────────────────────────────────────────
+
+// A lantern is two texels: the bright flame over its warm base, both at the
+// sidecar alpha the shipped hull lamps use.
+const LAMP_TOP = [255, 207, 122, 200];
+const LAMP_BASE = [255, 157, 74, 200];
+
+// HarborHulls' rollPoint: the masthead (and every lamp) turns with the roll
+// frame about the shared waterline pivot.
+export function rollPoint([x, y], anchorX, anchorY, deg) {
+    const a = deg * Math.PI / 180;
+    const dx = x - anchorX; const dy = y - anchorY;
+    return [
+        Math.round(anchorX + dx * Math.cos(a) - dy * Math.sin(a)),
+        Math.round(anchorY + dx * Math.sin(a) + dy * Math.cos(a)),
+    ];
+}
+
+// The topmost lit texel of each frame (frame-local), the anchor light.
+export function topLampPerFrame(png, frameWidth, frames) {
+    return Array.from({ length: frames }, (_, f) => {
+        for (let y = 0; y < png.height; y++) for (let x = 0; x < frameWidth; x++) {
+            if (png.data[((png.width * y + f * frameWidth + x) << 2) + 3]) return [x, y];
+        }
+        return null;
+    });
+}
+
+// `emissive`: { nwLamps: [[x, y], …] } in NW source coordinates. The SW
+// lamps come from the shipped sidecar, shifted with the SW frames; the NW
+// lamps (plus the masthead lamp, one row under the NW masthead) roll per
+// frame. A lamp texel only lands on an opaque hull texel (the sidecar never
+// extends past the albedo): a rolled texel that misses its mast steps one
+// column to the nearest opaque texel.
+function bakeLampSidecar(hull, views, baked, { nwLamps = [] } = {}) {
+    const fw = baked.frameWidth; const frames = ROLL_DEGREES.length;
+    const png = blank(baked.strip.width, baked.strip.height);
+    let texels = 0;
+    const opaque = (f, x, y) => x >= 0 && x < fw && y >= 0 && y < png.height && px(baked.strip, f * fw + x, y)[3] >= 128;
+    const light = (f, x, y, c) => {
+        if (!opaque(f, x, y)) return false;
+        if (!px(png, f * fw + x, y)[3]) texels++;
+        put(png, f * fw + x, y, c);
+        return true;
+    };
+    // SW: the shipped lamps, frame for frame, shifted onto the joined frame.
+    const sw = views[0];
+    const shippedPath = join(PROPS, `prop.harborShip.${hull.key}.emissive.png`);
+    if (!existsSync(shippedPath)) throw new Error(`${hull.key}: no shipped sidecar to carry the SW lamps`);
+    const shipped = readPng(shippedPath);
+    const shippedFw = sw.frameWidth;
+    if (shipped.height !== sw.frameHeight || shipped.width % shippedFw) throw new Error(`${hull.key}: shipped sidecar ${shipped.width}x${shipped.height} does not match the SW frames`);
+    const [dx, dy] = baked.offsets[0];
+    for (let f = 0; f < frames; f++) {
+        for (let y = 0; y < shipped.height; y++) for (let x = 0; x < shippedFw; x++) {
+            const c = px(shipped, f * shippedFw + x, y);
+            if (!c[3]) continue;
+            if (!light(f, x + dx, y + dy, c)) throw new Error(`${hull.key}: SW lamp texel ${x},${y} (frame ${f}) left its hull after the shift`);
+        }
+    }
+    if (views.length < 2) return { png, texels, tops: topLampPerFrame(png, fw, frames) };
+    // NW: masthead lamp + hand-placed deck lamps, rolled per frame.
+    const nw = views[1];
+    const [ox, oy] = baked.offsets[1];
+    const toFrame = ([x, y]) => [x + nw.origin[0] + ox, y + nw.origin[1] + oy];
+    const centre = blank(fw, png.height);
+    for (let y = 0; y < png.height; y++) for (let x = 0; x < fw; x++) {
+        const c = px(baked.strip, (frames + ROLL_CENTRE) * fw + x, y);
+        if (c[3]) put(centre, x, y, c);
+    }
+    const mast = mastheadOfFrame(centre);
+    const lamps = [[mast[0], mast[1] + 1], ...nwLamps.map(toFrame)];
+    const [ax, ay] = baked.anchor;
+    for (const lamp of lamps) {
+        for (let f = 0; f < frames; f++) {
+            const [x, y] = rollPoint(lamp, ax, ay, ROLL_DEGREES[f]);
+            const v = frames + f;
+            const col = [x, x - 1, x + 1].find(cx => opaque(v, cx, y) && opaque(v, cx, y + 1));
+            if (col == null) throw new Error(`${hull.key}: NW lamp ${lamp.join(',')} misses the hull in roll frame ${f} (${x},${y})`);
+            light(v, col, y, LAMP_TOP);
+            light(v, col, y + 1, LAMP_BASE);
+        }
+    }
+    return { png, texels, tops: topLampPerFrame(png, fw, frames * 2) };
 }
 
 function rebake(hull, views = 1) {
@@ -497,17 +645,26 @@ export function normalizeTimber(strip, frameWidth, target = HARBOR_TIMBER_LUMA) 
 // The masthead: the top of the tallest mast in the upright frame
 // (frame-local), where the repo flag hoists. Manifest `masthead`.
 export function mastheadOf(strip, frameWidth) {
-    const frame = centreFrame(strip, frameWidth);
+    return mastheadOfFrame(centreFrame(strip, frameWidth));
+}
+
+export function mastheadOfFrame(frame) {
     const b = opaqueBounds(frame);
     const xs = [];
     for (let x = 0; x < frame.width; x++) if (px(frame, x, b.minY)[3] >= 128) xs.push(x);
     return [xs[Math.floor((xs.length - 1) / 2)], b.minY];
 }
 
-function normalize(hull, target, views = 1) {
+// `only`: the authored views to re-shade (default every view); the others
+// keep their texels and only report their masthead.
+function normalize(hull, target, views = 1, only = null) {
     const path = join(PROPS, `prop.harborShip.${hull.key}.png`);
-    const results = splitViews(readPng(path), views).map((strip) => {
+    const results = splitViews(readPng(path), views).map((strip, v) => {
         const fw = strip.width / ROLL_DEGREES.length;
+        if (only && !only.includes(HULL_VIEWS[v])) {
+            const mean = timberMean(strip, fw);
+            return { strip, before: mean, after: mean, threshold: null, fw };
+        }
         return { ...normalizeTimber(strip, fw, target), fw };
     });
     writePng(path, joinStrips(results.map(result => result.strip)));
@@ -587,6 +744,87 @@ async function generate(hull, { seed, strength }) {
     console.log(`candidate → ${out} (lane total ${laneSpent()} / ${LANE_CAP})`);
 }
 
+// Phase 4: the NW view of a SW-only hull from its shipped SW centre frame.
+// The lip (pale water under the keel) goes first so the rotation sees the
+// hull alone; a few transparent texels of margin let the turned silhouette
+// breathe inside the same canvas.
+async function rotateNw(hull, { seed, devVars, ledger, from = 'south' }) {
+    const entry = manifestEntry(hull);
+    const strip = readPng(join(PROPS, `prop.harborShip.${hull.key}.png`));
+    const frameWidth = strip.width / entry.frames;
+    const frame = centreFrame(splitViews(strip, entry.frames / ROLL_DEGREES.length)[0], frameWidth);
+    const hullOnly = blank(frame.width, frame.height);
+    for (let y = 0; y < frame.height; y++) for (let x = 0; x < frame.width; x++) {
+        const c = px(frame, x, y);
+        if (c[3] >= 128 && c.slice(0, 3).join() !== LIP.join()) put(hullOnly, x, y, c);
+    }
+    const b = opaqueBounds(hullOnly);
+    const margin = 4;
+    const first = blank(b.maxX - b.minX + 1 + margin * 2, b.maxY - b.minY + 1 + margin * 2);
+    for (let y = b.minY; y <= b.maxY; y++) for (let x = b.minX; x <= b.maxX; x++) {
+        const c = px(hullOnly, x, y);
+        if (c[3]) put(first, x - b.minX + margin, y - b.minY + margin, c);
+    }
+    if (first.width > 256 || first.height > 256) throw new Error(`${hull.key}: ${first.width}x${first.height} exceeds the 256 px rotation canvas`);
+    const maxCost = Math.max(1, Math.ceil(first.width * first.height * 8 / 65536));
+    const spentSoFar = laneSpent(ledger);
+    if (spentSoFar + maxCost > LANE_CAP) throw new Error(`lane cap: ${spentSoFar} of ${LANE_CAP} generations spent`);
+    writePng(join(CACHE, `${hull.key}-nw-first.png`), first);
+    const token = readPixellabToken(devVars);
+    const spend = createSpend({ token, agent: AGENT, ledgerPath: ledger });
+    // The views come back clockwise from `from`.
+    const ring = ['south', 'south-east', 'east', 'north-east', 'north', 'north-west', 'west', 'south-west'];
+    const start = ring.indexOf(from);
+    if (start < 0) throw new Error(`--from ${from}: one of ${ring.join(', ')}`);
+    const directions = ring.map((_, i) => ring[(start + i) % ring.length]);
+    const result = await spend.job({
+        item: '4.1',
+        endpoint: '/generate-8-rotations-v3',
+        target: `prop.harborShip.${hull.key} NW from shipped SW centre (as ${from}) ${first.width}x${first.height} seed ${seed}`,
+        maxCost,
+        run: async () => {
+            const job = await api(token, '/generate-8-rotations-v3', {
+                method: 'POST',
+                label: `rotate ${hull.key}`,
+                body: {
+                    first_frame: b64(first),
+                    first_frame_direction: from,
+                    description: hull.prompt,
+                    no_background: true,
+                    seed,
+                },
+            });
+            const jobId = job?.background_job_id || job?.data?.background_job_id;
+            if (!jobId) throw new Error('no background job id');
+            const done = await waitForBackgroundJob(token, jobId, { label: `rotate ${hull.key}` });
+            const response = done?.last_response || done?.data?.last_response || done;
+            const images = response?.images || response?.data?.images || [];
+            if (images.length !== 8) throw new Error(`expected 8 rotations, got ${images.length}`);
+            return { images, usage: done?.usage || response?.usage || null, ledgerDetail: { seed, jobId, from } };
+        },
+    });
+    result.images.forEach((image, i) => {
+        const base64 = typeof image === 'string' ? image : image?.base64;
+        const out = join(CACHE, `${hull.key}-rot-${from}-s${seed}-${i}-${directions[i]}.png`);
+        writePng(out, PNG.sync.read(Buffer.from(String(base64).replace(/^data:image\/png;base64,/, ''), 'base64')));
+        console.log(`view ${i} (${directions[i]}) → ${out}`);
+    });
+    console.log(`lane total ${laneSpent(ledger)} / ${LANE_CAP}`);
+}
+
+function composite(base, over, [atX, atY]) {
+    const a = dropBakedWater(base); const b = dropBakedWater(over);
+    const x0 = Math.min(0, atX); const y0 = Math.min(0, atY);
+    const out = blank(Math.max(a.width, atX + b.width) - x0, Math.max(a.height, atY + b.height) - y0);
+    for (const [src, ox, oy] of [[a, -x0, -y0], [b, atX - x0, atY - y0]]) {
+        for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++) {
+            const c = px(src, x, y);
+            if (c[3] >= 128) put(out, x + ox, y + oy, [c[0], c[1], c[2], 255]);
+        }
+    }
+    return out;
+}
+
 // ─── Review sheet ────────────────────────────────────────────────────────────
 
 function sheet(outPath) {
@@ -648,18 +886,34 @@ async function main() {
     if (cmd === 'legacy') {
         for (const hull of targets()) {
             const { png, anchorX } = legacyAtDisplay(hull);
-            author(hull, png, anchorX);
+            author(hull, png, { anchorX });
         }
     } else if (cmd === 'generate') {
         await generate(hullByKey(target), { seed: argValue(args, '--seed', 1), strength: argValue(args, '--strength', 350) });
     } else if (cmd === 'author') {
-        if (!extra) throw new Error('author <key> <source.png>');
+        if (!extra) throw new Error('author <key> <source.png|live>');
         const nw = args.indexOf('--nw');
-        author(hullByKey(target), nw >= 0 ? [readPng(extra), readPng(args[nw + 1])] : readPng(extra));
+        const sw = extra === 'live' ? LIVE_SW : readPng(extra);
+        const lampsArg = args.indexOf('--nw-lamps');
+        const nwLamps = lampsArg >= 0 ? args[lampsArg + 1].split(';').filter(Boolean).map(p => p.split(',').map(Number)) : [];
+        author(hullByKey(target), nw >= 0 ? [sw, readPng(args[nw + 1])] : sw, {
+            anchors: [null, args.includes('--nw-anchor-x') ? argValue(args, '--nw-anchor-x', null) : null],
+            emissive: args.includes('--emissive') ? { nwLamps } : null,
+        });
+    } else if (cmd === 'rotate') {
+        const str = (name, fallback) => (args.indexOf(name) >= 0 ? args[args.indexOf(name) + 1] : fallback);
+        await rotateNw(hullByKey(target), { seed: argValue(args, '--seed', 1), devVars: str('--dev-vars', undefined), ledger: str('--ledger', DEFAULT_LEDGER), from: str('--from', 'south') });
+    } else if (cmd === 'composite') {
+        const at = args.indexOf('--at');
+        if (!rest[0] || at < 0) throw new Error('composite <out.png> <base.png> <over.png> --at X,Y');
+        const png = composite(readPng(extra), readPng(rest[0]), args[at + 1].split(',').map(Number));
+        writePng(target, png);
+        console.log(`composite → ${target} (${png.width}x${png.height})`);
     } else if (cmd === 'rebake') {
         for (const hull of targets()) rebake(hull, argValue(args, '--directions', 1));
     } else if (cmd === 'normalize') {
-        for (const hull of targets()) normalize(hull, argValue(args, '--target', HARBOR_TIMBER_LUMA), argValue(args, '--directions', 1));
+        const only = args.indexOf('--views') >= 0 ? args[args.indexOf('--views') + 1].split(',') : null;
+        for (const hull of targets()) normalize(hull, argValue(args, '--target', HARBOR_TIMBER_LUMA), argValue(args, '--directions', 1), only);
     } else if (cmd === 'sheet') {
         sheet(target || join(repoRoot, 'output/waking-isle/Ships/hull-contact-2x.png'));
     } else if (cmd === 'flowercart') {
@@ -667,7 +921,7 @@ async function main() {
     } else if (cmd === 'spent') {
         console.log(`${AGENT} lane: ${laneSpent()} of ${LANE_CAP} generations`);
     } else {
-        console.log('usage: legacy|generate|author|rebake|normalize|sheet|flowercart|spent (see header)');
+        console.log('usage: legacy|generate|rotate|author|rebake|normalize|sheet|flowercart|spent (see header)');
         void rest; void readdirSync;
     }
 }
