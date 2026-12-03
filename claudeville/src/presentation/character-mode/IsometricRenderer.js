@@ -136,7 +136,7 @@ import { agentPathAlias, extractRecipientName } from '../../domain/services/Reci
 import { isAgentMessageTool } from '../../domain/services/ToolIdentity.js';
 import { bucketCounts, buckets as signalBuckets } from '../../domain/services/SignalLedger.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
-import { ChronicleMonuments } from './ChronicleMonuments.js';
+import { BANNER_TIER_STYLES, ChronicleMonuments } from './ChronicleMonuments.js';
 import { TrailRenderer } from './TrailRenderer.js';
 import { Chronicler } from './Chronicler.js';
 import { VillageDirector } from './VillageDirector.js';
@@ -6027,12 +6027,16 @@ export class IsometricRenderer {
     // screen rect the plate keeps clear of (the hit's drawn bounds where it
     // has them, else a pointer-sized box round the hit), or null for bare ground.
     _worldHoverInfo(worldX, worldY, { touch = false } = {}) {
-        const hoveredBuilding = this.buildingRenderer?.hitTest(worldX, worldY) ?? null;
+        // Phase 3.3 — hover agrees with click (_handleClick): the ship is
+        // tested first, depth-aware. hitTestShip already drops a hull that
+        // sorts behind a building wherever that building's drawn pixels
+        // cover it, so a hit here is a hull in front of (or uncovered by)
+        // any building at this point, and the building behind it never
+        // steals the hover.
+        const hoveredShip = this.harborTraffic?.hitTestShip?.(worldX, worldY, { slop: this._shipHitSlop(touch) }) ?? null;
+        const hoveredBuilding = hoveredShip ? null : (this.buildingRenderer?.hitTest(worldX, worldY) ?? null);
         this.buildingRenderer?.setHovered(hoveredBuilding);
         this.villageDirector?.setHoveredBuilding?.(hoveredBuilding);
-        const hoveredShip = hoveredBuilding
-            ? null
-            : (this.harborTraffic?.hitTestShip?.(worldX, worldY, { slop: this._shipHitSlop(touch) }) ?? null);
         this.harborTraffic?.setHoveredShip?.(hoveredShip ? hoveredShip.id : null);
         const bridgeLantern = (hoveredBuilding || hoveredShip)
             ? null
@@ -10246,8 +10250,9 @@ export class IsometricRenderer {
                 if (!banner || Number(banner.expiresAt || 0) <= bannerNow) continue;
                 const pos = tileToWorld(banner.tileX, banner.tileY);
                 const anchor = this.camera.worldToScreen(pos.x, pos.y);
-                const tier = banner.tier || 'maiden';
-                const lift = tier === 'flagship' ? -84 : tier === 'ribbon' ? -56 : -48;
+                // The banner's own lift (ChronicleMonuments' tier styles),
+                // never a copy that drifts from it.
+                const lift = (BANNER_TIER_STYLES[banner.tier] || BANNER_TIER_STYLES.maiden).lift;
                 const bgW = String(banner.text || '').length * 8 + 16;
                 const maxLeft = Math.max(edgeMargin, viewport.width - edgeMargin - bgW);
                 const maxTop = Math.max(edgeMargin, viewport.height - edgeMargin - bgH);

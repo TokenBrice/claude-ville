@@ -8,13 +8,15 @@ import {
     HARBOR_MAIDEN_VOYAGES_META_KEY,
     HarborTraffic,
     convoyEchelonOffset,
+    convoyLateralOffset,
+    harborShipClass,
     convoyPlateLabel,
     harborCanonicalRepoRoot,
     hullAlphaMask,
     normalizeHarborPullRequestEvent,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { hullGeometry } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
-import { harborWaterField, toTile, toWorld } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import { HARBOR_OPEN_SEA_CORRIDORS, harborHullClearance, harborWaterField, toTile, toWorld } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { departureTimeline, returnVoyageTile, shipReturnReachTiles } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 import { christeningText } from '../../claudeville/src/presentation/character-mode/ChronicleMonuments.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
@@ -66,7 +68,7 @@ function hitHarbor({ image = stripImage(), revealStep = 4, sprites = null, item:
     const hull = strip(image);
     const pose = { id: 's1', strip: hull, baseStrip: hull, frame: 2, x: 200, y: 300, bob: 0, tide: 0, revealStep };
     harbor._hullFrameSerial = 7;
-    harbor._hullItemPool.set('s1', { id: 's1', pose, frame: 7, frameSerial: 7, ...itemExtra });
+    harbor._hullItemPool.set('s1', { id: 's1', pose, frameSerial: 7, ...itemExtra });
     harbor._shipHitEntries = [ship];
     return { harbor, ship, pose };
 }
@@ -119,7 +121,7 @@ test('3.3: a tall sail texel hits where the old ellipse missed; a transparent co
 });
 
 test('3.3: a stale pool entry and a hull dissolved below step 2 never take the click', () => {
-    const stale = hitHarbor({ item: { frame: 6 } });
+    const stale = hitHarbor({ item: { frameSerial: 6 } });
     assert.equal(stale.harbor.hitTestShip(200, 290), null, 'a pooled item the latest hull pass did not refresh');
     stale.harbor.dispose();
     for (const revealStep of [0, 1]) {
@@ -208,7 +210,7 @@ test('3.3: a real hull pass stamps every pooled item and the base strip on its p
     const items = harbor.enumerateHullDrawables(T);
     assert.ok(items.length >= 1);
     for (const item of items) {
-        assert.equal(item.frame, harbor._hullFrameSerial);
+        assert.equal(item.frameSerial, harbor._hullFrameSerial);
         assert.ok(item.pose.baseStrip?.image, 'the undissolved strip rides the pose');
     }
     harbor.dispose();
@@ -696,4 +698,298 @@ test('3.4: before the history loads (or without a store) no card is titled', asy
     await settle();
     assert.equal(harbor.isMaidenVoyage('n1'), true, 'decided once loaded');
     harbor.dispose();
+});
+
+// ─── Phase 3 review fixes ───────────────────────────────────────────────────
+
+test('3.4 fix: a repo whose push landed an hour ago (replayed, pruned in the same reduce) never titles its next live push "Maiden Voyage"', async () => {
+    const run = async (store) => {
+        const harbor = new HarborTraffic({ sprites: hullSprites() });
+        harbor.setMetaStore(store);
+        await settle();
+        const T = SIM_T0;
+        const P = '/w/old-hand';
+        const agent = agentAt(P, [
+            { ...commitEvent('oh-c0'), project: P, timestamp: T - 2 * 3600e3, completedAt: T - 2 * 3600e3 },
+            { ...pushEvent('oh-p0'), project: P, timestamp: T - 3600e3, completedAt: T - 3600e3 },
+        ]);
+        harbor.reconcile([agent], T);
+        assert.equal(harbor.state.batches.size, 0, 'the replayed batch is pruned in the reduce that saw it');
+        agent.gitEvents = [...agent.gitEvents, { ...commitEvent('oh-c1'), project: P, timestamp: T + 1000, completedAt: T + 1000 }];
+        harbor.reconcile([agent], T + 1000);
+        agent.gitEvents = [...agent.gitEvents, { ...pushEvent('oh-p1'), project: P, timestamp: T + 2000, completedAt: T + 2000 }];
+        harbor.reconcile([agent], T + 2000);
+        const live = harbor.state.batches.get('push-batch:oh-p1');
+        assert.ok(live && !live.replayed, 'the live push sails');
+        assert.equal(harbor.isMaidenVoyage(live), false, 'history already holds a landing');
+        const ctx = recordingCtx();
+        harbor._drawSummaryCard(ctx, { width: 1280, height: 720 }, null, live, T + 3000, {});
+        assert.ok(!ctx.texts.some(text => /Maiden Voyage/.test(text)), ctx.texts.join(' | '));
+        assert.ok(store.meta.get(HARBOR_MAIDEN_VOYAGES_META_KEY).includes(P), 'the repo is recorded');
+        harbor.dispose();
+    };
+    // A written (empty) history: the reducer's landing record alone decides.
+    await run(memoryStore({ [HARBOR_MAIDEN_VOYAGES_META_KEY]: [] }));
+    // First deploy (never written): the same.
+    await run(memoryStore());
+});
+
+test('3.4 fix: history and the live push in one reduce still read as an old hand; a new repo still earns the title', async () => {
+    const store = memoryStore({ [HARBOR_MAIDEN_VOYAGES_META_KEY]: [] });
+    const harbor = new HarborTraffic({ sprites: hullSprites() });
+    harbor.setMetaStore(store);
+    await settle();
+    const T = SIM_T0;
+    const old = agentAt('/w/same-reduce', [
+        { ...commitEvent('sr-c0'), project: '/w/same-reduce', timestamp: T - 2 * 3600e3, completedAt: T - 2 * 3600e3 },
+        { ...pushEvent('sr-p0'), project: '/w/same-reduce', timestamp: T - 3600e3, completedAt: T - 3600e3 },
+        { ...commitEvent('sr-c1'), project: '/w/same-reduce', timestamp: T - 1000, completedAt: T - 1000 },
+    ]);
+    const fresh = agentAt('/w/fresh', [{ ...commitEvent('fr-c1'), project: '/w/fresh', timestamp: T - 1000, completedAt: T - 1000 }]);
+    harbor.reconcile([old, fresh], T - 500);
+    old.gitEvents = [...old.gitEvents, { ...pushEvent('sr-p1'), project: '/w/same-reduce', timestamp: T, completedAt: T }];
+    fresh.gitEvents = [...fresh.gitEvents, { ...pushEvent('fr-p1'), project: '/w/fresh', timestamp: T, completedAt: T }];
+    harbor.reconcile([old, fresh], T);
+    assert.equal(harbor.isMaidenVoyage('push-batch:sr-p1'), false);
+    assert.equal(harbor.isMaidenVoyage('push-batch:fr-p1'), true, 'a repo with no landing on record sails its Maiden Voyage');
+    harbor.dispose();
+});
+
+test('3.4 fix: on first deploy the repos already christened are presumed to have sailed', async () => {
+    const store = memoryStore({ 'harbor.christenedRepos': ['/w/christened'] });
+    const harbor = new HarborTraffic({});
+    harbor.setMetaStore(store);
+    await settle();
+    assert.ok(store.meta.get(HARBOR_MAIDEN_VOYAGES_META_KEY).includes('/w/christened'), 'the seeded history is written at once');
+    harbor.state.batches.set('k1', landedBatch('k1', '/w/christened'));
+    harbor.state.batches.set('k2', landedBatch('k2', '/w/brand-new'));
+    harbor._observeMaidenVoyages();
+    assert.equal(harbor.isMaidenVoyage('k1'), false);
+    assert.equal(harbor.isMaidenVoyage('k2'), true);
+    harbor.dispose();
+    // A written history (even one missing the repo) is never re-seeded.
+    const later = new HarborTraffic({});
+    const written = memoryStore({ [HARBOR_MAIDEN_VOYAGES_META_KEY]: [], 'harbor.christenedRepos': ['/w/christened'] });
+    later.setMetaStore(written);
+    await settle();
+    later.state.batches.set('k3', landedBatch('k3', '/w/christened'));
+    later._observeMaidenVoyages();
+    assert.equal(later.isMaidenVoyage('k3'), true);
+    later.dispose();
+});
+
+test('3.3 fix: a PR-less `run` pass never lands on a PR cutter opened after it; the jetty keeps it', () => {
+    const harbor = new HarborTraffic({});
+    const T = SIM_T0;
+    harbor.observeChecksEvents([{ type: 'checks', id: 'run-pass', project: '/w/run', outcome: 'pass', completedAt: T, source: 'run' }], T);
+    assert.equal(harbor.jettyChecksMarks(T)[0]?.source, 'run');
+    const cutter = { id: 'pr7', project: '/w/run', branch: 'feat', status: 'anchored', prShip: true, pr: 7, prCreatedAt: T + 10 * 60e3, eventTime: T + 10 * 60e3 };
+    harbor.state.ships.set('pr7', cutter);
+    const at = T + 10 * 60e3 + 50;
+    harbor._pruneChecksState(at);
+    harbor.observeChecksEvents([{ type: 'checks', id: 'run-pass', project: '/w/run', outcome: 'pass', completedAt: T, source: 'run' }], at);
+    assert.equal(harbor.checksStateForShip(cutter, at), null, 'no checks pennant on PR #7');
+    assert.equal(harbor.checksForFleetCard(cutter, at), null, 'nor on its card');
+    const marks = harbor.jettyChecksMarks(at);
+    assert.equal(marks.length, 1);
+    assert.equal(marks[0].outcome, 'pass');
+    assert.equal(marks[0].source, 'run', 'the jetty keeps the run pass');
+    // A PR-less `gh pr checks` read before the cutter opened stays too ...
+    harbor.observeChecksEvents([{ type: 'checks', id: 'pr-early', project: '/w/run', outcome: 'fail', completedAt: T + 60e3, source: 'pr' }], at);
+    assert.equal(harbor.checksStateForShip(cutter, at), null);
+    // ... one read after it opened reaches the cutter.
+    harbor.observeChecksEvents([{ type: 'checks', id: 'pr-late', project: '/w/run', outcome: 'fail', completedAt: T + 11 * 60e3, source: 'pr' }], T + 11 * 60e3);
+    assert.equal(harbor.checksStateForShip(cutter, T + 11 * 60e3)?.outcome, 'fail');
+    // A numbered result for another PR never does.
+    const other = new HarborTraffic({});
+    other.state.ships.set('pr8', { ...cutter, id: 'pr8', pr: 8 });
+    other.observeChecksEvents([{ type: 'checks', id: 'p9', project: '/w/run', pr: 9, outcome: 'pass', completedAt: at, source: 'pr' }], at);
+    assert.equal(other.checksStateForShip(other.state.ships.get('pr8'), at), null);
+    assert.equal(other.jettyChecksMarks(at)[0]?.pr, 9);
+    other.dispose();
+    harbor.dispose();
+});
+
+test('3.3 fix: PR #12 going pending never clears PR #11\'s failure on the jetty; a failure shows ahead of a pass', () => {
+    const harbor = new HarborTraffic({});
+    const T = SIM_T0;
+    const fail11 = { type: 'checks', id: 'f11', project: '/w/multi', pr: 11, outcome: 'fail', completedAt: T, source: 'pr' };
+    const pending12 = { type: 'checks', id: 'p12', project: '/w/multi', pr: 12, outcome: 'pending', completedAt: T + 100, source: 'pr' };
+    harbor.observeChecksEvents([fail11], T);
+    harbor.observeChecksEvents([fail11, pending12], T + 100);
+    let marks = harbor.jettyChecksMarks(T + 100);
+    assert.equal(marks.length, 1, 'one indicator per slip');
+    assert.equal(marks[0].pr, 11);
+    assert.equal(marks[0].outcome, 'fail', 'PR #11\'s failure stays visible');
+    assert.ok(harbor._failureBracketMarks(T + 100).some(mark => mark.key === 'checks-jetty:/w/multi'));
+    // A newer pass for PR #12: the failure still leads.
+    const pass12 = { ...pending12, id: 'ok12', outcome: 'pass', completedAt: T + 200 };
+    harbor.observeChecksEvents([fail11, pending12, pass12], T + 200);
+    marks = harbor.jettyChecksMarks(T + 200);
+    assert.equal(marks[0].pr, 11);
+    assert.equal(marks[0].outcome, 'fail');
+    // PR #11 going pending clears its own slot only: PR #12's pass shows.
+    const pending11 = { ...fail11, id: 'p11', outcome: 'pending', completedAt: T + 300 };
+    harbor.observeChecksEvents([fail11, pending11, pass12], T + 300);
+    marks = harbor.jettyChecksMarks(T + 300);
+    assert.equal(marks[0].pr, 12);
+    assert.equal(marks[0].outcome, 'pass');
+    assert.equal(harbor._failureBracketMarks(T + 300).some(mark => mark.key === 'checks-jetty:/w/multi'), false);
+    harbor.dispose();
+});
+
+test('3.3 fix: a push-failure bracket and a checks-failure bracket never stack on one jetty slip', () => {
+    const harbor = new HarborTraffic({});
+    const T = SIM_T0;
+    harbor.state.pushEvents.set('slip-push', { id: 'slip-push', project: '/w/slip', status: 'failed', batchId: null, eventTime: T - 1000 });
+    harbor.observeChecksEvents([{ type: 'checks', id: 'slip-checks', project: '/w/slip', pr: 4, outcome: 'fail', completedAt: T, source: 'pr' }], T);
+    const marks = harbor._failureBracketMarks(T).filter(mark => !mark.onShip);
+    assert.equal(marks.length, 1, marks.map(mark => mark.key).join(', '));
+    const tiles = new Set(marks.map(mark => `${mark.tile.tileX},${mark.tile.tileY}`));
+    assert.equal(tiles.size, marks.length, 'one bracket per slip');
+    // The push failure resolved: the checks bracket takes the slip.
+    harbor.state.pushEvents.delete('slip-push');
+    assert.ok(harbor._failureBracketMarks(T).some(mark => mark.key === 'checks-jetty:/w/slip'));
+    harbor.dispose();
+});
+
+test('3.1 fix: a departing hull frozen at stack10 keeps the stack10 strip with a 1-commit badge', () => {
+    const ship = { id: 'lead', project: '/w/tier', branch: 'main', status: 'departing', departTierKey: 'stack10', departCargoCount: 1, visualPackSize: 12 };
+    const shipClass = harborShipClass(ship);
+    assert.equal(shipClass.key, 'stack10', 'the dock tier\'s hull art');
+    assert.equal(shipClass.spriteId, 'prop.harborShip.stack10');
+    assert.equal(shipClass.badge, '1x', 'the badge carries the departing count');
+    assert.equal(shipClass.packSize, 1);
+    // Without a frozen key a 1-hull pack keeps the count-derived stack.
+    assert.equal(harborShipClass({ ...ship, status: 'docked', departTierKey: null, visualPackSize: 7 }).key, 'stack5');
+});
+
+test('3.1 fix: a return reads the reducer-bound origin, home and corridor (boomerangFromTile / HomeTile / ExitId)', () => {
+    const sprites = hullSprites();
+    const harbor = new HarborTraffic({ sprites });
+    const T = SIM_T0;
+    const agent = agentAt('/w/bound', [{ ...commitEvent('bound-c1'), project: '/w/bound', timestamp: T, completedAt: T }]);
+    harbor.reconcile([agent], T);
+    agent.gitEvents = [...agent.gitEvents, { ...pushEvent('bound-p1', 'rejected'), project: '/w/bound', timestamp: T + 2000, completedAt: T + 2000 }];
+    harbor.reconcile([agent], T + 2000);
+    const ship = [...harbor.state.ships.values()].find(item => item.status === 'rejecting');
+    assert.ok(ship);
+    const field = harborWaterField();
+    const slip = harbor._shipStartTile(ship);
+    const from = field.nearestClear({ tileX: slip.tileX + 1.5, tileY: slip.tileY - 1 }, harborHullClearance(ship));
+    const home = field.nearestClear({ tileX: slip.tileX - 0.8, tileY: slip.tileY + 0.6 }, harborHullClearance(ship));
+    const exitId = Object.keys(HARBOR_OPEN_SEA_CORRIDORS).find(id => id === 'open-sea.ne') || Object.keys(HARBOR_OPEN_SEA_CORRIDORS)[0];
+    const bound = { ...ship, boomerangFromTile: from, boomerangHomeTile: home, boomerangExitId: exitId };
+    const reducerShip = { ...bound, departExitId: exitId };
+    const startedAt = Number(ship.boomerangStartedAt);
+    for (const dt of [4000, 15999, 20000, 26000]) {
+        const drawn = harbor._shipDrawable({ ...bound }, startedAt + dt).payload;
+        const sampled = returnVoyageTile(reducerShip, startedAt + dt, { startTile: from, homeTile: home });
+        const tile = toTile(drawn.x, drawn.y);
+        assert.ok(Math.hypot(tile.tileX - sampled.tileX, tile.tileY - sampled.tileY) < 0.05, `t+${dt}: drawn (${tile.tileX.toFixed(2)}, ${tile.tileY.toFixed(2)}) = reducer (${sampled.tileX.toFixed(2)}, ${sampled.tileY.toFixed(2)})`);
+    }
+    harbor.dispose();
+});
+
+test('3.2 fix: echelon + sway are validated together; the weave scales down even where the echelon stepped to 0', () => {
+    const pos = toWorld(30, 10);
+    const tail = toWorld(29, 11);
+    const hullClearance = 0.45;
+    // Steep shores: no echelon fits, and the full 3 px weave would beach the hull.
+    const steep = { clearance: (x, y) => 1 - 5 * Math.hypot(x - 30, y - 10) };
+    assert.equal(convoyEchelonOffset(pos, tail, 1, { field: steep, hullClearance }), null, 'the echelon steps down to 0');
+    for (const side of [0, 1, -1]) {
+        const lateral = convoyLateralOffset(pos, tail, { sway: 3, side, field: steep, hullClearance });
+        assert.equal(lateral.echelon, null);
+        assert.ok(lateral.swayScale < 1, `side ${side}: the weave scales down`);
+        const at = toTile(pos.x + lateral.dx, pos.y + lateral.dy);
+        assert.ok(steep.clearance(at.tileX, at.tileY) >= hullClearance, `side ${side}: drawn clearance >= hull clearance`);
+    }
+    // Open water keeps the whole weave and the echelon.
+    const open = convoyLateralOffset(pos, tail, { sway: 3, side: 1, field: openField, hullClearance });
+    assert.equal(open.swayScale, 1);
+    assert.ok(open.echelon);
+});
+
+test('3.2 fix: on the real water field the drawn convoy position (echelon + weave) keeps the hull clearance', () => {
+    const field = harborWaterField();
+    const hullClearance = 0.45;
+    let checked = 0;
+    for (let tx = 20; tx <= 60; tx += 0.75) {
+        for (let ty = -10; ty <= 30; ty += 0.75) {
+            if (field.clearance(tx, ty) < hullClearance) continue;
+            const pos = toWorld(tx, ty);
+            const tail = toWorld(tx - 0.7, ty + 0.3);
+            for (const side of [0, 1, -1]) {
+                for (const sway of [3, -3]) {
+                    const lateral = convoyLateralOffset(pos, tail, { sway, side, field, hullClearance });
+                    const at = toTile(pos.x + lateral.dx, pos.y + lateral.dy);
+                    assert.ok(field.clearance(at.tileX, at.tileY) >= hullClearance, `(${tx}, ${ty}) side ${side} sway ${sway}`);
+                    checked++;
+                }
+            }
+        }
+    }
+    assert.ok(checked > 100, `sampled ${checked}`);
+});
+
+test('3.4 fix: convoy plate claims clear every frame, stay above the chevrons and claim the measured width', () => {
+    const { harbor, leader } = convoyHarbor();
+    harbor._convoyPlates.set('stale-convoy', { label: 'x', width: 48, place: { lift: 0, dx: 0 } });
+    harbor.beginPlateFrame(1);
+    assert.equal(harbor._convoyPlates.has('stale-convoy'), false, 'last frame\'s claims are gone');
+    assert.equal(harbor._convoyPlates.size, 1);
+    harbor._convoyGroups.clear();
+    harbor.beginPlateFrame(1);
+    assert.equal(harbor._convoyPlates.size, 0, 'nothing accumulates');
+    // Every slot taken: the forced plate still never drops under its chevrons.
+    harbor._convoyGroups.set('c', [{ payload: leader }, { payload: { ...leader, id: 'cvy-2', convoyLeader: false } }, { payload: { ...leader, id: 'cvy-3', convoyLeader: false } }]);
+    const claims = [];
+    const claim = harbor._claimPlate.bind(harbor);
+    harbor._claimPlate = (...args) => { claims.push(args); return claim(...args); };
+    harbor._plateMeasure = { get font() { return 'test-wide-font'; }, set font(_) {}, measureText: text => ({ width: String(text).length * 9 }) };
+    harbor._plateBoxes.push({ x0: -1e6, x1: 1e6, y0: -1e6, y1: 1e6 });
+    const reserved = harbor._reserveConvoyPlate(leader, 1);
+    assert.equal(claims.at(-1)[6].above, true);
+    assert.ok(reserved.place.lift >= 0, `lift ${reserved.place.lift} stays above`);
+    const label = 'convoy → origin/main · 3';
+    assert.equal(reserved.width, label.length * 9 + 12, 'the measured width, not a 6 px/char estimate');
+    assert.equal(claims.at(-1)[3], reserved.width, 'the claimed box is that width');
+    harbor.dispose();
+});
+
+test('3.3 fix: a hull behind a building whose mask has not loaded never takes the click', () => {
+    const sprites = {
+        hitTest: () => false,
+        assets: { getMask: () => null, getAnchor: () => [0, 0], get: () => null },
+    };
+    const building = { entry: { id: 'building.lighthouse' }, wx: 0, wy: 0 };
+    const behind = hitHarbor({ sprites, item: { behindBuilding: true, behindBuildingDrawable: building } });
+    assert.equal(behind.harbor._buildingMaskTest(building), true, 'no mask yet: covers all');
+    assert.equal(behind.harbor.hitTestShip(206, 295), null);
+    behind.harbor.dispose();
+});
+
+test('3.3 fix: hover agrees with click — a ship in front of a building takes the hover', () => {
+    let shipHit = { id: 'front', project: '/w/h', branch: 'main' };
+    const hovered = [];
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        canvas: { parentElement: {} },
+        camera: { zoom: 2, worldToScreen: (x, y) => ({ x, y }), stopFollow() {} },
+        agentSprites: new Map(),
+        buildingRenderer: { hitTest: () => ({ type: 'harbor' }), setHovered: b => hovered.push(b), worldBounds: () => null },
+        harborTraffic: {
+            hitTestShip: () => shipHit,
+            setHoveredShip() {},
+            shipTooltip: ship => `ship ${ship.id}`,
+            shipWorldBounds: () => ({ left: 0, top: 0, right: 10, bottom: 10 }),
+        },
+        isleLandmarks: { hitTestQuotaPillar: () => null },
+        _buildingVisitorTooltip: () => 'the harbor',
+        _invalidateIdleFrame() {},
+    });
+    assert.equal(renderer._worldHoverInfo(5, 5).key, 'ship:front', 'the ship wins over the building behind it');
+    assert.equal(hovered.at(-1), null, 'the building is not hovered');
+    shipHit = null;
+    assert.equal(renderer._worldHoverInfo(5, 5).key, 'building:harbor', 'a miss falls through to the building');
 });
