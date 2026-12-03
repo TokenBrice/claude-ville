@@ -1,9 +1,10 @@
 // Phase 1 (1.3, 1.5) — the departing hull's 3-step V-wake taper and the
 // push cue expectation.
 //
-// The wake: `wakeV`'s `taperStep` (3 → 2 → 1 → 0) shortens a wake to 0.65×
-// and 0.35× of its length and shrinks its fresh crest faster still, so a
-// leaving hull's wake softens as well as shortens. Only stepped length, hold
+// The wake: `wakeV`'s `taperStep` (3 → 2 → 1 → 0) shortens the open-water
+// tail astern of the hull span to 0.65× and a brief 0.35× trailing foam, its
+// fresh crest squaring down and step 1 foam only, so a leaving hull's wake
+// softens as well as shortens on every hull class. Only stepped length, hold
 // and courses change: every painted texel is the foam or crest tone at an
 // ALPHA_QUANTA alpha, and a full wake (taper omitted or 3) is byte-identical.
 //
@@ -77,21 +78,28 @@ function drawWake(options = {}, dir = { x: 1, y: 0.5 }) {
     return { ...rec, reach, crest, painted: rec.texels.size, alphaAfter: rec.ctx.globalAlpha };
 }
 
-test('wakeTaperParams: full is untouched, 2 and 1 shorten by 0.65 and 0.35, 0 draws nothing', () => {
+test('wakeTaperParams: full is untouched; 2 and 1 shorten the open-water tail astern of the hull; 0 draws nothing', () => {
     assert.deepEqual([...WAKE_TAPER], [0, 0.35, 0.65, 1]);
     assert.equal(WAKE_TAPER_FULL, 3);
-    assert.deepEqual(wakeTaperParams(131, 78), { length: 131, hold: 78, step: 3 });
-    assert.deepEqual(wakeTaperParams(131, 78, 3), { length: 131, hold: 78, step: 3 });
-    assert.deepEqual(wakeTaperParams(131, 78, 2), { length: 85, hold: 33, step: 2 });
-    assert.deepEqual(wakeTaperParams(131, 78, 1), { length: 46, hold: 10, step: 1 });
+    assert.deepEqual(wakeTaperParams(131, 78), { length: 131, hold: 78, step: 3, foam: false });
+    assert.deepEqual(wakeTaperParams(131, 78, 3), { length: 131, hold: 78, step: 3, foam: false });
+    // The hull span (78) stays; the 53 px tail astern goes 0.65× and 0.35×;
+    // the crest hold squares down at step 2 and step 1 is foam only.
+    assert.deepEqual(wakeTaperParams(131, 78, 2), { length: 112, hold: 33, step: 2, foam: false });
+    assert.deepEqual(wakeTaperParams(131, 78, 1), { length: 97, hold: 78, step: 1, foam: true });
     assert.equal(wakeTaperParams(131, 78, 0), null);
+    // The stack50 wake (hold 158, tail 58) keeps a visible tail at every step.
+    assert.deepEqual(wakeTaperParams(216, 158, 2), { length: 196, hold: 67, step: 2, foam: false });
+    assert.deepEqual(wakeTaperParams(216, 158, 1), { length: 178, hold: 158, step: 1, foam: true });
     // Clamped and rounded: out-of-range steps never invent a fourth size.
-    assert.deepEqual(wakeTaperParams(131, 78, 9), { length: 131, hold: 78, step: 3 });
+    assert.deepEqual(wakeTaperParams(131, 78, 9), { length: 131, hold: 78, step: 3, foam: false });
     assert.equal(wakeTaperParams(131, 78, -2), null);
     assert.deepEqual(wakeTaperParams(131, 78, 1.6), wakeTaperParams(131, 78, 2));
-    assert.deepEqual(wakeTaperParams(131, 78, 'nope'), { length: 131, hold: 78, step: 3 });
-    // A tiny wake keeps wakeV's 4-texel floor.
+    assert.deepEqual(wakeTaperParams(131, 78, 'nope'), { length: 131, hold: 78, step: 3, foam: false });
+    // A tiny wake keeps wakeV's 4-texel floor; a hold past the length is
+    // all hull span.
     assert.equal(wakeTaperParams(6, 2, 1).length, 4);
+    assert.equal(wakeTaperParams(40, 90, 2).length, 40);
 });
 
 test('a full wake is byte-identical with the taper omitted or at step 3', () => {
@@ -103,24 +111,55 @@ test('a full wake is byte-identical with the taper omitted or at step 3', () => 
     }
 });
 
-test('the flagship wake tapers in three steps: shorter, fewer crest texels, never a brighter share', () => {
-    const steps = [3, 2, 1].map(taperStep => ({ taperStep, ...drawWake({ ...FLAGSHIP, taperStep }) }));
-    for (let i = 1; i < steps.length; i++) {
-        const prev = steps[i - 1];
-        const cur = steps[i];
-        assert.ok(cur.reach < prev.reach, `step ${cur.taperStep} reaches less far (${cur.reach} < ${prev.reach})`);
-        assert.ok(cur.painted < prev.painted, `step ${cur.taperStep} paints fewer texels`);
-        assert.ok(cur.crest < prev.crest, `step ${cur.taperStep} paints fewer crest texels (${cur.crest} < ${prev.crest})`);
-        assert.ok(cur.crest / cur.painted < prev.crest / prev.painted,
-            `step ${cur.taperStep} has a lower crest share (${(cur.crest / cur.painted).toFixed(3)})`);
+// The stack50 wake (HarborTraffic._wakeHeading: hold 0.8 × its 197 px
+// frame, plus 24 + wakeScale 2.80 × 12 of open water).
+const STACK50 = { length: 216, hold: 158 };
+
+// The wake's open-water tail: how far its texels reach astern of the hull
+// span (`hold`), and the crest texels out there.
+function astern(wake, hold) {
+    let crest = 0;
+    let painted = 0;
+    for (const [key, texel] of wake.texels) {
+        const [x, y] = key.split(',').map(Number);
+        if (Math.hypot(x, y * 2) <= hold + 1) continue;
+        painted++;
+        if (texel.fill === CREST) crest++;
     }
-    // The reach follows the stepped lengths (± the 2-row course and snapping).
-    const full = steps[0].reach;
-    assert.ok(Math.abs(steps[1].reach / full - 0.65) < 0.05, `0.65× reach, got ${(steps[1].reach / full).toFixed(3)}`);
-    assert.ok(Math.abs(steps[2].reach / full - 0.35) < 0.05, `0.35× reach, got ${(steps[2].reach / full).toFixed(3)}`);
-    // Every step still draws the foam's aged courses past its crest.
-    for (const step of steps) assert.ok(step.painted > step.crest);
-});
+    return { tail: Math.max(0, wake.reach - hold), crest, painted };
+}
+
+for (const [name, wake] of [['flagship', FLAGSHIP], ['stack50', STACK50]]) {
+    test(`the ${name} wake tapers in three visible steps: a shorter tail astern, a falling crest share`, () => {
+        const steps = [3, 2, 1].map(taperStep => {
+            const drawn = drawWake({ ...wake, taperStep });
+            return { taperStep, ...drawn, astern: astern(drawn, wake.hold) };
+        });
+        for (const step of steps) {
+            assert.ok(step.astern.painted > 0 && step.astern.tail >= 8,
+                `step ${step.taperStep} still shows open water astern of the hull (${step.astern.tail.toFixed(1)} px)`);
+        }
+        for (let i = 1; i < steps.length; i++) {
+            const prev = steps[i - 1];
+            const cur = steps[i];
+            assert.ok(cur.reach < prev.reach, `step ${cur.taperStep} reaches less far (${cur.reach} < ${prev.reach})`);
+            assert.ok(cur.astern.tail < prev.astern.tail,
+                `step ${cur.taperStep} has a shorter tail astern (${cur.astern.tail.toFixed(1)} < ${prev.astern.tail.toFixed(1)})`);
+            assert.ok(cur.crest < prev.crest, `step ${cur.taperStep} paints fewer crest texels (${cur.crest} < ${prev.crest})`);
+            assert.ok(cur.crest / cur.painted < prev.crest / prev.painted,
+                `step ${cur.taperStep} has a lower crest share (${(cur.crest / cur.painted).toFixed(3)})`);
+            assert.ok(cur.astern.crest <= prev.astern.crest, `step ${cur.taperStep} no brighter astern`);
+        }
+        // The tail astern follows the stepped factors (± the 2-row course
+        // and snapping); step 1 is a brief trailing foam with no crest tone.
+        const full = steps[0].astern.tail;
+        assert.ok(Math.abs(steps[1].astern.tail / full - 0.65) < 0.1, `0.65× tail, got ${(steps[1].astern.tail / full).toFixed(3)}`);
+        assert.ok(Math.abs(steps[2].astern.tail / full - 0.35) < 0.1, `0.35× tail, got ${(steps[2].astern.tail / full).toFixed(3)}`);
+        assert.equal(steps[2].crest, 0, 'step 1 is foam only');
+        // Every step still draws the foam's aged courses past its crest.
+        for (const step of steps) assert.ok(step.painted > step.crest);
+    });
+}
 
 test('a naive length-only shrink would brighten the wake; the taper does not', () => {
     // The regression the taper exists for: 0.35× length at the full hold is

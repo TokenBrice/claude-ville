@@ -124,6 +124,10 @@ import {
     reduceHarborTrafficState,
     sampleDepartureFraction,
 } from './HarborState.js';
+// The reducer's shared helpers this renderer adopts when present (P1-Fix:
+// `buildProjectedDockTargets`), read off the namespace so a build without
+// one still loads (the renderer keeps its own fallback).
+import * as HarborStateHelpers from './HarborState.js';
 import { postcardFrame } from './Postcard.js';
 
 export { normalizeGitEvent } from '../shared/GitEventIdentity.js';
@@ -207,6 +211,10 @@ const CAST_OFF_HOIST_DROP = Object.freeze([12, 8, 4, 0]);
 // The flown cast-off pennant's pole foot above the masthead (world texels):
 // it flies over the repo flag, as the force pennants do.
 const CAST_OFF_PENNANT_LIFT = 13;
+// On a force push the cast-off pennant flies one pennant height higher, so
+// it never covers the storm / warning pennant through its hoist, peak,
+// follow or cue hold.
+const CAST_OFF_FORCE_LIFT = 16;
 // The cream peak frame's diamond at the masthead: [dx, dy, width] rows.
 const CAST_OFF_PEAK_ROWS = Object.freeze([[0, -4, 1], [-1, -3, 3], [-2, -2, 5], [-1, -1, 3], [0, 0, 1]].map(row => Object.freeze(row)));
 // Follow-through ring radii (world texels) on its three steps.
@@ -235,8 +243,11 @@ const DISSOLVE_PREBUILD_TILES = 8;
 // visibility test of hasFastVisibleHull.
 const FAST_HULL_MARGIN_PX = 8;
 // FP-1b — the statuses whose hulls sail a route (a release sloop is flagged
-// on its own).
-const FAST_HULL_STATUSES = new Set(['departing', 'arriving', 'exiting']);
+// on its own): a rejected or cancelled push's return sails one too.
+const FAST_HULL_STATUSES = new Set(['departing', 'arriving', 'exiting', 'rejecting', 'cancelling']);
+// FP-1b — one 60 Hz frame (ms): a release sloop's screen speed is the
+// projected distance between route samples this far apart.
+const FAST_HULL_FRAME_MS = 1000 / 60;
 // Phase 1.4 — the storm / warning pennant family a force push flies on every
 // hull class: `--force` a storm pennant, `--force-with-lease` and
 // `--force-if-includes` the warning yellow (`includes` adds its underline).
@@ -245,6 +256,18 @@ const FORCE_PENNANT_STYLE = Object.freeze({
     lease: Object.freeze({ accent: '#ffd34a', rim: '#281c08' }),
     includes: Object.freeze({ accent: '#ffd34a', rim: '#281c08' }),
 });
+// Phase 1.4 (P1-Fix-B) — the storm / warning pennant flies only on a landed
+// force push's departing hull: never on a docked hull back from a failed,
+// rejected or cancelled force push (its caution flag owns that masthead),
+// nor on any hull whose push carries a status other than `success` (a
+// departing payload with no recorded status, as the reducer never leaves
+// one, reads as landed).
+export function forcePennantFlies(ship = {}, flagged = true) {
+    return Boolean(flagged)
+        && ship.status === 'departing'
+        && (ship.pushStatus == null || ship.pushStatus === 'success')
+        && isForcePush(ship.pushForce);
+}
 const INBOUND_SHIP_CLASS_KEY = 'cutter';
 const PR_PENNANT_CLOTH = '#e8dcb8';
 const PR_PENNANT_RIM = '#3a2c1a';
@@ -735,6 +758,14 @@ const LAGOON_EAST_TILE_X = 23;
 const SWING_X_PX = 2;
 const SWING_Y_PX = 1;
 
+// Lexicographic order of two equal-length numeric ranks (Infinity last).
+function compareRanks(a, b) {
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
 function tileDistance(a, b) {
     return Math.hypot(a.tileX - b.tileX, a.tileY - b.tileY);
 }
@@ -1041,10 +1072,15 @@ function normalizeHarborPullRequestEvent(event, agent = {}, index = 0) {
         event.timestamp || event.time || event.ts || event.completedAt,
         parseEventTime(agent.lastSessionActivity, 0),
     );
+    // Astra 7 — the PR's number survives normalization, so a numeric merge
+    // (`{ type: 'pr', action: 'merge', number: 7 }`) matches its cutter.
+    const rawNumber = event.number ?? event.prNumber ?? event.pr;
+    const number = rawNumber != null && rawNumber !== '' && Number.isFinite(Number(rawNumber)) ? Number(rawNumber) : null;
     return {
         id: String(event.id || `pr:${project}:${action}:${timestamp}:${index}`),
         type: 'pr',
         action,
+        number,
         project,
         timestamp,
         ts: timestamp,
@@ -2019,6 +2055,45 @@ export class HarborTraffic {
     // state; empty when nothing is out.
     _observeDockTargets(now = Date.now()) {
         this._dockTargets.clear();
+        // Astra 4 — the reducer's projected dock targets when it shares
+        // them (one helper for both sides), else this renderer's own.
+        if (!this._observeSharedDockTargets(now)) this._observeLocalDockTargets(now);
+        // An arrival whose mooring the reducer already resolved sails to
+        // exactly that tile (its duration was planned on that route).
+        for (const [id, ship] of this.state.ships) {
+            if (ship.status !== 'arriving') continue;
+            const tileX = Number(ship.arrivingToTile?.tileX);
+            const tileY = Number(ship.arrivingToTile?.tileY);
+            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
+            const world = toWorld(tileX, tileY);
+            this._dockTargets.set(id, { tileX, tileY, x: world.x, y: world.y });
+        }
+    }
+
+    _observeSharedDockTargets(now) {
+        const shared = HarborStateHelpers.buildProjectedDockTargets;
+        if (typeof shared !== 'function') return false;
+        let targets = null;
+        try {
+            targets = shared(this.state, now);
+        } catch {
+            return false;
+        }
+        if (!targets) return false;
+        const entries = targets instanceof Map
+            ? targets
+            : targets.byShipId instanceof Map ? targets.byShipId : Object.entries(targets);
+        for (const [id, meta] of entries) {
+            const tileX = Number(meta?.tileX);
+            const tileY = Number(meta?.tileY);
+            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
+            const world = Number.isFinite(meta.x) && Number.isFinite(meta.y) ? meta : toWorld(tileX, tileY);
+            this._dockTargets.set(id, { tileX, tileY, x: world.x, y: world.y });
+        }
+        return true;
+    }
+
+    _observeLocalDockTargets(now) {
         let ships = null;
         for (const [id, ship] of this.state.ships) {
             const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
@@ -3090,6 +3165,10 @@ export class HarborTraffic {
             const age = now - (Number(batch.startedAt) || now);
             mark = {
                 slip: this._batchSlipOrigin(batch),
+                // The card's original cargo, frozen on first sight: a late
+                // report never recounts a card already shown (the reducer's
+                // `cargoCount` itself stays live).
+                cardCargoCount: Number(batch.cargoCount ?? batch.shipCount ?? 0) || 0,
                 firstSeen: now,
                 fresh: age < CAST_OFF_FRESH_MS,
                 cue: createCueGate('push', null),
@@ -3105,24 +3184,43 @@ export class HarborTraffic {
         }
     }
 
-    // A batch's slip: the mean start tile of its hulls (where each cast off
-    // from, a live turn's bound start included; a rejected or cancelled hull
-    // its start, never its apex), else the points the reducer sealed (a
+    // A batch's slip: the start tile of its first casting-off lead hull
+    // (where it cast off from, a live turn's bound start included; a
+    // rejected or cancelled hull its start, never its apex), never the mean
+    // of every member's slip; else the first point the reducer sealed (a
     // fleet settled at once seals its slips), else the Harbor slipway.
     _batchSlipOrigin(batch) {
-        const points = [];
-        for (const shipId of batch.shipIds || []) {
+        const lead = this._batchLeadShip(batch);
+        if (lead) {
+            const tile = this._shipStartTile(lead);
+            return toWorld(tile.tileX, tile.tileY);
+        }
+        const sealed = (batch.sealedOriginPoints || []).find(point => Number.isFinite(point?.x) && Number.isFinite(point?.y));
+        if (sealed) return { x: sealed.x, y: sealed.y };
+        return toWorld(HARBOR_SLIPWAY.tileX, HARBOR_SLIPWAY.tileY);
+    }
+
+    // The batch's first casting-off lead: the hull that got under way first
+    // (its cast-off, boomerang or cancel start), a pack lead before its
+    // ghosts, then the lowest convoy slot, then the batch order.
+    _batchLeadShip(batch) {
+        let best = null;
+        let order = 0;
+        for (const shipId of batch?.shipIds || []) {
             const ship = this.state.ships.get(shipId);
+            order++;
             if (!ship) continue;
-            const tile = this._shipStartTile(ship);
-            points.push(toWorld(tile.tileX, tile.tileY));
+            const started = [ship.departStartedAt, ship.boomerangStartedAt, ship.cancelReturnStartedAt]
+                .map(Number).find(value => Number.isFinite(value) && value > 0);
+            const rank = [
+                Number.isFinite(started) ? started : Infinity,
+                ship.visualPackLeadId && ship.visualPackLeadId !== ship.id ? 1 : 0,
+                Number(ship.departSquadIndex) || 0,
+                order,
+            ];
+            if (!best || compareRanks(rank, best.rank) < 0) best = { ship, rank };
         }
-        if (!points.length) {
-            for (const sealed of batch.sealedOriginPoints || []) points.push({ x: sealed.x, y: sealed.y });
-        }
-        if (!points.length) return toWorld(HARBOR_SLIPWAY.tileX, HARBOR_SLIPWAY.tileY);
-        const sum = points.reduce((acc, point) => ({ x: acc.x + point.x, y: acc.y + point.y }), { x: 0, y: 0 });
-        return { x: sum.x / points.length, y: sum.y / points.length };
+        return best?.ship || null;
     }
 
     // Where a batch's beat and card stand: its frozen slip (Phase 1.5; a
@@ -3204,14 +3302,18 @@ export class HarborTraffic {
             hy = 0;
         }
         const step = Math.max(0, Math.min(2, effect.step | 0));
-        // The pair drifts a texel astern per step and thins: two chevrons,
-        // then two at the second quantum, then the rear one alone.
+        // The pair drifts a texel astern per step and thins in stepped tone,
+        // length and count, never a stacked alpha: two crested chevrons, then
+        // two shorter foam ones, then the rear one alone. Drawn at
+        // globalAlpha 1, so every texel is one of wakeV's own ALPHA_QUANTA
+        // courses (never 0.66 × 0.66).
         const count = step < 2 ? 2 : 1;
-        ctx.globalAlpha = ALPHA_QUANTA[step === 0 ? 0 : 1];
+        const length = step === 0 ? FAREWELL_CHEVRON_LENGTH : FAREWELL_CHEVRON_LENGTH - 1;
+        ctx.globalAlpha = 1;
         for (let i = 0; i < count; i++) {
             const back = 2 + step + (i + (step < 2 ? 0 : 1)) * FAREWELL_CHEVRON_GAP;
             wakeV(ctx, Math.round(effect.x - hx * back), Math.round(effect.y - hy * back), hx, hy, {
-                length: FAREWELL_CHEVRON_LENGTH,
+                length,
                 halfAngle: 0.7,
                 thick: 1,
                 color: RELEASE_SAIL_FOAM,
@@ -3256,14 +3358,25 @@ export class HarborTraffic {
         this._drawCastOffs(ctx, zoom, now);
     }
 
-    // Phase 1.5 — the push beats to draw now, newest first: one per landed
-    // push batch (not a historical replay, not a release push), each with
-    // its moment age on the cue-gated clock and its phase. Under a live
-    // Major moment none plays (the crown owns the stage; the card stays).
+    // Phase 1.5 — the push beats live now, newest first, at most
+    // CAST_OFF_MOMENT_MAX (the drawn pass caps only its on-screen beats:
+    // _castOffMomentsAll).
     castOffMoments(now = Date.now()) {
+        const list = this._castOffMomentsAll(now);
+        if (list.length > CAST_OFF_MOMENT_MAX) list.length = CAST_OFF_MOMENT_MAX;
+        return list;
+    }
+
+    // Every live push beat, newest first: one per landed push batch (not a
+    // historical replay, not a release push), each with its moment age on
+    // the cue-gated clock and its phase. A live Major moment owns the stage:
+    // a beat that had not begun is dropped for good (its card stays), one
+    // still before its peak goes straight to its quiet residue, and one
+    // already past its peak plays on undisturbed.
+    _castOffMomentsAll(now = Date.now()) {
         const list = [];
         this._pruneBatchMarks();
-        if (majorMomentActive()) return list;
+        const major = majorMomentActive();
         const reduced = !(this.motionScale > 0);
         const deferred = successGrammarDeferred();
         for (const batch of this.state.batches.values()) {
@@ -3272,6 +3385,14 @@ export class HarborTraffic {
             const startedAt = Number(batch.startedAt);
             if (!Number.isFinite(startedAt) || now < startedAt) continue;
             const mark = this._batchMark(batch, now);
+            if (mark.majorDropped) continue;
+            if (major) {
+                if (!mark.lastPhase) {
+                    mark.majorDropped = true;
+                    continue;
+                }
+                if (mark.lastPhase === 'anticipation' || mark.lastPhase === 'peak') mark.deferred = true;
+            }
             const raw = now - startedAt;
             // A standing failure (or a batch first seen long after it cast
             // off, or reduced motion) skips the anticipation and the peak:
@@ -3288,11 +3409,11 @@ export class HarborTraffic {
                 const age = cueGatedAge(mark.cue, raw, CAST_OFF_MOMENT.anticipation, CAST_OFF_MOMENT.active);
                 phase = momentPhase(age, CAST_OFF_MOMENT);
             }
+            mark.lastPhase = phase.phase;
             if (phase.phase === 'done') continue;
             list.push({ batch, mark, phase, still });
         }
         list.sort((a, b) => ((b.batch.startedAt || 0) - (a.batch.startedAt || 0)) || String(a.batch.id).localeCompare(String(b.batch.id)));
-        if (list.length > CAST_OFF_MOMENT_MAX) list.length = CAST_OFF_MOMENT_MAX;
         return list;
     }
 
@@ -3323,30 +3444,65 @@ export class HarborTraffic {
         return best;
     }
 
+    // The beats are placed first, then split: every off-screen beat (a live
+    // one; a residue whose fleet is long gone does not) counts in the one
+    // `N PUSHES` edge plate, and only the on-screen beats are capped at
+    // CAST_OFF_MOMENT_MAX, newest first, so an off-screen crowd never
+    // starves the beats in view. Returns what it drew (tests).
     _drawCastOffs(ctx, zoom, now) {
-        const moments = this.castOffMoments(now);
-        if (!moments.length) return;
+        const moments = this._castOffMomentsAll(now);
+        const drawn = [];
         const edges = [];
+        if (!moments.length) return { drawn, edges: 0, word: null };
+        const onScreen = [];
+        for (const moment of moments) {
+            const placement = this._castOffPlacement(moment, zoom);
+            if (placement.anchor.mode === 'edge') {
+                if (moment.phase.phase !== 'residue') edges.push({ anchor: placement.anchor, peak: moment.phase.phase === 'peak' });
+                continue;
+            }
+            if (onScreen.length < CAST_OFF_MOMENT_MAX) onScreen.push({ moment, placement });
+        }
         ctx.save();
         ctx.globalCompositeOperation = 'source-over';
-        for (const moment of moments) {
-            const edge = this._drawCastOff(ctx, moment, zoom);
-            if (edge) edges.push(edge);
+        for (const { moment, placement } of onScreen) {
+            this._paintCastOff(ctx, moment, placement);
+            drawn.push(moment.batch.id);
         }
         ctx.restore();
         // Off-screen beats fold into one plate, its word the count; a
         // postcard or a Pure Stage carries no word.
+        let word = null;
         if (edges.length && !postcardFrame() && !this._theatreMode) {
-            const word = edges.length > 1 ? `${edges.length} PUSHES` : 'PUSHED';
+            word = edges.length > 1 ? `${edges.length} PUSHES` : 'PUSHED';
             queueMomentEdgePlate(edges[0].anchor, { word, color: GOLD, peak: edges.some(edge => edge.peak), ctx });
         }
+        return { drawn, edges: edges.length, word };
     }
 
-    // One cast-off beat. Anchored on the lead's live masthead while it is
-    // drawn (it holds at its mooring through the beat), else at the batch's
-    // frozen slip. Returns `{ anchor, peak }` when it must dock as an edge
-    // plate.
-    _drawCastOff(ctx, { batch, mark, phase, still }, zoom = 1) {
+    // One cast-off beat, placed and painted (tests and callers that draw a
+    // single beat). Returns `{ anchor, peak }` when it must dock as an edge
+    // plate, else null.
+    _drawCastOff(ctx, moment, zoom = 1) {
+        const placement = this._castOffPlacement(moment, zoom);
+        if (placement.anchor.mode === 'edge') {
+            return moment.phase.phase === 'residue' ? null : { anchor: placement.anchor, peak: moment.phase.phase === 'peak' };
+        }
+        this._paintCastOff(ctx, moment, placement);
+        return null;
+    }
+
+    // Whether a batch flies a force pennant at cast-off: a force push, or
+    // its lead hull flying the storm / warning cloth.
+    _castOffForced(batch, ship = null) {
+        if (isForcePush(batch?.force)) return true;
+        return Boolean(ship && forcePennantFlies(ship));
+    }
+
+    // Where one beat stands: anchored on the lead's live masthead while it
+    // is drawn (it holds at its mooring through the beat), else at the
+    // batch's frozen lead slip.
+    _castOffPlacement({ batch, mark, phase, still }, zoom = 1) {
         const lead = still ? null : this._castOffLead(batch);
         const pose = lead?.item?.pose || null;
         const mast = pose ? hullMasthead(pose) : null;
@@ -3354,19 +3510,21 @@ export class HarborTraffic {
         const point = mast ? { x: mast.x, y: mast.y } : { x: Math.round(slip.x), y: Math.round(slip.y) - 24 };
         const water = pose ? { x: Math.round(pose.x), y: Math.round(pose.y) } : { x: Math.round(slip.x), y: Math.round(slip.y) };
         const lift = water.y - point.y;
+        const pennantLift = CAST_OFF_PENNANT_LIFT + (this._castOffForced(batch, lead?.ship) ? CAST_OFF_FORCE_LIFT : 0);
         const reach = CAST_OFF_RINGS[CAST_OFF_RINGS.length - 1] + 2;
         const anchor = resolveMomentAnchor(point, {
             actorId: this._batchPush(batch)?.agentId || null,
             depthY: water.y,
-            extent: { left: -reach, top: -(CAST_OFF_PENNANT_LIFT + 18), right: reach, bottom: lift + 6 },
+            extent: { left: -reach, top: -(pennantLift + 18), right: reach, bottom: lift + 6 },
             id: `cast-off:${batch.id}`,
             kind: 'push',
             tier: 'medium',
             phase: phase.phase,
         });
-        // Off-screen, a live beat docks as an edge plate; its residue (the
-        // fleet long gone) does not.
-        if (anchor.mode === 'edge') return phase.phase === 'residue' ? null : { anchor, peak: phase.phase === 'peak' };
+        return { anchor, lift, pennantLift, slip };
+    }
+
+    _paintCastOff(ctx, { phase }, { anchor, lift, pennantLift, slip }) {
         const x = Math.round(anchor.x);
         const y = Math.round(anchor.y);
         const waterY = y + lift;
@@ -3375,7 +3533,7 @@ export class HarborTraffic {
         switch (phase.phase) {
         case 'anticipation': {
             // The cast-off pennant climbs the mast in three held steps.
-            drawPennant(ctx, x, y - CAST_OFF_PENNANT_LIFT + CAST_OFF_HOIST_DROP[Math.min(3, phase.step)], {
+            this._castOffPennant(ctx, x, y - pennantLift + CAST_OFF_HOIST_DROP[Math.min(3, phase.step)], {
                 accent: GOLD,
                 shade: GOLD_RAMP[0],
                 frame: PENNANT_REST_FRAME,
@@ -3388,7 +3546,7 @@ export class HarborTraffic {
             // One cream frame: the flown pennant and a cream diamond at the
             // masthead (a verified success: the GPU mark gain on the
             // resident path).
-            drawPennant(ctx, x, y - CAST_OFF_PENNANT_LIFT, { accent: PEAK, rim: GOLD_RAMP[0], frame: PENNANT_REST_FRAME, windX, withPole: false });
+            this._castOffPennant(ctx, x, y - pennantLift, { accent: PEAK, rim: GOLD_RAMP[0], frame: PENNANT_REST_FRAME, windX, withPole: false });
             ctx.fillStyle = PEAK;
             const sink = peakMarkSink(ctx);
             for (const [dx, dy, w] of CAST_OFF_PEAK_ROWS) {
@@ -3400,7 +3558,7 @@ export class HarborTraffic {
         case 'follow': {
             // Stepped rings open on the water round the hull: one per step,
             // on the alpha quanta, the pennant flown above them.
-            drawPennant(ctx, x, y - CAST_OFF_PENNANT_LIFT, {
+            this._castOffPennant(ctx, x, y - pennantLift, {
                 accent: GOLD,
                 shade: GOLD_RAMP[0],
                 frame: pennantFrame(currentPennantTime(), windX, { motion: this.motionScale > 0, phase: 1 }),
@@ -3425,7 +3583,12 @@ export class HarborTraffic {
             break;
         }
         }
-        return null;
+    }
+
+    // The cast-off pennant's cloth (its pole foot at x, y), one seam for
+    // the draws above.
+    _castOffPennant(ctx, x, y, options) {
+        return drawPennant(ctx, x, y, options);
     }
 
     // One mark per repo: the docked failed/rejected ship's slip when commits
@@ -3840,7 +4003,6 @@ export class HarborTraffic {
         const mobile = options.mobile ?? (typeof document !== 'undefined' && document.documentElement?.dataset?.cvProfile === 'mobile');
         const cap = mobile ? SUMMARY_CARD_MAX_MOBILE : SUMMARY_CARD_MAX;
         const shown = queue.slice(0, cap);
-        const overflow = queue.length - shown.length;
         const reserved = [...(options.reserved ?? getReservedRects() ?? [])];
         // The fleet card's bottom sheet may rise over the lower 56 % on /m/.
         if (mobile) {
@@ -3856,13 +4018,43 @@ export class HarborTraffic {
                 last = box;
             }
         }
+        // `+N more` counts every card actually left off: past the cap, and
+        // any within it that found no clear spot.
+        const overflow = queue.length - placed.length;
         if (overflow > 0 && last) this._drawSummaryOverflow(ctx, canvas, overflow, last, { reserved, placed });
+        return { placed: placed.length, overflow };
     }
 
-    // The first clear spot for a `width` × `height` box at (x, y): stepped
-    // down past each rect it meets (cards, reserved chrome), else up above
-    // them, held inside the viewport's 14 px margin. Null when none fits.
+    // The first clear spot `{ x, y }` for a `width` × `height` box at
+    // (x, y): stepped down past each rect it meets (cards, reserved chrome),
+    // else up above them, held inside the viewport's 14 px margin. When the
+    // preferred column is blocked top to bottom (a full-height side panel),
+    // the free columns beside each blocker are tried, nearest first. Null
+    // when none fits.
     _summaryCardSpot(canvas, x, y, width, height, blockers) {
+        const margin = 14;
+        const maxX = canvas.width - width - margin;
+        if (maxX < margin) return null;
+        const clampX = (value) => Math.round(Math.max(margin, Math.min(maxX, value)));
+        const preferred = clampX(x);
+        const columns = [preferred];
+        for (const rect of blockers) {
+            columns.push(clampX(rect.left - SUMMARY_CARD_GAP - width), clampX(rect.right + SUMMARY_CARD_GAP));
+        }
+        columns.push(margin, maxX);
+        const seen = new Set();
+        const ordered = columns
+            .filter((column) => (seen.has(column) ? false : (seen.add(column), true)))
+            .sort((a, b) => (Math.abs(a - preferred) - Math.abs(b - preferred)) || (a - b));
+        for (const column of ordered) {
+            const top = this._summaryCardColumnSpot(canvas, column, y, width, height, blockers);
+            if (top != null) return { x: column, y: top };
+        }
+        return null;
+    }
+
+    // The first clear top for the box in column `x` (see _summaryCardSpot).
+    _summaryCardColumnSpot(canvas, x, y, width, height, blockers) {
         const minY = 14;
         const maxY = canvas.height - height - 14;
         if (maxY < minY) return null;
@@ -3897,9 +4089,10 @@ export class HarborTraffic {
 
         const branch = normalizeRepoBranch(summary.branch);
         const project = `${middleTruncate(repoDisplayName(summary.project), 22)}${branch ? ` · ${middleTruncate(branch, 24)}` : ''}`;
-        // The cargo the push carried, frozen by the reducer before any hull
-        // retired (a late report never recounts it).
-        const count = Number(summary.cargoCount ?? summary.shipCount ?? 0);
+        // The cargo the push carried, frozen on the card's first sight (a
+        // late report never recounts a card already shown).
+        const mark = this._batchMark(summary, now);
+        const count = Number(mark?.cardCargoCount ?? summary.cargoCount ?? summary.shipCount ?? 0);
         const commitLabel = count === 1 ? '1 commit' : `${count} commits`;
         const push = this._batchPush(summary);
         const title = this._screenSummaryTitle(summary.status, commitLabel);
@@ -3929,10 +4122,11 @@ export class HarborTraffic {
             ? camera.worldToScreen(origin.x, origin.y)
             : { x: canvas.width - width / 2 - 18, y: 72 + height + 26 };
         const maxX = canvas.width - width - 14;
-        const x = Math.round(Math.max(14, Math.min(maxX, screen.x - width / 2)));
-        const spot = this._summaryCardSpot(canvas, x, Math.round(screen.y - height - 26), width, height, [...placed, ...reserved]);
+        const preferredX = Math.round(Math.max(14, Math.min(maxX, screen.x - width / 2)));
+        const spot = this._summaryCardSpot(canvas, preferredX, Math.round(screen.y - height - 26), width, height, [...placed, ...reserved]);
         if (spot == null) return null;
-        const y = Math.round(spot);
+        const x = spot.x;
+        const y = Math.round(spot.y);
 
         ctx.save();
         ctx.globalAlpha = fade;
@@ -3984,10 +4178,11 @@ export class HarborTraffic {
         ctx.font = WORLD_BODY_FONT_11;
         const width = Math.ceil(measureLabelText(ctx, text)) + 16;
         ctx.restore();
-        const x = Math.round(Math.max(14, Math.min(canvas.width - width - 14, last.left + 1)));
-        const spot = this._summaryCardSpot(canvas, x, last.bottom + 2, width, SUMMARY_MORE_H, [...placed, ...reserved]);
+        const preferredX = Math.round(Math.max(14, Math.min(canvas.width - width - 14, last.left + 1)));
+        const spot = this._summaryCardSpot(canvas, preferredX, last.bottom + 2, width, SUMMARY_MORE_H, [...placed, ...reserved]);
         if (spot == null) return null;
-        const y = Math.round(spot);
+        const x = spot.x;
+        const y = Math.round(spot.y);
         ctx.save();
         ctx.fillStyle = 'rgba(14, 8, 5, 0.46)';
         ctx.fillRect(x + 2, y + 2, width, SUMMARY_MORE_H);
@@ -4029,9 +4224,11 @@ export class HarborTraffic {
     // Phase 3 — every sailing position is a pure function of `now`: the
     // distance along a lane-graph path (HarborLayout.composeWaterPath) at
     // the hull's speed profile. Departures accelerate from rest and hold
-    // cruise to the horizon, where the hull sinks below it; arrivals rise
-    // over the horizon and slow into the slot they will moor in; a rejected
-    // or cancelled push sails out, stops, turns and comes back to its slot.
+    // cruise out along their open-sea corridor, level-keel, leaving on the
+    // 4-step Bayer dissolve over their last tiles (never a sink); sea
+    // entries reveal on the same order (never a rise) and slow into the
+    // slot they will moor in; a rejected or cancelled push sails out,
+    // stops, turns and comes back to its slot.
     // `_settleShipMotion` then eases any jump between these (P-D1/P-D2/P-D9).
     _shipDrawable(ship, now) {
         const startTile = this._shipStartTile(ship);
@@ -4234,6 +4431,7 @@ export class HarborTraffic {
                 castOffProgress: castOff,
                 inboundProgress,
                 horizonProgress,
+                revealClockNow: now,
                 elapsed: Math.max(0, now - (ship.departStartedAt || ship.exitStartedAt || ship.arrivingStartedAt || ship.boomerangStartedAt || ship.cancelReturnStartedAt || now)),
                 scuttleElapsed: ship.status === 'scuttling' ? Math.max(0, now - (ship.scuttleStartedAt || now)) : 0,
                 ...extra,
@@ -4371,7 +4569,10 @@ export class HarborTraffic {
         // `--force-if-includes`) flies its storm / warning pennant on every
         // hull class, skiff to stack50, until the hull dissolves past its
         // flags; `--force-if-includes` adds its underline on the repo flag.
-        if (flagged && isForcePush(ship.pushForce)) {
+        // Only a landed force push sails under it: a docked hull back from a
+        // failed, rejected or cancelled force push keeps its plain flag (and
+        // its caution flag never shares the masthead with the storm cloth).
+        if (forcePennantFlies(ship, flagged)) {
             this._drawForcePennant(ctx, ship, zoom, shipClass);
             if (ship.pushForce === 'includes') this._drawForceIncludesUnderline(ctx, ship, zoom, shipClass);
         }
@@ -4502,12 +4703,33 @@ export class HarborTraffic {
         }
         if (ship.ghost) return dissolveKeepLevel(1 - (Number(ship.launchAlpha ?? 1)));
         if (ship.status === 'departing' || ship.status === 'arriving' || ship.status === 'exiting') {
-            // Phase 1.6 — a local roadstead → quay transfer stays whole.
-            if (ship.status === 'arriving' && !this._shipSeaEntry(ship)) return 16;
             if (!(this.motionScale > 0)) return 16;
-            return dissolveKeepLevel(Number(ship.horizonProgress) || 0);
+            // Phase 1.6 — a local roadstead → quay transfer stays whole.
+            const base = ship.status === 'arriving' && !this._shipSeaEntry(ship)
+                ? 16
+                : dissolveKeepLevel(Number(ship.horizonProgress) || 0);
+            // P1-Fix-B — a cutter turned back mid-dissolve (its exit
+            // forgotten for a merge) steps back up from where its dissolve
+            // stood, one Bayer step per RELEASE_SAIL_ARRIVE_STEP_MS, never a
+            // snap from its last step to whole.
+            return ship.status === 'arriving' ? Math.min(base, this._revealBackLevel(ship)) : base;
         }
         return 16;
+    }
+
+    // The reveal-back of an arrival that turned back mid-dissolve:
+    // `revealFromKeep` (< 16) at `revealFromAt`, then +4 texels of 16 per
+    // RELEASE_SAIL_ARRIVE_STEP_MS until whole (16 when none applies).
+    _revealBackLevel(ship = {}) {
+        const from = Number(ship.revealFromKeep);
+        const at = Number(ship.revealFromAt);
+        if (!Number.isFinite(from) || from >= 16 || !Number.isFinite(at)) return 16;
+        const now = Number.isFinite(Number(ship.revealClockNow))
+            ? Number(ship.revealClockNow)
+            : (this._hullFrameNow ?? Date.now());
+        const steps = Math.floor(Math.max(0, now - at) / RELEASE_SAIL_ARRIVE_STEP_MS);
+        const start = Math.max(0, Math.min(16, Math.floor(from / 4) * 4));
+        return Math.min(16, start + steps * 4);
     }
 
     // Phase 1.6 — whether an arrival rises out of the open sea (a pull, a
@@ -4554,8 +4776,11 @@ export class HarborTraffic {
         const lamps = allLamps && !this._shipUnderWay(ship) ? anchorLampStrip(allLamps, strip) : allLamps;
         const revealStep = keep >> 2;
         // Phase 1.3 — the 3-step V-wake taper rides the reveal: full while
-        // whole, then 2 and 1 as the hull dissolves, none on its last step.
-        const taperStep = revealStep >= 4 ? 3 : Math.max(0, revealStep - 1);
+        // whole and on the first dissolve step, then 2 and the brief
+        // trailing foam (1) on the last one (keep 4); none once the hull is
+        // gone (revealStep 0). Each step shortens only the open-water tail
+        // astern of the hull, so all three read on every hull class.
+        const taperStep = Math.max(0, Math.min(3, revealStep));
         const wake = taperStep > 0 && this._shipUnderWay(ship) ? this._wakeHeading(ship, shipClass) : null;
         if (wake) wake.taperStep = taperStep;
         return {
@@ -4615,10 +4840,29 @@ export class HarborTraffic {
             const m = FAST_HULL_MARGIN_PX;
             if (g.x + g.width + m < viewport.left || g.x - m > viewport.right
                 || g.y + g.height + m < viewport.top || g.y - m > viewport.bottom) continue;
-            const pxPerFrame = this._hullWorldSpeed(item) / 60 * zoom;
+            const pxPerFrame = item.releaseSail
+                ? this._releaseSailProjectedPxPerFrame(item) * zoom
+                : this._hullWorldSpeed(item) / 60 * zoom;
             if (pxPerFrame > threshold) return true;
         }
         return false;
+    }
+
+    // FP-1b — a release sloop's projected screen travel over one 60 Hz frame
+    // at zoom 1 (world px): the distance between two consecutive samples of
+    // its route on the iso plane (toWorld's 2:1 projection), never its raw
+    // ground speed, so a sloop crossing an iso-foreshortened leg is not
+    // counted at its ground pace.
+    _releaseSailProjectedPxPerFrame(item) {
+        let sail = null;
+        for (const entry of this._releaseSails.values()) if (entry.id === item.id) sail = entry;
+        if (!sail || sail.castOffAt == null || sail.still || !sail.path) return 0;
+        const t = Math.max(0, (this._hullFrameNow ?? Date.now()) - sail.castOffAt);
+        const d0 = this._releaseSailDistance(t);
+        const d1 = this._releaseSailDistance(t + FAST_HULL_FRAME_MS);
+        const a = sampleSailPath(sail.path, d0);
+        const b = sampleSailPath(sail.path, d1);
+        return Math.hypot(b.x - a.x, b.y - a.y);
     }
 
     // A drawn hull's world speed (px/s).

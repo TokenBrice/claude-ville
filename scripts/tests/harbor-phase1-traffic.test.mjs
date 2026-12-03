@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { HarborTraffic, forcePennantFlies, sailPath } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import {
     SCREEN_SUMMARY_MS,
     inboundExitTimeline,
@@ -18,6 +18,7 @@ import {
     wakeStamp,
 } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import {
+    ALPHA_QUANTA,
     claimMajorMoment,
     holdSuccessGrammar,
     resetMomentLedger,
@@ -139,21 +140,39 @@ test('1.2 FP-1b: a fast hull in view holds 60 Hz; moored, off-screen and reduced
 
 // ─── 1.3 wake taper and dissolve pre-build ──────────────────────────────────
 
-test('1.3: the V wake tapers 3 → 2 → 1 with the dissolve and is gone on its last step', () => {
+test('1.3: the V wake tapers 3 → 2 → 1 with the dissolve, its trailing foam on the last step', () => {
     const { tracks } = simulateHarbor({ ...pushScenario(), durationMs: 120_000, dt: 33 });
     const seen = new Set();
     for (const track of tracks.values()) {
         for (const s of track) {
             if (s.status !== 'departing' && s.status !== 'exiting') continue;
-            assert.equal(s.taperStep, s.revealStep >= 4 ? 3 : Math.max(0, s.revealStep - 1), `taper on reveal ${s.revealStep}`);
+            assert.equal(s.taperStep, Math.min(3, s.revealStep), `taper on reveal ${s.revealStep}`);
             if (s.wakeTaper) {
                 assert.equal(s.wakeTaper, s.taperStep);
                 seen.add(s.wakeTaper);
             }
-            if (s.revealStep <= 1) assert.equal(s.wakeTaper, 0, 'no wake on the last dissolve step');
+            if (s.revealStep === 1 && s.wakeTaper) assert.equal(s.wakeTaper, 1, 'the brief trailing foam on keep 4');
         }
     }
     for (const step of [3, 2, 1]) assert.ok(seen.has(step), `taper step ${step} drawn`);
+});
+
+test('1.3: the harbor pose tapers its wake on reveal 3 → 2 → 1 (keep 12 → 8 → 4), none only once gone', () => {
+    const harbor = new HarborTraffic({});
+    const strip = { image: { width: 197, height: 120 }, frameWidth: 197, anchorX: 98, anchorY: 100, direction: 'e' };
+    harbor._hullStripFor = () => strip;
+    harbor._prebuildDissolve = () => false;
+    const base = { id: 'taper', type: 'ship', project: '/w/taper', status: 'departing', x: 400, y: 300, tailX: 390, tailY: 295, progress: 0.9, visualPackSize: 50 };
+    const steps = [];
+    for (const keep of [16, 12, 8, 4]) {
+        harbor._shipRevealLevel = () => keep;
+        const pose = harbor._hullPose(base);
+        steps.push({ keep, revealStep: pose?.revealStep, wake: pose?.wake?.taperStep ?? 0 });
+    }
+    assert.deepEqual(steps.map(step => step.wake), [3, 3, 2, 1]);
+    harbor._shipRevealLevel = () => 0;
+    assert.equal(harbor._hullPose(base), null, 'gone: no pose, no wake');
+    harbor.dispose();
 });
 
 test('1.3: wake stamps key on their taper step; step 0 draws none', () => {
@@ -213,7 +232,7 @@ test('1.4: every force flag flies its pennant on every hull class until the flag
                 harbor._drawForceIncludesUnderline = () => calls.push('underline');
                 const ship = {
                     id: `f-${force}-${visualPackSize}-${repoDockCount}`, type: 'ship', project: '/w/force', branch: 'main', status: 'departing',
-                    x: 300, y: 300, pushForce: force, visualPackSize, repoDockCount, repoTotalDockCount: repoDockCount, squadShipCount: repoDockCount,
+                    pushStatus: 'success', x: 300, y: 300, pushForce: force, visualPackSize, repoDockCount, repoTotalDockCount: repoDockCount, squadShipCount: repoDockCount,
                 };
                 harbor._drawShip(ctx, { ...ship, horizonProgress: 0 }, 1);
                 assert.equal(calls.filter(call => call !== 'underline').length, 1, `${force} pennant on ${ship.id}`);
@@ -226,6 +245,41 @@ test('1.4: every force flag flies its pennant on every hull class until the flag
         }
     }
     for (const key of ['skiff', 'stack5', 'stack50']) assert.ok(classes.has(key), `${key} flies the force pennant`);
+    harbor.dispose();
+});
+
+test('1.4 (P1-Fix-B): a docked hull back from a rejected, cancelled or failed force push flies no storm pennant', () => {
+    const harbor = new HarborTraffic({});
+    const ctx = anyCtx();
+    let pennants = 0;
+    let cautions = 0;
+    harbor._drawForcePennant = () => { pennants++; };
+    harbor._drawForceIncludesUnderline = () => { pennants++; };
+    harbor._drawRejectedCautionFlag = () => { cautions++; };
+    for (const force of [true, 'lease', 'includes']) {
+        for (const pushStatus of ['rejected', 'cancelled', 'failed']) {
+            for (const visualPackSize of [1, 5, 50]) {
+                const ship = {
+                    id: `back-${force}-${pushStatus}-${visualPackSize}`, type: 'ship', project: '/w/force-back', branch: 'main',
+                    status: 'docked', pushStatus, pushForce: force, x: 300, y: 300, visualPackSize, horizonProgress: 0,
+                };
+                harbor._drawShip(ctx, ship, 1);
+                assert.equal(forcePennantFlies(ship), false, `${force} ${pushStatus}`);
+            }
+        }
+        // Not under way (rejecting / cancelling) nor a departing hull with a
+        // non-landed status either.
+        for (const [status, pushStatus] of [['rejecting', 'success'], ['cancelling', 'success'], ['departing', 'rejected'], ['departing', 'failed']]) {
+            const ship = { id: `sail-${force}-${status}-${pushStatus}`, type: 'ship', project: '/w/force-back', status, pushStatus, pushForce: force, x: 300, y: 300, horizonProgress: 0 };
+            harbor._drawShip(ctx, ship, 1);
+            assert.equal(forcePennantFlies(ship), false, `${force} ${status}/${pushStatus}`);
+        }
+    }
+    assert.equal(pennants, 0, 'zero storm / warning pennants on a hull that never landed its push');
+    assert.ok(cautions > 0, 'the rejected hull keeps its caution flag alone');
+    // The landed departing hull still flies it.
+    assert.equal(forcePennantFlies({ status: 'departing', pushStatus: 'success', pushForce: 'lease' }), true);
+    assert.equal(forcePennantFlies({ status: 'departing', pushStatus: 'success', pushForce: 'lease' }, false), false, 'never past the flags');
     harbor.dispose();
 });
 
@@ -321,20 +375,109 @@ test('1.5: off-screen beats fold into one edge plate, never on a Pure Stage', ()
     const harbor = new HarborTraffic({});
     const T = 7_000_000;
     for (let i = 0; i < 3; i++) syntheticBatch(harbor, `edge-${i}`, T + i);
-    const queued = [];
-    harbor._drawCastOff = (ctx, moment) => ({ anchor: { mode: 'edge', id: moment.batch.id }, peak: false });
-    const original = HarborTraffic.prototype._drawCastOffs;
-    // Count the plates through the module's queue: the word carries the count.
-    harbor._drawCastOffs = function (ctx, zoom, now) {
-        const moments = this.castOffMoments(now);
-        queued.push(moments.length);
-        return original.call(this, ctx, zoom, now);
-    };
-    harbor._drawCastOffs(anyCtx(), 1, T + 10);
-    assert.deepEqual(queued, [3]);
-    const body = String(original);
+    harbor._castOffPlacement = (moment) => ({ anchor: { mode: 'edge', id: moment.batch.id }, lift: 0, pennantLift: 13, slip: moment.mark.slip });
+    harbor._paintCastOff = () => assert.fail('an off-screen beat never paints');
+    const result = harbor._drawCastOffs(anyCtx(), 1, T + 10);
+    assert.deepEqual(result, { drawn: [], edges: 3, word: '3 PUSHES' });
+    const body = String(HarborTraffic.prototype._drawCastOffs);
     assert.match(body, /!postcardFrame\(\) && !this\._theatreMode/);
     assert.match(body, /`\$\{edges\.length\} PUSHES`/);
+    harbor.setTheatreMode(true);
+    assert.equal(harbor._drawCastOffs(anyCtx(), 1, T + 10).word, null, 'a Pure Stage carries no word');
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): the 4-beat cap applies to on-screen beats only; every off-screen beat counts in the plate', () => {
+    resetMomentLedger();
+    const T = 7_500_000;
+    for (const [on, off, drawnCount] of [[3, 5, 3], [6, 5, 4], [0, 7, 0]]) {
+        const harbor = new HarborTraffic({});
+        // Off-screen beats are the newest, so a cap before the split would
+        // have starved the on-screen ones.
+        for (let i = 0; i < on; i++) syntheticBatch(harbor, `on-${i}`, T + i);
+        for (let i = 0; i < off; i++) syntheticBatch(harbor, `off-${i}`, T + 100 + i);
+        const painted = [];
+        harbor._castOffPlacement = (moment) => ({
+            anchor: { mode: moment.batch.id.startsWith('off-') ? 'edge' : 'place', id: moment.batch.id, x: 0, y: 0 },
+            lift: 0,
+            pennantLift: 13,
+            slip: moment.mark.slip,
+        });
+        harbor._paintCastOff = (ctx, moment) => painted.push(moment.batch.id);
+        const result = harbor._drawCastOffs(anyCtx(), 1, T + 200);
+        assert.equal(result.drawn.length, drawnCount, `${on} on + ${off} off: ${drawnCount} drawn`);
+        assert.ok(result.drawn.every(id => id.startsWith('on-')));
+        assert.deepEqual(painted, result.drawn);
+        assert.equal(result.edges, off);
+        assert.equal(result.word, off > 1 ? `${off} PUSHES` : off === 1 ? 'PUSHED' : null);
+        harbor.dispose();
+    }
+});
+
+test('1.5 (P1-Fix-B): a force push lifts the cast-off pennant one pennant height clear of the storm pennant', () => {
+    resetMomentLedger();
+    const T = 7_700_000;
+    const harbor = new HarborTraffic({});
+    const plain = syntheticBatch(harbor, 'plain', T);
+    const forced = syntheticBatch(harbor, 'forced', T, { force: 'lease' });
+    const topOf = (batch, phase) => {
+        const mark = harbor._batchMark(batch, T);
+        const moment = { batch, mark, phase: { phase, step: 3, alpha: 1 }, still: true };
+        const placement = harbor._castOffPlacement(moment, 1);
+        const ys = [];
+        harbor._castOffPennant = (ctx, x, y) => ys.push(y);
+        harbor._paintCastOff(anyCtx(), moment, placement);
+        assert.equal(ys.length, 1, `${phase}: the pennant drew`);
+        return { lift: placement.pennantLift, top: Math.min(...ys) };
+    };
+    for (const phase of ['anticipation', 'peak', 'follow']) {
+        const a = topOf(plain, phase);
+        const b = topOf(forced, phase);
+        assert.equal(b.lift - a.lift, 16, `${phase}: lifted one pennant height`);
+        assert.equal(a.top - b.top, 16, `${phase}: the cloth sits 16 texels higher`);
+    }
+    // A lead hull flying a force pennant lifts it too.
+    assert.equal(harbor._castOffForced({ force: null }, { status: 'departing', pushStatus: 'success', pushForce: true }), true);
+    assert.equal(harbor._castOffForced({ force: null }, { status: 'docked', pushStatus: 'rejected', pushForce: true }), false);
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): a Major moment suppresses new beats but lets a beat past its peak finish', () => {
+    resetMomentLedger();
+    const T = 7_800_000;
+    const harbor = new HarborTraffic({});
+    syntheticBatch(harbor, 'early', T);
+    syntheticBatch(harbor, 'following', T - 600);
+    const before = harbor.castOffMoments(T + 10);
+    assert.deepEqual(before.map(m => [m.batch.id, m.phase.phase]), [['early', 'anticipation'], ['following', 'follow']]);
+    assert.ok(claimMajorMoment('p1-fix-crown', 60_000));
+    syntheticBatch(harbor, 'late', T + 50);
+    const during = harbor.castOffMoments(T + 100);
+    const byId = Object.fromEntries(during.map(m => [m.batch.id, m.phase.phase]));
+    assert.equal(byId.late, undefined, 'a new beat is suppressed');
+    assert.equal(byId.early, 'residue', 'an unpeaked beat skips its peak to its quiet residue');
+    assert.equal(byId.following, 'follow', 'a beat past its peak plays on, never wiped');
+    resetMomentLedger();
+    const after = harbor.castOffMoments(T + 200).map(m => m.batch.id);
+    assert.ok(!after.includes('late'), 'a beat dropped for a Major moment stays dropped');
+    assert.ok(harbor.queuedScreenSummaries(T + 200).some(batch => batch.id === 'late'), 'its card stays');
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): the farewell chevrons paint only ALPHA_QUANTA alphas', () => {
+    const harbor = new HarborTraffic({});
+    for (const step of [0, 1, 2]) {
+        const alphas = new Set();
+        const ctx = {
+            globalAlpha: 1,
+            fillStyle: '',
+            fillRect() { alphas.add(this.globalAlpha); },
+        };
+        harbor._drawFarewell(ctx, { x: 400, y: 300, hx: 1, hy: 0.5, step });
+        assert.ok(alphas.size > 0, `step ${step} paints`);
+        for (const alpha of alphas) assert.ok(ALPHA_QUANTA.includes(alpha), `step ${step}: alpha ${alpha} on the quanta`);
+        assert.equal(ctx.globalAlpha, 1);
+    }
     harbor.dispose();
 });
 
@@ -384,6 +527,95 @@ test('1.5: queued summary cards: desktop 3 + `+N more`, /m/ 1 + count above the 
     harbor.setTheatreMode(false);
     // Past its window from the cast-off, the oldest goes first.
     assert.equal(harbor.queuedScreenSummaries(T + SCREEN_SUMMARY_MS + 50).length, 4);
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): a full-height side panel over the preferred column moves the card to a free column', () => {
+    resetMomentLedger();
+    const harbor = new HarborTraffic({});
+    const T = 8_100_000;
+    for (let i = 0; i < 3; i++) syntheticBatch(harbor, `side-${i}`, T + i * 100, { cargoCount: i + 1 });
+    const viewport = { width: 1280, height: 720 };
+    // The slip projects under the panel: its preferred column is blocked
+    // top to bottom.
+    const camera = { worldToScreen: () => ({ x: 1000, y: 400 }) };
+    const reserved = [{ left: 760, top: 0, right: 1280, bottom: 720 }];
+    const ctx = anyCtx();
+    const result = harbor.drawScreenSummary(ctx, viewport, camera, T + 1000, { reserved, mobile: false });
+    assert.deepEqual(result, { placed: 3, overflow: 0 });
+    assert.equal(textsOf(ctx).filter(text => / pushed$/.test(text)).length, 3, 'all three cards, none dropped');
+    const panels = ctx.calls.filter(([method, , , w, h]) => method === 'fillRect' && w >= 160 && h === 82)
+        .filter((call, index) => index % 2 === 1)
+        .map(([, x, y, w, h]) => ({ left: x, top: y, right: x + w, bottom: y + h }));
+    assert.equal(panels.length, 3);
+    for (const box of panels) {
+        assert.ok(box.right <= 760, `the card stays clear of the panel (${box.left}–${box.right})`);
+        assert.ok(box.left >= 14);
+    }
+    // The spot search itself: a blocked column falls back beside the blocker.
+    const spot = harbor._summaryCardSpot(viewport, 900, 100, 344, 82, reserved);
+    assert.ok(spot && spot.x + 344 <= 760 - 6, `fallback column ${spot?.x}`);
+    assert.equal(harbor._summaryCardSpot(viewport, 900, 100, 344, 82, [{ left: 0, top: 0, right: 1280, bottom: 720 }]), null, 'no column at all: none');
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): `+N more` counts the cards actually left off', () => {
+    resetMomentLedger();
+    const harbor = new HarborTraffic({});
+    const T = 8_200_000;
+    for (let i = 0; i < 3; i++) syntheticBatch(harbor, `tight-${i}`, T + i * 100);
+    // Room for one card (and the overflow line) only.
+    const viewport = { width: 400, height: 140 };
+    const camera = { worldToScreen: () => ({ x: 200, y: 120 }) };
+    const ctx = anyCtx();
+    const result = harbor.drawScreenSummary(ctx, viewport, camera, T + 1000, { reserved: [], mobile: false });
+    assert.deepEqual(result, { placed: 1, overflow: 2 });
+    const texts = textsOf(ctx);
+    assert.equal(texts.filter(text => / pushed$/.test(text)).length, 1);
+    assert.ok(texts.includes('+2 more'), `the overflow counts the two dropped cards (${texts.filter(t => t.startsWith('+')).join(', ')})`);
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): the beat and the card anchor on the first casting-off lead\'s slip, not the mean slip', () => {
+    resetMomentLedger();
+    const harbor = new HarborTraffic({});
+    const T = 8_300_000;
+    const ships = [
+        { id: 'm-a', departFromTile: { tileX: 20, tileY: 10 }, departStartedAt: T + 400, departSquadIndex: 1 },
+        { id: 'm-b', departFromTile: { tileX: 26, tileY: 14 }, departStartedAt: T, departSquadIndex: 0 },
+        { id: 'm-c', departFromTile: { tileX: 30, tileY: 18 }, departStartedAt: T + 800, departSquadIndex: 2 },
+    ];
+    for (const ship of ships) harbor.state.ships.set(ship.id, { type: 'ship', project: '/w/lead', status: 'departing', ...ship });
+    const batch = syntheticBatch(harbor, 'lead', T, { shipIds: ships.map(ship => ship.id), sealedOriginPoints: [] });
+    const lead = toWorld(26, 14);
+    const origin = harbor._batchOrigin(batch, T + 10);
+    assert.deepEqual({ x: origin.x, y: origin.y }, { x: lead.x, y: lead.y }, 'the lead hull\'s slip');
+    // A pack lead ranks before its ghost on the same cast-off.
+    harbor.state.ships.set('m-a', { ...harbor.state.ships.get('m-a'), departStartedAt: T, visualPackLeadId: 'm-b' });
+    assert.equal(harbor._batchLeadShip(batch).id, 'm-b');
+    // No hull left: the first sealed point, never their mean.
+    const sealed = syntheticBatch(harbor, 'sealed', T, { sealedOriginPoints: [{ x: 10, y: 20 }, { x: 900, y: 700 }] });
+    assert.deepEqual(harbor._batchSlipOrigin(sealed), { x: 10, y: 20 });
+    harbor.dispose();
+});
+
+test('1.5 (P1-Fix-B): a shown card keeps its original cargo count; the reducer\'s count stays live', () => {
+    resetMomentLedger();
+    const harbor = new HarborTraffic({});
+    const T = 8_400_000;
+    const batch = syntheticBatch(harbor, 'frozen', T, { cargoCount: 2 });
+    const viewport = { width: 1280, height: 720 };
+    const camera = { worldToScreen: () => ({ x: 600, y: 400 }) };
+    const draw = (at) => textsOf((() => {
+        const ctx = anyCtx();
+        harbor.drawScreenSummary(ctx, viewport, camera, at, { reserved: [], mobile: false });
+        return ctx;
+    })());
+    assert.ok(draw(T + 500).includes('2 commits pushed'));
+    // A late report 5 s on grows the reducer's count.
+    batch.cargoCount = 5;
+    assert.ok(draw(T + 5500).includes('2 commits pushed'), 'the card never recounts');
+    assert.equal(harbor.state.batches.get('frozen').cargoCount, 5, 'the reducer\'s cargo count is untouched');
     harbor.dispose();
 });
 
@@ -461,13 +693,13 @@ test('1.5: a rejected or cancelled push marks its start, never the map edge', ()
                 const batch = harbor.state.batches.get(`push-batch:push-${status}`);
                 if (!batch || origin) return;
                 origin = harbor._batchOrigin(batch, now);
-                const ships = batch.shipIds.map(id => harbor.state.ships.get(id)).filter(Boolean);
-                const tiles = ships.map(ship => harbor._shipStartTile(ship)).map(tile => toWorld(tile.tileX, tile.tileY));
-                start = tiles.reduce((acc, p) => ({ x: acc.x + p.x / tiles.length, y: acc.y + p.y / tiles.length }), { x: 0, y: 0 });
+                const lead = harbor._batchLeadShip(batch);
+                const tile = harbor._shipStartTile(lead);
+                start = toWorld(tile.tileX, tile.tileY);
             },
         });
         assert.ok(origin && start, status);
-        assert.ok(Math.hypot(origin.x - start.x, origin.y - start.y) < 1e-6, `${status}: its start tile`);
+        assert.ok(Math.hypot(origin.x - start.x, origin.y - start.y) < 1e-6, `${status}: its lead's start tile`);
     }
 });
 
@@ -507,5 +739,92 @@ test('1.6: an expired pull cutter weighs anchor and sails out as `exiting`, diss
         assert.equal(live.departFromTile, undefined);
         assert.ok(inboundExitTimeline(live));
     }
+    harbor.dispose();
+});
+
+test('1.6 (P1-Fix-B): an arrival turned back mid-dissolve steps back up to whole over ~450 ms', () => {
+    const harbor = new HarborTraffic({});
+    const ship = {
+        id: 'pr:back', type: 'ship', project: '/w/back', status: 'arriving', arrivingKind: 'pr-merge', isInbound: true,
+        seaEntry: false, prFromTile: { tileX: 40, tileY: 12 }, revealFromKeep: 4, revealFromAt: 10_000, horizonProgress: 0,
+    };
+    const levels = [0, 149, 150, 300, 449, 450, 2000].map(dt => harbor._shipRevealLevel({ ...ship, revealClockNow: 10_000 + dt }));
+    assert.deepEqual(levels, [4, 4, 8, 12, 12, 16, 16], 'one Bayer step per 150 ms, never a snap');
+    assert.equal(harbor._shipRevealLevel({ ...ship, revealFromKeep: 16, revealClockNow: 10_000 }), 16);
+    assert.equal(harbor._shipRevealLevel({ ...ship, revealFromKeep: undefined, revealClockNow: 10_000 }), 16, 'no turn-back: whole');
+    harbor.setMotionScale(0);
+    assert.equal(harbor._shipRevealLevel({ ...ship, revealClockNow: 10_000 }), 16, 'reduced motion: whole at once');
+    harbor.dispose();
+});
+
+test('1.6 (P1-Fix-B): a numeric PR merge keeps its number through ingestion and finds its own cutter', () => {
+    const T = 9_000_000;
+    const harbor = new HarborTraffic({});
+    const pr = (id, n, at, extra = {}) => ({
+        id, type: 'pr', action: 'create', project: '/w/repo-num', repoRoot: '/w/repo-num', branch: `feat-${n}`, targetRef: 'main',
+        ts: at, timestamp: at, url: `https://github.com/o/r/pull/${n}`, status: 'success', success: true, exitCode: 0, ...extra,
+    });
+    const agent = (events) => [{ id: 'num-agent', sessionId: 'num-agent', projectPath: '/w/repo-num', repoRoot: '/w/repo-num', gitEvents: events }];
+    const creates = [pr('pr-7', 7, T), pr('pr-8', 8, T + S)];
+    harbor.reconcile(agent(creates), T + 2 * S);
+    assert.equal(harbor.state.ships.get('pr:pr-7')?.arrivingKind, 'pr');
+    const merge = { id: 'merge-7', type: 'pr', action: 'merge', number: 7, project: '/w/repo-num', repoRoot: '/w/repo-num', ts: T + 3 * S, timestamp: T + 3 * S, status: 'success', success: true, exitCode: 0 };
+    harbor.reconcile(agent([...creates, merge]), T + 4 * S);
+    assert.equal(harbor.state.ships.get('pr:pr-7')?.arrivingKind, 'pr-merge', 'PR #7 sails to the quay');
+    assert.equal(harbor.state.ships.get('pr:pr-8')?.arrivingKind, 'pr', 'the newer PR #8 stays moored');
+    harbor.dispose();
+});
+
+test('1.2 FP-1b (P1-Fix-B): a fast rejected or cancelled return holds 60 Hz at z2', () => {
+    for (const status of ['rejected', 'cancelled']) {
+        const probes = [];
+        simulateHarbor({
+            agents: [{ project: `/w/fp-${status}` }],
+            plan: [
+                { at: 500, agent: 0, event: commitEvent(`fp-${status}-1`) },
+                { at: 1500, agent: 0, event: commitEvent(`fp-${status}-2`) },
+                { at: 8000, agent: 0, event: pushEvent(`push-fp-${status}`, status) },
+            ],
+            durationMs: 30_000,
+            dt: 33,
+            onFrame({ harbor, items }) {
+                const back = items.find(item => (item.status === 'rejecting' || item.status === 'cancelling') && item.pose);
+                if (!back) return;
+                const g = hullGeometry(back.pose);
+                const around = { left: g.x - 100, top: g.y - 100, right: g.x + g.width + 100, bottom: g.y + g.height + 100 };
+                probes.push(harbor.hasFastVisibleHull({ ...around, zoom: 2 }));
+            },
+        });
+        assert.ok(probes.length > 10, `${status}: sampled the return`);
+        assert.ok(probes.some(Boolean), `${status}: a returning hull under way holds 60 Hz`);
+    }
+});
+
+test('1.2 FP-1b (P1-Fix-B): a release sloop counts its projected screen speed, not its ground speed', () => {
+    const harbor = new HarborTraffic({});
+    const path = sailPath([{ tileX: 36.2, tileY: 24.8 }, { tileX: 38.6, tileY: 24.8 }, { tileX: 44, tileY: 24.8 }]);
+    harbor._releaseSails.set('release:test', { id: 'release-sloop', castOffAt: 0, still: false, path, length: path.length });
+    const pose = { x: 400, y: 300, frame: 0, bob: 0, tide: 0, strip: { anchorX: 20, anchorY: 30, frameWidth: 40 } };
+    harbor._hullItems = [{ id: 'release-sloop', status: 'departing', releaseSail: true, pose }];
+    harbor._hullFrameNow = 5000;
+    const view = { left: 0, top: 0, right: 1000, bottom: 1000 };
+    const projected = harbor._releaseSailProjectedPxPerFrame({ id: 'release-sloop' });
+    assert.ok(projected < FAST_VESSEL_PX_PER_FRAME, `projected ${projected.toFixed(3)} px/frame at z1`);
+    assert.ok(harbor._hullWorldSpeed({ id: 'release-sloop', releaseSail: true }) / 60 > FAST_VESSEL_PX_PER_FRAME, 'its raw ground pace would have tripped it');
+    assert.equal(harbor.hasFastVisibleHull({ ...view, zoom: 1 }), false, 'a slow sloop at z1 holds nothing');
+    assert.equal(harbor.hasFastVisibleHull({ ...view, zoom: 2 }), true, 'the same sloop at z2 holds 60 Hz');
+    harbor.dispose();
+});
+
+test('Astra 4 (P1-Fix-B): an arrival the reducer already resolved sails to its arrivingToTile', () => {
+    const harbor = new HarborTraffic({});
+    harbor.state.ships.set('inbound:resolved', {
+        id: 'inbound:resolved', type: 'ship', project: '/w/resolved', status: 'arriving', arrivingKind: 'pull', isInbound: true,
+        arrivingToTile: { tileX: 29.5, tileY: 17.25 },
+    });
+    harbor._observeDockTargets(1000);
+    const target = harbor._dockTargets.get('inbound:resolved');
+    const world = toWorld(29.5, 17.25);
+    assert.deepEqual(target, { tileX: 29.5, tileY: 17.25, x: world.x, y: world.y });
     harbor.dispose();
 });

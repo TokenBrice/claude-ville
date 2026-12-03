@@ -526,8 +526,9 @@ export function hullTintCacheSize() {
 // texels, up), tide (whole texels, up: a moored hull's lunar-tide lift, −L;
 // W6.3), alpha (quantized), reveal (0..1, the share of Bayer texels up; the
 // strip is already a bayerDissolveStrip below 1), wake: null |
-// { dirX, dirY, length, hold, taperStep (3 full, then 2 and 1 as the hull
-// dissolves; Phase 1.3) } }. A hull never sinks below its waterline: it comes
+// { dirX, dirY, length, hold, taperStep (3 full while whole and on the
+// first dissolve step, then 2 and the brief trailing foam 1 on the last;
+// Phase 1.3) } }. A hull never sinks below its waterline: it comes
 // and goes level-keel on the 4-step Bayer order (Phase 0.3). Every value is
 // already whole-texel; the records
 // sit on the world texel grid. The tide lifts the hull, its reflection, its
@@ -793,7 +794,8 @@ const WAKE_HEADINGS = 32;
 
 // One cached stamp canvas per (heading bucket, length, fresh span, taper
 // step): the bow sits at the canvas centre. Phase 1.3 — a leaving hull's
-// wake tapers in 3 steps (`taperStep` 3 → 2 → 1; 0 draws none: `wakeV`), its
+// wake tapers in 3 steps (`taperStep` 3 → 2 → 1, the open-water tail astern
+// of the hull shortening and step 1 foam only; 0 draws none: `wakeV`), its
 // step in the key so a tapered stamp never stands in for a full one (nor
 // shares its GPU texture).
 export function wakeStamp(dirX, dirY, length, hold = 0, taperStep = WAKE_TAPER_FULL) {
