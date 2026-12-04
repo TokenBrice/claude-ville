@@ -30,7 +30,7 @@ import {
     chronicleDateKey,
     summarizeDay,
 } from '../../claudeville/src/application/ChronicleLog.js';
-import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { BUILDING_EVENTS, eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
 import { apertureCutContains } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
@@ -931,6 +931,87 @@ test('W6-B-Wire (4): App weaves live Archive rear-wall panel, closes it on audio
     } finally {
         await app.destroy();
     }
+});
+
+test('Archive Loom refreshes once more for records that arrive during its first coverage read', async (t) => {
+    createFakeDom(t);
+    setGlobal(t, 'window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: localTs(2026, 11, 26, 15, 30) });
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const app = new App();
+    const coverageStarted = Promise.withResolvers();
+    const firstCoverage = Promise.withResolvers();
+    const events = [];
+    let reads = 0;
+    app.chronicleLog = {
+        readDay: async () => [...events],
+        async readDayCoverage() {
+            if (++reads !== 1) return null;
+            coverageStarted.resolve();
+            return firstCoverage.promise;
+        },
+    };
+    app._bindChronicleSignals();
+    try {
+        eventBus.emit(BUILDING_EVENTS.SELECTED, { type: 'archive' });
+        t.mock.timers.tick(0);
+        await coverageStarted.promise;
+        for (const minute of [15, 16]) {
+            const event = { kind: ChronicleEventKind.COMMIT, ts: localTs(2026, 11, 26, 15, minute), agentId: 'Ada' };
+            events.push(event);
+            eventBus.emit('chronicle:recorded', event);
+        }
+        firstCoverage.resolve(null);
+        await Promise.all([...app._chronicleTasks]);
+        assert.equal(app._archiveLoomPanelState.dayModel.stats.totalEvents, 0);
+        t.mock.timers.tick(250);
+        await Promise.all([...app._chronicleTasks]);
+        assert.equal(reads, 2);
+        assert.equal(app._archiveLoomPanelState.dayModel.stats.totalEvents, 2);
+    } finally {
+        firstCoverage.resolve(null);
+        await app.destroy();
+    }
+});
+
+test('Evensong keeps an unopened Archive Loom cold', async (t) => {
+    createFakeDom(t);
+    setGlobal(t, 'window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const app = new App();
+    app.chronicleLog = {
+        readDay: t.mock.fn(async () => []),
+        recordCoverageQuarter: t.mock.fn(async () => null),
+    };
+    const refresh = t.mock.method(app, 'refreshArchiveLoomPanel');
+    app._bindChronicleSignals();
+    try {
+        const day = chronicleDateKey();
+        eventBus.emit('audio:evensong', { active: true, day });
+        await Promise.all([...app._chronicleTasks]);
+        assert.equal(app._archiveLoomClosedDate, day);
+        assert.equal(refresh.mock.callCount(), 0);
+        assert.equal(app.chronicleLog.readDay.mock.callCount(), 0);
+        assert.equal(app.chronicleLog.recordCoverageQuarter.mock.callCount(), 0);
+        assert.equal(app._loomMiniatureResolver, null);
+    } finally {
+        await app.destroy();
+    }
+});
+
+test('destroying App during Tapestry imports aborts the export and tolerates missing DOM cleanup methods', async (t) => {
+    const { downloads } = createFakeDom(t);
+    setGlobal(t, 'window', new EventTarget());
+    const warning = t.mock.method(console, 'warn', () => {});
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const app = new App();
+    const getCurrentMode = t.mock.fn(() => 'character');
+    app.modeManager = { getCurrentMode };
+    const exportTask = app._exportTapestry({});
+    await Promise.all([app.destroy(), exportTask]);
+    assert.equal(getCurrentMode.mock.callCount(), 0);
+    assert.equal(downloads.length, 0);
+    assert.equal(warning.mock.calls.filter(call => call.arguments[0] === '[App] Cleanup failed:').length, 0);
 });
 
 // ── 5. Performance Budget (<= 50 ms / day) ───────────────────────────────────

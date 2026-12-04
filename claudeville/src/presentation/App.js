@@ -279,6 +279,7 @@ export class App {
         this._chroniclePruneInterval = null;
         this._chroniclePruneState = { promise: null };
         this._chronicleTasks = new Set();
+        this._archiveLoomRequested = false;
         this._archiveLoomRefreshTimer = null;
         this._archiveLoomSeq = 0;
         this._archiveLoomClosedDate = null;
@@ -304,6 +305,8 @@ export class App {
         this._perfDebugStartProfile = null;
         this._perfDebugStopProfile = null;
         this._perfDebugFrameProfile = null;
+        this._perfDebugBehavior = null;
+        this._perfDebugAmbient = null;
         this._cameraSetHelper = null;
         this._onWorldContextLost = null;
         this._onWorldContextRestored = null;
@@ -600,7 +603,7 @@ export class App {
                 this._runChroniclePrune().catch((err) => {
                     console.warn('[App] ChronicleStore prune failed:', err.message);
                 });
-                if (this._loomMiniatureResolver && this.renderer?.buildingRenderer) {
+                if (this._archiveLoomRequested && this.renderer?.buildingRenderer) {
                     this._trackChronicleTask(this.refreshArchiveLoomPanel().catch(() => {}));
                 }
             }, 5 * 60 * 1000);
@@ -621,7 +624,7 @@ export class App {
             });
             if (this.chronicleLog._metaSample) {
                 this._trackChronicleTask(Promise.resolve(this.chronicleLog._metaSample).then(() => {
-                    if (!this._destroyed && this._loomMiniatureResolver && this.renderer?.buildingRenderer) {
+                    if (!this._destroyed && this._archiveLoomRequested && this.renderer?.buildingRenderer) {
                         return this.refreshArchiveLoomPanel();
                     }
                     return null;
@@ -1950,6 +1953,7 @@ export class App {
             import('./shared/ChronicleTapestry.js'),
             import('./character-mode/ChronicleMiniatures.js'),
         ]);
+        if (this._destroyed || !this.modeManager) return;
         data.resolveMiniature ||= this._getLoomMiniatureResolver(createLoomMiniatureResolver);
         const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
         if (fromDashboard) this.modeManager.switchMode('character');
@@ -2109,7 +2113,7 @@ export class App {
             if (this._archiveLoomPanelState?.canvas) {
                 candidate.buildingRenderer?.setArchiveLoomPanel?.(this._archiveLoomPanelState.canvas);
             }
-            if (this._loomMiniatureResolver) {
+            if (this._archiveLoomRequested) {
                 this._trackChronicleTask(this.refreshArchiveLoomPanel().catch(() => {}));
             }
             previous?.hide?.();
@@ -2404,8 +2408,9 @@ export class App {
             const targetDateKey = typeof rawDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDateKey.trim())
                 ? rawDateKey.trim()
                 : chronicleDateKey(ts);
-            const targetHour = Number.isInteger(payload?.hour) ? payload.hour : null;
             this._archiveLoomClosedDate = targetDateKey;
+            if (!this._archiveLoomRequested) return;
+            const targetHour = Number.isInteger(payload?.hour) ? payload.hour : null;
             if (this._archiveLoomRefreshTimer !== null) {
                 clearTimeout(this._archiveLoomRefreshTimer);
                 this._archiveLoomRefreshTimer = null;
@@ -2431,13 +2436,13 @@ export class App {
     }
 
     _prepareArchiveLoom() {
-        if (!this._archiveLoomPanelState) this._scheduleArchiveLoomRefresh(0, { initial: true });
+        if (this._destroyed || !this.chronicleLog) return;
+        this._archiveLoomRequested = true;
+        if (!this._archiveLoomPanelState) this._scheduleArchiveLoomRefresh(0);
     }
 
-    _scheduleArchiveLoomRefresh(delayMs = 250, { initial = false } = {}) {
-        if (this._destroyed || !this.chronicleLog) return;
-        // Keep background records from loading Loom rendering before it is used.
-        if (!initial && !this._loomMiniatureResolver) return;
+    _scheduleArchiveLoomRefresh(delayMs = 250) {
+        if (this._destroyed || !this.chronicleLog || !this._archiveLoomRequested) return;
         if (this._archiveLoomRefreshTimer !== null) return;
         this._archiveLoomRefreshTimer = setTimeout(() => {
             this._archiveLoomRefreshTimer = null;
@@ -2455,6 +2460,7 @@ export class App {
         documentRef = globalThis.document,
     } = {}) {
         if (this._destroyed || !this.chronicleLog) return null;
+        this._archiveLoomRequested = true;
         const todayKey = chronicleDateKey();
         const targetDateKey = typeof dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
             ? dateKey
@@ -2762,14 +2768,19 @@ export class App {
         const worldCanvas = this._worldCanvas || document.getElementById('worldCanvas');
         const worldFxCanvas = document.getElementById('worldFxCanvas');
         const worldOverlayCanvas = document.getElementById('worldOverlayCanvas');
+        const removeDocumentListener = typeof document.removeEventListener === 'function'
+            ? document.removeEventListener.bind(document) : null;
 
         const dispose = (...callbacks) => new DisposerRegistry('App').add(...callbacks).dispose();
         dispose(
             () => this._bootController?.abort(),
-            () => window.clearInterval(this._chroniclePruneInterval),
+            () => {
+                if (typeof window?.clearInterval === 'function') window.clearInterval(this._chroniclePruneInterval);
+            },
             () => clearTimeout(this._archiveLoomRefreshTimer),
         );
         this._chroniclePruneInterval = null;
+        this._archiveLoomRequested = false;
         this._archiveLoomRefreshTimer = null;
         this._archiveLoomSeq++;
         this._archiveLoomClosedDate = null;
@@ -2788,12 +2799,12 @@ export class App {
 
         dispose(...this._eventUnsubscribers.splice(0));
         dispose(
-            () => window.removeEventListener('keydown', this._onGlobalKeydown, true),
-            () => document.getElementById('btnModeDashboard')?.removeEventListener('click', this._onDashboardIntent, true),
-            () => document.removeEventListener('click', this._onDeferredModalIntent, true),
-            () => document.removeEventListener('keydown', this._onDeferredModalIntent, true),
-            () => document.removeEventListener('click', this._onDeferredInteractionClick, true),
-            () => document.removeEventListener('keydown', this._onDeferredInteractionKeydown, true),
+            () => window.removeEventListener?.('keydown', this._onGlobalKeydown, true),
+            () => document.getElementById('btnModeDashboard')?.removeEventListener?.('click', this._onDashboardIntent, true),
+            () => removeDocumentListener?.('click', this._onDeferredModalIntent, true),
+            () => removeDocumentListener?.('keydown', this._onDeferredModalIntent, true),
+            () => removeDocumentListener?.('click', this._onDeferredInteractionClick, true),
+            () => removeDocumentListener?.('keydown', this._onDeferredInteractionKeydown, true),
         );
         this._onGlobalKeydown = null;
         this._onDashboardIntent = null;
@@ -2806,8 +2817,8 @@ export class App {
             () => this._readControlCleanup?.(),
             () => this._cameraModeCleanup?.(),
             () => this._worldDockCleanup?.(),
-            () => document.getElementById('firstRunHintDismiss')?.removeEventListener('click', this._onFirstRunHintDismiss),
-            () => this._bootActionEl?.removeEventListener('click', this._onBootRetry),
+            () => document.getElementById('firstRunHintDismiss')?.removeEventListener?.('click', this._onFirstRunHintDismiss),
+            () => this._bootActionEl?.removeEventListener?.('click', this._onBootRetry),
             () => this._bootStatusWrap?.remove?.(),
             () => this._bootAnnouncementEl?.remove?.(),
         );
@@ -2840,14 +2851,14 @@ export class App {
         }
 
         dispose(
-            () => window.removeEventListener('resize', this._onWindowResize),
+            () => window.removeEventListener?.('resize', this._onWindowResize),
             () => this._dprQuery?.removeEventListener?.('change', this._onDevicePixelRatioChange),
             () => this._resizeObserver?.disconnect?.(),
-            () => this._worldCanvas?.removeEventListener('contextlost', this._onWorldContextLost),
-            () => this._worldCanvas?.removeEventListener('contextrestored', this._onWorldContextRestored),
-            () => document.removeEventListener('visibilitychange', this._onVisibilityChange),
-            () => window.removeEventListener('pagehide', this._onPageHide),
-            () => window.removeEventListener('hashchange', this._onHashChange),
+            () => this._worldCanvas?.removeEventListener?.('contextlost', this._onWorldContextLost),
+            () => this._worldCanvas?.removeEventListener?.('contextrestored', this._onWorldContextRestored),
+            () => removeDocumentListener?.('visibilitychange', this._onVisibilityChange),
+            () => window.removeEventListener?.('pagehide', this._onPageHide),
+            () => window.removeEventListener?.('hashchange', this._onHashChange),
         );
         this._onWindowResize = null;
         this._dprQuery = null;
@@ -2988,6 +2999,8 @@ export class App {
         this._perfDebugStartProfile = null;
         this._perfDebugStopProfile = null;
         this._perfDebugFrameProfile = null;
+        this._perfDebugBehavior = null;
+        this._perfDebugAmbient = null;
         this._cameraSetHelper = null;
         this._resizeWorldCanvas = null;
         this._bootController = null;

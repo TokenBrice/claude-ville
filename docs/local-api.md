@@ -76,7 +76,7 @@ The village adapts forecast data from [Open-Meteo](https://open-meteo.com/) unde
 
 Each session's `gitEvents` array holds short aliases for keys in `gitEventsById`. The table stores compact positional rows. Each row starts with presence masks for the sorted `gitEventFields`, followed by the values for its present fields. `gitEventStringTables` maps selected field indexes to dictionaries for repeated strings. This encoding also appears in `GET /api/sessions`. The client decoder also accepts keyed event objects as table rows.
 
-A v2 delta can edit individual git-event entries or replace a whole git-event table with a single patch operation. The server uses a table replacement when the individual edits would exceed the 500-operation budget or take more space than the replacement. It sends a full update if the final delta exceeds the operation limit or is too large.
+A v2 delta can edit individual git-event entries or replace a whole git-event table with a single patch operation. The server uses a table replacement when the individual edits would exceed the 500-operation budget or use more UTF-8 bytes than the replacement. It sends a full update if the patch exceeds the operation limit or is at least as large as the full state in UTF-8 bytes.
 
 If the socket backs up during broadcasts, it receives a full update at the current sequence when it drains. A provisional `init` is followed by a full frame with `scanning: false` and `staleAt: null` when scanning completes, even if the sessions are unchanged.
 

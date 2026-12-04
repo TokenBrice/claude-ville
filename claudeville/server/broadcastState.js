@@ -13,7 +13,7 @@ const DELTA_MAX_PATCH_OPS = 500;
 const GIT_EVENT_TABLE_KEYS = new Set(['gitEventFields', 'gitEventStringTables', 'gitEventsById']);
 
 function buildFullFrame(state, { type = 'update', server, seq, scanning, staleAt, timestamp = Date.now() }) {
-  return { type, ...state, server, server, seq, scanning, staleAt, timestamp };
+  return { type, ...state, server, seq, scanning, staleAt, timestamp };
 }
 
 function digestBroadcastState(serializedState) {
@@ -142,7 +142,7 @@ function appendGitEventTableOps(prev, next, path, ops) {
   // when its granular patch exhausts the budget or takes more space.
   const replacement = { op: 'replace', path, value: next };
   if (granular.length + ops.length > DELTA_MAX_PATCH_OPS
-    || JSON.stringify([replacement]).length < JSON.stringify(granular).length) {
+    || Buffer.byteLength(JSON.stringify([replacement]), 'utf8') < Buffer.byteLength(JSON.stringify(granular), 'utf8')) {
     ops.push(replacement);
   } else {
     ops.push(...granular);
@@ -205,7 +205,7 @@ function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
   let serializedDelta = null;
   if (patch && patch.length <= DELTA_MAX_PATCH_OPS) {
     const serializedPatch = JSON.stringify(patch);
-    if (serializedState !== null && serializedPatch.length < serializedState.length) {
+    if (serializedState !== null && Buffer.byteLength(serializedPatch, 'utf8') < Buffer.byteLength(serializedState, 'utf8')) {
       const nextSeq = broadcastSeq + 1;
       serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"timestamp":${timestamp}}`;
     }

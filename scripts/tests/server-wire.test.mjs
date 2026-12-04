@@ -9,7 +9,7 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 
 const require = createRequire(import.meta.url);
-const { DELTA_MAX_PATCH_OPS } = require('../../claudeville/server/broadcastState.js');
+const { createJsonPatch, DELTA_MAX_PATCH_OPS, keyedBroadcastState, serializeDelta } = require('../../claudeville/server/broadcastState.js');
 
 function applyPatch(document, patch) {
   let result = structuredClone(document);
@@ -75,6 +75,18 @@ class Socket extends EventEmitter {
   end() { this.writable = false; }
   destroy() { this.destroyed = true; }
 }
+
+test('delta size compares UTF-8 bytes against the serialized full state', () => {
+  const session = { sessionId: 'session', label: '界'.repeat(35), total: 1, count: 1 };
+  const before = { sessions: [session] };
+  const after = { sessions: [{ ...session, total: 2, count: 2 }] };
+  const patch = createJsonPatch(keyedBroadcastState(before), keyedBroadcastState(after));
+  const serializedPatch = JSON.stringify(patch);
+  const serializedState = JSON.stringify(after);
+  assert.ok(serializedPatch.length > serializedState.length);
+  assert.ok(Buffer.byteLength(serializedPatch) < Buffer.byteLength(serializedState));
+  assert.deepEqual(JSON.parse(serializeDelta(patch, serializedState, 1, 0)).patch, patch);
+});
 
 test('v2 keyed updates reconstruct the full roster and survive fresh resync baselines', async (t) => {
   const home = makeTempDir('claudeville-server-wire-');
@@ -398,6 +410,23 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.match(gitOps[0].path, /^\/gitEventsById\/commit-0\//);
       client._handleMessage(smallDelta);
       assert.deepEqual(decode(snapshots.at(-1)), edited);
+    });
+
+    await t.test('two numeric git-event edits stay granular beside an unchanged CJK label', () => {
+      const sessionId = rows[0].sessionId;
+      const event = { id: 'commit-cjk', type: 'commit', label: '界'.repeat(35), additions: 1, deletions: 2 };
+      const publish = item => update(rows.map(row => row.sessionId === sessionId ? { ...row, gitEvents: [item] } : row));
+      publish(event);
+      const edited = { ...event, additions: 3, deletions: 4 };
+      const delta = publish(edited);
+      assert.equal(delta.type, 'update-delta');
+      const full = legacy.messages.at(-1);
+      const gitOps = delta.patch.filter(op => op.path.startsWith('/gitEvent'));
+      assert.deepEqual(gitOps, [
+        { op: 'replace', path: '/gitEventsById/commit-cjk/1', value: 3 },
+        { op: 'replace', path: '/gitEventsById/commit-cjk/2', value: 4 },
+      ]);
+      assert.deepEqual(rehydrateGitEvents(full.sessions.find(row => row.sessionId === sessionId).gitEvents, gitEventWireFrom(full)), [edited]);
     });
 
     await t.test('prototype-like identities remain ordinary keyed data', () => {

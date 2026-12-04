@@ -22,8 +22,14 @@ test('disposers run once in order and isolate throwing and rejecting cleanup', a
     const warning = t.mock.method(console, 'warn', () => {});
     const teardown = new DisposerRegistry('Test');
     const order = [];
+    let reentrant;
     let finish;
     teardown.add(
+        () => {
+            order.push('reenter');
+            reentrant = teardown.dispose();
+            return reentrant;
+        },
         () => {
             order.push('throw');
             throw new Error('sync cleanup failed');
@@ -36,11 +42,49 @@ test('disposers run once in order and isolate throwing and rejecting cleanup', a
     );
 
     const drained = teardown.dispose();
+    assert.equal(reentrant, drained);
     assert.equal(teardown.dispose(), drained);
-    assert.deepEqual(order, ['throw', 'drain', 'release']);
+    assert.deepEqual(order, ['reenter', 'throw', 'drain', 'release']);
     assert.equal(warning.mock.callCount(), 1);
+    let settled = false;
+    reentrant.then(() => { settled = true; });
+    await Promise.resolve();
+    assert.equal(settled, false);
     finish(new Error('async cleanup failed'));
     await drained;
+    assert.equal(settled, true);
+    assert.equal(warning.mock.callCount(), 2);
+});
+
+test('synchronous disposal runs inline and safely handles registrations during and after disposal', async (t) => {
+    const warning = t.mock.method(console, 'warn', () => {});
+    const target = new EventTarget();
+    const listen = t.mock.method(target, 'addEventListener');
+    const teardown = new DisposerRegistry('Test');
+    const order = [];
+    const onPing = () => order.push('ping');
+    teardown.listen(target, 'ping', onPing);
+    teardown.add(
+        () => {
+            order.push('first');
+            teardown.listen(target, 'late', onPing);
+            teardown.add(() => order.push('during'));
+        },
+        () => order.push('second'),
+    );
+
+    assert.equal(teardown.dispose(), undefined);
+    assert.deepEqual(order, ['first', 'during', 'second']);
+    teardown.listen(target, 'later', onPing);
+    teardown.add(
+        () => { throw new Error('late synchronous cleanup'); },
+        async () => { throw new Error('late asynchronous cleanup'); },
+        () => order.push('after'),
+    );
+    target.dispatchEvent(new Event('ping'));
+    assert.equal(listen.mock.callCount(), 1);
+    assert.deepEqual(order, ['first', 'during', 'second', 'after']);
+    await Promise.resolve();
     assert.equal(warning.mock.callCount(), 2);
 });
 
