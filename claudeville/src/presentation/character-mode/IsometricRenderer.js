@@ -119,7 +119,6 @@ import {
     OVERLAY_LAYER_PLAQUE,
     OVERLAY_LAYER_THOUGHT,
     OverlayOccupancyGrid,
-    reserveAttentionPlates,
     solveLabelAuction,
 } from './SlotAuction.js';
 import { scenicScoreBias } from './DayRoutine.js';
@@ -640,10 +639,7 @@ const NAME_SLOT_PROP_CELL = 96;
 // committed candidate is kept while it stays free; on the shared layered grid
 // a lower-priority thought collision holds up to THOUGHT_RESEARCH_MS (150 ms)
 // before re-searching (never overlapping Layer 1 plaques or Layer 2 plates).
-// Direct unlayered callers (without a shared grid or layered options) preserve
-// the legacy 300 ms transient-blocker window.
 const THOUGHT_RESEARCH_MS = 150;
-const THOUGHT_LEGACY_RESEARCH_MS = 300;
 const THOUGHT_RETURN_MS = 2000;
 const THOUGHT_EDGE_MARGIN = 8;
 // Thought budget: a swarm must not turn the World into a wall of text. At most
@@ -1030,10 +1026,7 @@ export class IsometricRenderer {
         this._attentionWorldRects = [];
         this._attentionLayout = null;
         this._overlayNameRects = [];
-        this._overlayReservedRects = [];
-        this._overlayBubbleOccupiedRects = [];
         this._overlayNameGrid = this._createRectGrid();
-        this._overlayBubbleGrid = this._createRectGrid();
         this._overlayClusterGrid = this._createRectGrid();
         // W5-C — shared 96 px flat typed-array overlay occupancy grids and
         // reusable ThoughtColumn candidate pool (zero per-frame allocations).
@@ -3102,10 +3095,7 @@ export class IsometricRenderer {
         if (this._thoughtSeated) this._thoughtSeated.length = 0;
         this._agentLabelHitRects.length = 0;
         this._overlayNameRects.length = 0;
-        this._overlayReservedRects.length = 0;
-        this._overlayBubbleOccupiedRects.length = 0;
         this._overlayNameGrid.buckets.clear();
-        this._overlayBubbleGrid.buckets.clear();
         this._overlayClusterGrid.buckets.clear();
         this._spritesNeedSort = true;
         this._suspendWorldModeResources();
@@ -10149,24 +10139,6 @@ export class IsometricRenderer {
         return list;
     }
 
-    _reserveRectClampedInGrid(grid, rect, layer, tag, minX, minY, maxX, maxY) {
-        if (!grid || !rect) return false;
-        const rawL = rect.left !== undefined ? rect.left : rect.x;
-        const rawT = rect.top !== undefined ? rect.top : rect.y;
-        const rawR = rect.right !== undefined ? rect.right : (rawL + rect.w);
-        const rawB = rect.bottom !== undefined ? rect.bottom : (rawT + rect.h);
-        if (!Number.isFinite(rawL) || !Number.isFinite(rawT) || !Number.isFinite(rawR) || !Number.isFinite(rawB)) {
-            return false;
-        }
-        const l = rawL < minX ? minX : rawL;
-        const t = rawT < minY ? minY : rawT;
-        const r = rawR > maxX ? maxX : rawR;
-        const b = rawB > maxY ? maxY : rawB;
-        if (r <= l || b <= t) return false;
-        grid.reserve(l, t, r, b, layer, tag);
-        return true;
-    }
-
     _assignAgentOverlaySlots(sprites, zoom = this.camera?.zoom || 1, { agentRenderMode = 'full' } = {}) {
         const occ = this._ensureOverlayAuctionPools();
         const sharedGrid = occ.grid;
@@ -10175,11 +10147,8 @@ export class IsometricRenderer {
         attentionGrid.beginFrame();
 
         const nameGrid = this._overlayNameGrid;
-        const bubbleGrid = this._overlayBubbleGrid;
         const nameRects = this._overlayNameRects;
-        const reservedRects = this._overlayReservedRects;
         nameRects.length = 0;
-        reservedRects.length = 0;
         // Action labels retain a cap because they are secondary detail.
         const actionLabelCap = agentRenderMode === 'minimal'
             ? 3
@@ -10203,15 +10172,12 @@ export class IsometricRenderer {
         // bounds each query to spatial neighbours instead of the full crowd.
         const useSpatialGrid = prioritized.length > 32;
         this._beginRectGridFrame(nameGrid);
-        this._beginRectGridFrame(bubbleGrid);
         let attentionTag = 0;
         const reserve = (rect) => {
             if (useSpatialGrid) {
                 this._insertRectGridItem(nameGrid, rect);
-                this._insertRectGridItem(bubbleGrid, rect);
             } else {
                 nameRects.push(rect);
-                reservedRects.push(rect);
             }
             if (rect && rect.w > 0 && rect.h > 0) {
                 sharedGrid.reserve(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_ATTENTION, attentionTag++);
@@ -10463,7 +10429,7 @@ export class IsometricRenderer {
         this._assignAgentBubbleSlots(
             bubbleSprites,
             zoom,
-            reservedRects,
+            undefined,
             sharedGrid,
             now,
             {
@@ -10490,16 +10456,14 @@ export class IsometricRenderer {
     _assignAgentBubbleSlots(
         sprites,
         zoom = this.camera?.zoom || 1,
-        reservedLabels = [],
-        occupiedGrid = null,
+        _reservedLabels,
+        grid,
         now = performance.now(),
         options = null,
     ) {
+        if (!(grid instanceof OverlayOccupancyGrid)) throw new TypeError('Thought placement requires an OverlayOccupancyGrid');
         const occ = this._ensureOverlayAuctionPools();
-        const externalSharedGrid = occupiedGrid instanceof OverlayOccupancyGrid;
-        const grid = externalSharedGrid ? occupiedGrid : occ.grid;
         const pool = occ.pool;
-        const useMergeSpatialGrid = occupiedGrid !== false && Boolean(this._overlayClusterGrid);
         const speechPlan = options?.speechPlan
             ?? (this._speechDisplay !== undefined
                 ? resolveSpeechDisplay(
@@ -10670,10 +10634,6 @@ export class IsometricRenderer {
 
         const baseRects = this._overlayBubbleBaseRects || (this._overlayBubbleBaseRects = []);
         baseRects.length = 0;
-        let minSpeakerX = Infinity;
-        let minSpeakerY = Infinity;
-        let maxSpeakerX = -Infinity;
-        let maxSpeakerY = -Infinity;
         for (const sprite of order) {
             const rects = this._thoughtCandidateRects(sprite, 0, s);
             const home = rects.home;
@@ -10682,79 +10642,12 @@ export class IsometricRenderer {
             home.w = rects.body.w;
             home.h = rects.body.h;
             baseRects.push(home);
-            if (sprite.x < minSpeakerX) minSpeakerX = sprite.x;
-            if (sprite.x > maxSpeakerX) maxSpeakerX = sprite.x;
-            if (sprite.y < minSpeakerY) minSpeakerY = sprite.y;
-            if (sprite.y > maxSpeakerY) maxSpeakerY = sprite.y;
         }
 
         // W3.7 — merge before placement, so a member folded into an identical
         // ×N thought reserves nothing.
         if (this._overlayClusterGrid) {
-            this._mergeIdenticalClusterBubbles(order, baseRects, useMergeSpatialGrid);
-        }
-
-        const hasLayeredContext = externalSharedGrid
-            || Boolean(options?.plaques || options?.attentionPlates);
-        const researchHoldMs = hasLayeredContext ? THOUGHT_RESEARCH_MS : THOUGHT_LEGACY_RESEARCH_MS;
-
-        // Populate standalone shared grid when called directly (not from `_assignAgentOverlaySlots`).
-        if (!externalSharedGrid) {
-            grid.beginFrame();
-            const clampMargin = 1024;
-            const cMinX = Number.isFinite(minSpeakerX) ? minSpeakerX - clampMargin : -2048;
-            const cMinY = Number.isFinite(minSpeakerY) ? minSpeakerY - clampMargin : -2048;
-            const cMaxX = Number.isFinite(maxSpeakerX) ? maxSpeakerX + clampMargin : 2048;
-            const cMaxY = Number.isFinite(maxSpeakerY) ? maxSpeakerY + clampMargin : 2048;
-
-            let plaqueTag = 0;
-            if (Array.isArray(options?.plaques)) {
-                for (let i = 0; i < options.plaques.length; i++) {
-                    if (this._reserveRectClampedInGrid(grid, options.plaques[i], OVERLAY_LAYER_PLAQUE, plaqueTag, cMinX, cMinY, cMaxX, cMaxY)) {
-                        plaqueTag++;
-                    }
-                }
-            }
-            occ.stats.plaques = plaqueTag;
-
-            let attnTag = 0;
-            if (Array.isArray(options?.attentionPlates) && options.attentionPlates.length > 0) {
-                const first = options.attentionPlates[0];
-                if (first && (first.left !== undefined || first.w !== undefined)) {
-                    for (let i = 0; i < options.attentionPlates.length; i++) {
-                        if (this._reserveRectClampedInGrid(grid, options.attentionPlates[i], OVERLAY_LAYER_ATTENTION, attnTag, cMinX, cMinY, cMaxX, cMaxY)) {
-                            attnTag++;
-                        }
-                    }
-                } else {
-                    attnTag = reserveAttentionPlates(grid, options.attentionPlates, viewWorld, null, pad);
-                }
-            }
-            const legacyLayer = hasLayeredContext ? OVERLAY_LAYER_ATTENTION : OVERLAY_LAYER_THOUGHT;
-            if (Array.isArray(reservedLabels)) {
-                for (let i = 0; i < reservedLabels.length; i++) {
-                    const tag = hasLayeredContext ? attnTag : -1;
-                    if (this._reserveRectClampedInGrid(grid, reservedLabels[i], legacyLayer, tag, cMinX, cMinY, cMaxX, cMaxY)) {
-                        if (hasLayeredContext) attnTag++;
-                    }
-                }
-            }
-            if (occupiedGrid && typeof occupiedGrid === 'object' && occupiedGrid.buckets instanceof Map) {
-                const seenLegacy = occupiedGrid.seen || new Set();
-                seenLegacy.clear();
-                for (const bucket of occupiedGrid.buckets.values()) {
-                    if (!bucket || bucket.generation !== occupiedGrid.generation) continue;
-                    for (const item of bucket.items) {
-                        if (seenLegacy.has(item)) continue;
-                        seenLegacy.add(item);
-                        const tag = hasLayeredContext ? attnTag : -1;
-                        if (this._reserveRectClampedInGrid(grid, item.rect || item, legacyLayer, tag, cMinX, cMinY, cMaxX, cMaxY)) {
-                            if (hasLayeredContext) attnTag++;
-                        }
-                    }
-                }
-            }
-            occ.stats.attention = attnTag;
+            this._mergeIdenticalClusterBubbles(order, baseRects);
         }
 
         // Select cohort (all focused + up to `budget` non-focused unmerged speakers)
@@ -10846,7 +10739,7 @@ export class IsometricRenderer {
                 const blockedByHardOrHigher = rectsOverlapHardOrHigher(committedRects, spPriority);
                 if (!outOfBounds && !blockedByHardOrHigher && rectsOverlapGrid(committedRects)) {
                     if (!sprite._bubbleBlockedSince) sprite._bubbleBlockedSince = now;
-                    if (now - sprite._bubbleBlockedSince < researchHoldMs) {
+                    if (now - sprite._bubbleBlockedSince < THOUGHT_RESEARCH_MS) {
                         commitPlacement(sprite, committed, committedClampX, committed, wasClamped, true, spPriority);
                         if (!focused) nonFocusedAdmitted++;
                         continue;
@@ -11279,184 +11172,6 @@ export class IsometricRenderer {
             for (const chrome of reservedWorld) penalty += rectIntersectionArea(body, chrome);
         }
         return penalty;
-    }
-
-    _thoughtRectHits(rect, grid, occupied, useSpatialGrid) {
-        return useSpatialGrid ? this._rectGridHasOverlap(grid, rect) : this._rectListHasOverlap(occupied, rect);
-    }
-
-    _thoughtRectsCollide(rects, grid, occupied, useSpatialGrid) {
-        if (this._thoughtRectHits(rects.body, grid, occupied, useSpatialGrid)) return true;
-        if (rects.leader && this._thoughtRectHits(rects.v, grid, occupied, useSpatialGrid)) return true;
-        return rects.horizontal && this._thoughtRectHits(rects.h, grid, occupied, useSpatialGrid);
-    }
-
-    _thoughtOverlapArea(rects, grid, occupied, useSpatialGrid) {
-        let area = this._rectOverlapArea(rects.body, grid, occupied, useSpatialGrid);
-        if (rects.leader) area += this._rectOverlapArea(rects.v, grid, occupied, useSpatialGrid);
-        if (rects.horizontal) area += this._rectOverlapArea(rects.h, grid, occupied, useSpatialGrid);
-        return area;
-    }
-
-    _rectOverlapArea(rect, grid, occupied, useSpatialGrid) {
-        let area = 0;
-        if (!useSpatialGrid) {
-            for (const item of occupied) area += rectIntersectionArea(rect, item.rect || item);
-            return area;
-        }
-        const seen = grid.seen;
-        seen.clear();
-        const size = grid.cellSize;
-        const x1 = Math.floor((rect.x + rect.w) / size);
-        const y1 = Math.floor((rect.y + rect.h) / size);
-        for (let x = Math.floor(rect.x / size); x <= x1; x++) {
-            for (let y = Math.floor(rect.y / size); y <= y1; y++) {
-                const bucket = grid.buckets.get((x + 32768) * 65536 + y + 32768);
-                if (!bucket || bucket.generation !== grid.generation) continue;
-                for (const item of bucket.items) {
-                    if (seen.has(item)) continue;
-                    seen.add(item);
-                    area += rectIntersectionArea(rect, item.rect || item);
-                }
-            }
-        }
-        return area;
-    }
-
-    // False when no candidate is free and the speaker may not overlap: only a
-    // focused speaker falls back to the least-overlapping candidate.
-    _placeThought(
-        sprite,
-        s,
-        now,
-        grid,
-        occupied,
-        useSpatialGrid,
-        mayOverlap = true,
-        viewWorld = null,
-        reservedWorld = null,
-    ) {
-        const stickyKey = (sprite.selected ? 1 : 0) | (sprite.bubbleOccluded ? 2 : 0);
-        if (sprite._bubbleStickyKey !== stickyKey) {
-            sprite._bubbleStickyKey = stickyKey;
-            sprite._bubbleCandidate = null;
-            sprite._bubbleClamped = false;
-        }
-        const committed = sprite._bubbleCandidate ?? null;
-        const wasClamped = Boolean(sprite._bubbleClamped);
-        let chosen = -1;
-        let chosenClampX = 0;
-        const candidateFree = (rects) => !this._thoughtRectsCollide(rects, grid, occupied, useSpatialGrid)
-            && this._thoughtBoundsViolationArea(rects.body, viewWorld, reservedWorld) === 0;
-        if (committed !== null) {
-            const committedClampX = wasClamped && viewWorld ? this._thoughtClampX(sprite, committed, s, viewWorld) : 0;
-            const committedRects = this._thoughtCandidateRects(sprite, committed, s, committedClampX);
-            const outOfBounds = this._thoughtBoundsViolationArea(committedRects.body, viewWorld, reservedWorld) > 0;
-            if (!outOfBounds) {
-                const blocked = this._thoughtRectsCollide(committedRects, grid, occupied, useSpatialGrid);
-                if (!blocked) {
-                    chosen = committed;
-                    chosenClampX = committedClampX;
-                    sprite._bubbleBlockedSince = 0;
-                } else {
-                    if (!sprite._bubbleBlockedSince) sprite._bubbleBlockedSince = now;
-                    // A brief crossing holds the column still.
-                    if (now - sprite._bubbleBlockedSince < THOUGHT_RESEARCH_MS) {
-                        chosen = committed;
-                        chosenClampX = committedClampX;
-                    }
-                }
-            }
-            // A cheaper unclamped candidate that has stayed free long enough wins back.
-            const returnLimit = wasClamped ? THOUGHT_CANDIDATE_COUNT : committed;
-            if (chosen === committed && returnLimit > 0 && !sprite._bubbleBlockedSince) {
-                let better = -1;
-                for (let index = 0; index < returnLimit; index++) {
-                    if (!candidateFree(this._thoughtCandidateRects(sprite, index, s, 0))) continue;
-                    better = index;
-                    break;
-                }
-                if (better < 0) sprite._bubbleBetterSince = 0;
-                else if (!sprite._bubbleBetterSince) sprite._bubbleBetterSince = now;
-                else if (now - sprite._bubbleBetterSince >= THOUGHT_RETURN_MS) {
-                    chosen = better;
-                    chosenClampX = 0;
-                }
-            }
-        }
-        if (chosen < 0) {
-            let leastScore = Infinity;
-            let least = 0;
-            let leastClampX = 0;
-            // Pass 1: unclamped candidates (home first, then inward lateral
-            // slots because outward slots fail viewport bounds).
-            for (let index = 0; index < THOUGHT_CANDIDATE_COUNT; index++) {
-                const rects = this._thoughtCandidateRects(sprite, index, s, 0);
-                if (candidateFree(rects)) {
-                    chosen = index;
-                    chosenClampX = 0;
-                    break;
-                }
-                if (!mayOverlap) continue;
-                const overlap = this._thoughtOverlapArea(rects, grid, occupied, useSpatialGrid);
-                const bounds = this._thoughtBoundsViolationArea(rects.body, viewWorld, reservedWorld);
-                const score = overlap + bounds * 1000;
-                if (score < leastScore) {
-                    leastScore = score;
-                    least = index;
-                    leastClampX = 0;
-                }
-            }
-            // Pass 2: if no unclamped slot stays inside the viewport, clamp
-            // horizontally while keeping the leader anchored to the speaker.
-            if (chosen < 0 && viewWorld) {
-                for (let index = 0; index < THOUGHT_CANDIDATE_COUNT; index++) {
-                    const clampX = this._thoughtClampX(sprite, index, s, viewWorld);
-                    if (clampX === 0) continue;
-                    const rects = this._thoughtCandidateRects(sprite, index, s, clampX);
-                    if (candidateFree(rects)) {
-                        chosen = index;
-                        chosenClampX = clampX;
-                        break;
-                    }
-                    if (!mayOverlap) continue;
-                    const overlap = this._thoughtOverlapArea(rects, grid, occupied, useSpatialGrid);
-                    const bounds = this._thoughtBoundsViolationArea(rects.body, viewWorld, reservedWorld);
-                    const score = overlap + bounds * 1000;
-                    if (score < leastScore) {
-                        leastScore = score;
-                        least = index;
-                        leastClampX = clampX;
-                    }
-                }
-            }
-            if (chosen < 0) {
-                if (!mayOverlap) return false;
-                chosen = least;
-                chosenClampX = leastClampX;
-            }
-        }
-        if (chosen !== committed || (chosenClampX !== 0) !== wasClamped) {
-            sprite._bubbleBlockedSince = 0;
-            sprite._bubbleBetterSince = 0;
-        }
-        sprite._bubbleCandidate = chosen;
-        sprite._bubbleClamped = chosenClampX !== 0;
-        sprite.bubbleClampX = chosenClampX;
-        const rects = this._thoughtCandidateRects(sprite, chosen, s, chosenClampX);
-        if (useSpatialGrid) {
-            this._insertRectGridItem(grid, rects.body);
-            if (rects.leader) this._insertRectGridItem(grid, rects.v);
-            if (rects.horizontal) this._insertRectGridItem(grid, rects.h);
-        } else {
-            occupied.push(rects.body);
-            if (rects.leader) occupied.push(rects.v);
-            if (rects.horizontal) occupied.push(rects.h);
-        }
-        // Telemetry samples these: they change only with the committed placement.
-        sprite.bubbleSlot = THOUGHT_CANDIDATE_SLOT[chosen];
-        sprite.bubbleLateral = THOUGHT_CANDIDATE_LATERAL[chosen] * (sprite._thoughtSide || 1);
-        return true;
     }
 
     // 3.8 — identical-bubble merge. Within one bubble-slot cluster (sprites

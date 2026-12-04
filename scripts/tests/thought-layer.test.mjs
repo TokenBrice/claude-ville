@@ -6,6 +6,9 @@ import {
     createThoughtColumn, layoutThoughtColumn, needsConfidenceMark, resolveSpeechDisplay, speakerTagFor, speakerTagsFor, thoughtLeader,
     THOUGHT_CANDIDATE_COUNT, THOUGHT_CANDIDATE_SLOT, THOUGHT_CANDIDATE_LATERAL, THOUGHT_COMPACT_MAX_TEXT, THOUGHT_HEAD,
 } from '../../claudeville/src/presentation/character-mode/ThoughtColumn.js';
+import {
+    OVERLAY_LAYER_PLAQUE, OVERLAY_LAYER_THOUGHT, OverlayOccupancyGrid,
+} from '../../claudeville/src/presentation/character-mode/SlotAuction.js';
 import { LABEL_INK, paintThoughtPlate } from '../../claudeville/src/presentation/character-mode/WorldLabelKit.js';
 
 function rendererHost() {
@@ -13,11 +16,9 @@ function rendererHost() {
     renderer.camera = { zoom: 1 };
     renderer._overlayBubbleOrder = [];
     renderer._overlayBubbleBaseRects = [];
-    renderer._overlayBubbleOccupiedRects = [];
     renderer._overlayBubbleClusters = [];
     renderer._overlayBubbleClusterCount = 0;
     renderer._overlayBubbleGroups = new Map();
-    renderer._overlayBubbleGrid = renderer._createRectGrid();
     renderer._overlayClusterGrid = renderer._createRectGrid();
     return renderer;
 }
@@ -41,8 +42,16 @@ function speakingSprite(id, thread = [entry('Checking the renderer')], options =
     };
 }
 
-function assign(renderer, sprites, labels = [], useGrid = false, now = 1000) {
-    renderer._assignAgentBubbleSlots(sprites, 1, labels, useGrid ? null : false, now);
+function assign(renderer, sprites, now = 1000, blocker = null, layer = OVERLAY_LAYER_THOUGHT) {
+    const grid = new OverlayOccupancyGrid();
+    grid.beginFrame();
+    if (blocker) grid.reserve(blocker.x, blocker.y, blocker.x + blocker.w, blocker.y + blocker.h, layer, 0);
+    renderer._assignAgentBubbleSlots(sprites, 1, undefined, grid, now);
+    return grid;
+}
+
+function thoughtRects({ body, v, h, leader, horizontal }) {
+    return [body, ...(leader ? [v] : []), ...(horizontal ? [h] : [])];
 }
 
 // Mirrors IsometricRenderer's THOUGHT_BUDGET and THOUGHT_MIN_SEAT_MS.
@@ -53,40 +62,27 @@ function placedIds(sprites) {
     return sprites.filter(sprite => sprite.bubbleSlot != null).map(sprite => sprite.agent.id);
 }
 
-for (const useGrid of [false, true]) {
-    test(`only a focused speaker overlaps; a blocked crowd is filtered (${useGrid ? 'grid' : 'linear'})`, () => {
-        const renderer = rendererHost();
-        const speakers = Array.from({ length: THOUGHT_CANDIDATE_COUNT + 5 }, (_, i) =>
-            speakingSprite(`speaker-${String(i).padStart(2, '0')}`, [entry(`Thought ${String(i).padStart(2, '0')}`)]));
-        const focused = speakers[7];
-        focused.selected = true;
-        // Every candidate is blocked, not just the home slot.
-        const blocker = { x: -10000, y: -10000, w: 20000, h: 20000 };
-        const probe = speakingSprite('probe', focused._activityThread());
-        assert.equal(renderer._prepareThought(probe, 1), true);
-        let leastArea = Infinity;
-        let leastIndex = -1;
-        for (let index = 0; index < THOUGHT_CANDIDATE_COUNT; index++) {
-            const rects = renderer._thoughtCandidateRects(probe, index, 1);
-            assert.equal(renderer._thoughtRectsCollide(rects, null, [blocker], false), true);
-            const area = renderer._thoughtOverlapArea(rects, null, [blocker], false);
-            if (area < leastArea) {
-                leastArea = area;
-                leastIndex = index;
-            }
-        }
-        assign(renderer, speakers, [blocker], useGrid);
-        assert.equal(focused._bubbleCandidate, leastIndex);
-        assert.equal(focused.bubbleSlot, THOUGHT_CANDIDATE_SLOT[leastIndex]);
-        assert.equal(focused.bubbleLateral, THOUGHT_CANDIDATE_LATERAL[leastIndex] * focused._thoughtSide);
-        assert.equal(focused._thoughtFiltered, false);
-        for (const sprite of speakers) {
-            if (sprite === focused) continue;
-            assert.equal(sprite.bubbleSlot, null, `${sprite.agent.id} overlapped the blocker`);
-            assert.equal(sprite._thoughtFiltered, true);
-        }
-    });
-}
+test('only a focused speaker overlaps when a plaque blocks the whole crowd', () => {
+    const renderer = rendererHost();
+    const speakers = Array.from({ length: THOUGHT_CANDIDATE_COUNT + 5 }, (_, i) =>
+        speakingSprite(`speaker-${String(i).padStart(2, '0')}`, [entry(`Thought ${String(i).padStart(2, '0')}`)]));
+    const focused = speakers[7];
+    focused.selected = true;
+    const blocker = { x: -1000, y: -1000, w: 2000, h: 2000 };
+    const grid = assign(renderer, speakers, 1000, blocker, OVERLAY_LAYER_PLAQUE);
+    const placed = structuredClone(focused._thoughtRects);
+    const totalArea = rects => thoughtRects(rects).reduce((area, { w, h }) => area + w * h, 0);
+    const candidateAreas = Array.from({ length: THOUGHT_CANDIDATE_COUNT }, (_, i) =>
+        totalArea(renderer._thoughtCandidateRects(focused, i, 1)));
+    assert.equal(totalArea(placed), Math.min(...candidateAreas));
+    const { x, y, w, h } = placed.body;
+    assert.equal(grid.overlapsMaxLayer(x, y, x + w, y + h, OVERLAY_LAYER_PLAQUE), true);
+    assert.deepEqual(placedIds(speakers), [focused.agent.id]);
+    assert.equal(focused._thoughtFiltered, false);
+    for (const sprite of speakers) {
+        if (sprite !== focused) assert.equal(sprite._thoughtFiltered, true);
+    }
+});
 
 test('the budget admits the freshest lines first', () => {
     const renderer = rendererHost();
@@ -102,15 +98,15 @@ test('a seated column holds its seat against fresher lines for the seat hold', (
     const renderer = rendererHost();
     const seated = Array.from({ length: BUDGET }, (_, i) =>
         speakingSprite(`seated-${i}`, [entry(`Line ${i}`)], { x: i * 1000, fresh: 1000 + i }));
-    assign(renderer, seated, [], false, 1000);
+    assign(renderer, seated, 1000);
     assert.equal(placedIds(seated).length, BUDGET);
     const newcomer = speakingSprite('newcomer', [entry('A fresher line')], { x: 50_000, fresh: 9000 });
     const all = [...seated, newcomer];
-    assign(renderer, all, [], false, 1000 + MIN_SEAT_MS - 1);
+    assign(renderer, all, 1000 + MIN_SEAT_MS - 1);
     assert.equal(newcomer.bubbleSlot, null);
     assert.equal(newcomer._thoughtFiltered, true);
     // Past the hold the freshest lines win: the stalest seat goes.
-    assign(renderer, all, [], false, 1000 + MIN_SEAT_MS);
+    assign(renderer, all, 1000 + MIN_SEAT_MS);
     assert.notEqual(newcomer.bubbleSlot, null);
     assert.equal(seated[0].bubbleSlot, null);
     assert.equal(placedIds(all).length, BUDGET);
@@ -197,58 +193,62 @@ test('different speaker tags cannot merge identical wording', () => {
     );
 });
 
-for (const useGrid of [false, true]) {
-    test(`identical complete threads and attribution merge losslessly (${useGrid ? 'grid' : 'linear'})`, () => {
-        const renderer = rendererHost();
-        const thread = [entry('Same head'), entry('Same earlier line'), entry('Same oldest line')];
-        const first = speakingSprite('a', thread);
-        const second = speakingSprite('b', thread.map(row => ({ ...row })));
-        assign(renderer, [second, first], [], useGrid);
-        assert.equal(renderer._bubbleMergeKey(first), renderer._bubbleMergeKey(second));
-        assert.equal(first.bubbleMergedCount, 2);
-        assert.equal(second.bubbleMergedInto, first);
-        assert.notEqual(first.bubbleSlot, null);
-        assert.equal(second.bubbleSlot, null);
-        assert.equal(first._thoughtColumn.rows, 3);
-        assert.ok(first._thoughtColumn.countWidth > 0);
-    });
-}
+test('identical complete threads and attribution merge losslessly', () => {
+    const renderer = rendererHost();
+    const thread = [entry('Same head'), entry('Same earlier line'), entry('Same oldest line')];
+    const first = speakingSprite('a', thread);
+    const second = speakingSprite('b', thread.map(row => ({ ...row })));
+    assign(renderer, [second, first]);
+    assert.equal(renderer._bubbleMergeKey(first), renderer._bubbleMergeKey(second));
+    assert.equal(first.bubbleMergedCount, 2);
+    assert.equal(second.bubbleMergedInto, first);
+    assert.notEqual(first.bubbleSlot, null);
+    assert.equal(second.bubbleSlot, null);
+    assert.equal(first._thoughtColumn.rows, 3);
+    assert.ok(first._thoughtColumn.countWidth > 0);
+});
 
-test('committed candidate stays free across frames and waits for a persistent collision', () => {
+test('a committed candidate holds for 150 ms against a lower-priority thought', () => {
     const renderer = rendererHost();
     const sprite = speakingSprite('sticky');
-    assign(renderer, [sprite], [], false, 1000);
+    sprite.selected = true;
+    assign(renderer, [sprite], 1000);
     const committed = sprite._bubbleCandidate;
     assert.equal(committed, 0);
     for (const now of [1016, 1500, 5000, 10000]) {
-        assign(renderer, [sprite], [], false, now);
+        assign(renderer, [sprite], now);
         assert.equal(sprite._bubbleCandidate, committed);
         assert.equal(sprite._bubbleBlockedSince, 0);
     }
     const home = renderer._thoughtCandidateRects(sprite, committed, 1).body;
     // Leave the leader's landing free so re-search has a collision-free exit.
     const blocker = { x: home.x + 1, y: home.y + 1, w: 1, h: 1 };
-    for (const now of [11000, 11100, 11299]) {
-        assign(renderer, [sprite], [blocker], false, now);
+    for (const now of [11000, 11100, 11149]) {
+        assign(renderer, [sprite], now, blocker);
         assert.equal(sprite._bubbleCandidate, committed);
         assert.equal(sprite._bubbleBlockedSince, 11000);
     }
-    assign(renderer, [sprite], [blocker], false, 11301);
+    const grid = assign(renderer, [sprite], 11150, blocker);
     assert.notEqual(sprite._bubbleCandidate, committed);
     assert.equal(sprite._bubbleBlockedSince, 0);
-    assert.equal(renderer._thoughtRectsCollide(sprite._thoughtRects, null, [blocker], false), false);
+    assert.ok(grid.count > 1, 'the moved thought still reserves space');
+    for (const { x, y, w, h } of thoughtRects(sprite._thoughtRects)) {
+        const overlaps = x < blocker.x + blocker.w && x + w > blocker.x
+            && y < blocker.y + blocker.h && y + h > blocker.y;
+        assert.equal(overlaps, false);
+    }
 });
 
 test('a brief collision does not accumulate toward a later re-search', () => {
     const renderer = rendererHost();
     const sprite = speakingSprite('brief-crossing');
-    assign(renderer, [sprite], [], false, 1000);
+    assign(renderer, [sprite], 1000);
     const blocker = { ...sprite._thoughtRects.body };
-    assign(renderer, [sprite], [blocker], false, 1100);
-    assign(renderer, [sprite], [], false, 1300);
+    assign(renderer, [sprite], 1100, blocker);
+    assign(renderer, [sprite], 1300);
     assert.equal(sprite._bubbleBlockedSince, 0);
-    assign(renderer, [sprite], [blocker], false, 1500);
-    assign(renderer, [sprite], [blocker], false, 1799);
+    assign(renderer, [sprite], 1500, blocker);
+    assign(renderer, [sprite], 1649, blocker);
     assert.equal(sprite._bubbleCandidate, 0);
     assert.equal(sprite._bubbleBlockedSince, 1500);
 });

@@ -34,6 +34,7 @@ import {
     resolveSpeechDisplay,
     usesScribeLine,
 } from '../../claudeville/src/presentation/character-mode/ThoughtColumn.js';
+import { OverlayOccupancyGrid } from '../../claudeville/src/presentation/character-mode/SlotAuction.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import {
@@ -72,12 +73,11 @@ function makeRendererHost(zoom = 1, { width = 1280, height = 720 } = {}) {
     renderer._screenViewport = () => ({ width, height });
     renderer._overlayBubbleOrder = [];
     renderer._overlayBubbleBaseRects = [];
-    renderer._overlayBubbleOccupiedRects = [];
     renderer._overlayBubbleClusters = [];
     renderer._overlayBubbleClusterCount = 0;
     renderer._overlayBubbleGroups = new Map();
-    renderer._overlayBubbleGrid = renderer._createRectGrid();
     renderer._overlayClusterGrid = renderer._createRectGrid();
+    renderer._overlayOccupancyGrid = new OverlayOccupancyGrid();
     renderer._agentLabelHitRects = [];
     renderer._attentionWorldRects = [];
     renderer.buildingRenderer = { identityWorldRects: [] };
@@ -86,6 +86,12 @@ function makeRendererHost(zoom = 1, { width = 1280, height = 720 } = {}) {
     renderer._readLocked = false;
     renderer._idleFrameDirty = false;
     return renderer;
+}
+
+function assignThoughts(renderer, sprites, now) {
+    const grid = renderer._overlayOccupancyGrid;
+    grid.beginFrame();
+    renderer._assignAgentBubbleSlots(sprites, renderer.camera.zoom, undefined, grid, now);
 }
 
 function makeThreadEntry(text) {
@@ -240,7 +246,7 @@ test('overview compact bubble packing at z=0.5 and z=1.0 enforces scaled budget,
         history: ['Older line one', 'Oldest line two'],
         fresh: 1000 + i,
     }));
-    r05._assignAgentBubbleSlots(cluster05, 0.5, [], null, 1000);
+    assignThoughts(r05, cluster05, 1000);
     const placed05 = cluster05.filter(sp => sp.bubbleSlot != null);
     assert.ok(placed05.length >= 1 && placed05.length <= 3, `z=0.5 budget <= 3, got ${placed05.length}`);
     for (const sp of placed05) {
@@ -263,7 +269,7 @@ test('overview compact bubble packing at z=0.5 and z=1.0 enforces scaled budget,
 
     // Selected speaker in overview compact keeps 2 history rows and is always admitted alongside the 3 non-focused cap.
     cluster05[0].selected = true;
-    r05._assignAgentBubbleSlots(cluster05, 0.5, [], null, 2000);
+    assignThoughts(r05, cluster05, 2000);
     assert.notEqual(cluster05[0].bubbleSlot, null);
     assert.equal(cluster05[0]._thoughtHistoryLimit, 2);
     assert.equal(cluster05[0]._thoughtColumn.rows, 3);
@@ -278,7 +284,7 @@ test('overview compact bubble packing at z=0.5 and z=1.0 enforces scaled budget,
         history: ['Earlier step', 'Oldest step'],
         fresh: 2000 + i,
     }));
-    r10._assignAgentBubbleSlots(cluster10, 1.0, [], null, 1000);
+    assignThoughts(r10, cluster10, 1000);
     const placed10 = cluster10.filter(sp => sp.bubbleSlot != null);
     assert.equal(placed10.length, 5, `z=1.0 budget should admit 5 speakers, got ${placed10.length}`);
     for (const sp of placed10) {
@@ -305,7 +311,7 @@ test('overview compact bubble packing at z=0.5 and z=1.0 enforces scaled budget,
         y: 200 + Math.floor(i / 5) * 180,
         fresh: 3000 + i,
     }));
-    r20._assignAgentBubbleSlots(cluster20, 2.0, [], null, 1000);
+    assignThoughts(r20, cluster20, 1000);
     const placed20 = cluster20.filter(sp => sp.bubbleSlot != null);
     assert.equal(placed20.length, 8);
     assert.equal(placed20[0]._thoughtHeadMaxText, THOUGHT_HEAD.maxText);
@@ -319,7 +325,7 @@ test('overview compact bubble packing at z=0.5 and z=1.0 enforces scaled budget,
         y: 260 + Math.floor(i / 5) * 320,
         fresh: 4000 + i,
     }));
-    rRead._assignAgentBubbleSlots(clusterRead, 1.0, [], null, 1000);
+    assignThoughts(rRead, clusterRead, 1000);
     const placedRead = clusterRead.filter(sp => sp.bubbleSlot != null);
     assert.equal(placedRead.length, 8, 'READ at overview zoom admits full 8-bubble budget');
     assert.equal(rRead._speechDisplayPlan.overviewCompact, false);
@@ -421,11 +427,11 @@ test('spoken and overview auto modes do not leak phantom bubble hit rects or sup
     const renderer = makeRendererHost(1.0);
     const sprite = makeSpeaker('hidden-bubble', { x: 400, y: 300 });
     renderer.setSpeechDisplay('bubbles');
-    renderer._assignAgentBubbleSlots([sprite], 1.0, [], null, 900);
+    assignThoughts(renderer, [sprite], 900);
     const previousBody = sprite._thoughtRects.body;
     assert.ok(renderer._collectAgentLabelHitRects([sprite]).includes(previousBody));
     renderer.setSpeechDisplay('spoken');
-    renderer._assignAgentBubbleSlots([sprite], 1.0, [], null, 1000);
+    assignThoughts(renderer, [sprite], 1000);
     assert.notEqual(sprite.bubbleSlot, null, 'speaker still resolves for SPOKEN scribe');
     assert.equal(sprite._thoughtBubblesDrawn, false);
     assert.equal(renderer._speechDisplayPlan.drawBubbles, false);
@@ -451,7 +457,7 @@ test('spoken and overview auto modes do not leak phantom bubble hit rects or sup
 
     // Switching back to bubbles restores hit rect forwarding.
     renderer.setSpeechDisplay('bubbles');
-    renderer._assignAgentBubbleSlots([sprite], 1.0, [], null, 2000);
+    assignThoughts(renderer, [sprite], 2000);
     assert.equal(renderer._speechDisplayPlan.drawBubbles, true);
     const bubbleHitRects = renderer._collectAgentLabelHitRects([sprite]);
     assert.equal(bubbleHitRects.includes(sprite._thoughtRects.body), true);
@@ -688,6 +694,60 @@ test('Idyllic atmosphere holds balmy clear weather and dry frostless winter grou
     assert.equal(skyCode.rain, 0);
     assert.equal(skyCode.snow, 0);
     assert.equal(skyCode.cloud, 0);
-    const appSource = readFileSync(new URL('../../claudeville/src/presentation/App.js', import.meta.url), 'utf8');
-    assert.match(appSource, /refreshAtmosphere:\s*snapshot\s*=>[\s\S]*?_invalidateIdleFrame\?\.\(\)/);
+});
+
+test('the App wires TopBar atmosphere refresh to invalidate the idle World frame', async (t) => {
+    class Element {
+        classList = { add() {} };
+        append() {}
+        appendChild() {}
+        remove() {}
+        setAttribute() {}
+    }
+    const globals = ['window', 'Node', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+    t.after(() => {
+        for (const [key, descriptor] of globals) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else delete globalThis[key];
+        }
+    });
+    globalThis.window = new EventTarget();
+    globalThis.Node = Element;
+    globalThis.document = Object.assign(new EventTarget(), {
+        documentElement: { dataset: { cvProfile: 'strip' } },
+        getElementById: () => null,
+        querySelector: () => null,
+        createElement: () => new Element(),
+        createElementNS: () => new Element(),
+    });
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const renderer = makeRendererHost();
+    renderer.atmosphereState = new AtmosphereState();
+    const app = Object.assign(Object.create(App.prototype), {
+        renderer,
+        _eventUnsubscribers: [],
+        // The foundation creates a real TopBar. Other services are already supplied.
+        ...Object.fromEntries([
+            'dataSource', 'clientPerfMetrics', 'wsClient', 'chronicleStore', 'toast', 'modal',
+            'attentionService', 'chronicleLog', 'spendLedger', 'chroniclePanel', 'sidebar',
+            'agentManager', 'modeManager', 'notificationService', 'moodService',
+        ].map(key => [key, {}])),
+        ...Object.fromEntries([
+            '_bindVillageObservations', '_bindGlobalKeyboardNavigation', '_bindWorldEmptyState',
+            '_initFirstRunHint', '_initReadControl', '_initCameraModeControl', '_initWorldDock',
+            '_initWorldReveal', '_initWorldFrameRecovery', '_bindDeferredDashboard',
+            '_bindDeferredActivityPanel', '_bindDeferredModalCss', '_bindChronicleSignals',
+        ].map(key => [key, () => {}])),
+    });
+    app._bootFoundation();
+    try {
+        assert.equal(renderer._idleFrameDirty, false);
+        const effectiveDate = new Date(2026, 0, 15, 12, 30);
+        const next = app.topBar.refreshAtmosphere({ effectiveDate });
+        assert.deepEqual(next.effectiveDate, effectiveDate);
+        assert.equal(renderer._idleFrameDirty, true);
+    } finally {
+        await app.topBar.destroy();
+        for (const unsubscribe of app._eventUnsubscribers) unsubscribe();
+    }
 });

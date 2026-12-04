@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { AgentSprite, CODEX_WEAPON_ASSETS } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { createThoughtColumn, layoutThoughtColumn, THOUGHT_CHAR_ADVANCE, THOUGHT_HEAD, THOUGHT_STACK_STEP, THOUGHT_PAINT } from '../../claudeville/src/presentation/character-mode/ThoughtColumn.js';
+import { OVERLAY_LAYER_PLAQUE, OverlayOccupancyGrid } from '../../claudeville/src/presentation/character-mode/SlotAuction.js';
 import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
 
@@ -322,13 +323,15 @@ test('stacked candidates step upward and placement avoids occupied column geomet
     }
     assert.equal(slot0.y - slot1.y, THOUGHT_STACK_STEP);
     // A neighbouring reservation clips the home column but not its anchor.
-    const blocker = { x: slot0.x + 1, y: slot0.y + 1, w: 1, h: 1 };
-    const occupied = [blocker];
-    host._placeThought(sprite, 1, 1000, null, occupied, false);
-    assert.notEqual(sprite._bubbleCandidate, 0);
-    const placed = host._thoughtCandidateRects(sprite, sprite._bubbleCandidate, 1);
-    // Exclude this placement's own reservations from the collision query.
-    assert.equal(host._thoughtRectsCollide(placed, null, [blocker], false), false);
+    const grid = new OverlayOccupancyGrid();
+    grid.beginFrame();
+    grid.reserve(slot0.x + 1, slot0.y + 1, slot0.x + 2, slot0.y + 2, OVERLAY_LAYER_PLAQUE, 0);
+    host._assignAgentBubbleSlots([sprite], 1, undefined, grid, 1000);
+    assert.ok(sprite._bubbleCandidate > 0);
+    const { body, leader, v, horizontal, h } = sprite._thoughtRects;
+    for (const rect of [body, leader && v, horizontal && h].filter(Boolean)) {
+        assert.equal(grid.overlapsMaxLayer(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_PLAQUE), false);
+    }
 });
 
 test('only villagers with something to show reserve a slot', () => {
