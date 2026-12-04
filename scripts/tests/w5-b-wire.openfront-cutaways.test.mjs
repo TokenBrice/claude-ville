@@ -815,24 +815,24 @@ test('BuildingSprite: Forge arch split drawables exist only while a smith stands
     assert.equal(r.enumerateDrawables().filter((d) => d.kind === 'prop-column').length, 0);
 });
 
-test('postcard safety: BuildingSprite has no new text site, and the sill bar reuses _drawApertureLegend', () => {
-    const source = readFileSync(path.join(ROOT, 'claudeville/src/presentation/character-mode/BuildingSprite.js'), 'utf8');
-    const lines = source.split('\n');
-    const owners = new Set();
-    lines.forEach((line, index) => {
-        if (!/\.(fillText|strokeText)\(/.test(line)) return;
-        for (let i = index; i >= 0; i--) {
-            const match = /^    (?:static )?(?:async )?([_a-zA-Z]\w*)\s*\([^;]*\)\s*\{\s*$/.exec(lines[i]) || /^(?:export )?function (\w+)/.exec(lines[i]);
-            if (match && !['if', 'for', 'while', 'switch', 'catch'].includes(match[1])) {
-                owners.add(match[1]);
-                break;
-            }
-        }
-    });
+test('postcard safety: cutaways paint text only through the existing aperture legend', () => {
+    const world = path.join(ROOT, 'claudeville/src/presentation/character-mode');
+    const sprite = readFileSync(path.join(world, 'BuildingSprite.js'), 'utf8');
+    const methods = [...sprite.matchAll(/^    (\w+)\(/gm)];
+    const textPaint = /\.(?:fillText|strokeText)\s*(?:\?\.\s*)?\(/;
+    const bodyOf = name => {
+        const index = methods.findIndex(([, method]) => method === name);
+        assert.ok(index >= 0, `BuildingSprite defines ${name}`);
+        return sprite.slice(methods[index].index, methods[index + 1]?.index);
+    };
     for (const owner of ['_drawInspectionAperture', '_cutawayLivingState', '_drawCutawayRoof', '_cutawayPlacements', '_appendOpenFrontDrawables']) {
-        assert.equal(owners.has(owner), false, `${owner} paints no text`);
+        assert.doesNotMatch(bodyOf(owner), textPaint, `${owner} paints no text directly`);
     }
-    assert.equal(owners.has('_drawApertureLegend'), true);
-    const cutaways = readFileSync(path.join(ROOT, 'claudeville/src/presentation/character-mode/BuildingCutaways.js'), 'utf8');
-    assert.doesNotMatch(cutaways, /\.(fillText|strokeText)\(/);
+    assert.match(bodyOf('_drawInspectionAperture'), /this\._drawApertureLegend\(/);
+    assert.match(bodyOf('_drawApertureLegend'), textPaint);
+    const painters = readFileSync(path.join(world, 'BuildingCutaways.js'), 'utf8');
+    for (const painter of ['drawArchiveCutaway', 'drawCommandWarTable', 'drawHarborCutaway']) {
+        assert.match(painters, new RegExp(`^export function ${painter}\\(`, 'm'));
+    }
+    assert.doesNotMatch(painters, textPaint);
 });

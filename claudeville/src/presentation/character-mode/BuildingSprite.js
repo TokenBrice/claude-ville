@@ -6,14 +6,13 @@
 //
 // Roof-fade behaviour is intentionally dropped per spec §3.
 
-import { BAYER4 as PHAROS_BAYER4, clamp01, hexToRgbObj } from '../../domain/utils/ColorMath.js';
+import { clamp01, hexToRgbObj } from '../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
-import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_BODY_FONT_22, WORLD_DISPLAY_FONT_8, WORLD_DISPLAY_FONT_16 } from '../../config/theme.js';
+import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import {
     LABEL_INK,
     WALNUT,
-    fitLabelText,
     measureLabelText,
     paintWalnutBoard,
     snapScreenOrigin,
@@ -29,7 +28,7 @@ import { formatWaitAge } from '../shared/Formatters.js';
 import { harborLedger, ledgerPlaqueRows } from '../shared/HarborLedger.js';
 import { squadMusterLines } from './RelationshipState.js';
 import { getReservedRects } from '../shared/ReservedRects.js';
-import { fireBreath, normalizeLightSource } from './LightSourceRegistry.js';
+import { normalizeLightSource } from './LightSourceRegistry.js';
 import { dayShiftFor, normalizeLightingState, smokeWindDrift, sourceEnergyFor } from './AtmosphereState.js';
 import { applyGradeToRgb, lampCourseAt } from './GradeEvaluator.js';
 import { lampRoundFor } from './LamplighterRound.js';
@@ -80,7 +79,6 @@ import {
 } from './BuildingVisualRegistry.js';
 import {
     getBuildingApertureProfile,
-    getBuildingAssayProfile,
     getBuildingOpenFront,
     getBuildingPlanTabProfile,
     getBuildingRestCovers,
@@ -122,7 +120,7 @@ import { RoofWeather } from './RoofWeather.js';
 import { drawPennant, pennantFrame, pennantWind } from './PixelPennant.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { VillagePhase } from '../../application/VillageState.js';
-import { GOLD, GOLD_RAMP, dottedCurve, fillConvex, gradeTone, ringDots, snap } from './EffectStamps.js';
+import { gradeTone, ringDots, snap } from './EffectStamps.js';
 import { postcardFrame } from './Postcard.js';
 import {
     PLAQUE_ATTENTION,
@@ -145,6 +143,16 @@ import {
     worldMaskEntry,
     CARVED_MOTIF_SHEET_ID,
 } from './BuildingPlaques.js';
+import * as ForgePainters from './buildings/ForgePainters.js';
+import { RESULT_TILE_SETTLE_MS } from './buildings/ForgePainters.js';
+import * as HarborArchivePainters from './buildings/HarborArchivePainters.js';
+import * as MinePortalPainters from './buildings/MinePortalPainters.js';
+import * as CivicPainters from './buildings/CivicPainters.js';
+import { MAX_TASKBOARD_PAPERS, TASKBOARD_SLATE, taskboardPhaseMarker } from './buildings/CivicPainters.js';
+import * as WatchtowerPainters from './buildings/WatchtowerPainters.js';
+import { pharosFlashCourseAt } from './buildings/WatchtowerPainters.js';
+
+export { PHAROS_FLASH_STEP_MS, PHAROS_FLASH_PERIOD_STEPS, pharosFlashCourseAt } from './buildings/WatchtowerPainters.js';
 
 // READ translates canonical classifier reasons, never tool names or input text.
 export const READ_VERBS = Object.freeze({
@@ -191,7 +199,6 @@ const PATRON_SEATS_BY_TYPE = REST_SEATS.reduce((seats, seat) => {
 }, new Map());
 const LABEL_OVERLAP_TOLERANCE = 0.45;
 const LABEL_COMPACT_OVERLAP_TOLERANCE = 0.62;
-const MAX_TASKBOARD_PAPERS = 4;
 const FORGE_GLOW_BASELINE = 0.22;
 const FORGE_GLOW_DECAY_PER_SECOND = 0.32;
 // 4.6 — the banked hearth of a confirmed-empty village: the heat value the
@@ -217,25 +224,12 @@ const WORKER_SCALED_EMITTERS = new Set(['forgeSpark', 'forgeEmber', 'archiveMote
 // Pharos and the Harbor quay lantern are safety lights, not work signals, on
 // GPU and Canvas alike.
 const REST_SAFETY_LIGHT_TYPES = new Set(['watchtower', 'harbor']);
-// 6.5 — the Harbor mast pennants: [y offset from the signal anchor, cloth,
-// shaded hem]. Albedo, so they take the C2 grade on the overlay. The top
-// hoist flies white: gold is verified success only.
-const HARBOR_SIGNAL_PENNANTS = Object.freeze([
-    [-18, '#d2dcd8', '#7a929c'],
-    [-8, '#5bc0c9', '#356f74'],
-    [2, '#c23f36', '#71251f'],
-]);
-// 8.2 (M16) — on the local day of a verified release the top hoist flies the
-// release's gold pennant (the sloop's and the 6.7 bunting's pennant family)
-// in place of the white: the same flag slot, no added flag.
-const HARBOR_RELEASE_PENNANT = Object.freeze([GOLD, GOLD_RAMP[0]]);
 // 4.4 — the result shelf. Only records that say how a call *ended* land here
 // (`tool:result`, from the adapters' bounded last-result summary); invocation
 // puts nothing on the shelf and a tool disappearing removes nothing from it.
 // The newest few keep their own tile, everything older is coalesced into an
 // exact count so a busy Forge never rains stamps.
 const RESULT_SHELF_RETAINED = 24;
-const RESULT_TILE_SETTLE_MS = 260;
 const LABEL_SHORT_TEXT = Object.fromEntries(
     BUILDING_DEFS
         .filter((building) => typeof building.shortLabel === 'string' && building.shortLabel.trim())
@@ -246,20 +240,6 @@ const WATCHTOWER_LANTERN_FIRE = Object.freeze(getBuildingEffectAnchor('watchtowe
     light: [200, 66],
     particle: [200, 66],
 }));
-// NE W4-L — the Pharos keeps a light characteristic instead of a beam.
-// A horizontal beam at lantern height seen in 2:1 orthographic iso has no
-// readable heading (toward the camera it projects straight down, like a
-// shaft into the ground), so the turning lens shows itself the way a real
-// light does from shore: a flash in the glass as a panel passes the viewer.
-// Clock: Fl 6 s (one 840 ms pass per 6.02 s). While a working visitor keeps
-// the watch (the building's own work signal, V8): Fl(2) 6 s (second pass at
-// step 9, 420 ms dark between the pair). Reduced motion: steady lamp (0).
-export const PHAROS_FLASH_STEP_MS = 140;
-export const PHAROS_FLASH_PERIOD_STEPS = 43; // 6.02 s (Fl 6 s)
-const PHAROS_FLASH_PASS = Object.freeze([1, 2, 3, 3, 2, 1]);
-const PHAROS_FLASH_SECOND_PASS_AT = 9; // 420 ms dark between the pair
-const PHAROS_FLARE_HALF = Object.freeze([0, 8, 24, 44]);
-const PHAROS_SPIKE_HALF = Object.freeze([0, 0, 4, 7]);
 // Water reflection shares the lantern's warm fire ramp (`beaconFire[4]`) and
 // flashes in step with the lantern across WebGPU, WebGL2, and Canvas.
 export const LIGHTHOUSE_COLUMN_COLOR = ART_RAMPS.beaconFire[4];
@@ -267,19 +247,6 @@ const LIGHTHOUSE_COLUMN_GAIN = 1.4;
 const LIGHTHOUSE_COLUMN_REACH = 1.2;
 export const LIGHTHOUSE_COLUMN_FLASH_GAINS = Object.freeze([1, 1.15, 1.3, 1.45]);
 
-/**
- * Stepped Pharos light characteristic course (0..3) at `ms` on the motion
- * clock: Fl 6 s at rest, Fl(2) 6 s while watched. Reduced motion
- * (`motionScale <= 0`) returns 0 (steady lamp, no flash and no flare).
- */
-export function pharosFlashCourseAt(ms, watched = false, motionScale = 1) {
-    if (!(Number(motionScale) > 0)) return 0;
-    const step = Math.floor(Math.max(0, Number(ms) || 0) / PHAROS_FLASH_STEP_MS) % PHAROS_FLASH_PERIOD_STEPS;
-    if (step < PHAROS_FLASH_PASS.length) return PHAROS_FLASH_PASS[step];
-    const second = step - PHAROS_FLASH_SECOND_PASS_AT;
-    if (watched && second >= 0 && second < PHAROS_FLASH_PASS.length) return PHAROS_FLASH_PASS[second];
-    return 0;
-}
 // AD-6 — no flash by day. The Lighthouse lamps draw only once the lamp course
 // reaches `settling` (GradeEvaluator.lampCourseAt), the same minutes at which
 // the grade keys hand the island to its lamps. Weather never promotes it (a
@@ -387,8 +354,6 @@ const PARTICLE_ALIASES = {
     torch4: 'torch',
 };
 const MINE_SEAM_COLORS = ['#ffc15a', '#ff8a33', '#ff4528'];
-const MINE_CARGO_CRYSTAL_COLORS = ['#bfe9ff', '#8fd0f4', '#e6f8ff'];
-const MINE_CARGO_ORE_COLORS = ['#5c554b', '#3f3a33', '#7e6a50'];
 // Work tier (V8, `_workTierFor`) -> (emitter chance ×, light radius ×,
 // occupancy scalar 0..1). Occupancy feeds window warmth via 0.45 + 0.55 * scalar.
 const PRESENCE_TIER_TABLE = Object.freeze({
@@ -436,12 +401,6 @@ const FOUNDATION_MATERIALS = Object.freeze({
     }),
 });
 
-const TASKBOARD_PHASE_MARKERS = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII']);
-// 4.5 — the re-authored board's slate, measured on base.png: `x`/`y` is the
-// top-left texel of the leftmost slate column, `w`/`h` the flat chalk area,
-// and `shear` the whole-pixel drop per column of the 2:1 plane (the slate
-// descends to the right, facing the lower-left entrance).
-const TASKBOARD_SLATE = Object.freeze({ x: 82, y: 59, w: 86, h: 57, shear: 0.5 });
 
 // A raster surface for offscreen chalk, or null outside a DOM.
 function createRasterCanvas(width, height) {
@@ -455,9 +414,6 @@ function createRasterCanvas(width, height) {
     return null;
 }
 
-function taskboardPhaseMarker(index) {
-    return TASKBOARD_PHASE_MARKERS[index] || String(index + 1);
-}
 
 // Element-wise identity equality of two arrays (cache-key comparison).
 function sameEntries(a, b) {
@@ -4395,217 +4351,32 @@ export class BuildingSprite {
         }
     }
 
-    // The Harbor's light is the pool path's (its static lamp sources) and the
-    // emissive sidecar's; this ungraded overlay draws no screen-blend discs or
-    // wake arcs. What remains is cloth and cargo, snapped to the art grid and
-    // taken through the frame's C2 grade so it sits in the island's light.
-    _drawHarborMasterOffice(ctx, localPoint, building = null) {
-        // 5.A — the signals hoist on the outer bunting mast of the north pier;
-        // the cargo stands on the quay deck between the door and the coping.
-        const signal = localPoint(341, 116);
-        const pier = localPoint(140, 205);
-        const lightGrade = this._overlayLightGrade();
-        const grade = lightGrade ? (tone) => gradeTone(tone, lightGrade) : null;
-        const windX = pennantWind(this.atmosphereState?.weather);
-        const tMs = this.frame * 16;
-
-        // 6.5 — signal pennants on the mast: three cloths of the shared pixel
-        // pennant strip (PixelPennant), hoisted on the mast's own line, flying
-        // downwind at 4 fps and hanging on the rest frame in calm air.
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        const releaseDay = this.releaseDay?.dayPennantUp?.(Date.now()) === true;
-        HARBOR_SIGNAL_PENNANTS.forEach(([dy, color, shade], index) => {
-            const release = index === 0 && releaseDay;
-            drawPennant(ctx, signal.x + 3, signal.y + dy + 14, {
-                accent: release ? HARBOR_RELEASE_PENNANT[0] : color,
-                shade: release ? HARBOR_RELEASE_PENNANT[1] : shade,
-                grade,
-                frame: pennantFrame(tMs, windX, { motion: this.motionScale > 0, phase: index }),
-                windX,
-                withPole: false,
-            });
-        });
-        ctx.restore();
-        this._drawHarborActivityMarkers(ctx, pier, building, lightGrade);
+    _drawHarborMasterOffice(ctx, localPoint, ...args) {
+        return HarborArchivePainters.drawHarborMasterOffice.call(this, ctx, localPoint, ...args);
     }
 
-    // Quay cargo, one static crate per activity quarter (`static` motion band;
-    // no bob). The failure itself is the HarborTraffic broken bracket on the
-    // jetty (C4); a failed push only turns the crate tags to failure red here.
-    _drawHarborActivityMarkers(ctx, pier, building, lightGrade = null) {
-        const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 }, alert: false };
-        const activeWorking = this._watchtowerActiveCount();
-        const failed = this.harborStatus?.failedPushActive;
-        const signal = Math.max(activity.intensity, activity.occupancy.ratio, Math.min(1, activeWorking / 6));
-        if (signal <= 0.16 && !failed) return;
-
-        const cargoCount = Math.max(1, Math.min(4, Math.ceil(signal * 4)));
-        // The failure tag is a reserved status colour and stays ungraded; the
-        // ordinary gold tag is cloth and takes the grade.
-        const tagColor = failed ? '#ff755d' : gradeTone('#ffd37a', lightGrade);
-        const rim = gradeTone('#1f140c', lightGrade);
-        const litTop = gradeTone('#a87a46', lightGrade);
-        const strap = gradeTone('#3d2a1b', lightGrade);
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (let i = 0; i < cargoCount; i++) {
-            // One static crate per 16 px along the coping's 2:1 run.
-            const x = Math.round(pier.x - 28 + i * 16);
-            const y = Math.round(pier.y - 15 - i * 8);
-            // Crate: 1-texel dark rim, lit top plank, timber body, iron strap.
-            ctx.fillStyle = rim;
-            ctx.fillRect(x - 5, y - 6, 10, 9);
-            ctx.fillStyle = gradeTone(i < activeWorking ? '#8a5a32' : '#5e4228', lightGrade);
-            ctx.fillRect(x - 4, y - 4, 8, 6);
-            ctx.fillStyle = litTop;
-            ctx.fillRect(x - 4, y - 5, 8, 1);
-            ctx.fillStyle = strap;
-            ctx.fillRect(x - 1, y - 5, 2, 7);
-            ctx.fillStyle = tagColor;
-            ctx.fillRect(x - 3, y - 8, 6, 2);
-        }
-        ctx.restore();
+    _drawHarborActivityMarkers(ctx, pier, building, ...args) {
+        return HarborArchivePainters.drawHarborActivityMarkers.call(this, ctx, pier, building, ...args);
     }
 
-    // The re-authored hall carries its lanterns and rose window in authored
-    // art and the emissive sidecar, and busy reading already lights the steps
-    // through the pool path (`_archiveSpillLightSources`) and drifts
-    // `archiveMote` dust through the door (`_spawnEmittersFor`). This ungraded
-    // overlay adds no screen-blend window, door or lamp discs over the face.
     _drawArchiveEnhancement(ctx, localPoint) {
-        const doorway = localPoint(...getBuildingEffectAnchor('archive', 'doorway', [168, 130]));
-        // Reduced motion: ParticleSystem is muted so the high-intensity
-        // doorway archiveMote burst would be invisible. Stamp a small fixed
-        // dot cluster so the read signal still reads at the door.
-        if (!this.motionScale && (this._archiveReadIntensity || 0) > 0.6) {
-            this._drawArchiveStaticDoorBurst(ctx, doorway);
-        }
-        this._drawArchiveRitual(ctx, doorway, this._latestRitual('archive'));
+        return HarborArchivePainters.drawArchiveEnhancement.call(this, ctx, localPoint);
     }
 
     _drawArchiveStaticDoorBurst(ctx, doorway) {
-        const dots = [
-            [0, -8], [-7, -2], [7, -2], [-3, 6], [3, 6],
-        ];
-        ctx.save();
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#fff1bd';
-        for (const [dx, dy] of dots) {
-            ctx.fillRect(doorway.x + dx, doorway.y + dy, 2, 2);
-        }
-        ctx.restore();
+        return HarborArchivePainters.drawArchiveStaticDoorBurst(ctx, doorway);
     }
 
-    // The hearth's light is the pool path's (the Forge static sources scaled by
-    // `_forgeGlow`, plus `_forgeSpillLightSources` on the apron at night) and
-    // the emissive sidecar's. This ungraded overlay draws no heat bloom, no
-    // chimney or anvil discs and no molten smear across the wall: only the
-    // anvil sparks that say work is being struck.
-    _drawForgeEnhancement(ctx, localPoint, building = null) {
-        const anvil = localPoint(...getBuildingEffectAnchor('forge', 'anvil', [104, 200]));
-        const hearth = localPoint(...getBuildingEffectAnchor('forge', 'hearth', [73, 162]));
-        const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 } };
-        this._drawForgeActivityMarks(ctx, anvil, activity, building, hearth);
+    _drawForgeEnhancement(ctx, localPoint, ...args) {
+        return ForgePainters.drawForgeEnhancement.call(this, ctx, localPoint, ...args);
     }
 
-    // Crisp pixel-stamp anvil & hearth sparks while Forge is actively working,
-    // scaled by worker tier (1 / 2–4 / 5+ workers) and silent when banked.
-    // Stepped at 4 fps (reduced motion holds frame 0), with a 1-texel hot-rust
-    // rim so sparks remain legible in bright noon daylight at zoom 1–2.
-    _drawForgeActivityMarks(ctx, anvil, activity, building = null, hearth = null) {
-        if (building && this._restMaskShowing(building)) return;
-        const workers = this.partGates?.workingCount?.('forge')
-            ?? (building ? this._workingVisitorCountFor(building) : 0);
-        const wTier = workerTier(workers);
-        const signal = Math.max(activity?.intensity || 0, activity?.occupancy?.ratio || 0);
-        if (wTier === 0 && signal <= 0.14) return;
-        const count = wTier > 0
-            ? (wTier === 1 ? 4 : wTier === 2 ? 6 : 8)
-            : Math.max(2, Math.min(4, Math.ceil(signal * 4)));
-        const step = this.motionScale > 0 ? (Math.floor(this.frame / 15) % 4) : 0;
-        const rim = activity?.alert ? '#992b1d' : '#b84214';
-        const body = activity?.alert ? '#ff755d' : '#ffb347';
-        const core = '#fff4c2';
-        // Offsets relative to anvil (and upper hearth arch for crowded tiers).
-        const offsets = [
-            [-6, -8], [4, -12], [12, -6], [-12, -4],
-            [16, -13], [-2, -16], [8, -19], [-10, -14],
-        ];
-        const stepDrift = [
-            [0, 0], [1, -2], [-1, -4], [2, -1],
-        ];
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (let i = 0; i < count; i++) {
-            const [ox, oy] = offsets[i % offsets.length];
-            const [dx, dy] = stepDrift[(step + i) % stepDrift.length];
-            const x = Math.round(anvil.x + ox + dx);
-            const y = Math.round(anvil.y + oy + dy);
-            ctx.fillStyle = rim;
-            ctx.fillRect(x - 1, y - 1, 4, 4);
-            ctx.fillStyle = body;
-            ctx.fillRect(x - 1, y, 2, 2);
-            ctx.fillRect(x + 1, y - 1, 1, 2);
-            ctx.fillStyle = core;
-            ctx.fillRect(x, y - 1, 2, 2);
-        }
-        if (hearth && wTier > 0) {
-            const embers = wTier >= 2 ? 3 : 2;
-            for (let i = 0; i < embers; i++) {
-                const phase = (step + i) % 4;
-                const ex = Math.round(hearth.x - 4 + i * 5 + (phase & 1 ? 1 : -1));
-                const ey = Math.round(hearth.y - 4 - phase * 3 - i * 2);
-                ctx.fillStyle = rim;
-                ctx.fillRect(ex - 1, ey - 1, 3, 3);
-                ctx.fillStyle = body;
-                ctx.fillRect(ex, ey, 2, 2);
-                ctx.fillStyle = core;
-                ctx.fillRect(ex, ey, 1, 1);
-            }
-        }
-        ctx.restore();
+    _drawForgeActivityMarks(ctx, anvil, activity, ...args) {
+        return ForgePainters.drawForgeActivityMarks.call(this, ctx, anvil, activity, ...args);
     }
 
-    // 4.4 — the workload. Three stepped billets by the anvil, one per observed
-    // count tier, and the exact `12 edit calls · last 60s` on inspection.
-    // These are *calls the classifier routed here*, never successful edits.
     _drawForgeWorkload(ctx, localPoint, selected) {
-        const profile = getBuildingWorkloadProfile('forge');
-        const workload = this._forgeWorkload;
-        if (!profile || !workload) return;
-        const tier = Math.max(0, Math.min(3, Number(workload.tier) || 0));
-        // On the GPU path, the anvil billets are emitted as a depth-sorted GPU
-        // record (forgeWorkloadSpriteFor) so foreground villagers paint over them.
-        if (tier > 0 && !this._ungradedOverlay) {
-            const [ax, ay] = profile.billets.at;
-            const [stepX, stepY] = profile.billets.step || [10, -5];
-            const w = Math.max(4, Math.round(profile.billets.w || 8));
-            const h = Math.max(3, Math.round(profile.billets.h || 4));
-            ctx.save();
-            for (let index = 0; index < tier; index++) {
-                const at = localPoint(ax + index * stepX, ay + index * stepY);
-                ctx.globalCompositeOperation = 'source-over';
-                ctx.globalAlpha = 1;
-                ctx.fillStyle = '#2b1d13';
-                ctx.fillRect(at.x - 1, at.y - 1, w + 2, h + 2);
-                ctx.fillStyle = index === 2 ? '#ffd36a' : index === 1 ? '#f08a4b' : '#c2601f';
-                ctx.fillRect(at.x, at.y, w, h);
-                ctx.globalCompositeOperation = 'screen';
-                ctx.globalAlpha = 0.5;
-                ctx.fillStyle = '#ffb347';
-                ctx.fillRect(at.x, at.y, w, 1);
-            }
-            ctx.restore();
-        }
-        if (selected && Array.isArray(profile.countAt)) {
-            const at = localPoint(profile.countAt[0], profile.countAt[1]);
-            this._drawInstrumentPlate(ctx, at.x, at.y, workload.label, { color: '#ffd36a', type: 'forge' });
-        }
+        return ForgePainters.drawForgeWorkload.call(this, ctx, localPoint, selected);
     }
 
     // Depth-sorted sprite layer for Forge's physical yard objects (anvil
@@ -4745,91 +4516,13 @@ export class BuildingSprite {
         }
     }
 
-    // The shelf itself: the newest few finished commands keep their own
-    // stamped tile — intact for `exit 0`, cracked for a non-zero exit, blank
-    // while the exit is unknown — and everything older is coalesced into an
-    // exact `xN`. Selecting a tile opens that session's detail record.
     _drawForgeResultShelf(ctx, localPoint, selected, registerHits = true) {
-        const profile = getBuildingWorkloadProfile('forge');
-        if (!profile?.shelf || !this._resultShelf.length) return;
-        const shelf = profile.shelf;
-        const max = Math.max(1, Math.round(shelf.max || 4));
-        const w = Math.max(5, Math.round(shelf.w || 9));
-        const h = Math.max(4, Math.round(shelf.h || 8));
-        const step = Math.max(w + 1, Math.round(shelf.step || 11));
-        const shown = this._resultShelf.slice(0, max);
-        const now = Date.now();
-        const origin = localPoint(shelf.at[0], shelf.at[1]);
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        // On the GPU path, the plank and result tiles are emitted as a depth-sorted
-        // GPU record (forgeWorkloadSpriteFor); keep hit registration and inspection
-        // count plates here.
-        if (!this._ungradedOverlay) {
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = 'rgba(38, 32, 30, 0.9)';
-            ctx.fillRect(origin.x - 2, origin.y + h, step * shown.length + 2, 2);
-        }
-        shown.forEach((entry, index) => {
-            const x = origin.x + index * step;
-            const y = origin.y;
-            if (!this._ungradedOverlay) {
-                const settle = this.motionScale
-                    ? Math.min(1, Math.max(0, (now - entry.placedAt) / RESULT_TILE_SETTLE_MS))
-                    : 1;
-                ctx.globalAlpha = 0.25 + settle * 0.75;
-                this._drawResultTile(ctx, x, y, w, h, entry.exitCode);
-            }
-            if (registerHits) {
-                this._registerInstrumentHit({
-                    kind: 'result-tile',
-                    agentId: entry.agentId,
-                    left: x - 1,
-                    top: y - 1,
-                    right: x + w + 1,
-                    bottom: y + h + 1,
-                });
-            }
-        });
-        ctx.globalAlpha = 1;
-        const coalesced = this._resultShelf.length - shown.length;
-        if (coalesced > 0 && selected) {
-            this._drawInstrumentPlate(ctx, origin.x + shown.length * step, origin.y + h / 2, `x${coalesced}`, {
-                align: 'left',
-            });
-        }
-        ctx.restore();
+        return ForgePainters.drawForgeResultShelf.call(this, ctx, localPoint, selected,
+            registerHits ? entry => this._registerInstrumentHit(entry) : null);
     }
 
     _drawResultTile(ctx, x, y, w, h, exitCode) {
-        ctx.fillStyle = 'rgba(26, 22, 20, 0.94)';
-        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-        if (exitCode === null) {
-            // Blank while the outcome is unknown: a tile with no stamp on it.
-            ctx.fillStyle = 'rgba(120, 114, 108, 0.85)';
-            ctx.fillRect(x, y, w, h);
-            ctx.fillStyle = 'rgba(58, 54, 50, 0.9)';
-            ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-            return;
-        }
-        const failed = exitCode !== 0;
-        ctx.fillStyle = failed ? '#8c4a3a' : '#c9b183';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = failed ? '#5a2c22' : '#8d7a52';
-        ctx.fillRect(x, y + h - 2, w, 2);
-        if (failed) {
-            // Cracked stamp: one stepped fracture across the tile.
-            ctx.fillStyle = '#28100c';
-            for (let index = 0; index < h; index++) {
-                ctx.fillRect(x + Math.round((index * (w - 1)) / Math.max(1, h - 1)), y + index, 1, 1);
-            }
-            return;
-        }
-        // Intact stamp: a struck seal, centred.
-        ctx.fillStyle = '#f2e2b6';
-        ctx.fillRect(x + Math.round(w / 2) - 2, y + Math.round(h / 2) - 2, 4, 3);
-        ctx.fillStyle = '#6a5a3a';
-        ctx.fillRect(x + Math.round(w / 2) - 1, y + Math.round(h / 2) - 1, 2, 1);
+        return ForgePainters.drawResultTile(ctx, x, y, w, h, exitCode);
     }
 
     _drawStaticSmokeWisp(ctx, point, { heat = 0, dust = false } = {}) {
@@ -4853,476 +4546,43 @@ export class BuildingSprite {
     }
 
     _drawArchiveRitual(ctx, doorway, ritual) {
-        const archiveWorking = Boolean(this.partGates?.isOpen?.('work.archive'));
-        if (!ritual && !archiveWorking) return;
-        const fade = ritual ? this._ritualFade(ritual) : 1;
-        let flip;
-        if (ritual) {
-            const progress = this._ritualProgress(ritual);
-            flip = ritual.motionEnabled === false
-                ? 0.5
-                : Math.abs(Math.sin(Math.min(1, progress / 0.42) * Math.PI));
-        } else if (this.motionScale > 0) {
-            // Persistent turning folio while `work.archive` is open: 4 stepped phases on the 600 ms medium band.
-            const steps = [0.05, 0.45, 0.82, 0.35];
-            flip = steps[Math.floor(this._partClockMs() / 600) % steps.length];
-        } else {
-            flip = 0.5;
-        }
-        const pageWidth = 18 * (1 - flip * 0.72);
-        const left = Math.round(doorway.x - 19);
-        const top = Math.round(doorway.y - 22);
-        const page = Math.max(2, Math.round(pageWidth));
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.fillStyle = '#2f1d12';
-        ctx.fillRect(left - 1, top - 1, 40, 26);
-        ctx.fillStyle = '#5e3c25';
-        ctx.fillRect(left, top, 38, 24);
-        ctx.fillStyle = '#e9d7a7';
-        ctx.fillRect(left + 3, top + 3, 15, 18);
-        ctx.fillStyle = '#f6e8bd';
-        ctx.fillRect(left + 21, top + 3, page, 18);
-        ctx.fillStyle = '#8a6a48';
-        for (let i = 0; i < 3; i++) {
-            const row = top + 7 + i * 5;
-            ctx.fillRect(left + 7, row, 9, 1);
-            if (page > 7) ctx.fillRect(left + 24, row, page - 7, 1);
-        }
-        if (ritual?.label) this._drawRitualLabel(ctx, doorway.x, doorway.y - 38, ritual.label, '#b3d68c', fade, ritual.building || 'archive');
-        ctx.restore();
+        return HarborArchivePainters.drawArchiveRitual.call(this, ctx, doorway, ritual);
     }
 
-    // The ore-cart track, from the tunnel threshold (`railA`) out to the last
-    // sleeper (`railB`); the ritual cart rolls along it in that direction.
     _mineRailSpan(localPoint) {
-        const railA = localPoint(...getBuildingEffectAnchor('mine', 'railFrom', [102, 181]));
-        const railB = localPoint(...getBuildingEffectAnchor('mine', 'railTo', [158, 172]));
-        const rdx = railB.x - railA.x;
-        const rdy = railB.y - railA.y;
-        const railLen = Math.hypot(rdx, rdy) || 1;
-        const ux = rdx / railLen;
-        const uy = rdy / railLen;
-        return { railA, railB, railLen, ux, uy, nx: -uy, ny: ux };
+        return MinePortalPainters.mineRailSpan(localPoint);
     }
 
     _mineCargoMix(cargo) {
-        if (!cargo || !Number.isFinite(Number(cargo.ratio))) {
-            return { ratio: 0, bucket: 0, crystalSlots: 0 };
-        }
-        const ratio = clamp01(cargo.ratio);
-        const bucket = Math.round(ratio * 8) / 8;
-        return { ratio, bucket, crystalSlots: Math.round(6 * bucket) };
+        return MinePortalPainters.mineCargoMix(cargo);
     }
 
-    _drawMineCargoHeap(ctx, x, y, cargo, alpha = 1) {
-        const mix = this._mineCargoMix(cargo);
-        for (let i = 0; i < 6; i++) {
-            const row = i < 3 ? 0 : 1;
-            const col = i % 3;
-            const px = x + (col - 1) * 7 + row * 3;
-            const py = y - 13 - row * 6;
-            const crystal = i < mix.crystalSlots;
-            const palette = crystal ? MINE_CARGO_CRYSTAL_COLORS : MINE_CARGO_ORE_COLORS;
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = palette[i % palette.length];
-            ctx.strokeStyle = crystal ? '#e6f8ff' : '#7e6a50';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            if (crystal) {
-                ctx.moveTo(px, py - 4);
-                ctx.lineTo(px + 4, py);
-                ctx.lineTo(px, py + 4);
-                ctx.lineTo(px - 4, py);
-            } else {
-                ctx.moveTo(px - 4, py + 2);
-                ctx.lineTo(px - 2, py - 3);
-                ctx.lineTo(px + 3, py - 4);
-                ctx.lineTo(px + 5, py + 2);
-            }
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            if (crystal) {
-                ctx.globalCompositeOperation = 'screen';
-                ctx.globalAlpha = alpha * 0.72;
-                ctx.fillStyle = '#e6f8ff';
-                ctx.fillRect(Math.round(px - 1), Math.round(py - 3), 1, 2);
-            }
-        }
-        ctx.globalCompositeOperation = 'source-over';
+    _drawMineCargoHeap(ctx, x, y, cargo, ...args) {
+        return MinePortalPainters.drawMineCargoHeap.call(this, ctx, x, y, cargo, ...args);
     }
 
     _drawMineRitual(ctx, mouth, rail, ritual) {
-        if (!ritual) {
-            if (!this.partGates?.isOpen?.('work.mine')) return;
-            // Occupied Mine daytime cue: park a loaded ore cart on the outer rail
-            // while `work.mine` is open (no sine bob; static while working).
-            const cartX = Math.round(rail.railA.x + rail.ux * rail.railLen * 0.78);
-            const cartY = Math.round(rail.railA.y + rail.uy * rail.railLen * 0.78);
-            const lightGrade = this._overlayLightGrade();
-            const tone = (hex) => gradeTone(hex, lightGrade);
-            ctx.save();
-            ctx.globalAlpha = 1;
-            if (this.assets?.get?.('prop.oreCart')) {
-                this.sprites.drawSprite(ctx, 'prop.oreCart', cartX, cartY);
-            } else {
-                ctx.fillStyle = tone('#2f2119');
-                ctx.fillRect(cartX - 15, cartY - 10, 30, 14);
-                ctx.fillStyle = tone('#5a3927');
-                ctx.fillRect(cartX - 14, cartY - 9, 28, 12);
-            }
-            // Stepped pixel ore and crystal chunks heaped in the cart bed.
-            const chunks = [
-                [-7, -13, 6, 4, MINE_CARGO_ORE_COLORS[0]],
-                [-1, -15, 6, 5, MINE_CARGO_CRYSTAL_COLORS[1]],
-                [5, -13, 5, 4, MINE_CARGO_ORE_COLORS[2]],
-                [-3, -18, 5, 3, MINE_CARGO_CRYSTAL_COLORS[0]],
-            ];
-            for (const [dx, dy, w, h, color] of chunks) {
-                ctx.fillStyle = tone('#221c18');
-                ctx.fillRect(cartX + dx - 1, cartY + dy - 1, w + 2, h + 2);
-                ctx.fillStyle = tone(color);
-                ctx.fillRect(cartX + dx, cartY + dy, w, h);
-            }
-            ctx.restore();
-            return;
-        }
-        const progress = this._ritualProgress(ritual);
-        const fade = this._ritualFade(ritual);
-        const swing = ritual.motionEnabled === false
-            ? -0.45
-            : -0.95 + Math.sin(Math.min(1, progress / 0.62) * Math.PI * 2) * 0.9;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.translate(mouth.x - 4, mouth.y + 2);
-        ctx.rotate(swing);
-        ctx.strokeStyle = '#3a2819';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(0, -21);
-        ctx.lineTo(0, 5);
-        ctx.stroke();
-        ctx.strokeStyle = '#d7a45c';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(-10, -23);
-        ctx.lineTo(12, -18);
-        ctx.stroke();
-        ctx.restore();
-
-        const rollProgress = ritual.motionEnabled === false
-            ? 0.6
-            : 1 - Math.pow(1 - clamp01(progress), 3);
-        const cartX = rail.railA.x + rail.ux * rail.railLen * rollProgress;
-        const cartY = rail.railA.y + rail.uy * rail.railLen * rollProgress;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        if (this.assets?.get?.('prop.oreCart')) {
-            this.sprites.drawSprite(ctx, 'prop.oreCart', cartX, cartY);
-        } else {
-            ctx.fillStyle = '#5a3927';
-            ctx.fillRect(Math.round(cartX - 15), Math.round(cartY - 10), 30, 14);
-            ctx.strokeStyle = '#2f2119';
-            ctx.strokeRect(Math.round(cartX - 15) + 0.5, Math.round(cartY - 10) + 0.5, 29, 13);
-        }
-        if (ritual.cargo && (ritual.motionEnabled === false || this._zoom >= 1)) {
-            this._drawMineCargoHeap(ctx, cartX, cartY, ritual.cargo, fade);
-        }
-        ctx.restore();
-
-        const oreProgress = ritual.motionEnabled === false ? 0.5 : clamp01((progress - 0.18) / 0.58);
-        if (oreProgress > 0 && oreProgress < 1) {
-            const mix = this._mineCargoMix(ritual.cargo);
-            const shardCount = ritual.cargo ? 2 : 1;
-            for (let i = 0; i < shardCount; i++) {
-                const shardProgress = clamp01(oreProgress - i * 0.08);
-                // Ore arcs out of the tunnel and lands where the cart stops.
-                const ox = mouth.x + (rail.railB.x - mouth.x) * shardProgress;
-                const oy = mouth.y + (rail.railB.y - 12 - mouth.y) * shardProgress
-                    - Math.sin(shardProgress * Math.PI) * (28 - i * 5);
-                const crystal = ritual.cargo && i < Math.round(2 * mix.bucket);
-                ctx.save();
-                ctx.globalAlpha = fade;
-                ctx.fillStyle = crystal
-                    ? MINE_CARGO_CRYSTAL_COLORS[i % MINE_CARGO_CRYSTAL_COLORS.length]
-                    : (ritual.cargo ? MINE_CARGO_ORE_COLORS[i % MINE_CARGO_ORE_COLORS.length] : this._mineSeamColor());
-                ctx.strokeStyle = crystal ? '#e6f8ff' : '#4a2f1c';
-                ctx.beginPath();
-                ctx.moveTo(ox - 5, oy);
-                ctx.lineTo(ox + 1, oy - 5);
-                ctx.lineTo(ox + 7, oy - 1);
-                ctx.lineTo(ox + 3, oy + 5);
-                ctx.closePath();
-                ctx.fill();
-                ctx.stroke();
-                ctx.restore();
-            }
-        }
-        if (ritual.label) this._drawRitualLabel(ctx, mouth.x, mouth.y - 40, ritual.label, this._mineSeamColor(), fade, 'mine');
-        // No percentage on the Mine (4.3): the cart's crystal/ore mix carries
-        // the class split and the selected bench carries the exact counts.
+        return MinePortalPainters.drawMineRitual.call(this, ctx, mouth, rail, ritual);
     }
 
-    // 4.3 — the assay bench. Two shallow trays retain the last 60 s of
-    // observed fresh-input ore and cache-read crystal, an assay rack states
-    // provenance one coin stamp at a time (solid = provider, hollow = estimate,
-    // half-filled = mixed), and the ledger carries exact counts. A class the
-    // provider does not report reads `unknown`; nothing here is a percentage.
-    // S5 — an empty tray or rack is not drawn (the ledger already says `0`);
-    // furniture gives way to T1 plates and bodies; the ledger rows stack on
-    // one column with no overlap, inside the visible canvas, and step off any
-    // plate or body.
     _drawMineAssayBench(ctx, localPoint) {
-        const profile = getBuildingAssayProfile('mine');
-        const assay = this._mineAssay;
-        if (!profile || !assay) return;
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (const tray of profile.trays) {
-            const at = localPoint(tray.at[0], tray.at[1]);
-            const value = tray.kind === 'cacheRead' ? assay.tokens.cacheRead : assay.tokens.input;
-            if (value !== null && value !== undefined && !(value > 0)) continue;
-            const w = Math.max(10, Math.round(tray.w || 26));
-            const h = Math.max(6, Math.round(tray.h || 10));
-            if (this._rectHitsSignalOrBody({ x: at.x, y: at.y, w, h })) continue;
-            this._drawAssayTray(ctx, at, tray, value);
-        }
-        const rackAt = localPoint(profile.rack.at[0], profile.rack.at[1]);
-        const stamps = Array.isArray(assay.cost?.stamps) ? assay.cost.stamps.length : 0;
-        const rackRect = {
-            x: rackAt.x,
-            y: rackAt.y,
-            w: Math.max(12, Math.round(profile.rack.w || 30)),
-            h: Math.max(8, Math.round(profile.rack.h || 12)),
-        };
-        if ((stamps > 0 || assay.cost?.stampOverflow > 0) && !this._rectHitsSignalOrBody(rackRect)) {
-            this._drawAssayRack(ctx, rackAt, profile.rack, assay.cost);
-        }
-        const rows = [];
-        if (Array.isArray(profile.countAt)) {
-            rows.push({ text: assay.tokens.label, color: MINE_CARGO_CRYSTAL_COLORS[0] });
-        }
-        if (Array.isArray(profile.costAt)) {
-            const note = assay.cost.note ? ` · ${assay.cost.note}` : '';
-            rows.push({ text: `${assay.cost.label}${note}`, color: assay.cost.coverage === 'ok' ? '#f6d384' : '#c9c2b4' });
-        }
-        const anchor = profile.countAt || profile.costAt;
-        if (rows.length && anchor && this._chitsVisible('mine')) {
-            this._drawAssayLedger(ctx, localPoint(anchor[0], anchor[1]), rows);
-        }
-        ctx.restore();
+        return MinePortalPainters.drawMineAssayBench.call(this, ctx, localPoint);
     }
 
-    // The assay ledger: one centred column of instrument plates, 17 screen px
-    // apart (16 px plate + 1 px gap), placed at the first candidate slot that
-    // is inside the canvas and clear of T1 plates and bodies.
     _drawAssayLedger(ctx, at, rows) {
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        const pitch = 17;
-        ctx.save();
-        ctx.font = WORLD_BODY_FONT_11;
-        let width = 0;
-        for (const row of rows) width = Math.max(width, measureLabelText(ctx, String(row.text || '')) + 10);
-        ctx.restore();
-        const height = rows.length * pitch;
-        const view = this._plaqueWorldViewport(ctx, 1 / zoom);
-        const blockAt = (dx, dy) => ({
-            x: at.x + (dx - width / 2) / zoom,
-            y: at.y + (dy - 8) / zoom,
-            w: width / zoom,
-            h: height / zoom,
-        });
-        const inView = rect => !view || (rect.x >= view.left && rect.y >= view.top
-            && rect.x + rect.w <= view.right && rect.y + rect.h <= view.bottom);
-        const candidates = [[0, 0], [0, 24], [0, -height - 8], [width / 2 + 24, 0], [-width / 2 - 24, 0], [0, 48], [0, -height - 32]];
-        let chosen = null;
-        for (const [dx, dy] of candidates) {
-            const rect = blockAt(dx, dy);
-            if (inView(rect) && !this._rectHitsSignalOrBody(rect)) {
-                chosen = rect;
-                break;
-            }
-        }
-        if (!chosen) {
-            // Nowhere clear: keep the home slot, clamped into view; any row
-            // that would still cover a T1 plate is dropped by the plate itself.
-            chosen = blockAt(0, 0);
-            if (view) {
-                chosen.x = Math.min(Math.max(chosen.x, view.left), view.right - chosen.w);
-                chosen.y = Math.min(Math.max(chosen.y, view.top), view.bottom - chosen.h);
-            }
-        }
-        const centerX = chosen.x + chosen.w / 2;
-        rows.forEach((row, index) => {
-            this._drawInstrumentPlate(ctx, centerX, chosen.y + (8 + index * pitch) / zoom, row.text, {
-                color: row.color,
-                type: 'mine',
-            });
-        });
+        return MinePortalPainters.drawAssayLedger.call(this, ctx, at, rows);
     }
 
-    // Quantized fill only: six nugget slots on a documented log ladder, so a
-    // tray reads as more or less at a glance while the exact number stays on
-    // the slate. `null` is an explicitly unknown class, not an empty tray.
     _drawAssayTray(ctx, at, tray, value) {
-        const w = Math.max(10, Math.round(tray.w || 26));
-        const h = Math.max(6, Math.round(tray.h || 10));
-        const left = Math.round(at.x);
-        const top = Math.round(at.y);
-        ctx.fillStyle = 'rgba(36, 28, 20, 0.92)';
-        ctx.fillRect(left, top, w, h);
-        ctx.fillStyle = 'rgba(126, 106, 80, 0.9)';
-        ctx.fillRect(left, top, w, 1);
-        ctx.fillRect(left, top + h - 1, w, 1);
-        ctx.fillRect(left, top, 1, h);
-        ctx.fillRect(left + w - 1, top, 1, h);
-        if (value === null || value === undefined) {
-            this._drawInstrumentPlate(ctx, left + w / 2, top + h / 2, 'unknown', { color: '#c6beb2', type: 'mine' });
-            return;
-        }
-        const nuggets = value <= 0 ? 0 : Math.max(1, Math.min(6, 1 + Math.floor(Math.log2(value / 100))));
-        const crystal = tray.kind === 'cacheRead';
-        const palette = crystal ? MINE_CARGO_CRYSTAL_COLORS : MINE_CARGO_ORE_COLORS;
-        for (let index = 0; index < nuggets; index++) {
-            const col = index % 3;
-            const row = index < 3 ? 0 : 1;
-            const x = left + 5 + col * 8;
-            const y = top + h - 3 - row * 4;
-            ctx.fillStyle = palette[index % palette.length];
-            if (crystal) {
-                ctx.beginPath();
-                ctx.moveTo(x, y - 3);
-                ctx.lineTo(x + 3, y);
-                ctx.lineTo(x, y + 2);
-                ctx.lineTo(x - 3, y);
-                ctx.closePath();
-                ctx.fill();
-            } else {
-                ctx.fillRect(x - 3, y - 2, 6, 4);
-            }
-        }
+        return MinePortalPainters.drawAssayTray.call(this, ctx, at, tray, value);
     }
 
-    // One coin stamp per covered session. The measured window on the slate gives the amount.
     _drawAssayRack(ctx, at, rack, cost) {
-        const w = Math.max(12, Math.round(rack.w || 30));
-        const h = Math.max(8, Math.round(rack.h || 12));
-        const left = Math.round(at.x);
-        const top = Math.round(at.y);
-        ctx.fillStyle = 'rgba(30, 24, 18, 0.9)';
-        ctx.fillRect(left, top, w, h);
-        ctx.fillStyle = 'rgba(126, 106, 80, 0.85)';
-        ctx.fillRect(left, top + h - 1, w, 1);
-        const stamps = Array.isArray(cost?.stamps) ? cost.stamps : [];
-        stamps.forEach((source, index) => {
-            const cx = left + 4 + index * 5;
-            const cy = top + Math.round(h / 2);
-            ctx.fillStyle = source === 'provider' ? '#f6d384' : 'rgba(246, 211, 132, 0.42)';
-            if (source === 'provider') {
-                ctx.fillRect(cx - 2, cy - 2, 4, 4);
-            } else {
-                ctx.fillRect(cx - 2, cy - 2, 4, 1);
-                ctx.fillRect(cx - 2, cy + 1, 4, 1);
-                ctx.fillRect(cx - 2, cy - 1, 1, 2);
-                ctx.fillRect(cx + 1, cy - 1, 1, 2);
-                if (source === 'mixed') {
-                    ctx.fillStyle = '#f6d384';
-                    ctx.fillRect(cx - 2, cy - 2, 2, 4);
-                }
-            }
-        });
-        if (cost?.stampOverflow > 0) {
-            this._drawInstrumentPlate(ctx, left + 4 + stamps.length * 5, top + h / 2, `+${cost.stampOverflow}`, {
-                align: 'left',
-                type: 'mine',
-            });
-        }
+        return MinePortalPainters.drawAssayRack.call(this, ctx, at, rack, cost);
     }
 
     _drawPortalRitual(ctx, gate, ritual) {
-        const portalWorking = Boolean(this.partGates?.isOpen?.('work.portal'));
-        if (!ritual && !portalWorking) return;
-        const fade = ritual ? this._ritualFade(ritual) : 1;
-        const action = ritual?.action || 'portal';
-        const progress = ritual
-            ? (ritual.motionEnabled === false ? 1 : this._ritualProgress(ritual))
-            : (this.motionScale > 0 ? ((this._partClockMs() % 1280) / 1280) : 0.5);
-        // Distinguish browser-preview vs Playwright-active by re-classifying
-        // the ritual's source tool. `action === 'summon'` (and other lifecycle
-        // actions) keep the full-stack rings unchanged.
-        const reason = ritual && action === 'portal' ? this._portalReasonFor(ritual) : null;
-        const color = action === 'dismiss'
-            ? '#f08a8a'
-            : action === 'familiar-wait'
-                ? '#f2d36b'
-                : action === 'familiar-return'
-                    ? '#bda7ff'
-                    : reason === 'portal-preview'
-                        ? '#7dd3ff'
-                        : '#8feaff';
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = fade;
-        // Ceremony rings as snapped dots that step outward (inward on dismiss)
-        // in four frames; reduced motion holds mid-ring.
-        const reduced = ritual ? ritual.motionEnabled === false : !(this.motionScale > 0);
-        const ringPhase = reduced ? 0.5 : Math.min(1, Math.floor(progress * 4) / 3);
-        // portal-preview = single inner ring (cool blue); other states keep the
-        // 3-ring stack so summon/dismiss/familiar/active read as full ceremony.
-        const ringCount = reason === 'portal-preview' ? 1 : 3;
-        for (let i = 0; i < ringCount; i++) {
-            const offset = action === 'dismiss' ? (1 - ringPhase) * 13 : ringPhase * 12;
-            ringDots(ctx, gate.x, gate.y + 2, Math.round(23 + i * 8 + offset), {
-                count: 12 + i * 2,
-                dot: 1,
-                color,
-                phase: i * 0.7,
-            });
-        }
-
-        if (!ritual) {
-            ctx.restore();
-            return;
-        }
-
-        const targetSprite = this._targetSpriteForRitual(ritual);
-        if (targetSprite && action !== 'summon') {
-            const target = { x: targetSprite.x, y: targetSprite.y - 42 };
-            const control = {
-                x: (gate.x + target.x) / 2,
-                y: Math.min(gate.y, target.y) - 46,
-            };
-            const travel = action === 'dismiss' || action === 'familiar-return'
-                ? 1 - progress
-                : progress;
-            const inv = 1 - travel;
-            const pulseX = inv * inv * gate.x + 2 * inv * travel * control.x + travel * travel * target.x;
-            const pulseY = inv * inv * gate.y + 2 * inv * travel * control.y + travel * travel * target.y;
-            ctx.globalAlpha = fade * 0.5;
-            dottedCurve(ctx, gate.x, gate.y, control.x, control.y, target.x, target.y, { step: 5, color });
-            ctx.globalAlpha = fade;
-            ctx.fillStyle = color;
-            ctx.fillRect(snap(pulseX) - 1, snap(pulseY) - 2, 3, 5);
-            ctx.fillRect(snap(pulseX) - 2, snap(pulseY) - 1, 5, 3);
-        }
-
-        ctx.globalCompositeOperation = 'source-over';
-        // Procedural 16x12 floating screen for portal-active. Drawn before the
-        // label so the parchment tag sits above it.
-        if (reason === 'portal-active') {
-            this._drawPortalActiveScreen(ctx, gate, fade);
-        }
-        ctx.globalAlpha = fade;
-        this._drawInstrumentPlate(ctx, gate.x, gate.y - 46, this._portalRitualLabel(ritual), {
-            color: '#d9fbff',
-            border: color,
-            type: 'portal',
-        });
-        ctx.restore();
+        return MinePortalPainters.drawPortalRitual.call(this, ctx, gate, ritual);
     }
 
     // Re-classify the ritual's source tool/input to recover the
@@ -5341,27 +4601,8 @@ export class BuildingSprite {
         return null;
     }
 
-    // Canvas-drawn 16x12 rounded screen hovering above the gate.
-    // Scanline drift uses `frame` so it pauses under reduced motion. No PixelLab.
     _drawPortalActiveScreen(ctx, gate, fade) {
-        const w = 16;
-        const h = 12;
-        const x = Math.round(gate.x - w / 2);
-        const y = Math.round(gate.y - 34);
-        ctx.save();
-        ctx.globalAlpha = fade * 0.9;
-        // A 1-texel cyan bezel around the dark screen, corners notched.
-        ctx.fillStyle = '#8feaff';
-        ctx.fillRect(x + 1, y, w - 2, h);
-        ctx.fillRect(x, y + 1, w, h - 2);
-        ctx.fillStyle = '#121c2a';
-        ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-        // Faint scanline that drifts top-to-bottom; static at row 5 when motion is off.
-        const drift = this.motionScale ? Math.floor((this.frame * 0.18) % (h - 2)) : 5;
-        ctx.globalAlpha = fade * 0.45;
-        ctx.fillStyle = '#bff2ff';
-        ctx.fillRect(x + 1, y + 1 + drift, w - 2, 1);
-        ctx.restore();
+        return MinePortalPainters.drawPortalActiveScreen.call(this, ctx, gate, fade);
     }
 
     _portalRitualLabel(ritual) {
@@ -5381,161 +4622,11 @@ export class BuildingSprite {
     }
 
     _drawTaskboardBoard(ctx, localPoint) {
-        const board = this._taskboardBoard();
-        const view = board?.fleet
-            ? this._taskboardFleetView(board.fleet)
-            : this._taskboardViewFor(board?.agent || null, 3);
-        if (!view) return false;
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        // XP-5 — a postcard frame shows the slate wiped (its own cache key):
-        // the chalk names tasks and agents.
-        if (postcardFrame()) this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|postcard`, () => {}, { stepped: true });
-        else this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|${JSON.stringify(view)}`, (slateCtx, slateTopLeft) => (
-            this._paintTaskboardChalk(slateCtx, slateTopLeft, view, zoom)
-        ), { stepped: true });
-        return true;
+        return CivicPainters.drawTaskboardBoard.call(this, ctx, localPoint);
     }
 
-    // The chalk layout in flat slate space, written onto the angled board.
-    // Chalk is type on the C5 grid (5.4): the frame cancels camera zoom so the
-    // header is 8 px Press Start 2P and the rows 11 px Departure Mono at every
-    // zoom. S11 — every glyph stays upright and whole on the pixel grid: a
-    // line follows the slate's slope by stepping each glyph (and each rule
-    // segment) down by whole screen pixels, never by shearing glyph pixels.
-    // A row on the 2:1 slope falls several pitches across the slate, so rows
-    // sit on a wide pitch (18 px; 30 px for the doubled z3 type) with a faint ruled line
-    // in the gap beneath each: the eye follows one row's rule, never a
-    // neighbour's glyphs. The slate's size in screen pixels decides how many
-    // rows fit; rows that do not fit fold into one exact `+N more` line of
-    // their own, never a bare ellipsis.
     _paintTaskboardChalk(ctx, slateTopLeft, view, zoom = 1) {
-        const chalk = 'rgba(231, 234, 216, 0.94)';
-        const dimChalk = 'rgba(211, 218, 201, 0.5)';
-        const accent = '#8bd7ff';
-        const unit = zoom > 0 ? zoom : 1;
-        const shear = TASKBOARD_SLATE.shear;
-        const inset = 3;
-        const k = unit >= 3 ? 2 : 1;
-        const lineHeight = k === 2 ? 30 : 18;
-        const ruleColor = 'rgba(211, 218, 201, 0.16)';
-        const drop = x => Math.round(x * shear);
-        // One upright glyph at a time, each dropped to the slope at its left edge.
-        const steppedText = (text, x, baseline, strike = null) => {
-            let cursor = x;
-            for (const glyph of String(text)) {
-                const advance = measureLabelText(ctx, glyph);
-                const y = baseline + drop(cursor);
-                ctx.fillText(glyph, cursor, y);
-                if (strike && glyph.trim()) {
-                    const fill = ctx.fillStyle;
-                    ctx.fillStyle = strike;
-                    ctx.fillRect(cursor, y - 4 * k, Math.ceil(advance), k);
-                    ctx.fillStyle = fill;
-                }
-                cursor += advance;
-            }
-        };
-        // A horizontal slate rule, stepped down the slope one whole pixel at a time.
-        const steppedRule = (x, y, width, thickness) => {
-            const step = Math.max(1, Math.round(1 / Math.max(0.01, shear)));
-            for (let px = 0; px < width; px += step) {
-                ctx.fillRect(x + px, y + drop(x + px), Math.min(step, width - px), thickness);
-            }
-        };
-        ctx.save();
-        ctx.translate(slateTopLeft.x, slateTopLeft.y);
-        ctx.scale(1 / unit, 1 / unit);
-        snapScreenOrigin(ctx);
-        // Chalk never leaves the slate: clip to the art's 2:1 slate quad
-        // (measured on building.taskboard/base.png: x82–167, top y59 at the
-        // left stile, falling one pixel per two across).
-        const slateW = Math.floor(TASKBOARD_SLATE.w * unit);
-        const slateH = Math.floor(TASKBOARD_SLATE.h * unit);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(slateW, drop(slateW));
-        ctx.lineTo(slateW, drop(slateW) + slateH);
-        ctx.lineTo(0, slateH);
-        ctx.closePath();
-        ctx.clip();
-        // The top inset clears the slope under a glyph's width, so upright
-        // header glyphs stay whole below the slate's falling top edge.
-        const inner = {
-            x: inset,
-            y: inset + 2 * k,
-            w: slateW - inset * 2,
-            h: slateH - inset * 2 - 2 * k,
-        };
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        ctx.font = k === 2 ? WORLD_DISPLAY_FONT_16 : WORLD_DISPLAY_FONT_8;
-        ctx.fillStyle = chalk;
-        // A line that ends in an exact count (` · 3/24`) shortens its words,
-        // never the count.
-        const fitKeepingCount = (text, maxWidth) => {
-            if (measureLabelText(ctx, text) <= maxWidth) return text;
-            const cut = text.lastIndexOf(' · ');
-            if (cut < 0) return fitLabelText(ctx, text, maxWidth);
-            const tail = text.slice(cut);
-            const room = maxWidth - measureLabelText(ctx, tail);
-            if (room < measureLabelText(ctx, 'Ab…')) return fitLabelText(ctx, text.slice(cut + 3), maxWidth);
-            return fitLabelText(ctx, text.slice(0, cut), room).replace(/\s+…$/, '…') + tail;
-        };
-        steppedText(fitKeepingCount(view.header, inner.w), inner.x, inner.y + 8 * k);
-        ctx.fillStyle = 'rgba(139, 215, 255, 0.42)';
-        steppedRule(inner.x, inner.y + 10 * k, inner.w, k);
-        const contentTop = inner.y + 13 * k;
-        const capacity = Math.max(0, Math.floor((inner.h - 13 * k) / lineHeight));
-        const requestedRows = view.layout.rows;
-        let rows = requestedRows;
-        if (requestedRows.length > capacity) {
-            const kept = capacity > 0 ? requestedRows.slice(0, capacity - 1) : [];
-            const hidden = requestedRows.slice(kept.length);
-            let items = 0;
-            let phases = 0;
-            for (const row of hidden) {
-                if (row.kind === 'item') items += 1;
-                else if (row.kind === 'phase') phases += 1;
-                else if (row.kind === 'plan') items += 1;
-                else if (row.kind === 'more') items += Number(row.count) || 0;
-            }
-            const parts = [];
-            if (items > 0) parts.push(`+${items} more`);
-            if (phases > 0) parts.push(`+${phases} phase${phases === 1 ? '' : 's'}`);
-            // When both counts do not fit one row, the row still states an
-            // exact number: every hidden row, items and phases together.
-            rows = capacity > 0 ? [...kept, { kind: 'more', text: parts.join(' · '), compact: `+${items + phases} more` }] : [];
-        }
-        ctx.font = k === 2 ? WORLD_BODY_FONT_22 : WORLD_BODY_FONT_11;
-        let phaseIndex = 0;
-        rows.forEach((row, index) => {
-            const itemIndent = row.kind === 'item' || row.kind === 'more' ? 6 : 0;
-            const x = inner.x + itemIndent;
-            const baseline = contentTop + 9 * k + index * lineHeight;
-            let rowText = row.kind === 'phase'
-                ? `${taskboardPhaseMarker(phaseIndex++)}. ${row.text} · ${row.done}/${row.total}`
-                : row.kind === 'plan'
-                    ? `${row.text} · ${row.done}/${row.total}`
-                    : row.text;
-            if (row.compact && measureLabelText(ctx, rowText) > inner.w - itemIndent) rowText = row.compact;
-            const text = row.kind === 'phase' || row.kind === 'plan'
-                ? fitKeepingCount(rowText, inner.w - itemIndent)
-                : fitLabelText(ctx, rowText, inner.w - itemIndent);
-            if ((row.kind === 'phase' && row.active) || row.status === 'in_progress') {
-                ctx.fillStyle = accent;
-                const markX = x - (itemIndent ? 5 : 3);
-                ctx.fillRect(markX, baseline - 6 * k + drop(markX), 2, 4 * k);
-            }
-            ctx.fillStyle = row.status === 'completed'
-                ? dimChalk
-                : row.status === 'in_progress'
-                    ? accent
-                    : chalk;
-            steppedText(text, x, baseline, row.status === 'completed' ? dimChalk : null);
-            ctx.fillStyle = ruleColor;
-            steppedRule(inner.x, baseline + 3 * k + 1, inner.w, k);
-        });
-        ctx.restore();
+        return CivicPainters.paintTaskboardChalk(ctx, slateTopLeft, view, zoom, (glyph, x, y) => ctx.fillText(glyph, x, y));
     }
 
     // 4.5 — the re-authored slate is a true 2:1 plane descending to the
@@ -5671,134 +4762,15 @@ export class BuildingSprite {
     }
 
     _drawTaskboardRitual(ctx, localPoint) {
-        const papers = this._taskboardPapers
-            .slice()
-            .sort((a, b) => a.createdAt - b.createdAt)
-            .slice(-MAX_TASKBOARD_PAPERS);
-        if (!papers.length) return;
-        const now = Date.now();
-        const pinned = papers.map((paper) => {
-            const completed = paper.status === 'completed';
-            const completeAge = completed ? Math.max(0, now - paper.completedAt) : 0;
-            const flutter = completed && this.motionScale
-                ? Math.max(0, 1 - completeAge / 2200)
-                : 0;
-            return { paper, completed, flutter };
-        });
-        // A fluttering paper repaints every frame; a still board is cached.
-        // Papers draw zero text; tag the cache key on postcard frames so the
-        // postcard cached-text check never confuses it with chalk text.
-        const signature = pinned.some(item => item.flutter > 0)
-            ? null
-            : `papers|${pinned.map(({ paper, completed }) => `${paper.slotSeed}:${completed ? 1 : 0}`).join(',')}${postcardFrame() ? '|postcard' : ''}`;
-        this._drawOnTaskboardSlate(ctx, localPoint, signature, (slateCtx, origin) => {
-            pinned.forEach(({ paper, completed, flutter }, index) => {
-                const col = index % 2;
-                const row = Math.floor(index / 2);
-                const drift = flutter ? Math.sin(this.frame * 0.42 + paper.slotSeed) * 3 : 0;
-                const angle = flutter ? Math.sin(this.frame * 0.18 + paper.slotSeed) * 0.08 : 0;
-                const x = origin.x + 16 + col * 34;
-                const y = origin.y + 6 + row * 22 + drift;
-                slateCtx.save();
-                slateCtx.translate(Math.round(x + 10), Math.round(y + 7));
-                slateCtx.rotate(angle);
-                slateCtx.globalAlpha = completed ? 0.88 : 1;
-                slateCtx.fillStyle = completed ? '#d7c088' : '#e8cf91';
-                slateCtx.strokeStyle = completed ? '#3f4e38' : '#4a3420';
-                slateCtx.lineWidth = 1;
-                slateCtx.fillRect(-10, -7, 20, 15);
-                slateCtx.strokeRect(-9.5, -6.5, 19, 14);
-                slateCtx.fillStyle = completed ? '#2d6b47' : '#9e4a35';
-                slateCtx.fillRect(-1, -9, 3, 4);
-
-                slateCtx.strokeStyle = completed ? 'rgba(50, 72, 45, 0.62)' : 'rgba(68, 44, 24, 0.55)';
-                slateCtx.lineWidth = 1;
-                for (let i = 0; i < 3; i++) {
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-6, -2 + i * 4);
-                    slateCtx.lineTo(6, -2 + i * 4);
-                    slateCtx.stroke();
-                }
-
-                if (completed) {
-                    slateCtx.strokeStyle = '#2d6b47';
-                    slateCtx.lineWidth = 2;
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-7, 1);
-                    slateCtx.lineTo(7, -2);
-                    slateCtx.stroke();
-                    slateCtx.strokeStyle = 'rgba(58, 41, 26, 0.82)';
-                    slateCtx.lineWidth = 1;
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-8, 5);
-                    slateCtx.lineTo(8, 2);
-                    slateCtx.stroke();
-                }
-                slateCtx.restore();
-            });
-        });
+        return CivicPainters.drawTaskboardRitual.call(this, ctx, localPoint);
     }
 
     _drawCommandRitual(ctx, localPoint) {
-        const rituals = this._ritualsFor('command');
-        const commandWorking = Boolean(this.partGates?.isOpen?.('work.command'));
-        if (!rituals.length && !commandWorking) return;
-        const keep = localPoint(...getBuildingEffectAnchor('command', 'keep', [174, 24]));
-        const standard = localPoint(...getBuildingEffectAnchor('command', 'standard', [174, 4]));
-        let standardAlpha = commandWorking ? 1 : 0;
-        for (const ritual of rituals) {
-            const fade = this._ritualFade(ritual);
-            if (ritual.action === 'message') {
-                this._drawCarrierBird(ctx, keep, ritual, fade);
-                continue;
-            }
-            standardAlpha = Math.max(standardAlpha, fade);
-        }
-        if (standardAlpha > 0) {
-            ctx.save();
-            ctx.globalAlpha = standardAlpha;
-            const sx = Math.round(standard.x);
-            const sy = Math.round(standard.y);
-            ctx.fillStyle = '#201814';
-            ctx.fillRect(sx, sy - 38, 2, 34);
-            // The standard: a dark-rimmed gold pennant, filled row by row.
-            ctx.fillStyle = '#3a2614';
-            fillConvex(ctx, [[sx + 2, sy - 39], [sx + 30, sy - 31], [sx + 2, sy - 23]]);
-            ctx.fillStyle = '#f2d36b';
-            fillConvex(ctx, [[sx + 2, sy - 38], [sx + 27, sy - 31], [sx + 2, sy - 24]]);
-            ctx.restore();
-        }
+        return CivicPainters.drawCommandRitual.call(this, ctx, localPoint);
     }
 
     _drawCarrierBird(ctx, source, ritual, fade) {
-        const target = this._chatTargetForRitual(ritual) || { x: source.x + 52, y: source.y + 2 };
-        const progress = ritual.motionEnabled === false ? 1 : clamp01(this._ritualProgress(ritual) / 0.72);
-        const control = { x: (source.x + target.x) / 2, y: Math.min(source.y, target.y) - 70 };
-        const inv = 1 - progress;
-        const x = inv * inv * source.x + 2 * inv * progress * control.x + progress * progress * target.x;
-        const y = inv * inv * (source.y - 24) + 2 * inv * progress * control.y + progress * progress * (target.y - 42);
-        if (ritual.motionEnabled === false) {
-            this._drawRitualLabel(ctx, source.x, source.y - 54, 'MSG', '#f2d36b', fade, ritual.building || 'command');
-            return;
-        }
-        // A pixel gull-post: a 5×3 body with a dark rim and two stepped wings
-        // that beat between two poses on the slow band.
-        const bx = snap(x);
-        const by = snap(y);
-        const up = Math.sin(this.frame * 0.3) > 0 ? 1 : 0;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.fillStyle = '#45311c';
-        ctx.fillRect(bx - 3, by - 2, 7, 5);
-        ctx.fillStyle = '#f1ead0';
-        ctx.fillRect(bx - 2, by - 1, 5, 3);
-        ctx.fillStyle = '#f2d36b';
-        for (let i = 1; i <= 4; i++) {
-            const lift = up ? Math.min(i, 3) : Math.max(0, 2 - i);
-            ctx.fillRect(bx - 3 - i * 2, by - 1 - lift, 2, 1);
-            ctx.fillRect(bx + 2 + i * 2, by - 1 - lift, 2, 1);
-        }
-        ctx.restore();
+        return CivicPainters.drawCarrierBird.call(this, ctx, source, ritual, fade);
     }
 
     // Building-face chit (`VISITING`, `MSG`): screen-fixed, and only for the
@@ -5865,91 +4837,15 @@ export class BuildingSprite {
     }
 
     _drawPharosLamp(ctx, beacon) {
-        const ms = this._partClockMs();
-        const motionScale = this.motionScale ?? 1;
-        const breath = fireBreath(ms, 'fire:watchtower', motionScale);
-        const flash = pharosFlashCourseAt(ms, this._lighthouseWatched(), motionScale);
-        const ox = Math.round(beacon.x);
-        const oy = Math.round(beacon.y);
-        const [, , , rim, mid, hot, core] = ART_RAMPS.beaconFire;
-        const course = breath < 0.9 ? -1 : breath < 0.98 ? 0 : 1;
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        // Outer halo courses use 4x4 Bayer dithering so the slate roof and
-        // gallery railings stay crisp underneath; inner courses fill solid.
-        this._fillDitheredCircle(ctx, ox, oy, 28 + course, 8, 0.12 + 0.02 * flash, rim);
-        this._fillDitheredCircle(ctx, ox, oy, 18 + course + flash, 12, 0.2 + 0.03 * flash, mid);
-        for (const [radius, alpha, color] of [
-            [10 + course + flash, 0.32 + 0.06 * flash, hot],
-            [5 + (flash >= 2 ? 1 : 0), 0.5 + 0.15 * flash, core],
-        ]) {
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = color;
-            this._fillPixelCircle(ctx, ox, oy, radius);
-        }
-        if (flash >= 1) this._drawPharosFlare(ctx, { x: ox, y: oy }, flash);
-        ctx.restore();
+        return WatchtowerPainters.drawPharosLamp.call(this, ctx, beacon);
     }
 
-    // The beam edge-on at lamp height: one core row and two shorter rows,
-    // ordered-dithered out to the tips in four coverage courses, plus a short
-    // vertical spike. Strictly horizontal at lamp height (never descends over
-    // the masonry below the gallery); fog lengthens it.
     _drawPharosFlare(ctx, beacon, flash) {
-        const fog = Math.max(0, Math.min(1, Number(this.atmosphereState?.weather?.fog) || 0));
-        const reach = Math.round(PHAROS_FLARE_HALF[flash] * (1 + 1.5 * fog));
-        const ox = Math.round(beacon.x);
-        const oy = Math.round(beacon.y);
-        const rows = [
-            [0, reach, ART_RAMPS.beaconFire[6], 0.95],
-            [-1, Math.round(reach * 0.45), ART_RAMPS.beaconFire[5], 0.55],
-            [1, Math.round(reach * 0.45), ART_RAMPS.beaconFire[5], 0.55],
-        ];
-        for (const [dy, half, color, alpha] of rows) {
-            if (half <= 0) continue;
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = color;
-            const y = oy + dy;
-            for (let dx = -half; dx <= half; dx++) {
-                const t = Math.abs(dx) / half;
-                const coverage = t < 0.4 ? 1 : t < 0.65 ? 0.75 : t < 0.85 ? 0.5 : 0.25;
-                const x = ox + dx;
-                if (coverage > (PHAROS_BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16) ctx.fillRect(x, y, 1, 1);
-            }
-        }
-        // A short vertical spike makes the core a four-point glint.
-        const spike = PHAROS_SPIKE_HALF[flash];
-        ctx.globalAlpha = 0.8;
-        ctx.fillStyle = ART_RAMPS.beaconFire[6];
-        for (let dy = -spike; dy <= spike; dy++) {
-            if (dy === 0 || (Math.abs(dy) > spike - 1 && ((ox + oy + dy) & 1))) continue;
-            ctx.fillRect(ox, oy + dy, 1, 1);
-        }
+        return WatchtowerPainters.drawPharosFlare.call(this, ctx, beacon, flash);
     }
 
-    // Whole-texel Bayer-dithered circle anchored to the world texel grid so it
-    // never swims during camera pans and preserves crisp sprite detail beneath.
     _fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color) {
-        if (!(radius > 0) || !(share > 0) || !(alpha > 0)) return;
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = color;
-        const r2 = radius * radius;
-        for (let dy = -radius; dy <= radius; dy++) {
-            const half = Math.floor(Math.sqrt(Math.max(0, r2 - dy * dy)));
-            const wy = oy + dy;
-            const row = (wy & 3) * 4;
-            let runStart = -half;
-            let inRun = false;
-            for (let dx = -half; dx <= half + 1; dx++) {
-                const wx = ox + dx;
-                const lit = dx <= half && PHAROS_BAYER4[row + (wx & 3)] < share;
-                if (lit === inRun) continue;
-                if (inRun) ctx.fillRect(ox + runStart, wy, dx - runStart, 1);
-                runStart = dx;
-                inRun = lit;
-            }
-        }
+        return WatchtowerPainters.fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color);
     }
 
     _spawnEmittersFor(b, dt = 16) {
@@ -7611,25 +6507,8 @@ export class BuildingSprite {
         return false;
     }
 
-    // 4.6 — the slate between shifts: the authored rack with nothing pinned to
-    // it, instead of the last run's papers left hanging as phantom work.
     _drawTaskboardEmptyRack(ctx, localPoint) {
-        this._drawOnTaskboardSlate(ctx, localPoint, 'empty-rack', (slateCtx, origin) => {
-            const { w, h } = TASKBOARD_SLATE;
-            const railY = origin.y + Math.round(h * 0.34);
-            slateCtx.save();
-            slateCtx.globalCompositeOperation = 'source-over';
-            slateCtx.fillStyle = 'rgba(24, 28, 26, 0.55)';
-            slateCtx.fillRect(origin.x + 4, origin.y + 4, w - 8, h - 8);
-            slateCtx.fillStyle = 'rgba(120, 104, 74, 0.85)';
-            slateCtx.fillRect(origin.x + 8, railY, w - 16, 1);
-            slateCtx.fillStyle = 'rgba(196, 178, 132, 0.9)';
-            for (let i = 0; i < 3; i++) {
-                const x = origin.x + 14 + i * Math.round((w - 28) / 2);
-                slateCtx.fillRect(x, railY - 2, 2, 3);
-            }
-            slateCtx.restore();
-        });
+        return CivicPainters.drawTaskboardEmptyRack.call(this, ctx, localPoint);
     }
 
     _buildingActivityInfo(building, { alert = this._buildingAlertFor(building) } = {}) {
