@@ -176,16 +176,18 @@ test('resolves dynamic query fragments to the correct browser modules and named 
 
 test('discards bare dynamic imports and preserves imports consumed by expressions', t => {
   const { write, check } = fixture(t);
-  for (const name of ['boot', 'preload', 'switchCase', 'switchDefault', 'switchTernary', 'implicit', 'passed', 'returned', 'condition', 'conditional', 'member', 'operator']) {
+  for (const name of ['boot', 'preload', 'voidMember', 'switchCase', 'switchNullish', 'switchDefault', 'switchTernary', 'implicit', 'passed', 'returned', 'condition', 'conditional', 'member', 'operator']) {
     write(`claudeville/src/${name}.js`, 'export const fn = () => {};');
   }
   write('consumer.mjs', `
     await import('/src/boot.js');
     import('/src/boot.js');
     void import('/src/preload.js');
-    async function dispatch(mode, flag) {
+    void (await import('/src/voidMember.js'))[key]();
+    async function dispatch(mode, flag, config) {
       switch (mode) {
         case 'boot': await import('/src/switchCase.js'); break;
+        case config.boot ?? 'boot': await import('/src/switchNullish.js'); break;
         default: await import('/src/switchDefault.js'); break;
       }
       switch (mode) {
@@ -202,7 +204,7 @@ test('discards bare dynamic imports and preserves imports consumed by expression
     typeof
       await import('/src/operator.js');
   `);
-  check(...['boot', 'conditional', 'implicit', 'preload', 'switchCase', 'switchDefault'].map(name => `claudeville/src/${name}.js: unused export fn`));
+  check(...['boot', 'conditional', 'implicit', 'preload', 'switchCase', 'switchDefault', 'switchNullish'].map(name => `claudeville/src/${name}.js: unused export fn`));
 });
 
 test('warns about computed imports with an unresolved prefix in an audited directory', t => {

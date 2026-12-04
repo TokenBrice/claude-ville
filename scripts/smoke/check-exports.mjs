@@ -299,6 +299,7 @@ function inspect(source, file, root, addExport, addUse) {
       }
     }
     if (!is(call, 'import')) return null;
+    if (is(after, '[') || is(after, '.') || is(after, '?.')) return null;
     if (tokens[before]?.type === 'ident' && val(before) === 'void') return [];
     const start = before + 1;
     const container = parent[start];
@@ -315,8 +316,12 @@ function inspect(source, file, root, addExport, addUse) {
         if (is(k, ':')) {
           ternarySkip++;
         } else if (is(k, '?')) {
-          if (ternarySkip === 0) break;
-          ternarySkip--;
+          if (is(k - 1, '?')) {
+            k--;
+          } else {
+            if (ternarySkip === 0) break;
+            ternarySkip--;
+          }
         } else if (is(k, ';') || is(k, '}')) {
           break;
         } else if (ternarySkip === 0 && tokens[k]?.type === 'ident'
