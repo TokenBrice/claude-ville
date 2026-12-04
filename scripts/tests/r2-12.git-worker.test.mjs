@@ -10,6 +10,28 @@ const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(new URL('../..', import.meta.url).pathname);
 const GIT_EVENTS_PATH = path.join(REPO_ROOT, 'claudeville', 'adapters', 'gitEvents.js');
 
+test('the Git events façade and helpers load without circular requires', () => {
+  const lib = path.join(path.dirname(GIT_EVENTS_PATH), 'lib');
+  const files = [GIT_EVENTS_PATH, ...fs.readdirSync(lib)
+    .filter((name) => /^git.*\.js$/.test(name))
+    .map((name) => path.join(lib, name))];
+  const visited = new Set();
+
+  function visit(module, parents = []) {
+    if (parents.includes(module)) {
+      const cycle = [...parents.slice(parents.indexOf(module)), module]
+        .map(({ filename }) => path.relative(REPO_ROOT, filename));
+      assert.fail(cycle.join(' -> '));
+    }
+    if (visited.has(module)) return;
+    visited.add(module);
+    for (const child of module.children) visit(child, [...parents, module]);
+  }
+
+  for (const file of files) require(file);
+  for (const file of files) visit(require.cache[require.resolve(file)]);
+});
+
 function makeTempDir(label) {
   return makeConfiguredTempDir(`claudeville-${label}-`);
 }
