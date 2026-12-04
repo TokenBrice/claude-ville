@@ -1,0 +1,26 @@
+{
+  "sharedToCharacterMode": [
+    "presentation/shared/ActivityPanel.js -> presentation/character-mode/ObservationCertainty.js",
+    "presentation/shared/ActivityPanel.js -> presentation/character-mode/TaskboardBoardModel.js",
+    "presentation/shared/ActivityPanel.js -> presentation/character-mode/VillageDirector.js",
+    "presentation/shared/AvatarCanvas.js -> presentation/character-mode/AgentLayerRecords.js",
+    "presentation/shared/AvatarCanvas.js -> presentation/character-mode/Compositor.js",
+    "presentation/shared/BuildingPanelModel.js -> presentation/character-mode/HarborState.js",
+    "presentation/shared/BuildingPanelModel.js -> presentation/character-mode/TaskboardBoardModel.js",
+    "presentation/shared/ChroniclePanel.js -> presentation/character-mode/Postcard.js",
+    "presentation/shared/ChroniclePanel.js -> presentation/character-mode/SolarClock.js",
+    "presentation/shared/HarborFleetCard.js -> presentation/character-mode/HarborState.js",
+    "presentation/shared/HarborPanelEvents.js -> presentation/character-mode/HarborState.js",
+    "presentation/shared/PostcardStudio.js -> presentation/character-mode/Postcard.js",
+    "presentation/shared/QuotaLedgerCard.js -> presentation/character-mode/QuotaTerrace.js",
+    "presentation/shared/SettingsPanel.js -> presentation/character-mode/InspectionGlass.js",
+    "presentation/shared/ToolHistoryView.js -> presentation/character-mode/OutcomeMends.js",
+    "presentation/shared/TopBar.js -> presentation/character-mode/InspectionGlass.js",
+    "presentation/shared/audio/AudibleWorld.js -> presentation/character-mode/ObservationCertainty.js",
+    "presentation/shared/audio/BgmDirector.js -> presentation/character-mode/AtmosphereState.js",
+    "presentation/shared/audio/BgmDirector.js -> presentation/character-mode/SeasonalAmbience.js",
+    "presentation/shared/audio/DayArc.js -> presentation/character-mode/GradeEvaluator.js",
+    "presentation/shared/audio/SignalDirector.js -> presentation/character-mode/AtmosphereState.js",
+    "presentation/shared/audio/SignalRoute.js -> presentation/character-mode/AtmosphereState.js"
+  ]
+}

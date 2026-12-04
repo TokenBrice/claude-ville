@@ -368,6 +368,45 @@ async function keyboardWalk(browser, baseUrl) {
   }
 }
 
+async function mobileTouch(browser, baseUrl) {
+  const viewport = { width: 390, height: 844 };
+  const context = await browser.newContext({ viewport, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    page.on('console', message => {
+      if (message.type() === 'error') diagnostics.consoleErrors.push(`[mobile] ${message.text()}`);
+    });
+    page.on('pageerror', error => diagnostics.pageErrors.push(`[mobile] ${oneLine(error)}`));
+    const recordFailure = (request, reason) => diagnostics.failedRequests.push({
+      method: request.method(),
+      url: request.url(),
+      error: `[mobile] ${reason}`,
+    });
+    page.on('requestfailed', request => recordFailure(request, request.failure()?.errorText || 'unknown request failure'));
+    page.on('response', response => {
+      if (response.status() >= 400) recordFailure(response.request(), `HTTP ${response.status()}`);
+    });
+
+    await page.goto(`${baseUrl}/m/?sim=1&scenario=perf-1-agents`);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.cvProfile), 'mobile');
+    await page.waitForFunction(() => window.__claudeVilleApp?._bootState === 'ready');
+    const panel = page.locator('#activityPanel');
+    await panel.waitFor({ state: 'hidden' });
+    await page.locator('#sidebarToggle').tap();
+    await page.locator('#sidebar[data-cv-drawer="open"] .sidebar__agent-select[aria-pressed="false"]:visible').first().tap();
+    await panel.waitFor({ state: 'visible' });
+    await page.locator('#sidebar[data-cv-drawer="closed"]').waitFor();
+    await page.screenshot({ path: path.join(artifactDir, 'mobile-panel.png') });
+    await page.locator('#panelClose').tap();
+    await panel.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !document.body.hasAttribute('data-cv-selected'));
+    diagnostics.mobileTouch = { viewport, profile: 'mobile', panelOpenedAndClosed: true };
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   let server = null;
   let browser = null;
@@ -576,6 +615,8 @@ async function run() {
         await soundBrowser.close();
       }
     });
+
+    await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
 
     const browserFailures = [
       ...diagnostics.consoleErrors.map(message => `console error: ${message}`),

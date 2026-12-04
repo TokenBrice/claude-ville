@@ -5,11 +5,34 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '../..');
 const ADAPTER_DIR = path.join(REPO_ROOT, 'claudeville', 'adapters');
 const CSS_DIR = path.join(REPO_ROOT, 'claudeville', 'css');
+const SRC_DIR = path.join(REPO_ROOT, 'claudeville', 'src');
+const SOURCE_ROOT = 'http://localhost/src/';
+
+// Parse static imports and re-exports with Node's parser without loading or evaluating browser modules.
+if (!vm.SourceTextModule) {
+  const result = spawnSync(process.execPath, [
+    '--experimental-vm-modules', '--disable-warning=ExperimentalWarning', SCRIPT_PATH,
+  ], { stdio: 'inherit' });
+  if (result.error) throw result.error;
+  process.exit(result.status ?? 1);
+}
+
+// Domain can read config. Application can use infrastructure (e.g. ChronicleStore).
+// Application's ModeManager.js also binds DOM buttons and toggles the mode containers directly.
+const BANNED_LAYER_IMPORTS = {
+  domain: ['application', 'infrastructure', 'presentation'],
+  application: ['presentation'],
+  infrastructure: ['presentation'],
+  config: ['application', 'domain', 'infrastructure', 'presentation'],
+};
 const ADAPTER_HELPERS = new Set([
   'dialogue.js',
   'gitEvents.js',
@@ -171,6 +194,81 @@ function isScopedToProfile(selector, prefix) {
   return next === ' ' || next === ':' || next === '.' || next === '[' || next === '>' || next === '+' || next === '~';
 }
 
+function checkLayerImports(baseline, fail) {
+  const srcDirectoryUrl = pathToFileURL(SRC_DIR + path.sep);
+  for (const file of fs.readdirSync(SRC_DIR, { recursive: true }).filter(file => /\.m?js$/.test(file)).sort()) {
+    const sourcePath = file.split(path.sep).join('/');
+    const baseUrl = new URL(pathToFileURL(path.join(SRC_DIR, file)).href.slice(srcDirectoryUrl.href.length), SOURCE_ROOT);
+    const source = fs.readFileSync(path.join(SRC_DIR, file), 'utf8');
+    const module = new vm.SourceTextModule(source, { identifier: sourcePath });
+    const [layer] = sourcePath.split('/');
+    for (const specifier of module.dependencySpecifiers) {
+      if (!/^(?:\.\.?\/|\/)/.test(specifier)) continue;
+      const url = new URL(specifier, baseUrl);
+      if (!url.href.startsWith(SOURCE_ROOT)) continue;
+      const targetPath = decodeURIComponent(url.pathname.slice('/src/'.length));
+      const [targetLayer] = targetPath.split('/');
+      const edge = `${sourcePath} -> ${targetPath}`;
+      if (BANNED_LAYER_IMPORTS[layer]?.includes(targetLayer)
+          || (sourcePath.startsWith('presentation/shared/') && targetPath.startsWith('presentation/dashboard-mode/'))) {
+        fail(`forbidden layer import: ${edge}`);
+      } else if (sourcePath.startsWith('presentation/shared/') && targetPath.startsWith('presentation/character-mode/')
+          && !baseline.has(edge)) {
+        fail(`new shared-to-character-mode import: ${edge}`);
+      }
+    }
+  }
+}
+
+function withoutFencedCode(markdown) {
+  const visible = [];
+  let fence = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const quote = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? '';
+    const depth = quote.split('>').length - 1;
+    if (fence && depth < fence.depth) fence = null;
+    const marker = line.slice(quote.length).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (depth === fence.depth && marker?.[1].startsWith(fence.marker) && !marker[2].trim()) fence = null;
+    } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = { marker: marker[1], depth };
+      visible.push('');
+    } else {
+      visible.push(line);
+    }
+  }
+  return visible.join('\n');
+}
+
+function checkMarkdownLinks(tracked, read, fail) {
+  const trackedPaths = new Set(tracked);
+  // shortcut: inline links with one level of nesting, use a Markdown parser if reference links or deeper nesting need checking.
+  const link = /(?<!\\)(?=\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\(\s*(?:<([^<>\n]*)>|((?:\\.|[^\\\s()]|\([^()\s]*\))+))\s*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))\s*)?\))/g;
+  for (const file of tracked.filter(file => file.endsWith('.md'))) {
+    const markdown = withoutFencedCode(read(file)).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
+    for (const [, angled, bare] of markdown.matchAll(link)) {
+      const href = angled ?? bare;
+      if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) continue;
+      const pathname = href.split(/[?#]/, 1)[0].replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
+      let destination;
+      try {
+        destination = decodeURIComponent(pathname);
+      } catch {
+        fail(`invalid Markdown link: ${file} -> ${href}`);
+        continue;
+      }
+      const target = path.posix.normalize(destination.startsWith('/')
+        ? destination.slice(1)
+        : path.posix.join(path.posix.dirname(file), destination)).replace(/\/$/, '');
+      if (target === 'agents' || target.startsWith('agents/')) {
+        fail(`Markdown link into agents/: ${file} -> ${href}`);
+      } else if (target !== '.' && !trackedPaths.has(target) && !tracked.some(file => file.startsWith(`${target}/`))) {
+        fail(`untracked Markdown link target: ${file} -> ${href}`);
+      }
+    }
+  }
+}
+
 const failures = [];
 const read = relativePath => fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
 const fail = message => failures.push(message.replace(/[\r\n]+/g, ' '));
@@ -178,6 +276,12 @@ const fail = message => failures.push(message.replace(/[\r\n]+/g, ' '));
 for (const directory of REQUIRED_DIRECTORIES) {
   if (!fs.existsSync(path.join(REPO_ROOT, directory))) fail(`missing layer directory: ${directory}`);
 }
+
+const baseline = JSON.parse(read('scripts/smoke/architecture-baseline.json'));
+checkLayerImports(new Set(baseline.sharedToCharacterMode), fail);
+
+const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+checkMarkdownLinks(tracked, read, fail);
 
 const packageJson = JSON.parse(read('package.json'));
 if (packageJson.dependencies && Object.keys(packageJson.dependencies).length > 0) {
@@ -224,6 +328,9 @@ for (const fileName of fs.readdirSync(CSS_DIR).filter(name => name.endsWith('.cs
     }
   }
   const requiredScope = PROFILE_CSS_SCOPES.get(fileName);
+  if (!requiredScope && /@media\b[^{};]*\(\s*max-width\s*:/i.test(css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ''))) {
+    fail(`desktop CSS max-width media query: claudeville/css/${fileName}`);
+  }
   if (requiredScope) {
     for (const selector of collectStyleRuleSelectors(css)) {
       if (!isScopedToProfile(selector, requiredScope)) {
