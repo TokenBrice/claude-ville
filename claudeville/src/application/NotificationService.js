@@ -5,6 +5,7 @@ export class NotificationService {
     constructor(toast) {
         this.toast = toast;
         this.wsEverConnected = false;
+        this.wsConnected = false;
         // Agents present in the first snapshot are the village as it already
         // was, not arrivals: joins stay silent until that snapshot has been
         // applied (village:state carries its lastSnapshotAt).
@@ -27,6 +28,8 @@ export class NotificationService {
         };
 
         this._onWsConnected = () => {
+            if (this.wsConnected) return;
+            this.wsConnected = true;
             // Suppress the toast on the first connection of the page load; only
             // announce genuine reconnections.
             if (this.wsEverConnected) {
@@ -36,9 +39,9 @@ export class NotificationService {
         };
 
         this._onWsDisconnected = () => {
-            if (this.wsEverConnected) {
-                this.toast.show(i18n.t('serverDisconnected'), 'error');
-            }
+            if (!this.wsConnected) return;
+            this.wsConnected = false;
+            this.toast.show(i18n.t('serverDisconnected'), 'error');
         };
 
         eventBus.on('village:state', this._onVillageState);

@@ -50,6 +50,7 @@ export class Agent {
         model,
         effort,
         status,
+        statusInputs,
         role,
         tokens,
         estimatedCost,
@@ -147,6 +148,7 @@ export class Agent {
         this.model = model || 'unknown';
         this.effort = effort || null;
         this.status = normalizeAgentStatus(status);
+        this.statusInputs = statusInputs || null;
         this.role = role || 'general';
         this.tokens = TokenUsage.normalize(tokens);
         this.estimatedCost = optionalNumber(estimatedCost, { nonnegative: true });

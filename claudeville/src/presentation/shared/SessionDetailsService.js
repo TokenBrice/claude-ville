@@ -95,11 +95,13 @@ class SessionDetailsService {
 
     _recordFreshCacheHit(cacheState) {
         this._counters.cacheHits++;
+        this._touchCacheEntry(cacheState.key, cacheState.entry);
         return cacheState.value;
     }
 
     _recordStaleCacheHit(cacheState) {
         this._counters.cacheStaleHits++;
+        this._touchCacheEntry(cacheState.key, cacheState.entry);
         return cacheState.value;
     }
 
@@ -185,7 +187,12 @@ class SessionDetailsService {
     }
 
     _storeDetail(key, detail, stamp = null) {
-        this._cache.set(key, { value: detail, at: Date.now(), stamp });
+        this._touchCacheEntry(key, { value: detail, at: Date.now(), stamp });
+    }
+
+    _touchCacheEntry(key, entry) {
+        this._cache.delete(key);
+        this._cache.set(key, entry);
     }
 
     _trimCache() {

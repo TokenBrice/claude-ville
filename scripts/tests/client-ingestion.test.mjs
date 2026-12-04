@@ -16,6 +16,101 @@ const resident = (sessionId, extra = {}) => ({
     ...extra,
 });
 
+test('an opt-in status tick ages the live roster without WebSocket traffic', (t) => {
+    let now = START;
+    t.mock.method(Date, 'now', () => now);
+    const interval = { unref: t.mock.fn() };
+    let tick;
+    const set = t.mock.method(globalThis, 'setInterval', (callback) => {
+        tick = callback;
+        return interval;
+    });
+    const clear = t.mock.method(globalThis, 'clearInterval', () => {});
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => now });
+    t.after(() => manager.stop());
+    assert.equal(set.mock.callCount(), 0, 'the constructor starts no timers');
+
+    const [failedPush] = gitEvents.parseGitEventsFromCommand('git push', {
+        provider: 'claude', sessionId: 'push', project: '/fixture/project',
+        ts: START, completedAt: START, exitCode: 1,
+    });
+    const compacted = gitEvents.compactGitEventsForWire([
+        resident('push', { gitEvents: [failedPush] }),
+        resident('turnless', { status: 'active', turnState: 'unknown' }),
+        resident('closed-error', { turnState: 'awaiting_input', apiError: 'failure' }),
+        resident('open-question', { openQuestion: true }),
+        resident('limited', { rateLimit: { enforced: true } }),
+    ]);
+    manager.handleWebSocketMessage(compacted);
+    const push = world.agents.get('push');
+    const turnless = world.agents.get('turnless');
+    const lastActive = push.lastActive;
+    assert.equal(push.status, 'errored');
+    assert.equal(turnless.status, 'working');
+    assert.equal(push.gitEvents[0].status, 'failed', 'the tick sees rehydrated git events');
+    const updates = [];
+    t.after(eventBus.on('agent:updated', agent => updates.push([agent.id, agent.status])));
+
+    manager.startStatusTick();
+    manager.startStatusTick();
+    assert.equal(set.mock.callCount(), 1);
+    assert.equal(set.mock.calls[0].arguments[1], 15_000);
+    assert.equal(interval.unref.mock.callCount(), 1);
+    now += 15_000;
+    tick();
+    assert.deepEqual(updates, []);
+    assert.equal(push.lastActive, lastActive);
+    now = START + 30_000;
+    tick();
+    assert.deepEqual(updates, [['turnless', 'waiting']]);
+    assert.equal(turnless.currentTool, null);
+    now = START + 75_000;
+    tick();
+    assert.deepEqual(updates, [['turnless', 'waiting'], ['push', 'working']]);
+    assert.equal(push.currentTool, 'Read');
+    assert.equal(push.lastActive, lastActive, 'the tick is not transcript activity');
+    now = START + 120_000;
+    tick();
+    assert.deepEqual(updates.at(-1), ['turnless', 'idle']);
+    tick();
+    assert.equal(updates.length, 3);
+
+    manager.stopStatusTick();
+    manager.stopStatusTick();
+    assert.deepEqual(clear.mock.calls.map(call => call.arguments), [[interval]]);
+    assert.equal(manager._statusTickTimer, null);
+    manager.startStatusTick({ intervalMs: 20 });
+    assert.equal(set.mock.calls[1].arguments[1], 20);
+    manager.stop();
+    assert.deepEqual(clear.mock.calls.map(call => call.arguments), [[interval], [interval]]);
+    assert.equal(manager._statusTickTimer, null);
+});
+
+test('a Hobotnica session accepts a resolved project path on a later snapshot', (t) => {
+    const world = new World();
+    const manager = new AgentManager(world, null);
+    t.after(() => manager.stop());
+    const session = resident('hbt-thread', {
+        provider: 'codex', signalSource: 'push', project: '',
+        hobotnica: { threadId: 'thread-id' },
+    });
+    const updates = [];
+    t.after(eventBus.on('agent:updated', agent => updates.push(agent.projectPath)));
+
+    manager.handleWebSocketMessage({ sessions: [session] });
+    const agent = world.agents.get(session.sessionId);
+    assert.equal(agent.projectPath, null);
+    manager.handleWebSocketMessage({ sessions: [{ ...session, project: '/workspace/placeholder' }] });
+    const resolved = { ...session, project: '/workspace/disk-checkout' };
+    manager.handleWebSocketMessage({ sessions: [resolved] });
+    manager.handleWebSocketMessage({ sessions: [resolved] });
+    assert.deepEqual(updates, ['/workspace/placeholder', '/workspace/disk-checkout']);
+    assert.equal(world.agents.get(session.sessionId), agent);
+    manager.handleWebSocketMessage({ sessions: [session] });
+    assert.equal(agent.projectPath, '/workspace/disk-checkout');
+});
+
 function sequence() {
     const a = resident('alpha', { gitEvents: ['future'] });
     const b = resident('beta');

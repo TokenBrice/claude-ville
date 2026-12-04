@@ -1,7 +1,8 @@
 import { World } from '../domain/entities/World.js';
 import { Building } from '../domain/entities/Building.js';
 import { BUILDING_DEFS } from '../config/buildings.js';
-import { BUILDING_EVENTS, eventBus } from '../domain/events/DomainEvent.js';
+import { BUILDING_EVENTS, createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
+import { QUOTA_THROTTLE_RATIO } from '../config/constants.js';
 import { i18n } from '../config/i18n.js';
 import { STATUS_VISUALS, STATUS_CSS_VARS } from '../config/theme.js';
 
@@ -740,6 +741,7 @@ export class App {
         this.agentSimulator = null;
         this.simMode = false;
         this.latestUsage = null;
+        this._publishUsage = createUsagePublisher();
         this._chroniclePruneInterval = null;
         this._chroniclePruneState = { promise: null };
         this._chronicleTasks = new Set();
@@ -906,7 +908,7 @@ export class App {
                 if (assetsReady || this._destroyed || signal?.aborted) return;
                 if (snapshotResult?.source === 'websocket' && !simMode && !this.sessionWatcher) {
                     this.sessionWatcher = new SessionWatcher(
-                        this.agentManager, this.wsClient, this.dataSource
+                        this.agentManager, this.wsClient, this.dataSource, { publishUsage: this._publishUsage },
                     );
                     this.sessionWatcher.start();
                 }
@@ -938,10 +940,11 @@ export class App {
             if (!simMode && sourceResult?.source !== 'websocket' && !this._usageRequested && this.dataSource) {
                 this._usageRequested = true;
                 this.dataSource.getUsage({ signal }).then(usage => {
-                    if (this._destroyed) return;
-                    if (usage) {
-                        this.latestUsage = usage;
-                        eventBus.emit('usage:updated', usage);
+                    if (this._destroyed || signal?.aborted || this.villageState.source === 'websocket') return;
+                    if (usage) this._publishUsage(usage);
+                }).catch((err) => {
+                    if (!signal?.aborted && err?.name !== 'AbortError') {
+                        console.warn('[App] Failed to read usage:', err.message);
                     }
                 });
             }
@@ -949,7 +952,7 @@ export class App {
             // 6. Start session watching (skipped in sim mode)
             if (!simMode && !this.sessionWatcher) {
                 this.sessionWatcher = new SessionWatcher(
-                    this.agentManager, this.wsClient, this.dataSource
+                    this.agentManager, this.wsClient, this.dataSource, { publishUsage: this._publishUsage },
                 );
                 this.sessionWatcher.start();
             }
@@ -1039,6 +1042,7 @@ export class App {
         if (!this.wsClient) {
             this.wsClient = new WebSocketClient({
                 performanceMetrics: this.clientPerfMetrics,
+                publishUsage: this._publishUsage,
             });
         }
         if (!this.chronicleStore) {
@@ -1152,6 +1156,7 @@ export class App {
         if (!this.agentManager) {
             this.agentManager = new AgentManager(this.world, this.dataSource);
             this.agentManager.startDepartureSweep();
+            this.agentManager.startStatusTick();
         }
         if (!this.modeManager) this.modeManager = new ModeManager();
         if (!this.notificationService) this.notificationService = new NotificationService(this.toast);
@@ -1216,6 +1221,8 @@ export class App {
                     source: 'polling',
                     agentCount: this.world?.agents?.size || 0,
                     at: payload.at || Date.now(),
+                    scanning: payload.scanning,
+                    staleAt: payload.staleAt,
                 }, { coalesce: true });
                 return;
             }
@@ -1239,6 +1246,8 @@ export class App {
                 source: 'websocket',
                 agentCount: count,
                 at: Date.now(),
+                scanning: data?.scanning,
+                staleAt: data?.staleAt,
             }, { coalesce: true });
         };
         const onChronicleStatus = (payload = {}) => {
@@ -1387,52 +1396,28 @@ export class App {
             return { ok: false, failed: true };
         }
 
-        const originalGetSessions = dataSource.getSessions;
-        const read = { seen: false, ok: false, code: null, count: 0 };
-        dataSource.getSessions = async (...args) => {
-            try {
-                const sessions = await originalGetSessions.apply(dataSource, args);
-                read.seen = true;
-                read.ok = true;
-                read.code = null;
-                read.count = Array.isArray(sessions) ? sessions.length : 0;
-                return sessions;
-            } catch (err) {
-                read.seen = true;
-                read.ok = false;
-                read.code = this._failureCode(err, 'session-read-failed');
-                read.count = 0;
-                throw err;
-            }
-        };
-
         try {
+            let sessions;
             if (this.agentManager && !this.sessionWatcher) {
-                await this.agentManager.loadInitialData({ signal });
+                sessions = await this.agentManager.loadInitialData({ signal });
             } else {
-                try {
-                    const sessions = await dataSource.getSessions({ signal });
-                    if (this.agentManager && Array.isArray(sessions)) {
-                        this.agentManager.handleWebSocketMessage({ sessions });
-                    }
-                } catch (err) {
-                    if (signal?.aborted || err?.name === 'AbortError') return;
+                sessions = await dataSource.getSessions({ signal });
+                if (!this._destroyed && !signal?.aborted && Array.isArray(sessions)) {
+                    this.agentManager?.handleWebSocketMessage({ sessions });
                 }
             }
-        } finally {
-            dataSource.getSessions = originalGetSessions;
-        }
-
-        if (this._destroyed || signal?.aborted) return { ok: false, failed: false };
-        if (read.ok) {
+            if (this._destroyed || signal?.aborted) return { ok: false, failed: false };
             this._dispatchVillage({
                 type: 'snapshot',
-                agentCount: this.world?.agents?.size || read.count,
+                source: 'rest',
+                agentCount: this.world?.agents?.size || sessions.length,
                 at: Date.now(),
+                scanning: sessions.scanning,
+                staleAt: sessions.staleAt,
             });
             return { ok: true, failed: false };
-        }
-        if (read.seen) {
+        } catch (err) {
+            if (this._destroyed || signal?.aborted || err?.name === 'AbortError') return { ok: false, failed: false };
             // Snapshot then fail in one turn: DEGRADED is unreachable until
             // providersKnown and lastSnapshotAt are both set, and a lone
             // source-failed would leave the operator stuck on SYNCING without retry.
@@ -1443,12 +1428,11 @@ export class App {
             }, { render: false });
             this._dispatchVillage({
                 type: 'source-failed',
-                code: read.code || 'session-read-failed',
+                code: this._failureCode(err, 'session-read-failed'),
             }, { render: false });
             this._dispatchVillage({ type: 'link', state: LinkState.SYNCING });
             return { ok: false, failed: true };
         }
-        return { ok: false, failed: false };
     }
 
     _failureCode(err, fallback = 'boot-failed') {
@@ -2561,7 +2545,10 @@ export class App {
             candidate.setWorldModeActive?.(
                 this.modeManager?.getCurrentMode?.() !== 'dashboard',
             );
-            if (this.latestUsage) candidate.setQuotaState?.(this.latestUsage);
+            if (this.latestUsage) {
+                candidate.setQuotaState?.(this.latestUsage);
+                candidate.visitIntentManager?.setQuotaState(this.latestUsage);
+            }
 
             candidate.onAgentSelect = (agent) => {
                 if (agent) emitAgentSelected(agent);
@@ -2661,6 +2648,7 @@ export class App {
                 };
                 candidate = new module.DashboardRenderer(this.world, {
                     toast: this.toast,
+                    initialUsage: this.latestUsage,
                     onLocateInWorld: locate,
                     onFocusExternal: (agent) => this._focusExternalAgent(agent),
                 });
@@ -2831,7 +2819,7 @@ export class App {
             this.latestUsage = usage;
             this.renderer?.setQuotaState?.(usage);
             const fiveHour = Number(usage?.quota?.fiveHour);
-            if (Number.isFinite(fiveHour) && fiveHour > 0.85) {
+            if (usage?.quotaAvailable !== false && Number.isFinite(fiveHour) && fiveHour > QUOTA_THROTTLE_RATIO) {
                 eventBus.emit('quota:throttled', { fiveHour, ts: Date.now() });
             }
             this._trackChronicleTask(this.auroraGate?.handleUsageUpdate(usage).then((result) => {

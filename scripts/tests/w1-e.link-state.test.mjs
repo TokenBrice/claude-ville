@@ -244,6 +244,54 @@ test('fallback polling publishes lifecycle events with exact shapes', () => {
     }
 });
 
+test('aborting a pending poll releases it immediately and discards late fetch results', async (t) => {
+    let rejectOldSessions;
+    let resolveOldUsage;
+    let sessionsSignal;
+    let first = true;
+    const states = [];
+    const snapshots = [];
+    const usage = [];
+    t.after(eventBus.on('watcher:state', state => states.push(state)));
+    t.after(eventBus.on('usage:updated', result => usage.push(result)));
+    const watcher = new SessionWatcher(
+        { handleWebSocketMessage: snapshot => snapshots.push(snapshot) },
+        { disconnect() {} },
+        {
+            getSessions({ signal }) {
+                if (!first) return Promise.resolve([{ sessionId: 'new' }]);
+                sessionsSignal = signal;
+                return new Promise((_resolve, reject) => { rejectOldSessions = reject; });
+            },
+            getUsage() {
+                if (!first) return Promise.resolve({ quota: { fiveHour: 0.84 } });
+                return new Promise(resolve => { resolveOldUsage = resolve; });
+            },
+        },
+    );
+    watcher.running = true;
+    t.after(() => watcher.stop());
+    const old = watcher._poll();
+    await Promise.resolve();
+    watcher._stopPolling();
+    assert.equal(sessionsSignal.aborted, true);
+    assert.equal(watcher._pollPromise, null);
+
+    first = false;
+    const next = watcher._poll();
+    assert.notEqual(next, old);
+    assert.equal(await old, undefined);
+    await next;
+    rejectOldSessions(new DOMException('Aborted', 'AbortError'));
+    resolveOldUsage({ quota: { fiveHour: 0.90 } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(watcher._pollPromise, null);
+    assert.equal(watcher._pollController, null);
+    assert.deepEqual(snapshots, [{ sessions: [{ sessionId: 'new' }] }]);
+    assert.deepEqual(usage, [{ quota: { fiveHour: 0.84 } }]);
+    assert.deepEqual(states.map(state => state.ok), [true]);
+});
+
 let providerImportId = 0;
 
 async function readProviders(responseBody) {

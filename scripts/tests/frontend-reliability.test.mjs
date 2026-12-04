@@ -4,12 +4,147 @@ import assert from 'node:assert/strict';
 import { AgentManager, digestAgentPayload } from '../../claudeville/src/application/AgentManager.js';
 import { AttentionService } from '../../claudeville/src/application/AttentionService.js';
 import { summarizeDay } from '../../claudeville/src/application/ChronicleLog.js';
+import { SessionWatcher } from '../../claudeville/src/application/SessionWatcher.js';
+import { isStale, VillagePhase } from '../../claudeville/src/application/VillageState.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
+import { VillageDirector } from '../../claudeville/src/presentation/character-mode/VillageDirector.js';
+import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { ActivityPanel } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 import { buildBuildingInstrumentModel } from '../../claudeville/src/presentation/shared/BuildingInstrumentModel.js';
 import { Modal } from '../../claudeville/src/presentation/shared/Modal.js';
 import { ChroniclePanel } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
+import { TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
+
+async function shell(t) {
+    const browser = new EventTarget();
+    browser.location = { origin: 'http://localhost:4000', protocol: 'http:', host: 'localhost:4000' };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { value: browser, configurable: true });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'window', previous);
+        else delete globalThis.window;
+    });
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const app = new App();
+    app.world = new World();
+    app._renderVillageSurfaces = () => {};
+    t.after(() => {
+        for (const off of app._eventUnsubscribers) off();
+    });
+    return app;
+}
+
+test('one high quota observation keeps visit and incident pressure for over a minute', async (t) => {
+    const app = await shell(t);
+    let now = 1_800_000_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const director = new VillageDirector(app.world);
+    const visits = new VisitIntentManager({ now: () => now });
+    t.after(() => director.dispose());
+    t.after(() => visits.dispose());
+    app.renderer = { setQuotaState: usage => director.setQuotaState(usage?.quota || usage) };
+    app._bindChronicleSignals();
+    const events = [];
+    t.after(eventBus.on('quota:throttled', event => events.push(event)));
+
+    const agent = { id: 'agent', status: 'working', behavior: {} };
+    const visit = () => visits.update([agent]).intents.find(intent => intent.reason === 'quota-throttle');
+    const scene = () => director.update(null, 16, now).incidents.find(incident => incident.kind === 'quota');
+    const high = { quota: { fiveHour: 0.90 } };
+    app._publishUsage(high);
+    assert.ok(visit());
+    assert.equal(agent.behavior.quotaThrottle, true);
+    const originalScene = scene();
+    assert.equal(originalScene.label, 'Quota watch');
+
+    now += 65_000;
+    assert.ok(visit());
+    assert.equal(agent.behavior.quotaThrottle, true);
+    assert.equal(scene()?.id, originalScene.id);
+    assert.equal(events.length, 1);
+
+    for (const fiveHour of [0.85, 0.84, null]) {
+        app._publishUsage({ quota: { fiveHour } });
+        assert.equal(visit(), undefined);
+        assert.equal(agent.behavior.quotaThrottle, false);
+        assert.equal(scene(), undefined);
+        app._publishUsage(high);
+        assert.ok(visit());
+    }
+    app._publishUsage(null);
+    assert.equal(visit(), undefined);
+    assert.equal(scene(), undefined);
+});
+
+test('REST and WebSocket snapshots drive the same scan freshness state', async (t) => {
+    const app = await shell(t);
+    const { ClaudeDataSource } = await import('../../claudeville/src/infrastructure/ClaudeDataSource.js?scan-metadata');
+    const { WebSocketClient } = await import('../../claudeville/src/infrastructure/WebSocketClient.js');
+    const ws = new WebSocketClient();
+    const now = Date.now();
+    let scanning = true;
+    let readError = null;
+    const reads = [];
+    t.mock.method(globalThis, 'fetch', async (input, { signal }) => {
+        if (readError) throw readError;
+        signal?.throwIfAborted();
+        const path = new URL(input).pathname;
+        reads.push(path);
+        const result = path === '/api/sessions'
+            ? { sessions: [], scanning, staleAt: scanning ? now - 5_000 : null }
+            : { teams: [] };
+        return { ok: true, json: async () => result };
+    });
+    app.dataSource = Object.freeze(new ClaudeDataSource());
+    app.agentManager = new AgentManager(app.world, app.dataSource);
+    t.after(() => app.agentManager.stop());
+    app._bindVillageObservations();
+
+    const scan = () => [app.villageState.source, app.villageState.scanning, app.villageState.staleAt, isStale(app.villageState)];
+    assert.deepEqual(await app._readInitialSessions(), { ok: true, failed: false });
+    assert.deepEqual(reads, ['/api/sessions', '/api/teams']);
+    assert.deepEqual(scan(), ['rest', true, now - 5_000, true]);
+
+    const watcher = new SessionWatcher(app.agentManager, ws, app.dataSource);
+    watcher.running = true;
+    t.after(() => watcher.stop());
+    scanning = false;
+    await watcher._poll();
+    assert.deepEqual(scan(), ['polling', false, null, false]);
+
+    ws._handleMessage({ type: 'init', seq: 1, sessions: [], scanning: true, staleAt: now });
+    assert.deepEqual(scan(), ['websocket', true, now, true]);
+    ws._handleMessage({ type: 'update-delta', deltaVersion: 2, baseSeq: 1, seq: 2, patch: [] });
+    ws._handleMessage({ type: 'pong' });
+    assert.deepEqual(scan(), ['websocket', true, now, true]);
+    ws._handleMessage({ type: 'update', seq: 3, sessions: [], scanning: false, staleAt: null });
+    assert.deepEqual(scan(), ['websocket', false, null, false]);
+
+    const controller = new AbortController();
+    controller.abort();
+    assert.deepEqual(await app._readInitialSessions({ signal: controller.signal }), { ok: false, failed: false });
+    assert.deepEqual(scan(), ['websocket', false, null, false]);
+    app._dispatchVillage({ type: 'providers', providers: [] });
+    readError = new Error('HTTP 503');
+    assert.deepEqual(await app._readInitialSessions(), { ok: false, failed: true });
+    assert.equal(app.villageState.phase, VillagePhase.DEGRADED);
+    assert.equal(app.villageState.link.lastErrorCode, 'server-error');
+});
+
+test('changelog release names and both date formats render as text', () => {
+    const html = TopBar.prototype._changelogToHtml([
+        '## v0.70.1 — *<img src=x> & Forge* · <svg> & Today',
+        '- **Fixed** <b> & improved',
+        '## v0.70.1.1 · <script> & Tomorrow — Hotfix',
+    ].join('\n'));
+    assert.match(html, /<span class="cl-name">&lt;img src=x&gt; &amp; Forge<\/span>/);
+    assert.match(html, /<span class="cl-date">&lt;svg&gt; &amp; Today<\/span>/);
+    assert.match(html, /<span class="cl-date">&lt;script&gt; &amp; Tomorrow<\/span>/);
+    assert.match(html, /<strong>Fixed<\/strong> &lt;b&gt; &amp; improved/);
+    assert.doesNotMatch(html, /<(?:img|svg|script|b)\b/);
+});
 
 class FakeNotification {
     static permission = 'granted';
@@ -264,7 +399,8 @@ test('bridge follow selects a late-arriving agent without framing it or relaying
         browser.removeEventListener('hashchange', app._onHashChange);
         for (const unsubscribe of app._eventUnsubscribers) unsubscribe();
     });
-    const receive = data => WebSocketClient.prototype._handleMessage.call({}, { type: 'focus', sessionId: agent.id, ...data });
+    const client = new WebSocketClient();
+    const receive = data => client._handleMessage({ type: 'focus', sessionId: agent.id, ...data });
     receive({ mode: 'follow' });
     assert.equal(app._selectedAgentId, null);
     app.world.agents.set(agent.id, agent);

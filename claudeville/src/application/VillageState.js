@@ -62,6 +62,8 @@ export function initialVillageState() {
         providersKnown: false,
         agentCount: 0,
         source: null,
+        scanning: false,
+        staleAt: null,
         retold: false,
         sourceFailed: false,
         failureCode: null,
@@ -129,7 +131,7 @@ export function derivePhase(state) {
  * Actions:
  *   { type: 'sync-start' }
  *   { type: 'providers', providers: [...] }
- *   { type: 'snapshot', agentCount, at }        // proof of fresh data
+ *   { type: 'snapshot', agentCount, at, scanning, staleAt }
  *   { type: 'source-failed', code }
  *   { type: 'link', state, attempts, nextRetryAt, lastErrorCode, lastMessageAt, stale }
  *   { type: 'boot-failed', code }
@@ -162,6 +164,9 @@ export function reduceVillageState(state = initialVillageState(), action = {}) {
 
         case 'snapshot':
             if (action.source) next.source = String(action.source);
+            if (action.scanning !== undefined) next.scanning = action.scanning === true;
+            if (action.staleAt !== undefined) next.staleAt = Number(action.staleAt) || null;
+            if (action.scanning === false) next.staleAt = null;
             next.agentCount = Math.max(0, Number(action.agentCount) || 0);
             next.link.lastSnapshotAt = Number(action.at) || Date.now();
             next.link.attempts = 0;
@@ -234,6 +239,7 @@ export function isStale(state, now = Date.now(), staleAfterMs = DEFAULT_STALE_AF
     if (state?.source === 'simulator') return false;
     const link = state?.link || {};
     if (!link.lastSnapshotAt) return false;
+    if (state.scanning || state.staleAt) return true;
     if (state.source === 'websocket') {
         if (link.stale === true) return true;
         if (link.state === LinkState.LIVE) return false;
@@ -284,7 +290,7 @@ export function linkStatusText(state, now = Date.now()) {
     const link = state?.link || {};
     if (!link.lastSnapshotAt) return 'SYNCING';
     if (isStale(state, now)) {
-        const age = Math.round(Math.max(0, now - (lastHeardAt(state) || now)) / 1000);
+        const age = Math.round(Math.max(0, now - (state.staleAt || lastHeardAt(state) || now)) / 1000);
         return `STALE / last seen ${age}s ago`;
     }
     switch (link.state) {

@@ -51,6 +51,10 @@ import { GLASS_STORAGE_KEY, GLASS_DEFAULT_MODE, GLASS_EVENT, readGlassSetting } 
 
 const SETTINGS_MODAL_OWNER = 'topbar-settings';
 const UNKNOWN_MODEL_DATE_KEY = 'claudeville.pricing.unknownModelDate';
+
+function escapeChangelogText(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 // The actionable buckets in display precedence (SignalLedger ACTIONABLE_BUCKETS
 // order), with the same words and motifs the World's attention plates use,
 // and the frame-kit slice (9.5) the lit slot wears when the bucket leads.
@@ -2005,8 +2009,8 @@ export class TopBar {
                     parts.push(
                         `<div class="cl-release">` +
                         `<span class="cl-ver">${ver}</span>` +
-                        `<span class="cl-name">${name}</span>` +
-                        `<span class="cl-date">${date}</span>` +
+                        `<span class="cl-name">${escapeChangelogText(name)}</span>` +
+                        `<span class="cl-date">${escapeChangelogText(date)}</span>` +
                         `</div>`
                     );
                 } else if (hotfixM) {
@@ -2015,7 +2019,7 @@ export class TopBar {
                         `<div class="cl-release cl-release--hotfix">` +
                         `<span class="cl-ver">${ver}</span>` +
                         `<span class="cl-hotfix-badge">Hotfix</span>` +
-                        `<span class="cl-date">${date}</span>` +
+                        `<span class="cl-date">${escapeChangelogText(date)}</span>` +
                         `</div>`
                     );
                 }
@@ -2034,8 +2038,7 @@ export class TopBar {
     }
 
     _inline(text) {
-        return text
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        return escapeChangelogText(text)
             .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
             .replace(/\*(.+?)\*/g, '<em>$1</em>')
             .replace(/`(.+?)`/g, '<code>$1</code>');
