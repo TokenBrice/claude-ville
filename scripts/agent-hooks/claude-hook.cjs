@@ -26,11 +26,13 @@ function shellParts(command) {
   let tokens = [];
   let token = '';
   let quote = '';
+  let quoted = false;
   let escaped = false;
 
   function finishToken() {
-    if (token) tokens.push(token);
+    if (token || quoted) tokens.push(token);
     token = '';
+    quoted = false;
   }
 
   function finishPart(operator) {
@@ -57,6 +59,7 @@ function shellParts(command) {
     }
     if (character === '"' || character === "'") {
       quote = character;
+      quoted = true;
       continue;
     }
     if (/\s/.test(character)) {
@@ -140,19 +143,85 @@ function hasShortOption(args, letter) {
   return args.some((argument) => /^-[^-]/.test(argument) && argument.slice(1).includes(letter));
 }
 
+function gitDiscardsOnCheckout({ name, args }) {
+  const checkout = name === 'checkout';
+  const shortWithValue = checkout ? /^-([^-]*?)[bBU](.*)$/ : /^-([^-]*?)[cC](.*)$/;
+  const longWithValue = checkout
+    ? ['--orphan', '--conflict', '--inter-hunk-context', '--pathspec-from-file']
+    : ['--orphan', '--conflict', '--create', '--force-create'];
+  let positionals = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') return checkout;
+    if (arg === '--force' || (!checkout && arg === '--discard-changes')) return true;
+
+    const short = shortWithValue.exec(arg);
+    if (short ? short[1].includes('f') : hasShortOption([arg], 'f')) return true;
+    if (short?.[2] === '' || longWithValue.includes(arg)) {
+      index += 1;
+    } else if (checkout && (!arg.startsWith('-') || arg === '-')) {
+      positionals += 1;
+      if (arg === '.' || arg === './' || positionals >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function writingFormatter(tokens, executable) {
+  const npmExec = executable === 'npm' && tokens[1] === 'exec';
+  const pnpmDlx = executable === 'pnpm' && tokens[1] === 'dlx';
+  let index = npmExec || pnpmDlx ? 2 : 1;
+  const wrapped = npmExec || pnpmDlx || executable === 'npx' || executable === 'bunx';
+  let separated = false;
+  if (wrapped) {
+    while (tokens[index]?.startsWith('-')) {
+      const option = tokens[index++];
+      if (option === '--') {
+        separated = true;
+        break;
+      }
+      if (['-p', '--package', '-w', '--workspace', '--registry', '--cache', '--prefix',
+        '-c', '--call', '-C', '--dir'].includes(option)) index += 1;
+    }
+  }
+  const formatter = wrapped ? executableName(tokens[index]).replace(/@[^@]+$/, '') : executable;
+  if (!['prettier', 'biome', 'eslint'].includes(formatter)) return null;
+
+  const args = tokens.slice(wrapped ? index + 1 : 1);
+  if (npmExec && !separated && args.includes('--')) args.splice(args.indexOf('--'), 1);
+  const separator = args.indexOf('--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  if (formatter === 'eslint' ? options.includes('--fix')
+    : options.includes('--write') || (formatter === 'prettier' && options.includes('-w'))) return formatter;
+  return null;
+}
+
+function xargsExecutable(args) {
+  let index = 0;
+  for (; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') return executableName(args[index + 1]);
+    if (!arg.startsWith('-') || arg === '-') break;
+    // Required values can be attached to a short option or supplied as the next argument.
+    if (/^-[0oprtx]*[adEIJLnPRsS]$/.test(arg) ||
+      /^--(?:arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var)$/.test(arg)) index += 1;
+  }
+  return executableName(args[index]);
+}
+
 function denyReason(command) {
   const parts = shellParts(command);
   const normalized = parts.map((part) => ({ ...part, command: commandTokens(part.tokens) }));
 
-  for (const part of normalized) {
+  for (const [index, part] of normalized.entries()) {
     const tokens = part.command;
     const executable = executableName(tokens[0]);
     const git = gitCommand(tokens);
     if (git?.name === 'reset' && git.args.some((arg) => ['--hard', '--merge', '--keep'].includes(arg))) {
       return 'git reset can discard work';
     }
-    if (git?.name === 'checkout' && git.args.includes('--')) {
-      return 'git checkout can overwrite paths';
+    if (['checkout', 'switch'].includes(git?.name) && gitDiscardsOnCheckout(git)) {
+      return `git ${git.name} can discard work`;
     }
     if (git?.name === 'restore' && (!git.args.includes('--staged') || git.args.includes('--worktree'))) {
       return 'git restore can discard work';
@@ -173,19 +242,24 @@ function denyReason(command) {
       if (recursive && force) return 'recursive forced removal is destructive';
     }
     if (['kill', 'pkill', 'killall'].includes(executable)) return `${executable} can terminate operator processes`;
-  }
-
-  for (let index = 0; index < normalized.length - 1; index += 1) {
-    if (normalized[index].operator !== '|') continue;
-    const source = normalized[index].command;
-    const target = normalized[index + 1].command;
-    const sourceExecutable = executableName(source[0]);
-    const hasPort = source.some((token) => /^:\d+$/.test(token));
-    const lsofFlags = source.filter((token) => /^-[^-]/.test(token)).join('');
-    const isProcessLookup = (sourceExecutable === 'lsof' && hasPort && lsofFlags.includes('t') && lsofFlags.includes('i')) ||
-      sourceExecutable === 'fuser';
-    const feedsKill = target.some((token) => ['kill', 'pkill', 'killall'].includes(executableName(token)));
-    if (isProcessLookup && feedsKill) return 'a process lookup pipeline can terminate operator processes';
+    if (executable === 'find' && tokens.includes('-delete')) return 'find -delete can delete files';
+    if (executable === 'fuser' && (tokens.includes('--kill') || hasShortOption(tokens.slice(1), 'k'))) {
+      return 'fuser can terminate operator processes';
+    }
+    if (executable === 'xargs' && xargsExecutable(tokens.slice(1)) === 'kill') {
+      const previous = normalized[index - 1];
+      if (previous?.operator === '|') {
+        const [source, ...args] = previous.command;
+        const lookup = executableName(source);
+        if (lookup === 'fuser' || (lookup === 'lsof' && hasShortOption(args, 't') &&
+          hasShortOption(args, 'i') && args.some((arg) => /^:\d+$/.test(arg)))) {
+          return 'a process lookup pipeline can terminate operator processes';
+        }
+      }
+      return 'xargs kill can terminate operator processes';
+    }
+    const formatter = writingFormatter(tokens, executable);
+    if (formatter) return `${formatter} can rewrite files`;
   }
   return null;
 }
