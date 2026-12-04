@@ -924,7 +924,12 @@ class PostFxInstance {
     // context restore.
     _uploadPoolMask(mask) {
         const gl = this.gl;
-        if (!mask?.canvas || !this.poolMaskTexture) return false;
+        if (!mask?.canvas || !this.poolMaskTexture) {
+            // After a skipped mask, dirty rects cannot patch the old GPU copy.
+            this.poolMaskRevision = null;
+            this.poolMaskSize[0] = this.poolMaskSize[1] = 0;
+            return false;
+        }
         const width = Math.max(1, Math.floor(mask.canvas.width || 1));
         const height = Math.max(1, Math.floor(mask.canvas.height || 1));
         this.poolMaskOrigin[0] = finite(mask.x, 0);
@@ -1197,14 +1202,7 @@ class PostFxInstance {
             if (level <= POST_FX_LEVELS.REDUCED && feed?.water?.mask) {
                 this._uploadMask(feed.water.mask, feed.water.maskRevision ?? null);
             }
-            if (level <= POST_FX_LEVELS.REDUCED && feed?.poolMask) {
-                this._uploadPoolMask(feed.poolMask);
-            } else {
-                // Discontinuity: any skipped/empty poolMask frame invalidates
-                // the cached GPU revision so partial patches never target stale state.
-                this.poolMaskRevision = null;
-                this.poolMaskSize[0] = this.poolMaskSize[1] = 0;
-            }
+            this._uploadPoolMask(level <= POST_FX_LEVELS.REDUCED ? feed?.poolMask : null);
             const emission = level <= POST_FX_LEVELS.REDUCED && feed?.emission
                 ? this._uploadEmission(feed.emission)
                 : false;

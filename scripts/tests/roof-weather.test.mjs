@@ -94,6 +94,7 @@ test('roof map checks the surface channel before reading pixels and recovers fro
     const roof = new RoofWeather(assets);
     const create = document.createElement;
     const createCanvas = t.mock.method(document, 'createElement', () => ({ getContext: () => null }));
+    t.mock.timers.enable({ apis: ['Date'] });
 
     entry.surfaceCode = false;
     assert.equal(roof.map('uncoded'), null);
@@ -104,15 +105,34 @@ test('roof map checks the surface channel before reading pixels and recovers fro
     createCanvas.mock.mockImplementation(() => ({ getContext() { throw new Error('context lost'); } }));
     assert.equal(roof.map('forge'), null);
     await settleRoofMap();
-    assert.equal(roof._maps.has('forge'), false);
+    assert.equal(roof._maps.get('forge')?.status, 'retry');
     createCanvas.mock.mockImplementation(() => ({ getContext: () => null }));
+    t.mock.timers.tick(250);
     assert.equal(roof.map('forge'), null);
     await settleRoofMap();
-    assert.equal(roof._maps.has('forge'), false);
+    assert.equal(roof._maps.get('forge')?.status, 'retry');
     createCanvas.mock.mockImplementation(create);
+    t.mock.timers.tick(500);
     assert.equal(roof.map('forge'), null);
     await settleRoofMap();
     assert.ok(roof.map('forge')?.channels.occluder);
+});
+
+test('repeated roof readback failures attempt only three reads over 60 frames', async (t) => {
+    const { assets } = roofMapFixture(t);
+    const roof = new RoofWeather(assets);
+    const read = t.mock.fn(() => { throw new Error('readback unavailable'); });
+    t.mock.method(document, 'createElement', () => ({
+        getContext: () => ({ drawImage() {}, getImageData: read }),
+    }));
+    t.mock.timers.enable({ apis: ['Date'] });
+
+    for (let frame = 0; frame < 60; frame++) {
+        assert.equal(roof.map('forge'), null);
+        await settleRoofMap();
+        t.mock.timers.tick(16);
+    }
+    assert.equal(read.mock.callCount(), 3);
 });
 
 test('declared roof sidecars retry with backoff and a released load cannot overwrite its replacement', async (t) => {

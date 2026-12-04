@@ -596,16 +596,18 @@ test('PostFx sends a neutral size for missing pool masks and reuses the texture'
     assert.deepEqual(sizes(), [32, 16]);
     const texture = pfx.poolMaskTexture;
 
-    assert.equal(pfx.render(src, { poolMask: null }), true);
-    assert.deepEqual(pfx.poolMaskSize, [0, 0]);
-    assert.deepEqual(sizes(), [0, 0]);
-    assert.equal(pfx.poolMaskTexture, texture);
-    assert.equal(pfx.poolMaskRevision, null);
+    for (const missingMask of [null, { revision: 2 }]) {
+        assert.equal(pfx.render(src, { poolMask: missingMask }), true);
+        assert.deepEqual(pfx.poolMaskSize, [0, 0]);
+        assert.deepEqual(sizes(), [0, 0]);
+        assert.equal(pfx.poolMaskTexture, texture);
+        assert.equal(pfx.poolMaskRevision, null);
 
-    assert.equal(pfx.render(src, { poolMask: mask }), true);
-    assert.deepEqual(sizes(), [32, 16]);
-    assert.equal(pfx.poolMaskTexture, texture);
-    assert.equal(pfx.getDiagnostics().uploadCounters.poolMaskFull, 2);
+        assert.equal(pfx.render(src, { poolMask: mask }), true);
+        assert.deepEqual(sizes(), [32, 16]);
+        assert.equal(pfx.poolMaskTexture, texture);
+    }
+    assert.equal(pfx.getDiagnostics().uploadCounters.poolMaskFull, 3);
     pfx.dispose();
 });
 

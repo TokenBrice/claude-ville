@@ -788,8 +788,7 @@ export class AmbientAudioController {
             return;
         }
         if (
-            !ready
-            || !this.enabled
+            !this.enabled
             || this._destroyed
             || this._pageInactive()
             || activationGeneration !== this._activationGeneration
@@ -799,8 +798,9 @@ export class AmbientAudioController {
             return;
         }
 
-        this.engine.start();
         this._watchContext();
+        if (!ready && !this.engine.running) return;
+        this.engine.start();
         // The latch goes first, before any director builds (7.4), unless
         // starting silenced (e.g. Town band only during quiet hours).
         if (this._effectiveMode() !== null) this._awaken();
@@ -1186,7 +1186,10 @@ export class AmbientAudioController {
     // on the next frame, not the next tick, and a click starts it again.
     _handleContextState() {
         if (this._destroyed) return;
-        if (this.enabled && this.engine.context?.state !== 'running') this._armUnlockListeners();
+        if (this.enabled) {
+            if (!this.engine.running) this._armUnlockListeners();
+            else if (!this._activation && !this.isRunning() && !this._pageInactive()) this._startActivation();
+        }
         this._emitBellState();
         this._publishView();
     }

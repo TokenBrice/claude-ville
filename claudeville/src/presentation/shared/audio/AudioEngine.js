@@ -364,9 +364,13 @@ export class AudioEngine {
     async _resumeContext(context) {
         let timer;
         try {
+            if (context.state !== 'interrupted') {
+                await context.resume();
+                return;
+            }
+            // Safari can leave an interrupted context's resume pending.
             await Promise.race([
                 context.resume(),
-                // Safari can leave an interrupted context's resume pending.
                 new Promise(resolve => { timer = setTimeout(resolve, RESUME_TIMEOUT_MS); }),
             ]);
         } catch { /* needs a user gesture */ } finally {

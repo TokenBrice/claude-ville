@@ -16,7 +16,7 @@ function setGlobal(t, name, value) {
     });
 }
 
-class TestContext {
+class TestContext extends EventTarget {
     state = 'suspended';
     closeCalls = 0;
 
@@ -153,6 +153,48 @@ test('an interrupted resume is attempted immediately and times out in one second
     assert.equal(await engine.ensureContext(), true);
     hung.reject(new Error('late resume rejection'));
 });
+
+for (const initialState of ['suspended', 'interrupted']) {
+    test(`sound starts when a ${initialState} context resumes after one second`, { timeout: 2500 }, async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const context = new TestContext();
+        context.state = initialState;
+        const browser = Object.assign(new EventTarget(), { AudioContext: function () { return context; } });
+        setGlobal(t, 'window', browser);
+        const resume = Promise.withResolvers();
+        t.mock.method(context, 'resume', () => resume.promise);
+
+        const controller = new AmbientAudioController();
+        t.after(() => controller.destroy());
+        const { engine } = controller;
+        const start = t.mock.method(engine, 'start', () => {});
+        const ensure = t.mock.method(engine, 'ensureContext');
+        t.mock.method(engine, '_buildGraph', () => {});
+        t.mock.method(controller.directors.signals, 'start', function () { this.running = true; });
+
+        controller.setPreset('signals', { fromUser: true });
+        const activation = controller._activation;
+        const ready = ensure.mock.calls[0].result;
+        t.mock.timers.tick(1_100);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(start.mock.callCount(), 0);
+        if (initialState === 'suspended') {
+            assert.equal(controller._activation, activation);
+        } else {
+            assert.equal(await ready, false);
+            await activation;
+            assert.equal(controller._watchedContext, context);
+        }
+
+        context.state = 'running';
+        resume.resolve();
+        context.dispatchEvent(new Event('statechange'));
+        await controller._activation;
+        assert.equal(await ensure.mock.calls.at(-1).result, true);
+        assert.equal(start.mock.callCount(), 1);
+        assert.equal(controller.isRunning(), true);
+    });
+}
 
 test('the debug snapshot reports the active limiter and the fallback logs its cause', async (t) => {
     const controller = new AmbientAudioController();

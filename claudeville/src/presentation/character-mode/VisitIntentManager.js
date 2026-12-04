@@ -1,5 +1,6 @@
 import { classifyTool, compactToolLabel as compactLabel, isScriptWrapperTool } from '../../domain/services/ToolIdentity.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
+import { parseResetTimestamp } from '../shared/Formatters.js';
 import { normalizeGitEvent, parseEventTime } from '../shared/GitEventIdentity.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { QUOTA_THROTTLE_RATIO } from '../../config/constants.js';
@@ -258,6 +259,7 @@ export class VisitIntentManager {
         this.lastForgeByAgent = new Map();
         this.lastToolBuildingByAgent = new Map();
         this.quotaThrottled = false;
+        this.quotaResetsAt = null;
         this.throttleAgents = new Set();
         this.pendingGathers = [];
         this._eventUnsubscribers = [];
@@ -286,6 +288,7 @@ export class VisitIntentManager {
         const fiveHour = Number(usage?.quota?.fiveHour);
         this.quotaThrottled = usage?.quotaAvailable !== false
             && Number.isFinite(fiveHour) && fiveHour > QUOTA_THROTTLE_RATIO;
+        this.quotaResetsAt = parseResetTimestamp(usage?.quota?.fiveHourResetsAt);
     }
 
     update(agents = null, now = this.now()) {
@@ -804,7 +807,7 @@ export class VisitIntentManager {
 
     _applyQuotaThrottle(agents, now) {
         const nextActive = new Set();
-        if (this.quotaThrottled) {
+        if (this.quotaThrottled && (this.quotaResetsAt === null || now < this.quotaResetsAt)) {
             for (const agent of agents) {
                 if (!agent?.id) continue;
                 if (String(agent.status || '').toLowerCase() !== 'working') continue;

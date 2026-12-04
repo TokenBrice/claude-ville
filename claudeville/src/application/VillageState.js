@@ -43,6 +43,7 @@ export const ProviderHealth = Object.freeze({
  * one poll interval so a single slow response does not flash the whole town.
  */
 export const DEFAULT_STALE_AFTER_MS = 15000;
+const SCAN_STALE_GRACE_MS = 2000;
 
 export function initialVillageState() {
     return {
@@ -239,9 +240,9 @@ export function isStale(state, now = Date.now(), staleAfterMs = DEFAULT_STALE_AF
     if (state?.source === 'simulator') return false;
     const link = state?.link || {};
     if (!link.lastSnapshotAt) return false;
-    if (state.scanning || state.staleAt) return true;
+    if (link.stale === true || link.state === LinkState.STALE) return true;
+    if (state.scanning && state.staleAt != null && now - state.staleAt > SCAN_STALE_GRACE_MS) return true;
     if (state.source === 'websocket') {
-        if (link.stale === true) return true;
         if (link.state === LinkState.LIVE) return false;
     }
     return (now - lastHeardAt(state)) > staleAfterMs;

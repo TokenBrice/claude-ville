@@ -1338,6 +1338,15 @@ export class RoofWeather {
         }
         const pending = { status: 'loading', assets, version };
         this._maps.set(type, pending);
+        const retry = () => {
+            if (this._maps.get(type) !== pending) return;
+            this._maps.set(type, {
+                ...pending,
+                status: 'retry',
+                retryAt: Date.now() + delay,
+                delay: Math.min(delay * 2, ROOF_SIDECAR_RETRY_MAX_MS),
+            });
+        };
         const companion = async (channel) => {
             if (entry[`${channel}Sidecar`] !== true) return null;
             return assets.getCompanion?.(id, channel) || loadImage(sidecarUrl(albedo, channel));
@@ -1353,9 +1362,7 @@ export class RoofWeather {
                 return;
             }
             if (!occluderImage || (entry.materialSidecar === true && !materialImage) || (entry.emissiveSidecar === true && !emissiveImage)) {
-                this._maps.set(type, { ...pending, status: 'retry', retryAt: Date.now() + delay,
-                    delay: Math.min(delay * 2, ROOF_SIDECAR_RETRY_MAX_MS) });
-                return;
+                return retry();
             }
             const width = dims.w;
             const height = dims.h;
@@ -1394,9 +1401,7 @@ export class RoofWeather {
                     : null;
             }
             this._maps.set(type, map);
-        }).catch(() => {
-            if (this._maps.get(type) === pending) this._maps.delete(type);
-        });
+        }).catch(retry);
         return null;
     }
 
