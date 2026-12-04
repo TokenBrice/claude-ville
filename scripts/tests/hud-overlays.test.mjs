@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { OVERLAY_LAYER_PLAQUE, OverlayOccupancyGrid } from '../../claudeville/src/presentation/character-mode/SlotAuction.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
@@ -29,16 +30,22 @@ function rendererWithViewport(width = 1200, height = 800, zoom = 1) {
     renderer._screenViewport = () => ({ width, height });
     renderer._overlayBubbleOrder = [];
     renderer._overlayBubbleBaseRects = [];
-    renderer._overlayBubbleOccupiedRects = [];
     renderer._overlayBubbleClusters = [];
     renderer._overlayBubbleClusterCount = 0;
     renderer._overlayBubbleGroups = new Map();
-    renderer._overlayBubbleGrid = renderer._createRectGrid();
     renderer._overlayClusterGrid = renderer._createRectGrid();
+    renderer._overlayOccupancyGrid = new OverlayOccupancyGrid();
     renderer._agentLabelHitRects = [];
     renderer._attentionWorldRects = [];
     renderer.buildingRenderer = { identityWorldRects: [] };
     return renderer;
+}
+
+function assignThoughts(renderer, sprites, now, plaque = null) {
+    const grid = renderer._overlayOccupancyGrid;
+    grid.beginFrame();
+    if (plaque) grid.reserve(plaque.x, plaque.y, plaque.x + plaque.w, plaque.y + plaque.h, OVERLAY_LAYER_PLAQUE, 0);
+    renderer._assignAgentBubbleSlots(sprites, renderer.camera.zoom, undefined, grid, now);
 }
 
 function speaker(id, x, y, text = 'Inspecting left-edge viewport clamping', extra = {}) {
@@ -66,7 +73,7 @@ test('offscreen speakers skip thought slots and do not consume THOUGHT_BUDGET', 
     const offscreen = Array.from({ length: 8 }, (_, i) =>
         speaker(`off-${i}`, -200 - i * 40, 400, `Offscreen ${i}`, { fresh: 9000 + i }));
     const onscreen = speaker('visible', 500, 400, 'Visible speaker', { fresh: 100 });
-    renderer._assignAgentBubbleSlots([...offscreen, onscreen], 1, [], false, 1000);
+    assignThoughts(renderer, [...offscreen, onscreen], 1000);
     for (const sprite of offscreen) {
         assert.equal(sprite.bubbleSlot, null, `${sprite.agent.id} should not claim a slot offscreen`);
     }
@@ -77,17 +84,21 @@ test('near-edge speakers stay inside [8, width-8] preferring inward lateral slot
     const renderer = rendererWithViewport(1200, 800, 1);
     // Speaker at x=25: slot 0 overflows left; inward lateral (+1) puts left >= 25 >= 8.
     const nearLeft = speaker('near-left', 25, 400, 'Inspecting left-edge viewport clamping');
-    renderer._assignAgentBubbleSlots([nearLeft], 1, [], false, 1000);
+    assignThoughts(renderer, [nearLeft], 1000);
     assert.notEqual(nearLeft.bubbleSlot, null);
     assert.ok(nearLeft._thoughtRects.body.x >= 8, `left ${nearLeft._thoughtRects.body.x} >= 8`);
     assert.ok(nearLeft._thoughtRects.body.x + nearLeft._thoughtRects.body.w <= 1200 - 8);
+    assert.ok(nearLeft.bubbleLateral > 0, 'lateral slot shifts inward');
     assert.equal(nearLeft.bubbleClampX, 0, 'inward lateral slot fits without clamping');
 
-    // Speaker right on the left edge (x=2) with all inward lateral slots blocked:
-    // must clamp horizontally while keeping the leader anchored to the speaker.
-    const edgeSpeaker = speaker('edge-clamp', 2, 400, 'Inspecting left-edge viewport clamping', { selected: true });
-    renderer._assignAgentBubbleSlots([edgeSpeaker], 1, [], false, 2000);
+    // Block the edge speaker's free inward slot and check the clamped alternative.
+    const edgeSpeaker = speaker('edge-clamp', 2, 400, 'Checking viewport clamping');
+    assignThoughts(renderer, [edgeSpeaker], 2000);
+    const unclamped = edgeSpeaker._thoughtRects.body;
+    const plaque = { x: unclamped.x + 10, y: unclamped.y + 10, w: 3, h: 3 };
+    assignThoughts(renderer, [edgeSpeaker], 2100, plaque);
     assert.notEqual(edgeSpeaker.bubbleSlot, null);
+    assert.ok(edgeSpeaker.bubbleClampX > 0, 'edge speaker shifts right to fit');
     const body = edgeSpeaker._thoughtRects.body;
     assert.ok(body.x >= 8, `clamped left ${body.x} >= 8`);
     assert.ok(body.x + body.w <= 1200 - 8, `clamped right ${body.x + body.w} <= 1192`);
@@ -99,7 +110,7 @@ test('thought placement avoids reserved chrome rects and passes placed thoughts 
     publishReservedBox('test-chrome', { left: 900, top: 340, right: 1190, bottom: 440 });
     try {
         const sprite = speaker('under-chrome', 1050, 410, 'Checking chrome avoidance');
-        renderer._assignAgentBubbleSlots([sprite], 1, [], false, 1000);
+        assignThoughts(renderer, [sprite], 1000);
         assert.notEqual(sprite.bubbleSlot, null);
         const body = sprite._thoughtRects.body;
         const hitsChrome = body.x < 1190 && body.x + body.w > 900 && body.y < 440 && body.y + body.h > 340;
