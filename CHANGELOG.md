@@ -2,6 +2,34 @@
 
 ---
 
+## v0.71.0 — *The Mason's Plumb* · Dec 04, 2026
+
+A six-phase code-health, hardening, and architecture pass across the server, adapters, WebGPU/Canvas world renderer, audio engine, and test suite—decomposing nine monoliths in half (51,627 → 25,113 LOC), tightening runtime/GPU/wire reliability, introducing zero-tolerance architecture and export ratchets, and speeding up the unit test suite by 59% with bit-exact zero-pixel WebGPU parity.
+
+- **Monolith decomposition, lazy loading, and ordered teardown.**
+  - Splits `claudeville/server.js` (3,880 → 556 LOC) into seven acyclic modules under `claudeville/server/` (`httpStatic`, `broadcastState`, `perfRoutes`, `portraitRoutes`, `hobotnicaBridge`, `wsTransport`, `watchManager`) with `/server/*` 404-blocked and all runtime test seams preserved.
+  - Refactors `t3code.js` (1,538 → 56 LOC) and `gitEvents.js` (4,703 → 65 LOC) into clean façades over acyclic `claudeville/adapters/lib/` modules (`t3StateDb`, `t3Lineage`, `t3GlmProjection`, `gitWorkerState`, `gitShellParser`, `gitWireCodec`, `gitRepoIdentity`, `gitWorker`).
+  - Extracts lazy-loaded `character-mode/ChronicleMiniatures.js` from `App.js` (keeping sky sampling synchronous and Archive/Evensong loading on demand), splits `GeneratedNameStore.js` (preserving v1 localStorage migration) and `GitWireCodec.js` from `AgentManager.js`, and moves `App`, `ActivityPanel`, and `TopBar` cleanup onto an ordered, reentrancy-safe `DisposerRegistry` verified across 250 mode switches (`volatilePixels === 0`).
+  - Decomposes `IsometricRenderer.js` (15,842 → 6,994 LOC), `WorldFrameRenderer.js` (five explicit passes: `prepareFrame`, `renderTerrainPass`, `renderEntitiesPass`, `renderAtmospherePass`, `renderOverlayPass`), `BuildingSprite.js` (7,997 → 4,895 LOC across `buildings/*Painters.js`, `BuildingLabels.js`, `BuildingLightSources.js`), and `AgentSprite.js` (10,179 → 5,778 LOC across `CodexEquipmentRenderer.js`, `AgentDrawPhases.js`, `AgentMotionController.js`) with thin prototype shims and exact zero-pixel WebGPU parity.
+- **Runtime, WebGPU, wire, and hook hardening.**
+  - Cuts pre-paint boot by 19 modules (`Motifs.js` direct default import), hardens `AudioEngine` graph recovery and `'interrupted'` timeout handling, and unifies `SignalDirector`/`BgmDirector` subscriptions in `SignalRoute.js` (`audio:probe` 338/338).
+  - Fixes WebGPU candidate-device leaks, deduplicates overwritten pipelines, trims the HDR/P3 mark shader from 164 KB (198 functions) to 12.4 KB (17 functions) with zero WGSL errors, resolves the Frontier idle-forge ambient storm and Council Focus scrim DPR scaling, and restores clean Canvas layer eviction.
+  - Hardens `server.js` WebSocket backpressure recovery (`drain` full-frame resync + bounded control queue + 1 MiB cap), adds explicit `scanning` state with a 2 s scan-stale grace, mtime-cached gzipped `/api/changelog`, `X-ClaudeVille-Request: 1` guard on `?force=1`, UTF-8 byte-sized git-event v2 delta replacement (cutting 40-event wire churn from 502 to 4 ops), and single-pass shared-row-safe `AgentManager` ingest.
+  - Hardens provider adapters and hooks: `t3code` WAL-only 2 s floor + 128-entry LRU + `PRAGMA table_info` `SQLITE_BUSY` retry, `antigravity` index pruning and `EACCES` guards, `gemini` 16 MiB file cap, `usageQuota` OAuth/Claude backoff & account fingerprinting, Codex warm-cache MCP read ordering, unpriced OpenCode/OMP `Cost unavailable` provenance across Dashboard and Activity Panel, `App.js` REST-vs-WS retry race protection, and `claude-hook.cjs` Bash guard hardening.
+- **Node 22.13+ ESM unification, structural DRY, and CI ratchets.**
+  - Raises minimum Node to `>=22.13.0` (with an exact `22.13.0` CI job), removes the OpenCode `sqlite3` CLI fallback and dual-emitted `models.generated.cjs`, adds 404-blocked `claudeville/src/package.json` (`"type": "module"`) for zero-warning direct `require(esm)`, and compacts `models.generated.js` alongside shared `PaletteSwap.js`, `ColorMath.js`, `GpuWorldRendererShared.js`, `ToolHistoryView.js`, `BookOfLivesModel.js`, `TabWriteLease.js`, and `eventNames.js`.
+  - Retires `TavernArcade.js` onto `OpenFront.js`, consolidates adapter/sprite/audio script libraries (`adapters/lib/`, `scripts/sprites/lib/{color,png}.mjs`), adds explicit 24-baker `npm run sprites:check-bakers`, and includes `CodexEquipmentRenderer.js` in `texel-transform-check.mjs`.
+  - Adds ratcheted import-layer, tracked-Markdown link, and desktop `@media` width guardrails in `scripts/smoke/architecture.mjs`, strips 779 internal-only exports (leaving all five `TerrainArtifactStore` config namespaces untouched), and wires `npm run check:exports` (0 unused exports) into `validate:quick`.
+- **Dead-code, asset, and audio pruning.**
+  - Gzips golden `attribution.bin.gz` (−13.14 MiB), retires 22 stale sprite baselines, `world-pilot-characters`, 7 unused sprites, 28 blank character `.emissive.png`, 8 blank terrain sidecars, 13 one-off scripts, 18 silenced v0.69 audio voices (score/pitch-only), retired `DistrictRadianceCompute`/GI WGSL, `tools/model-roster.html`, dead aggregate `quota.enforced`, `observedSources`, projection-only fields, unused CSS variables/classes, and 285 LOC of legacy linear thought placement in `IsometricRenderer.js`.
+  - Relocates WebGPU CPU oracles and pilot terrain into `scripts/tests/support/` and lazy-loads `WorldScenarios.js` behind `?sim=1`.
+- **Test decoupling, shared harnesses, and parallel unit runner.**
+  - Converts 20 brittle source-regex suites to live behavioral probes (`shader-probe.mjs`, `world-frame.mjs`), extracts four shared fixtures (`ws-test-client.mjs`, `dashboard-folio-dom.mjs`, `canvas-pixel-fixture.mjs`, `harbor-dom-fixture.mjs`), consolidates 10 milestone suites into 8 domain suites with 100% assertion preservation, adds `/m/` touch and five DPR scale checks to `render-smoke.mjs` with visible bucket polling, and introduces `scripts/tests/run-unit.mjs` splitting parallel and serial timing lanes to cut `npm run test:unit` wall time by 59% (~200 s → ~81 s).
+
+Collected from commits `7f4ab814` through `78d8ede1`.
+
+---
+
 ## v0.70.1 — *The Steward's Folio* · Dec 03, 2026
 
 Rebuilds the right-side Building Panel into a full four-part **Building Sheet** across all nine village landmarks—replacing truncated headers and opaque capacity meters with walnut district crests, KPI strips, clickable villager rosters, and live building-specific domain cards.
