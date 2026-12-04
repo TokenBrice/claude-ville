@@ -20,10 +20,9 @@
 // stays out of Town band.
 //
 // Wave 3 — while the band owns the signals it rings the same outcomes as
-// the signal route (the routing is shared: ActionableRouting,
-// OutcomeSignals) and the hour chime. In Town band a wait is carried by the
-// band's own cadence (D4). The feed's link cues and the return digest stay
-// with the signals director, alive from boot.
+// Signals through SignalRoute, and it adds the hour chime. The band carries
+// a wait in its own cadence (D4). The feed's link cues and the return digest
+// stay with the signals director, alive from boot.
 //
 // W6.3 (spec 04 §5.5) — Evensong. At the soft 21:00 chime, once a local day,
 // while the Town band sounds and the day holds verified work (a commit, a
@@ -42,35 +41,21 @@
 
 import { eventBus } from '../../../domain/events/DomainEvent.js';
 import { bucketCounts } from '../../../domain/services/SignalLedger.js';
-import {
-    OutcomeRouter,
-    OutcomeTracker,
-    failedPushFacts,
-    toolFailedFact,
-    verifiedOutcomeFact,
-} from '../../../application/OutcomeSignals.js';
-import { longTurnDetails } from './CueGovernor.js';
-import { createLiveAtmosphereSnapshot, dayShiftFor } from '../../character-mode/AtmosphereState.js';
+import { verifiedOutcomeFact } from '../../../application/OutcomeSignals.js';
+import { dayShiftFor } from '../../character-mode/AtmosphereState.js';
 import { seasonTokenForAtmosphere } from '../../character-mode/SeasonalAmbience.js';
-import { URGENT_SOUNDING, expectOutcomeScore } from './SignalDirector.js';
-import {
-    ActionableCueRouter,
-    attentionStatus,
-    familyCuePayload,
-    hourChimeFor,
-} from './ActionableRouting.js';
-import { audibleAgents, isAudibleAgent } from './AudibleWorld.js';
+import { SignalRoute } from './SignalRoute.js';
+import { familyCuePayload, hourChimeFor } from './ActionableRouting.js';
+import { audibleAgents } from './AudibleWorld.js';
 import { arrangementKeyframeAt } from './DayArc.js';
 import { BandEngine, EVENSONG_BREATH_SEC, holdTownBand } from './bgm/BandEngine.js';
 import { EVENSONG_QUEUE_CAP_MS, composeEvensong, createEvensongDayLedger, evensongDayKey } from './bgm/Evensong.js';
 import { phaseKey } from './MusicalScale.js';
 import { Sequencer } from './music/Sequencer.js';
 import { arrangementWeatherFor } from './music/Voicings.js';
-import { resolveCueSpot } from './SpatialField.js';
 import { ACCENT_CAP_PER_MIN, BUILDING_IDS, buildWorkshopState, createWorkshopMemory } from './WorkshopModel.js';
 
 const TICK_MS = 1000;
-const ATMO_FRESH_MS = 3000;
 // Pause in place (2.1): the band closes over 80 ms and reopens over 250 ms.
 const PAUSE_CLOSE_SEC = 0.08;
 const RESUME_OPEN_SEC = 0.25;
@@ -181,59 +166,22 @@ export function updateWorkingSection(state = {}, { counts = null, now = 0 } = {}
     return { applied, pending: wanted, pendingSince };
 }
 
-function cuePayload(payload) {
-    const source = payload && typeof payload === 'object' ? payload : {};
-    const agent = source.agent && typeof source.agent === 'object' ? source.agent : {};
-    return {
-        // Keep the original event fields (position, urgency, provider-specific
-        // context, and any future additions) intact for CueKit consumers.
-        ...source,
-        agentId: source.agentId ?? agent.id ?? source.id ?? null,
-        label: agent.name || agent.displayName || agent.agentName
-            || source.agentName || source.displayName || source.name || source.label || null,
-        provider: source.provider || agent.provider || null,
-    };
-}
-
-export class BgmDirector {
-    // `cues` is the engine-wide arbiter ({ kit, governor }) the controller owns;
-    // a preset switch keeps its cooldowns, so this director never builds or
-    // destroys it.
-    constructor({ engine, world = null, cues = null } = {}) {
-        this.engine = engine;
-        this.world = world;
+export class BgmDirector extends SignalRoute {
+    constructor(options) {
+        super(options);
         this.player = null;
-        this.cueKit = cues?.kit ?? null;
-        this.governor = cues?.governor ?? null;
         this.running = false;
         this.paused = false;
         this._interval = null;
-        this._unsubscribes = [];
-        this._atmosphere = null;
-        this._atmosphereAt = 0;
-        this._atmosphereSource = 'none';
-        this._phase = 'day';
         this._lastBellHour = null;
-        this._actionable = new ActionableCueRouter();
         this._section = { applied: 'steady', pending: null, pendingSince: 0 };
         this._counts = workingSectionCounts(null);
         this._attentionDb = 0;
-        this._operatorLooking = null;
-        // Outcomes (3.4) while this band owns the signals: built on start.
-        this._outcomeTracker = null;
-        this._outcomes = null;
-        this._harborFailures = null;
-        this._cuesEnabled = true;
         this._workshopMemory = createWorkshopMemory();
         this._densities = {};
         // The sky is followed from construction (boot), so a band that starts
         // at night opens in its night arrangement, not the fallback clock's.
-        this._atmosphereOff = eventBus.on('atmosphere:updated', (snapshot) => {
-            if (!snapshot) return;
-            this._atmosphere = snapshot;
-            this._atmosphereAt = Date.now();
-            this._atmosphereSource = 'world';
-        });
+        this._subscribeAtmosphere();
         // W6.3 — Evensong: the day's ledger is kept from boot too, so a band
         // started in the evening still knows the morning's work.
         this._dayEventsProvider = null;
@@ -246,7 +194,8 @@ export class BgmDirector {
             eventBus.on('distress:watchtower', (payload) => {
                 const kind = payload?.kind === 'errored' ? 'errored' : payload?.kind === 'recovered' ? 'mended' : null;
                 if (!kind) return;
-                this._dayLedger.record({ kind, agentSlot: agentSlotOf(cuePayload(payload).agentId) }, factTime(payload?.at ?? payload?.ts));
+                const agentId = payload?.agentId ?? payload?.agent?.id ?? payload?.id;
+                this._dayLedger.record({ kind, agentSlot: agentSlotOf(agentId) }, factTime(payload?.at ?? payload?.ts));
             }),
             // An agent that leaves closes its open error, as in the Chronicle:
             // a session that ended completes, any other removal departs.
@@ -305,15 +254,6 @@ export class BgmDirector {
         this.player.start();
         this.player.setLevel(BGM_LEVEL, 0.5);
 
-        // The agents already here are history, not outcomes.
-        this._outcomeTracker = new OutcomeTracker({
-            hasAgent: id => Boolean(this.world?.agents?.has?.(id)),
-            isAudible: agent => isAudibleAgent(agent, Date.now()),
-        });
-        this._outcomeTracker.prime(this.world?.agents?.values?.() ?? []);
-        this._outcomes = new OutcomeRouter({ emit: outcome => this._playOutcome(outcome) });
-        this._harborFailures = null;
-
         this._subscribe();
         this._startTicking();
     }
@@ -354,21 +294,15 @@ export class BgmDirector {
         this.paused = false;
         if (this._interval) clearInterval(this._interval);
         this._interval = null;
-        for (const unsubscribe of this._unsubscribes) unsubscribe();
-        this._unsubscribes = [];
+        this._unsubscribeSignals();
         this.player?.stop();
         this.player = null;
         this._setAttention(0);
-        this._actionable.clear();
-        this._outcomes?.destroy();
-        this._outcomes = null;
-        this._outcomeTracker = null;
     }
 
     destroy() {
         this.stop();
-        this._atmosphereOff?.();
-        this._atmosphereOff = null;
+        this.dispose();
         for (const off of this._ledgerOffs) off?.();
         this._ledgerOffs = [];
     }
@@ -381,12 +315,6 @@ export class BgmDirector {
         if (next === this._cuesEnabled) return;
         this._cuesEnabled = next;
         if (this.running) this._applyWorkingSection();
-    }
-
-    // S7: an entry summons while the operator is looking plays the L2 voice;
-    // `fn(agentId)` also hears that agent's terminal presence (SND-4).
-    setOperatorLooking(fn) {
-        this._operatorLooking = typeof fn === 'function' ? fn : null;
     }
 
     /** A ladder reminder (3.3) in its wait's family voice, while the band plays. */
@@ -407,142 +335,31 @@ export class BgmDirector {
         return this.running && !this.paused;
     }
 
-    _subscribe() {
-        const on = (event, handler) => {
-            this._unsubscribes.push(eventBus.on(event, handler));
-        };
-        on('village:scene', (scene) => {
-            if (scene?.kind === 'arrival') {
-                const details = cuePayload(scene);
-                this.cue('arrival', {
-                    ...details,
-                    teamName: scene?.agent?.teamName
-                        || this.world?.agents?.get?.(details.agentId)?.teamName
-                        || null,
-                });
-            } else if (scene?.kind === 'departure') this.cue('departure', cuePayload(scene));
-        });
-        on('distress:watchtower', (payload) => {
-            const kind = payload?.kind;
-            if (kind === 'errored' || kind === 'rate_limited') {
-                this._playActionable(cuePayload(payload), kind);
-            } else if (kind === 'recovered') {
-                const details = cuePayload(payload);
-                this._actionable.forget(details.agentId);
-                this.cue('recovery', details);
-            }
-        });
-        // A gathering supersedes its members' arrival aggregate (SCN-6).
-        on('team:gather', (payload) => this.cue('council', {
-            ...cuePayload(payload),
-            teamName: payload?.teamName ?? null,
-            teamSize: Array.isArray(payload?.members)
-                ? payload.members.length
-                : payload?.teamSize ?? payload?.size,
-            supersedes: Array.isArray(payload?.members) ? payload.members : [],
-        }));
-        // A release's aurora is the release itself, which rings its own peal
-        // from `outcome:verified` (3.4): one sound per fact.
-        on('chronicle:aurora', (payload) => {
-            if (payload?.reason !== 'release') this.cue('aurora', cuePayload(payload));
-        });
-        // The one cue that is about the listener rather than the world.
-        on('attention:raised', (payload) => {
-            this._playActionable(cuePayload(payload), attentionStatus(payload, this.world));
-        });
-
-        // Outcomes (3.4), the same sources and policy as the signal route.
-        const track = facts => this._submitOutcomes(facts);
-        on('agent:added', agent => track(this._outcomeTracker?.added(agent) ?? []));
-        on('agent:updated', agent => track(this._outcomeTracker?.updated(agent) ?? []));
-        on('agent:removed', agent => track(this._outcomeTracker?.removed(agent) ?? []));
-        on('subagent:dispatched', event => track(this._outcomeTracker?.dispatched(event ?? {}) ?? []));
-        on('subagent:completed', event => track(this._outcomeTracker?.completed(event ?? {}) ?? []));
-        on('outcome:verified', (outcome) => {
-            const fact = verifiedOutcomeFact(outcome);
-            if (fact) track([fact]);
-        });
-        // World only (AgentEventStream runs only in World mode).
-        on('tool:result', (event) => {
-            const fact = toolFailedFact(event);
-            if (fact) track([fact]);
-        });
-        // World only (the renderer's harbor summary); the first is a baseline.
-        on('harbor:updated', (repos) => {
-            const { facts, state } = failedPushFacts(this._harborFailures, repos);
-            this._harborFailures = state;
-            track(facts);
-        });
+    // Scene and attention events keep their cue path for the band's run,
+    // including a pause. Outcome batches and reminders need the active band.
+    _routesEventCues() {
+        return this.running;
     }
 
-    _submitOutcomes(facts) {
-        if (!this._ownsSignals() || !this._outcomes) return;
-        for (const fact of facts) {
-            // 8.3 — while the band sounds, the moment that carries an
-            // aggregated fact (dispatch, return) waits for its note instead of
-            // peaking before the aggregation window closes; 600 ms covers
-            // CueKit's lead and the band's grid wait. An outcome emitted at
-            // once (release, failed push) publishes its score inside `submit`,
-            // so it needs no expectation — one registered after it would hold
-            // its moment to the cap.
-            // A push is expected under `null` (outcomeExpectationKey).
-            const admitted = this._outcomes.submit(fact);
-            if (admitted && this.engine?.started) expectOutcomeScore(fact);
+    _eventCueDetails(kind, payload) {
+        const details = super._eventCueDetails(kind, payload);
+        if (kind === 'arrival') {
+            details.teamName = payload?.agent?.teamName
+                || this.world?.agents?.get?.(details.agentId)?.teamName
+                || null;
         }
+        return details;
     }
 
-    _playOutcome(outcome) {
-        const agentId = outcome.agentId ?? null;
-        // 6.8: the band's release fanfare follows the gold peal, at a bar,
-        // except in Town band only where the Isle Band plays uninterrupted.
+    // The band's release fanfare follows the gold peal at a bar (6.8).
+    _beforeOutcome(outcome) {
         if (outcome.kind === 'release' && this._ownsSignals() && this._cuesEnabled) {
             this.player?.playOccasion('release', { reason: 'release', at: this.engine.now() + RELEASE_AFTER_PEAL_SEC });
         }
-        return this.cue(outcome.kind, {
-            agentId,
-            label: agentId != null ? this.world?.agents?.get?.(agentId)?.name ?? null : null,
-            count: outcome.count,
-            repo: outcome.repo,
-            version: outcome.version,
-            ...(outcome.building ? { building: outcome.building } : {}),
-            ...longTurnDetails(outcome, this.governor),
-        });
     }
 
-    // The same bucket routing and per-agent dedupe as the signals director,
-    // so an error never wears the needs-you voice in Town band either; a
-    // stale observation raises nothing (S6).
-    _playActionable(payload, status) {
-        const agent = this.world?.agents?.get?.(payload.agentId) ?? payload.agent ?? null;
-        if (agent && !isAudibleAgent(agent, Date.now())) return false;
-        return this._actionable.route(
-            { agentId: payload.agentId, status },
-            (kind, family) => this.cue(kind, {
-                ...payload,
-                status,
-                family,
-                ...(kind === 'summons' ? { level: this._operatorLooking?.(payload.agentId) ? 2 : 1 } : {}),
-            }),
-        );
-    }
-
-    cue(kind, extra = {}) {
-        if (!this.running || !this.cueKit) return false;
-        const payload = { phase: this._phase, preset: this._cuesEnabled ? 'townBand' : 'townBandOnly', ...extra };
-        if (!this._cuesEnabled || !URGENT_SOUNDING.has(kind)) payload.announceOnly = true;
-        payload.spot ??= resolveCueSpot(payload, {
-            agentId: payload.agentId ?? payload.agent?.id ?? null,
-            world: this.world,
-        });
-        return this.cueKit.play(kind, payload);
-    }
-
-    _currentAtmosphere() {
-        if (this._atmosphere && Date.now() - this._atmosphereAt < ATMO_FRESH_MS) {
-            return this._atmosphere;
-        }
-        this._atmosphereSource = 'local';
-        return createLiveAtmosphereSnapshot();
+    _cueDefaults() {
+        return this.running ? { preset: this._cuesEnabled ? 'townBand' : 'townBandOnly' } : null;
     }
 
     _tick() {
