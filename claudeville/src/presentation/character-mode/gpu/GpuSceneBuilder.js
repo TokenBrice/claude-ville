@@ -1,3 +1,4 @@
+import { finite } from '../../../domain/utils/ColorMath.js';
 import { agentPaletteLut, canvasOverflowRecord, finishAgentLayerFrame } from '../AgentLayerRecords.js';
 import {
     DAYLIGHT_PASSIVE_CORE_SCALE,
@@ -104,11 +105,6 @@ export function gpuMaterialNameForProvider(provider) {
     const key = String(provider || '').trim().toLowerCase();
     return PROVIDER_MATERIAL_PROFILES[key]?.defaultMaterialClass
         || DEFAULT_PROVIDER_MATERIAL_CLASS;
-}
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
 }
 
 // These records belong to this frame. Finalizing in place avoids a copy at submission.

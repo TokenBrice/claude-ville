@@ -30,6 +30,7 @@
 // lace moves to the ice edge). W2 OA-W4 — the Canvas water mood bakes the
 // sky into the sea's world-anchored Fresnel courses (`SEA_FRESNEL_*`).
 
+import { BAYER4, clamp01, rgbLuma } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
@@ -315,15 +316,10 @@ const CLIFF_STRATA = Object.freeze({
     },
 });
 
-const BAYER4 = Object.freeze([
-    0 / 16, 8 / 16, 2 / 16, 10 / 16,
-    12 / 16, 4 / 16, 14 / 16, 6 / 16,
-    3 / 16, 11 / 16, 1 / 16, 9 / 16,
-    15 / 16, 7 / 16, 13 / 16, 5 / 16,
-]);
+const BAYER4_UNIT = Object.freeze(BAYER4.map(value => value / 16));
 
 function bayer(i, j) {
-    return BAYER4[((j & 3) << 2) | (i & 3)];
+    return BAYER4_UNIT[((j & 3) << 2) | (i & 3)];
 }
 
 function hash2(i, j, salt = 0) {
@@ -2379,10 +2375,6 @@ function hotTexel(rgb) {
     return rgb[0] >= 220 && rgb[1] >= 90 && rgb[0] - rgb[2] >= 150;
 }
 
-function rgbLuma(rgb) {
-    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-}
-
 const STOP_LUMA = COAST_WATER_STOPS.map(rgbLuma);
 function stopLuma(k) {
     const last = STOP_LUMA.length - 1;
@@ -4306,10 +4298,6 @@ export const OPEN_SEA_BAND_MARK_LIFT = 0.16;
 // strip (SEA_SEAM_PERIOD), deepening from level at the haze over 96 rows.
 const CANVAS_BAND_CONTOUR_ROWS = 14;
 const CANVAS_BAND_CONTOUR_RAMP = 96;
-
-function clamp01(value) {
-    return Math.max(0, Math.min(1, Number(value) || 0));
-}
 
 /** Haze course depth (world px) at the horizon: 16, 20 or 24 with fog. */
 export function openSeaHazeRows(fog) {

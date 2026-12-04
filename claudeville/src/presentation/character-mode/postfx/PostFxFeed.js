@@ -3,6 +3,7 @@
 // WHY: keep projection/culling/envelope math out of the GL path and the 2D
 // frame orchestrator so both slices share one allocation-light contract.
 
+import { finite } from '../../../domain/utils/ColorMath.js';
 import { TILE_WIDTH, TILE_HEIGHT } from '../../../config/constants.js';
 import { RENDERER_RESOURCE_BYTES_PER_PIXEL, canvasPixelCount, releaseCanvasBackingStore } from '../CanvasBudget.js';
 import { LIGHT_ROLE_CODES, setGpuLightColor } from '../gpu/GpuWorldPolicy.js';
@@ -26,11 +27,6 @@ function clamp01(value) {
     const n = Number(value);
     if (!Number.isFinite(n)) return 0;
     return n < 0 ? 0 : n > 1 ? 1 : n;
-}
-
-function finite(value, fallback = 0) {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : fallback;
 }
 
 function timingNow() {

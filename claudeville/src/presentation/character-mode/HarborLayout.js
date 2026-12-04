@@ -3,6 +3,7 @@
 // registry, so the state model and node tests can lay out a harbor without
 // the art graph. HarborState.js owns the semantic state; HarborTraffic.js
 // draws what this module places.
+import { clampBetween as clamp, hash31 } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { DISTRICT_PROPS, OFFSHORE_SCENERY, QUOTA_TERRACE_CENTER, WATCHTOWER_BEACON_BUOY_TILES, WORLD_TREE } from '../../config/scenery.js';
@@ -569,18 +570,7 @@ export function toTile(x, y) {
     return worldToTile(x, y);
 }
 
-export function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
-
-export function stableHash(input) {
-    const text = String(input || '');
-    let hash = 0;
-    for (let i = 0; i < text.length; i++) {
-        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    }
-    return Math.abs(hash);
-}
+export { clamp, hash31 as stableHash };
 
 export function repoAnchorageKey(project) {
     return String(project || 'unknown');
@@ -676,7 +666,7 @@ export function dockSquadFormationTile(anchor, shipIndex, shipCount, squadCycle 
     // place by its own hash (placement still keeps every berth clear).
     const stagger = columns > 1 && row % 2 === 1 ? 0.5 : 0;
     // (A pier berth keeps its channel line; it loosens past the heads.)
-    const hash = stableHash(`${key}:${shipIndex}:anchor`);
+    const hash = hash31(`${key}:${shipIndex}:anchor`);
     const loose = shipCount > 1 && !anchor.pier ? DOCK_FORMATION_LOOSENESS : 0;
     const looseX = ((hash % 1000) / 1000 - 0.5) * 2 * loose;
     const looseY = ((Math.floor(hash / 1000) % 1000) / 1000 - 0.5) * 2 * loose;
@@ -830,7 +820,7 @@ export function inboundHeldMoorings(state) {
 // largest hulls (`berthOutside`) only take the line past the heads.
 function pierLinePlace(entry, from, clearance, placed, field) {
     const along = entry.placeAlong;
-    const sway = ((stableHash(`${entry.id}:pier-line`) % 1000) / 1000 - 0.5) * 2 * DOCK_FORMATION_LOOSENESS;
+    const sway = ((hash31(`${entry.id}:pier-line`) % 1000) / 1000 - 0.5) * 2 * DOCK_FORMATION_LOOSENESS;
     const alongX = Number(along.tileX) || 0;
     if (!(alongX > 0)) return null;
     for (let step = 0; ; step++) {
@@ -1231,7 +1221,7 @@ export function buildDockLayoutFresh(state) {
             // one squad coming or going never moves the others; squads that
             // share an anchorage take its reuse rings in order.
             const anchorages = anchoragesForWaitingZone(waitingZone);
-            anchorIndex = stableHash(squad.segmentKey || squad.key) % anchorages.length;
+            anchorIndex = hash31(squad.segmentKey || squad.key) % anchorages.length;
             const cycleKey = `${waitingZone}\x1f${anchorIndex}`;
             squadCycle = anchorageCycles.get(cycleKey) || 0;
             anchorageCycles.set(cycleKey, squadCycle + 1);
@@ -1755,7 +1745,7 @@ export const HARBOR_CORRIDOR_FAMILIES = Object.freeze({
     lagoon: Object.freeze(['open-sea.lagoon-ne', 'open-sea.ne']),
 });
 // Phase 4.2 — the hash range a constructor seeds a ship's fallback
-// `laneIndex` from (`stableHash(...) % HARBOR_LANE_BAND_COUNT`): the least
+// `laneIndex` from (`hash31(...) % HARBOR_LANE_BAND_COUNT`): the least
 // common multiple of every route-band and corridor-family size, so whichever
 // list the index later picks from (`routeIndexOf`: index % list.length) each
 // entry is equally likely. (The retired four-lane `SEA_LANES` count put half
@@ -2948,7 +2938,7 @@ function routeClearAlong(field, route, from, to, required, skipStart = 0, skipEn
     return Infinity;
 }
 
-function sampleRouteTile(tiles = [], distance = 0) {
+export function sampleRouteTile(tiles = [], distance = 0) {
     if (!tiles.length) return null;
     let left = Math.max(0, Number(distance) || 0);
     for (let i = 1; i < tiles.length; i++) {

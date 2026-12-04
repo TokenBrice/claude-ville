@@ -22,6 +22,7 @@
 //   leeward building shelter damping (never a global instant blink).
 // - Frontier feature mask bit 3 (1 << 3 = 8).
 
+import { finite } from '../../../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../../../../config/buildings.js';
 import { tileToWorld } from '../../Projection.js';
 import { baseWindX, gustinessFor, GUST_GAIN } from '../../Wind.js';
@@ -370,11 +371,6 @@ fn windEmberCs(@builtin(global_invocation_id) gid: vec3u) {
   embers[idx] = ember;
 }
 `;
-
-function finite(value, fallback = 0) {
-    const num = Number(value);
-    return Number.isFinite(num) ? num : fallback;
-}
 
 function clamp(value, min, max) {
     return value < min ? min : value > max ? max : value;

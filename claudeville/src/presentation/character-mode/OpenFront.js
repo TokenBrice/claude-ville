@@ -1,8 +1,4 @@
-// Wave 5-B — Generalized open-front occlusion & depth-splitting engine.
-//
-// Generalizes `TavernArcade.js`'s open-front pier/lintel depth splitting into
-// a reusable profile-driven engine for any open-front building (`tavern`,
-// `forge`, future open bays).
+// Profile-driven pier and lintel depth splitting for open-front buildings.
 //
 // An open-front building's ground floor lies inside its sprite: an agent
 // standing in the open bay must render IN FRONT of the rear interior (bar,
@@ -19,7 +15,7 @@
 //
 // The Forge's profile (`FORGE_OPEN_FRONT_PROFILE`) is generated from its
 // arcade art by scripts/sprites/bake-forge-openfront.mjs and is the only
-// Forge profile; the Tavern's runs are TavernArcade's, preserved below.
+// Forge profile. The Tavern's arcade runs are authored below.
 
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
@@ -30,7 +26,7 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 export const DEFAULT_POST_LINE_INSET = 0.25;
 export const DEFAULT_COLUMN_PX = 8;
 
-// Exact Tavern open-front arcade runs (preserved from TavernArcade.js).
+// Tavern open-front arcade runs in base.png texels.
 export const TAVERN_ARCH_ROWS = [
     '142:40+1;143:38+3;144:36+5;145:34+7;146:32+9;147:30+11;148:28+13;149:27+14;150:27+14;151:27+14;',
     '152:27+14;153:27+14;154:28+13;155:28+13;156:28+15;157:28+17;158:28+19;159:28+22;160:28+24;',
@@ -490,23 +486,28 @@ export function resolveOpenFrontDrawOrder(buildingId, agentWorldPos, buildingAnc
     };
 }
 
-function maskedCanvas(image, runs) {
+export function maskedCanvas(image, runs) {
     if (!image || typeof document === 'undefined') return null;
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!(width > 0) || !(height > 0)) return null;
     const canvas = document.createElement('canvas');
-    canvas.width = image.width;
-    canvas.height = image.height;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     SpriteRenderer.disableSmoothing(ctx);
     for (const [y, x, length] of runs) {
-        ctx.drawImage(image, x, y, length, 1, x, y, length, 1);
+        if (y >= height || x >= width) continue;
+        const clipped = Math.min(length, width - x);
+        if (clipped > 0) ctx.drawImage(image, x, y, clipped, 1, x, y, clipped, 1);
     }
     return canvas;
 }
 
 /**
  * Build column-sliced `StaticPropSprite` drawables for any open-front building
- * profile, generalizing `TavernArcade.buildTavernArcadeSprites`.
+ * profile.
  */
 export function buildOpenFrontSprites({ buildingId, building, assets, profile = null } = {}) {
     const resolvedProfile = profile || getOpenFrontProfile(buildingId || building?.type);

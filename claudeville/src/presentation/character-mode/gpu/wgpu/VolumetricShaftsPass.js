@@ -25,6 +25,7 @@
 //       HSV S <= 0.65 whenever V >= 0.50.
 // - Frontier feature mask bit 4 (1 << 4 = 16).
 
+import { finite } from '../../../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../../../../config/buildings.js';
 import { RECEIVER_LUMA_CEILING } from '../../../../config/artPalette.js';
 import { BUILDING_VISUAL_REGISTRY } from '../../BuildingVisualRegistry.js';
@@ -325,11 +326,6 @@ fn evaluateShaftFragment(in: ShaftVsOut) -> vec4f {
   return evaluateShaftFragment(in);
 }
 `;
-
-function finite(value, fallback = 0) {
-    const num = Number(value);
-    return Number.isFinite(num) ? num : fallback;
-}
 
 function clamp(value, min, max) {
     return value < min ? min : value > max ? max : value;

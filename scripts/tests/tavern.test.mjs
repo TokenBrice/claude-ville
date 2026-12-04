@@ -197,7 +197,7 @@ test('the bar floor is walkable, paints inside the Tavern, and its arcade redraw
     const { Building } = await import('../../claudeville/src/domain/entities/Building.js');
     const { SceneryEngine } = await import('../../claudeville/src/presentation/character-mode/SceneryEngine.js');
     const { MAP_SIZE } = await import('../../claudeville/src/config/constants.js');
-    const { buildTavernArcadeSprites } = await import('../../claudeville/src/presentation/character-mode/TavernArcade.js');
+    const { buildOpenFrontSprites } = await import('../../claudeville/src/presentation/character-mode/OpenFront.js');
     const def = BUILDING_DEFS.find((candidate) => candidate.type === 'tavern');
     const tavern = new Building(def);
     const bar = REST_SEATS.filter((seat) => seat.occluder === 'stool');
@@ -222,8 +222,11 @@ test('the bar floor is walkable, paints inside the Tavern, and its arcade redraw
         getAnchor: () => [158, 218],
         getEntry: () => ({ materialClass: 'stone' }),
     };
-    const [arcade] = buildTavernArcadeSprites({ building: tavern, assets });
+    const [arcade] = buildOpenFrontSprites({ buildingId: 'tavern', building: tavern, assets });
+    assert.equal(arcade.id, 'tavern-arcade');
     assert.ok(arcade.occlusionColumns.length > 4);
+    assert.equal(arcade.occlusionColumns[0].sx, 16);
+    assert.equal(arcade.occlusionColumns.at(-1).sw, 5);
     const sortAt = (worldX) => arcade.occlusionColumns
         .find((column) => worldX - arcade.x >= column.left && worldX - arcade.x < column.right).sortY;
     const { tileToWorld } = await import('../../claudeville/src/presentation/character-mode/Projection.js');
@@ -522,8 +525,7 @@ test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons vis
     const { readFileSync } = await import('node:fs');
     const { createRequire } = await import('node:module');
     const { PNG } = createRequire(import.meta.url)('pngjs');
-    const { parseArchRows, TAVERN_ARCH_ROWS } = await import('../../claudeville/src/presentation/character-mode/OpenFront.js');
-    const { buildTavernArcadeSprites } = await import('../../claudeville/src/presentation/character-mode/TavernArcade.js');
+    const { buildOpenFrontSprites, parseArchRows, TAVERN_ARCH_ROWS } = await import('../../claudeville/src/presentation/character-mode/OpenFront.js');
     const { buildingCenterToWorld, tileToWorld } = await import('../../claudeville/src/presentation/character-mode/Projection.js');
     const { bakeSurfaceChannel, SURFACE_SPECS } = await import('../sprites/bake-surface-channel.mjs');
     const { collectSpriteEntries, loadSpriteManifest } = await import('../sprites/manifest-utils.mjs');
@@ -564,7 +566,8 @@ test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons vis
     const imgTop = Math.round(centre.y - entry.anchor[1]);
     // Exact Frontier surfaceFragment depth key: D = 2 * (depthY + h) + h / 2.
     const surfaceD = (depthY, h) => 2 * (depthY + h) + h * 0.5;
-    const [arcade] = buildTavernArcadeSprites({
+    const [arcade] = buildOpenFrontSprites({
+        buildingId: 'tavern',
         building: tavern,
         assets: { get: () => albedo, getAnchor: () => entry.anchor, getEntry: () => ({ materialClass: 'stone' }) },
     });
@@ -614,7 +617,7 @@ test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons vis
     }
 
     // Entrance (23, 18) and outdoor front-row/beer-garden spots: Frontier surfaceDepth
-    // agrees with TavernArcade's painter columns (POST_LINE_INSET = 0.25) so a patron
+    // agrees with the Tavern arcade's painter columns (POST_LINE_INSET = 0.25) so a patron
     // walking through the entrance is not clipped by the front arcade.
     const entranceFoot = tileToWorld(def.entrance.tileX, def.entrance.tileY);
     const ex = Math.round(entranceFoot.x - imgLeft);
@@ -634,7 +637,7 @@ test('Tavern base.occluder.png and world-pilot atlas keep open-floor patrons vis
             if (archMask[py * occluder.width + px]) {
                 entranceArchChecks++;
                 const painterOccludes = painterArchSortY(imgLeft + px) > entranceFoot.y;
-                assert.equal(bldgD > agentD, painterOccludes, `entrance (${px},${py}) matches TavernArcade painter column`);
+                assert.equal(bldgD > agentD, painterOccludes, `entrance (${px},${py}) matches the Tavern arcade painter column`);
             } else {
                 assert.ok(bldgD < agentD, `entrance (${px},${py}) stays in front of recessed interior`);
             }

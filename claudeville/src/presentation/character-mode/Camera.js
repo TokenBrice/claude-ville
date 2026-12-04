@@ -1,3 +1,4 @@
+import { canvasDpr } from './CanvasBudget.js';
 import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { DISTRICT_PROPS } from '../../config/scenery.js';
@@ -2105,7 +2106,7 @@ export class Camera {
     }
 
     _dpr() {
-        return this.canvas?._claudeVilleDpr || 1;
+        return canvasDpr(this.canvas);
     }
 
     _poseForWorldBox(box, {

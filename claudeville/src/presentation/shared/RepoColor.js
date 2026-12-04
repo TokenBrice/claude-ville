@@ -17,6 +17,7 @@
 // building pennants all read repoProfile(), so they always agree. Repos that
 // are not on screen (chronicle history) fall back to the plain hash slot.
 
+import { fnv1aMixedHash as stableHash, hexToRgbTuple as hexToRgb } from '../../domain/utils/ColorMath.js';
 import { PENNANT_PALETTE } from '../../config/artPalette.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { normalizeRepoBranch, projectNameFromPath } from './GitEventIdentity.js';
@@ -25,11 +26,6 @@ export { normalizeRepoBranch };
 
 const INK_LIGHT = [0xee, 0xe3, 0xcb]; // --ink-1: label text mixes toward it
 const PANEL_DARK = [0x15, 0x10, 0x0d]; // --bg-1: panels mix toward it
-
-function hexToRgb(hex) {
-    const value = Number.parseInt(String(hex).replace('#', ''), 16);
-    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
 
 function rgbToHsl([r, g, b]) {
     const rn = r / 255;
@@ -190,22 +186,6 @@ function resolveVisibleSlots() {
 function colorProfileFor(key, hash) {
     resolveVisibleSlots();
     return PENNANT_PROFILES[visibleSlots.get(key) ?? hashSlot(hash)];
-}
-
-// FNV-1a over UTF-16 code units, finished with murmur3's fmix32 avalanche.
-function stableHash(input) {
-    const text = String(input || '');
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < text.length; i++) {
-        hash ^= text.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    hash ^= hash >>> 16;
-    hash = Math.imul(hash, 0x85ebca6b);
-    hash ^= hash >>> 13;
-    hash = Math.imul(hash, 0xc2b2ae35);
-    hash ^= hash >>> 16;
-    return hash >>> 0;
 }
 
 function shorten(value, maxChars) {

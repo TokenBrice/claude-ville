@@ -22,11 +22,14 @@ function pointArgs(pointOrX, y) {
     return { x: pointOrX, y };
 }
 
+export const tileWorldX = (tileX, tileY) => (tileX - tileY) * TILE_HALF_WIDTH;
+export const tileWorldY = (tileX, tileY) => (tileX + tileY) * TILE_HALF_HEIGHT;
+
 export function tileToWorld(tileOrX, tileY) {
     const tile = tileArgs(tileOrX, tileY);
     return {
-        x: (tile.tileX - tile.tileY) * TILE_HALF_WIDTH,
-        y: (tile.tileX + tile.tileY) * TILE_HALF_HEIGHT,
+        x: tileWorldX(tile.tileX, tile.tileY),
+        y: tileWorldY(tile.tileX, tile.tileY),
     };
 }
 

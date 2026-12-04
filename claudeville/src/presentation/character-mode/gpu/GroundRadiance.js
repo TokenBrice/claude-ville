@@ -36,6 +36,7 @@
 // emitters; footprint, terrain or coast revision), at most every
 // RADIANCE_MIN_SOLVE_MS, so the field never animates.
 
+import { finite } from '../../../domain/utils/ColorMath.js';
 import { footprintFieldRect } from '../FootprintField.js';
 import { fireBreath, fireBreathDepth } from '../LightSourceRegistry.js';
 import { LIGHT_ROLE_CODES } from './GpuWorldPolicy.js';
@@ -98,11 +99,6 @@ export const RADIANCE_BYTES = GRID.sceneW * GRID.sceneH * HALF_BYTES
     + 2 * GRID.cascadeW * GRID.cascadeH * HALF_BYTES
     + 3 * GRID.probesX * GRID.probesY * HALF_BYTES
     + RADIANCE_MAX_EMITTERS * RADIANCE_EMITTER_ROWS * 16;
-
-function finite(value, fallback = 0) {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : fallback;
-}
 
 const COLOR_CACHE = new Map();
 function hexRgb(color) {

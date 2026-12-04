@@ -23,6 +23,7 @@
 // Local light pools and authored emission are added after the grade, so lit
 // pixels keep their real colour at night (the emissive exemption).
 
+import { clamp, finite, rgbLuma as luma } from '../../domain/utils/ColorMath.js';
 import { RECEIVER_LUMA_CEILING } from '../../config/artPalette.js';
 
 const DAY_MINUTES = 24 * 60;
@@ -38,16 +39,6 @@ export const GRADE_EXPOSURE_FLOOR = 0.40;
 export const GRADE_AMBIENT_FLOOR = 0.42;
 
 // Rec.709 luma weights, shared with the shaders.
-const LUMA = [0.2126, 0.7152, 0.0722];
-
-function clamp(value, min = 0, max = 1) {
-    return Math.max(min, Math.min(max, value));
-}
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
 
 function smoothstep(t) {
     const x = clamp(t);
@@ -65,10 +56,6 @@ function hexToRgb01(hex) {
 
 function rgb01ToHex(rgb) {
     return `#${rgb.map(channel => Math.round(clamp(channel) * 255).toString(16).padStart(2, '0')).join('')}`;
-}
-
-function luma(rgb) {
-    return rgb[0] * LUMA[0] + rgb[1] * LUMA[1] + rgb[2] * LUMA[2];
 }
 
 // A tint whose luma is 1: it moves hue without moving value.

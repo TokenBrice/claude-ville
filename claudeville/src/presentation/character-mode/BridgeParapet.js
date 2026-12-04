@@ -1,7 +1,7 @@
 // The central bridge's camera-side parapet: its handrail, balusters/posts,
 // post flames, lower timber fascia, stone arch voussoirs and SW/NE mossy
 // abutments drawn a second time over villagers walking across the deck.
-// Like TavernArcade, its own texels (PARAPET_ROWS, bridge.landmark.civic.ns.png
+// Like the Tavern arcade, its own texels (PARAPET_ROWS, bridge.landmark.civic.ns.png
 // px — never the open deck planks visible between the top rail and the lower
 // fascia) are cut from the bridge's albedo (or winter snow copy) and emissive
 // sidecar and painted as a column-sliced prop along the near parapet line
@@ -11,7 +11,7 @@
 import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js';
-import { SpriteRenderer } from './SpriteRenderer.js';
+import { maskedCanvas } from './OpenFront.js';
 
 const SPRITE_ID = 'bridge.landmark.civic.ns';
 const DEFAULT_ANCHOR = Object.freeze([132, 124]);
@@ -64,25 +64,6 @@ export function centralBridgeParapetRuns() {
     }
     _cachedRuns = runs;
     return runs;
-}
-
-function maskedCanvas(image, runs) {
-    if (!image || typeof document === 'undefined') return null;
-    const width = image.naturalWidth || image.width;
-    const height = image.naturalHeight || image.height;
-    if (!(width > 0) || !(height > 0)) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    SpriteRenderer.disableSmoothing(ctx);
-    for (const [y, x, length] of runs) {
-        if (y >= height || x >= width) continue;
-        const clipped = Math.min(length, width - x);
-        if (clipped > 0) ctx.drawImage(image, x, y, clipped, 1, x, y, clipped, 1);
-    }
-    return canvas;
 }
 
 export function buildCentralBridgeParapetSprite({

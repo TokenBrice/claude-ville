@@ -6,6 +6,7 @@
 //
 // Roof-fade behaviour is intentionally dropped per spec §3.
 
+import { BAYER4 as PHAROS_BAYER4, clamp01, hexToRgbObj } from '../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_BODY_FONT_22, WORLD_DISPLAY_FONT_8, WORLD_DISPLAY_FONT_16 } from '../../config/theme.js';
@@ -265,12 +266,6 @@ export const LIGHTHOUSE_COLUMN_COLOR = ART_RAMPS.beaconFire[4];
 const LIGHTHOUSE_COLUMN_GAIN = 1.4;
 const LIGHTHOUSE_COLUMN_REACH = 1.2;
 export const LIGHTHOUSE_COLUMN_FLASH_GAINS = Object.freeze([1, 1.15, 1.3, 1.45]);
-const PHAROS_BAYER4 = Object.freeze([
-    0, 8, 2, 10,
-    12, 4, 14, 6,
-    3, 11, 1, 9,
-    15, 7, 13, 5,
-]);
 
 /**
  * Stepped Pharos light characteristic course (0..3) at `ms` on the motion
@@ -471,10 +466,6 @@ function sameEntries(a, b) {
     return true;
 }
 
-function clamp01(value) {
-    return Math.max(0, Math.min(1, Number(value) || 0));
-}
-
 function columnHasOpaquePixels(mask, width, height, sx, sw) {
     const xEnd = Math.min(width, sx + sw);
     for (let y = 0; y < height; y++) {
@@ -526,7 +517,7 @@ function compareBuildingDrawableDepth(a, b) {
 // tile to the boundary between solid building tiles and walkable ground,
 // clamped at the side corners. Open-floor verandas (Tavern) recess columns
 // over their open X span back to the solid wall behind the veranda so patrons
-// paint in front of the bar and behind TavernArcade.
+// paint in front of the bar and behind the Tavern arcade.
 function buildingColumnSortY(building, fp, colCenterX) {
     const clampedX = Math.max(fp.left.x, Math.min(fp.right.x, colCenterX));
     let sortY = frontEdgeFoot(fp, clampedX).y - TILE_HALF_HEIGHT - 0.5;
@@ -552,12 +543,7 @@ function hexToRgb(hex) {
     const normalized = text.length === 3
         ? text.split('').map(char => char + char).join('')
         : text.padEnd(6, '0').slice(0, 6);
-    const value = parseInt(normalized, 16);
-    return {
-        r: (value >> 16) & 255,
-        g: (value >> 8) & 255,
-        b: value & 255,
-    };
+    return hexToRgbObj(`#${normalized}`);
 }
 
 function mixHex(a, b, t) {
@@ -693,7 +679,7 @@ export class BuildingSprite {
         this._onChronicleRecorded = (record) => this._observeCompaction(record);
         eventBus.on('chronicle:recorded', this._onChronicleRecorded);
         // W5-B (D6) — open-front arch split drawables (the Forge; the Tavern's
-        // are TavernArcade's), emitted only while a smith stands in the bay.
+        // come from OpenFront), emitted only while a smith stands in the bay.
         // `_openFrontActive` is the Set of building types with a body in
         // their bay this frame.
         this._openFrontSprites = new Map();
@@ -7328,7 +7314,7 @@ export class BuildingSprite {
     // ── W5-B (D6) — open fronts ─────────────────────────────────────────────
     // The open-front profile this renderer draws for `type`: OpenFront's
     // profile with the registry calibration measured on the shipped art
-    // (bake-forge-openfront.mjs). The Tavern's drawables are TavernArcade's.
+    // (bake-forge-openfront.mjs). The Tavern's drawables come from OpenFront.
     _openFrontProfileFor(type) {
         const record = getBuildingOpenFront(type);
         return record?.drawables === 'BuildingSprite' ? resolveOpenFrontProfile(record) : null;
@@ -7379,7 +7365,7 @@ export class BuildingSprite {
     // The front arch's column slices as `prop-column` drawables: no
     // `building`/`entry` of their own, so every building-drawable consumer
     // (occluders, emitter cuts, hit tests) passes them by, while the depth
-    // pass and GpuSceneBuilder.recordForProp draw them like TavernArcade's.
+    // pass and GpuSceneBuilder.recordForProp draw them like the Tavern arcade's.
     // W5 Fix-B — each Forge column also names its building and its
     // base.png crop (`surfaceCrop`), so GpuSceneBuilder binds the Forge's
     // surface-v1 page to the arch slices and they keep exact per-texel depth.

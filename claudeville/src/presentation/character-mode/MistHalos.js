@@ -18,6 +18,7 @@
 // Lighthouse (its own breathing halo and beam) take none, so the bell stays
 // the brightest thing in a foggy night frame. Resident GPU paths only (the
 // mist runs there); Canvas keeps today's frame (declared lower tier).
+import { BAYER4, finiteClamp01 as clamp01 } from '../../domain/utils/ColorMath.js';
 import { mistTopAt } from './gpu/GpuFrameState.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
 import { lookStrength } from './LookStrengths.js';
@@ -58,12 +59,6 @@ export const MIST_HALO = Object.freeze({
     cap: 64,
 });
 
-const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
-
-function clamp01(value) {
-    const number = Number(value);
-    return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0;
-}
 
 /** Whether a light may glow in the mist: a flame (lamps, braziers, candles,
  * carried lanterns; a facade aperture only when it is fire, a lit door),

@@ -2786,7 +2786,7 @@ buildings:
       sources:
         - { id: emissive.tavern.windows, kind: windows, geometry: registry.windowRects, strength: 0.62 }
     # The split sits low, at the post feet: the open floor, its bar and every
-    # patron on it paint between the halves; TavernArcade redraws the posts
+    # patron on it paint between the halves; the Tavern arcade redraws the posts
     # and beam over the patrons.
     occluder: { mode: alpha-silhouette, strength: 1, horizonY: 248 }
     splitForOcclusion: true

@@ -17,6 +17,7 @@
 // sunrise and sunset at mid latitudes. Polar days and nights clamp the hour
 // angle (0 or 180 degrees), so every field stays finite.
 
+import { clampBetween as clamp } from '../../domain/utils/ColorMath.js';
 import { zoneCoordinates } from '../../config/zoneCoordinates.js';
 
 const RAD = Math.PI / 180;
@@ -28,10 +29,6 @@ export const SUNRISE_ALTITUDE_DEG = -0.833;
 // Civil twilight: the sun 6 degrees below the horizon.
 export const CIVIL_ALTITUDE_DEG = -6;
 export const FALLBACK_LATITUDE_DEG = 45;
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
 
 function wrap180(degrees) {
     return ((((degrees + 180) % 360) + 360) % 360) - 180;

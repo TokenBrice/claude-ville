@@ -88,6 +88,7 @@
 // Pure apart from `shadeFieldFor` and its helpers (they need a document):
 // everything else imports and runs in Node.
 
+import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { LANDMARK_MASSING, PROP_MASSING } from '../../config/landmarkMassing.js';
 import { VILLAGE_GATE, VILLAGE_GATE_GEOMETRY, VILLAGE_WALL_ROUTES } from '../../config/townPlan.js';
@@ -155,7 +156,6 @@ export const SHADE_MASSING_REVISION = (() => {
     return (hash >>> 0).toString(36);
 })();
 
-const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
 
 /** The ordered-dither threshold (0-1, exclusive) of a field cell. */
 export function shadeBayer(col, row) {

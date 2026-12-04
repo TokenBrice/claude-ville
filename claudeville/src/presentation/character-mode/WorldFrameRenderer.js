@@ -1,3 +1,5 @@
+import { tileWorldX, tileWorldY } from './Projection.js';
+import { BAYER4 as HAZE_BAYER4 } from '../../domain/utils/ColorMath.js';
 import { CALM_WATER_FAUNA } from '../../config/scenery.js';
 import { duckPoint } from './WildlifeRenderer.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
@@ -79,7 +81,6 @@ const HAZE_SEAM = 0.08;
 const HAZE_MARGIN = 96;
 const HAZE_OCCUPANCY_CELL = 8;
 const HAZE_FIELD_RGB = Object.freeze([214, 228, 236]);
-const HAZE_BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
 export const DAMP_MARK_LIMIT = 24;
 export const DAMP_MATERIAL_MULTIPLIER = Object.freeze({
     roof: 1,
@@ -976,7 +977,7 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
             const opts = { motionMs: renderer.motionTimeMs, cover: wildlife._duckCover, ashore: wildlife._duckAshoreShare() };
             gpuFeed.duckPaddles = atmosphere?.weather?.type === 'storm' ? [] : CALM_WATER_FAUNA.map((duck, i) => {
                 const p = duckPoint(duck, i, opts);
-                return [(p.tileX - p.tileY) * TILE_WIDTH / 2, (p.tileX + p.tileY) * TILE_HEIGHT / 2];
+                return [tileWorldX(p.tileX, p.tileY), tileWorldY(p.tileX, p.tileY)];
             });
         }
         // MS-1 — the low mist's density (fog weather or the dawn mist);

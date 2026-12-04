@@ -14,6 +14,7 @@
 // texel, and the only primitive is `fillRect`. No arc, roundRect, stroke,
 // gradient, blur, or 1/zoom screen scaling. Callers pass the tone; stamps never
 // invent colours.
+import { BAYER4 as CROWN_BAYER4 } from '../../domain/utils/ColorMath.js';
 import { EFFECT_COLORS } from '../../config/artPalette.js';
 import { WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { cueNoteCount, cueNoteDue, cueNoteTime } from '../shared/audio/CueScore.js';
@@ -983,7 +984,6 @@ const CROWN_LIT = 4;
 const CROWN_JEWEL = 5;
 const CROWN_GLINT = 6;
 const CROWN_CORE = 7;
-const CROWN_BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
 // The farthest texel from the centre corner: a jewel overhangs its spoke by
 // two texels, then one texel of ink.
 export const CROWN_OVERHANG = 3;

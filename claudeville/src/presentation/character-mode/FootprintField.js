@@ -8,6 +8,7 @@
 // brazier behind a building wing leaves a stepped shadow on the street while
 // a window never shadows its own facade. Baked once per map/scenery revision.
 
+import { finite } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { tileToWorld } from './Projection.js';
 
@@ -18,11 +19,6 @@ const FOOTPRINT_MARGIN = 128;
 const PROP_MIN_HEIGHT = 12;
 const HALF_W = TILE_WIDTH / 2;
 const HALF_H = TILE_HEIGHT / 2;
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
 
 function clampHeight(value) {
     return Math.max(0, Math.min(255, Math.round(value)));

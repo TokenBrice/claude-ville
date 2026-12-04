@@ -1,3 +1,4 @@
+import { finite } from '../../../domain/utils/ColorMath.js';
 import {
     MATERIAL_CLASS_IDS,
     materialClassId as registryMaterialClassId,
@@ -1586,11 +1587,6 @@ export function selectGpuTimingMetrics({
     }
     result.source = useGpu ? 'gpu-timer' : 'cpu-fallback';
     return result;
-}
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
 }
 
 // A software rasterizer (SwiftShader, llvmpipe, lavapipe, WARP) runs the

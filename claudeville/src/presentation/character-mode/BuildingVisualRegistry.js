@@ -233,7 +233,7 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         // arcade (bake-forge-openfront.mjs). Its one profile is OpenFront's
         // `forge` (FORGE_OPEN_FRONT_PROFILE, measured on the art); this record
         // only names it. BuildingSprite emits its arch split drawables; the
-        // Tavern's are TavernArcade's.
+        // Tavern's come from OpenFront.
         openFront: Object.freeze({ profile: 'forge', drawables: 'BuildingSprite' }),
         // Spec 04 §2.3 — the sign anchor (sprite-local): the half-timbered gable wall over the smithy arcade. The
         // compact chit column and the Carved Motif bracket hang here;
@@ -443,8 +443,8 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.86 },
         labelPriority: 'landmark',
         // W5-B (D6) — the Tavern is already open: `OpenFront.js`'s `tavern`
-        // profile, whose arch split drawables TavernArcade emits.
-        openFront: Object.freeze({ profile: 'tavern', drawables: 'TavernArcade' }),
+        // profile, whose arch split drawables OpenFront builds.
+        openFront: Object.freeze({ profile: 'tavern', drawables: 'OpenFront' }),
         // Spec 04 §2.3 — the sign anchor (sprite-local): the open front's main beam over the centre arch. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.

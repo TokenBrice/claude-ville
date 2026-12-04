@@ -1,3 +1,4 @@
+import { tileKey } from './TileKey.js';
 import { normalizeBuildingType, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../config/scenery.js';
@@ -1307,7 +1308,7 @@ export class VisitTileAllocator {
         const standAt = restAt || bySource[0]?.seat.building || null;
         const room = REST_STANDS[standAt];
         for (const tile of room?.tiles || []) {
-            const key = `${tile.tileX},${tile.tileY}`;
+            const key = tileKey(tile.tileX, tile.tileY);
             if (standing.has(key) || !this._isStandable(tile.tileX, tile.tileY)) continue;
             return this._placeAllocation(this._storePlace(agentId, {
                 buildingType: REST_SEAT_BUILDING_TYPE,
@@ -1326,7 +1327,7 @@ export class VisitTileAllocator {
             for (const [ox, oy] of SEAT_STAND_RING) {
                 const tileX = seat.tileX + ox;
                 const tileY = seat.tileY + oy;
-                const key = `${tileX},${tileY}`;
+                const key = tileKey(tileX, tileY);
                 if (seatTiles.has(key) || standing.has(key) || !this._isStandable(tileX, tileY)) continue;
                 return this._placeAllocation(this._storePlace(agentId, {
                     buildingType: REST_SEAT_BUILDING_TYPE,

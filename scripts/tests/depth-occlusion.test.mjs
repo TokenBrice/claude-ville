@@ -20,7 +20,7 @@ import { IsometricRenderer } from '../../claudeville/src/presentation/character-
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
 import { StaticPropSprite, buildStaticPropDrawables } from '../../claudeville/src/presentation/character-mode/StaticPropDrawables.js';
-import { buildTavernArcadeSprites } from '../../claudeville/src/presentation/character-mode/TavernArcade.js';
+import { buildOpenFrontSprites } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
 
 const MOCK_BUILDING_METRICS = Object.freeze({
     command: { w: 360, h: 240, anchor: [199, 164] },
@@ -136,12 +136,13 @@ test('Item 2: all 9 buildings emit 16 px sloped occlusion columns sorting every 
     }
 
     // Tavern openFloor: patrons on bar stools/stands paint IN FRONT of Tavern base columns
-    // and BEHIND TavernArcade; Building.isOpenFloor floors fractional coordinates cleanly.
+    // and BEHIND the Tavern arcade; Building.isOpenFloor floors fractional coordinates cleanly.
     const tavern = byType.get('tavern');
     assert.equal(tavern.isOpenFloor(21.9, 17.9), true, 'isOpenFloor uses floor so 17.9 stays on open floor');
     assert.equal(tavern.isOpenFloor(21.9, 18.0), false, 'isOpenFloor excludes row 18');
     const tavernCols = drawables.filter((d) => d.building === tavern);
-    const [arcade] = buildTavernArcadeSprites({
+    const [arcade] = buildOpenFrontSprites({
+        buildingId: 'tavern',
         building: tavern,
         assets: {
             get: () => ({ width: 296, height: 288 }),
@@ -157,7 +158,7 @@ test('Item 2: all 9 buildings emit 16 px sloped occlusion columns sorting every 
             }
         }
         const arcadeCol = arcade.occlusionColumns.find((c) => p.x - arcade.x >= c.left && p.x - arcade.x < c.right);
-        assert.ok(arcadeCol && p.y < arcadeCol.sortY, `Tavern stool ${seat.id} paints behind TavernArcade`);
+        assert.ok(arcadeCol && p.y < arcadeCol.sortY, `Tavern stool ${seat.id} paints behind the Tavern arcade`);
     }
     for (const stand of REST_STANDS.tavern.tiles.filter((t) => tavern.isOpenFloor(t.tileX, t.tileY))) {
         const p = tileToWorld(stand.tileX, stand.tileY);

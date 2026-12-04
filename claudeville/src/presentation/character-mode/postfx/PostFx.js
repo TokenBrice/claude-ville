@@ -1,3 +1,4 @@
+import { clampBetween as clamp } from '../../../domain/utils/ColorMath.js';
 import { createPostFxLadder, POST_FX_LEVELS } from './PostFxLadder.js';
 import {
     canvasPixelCount,
@@ -337,10 +338,6 @@ void main() {
 
 function finite(value, fallback = 0) {
     return Number.isFinite(Number(value)) ? Number(value) : fallback;
-}
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
 }
 
 function compileShader(gl, type, source) {

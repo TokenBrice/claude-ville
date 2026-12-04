@@ -8,6 +8,7 @@
 // anti-aliased strokes. The weather is the village's own (AtmosphereState's
 // timeline); nothing here reads agent, mood or director state (V3).
 
+import { BAYER4, clampBetween as clamp, paddedHexToRgb01 as hexToRgb01, rgbLuma as lumaOf } from '../../domain/utils/ColorMath.js';
 import { WEATHER_PRESETS, WEATHER_TYPES } from './AtmosphereState.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { RECEIVER_LUMA_CEILING, WEATHER_SNOW_COLORS } from '../../config/artPalette.js';
@@ -139,7 +140,6 @@ export const RAIN_LAYERS = [
 ];
 
 // 4x4 Bayer in [0, 16).
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 // 0.10 — the screen washes (overcast darkening, fog lightening) are a
 // vertical profile cut into flat courses of WASH_COURSE_ALPHA with ordered
@@ -2113,29 +2113,12 @@ function wrap(value, min, max) {
     return ((((value - min) % size) + size) % size) + min;
 }
 
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
-
 function mod(value, size) {
     return ((value % size) + size) % size;
 }
 
 function inRect(point, rect) {
     return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-}
-
-function hexToRgb01(hex) {
-    const value = String(hex || '#000000').replace('#', '').padEnd(6, '0').slice(0, 6);
-    return [
-        parseInt(value.slice(0, 2), 16) / 255,
-        parseInt(value.slice(2, 4), 16) / 255,
-        parseInt(value.slice(4, 6), 16) / 255,
-    ];
-}
-
-function lumaOf(rgb) {
-    return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
 
 function mix3(a, b, t) {

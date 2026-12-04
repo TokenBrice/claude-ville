@@ -91,6 +91,10 @@ export function effectiveCanvasDpr(cssWidth, cssHeight, requestedDpr = 1) {
     return dpr;
 }
 
+export function canvasDpr(canvas) {
+    return canvas?._claudeVilleDpr || 1;
+}
+
 export function releaseCanvasBackingStore(canvas) {
     if (!canvas) return;
     const backingCanvas = canvas.canvas || canvas;

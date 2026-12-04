@@ -28,6 +28,7 @@ import { BUILDING_DEFS } from '../../config/buildings.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { WORLD_TREE } from '../../config/scenery.js';
+import { SIGNAGE_DISTRICT_ZOOM } from '../shared/DisplaySettings.js';
 import { EVENT_SHAPES } from '../shared/EventShapes.js';
 import {
     LABEL_INK,
@@ -69,19 +70,11 @@ export const PLAQUE_ATTENTION_GAP = 4;
 // AG-1 — the Tavern's patron cell carries the district's own tankard motif.
 export const PATRON_MOTIF = 'district-tavern';
 
-// §4.2 — the Settings value (`claudeville.world.signage`). Pure Stage is no
-// value: it is what Theatre (`H`) and postcards show.
-export const SIGNAGE_DEFAULT_MODE = 'compact';
-
-export function normalizeSignageMode(value) {
-    return value === 'motifs' ? 'motifs' : SIGNAGE_DEFAULT_MODE;
-}
+export { SIGNAGE_DEFAULT_MODE, SIGNAGE_DISTRICT_ZOOM, normalizeSignageMode } from '../shared/DisplaySettings.js';
 
 // R1 — OVERVIEW `z < 1.6` (ROUTINE_NAME_MIN_ZOOM) drops the Harbor ledger and
 // Command muster rows; DISTRICT `z >= 1.6` keeps them. Read on the camera's
 // rest tier, never on a glide's instantaneous zoom.
-export const SIGNAGE_DISTRICT_ZOOM = 1.6;
-
 export function isDistrictZoom(restZoom) {
     return Number(restZoom) >= SIGNAGE_DISTRICT_ZOOM;
 }

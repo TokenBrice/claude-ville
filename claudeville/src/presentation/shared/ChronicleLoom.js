@@ -9,6 +9,7 @@
 // Spec authority: 04-diegetic-ui-audio-spec.md §5.4 (The Loom of Days) & §4.11
 // (Tapestry Loom band y 1124-1340, 1152 x 216 px, 12 panels x 2 rows).
 
+import { fnv1aMixedHash as stableHash } from '../../domain/utils/ColorMath.js';
 import {
     ChronicleEventKind,
     chronicleDateKey,
@@ -581,21 +582,6 @@ const COMPILED_GLYPHS_5X7 = compileBinaryGlyphs(GLYPHS_5X7);
 // Matches RepoColor.js's chronicle-history fallback (FNV-1a + murmur3 fmix32)
 // without touching RepoColor's mutable live-session registry, keeping weaveDay
 // strictly pure and deterministic.
-function stableHash(input) {
-    const text = String(input || '');
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < text.length; i++) {
-        hash ^= text.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    hash ^= hash >>> 16;
-    hash = Math.imul(hash, 0x85ebca6b);
-    hash ^= hash >>> 13;
-    hash = Math.imul(hash, 0xc2b2ae35);
-    hash ^= hash >>> 16;
-    return hash >>> 0;
-}
-
 export function loomRepoPennant(repoKey) {
     const key = String(repoKey || '').trim();
     if (!key) return null;

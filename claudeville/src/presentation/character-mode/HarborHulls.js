@@ -20,6 +20,7 @@
 // canvases when it lands on the ungraded overlay (the WildlifeRenderer
 // pattern), plus a cached mirrored reflection.
 
+import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { materialClassId } from './MaterialRegistry.js';
@@ -66,7 +67,7 @@ const LIVERY_CACHE_LIMIT = 48;
 const WAKE_CACHE_LIMIT = 96;
 // The one 4×4 Bayer order every harbor dither shares (reflection courses,
 // the 4-step hull dissolve, lamp haloes).
-export const BAYER4 = Object.freeze([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
+export { BAYER4 };
 const DISSOLVE_MASK_CACHE_LIMIT = 36;
 // Graded copies the ungraded overlay keeps per grade bucket (hull strips at
 // each dissolve level, collars, reflections, wakes, tide layers), LRU.

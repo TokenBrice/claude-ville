@@ -4,6 +4,7 @@
 // "Frame state"). A resolver that runs every frame fills a caller-owned
 // scratch (`out` / `state`) instead of allocating; the scratch factories
 // below build one per backend.
+import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
     aerialHazeStart,
     aerialPerspectiveStrength,
@@ -77,15 +78,6 @@ const SEA_PATH_STOPS = Object.freeze({
     2: Object.freeze(seaPathPair(ART_RAMPS.seaPath[2], ART_RAMPS.seaPath[3])),
     3: Object.freeze(seaPathPair(ART_RAMPS.seaPath[4], ART_RAMPS.seaPath[5])),
 });
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
 
 // `#rrggbb` → [r, g, b] in 0..1, or `fallback` for anything else.
 function hexRgb01(hex, fallback) {

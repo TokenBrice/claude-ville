@@ -167,7 +167,7 @@ export const SURFACE_SPECS = Object.freeze({
         roof: [SLATE],
         regions: [
             // Front arcade (posts, arches, spandrels, front beam): aligned to
-            // TavernArcade's post line (POST_LINE_INSET = 0.25, tuned by -1.25 px
+            // The Tavern arcade's post line (DEFAULT_POST_LINE_INSET = 0.25, tuned by -1.25 px
             // for fragment-centre depthY + 0.5 and 8-px column boundaries at
             // x = 47|48, 79|80, 111|112, 143|144) so Frontier surfaceDepth matches
             // the Canvas/WebGL2 arcade columns across full sprite widths at

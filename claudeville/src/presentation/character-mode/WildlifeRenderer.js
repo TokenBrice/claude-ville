@@ -1,4 +1,5 @@
-import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
+import { clampBetween as clamp, hexToRgb01, rgbLuma } from '../../domain/utils/ColorMath.js';
+import { MAP_SIZE } from '../../config/constants.js';
 import {
     DISTRICT_PROPS,
     GULL_BANK_FRAME,
@@ -25,7 +26,7 @@ import { ungradeRgb } from './CanvasGrade.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { ornamentPlan, readCalmGateOverride, sampleFramePressure } from './MarkGovernor.js';
 import { DRAGONFLY_POOL_MAX } from './ParticleSystem.js';
-import { buildingCenterToWorld } from './Projection.js';
+import { buildingCenterToWorld, tileWorldX, tileWorldY, worldTileX, worldTileY } from './Projection.js';
 import { monthIndexForAtmosphere } from './SeasonalAmbience.js';
 import { dayShiftFor } from './AtmosphereState.js';
 import { ambientEventProgress, dayPartBeatLive } from './AmbientEvents.js';
@@ -459,8 +460,8 @@ export class WildlifeRenderer {
                 split = Math.round(reach * 7);
                 alpha = elapsed < 2000 ? 0.26 : 0.38;
             }
-            const x = (tileX - tileY) * TILE_WIDTH / 2;
-            const y = (tileX + tileY) * TILE_HEIGHT / 2;
+            const x = tileWorldX(tileX, tileY);
+            const y = tileWorldY(tileX, tileY);
             if (split > 0) {
                 // The school splits: its two halves part by `split` texels.
                 const half = (this.host.assets?.get?.(fish.id)?.width | 0) >> 1;
@@ -496,14 +497,14 @@ export class WildlifeRenderer {
             const traffic = this.host.harborTraffic;
             const ships = traffic?.state?.ships;
             if (ships?.size && typeof traffic._shipUnderWay === 'function') {
-                const wx = (point.tileX - point.tileY) * TILE_WIDTH / 2;
-                const wy = (point.tileX + point.tileY) * TILE_HEIGHT / 2;
+                const wx = tileWorldX(point.tileX, point.tileY);
+                const wy = tileWorldY(point.tileX, point.tileY);
                 for (const ship of ships.values()) {
                     if (!Number.isFinite(ship?.x) || !Number.isFinite(ship?.y)) continue;
                     if (Math.hypot(ship.x - wx, ship.y - wy) > FISH_WAKE_REACH || !traffic._shipUnderWay(ship)) continue;
                     // World px back to a tile offset (the inverse projection).
-                    fromX = point.tileX + ((ship.x - wx) / (TILE_WIDTH / 2) + (ship.y - wy) / (TILE_HEIGHT / 2)) / 2;
-                    fromY = point.tileY + ((ship.y - wy) / (TILE_HEIGHT / 2) - (ship.x - wx) / (TILE_WIDTH / 2)) / 2;
+                    fromX = point.tileX + worldTileX(ship.x - wx, ship.y - wy);
+                    fromY = point.tileY + worldTileY(ship.x - wx, ship.y - wy);
                     break;
                 }
             }
@@ -551,8 +552,8 @@ export class WildlifeRenderer {
             const onBank = !onWater && ashore > 0 && duck.bank
                 && bx === Math.floor(duck.bank.tileX) && by === Math.floor(duck.bank.tileY);
             if (!onWater && !onBank) continue;
-            const x = (point.tileX - point.tileY) * TILE_WIDTH / 2;
-            const y = (point.tileX + point.tileY) * TILE_HEIGHT / 2;
+            const x = tileWorldX(point.tileX, point.tileY);
+            const y = tileWorldY(point.tileX, point.tileY);
             const dip = dabbling && dabbling.ducks.includes(index) ? dabbling.dip[dabbling.ducks.indexOf(index)] : 0;
             if (onBank && sleeping) {
                 // Asleep on the bank: body settled a texel, head on the back.
@@ -578,8 +579,8 @@ export class WildlifeRenderer {
             const bx = Math.floor(pose.tileX);
             const by = Math.floor(pose.tileY);
             if (bx < visible.startX - 1 || bx > visible.endX + 1 || by < visible.startY - 1 || by > visible.endY + 1) continue;
-            const gx = Math.round((pose.tileX - pose.tileY) * TILE_WIDTH / 2);
-            const gy = Math.round((pose.tileX + pose.tileY) * TILE_HEIGHT / 2);
+            const gx = Math.round(tileWorldX(pose.tileX, pose.tileY));
+            const gy = Math.round(tileWorldY(pose.tileX, pose.tileY));
             if (pose.flying) {
                 this._drawHeronFlight(ctx, gx, gy, pose);
                 this._drawn.herons++;
@@ -732,8 +733,8 @@ export class WildlifeRenderer {
             const bx = Math.floor(p.tileX);
             const by = Math.floor(p.tileY);
             if (bx < visible.startX - 2 || bx > visible.endX + 2 || by < visible.startY - 2 || by > visible.endY + 2) continue;
-            const gx = Math.round((p.tileX - p.tileY) * TILE_WIDTH / 2);
-            const gy = Math.round((p.tileX + p.tileY) * TILE_HEIGHT / 2);
+            const gx = Math.round(tileWorldX(p.tileX, p.tileY));
+            const gy = Math.round(tileWorldY(p.tileX, p.tileY));
             ctx.fillStyle = SONGBIRD_SHADOW;
             ctx.fillRect(gx - 3, gy, 6, 1);
             ctx.fillRect(gx - 2, gy + 1, 4, 1);
@@ -808,8 +809,8 @@ export class WildlifeRenderer {
                 || pose.tileY < visible.startY - 1 || pose.tileY > visible.endY + 1) continue;
             pose.alpha = alpha;
             pose.route = route;
-            pose.x = Math.round((pose.tileX - pose.tileY) * TILE_WIDTH / 2);
-            pose.y = Math.round((pose.tileX + pose.tileY) * TILE_HEIGHT / 2);
+            pose.x = Math.round(tileWorldX(pose.tileX, pose.tileY));
+            pose.y = Math.round(tileWorldY(pose.tileX, pose.tileY));
             order.push(pose);
         }
         order.sort((a, b) => a.y - b.y || a.x - b.x);
@@ -844,8 +845,8 @@ export class WildlifeRenderer {
         const visible = this.host._getVisibleTileBounds(2);
         if (pose.tileX < visible.startX - 1 || pose.tileX > visible.endX + 1
             || pose.tileY < visible.startY - 1 || pose.tileY > visible.endY + 1) return;
-        const x = Math.round((pose.tileX - pose.tileY) * TILE_WIDTH / 2);
-        const y = Math.round((pose.tileX + pose.tileY) * TILE_HEIGHT / 2);
+        const x = Math.round(tileWorldX(pose.tileX, pose.tileY));
+        const y = Math.round(tileWorldY(pose.tileX, pose.tileY));
         if (this._drawFaunaCell(ctx, DEER_DAWN_ROUTE.sprite, x, y, pose)) this._drawn.deer = 1;
     }
 
@@ -958,8 +959,8 @@ export class WildlifeRenderer {
             const y = Math.round(rising
                 ? centerY - 70 - (i - 8) * 40 + Math.sin(drift * 0.75) * 18
                 : centerY + Math.sin(angle) * radiusY * 0.65 - 12 + Math.cos(drift * 0.8) * 4);
-            const tileX = (x / (TILE_WIDTH / 2) + y / (TILE_HEIGHT / 2)) / 2;
-            const tileY = (y / (TILE_HEIGHT / 2) - x / (TILE_WIDTH / 2)) / 2;
+            const tileX = worldTileX(x, y);
+            const tileY = worldTileY(x, y);
             if (tileX < bounds.startX || tileX > bounds.endX || tileY < bounds.startY || tileY > bounds.endY) continue;
             const blink = (time + i * 875) % 6000;
             const bright = blink >= 1000 && blink < 4250;
@@ -1067,10 +1068,10 @@ export class WildlifeRenderer {
         this._dragonflyHomes = clusters.map(({ pads }) => {
             const tileX = pads.reduce((sum, pad) => sum + pad.tileX, 0) / pads.length;
             const tileY = pads.reduce((sum, pad) => sum + pad.tileY, 0) / pads.length;
-            const x = (tileX - tileY) * TILE_WIDTH / 2;
-            const y = (tileX + tileY) * TILE_HEIGHT / 2;
+            const x = tileWorldX(tileX, tileY);
+            const y = tileWorldY(tileX, tileY);
             let spanX = 0;
-            for (const pad of pads) spanX = Math.max(spanX, Math.abs((pad.tileX - pad.tileY) * TILE_WIDTH / 2 - x));
+            for (const pad of pads) spanX = Math.max(spanX, Math.abs(tileWorldX(pad.tileX, pad.tileY) - x));
             const rangeX = Math.round(Math.min(28, spanX + 10));
             return Object.freeze({ tileX, tileY, x, y, rangeX, rangeY: Math.round(rangeX / 2) });
         });
@@ -1085,8 +1086,7 @@ export class WildlifeRenderer {
         if (graded) return graded;
         const hex = /^#([0-9a-f]{6})$/i.exec(color);
         if (!hex) return color;
-        const n = Number.parseInt(hex[1], 16);
-        const out = applyGradeToRgb([((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255], this._tintGrade);
+        const out = applyGradeToRgb(hexToRgb01(hex[1]), this._tintGrade);
         graded = `rgb(${Math.round(clamp(out[0], 0, 1) * 255)}, ${Math.round(clamp(out[1], 0, 1) * 255)}, ${Math.round(clamp(out[2], 0, 1) * 255)})`;
         this._gradedColors.set(color, graded);
         return graded;
@@ -1405,8 +1405,8 @@ export class WildlifeRenderer {
             if (flight.lane >= this._gullBand[0] || OVER_ISLAND_GULL_LANES.has(flight.lane)) continue;
             const point = this._gullJourneyPoint(flight.gull, flight.cycleIndex, flight.journeyT);
             const rank = dist2({
-                x: (point.tileX - point.tileY) * TILE_WIDTH / 2,
-                y: (point.tileX + point.tileY) * TILE_HEIGHT / 2,
+                x: tileWorldX(point.tileX, point.tileY),
+                y: tileWorldY(point.tileX, point.tileY),
             }, view);
             if (rank < bestRank) {
                 bestRank = rank;
@@ -1478,8 +1478,8 @@ export class WildlifeRenderer {
         run.diveTileX = tileX;
         run.diveTileY = tileY;
         const blendedAltitude = pose.altitude + (altitude - pose.altitude) * weight;
-        const x = (tileX - tileY) * TILE_WIDTH / 2;
-        const waterY = (tileX + tileY) * TILE_HEIGHT / 2;
+        const x = tileWorldX(tileX, tileY);
+        const waterY = tileWorldY(tileX, tileY);
         if (Number.isFinite(run.lastX) && Math.abs(x - run.lastX) > 0.05) run.facing = x < run.lastX ? -1 : 1;
         run.lastX = x;
         const bob = (pose.y - pose.waterY + pose.altitude) * (1 - weight);
@@ -1634,7 +1634,7 @@ export class WildlifeRenderer {
                 tileY: routePoint.tileY + sideY * gull.sideOffset * spread + tangentY * wander,
             }, gull, time, inland);
             const { tileX, tileY } = point;
-            const waterY = (tileX + tileY) * TILE_HEIGHT / 2;
+            const waterY = tileWorldY(tileX, tileY);
             const bob = Math.sin(time * 1.1 + gull.memberPhase) * 2.4;
             // #39 — fishing dive: over the open-water midsection a gull folds
             // and plunges toward the surface, then climbs back to cruise. A
@@ -1655,7 +1655,7 @@ export class WildlifeRenderer {
                 }
             }
             const cruiseAltitude = overIsland ? Math.max(gull.altitude, 44) : gull.altitude;
-            const screenVx = (dx - dy) * TILE_WIDTH / 2;
+            const screenVx = tileWorldX(dx, dy);
             const orbiting = visitsLighthouse && journeyT >= 0.44 && journeyT <= 0.60;
             const turn = orbiting
                 ? gull.orbitDirection * 0.6
@@ -1668,7 +1668,7 @@ export class WildlifeRenderer {
                 id: gull.index,
                 tileX,
                 tileY,
-                x: (tileX - tileY) * TILE_WIDTH / 2,
+                x: tileWorldX(tileX, tileY),
                 y: waterY - (cruiseAltitude - diveDrop) + bob,
                 waterY,
                 altitude: cruiseAltitude - diveDrop,
@@ -1800,8 +1800,8 @@ export class WildlifeRenderer {
             id: roost.id,
             tileX,
             tileY,
-            x: (tileX - tileY) * TILE_WIDTH / 2,
-            y: (tileX + tileY) * TILE_HEIGHT / 2 - altitude,
+            x: tileWorldX(tileX, tileY),
+            y: tileWorldY(tileX, tileY) - altitude,
             altitude,
             frameId: GULL_FLIGHT_FRAMES[flap],
             fallbackFrameId: 'prop.gullFlight',
@@ -1963,14 +1963,14 @@ export class WildlifeRenderer {
         const tileY = WATCHTOWER_GULL_ORBIT.centerTileY + Math.sin(angle) * WATCHTOWER_GULL_ORBIT.radiusTileY;
         const tangentX = -Math.sin(angle) * WATCHTOWER_GULL_ORBIT.radiusTileX;
         const tangentY = Math.cos(angle) * WATCHTOWER_GULL_ORBIT.radiusTileY;
-        const screenVx = (tangentX - tangentY) * TILE_WIDTH / 2;
+        const screenVx = tileWorldX(tangentX, tangentY);
         const flapIndex = Math.floor(now * 0.006) % GULL_FLIGHT_FRAMES.length;
-        const waterY = (tileX + tileY) * TILE_HEIGHT / 2;
+        const waterY = tileWorldY(tileX, tileY);
         return {
             id: 'lighthouse',
             tileX,
             tileY,
-            x: (tileX - tileY) * TILE_WIDTH / 2,
+            x: tileWorldX(tileX, tileY),
             y: waterY - WATCHTOWER_GULL_ORBIT.altitudePx,
             waterY,
             altitude: WATCHTOWER_GULL_ORBIT.altitudePx,
@@ -2069,37 +2069,14 @@ export class WildlifeRenderer {
         const cacheKey = `${id}|${night.key}`;
         const cached = this._faunaNightCache.get(cacheKey);
         if (cached && cached.source === img) return cached.canvas;
-        const w = img.width | 0;
-        const h = img.height | 0;
-        if (!w || !h) return img;
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const tctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!tctx) return this._tinted(id, img);
-        tctx.drawImage(img, 0, 0);
-        const data = tctx.getImageData(0, 0, w, h);
-        const px = data.data;
-        const memo = new Map();
-        for (let i = 0; i < px.length; i += 4) {
-            if (px[i + 3] === 0) continue;
-            const packed = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
-            let out = memo.get(packed);
-            if (out === undefined) {
-                const rgb = [px[i] / 255, px[i + 1] / 255, px[i + 2] / 255];
-                const graded = applyGradeToRgb(rgb, night.grade);
-                const held = faunaNightHold(graded, night);
-                // Canvas: only a held texel takes the preimage, so every
-                // other texel stays its authored colour byte for byte.
-                const drawn = night.overlay ? held : (held === graded ? rgb : ungradeRgb(held, night.grade));
-                out = (Math.round(clamp(drawn[0], 0, 1) * 255) << 16) | (Math.round(clamp(drawn[1], 0, 1) * 255) << 8) | Math.round(clamp(drawn[2], 0, 1) * 255);
-                memo.set(packed, out);
-            }
-            px[i] = (out >> 16) & 0xff;
-            px[i + 1] = (out >> 8) & 0xff;
-            px[i + 2] = out & 0xff;
-        }
-        tctx.putImageData(data, 0, 0);
+        const canvas = tintImage(img, rgb => {
+            const graded = applyGradeToRgb(rgb, night.grade);
+            const held = faunaNightHold(graded, night);
+            // Only held texels on the Canvas pass need the preimage.
+            const drawn = night.overlay ? held : (held === graded ? rgb : ungradeRgb(held, night.grade));
+            return packTint(clamp(drawn[0], 0, 1), clamp(drawn[1], 0, 1), clamp(drawn[2], 0, 1));
+        });
+        if (!canvas) return this._tinted(id, img);
         this._faunaNightCache.set(cacheKey, { source: img, canvas });
         return canvas;
     }
@@ -2109,36 +2086,11 @@ export class WildlifeRenderer {
         if (!grade || typeof document === 'undefined') return img;
         const cached = this._tintCache.get(id);
         if (cached && cached.source === img) return cached.canvas;
-        const w = img.width | 0;
-        const h = img.height | 0;
-        if (!w || !h) return img;
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const tctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!tctx) return img;
-        tctx.drawImage(img, 0, 0);
-        const data = tctx.getImageData(0, 0, w, h);
-        const px = data.data;
-        const memo = new Map();
-        const rgb = [0, 0, 0];
-        for (let i = 0; i < px.length; i += 4) {
-            if (px[i + 3] === 0) continue;
-            const packed = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
-            let out = memo.get(packed);
-            if (out === undefined) {
-                rgb[0] = px[i] / 255;
-                rgb[1] = px[i + 1] / 255;
-                rgb[2] = px[i + 2] / 255;
-                const graded = applyGradeToRgb(rgb, grade);
-                out = (Math.round(graded[0] * 255) << 16) | (Math.round(graded[1] * 255) << 8) | Math.round(graded[2] * 255);
-                memo.set(packed, out);
-            }
-            px[i] = (out >> 16) & 0xff;
-            px[i + 1] = (out >> 8) & 0xff;
-            px[i + 2] = out & 0xff;
-        }
-        tctx.putImageData(data, 0, 0);
+        const canvas = tintImage(img, rgb => {
+            const graded = applyGradeToRgb(rgb, grade);
+            return packTint(graded[0], graded[1], graded[2]);
+        });
+        if (!canvas) return img;
         this._tintCache.set(id, { source: img, canvas });
         return canvas;
     }
@@ -2166,8 +2118,8 @@ export class WildlifeRenderer {
 }
 
 function roostAt(x, y, facing, id) {
-    const tileX = (x / (TILE_WIDTH / 2) + y / (TILE_HEIGHT / 2)) / 2;
-    const tileY = (y / (TILE_HEIGHT / 2) - x / (TILE_WIDTH / 2)) / 2;
+    const tileX = worldTileX(x, y);
+    const tileY = worldTileY(x, y);
     return Object.freeze({ id, x, y, tileX, tileY, facing, altitude: 0 });
 }
 
@@ -2440,10 +2392,6 @@ function dist2(point, view) {
     return dx * dx + dy * dy;
 }
 
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
-
 function hashUnit(n) {
     const s = Math.sin(n * 12.9898) * 43758.5453;
     return s - Math.floor(s);
@@ -2654,13 +2602,46 @@ export function heronPose(index, event, clockMs, out = {}, windX = 0) {
 }
 
 // W1-D — the livestock night key helpers.
+function packTint(r, g, b) {
+    return (Math.round(r * 255) << 16) | (Math.round(g * 255) << 8) | Math.round(b * 255);
+}
+
+function tintImage(img, tint) {
+    const w = img.width | 0;
+    const h = img.height | 0;
+    if (!w || !h) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const tctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!tctx) return null;
+    tctx.drawImage(img, 0, 0);
+    const data = tctx.getImageData(0, 0, w, h);
+    const px = data.data;
+    const memo = new Map();
+    const rgb = [0, 0, 0];
+    for (let i = 0; i < px.length; i += 4) {
+        if (px[i + 3] === 0) continue;
+        const packed = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+        let out = memo.get(packed);
+        if (out === undefined) {
+            rgb[0] = px[i] / 255;
+            rgb[1] = px[i + 1] / 255;
+            rgb[2] = px[i + 2] / 255;
+            out = tint(rgb);
+            memo.set(packed, out);
+        }
+        px[i] = (out >> 16) & 0xff;
+        px[i + 1] = (out >> 8) & 0xff;
+        px[i + 2] = out & 0xff;
+    }
+    tctx.putImageData(data, 0, 0);
+    return canvas;
+}
+
 function hexUnit(hex) {
     const n = parseInt(String(hex).slice(1), 16);
     return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-
-function rgbLuma(rgb) {
-    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
 }
 
 /** The night share (0 day .. 1 night) in 1/8 steps: the lighting's beacon intensity, else 1 - ambient. */

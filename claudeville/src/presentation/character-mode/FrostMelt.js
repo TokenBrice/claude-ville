@@ -24,6 +24,7 @@
 // Bake-time only (at most three shade fields per frosty morning, at the
 // quarter steps 3, 2 and 1); nothing per frame.
 
+import { finite } from '../../domain/utils/ColorMath.js';
 import { getBuildingVisual } from './BuildingVisualRegistry.js';
 import { lookStrength } from './LookStrengths.js';
 import { buildingCenterToWorld } from './Projection.js';
@@ -56,11 +57,6 @@ const SHELTER_CELL = 8;
 const OPEN_KEEP = Object.freeze([0, 0, 0.44, 0.59, 1]);
 // How strongly nearby shade holds the open lawn's rime back.
 const SHELTER_PULL = 0.42;
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
 
 /**
  * The shade field over the ground bake's texel grid (`cols` × `rows`, texels

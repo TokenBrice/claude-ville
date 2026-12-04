@@ -1,6 +1,7 @@
 // Canvas reads the same authored cumulus lobes and wind drift as the resident
 // shaders. The coast mask keeps both the field and the lone cloud off the sea.
 
+import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import {
     buildCloudShadowTile,
     cloudCoveredShare,
@@ -83,7 +84,6 @@ function loneCanvas(pose, darkening) {
 
 const WORLD_PX_PER_TEXEL = 2;
 const PERIOD = CLOUD_TILE_SIZE * CLOUD_TILE_WORLD_SCALE;
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 let _field = null;
 function field() {

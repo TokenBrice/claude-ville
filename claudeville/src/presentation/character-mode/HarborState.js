@@ -54,6 +54,7 @@ import {
     routeLengthTiles,
     routeSeaLength,
     routeSeaTile,
+    sampleRouteTile,
     stableHash,
     toWorld,
     waterRouteMetadataForBand,
@@ -2137,22 +2138,7 @@ function shipSlipTile(ship = {}) {
 
 // The tile `distance` ground tiles along a tile route (clamped to it): the
 // tile-space twin of the renderer's sail-path sample.
-export function sampleTileRoute(tiles = [], distance = 0) {
-    if (!tiles.length) return null;
-    let left = Math.max(0, Number(distance) || 0);
-    for (let i = 1; i < tiles.length; i++) {
-        const a = tiles[i - 1];
-        const b = tiles[i];
-        const span = Math.hypot(b.tileX - a.tileX, b.tileY - a.tileY);
-        if (left <= span && span > 0) {
-            const t = left / span;
-            return { tileX: a.tileX + (b.tileX - a.tileX) * t, tileY: a.tileY + (b.tileY - a.tileY) * t };
-        }
-        left -= span;
-    }
-    const last = tiles[tiles.length - 1];
-    return { tileX: last.tileX, tileY: last.tileY };
-}
+export { sampleRouteTile as sampleTileRoute };
 
 // Phase 3.1 — how far a hull behind a rejected (`rejecting`) or cancelled
 // push stands out along its departure route before it turns home: the
@@ -2219,9 +2205,9 @@ export function returnVoyageTile(ship = {}, now = Date.now(), { startTile = null
     const outMs = rejecting ? BOOMERANG_OUT_MS : CANCEL_RETURN_MS / 2;
     const inMs = rejecting ? BOOMERANG_IN_MS : CANCEL_RETURN_MS / 2;
     const apex = shipReturnReachTiles(ship, { rejecting, startTile: start, route, homeTile });
-    if (elapsed < outMs) return sampleTileRoute(route, apex * easedSailProgress(elapsed / outMs));
-    const back = composeWaterPath(sampleTileRoute(route, apex), finiteTile(homeTile) || start);
-    return sampleTileRoute(back, routeLengthTiles(back) * easedSailProgress((elapsed - outMs) / inMs));
+    if (elapsed < outMs) return sampleRouteTile(route, apex * easedSailProgress(elapsed / outMs));
+    const back = composeWaterPath(sampleRouteTile(route, apex), finiteTile(homeTile) || start);
+    return sampleRouteTile(back, routeLengthTiles(back) * easedSailProgress((elapsed - outMs) / inMs));
 }
 
 // A departure's tile route from `startTile`: out along the open-sea
@@ -2435,7 +2421,7 @@ function inboundArrivalProgress(state, ship, now) {
 // Where an arriving cutter lies at `now` along its arrival route.
 export function inboundArrivalTile(state, ship = {}, now = Date.now()) {
     const { route, distance } = inboundArrivalProgress(state, ship, now);
-    return sampleTileRoute(route, distance);
+    return sampleRouteTile(route, distance);
 }
 
 // The texels (of 16) an arriving sea-entry cutter shows at `now`: its reveal
@@ -2510,7 +2496,7 @@ export function inboundExitTile(ship = {}, now = Date.now()) {
     if (!from || !timeline) return from;
     if (now <= timeline.weighEndAt) return from;
     const route = inboundExitRouteTiles(ship);
-    return sampleTileRoute(route, sampleDepartureDistance(timeline.voyage, now - timeline.weighEndAt)) || from;
+    return sampleRouteTile(route, sampleDepartureDistance(timeline.voyage, now - timeline.weighEndAt)) || from;
 }
 
 // The mooring an inbound cutter lies at now (`layout`, the state's dock

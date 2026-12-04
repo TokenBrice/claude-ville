@@ -3,9 +3,10 @@
 // Drawn first thing in IsometricRenderer._render() before the camera
 // transform — viewport-fixed.
 
+import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01 } from '../../domain/utils/ColorMath.js';
 import { AtmosphereState, sampleSkyLadder } from './AtmosphereState.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
-import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
+import { canvasPixelCount, releaseCanvasBackingStore, canvasDpr } from './CanvasBudget.js';
 import { ungradeRgb } from './CanvasGrade.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
@@ -32,7 +33,6 @@ const STAR_MAX_COUNT = 140;
 // vertex). The plate's haze band straddles it.
 const SKY_HORIZON_WORLD_Y = OCEAN_HORIZON_WORLD_Y;
 // 4x4 Bayer in [0, 16).
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 // Sky courses above the horizon, zenith to haze.
 const SKY_COURSES = 11;
 const STAR_CEILING_FRAC = 0.60;
@@ -835,7 +835,7 @@ export class SkyRenderer {
     // FAST_SKY_CSS_PIXELS it stays at CSS resolution and the screen blit
     // stretches it by an integer DPR; below it follows the backing DPR.
     _skyCacheDpr(canvas) {
-        const dpr = canvas?._claudeVilleDpr || 1;
+        const dpr = canvasDpr(canvas);
         return this._useFastSkyCache(canvas) ? Math.min(dpr, 1) : dpr;
     }
 
@@ -2039,15 +2039,6 @@ export class SkyRenderer {
             cacheKey: this.cacheKey,
         };
     }
-}
-
-function clamp(value, min = 0, max = 1) {
-    return Math.max(min, Math.min(max, value));
-}
-
-function hexToRgb01(hex) {
-    const value = String(hex || '#000000').replace('#', '').padEnd(6, '0').slice(0, 6);
-    return [0, 2, 4].map(index => parseInt(value.slice(index, index + 2), 16) / 255);
 }
 
 function rgb01Css(rgb) {

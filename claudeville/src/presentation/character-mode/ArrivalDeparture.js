@@ -1,3 +1,4 @@
+import { PORTAL_SPAWN_TILE } from '../../config/townPlan.js';
 import { tileToWorld } from './Projection.js';
 import { SpriteSheet } from './SpriteSheet.js';
 import { agentSignature, drawAgentSignature, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
@@ -101,10 +102,6 @@ const PROVIDER_COLORS = {
     default: '#f2d36b',
 };
 
-// Mirrors PORTAL_SPAWN_TILE in config/townPlan.js (the first walkable tile at
-// the foot of the Portal Gate's stairs). Used as the fallback target when the
-// renderer cannot project a screen point for an orphan subagent's return.
-const PORTAL_SPAWN_TILE = { tileX: 5, tileY: 34 };
 // W4.8 — the wind-down hand-off. A finished session's last leg ends on one
 // of these stand points just inside the gate, off both entry lanes (x 18.70 /
 // 19.30), facing out through the arch; when the session is really removed,
