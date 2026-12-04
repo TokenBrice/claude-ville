@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
+import { gitEventWireFrom, rehydrateGitEvents } from '../../claudeville/src/application/GitWireCodec.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 
 const require = createRequire(import.meta.url);
+const { DELTA_MAX_PATCH_OPS } = require('../../claudeville/server/broadcastState.js');
 
 function applyPatch(document, patch) {
   let result = structuredClone(document);
@@ -338,6 +342,62 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       const message = update([{ ...rows[0], detail: changed }]);
       assert.equal(message.type, 'update');
       assert.deepEqual(message.sessions[0].detail, changed);
+    });
+
+    await t.test('a new field across 40 git events stays within the delta budget and round-trips', (t) => {
+      const previousWindow = globalThis.window;
+      globalThis.window = { location: { protocol: 'http:', host: 'fixture.invalid' } };
+      const client = new WebSocketClient();
+      const snapshots = [];
+      const unsubscribe = eventBus.on('ws:update', snapshot => snapshots.push(snapshot));
+      t.after(() => {
+        unsubscribe();
+        client.disconnect();
+        if (previousWindow === undefined) delete globalThis.window;
+        else globalThis.window = previousWindow;
+      });
+      const sessionId = rows[0].sessionId;
+      const events = Array.from({ length: 40 }, (_, index) => ({
+        id: `commit-${index}`,
+        type: 'commit',
+        project: '/fixture/wire',
+        ...Object.fromEntries(Array.from({ length: 16 }, (_, field) => [`field${field}`, index * 100 + field])),
+      }));
+      const publish = gitEvents => update(rows.map(row => row.sessionId === sessionId ? { ...row, gitEvents } : row));
+      const decode = snapshot => rehydrateGitEvents(
+        snapshot.sessions.find(row => row.sessionId === sessionId).gitEvents,
+        gitEventWireFrom(snapshot),
+      );
+      publish(events);
+      const baseline = legacy.messages.at(-1);
+      client._handleMessage(baseline);
+      assert.deepEqual(decode(baseline), events);
+
+      // The alphabetically first field shifts 16 positional values and the
+      // dictionary field indexes, while the same 40 event IDs stay in place.
+      const extended = events.map(event => ({ ...event, annotation: 'observed by the replay' }));
+      const delta = publish(extended);
+      const full = legacy.messages.at(-1);
+      assert.equal(delta.type, 'update-delta');
+      t.diagnostic(`40 events, ${delta.patch.length} patch operations, limit ${DELTA_MAX_PATCH_OPS}`);
+      assert.ok(delta.patch.length <= DELTA_MAX_PATCH_OPS);
+      assert.ok(delta.patch.some(op => op.op === 'replace' && op.path === '/gitEventsById'));
+
+      client._handleMessage(delta);
+      const patched = snapshots.at(-1);
+      assert.equal(patched.changes.shared, true);
+      assert.deepEqual(decode(patched), extended);
+      assert.deepEqual(decode(full), extended);
+      assert.deepEqual(decode(baseline), events);
+
+      const edited = [{ ...extended[0], field0: -1 }, ...extended.slice(1)];
+      const smallDelta = publish(edited);
+      assert.equal(smallDelta.type, 'update-delta');
+      const gitOps = smallDelta.patch.filter(op => op.path.startsWith('/gitEvent'));
+      assert.deepEqual(gitOps.map(op => op.op), ['replace']);
+      assert.match(gitOps[0].path, /^\/gitEventsById\/commit-0\//);
+      client._handleMessage(smallDelta);
+      assert.deepEqual(decode(snapshots.at(-1)), edited);
     });
 
     await t.test('prototype-like identities remain ordinary keyed data', () => {

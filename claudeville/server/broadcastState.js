@@ -10,6 +10,7 @@ const DELTA_SNAPSHOT_INTERVAL_MS = Math.min(600_000, Math.max(
   Number(process.env.CLAUDEVILLE_DELTA_SNAPSHOT_INTERVAL_MS || 120_000) || 120_000,
 ));
 const DELTA_MAX_PATCH_OPS = 500;
+const GIT_EVENT_TABLE_KEYS = new Set(['gitEventFields', 'gitEventStringTables', 'gitEventsById']);
 
 function buildFullFrame(state, { type = 'update', server, seq, scanning, staleAt, timestamp = Date.now() }) {
   return { type, ...state, server, server, seq, scanning, staleAt, timestamp };
@@ -128,6 +129,26 @@ function appendKeyedArrayOps(prev, next, basePath, ops) {
   return true;
 }
 
+function appendGitEventTableOps(prev, next, path, ops) {
+  const granular = [];
+  appendJsonPatchOps(prev, next, path, granular);
+  if (granular.length < 2) {
+    ops.push(...granular);
+    return;
+  }
+
+  // A field or dictionary change can shift positional values across the
+  // entire table. Keep the compact encoding and replace the table in one op
+  // when its granular patch exhausts the budget or takes more space.
+  const replacement = { op: 'replace', path, value: next };
+  if (granular.length + ops.length > DELTA_MAX_PATCH_OPS
+    || JSON.stringify([replacement]).length < JSON.stringify(granular).length) {
+    ops.push(replacement);
+  } else {
+    ops.push(...granular);
+  }
+}
+
 // Minimal JSON-Patch (RFC 6902 subset: add/replace/remove) diff. Session
 // identities are object keys; sessionOrder and other arrays are diffed by
 // item key when every item has a unique one, else index-wise.
@@ -157,8 +178,13 @@ function appendJsonPatchOps(prev, next, basePath, ops) {
     }
     for (const key of Object.keys(next)) {
       const childPath = `${basePath}/${escapeJsonPointerToken(key)}`;
-      if (Object.hasOwn(prev, key)) appendJsonPatchOps(prev[key], next[key], childPath, ops);
-      else ops.push({ op: 'add', path: childPath, value: next[key] });
+      if (!Object.hasOwn(prev, key)) {
+        ops.push({ op: 'add', path: childPath, value: next[key] });
+      } else if (basePath === '' && GIT_EVENT_TABLE_KEYS.has(key)) {
+        appendGitEventTableOps(prev[key], next[key], childPath, ops);
+      } else {
+        appendJsonPatchOps(prev[key], next[key], childPath, ops);
+      }
     }
     return;
   }
@@ -190,6 +216,7 @@ function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
 module.exports = {
   buildFullFrame,
   createJsonPatch,
+  DELTA_MAX_PATCH_OPS,
   DELTA_SNAPSHOT_INTERVAL_MS,
   digestBroadcastState,
   keyedBroadcastState,
