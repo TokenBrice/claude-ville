@@ -153,7 +153,7 @@ function rampStops(spec) {
 
 function paletteSnap(src, stops) {
     const out = new PNG({ width: src.width, height: src.height });
-    const labOf = (stopList) => stopList.map((rgb) => ({ rgb, lab: oklab(rgb) }));
+    const labOf = (stopList) => stopList.map((rgb) => ({ rgb, lab: rgbToOklab(...rgb) }));
     const leafStops = labOf(stops.leaf);
     const woodStops = labOf(stops.wood);
     const kind = new Uint8Array(src.width * src.height); // 0 clear, 1 outline, 2 leaf, 3 wood
@@ -162,7 +162,7 @@ function paletteSnap(src, stops) {
         const i = p * 4;
         if (src.data[i + 3] < 128) continue;
         const rgb = [src.data[i], src.data[i + 1], src.data[i + 2]];
-        const lab = oklab(rgb);
+        const lab = rgbToOklab(...rgb);
         const { h, s } = rgbToHsv(...rgb);
         labs[p] = lab;
         kind[p] = lab[0] < 0.2 ? 1 : h >= 42 && h <= 200 && s > 0.15 ? 2 : 3;
@@ -194,8 +194,6 @@ function paletteSnap(src, stops) {
     }
     return out;
 }
-
-const oklab = ([r, g, b]) => rgbToOklab(r, g, b);
 
 function reviewSheet(rows, scale) {
     const cellW = Math.max(...rows.flat().map((png) => png.width)) * scale + 8;
