@@ -1,22 +1,20 @@
 // EN-4 regression guards for the endurance churn smoke (scripts/smoke/
-// endurance-churn.mjs), browser-free: the shipped main() runs in a vm with a
+// endurance-churn.mjs), browser-free: the shipped runner uses a
 // fake clock over the real AgentManager and World, so warm-up (agent band
 // plus the cache-counter plateau), the steady-state sample minimum and the
 // slope verdicts are exercised end to end; the in-page census INIT runs
 // against a fake WebGL2 context to check upload byte accounting per
 // format/type.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { symlinkSync, unlinkSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { makeTempDir } from './support/tmp.mjs';
 import test from 'node:test';
-import vm from 'node:vm';
+import { installCensus, runEnduranceChurn } from '../smoke/endurance-churn.mjs';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
-
-const SOURCE = fs.readFileSync(new URL('../smoke/endurance-churn.mjs', import.meta.url), 'utf8');
-const argsAndRng = SOURCE.slice(SOURCE.indexOf('function parseArgs('), SOURCE.indexOf('// ── in-page census init'));
-const factory = SOURCE.slice(SOURCE.indexOf('let serial = 0;'), SOURCE.indexOf('function requestJson('));
-const mainBody = SOURCE.slice(SOURCE.indexOf('async function main()'), SOURCE.indexOf('\nawait main();'));
 
 // The reviewer's probe harness: fake page/CDP over the real AgentManager;
 // `leak` grows heap/RSS/timer timeouts per round (never the cache counters,
@@ -52,23 +50,35 @@ async function runChurn({ seed = 7, minutes = 3, leak = false, pool = null, cloc
     };
     const cdp = { async send(cmd) { return cmd === 'Runtime.getHeapUsage' ? { usedSize: (20 + (leak ? round * 20 : 0)) * 1048576 } : {}; } };
     const page = {
-        async evaluate(fn, arg) { return vm.runInNewContext(`(${fn})`, { window, Date: { now: () => now } })(arg); },
+        async evaluate(fn, arg) {
+            const previous = globalThis.window;
+            const realNow = Date.now;
+            globalThis.window = window;
+            Date.now = () => now;
+            try { return fn(arg); } finally {
+                Date.now = realNow;
+                if (previous === undefined) delete globalThis.window;
+                else globalThis.window = previous;
+            }
+        },
         async goto() {}, async waitForFunction() {}, on() {},
     };
     const context = { async addInitScript() {}, async newPage() { return page; }, async newCDPSession() { return cdp; } };
-    class FakeDate extends Date { static now() { return now; } }
-    const sandbox = {
-        assert, path, URL, structuredClone, Date: FakeDate, console: { log() {} }, USAGE: '', INIT() {},
-        process: { argv: ['node', 'endurance', `--seed=${seed}`, `--minutes=${minutes}`, '--url=http://127.0.0.1:1234', '--out=/scratch'] },
-        fs: { mkdirSync() {}, writeFileSync(_p, body) { report = JSON.parse(body); } },
-        requestJson: async () => ({ sessions: [{ sessionId: 'endurance-template', provider: 'claude', status: 'active', turnState: 'active', lastActivity: now }] }),
-        launchChromium: async () => ({ async newContext() { return context; }, async close() {} }),
-        installHelpers: async () => {}, gpuLaunchArgs: () => [], findBrowserPid: () => 123,
-        rendererRssKb: () => ({ rendererKb: (500 + (leak ? round * 200 : 0)) * 1024, gpuKb: 0 }),
-        sleep: async ms => { now += ms + clockSkewMs; }, mb: kb => kb / 1024,
-    };
     try {
-        await vm.runInNewContext(`${argsAndRng}\n${factory}\n${mainBody}\nmain()`, sandbox);
+        await runEnduranceChurn([
+            `--seed=${seed}`, `--minutes=${minutes}`, '--url=http://127.0.0.1:1234', '--out=/scratch',
+        ], {
+            nowMs: () => now,
+            print() {},
+            writeReport(_out, body) { report = body; },
+            fetchJson: async () => ({ sessions: [{ sessionId: 'endurance-template', provider: 'claude', status: 'active', turnState: 'active', lastActivity: now }] }),
+            launch: async () => ({ async newContext() { return context; }, async close() {} }),
+            installPageHelpers: async () => {},
+            launchArgs: () => [],
+            browserPidForRun: () => 123,
+            readRss: () => ({ rendererKb: (500 + (leak ? round * 200 : 0)) * 1024, gpuKb: 0 }),
+            wait: async ms => { now += ms + clockSkewMs; },
+        });
     } catch (error) {
         failure = error.message;
     } finally {
@@ -76,6 +86,19 @@ async function runChurn({ seed = 7, minutes = 3, leak = false, pool = null, cloc
     }
     return { failure, report };
 }
+
+test('the CLI recognizes a symlinked entry point', () => {
+    const dir = makeTempDir('claudeville-endurance-entry-');
+    const alias = join(dir, 'churn.mjs');
+    symlinkSync(fileURLToPath(new URL('../smoke/endurance-churn.mjs', import.meta.url)), alias);
+    try {
+        const help = execFileSync(process.execPath, [alias, '--help'], { encoding: 'utf8' });
+        assert.match(help, /^usage: node scripts\/smoke\/endurance-churn.mjs/);
+    } finally {
+        unlinkSync(alias);
+        rmdirSync(dir);
+    }
+});
 
 test('late warm-up no longer passes vacuously: the reserve buys a third sample and growth is rejected', async () => {
     // Both documented false passes — warm-up ending on the final round. The
@@ -158,8 +181,7 @@ test('upload accounting charges bytes per format/type, not a flat 4 per texel', 
     for (const name of ['createTexture', 'texImage2D', 'texSubImage2D']) GL.prototype[name] = function () {};
     Object.assign(GL, GL_ENUMS);
     const window = { setInterval() { return 1; }, clearInterval() {}, setTimeout() { return 1; }, clearTimeout() {}, addEventListener() {}, WebGL2RenderingContext: GL };
-    const init = SOURCE.slice(SOURCE.indexOf('const INIT = () => {'), SOURCE.indexOf('\n};', SOURCE.indexOf('const INIT = () => {')) + 3);
-    vm.runInNewContext(`${init}; INIT()`, { window, WebGL2RenderingContext: GL });
+    installCensus(window);
     const gl = new GL();
     const checkUpload = (label, name, args, expected) => {
         const before = window.__gl.uploadedBytes;

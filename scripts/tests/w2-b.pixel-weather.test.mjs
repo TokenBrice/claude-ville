@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { frameFixture, frameFogLayer, installFrameCanvas } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -566,13 +568,46 @@ test('W2-Fix-B §4.11: the ×1.35 water banks are drawn as a delta over the bank
     assert.ok(maxAlphaErr <= 1 / 255 + 1e-9, `delta-over-banks alpha matches the water banks (max err ${maxAlphaErr})`);
     assert.ok(maxColourErr <= 2, `delta-over-banks colour matches the water banks (max err ${maxColourErr})`);
 
-    // Both ground passes lay the delta over water only.
-    const frame = readSource('WorldFrameRenderer.js');
-    assert.match(frame, /const delta = layer\.waterDeltaCanvas \|\| null;\n\s+if \(\(!cutLand && !delta\) \|\| !fields\?\.coastField/, 'Canvas: the delta needs the coast field');
-    assert.match(frame, /fctx\.drawImage\(seaFretLandMask\(fields\), fields\.x, fields\.y, fields\.cols \* 2, fields\.rows \* 2\);\n\s+fctx\.globalCompositeOperation = 'destination-over';/, 'Canvas: delta cut off the land, banks laid under');
-    assert.match(frame, /if \(layer\.waterDeltaCanvas && renderer\.gpuWorld\?\.waterFieldsActive === true\)/, 'GPU: delta records only with the coast field bound');
-    assert.match(frame, /water\.landShare = 0;/, 'GPU: delta records at land share 0 (seaFret keeps water only)');
-    assert.match(frame, /id: 'ground:fog-water', textureKey: 'ground-fog-water-tile'/);
+});
+
+test('dawn banks lay the brighter delta over water only in both ground passes', t => {
+    installFrameCanvas(t);
+    const layer = frameFogLayer({ waterDelta: true });
+    const weatherRenderer = { groundFogLayer: () => layer, drawForeground() {} };
+    const waterFields = { x: 0, y: 0, cols: 1, rows: 1, coastField: new Uint8Array(2) };
+    const { renderer: canvas } = frameFixture();
+    canvas.weatherRenderer = weatherRenderer;
+    assert.equal(renderWorldFrame(canvas), true);
+    assert.equal(canvas._seaFretBanks, undefined, 'a delta needs the coast field');
+    canvas._coastBake = { waterFields };
+    assert.equal(renderWorldFrame(canvas), true);
+    const composite = canvas._seaFretBanks;
+    const paints = composite.ctx.calls.filter(([kind]) => kind === 'fillRect' || kind === 'drawImage');
+    assert.deepEqual(paints.map(call => call.slice(0, 2)), [
+        ['fillRect', 'source-over'], ['drawImage', 'destination-out'], ['fillRect', 'destination-over'],
+    ]);
+    assert.equal(paints[0][2], composite.deltaPattern);
+    assert.equal(paints[2][2], composite.pattern);
+
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer, scene } = frameFixture({ backend });
+        renderer.weatherRenderer = weatherRenderer;
+        renderer._coastBake = { waterFields };
+        const delta = frame => frame.records.filter(record => record.id === 'ground:fog-water');
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.deepEqual(delta(scene[0]), [], 'unbound fields suppress the delta');
+        renderer.gpuWorld.waterFieldsActive = true;
+        assert.equal(renderWorldFrame(renderer), true);
+        const records = delta(scene[1]);
+        assert.ok(records.length > 0);
+        for (const record of records) {
+            assert.equal(record.textureKey, 'ground-fog-water-tile');
+            assert.equal(record.source, layer.waterDeltaCanvas);
+            assert.equal(record.alpha, 0);
+            assert.equal(record.seaFret, true);
+        }
+    }
+
 });
 
 test('W2-Fix-B §4.10: the dawn mist crest keys on the grade sunrise key (shifted 06:00), not the raw solar sunrise', (t) => {

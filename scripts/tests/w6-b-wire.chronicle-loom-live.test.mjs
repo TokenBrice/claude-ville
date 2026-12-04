@@ -983,7 +983,7 @@ test('W6-B-Wire (5): live day weave + frieze + tapestry grid + Archive panel sta
 
 // ── 6. Wave 6 Council Fix-B Integration Tests ────────────────────────────────
 
-test('W6-B-Wire (6): cached 14x16 miniature resolver across all 4 call sites, post-mount scrollLeft, readout honesty, flush before Evensong read, and 2x2 Archive downsampling', async (t) => {
+test('W6-B-Wire (6): cached 14x16 miniature resolver across all 4 call sites, post-mount scrollLeft, readout honesty and 2x2 Archive downsampling', async (t) => {
     createFakeDom(t);
     const rafQueue = [];
     setGlobal(t, 'requestAnimationFrame', (fn) => {
@@ -1139,13 +1139,53 @@ test('W6-B-Wire (6): cached 14x16 miniature resolver across all 4 call sites, po
         '2x2 contrast downsampler preserves odd-coordinate stamp pixels lost by naive 2:1 decimation',
     );
 
-    // Verify App.js wires flush() before readDay in setDayEventsProvider.
-    const appSrc = fs.readFileSync(path.join(ROOT, 'claudeville/src/presentation/App.js'), 'utf8');
-    const providerIdx = appSrc.indexOf('setDayEventsProvider');
-    assert.ok(providerIdx > 0);
-    const providerBlock = appSrc.slice(providerIdx, providerIdx + 360);
-    assert.ok(
-        providerBlock.indexOf('flush') > 0 && providerBlock.indexOf('flush') < providerBlock.indexOf('readDay'),
-        'setDayEventsProvider flushes ChronicleLog before calling readDay',
-    );
+});
+
+test('the Evensong provider awaits pending Chronicle writes before reading the day', async t => {
+    const { doc } = createFakeDom(t);
+    doc.documentElement = { dataset: { cvProfile: 'strip' } };
+    doc.createElementNS = (_ns, tag) => doc.createElement(tag);
+    doc.querySelector = () => null;
+    doc.addEventListener = doc.removeEventListener = () => {};
+    setGlobal(t, 'window', Object.assign(new EventTarget(), { location: new URL('http://localhost/') }));
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { TopBar } = await import('../../claudeville/src/presentation/shared/TopBar.js');
+    for (const method of ['_initSound', '_bindWorldTools', '_startTimer', 'render']) t.mock.method(TopBar.prototype, method, () => {});
+    const app = Object.create(App.prototype);
+    for (const key of [
+        'dataSource', 'clientPerfMetrics', 'wsClient', 'chronicleStore', 'toast', 'modal', 'attentionService',
+        'spendLedger', 'sidebar', 'agentManager', 'modeManager', 'notificationService', 'moodService',
+    ]) app[key] = {};
+    for (const method of [
+        '_bindVillageObservations', '_bindGlobalKeyboardNavigation', '_bindWorldEmptyState', '_initFirstRunHint',
+        '_initReadControl', '_initCameraModeControl', '_initWorldDock', '_initWorldReveal', '_initWorldFrameRecovery',
+        '_bindDeferredDashboard', '_bindDeferredActivityPanel', '_bindDeferredModalCss', '_bindChronicleSignals',
+    ]) app[method] = () => {};
+    app.world = { agents: new Map() };
+    app._eventUnsubscribers = [];
+    const calls = [];
+    const events = [{ kind: 'verified-work' }];
+    let finishFlush;
+    app.chronicleLog = {
+        flush() {
+            calls.push('flush');
+            return new Promise(resolve => { finishFlush = resolve; });
+        },
+        readDay(day) { calls.push(day); return events; },
+    };
+    try {
+        app._bootFoundation();
+        let provider;
+        app.topBar._onAudioReady({ directors: { bgm: { setDayEventsProvider(fn) { provider = fn; } } } });
+        const pending = provider({ day: '2026-11-19' });
+        assert.deepEqual(calls, ['flush']);
+        await Promise.resolve();
+        assert.deepEqual(calls, ['flush'], 'no read while the flush is pending');
+        finishFlush();
+        assert.equal(await pending, events);
+        assert.deepEqual(calls, ['flush', '2026-11-19']);
+    } finally {
+        app.topBar?.destroy();
+        for (const unsubscribe of app._eventUnsubscribers) unsubscribe();
+    }
 });

@@ -86,29 +86,29 @@ function mulberry32(seed) {
 // ── in-page census init (runs before app scripts) ─────────────────────────
 // Live timers (setInterval/setTimeout bookkeeping) and live GL objects
 // (wrapped WebGL2 prototype methods), both from the review's prototype.
-const INIT = () => {
+export function installCensus(scope = window) {
     const live = new Map();
-    const si = window.setInterval, ci = window.clearInterval, st = window.setTimeout, ct = window.clearTimeout;
-    window.setInterval = function (fn, ms, ...r) { const id = si.call(window, fn, ms, ...r); live.set(`i${id}`, { k: 'interval', ms }); return id; };
-    window.clearInterval = function (id) { live.delete(`i${id}`); return ci.call(window, id); };
-    window.setTimeout = function (fn, ms, ...r) { let id = null; const w = typeof fn === 'function' ? function (...a) { live.delete(`t${id}`); return fn.apply(this, a); } : fn; id = st.call(window, w, ms, ...r); live.set(`t${id}`, { k: 'timeout', ms }); return id; };
-    window.clearTimeout = function (id) { live.delete(`t${id}`); return ct.call(window, id); };
-    window.__enTimers = () => { let iv = 0, to = 0; for (const v of live.values()) { if (v.k === 'interval') iv++; else to++; } return { total: live.size, intervals: iv, timeouts: to }; };
-    window.__enErrors = [];
-    window.addEventListener('error', e => window.__enErrors.push(String(e.message).slice(0, 200)));
-    window.addEventListener('unhandledrejection', e => window.__enErrors.push('rej: ' + String(e.reason?.message || e.reason).slice(0, 200)));
-    window.__gl = { texLive: 0, texCreated: 0, texDeleted: 0, bufLive: 0, bufCreated: 0, bufDeleted: 0, fboLive: 0, fboCreated: 0, fboDeleted: 0, uploadedBytes: 0, uploads: 0, progLive: 0, programs: 0, ctxLost: 0 };
+    const si = scope.setInterval, ci = scope.clearInterval, st = scope.setTimeout, ct = scope.clearTimeout;
+    scope.setInterval = function (fn, ms, ...r) { const id = si.call(scope, fn, ms, ...r); live.set(`i${id}`, { k: 'interval', ms }); return id; };
+    scope.clearInterval = function (id) { live.delete(`i${id}`); return ci.call(scope, id); };
+    scope.setTimeout = function (fn, ms, ...r) { let id = null; const w = typeof fn === 'function' ? function (...a) { live.delete(`t${id}`); return fn.apply(this, a); } : fn; id = st.call(scope, w, ms, ...r); live.set(`t${id}`, { k: 'timeout', ms }); return id; };
+    scope.clearTimeout = function (id) { live.delete(`t${id}`); return ct.call(scope, id); };
+    scope.__enTimers = () => { let iv = 0, to = 0; for (const v of live.values()) { if (v.k === 'interval') iv++; else to++; } return { total: live.size, intervals: iv, timeouts: to }; };
+    scope.__enErrors = [];
+    scope.addEventListener('error', e => scope.__enErrors.push(String(e.message).slice(0, 200)));
+    scope.addEventListener('unhandledrejection', e => scope.__enErrors.push('rej: ' + String(e.reason?.message || e.reason).slice(0, 200)));
+    scope.__gl = { texLive: 0, texCreated: 0, texDeleted: 0, bufLive: 0, bufCreated: 0, bufDeleted: 0, fboLive: 0, fboCreated: 0, fboDeleted: 0, uploadedBytes: 0, uploads: 0, progLive: 0, programs: 0, ctxLost: 0 };
     const wrap = (proto, name, after) => { const orig = proto[name]; proto[name] = function (...a) { const r = orig.apply(this, a); try { after(r, a, this); } catch { } return r; }; };
-    if (window.WebGL2RenderingContext) {
-        const P = WebGL2RenderingContext.prototype;
-        wrap(P, 'createTexture', r => { if (r) { window.__gl.texLive++; window.__gl.texCreated++; } });
-        wrap(P, 'deleteTexture', (_r, a) => { if (a[0]) { window.__gl.texLive--; window.__gl.texDeleted++; } });
-        wrap(P, 'createBuffer', r => { if (r) { window.__gl.bufLive++; window.__gl.bufCreated++; } });
-        wrap(P, 'deleteBuffer', (_r, a) => { if (a[0]) { window.__gl.bufLive--; window.__gl.bufDeleted++; } });
-        wrap(P, 'createFramebuffer', r => { if (r) { window.__gl.fboLive++; window.__gl.fboCreated++; } });
-        wrap(P, 'deleteFramebuffer', (_r, a) => { if (a[0]) { window.__gl.fboLive--; window.__gl.fboDeleted++; } });
-        wrap(P, 'createProgram', r => { if (r) { window.__gl.progLive++; window.__gl.programs++; } });
-        wrap(P, 'deleteProgram', (_r, a) => { if (a[0]) window.__gl.progLive--; });
+    if (scope.WebGL2RenderingContext) {
+        const P = scope.WebGL2RenderingContext.prototype;
+        wrap(P, 'createTexture', r => { if (r) { scope.__gl.texLive++; scope.__gl.texCreated++; } });
+        wrap(P, 'deleteTexture', (_r, a) => { if (a[0]) { scope.__gl.texLive--; scope.__gl.texDeleted++; } });
+        wrap(P, 'createBuffer', r => { if (r) { scope.__gl.bufLive++; scope.__gl.bufCreated++; } });
+        wrap(P, 'deleteBuffer', (_r, a) => { if (a[0]) { scope.__gl.bufLive--; scope.__gl.bufDeleted++; } });
+        wrap(P, 'createFramebuffer', r => { if (r) { scope.__gl.fboLive++; scope.__gl.fboCreated++; } });
+        wrap(P, 'deleteFramebuffer', (_r, a) => { if (a[0]) { scope.__gl.fboLive--; scope.__gl.fboDeleted++; } });
+        wrap(P, 'createProgram', r => { if (r) { scope.__gl.progLive++; scope.__gl.programs++; } });
+        wrap(P, 'deleteProgram', (_r, a) => { if (a[0]) scope.__gl.progLive--; });
         // texImage2D/texSubImage2D each have two overloads; the dimensions and
         // the format/type pair sit in different argument slots, and in the
         // short overloads format/type are GL enums, not sizes — take the dims
@@ -118,7 +118,7 @@ const INIT = () => {
         // single/dual-channel R8/RG8/R16UI texture pages, so a flat 4 B per
         // texel under-counts the float paths fourfold. Unknown pairs keep
         // the RGBA8 assumption.
-        const E = WebGL2RenderingContext;
+        const E = scope.WebGL2RenderingContext;
         const texelBytes = new Map([
             [`${E.RGBA}:${E.UNSIGNED_BYTE}`, 4],
             [`${E.RGBA}:${E.HALF_FLOAT}`, 8],
@@ -130,8 +130,8 @@ const INIT = () => {
         ]);
         const countUpload = (dims, format, type) => {
             if (dims && Number.isFinite(dims.w) && Number.isFinite(dims.h)) {
-                window.__gl.uploadedBytes += dims.w * dims.h * (texelBytes.get(`${format}:${type}`) ?? 4);
-                window.__gl.uploads++;
+                scope.__gl.uploadedBytes += dims.w * dims.h * (texelBytes.get(`${format}:${type}`) ?? 4);
+                scope.__gl.uploads++;
             }
         };
         const sourceDims = source => {
@@ -149,10 +149,10 @@ const INIT = () => {
             a.length >= 9 ? a[7] : a[5],
         ));
     }
-    const ols = window.OffscreenCanvas;
-    window.__offscreen = { created: 0 };
-    if (ols) { const O = ols; window.OffscreenCanvas = function (w, h, ...r) { window.__offscreen.created++; return new O(w, h, ...r); }; window.OffscreenCanvas.prototype = O.prototype; }
-};
+    const ols = scope.OffscreenCanvas;
+    scope.__offscreen = { created: 0 };
+    if (ols) { const O = ols; scope.OffscreenCanvas = function (w, h, ...r) { scope.__offscreen.created++; return new O(w, h, ...r); }; scope.OffscreenCanvas.prototype = O.prototype; }
+}
 
 // ── in-page state helpers ─────────────────────────────────────────────────
 async function installHelpers(page) {
@@ -233,15 +233,14 @@ const mb = kb => kb / 1024;
 // transcript through the real adapter), then varied like the review's
 // prototype: provider/model rotation, 48 projects (per-identity stores),
 // statuses, tool noise, subagents of live mains.
-let serial = 0;
 const MODELS = [['claude', 'claude-opus-4-8'], ['claude', 'claude-sonnet-4-6'], ['codex', 'gpt-6.1-sol']];
 const TOOLS = ['Read', 'Edit', 'Bash', 'Grep', 'Write', 'Agent', 'exec_command', 'apply_patch'];
 const STATUSES = ['active', 'active', 'active', 'idle', 'completed', 'waiting'];
-function makeSession(template, id, nowMs, parent = null) {
+function makeSession(template, id, nowMs, index, parent = null) {
     const session = structuredClone(template);
-    const [provider, model] = MODELS[serial % MODELS.length];
-    const project = `/home/en/p${String(serial % 48).padStart(2, '0')}/repo`;
-    serial++;
+    const [provider, model] = MODELS[index % MODELS.length];
+    const project = `/home/en/p${String(index % 48).padStart(2, '0')}/repo`;
+    const serial = index + 1;
     Object.assign(session, {
         sessionId: id, provider, model, displayModel: model,
         status: STATUSES[serial % STATUSES.length], lastActivity: nowMs,
@@ -276,11 +275,25 @@ function requestJson(port, pathname) {
     });
 }
 
-async function main() {
-    const options = parseArgs(process.argv.slice(2));
-    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+export async function runEnduranceChurn(argv = process.argv.slice(2), {
+    nowMs = Date.now,
+    wait = sleep,
+    fetchJson = requestJson,
+    launch = launchChromium,
+    launchArgs = gpuLaunchArgs,
+    installPageHelpers = installHelpers,
+    browserPidForRun = findBrowserPid,
+    readRss = rendererRssKb,
+    print = console.log,
+    writeReport = (outDir, report) => {
+        fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 1));
+    },
+} = {}) {
+    const options = parseArgs(argv);
+    const stamp = new Date(nowMs()).toISOString().replace(/[:T]/g, '-').slice(0, 19);
     const outDir = options.out || path.join('output', 'endurance-churn', stamp);
-    const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
+    const log = (...parts) => print(new Date(nowMs()).toISOString().slice(11, 19), ...parts);
     const random = mulberry32(options.seed);
 
     let home = null;
@@ -293,7 +306,7 @@ async function main() {
         await cdp.send('HeapProfiler.collectGarbage').catch(() => { });
         const heapForced = await cdp.send('Runtime.getHeapUsage').catch(() => null);
         const state = await page.evaluate(() => window.__enState());
-        const rss = rendererRssKb(browserPid);
+        const rss = readRss(browserPid);
         const sampleRow = {
             t: tSeconds, round: churn.rounds, ...state,
             heapForced: heapForced?.usedSize ?? null,
@@ -320,10 +333,10 @@ async function main() {
             fs.mkdirSync(project, { recursive: true });
             fs.mkdirSync(projectDir, { recursive: true });
             fs.appendFileSync(path.join(home, '.claude', 'history.jsonl'), `${JSON.stringify({
-                sessionId: 'endurance-template', project, timestamp: Date.now(), display: 'endurance template',
+                sessionId: 'endurance-template', project, timestamp: nowMs(), display: 'endurance template',
             })}\n`);
             fs.appendFileSync(path.join(projectDir, 'endurance-template.jsonl'), `${JSON.stringify({
-                type: 'assistant', timestamp: new Date().toISOString(),
+                type: 'assistant', timestamp: new Date(nowMs()).toISOString(),
                 message: { model: 'claude-opus-4-8', content: [{ type: 'text', text: 'template' }] },
             })}\n`);
             server = await startIsolatedServer({ home });
@@ -335,23 +348,23 @@ async function main() {
         log(`server on ${baseUrl}`);
 
         let template = null;
-        const deadline = Date.now() + 15_000;
-        while (Date.now() < deadline) {
-            const payload = await requestJson(port, '/api/sessions').catch(() => null);
+        const deadline = nowMs() + 15_000;
+        while (nowMs() < deadline) {
+            const payload = await fetchJson(port, '/api/sessions').catch(() => null);
             template = payload?.sessions?.find(s => s.sessionId === 'endurance-template')
                 || payload?.sessions?.[0] || null;
             if (template) break;
-            await sleep(500);
+            await wait(500);
         }
         assert.ok(template, 'the fixture session never appeared on /api/sessions; churn needs a real session shape to vary');
         log(`churn template: provider=${template.provider} status=${template.status}`);
 
-        browser = await launchChromium({
+        browser = await launch({
             headless: !options.headed,
-            args: ['--no-sandbox', '--enable-precise-memory-info', ...gpuLaunchArgs()],
+            args: ['--no-sandbox', '--enable-precise-memory-info', ...launchArgs()],
         });
         const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
-        await context.addInitScript(INIT);
+        await context.addInitScript(installCensus);
         const page = await context.newPage();
         const pageErrors = [];
         page.on('pageerror', error => pageErrors.push(String(error.message).slice(0, 200)));
@@ -363,14 +376,14 @@ async function main() {
             null,
             { timeout: 120_000 },
         );
-        await installHelpers(page);
+        await installPageHelpers(page);
         const boot = await page.evaluate(() => window.__enState());
         assert.equal(boot.boot, 'ready', `the World failed to boot (${boot.backend || 'no reason recorded'})`);
         assert.equal(boot.mode, 'webgl', `the World came up as ${boot.mode || 'unknown'} (${boot.backend || 'no reason'}); this smoke needs the WebGL2 backend`);
 
-        const browserPid = findBrowserPid();
-        const startedAt = Date.now();
-        await sleep(5000);
+        const browserPid = browserPidForRun();
+        const startedAt = nowMs();
+        await wait(5000);
         await sample(page, cdp, browserPid, 0); // boot baseline, evidence only
 
         // Churn loop: arrivals, subagents of live mains, departures, refreshes.
@@ -381,8 +394,9 @@ async function main() {
         let liveIds = [];
         const roster = new Map();
         let nextId = 1;
+        let serial = 0;
         const seen = new Set();
-        const endAt = Date.now() + options.minutes * 60_000;
+        const endAt = nowMs() + options.minutes * 60_000;
         const roundMs = options.roundSeconds * 1000;
         // Slope metrics and their allowances (single source for both the
         // plateau rule and the slope verdicts); the flagged entries are the
@@ -431,11 +445,11 @@ async function main() {
         // fails as too short instead of measuring nothing.
         const minSteadySamples = 3;
         const hardEndAt = endAt + (cacheWaitCap + minSteadySamples) * roundMs + 30_000;
-        const needsCacheWait = () => bandHeld && !steady && churn.cacheWaitRounds < cacheWaitCap && Date.now() < hardEndAt;
-        const needsReserve = () => steady && samples.length - steadyIndex < minSteadySamples && Date.now() < hardEndAt;
-        while (Date.now() < endAt || needsCacheWait() || needsReserve()) {
-            if (Date.now() >= endAt) churn.reservedRounds++;
-            const now = Date.now();
+        const needsCacheWait = () => bandHeld && !steady && churn.cacheWaitRounds < cacheWaitCap && nowMs() < hardEndAt;
+        const needsReserve = () => steady && samples.length - steadyIndex < minSteadySamples && nowMs() < hardEndAt;
+        while (nowMs() < endAt || needsCacheWait() || needsReserve()) {
+            if (nowMs() >= endAt) churn.reservedRounds++;
+            const now = nowMs();
             const arrivals = liveIds.length >= targetLive
                 ? 0
                 : Math.min(targetLive - liveIds.length, 1 + Math.floor(random() * 3));
@@ -445,7 +459,7 @@ async function main() {
                 const parent = isSub ? liveIds[Math.floor(random() * liveIds.length)].id : null;
                 const id = `en-${nextId++}`;
                 seen.add(id);
-                const session = makeSession(template, id, now, parent);
+                const session = makeSession(template, id, now, serial++, parent);
                 roster.set(id, session);
                 batch.push(session);
                 liveIds.push({ id, born: now });
@@ -454,7 +468,7 @@ async function main() {
             if (random() < 0.6) {
                 const n = Math.min(liveIds.length - 4, 1 + Math.floor(random() * 2));
                 for (const gone of liveIds.splice(0, Math.max(0, n))) {
-                    const session = makeSession(template, gone.id, now);
+                    const session = makeSession(template, gone.id, now, serial++);
                     session.status = 'ended';
                     session.sessionEndedAt = now - 2000;
                     roster.delete(gone.id);
@@ -463,7 +477,7 @@ async function main() {
                 }
             }
             for (const live of liveIds) {
-                if (random() < 0.5) roster.set(live.id, makeSession(template, live.id, now));
+                if (random() < 0.5) roster.set(live.id, makeSession(template, live.id, now, serial++));
             }
             batch.push(...liveIds.map(live => roster.get(live.id)));
             await page.evaluate(
@@ -472,11 +486,11 @@ async function main() {
             );
             churn.rounds++;
             churn.uniqueIds = seen.size;
-            await sleep(Math.max(0, roundMs - (Date.now() - now)));
+            await wait(Math.max(0, roundMs - (nowMs() - now)));
             const state = await page.evaluate(() => window.__enState());
             const liveAgents = state.agents - state.departed;
             churn.maxLiveAgents = Math.max(churn.maxLiveAgents, liveAgents);
-            await sample(page, cdp, browserPid, Math.round((Date.now() - startedAt) / 1000));
+            await sample(page, cdp, browserPid, Math.round((nowMs() - startedAt) / 1000));
             if (!steady && !bandHeld) {
                 bandRounds = liveAgents >= steadyBand ? bandRounds + 1 : 0;
                 if (bandRounds >= 2) {
@@ -519,8 +533,8 @@ async function main() {
 
         // Drain: everyone leaves; then the settled page is re-sampled.
         await page.evaluate(() => window.__enBus.emit('ws:update', { type: 'update', sessions: [], timestamp: Date.now() }));
-        await sleep(15_000);
-        const drained = await sample(page, cdp, browserPid, Math.round((Date.now() - startedAt) / 1000));
+        await wait(15_000);
+        const drained = await sample(page, cdp, browserPid, Math.round((nowMs() - startedAt) / 1000));
 
         // ── assertions ──────────────────────────────────────────────────────
         assert.equal(pageErrors.length, 0, `page errors during churn: ${pageErrors.slice(0, 3).join(' | ')}`);
@@ -562,12 +576,11 @@ async function main() {
             `renderer RSS peaked at ${mb(rssMaxKb).toFixed(0)} MB, steady floor ${mb(rssFloorKb).toFixed(0)} MB + 150 MB budget exceeded`,
         );
 
-        fs.mkdirSync(outDir, { recursive: true });
-        fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify({
+        writeReport(outDir, {
             startedAt: new Date(startedAt).toISOString(),
             minutes: options.minutes, roundSeconds: options.roundSeconds, seed: options.seed,
             url: baseUrl, churn, rssFloorKb, rssMaxKb, slopes, samples,
-        }, null, 1));
+        });
         log(`endurance churn passed: ${churn.rounds} rounds (band at ${churn.bandAtRound}, cache plateau at ${churn.steadyAtRound} after ${churn.cacheWaitRounds} wait rounds), `
             + `${churn.arrived} arrivals, ${churn.departed} departures, `
             + `${churn.uniqueIds} unique ids, max ${churn.maxLiveAgents} live agents; `
@@ -579,4 +592,7 @@ async function main() {
     }
 }
 
-await main();
+if (process.argv[1] && fs.existsSync(process.argv[1])
+    && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+    await runEnduranceChurn();
+}

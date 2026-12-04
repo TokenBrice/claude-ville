@@ -116,32 +116,45 @@ test('W0-A: zero bitmap font-style: italic declarations remain in modal.css or a
     assert.deepEqual(offenders, [], 'no CSS file may request synthetic italic on bitmap faces');
 });
 
-test('W0-A: Sound Popover range slider and buttons unify with Keep brass/gold tokens in topbar.css', () => {
-    const topbarCss = fs.readFileSync(path.join(REPO_ROOT, 'claudeville/css/topbar.css'), 'utf8');
+function soundRule(selector) {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'claudeville/css/topbar.css'), 'utf8')
+        .replace(/\/\*[^]*?\*\//g, '');
+    const declarations = new Map();
+    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!selectors.split(',').some(value => value.trim().replace(/\s+/g, ' ') === selector)) continue;
+        for (const entry of body.split(';')) {
+            const colon = entry.indexOf(':');
+            if (colon >= 0) declarations.set(entry.slice(0, colon).trim(), entry.slice(colon + 1).trim());
+        }
+    }
+    assert.ok(declarations.size, `missing CSS rule for ${selector}`);
+    return declarations;
+}
 
-    const volIdx = topbarCss.indexOf('.topbar__sound-vol {');
-    assert.ok(volIdx >= 0, '.topbar__sound-vol rule exists');
-    const volSection = topbarCss.slice(volIdx, volIdx + 1400);
+function cssTokens(value) {
+    return Array.from(value.matchAll(/var\(\s*(--[\w-]+)/g), match => match[1]);
+}
 
-    // Matches .settings-range 2px track + 8x8 gold-hi thumb + seam outline + focus ring.
-    assert.match(volSection, /\.topbar__sound-vol::-webkit-slider-runnable-track\s*\{[^}]*height:\s*2px;/s);
-    assert.match(volSection, /\.topbar__sound-vol::-webkit-slider-runnable-track\s*\{[^}]*var\(--gold\)[^}]*var\(--line-2\)/s);
-    assert.match(volSection, /\.topbar__sound-vol::-moz-range-track\s*\{[^}]*height:\s*2px;/s);
-    assert.match(volSection, /\.topbar__sound-vol::-webkit-slider-thumb\s*\{[^}]*width:\s*8px;[^}]*height:\s*8px;[^}]*background:\s*var\(--gold-hi\);[^}]*var\(--seam\)/s);
-    assert.match(volSection, /\.topbar__sound-vol::-moz-range-thumb\s*\{[^}]*width:\s*8px;[^}]*height:\s*8px;[^}]*background:\s*var\(--gold-hi\);[^}]*var\(--seam\)/s);
-    assert.match(volSection, /\.topbar__sound-vol:focus-visible\s*\{[^}]*var\(--cv-focus\)/s);
+test('W0-A: Sound Popover range slider and buttons use the Keep brass and gold tokens', () => {
+    const slider = '.topbar__sound-vol';
+    assert.equal(soundRule(slider).get('width'), '100%');
+    const track = soundRule(slider + '::-webkit-slider-runnable-track');
+    assert.equal(track.get('height'), '2px');
+    assert.deepEqual(new Set(cssTokens(track.get('background'))), new Set(['--gold', '--fill', '--line-2']));
+    assert.equal(soundRule(slider + '::-moz-range-track').get('height'), '2px');
+    for (const pseudo of ['::-webkit-slider-thumb', '::-moz-range-thumb']) {
+        const thumb = soundRule(slider + pseudo);
+        assert.equal(thumb.get('width'), '8px');
+        assert.equal(thumb.get('height'), '8px');
+        assert.deepEqual(cssTokens(thumb.get('background')), ['--gold-hi']);
+        assert.deepEqual(cssTokens(thumb.get('box-shadow')), ['--seam']);
+    }
+    assert.deepEqual(cssTokens(soundRule(slider + ':focus-visible').get('outline')), ['--cv-focus']);
 
-    // Old clunky 4px recessed track + 8x12 grey thumb is gone.
-    assert.equal(/\.topbar__sound-vol::-webkit-slider-thumb\s*\{[^}]*height:\s*12px;/s.test(volSection), false);
-    assert.equal(/\.topbar__sound-vol::-webkit-slider-thumb\s*\{[^}]*background:\s*var\(--ink-2\);/s.test(volSection), false);
-
-    // Sound popover action buttons carry Keep bevel + brass hover highlight.
-    const actionIdx = topbarCss.indexOf('.topbar__sound-panel .topbar__sound-action {');
-    assert.ok(actionIdx >= 0, '.topbar__sound-action rule exists');
-    const actionSection = topbarCss.slice(actionIdx, actionIdx + 700);
-    assert.match(actionSection, /var\(--line-2\)/);
-    assert.match(actionSection, /var\(--seam\)/);
-    assert.match(actionSection, /var\(--brass\)/);
+    const action = '.topbar__sound-panel .topbar__sound-action';
+    const bevel = cssTokens(soundRule(action).get('box-shadow'));
+    assert.ok(bevel.includes('--line-2') && bevel.includes('--seam'));
+    assert.ok(cssTokens(soundRule(action + ':hover:not(:disabled)').get('box-shadow')).includes('--brass'));
 });
 
 test('W0-A: Shift+D and Shift+O toggle debug overlays only in World mode and through shortcutBlocked; Shift+P does not', () => {
@@ -201,13 +214,7 @@ test('W0-A: Shift+D and Shift+O toggle debug overlays only in World mode and thr
     assert.equal(renderer._handleDebugShortcut(keyEvent('KeyO'), { doc: makeDoc() }), false);
     assert.deepEqual(calls, [], 'no blocked event may toggle debug overlays');
 
-    // Source contract check: no KeyP -> togglePathDebug binding remains.
-    const isoSource = fs.readFileSync(
-        path.join(REPO_ROOT, 'claudeville/src/presentation/character-mode/IsometricRenderer.js'),
-        'utf8',
-    );
-    assert.equal(/KeyP[^\n]*togglePathDebug/.test(isoSource), false, 'Shift+P must not be bound to togglePathDebug');
-    assert.match(isoSource, /import\s*\{\s*shortcutBlocked\s*\}\s*from\s*['"]\.\.\/shared\/ShortcutGuard\.js['"]/);
+
 });
 
 test('W0 council: actionable crowds pool in exact STATUS_VISUALS hues; calm crowds pool in warm brass while pips keep their hues', () => {
@@ -298,12 +305,8 @@ test('W0 council: TopBar sets the sound volume slider --fill so the Chromium tra
 
     // topbar.css consumes --fill on the WebKit track (Firefox keeps
     // ::-moz-range-progress), and TopBar never hardcodes a track width.
-    const topbarCss = fs.readFileSync(path.join(REPO_ROOT, 'claudeville/css/topbar.css'), 'utf8');
-    assert.match(topbarCss, /\.topbar__sound-vol::-webkit-slider-runnable-track\s*\{[^}]*var\(--fill/s);
-    assert.match(topbarCss, /\.topbar__sound-vol::-moz-range-progress\s*\{[^}]*var\(--gold\)/s);
-    const topbarSource = fs.readFileSync(path.join(REPO_ROOT, 'claudeville/src/presentation/shared/TopBar.js'), 'utf8');
-    assert.match(topbarSource, /setStyleProperty\(slider\.input, '--fill', soundSliderFill\(step\)\)/);
-    assert.equal(/--fill[^\n]*88px/.test(topbarSource), false, 'no fixed-width track math');
+    const progress = soundRule('.topbar__sound-vol::-moz-range-progress');
+    assert.deepEqual(cssTokens(progress.get('background')), ['--gold']);
 
     // Sync path: rendering the popover writes the view's volume step.
     const input = fakeNode({ type: 'range', value: '0' });

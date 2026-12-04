@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -253,13 +255,25 @@ test('2.3: draw() defers plates only on the Canvas depth pass; the frame replays
     const direct = recordingCtx();
     harbor.draw(direct, { payload }, 2);
     assert.ok(direct.texts.length > 0);
-    // WorldFrameRenderer replays them on the Canvas branch, after the grade.
-    const frame = readFileSync(join(WORLD, 'WorldFrameRenderer.js'), 'utf8');
-    const replay = frame.indexOf('renderer.harborTraffic?.drawPostGradePlates?.(overlayCtx, zoom);');
-    const atmosphere = frame.indexOf('renderer._drawAtmosphere(');
-    const fireflies = frame.indexOf('renderer.wildlifeRenderer?.drawFireflies?.(overlayCtx');
-    assert.ok(atmosphere >= 0 && replay > atmosphere, 'plates replay after the atmosphere grade');
-    assert.ok(fireflies >= 0 && replay > fireflies, 'plates replay after fireflies on the Canvas overlay');
+    const { renderer, overlay: frameOverlay } = frameFixture();
+    renderer.camera.zoom = 2;
+    const order = [];
+    renderer._drawAtmosphere = () => order.push('grade');
+    renderer.wildlifeRenderer = { drawFireflies: ctx => {
+        assert.equal(ctx, frameOverlay);
+        order.push('fireflies');
+    } };
+    renderer.harborTraffic = {
+        drawFinaleEffects() {},
+        drawScreenSummary() {},
+        drawPostGradePlates(ctx, zoom) {
+            assert.equal(ctx, frameOverlay);
+            assert.equal(zoom, 2);
+            order.push('plates');
+        },
+    };
+    assert.equal(renderWorldFrame(renderer), true);
+    assert.deepEqual(order, ['grade', 'fireflies', 'plates']);
     harbor.dispose();
 });
 

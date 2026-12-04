@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -346,20 +348,53 @@ test('replacing one nonempty occluder list with another in the same pooled array
 });
 
 test('the frame resolves hull occlusion before the lamp light sources and reuses it in the depth pass', () => {
-    const frame = readFileSync(new URL('../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js', import.meta.url), 'utf8');
-    const resolve = frame.indexOf('resolveSceneCategoryOcclusion({');
-    const verdicts = frame.indexOf('renderer.harborTraffic?.resolveHullOcclusion?.();');
-    const lights = frame.indexOf('renderer._frameLightSources = renderer._computeFrameLightSources(');
-    const depth = frame.indexOf('appendDepthSortedDrawables(drawables, drawableAssembly);');
-    const cuts = frame.indexOf('drawCanvasEmitterCuts(overlayCtx, renderer, atmosphere);');
-    assert.ok(resolve > 0 && resolve < verdicts && verdicts < lights, 'occlusion → verdicts → lamp light');
-    assert.ok(lights < depth && depth < cuts, 'then the depth pass and the bloom signature');
-    assert.match(frame, /drawableAssembly\.occlusion = frameOcclusion;/, 'the depth pass gets the prepass');
-    assert.equal((frame.match(/buildingRenderer\?\.enumerateDrawables\(\)/g) || []).length, 1, 'buildings enumerated once');
-    assert.equal((frame.match(/_enumeratePropDrawables\(\)/g) || []).length, 1, 'props enumerated once');
-    // The shared occluder scratch never outlives the pass that filled it.
-    const pass = readFileSync(new URL('../../claudeville/src/presentation/character-mode/DrawablePass.js', import.meta.url), 'utf8');
-    assert.ok((pass.match(/_occluderScratch\.length = 0;/g) || []).length >= 2, 'the prepass and the depth pass each clear it after use');
+    const apron = standingProp('prop.quotaTerraceApron', 500, 420, 420, 60, 80);
+    const hull = posedHull('frame-hull');
+    const { renderer } = frameFixture();
+    const events = [];
+    renderer.buildingRenderer.enumerateDrawables = () => { events.push('buildings'); return []; };
+    renderer._enumeratePropDrawables = () => { events.push('props'); return [propDrawable(apron)]; };
+    let version;
+    const harbor = new HarborTraffic({});
+    harbor._lampsLit = true;
+    harbor._hullItems = [hull];
+    harbor._hullFrameSerial = hull.frameSerial;
+    const resolve = harbor.resolveHullOcclusion.bind(harbor);
+    Object.assign(harbor, {
+        enumerateHullDrawables: () => [hull],
+        resolveHullOcclusion() {
+            events.push('occlusion');
+            assert.deepEqual(hull.behindOccludingProps.map(prop => prop.id), ['prop.quotaTerraceApron']);
+            version = hull.behindOccludingPropsVersion;
+            resolve();
+        },
+        drawLampCuts() {
+            events.push('cuts');
+            assert.equal(shipLampsHidden(hull, harbor), true);
+        },
+        enumerateDrawables: () => [],
+        drawScreenSummary() {},
+    });
+    renderer.harborTraffic = harbor;
+    renderer.assets = { get: () => null, has: () => false };
+    renderer._computeFrameLightSources = () => {
+        events.push('lights');
+        assert.deepEqual(harbor.lampLightSources(1), []);
+        return { ambient: [] };
+    };
+    renderer._assignAgentOverlaySlots = () => {
+        events.push('depth');
+        assert.equal(hull.behindOccludingPropsVersion, version);
+    };
+    try {
+        assert.equal(renderWorldFrame(renderer), true);
+        // The independent emitter-cut pass can enumerate buildings for its own mask.
+        assert.deepEqual(events.slice(events.indexOf('props') - 1, events.indexOf('depth') + 1), ['buildings', 'props', 'occlusion', 'lights', 'depth']);
+        assert.equal(events.filter(event => event === 'props').length, 1);
+        assert.ok(events.indexOf('cuts') > events.indexOf('depth'));
+    } finally {
+        harbor.dispose();
+    }
 });
 
 test('an occluder list in the depth pass without a prepass still resolves (and bumps its version)', () => {

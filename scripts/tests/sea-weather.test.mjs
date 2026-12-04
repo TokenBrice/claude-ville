@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { assertShaderUses, captureWebGlPrograms, captureWebGpuFrame, scalarShaderExpression } from './support/shader-probe.mjs';
+import { WATER_WGSL, WATER_SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js';
+import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
+import { OPEN_SEA_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/openSea.js';
+import { ATMOSPHERE_SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/atmosphere.js';
 import { MAP_SIZE, TILE_WIDTH } from '../../claudeville/src/config/constants.js';
-import { DEPTH_BOUNDS, openSeaSquall, RAIN_START_PRECIPITATION, SHOWER_STRENGTH, SQUALL_HALF_WIDTH } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { COAST_FIELD_FLAGS, DEPTH_BOUNDS, openSeaSquall, RAIN_START_PRECIPITATION, SHOWER_STRENGTH, SQUALL_HALF_WIDTH } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import {
     SURF_GLOW_MONTHS,
     SWELL_DRIFT_STEP_MS,
@@ -13,7 +18,7 @@ import {
     surfGlowBloomNight,
     swellDriftRows,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
-import { NOON_DASH_HOLD, SWASH_PEEL_ROWS, SWASH_STEP_RATE, SWASH_STEP_TILES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { NOON_DASH_HOLD, SEA_SWELL_GLSL, SWELL_SET_PERIOD, SWASH_PEEL_ROWS, SWASH_STEP_RATE, SWASH_STEP_TILES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
 
@@ -64,32 +69,71 @@ test('the shower drifts downwind on the motion clock, wraps far off the island, 
 // takes the squall's courses too (GLSL and WGSL, one helper with the open
 // sea), and the WebGL scene program receives the squall uniforms.
 test('the squall and shower reach the in-map open water on both GPU backends', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
-    const water = read('gpu/wgsl/water.js');
-    const scene = read('gpu/wgsl/scene.js');
-    const atmosphere = read('gpu/wgsl/atmosphere.js');
-    const openSea = read('gpu/wgsl/openSea.js');
-    // One rule on the open sea and on open water.
-    assert.match(glsl, /shade = max\(shade, squallShade\(cell, n, order\)\);/);
-    assert.match(openSea, /shade = max\(shade, squallShade\(cell, n, order\)\);/);
-    assert.match(glsl, /float edge = length\(d\) \+ \(n - 0\.5\) \* 0\.5 \+ \(order - 0\.5\) \* 3\.0 \/ u_squall\.z;/);
-    assert.match(water, /let edge = length\(d\) \+ \(n - 0\.5\) \* 0\.5 \+ \(order - 0\.5\) \* 3\.0 \/ frame\.squall\.z;/);
-    // Open terrain water (as deep as the open sea on its row) is flagged ...
-    // (SEA-1: also under any sky while the look is on, for its cloud rule)
-    assert.match(glsl, /seaOpenWater = u_terrainBatch && \(u_squall\.w > 0\.0 \|\| u_cloud\.w > 0\.0\) && stop >= 2\s+&& float\(stop\) >= openSeaStop\(openSeaDepth\(p\), waterBayer4\(p\)\);/);
-    assert.match(water, /seaOpenWater = batch\.terrainBatch != 0u && \(frame\.squall\.w > 0\.0 \|\| frame\.cloud\.w > 0\.0\) && stop >= 2\s+&& f32\(stop\) >= openSeaStop\(openSeaDepth\(p\), waterBayer4\(p\)\);/);
-    // ... and takes the darker of the cloud and squall courses, resting and fat.
-    assert.match(glsl, /color \*= vec3\(1\.0\) - max\(cloud, squall \* 0\.085\) \* vec3\(1\.0, 0\.96, 0\.84\);/);
-    assert.match(atmosphere, /color0 \* \(vec3f\(1\.0\) - max\(cloud, squall \* 0\.085\) \* vec3f\(1\.0, 0\.96, 0\.84\)\)/);
-    assert.match(glsl, /: applySeaCourses\(color, artCell, poolOrder,/);
-    assert.match(scene, /color = applySeaCourses\(color, artCell, poolOrder,/);
-    assert.match(glsl, /sum \+= applySeaCourses\(color, cell, bayer4\(cell\), rowPx, u_additive\) \* w;/);
-    assert.match(atmosphere, /sum \+= applySeaCourses\(color, cell, bayer4\(cell\), rowPx, batch\.additive != 0u\) \* w;/);
-    // WebGL: resolved once a frame, uploaded to both passes.
-    // SEA-1 adds the sunlit water's lift (u_seaLift), SEA-2 / SEA-3 the sea
-    // state (u_seaState), to the same upload.
-    assert.match(glsl, /const SEA_WEATHER_UNIFORM_NAMES = \['u_seaSunlit', 'u_seaLift', 'u_seaState', 'u_seaGust', 'u_seaGustRect', 'u_squall', 'u_squallFall'\];/);
-    assert.match(glsl, /frame\.squall = effectBudgetMode\('sea-weather', qualityLevel\) === 'on'/);
+    const { renderer, scene, composite } = captureWebGlPrograms();
+    const motionTime = 40_000;
+    const feed = { weather: RAIN, timeMs: motionTime };
+    const camera = { zoom: 1 };
+    const squall = openSeaSquall(RAIN, motionTime);
+    const wgpu = captureWebGpuFrame();
+    for (const level of [0, 2]) {
+        renderer._resolveSeaWeather(level, camera, feed);
+        const expected = level === 0 ? [squall.x, squall.y, squall.halfWidth, squall.strength] : [0, 0, 1, 0];
+        renderer.qualityLadder.setOverride(level);
+        renderer.prepareFrame(feed);
+        renderer._setSceneUniforms(feed, camera, level);
+        renderer._uploadOpenSeaUniforms(level, camera, feed);
+        assert.deepEqual(renderer.compositeProgram.uniforms.get('u_seaOn'), [1]);
+        for (const program of [renderer.sceneProgram, renderer.compositeProgram]) {
+            assert.deepEqual(program.uniforms.get('u_squall'), expected);
+            assert.deepEqual(program.uniforms.get('u_squallFall'), [level === 0 ? squall.fall : 0]);
+            for (const uniform of ['u_seaSunlit', 'u_seaLift', 'u_seaState', 'u_seaGust', 'u_seaGustRect']) {
+                assert.ok(program.uniforms.has(uniform), uniform);
+            }
+        }
+        wgpu.stage(feed, camera, level);
+        assert.equal(wgpu.seaOn, true);
+        assert.deepEqual(wgpu.readUniform('squall', 4), Float32Array.from(expected));
+        assert.equal(wgpu.readUniform('squallFall')[0], Math.fround(level === 0 ? squall.fall : 0));
+    }
+
+    for (const source of [scene, WATER_SCENE_WGSL]) {
+        const isOpenWater = scalarShaderExpression(source, 'seaOpenWater',
+            ['u_terrainBatch', 'u_squall', 'u_cloud', 'batch', 'frame', 'stop', 'p'], {
+                float: Number, f32: Number, openSeaStop: depth => depth, openSeaDepth: p => p, waterBayer4: () => 0,
+            }, '=', source === scene ? 'u_terrainBatch' : 'batch');
+        const open = (terrain, rain, cloud, stop, depth) => {
+            const squallUniform = { w: rain };
+            const cloudUniform = { w: cloud };
+            return isOpenWater(terrain, squallUniform, cloudUniform, { terrainBatch: +terrain }, {
+                squall: squallUniform, cloud: cloudUniform,
+            }, stop, depth);
+        };
+        assert.equal(Boolean(open(true, 1, 0, 3, 3)), true);
+        assert.equal(Boolean(open(true, 0, 1, 3, 3)), true);
+        assert.equal(Boolean(open(true, 0, 0, 3, 3)), false);
+        assert.equal(Boolean(open(true, 1, 1, 1, 0)), false);
+        assert.equal(Boolean(open(true, 1, 1, 2, 3)), false);
+        assert.equal(Boolean(open(false, 1, 1, 3, 3)), false);
+    }
+    for (const source of [composite, OPEN_SEA_WGSL]) {
+        assertShaderUses(source, 'shade = max(shade, squallShade(cell, n, order))');
+    }
+    for (const [source, uniform] of [[scene, 'u_squall'], [WATER_WGSL, 'frame.squall']]) {
+        const edge = scalarShaderExpression(source, 'edge', ['d', 'n', 'order', 'u_squall', 'frame'], { length: Math.abs }, '=', 'length');
+        const squall = { z: 12 };
+        assert.equal(edge(0.5, 0.5, 0.5, squall, { squall }), 0.5, uniform);
+        assert.equal(edge(0.5, 1, 1, squall, { squall }), 0.875, uniform);
+    }
+    for (const source of [scene, ATMOSPHERE_SCENE_WGSL]) {
+        assertShaderUses(source, 'max(cloud, squall * 0.085)');
+        assertShaderUses(source, '1.0, 0.96, 0.84');
+    }
+    for (const source of [scene, SCENE_WGSL]) {
+        assertShaderUses(source, 'applySeaCourses(color, artCell, poolOrder,');
+    }
+    for (const source of [scene, ATMOSPHERE_SCENE_WGSL]) {
+        assertShaderUses(source, 'sum += applySeaCourses(color, cell, bayer4(cell), rowPx,');
+    }
     // The pass the in-map rule exists for: the shower crosses the island row.
     const reach = MAP_SIZE * TILE_WIDTH / 2;
     let inside = 0;
@@ -103,11 +147,14 @@ test('the squall and shower reach the in-map open water on both GPU backends', (
 // E2-05 — the swash at the cliff's foot breaks over the cliff's mirror too,
 // in all three swash copies.
 test('the cliff-foot swash flag reaches the GLSL, WGSL and Canvas swash', () => {
-    assert.match(read('gpu/GpuWorldRenderer.js'), /if \(\(flags & 32u\) == 0u && waterStopIndex\(color\) < 0/);
-    assert.match(read('gpu/wgsl/water.js'), /if \(\(flags & \$\{COAST_FIELD_FLAGS\.cliffSurf\}u\) == 0u && waterStopIndex\(color\) < 0/);
-    assert.match(read('CanvasWaterState.js'), /const cliff = \(flags & COAST_FIELD_FLAGS\.cliffSurf\) !== 0;/);
-    assert.match(read('CanvasWaterState.js'), /swashCode\(k, sd, posMod\(step \+ band, SWASH_WAVE\), x, y, cliff, lagoon\)/);
-    assert.match(read('CoastBake.js'), /cliffSurf: 32,/);
+    assert.equal(COAST_FIELD_FLAGS.cliffSurf, 32);
+    const { scene } = captureWebGlPrograms();
+    for (const source of [scene, WATER_SCENE_WGSL]) {
+        assertShaderUses(source, 'if ((flags & 32u) == 0u && waterStopIndex(color) < 0');
+    }
+    const canvas = read('CanvasWaterState.js');
+    assertShaderUses(canvas, 'const cliff = (flags & COAST_FIELD_FLAGS.cliffSurf) !== 0');
+    assertShaderUses(canvas, 'swashCode(k, sd, posMod(step + band, SWASH_WAVE), x, y, cliff, lagoon)');
 });
 
 // E2-03 — rolling swell sets: one world row every SWELL_DRIFT_STEP_MS of the
@@ -128,10 +175,16 @@ test('the swell drift steps one row per step of the motion clock, in every swell
     assert.equal(swellDriftRows(SWELL_DRIFT_STEP_MS * (SWELL_DRIFT_WRAP_ROWS + 3)), 3);
     const fx = resolveWaterFx({ timeMs: SWELL_DRIFT_STEP_MS * 7, motionScale: 1, weather: { type: 'clear' } }, { zoom: 1 }, 0, { sunBand: 0, night: 0 }, 0, 1920, createWaterFx());
     assert.equal(fx.swellDrift, 7);
-    assert.match(read('gpu/GpuWorldRenderer.js'), /return \(dot\(p, vec2\(\$\{SWELL_SET_NORMAL\[0\]\.toFixed\(2\)\}, 1\.0\)\) \+ u_swellDrift\) \//);
-    assert.match(read('gpu/wgsl/water.js'), /return \(dot\(p, vec2f\(\$\{SWELL_SET_NORMAL\[0\]\.toFixed\(2\)\}, 1\.0\)\) \+ frame\.swellDrift\) \//);
-    assert.match(read('CanvasWaterState.js'), /return \(x \* normal \+ y \+ drift\) \/ SWELL_SET_PERIOD/);
-    assert.match(read('CanvasWaterState.js'), /swellDrift: swellDriftRows\(renderer\.motionTimeMs\)/);
+    for (const [source, drift] of [[SEA_SWELL_GLSL, 'u_swellDrift'], [WATER_WGSL, 'frame.swellDrift']]) {
+        assertShaderUses(source, `+ ${drift}) / ${SWELL_SET_PERIOD.toFixed(1)}`);
+    }
+    const canvas = read('CanvasWaterState.js');
+    assertShaderUses(canvas, 'return (x * normal + y + drift) / SWELL_SET_PERIOD');
+    assertShaderUses(canvas, 'swellDrift: swellDriftRows(renderer.motionTimeMs)');
+    const held = resolveWaterFx({ timeMs: SWELL_DRIFT_STEP_MS * 7, reducedMotion: true }, { zoom: 1 }, 0, {}, 0, 1920);
+    assert.equal(held.swellDrift, fx.swellDrift, 'a held World clock retains the same drift row');
+    assert.equal(held.fx[0], 0);
+    assert.equal(held.fx[3], 0);
 });
 
 // BI-3 — the surf peels along the shore: one 12-step wave (in 4, out 3, rest
@@ -144,19 +197,24 @@ test('the surf peels along the shore and lagoon banks lap at half reach, in all 
     assert.equal(1e6 * SWASH_STEP_RATE % 48, 0, 'the 1000 s shader-clock wrap holds whole 48-step sets');
     assert.ok(12 / SWASH_STEP_RATE >= 1000, 'a wave lasts more than a second (slow band)');
     assert.ok(SWASH_STEP_RATE * 1000 <= 12, 'its steps stay at 12 Hz or slower');
-    const glsl = read('gpu/GpuWorldRenderer.js');
-    const wgsl = read('gpu/wgsl/water.js');
+    const { scene } = captureWebGlPrograms();
+    for (const source of [scene, WATER_SCENE_WGSL]) {
+        const swashStep = scalarShaderExpression(source, 'swashStep', ['u_time', 'u_waterFx', 'frame', 'px']);
+        const at = (timeMs, scale, y) => swashStep(timeMs, { x: scale }, { timeMs, waterFx: { x: scale } }, { y });
+        assert.equal(at(0, 1, 0), 0);
+        assert.equal(at(1000, 1, 0), 4);
+        assert.equal(at(1000, 1, SWASH_PEEL_ROWS), 5);
+        assert.equal(at(1e6, 0, SWASH_PEEL_ROWS), 1, 'the positional peel holds when the water clock stops');
+        assertShaderUses(source, 'reach *= 0.5; extent *= 0.5');
+        const mod = source === scene ? 'mod' : 'glslMod';
+        assertShaderUses(source, `else if (${mod}(floor(swashStep / 12.0), 4.0) < 0.5 && reach > 2.5) reach += 1.0`);
+    }
+    assert.equal(COAST_FIELD_FLAGS.lagoon, 128);
     const canvas = read('CanvasWaterState.js');
-    assert.match(glsl, /float swashStep = floor\(u_time \* \$\{SWASH_STEP_RATE\} \* u_waterFx\.x\) \+ floor\(px\.y \/ \$\{SWASH_PEEL_ROWS\.toFixed\(1\)\}\);/);
-    assert.match(wgsl, /let swashStep = floor\(frame\.timeMs \* \$\{SWASH_STEP_RATE\} \* frame\.waterFx\.x\) \+ floor\(px\.y \/ \$\{SWASH_PEEL_ROWS\.toFixed\(1\)\}\);/);
-    assert.match(canvas, /swashStep: Math\.floor\(t \* SWASH_STEP_RATE \* clock\)/);
-    assert.match(canvas, /const band = Math\.floor\(y \/ SWASH_PEEL_ROWS\);/);
-    assert.match(glsl, /\} else if \(mod\(floor\(swashStep \/ 12\.0\), 4\.0\) < 0\.5 && reach > 2\.5\) \{\n\s+reach \+= 1\.0;/);
-    assert.match(wgsl, /\} else if \(glslMod\(floor\(swashStep \/ 12\.0\), 4\.0\) < 0\.5 && reach > 2\.5\) \{\n\s+reach \+= 1\.0;/);
-    assert.match(canvas, /swashBig\[posMod\(3 - band, SWASH_SET\)\]\.push\(i, peak\)/);
-    for (const source of [glsl, wgsl, canvas]) assert.match(source, /reach \*= 0\.5;\n\s+extent \*= 0\.5;/);
-    assert.match(read('CoastBake.js'), /lagoon: 128,/);
-    assert.match(read('CoastBake.js'), /if \(inMap && field\.caps\[tile\] === 3\) flags \|= COAST_FIELD_FLAGS\.lagoon;/);
+    assertShaderUses(canvas, 'swashStep: Math.floor(t * SWASH_STEP_RATE * clock)');
+    assertShaderUses(canvas, 'const band = Math.floor(y / SWASH_PEEL_ROWS)');
+    assertShaderUses(canvas, 'swashBig[posMod(3 - band, SWASH_SET)].push(i, peak)');
+    assertShaderUses(canvas, 'reach *= 0.5; extent *= 0.5');
 });
 
 // BI-8 (D6) — the summer surf glow is rare and clock-and-weather only: calm,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
@@ -332,13 +333,22 @@ test('overlayBand orders categories while preserving depth order inside a band',
     assert.deepEqual(calls, ['early-a', 'early-b', 'late']);
 });
 
-test('WorldFrameRenderer contains no backend-specific category replay list', async () => {
-    const source = await readFile(new URL(
-        '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js',
-        import.meta.url,
-    ), 'utf8');
+test('the World replays any registered overlay-safe category after resident output', t => {
+    const order = [];
+    const custom = worldSceneCategoryRegistry.register(category({
+        id: 'independent-overlay-category',
+        canvasFallback: (ctx, item) => order.push([ctx, item.id]),
+    }));
+    t.after(() => {
+        worldSceneCategoryRegistry.categories.pop();
+        worldSceneCategoryRegistry.byId.delete(custom.id);
+    });
 
-    assert.equal(source.includes("['harbor-traffic']"), false);
-    assert.equal(source.includes('drawDepthSortedDrawableKinds'), false);
-    assert.match(source, /drawSceneCategoryOverlays\(overlayCtx, drawables, sceneCategoryResolution/);
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer, overlay } = frameFixture({ backend });
+        const render = renderer.gpuWorld.render.bind(renderer.gpuWorld);
+        renderer.gpuWorld.render = frame => { order.push(backend); return render(frame); };
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.deepEqual(order.splice(0), [backend, [overlay, 'item-1']]);
+    }
 });

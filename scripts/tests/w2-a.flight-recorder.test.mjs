@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 
 import {
@@ -16,27 +17,6 @@ import {
     recordFrameEnvelope,
     snapshotFrameEnvelope,
 } from '../../claudeville/src/presentation/shared/ClientPerfMetrics.js';
-
-const worldFrameUrl = new URL('../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js', import.meta.url);
-const metricsUrl = new URL('../../claudeville/src/presentation/shared/ClientPerfMetrics.js', import.meta.url);
-const worldFrameSource = fs.readFileSync(worldFrameUrl, 'utf8');
-const metricsSource = fs.readFileSync(metricsUrl, 'utf8');
-
-function sliceFunction(source, name, nextName) {
-    const start = source.indexOf(`function ${name}`);
-    assert.ok(start >= 0, `${name} must exist`);
-    const end = nextName ? source.indexOf(`function ${nextName}`, start + 1) : source.length;
-    assert.ok(end > start, `${name} body must be bounded`);
-    return source.slice(start, end);
-}
-
-function sliceExport(source, name, nextName) {
-    const start = source.indexOf(`export function ${name}`);
-    assert.ok(start >= 0, `${name} must be exported`);
-    const end = nextName ? source.indexOf(`export function ${nextName}`, start + 1) : source.length;
-    assert.ok(end > start, `${name} body must be bounded`);
-    return source.slice(start, end);
-}
 
 test('EMA seeds on the first finite sample and then blends', () => {
     assert.equal(updateEma(NaN, 10), 10);
@@ -192,32 +172,37 @@ test('bounded rings wrap without shifting and count dropped samples', () => {
     assert.equal(FRAME_ENVELOPE_RING_CAPACITY, 120);
 });
 
-test('recordFrameEnvelope never computes percentiles; snapshot does', () => {
-    const recordBody = sliceExport(metricsSource, 'recordFrameEnvelope', 'snapshotFrameEnvelope');
-    const snapshotBody = sliceExport(metricsSource, 'snapshotFrameEnvelope');
-    assert.doesNotMatch(recordBody, /percentileAtSnapshot/);
-    assert.match(snapshotBody, /percentileAtSnapshot/);
+test('recording never reads samples back, while taking a snapshot computes percentiles', () => {
+    const env = createFrameEnvelope();
+    enableFrameEnvelopeRings(env, 8);
+    let reads = 0;
+    env.rings.totalMs = new Proxy([], {
+        get(target, key) {
+            if (/^\d+$/.test(String(key))) reads++;
+            return Reflect.get(target, key);
+        },
+    });
+    for (let i = 1; i <= 8; i++) recordFrameEnvelope(env, i, i, i, 16);
+    assert.equal(reads, 0);
+    assert.ok(Number.isFinite(snapshotFrameEnvelope(env).p95AppTotalMs));
+    assert.ok(reads > 0, 'only the snapshot samples the ring');
 });
 
-test('WorldFrameRenderer per-frame profiling path no longer sorts, maps, or copies', () => {
-    // These renderer files import canvas/DOM-backed modules, so they cannot be
-    // loaded in plain Node without inventing a fake DOM. Source-contract
-    // assertions over the files themselves prove the measured path no longer
-    // allocates or sorts while finishing a frame.
-    const perFrame = [
-        sliceFunction(worldFrameSource, 'markFrameTiming', 'writeFrameTimingSample'),
-        sliceFunction(worldFrameSource, 'writeFrameTimingSample', 'finishFrameTiming'),
-        sliceFunction(worldFrameSource, 'finishFrameTiming'),
-    ].join('\n');
-
-    assert.doesNotMatch(perFrame, /\.sort\s*\(/);
-    assert.doesNotMatch(perFrame, /\.map\s*\(/);
-    assert.doesNotMatch(perFrame, /\.shift\s*\(/);
-    assert.doesNotMatch(perFrame, /\.slice\s*\(/);
-    assert.doesNotMatch(perFrame, /\.filter\s*\(/);
-    assert.doesNotMatch(perFrame, /\.push\s*\(/);
-    assert.doesNotMatch(perFrame, /\[\s*\.\.\./);
-    assert.doesNotMatch(perFrame, /percentile\s*\(/);
-    assert.match(perFrame, /writeBoundedRing/);
-    assert.match(worldFrameSource, /createBoundedRing/);
+test('live frame timing writes bounded rings and reuses its segment objects', () => {
+    const { renderer } = frameFixture();
+    assert.equal(renderWorldFrame(renderer), true);
+    assert.equal(renderer._frameTimingSamples, undefined);
+    renderer._performanceSamples = {};
+    assert.equal(renderWorldFrame(renderer), true);
+    const timings = renderer._lastRenderStats.timings;
+    const slots = [...timings.segments];
+    const ring = renderer._frameTimingSamples.get('total');
+    for (let i = 0; i < ring.capacity + 2; i++) {
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.equal(renderer._lastRenderStats.timings, timings);
+        assert.ok(timings.segments.every((segment, index) => segment === slots[index]));
+        assert.ok(timings.segments.every(segment => segment.p95 === 0));
+    }
+    assert.equal(renderer._frameTimingSamples.get('total'), ring);
+    assert.equal(ring.count, ring.capacity);
 });

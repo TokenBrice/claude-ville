@@ -15,6 +15,9 @@ import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { AgentSprite, MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { Pathfinder } from '../../claudeville/src/presentation/character-mode/Pathfinder.js';
+import { drawTalkArcs } from '../../claudeville/src/presentation/character-mode/CouncilRing.js';
+import { RecordingContext } from './support/world-frame.mjs';
+import { RelationshipState } from '../../claudeville/src/presentation/character-mode/RelationshipState.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
 import VisitTileAllocator from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
 
@@ -298,10 +301,49 @@ test('a Codex orchestrator messaging a sub-agent pairs the two bodies', () => {
     assert.equal(lead.chatPartner, child);
     assert.equal(child.chatPartner, lead);
     assert.equal(bystander.chatPartner, null);
+    lead.x = 80;
+    lead.y = 120;
+    child.x = 240;
+    child.y = 120;
+    const relationship = new RelationshipState({ agents: new Map([...renderer.agentSprites].map(([id, sprite]) => [id, sprite.agent])) });
+    relationship.update({ agentSprites: renderer.agentSprites });
+    assert.deepEqual(relationship.getSnapshot().chatPairs, [{ aId: 'codex-lead', bId: 'codex-child' }]);
+    const ctx = new RecordingContext();
+    drawTalkArcs(ctx, { relationship, agentSprites: renderer.agentSprites, motionScale: 0 });
+    assert.ok(ctx.calls.some(([kind]) => kind === 'fillRect'), 'a real approach produces an arc');
 
     // When the lead stops messaging, the pair releases.
     lead.agent.currentTool = 'exec';
     IsometricRenderer.prototype._updateChatMatching.call(renderer);
     assert.equal(lead.chatPartner, null);
     assert.equal(child.chatPartner, null);
+});
+
+test('co-located unrelated idle villagers never form a chat or a gossip cluster', () => {
+    const actors = ['idle-a', 'idle-b'].map(id => new Agent({
+        id, status: AgentStatus.IDLE, provider: 'claude', model: 'claude-sonnet-4-5',
+    }));
+    const agents = new Map(actors.map(agent => [agent.id, agent]));
+    const agentSprites = new Map(actors.map(agent => {
+        const sprite = new AgentSprite(agent, { deferInitialTarget: true });
+        sprite.setTilePosition(20, 34);
+        return [agent.id, sprite];
+    }));
+    const relationship = new RelationshipState({ agents });
+    const renderer = { agentSprites, _isGateTransit: () => false };
+    for (let frame = 0; frame < 120; frame++) {
+        IsometricRenderer.prototype._updateChatMatching.call(renderer);
+        for (const sprite of agentSprites.values()) {
+            sprite.update(null, 1000 / 60);
+            assert.equal(sprite.chatting, false);
+            assert.equal(sprite.chatPartner, null);
+        }
+        relationship.update({ agentSprites, now: frame * 1000 / 60 });
+        const snapshot = relationship.getSnapshot();
+        assert.deepEqual(snapshot.chatPairs, []);
+        assert.equal('gossipClusters' in snapshot, false);
+    }
+    const ctx = new RecordingContext();
+    drawTalkArcs(ctx, { relationship, agentSprites, motionScale: 0 });
+    assert.deepEqual(ctx.calls, [], 'proximity alone paints no talk arc');
 });

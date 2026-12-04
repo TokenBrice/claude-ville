@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { COAST_FIELD_FLAGS } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { poolMaskDiagnostics, poolMaskRect, poolReceiverMask, poolReceiverMaskPixels, releasePoolReceiverMask } from '../../claudeville/src/presentation/character-mode/CanvasPoolMask.js';
 import {
@@ -1218,12 +1219,24 @@ test('EmitterCuts preserves uncropped drawCarvedBuildingLayer staticSortY center
 
 // ── 4. WorldFrameRenderer hybrid timing instrumentation contract ──────────
 
-test('WorldFrameRenderer instruments hybrid PostFx stages separately from pure Canvas path', () => {
-    const src = readFileSync(
-        new URL('../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js', import.meta.url),
-        'utf8',
-    );
-    for (const mark of ['hybrid-feed', 'hybrid-pool-mask', 'hybrid-water-columns', 'hybrid-emitter-cuts', 'postfx']) {
-        assert.ok(src.includes(`'${mark}'`), `WorldFrameRenderer hybrid branch marks '${mark}'`);
-    }
+test('the World records hybrid PostFx stages only on the hybrid route', () => {
+    const { renderer } = frameFixture();
+    renderer._performanceSamples = {};
+    const marks = ['hybrid-feed', 'hybrid-pool-mask', 'hybrid-water-columns', 'hybrid-emitter-cuts', 'postfx'];
+    const feed = {};
+    renderer.postFxFeed = { build: () => feed };
+    renderer.postFx = {
+        isActive: () => true,
+        render(canvas, received) {
+            assert.equal(canvas, renderer.canvas);
+            assert.equal(received, feed);
+            return true;
+        },
+    };
+    assert.equal(renderWorldFrame(renderer), true);
+    const stages = () => renderer._lastRenderStats.timings.segments.map(segment => segment.label);
+    assert.deepEqual(stages().filter(label => marks.includes(label)), marks);
+    assert.equal(renderWorldFrame(renderer, 16, false, { forceCanvas: true }), true);
+    assert.deepEqual(stages().filter(label => marks.includes(label)), []);
+    assert.ok(stages().includes('canvas-emitter-cuts'));
 });

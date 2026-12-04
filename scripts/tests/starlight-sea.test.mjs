@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { assertShaderUses, captureWebGlPrograms, scalarShaderExpression, scalarShaderFunction, shaderTokens, waterLatticeProbe } from './support/shader-probe.mjs';
 import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { applyWaterMood, canvasSeaMarkRgb, COAST_PALETTE, DRY_SAND_NIGHT_SCALE, foamNightScale, OCEAN_HORIZON_WORLD_Y, WATER_FOAM_NIGHT_DIM } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { createWaterFx, resolveStarlight, resolveWaterFx } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
@@ -19,6 +20,8 @@ import { OPEN_SEA_WGSL } from '../../claudeville/src/presentation/character-mode
 import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 import { WATER_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js';
 import { FRAME_UNIFORM_LAYOUT, createUniformViews, writeFrameUniforms } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
+
+const canvasSource = () => readFileSync(new URL('../../claudeville/src/presentation/character-mode/CanvasWaterState.js', import.meta.url), 'utf8');
 
 const snapshot = (day, hour = 23) => createAtmosphereSnapshot({
     now: new Date(2026, 9, day, 12), hourOverride: hour,
@@ -61,26 +64,49 @@ test('October new moon leaves glints, full moon keeps a 0.25 starlight floor, no
     assert.equal(out.starlight, 0, 'reused state clears when the budget sheds');
 });
 
-function helper(source) {
-    return source.match(/(?:bool starlightAt|fn starlightAt)[^{]+\{([\s\S]*?)\n\}/)[1];
-}
-function normalized(source) {
-    return helper(source).replace(/\b(?:let|float|vec2)\s+/g, 'const ')
-        .replace(/vec2f\(/g, 'vec2(').replace(/[{}\s]/g, '');
-}
-
-test('GLSL and WGSL starlight hash, cap gate, tips and held cadence are identical', () => {
-    assert.equal(normalized(WATER_WGSL), normalized(SEA_SWELL_GLSL));
-    assert.ok(helper(SEA_SWELL_GLSL).includes(`${STARLIGHT_DENSITY.toFixed(2)} * strength`));
-    assert.ok(helper(SEA_SWELL_GLSL).includes(`seed * ${STARLIGHT_HOLD.toFixed(1)}`));
-    const canvas = readFileSync(new URL('../../claudeville/src/presentation/character-mode/CanvasWaterState.js', import.meta.url), 'utf8');
-    assert.match(canvas, /resolveStarlight\(atmosphere, weather, grade, atmosphere\?\.lighting\?\.moonFill/);
-    assert.match(canvas, /fx\.deepTick \+ Math\.floor\(seed \* STARLIGHT_HOLD\)/);
-    assert.match(canvas, /hash12\(cx \+ 311 \+ life \* 7, y \+ 47 \+ life \* 3\) >= STARLIGHT_DENSITY \* fx\.starlight/);
-    assert.match(canvas, /if \(riseMap\[p\] <= 0\) continue/);
-    // NE v0.67.1 F: starlight keeps the un-dimmed crest colour while shoreline foam dims at night.
-    assert.match(canvas, /let colour = palette\.starlight/);
-    assert.match(canvas, /canvasSeaMarkRgb\(renderer, 'crest', x, y, true\)/);
+test('the shader twins sparkle only on crest tips in the moon road and hold each seeded group', () => {
+    assert.equal(STARLIGHT_DENSITY, 0.12);
+    assert.equal(STARLIGHT_HOLD, 4);
+    let road = true;
+    let noise = 0.05;
+    const coords = [];
+    const probes = [SEA_SWELL_GLSL, WATER_WGSL].map(source => waterLatticeProbe(source, 'starlightAt', ['p', 'cap', 'strength', 'tick'], {
+        inMoonRoad: () => road,
+        waterHash12(point) {
+            coords.push([point.x, point.y]);
+            return point.x === 307 ? 0.25 : noise;
+        },
+    }));
+    for (const spark of probes) {
+        coords.length = 0;
+        assert.equal(spark({ x: 0, y: 0 }, 1, 1, 0), true);
+        assert.deepEqual(coords.splice(0), [[307, 43], [311, 47]]);
+        assert.equal(spark({ x: 1, y: 0 }, 1, 1, 2), true);
+        assert.deepEqual(coords.splice(0), [[307, 43], [311, 47]], 'life holds until its seeded group advances');
+        assert.equal(spark({ x: 0, y: 0 }, 1, 1, 3), true);
+        assert.deepEqual(coords.splice(0), [[307, 43], [318, 50]]);
+        assert.equal(spark({ x: 2, y: 0 }, 1, 1, 0), false, 'third texel is outside a tip');
+        assert.equal(spark({ x: 0, y: 0 }, 0, 1, 0), false, 'no cap');
+        assert.equal(spark({ x: 0, y: 0 }, 1, 0, 0), false, 'no strength');
+        noise = 0.119;
+        assert.equal(spark({ x: 0, y: 0 }, 1, 1, 0), true);
+        assert.equal(spark({ x: 0, y: 0 }, 1, 0.5, 0), false);
+        noise = 0.12;
+        assert.equal(spark({ x: 0, y: 0 }, 1, 1, 0), false);
+        noise = 0.05;
+        road = false;
+        assert.equal(spark({ x: 0, y: 0 }, 1, 1, 0), false);
+        road = true;
+    }
+    const canvas = canvasSource();
+    for (const expression of [
+        'resolveStarlight(atmosphere, weather, grade, atmosphere?.lighting?.moonFill',
+        'fx.deepTick + Math.floor(seed * STARLIGHT_HOLD)',
+        'hash12(cx + 311 + life * 7, y + 47 + life * 3) >= STARLIGHT_DENSITY * fx.starlight',
+        'if (riseMap[p] <= 0) continue',
+        'let colour = palette.starlight',
+        "canvasSeaMarkRgb(renderer, 'crest', x, y, true)",
+    ]) assertShaderUses(canvas, expression);
 });
 
 test('the appended WebGPU scalar stages without shifting the existing frame fields', () => {
@@ -135,64 +161,76 @@ test('NE P2.4 (relaxes L1-4): the night sea drops 18 % at full night and keeps b
     // Blue hour (n = 0.375) and the smoothstep floor (n = 0.5): byte-identical to 1 - 0.1 * n.
     assert.deepEqual(applyWaterMood(rgb, { night: 0.375, storm: 0 }), expectedAt(0.375, 1 - 0.375 * 0.1));
     assert.deepEqual(applyWaterMood(rgb, { night: 0.5, storm: 0 }), expectedAt(0.5, 1 - 0.5 * 0.1));
-    const glsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
-    assert.ok(glsl.includes('color *= 1.0 - u_waterMood.x * 0.1 - 0.08 * smoothstep(0.5, 1.0, u_waterMood.x);'));
-    assert.ok(WATER_WGSL.includes('color *= 1.0 - frame.waterMood.x * 0.1 - 0.08 * smoothstep(0.5, 1.0, frame.waterMood.x);'));
+    const { scene } = captureWebGlPrograms();
+    for (const source of [scene, WATER_WGSL]) {
+        const nightScale = scalarShaderExpression(source, 'color', ['u_waterMood', 'frame'], {}, '*=', '1.0');
+        for (const [night, expected] of [[0, 1], [0.375, 0.9625], [0.5, 0.95], [0.75, 0.885], [1, 0.82]]) {
+            const mood = { x: night };
+            assert.ok(Math.abs(nightScale(mood, { waterMood: mood }) - expected) < 1e-9);
+        }
+    }
 });
 
-test('NE P3.3: moon glintDash widens to 0.95, uses 0.28 * pow(w, 1.25) and bright stop 2.0 in all three twins', () => {
-    const glintBody = (src) => src.match(/(?:float glintDash|fn glintDash)[^{]+\{([\s\S]*?)\n\}/)[1];
-    const wgslMoon = glintBody(WATER_WGSL);
-    const glslMoon = glintBody(SEA_SWELL_GLSL);
-    const canvas = readFileSync(new URL('../../claudeville/src/presentation/character-mode/CanvasWaterState.js', import.meta.url), 'utf8');
-    assert.ok(wgslMoon.includes('select(1.0, 0.95, moon)'));
-    assert.ok(wgslMoon.includes('0.28 * glint.y * pow(weight, 1.25)'));
-    assert.ok(wgslMoon.includes('select(1.0, 2.0, waterHash12(cell + vec2f(5.0, life * 11.0)) < weight * 0.85)'));
-    assert.ok(glslMoon.includes('(moon ? 0.95 : 1.0)'));
-    assert.ok(glslMoon.includes('0.28 * glint.y * pow(weight, 1.25)'));
-    assert.ok(glslMoon.includes('waterHash12(cell + vec2(5.0, life * 11.0)) < weight * 0.85 ? 2.0 : 1.0'));
-    assert.match(canvas, /maxHalf = \(baseWidth \+ \(bottom - view\.y0\) \* grow\) \* \(moon \? 0\.95 : 1\)/);
-    assert.match(canvas, /half = \(baseWidth \+ \(y \+ 0\.5 - view\.y0\) \* grow\) \* \(moon \? 0\.95 : 1\)/);
-    assert.match(canvas, /density \* glint\.strength \* Math\.pow\(weight, 1\.25\)/);
-    assert.match(canvas, /colour = tone < weight \* 0\.85 \? hi : lo/);
-    // Guard: sun branch (glint.z < 2.5) stays untouched.
-    assert.ok(wgslMoon.includes('return select(1.0, 2.0, waterHash12(cell + vec2f(5.0, glintTick * 11.0)) < weight);'));
-    assert.ok(glslMoon.includes('return waterHash12(cell + vec2(5.0, glintTick * 11.0)) < weight ? 2.0 : 1.0;'));
+test('moon glint branches share the road width, density, and two silver stops', () => {
+    let densityHash = 0;
+    let stopHash = 0;
+    const probes = [SEA_SWELL_GLSL, WATER_WGSL].map(source => waterLatticeProbe(source, 'glintDash',
+        ['p', 'fragPx', 'glint', 'texelPx', 'tick'], {
+            waterHash12: ({ x }) => x === 37 ? 0 : x === 5 ? stopHash : densityHash,
+        }));
+    for (const dash of probes) {
+        const at = (x, kind = 3) => dash({ x: 0, y: 0 }, { x, y: 0 }, { x: 0, y: 1, z: kind, w: 0 }, 1, 0);
+        assert.equal(at(0, 0), 0);
+        assert.equal(at(4.749), 2);
+        assert.equal(at(4.751), 0, 'moon half-width is 5 × 0.95');
+        const weight = 1 - 2 / 4.75;
+        densityHash = 0.28 * weight ** 1.25 - 1e-6;
+        stopHash = weight * 0.85 - 1e-6;
+        assert.equal(at(2), 2);
+        stopHash += 2e-6;
+        assert.equal(at(2), 1);
+        densityHash += 2e-6;
+        assert.equal(at(2), 0);
+        densityHash = 0;
+        stopHash = 0.99;
+        assert.equal(at(0, 1), 2, 'the golden sun branch keeps its full weight');
+        stopHash = 0;
+    }
+    const canvas = canvasSource();
+    for (const expression of [
+        'maxHalf = (baseWidth + (bottom - view.y0) * grow) * (moon ? 0.95 : 1)',
+        'half = (baseWidth + (y + 0.5 - view.y0) * grow) * (moon ? 0.95 : 1)',
+        'density * glint.strength * Math.pow(weight, 1.25)',
+        'colour = tone < weight * 0.85 ? hi : lo',
+    ]) assertShaderUses(canvas, expression);
 });
 
 test('NE P3.3b: moon path lifts out of the night grade only at night and only for moon glints across all twins', () => {
     assert.ok(MOON_PATH_UNGRADE_MIX > 0 && MOON_PATH_UNGRADE_MIX < 1, 'named mix factor in (0, 1)');
     assert.deepEqual([...MOON_PATH_SILVER_TINT], [0.86, 0.92, 1.02]);
 
-    const glsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
-    const canvas = readFileSync(new URL('../../claudeville/src/presentation/character-mode/CanvasWaterState.js', import.meta.url), 'utf8');
+    const { scene, composite } = captureWebGlPrograms();
     const mixLit = MOON_PATH_UNGRADE_MIX.toFixed(2);
     const tintLit = MOON_PATH_SILVER_TINT.map(v => v.toFixed(2)).join(', ');
-
-    // All four GPU sites (open sea + in-map water, WGSL + GLSL) gate on glint.z > 2.5 and waterMood.x > 0.0
-    // and apply the named constant mix under capSaturation(..., waterMaxSat()) and seaPathCap(...).
-    assert.ok(OPEN_SEA_WGSL.includes(`const MOON_PATH_UNGRADE_MIX: f32 = ${mixLit};`));
-    assert.ok(OPEN_SEA_WGSL.includes(`const MOON_PATH_SILVER_TINT: vec3f = vec3f(${tintLit});`));
-    assert.ok(OPEN_SEA_WGSL.includes('if (frame.glint.z > 2.5 && frame.waterMood.x > 0.0)'));
-    assert.ok(OPEN_SEA_WGSL.includes('c = capSaturation(mix(c, stopColor * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * frame.waterMood.x), waterMaxSat());'));
-
-    assert.ok(SCENE_WGSL.includes(`const MOON_PATH_UNGRADE_MIX: f32 = ${mixLit};`));
-    assert.ok(SCENE_WGSL.includes(`const MOON_PATH_SILVER_TINT: vec3f = vec3f(${tintLit});`));
-    assert.ok(SCENE_WGSL.includes('if (frame.glint.z > 2.5 && frame.waterMood.x > 0.0)'));
-    assert.ok(SCENE_WGSL.includes('color = capSaturation(mix(color, poolAlbedo * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * frame.waterMood.x), waterMaxSat());'));
-
-    assert.ok(SEA_SWELL_GLSL.includes(`const float MOON_PATH_UNGRADE_MIX = ${mixLit};`));
-    assert.ok(SEA_SWELL_GLSL.includes(`const vec3 MOON_PATH_SILVER_TINT = vec3(${tintLit});`));
-    assert.ok(glsl.includes('if (u_glint.z > 2.5 && u_waterMood.x > 0.0)'));
-    assert.ok(glsl.includes('color = capSaturation(mix(color, poolAlbedo * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * u_waterMood.x), waterMaxSat());'));
-    assert.ok(glsl.includes('if (u_glint.z > 2.5 && u_waterMood.x > 0.0)'));
-    assert.ok(glsl.includes('c = capSaturation(mix(c, stopColor * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * u_waterMood.x), waterMaxSat());'));
-
-    // Canvas twin: lifts moon stops (indices 4..5, kind 3) only when mood.night > 0, and lays post-grade carved.
-    assert.match(canvas, /if \(index >= 4 && mood\.night > 0\)/);
-    assert.match(canvas, /liftMoonPathRgb\(graded, raw, mood\.night, waterMaxSaturation\(mood\)\)/);
-    assert.match(canvas, /const moonPostGrade = Boolean\(glint && glint\.kind === 3 && mood\.night > 0 && atmosphere\?\.lightGrade\);/);
-    assert.match(canvas, /drawCarvedTerrainLayer\(overlayCtx, renderer, state\.path\)/);
+    for (const [source, color, stop, wgsl] of [
+        [scene, 'color', 'poolAlbedo', false], [composite, 'c', 'stopColor', false],
+        [SCENE_WGSL, 'color', 'poolAlbedo', true], [OPEN_SEA_WGSL, 'c', 'stopColor', true],
+    ]) {
+        const glint = wgsl ? 'frame.glint' : 'u_glint';
+        const mood = wgsl ? 'frame.waterMood' : 'u_waterMood';
+        const vec = wgsl ? 'vec3f' : 'vec3';
+        assertShaderUses(source, wgsl ? `const MOON_PATH_UNGRADE_MIX: f32 = ${mixLit}` : `const float MOON_PATH_UNGRADE_MIX = ${mixLit}`);
+        assertShaderUses(source, `MOON_PATH_SILVER_TINT${wgsl ? ': vec3f' : ''} = ${vec}(${tintLit})`);
+        assertShaderUses(source, `if (${glint}.z > 2.5 && ${mood}.x > 0.0)`);
+        assertShaderUses(source, `${color} = capSaturation(mix(${color}, ${stop} * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * ${mood}.x), waterMaxSat())`);
+    }
+    const canvas = canvasSource();
+    for (const expression of [
+        'if (index >= 4 && mood.night > 0)',
+        'liftMoonPathRgb(graded, raw, mood.night, waterMaxSaturation(mood))',
+        'const moonPostGrade = Boolean(glint && glint.kind === 3 && mood.night > 0 && atmosphere?.lightGrade)',
+        'drawCarvedTerrainLayer(overlayCtx, renderer, state.path)',
+    ]) assertShaderUses(canvas, expression);
 
     // Numerical contract: night moon stops lift cleanly past L* 55, stay cool silver (B >= G >= R, S <= 0.40, V6 cap, HSL L <= 0.70);
     // day frames (night = 0) and sun stops stay untouched.
@@ -246,27 +284,29 @@ test('NE v0.67.1 F: night dims shoreline foam (k=0.22) and unlit dry sand (s=0.8
     assert.equal(foamNightScale({ night: 0 }), 1, 'daytime foam scale is 1');
     assert.equal(foamNightScale({ night: 1 }), 0.78, 'full night dims foam by 22 %');
     assert.equal(foamNightScale({ night: 0.5 }), 0.89);
-    // WGSL/GLSL twin parity for foamNightScale, starlight exemption, and isDrySand.
-    const glsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
-    assert.ok(glsl.includes('return 1.0 - ${WATER_FOAM_NIGHT_DIM.toFixed(2)} * u_waterMood.x;'));
-    assert.ok(WATER_WGSL.includes(`return 1.0 - ${WATER_FOAM_NIGHT_DIM.toFixed(2)} * frame.waterMood.x;`));
-    assert.ok(glsl.includes('vec3 albedo = whitecap ? WATER_FOAM * foamNightScale() : seaStopRgb(max(stop - lighter, 0.0));'));
-    assert.ok(OPEN_SEA_WGSL.includes('var albedo = WATER_FOAM * foamNightScale();'));
-    assert.ok(glsl.includes('if (starlightAt(cell, cap, u_starlight, tick)) albedo = WATER_FOAM_CREST;'), 'open-sea starlight stays un-dimmed');
-    assert.ok(OPEN_SEA_WGSL.includes('if (starlightAt(cell, cap, frame.starlight, tick)) { albedo = WATER_FOAM_CREST; }'), 'WGSL open-sea starlight stays un-dimmed');
-    assert.ok(glsl.includes('if (color.r < color.g || color.r <= color.b + 0.08) return false;'), 'GLSL isDrySand rejects grass/foliage/snow');
-    assert.ok(SCENE_WGSL.includes('if (color.r < color.g || color.r <= color.b + 0.08) { return false; }'), 'WGSL isDrySand rejects grass/foliage/snow');
-    assert.ok(glsl.includes('if (hasCoast && (sd > 0.0 || sd < -0.75)) return false;'), 'GLSL isDrySand stays in shore band');
-    assert.ok(SCENE_WGSL.includes('if (hasCoast && (sd > 0.0 || sd < -0.75)) { return false; }'), 'WGSL isDrySand stays in shore band');
-    // Dry sand dim runs AFTER poolAlbedo = sunBase and BEFORE applyTimeGrade, gated on terrainBatch and night > 0.
-    for (const [src, poolLine, dimLine, gradeLine] of [
-        [glsl, 'vec3 poolAlbedo = sunBase;', 'color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, u_waterMood.x);', 'color = applyTimeGradeFaced(color, !u_additive, k, refN);'],
-        [SCENE_WGSL, 'let poolAlbedo = sunBase;', `color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, frame.waterMood.x);`, 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, &refN);'],
+    const { scene, composite } = captureWebGlPrograms();
+    for (const source of [scene, WATER_WGSL]) {
+        const scale = scalarShaderFunction(source, 'foamNightScale', ['u_waterMood', 'frame']);
+        for (const value of [0, 0.5, 1]) {
+            const mood = { x: value };
+            assert.equal(scale(mood, { waterMood: mood }), foamNightScale({ night: value }));
+        }
+    }
+    assertShaderUses(composite, 'whitecap ? WATER_FOAM * foamNightScale() : seaStopRgb(max(stop - lighter, 0.0))');
+    assertShaderUses(OPEN_SEA_WGSL, 'albedo = WATER_FOAM * foamNightScale()');
+    assertShaderUses(composite, 'if (starlightAt(cell, cap, u_starlight, tick)) albedo = WATER_FOAM_CREST');
+    assertShaderUses(OPEN_SEA_WGSL, 'if (starlightAt(cell, cap, frame.starlight, tick)) albedo = WATER_FOAM_CREST');
+    for (const [source, pool, mood, grade] of [
+        [scene, 'vec3 poolAlbedo = sunBase', 'u_waterMood.x', 'applyTimeGradeFaced(color, !u_additive, k, refN)'],
+        [SCENE_WGSL, 'let poolAlbedo = sunBase', 'frame.waterMood.x', 'applyTimeGradeFaced(color, batch.additive == 0u, k, &refN)'],
     ]) {
-        const iPool = src.indexOf(poolLine);
-        const iDim = src.indexOf(dimLine);
-        const iGrade = src.indexOf(gradeLine);
-        assert.ok(iPool > 0 && iPool < iDim && iDim < iGrade, 'lit pools retain full poolAlbedo while unlit dry sand dims pre-grade');
+        assertShaderUses(source, 'if (color.r < color.g || color.r <= color.b + 0.08) return false');
+        assertShaderUses(source, 'if (hasCoast && (sd > 0.0 || sd < -0.75)) return false');
+        const tokens = shaderTokens(source).join(' ');
+        const at = expression => tokens.indexOf(shaderTokens(expression).join(' '));
+        const dim = at(`color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, ${mood})`);
+        assert.ok(at(pool) >= 0 && at(pool) < dim && dim < at(grade), 'pool albedo retains its light and dry sand dims before grading');
+        assertShaderUses(source, `&& ${mood} > 0.0 && isDrySand(`);
     }
     // Hue guard check across C1 ramps: all dry sand stops match (raw & hazed), zero grass/foliage/snow/road stops match even on material 4.
     const hex01 = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);

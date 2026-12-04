@@ -1,49 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { assertShaderUses, captureWebGlPrograms, captureWebGpuFrame, scalarShaderExpression, scalarShaderFunction, shaderTokens } from './support/shader-probe.mjs';
 import { MIST, resolveMist, resolveOccluderChannel } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { MIST_GLSL } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
+import { OPEN_SEA_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/openSea.js';
 import { MIST_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/atmosphere.js';
-import { FRAME_UNIFORM_LAYOUT } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
 import { effectBudgetMode } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { DAWN_MIST_SHARE, mistDensity } from '../../claudeville/src/presentation/character-mode/WeatherRenderer.js';
 import { POST_FX_LEVELS } from '../../claudeville/src/presentation/character-mode/postfx/PostFxLadder.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
 
-const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
-// Sorted: WGSL's nested select() lists the course mixes in reverse order.
-const numbers = text => text.match(/\d+\.\d+/g).sort();
 const FOG = { type: 'fog', intensity: 0.85, fog: 0.89 };
 
-// MS-1 — the twins carry the same numbers in the same order, and the same
-// call shapes (frame.mist for u_mist).
-test('the GLSL and WGSL low mist are twins', () => {
-    assert.deepEqual(numbers(MIST_WGSL), numbers(MIST_GLSL.replace(/\/\/.*$/gm, '')));
-    for (const fn of ['mistTopAt', 'mistCourseAt', 'mistCourse', 'applyMist']) {
-        assert.match(MIST_GLSL, new RegExp(`\\b${fn}\\(`));
-        assert.match(MIST_WGSL, new RegExp(`fn ${fn}\\(`));
+test('both shaders use the same ordered mist courses, including the seam and body cap', () => {
+    const probes = [MIST_GLSL, MIST_WGSL].map(source => scalarShaderFunction(source, 'mistCourseAt', ['depth', 'slope', 'order']));
+    const step = MIST.coursePx;
+    for (const [depth, slope, order, expected] of [
+        [-2 * step, 0, 0, 0], [0, 0, 0.5, 1], [0.9 * step, step, 0.2, 2],
+        [0.9 * step, step, 0.95, 1], [9 * step, 0, 0.5, 3],
+    ]) {
+        assert.deepEqual(probes.map(probe => probe(depth, slope, order)), [expected, expected]);
     }
-    const glsl = read('gpu/GpuWorldRenderer.js');
-    const scene = read('gpu/wgsl/scene.js');
-    const sea = read('gpu/wgsl/openSea.js');
-    assert.ok(glsl.includes('mistCourse(recvGround, mistH, mistNear, mistH > 0.5, bayer4(floor(artCell * 0.5)))'));
-    assert.ok(scene.includes('mistCourse(recvGround, mistH, mistNear, mistH > 0.5, bayer4(floor(artCell * 0.5)))'));
-    assert.ok(glsl.includes('mistCourse(cell + 0.5, crestH, seaMistNear, false, waterBayer4(floor(cell * 0.5)))'));
-    assert.ok(sea.includes('mistCourse(cell + 0.5, crestH, seaMistNear, false, waterBayer4(floor(cell * 0.5)))'));
-    // A body takes at most the first course, on both backends.
-    assert.ok(glsl.includes('if (recvClass == 2) mist = min(mist, 1.0);'));
-    assert.ok(scene.includes('if (recvClass == 2) { mist = min(mist, 1.0); }'));
-    // Look 0 keeps today's veil verbatim in the else branch.
-    assert.ok(glsl.includes('if (u_mist.w > 0.0) {') && glsl.includes('smoothstep(0.18, 0.98, gl_FragCoord.y'));
-    assert.ok(FRAME_UNIFORM_LAYOUT.fields.some(field => field.name === 'mist'));
+    const { renderer, scene, composite } = captureWebGlPrograms();
+    for (const source of [scene, SCENE_WGSL]) {
+        assertShaderUses(source, 'mistCourse(recvGround, mistH, mistNear, mistH > 0.5, bayer4(floor(artCell * 0.5)))');
+        assertShaderUses(source, 'if (recvClass == 2) mist = min(mist, 1.0)');
+    }
+    for (const source of [composite, OPEN_SEA_WGSL]) {
+        assertShaderUses(source, 'mistCourse(cell + 0.5, crestH, seaMistNear, false, waterBayer4(floor(cell * 0.5)))');
+    }
+    assertShaderUses(composite, 'if (u_mist.w > 0.0)');
+    assertShaderUses(scene, 'smoothstep(0.18, 0.98, gl_FragCoord.y');
+    const feed = { mistDensity: 0.75, mistBurn: [0.25, 0.75], reducedMotion: true, atmosphere: { weather: { type: 'clear' } } };
+    const camera = { zoom: 1 };
+    renderer.qualityLadder.setOverride(POST_FX_LEVELS.FULL);
+    renderer.prepareFrame(feed);
+    renderer._setSceneUniforms(feed, camera, POST_FX_LEVELS.FULL);
+    renderer._uploadOpenSeaUniforms(POST_FX_LEVELS.FULL, camera, feed);
+    const wgpu = captureWebGpuFrame();
+    wgpu.stage(feed, camera, POST_FX_LEVELS.FULL);
+    assert.deepEqual(wgpu.readUniform('mist', 4), renderer.mist);
+    assert.deepEqual(wgpu.readUniform('mistBurn', 2), Float32Array.from(feed.mistBurn));
+    for (const program of [renderer.sceneProgram, renderer.compositeProgram]) {
+        assert.deepEqual(program.uniforms.get('u_mist'), [renderer.mist]);
+        assert.deepEqual(program.uniforms.get('u_mistBurn'), [renderer.mistBurn]);
+    }
 });
 
 test('the mist never lifts past today\'s fog cap and lays no smooth gradient', () => {
     // Today's strongest fog: the top bank course (alpha 0.31) under the
     // veil's 0.06 luma cap.
     assert.ok(MIST.riseShare <= 0.31 && MIST.riseFloor <= 0.06);
-    assert.ok(!/smoothstep|fwidth|dFd/.test(MIST_GLSL));
-    assert.ok(!/smoothstep|fwidth|dpd/.test(MIST_WGSL));
+    for (const source of [MIST_GLSL, MIST_WGSL]) {
+        assert.ok(shaderTokens(source).every(token => !['smoothstep', 'fwidth', 'dFdx', 'dFdy', 'dpdx', 'dpdy'].includes(token)));
+    }
     // The drift wrap is a common period of both cloud-tile reads.
     for (const axis of [0, 1]) {
         assert.equal(MIST.wrap[axis] % MIST.scaleA[axis], 0);
@@ -98,15 +109,24 @@ test('mist density comes from fog weather or the dawn mist, stepped', () => {
     }
 });
 
-test('NE v0.67.1 M: GLSL and WGSL share the silver-indigo clear-night water mist tint', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
-    const scene = read('gpu/wgsl/scene.js');
-    const sea = read('gpu/wgsl/openSea.js');
-    assert.ok(glsl.includes('float nightWaterMist = smoothstep(0.5, 1.0, u_waterMood.x) * smoothstep(0.45, 0.65, mistNear) * (1.0 - clamp(u_weather.y / 0.30, 0.0, 1.0));'));
-    assert.ok(glsl.includes('vec3 mistColor = mix(u_fogColor, vec3(0.20, 0.28, 0.42), nightWaterMist);'));
-    assert.ok(glsl.includes('float nightWaterMist = smoothstep(0.5, 1.0, u_waterMood.x) * smoothstep(0.45, 0.65, seaMistNear) * (1.0 - clamp(u_weather.y / 0.30, 0.0, 1.0));'));
-    assert.ok(scene.includes('let nightWaterMist = smoothstep(0.5, 1.0, frame.waterMood.x) * smoothstep(0.45, 0.65, mistNear) * (1.0 - clamp(frame.weather.y / 0.30, 0.0, 1.0));'));
-    assert.ok(scene.includes('let mistColor = mix(frame.fogColor, vec3f(0.20, 0.28, 0.42), nightWaterMist);'));
-    assert.ok(sea.includes('let nightWaterMist = smoothstep(0.5, 1.0, frame.waterMood.x) * smoothstep(0.45, 0.65, seaMistNear) * (1.0 - clamp(frame.weather.y / 0.30, 0.0, 1.0));'));
-    assert.ok(sea.includes('let mistColor = mix(frame.fogColor, vec3f(0.20, 0.28, 0.42), nightWaterMist);'));
+test('scene and open-sea shaders tint mist only above clear night water', () => {
+    const { scene, composite } = captureWebGlPrograms();
+    for (const [source, near] of [[scene, 'mistNear'], [SCENE_WGSL, 'mistNear'], [composite, 'seaMistNear'], [OPEN_SEA_WGSL, 'seaMistNear']]) {
+        const parameters = ['u_waterMood', 'u_weather', 'frame', near];
+        const tint = scalarShaderExpression(source, 'nightWaterMist', parameters);
+        const at = (night, precipitation, proximity) => {
+            const waterMood = { x: night };
+            const weather = { y: precipitation };
+            return tint(waterMood, weather, { waterMood, weather }, proximity);
+        };
+        assert.equal(at(1, 0, 1), 1);
+        assert.equal(at(0.5, 0, 1), 0, 'blue hour keeps the normal fog ink');
+        assert.equal(at(1, 0.3, 1), 0, 'rain keeps the normal fog ink');
+        assert.equal(at(1, 0, 0.4), 0, 'inland mist keeps the normal fog ink');
+        assert.equal(at(0.75, 0.15, 1), 0.25);
+        const wgsl = source === SCENE_WGSL || source === OPEN_SEA_WGSL;
+        assertShaderUses(source, wgsl
+            ? 'mix(frame.fogColor, vec3f(0.20, 0.28, 0.42), nightWaterMist)'
+            : 'mix(u_fogColor, vec3(0.20, 0.28, 0.42), nightWaterMist)');
+    }
 });

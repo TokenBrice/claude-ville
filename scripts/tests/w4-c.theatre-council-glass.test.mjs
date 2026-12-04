@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { DASHBOARD_LOCATE_IN_WORLD_EVENT } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
+import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudeville/src/presentation/shared/ChronicleTapestry.js';
+import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { InspectionGlass, writeGlassSetting } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
@@ -291,13 +295,100 @@ test('the shell boots Strip without changing the requested renderer, and wires i
     assert.match(bar, /on\('stripSound', \(\) => this\._toggleSound\(\)\)/);
 });
 
-test('Chronicle exports the guarded postcard and Dashboard frames the agent from LOCATE IN WORLD', () => {
-    const app = source('src/presentation/App.js');
-    assert.match(app, /onExportTapestry: data => this\._exportTapestry\(data\)/);
-    assert.match(app, /strikePostcard\(\{ save: false, crop: '16:9' \}\)/);
-    assert.match(app, /renderChronicleTapestry\(\{ \.\.\.data, diorama, cast \}\)/);
-    assert.match(app, /link\.download = tapestryFileName\(data\.dateKey\)/);
-    assert.match(app, /onLocateInWorld: locate/);
-    assert.match(app, /eventBus\.on\(module\.DASHBOARD_LOCATE_IN_WORLD_EVENT/);
-    assert.match(app, /renderer\.frameWorldAgent\(agent\.id\)/);
+test('the Chronicle panel exports a tapestry with the cropped postcard and a dated PNG name', async t => {
+    installFrameCanvas(t);
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const postcard = recordingCanvas(320, 204);
+    const downloads = [];
+    const canvases = [];
+    document.createElement = tag => {
+        if (tag === 'a') return { click() { downloads.push(this.download); } };
+        assert.equal(tag, 'canvas');
+        const canvas = recordingCanvas();
+        canvas.toBlob = (callback, mime) => {
+            assert.equal(mime, 'image/png');
+            callback(new Blob([], { type: mime }));
+        };
+        canvases.push(canvas);
+        return canvas;
+    };
+    const calls = [];
+    const app = Object.assign(Object.create(App.prototype), {
+        _ensureStylesheet: async () => {},
+        _getLoomMiniatureResolver: () => () => null,
+        modeManager: { getCurrentMode: () => 'character' },
+        renderer: { async strikePostcard(options) {
+            calls.push(options);
+            return { ok: true, canvas: postcard };
+        } },
+    });
+    await app._openChroniclePanel();
+    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-19', events: [] });
+    assert.deepEqual(calls, [{ save: false, crop: '16:9' }]);
+    assert.deepEqual(downloads, ['claudeville-chronicle-2026-11-19.png']);
+    const [diorama, tapestry] = canvases;
+    assert.equal(diorama.height, 180, 'the postcard caption is cropped out');
+    assert.ok(diorama.getContext().calls.some(call => call[0] === 'drawImage' && call[3] === postcard));
+    assert.deepEqual([tapestry.width, tapestry.height], [TAPESTRY_WIDTH, TAPESTRY_HEIGHT]);
+    const slot = TAPESTRY_BANDS.diorama;
+    assert.ok(tapestry.getContext().calls.some(call => call[0] === 'drawImage' && call[3] === diorama && call[10] === slot.width));
+});
+
+test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {
+    installFrameCanvas(t);
+    const previousWindow = globalThis.window;
+    globalThis.window = new EventTarget();
+    t.after(() => {
+        if (previousWindow) globalThis.window = previousWindow;
+        else delete globalThis.window;
+    });
+    document.getElementById = () => null;
+    document.querySelector = () => null;
+    document.addEventListener = document.removeEventListener = () => {};
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const pending = new Map();
+    let nextRaf = 0;
+    const previousRaf = globalThis.requestAnimationFrame;
+    const previousCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = callback => { pending.set(++nextRaf, callback); return nextRaf; };
+    globalThis.cancelAnimationFrame = id => pending.delete(id);
+    t.after(() => {
+        if (previousRaf) globalThis.requestAnimationFrame = previousRaf;
+        else delete globalThis.requestAnimationFrame;
+        if (previousCancel) globalThis.cancelAnimationFrame = previousCancel;
+        else delete globalThis.cancelAnimationFrame;
+    });
+    const actor = { id: 'village-actor', name: 'Atlas' };
+    const calls = [];
+    let resume;
+    const app = Object.assign(Object.create(App.prototype), {
+        _ensureStylesheet: async () => {},
+        _eventUnsubscribers: [],
+        world: { agents: new Map([[actor.id, actor]]) },
+        modeManager: { switchMode: mode => calls.push(mode) },
+        renderer: {
+            _worldModeActive: true,
+            _worldResumePromise: new Promise(resolve => { resume = resolve; }),
+            frameWorldAgent: id => calls.push(id),
+        },
+    });
+    try {
+        assert.equal(await app._loadDashboard(), true);
+        app.dashboardRenderer._locateInWorld(actor);
+        assert.equal(pending.size, 1, 'the event and callback coalesce into one camera frame');
+        assert.deepEqual(calls.splice(0), ['character', 'character']);
+        const result = [...pending.values()][0]();
+        assert.deepEqual(calls, []);
+        resume();
+        await result;
+        assert.deepEqual(calls.splice(0), [actor.id]);
+        pending.clear();
+        eventBus.emit(DASHBOARD_LOCATE_IN_WORLD_EVENT, { agentId: actor.id });
+        assert.equal(pending.size, 1, 'the bus event alone reaches the same action');
+        await [...pending.values()][0]();
+        assert.deepEqual(calls, ['character', actor.id]);
+    } finally {
+        app.dashboardRenderer?.destroy();
+        for (const off of app._eventUnsubscribers) off();
+    }
 });

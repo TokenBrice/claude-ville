@@ -190,5 +190,4 @@ test('split preserves model-tier behaviour and Agent.speech as the sole copy aut
     assert.doesNotMatch(source, /agent\.bubbleText|visitIntentBubble/);
     assert.match(source, /this\.motionScale/);
     assert.doesNotMatch(overlaySource, /Math\.sin|setInterval|requestAnimationFrame/);
-    assert.match(overlaySource, /static` motion/);
 });

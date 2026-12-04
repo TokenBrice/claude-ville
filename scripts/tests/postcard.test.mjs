@@ -1,196 +1,207 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
     postcardCaption,
+    postcardBandHeight,
+    strikePostcard,
     postcardFileName,
     postcardFrame,
     withPostcardFrame,
 } from '../../claudeville/src/presentation/character-mode/Postcard.js';
-import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { AgentSprite, drawFamiliarMotes } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
-// XP-5 — Postcards are safe to share by construction. This file holds the
-// static half of the proof: every 2D text call in the World's code is
-// classified here with the lock that keeps it off a postcard, and the check
-// fails on any text site that is not. The runtime half is
-// `scripts/smoke/postcard.mjs` (0 text calls reach a postcard frame, no
-// cached text is blitted, on WebGPU, WebGL2 and Canvas).
+import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
+import { peakMarkSink } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
+import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { prepareSemanticGround, renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { frameFixture, installFrameCanvas, RecordingContext } from './support/world-frame.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const WORLD = path.join(ROOT, 'claudeville/src/presentation/character-mode');
-const read = file => fs.readFileSync(path.join(WORLD, file), 'utf8');
+const textPaint = ctx => ctx.calls.filter(([kind]) => kind === 'fillText' || kind === 'strokeText');
 
-// `flag`: the function (default: the site's own) stands down on
-// `postcardFrame()`. `tier`: WorldFrameRenderer skips the pass that reaches
-// the site on a postcard frame (the gated call, verbatim). `screen`: the
-// pass is in the screen tier, after the postcard frame's early return.
-// `beacons`: T1 attention text, dropped by the postcard frame's
-// beacons-only attention pass (the beacons stay, plates and tallies go).
-// `helper`: a pass-through painter whose callers are classified. `debug`:
-// developer overlays only. `caption`: the postcard's own caption band.
-const SITES = {
-    'AgentGpuOverlayRenderer.js drawDepartedTreatment': { flag: true, why: 'DEPARTED plaque' },
-    'AgentSprite.js _drawThoughtHead': { tier: 'if (!postcard) paintSpeechLayer(', why: 'speech: the model\'s words, speaker tag' },
-    'AgentSprite.js _drawThoughtHistory': { tier: 'if (!postcard) paintSpeechLayer(', why: 'speech history' },
-    'AgentSprite.js _drawNamePlate': { flag: '_drawNameTag', why: 'T2 plate: villager name (a cached stamp, so gated before the blit)' },
-    'AgentSprite.js _drawObservationSeal': { flag: true, why: 'last-observed age' },
-    'AgentSprite.js _drawTurnSand': { flag: true, why: 'turn duration' },
-    'AgentSprite.js drawFamiliarMotes': { flag: true, why: 'hidden familiar count' },
-    'ArrivalDeparture.js drawChildMiniature': { flag: true, why: 'child count pill' },
-    'ArrivalDeparture.js _drawCompactionRite': { flag: true, why: 'compaction token chit' },
-    'AttentionPlates.js drawPlateText': { beacons: true, why: 'T1 plate: name, waiting reason' },
-    'AttentionPlates.js drawTallyTab': { beacons: true, why: 'T1 tally' },
-    'BuildingPlaques.js paintPlaque': { tier: 'if (!postcard) renderer.buildingRenderer?.drawLabels(', why: 'building plaques (W4-A extraction from BuildingSprite): patron names, counts, squads' },
-    'BuildingSprite.js _drawInstrumentPlate': { flag: true, why: 'instrument plates: workloads, ritual labels, quota and mine rows' },
-    'BuildingSprite.js _drawAttentionBannerBoard': { flag: true, why: 'attention banner board' },
-    'BuildingSprite.js _paintTaskboardChalk': { flag: '_drawTaskboardBoard', why: 'taskboard chalk: tasks and agents (a cached raster, so gated before the blit)' },
-    'BuildingSprite.js _drawTaskboardPlanTabs': { flag: true, why: 'plan tabs: repo crests and counts' },
-    'BuildingSprite.js _drawApertureLegend': { flag: true, why: 'aperture legend: session names and tools' },
-    'BuildingSprite.js drawGroundingDebug': { debug: true, why: 'grounding debug (no caller in the frame)' },
-    'ChronicleMonuments.js _drawBanner': { flag: true, why: 'Chronicle banner' },
-    'CouncilRing.js drawGatherRollCall': { flag: true, why: 'team plate: team name and count' },
-    'CrowdClusterOverlay.js drawCrowdClusterBadges': { tier: 'if (!postcard) drawCrowdClusterBadges(', why: 'crowd count badges' },
-    'DebugOverlay.js draw': { debug: true, why: 'debug overlay' },
-    'DebugOverlay.js drawScreen': { debug: true, why: 'debug overlay' },
-    'DebugOverlay.js _drawAmbientBlock': { debug: true, why: 'debug overlay' },
-    'EffectStamps.js drawMomentEdgePlates': { screen: 'drawMomentEdgePlates(overlayCtx', why: 'docked moment plates' },
-    'HarborTraffic.js _fillReadableText': { helper: true, why: 'harbor text painter: callers below (incl. the queued summary cards and their `+N more` line)' },
-    'HarborTraffic.js _drawShipTierBadge': { flag: true, why: 'ship tier badge' },
-    'HarborTraffic.js _drawRepoShield': { flag: true, why: 'repo shield label' },
-    'HarborTraffic.js _drawCommitPennant': { flag: true, why: 'commit plate: repo, branch, SHA' },
-    'IsometricRenderer.js _drawAtmosphereDebug': { screen: 'drawDebugOverlay(renderer, overlayCtx', why: 'atmosphere debug' },
-    'Postcard.js composePostcard': { caption: true, why: 'the caption band, drawn after the guard' },
-    'SharedFileKnot.js drawPlate': { tier: 'if (!postcard) drawSharedFileOverlapLabel(', why: 'shared-file plates: file names, counts' },
-    'VillageDirectorOverlay.js drawVillageDirectorScreen': { screen: 'drawVillageDirectorScreen(overlayCtx', why: 'director caption' },
-    'VillageDirectorOverlay.js drawOffscreenCueEdges': { screen: 'drawOffscreenCueEdges(overlayCtx', why: 'offscreen cue edges' },
-    'WorldFrameRenderer.js drawAmbientCaption': { screen: 'drawAmbientCaption(overlayCtx', why: 'ambient caption' },
-    'WorldFrameRenderer.js paintBoundsContext': { helper: true, why: 'retained-ground wrapper: the postcard frame redraws that texture' },
-    'WorldLabelKit.js paintOutlinedText': { helper: true, why: 'outlined text: only the T4 name calls it' },
-};
-
-const DEFINITION = /^(?:export )?(?:async )?function (\w+)|^    (?:static )?(?:async )?([_a-zA-Z]\w*)\s*\([^;]*\)\s*\{\s*$/;
-const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch']);
-
-function definitionAt(line) {
-    const match = DEFINITION.exec(line);
-    const name = match && (match[1] || match[2]);
-    return name && !KEYWORDS.has(name) ? name : null;
-}
-
-function enclosing(lines, index) {
-    for (let i = index; i >= 0; i--) {
-        const name = definitionAt(lines[i]);
-        if (name) return name;
-    }
-    return null;
-}
-
-// The source of `name` in `file`: its definition line to the next definition.
-function body(file, name) {
-    const lines = read(file).split('\n');
-    const start = lines.findIndex(line => definitionAt(line) === name);
-    assert.ok(start >= 0, `${file} defines ${name}`);
-    let end = start + 1;
-    while (end < lines.length && !definitionAt(lines[end])) end++;
-    return lines.slice(start, end).join('\n');
-}
-
-function textSites() {
-    const sites = new Map();
-    for (const file of fs.readdirSync(WORLD, { recursive: true }).filter(name => name.endsWith('.js'))) {
-        const lines = read(file).split('\n');
-        lines.forEach((line, index) => {
-            if (!/\.(fillText|strokeText)\(/.test(line)) return;
-            const key = `${file} ${enclosing(lines, index)}`;
-            if (!sites.has(key)) sites.set(key, index + 1);
+test('a live postcard renders beacons and the scene, redraws live chrome, and exports only its caption', async t => {
+    installFrameCanvas(t);
+    const date = new Date(2026, 10, 19, 15, 25);
+    const atmosphere = { effectiveDate: date, phase: 'dusk', weather: { type: 'clear' } };
+    for (const backend of [null, 'webgl', 'webgpu']) {
+        const { renderer, ctx, overlay, scene } = frameFixture({ atmosphere, backend });
+        renderer.overlayCanvas = overlay.canvas;
+        renderer.camera.zoom = 2;
+        renderer.getSpeechDisplay = () => 'column';
+        const actor = {
+            x: 130, y: 110,
+            agent: { id: 'private-session', name: 'Private Session', status: AgentStatus.WAITING_ON_USER },
+            getSortY: () => 110,
+            draw() {},
+            drawThought(target) { target.fillText('Private speech'); },
+        };
+        renderer.agentSprites.set(actor.agent.id, actor);
+        const viewport = renderer._screenViewport();
+        renderer._attentionLayout = layoutAttentionPlates(overlay, {
+            sprites: [actor, { ...actor, x: 1600, agent: { ...actor.agent, id: 'off-screen', status: AgentStatus.WORKING } }],
+            camera: renderer.camera, viewport, now: date.getTime(), compact: false,
         });
-    }
-    return sites;
-}
-
-test('every World text site is classified with the lock that keeps it off a postcard', () => {
-    const sites = textSites();
-    const unclassified = [...sites.keys()].filter(key => !SITES[key]);
-    assert.deepEqual(unclassified, [], 'classify each new text site in SITES (and give it a postcard lock)');
-    const stale = Object.keys(SITES).filter(key => !sites.has(key));
-    assert.deepEqual(stale, [], 'drop SITES entries whose text call is gone');
-});
-
-test('each flag-locked site stands down on postcardFrame()', () => {
-    for (const [key, lock] of Object.entries(SITES)) {
-        if (!lock.flag) continue;
-        const [file, site] = key.split(' ');
-        const owner = lock.flag === true ? site : lock.flag;
-        assert.match(body(file, owner), /postcardFrame\(\)/, `${file} ${owner} (${lock.why})`);
-    }
-});
-
-test('each tier-locked pass is skipped by the postcard frame, and the screen tier ends it', () => {
-    const frame = body('WorldFrameRenderer.js', 'renderWorldFrame');
-    const end = frame.indexOf('    if (postcard) {\n');
-    assert.ok(end > 0, 'the postcard frame returns before the screen tier');
-    const block = frame.slice(end, frame.indexOf('\n    }\n', end));
-    assert.match(block, /return true;$/, 'the postcard block ends the frame');
-    assert.deepEqual(block.match(/^        [a-zA-Z_.]+\(/gm), [
-        '        drawAttentionPlates(',
-        '        finishFrameTiming(',
-    ], 'the postcard block draws only the beacons');
-    for (const [key, lock] of Object.entries(SITES)) {
-        if (lock.tier) assert.ok(frame.includes(lock.tier), `${key}: ${lock.tier}`);
-        if (lock.screen) {
-            const at = frame.indexOf(lock.screen);
-            assert.ok(at > end, `${key}: ${lock.screen} draws after the postcard return`);
+        assert.ok(renderer._attentionLayout.beacons.length && renderer._attentionLayout.plates.length);
+        assert.ok(renderer._attentionLayout.tallies.length);
+        renderer.buildingRenderer.drawLabels = target => target.strokeText('Private plaque');
+        const peakFrames = [];
+        const lateMarks = [];
+        if (backend) renderer.gpuWorld.drawLateMarks = records => {
+            lateMarks.push(records.length);
+            return records.length;
+        };
+        renderer.harborTraffic = {
+            drawFinaleEffects() {},
+            drawMoments(target) {
+                const sink = peakMarkSink(target);
+                peakFrames.push(Boolean(sink));
+                sink?.(90, 70, 2, 1);
+            },
+            drawScreenSummary(target) { target.fillText('Private harbor summary'); },
+        };
+        const frames = [];
+        renderer.renderNow = () => {
+            overlay.calls.length = ctx.calls.length = 0;
+            const painted = renderWorldFrame(renderer);
+            frames.push({ held: renderer.camera.gpuLatchHeld, postcard: postcardFrame(), calls: [...ctx.calls, ...overlay.calls] });
+            return painted;
+        };
+        const card = await strikePostcard(renderer, { save: false, trace: true, crop: '16:9' });
+        assert.equal(card.ok, true);
+        assert.equal(card.textCalls, 0, JSON.stringify(card.textSites));
+        assert.deepEqual(card.textSites, []);
+        assert.deepEqual(frames.map(frame => [frame.held, frame.postcard]), [[true, true], [true, false]]);
+        assert.equal(renderer.camera.gpuLatchHeld, false);
+        assert.ok(frames[0].calls.some(([kind]) => kind === (backend ? 'clearRect' : 'drawImage')));
+        assert.equal(frames[0].calls.some(([kind]) => kind.endsWith('Text')), false);
+        for (const label of ['Private plaque', 'Private harbor summary', 'Private speech']) {
+            assert.ok(frames[1].calls.some(([kind, text]) => kind.endsWith('Text') && text === label), label);
         }
+        assert.ok(frames[1].calls.some(([kind, text]) => kind.endsWith('Text') && String(text).includes('Private Session')));
+        if (backend) {
+            assert.deepEqual(peakFrames, [false, true], 'only the live frame arms the late peak-mark sink');
+            assert.equal(lateMarks.length, 1);
+            assert.ok(lateMarks[0] > scene[1].marks.length);
+            assert.ok(scene[0].marks.length > 0, 'resident postcard keeps beacon marks');
+            assert.ok(scene[1].marks.length > scene[0].marks.length, 'leaders and plate fills return on the live frame');
+        }
+        const out = textPaint(card.canvas.getContext());
+        assert.deepEqual(out.map(call => call[1]), ['ClaudeVille · 19 Nov · 15:25 dusk · 1 villager']);
+        assert.equal(card.canvas.width, 320);
+        assert.equal(card.canvas.height, 180 + postcardBandHeight());
+        assert.ok(out[0][3] >= 180, 'caption below the cropped scene');
     }
-    // T1: beacons only, on the overlay and in the GPU's mark records; the
-    // peak marks stand down.
-    assert.ok(frame.includes('drawAttentionPlates(overlayCtx, renderer._attentionLayout, { inkOnly: gpuMarksDrawn, beaconsOnly: true });'));
-    assert.match(frame, /attentionMarkRecords\(renderer\._attentionLayout, \{[^}]*beaconsOnly: postcard,/s);
-    assert.match(frame, /const peakMarksArmed = !postcard && /);
-    const plates = body('AttentionPlates.js', 'drawAttentionPlates');
-    assert.ok(plates.indexOf('if (beaconsOnly) {') > 0 && plates.indexOf('if (beaconsOnly) {') < plates.indexOf('drawPlateText('), 'beacons-only returns before plates and tallies');
-    assert.match(plates, /if \(!beaconsOnly\) for \(const plate of layout\.plates\) leaderFills/);
-    const records = body('AttentionPlates.js', 'attentionMarkRecords');
-    assert.match(records, /if \(!beaconsOnly\) for \(const plate of layout\.plates\) leaderFills/);
-    assert.match(records, /if \(!beaconsOnly\) for \(const plate of layout\.plates\) plateFills/);
 });
 
-test('helper painters are reached only from locked callers', () => {
-    const harbor = read('HarborTraffic.js').split('\n');
-    const callers = new Set();
-    harbor.forEach((line, index) => {
-        if (line.includes('this._fillReadableText(')) callers.add(enclosing(harbor, index));
+test('the retained ground redraws on the postcard and again on the next live frame', t => {
+    installFrameCanvas(t);
+    const { renderer } = frameFixture();
+    const snapshot = { recoveries: [{ id: 'recovery', center: { x: 20, y: 30 } }] };
+    const prepare = () => prepareSemanticGround(renderer, renderer._screenViewport(), snapshot, {});
+    const live = prepare();
+    assert.equal(live.dirty, true);
+    live.ctx.fillText('private cached ink', 10, 10);
+    live.finish();
+    assert.equal(prepare().dirty, false);
+    withPostcardFrame(() => {
+        const frame = prepare();
+        assert.equal(frame.dirty, true);
+        frame.finish();
+        assert.equal(prepare().dirty, false);
     });
-    assert.ok(callers.size > 0);
-    for (const caller of callers) {
-        if (caller === 'drawScreenSummary' || caller === '_drawSummaryCard' || caller === '_drawSummaryOverflow') {
-            const frame = body('WorldFrameRenderer.js', 'renderWorldFrame');
-            assert.ok(frame.indexOf('drawScreenSummary(') > frame.indexOf('    if (postcard) {'), 'harbor summary is screen tier');
-            if (caller === 'drawScreenSummary') continue;
-        }
-        assert.match(body('HarborTraffic.js', caller), /postcardFrame\(\)/, `HarborTraffic ${caller}`);
+    const restored = prepare();
+    assert.equal(restored.dirty, true);
+    restored.finish();
+    assert.equal(renderer._semanticGroundRevision, 3);
+    const calls = renderer._semanticGroundCanvas.getContext().calls;
+    assert.deepEqual(calls.filter(([kind]) => kind === 'fillText').map(call => call[1]), ['private cached ink']);
+    assert.ok(calls.findLastIndex(([kind]) => kind === 'clearRect') > calls.findIndex(([kind]) => kind === 'fillText'));
+});
+
+test('aperture legends omit session names and tools from a postcard', () => {
+    const ctx = new RecordingContext();
+    const sprite = Object.assign(Object.create(BuildingSprite.prototype), { _roomSlotsByType: new Map(), _zoom: 2 });
+    const draw = () => sprite._drawApertureLegend(ctx, (x, y) => ({ x, y }), { type: 'archive' }, {
+        buildingType: 'archive', slots: [{ name: 'Private Session', tool: 'Private Tool' }], overflow: 2,
+    }, { legend: { at: [12, 24] } });
+    draw();
+    assert.ok(textPaint(ctx).some(([, text]) => text.includes('Private Session · Private Tool')));
+    ctx.calls.length = 0;
+    withPostcardFrame(draw);
+    assert.deepEqual(textPaint(ctx), []);
+});
+
+test('offscreen cast-offs keep their geometry without folding into a word for postcards or Theatre', () => {
+    const harbor = new HarborTraffic({});
+    const ctx = new RecordingContext();
+    harbor._castOffMomentsAll = () => [1, 2].map(() => ({ phase: { phase: 'peak' } }));
+    harbor._castOffPlacement = () => ({ anchor: { mode: 'edge', x: 1, y: 1 } });
+    try {
+        const draw = () => harbor._drawCastOffs(ctx, 2, 0);
+        assert.deepEqual(draw(), { drawn: [], edges: 2, word: '2 PUSHES' });
+        assert.deepEqual(withPostcardFrame(draw).result, { drawn: [], edges: 2, word: null });
+        harbor._theatreMode = true;
+        assert.deepEqual(draw(), { drawn: [], edges: 2, word: null });
+    } finally {
+        harbor.dispose();
     }
-    // Phase 1.5 — the queued summary cards are reached only through the
-    // screen-tier drawScreenSummary, which stands down on a postcard too.
-    assert.match(body('HarborTraffic.js', 'drawScreenSummary'), /postcardFrame\(\)/);
-    // The cast-off beats' folded `N PUSHES` edge plate is never queued on a
-    // postcard frame (nor on a Pure Stage).
-    assert.match(body('HarborTraffic.js', '_drawCastOffs'), /!postcardFrame\(\) && !this\._theatreMode/);
-    // Phase 3.4 — the reserved convoy lead plate (`repo → origin/main · N`)
-    // is never reserved nor drawn on a postcard frame (nor on a Pure Stage).
-    assert.ok(callers.has('_drawReleaseConvoyPlate'), 'the convoy plate paints through the readable-text helper');
-    assert.match(body('HarborTraffic.js', '_drawReleaseConvoyPlate'), /postcardFrame\(\) \|\| this\._theatreMode/);
-    assert.match(body('HarborTraffic.js', '_reserveConvoyPlate'), /postcardFrame\(\) \|\| this\._theatreMode/);
-    assert.match(body('HarborTraffic.js', 'beginPlateFrame'), /if \(postcardFrame\(\) \|\| this\._theatreMode\) return;\n\s+for \(const list of this\._convoyGroups/);
-    const outlined = fs.readdirSync(WORLD, { recursive: true })
-        .filter(file => file.endsWith('.js') && file !== 'WorldLabelKit.js' && read(file).includes('paintOutlinedText('));
-    assert.deepEqual(outlined, ['AgentSprite.js'], 'only the T4 name paints outlined text');
-    assert.match(body('AgentSprite.js', '_drawNameTag'), /postcardFrame\(\)/);
-    // The retained ground texture redraws on a postcard frame, and after it.
-    assert.match(body('WorldFrameRenderer.js', 'prepareSemanticGround'), /postcardFrame\(\),/);
+});
+
+test('villager plaques, ages, and familiar counts never reach postcard text', t => {
+    installFrameCanvas(t);
+    const now = 1_800_000_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const agent = { id: 'private', status: AgentStatus.WORKING, turnStartedAt: now - 125_000 };
+    const sprite = Object.assign(Object.create(AgentSprite.prototype), {
+        x: 100, y: 120, _placeX: 100, _placeY: 120, _zoom: 2,
+        agent, selected: true, observation: { state: 'stale', observedAt: now - 1000 },
+    });
+    const departed = new AgentGpuOverlayRenderer(sprite);
+    const ctx = new RecordingContext();
+    const draw = () => {
+        departed.drawDepartedTreatment(ctx);
+        sprite._drawObservationSeal(ctx);
+        sprite._drawTurnSand(ctx);
+        drawFamiliarMotes(ctx, { parentSprite: sprite, childAgents: [{ id: 'a' }, { id: 'b' }], maxVisible: 1, motionScale: 0 });
+    };
+    draw();
+    const labels = textPaint(ctx).map(([, text]) => text);
+    assert.deepEqual(labels, ['DEPARTED', 'Last observed 1s ago', 'composing 2m5s', '+1']);
+    ctx.calls.length = 0;
+    assert.equal(withPostcardFrame(draw).textCalls, 0);
+    assert.deepEqual(textPaint(ctx), []);
+    assert.ok(ctx.calls.some(([kind]) => kind === 'fillRect'), 'the familiar and status geometry remains');
+});
+
+test('convoy cards reserve and print live, then leave no claim or ink on postcards and Theatre', t => {
+    installFrameCanvas(t);
+    const harbor = new HarborTraffic({});
+    const leader = {
+        id: 'lead', project: '/private/convoy', branch: 'main', status: 'departing',
+        x: 160, y: 120, tailX: 150, tailY: 120, convoyLeader: true, convoy: { count: 3 },
+    };
+    const group = [leader, { ...leader, id: 'second', convoyLeader: false }, { ...leader, id: 'third', convoyLeader: false }];
+    harbor._convoyGroups.set('fleet', group.map(payload => ({ payload })));
+    const ctx = new RecordingContext();
+    const draw = () => {
+        harbor.beginPlateFrame();
+        harbor._drawReleaseConvoyPlate(ctx, leader, 1);
+        return harbor._convoyPlates.size;
+    };
+    try {
+        assert.equal(draw(), 1);
+        assert.deepEqual(textPaint(ctx).map(([, text]) => text), ['convoy → origin/main · 3']);
+        ctx.calls.length = 0;
+        assert.equal(withPostcardFrame(draw).result, 0);
+        assert.deepEqual(ctx.calls, []);
+        harbor.setTheatreMode(true);
+        assert.equal(draw(), 0);
+        assert.deepEqual(ctx.calls, []);
+    } finally {
+        harbor.dispose();
+    }
 });
 
 test('withPostcardFrame raises the flag and drops and counts every 2D text call', () => {

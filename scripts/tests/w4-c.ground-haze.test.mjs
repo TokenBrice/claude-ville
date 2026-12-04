@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { frameFixture, frameFogLayer, installFrameCanvas } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import {
     PRESSURE_LEVELS,
@@ -25,12 +26,6 @@ import {
 } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import { groundStateAt } from '../../claudeville/src/presentation/character-mode/GroundState.js';
 import { normalizeTimelineKnots } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
-
-const CHARACTER_MODE = '../../claudeville/src/presentation/character-mode/';
-
-function readSource(file) {
-    return readFileSync(new URL(CHARACTER_MODE + file, import.meta.url), 'utf8');
-}
 
 function waterAnchors(keys = ['2,2']) {
     return collectHazeAnchors({
@@ -152,37 +147,34 @@ test('pressure rung 1 sheds haze density before any semantic element', () => {
         < groundHazeStrength({ phase: 'day', weather: { type: 'fog', fog: 0.8 } }, full.density));
 });
 
-test('no blur filter is introduced and haze draws in the ground stage, not the sky canopy', () => {
-    for (const name of ['WorldFrameRenderer.js', 'SkyRenderer.js', 'WeatherRenderer.js', 'IsometricRenderer.js']) {
-        const source = readSource(name);
-        assert.doesNotMatch(source, /ctx\.filter/, name);
-        assert.doesNotMatch(source, /filter\s*[:=]\s*['"`]?blur/i, name);
-    }
-    const worldSource = readSource('WorldFrameRenderer.js');
-    const renderFn = worldSource.slice(
-        worldSource.indexOf('export function renderWorldFrame'),
-        worldSource.indexOf('function drawPrimaryMarksPostAtmosphere'),
-    );
-    assert.ok(renderFn.indexOf('drawGroundHaze') > 0);
-    assert.ok(renderFn.indexOf('drawGroundHaze') < renderFn.indexOf('_drawSkyCanopy'));
+test('Canvas draws stepped ground haze and fog before the canopy, without blur', t => {
+    installFrameCanvas(t);
+    const atmosphere = { phase: 'day', weather: { type: 'fog', fog: 0.8 } };
+    const { renderer, ctx, overlay } = frameFixture({ atmosphere });
+    renderer._worldDiamondPoints = () => [{ x: 0, y: -32 }, { x: 64, y: 0 }, { x: 0, y: 32 }, { x: -64, y: 0 }];
+    renderer.waterTiles = new Set(['2,2']);
+    renderer.weatherRenderer = { groundFogLayer: () => frameFogLayer(), drawForeground() {} };
+    let beforeCanopy = 0;
+    renderer._drawSkyCanopy = () => { beforeCanopy = ctx.calls.length; };
+    assert.equal(renderWorldFrame(renderer), true);
+    const haze = ctx.calls.findIndex(call => call[0] === 'drawImage' && call[3] === renderer._hazeField.canvas);
+    const fog = ctx.calls.findIndex(call => call[0] === 'fillRect' && call[2] === renderer._groundFogPattern.pattern);
+    assert.ok(haze >= 0 && haze < fog && fog < beforeCanopy);
+    assert.equal([...ctx.calls, ...overlay.calls].some(call => call[0] === 'filter'), false);
 });
 
-test('the resident backdrop lays no fog banks under the opaque open sea', () => {
-    // The composite's open sea fills every pixel below the sea horizon, so a
-    // backdrop fog fill there is invisible; it cost ~20 ms a frame and shed
-    // itself on every pressure probe (the fog banks flashed in).
-    const worldSource = readSource('WorldFrameRenderer.js');
-    const renderFn = worldSource.slice(
-        worldSource.indexOf('export function renderWorldFrame'),
-        worldSource.indexOf('function drawPrimaryMarksPostAtmosphere'),
-    );
-    const resident = renderFn.slice(
-        renderFn.indexOf('if (gpuWorldActive) {'),
-        renderFn.indexOf("markFrameTiming(frameTimer, 'horizon')"),
-    );
-    assert.ok(resident.includes('drawResidentBackdropGrade'));
-    assert.doesNotMatch(resident, /drawGroundFog\(/);
-    assert.equal(renderFn.match(/drawGroundFog\(/g)?.length, 1);
-    assert.match(readSource('gpu/GpuWorldRendererWebGPU.js'), /s\.seaOn = true;/);
-    assert.match(readSource('gpu/GpuWorldRenderer.js'), /gl\.uniform1i\(uniforms\.u_seaOn, 1\);/);
+test('the resident backdrop skips Canvas fog and submits the banks as depth records', () => {
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer, scene, ctx } = frameFixture({ backend });
+        const layer = frameFogLayer();
+        let banks = 0;
+        renderer.weatherRenderer = {
+            groundFogLayer() { banks++; return layer; },
+            drawForeground() {},
+        };
+        ctx.createPattern = () => assert.fail('the opaque resident sea would cover a backdrop fog fill');
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.equal(banks, 1);
+        assert.ok(scene[0].records.some(record => record.textureKey === 'ground-fog-tile'));
+    }
 });

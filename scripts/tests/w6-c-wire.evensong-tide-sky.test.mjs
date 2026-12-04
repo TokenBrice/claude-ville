@@ -13,6 +13,8 @@
 //      and no change on ordinary or pinned capture dates.
 
 import test from 'node:test';
+import { frameFixture } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -1196,9 +1198,14 @@ test('puddles mirror the keyed sky, and the plate palette itself on ordinary dat
     assert.notEqual(keyed.upperBand, umbra.sky.palette.upperBand, 'the eclipse darkens the mirrored sky');
     assert.equal(keyedSkyPalette(renderer, umbra), keyed, 'memoized: one upload per keyed sky');
     assert.equal(keyedSkyPalette(renderer, { sky: null, skyKeys: umbra.skyKeys }), null);
-    // The resident feed carries it (WorldFrameRenderer's GPU branch).
-    const source = readFileSync(new URL('../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js', import.meta.url), 'utf8');
-    assert.match(source, /gpuFeed\.skyPalette = keyedSkyPalette\(renderer, atmosphere\)/);
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer, feeds } = frameFixture({ atmosphere: umbra, backend });
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.deepEqual(feeds[0].skyPalette, keyed);
+        renderer.atmosphereState.update = () => base;
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.equal(feeds[1].skyPalette, base.sky.palette);
+    }
 });
 
 test('ordinary dates and every pinned capture date leave the sky untouched', () => {

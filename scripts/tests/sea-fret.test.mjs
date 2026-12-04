@@ -1,11 +1,15 @@
 import test from 'node:test';
+import { frameFixture, frameFogLayer, installFrameCanvas } from './support/world-frame.mjs';
+import { renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { assertShaderUses, scalarShaderFunction } from './support/shader-probe.mjs';
+import { SCENE_FRAGMENT } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
+import { MAP_SIZE } from '../../claudeville/src/config/constants.js';
+import { COAST_FIELD_FLAGS } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
 import { SEA_FRET_LAND_SHARE, SEA_FRET_THIN_FOG, seaFretLandShare, seaFretMistShare } from '../../claudeville/src/presentation/character-mode/WeatherRenderer.js';
 import { GPU_RECORD_FLAGS, assignGpuRecordV9Fields } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
-
-const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
 
 // LA-7 — sea fret: the fog banks lie full on the water and thin over land.
 // At look strength 0 the banks are today's (share 1, no flag); at 1 the land
@@ -63,20 +67,66 @@ test('a sea-fret fog record packs its own flag bit, and an even bank packs none'
 // is left unclassified for the outer pass, its signed distance clamped, so
 // neither the flag nor the distance alone finds it), and no dock or bridge
 // covers it; outside the lattice is the sea.
-test('the GLSL, WGSL and Canvas fog passes share one sea-fret mask', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
-    const wgsl = read('gpu/wgsl/scene.js');
-    const frame = read('WorldFrameRenderer.js');
-    assert.match(glsl, /float seaFretAlpha\(vec2 world, float landShare\) \{\n\s+float sd;\n\s+uint flags;\n\s+if \(!coastFieldAt\(world, sd, flags\)\) return 1\.0;\n\s+if \(\(flags & \$\{COAST_FIELD_FLAGS\.covered\}u\) != 0u\) return landShare;/);
-    assert.match(glsl, /return \(flags & \$\{COAST_FIELD_FLAGS\.water\}u\) != 0u \|\| offMap \? 1\.0 : landShare;/);
-    assert.match(glsl, /\(v_flags & \$\{GPU_RECORD_FLAGS\.seaFret\}u\) != 0u \? seaFretAlpha\(v_world, v_alpha\) : v_alpha/);
-    assert.match(wgsl, /fn seaFretAlpha\(world: vec2f, landShare: f32\) -> f32 \{[^}]*\{ return 1\.0; \}\n\s+if \(\(flags & \$\{COAST_FIELD_FLAGS\.covered\}u\) != 0u\) \{ return landShare; \}/);
-    assert.match(wgsl, /if \(\(flags & \$\{COAST_FIELD_FLAGS\.water\}u\) != 0u \|\| offMap\) \{ return 1\.0; \}/);
-    assert.match(wgsl, /if \(\(v_flags & RECORD_FLAG_SEA_FRET\) != 0u\) \{ recordAlpha = seaFretAlpha\(v_world, v_alpha\); \}/);
-    // One off-map test: tile u, v outside [-0.5, MAP_SIZE - 0.5].
-    assert.match(glsl, /bool offMap = any\(lessThan\(tile, vec2\(-0\.5\)\)\) \|\| any\(greaterThan\(tile, vec2\(\$\{\(MAP_SIZE - 0\.5\)\.toFixed\(1\)\}\)\)\);/);
-    assert.match(wgsl, /let offMap = any\(tile < vec2f\(-0\.5\)\) \|\| any\(tile > vec2f\(\$\{\(MAP_SIZE - 0\.5\)\.toFixed\(1\)\}\)\);/);
-    assert.match(frame, /if \(u < -0\.5 \|\| v < -0\.5 \|\| u > MAP_SIZE - 0\.5 \|\| v > MAP_SIZE - 0\.5\) continue;/);
-    assert.match(frame, /record\.alpha = layer\.landShare;\n\s+record\.seaFret = layer\.landShare < 1;/);
-    assert.match(frame, /fctx\.globalCompositeOperation = 'destination-out';\n\s+fctx\.globalAlpha = 1 - layer\.landShare;\n\s+fctx\.drawImage\(seaFretLandMask\(fields\)/);
+test('Canvas thins land and covered cells while resident fog carries the land-share branch', t => {
+    installFrameCanvas(t);
+    const landShare = 0.625;
+    const layer = frameFogLayer({ landShare });
+    // Four adjacent coast texels: off-map, bare land, water, covered water.
+    const waterFields = {
+        x: -36, y: 0, cols: 4, rows: 1,
+        coastField: Uint8Array.from([0, 0, 0, 0, 0, COAST_FIELD_FLAGS.water, 0, COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.covered]),
+    };
+    const weatherRenderer = { groundFogLayer: () => layer, drawForeground() {} };
+    const { renderer: canvas } = frameFixture();
+    canvas.weatherRenderer = weatherRenderer;
+    canvas._coastBake = { waterFields };
+    assert.equal(renderWorldFrame(canvas), true);
+    const cut = canvas._seaFretBanks.ctx.calls.find(call => call[0] === 'drawImage');
+    assert.equal(cut[1], 'destination-out');
+    assert.equal(cut[2], 1 - landShare);
+    const mask = cut[3].getContext().image.data;
+    assert.deepEqual([mask[3], mask[7], mask[11], mask[15]], [0, 255, 0, 255]);
+
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer, scene } = frameFixture({ backend });
+        renderer.weatherRenderer = weatherRenderer;
+        renderer._coastBake = { waterFields };
+        assert.equal(renderWorldFrame(renderer), true);
+        const fog = scene[0].records.filter(record => record.textureKey === 'ground-fog-tile');
+        assert.ok(fog.length > 0);
+        assert.ok(fog.every(record => record.alpha === landShare && record.seaFret));
+        layer.landShare = 1;
+        assert.equal(renderWorldFrame(renderer), true);
+        assert.ok(scene[1].records.filter(record => record.textureKey === 'ground-fog-tile')
+            .every(record => record.alpha === 1 && !record.seaFret));
+        layer.landShare = landShare;
+    }
+});
+
+test('both resident fragment paths choose terrain, covered, water, and off-map alpha', () => {
+    const vec2 = (x, y = x) => [x, y];
+    const lessThan = (a, b) => a.some((value, i) => value < b[i]);
+    const greaterThan = (a, b) => a.some((value, i) => value > b[i]);
+    for (const source of [SCENE_FRAGMENT, SCENE_WGSL]) {
+        const alpha = scalarShaderFunction(source, 'seaFretAlpha', ['world', 'landShare', 'inField', 'flags'],
+            { vec2, vec2f: vec2, lessThan, greaterThan, any: Boolean }, body => body
+                .replace(/(?:float sd|uint flags|let sd = 0\.0|let flags = 0) ;/g, '')
+                .replace(/coastFieldAt \( world , &? ?sd , &? ?flags \)/g, 'inField')
+                .replace(/vec2 tile =/g, 'let tile =')
+                .replace(/any \( tile < vec2f \( ([^)]+)\) \)/g, 'lessThan(tile, vec2f($1))')
+                .replace(/any \( tile > vec2f \( ([^)]+)\) \)/g, 'greaterThan(tile, vec2f($1))'));
+        const covered = COAST_FIELD_FLAGS.covered;
+        const water = COAST_FIELD_FLAGS.water;
+        const share = 0.625;
+        assert.equal(alpha({ x: 0, y: 0 }, share, false, 0), 1);
+        assert.equal(alpha({ x: 0, y: 0 }, share, true, 0), share);
+        assert.equal(alpha({ x: 0, y: 0 }, share, true, water), 1);
+        assert.equal(alpha({ x: 0, y: 0 }, share, true, covered | water), share);
+        assert.equal(alpha({ x: -100, y: 0 }, share, true, 0), 1);
+        assert.equal(alpha({ x: 0, y: MAP_SIZE * 32 }, share, true, 0), 1);
+        assert.equal(alpha({ x: -100, y: 0 }, share, true, covered), share);
+        assertShaderUses(source, source === SCENE_FRAGMENT
+            ? `(v_flags & ${GPU_RECORD_FLAGS.seaFret}u) != 0u ? seaFretAlpha(v_world, v_alpha) : v_alpha`
+            : 'if ((v_flags & RECORD_FLAG_SEA_FRET) != 0u) recordAlpha = seaFretAlpha(v_world, v_alpha)');
+    }
 });
