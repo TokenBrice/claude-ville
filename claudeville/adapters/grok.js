@@ -23,13 +23,14 @@ const {
   getJsonlDiagnostics,
   getTailCacheDiagnostics,
   normalizeCacheTokens,
-  readJsonLines: readSharedJsonLines,
+  createJsonlReader,
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
   statCacheKey,
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
+  stripSessionIdPrefix,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
@@ -103,21 +104,13 @@ const MAX_SUBAGENT_META_READS = 2000;
 
 // ─── Helpers ────────────────────────────────────────────────
 
-function stripGrokSessionPrefix(sessionId) {
-  return String(sessionId || '').replace(/^grok-/, '');
-}
-
-function readJsonLines(filePath, { from = 'end', count = 100 } = {}) {
-  return readSharedJsonLines(filePath, {
-    from,
-    count,
-    headMaxBytes: MAX_HEAD_BYTES,
-    tailChunkBytes: TAIL_CHUNK_BYTES,
-    tailMaxBytes: MAX_TAIL_BYTES,
-    source: 'grok',
-  });
-}
-
+const readJsonLines = createJsonlReader({
+  count: 100,
+  headMaxBytes: MAX_HEAD_BYTES,
+  tailChunkBytes: TAIL_CHUNK_BYTES,
+  tailMaxBytes: MAX_TAIL_BYTES,
+  source: 'grok',
+});
 function readJsonFile(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
@@ -744,7 +737,7 @@ function resolveEntry(sessionId) {
   const cached = _sessionIndex.get(prefixed);
   if (cached && fs.existsSync(cached.summaryPath)) return { prefixed, entry: cached };
 
-  const cleanId = stripGrokSessionPrefix(sessionId);
+  const cleanId = stripSessionIdPrefix(sessionId, 'grok');
   for (const entry of listSessionDirs()) {
     if (entry.sessionUuid === cleanId) {
       registerSession(prefixed, entry);

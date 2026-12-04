@@ -19,6 +19,7 @@
  * One thread is one villager: `continue` runs another job on the same thread.
  */
 const fs = require('fs');
+const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
@@ -26,6 +27,7 @@ const { deriveTurnState } = require('./turnState');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const {
   createDetailResponse,
+  finiteOrNull,
   recentMcpJobs,
   mcpJobOwnerAlive: ownerAlive,
   noteReadFailure,
@@ -34,11 +36,10 @@ const {
   readHeadText,
   readJsonLines,
   statCacheKey,
-  stateFileStat,
-  sameStateVersion,
-  deleteTailState,
   summarizeToolInput,
   trimCache,
+  mtimeOf,
+  stripSessionIdPrefix,
 } = require('./shared');
 
 const STATE_DIR = process.env.CLAUDEVILLE_DEEPSEEK_STATE_DIR
@@ -53,9 +54,6 @@ const THREADS_DIR = path.join(STATE_DIR, 'threads');
 const JOB_ID = /^ds_[a-z0-9]+_[0-9a-f]{8}$/;
 const THREAD_ID = /^dsth_[a-z0-9]+_[0-9a-f]{8}$/;
 
-// Every other journal line is blank, so this is ~4000 jobs.
-const JOURNAL_TAIL_LINES = 8000;
-const JOURNAL_TAIL_BYTES = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_LINES = 2000;
 const THREAD_TAIL_BYTES = 512 * 1024;
 // A thread is one conversation rewritten after every turn: megabytes at most.
@@ -80,20 +78,11 @@ const TOOL_ARG_FIELDS = Object.freeze({
   WebFetch: 'url',
 });
 
-let _journal = { key: null, threads: new Map() };
 const _threadTails = new Map();
 const _missions = new Map();
 
 function jobFile(jobId, name) {
   return path.join(JOBS_DIR, jobId, name);
-}
-
-function mtimeOf(filePath) {
-  try {
-    return fs.statSync(filePath).mtimeMs;
-  } catch {
-    return 0;
-  }
 }
 
 // The state dir belongs to deepseek-cc-mcp, whose agents run every command
@@ -149,79 +138,21 @@ function isStateFile(filePath) {
   }
 }
 
-function finiteOrNull(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-}
-
 // ─── Journal ────────────────────────────────────────────
 
-function foldJournal() {
-  const jobs = new Map();
-  const records = isStateFile(JOURNAL_FILE)
-    ? readJsonLines(JOURNAL_FILE, {
-      count: JOURNAL_TAIL_LINES,
-      tailMaxBytes: JOURNAL_TAIL_BYTES,
-      source: 'deepseek',
-    })
-    : [];
-  for (const record of records) {
-    const jobId = record?.job_id;
-    if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) continue;
-    let job = jobs.get(jobId);
-    if (!job) {
-      job = { jobId, threadId: null, model: null, effort: null, cwd: null, workspace: null, label: null };
-      jobs.set(jobId, job);
-    }
-    // `started` and `finished` name the thread as `session_id`; a `continue`
-    // names it as `thread_id` already when queued.
-    const threadId = record.session_id || record.thread_id;
-    if (typeof threadId === 'string' && THREAD_ID.test(threadId)) job.threadId = threadId;
-    if (record.kind === 'ask' || record.kind === 'continue') job.kind = record.kind;
-    if (record.model) job.model = String(record.model);
-    if (record.effort) job.effort = String(record.effort);
-    if (record.cwd) job.cwd = String(record.cwd);
-    if (record.label) job.label = String(record.label);
-    if (record.event === 'started') {
-      job.startedAt = finiteOrNull(record.ts);
-      job.ownerPid = finiteOrNull(record.owner_pid);
-      job.ownerStart = typeof record.owner_start === 'string' ? record.owner_start : null;
-      job.workspace = record.worktree ? String(record.worktree) : job.cwd;
-    } else if (record.event === 'finished') {
-      job.finishedAt = finiteOrNull(record.ts);
+const journal = createMcpJournal(JOURNAL_FILE, {
+  source: 'deepseek',
+  project: groupStartedJobs,
+  applyRecord: createClaudeMcpRecordApplier({
+    jobIdPattern: JOB_ID,
+    threadIdPattern: THREAD_ID,
+    endEvents: new Set(['finished']),
+    applyEnd(job, record) {
       job.status = String(record.status || '');
-      job.errorKind = record.error_kind ? String(record.error_kind) : null;
-      job.durationMs = record.duration_s == null ? null : finiteOrNull(record.duration_s * 1000);
       job.usage = record.usage && typeof record.usage === 'object' ? record.usage : null;
-    }
-  }
-
-  const threads = new Map();
-  for (const job of jobs.values()) {
-    if (!job.threadId || !job.startedAt) continue;
-    if (!threads.has(job.threadId)) threads.set(job.threadId, []);
-    threads.get(job.threadId).push(job);
-  }
-  for (const threadJobs of threads.values()) threadJobs.sort((a, b) => a.startedAt - b.startedAt);
-  return threads;
-}
-
-function readThreads() {
-  const stat = stateFileStat(path.resolve(JOURNAL_FILE));
-  if (!stat) return new Map();
-  const key = statCacheKey(JOURNAL_FILE, stat);
-  if (_journal.key !== key) {
-    const folded = { threads: foldJournal() };
-    if (sessionFileReadFailed(JOURNAL_FILE)) return _journal.threads;
-    const after = stateFileStat(path.resolve(JOURNAL_FILE));
-    if (!sameStateVersion(stat, after)) {
-      deleteTailState(JOURNAL_FILE);
-      return _journal.threads;
-    }
-    _journal = { key, ...folded };
-  }
-  return _journal.threads;
-}
+    },
+  }),
+});
 
 // ─── Job transcript ─────────────────────────────────────
 
@@ -400,8 +331,8 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
 
 function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   const job = jobs[jobs.length - 1];
-  const live = !job.finishedAt && ownerAlive(job);
-  const lastActivity = job.finishedAt || Math.max(job.startedAt, mtimeOf(jobFile(job.jobId, 'transcript.jsonl')));
+  const live = !job.endedAt && ownerAlive(job);
+  const lastActivity = job.endedAt || Math.max(job.startedAt, mtimeOf(jobFile(job.jobId, 'transcript.jsonl')));
   // A live job stays however quiet it is: a non-streaming model call or a
   // long build writes nothing until it ends.
   if (!live && now - lastActivity > activeThresholdMs) return null;
@@ -410,8 +341,8 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   const sessionId = `deepseek-${threadId}`;
   const project = job.cwd || null;
   const failed = FAILED_STATUSES.has(job.status);
-  const turn = job.finishedAt
-    ? deriveTurnState({ turnEnded: true, turnEndedAt: job.finishedAt })
+  const turn = job.endedAt
+    ? deriveTurnState({ turnEnded: true, turnEndedAt: job.endedAt })
     // No `finished` record and no server: it stopped, and nothing says how.
     : live ? deriveTurnState({ pendingTool: fold.pendingTool, pendingSince: fold.pendingSince })
       : deriveTurnState({ known: false });
@@ -450,7 +381,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     turnStartedAt: job.startedAt,
     lastTurnDurationMs: job.durationMs ?? null,
     // The server's own failure record: the turn is over, in error.
-    apiError: failed ? { kind: job.errorKind || job.status, status: null, at: job.finishedAt } : null,
+    apiError: failed ? { kind: job.errorKind || job.status, status: null, at: job.endedAt } : null,
     dialogue: pickDialogue(candidates.filter(Boolean), { now }),
     tokenUsage: usage,
     cost: {
@@ -480,18 +411,18 @@ class DeepSeekAdapter {
   getActiveSessions(activeThresholdMs) {
     const now = Date.now();
     const sessions = [];
-    for (const [threadId, jobs] of readThreads()) {
+    for (const [threadId, jobs] of journal.read()) {
       const session = buildSession(threadId, jobs, { now, activeThresholdMs });
       if (session) sessions.push(session);
     }
     return sessions.sort((a, b) => b.lastActivity - a.lastActivity);
   }
 
-  getMcpJobs(threadId) { return _journal.threads.get(threadId); }
+  getMcpJobs(threadId) { return journal.current.get(threadId); }
 
   getSessionDetail(sessionId, project) {
-    const threadId = String(sessionId || '').replace(/^deepseek-/, '');
-    const jobs = readThreads().get(threadId);
+    const threadId = stripSessionIdPrefix(sessionId, 'deepseek');
+    const jobs = journal.read().get(threadId);
     if (!jobs) return createDetailResponse({ sessionId, project, jobs: [] });
 
     const toolHistory = [];
@@ -509,8 +440,8 @@ class DeepSeekAdapter {
     for (const job of jobs) {
       const mission = readMission(job.jobId);
       if (mission) messages.push({ role: 'user', text: mission, ts: job.startedAt });
-      const final = job.finishedAt ? readJobHead(job.jobId, 'msg.txt') : '';
-      if (final) messages.push({ role: 'assistant', text: final.slice(0, 200), ts: job.finishedAt });
+      const final = job.endedAt ? readJobHead(job.jobId, 'msg.txt') : '';
+      if (final) messages.push({ role: 'assistant', text: final.slice(0, 200), ts: job.endedAt });
     }
 
     const latest = jobs[jobs.length - 1];
@@ -532,11 +463,11 @@ class DeepSeekAdapter {
     if (fs.existsSync(JOURNAL_FILE)) {
       paths.push({ type: 'file', path: JOURNAL_FILE, scope: 'discovery', kind: 'discovery', probe: true });
     }
-    const threads = _journal.threads;
+    const threads = journal.current;
     for (const session of sessions) {
-      const jobs = threads.get(String(session.sessionId || '').replace(/^deepseek-/, ''));
+      const jobs = threads.get(stripSessionIdPrefix(session.sessionId, 'deepseek'));
       const job = jobs?.[jobs.length - 1];
-      if (!job || job.finishedAt) continue;
+      if (!job || job.endedAt) continue;
       const transcript = jobFile(job.jobId, 'transcript.jsonl');
       if (!fs.existsSync(transcript)) continue;
       paths.push({

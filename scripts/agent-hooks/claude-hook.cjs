@@ -1,24 +1,15 @@
 #!/usr/bin/env node
 
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { readInput, pickIngestInput, postIngestEvent, redactToolName } = require('./ingest-client.cjs');
 
 const MODES = new Set(['session', 'guard', 'check-js', 'ingest']);
 
 function parseArgs(argv = process.argv.slice(2)) {
   const mode = argv[0] || '';
   return { mode: MODES.has(mode) ? mode : '' };
-}
-
-function readInput() {
-  try {
-    const value = JSON.parse(fs.readFileSync(0, 'utf8'));
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
-  }
 }
 
 function shellParts(command) {
@@ -445,80 +436,39 @@ function runSession(input) {
   return 0;
 }
 
-function redactIngestValue(value) {
-  const clean = String(value || '')
-    .replace(/\b((?:[A-Za-z0-9_-]*?(?:key|token)))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&;,]+)/gi, '$1=[REDACTED]')
-    .replace(/[A-Za-z0-9_-]{32,}/g, '[REDACTED]')
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!clean) return null;
-  if (clean.length <= 200) return clean;
-  return `${clean.slice(0, 199).trimEnd()}…`;
-}
+const CLAUDE_HOOK_EVENTS = new Set([
+  'PreToolUse',
+  'PostToolUse',
+  'Stop',
+  'SessionStart',
+  'SessionEnd',
+  'SubagentStart',
+  'SubagentStop',
+  'UserPromptSubmit',
+  'PermissionRequest',
+  'Notification',
+]);
+const INPUT_KEYS = ['command', 'file_path', 'pattern', 'description'];
 
 function mapClaudeHookEvent(input, now = Date.now()) {
-  const kinds = {
-    PreToolUse: 'PreToolUse',
-    PostToolUse: 'PostToolUse',
-    Stop: 'Stop',
-    SessionStart: 'SessionStart',
-    SessionEnd: 'SessionEnd',
-    SubagentStart: 'SubagentStart',
-    SubagentStop: 'SubagentStop',
-    UserPromptSubmit: 'UserPromptSubmit',
-    PermissionRequest: 'PermissionRequest',
-    Notification: 'Notification'
-  };
-  const kind = kinds[input?.hook_event_name];
+  const kind = input?.hook_event_name;
+  if (!CLAUDE_HOOK_EVENTS.has(kind)) return null;
   if (kind === 'Notification' && input.notification_type !== 'permission_prompt') return null;
-  const sessionId = typeof input?.session_id === 'string' ? input.session_id.trim() : '';
-  if (!kind || !sessionId) return null;
-
-  let safeInput = null;
-  if (input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input)) {
-    for (const key of ['command', 'file_path', 'pattern', 'description']) {
-      if (typeof input.tool_input[key] !== 'string') continue;
-      const value = redactIngestValue(input.tool_input[key]);
-      if (value) safeInput = { [key]: value };
-      break;
-    }
-  }
+  const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : '';
+  if (!sessionId) return null;
 
   return {
     provider: 'claude',
     sessionId,
     kind,
-    tool: typeof input.tool_name === 'string' ? redactIngestValue(input.tool_name)?.slice(0, 128) || null : null,
-    input: safeInput,
+    tool: redactToolName(input.tool_name),
+    input: pickIngestInput(input.tool_input, INPUT_KEYS),
     cwd: typeof input.cwd === 'string' ? input.cwd.slice(0, 4096) : '',
     ts: now
   };
 }
 
-function postIngestEvent(event, { request = http.request, token = process.env.CLAUDEVILLE_INGEST_TOKEN } = {}) {
-  const body = JSON.stringify(event);
-  const headers = {
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(body)
-  };
-  if (token) headers['X-ClaudeVille-Ingest-Token'] = token;
-  try {
-    const req = request({
-      hostname: '127.0.0.1',
-      port: 4000,
-      path: '/api/ingest/hook',
-      method: 'POST',
-      headers,
-      timeout: 150
-    }, (res) => res.resume());
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => {});
-    req.end(body);
-  } catch {}
-}
-
-function runIngest({ env = process.env, read = readInput, request = http.request, now = Date.now } = {}) {
+function runIngest({ env = process.env, read = readInput, request, now = Date.now } = {}) {
   if (env.CLAUDEVILLE_DOGFOOD_HOOKS !== '1') return 0;
   const event = mapClaudeHookEvent(read(), now());
   if (event) postIngestEvent(event, { request, token: env.CLAUDEVILLE_INGEST_TOKEN });

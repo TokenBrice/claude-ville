@@ -18,6 +18,9 @@ const {
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
+  parseEpochMsScalingSeconds,
+  stripSessionIdPrefix,
+  buildWorkingSet,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
@@ -61,21 +64,8 @@ const OMP_CACHE_FIELD_MAP = Object.freeze({
   cacheCreate: [usage => usage?.cacheWrite ?? usage?.cacheCreate ?? usage?.cache_create],
 });
 
-function parseTimestamp(value) {
-  if (value == null) return 0;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 1e12 ? value * 1000 : value;
-  }
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 function transcriptId(sessionId) {
   return sessionId ? `omp-${sessionId}` : '';
-}
-
-function rawSessionId(sessionId) {
-  return String(sessionId || '').replace(/^omp-/, '');
 }
 
 function extractText(content) {
@@ -228,39 +218,6 @@ function modelProvider(model) {
   return slash > 0 ? value.slice(0, slash) : null;
 }
 
-// Match Claude's bounded, newest-per-path transcript projection. Edit paths
-// come from structured per-file results, never from patch or result prose.
-function workingSetPath(value, project, readSelector = false) {
-  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return null;
-  let filePath = value.trim().slice(0, 4096);
-  if (readSelector) filePath = filePath.replace(/:(?:raw|img|conflicts|\d+(?:[-+]\d*)?|-\d+)(?:,\d+(?:-\d+)?)?(?=:|$)/g, '');
-  if (!filePath || /[:?*]/.test(filePath) || filePath.includes(';')) return null;
-  if (filePath.startsWith('~/')) filePath = path.join(os.homedir(), filePath.slice(2));
-  let canonical = path.resolve(project || process.cwd(), filePath);
-  try { if (fs.statSync(canonical).isDirectory()) return null; } catch { /* missing files are valid writes */ }
-  let cursor = canonical;
-  const suffix = [];
-  while (cursor !== path.dirname(cursor)) {
-    try {
-      canonical = path.join(fs.realpathSync(cursor), ...suffix.reverse());
-      break;
-    } catch {
-      suffix.push(path.basename(cursor));
-      cursor = path.dirname(cursor);
-    }
-  }
-  for (const [base, prefix] of [[project, ''], [os.homedir(), '~/']]) {
-    if (!base) continue;
-    let root = path.resolve(base);
-    try { root = fs.realpathSync(root); } catch { /* keep resolved path */ }
-    const relative = path.relative(root, canonical);
-    if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
-      return prefix + relative.split(path.sep).join('/');
-    }
-  }
-  return canonical.split(path.sep).join('/');
-}
-
 function reduceOmpTranscript(records, {
   filePath = '',
   parentSessionId = null,
@@ -317,8 +274,8 @@ function reduceOmpTranscript(records, {
   };
 
   for (const record of records || []) {
-    const recordTs = parseTimestamp(record?.timestamp);
-    const customTs = parseTimestamp(record?.data?.recordedAt);
+    const recordTs = parseEpochMsScalingSeconds(record?.timestamp);
+    const customTs = parseEpochMsScalingSeconds(record?.data?.recordedAt);
     latestActivity = Math.max(latestActivity, recordTs, customTs);
     const branch = record?.gitBranch
       ?? record?.git_branch
@@ -331,13 +288,13 @@ function reduceOmpTranscript(records, {
     if (record?.type === 'session') {
       session = record;
       title = record.title || title;
-      latestActivity = Math.max(latestActivity, parseTimestamp(record.timestamp));
+      latestActivity = Math.max(latestActivity, parseEpochMsScalingSeconds(record.timestamp));
       continue;
     }
     if (record?.type === 'title' || record?.type === 'title_change') {
       const nextTitle = record.title || record.data?.title;
       if (nextTitle) title = String(nextTitle);
-      latestActivity = Math.max(latestActivity, parseTimestamp(record.updatedAt));
+      latestActivity = Math.max(latestActivity, parseEpochMsScalingSeconds(record.updatedAt));
       continue;
     }
     if (record?.type === 'model_change' && record.model) {
@@ -359,7 +316,7 @@ function reduceOmpTranscript(records, {
 
     const message = record?.type === 'message' ? record.message : null;
     if (!message || typeof message !== 'object') continue;
-    const messageTs = parseTimestamp(message.timestamp) || recordTs;
+    const messageTs = parseEpochMsScalingSeconds(message.timestamp) || recordTs;
     latestActivity = Math.max(latestActivity, messageTs);
     if (message.provider) underlyingProvider = String(message.provider);
     if (message.model) model = String(message.model);
@@ -513,15 +470,12 @@ function reduceOmpTranscript(records, {
   };
   const resolvedModel = model || 'omp';
   const resolvedProvider = underlyingProvider || modelProvider(resolvedModel);
-  const newestPaths = [];
-  const seenPaths = new Set();
-  for (let i = workingSet.length - 1; i >= 0 && newestPaths.length < 16; i--) {
-    const item = workingSet[i];
-    const canonical = workingSetPath(item.path, project, item.readSelector);
-    if (!canonical || seenPaths.has(canonical)) continue;
-    seenPaths.add(canonical);
-    newestPaths.push({ path: canonical, op: item.op, at: item.at, source: 'transcript' });
-  }
+  const newestPaths = buildWorkingSet(workingSet, {
+    project,
+    filesystem: 'standard',
+    home: os.homedir(),
+    ompSelectors: true,
+  });
 
   return {
     dialogueCandidates,
@@ -866,7 +820,7 @@ class OmpAdapter {
         this._deleteReduced(this._reducedCache.keys().next().value);
         this._perf.reducedEvictions += 1;
       }
-      if (reduced) this._rememberIdentity(rawSessionId(reduced.session.sessionId), filePath, observed);
+      if (reduced) this._rememberIdentity(stripSessionIdPrefix(reduced.session.sessionId, 'omp'), filePath, observed);
     }
     return presentOmpTranscript(cached[kind], { now: this.now(), activeThresholdMs });
   }
@@ -938,7 +892,7 @@ class OmpAdapter {
         if (this._files.has(filePath)) activePaths.add(filePath);
         continue;
       }
-      const rawId = rawSessionId(parsed.session.sessionId);
+      const rawId = stripSessionIdPrefix(parsed.session.sessionId, 'omp');
       activePaths.add(filePath);
       this._index.set(rawId, this._rememberIdentity(rawId, filePath, fileStat));
       sessions.push(sessionFromFiles(parsed.session, filePath));
@@ -1058,7 +1012,7 @@ class OmpAdapter {
     this._perf.lastDetailHeaderBytes = 0;
     this._perf.lastDetailMetadataStats = 0;
     this._refreshTopology();
-    const rawId = rawSessionId(sessionId);
+    const rawId = stripSessionIdPrefix(sessionId, 'omp');
     const empty = () => createDetailResponse({ provider: this.provider, sessionId, project: project || '' });
     let entry = this._index.get(rawId) || this._detailIndex.get(rawId);
     if (!entry && this._negativeDetails.get(rawId) === this._discoveryGeneration) {
@@ -1089,7 +1043,7 @@ class OmpAdapter {
       if (this._files.has(entry.filePath)) throw new Error('Transcript changed during detail read');
       return empty();
     }
-    if (rawSessionId(parsed.session.sessionId) !== rawId) {
+    if (stripSessionIdPrefix(parsed.session.sessionId, 'omp') !== rawId) {
       this._detailIndex.delete(rawId);
       this._index.delete(rawId);
       return empty();
@@ -1110,8 +1064,8 @@ class OmpAdapter {
       paths.push({ type: 'directory', path: this.sessionsDir, scope: 'discovery', kind: 'discovery' });
     }
     for (const session of sessions) {
-      const entry = this._detailIndex.get(rawSessionId(session.sessionId))
-        || this._index.get(rawSessionId(session.sessionId));
+      const entry = this._detailIndex.get(stripSessionIdPrefix(session.sessionId, 'omp'))
+        || this._index.get(stripSessionIdPrefix(session.sessionId, 'omp'));
       const directory = entry ? path.dirname(entry.filePath) : null;
       if (!directory || !directory.startsWith(`${this.sessionsDir}${path.sep}`) || !fs.existsSync(directory)) continue;
       const dirtyTarget = { sessionId: session.sessionId, project: session.project };

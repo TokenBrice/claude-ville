@@ -9,7 +9,7 @@
 
 const path = require('path');
 const { redactSecrets, truncatePromptDetail } = require('./hooks');
-const { createDetailResponse } = require('./shared');
+const { canonicalizeWorkingSetPath, createDetailResponse } = require('./shared');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const PROTOCOL_VERSION = 'hobotnica-telemetry.v1';
@@ -201,29 +201,8 @@ function normalizeWorkingSetOp(op) {
   return null;
 }
 
-function canonicalizePushWorkingSetPath(rawPath, project = null) {
-  if (typeof rawPath !== 'string') return null;
-  if (/[\u0000\r\n]/.test(rawPath)) return null;
-  const cleaned = rawPath.trim().replace(/^file:\/\//i, '');
-  if (!cleaned) return null;
-  let normalized = cleaned;
-  if (path.isAbsolute(cleaned)) {
-    const resolved = path.normalize(cleaned);
-    if (project && typeof project === 'string' && project.trim()) {
-      const normProj = path.resolve(project.trim());
-      if (resolved === normProj) return null;
-      if (resolved.startsWith(`${normProj}${path.sep}`)) {
-        normalized = resolved.slice(normProj.length + 1).split(path.sep).join('/');
-      } else {
-        normalized = resolved.split(path.sep).join('/');
-      }
-    } else {
-      normalized = resolved.split(path.sep).join('/');
-    }
-  } else {
-    normalized = cleaned.replace(/\\/g, '/');
-  }
-  return boundStr(normalized, 240);
+function canonicalizePushWorkingSetPath(rawPath, project) {
+  return canonicalizeWorkingSetPath(rawPath, { project, pushed: true });
 }
 
 function normalizeWorkingSet(items, fallbackAt, now, project = null) {
@@ -256,39 +235,21 @@ function normalizeWorkingSet(items, fallbackAt, now, project = null) {
 
 function mergeWorkingSets(diskItems, pushItems, project = null) {
   const merged = new Map();
-  for (const item of Array.isArray(diskItems) ? diskItems : []) {
-    if (!item?.path) continue;
-    const canonicalPath = canonicalizePushWorkingSetPath(item.path, project) || item.path;
-    const normalizedItem = canonicalPath === item.path ? item : { ...item, path: canonicalPath };
-    const existing = merged.get(canonicalPath);
-    if (!existing) {
-      merged.set(canonicalPath, normalizedItem);
-    } else {
+  for (const items of [diskItems, pushItems]) {
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item?.path) continue;
+      const canonicalPath = canonicalizePushWorkingSetPath(item.path, project) || item.path;
+      const normalizedItem = canonicalPath === item.path ? item : { ...item, path: canonicalPath };
+      const existing = merged.get(canonicalPath);
+      if (!existing) {
+        merged.set(canonicalPath, normalizedItem);
+        continue;
+      }
       const itemAt = Number(normalizedItem.at) || 0;
       const existingAt = Number(existing.at) || 0;
-      const mergedOp = existing.op === 'write' || normalizedItem.op === 'write' ? 'write' : normalizedItem.op;
+      const op = existing.op === 'write' || normalizedItem.op === 'write' ? 'write' : normalizedItem.op;
       const winner = itemAt >= existingAt ? normalizedItem : existing;
-      merged.set(canonicalPath, { ...winner, path: canonicalPath, op: mergedOp, at: Math.max(existingAt, itemAt) });
-    }
-  }
-  for (const item of Array.isArray(pushItems) ? pushItems : []) {
-    if (!item?.path) continue;
-    const canonicalPath = canonicalizePushWorkingSetPath(item.path, project) || item.path;
-    const normalizedItem = canonicalPath === item.path ? item : { ...item, path: canonicalPath };
-    const existing = merged.get(canonicalPath);
-    if (!existing) {
-      merged.set(canonicalPath, normalizedItem);
-    } else {
-      const itemAt = Number(normalizedItem.at) || 0;
-      const existingAt = Number(existing.at) || 0;
-      const mergedOp = existing.op === 'write' || normalizedItem.op === 'write' ? 'write' : normalizedItem.op;
-      const winner = itemAt >= existingAt ? normalizedItem : existing;
-      merged.set(canonicalPath, {
-        ...winner,
-        path: canonicalPath,
-        op: mergedOp,
-        at: Math.max(existingAt, itemAt),
-      });
+      merged.set(canonicalPath, { ...winner, path: canonicalPath, op, at: Math.max(existingAt, itemAt) });
     }
   }
   return [...merged.values()]

@@ -12,6 +12,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const hookPath = path.join(repoRoot, 'scripts/agent-hooks/claude-hook.cjs');
 const require = createRequire(import.meta.url);
 const { mapClaudeHookEvent, runIngest } = require(hookPath);
+const { mapAntigravityHookEvent } = require('../agent-hooks/antigravity-hook.cjs');
+const { truncatePromptDetail } = require('../../claudeville/adapters/hooks.js');
 const addedHookKinds = [
   'SessionStart', 'SessionEnd', 'SubagentStart', 'SubagentStop',
   'UserPromptSubmit', 'PermissionRequest', 'Notification'
@@ -304,6 +306,19 @@ test('committed hooks send each added lifecycle kind with scoped permission noti
   }
   assert.equal(hooks.Notification[0].matcher, 'permission_prompt');
   assert.ok(hooks.SessionStart[0].hooks.some(hook => hook.command.endsWith('claude-hook.cjs session')));
+});
+
+test('both hook clients redact credentials before posting', () => {
+  const command = `env app_secret='short secret' db_password="short password" passwd=short token=short api-key=short node app.js`;
+  const expected = 'env app_secret=[REDACTED] db_password=[REDACTED] passwd=[REDACTED] token=[REDACTED] api-key=[REDACTED] node app.js';
+  const claude = mapClaudeHookEvent({ hook_event_name: 'PreToolUse', session_id: 's', tool_input: { command } });
+  const agy = mapAntigravityHookEvent({
+    hookEventName: 'PostToolUse', conversationId: 's', toolCall: { args: { CommandLine: command } },
+  });
+  assert.equal(claude.input.command, expected);
+  assert.equal(agy.input.CommandLine, expected);
+  assert.equal(truncatePromptDetail(command), expected);
+  assert.equal(mapClaudeHookEvent({ hook_event_name: 'constructor', session_id: 's' }), null);
 });
 
 test('enabled added hooks retain redaction, authentication, and the 150 ms request timeout', () => {

@@ -28,20 +28,16 @@
  * only, local, and it must beat both checks of that one bracket).
  */
 const fs = require('fs');
+const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
 const { claudeTranscript } = require('./claude');
 const { deriveTurnState, toEpochMs } = require('./turnState');
-const { makeDialogue, pickDialogue } = require('./dialogue');
-const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
-const {
-  dedupeGitEvents,
-  extractGitEventsFromCommandSource,
-  normalizeProjectPath,
-} = require('./gitEvents');
+const { pickDialogue } = require('./dialogue');
+const { normalizeProjectPath } = require('./gitEvents');
+const { createGlmTranscript, summarizeGlmCommand } = require('./lib/glmTranscript');
 const {
   cleanT3UserPrompt,
-  projectT3Todos,
   readT3AcpGlmSessionDetail,
   readT3AcpGlmSessions,
   readT3ActiveDelegates,
@@ -55,16 +51,13 @@ const {
   TORN_JSON,
   sessionFileReadFailed,
   sessionFromFiles,
-  readByteRangeText,
   readHeadText,
-  readJsonLines,
   statCacheKey,
-  stateFileStat,
-  sameStateVersion,
-  stripShellLocationPrefix,
   summarizeToolInput,
-  deleteTailState,
   trimCache,
+  mtimeOf,
+  safeJsonParse,
+  stripSessionIdPrefix,
 } = require('./shared');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 
@@ -89,221 +82,31 @@ const JOB_ID = /^glm_[a-z0-9]+_[0-9a-f]{8}$/;
 const THREAD_ID = /^glmth_[a-z0-9]+_[0-9a-f]{8}$/;
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Every other journal line is blank, so this is ~4000 jobs.
-const JOURNAL_TAIL_LINES = 8000;
-const JOURNAL_TAIL_BYTES = 4 * 1024 * 1024;
-// A fold consumes journal appends through a byte-offset cursor so terminal
-// records reach retained jobs even when the tail window has already rolled
-// past them; a burst larger than this is consumed over successive folds.
-const JOURNAL_APPEND_MAX_BYTES = 4 * 1024 * 1024;
-const JOURNAL_GUARD_BYTES = 256;
-// Seeking the journal's last complete newline must see past any one record,
-// so the search window is far larger than the guard it returns.
-const JOURNAL_SEEK_BYTES = 64 * 1024;
 const MISSION_HEAD_BYTES = 4096;
 // A thread file names a session id and a cwd — a few hundred bytes. 64 KiB is
 // two orders of headroom, and anything larger is rejected unread instead of
 // stalling the scan.
 const METADATA_MAX_BYTES = 64 * 1024;
 const CACHE_MAX = 256;
-// A job the journal window no longer reaches stays retained until it is past
-// any active window the server asks for (server.js: 2 minutes).
-const RETAINED_COMPLETED_MS = 10 * 60 * 1000;
-const END_EVENTS = new Set(['finished', 'cancelled']);
 const FAILED_STATUSES = new Set(['failed', 'timeout', 'crashed']);
 
-let _journal = { key: null, threads: new Map(), jobs: new Map(), cursor: null };
 const _threadFiles = new Map();
 const _missions = new Map();
 
-function mtimeOf(filePath) {
-  try {
-    return fs.statSync(filePath).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
-
-function finiteOrNull(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-}
-
-function threadIdOf(sessionId) {
-  return String(sessionId || '').replace(/^zai-/, '');
-}
-
 // ─── Journal ────────────────────────────────────────────
 
-// Applying a journal record is idempotent — every field is a plain assignment
-// from the record's own payload — so the append cursor and the tail window can
-// both fold the same record without double counting.
-function applyJournalRecord(jobs, record) {
-  const jobId = record?.job_id;
-  if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) return;
-  let job = jobs.get(jobId);
-  if (!job) {
-    job = { jobId, threadId: null, model: null, effort: null, cwd: null, workspace: null, label: null };
-    jobs.set(jobId, job);
-  }
-  // `started` and the end record name the thread as `session_id`; a
-  // `continue` names it as `thread_id` already when queued.
-  const threadId = record.session_id || record.thread_id;
-  if (typeof threadId === 'string' && THREAD_ID.test(threadId)) job.threadId = threadId;
-  if (record.kind === 'ask' || record.kind === 'continue') job.kind = record.kind;
-  if (record.model) job.model = String(record.model);
-  if (record.effort) job.effort = String(record.effort);
-  if (record.cwd) job.cwd = String(record.cwd);
-  if (record.label) job.label = String(record.label);
-  if (record.event === 'started') {
-    job.startedAt = finiteOrNull(record.ts);
-    job.ownerPid = finiteOrNull(record.owner_pid);
-    job.ownerStart = typeof record.owner_start === 'string' ? record.owner_start : null;
-    job.workspace = record.worktree ? String(record.worktree) : job.cwd;
-  } else if (END_EVENTS.has(record.event)) {
-    job.endedAt = finiteOrNull(record.ts);
-    job.status = String(record.status || record.event);
-    job.errorKind = record.error_kind ? String(record.error_kind) : null;
-    job.durationMs = record.duration_s == null ? null : finiteOrNull(record.duration_s * 1000);
-  }
-}
-
-// The records appended since the cursor, read from the guarded byte offset.
-// Rotation (a different inode), truncation (a shorter file) or a rewritten
-// prefix (a guard mismatch) returns null: the caller can trust no byte offset
-// and recovers from the journal's start. A cursor of size zero with an empty
-// guard consumes from the start, so the same path serves that recovery.
-// A burst larger than JOURNAL_APPEND_MAX_BYTES is consumed oldest-first over
-// successive folds, so no terminal record is skipped.
-function consumeJournalAppends(cursor, stat) {
-  if (!cursor
-    || stat.dev !== cursor.dev
-    || stat.ino !== cursor.ino
-    || stat.size < cursor.size) return null;
-  const end = Math.min(stat.size, cursor.size + JOURNAL_APPEND_MAX_BYTES);
-  const guardStart = cursor.size - cursor.guard.length;
-  try {
-    const window = readByteRangeText(JOURNAL_FILE, guardStart, end - guardStart);
-    if (window.bytesRead !== end - guardStart) return null;
-    if (!window.buffer.subarray(0, cursor.guard.length).equals(cursor.guard)) return null;
-    const appended = window.buffer.subarray(cursor.size - guardStart);
-    const lastNewline = appended.lastIndexOf(10);
-    if (lastNewline === -1) return { records: [], cursor };
-    const complete = appended.subarray(0, lastNewline + 1);
-    const records = [];
-    for (const line of complete.toString('utf8').split('\n')) {
-      if (!line) continue;
-      try {
-        records.push(JSON.parse(line));
-      } catch { /* a torn line stays for the next fold */ }
-    }
-    const size = cursor.size + complete.length;
-    // The window buffer is relative to guardStart, so both guard offsets are
-    // absolute-minus-guardStart; the guard is a copy of the final consumed
-    // bytes, so it does not pin the whole read window in memory.
-    const endOffset = size - guardStart;
-    return {
-      records,
-      cursor: {
-        dev: stat.dev,
-        ino: stat.ino,
-        size,
-        guard: Buffer.from(window.buffer.subarray(Math.max(0, endOffset - JOURNAL_GUARD_BYTES), endOffset)),
-      },
-    };
-  } catch {
-    return null;
-  }
-}
-
-// The initial cursor: everything before this offset is the first fold's
-// business (the tail window), only later appends are consumed incrementally.
-// It parks at the last complete newline — an incompletely written final
-// record stays unread, so its closing newline delivers the whole record.
-function journalCursorAt(stat) {
-  const start = Math.max(0, stat.size - JOURNAL_SEEK_BYTES);
-  try {
-    const window = readByteRangeText(JOURNAL_FILE, start, stat.size - start);
-    if (window.bytesRead !== stat.size - start) return null;
-    const buffer = window.buffer;
-    const end = buffer.length > 0 && buffer[buffer.length - 1] === 10
-      ? buffer.length
-      : buffer.lastIndexOf(10) + 1;
-    return {
-      dev: stat.dev,
-      ino: stat.ino,
-      size: start + end,
-      guard: Buffer.from(buffer.subarray(Math.max(0, end - JOURNAL_GUARD_BYTES), end)),
-    };
-  } catch {
-    return null;
-  }
-}
-
-// The bounded tail (~4,000 jobs) is not the whole journal: a long-running
-// thread's records fall out of it while the job still runs. A fold therefore
-// starts from the jobs the previous fold retained — an unfinished one while
-// its server lives (the shared liveness rule), a finished one until it is
-// past any active window — folds what was appended since the last fold
-// through the cursor, and folds the current window over all of it. Rotation,
-// truncation or a rewritten prefix (the cursor's guard no longer matches)
-// invalidate every byte offset, so recovery re-consumes the journal from its
-// start through the same bounded path; records no longer in the file cannot
-// be misattributed because retained state is keyed by job id and applying a
-// record is idempotent.
-function foldJournal(retained, cursor, stat) {
-  const jobs = new Map();
-  const now = Date.now();
-  for (const previous of retained.values()) {
-    const keep = previous.endedAt != null
-      ? now - previous.endedAt <= RETAINED_COMPLETED_MS
-      : mcpJobOwnerAlive(previous);
-    if (keep) jobs.set(previous.jobId, { ...previous });
-  }
-  let consumed = cursor ? consumeJournalAppends(cursor, stat) : null;
-  if (cursor && !consumed) {
-    // No offset survived: consume the journal again from its start.
-    consumed = consumeJournalAppends({ dev: stat.dev, ino: stat.ino, size: 0, guard: Buffer.alloc(0) }, stat);
-  }
-  const windowRecords = readJsonLines(JOURNAL_FILE, {
-    count: JOURNAL_TAIL_LINES,
-    tailMaxBytes: JOURNAL_TAIL_BYTES,
-    source: 'glm',
-  });
-  const records = consumed ? consumed.records.concat(windowRecords) : windowRecords;
-  for (const record of records) applyJournalRecord(jobs, record);
-
-  const threads = new Map();
-  for (const job of jobs.values()) {
-    if (!job.threadId || !job.startedAt) continue;
-    if (!threads.has(job.threadId)) threads.set(job.threadId, []);
-    threads.get(job.threadId).push(job);
-  }
-  for (const threadJobs of threads.values()) threadJobs.sort((a, b) => a.startedAt - b.startedAt);
-  return { threads, jobs, cursor: consumed ? consumed.cursor : journalCursorAt(stat) };
-}
-
-function readThreads() {
-  const stat = stateFileStat(path.resolve(JOURNAL_FILE));
-  if (!stat) return new Map();
-  const key = statCacheKey(JOURNAL_FILE, stat);
-  const cursor = _journal.cursor;
-  // A fold consumes appends in bounded chunks, so after a burst larger than
-  // one chunk the cursor still lags an otherwise unchanged journal: keep
-  // folding while complete unread records remain, not only on stat changes.
-  const behind = Boolean(cursor && cursor.dev === stat.dev && cursor.ino === stat.ino && cursor.size < stat.size);
-  if (_journal.key !== key || behind) {
-    const folded = foldJournal(_journal.jobs, cursor, stat);
-    if (sessionFileReadFailed(JOURNAL_FILE)) return _journal.threads;
-    const after = stateFileStat(path.resolve(JOURNAL_FILE));
-    if (!sameStateVersion(stat, after)) {
-      deleteTailState(JOURNAL_FILE);
-      return _journal.threads;
-    }
-    _journal = { key, ...folded };
-  }
-  return _journal.threads;
-}
+const journal = createMcpJournal(JOURNAL_FILE, {
+  source: 'glm',
+  project: groupStartedJobs,
+  applyRecord: createClaudeMcpRecordApplier({
+    jobIdPattern: JOB_ID,
+    threadIdPattern: THREAD_ID,
+    endEvents: new Set(['finished', 'cancelled']),
+    applyEnd(job, record) {
+      job.status = String(record.status || record.event);
+    },
+  }),
+});
 
 // ─── Thread transcript ──────────────────────────────────
 
@@ -536,31 +339,6 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
 
 const _acpJsonCache = new Map();
 
-function safeJsonParse(raw) {
-  if (typeof raw !== 'string' || !raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-function canonicalAcpPath(rawPath, project) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
-  const cleaned = rawPath.trim().replace(/^file:\/\//, '');
-  const resolved = path.isAbsolute(cleaned)
-    ? path.normalize(cleaned)
-    : (project ? path.resolve(project, cleaned) : cleaned);
-  if (project) {
-    const normProj = path.resolve(project);
-    if (resolved === normProj) return null;
-    if (resolved.startsWith(`${normProj}${path.sep}`)) {
-      return resolved.slice(normProj.length + 1).split(path.sep).join('/');
-    }
-  }
-  return resolved;
-}
-
 function parseAcpToolArgs(rawArgs) {
   if (!rawArgs) return {};
   if (typeof rawArgs === 'object') return rawArgs;
@@ -636,19 +414,11 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   const previousTimes = previous?.nativeId === nativeId ? previous.callTimes : null;
   const callTimes = new Map();
 
-  const dialogueRaw = [];
-  const workingSetRaw = [];
-  const lastResults = [];
-  const gitEvents = [];
-  const toolHistory = [];
+  const transcript = createGlmTranscript({ sessionId, project, alternatePathField: 'Path' });
   const detailMessages = [];
   const callsById = new Map();
   const pendingCalls = new Map();
 
-  let todos = [];
-  let lastTool = null;
-  let lastToolInput = null;
-  let lastMessage = null;
   let lastPrompt = null;
   let lastNonSystemRole = null;
   let lastAssistantHadTools = false;
@@ -680,25 +450,10 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
     }
 
     if (role === 'assistant') {
-      if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
-        dialogueRaw.push({
-          kind: 'thinking',
-          source: 'glm.reasoning',
-          text: msg.reasoning_content,
-          observedAt: ts,
-          actionId: `msg-${msgSeq}-think`,
-        });
-      }
+      transcript.addDialogue('thinking', msg.reasoning_content, ts, `msg-${msgSeq}-think`);
       if (typeof msg.content === 'string' && msg.content.trim()) {
-        lastMessage = msg.content.trim().slice(0, 400);
         detailMessages.push({ role: 'assistant', text: msg.content.trim().slice(0, 1600), ts });
-        dialogueRaw.push({
-          kind: 'assistant',
-          source: 'glm.assistant',
-          text: msg.content,
-          observedAt: ts,
-          actionId: `msg-${msgSeq}-text`,
-        });
+        transcript.addDialogue('assistant', msg.content, ts, `msg-${msgSeq}-text`);
       }
 
       const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
@@ -710,35 +465,17 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
         const lowerTool = toolName.toLowerCase();
         const args = parseAcpToolArgs(tc?.function?.arguments ?? tc?.arguments ?? tc?.input);
         const callId = typeof tc.id === 'string' && tc.id ? tc.id : `call-${msgSeq}-${i}`;
-        let summary = '';
+        let summary;
+        let command = '';
 
         if (lowerTool === 'todowrite' && Array.isArray(args.todos)) {
-          const projected = projectT3Todos(args.todos);
-          if (projected) {
-            todos = projected;
-            const activeTodo = args.todos.find(t => String(t?.status || '').toLowerCase() === 'in_progress');
-            const planText = activeTodo?.activeForm || activeTodo?.active_form || activeTodo?.content || activeTodo?.subject || null;
-            if (typeof planText === 'string' && planText.trim()) {
-              dialogueRaw.push({
-                kind: 'plan',
-                source: 'glm.todowrite',
-                text: planText.trim(),
-                observedAt: ts,
-                actionId: callId,
-              });
-            }
-          }
-          const doneCount = todos.filter(t => t.status === 'completed').length;
-          const activeSubject = todos.find(t => t.status === 'in_progress')?.subject;
-          summary = activeSubject
-            ? `${activeSubject} (${doneCount}/${todos.length})`.slice(0, 160)
-            : (todos.length ? `${doneCount}/${todos.length} todos` : '');
+          summary = transcript.addTodos(args.todos, ts, callId);
         } else if (lowerTool === 'run_command' || lowerTool === 'bash') {
-          const cmd = typeof args.command === 'string'
+          command = typeof args.command === 'string'
             ? args.command
             : (typeof args.CommandLine === 'string' ? args.CommandLine : (typeof args.cmd === 'string' ? args.cmd : ''));
-          summary = cmd ? stripShellLocationPrefix(cmd).slice(0, 200) : '';
-          if (cmd) {
+          summary = command ? summarizeGlmCommand(command) : '';
+          if (command) {
             const previousTime = previousTimes?.get(callId);
             const startedAt = messageTs || previousTime?.startedAt
               || Math.max(lastActivity, lastCommandAt + 1);
@@ -746,23 +483,12 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
             lastCommandAt = Math.max(lastCommandAt, startedAt);
           }
         } else {
-          const targetPath = typeof args.path === 'string'
-            ? args.path
-            : (typeof args.file_path === 'string' ? args.file_path : (typeof args.Path === 'string' ? args.Path : null));
-          if (targetPath) {
-            if (['read_file', 'read', 'view_file'].includes(lowerTool)) {
-              workingSetRaw.push({ path: targetPath, op: 'read', at: ts });
-            } else if (['write_file', 'edit_file', 'write', 'edit'].includes(lowerTool)) {
-              workingSetRaw.push({ path: targetPath, op: 'write', at: ts });
-            }
-          }
+          transcript.addToolPath(lowerTool, args, ts);
           summary = summarizeToolInput(args, { maxLength: 160 }) || '';
         }
 
-        lastTool = toolName;
-        lastToolInput = summary || null;
-        toolHistory.push({ tool: toolName, detail: summary, input: summary, ts });
-        callsById.set(callId, { toolName, args, summary, messageTs });
+        transcript.addTool(toolName, summary, ts);
+        callsById.set(callId, { toolName, command, summary, messageTs });
         pendingCalls.set(callId, { toolName, ts });
       }
       continue;
@@ -776,9 +502,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       if (call && ['run_command', 'bash'].includes(call.toolName.toLowerCase())) {
         const exitMatch = content.match(ACP_EXIT_CODE_RE);
         const exitCode = exitMatch ? Number(exitMatch[1]) : null;
-        const cmd = typeof call.args?.command === 'string'
-          ? call.args.command
-          : (typeof call.args?.CommandLine === 'string' ? call.args.CommandLine : (typeof call.args?.cmd === 'string' ? call.args.cmd : ''));
         const timing = callTimes.get(callId);
         const previousTime = previousTimes?.get(callId);
         const completedAt = messageTs || timing?.completedAt || previousTime?.completedAt
@@ -787,74 +510,27 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
           timing.completedAt = completedAt;
           lastCommandAt = Math.max(lastCommandAt, completedAt);
         }
-        if (exitCode !== null && completedAt) {
-          lastResults.push({
-            id: toolResultId({
-              provider: 'zai',
-              sessionId,
-              callId,
-              tool: call.toolName,
-              detail: call.summary,
-              completedAt,
-            }),
-            tool: call.toolName,
-            detail: call.summary,
-            exitCode,
-            exitCodeSource: 'exit',
-            durationMs: null,
-            completedAt,
-            source: 'transcript',
-            location: toolResultLocation({ cwd: project, command: cmd }),
-            noOutput: !content.replace(ACP_EXIT_CODE_RE, '').replace(/^(?:STDOUT|STDERR):\s*/gim, '').trim(),
-          });
-        }
-        if (cmd) {
-          const gitTs = call.messageTs || messageTs;
-          const extracted = extractGitEventsFromCommandSource(
-            { command: cmd, cwd: project },
-            {
-              sessionId,
-              provider: 'zai',
-              project: project || '',
-              cwd: project || '',
-              ts: timing.startedAt,
-              completedAt,
-              // Session activity can move on unrelated appends.
-              identityTs: gitTs || 0,
-              sourceId: callId,
-              exitCode: exitCode ?? undefined,
-              isError: exitCode !== null ? exitCode !== 0 : false,
-              output: content,
-            },
-          );
-          if (Array.isArray(extracted) && extracted.length) gitEvents.push(...extracted);
-        }
+        transcript.completeCommand({
+          tool: call.toolName,
+          summary: call.summary,
+          command: call.command,
+          callId,
+          startedAt: timing?.startedAt,
+          completedAt,
+          // Session activity can move on unrelated appends.
+          identityTs: call.messageTs || messageTs || 0,
+          exitCode,
+          exitCodeSource: 'exit',
+          noOutput: !content.replace(ACP_EXIT_CODE_RE, '').replace(/^(?:STDOUT|STDERR):\s*/gim, '').trim(),
+          output: content,
+        });
       }
     }
   }
 
-  const workingSet = [];
-  const seenPaths = new Set();
-  for (let i = workingSetRaw.length - 1; i >= 0 && workingSet.length < 16; i--) {
-    const item = workingSetRaw[i];
-    const canonical = canonicalAcpPath(item.path, project);
-    if (!canonical || seenPaths.has(canonical)) continue;
-    seenPaths.add(canonical);
-    workingSet.push({ path: canonical, op: item.op, at: item.at || 0, source: 'transcript' });
-  }
-
-  const dialogueCandidates = [];
-  for (const raw of dialogueRaw.slice(-24)) {
-    const candidate = makeDialogue({
-      text: raw.text,
-      kind: raw.kind,
-      source: raw.source,
-      observedAt: raw.observedAt,
-      actionId: raw.actionId,
-      project,
-    });
-    if (candidate) dialogueCandidates.push(candidate);
-  }
+  const {
+    dialogueCandidates, workingSet, lastResults, gitEvents, toolHistory, todos, lastTool, lastToolInput, lastMessage,
+  } = transcript.finish();
 
   let turn;
   if (pendingCalls.size > 0) {
@@ -865,9 +541,6 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   } else {
     turn = deriveTurnState({ turnEnded: false });
   }
-
-  const dedupedGitEvents = gitEvents.length ? dedupeGitEvents(gitEvents) : [];
-  const normalizedResults = normalizeToolResults(lastResults);
 
   return {
     nativeId,
@@ -898,8 +571,8 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       lastPrompt,
       dialogue: null,
       workingSet,
-      lastResults: normalizedResults,
-      gitEvents: dedupedGitEvents,
+      lastResults,
+      gitEvents,
       todos,
       tokenUsage: null,
       contextWindowMax: contextWindowForModel(model, 'zai') || 1_000_000,
@@ -912,10 +585,10 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       sessionId,
       project: project || '',
       agentName,
-      toolHistory: toolHistory.slice(-120),
+      toolHistory,
       messages: detailMessages.slice(-50),
       tokenUsage: null,
-      gitEvents: dedupedGitEvents,
+      gitEvents,
     }),
   };
 }
@@ -1008,7 +681,7 @@ class GlmAdapter {
   getActiveSessions(activeThresholdMs) {
     const now = Date.now();
     const sessions = [];
-    for (const [threadId, jobs] of readThreads()) {
+    for (const [threadId, jobs] of journal.read()) {
       const session = buildSession(threadId, jobs, { now, activeThresholdMs });
       if (session) sessions.push(session);
     }
@@ -1053,11 +726,11 @@ class GlmAdapter {
     return sessions.sort((a, b) => b.lastActivity - a.lastActivity);
   }
 
-  getMcpJobs(threadId) { return _journal.threads.get(threadId); }
+  getMcpJobs(threadId) { return journal.current.get(threadId); }
 
   getSessionDetail(sessionId, project) {
-    const threadId = threadIdOf(sessionId);
-    const jobs = readThreads().get(threadId);
+    const threadId = stripSessionIdPrefix(sessionId, 'zai');
+    const jobs = journal.read().get(threadId);
     if (jobs) {
       const { target } = transcriptLookup(threadId);
       const latestJob = jobs[jobs.length - 1];
@@ -1089,9 +762,9 @@ class GlmAdapter {
     if (fs.existsSync(acpDir)) {
       paths.push({ type: 'directory', path: acpDir, filters: ['.json'], scope: 'discovery', kind: 'discovery' });
     }
-    const threads = _journal.threads;
+    const threads = journal.current;
     for (const session of sessions) {
-      const threadId = threadIdOf(session.sessionId);
+      const threadId = stripSessionIdPrefix(session.sessionId, 'zai');
       const jobs = threads.get(threadId);
       if (jobs) {
         const job = jobs[jobs.length - 1];

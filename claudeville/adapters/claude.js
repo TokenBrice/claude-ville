@@ -9,18 +9,21 @@ const { dedupeGitEvents, extractGitEventsFromCommandSource, frozenGitEventFields
 const {
   clearTailCache,
   createDetailResponse,
+  DEFAULT_TOOL_FIELDS,
   deleteTailState,
   readLinuxProcess,
   readStateWindow,
   stateFileStat,
   trimCache,
-  readJsonLines: readSharedJsonLines,
+  createJsonlReader,
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
   sessionFromFiles,
   sessionReadPaths,
   TORN_JSON,
+  safeExistingFile,
+  buildWorkingSet,
 } = require('./shared');
 const { deriveTurnState, toEpochMs } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
@@ -77,26 +80,8 @@ const TEAM_MEMBERSHIP_WARNED_MAX = 256;
 const SESSION_IDENTITY_CACHE_MAX = 4096;
 const ORPHAN_DIR_MTIME_EPSILON_MS = 1;
 const CLAUDE_TOOL_INPUT_FIELDS = Object.freeze([
-  'command',
-  'cmd',
-  'file_path',
-  'pattern',
-  'query',
-  'target',
-  'target_agent_id',
-  'targetAgentId',
-  'session_id',
-  'sessionId',
-  'agent_id',
-  'agentId',
-  'thread_id',
-  'threadId',
-  'id',
-  'targets',
-  'recipient',
-  'to',
-  'recipient_name',
-  'recipientName',
+  ...DEFAULT_TOOL_FIELDS.filter(field => !['filePath', 'path', 'description', 'prompt', 'url', 'content'].includes(field)),
+  ...SEND_MESSAGE_RECIPIENT_FIELDS.slice(1),
   'summary',
   'type',
   'description',
@@ -340,25 +325,6 @@ const _orphanScanCache = {
 };
 
 // ─── Utilities ─────────────────────────────────────────────
-
-function isPathInside(childPath, rootPath) {
-  const relative = path.relative(rootPath, childPath);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
-// Resolve a candidate file only if it stays within rootPath after symlink
-// resolution. Guards the client-supplied sessionId/agentId in session-detail
-// paths against traversal (e.g. '../../../../etc/foo').
-function safeExistingFile(candidatePath, rootPath) {
-  try {
-    if (!fs.existsSync(candidatePath)) return null;
-    const rootReal = fs.realpathSync(rootPath);
-    const fileReal = fs.realpathSync(candidatePath);
-    return isPathInside(fileReal, rootReal) ? fileReal : null;
-  } catch {
-    return null;
-  }
-}
 
 function boundedProjectionString(value, maxLength, { keepTail = false } = {}) {
   if (typeof value !== 'string' || value.length <= maxLength) return value;
@@ -1030,19 +996,16 @@ function projectClaudeTailEntry(entry) {
   return projected;
 }
 
-function readJsonLines(filePath, { from = 'end', count = GIT_EVENT_SCAN_LINES } = {}) {
-  return readSharedJsonLines(filePath, {
-    from,
-    count,
-    headMaxBytes: MAX_HEAD_BYTES,
-    tailChunkBytes: TAIL_CHUNK_BYTES,
-    tailMaxBytes: MAX_TAIL_BYTES,
-    source: 'claude',
-    project: from === 'end' ? projectClaudeTailEntry : undefined,
-    projectionKey: from === 'end' ? 'claude-tail-v5' : undefined,
-  });
-}
-
+const readJsonLines = createJsonlReader({
+  count: GIT_EVENT_SCAN_LINES,
+  headMaxBytes: MAX_HEAD_BYTES,
+  tailChunkBytes: TAIL_CHUNK_BYTES,
+  tailMaxBytes: MAX_TAIL_BYTES,
+  source: 'claude',
+}, from => from === 'end' ? {
+  project: projectClaudeTailEntry,
+  projectionKey: 'claude-tail-v5',
+} : {});
 function registryWaitReason(value) {
   if (typeof value !== 'string') return null;
   const reason = value.split(':', 1)[0].trim().toLowerCase();
@@ -2525,45 +2488,6 @@ function getTokenUsage(sessionFilePath, model = null, provider = 'claude') {
   return emptyTokenUsage();
 }
 
-function canonicalizeWorkingPath(filePath, projectPath) {
-  if (typeof filePath !== 'string' || !filePath.trim()) return null;
-  const absolute = path.isAbsolute(filePath)
-    ? path.resolve(filePath)
-    : projectPath
-      ? path.resolve(projectPath, filePath)
-      : path.resolve(filePath);
-
-  let canonical = absolute;
-  let cursor = absolute;
-  const suffix = [];
-  while (cursor && cursor !== path.dirname(cursor)) {
-    try {
-      canonical = path.join(fs.realpathSync(cursor), ...suffix.reverse());
-      break;
-    } catch {
-      suffix.push(path.basename(cursor));
-      cursor = path.dirname(cursor);
-    }
-  }
-
-  let canonicalProject = projectPath ? path.resolve(projectPath) : null;
-  if (canonicalProject) {
-    try { canonicalProject = fs.realpathSync(canonicalProject); } catch { /* keep resolved path */ }
-    if (isPathInside(canonical, canonicalProject)) {
-      const relative = path.relative(canonicalProject, canonical);
-      return (relative || path.basename(canonical)).split(path.sep).join('/');
-    }
-  }
-
-  let canonicalHome = path.resolve(os.homedir());
-  try { canonicalHome = fs.realpathSync(canonicalHome); } catch { /* keep resolved path */ }
-  if (isPathInside(canonical, canonicalHome)) {
-    const relative = path.relative(canonicalHome, canonical).split(path.sep).join('/');
-    return relative ? `~/${relative}` : '~';
-  }
-  return canonical.split(path.sep).join('/');
-}
-
 // A projection is memoized only once the aggregate has settled on the
 // memo's file identity: a pending async scan, or an aggregate of an older
 // size, must be read again when it lands.
@@ -2620,16 +2544,11 @@ function readTranscriptProjection(sessionFilePath, projectPath, model, provider 
     if (!source) return { ...empty, contextWindowMax };
     const isSubagent = options?.isSubagent === true || isSubagentTranscriptPath(sessionFilePath);
     const projection = cloneTranscriptProjection(source);
-    const newest = [];
-    const seen = new Set();
-    for (let i = projection.workingSet.length - 1; i >= 0 && newest.length < 16; i--) {
-      const item = projection.workingSet[i];
-      const canonicalPath = canonicalizeWorkingPath(item.path, projectPath);
-      if (!canonicalPath || seen.has(canonicalPath)) continue;
-      seen.add(canonicalPath);
-      newest.push({ path: canonicalPath, op: item.op, at: item.at, source: 'transcript' });
-    }
-    projection.workingSet = newest;
+    projection.workingSet = buildWorkingSet(projection.workingSet, {
+      project: projectPath,
+      filesystem: 'standard',
+      home: os.homedir(),
+    });
     const compactions = (isSubagent ? projection._allCompactions : projection.compactions) || [];
     const compactionCount = isSubagent
       ? (Number.isInteger(projection._allCompactionCount) ? projection._allCompactionCount : compactions.length)
