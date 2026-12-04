@@ -291,7 +291,7 @@ Normalized browser usage and server cost carry `availability: 'observed' | 'part
 
 ### Model identity and pricing
 
-Adapters pass provider model strings into the canonical registry at `../src/config/models.json`. The committed `models.generated.cjs` supplies synchronous server-side resolution; never edit it directly. Identity, pricing, context window, and mood belong in the registry, while effort/accessory rendering policy remains in `../src/presentation/shared/ModelVisualIdentity.js` keyed by `modelClass`. Probe a raw string with `npm run models:resolve -- <provider> <model>` before and after changing the registry.
+Adapters pass provider model strings into the canonical registry at `../src/config/models.json`. The committed `models.generated.js` supplies synchronous server-side resolution via Node's native `require(esm)`; never edit it directly. Identity, pricing, context window, and mood belong in the registry, while effort/accessory rendering policy remains in `../src/presentation/shared/ModelVisualIdentity.js` keyed by `modelClass`. Probe a raw string with `npm run models:resolve -- <provider> <model>` before and after changing the registry.
 
 ## `getWatchPaths()` shape
 

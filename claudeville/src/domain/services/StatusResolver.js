@@ -1,8 +1,6 @@
 import { AgentStatus, statusFromSessionActivity } from '../value-objects/AgentStatus.js';
 
-// Turn-state ids mirror `adapters/turnState.js`. Duplicated as literals rather
-// than imported because that module is CommonJS server code and this one runs
-// in the browser; the contract is the normalized session payload, not the file.
+// Canonical turn-state ids shared with server adapters via require(esm).
 export const TurnState = Object.freeze({
     WORKING: 'working',
     TOOL_PENDING: 'tool_pending',

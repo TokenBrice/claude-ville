@@ -14,12 +14,7 @@
 // descriptor from their own format and hand it here. Kept CommonJS to match
 // the rest of `adapters/`.
 
-const TurnState = Object.freeze({
-  WORKING: 'working',
-  TOOL_PENDING: 'tool_pending',
-  AWAITING_INPUT: 'awaiting_input',
-  UNKNOWN: 'unknown',
-});
+const { TurnState } = require('../src/domain/services/StatusResolver.js');
 
 const WaitReason = Object.freeze({
   QUESTION: 'question',
