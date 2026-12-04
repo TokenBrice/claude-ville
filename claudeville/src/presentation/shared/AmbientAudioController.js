@@ -1045,10 +1045,13 @@ export class AmbientAudioController {
     // published note (CueScore, heard time) plus the urgent tail and margin.
     _urgentReleaseTime(kind, agentId) {
         const now = this.engine.now();
-        const count = cueNoteCount(kind, agentId);
-        const lastMs = count > 0 ? cueNoteTime(kind, agentId, count - 1) : null;
+        const nowMs = typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
+        const count = cueNoteCount(kind, agentId, nowMs);
+        const lastMs = count > 0 ? cueNoteTime(kind, agentId, count - 1, nowMs) : null;
         const lastNote = Number.isFinite(lastMs)
-            ? now + Math.max(0, (lastMs - performance.now()) / 1000)
+            ? now + Math.max(0, (lastMs - nowMs) / 1000)
             : now + UNSCORED_LAST_NOTE_SEC;
         return lastNote + URGENT_TAIL_SEC + WAKE_RELEASE_MARGIN_SEC;
     }
@@ -1325,6 +1328,7 @@ export class AmbientAudioController {
             enabled: this.enabled,
             available: this.available,
             contextState: this.engine.context?.state || null,
+            limiterKind: this.engine.limiterKind ?? null,
             running: this.director.running,
             volumeStep: this.volumeStep,
             rms: this.engine.rms(),

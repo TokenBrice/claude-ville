@@ -1,5 +1,5 @@
 // The village's signature motif (plan D9): a cell from Willowbrook's opening,
-// read from the songbook itself so the cue quotes can never drift from the
+// read from Willowbrook's score so the cue quotes can never drift from the
 // tune the band plays. Cues quote it as key degrees, so a key change (MUS-10)
 // moves the quote with the key, and no signal cue ever uses it (S1).
 //
@@ -19,7 +19,7 @@
 // release stinger; `MOTIF_SIGNATURES` is how the score analyzer counts
 // statements (≤ 6 an hour, plan 6.5).
 
-import { PIECES } from './bgm/BgmSongbook.js';
+import willowbrook from './bgm/pieces/willowbrook.js';
 
 const SOURCE = 'willowbrook';
 const BEATS_PER_BAR = 4;
@@ -48,8 +48,8 @@ function melodyBars(piece, fromBar, toBar) {
     return Object.freeze(notes);
 }
 
-const piece = PIECES.find(entry => entry.name === SOURCE);
-if (!piece) throw new Error(`Motifs: the songbook has no ${SOURCE}`);
+const piece = willowbrook;
+if (!piece || piece.name !== SOURCE) throw new Error(`Motifs: expected the ${SOURCE} score`);
 
 // The call (bar 1) and its answer (bar 2), as written: semitones from A4 and
 // beats from the bar's downbeat.

@@ -58,6 +58,7 @@ const GROUP_BUS = Object.freeze({ music: 'music' });
 const DUCKED_BUSES = Object.freeze(['music']);
 
 const CUE_TRIM_TAU_SEC = 0.017;
+const RESUME_TIMEOUT_MS = 1000;
 
 const METER_TAPS = Object.freeze(['program', 'bed', 'music', 'cue']);
 const WAKE_OPEN_SEC = 0.015;
@@ -260,6 +261,14 @@ function disconnectAll(nodes) {
     }
 }
 
+async function closeContext(context) {
+    try { await context.close(); } catch { /* already closed */ }
+}
+
+function needsResume(context) {
+    return context?.state === 'suspended' || context?.state === 'interrupted';
+}
+
 export class AudioEngine {
     constructor() {
         this.context = null;
@@ -309,6 +318,7 @@ export class AudioEngine {
         this._duckSchedulers = new Map(DUCKED_BUSES.map(name => [name, new DuckScheduler()]));
         this._contextPromise = null;
         this._pendingContext = null;
+        this._ownsContext = false;
         // Context-independent services: one Transport (S4), one MusicClock,
         // the bake queue and the noise pool (S8). Torn down in dispose().
         this.transport = new Transport(this);
@@ -336,36 +346,52 @@ export class AudioEngine {
     }
 
     // Create the context on first use (inside the user gesture: resume is
-    // kicked before anything is awaited), load the limiter worklet, build
-    // the graph, then resume. Memoised; resolves true once running.
+    // kicked before anything is awaited), load the limiter worklet and
+    // build the graph. Resolves true once the graph and context are ready.
     async ensureContext() {
         if (this._disposed) return false;
         if (!this._contextPromise && !this._createContext()) return false;
-        // Resume inside the gesture, before anything is awaited: a context
-        // prewarmed on hover (prewarm) is still suspended here.
-        Promise.resolve(this._pendingContext?.resume?.()).catch(() => { /* needs a user gesture */ });
+        const pending = this.context ?? this._pendingContext;
+        const resume = needsResume(pending) ? this._resumeContext(pending) : null;
         if (!(await this._contextPromise)) return false;
         const context = this.context;
         if (!context || this._disposed) return false;
-        if (context.state === 'suspended') {
-            try { await context.resume(); } catch { /* needs a user gesture */ }
-        }
+        if (resume) await resume;
+        else if (needsResume(context)) await this._resumeContext(context);
         return !this._disposed && this.context === context && context.state === 'running';
+    }
+
+    async _resumeContext(context) {
+        let timer;
+        try {
+            await Promise.race([
+                context.resume(),
+                // Safari can leave an interrupted context's resume pending.
+                new Promise(resolve => { timer = setTimeout(resolve, RESUME_TIMEOUT_MS); }),
+            ]);
+        } catch { /* needs a user gesture */ } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
     }
 
     // Create the (suspended) context and start loading the worklets and
     // building the graph before the click that enables sound, so the click
     // only has to resume it (7.4: first sound ≤ 150 ms after the click). Call
     // on hover or focus of the sound control; no sound, no resume. Idempotent.
-    prewarm() {
+    async prewarm() {
         if (this._disposed || this._contextPromise) return;
-        this._createContext();
+        try {
+            if (this._createContext()) await this._contextPromise;
+        } catch (error) {
+            console.warn('[audio] Could not prewarm the audio context', error);
+        }
     }
 
     _createContext() {
         const Ctor = globalThis.window?.AudioContext || globalThis.window?.webkitAudioContext;
         if (!Ctor) return false;
         const ctx = new Ctor();
+        this._ownsContext = true;
         this._pendingContext = ctx;
         this._contextPromise = this._attach(ctx);
         return true;
@@ -374,19 +400,25 @@ export class AudioEngine {
     // Build the engine on an existing context (an OfflineAudioContext in the
     // probe): loads the limiter worklet, then builds the graph.
     attachContext(ctx) {
+        if (this._disposed) return Promise.resolve(false);
         if (!this._contextPromise) this._contextPromise = this._attach(ctx);
         return this._contextPromise;
     }
 
     async _attach(ctx) {
-        const worklet = await this._loadWorklet(ctx, './worklets/limiter-processor.js');
-        if (this._disposed) {
-            try { await ctx.close(); } catch { /* already closed */ }
-            return false;
+        try {
+            const worklet = await this._loadWorklet(ctx, './worklets/limiter-processor.js');
+            if (this._disposed) return false;
+            this.context = ctx;
+            this._pendingContext = null;
+            this._buildGraph(worklet);
+            return true;
+        } catch (error) {
+            const owned = this._ownsContext;
+            this._clearGraph();
+            if (owned) void closeContext(ctx);
+            throw error;
         }
-        this.context = ctx;
-        this._buildGraph(worklet);
-        return true;
     }
 
     async _loadWorklet(ctx, path) {
@@ -394,7 +426,8 @@ export class AudioEngine {
         try {
             await ctx.audioWorklet.addModule(new URL(path, import.meta.url));
             return true;
-        } catch {
+        } catch (error) {
+            console.warn('[audio] Could not load the limiter worklet', error);
             return false;
         }
     }
@@ -538,6 +571,7 @@ export class AudioEngine {
         this._limiterIn.connect(comp).connect(makeupCancel).connect(shaper);
         this._limiterNode = comp;
         this.limiterKind = 'fallback';
+        console.info('[audio] Fallback limiter active');
         return shaper;
     }
 
@@ -1274,33 +1308,30 @@ export class AudioEngine {
         return reading;
     }
 
-    async dispose() {
-        if (this._disposePromise) return this._disposePromise;
-        this.disableMeters();
-        this._disposed = true;
-        this.started = false;
-        this._fadeEpoch++;
-        const context = this.context;
+    _clearGraph() {
         if (this._limiterNode?.port) this._limiterNode.port.onmessage = null;
+        disconnectAll([this.fadeGain]);
         this.context = null;
+        this._pendingContext = null;
+        this._contextPromise = null;
+        this._ownsContext = false;
         this.bedGate = null;
         this.fadeGain = null;
         this.volumeGain = null;
         this.analyser = null;
+        this._analyserData = null;
+        this.limiterKind = null;
         this._limiterIn = null;
         this._limiterOut = null;
         this._limiterNode = null;
+        this._cueTrim = null;
+        this._monoFold = null;
         this._buses.clear();
         this._busOuts.clear();
         this._groups.clear();
         this._directorGroups.clear();
         this._groupAir.clear();
         this._directorAir.clear();
-        // The Transport's interval, pending bakes and pool slices, and the
-        // air's idle-convolver timer.
-        this.transport.destroy();
-        this.bank.destroy();
-        this.noisePool.destroy();
         this.air?.destroy();
         this.air = null;
         this._airBedGate = null;
@@ -1308,13 +1339,23 @@ export class AudioEngine {
         this._attention = null;
         this._bedTap = null;
         this._bedMeter = null;
+        this._bedOpenAt = null;
         this._musicPre = null;
         this._meterModuleContext = null;
-        this._disposePromise = (async () => {
-            if (context) {
-                try { await context.close(); } catch { /* already closed */ }
-            }
-        })();
+    }
+
+    async dispose() {
+        if (this._disposePromise) return this._disposePromise;
+        this.disableMeters();
+        this._disposed = true;
+        this.started = false;
+        this._fadeEpoch++;
+        const context = this._ownsContext ? this.context ?? this._pendingContext : null;
+        this._clearGraph();
+        this.transport.destroy();
+        this.bank.destroy();
+        this.noisePool.destroy();
+        this._disposePromise = context ? closeContext(context) : Promise.resolve();
         return this._disposePromise;
     }
 }
