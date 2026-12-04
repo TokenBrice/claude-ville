@@ -8,7 +8,7 @@
 //
 //   node scripts/world/generate-p3-variants.mjs           # write
 //   node scripts/world/generate-p3-variants.mjs --check   # exit 1 when stale
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { P3_RESERVED_HUES, p3RoleInk } from '../../claudeville/src/presentation/character-mode/DisplayColor.js';
@@ -28,13 +28,24 @@ ${body}
 });
 `;
 
-if (process.argv.includes('--check')) {
-    const actual = existsSync(target) ? readFileSync(target, 'utf8') : null;
-    if (actual !== expected) {
-        console.error(`${relative(root, target)} is stale: run node scripts/world/generate-p3-variants.mjs`);
-        process.exitCode = 1;
+function isDirectEntry() {
+    if (!process.argv[1]) return false;
+    try {
+        return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+    } catch {
+        return resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
     }
-} else {
-    writeFileSync(target, expected);
-    console.log(`wrote ${relative(root, target)} (${P3_RESERVED_HUES.length} variants)`);
+}
+
+if (isDirectEntry()) {
+    if (process.argv.includes('--check')) {
+        const actual = existsSync(target) ? readFileSync(target, 'utf8') : null;
+        if (actual !== expected) {
+            console.error(`${relative(root, target)} is stale: run node scripts/world/generate-p3-variants.mjs`);
+            process.exitCode = 1;
+        }
+    } else {
+        writeFileSync(target, expected);
+        console.log(`wrote ${relative(root, target)} (${P3_RESERVED_HUES.length} variants)`);
+    }
 }

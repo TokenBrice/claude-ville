@@ -112,6 +112,28 @@ test('layer checks cover static imports, re-exports and literal dynamic imports'
     'forbidden layer import: presentation/shared/current.js -> presentation/dashboard-mode/current.js',
     'new shared-to-character-mode import: presentation/shared/current.js -> presentation/character-mode/new.js',
   );
+
+  module('domain/current', `
+    const apostrophe = /'/;
+    const slashClass = /[/'"]\\//g;
+    if (apostrophe) /'/;
+    const quotient = a / b + import('../presentation/current.js') / c;
+    const interp = \`\${import('../presentation/reexport.js')}\`;
+    const tmpl = import(\`../presentation/data.json\`);
+    const safeProp = obj.import('../presentation/ignored.js');
+    const safeOpt = obj?.import('../presentation/ignored2.js');
+    const safeText = "import('../presentation/ignored3.js')";
+    const safeRegex = /import\\('\\.\\.\\/presentation\\/ignored4\\.js'\\)/;
+  `);
+  module('config/current', '');
+  module('application/current', '');
+  module('infrastructure/current', '');
+  module('presentation/shared/current', "import '../character-mode/current.js';");
+  check(
+    'forbidden layer import: domain/current.js -> presentation/current.js',
+    'forbidden layer import: domain/current.js -> presentation/reexport.js',
+    'forbidden layer import: domain/current.js -> presentation/data.json',
+  );
 });
 
 test('the shared dependency baseline rejects an edge after its import is removed', t => {
@@ -175,11 +197,19 @@ test('Markdown links use the Git index and skip code and external destinations',
 [Read the draft][draft]
 [draft]: ../agents/notes.md
 [broken]: <reference missing.md>
+
+- Outer item
+    - [Nested list draft](/agents/nested-list.md)
+
+A paragraph line
+    [Indented continuation draft](/agents/indented-para.md)
 `);
   check(
     'Markdown link into agents/: docs/guide.md -> ../agents/notes.md',
     'Markdown link into agents/: docs/guide.md -> /agents/',
     'Markdown link into agents/: docs/guide.md -> ../agents/draft.md',
+    'Markdown link into agents/: docs/guide.md -> /agents/nested-list.md',
+    'Markdown link into agents/: docs/guide.md -> /agents/indented-para.md',
     'untracked Markdown link target: docs/guide.md -> untracked.md',
     'untracked Markdown link target: docs/guide.md -> missing.md',
     'untracked Markdown link target: docs/guide.md -> reference missing.md',
@@ -204,6 +234,8 @@ test('desktop CSS rejects width upper bounds and preserves profile and wide-scre
     'max-width: 1200px', 'max-device-width: 1200px',
     'width <= 1200px', 'width < 1200px', '1200px >= width', '1200px > width',
     '400px < width < 1200px', '1200px > width >= 400px',
+    'device-width <= 900px', 'device-width < 900px', '900px >= device-width', '900px > device-width',
+    '400px < device-width < 900px', '900px > device-width >= 400px',
   ]) {
     write('claudeville/css/dashboard.css', `${dashboard}\n@media screen and\n  (${feature}) { .main {} }`);
     check('desktop CSS width upper-bound media query: claudeville/css/dashboard.css');

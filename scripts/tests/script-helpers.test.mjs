@@ -117,6 +117,16 @@ test('the P3 and DPR check commands enter their CLI paths through symlinks', t =
         assert.equal(result.status, 1, result.stderr);
         assert.match(result.stderr, expected);
     }
+
+    // Importing generate-p3-variants.mjs as a module must not overwrite p3Variants.js.
+    const importResult = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', `await import(${JSON.stringify(join(root, p3))});`],
+        { cwd: root, encoding: 'utf8' },
+    );
+    assert.ifError(importResult.error);
+    assert.equal(importResult.status, 0, importResult.stderr);
+    assert.equal(readFileSync(join(root, 'claudeville/src/config/p3Variants.js'), 'utf8'), '// stale\n');
 });
 
 test('the shared FFT agrees with the Hann-windowed PSD and inverts complex samples', () => {

@@ -593,6 +593,7 @@ export function formatCost(cost) {
 }
 
 export function costSourceTitle(cost, provider) {
+    if (!cost || cost.usd == null || !Number.isFinite(Number(cost.usd))) return 'Cost unavailable';
     if (cost.source === 'provider') return provider ? `Reported by ${provider}` : 'Provider-reported cost';
     const rates = `${cost.rateMatch || 'default'} rates, revision ${cost.rateRevision || TokenUsage.rateRevision}`;
     if (cost.source === 'mixed') return `Provider total + estimated usage (${rates})`;

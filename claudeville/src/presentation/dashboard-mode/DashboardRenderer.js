@@ -3248,16 +3248,17 @@ export class DashboardRenderer {
         const source = normalizeCostSource(supplied?.source);
         const cost = source === 'estimate' ? TokenUsage.estimateCost(usage, agent.model, agent.provider) : supplied;
         const approximate = source !== 'provider';
+        const costUnavailable = !cost || cost.usd == null;
         return {
             tokens: cells.title,
-            cost: cost.usd == null ? 'Cost unavailable' : `${approximate ? '~' : ''}${formatCost(cost.usd)}`,
+            cost: costUnavailable ? 'Cost unavailable' : `${approximate ? '~' : ''}${formatCost(cost.usd)}`,
             tokensShort: cells.newShort,
             cacheShort: cells.cacheShort,
             partial: usage.availability === 'partial',
-            costShort: cost.usd == null ? '—' : `${approximate ? '≈' : ''}${formatCost(cost.usd)}`,
-            costTitle: costSourceTitle(cost, agent.provider || 'provider'),
-            source: cost.usd == null ? 'unavailable' : source,
-            unknownModel: cost.unknownModel,
+            costShort: costUnavailable ? '—' : `${approximate ? '≈' : ''}${formatCost(cost.usd)}`,
+            costTitle: costUnavailable ? 'Cost unavailable' : costSourceTitle(cost, agent.provider || 'provider'),
+            source: costUnavailable ? 'unavailable' : source,
+            unknownModel: !costUnavailable && cost.unknownModel === true,
         };
     }
 
@@ -3269,10 +3270,13 @@ export class DashboardRenderer {
         refs.usageTokens.classList.toggle('dash-card__usage-tokens--partial', footer.partial === true);
         refs.usageTokens.title = footer.tokens;
         this._setText(refs.usageCost, footer.costShort ?? footer.cost);
-        refs.usageCost.classList.toggle('dash-card__usage-cost--default-rate', footer.unknownModel === true);
-        refs.usageCost.title = footer.unknownModel
-            ? `${footer.costTitle} (unknown model: default rate)`
-            : footer.source === 'unavailable' ? 'Cost unavailable' : footer.costTitle;
+        const unavailable = footer.source === 'unavailable';
+        refs.usageCost.classList.toggle('dash-card__usage-cost--default-rate', !unavailable && footer.unknownModel === true);
+        refs.usageCost.title = unavailable
+            ? 'Cost unavailable'
+            : footer.unknownModel
+                ? `${footer.costTitle} (unknown model: default rate)`
+                : footer.costTitle;
     }
 
     _renderDetailError(cardEl, agentId) {

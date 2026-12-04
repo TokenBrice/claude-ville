@@ -186,7 +186,7 @@ test('R2: a FIFO where thread metadata belongs never blocks the scan', { timeout
           const session = sessions.find(item => item.agentId === ${JSON.stringify(TID)});
           process.stdout.write(session && session.tokenUsage === null ? 'returned' : 'missing');
         `;
-        const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', '-e', childScript], {
+        const child = spawn(process.execPath, ['-e', childScript], {
             cwd: REPO_ROOT,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -494,7 +494,7 @@ test('a journal burst larger than one fold still drains until the terminal recor
 // Cursor and guard cases need the adapter's very first fold, so each runs in
 // its own child process against its own state directory.
 const runChildProbe = (script, stateDir) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', '-e', script], {
+    const child = spawn(process.execPath, ['-e', script], {
         cwd: REPO_ROOT,
         env: { ...process.env, CLAUDEVILLE_GLM_STATE_DIR: stateDir, HOME: path.dirname(stateDir) },
         stdio: ['ignore', 'pipe', 'pipe'],

@@ -11,7 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 for (const script of ['scripts/harbor/git-event-scenario.mjs', 'scripts/smoke/harbor-traffic-bounds.mjs']) {
     test(`${script} passes`, () => {
-        const result = spawnSync(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', script], {
+        const result = spawnSync(process.execPath, [script], {
             cwd: ROOT,
             encoding: 'utf8',
             timeout: script.endsWith('harbor-traffic-bounds.mjs') ? 120_000 : 60_000,

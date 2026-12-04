@@ -1543,7 +1543,7 @@ export class ActivityPanel {
             row => row.tool?.icon || '',
             row => row.tool?.name || '',
             row => Math.round(row.contextPct),
-            row => Number(row.cost.usd).toFixed(6),
+            row => row.cost.usd == null ? 'null' : Number(row.cost.usd).toFixed(6),
             row => row.cost.source || 'estimate',
             row => row.cost.unknownModel,
         ]);
@@ -1579,7 +1579,9 @@ export class ActivityPanel {
         const estimated = row.cost.source !== 'provider';
         const toolName = row.pinTool ? (row.tool?.name || row.pinTool) : '';
         const name = row.agent.name || row.agent.displayName || row.id;
-        const costText = row.cost.usd == null
+        const costUnavailable = row.cost.usd == null;
+        const showDefaultRate = !costUnavailable && row.cost.unknownModel === true;
+        const costText = costUnavailable
             ? 'Cost unavailable'
             : `${estimated ? '~' : ''}${formatCost(row.cost.usd)}${row.cost.availability === 'partial' ? ' · partial' : ''}`;
         // A button: a pinned villager opens from any panel mode. The raw name
@@ -1609,8 +1611,8 @@ export class ActivityPanel {
                 title: costSourceTitle(row.cost),
             }, [
                 costText,
-                row.cost.unknownModel ? ' ' : null,
-                row.cost.unknownModel ? el('span', { className: 'activity-panel__cost-source', text: 'default rate' }) : null,
+                showDefaultRate ? ' ' : null,
+                showDefaultRate ? el('span', { className: 'activity-panel__cost-source', text: 'default rate' }) : null,
             ]),
             el('span', { className: 'activity-panel__pin-context' }, [
                 el('span', {

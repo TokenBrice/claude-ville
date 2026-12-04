@@ -196,17 +196,255 @@ function isScopedToProfile(selector, prefix) {
   return next === ' ' || next === ':' || next === '.' || next === '[' || next === '>' || next === '+' || next === '~';
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete',
+  'new', 'do', 'else', 'yield', 'await', 'of', 'export', 'default',
+]);
+const CONDITION_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+function collectDynamicImportSpecifiers(source) {
+  const specifiers = [];
+  const parenStack = [];
+  const templateBraceStack = [];
+  let braceDepth = 0;
+  let prev = null;
+  let lastCloseWasCondition = false;
+  let stage = 0;
+  let pendingSpecifier = '';
+  let i = 0;
+
+  const advanceImportMatcher = token => {
+    if (stage === 1) {
+      if (token.type === 'punct' && token.value === '(') {
+        stage = 2;
+        return;
+      }
+      stage = 0;
+    } else if (stage === 2) {
+      if (token.type === 'string') {
+        pendingSpecifier = token.value;
+        stage = 3;
+        return;
+      }
+      stage = 0;
+    } else if (stage === 3) {
+      if (token.type === 'punct' && (token.value === ')' || token.value === ',')) {
+        if (/^(?:\.\.?\/|\/)/.test(pendingSpecifier)) specifiers.push(pendingSpecifier);
+        stage = 0;
+        return;
+      }
+      stage = 0;
+    }
+    if (token.type === 'ident' && token.value === 'import') stage = 1;
+  };
+
+  const emit = token => {
+    advanceImportMatcher(token);
+    prev = token;
+  };
+
+  const scanTemplate = isHead => {
+    let value = '';
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === '\\') {
+        if (i + 1 < source.length) value += source[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i++;
+        emit(isHead ? { type: 'string', value } : { type: 'template_tail', value: '' });
+        return;
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        i += 2;
+        braceDepth++;
+        templateBraceStack.push(braceDepth);
+        emit({ type: 'punct', value: '${' });
+        return;
+      }
+      value += ch;
+      i++;
+    }
+    emit({ type: 'template_tail', value: '' });
+  };
+
+  const canStartRegex = () => {
+    if (!prev) return true;
+    if (prev.type === 'ident') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
+    if (prev.type === 'punct') {
+      if (prev.value === ')') return lastCloseWasCondition;
+      return prev.value !== ']' && prev.value !== '++' && prev.value !== '--';
+    }
+    return false;
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      if (i < source.length) i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      let value = '';
+      while (i < source.length && source[i] !== quote && source[i] !== '\n' && source[i] !== '\r') {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          const esc = source[i + 1];
+          if (esc === '\n') {
+            i += 2;
+          } else if (esc === '\r') {
+            i += source[i + 2] === '\n' ? 3 : 2;
+          } else if (esc === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(i + 2, i + 4))) {
+            value += String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16));
+            i += 4;
+          } else if (esc === 'u' && source[i + 2] === '{') {
+            const close = source.indexOf('}', i + 3);
+            const hex = close > i + 3 ? source.slice(i + 3, close) : '';
+            if (/^[0-9a-fA-F]+$/.test(hex)) {
+              value += String.fromCodePoint(parseInt(hex, 16));
+              i = close + 1;
+            } else {
+              value += esc;
+              i += 2;
+            }
+          } else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(i + 2, i + 6))) {
+            value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
+            i += 6;
+          } else {
+            value += esc;
+            i += 2;
+          }
+        } else {
+          value += source[i++];
+        }
+      }
+      if (source[i] === quote) i++;
+      emit({ type: 'string', value });
+      continue;
+    }
+    if (ch === '`') {
+      i++;
+      scanTemplate(true);
+      continue;
+    }
+    if (ch === '/') {
+      if (canStartRegex()) {
+        const start = i;
+        i++;
+        let inClass = false;
+        let closed = false;
+        while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+          const cur = source[i];
+          if (cur === '\\') {
+            if (i + 1 < source.length && source[i + 1] !== '\n' && source[i + 1] !== '\r') i += 2;
+            else break;
+          } else if (cur === '[') {
+            inClass = true;
+            i++;
+          } else if (cur === ']' && inClass) {
+            inClass = false;
+            i++;
+          } else if (cur === '/' && !inClass) {
+            i++;
+            while (i < source.length && /[A-Za-z]/.test(source[i])) i++;
+            closed = true;
+            break;
+          } else {
+            i++;
+          }
+        }
+        if (closed) {
+          emit({ type: 'regex', value: '' });
+          continue;
+        }
+        i = start;
+      }
+      if (source[i + 1] === '=') {
+        i += 2;
+        emit({ type: 'punct', value: '/=' });
+      } else {
+        i++;
+        emit({ type: 'punct', value: '/' });
+      }
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(source[i + 1] || ''))) {
+      i++;
+      while (i < source.length && /[0-9A-Za-z_.]/.test(source[i])) {
+        if ((source[i] === 'e' || source[i] === 'E') && (source[i + 1] === '+' || source[i + 1] === '-')) i += 2;
+        else i++;
+      }
+      emit({ type: 'number', value: '' });
+      continue;
+    }
+    if (/[A-Za-z_$\u0080-\uffff]/.test(ch)) {
+      const start = i;
+      i++;
+      while (i < source.length && /[A-Za-z0-9_$\u0080-\uffff]/.test(source[i])) i++;
+      const word = source.slice(start, i);
+      const isProp = prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.');
+      emit({ type: isProp ? 'prop' : 'ident', value: word });
+      continue;
+    }
+    if (ch === '(') {
+      parenStack.push(prev?.type === 'ident' && CONDITION_KEYWORDS.has(prev.value));
+      i++;
+      emit({ type: 'punct', value: '(' });
+      continue;
+    }
+    if (ch === ')') {
+      lastCloseWasCondition = parenStack.pop() ?? false;
+      i++;
+      emit({ type: 'punct', value: ')' });
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+      i++;
+      emit({ type: 'punct', value: '{' });
+      continue;
+    }
+    if (ch === '}') {
+      i++;
+      if (templateBraceStack.length && templateBraceStack.at(-1) === braceDepth) {
+        templateBraceStack.pop();
+        braceDepth--;
+        scanTemplate(false);
+      } else {
+        if (braceDepth > 0) braceDepth--;
+        emit({ type: 'punct', value: '}' });
+      }
+      continue;
+    }
+    const pair = source.slice(i, i + 2);
+    if (pair === '++' || pair === '--' || pair === '=>' || (pair === '?.' && !/[0-9]/.test(source[i + 2] || ''))) {
+      i += 2;
+      emit({ type: 'punct', value: pair });
+      continue;
+    }
+    i++;
+    emit({ type: 'punct', value: ch });
+  }
+  return specifiers;
+}
+
 function checkLayerImports(baseline, fail) {
   const srcDirectoryUrl = pathToFileURL(SRC_DIR + path.sep);
   const observed = new Set();
-  const comment = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/.source;
-  const trivia = String.raw`(?:\s|${comment})*`;
-  // shortcut: scan quoted literal calls and skip template literals whole, use a JS parser if imports in interpolations need checking.
-  const dynamicImportOrText = new RegExp(
-    String.raw`${comment}|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|\x60(?:\\[\s\S]|[^\x60\\])*\x60`
-    + String.raw`|(?<![\w$.])import${trivia}\(${trivia}(['"])((?:\.\.?\/|\/)[^'"\\\r\n]+)\1${trivia}(?=[),])`,
-    'g',
-  );
   for (const file of fs.readdirSync(SRC_DIR, { recursive: true }).filter(file => /\.m?js$/.test(file)).sort()) {
     const sourcePath = file.split(path.sep).join('/');
     const baseUrl = new URL(pathToFileURL(path.join(SRC_DIR, file)).href.slice(srcDirectoryUrl.href.length), SOURCE_ROOT);
@@ -214,8 +452,8 @@ function checkLayerImports(baseline, fail) {
     const module = new vm.SourceTextModule(source, { identifier: sourcePath });
     const [layer] = sourcePath.split('/');
     const specifiers = new Set(module.dependencySpecifiers);
-    for (const [, , dynamicSpecifier] of source.matchAll(dynamicImportOrText)) {
-      if (dynamicSpecifier) specifiers.add(dynamicSpecifier);
+    for (const dynamicSpecifier of collectDynamicImportSpecifiers(source)) {
+      specifiers.add(dynamicSpecifier);
     }
     for (const specifier of specifiers) {
       if (!/^(?:\.\.?\/|\/)/.test(specifier)) continue;
@@ -238,33 +476,122 @@ function checkLayerImports(baseline, fail) {
   }
 }
 
+function measureMarkdownIndent(line) {
+  let col = 0;
+  let idx = 0;
+  while (idx < line.length) {
+    const ch = line[idx];
+    if (ch === ' ') col += 1;
+    else if (ch === '\t') col += 4 - (col % 4);
+    else break;
+    idx++;
+  }
+  return { col, trimmed: line.slice(idx) };
+}
+
+function listItemContentColumn(startCol, marker, spaces, rest) {
+  const afterMarker = startCol + marker.length;
+  if (!rest) return afterMarker + 1;
+  let wsCols = 0;
+  for (const ch of spaces) {
+    wsCols += ch === '\t' ? 4 - ((afterMarker + wsCols) % 4) : 1;
+  }
+  return afterMarker + (wsCols >= 5 ? 1 : wsCols);
+}
+
 function withoutHiddenMarkdown(markdown) {
   const visible = [];
+  const listStack = [];
   let fence = null;
   let inComment = false;
+  let inParagraph = false;
+  let prevDepth = 0;
   const codeOrComment = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
   for (const line of markdown.split(/\r?\n/)) {
     const quote = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? '';
     const depth = quote.split('>').length - 1;
-    if (fence && depth < fence.depth) fence = null;
+    if (depth !== prevDepth) {
+      while (listStack.length && listStack.at(-1).depth > depth) listStack.pop();
+      if (fence && depth < fence.depth) fence = null;
+      inParagraph = false;
+      prevDepth = depth;
+    }
     const content = line.slice(quote.length);
-    const marker = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const { col, trimmed } = measureMarkdownIndent(content);
     if (fence) {
-      if (depth === fence.depth && marker?.[1].startsWith(fence.marker) && !marker[2].trim()) fence = null;
+      const close = depth === fence.depth && col - fence.baseCol < 4
+        ? trimmed.match(/^(`{3,}|~{3,})[ \t]*$/)
+        : null;
+      if (close && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) fence = null;
       visible.push('');
-    } else if (!inComment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = { marker: marker[1], depth };
+      inParagraph = false;
+      continue;
+    }
+    if (!trimmed) {
       visible.push('');
-    } else if (!inComment && /^(?: {4}| {0,3}\t)/.test(content)) {
-      visible.push('');
-    } else {
-      const uncommented = (inComment ? `<!--${line}` : line).replace(codeOrComment, (match, ticks) => {
+      inParagraph = false;
+      continue;
+    }
+    if (inComment) {
+      const uncommented = `<!--${line}`.replace(codeOrComment, (match, ticks) => {
         if (ticks) return match;
         inComment = !match.endsWith('-->');
         return ' ';
       });
       visible.push(uncommented);
+      if (!inComment) inParagraph = false;
+      continue;
     }
+    if (!inParagraph) {
+      while (listStack.length && listStack.at(-1).depth === depth && listStack.at(-1).contentCol > col) {
+        listStack.pop();
+      }
+    }
+    let baseCol = listStack.length && listStack.at(-1).depth === depth ? listStack.at(-1).contentCol : 0;
+    let relCol = col - baseCol;
+    if (!inParagraph && relCol >= 4) {
+      visible.push('');
+      continue;
+    }
+    const marker = relCol <= 3 ? trimmed.match(/^(`{3,}|~{3,})(.*)$/) : null;
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = { marker: marker[1], depth, baseCol };
+      visible.push('');
+      inParagraph = false;
+      continue;
+    }
+    const isThematicBreak = relCol <= 3 && /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(trimmed);
+    let effectiveText = trimmed;
+    if (!isThematicBreak) {
+      const listMatch = trimmed.match(/^([-+*]|\d{1,9}[.)])(?:([ \t]+)(.*)|$)/);
+      if (listMatch) {
+        while (listStack.length && listStack.at(-1).depth === depth && listStack.at(-1).contentCol > col) {
+          listStack.pop();
+        }
+        baseCol = listStack.length && listStack.at(-1).depth === depth ? listStack.at(-1).contentCol : 0;
+        relCol = col - baseCol;
+        if (relCol <= 3) {
+          listStack.push({
+            depth,
+            contentCol: listItemContentColumn(col, listMatch[1], listMatch[2] || '', listMatch[3] || ''),
+          });
+          effectiveText = listMatch[3] || '';
+        }
+      }
+    }
+    const uncommented = line.replace(codeOrComment, (match, ticks) => {
+      if (ticks) return match;
+      inComment = !match.endsWith('-->');
+      return ' ';
+    });
+    visible.push(uncommented);
+    inParagraph = !inComment
+      && !isThematicBreak
+      && Boolean(effectiveText.trim())
+      && !/^#{1,6}(?:[ \t]|$)/.test(effectiveText)
+      && !/^[=-]+[ \t]*$/.test(effectiveText)
+      && !/^\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]/.test(effectiveText)
+      && Boolean(uncommented.trim());
   }
   return visible.join('\n');
 }
@@ -273,7 +600,7 @@ function checkMarkdownLinks(tracked, read, fail) {
   const trackedPaths = new Set(tracked);
   // shortcut: one level of inline link nesting, use a Markdown parser if deeper nesting needs checking.
   const link = /(?<!\\)(?=\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\(\s*(?:<([^<>\n]*)>|((?:\\.|[^\\\s()]|\([^()\s]*\))+))\s*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))\s*)?\))/g;
-  const reference = /^(?: {0,3}>[ \t]?)* {0,3}\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^<>\n]*)>|((?:\\.|[^\s\\<>])+))/gm;
+  const reference = /^(?: {0,3}>[ \t]?)*[ \t]*\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^<>\n]*)>|((?:\\.|[^\s\\<>])+))/gm;
   for (const file of tracked.filter(file => file.endsWith('.md'))) {
     const markdown = withoutHiddenMarkdown(read(file)).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
     for (const [, angled, bare] of [...markdown.matchAll(link), ...markdown.matchAll(reference)]) {
@@ -358,7 +685,7 @@ for (const fileName of fs.readdirSync(CSS_DIR).filter(name => name.endsWith('.cs
     }
   }
   const requiredScope = PROFILE_CSS_SCOPES.get(fileName);
-  if (!requiredScope && /@media\b[^{};]*(?:\(\s*max-(?:device-)?width\s*:|(?<![-\w])width\s*<|>=?\s*width(?=\s*[)>]))/i
+  if (!requiredScope && /@media\b[^{};]*(?:\(\s*max-(?:device-)?width\s*:|(?<![-\w])(?:device-)?width\s*<|>=?\s*(?:device-)?width(?![-\w]))/i
       .test(css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ''))) {
     fail(`desktop CSS width upper-bound media query: claudeville/css/${fileName}`);
   }

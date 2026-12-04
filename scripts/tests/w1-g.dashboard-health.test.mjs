@@ -320,6 +320,38 @@ test('dashboard cost keeps unavailable billing distinct from observed zero', asy
     const footer = agent => DashboardRenderer.prototype._usageFooterFor.call({}, agent, null);
     assert.equal(footer({ tokens: { availability: 'unavailable', contextWindow: 2000 }, provider: 'grok' }).cost, 'Cost unavailable');
     assert.match(footer({ tokens: { availability: 'observed', input: 0, output: 0 }, provider: 'codex' }).cost, /0/);
+
+    const unpriced = footer({
+        provider: 'opencode',
+        model: 'mistral/devstral-2',
+        tokens: { availability: 'observed', input: 500, output: 100 },
+    });
+    assert.equal(unpriced.cost, 'Cost unavailable');
+    assert.equal(unpriced.costShort, '—');
+    assert.equal(unpriced.source, 'unavailable');
+    assert.equal(unpriced.costTitle, 'Cost unavailable');
+    assert.equal(unpriced.unknownModel, false);
+
+    const toggleCalls = [];
+    const usageTokens = { classList: { toggle() {} }, title: '' };
+    const usageCost = {
+        classList: { toggle: (cls, force) => toggleCalls.push([cls, force]) },
+        title: '',
+    };
+    const cardEl = { _elements: { usageTokens, usageNew: {}, usageCache: {}, usageCost } };
+    const renderer = { _setText() {} };
+    DashboardRenderer.prototype._renderUsageFooter.call(renderer, cardEl, unpriced);
+    assert.equal(usageCost.title, 'Cost unavailable');
+    assert.deepEqual(toggleCalls, [['dash-card__usage-cost--default-rate', false]]);
+
+    // Even if a caller passes unknownModel: true alongside source: 'unavailable',
+    // unavailable cost must never claim default-rate estimation.
+    DashboardRenderer.prototype._renderUsageFooter.call(renderer, cardEl, {
+        ...unpriced,
+        unknownModel: true,
+        costTitle: 'Estimated using default:claude rates',
+    });
+    assert.equal(usageCost.title, 'Cost unavailable');
 });
 
 test('Dashboard keeps the live mixed total even when detail supplies newer token counts', () => {
@@ -350,6 +382,14 @@ test('the Activity Panel labels the combined total in the sheet and pinned cost'
     const pinCost = panel._pinCell({ agent, cost }).children[3];
     assert.match(pinCost.title, /Provider total \+ estimated usage/);
     assert.equal(pinCost.children[0].textContent, '~$3.22 · partial');
+
+    const unpricedPinCost = panel._pinCell({
+        agent: { id: 'oc', name: 'OpenCode' },
+        cost: { usd: null, source: 'estimate', rateMatch: 'default:claude', unknownModel: true },
+    }).children[3];
+    assert.equal(unpricedPinCost.title, 'Cost unavailable');
+    assert.equal(unpricedPinCost.children.length, 1);
+    assert.equal(unpricedPinCost.children[0].textContent, 'Cost unavailable');
 });
 
 test('seven-provider fixture retains hosted identity, stale certainty and unavailable versus zero usage', async () => {
