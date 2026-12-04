@@ -1363,7 +1363,7 @@ const CLIENT_STATIC_FILES = new Set([
 
 function isClientStaticPath(relativePath) {
   const parts = String(relativePath || '').split(/[\\/]+/).filter(Boolean);
-  if (parts.length === 0 || parts[0] === '..') return false;
+  if (parts.length === 0 || parts[0] === '..' || parts.some(part => part.toLowerCase() === 'package.json')) return false;
   return parts.length === 1
     ? CLIENT_STATIC_FILES.has(parts[0])
     : CLIENT_STATIC_DIRECTORIES.has(parts[0]);

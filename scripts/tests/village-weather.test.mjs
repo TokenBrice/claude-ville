@@ -248,12 +248,18 @@ test('server shares hourly attempts, retains good data on failure and expires it
     assert.equal(attempts, 4);
 
     let noCityRequests = 0;
+    let zone = 'UTC';
     const noCity = villageWeather.createVillageWeather({
-        getZone: () => 'UTC',
+        now: () => now,
+        getZone: () => zone,
         fetchImpl: () => { noCityRequests++; },
     });
     assert.equal((await noCity()).hourly, null);
     assert.equal(noCityRequests, 0, 'a timezone without a city must stay local');
+    zone = 'Europe/Belgrade';
+    now += HOUR;
+    await noCity();
+    assert.equal(noCityRequests, 1, 'an early return must release the pending refresh');
 });
 
 test('client stays offline by default and discards a response after opting out', async () => {

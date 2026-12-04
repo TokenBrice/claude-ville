@@ -23,7 +23,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const { makeDialogue, pickDialogue } = require('./dialogue');
-const { contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
 const {
   createDetailResponse,
   normalizeCacheTokens,

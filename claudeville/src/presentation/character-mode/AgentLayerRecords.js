@@ -1,8 +1,9 @@
 import palettes from '../../../assets/sprites/characters/roster-palettes.json' with { type: 'json' };
 import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
+import { parseTrimColor, robeVariant, shiftRobeColor, shiftTrimColor, trimIndex } from '../../domain/utils/PaletteSwap.js';
 import {
     bakeSpriteOutline, DAY_RIM_ALPHA, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA, OUTLINE_ALPHA,
-    STRIP_HEAD_MATCHED, overlayOpaqueBounds, parseTrimColor, robeVariant, shiftRobeColor, sourceGeneration, trimIndex,
+    STRIP_HEAD_MATCHED, overlayOpaqueBounds, sourceGeneration,
 } from './Compositor.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
 import { clearDetachedCodexWrench } from './CodexEngineerGrips.js';
@@ -24,8 +25,7 @@ export function writePaletteRow(row, { model, variant, trim }) {
         if (style.value !== 1 || style.hue !== 0) {
             rgb = shiftRobeColor(rgb, variant, palette.robeAnchors[robeAnchor]);
         } else if (trimAnchor >= 0 && trim) {
-            const anchor = palette.trimAnchors[trimAnchor];
-            rgb = rgb.map((v, c) => Math.max(0, Math.min(255, trim[c] + v - anchor[c])));
+            rgb = shiftTrimColor(r, g, b, palette.trimAnchors[trimAnchor], trim);
         }
         row.set([...rgb, 255], 4 * (1 + i));
     });

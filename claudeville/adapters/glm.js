@@ -66,7 +66,7 @@ const {
   deleteTailState,
   trimCache,
 } = require('./shared');
-const { contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const STATE_DIR = process.env.CLAUDEVILLE_GLM_STATE_DIR
   || process.env.GLM_CC_STATE_DIR

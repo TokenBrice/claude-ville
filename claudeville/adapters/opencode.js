@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
   createDetailResponse,

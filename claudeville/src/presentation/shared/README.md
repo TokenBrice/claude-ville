@@ -85,7 +85,7 @@ The server adapter registry also has short detail caches. Keep client polling in
 
 `ModelVisualIdentity.js` combines canonical registry identity with rendering policy to produce user-facing labels, colors, sprite IDs, palette keys, and effort accessories. World mode, Dashboard mode, and Activity Panel should all use this module instead of duplicating model parsing.
 
-Model identity, pricing, context window, and mood live in `../../config/models.json`; run `npm run models:generate` and never edit `models.generated.js` or `models.generated.cjs`. Effort equipment and accessories remain here, keyed by `modelClass`. When adding a model-specific sprite, update the registry and sprite manifest, then verify:
+Model identity, pricing, context window, and mood live in `../../config/models.json`; run `npm run models:generate` to refresh the shared `models.generated.js` module. Effort equipment and accessories remain here, keyed by `modelClass`. When adding a model-specific sprite, update the registry and sprite manifest, then verify:
 
 1. Dashboard card label/color.
 2. Activity panel label/color.

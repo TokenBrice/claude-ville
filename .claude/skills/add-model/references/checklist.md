@@ -8,7 +8,6 @@ Required files:
 
 - `claudeville/src/config/models.json` — add one ordered model row; put all aliases in that row's `match` array.
 - `claudeville/src/config/models.generated.js` — regenerated output.
-- `claudeville/src/config/models.generated.cjs` — regenerated output.
 - `scripts/adapters/fixtures/<provider>/...` — add the smallest observed-model fixture when that provider has a fixture directory.
 - `CHANGELOG.md` — for a shipped release, record identity, pricing source/revision, context, aliases, sprite reuse, and fallback behavior.
 
@@ -34,7 +33,6 @@ Required files:
 
 - `claudeville/src/config/models.json` — update affected model pricing or provider `defaults`, and the registry revision.
 - `claudeville/src/config/models.generated.js` — regenerated output.
-- `claudeville/src/config/models.generated.cjs` — regenerated output.
 - `docs/design-decisions.md` — update pricing rationale, source, and verification date.
 - `docs/troubleshooting.md` — update the documented model list when it changes.
 - `CHANGELOG.md` — for a shipped release, record affected rates, source, revision, and fallback behavior.

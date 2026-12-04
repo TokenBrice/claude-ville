@@ -14,7 +14,7 @@ import {
 } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 
 const require = createRequire(import.meta.url);
-const serverRegistry = require('../../claudeville/src/config/models.generated.cjs');
+const serverRegistry = require('../../claudeville/src/config/models.generated.js');
 const {
     formatModelLabel: serverFormatModelLabel,
     modelIdentity,
@@ -83,6 +83,17 @@ test('server labels strip a date suffix before the effort and preserve embedded 
     assert.equal(serverFormatModelLabel('custom-20251231', 'high'), 'custom high');
     assert.equal(serverFormatModelLabel('custom-20250929-preview', 'high'), 'custom-20250929-preview high');
     assert.equal(serverFormatModelLabel('custom-20251001build'), 'custom-20251001build');
+});
+
+test('Codex decimal aliases match alternate spellings without claiming longer versions', () => {
+    for (const raw of ['gpt-5.4', 'gpt-5-4', 'gpt_5_4', 'openai/gpt-5.4-preview']) {
+        const { row, match } = browserRegistry.findModelRow(raw, 'codex');
+        assert.equal(row.id, 'codex.gpt-5-4', raw);
+        assert.equal(match, 'gpt-5-4');
+    }
+    for (const raw of ['gpt-5.45', 'gpt-5-45', 'openai/gpt_5_45-preview']) {
+        assert.equal(browserRegistry.findModelRow(raw, 'codex').row.id, 'codex.gpt-5', raw);
+    }
 });
 
 test('Astra identity resolves canonical and provider-qualified IDs without claiming other models', () => {

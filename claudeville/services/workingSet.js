@@ -1,5 +1,7 @@
 'use strict';
 
+const { TurnState } = require('../src/domain/services/StatusResolver.js');
+
 // Keep collision work bounded even if a provider starts returning a much
 // larger working set than the F3 contract permits.
 const MAX_WORKING_SET_ITEMS = 16;
@@ -28,7 +30,7 @@ function sessionProject(session) {
 }
 
 function isWithinDepartedGrace(session, now) {
-  const ended = session?.turnState === 'awaiting_input'
+  const ended = session?.turnState === TurnState.AWAITING_INPUT
     || session?.status === 'completed'
     || finiteTimestamp(session?.departedAt) !== null;
   if (!ended) return true;

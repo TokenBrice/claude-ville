@@ -50,16 +50,8 @@ import { overlayContextAttributes } from './shared/DisplaySettings.js';
 import { isKeyboardEditTarget } from './dashboard-mode/DashboardKeyboardNavigation.js';
 
 import { AssetManager } from './character-mode/AssetManager.js';
-import {
-    Compositor,
-    agentPaletteVariant,
-    parseTrimColor,
-    resolveHeadAccessory,
-    shiftRobeColor,
-    sourceGeneration,
-    sourceList,
-    trimIndex,
-} from './character-mode/Compositor.js';
+import { Compositor, resolveHeadAccessory, sourceGeneration } from './character-mode/Compositor.js';
+import { agentPaletteVariant, applyPaletteSwap, paletteSwapColors, parseTrimColor } from '../domain/utils/PaletteSwap.js';
 import { avatarIdleCell } from './character-mode/AgentLayerRecords.js';
 import { DIRECTIONS, WALK_FRAMES } from './character-mode/SpriteSheet.js';
 import { precipitationIsFrozen } from './character-mode/GroundState.js';
@@ -164,65 +156,6 @@ export function chronicleSkyCode(snap) {
 }
 
 const LOOM_MINIATURE_CACHE_LIMIT = 256;
-const LOOM_PALETTE_TOL = 12;
-
-function parseHexRgb6(hex) {
-    const clean = String(hex || '').replace('#', '').trim();
-    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
-    const v = Number.parseInt(clean, 16);
-    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-}
-
-function applyMiniaturePaletteSwap(rgba, { paletteSource = null, trimRamp = null, paletteVariant = 0, teamTrim = null } = {}) {
-    const sourceRobeHex = sourceList(paletteSource?.robe);
-    const sourceTrimHex = sourceList(paletteSource?.trim);
-    const trimOverride = parseTrimColor(teamTrim);
-    const ramp = Array.isArray(trimRamp) ? trimRamp : [];
-    const targetTrimRgb = trimOverride
-        || (ramp.length ? parseHexRgb6(ramp[trimIndex(paletteVariant, ramp.length)]) : null);
-    const robe = sourceRobeHex.map(parseHexRgb6).filter(Boolean);
-    const trimSwap = targetTrimRgb
-        ? sourceTrimHex.map(parseHexRgb6).filter(Boolean).map(src => [src, targetTrimRgb])
-        : [];
-    if (!robe.length && !trimSwap.length) return;
-
-    const shifted = new Map();
-    const near = (r, g, b, src) => (
-        Math.abs(r - src[0]) <= LOOM_PALETTE_TOL
-        && Math.abs(g - src[1]) <= LOOM_PALETTE_TOL
-        && Math.abs(b - src[2]) <= LOOM_PALETTE_TOL
-    );
-    for (let i = 0; i < rgba.length; i += 4) {
-        if (rgba[i + 3] < 16) continue;
-        const r = rgba[i];
-        const g = rgba[i + 1];
-        const b = rgba[i + 2];
-        let done = false;
-        for (let k = 0; k < robe.length; k++) {
-            if (!near(r, g, b, robe[k])) continue;
-            const key = (r << 16) | (g << 8) | b;
-            let out = shifted.get(key);
-            if (!out) {
-                out = shiftRobeColor([r, g, b], paletteVariant, robe[k]);
-                shifted.set(key, out);
-            }
-            rgba[i] = out[0];
-            rgba[i + 1] = out[1];
-            rgba[i + 2] = out[2];
-            done = true;
-            break;
-        }
-        if (done) continue;
-        for (let k = 0; k < trimSwap.length; k++) {
-            const [src, dst] = trimSwap[k];
-            if (!near(r, g, b, src)) continue;
-            rgba[i] = Math.max(0, Math.min(255, dst[0] + (r - src[0])));
-            rgba[i + 1] = Math.max(0, Math.min(255, dst[1] + (g - src[1])));
-            rgba[i + 2] = Math.max(0, Math.min(255, dst[2] + (b - src[2])));
-            break;
-        }
-    }
-}
 
 function readIdleSouthCellRgba(source, { alreadyComposited = false, documentRef = globalThis.document } = {}) {
     const srcW = Math.floor(Number(source?.naturalWidth || source?.width) || 0);
@@ -303,7 +236,7 @@ export function extractLoomMiniatureRgba(source, {
     if (!cell) return null;
 
     if (!alreadyComposited) {
-        applyMiniaturePaletteSwap(cell.data, { paletteSource, trimRamp, paletteVariant, teamTrim });
+        applyPaletteSwap(cell.data, paletteVariant, paletteSwapColors(paletteSource, trimRamp, paletteVariant, teamTrim));
     }
 
     const { width: cw, height: ch, data } = cell;

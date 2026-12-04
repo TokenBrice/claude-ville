@@ -16,11 +16,12 @@
 const { classifyPendingTool } = require('../adapters/turnState');
 const { HOOK_WAIT_RETENTION_MS } = require('../adapters/hooks');
 const { isSyntheticPushSessionId } = require('../adapters/hobotnicaPush');
+const { TurnState } = require('../src/domain/services/StatusResolver.js');
 
 const DEFAULT_TTL_MS = 45 * 60 * 1000;
 const DEFAULT_MAX_RESIDENTS = 24;
 
-const RETAINED_TURN_STATES = new Set(['tool_pending']);
+const RETAINED_TURN_STATES = new Set([TurnState.TOOL_PENDING]);
 
 class SessionResidency {
   constructor({ ttlMs = DEFAULT_TTL_MS, maxResidents = DEFAULT_MAX_RESIDENTS, registrySettled = () => false } = {}) {
@@ -100,7 +101,7 @@ class SessionResidency {
       freshness: { state: 'stale', observedAt: record.session.freshness?.observedAt ?? record.lastLiveAt,
         ageMs: now - (record.session.freshness?.observedAt ?? record.lastLiveAt) },
     };
-    if (session.turnState === 'tool_pending' && !session.waitReason) {
+    if (session.turnState === TurnState.TOOL_PENDING && !session.waitReason) {
       const { blocked, reason } = classifyPendingTool({
         tool: session.pendingTool,
         permissionMode: session.permissionMode,

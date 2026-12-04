@@ -35,7 +35,7 @@ export function harnessAccent(agentColor) {
 export function agentTrimAccent(agent) {
     const harness = harnessAccent(agent?.agentColor);
     if (harness) return harness;
-    const name = agent?.teamName;
+    const name = typeof agent?.teamName === 'string' ? agent.teamName.trim() : '';
     return name ? getTeamColor(name).accent : null;
 }
 

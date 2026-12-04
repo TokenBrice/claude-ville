@@ -7,8 +7,7 @@ function normalizeModel(model) {
 
 function pricingModelCandidates(model) {
     const normalized = normalizeModel(model);
-    const dottedCodex = normalized.replace(/\bgpt-5-(\d)\b/g, 'gpt-5.$1');
-    return [...new Set([normalized, dottedCodex].filter(Boolean))];
+    return normalized ? [normalized] : [];
 }
 
 function registryProvider(provider) {
@@ -16,12 +15,17 @@ function registryProvider(provider) {
     return normalized === 'openai' ? 'codex' : normalized;
 }
 
+// Keep GPT-5 decimal versions distinct even when a longer version has no row.
+const numericCodexAliases = new Map(MODEL_REGISTRY.flatMap(row => row.match)
+    .filter(alias => /^gpt-5-\d+$/.test(alias))
+    .map(alias => [alias, new RegExp(`\\b${alias}\\b`)]));
+
 function matchingRow(model, provider) {
-    const candidates = pricingModelCandidates(model);
+    const candidate = normalizeModel(model);
     const providerKey = registryProvider(provider);
     for (const row of MODEL_REGISTRY) {
         if (providerKey && row.provider !== providerKey) continue;
-        const match = row.match.find(alias => candidates.some(candidate => candidate.includes(alias)));
+        const match = row.match.find(alias => numericCodexAliases.get(alias)?.test(candidate) ?? candidate.includes(alias));
         if (match) return { row, match };
     }
     return null;

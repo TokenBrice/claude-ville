@@ -1,3 +1,5 @@
+const { zoneCoordinates } = require('../src/config/zoneCoordinates.js');
+
 const HOUR_MS = 60 * 60_000;
 const MAX_STALE_MS = 3 * HOUR_MS;
 const MAX_BYTES = 64 * 1024;
@@ -63,15 +65,12 @@ function createVillageWeather({
 
   async function refresh(zone) {
     try {
-      const { zoneCoordinates } = await import('../src/config/zoneCoordinates.js');
       const site = zoneCoordinates(zone);
       if (!site) return;
       const hourly = await downloadForecast(site, fetchImpl);
       if (hourly) cached = { zone, fetchedAt: now(), hourly };
     } catch {
       // The modeled sky covers outages and malformed responses.
-    } finally {
-      pending = null;
     }
   }
 
@@ -80,7 +79,7 @@ function createVillageWeather({
     const requestAt = now();
     if (!pending && requestAt >= refreshAt) {
       refreshAt = requestAt + HOUR_MS;
-      pending = refresh(zone);
+      pending = refresh(zone).finally(() => { pending = null; });
     }
     await pending;
     const current = cached?.zone === zone ? cached : null;

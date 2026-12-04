@@ -49,7 +49,7 @@ const {
   normalizeProjectPath,
   stableHash,
 } = require('./gitEvents');
-const { contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const SESSION_PREFIX = 'antigravity-';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;

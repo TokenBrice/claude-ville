@@ -28,7 +28,7 @@ const {
   extractGitEventsFromCommandSource,
   normalizeProjectPath,
 } = require('./gitEvents');
-const { contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const T3_PARENT_PREFIX = Object.freeze({
   claudeAgent: '',

@@ -1,10 +1,5 @@
-const {
-  MODEL_DEFAULTS,
-  MODEL_REVISION,
-  findModelRow,
-  normalizeModel,
-  ratesForModel,
-} = require('../src/config/models.generated.cjs');
+const { MODEL_REVISION, ratesForModel } = require('../src/config/models.generated.js');
+const { formatModelLabel, getModelVisualIdentity } = require('../src/presentation/shared/ModelVisualIdentity.js');
 
 const DEFAULT_TOKEN_USAGE = Object.freeze({
   input: 0,
@@ -27,23 +22,6 @@ const FIELD_ALIASES = Object.freeze({
   totalOutput: ['totalOutput', 'total_output', 'total_output_tokens', 'output'],
   cacheWrite: ['cacheWrite', 'cache_write'],
   reasoningTokens: ['reasoningTokens', 'reasoning', 'reasoning_tokens', 'reasoning_output_tokens', 'reasoningOutputTokens', 'tokens_reasoning'],
-});
-
-const EFFORT_LABELS = Object.freeze({
-  none: 'none',
-  low: 'low',
-  medium: 'med',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
-  ultra: 'ultra',
-});
-
-const DEFAULT_CODEX_IDENTITY = Object.freeze({
-  label: MODEL_DEFAULTS.codex.label,
-  shortLabel: MODEL_DEFAULTS.codex.shortLabel,
-  spriteId: MODEL_DEFAULTS.codex.spriteId,
-  color: MODEL_DEFAULTS.codex.color,
 });
 
 function normalizeNumber(value) {
@@ -127,121 +105,20 @@ function estimateCost(rawUsage, model, provider) {
   };
 }
 
-function normalizeReasoningEffort(effort) {
-  const normalized = String(effort || '').toLowerCase();
-  if (!normalized || normalized === 'none') return normalized ? 'none' : null;
-  if (normalized.includes('ultra')) return 'ultra';
-  if (normalized === 'max' || normalized.includes('maximum')) return 'max';
-  if (normalized.includes('xhigh') || normalized.includes('extra')) return 'xhigh';
-  if (normalized.includes('high')) return 'high';
-  if (normalized.includes('mid') || normalized.includes('medium')) return 'medium';
-  if (normalized.includes('low')) return 'low';
-  return normalized;
-}
-
-function normalizeCodexEffortTier(effortTier) {
-  return effortTier === 'max' ? 'xhigh' : effortTier;
-}
-
-function codexGpt55Sprite(effortTier) {
-  return effortTier === 'high'
-    ? 'agent.codex.gpt55.high'
-    : effortTier === 'xhigh'
-      ? 'agent.codex.gpt55.xhigh'
-      : 'agent.codex.gpt55';
-}
-
-// Browser/server parity: ModelVisualIdentity.js owns the same ladder for the
-// world sprite. Non-Codex rows otherwise keep their registry sprite at every
-// tier.
-const DEEPSEEK_FLASH_SPRITE_BY_EFFORT = Object.freeze({
-  high: 'agent.deepseek.flash.high',
-  xhigh: 'agent.deepseek.flash.xhigh',
-});
-
-function deepseekFlashSprite(effortTier) {
-  return DEEPSEEK_FLASH_SPRITE_BY_EFFORT[effortTier] || 'agent.deepseek.flash';
-}
-
-function inferredRegistryProvider(model, provider = '') {
-  const normalizedModel = normalizeModel(model);
-  if (normalizedModel.includes('deepseek')) return 'deepseek';
-  if (normalizedModel.includes('glm')) return 'zai';
-  if (normalizedModel.includes('gemini')) return 'gemini';
-  if (normalizedModel.includes('codex') || normalizedModel.includes('gpt')) return 'codex';
-  if (normalizedModel.includes('claude')) return 'claude';
-  if (normalizedModel.includes('kimi')) return 'kimi';
-  if (normalizedModel.includes('grok')) return 'grok';
-  const normalizedProvider = String(provider || '').toLowerCase();
-  if (normalizedProvider.includes('deepseek')) return 'deepseek';
-  if (normalizedProvider.includes('zai') || normalizedProvider.includes('zhipu') || normalizedProvider.includes('glm')) return 'zai';
-  if (normalizedProvider.includes('gemini') || normalizedProvider.includes('antigravity') || normalizedProvider === 'agy') return 'gemini';
-  if (normalizedProvider.includes('codex') || normalizedProvider.includes('openai')) return 'codex';
-  if (normalizedProvider.includes('claude')) return 'claude';
-  if (normalizedProvider.includes('kimi')) return 'kimi';
-  if (normalizedProvider.includes('grok')) return 'grok';
-  return normalizedProvider;
-}
-
-function selectModelRow(model, provider = '') {
-  const direct = findModelRow(model, provider);
-  if (!direct.isDefault) return direct;
-
-  const modelMatch = findModelRow(model);
-  if (!modelMatch.isDefault) return modelMatch;
-
-  const inferredProvider = inferredRegistryProvider(model, provider);
-  if (inferredProvider && inferredProvider !== String(provider || '').toLowerCase()) {
-    const inferred = findModelRow(model, inferredProvider);
-    if (inferred.row) return inferred;
-  }
-  return direct;
-}
-
 function modelIdentity(model, effort, provider = '') {
-  const { row } = selectModelRow(model, provider);
-  const effortTier = normalizeReasoningEffort(effort);
-  if (!row) {
-    return {
-      shortLabel: String(model || ''),
-      effortTier,
-      spriteId: null,
-      color: '#64748b',
-    };
-  }
-
-  const isCelestial = row.modelClass === 'gpt6astra'
-    || row.modelClass === 'gpt56sol'
-    || row.modelClass === 'gpt56terra'
-    || row.modelClass === 'gpt56luna';
-  const isFlashLadder = row.spriteId === 'agent.deepseek.flash';
-  const resolvedEffortTier = row.paletteKey === 'codex' && !isCelestial
-    ? normalizeCodexEffortTier(effortTier)
-    : effortTier;
-  const identity = row === MODEL_DEFAULTS.codex ? DEFAULT_CODEX_IDENTITY : row;
+  const identity = getModelVisualIdentity(model, effort, provider);
   return {
     shortLabel: identity.shortLabel,
-    effortTier: resolvedEffortTier,
-    spriteId: row.modelClass === 'gpt55'
-      ? codexGpt55Sprite(resolvedEffortTier)
-      : (isFlashLadder ? deepseekFlashSprite(normalizeCodexEffortTier(effortTier)) : identity.spriteId),
-    color: identity.color,
+    effortTier: identity.effortTier,
+    // The API uses the base body for known models and leaves unknown sprites for the client to resolve.
+    spriteId: identity.family ? identity.spriteId : null,
+    color: identity.minimapColor ?? '#64748b',
   };
 }
 
-function formatModelLabel(model, effort, provider = '') {
-  const identity = modelIdentity(model, effort, provider);
-  let label = identity.shortLabel || String(model || '?');
-  if (identity.effortTier && identity.effortTier !== 'none') {
-    label += ` ${EFFORT_LABELS[identity.effortTier] || identity.effortTier}`;
-  }
-  return label
-    .replace('claude-', '')
-    .replace(/-\d{8}(?=\s|$)/, '');
-}
-
 function decorateSessionPresentation(session) {
-  const identity = modelIdentity(session.model, session.reasoningEffort || session.effort, session.provider);
+  const effort = session.reasoningEffort || session.effort;
+  const identity = modelIdentity(session.model, effort, session.provider);
   const explicitCost = session.estimatedCost == null ? NaN : Number(session.estimatedCost);
   const estimate = estimateCost(session.tokenUsage ?? session.tokens ?? session.usage, session.model, session.provider);
   const estimatedCost = Number.isFinite(explicitCost) && explicitCost >= 0
@@ -261,7 +138,7 @@ function decorateSessionPresentation(session) {
       rateRevision: MODEL_REVISION,
       unknownModel: estimate.unknownModel,
     },
-    displayModel: session.displayModel || formatModelLabel(session.model, session.reasoningEffort || session.effort, session.provider),
+    displayModel: session.displayModel || formatModelLabel(session.model, effort, session.provider),
     modelColor: session.modelColor || identity.color,
     spriteId: session.spriteId || identity.spriteId,
   };

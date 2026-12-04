@@ -1,13 +1,42 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
+
+test('server modules load in Node with warnings enabled', () => {
+  const home = makeTempDir('claudeville-server-boot-');
+  try {
+    const env = { ...process.env, HOME: home, CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1' };
+    delete env.NODE_NO_WARNINGS;
+    delete env.NODE_OPTIONS;
+    const result = spawnSync(process.execPath, ['-e', `
+      require('./claudeville/server.js');
+      require('./claudeville/adapters/index.js');
+      require('./claudeville/services/portraitRenderer.js');
+      require('./claudeville/services/villageWeather.js');
+      const { normalizePortraitMood } = require('./claudeville/src/config/portraitMood.cjs');
+      require('node:assert/strict').equal(normalizePortraitMood('working'), 'working');
+    `], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
+      env,
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 function request(port, pathname, { method = 'GET', headers = {} } = {}) {
   return new Promise((resolve, reject) => {
@@ -142,6 +171,7 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
         for (const pathname of [
           '/server.js', '/CLAUDE.md', '/adapters/claude.js', '/adapters/', '/services/usageQuota.js',
           '/%73erver.js', '/src/%2e%2e/server.js', '/src', '/assets', '/tools/model-roster.html',
+          '/src/package.json', '/src/%70ackage.json',
         ]) {
           const response = await request(productionPort, pathname);
           assert.equal(response.status, 404, pathname);
@@ -154,7 +184,10 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
       assert.equal(allowed('index.html'), true);
       assert.equal(allowed('src/a.js'), true);
       assert.equal(allowed('tools/model-roster.html'), false);
-      for (const blocked of ['', 'server.js', 'CLAUDE.md', 'notes.html', 'services/usageQuota.js', '../package.json', 'src']) {
+      for (const blocked of [
+        '', 'server.js', 'CLAUDE.md', 'notes.html', 'services/usageQuota.js', '../package.json', 'src',
+        'src/package.json', 'src/config/package.json', 'assets/package.json/index.html',
+      ]) {
         assert.equal(allowed(blocked), false, blocked);
       }
     });

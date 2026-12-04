@@ -12,7 +12,7 @@ import {
 } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 
 const require = createRequire(import.meta.url);
-const serverRegistry = require('../../claudeville/src/config/models.generated.cjs');
+const serverRegistry = require('../../claudeville/src/config/models.generated.js');
 const {
     formatModelLabel: serverFormatModelLabel,
     modelIdentity,

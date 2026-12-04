@@ -6,10 +6,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
 const REGISTRY_PATH = path.join(REPO_ROOT, 'claudeville/src/config/models.json');
 const TEMPLATE_PATH = path.join(SCRIPT_DIR, 'resolver.template.js');
-const OUTPUTS = [
-    { path: path.join(REPO_ROOT, 'claudeville/src/config/models.generated.js'), format: 'esm' },
-    { path: path.join(REPO_ROOT, 'claudeville/src/config/models.generated.cjs'), format: 'cjs' },
-];
+const OUTPUT_PATH = path.join(REPO_ROOT, 'claudeville/src/config/models.generated.js');
 const HEADER = '// GENERATED FROM models.json + scripts/models/resolver.template.js — DO NOT EDIT';
 const EXPORTS = [
     'MODEL_REVISION',
@@ -28,32 +25,40 @@ function sorted(value) {
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])]));
 }
 
-function render(registry, template, format) {
-    const revision = JSON.stringify(registry.revision);
-    const models = JSON.stringify(sorted(registry.models), null, 4);
-    const defaults = JSON.stringify(sorted(registry.defaults), null, 4);
-    const footer = format === 'esm'
-        ? `export { ${EXPORTS.join(', ')} };`
-        : `module.exports = { ${EXPORTS.join(', ')} };`;
-    return `${HEADER}\n\nconst MODEL_REVISION = ${revision};\nconst MODEL_REGISTRY = ${models};\nconst MODEL_DEFAULTS = ${defaults};\n\n${template.trim()}\n\n${footer}\n`;
-}
-
 const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
-const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
-const check = process.argv.includes('--check');
-let drifted = false;
-
-for (const output of OUTPUTS) {
-    const expected = render(registry, template, output.format);
-    if (check) {
-        const actual = fs.existsSync(output.path) ? fs.readFileSync(output.path, 'utf8') : null;
-        if (actual !== expected) {
-            console.error(`Generated model registry is stale: ${path.relative(REPO_ROOT, output.path)}`);
-            drifted = true;
+for (const row of registry.models) {
+    for (const alias of row.match) {
+        if (/[._]/.test(alias)) {
+            throw new Error(`${row.id}: model alias "${alias}" must use hyphens instead of dots or underscores`);
         }
-    } else {
-        fs.writeFileSync(output.path, expected);
     }
 }
 
-if (drifted) process.exitCode = 1;
+const template = fs.readFileSync(TEMPLATE_PATH, 'utf8').trim();
+const models = registry.models.map(row => `    ${JSON.stringify(sorted(row))}`).join(',\n');
+const defaults = Object.entries(sorted(registry.defaults))
+    .map(([provider, row]) => `    ${JSON.stringify(provider)}: ${JSON.stringify(row)}`).join(',\n');
+const expected = `${HEADER}
+
+const MODEL_REVISION = ${JSON.stringify(registry.revision)};
+const MODEL_REGISTRY = [
+${models}
+];
+const MODEL_DEFAULTS = {
+${defaults}
+};
+
+${template}
+
+export { ${EXPORTS.join(', ')} };
+`;
+
+if (process.argv.includes('--check')) {
+    const actual = fs.existsSync(OUTPUT_PATH) ? fs.readFileSync(OUTPUT_PATH, 'utf8') : null;
+    if (actual !== expected) {
+        console.error(`Generated model registry is stale: ${path.relative(REPO_ROOT, OUTPUT_PATH)}`);
+        process.exitCode = 1;
+    }
+} else {
+    fs.writeFileSync(OUTPUT_PATH, expected);
+}

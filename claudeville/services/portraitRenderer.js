@@ -8,10 +8,13 @@ const path = require('path');
 const zlib = require('zlib');
 
 const {
-  MODEL_DEFAULTS,
-  findModelRow,
-  normalizeModel,
-} = require('../src/config/models.generated.cjs');
+  agentBodySpriteId, getModelVisualIdentity, normalizeReasoningEffort, providerPaletteKey,
+} = require('../src/presentation/shared/ModelVisualIdentity.js');
+const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
+const {
+  agentPaletteVariant, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeVariant,
+  ROBE_VARIANT_COUNT, shiftRobeColor, shiftTrimColor, srgbToOklab, trimIndex, variantIndex,
+} = require('../src/domain/utils/PaletteSwap.js');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
@@ -33,7 +36,6 @@ const OUTLINE_RGB = Object.freeze([28, 20, 16]);
 const OUTLINE_ALPHA = 128;
 const DAY_RIM_ALPHA = 245;
 const OPAQUE_ALPHA = 16;
-const PALETTE_TOLERANCE = 12;
 
 const PORTRAIT_MOOD_TINTS = {
   working: [224, 184, 120],
@@ -42,31 +44,6 @@ const PORTRAIT_MOOD_TINTS = {
   paused: [145, 140, 163],
   done: [137, 206, 156],
 };
-
-const ROBE_VALUE_STEPS = Object.freeze([1, 1.1, 0.9, 1.2]);
-const ROBE_HUE_BANDS = Object.freeze([0, 16, -16]);
-const ROBE_HUE_LIMIT_DEG = 18;
-const ROBE_VARIANT_COUNT = ROBE_VALUE_STEPS.length * ROBE_HUE_BANDS.length;
-const ROBE_TURN_CHROMA = 0.09;
-const ROBE_CHROMA_FLOOR = 0.09;
-const ROBE_CHROMA_LIFT_MAX = 0.04;
-const ROBE_VARIANTS = Object.freeze(Array.from({ length: ROBE_VARIANT_COUNT }, (_, index) => Object.freeze({
-  value: ROBE_VALUE_STEPS[index % ROBE_VALUE_STEPS.length],
-  hue: Math.max(-ROBE_HUE_LIMIT_DEG, Math.min(ROBE_HUE_LIMIT_DEG,
-    ROBE_HUE_BANDS[Math.floor(index / ROBE_VALUE_STEPS.length)])),
-})));
-
-const CODEX_GPT55_SPRITE_BY_EFFORT = Object.freeze({
-  high: 'agent.codex.gpt55.high',
-  xhigh: 'agent.codex.gpt55.xhigh',
-});
-const DEEPSEEK_FLASH_SPRITE_BY_EFFORT = Object.freeze({
-  high: 'agent.deepseek.flash.high',
-  xhigh: 'agent.deepseek.flash.xhigh',
-});
-const PROVIDER_BASE_SPRITES = Object.freeze(Object.fromEntries(
-  Object.entries(MODEL_DEFAULTS).map(([provider, identity]) => [provider, identity.spriteId]),
-));
 
 const MAX_PORTRAIT_CACHE_ENTRIES = 256;
 const MAX_IDLE_CELL_CACHE_ENTRIES = 64;
@@ -524,298 +501,6 @@ function parseSpriteManifest(yamlText) {
   return { assetVersion, characters, palettes };
 }
 
-// ─── ModelVisualIdentity Parity ─────────────────────────────────────────────
-
-function signatureHash(text) {
-  let hash = 0;
-  for (let i = 0; i < text.length; i++) {
-    hash = ((hash << 5) - hash) + text.charCodeAt(i);
-    hash |= 0;
-  }
-  return Math.abs(hash);
-}
-
-function providerPaletteKey(agent) {
-  const provider = String(agent?.provider || '').toLowerCase();
-  const model = String(agent?.model || '').toLowerCase();
-  if (model.includes('deepseek') || provider.includes('deepseek')) return 'deepseek';
-  if (model.includes('glm') || provider.includes('zai') || provider.includes('zhipu') || provider === 'glm') return 'zai';
-  if (provider.includes('opencode')) return 'opencode';
-  if (provider.includes('gemini') || model.includes('gemini')) return 'gemini';
-  if (provider.includes('codex') || model.includes('codex') || model.includes('gpt')) return 'codex';
-  if (provider.includes('claude') || model.includes('claude')) return 'claude';
-  if (provider.includes('kimi') || model.includes('kimi')) return 'kimi';
-  if (provider.includes('grok') || model.includes('grok')) return 'grok';
-  if (provider.includes('antigravity') || provider === 'agy') return 'gemini';
-  return 'default';
-}
-
-function inferredRegistryProvider(model, provider = '') {
-  const normalizedModel = normalizeModel(model);
-  if (normalizedModel.includes('deepseek')) return 'deepseek';
-  if (normalizedModel.includes('glm')) return 'zai';
-  if (normalizedModel.includes('gemini')) return 'gemini';
-  if (normalizedModel.includes('codex') || normalizedModel.includes('gpt')) return 'codex';
-  if (normalizedModel.includes('claude')) return 'claude';
-  if (normalizedModel.includes('kimi')) return 'kimi';
-  if (normalizedModel.includes('grok')) return 'grok';
-  const normalizedProvider = String(provider || '').toLowerCase();
-  if (normalizedProvider.includes('deepseek')) return 'deepseek';
-  if (normalizedProvider.includes('zai') || normalizedProvider.includes('zhipu') || normalizedProvider === 'glm') return 'zai';
-  if (normalizedProvider.includes('gemini') || normalizedProvider.includes('antigravity') || normalizedProvider === 'agy') return 'gemini';
-  if (normalizedProvider.includes('codex') || normalizedProvider.includes('openai')) return 'codex';
-  if (normalizedProvider.includes('claude')) return 'claude';
-  if (normalizedProvider.includes('kimi')) return 'kimi';
-  if (normalizedProvider.includes('grok')) return 'grok';
-  return normalizedProvider;
-}
-
-function selectModelRow(model, provider = '') {
-  const direct = findModelRow(model, provider);
-  if (!direct.isDefault) return direct;
-
-  const modelMatch = findModelRow(model);
-  if (!modelMatch.isDefault) return modelMatch;
-
-  const inferredProvider = inferredRegistryProvider(model, provider);
-  if (inferredProvider && inferredProvider !== String(provider || '').toLowerCase()) {
-    const inferred = findModelRow(model, inferredProvider);
-    if (inferred.row) return inferred;
-  }
-  return direct;
-}
-
-function normalizeReasoningEffort(effort) {
-  const normalized = String(effort || '').toLowerCase();
-  if (!normalized || normalized === 'none') return normalized ? 'none' : null;
-  if (normalized.includes('ultra')) return 'ultra';
-  if (normalized === 'max' || normalized.includes('maximum')) return 'max';
-  if (normalized.includes('xhigh') || normalized.includes('extra')) return 'xhigh';
-  if (normalized.includes('high')) return 'high';
-  if (normalized.includes('mid')) return 'medium';
-  if (normalized.includes('medium')) return 'medium';
-  if (normalized.includes('low')) return 'low';
-  return normalized;
-}
-
-function normalizeCodexEffortTier(effortTier) {
-  return effortTier === 'max' ? 'xhigh' : effortTier;
-}
-
-function agentBodySpriteId(spriteId, spriteVariants, agentId) {
-  if (!Array.isArray(spriteVariants) || spriteVariants.length < 2) return spriteId;
-  if (agentId === null || agentId === undefined || agentId === '') return spriteId;
-  return spriteVariants[signatureHash(`${agentId}:body`) % spriteVariants.length];
-}
-
-function codexGpt55Sprite(effortTier) {
-  return CODEX_GPT55_SPRITE_BY_EFFORT[effortTier] || 'agent.codex.gpt55';
-}
-
-function getModelVisualIdentity(model, effort, provider = '', agentId = null) {
-  const { row } = selectModelRow(model, provider);
-  const effortTier = normalizeReasoningEffort(effort);
-
-  if (!row) {
-    const paletteKey = providerPaletteKey({ model, provider });
-    return {
-      spriteId: PROVIDER_BASE_SPRITES[paletteKey] || null,
-      paletteKey: paletteKey === 'default' ? null : paletteKey,
-      effortTier,
-      modelClass: 'standard',
-    };
-  }
-
-  if (row.paletteKey !== 'codex') {
-    const ladderSprite = row.spriteId === 'agent.deepseek.flash'
-      ? DEEPSEEK_FLASH_SPRITE_BY_EFFORT[normalizeCodexEffortTier(effortTier)]
-      : null;
-    return {
-      spriteId: ladderSprite || agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
-      paletteKey: row.paletteKey,
-      effortTier,
-      modelClass: row.modelClass,
-    };
-  }
-
-  const isCelestial = row.modelClass === 'gpt6astra'
-    || row.modelClass === 'gpt56sol'
-    || row.modelClass === 'gpt56terra'
-    || row.modelClass === 'gpt56luna';
-  const codexEffortTier = isCelestial ? effortTier : normalizeCodexEffortTier(effortTier);
-  return {
-    spriteId: row.modelClass === 'gpt55'
-      ? codexGpt55Sprite(codexEffortTier)
-      : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
-    paletteKey: row.paletteKey,
-    effortTier: codexEffortTier,
-    modelClass: row.modelClass,
-  };
-}
-
-// ─── Compositor OKLab Palette Shifting Parity ───────────────────────────────
-
-function variantIndex(variant) {
-  return Math.max(0, Math.floor(Number(variant) || 0)) % ROBE_VARIANT_COUNT;
-}
-
-function robeVariant(variant) {
-  return ROBE_VARIANTS[variantIndex(variant)];
-}
-
-function trimIndex(index, rampLength) {
-  return (index % ROBE_VALUE_STEPS.length) % Math.max(1, rampLength);
-}
-
-function agentPaletteVariant(agentId, model, providerKey) {
-  const text = `${agentId ?? ''}:${model || ''}:${providerKey || ''}`;
-  let hash = 0;
-  for (let i = 0; i < text.length; i++) {
-    hash = ((hash << 5) - hash) + text.charCodeAt(i);
-    hash |= 0;
-  }
-  return Math.abs(hash) % ROBE_VARIANT_COUNT;
-}
-
-function srgbToLinear(c) {
-  const v = c / 255;
-  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-}
-
-function linearToSrgb(v) {
-  const c = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.max(0, v) ** (1 / 2.4) - 0.055;
-  return Math.max(0, Math.min(255, c * 255));
-}
-
-function srgbToOklab(r8, g8, b8) {
-  const r = srgbToLinear(r8);
-  const g = srgbToLinear(g8);
-  const b = srgbToLinear(b8);
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [
-    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-  ];
-}
-
-function oklabToLinear(L, a, b) {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
-  return [
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
-  ];
-}
-
-function inGamut(linear) {
-  return linear[0] >= -1e-4 && linear[0] <= 1 + 1e-4
-    && linear[1] >= -1e-4 && linear[1] <= 1 + 1e-4
-    && linear[2] >= -1e-4 && linear[2] <= 1 + 1e-4;
-}
-
-function oklabToSrgb(L, a, b) {
-  let lin = oklabToLinear(L, a, b);
-  for (let k = 0.85; k >= 0 && !inGamut(lin); k -= 0.15) {
-    lin = oklabToLinear(L, a * k, b * k);
-  }
-  return [linearToSrgb(lin[0]), linearToSrgb(lin[1]), linearToSrgb(lin[2])];
-}
-
-function robeHueTurn(variant, source) {
-  const { hue } = robeVariant(variant);
-  if (hue === 0) return 0;
-  const [, sa, sb] = srgbToOklab(source[0], source[1], source[2]);
-  const scale = Math.min(1, ROBE_TURN_CHROMA / Math.max(1e-4, Math.hypot(sa, sb)));
-  return Math.max(-ROBE_HUE_LIMIT_DEG, Math.min(ROBE_HUE_LIMIT_DEG, hue * scale));
-}
-
-function shiftRobeColor(rgb, variant, source = rgb) {
-  const { value, hue } = robeVariant(variant);
-  let r = rgb[0];
-  let g = rgb[1];
-  let b = rgb[2];
-  if (hue !== 0) {
-    const [L, A, B] = srgbToOklab(r, g, b);
-    const theta = (robeHueTurn(variant, source) * Math.PI) / 180;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
-    let a = A * cos - B * sin;
-    let bb = A * sin + B * cos;
-    const [, sa, sb] = srgbToOklab(source[0], source[1], source[2]);
-    const sc = Math.hypot(sa, sb);
-    const lift = Math.min(ROBE_CHROMA_LIFT_MAX, Math.max(0, ROBE_CHROMA_FLOOR - sc));
-    if (lift > 0 && sc > 1e-4) {
-      a += lift * ((sa * cos - sb * sin) / sc);
-      bb += lift * ((sa * sin + sb * cos) / sc);
-    }
-    [r, g, b] = oklabToSrgb(L, a, bb);
-  }
-  return [
-    Math.max(0, Math.min(255, Math.round(r * value))),
-    Math.max(0, Math.min(255, Math.round(g * value))),
-    Math.max(0, Math.min(255, Math.round(b * value))),
-  ];
-}
-
-// Mirrors claudeville/src/config/theme.js & TeamColor.js (FK-7) for trim accent parity.
-const TEAM_HUES = Object.freeze([
-  '#a26e88', '#8a814f', '#da9fa5', '#4d897e', '#c294b4',
-  '#b38e5c', '#9c775e', '#7b7ba6', '#bcab92', '#bb9587',
-]);
-
-const HARNESS_HUES = Object.freeze({
-  red: '#b56760',
-  blue: '#5f86b8',
-  green: '#6f9a5e',
-  yellow: '#ad9a58',
-  purple: '#9a7cc0',
-  orange: '#b87a4c',
-  pink: '#c27f9e',
-  cyan: '#559fa8',
-});
-
-function stableTeamHash(value) {
-  const text = String(value || '');
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-function harnessAccent(agentColor) {
-  const key = String(agentColor || '').trim().toLowerCase();
-  return Object.hasOwn(HARNESS_HUES, key) ? HARNESS_HUES[key] : null;
-}
-
-function agentTrimAccent(agent) {
-  const harness = harnessAccent(agent?.agentColor);
-  if (harness) return harness;
-  const name = typeof agent?.teamName === 'string' ? agent.teamName.trim() : '';
-  if (!name) return null;
-  return TEAM_HUES[stableTeamHash(name) % TEAM_HUES.length];
-}
-
-function parseTrimColor(value) {
-  if (!value || typeof value !== 'string') return null;
-  const text = value.trim().replace('#', '');
-  if (!/^[0-9a-fA-F]{6}$/.test(text)) return null;
-  return [parseInt(text.slice(0, 2), 16), parseInt(text.slice(2, 4), 16), parseInt(text.slice(4, 6), 16)];
-}
-
-function normalizeTrimHex(value) {
-  if (!value || typeof value !== 'string') return null;
-  const text = value.trim().replace('#', '');
-  if (!/^[0-9a-fA-F]{6}$/.test(text)) return null;
-  return `#${text.toLowerCase()}`;
-}
-
 // ─── Cell Operations + AvatarCanvas Framing Parity ──────────────────────────
 
 function isContainedPath(root, candidate) {
@@ -869,12 +554,7 @@ function recolorCellInPlace(data, modelPalette, robeColorMap, trimRgb, variant) 
       if (robeChanges) {
         shiftedRobe[i + 1] = shiftRobeColor([r, g, b], idx, modelPalette.robeAnchors[robeAnchorIdx]);
       } else if (trimAnchorIdx >= 0 && trimRgb) {
-        const anchor = modelPalette.trimAnchors[trimAnchorIdx];
-        shiftedRobe[i + 1] = [
-          Math.max(0, Math.min(255, trimRgb[0] + r - anchor[0])),
-          Math.max(0, Math.min(255, trimRgb[1] + g - anchor[1])),
-          Math.max(0, Math.min(255, trimRgb[2] + b - anchor[2])),
-        ];
+        shiftedRobe[i + 1] = shiftTrimColor(r, g, b, modelPalette.trimAnchors[trimAnchorIdx], trimRgb);
       } else {
         shiftedRobe[i + 1] = [r, g, b];
       }
@@ -901,16 +581,9 @@ function recolorCellInPlace(data, modelPalette, robeColorMap, trimRgb, variant) 
       } else if (hasTrimSwap) {
         for (let k = 0; k < trimAnchors.length; k++) {
           const anchor = trimAnchors[k];
-          if (
-            Math.abs(r - anchor[0]) <= PALETTE_TOLERANCE
-            && Math.abs(g - anchor[1]) <= PALETTE_TOLERANCE
-            && Math.abs(b - anchor[2]) <= PALETTE_TOLERANCE
-          ) {
-            data[i] = Math.max(0, Math.min(255, r + trimRgb[0] - anchor[0]));
-            data[i + 1] = Math.max(0, Math.min(255, g + trimRgb[1] - anchor[1]));
-            data[i + 2] = Math.max(0, Math.min(255, b + trimRgb[2] - anchor[2]));
-            break;
-          }
+          if (!nearPaletteColor(r, g, b, anchor)) continue;
+          data.set(shiftTrimColor(r, g, b, anchor, trimRgb), i);
+          break;
         }
       }
     }
@@ -1133,7 +806,9 @@ function renderSpritePortrait({
   const entry = metadata.manifest.characters.get(spriteId) || null;
   const resolvedPaletteKey = paletteKey || entry?.paletteLayer || spriteId.split('.')[1] || 'claude';
   const resolvedVariant = variantIndex(variant);
-  const resolvedTeamTrim = normalizeTrimHex(teamTrim) || agentTrimAccent({ agentColor, teamName });
+  const resolvedTeamTrim = parseTrimColor(teamTrim)
+    ? `#${teamTrim.trim().replace('#', '').toLowerCase()}`
+    : agentTrimAccent({ agentColor, teamName });
   const resolvedMood = normalizePortraitMood(mood);
 
   const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}`;

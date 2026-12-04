@@ -32,7 +32,7 @@ const {
   sessionFromFiles,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
-const { contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const MAX_DIALOGUE_CANDIDATES_PER_KIND = 8;
 

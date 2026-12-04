@@ -27,7 +27,7 @@ const { normalizeToolResults, toolResultId, toolResultLocation } = require('./to
 const { estimateCost } = require('./sessionPresentation');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
 const { makeDialogue, pickDialogue, sanitizeDialogueText } = require('./dialogue');
-const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.cjs');
+const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const HISTORY_FILE = path.join(CLAUDE_DIR, 'history.jsonl');

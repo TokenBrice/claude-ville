@@ -22,7 +22,7 @@ Use this skill for a model on an already supported provider. Read [references/ch
 
 1. Run `node scripts/models/resolve.mjs <provider> <model>` for each observed string and record the current fallback.
 2. Inspect `claudeville/adapters/<provider>.js` and use `rg -n 'model|normalize' claudeville/adapters/<provider>.js` to confirm the raw model is preserved. Change parsing only when evidence shows it is not. Codex child-name inference is the known exception.
-3. Add one ordered row (aliases share its `match` array) to `claudeville/src/config/models.json`. Preserve first-match-wins ordering.
+3. Add one ordered row (aliases share its `match` array) to `claudeville/src/config/models.json`. Use hyphens in aliases and preserve first-match-wins ordering.
 4. Run `npm run models:generate`.
 5. Only for a new `modelClass` with bespoke rendering policy, update the exact identity/effort/equipment symbols listed in the checklist.
 6. For a new sprite, follow [references/sprites.md](references/sprites.md). Otherwise reuse a manifest-backed `spriteId`.
@@ -42,6 +42,6 @@ Use this skill for a model on an already supported provider. Read [references/ch
 
 ## Never
 
-- Never edit `models.generated.js` or `models.generated.cjs` by hand, or recreate pricing tables in `TokenUsage.js`.
+- Never edit `models.generated.js` by hand or recreate pricing tables in `TokenUsage.js`.
 - Never open unrelated renderer files for an existing-sprite registry row.
 - Never touch port 4000, start the maintained server, add a build step, or import `claudeville/vendor/*`.
