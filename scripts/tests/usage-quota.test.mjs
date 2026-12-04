@@ -9,10 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
-// The module resolves ~/.claude at load time, and GLM/Antigravity quota read
-// env vars at call time. Isolate HOME plus provider quota env vars so tests
-// never inherit the developer's credentials or hit live hosts.
 const ISOLATED_ENV_KEYS = [
+  'CLAUDE_HOME',
   'GLM_MCP_API_KEY',
   'ZAI_API_KEY',
   'Z_AI_API_KEY',
@@ -23,18 +21,9 @@ const ISOLATED_ENV_KEYS = [
   'XDG_CONFIG_HOME',
 ];
 const home = makeTempDir('claudeville-usage-quota-');
-const originalHome = process.env.HOME;
-const savedEnv = Object.fromEntries(ISOLATED_ENV_KEYS.map(key => [key, process.env[key]]));
-process.env.HOME = home;
-for (const key of ISOLATED_ENV_KEYS) delete process.env[key];
 const usageQuota = require('../../claudeville/services/usageQuota.js');
-if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
 test.after(() => {
   usageQuota._test.resetQuotaCache();
-  for (const key of ISOLATED_ENV_KEYS) {
-    if (savedEnv[key] === undefined) delete process.env[key];
-    else process.env[key] = savedEnv[key];
-  }
   fs.rmSync(home, { recursive: true, force: true });
 });
 const {
@@ -54,6 +43,7 @@ const {
   setQuotaChangeListener,
   tryFetchAntigravityOauth,
   tryFetchGlmQuota,
+  CREDENTIALS_TTL,
   QUOTA_API_TTL,
   QUOTA_MAX_STALE_MS,
   QUOTA_RESPONSE_MAX_BYTES,
@@ -70,6 +60,7 @@ function resetQuotaCache(opts) {
   setHooks({
     env: {},
     homeDir: home,
+    claudeRequest: unexpectedNetworkTransport('Claude'),
     glmRequest: unexpectedNetworkTransport('GLM'),
     antigravityRequest: unexpectedNetworkTransport('Antigravity'),
   });
@@ -332,7 +323,7 @@ test('SV-7: a 429 keeps the last snapshot, names the throttle and backs off', ()
 test('SV-7: other failures stay silent and the snapshot still ages out after 30 minutes', () => {
   resetQuotaCache();
   recordQuotaSuccess(WINDOWS, NOW);
-  for (const statusCode of [403, 500, 503]) recordQuotaFailure(statusCode, {}, NOW + 60_000);
+  for (const statusCode of [500, 503]) recordQuotaFailure(statusCode, {}, NOW + 60_000);
   assert.equal(usageAt(NOW + 60_000).quotaError, null);
   assert.equal(usageAt(NOW + QUOTA_MAX_STALE_MS).quotaAvailable, true);
   const aged = usageAt(NOW + QUOTA_MAX_STALE_MS + 1);
@@ -673,6 +664,219 @@ class FakeHttpRequest extends EventEmitter {
     if (chunk) this.body += String(chunk);
     this._onEnd?.(this);
   }
+}
+
+function quotaFixture(t) {
+  const dir = makeTempDir('claudeville-quota-fixture-');
+  resetQuotaCache({ nextAttemptAt: 0 });
+  t.after(() => {
+    resetQuotaCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function sendQuotaResponse(callback, status, payload, headers = {}) {
+  const response = new FakeResponse(status);
+  response.headers = headers;
+  callback(response);
+  if (status === 200) {
+    response.emit('data', JSON.stringify(payload));
+    response.emit('end');
+  }
+  return response;
+}
+
+function writeClaudeCredentials(filePath, accessToken) {
+  fs.writeFileSync(filePath, JSON.stringify({
+    claudeAiOauth: { subscriptionType: 'pro', rateLimitTier: 'pro-tier', accessToken },
+  }));
+}
+
+test('Claude caches missing and unreadable credentials and retries after the negative TTL', (t) => {
+  const dir = quotaFixture(t);
+  const claudeDir = path.join(dir, '.claude');
+  const credentialsPath = path.join(claudeDir, '.credentials.json');
+  fs.mkdirSync(claudeDir);
+  const calls = [];
+  setHooks({ homeDir: dir, claudeRequest: options => {
+    calls.push(options.headers.Authorization);
+    return new FakeHttpRequest();
+  } });
+  const statSync = fs.statSync;
+  const readFileSync = fs.readFileSync;
+  let stats = 0;
+  let reads = 0;
+  t.mock.method(fs, 'statSync', (filePath, ...args) => {
+    if (filePath === credentialsPath) stats++;
+    return statSync(filePath, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (filePath, ...args) => {
+    if (filePath === credentialsPath) reads++;
+    return readFileSync(filePath, ...args);
+  });
+
+  assert.equal(usageAt(NOW).account.subscriptionType, null);
+  assert.equal(usageAt(NOW + CREDENTIALS_TTL - 1).account.subscriptionType, null);
+  assert.deepEqual([stats, reads, calls.length], [1, 0, 0]);
+
+  fs.writeFileSync(credentialsPath, 'invalid JSON');
+  assert.equal(usageAt(NOW + CREDENTIALS_TTL).account.subscriptionType, null);
+  assert.equal(usageAt(NOW + CREDENTIALS_TTL + 1).account.subscriptionType, null);
+  assert.deepEqual([stats, reads, calls.length], [2, 1, 0]);
+
+  writeClaudeCredentials(credentialsPath, 'recovered-token');
+  assert.equal(usageAt(NOW + 2 * CREDENTIALS_TTL).account.subscriptionType, 'pro');
+  assert.deepEqual(calls, ['Bearer recovered-token']);
+  assert.deepEqual([stats, reads], [3, 2]);
+});
+
+test('Claude credential rotation clears the previous quota and backoff and ignores an old response', (t) => {
+  const dir = quotaFixture(t);
+  const claudeDir = path.join(dir, '.claude');
+  const credentialsPath = path.join(claudeDir, '.credentials.json');
+  fs.mkdirSync(claudeDir);
+  writeClaudeCredentials(credentialsPath, 'account-a-token');
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  const seenAuth = [];
+  const pending = [];
+  setHooks({ homeDir: dir, claudeRequest: (options, callback) => {
+    seenAuth.push(options.headers.Authorization);
+    return new FakeHttpRequest(() => pending.push(callback));
+  } });
+
+  assert.equal(usageQuota.fetchUsage().quotaAvailable, false);
+  sendQuotaResponse(pending.shift(), 200, WINDOWS);
+  assert.equal(usageQuota.fetchUsage().quota.fiveHour, 0.17);
+  now += QUOTA_API_TTL;
+  usageQuota.fetchUsage();
+  sendQuotaResponse(pending.shift(), 429, null, { 'retry-after': '1200' });
+  const throttled = usageQuota.fetchUsage();
+  assert.equal(throttled.quota.fiveHour, 0.17);
+  assert.equal(throttled.quotaError.status, 429);
+  assert.equal(seenAuth.length, 2);
+
+  writeClaudeCredentials(credentialsPath, 'account-b-token-new');
+  const switched = usageQuota.fetchUsage();
+  assert.equal(switched.quotaAvailable, false);
+  assert.equal(switched.quotaError, null);
+  assert.equal(seenAuth[2], 'Bearer account-b-token-new');
+
+  writeClaudeCredentials(credentialsPath, 'account-c-token-newer');
+  sendQuotaResponse(pending.shift(), 200, { five_hour: { utilization: 98 } });
+  assert.equal(usageQuota.fetchUsage().quotaAvailable, false);
+  assert.equal(seenAuth[3], 'Bearer account-c-token-newer');
+  sendQuotaResponse(pending.shift(), 200, { five_hour: { utilization: 13 } });
+  assert.equal(usageQuota.fetchUsage().quota.fiveHour, 0.13);
+});
+
+test('Claude HTTP 403 drops quota and backs off using only injected credentials and history', (t) => {
+  const dir = quotaFixture(t);
+  const claudeDir = path.join(dir, '.claude');
+  const credentialsPath = path.join(claudeDir, '.credentials.json');
+  const historyPath = path.join(claudeDir, 'history.jsonl');
+  fs.mkdirSync(claudeDir);
+  writeClaudeCredentials(credentialsPath, 'isolated-token');
+  fs.writeFileSync(historyPath, JSON.stringify({ timestamp: NOW, sessionId: 'isolated-session' }));
+  const accessed = new Set();
+  for (const method of ['statSync', 'existsSync', 'readFileSync', 'openSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (filePath, ...args) => {
+      if (typeof filePath === 'string' && ['.credentials.json', 'history.jsonl'].includes(path.basename(filePath))) {
+        accessed.add(filePath);
+        if (filePath !== credentialsPath && filePath !== historyPath) throw new Error('unexpected Claude file access');
+      }
+      return original(filePath, ...args);
+    });
+  }
+
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  const requests = [];
+  const forbidden = [];
+  usageQuota.init({
+    env: { CLAUDE_HOME: path.join(dir, 'ignored-claude-home') },
+    homeDir: dir,
+    claudeRequest: (options, callback) => {
+      requests.push(options.headers.Authorization);
+      return new FakeHttpRequest(() => {
+        if (requests.length === 1) sendQuotaResponse(callback, 200, WINDOWS);
+        else forbidden.push(sendQuotaResponse(callback, 403));
+      });
+    },
+    pollAntigravity: false,
+  });
+  const initial = usageQuota.fetchUsage();
+  assert.deepEqual(initial.account, { subscriptionType: 'pro', rateLimitTier: 'pro-tier' });
+  assert.deepEqual(initial.activity, {
+    today: { messages: 1, sessions: 1 }, thisWeek: { messages: 1, sessions: 1 },
+  });
+  assert.equal(initial.quota.fiveHour, 0.17);
+
+  now += QUOTA_API_TTL;
+  const rejected = usageQuota.fetchUsage();
+  assert.equal(forbidden[0].resumed, true);
+  assert.equal(rejected.quotaAvailable, false);
+  assert.equal(rejected.quota.fiveHour, null);
+  assert.deepEqual(rejected.quotaError, { status: 403, at: now });
+  now += QUOTA_API_TTL - 1;
+  assert.deepEqual(usageQuota.fetchUsage().quotaError, rejected.quotaError);
+  assert.deepEqual(requests, ['Bearer isolated-token', 'Bearer isolated-token']);
+  now++;
+  assert.deepEqual(usageQuota.fetchUsage().quotaError, rejected.quotaError);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(accessed, new Set([credentialsPath, historyPath]));
+});
+
+for (const failure of [429, 401, 403, 'network']) {
+  test(`Antigravity caches OAuth token scans and skips disk access during ${failure} backoff`, (t) => {
+    const dir = quotaFixture(t);
+    const tokenPath = path.join(dir, 'antigravity-oauth-token');
+    fs.writeFileSync(tokenPath, JSON.stringify({
+      access_token: 'antigravity-fixture-token', expiry: NOW + QUOTA_MAX_STALE_MS,
+    }));
+    let now = NOW;
+    t.mock.method(Date, 'now', () => now);
+    const statSync = fs.statSync;
+    const readFileSync = fs.readFileSync;
+    let tokenStats = 0;
+    let tokenReads = 0;
+    t.mock.method(fs, 'statSync', (filePath, ...args) => {
+      if (filePath === tokenPath) tokenStats++;
+      return statSync(filePath, ...args);
+    });
+    t.mock.method(fs, 'readFileSync', (filePath, ...args) => {
+      if (filePath === tokenPath) tokenReads++;
+      return readFileSync(filePath, ...args);
+    });
+    let scans = 0;
+    const requests = [];
+    setHooks({
+      homeDir: dir,
+      antigravityTokenPaths: () => { scans++; return [tokenPath]; },
+      antigravityRequest: (_options, callback) => {
+        const request = new FakeHttpRequest();
+        requests.push({ callback, request });
+        return request;
+      },
+    });
+
+    assert.equal(readAntigravityQuota(now), null);
+    now++;
+    assert.equal(readAntigravityQuota(now), null);
+    assert.deepEqual([scans, tokenReads, requests.length], [1, 1, 1]);
+    if (failure === 'network') requests[0].request.emit('error', new Error('offline'));
+    else sendQuotaResponse(requests[0].callback, failure, null, { 'retry-after': '1200' });
+
+    const statsAfterFailure = tokenStats;
+    const retryAt = failure === 429 ? now + 20 * 60_000 : NOW + QUOTA_API_TTL;
+    readAntigravityQuota(NOW + CREDENTIALS_TTL);
+    readAntigravityQuota(retryAt - 1);
+    assert.deepEqual([scans, tokenReads, tokenStats, requests.length], [1, 1, statsAfterFailure, 1]);
+    readAntigravityQuota(retryAt + 1);
+    assert.deepEqual([scans, tokenReads, requests.length], [2, 2, 2]);
+  });
 }
 
 test('Codex quota exposes weekly and fiveHour windows separately while preserving binding usedPercent', () => {
