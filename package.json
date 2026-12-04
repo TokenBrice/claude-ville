@@ -37,7 +37,7 @@
   },
   "scripts": {
     "dev": "node claudeville/server.js",
-    "check:server": "node --check claudeville/server.js",
+    "check:server": "node scripts/check-syntax.cjs claudeville/server.js claudeville/server",
     "check:adapters": "node scripts/check-syntax.cjs claudeville/adapters",
     "check:services": "node scripts/check-syntax.cjs claudeville/services",
     "check:frontend-syntax": "node scripts/check-syntax.cjs claudeville/src",

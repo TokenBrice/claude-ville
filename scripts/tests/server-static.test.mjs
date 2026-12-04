@@ -193,7 +193,8 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
           assert.equal((await request(productionPort, pathname)).status, 200, pathname);
         }
         for (const pathname of [
-          '/server.js', '/CLAUDE.md', '/adapters/claude.js', '/adapters/', '/services/usageQuota.js',
+          '/server.js', '/server/httpStatic.js', '/server/wsTransport.js',
+          '/CLAUDE.md', '/adapters/claude.js', '/adapters/', '/services/usageQuota.js',
           '/%73erver.js', '/src/%2e%2e/server.js', '/src', '/assets', '/tools/model-roster.html',
           '/src/package.json', '/src/%70ackage.json',
         ]) {
