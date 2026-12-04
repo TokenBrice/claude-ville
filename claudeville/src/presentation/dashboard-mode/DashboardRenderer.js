@@ -1,10 +1,11 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { bucketAgents, bucketCounts, bucketForStatus, compareByWaitAge } from '../../domain/services/SignalLedger.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
-import { MendLedger } from '../character-mode/OutcomeMends.js';
-import { AvatarCanvas } from './AvatarCanvas.js';
+import { annotateMendBrackets, deriveChildProgress, toolExitChip } from '../shared/ToolHistoryView.js';
+import { AvatarCanvas } from '../shared/AvatarCanvas.js';
 import {
     ghostTicksForTape,
     HOURS_STRIP_HEIGHT,
@@ -42,6 +43,7 @@ import {
     formatWaitAge,
     glmQuotaFacts,
     normalizeStatus,
+    safePromptDetail,
     shortenHomePath,
     shortProjectName,
     subscribeElapsedText,
@@ -81,9 +83,7 @@ import {
 
 const DASHBOARD_TOOL_HISTORY_LIMIT = 12;
 const PROMPT_DETAIL_MAX_LENGTH = 200;
-const DASHBOARD_FILTER_EVENT = 'dashboard:filter-changed';
-const DASHBOARD_FILTER_REQUEST_EVENT = 'dashboard:filter-requested';
-export const DASHBOARD_LOCATE_IN_WORLD_EVENT = 'dashboard:locate-in-world';
+export const DASHBOARD_LOCATE_IN_WORLD_EVENT = EVENTS.DASHBOARD_LOCATE_IN_WORLD;
 // W4.4 (F4/R11, §4.9) — optional grid-level columns allocate only when at
 // least 30 % of visible rows carry data; below that, per-row inline chips ride
 // at the right end of NOW so FOR/TOKENS/COST stay aligned across every project.
@@ -274,117 +274,6 @@ export function getDistrictBackdrop(building) {
     return entry;
 }
 
-// W4.4 (§4.9) — Mend brackets: pair a failed shell run with the passing run
-// that mended it using OutcomeMends.MendLedger.
-function toolEntryTimestamp(entry, index) {
-    const raw = entry?.ts ?? entry?.completedAt;
-    const numeric = Number(raw);
-    if (Number.isFinite(numeric) && numeric > 0) return numeric;
-    const parsed = typeof raw === 'string' ? Date.parse(raw) : NaN;
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    return (index + 1) * 1_000;
-}
-
-function toolEntryExitCode(entry) {
-    const raw = entry?.toolExitCode ?? entry?.exitCode;
-    if (raw === null || raw === undefined || raw === '') return null;
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : null;
-}
-
-function toolEntryCommandDetail(entry) {
-    const raw = typeof entry?.detail === 'string'
-        ? entry.detail
-        : (typeof entry?.input === 'string' ? entry.input : '');
-    return raw.trim().replace(/^(?:command|cmd)=/, '');
-}
-
-/**
- * Run `MendLedger` across chronological tool history entries and return
- * display-order (newest-first) mend bracket pairs.
- */
-export function findMendPairs(tools, { agentId = 'agent', provider = '' } = {}) {
-    if (!Array.isArray(tools) || tools.length < 2) return [];
-    const ledger = new MendLedger();
-    const pairs = [];
-    const count = tools.length;
-    for (let chronoIndex = 0; chronoIndex < count; chronoIndex++) {
-        const entry = tools[chronoIndex];
-        const exitCode = toolEntryExitCode(entry);
-        if (exitCode === null) continue;
-        const mend = ledger.observe({
-            agentId: String(agentId || 'agent'),
-            id: chronoIndex,
-            tool: entry?.tool,
-            detail: toolEntryCommandDetail(entry),
-            exitCode,
-            exitCodeSource: entry?.exitCodeSource || 'exit',
-            provider: provider || '',
-            location: entry?.location ?? '',
-            completedAt: toolEntryTimestamp(entry, chronoIndex),
-        });
-        if (!mend || !Number.isInteger(mend.failedId) || !Number.isInteger(mend.resultId)) continue;
-        const passDisplayIndex = (count - 1) - mend.resultId;
-        const failDisplayIndex = (count - 1) - mend.failedId;
-        if (passDisplayIndex < 0 || failDisplayIndex >= count || passDisplayIndex >= failDisplayIndex) continue;
-        pairs.push({
-            passDisplayIndex,
-            failDisplayIndex,
-            signature: mend.signature,
-            failedExit: mend.failedExit,
-            failedAt: mend.failedAt,
-            at: mend.at,
-        });
-    }
-    return pairs;
-}
-
-/**
- * Annotate newest-first tool history DOM rows with 1 px margin mend brackets
- * for every `MendLedger` pair whose endpoints lie inside `nodes`.
- */
-export function annotateMendBrackets(listEl, nodes, chronologicalTools, {
-    agentId = 'agent',
-    provider = '',
-    classPrefix = 'dash-card__tool',
-    offset = 0,
-} = {}) {
-    const pairs = findMendPairs(chronologicalTools, { agentId, provider });
-    const hasClass = `${classPrefix}-list--has-mend`;
-    const passClass = `${classPrefix}-item--mend-pass`;
-    const spanClass = `${classPrefix}-item--mend-span`;
-    const failClass = `${classPrefix}-item--mend-fail`;
-    for (const node of nodes || []) {
-        node?.classList?.remove?.(passClass, spanClass, failClass);
-        if (node?.dataset) {
-            delete node.dataset.mendRole;
-            delete node.dataset.mendPair;
-        }
-    }
-    let activePairs = 0;
-    const end = offset + (nodes?.length || 0);
-    pairs.forEach((pair, pairIndex) => {
-        if (pair.passDisplayIndex < offset || pair.failDisplayIndex >= end) return;
-        const localPass = pair.passDisplayIndex - offset;
-        const localFail = pair.failDisplayIndex - offset;
-        activePairs++;
-        for (let i = localPass; i <= localFail; i++) {
-            const row = nodes[i];
-            if (!row) continue;
-            const role = i === localPass ? 'pass' : (i === localFail ? 'fail' : 'span');
-            row.classList?.add?.(role === 'pass' ? passClass : (role === 'fail' ? failClass : spanClass));
-            if (row.dataset) {
-                row.dataset.mendRole = role;
-                row.dataset.mendPair = String(pairIndex);
-            }
-            if (role === 'pass' && !row.title) {
-                row.title = `Mended earlier failure of ${pair.signature} (exit ${pair.failedExit})`;
-            }
-        }
-    });
-    listEl?.classList?.toggle?.(hasClass, activePairs > 0);
-    return pairs;
-}
 // UI-1 — chips, the bell lane and section counts read the one status-word
 // map (AgentPresentation.STATUS_WORDS): rate-limited is LIMIT here too.
 const ROW_STATUS_FILTERS = Object.freeze([
@@ -431,17 +320,10 @@ const TURN_STATE_LABELS = Object.freeze({
     working: 'Responding',
 });
 
-function safePromptDetail(agent, limit = PROMPT_DETAIL_MAX_LENGTH) {
-    const source = agent?.promptDetail
-        || ((agent?.signalSource === 'hook' || agent?.signalSource === 'push') ? agent?.lastToolInput : '');
-    const clean = String(source || '')
-        .replace(/\b((?:[A-Za-z0-9_-]*?(?:key|token)))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&;,]+)/gi, '$1=[REDACTED]')
-        .replace(/[A-Za-z0-9_-]{32,}/g, '[REDACTED]')
-        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (clean.length <= limit) return clean;
-    return `${clean.slice(0, limit - 1).trimEnd()}…`;
+function boundedPromptDetail(agent) {
+    const detail = safePromptDetail(agent);
+    if (detail.length <= PROMPT_DETAIL_MAX_LENGTH) return detail;
+    return `${detail.slice(0, PROMPT_DETAIL_MAX_LENGTH - 1).trimEnd()}…`;
 }
 
 function rowWaitAnchor(agent) {
@@ -664,217 +546,6 @@ export function quotaCardsSignature(usage) {
 export function shouldFlashForStatus(status) {
     return bucketForStatus(status) === 'errors';
 }
-const EXECUTION_TASK_DONE_STATUSES = new Set(['complete', 'completed', 'done', 'success', 'succeeded']);
-const EXECUTION_CHILD_STATUSES = new Set([
-    'active',
-    'completed',
-    'complete',
-    'done',
-    'errored',
-    'idle',
-    'rate_limited',
-    'waiting',
-    'waiting_on_user',
-    'working',
-]);
-const EXECUTION_TASK_LIMIT = 12;
-
-function executionStatus(value) {
-    return String(value || '')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'unknown';
-}
-
-function executionChildId(child, index) {
-    return String(child?.id ?? child?.sessionId ?? child?.agentId ?? `child-${index}`);
-}
-
-function executionTask(task, index) {
-    if (!task || typeof task !== 'object') return null;
-    const subject = String(task.subject || '')
-        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/(^|[\s"'([{=])((?:\/|[A-Za-z]:[\\/])(?:[^\s"'`<>()[\]{};,]+))/g, '$1[path]');
-    if (!subject) return null;
-    return {
-        kind: 'task',
-        type: 'task',
-        id: `task:${String(task.id || index)}`,
-        subject: subject.length > 120 ? `${subject.slice(0, 119).trimEnd()}…` : subject,
-        status: executionStatus(task.status),
-        owner: String(task.owner || task.assignee || '').trim(),
-    };
-}
-
-function executionChildIsDone(child) {
-    return !child?.isDeparted && EXECUTION_TASK_DONE_STATUSES.has(executionStatus(child?.status));
-}
-
-function executionChildIsUnknown(child) {
-    return child?.isDeparted === true
-        || !EXECUTION_CHILD_STATUSES.has(executionStatus(child?.status));
-}
-
-/**
- * Progress is exact only when a Claude task-store projection supplied it.
- * Otherwise count observed children, retaining prior IDs as unknown when a
- * child disappears. A departed child is not a completed child.
- */
-export function deriveChildProgress(agent, children = [], { previousChildIds = [] } = {}) {
-    const provider = String(agent?.provider || 'claude').toLowerCase();
-    const supplied = agent?.taskProgress;
-    const suppliedDone = Number(supplied?.done);
-    const suppliedTotal = Number(supplied?.total);
-    const hasExact = provider === 'claude'
-        && supplied?.source === 'exact'
-        && Number.isFinite(suppliedDone)
-        && Number.isFinite(suppliedTotal)
-        && suppliedDone >= 0
-        && suppliedTotal >= suppliedDone
-        && (suppliedTotal > 0 || !Array.isArray(children) || children.length === 0);
-    if (hasExact) {
-        return {
-            done: Math.trunc(suppliedDone),
-            total: Math.trunc(suppliedTotal),
-            source: 'exact',
-        };
-    }
-
-    const current = Array.isArray(children) ? children : [];
-    const currentIds = new Set(current.map(executionChildId));
-    const previousIds = new Set(
-        (Array.isArray(previousChildIds) ? previousChildIds : [])
-            .map(id => String(id || '').trim())
-            .filter(Boolean),
-    );
-    const disappeared = [...previousIds].filter(id => !currentIds.has(id)).length;
-    const hintedTotal = provider === 'claude' && supplied?.source === 'inferred'
-        ? Math.max(0, Math.trunc(Number(supplied.total) || 0))
-        : 0;
-    const total = Math.max(current.length, currentIds.size + disappeared, hintedTotal);
-    const done = Math.min(total, current.filter(executionChildIsDone).length);
-    return {
-        done,
-        total,
-        source: 'inferred',
-        unknown: disappeared + current.filter(executionChildIsUnknown).length,
-    };
-}
-
-function executionNodeAgent(child) {
-    const id = String(child?.id ?? child?.sessionId ?? child?.agentId ?? '');
-    return {
-        kind: 'subagent',
-        type: 'subagent',
-        id,
-        label: String(child?.name || child?.agentName || child?.agentId || id || 'Subagent'),
-        agentType: String(child?.agentType || 'sub-agent'),
-        subagentKind: child?.subagentKind || null,
-        status: child?.isDeparted ? 'unknown' : executionStatus(child?.status),
-        departed: child?.isDeparted === true,
-        children: [],
-    };
-}
-
-function executionOwnerMatches(node, owner) {
-    if (!owner) return false;
-    if (node.kind === 'subagent') {
-        return [node.id, node.label, node.agentType, node.subagentKind]
-            .filter(Boolean)
-            .some(value => String(value) === owner);
-    }
-    return node.children.some(child => executionOwnerMatches(child, owner));
-}
-
-/**
- * Build the UI-safe hierarchy from the session fields already on Agent.
- * Claude gets subagent/workflow/task nodes; other providers intentionally
- * receive a counts-only shape.
- */
-export function buildExecutionTree(agent, agents = [], options = {}) {
-    const provider = String(agent?.provider || 'claude').toLowerCase();
-    const rootId = String(agent?.id ?? agent?.sessionId ?? '');
-    // A lead's whole crew, nested children included (PV-15 `rootSessionId`).
-    const children = (Array.isArray(agents) ? agents : []).filter((candidate) => (
-        candidate
-        && String(candidate.rootSessionId || candidate.parentSessionId || '') === rootId
-        && (candidate.isSubagent === true
-            || Boolean(candidate.parentSessionId)
-            || (candidate.agentType && candidate.agentType !== 'main'))
-    ));
-    const progress = deriveChildProgress(agent, children, options);
-    if (provider !== 'claude') {
-        return {
-            kind: 'counts',
-            type: 'counts',
-            id: rootId,
-            provider,
-            progress,
-            children: [],
-            hasChildren: children.length > 0,
-        };
-    }
-
-    const workflows = new Map();
-    const nodes = [];
-    for (const child of children) {
-        const workflowKey = child.workflowId
-            || (child.agentType === 'workflow-subagent'
-                ? child.workflowName || child.subagentKind || 'workflow'
-                : null);
-        if (!workflowKey) {
-            nodes.push(executionNodeAgent(child));
-            continue;
-        }
-        const key = String(workflowKey);
-        let workflow = workflows.get(key);
-        if (!workflow) {
-            workflow = {
-                kind: 'workflow',
-                type: 'workflow',
-                id: `workflow:${key}`,
-                label: String(child.workflowName || child.subagentKind || child.workflowId || 'Workflow'),
-                children: [],
-            };
-            workflows.set(key, workflow);
-            nodes.push(workflow);
-        }
-        workflow.children.push(executionNodeAgent(child));
-    }
-
-    const taskNodes = (Array.isArray(agent?.tasks) ? agent.tasks : [])
-        .slice(0, EXECUTION_TASK_LIMIT)
-        .map(executionTask)
-        .filter(Boolean);
-    for (const task of taskNodes) {
-        const owner = task.owner;
-        const ownerNode = nodes.find(node => executionOwnerMatches(node, owner));
-        if (ownerNode) {
-            const target = ownerNode.kind === 'workflow'
-                ? ownerNode.children.find(child => executionOwnerMatches(child, owner)) || ownerNode
-                : ownerNode;
-            target.children.push(task);
-        } else {
-            nodes.push(task);
-        }
-        delete task.owner;
-    }
-
-    return {
-        kind: 'session',
-        type: 'session',
-        id: rootId,
-        provider,
-        label: String(agent?.name || agent?.agentName || rootId || 'Session'),
-        progress,
-        children: nodes,
-        hasChildren: nodes.length > 0,
-    };
-}
-
 
 function healthCounterText(bucket, count) {
     const label = SECTION_HEALTH_PRESENTATION[bucket].label;
@@ -1093,12 +764,12 @@ export class DashboardRenderer {
                 .map(match => [String(match.agentId), String(match.context)]));
             if (this.active) this._queueFlush({ render: true });
         };
-        eventBus.on('agent:added', this._onAgentAdded);
-        eventBus.on('agent:updated', this._onAgentUpdated);
-        eventBus.on('agent:removed', this._onAgentRemoved);
-        eventBus.on('outcome:verified', this._onOutcomeVerified);
-        eventBus.on('mode:changed', this._onModeChanged);
-        eventBus.on(DASHBOARD_FILTER_EVENT, this._onSharedFilterChanged);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentAdded);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.on(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
+        eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
+        eventBus.on(EVENTS.DASHBOARD_FILTER_CHANGED, this._onSharedFilterChanged);
         // U-P8 — each project lane states its harbor cargo (`3 unpushed ·
         // main` / `push failed 2m`) from the shared ledger rows.
         this._harborRepos = [];
@@ -1109,7 +780,7 @@ export class DashboardRenderer {
                 this._updateSectionHarbor(sectionEl, projectPath, sectionEl._harborAgents || []);
             }
         };
-        eventBus.on('harbor:updated', this._onHarborUpdated);
+        eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
         // Dedicated 4-provider account quota rail (Claude, Codex, GLM, Antigravity).
         this.quotaRailEl = null;
         this._quotaRailSignature = '';
@@ -1119,7 +790,7 @@ export class DashboardRenderer {
             this._latestUsage = usage || null;
             if (this.active) this._renderQuotaRail();
         };
-        eventBus.on('usage:updated', this._onUsageUpdated);
+        eventBus.on(EVENTS.USAGE_UPDATED, this._onUsageUpdated);
         document.addEventListener('visibilitychange', this._onVisibilityChange);
         // The view's own box (window resize, sidebar collapse), never the
         // grid's, so toggling the roomy tier cannot re-trigger it.
@@ -1133,7 +804,7 @@ export class DashboardRenderer {
         this._viewObserver?.observe(this.gridEl.parentElement);
         window.addEventListener('keydown', this._onDashboardKeyDown);
         this.gridEl?.addEventListener('focusin', this._onDashboardFocusIn);
-        eventBus.emit(DASHBOARD_FILTER_REQUEST_EVENT);
+        eventBus.emit(EVENTS.DASHBOARD_FILTER_REQUESTED);
     }
 
     render() {
@@ -2404,7 +2075,7 @@ export class DashboardRenderer {
 
         const status = normalizeStatus(agent.status);
         this._setText(refs.blocker, `${BELL_STATUS_WORD[status] || statusWord(status)} — ${blockerText(agent)}`);
-        const quote = safePromptDetail(agent);
+        const quote = boundedPromptDetail(agent);
         this._setText(refs.quote, quote ? `“${quote}”` : '');
         refs.quote.hidden = !quote;
         refs.quote.title = quote;
@@ -2998,7 +2669,7 @@ export class DashboardRenderer {
             agent.signalCertainty || '',
             agent.signalStale || false,
             agent.turnState || '',
-            safePromptDetail(agent),
+            boundedPromptDetail(agent),
             agent.pendingTool || '',
             agent.currentTool || '',
             agent.currentToolInput || '',
@@ -3098,7 +2769,7 @@ export class DashboardRenderer {
             this._setText(refs.phaseDetail, now.detail);
             refs.now.title = now.title || `${now.lead} ${now.detail}`.trim();
 
-            const promptDetail = safePromptDetail(agent);
+            const promptDetail = boundedPromptDetail(agent);
 
             if (agent.lastMessage) {
                 replaceDetailRows(refs.message, [inspectableText(agent.lastMessage, { summary: truncateText(agent.lastMessage, 100), key: 'latest-message', truncated: agent.lastMessageTruncated === true })]);
@@ -3106,12 +2777,12 @@ export class DashboardRenderer {
             } else if (promptDetail && inLane) {
                 // The call card quotes the request; only a truncated quote
                 // earns a disclosure, and it does not restate the blocker.
-                const fullPrompt = safePromptDetail(agent, Infinity);
+                const fullPrompt = safePromptDetail(agent);
                 const truncated = fullPrompt !== promptDetail;
                 replaceDetailRows(refs.message, truncated ? [inspectableText(fullPrompt, { summary: 'Full request', key: 'blocked-request' })] : []);
                 this._setStyle(refs.message, 'display', truncated ? '' : 'none');
             } else if (promptDetail) {
-                replaceDetailRows(refs.message, [inspectableText(safePromptDetail(agent, Infinity), { summary: `${blockerText(agent) || 'Request'} · available request`, key: 'blocked-request' })]);
+                replaceDetailRows(refs.message, [inspectableText(safePromptDetail(agent), { summary: `${blockerText(agent) || 'Request'} · available request`, key: 'blocked-request' })]);
                 this._setStyle(refs.message, 'display', '');
             } else {
                 this._setStyle(refs.message, 'display', 'none');
@@ -3673,7 +3344,7 @@ export class DashboardRenderer {
         });
         const newestFirst = [...limited].reverse();
         nodes.forEach((node, index) => {
-            const chip = this._toolExitChip(newestFirst[index]);
+            const chip = toolExitChip(newestFirst[index], 'dash-card__tool');
             if (chip) node.querySelector('summary')?.appendChild(chip);
         });
         replaceDetailRows(listEl, nodes);
@@ -3683,18 +3354,6 @@ export class DashboardRenderer {
             provider: agent?.provider || '',
             classPrefix: 'dash-card__tool',
         });
-    }
-
-    _toolExitChip(entry) {
-        const exitCode = Number(entry?.toolExitCode);
-        if (!Number.isFinite(exitCode) || exitCode === 0) return null;
-        const chip = document.createElement('span');
-        chip.className = 'dash-card__tool-item-exit';
-        chip.textContent = `exit ${exitCode}`;
-        chip.title = entry?.toolStderr
-            ? truncateText(entry.toolStderr, 200)
-            : `Exit code ${exitCode}`;
-        return chip;
     }
 
     _startDetailFetching() {
@@ -3881,13 +3540,13 @@ export class DashboardRenderer {
         this._viewObserver?.disconnect();
         this.gridEl?.removeEventListener('focusin', this._onDashboardFocusIn);
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
-        eventBus.off('agent:added', this._onAgentAdded);
-        eventBus.off('agent:updated', this._onAgentUpdated);
-        eventBus.off('agent:removed', this._onAgentRemoved);
-        eventBus.off('outcome:verified', this._onOutcomeVerified);
-        eventBus.off('mode:changed', this._onModeChanged);
-        eventBus.off(DASHBOARD_FILTER_EVENT, this._onSharedFilterChanged);
-        eventBus.off('harbor:updated', this._onHarborUpdated);
-        eventBus.off('usage:updated', this._onUsageUpdated);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentAdded);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.off(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
+        eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
+        eventBus.off(EVENTS.DASHBOARD_FILTER_CHANGED, this._onSharedFilterChanged);
+        eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
+        eventBus.off(EVENTS.USAGE_UPDATED, this._onUsageUpdated);
     }
 }

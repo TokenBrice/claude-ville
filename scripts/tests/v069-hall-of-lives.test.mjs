@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
     BOOK_OF_LIVES_CHAPTER_LIMIT,
     buildBookOfLivesViewModel,
-} from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+} from '../../claudeville/src/presentation/shared/BookOfLivesModel.js';
 import {
     buildHallOfLives,
     ChroniclePanel,
@@ -13,7 +13,7 @@ import {
     HALL_OF_LIVES_PAGE_SIZE,
 } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
 import { Modal } from '../../claudeville/src/presentation/shared/Modal.js';
-import { AvatarCanvas } from '../../claudeville/src/presentation/dashboard-mode/AvatarCanvas.js';
+import { AvatarCanvas } from '../../claudeville/src/presentation/shared/AvatarCanvas.js';
 import {
     BIOGRAPHY_RETENTION_MAX_ROWS,
     ChronicleStore,

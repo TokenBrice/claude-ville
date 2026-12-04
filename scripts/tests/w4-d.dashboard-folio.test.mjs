@@ -33,9 +33,7 @@ import {
     DISTRICT_BACKDROP_SIZE,
     DashboardRenderer,
     OPTIONAL_COLUMN_THRESHOLD,
-    annotateMendBrackets,
     districtKeyForAgent,
-    findMendPairs,
     getDistrictBackdrop,
     shouldAllocateOptionalColumn,
 } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
@@ -49,9 +47,9 @@ import {
     PANEL_TOOL_VISIBLE,
     SECTION_ORDER,
     TAB_OF_SECTION,
-    formatCompactionLabel,
-    formatCompactionTokens,
 } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+import { annotateMendBrackets, findMendPairs } from '../../claudeville/src/presentation/shared/ToolHistoryView.js';
+import { formatCompactionLabel, formatCompactionTokens } from '../../claudeville/src/presentation/shared/Formatters.js';
 
 const activityCssUrl = new URL('../../claudeville/css/activity-panel.css', import.meta.url);
 const dashboardCssUrl = new URL('../../claudeville/css/dashboard.css', import.meta.url);

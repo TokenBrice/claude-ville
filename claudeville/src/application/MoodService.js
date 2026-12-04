@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import {
     MOOD_TUNING,
@@ -91,9 +92,9 @@ export class MoodService {
     start() {
         if (this._unsubscribers.length) return this;
         const seen = (agent) => this._handleAgentSeen(agent);
-        this._unsubscribers.push(eventBus.on('agent:added', seen));
-        this._unsubscribers.push(eventBus.on('agent:updated', seen));
-        this._unsubscribers.push(eventBus.on('agent:removed', (agent) => {
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_ADDED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_UPDATED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_REMOVED, (agent) => {
             if (agent?.id) this._records.delete(agent.id);
         }));
         return this;
@@ -177,7 +178,7 @@ export class MoodService {
         agent.mood = mood;
         if (mood.type !== previous.type
             || Math.abs(mood.intensity - previous.intensity) >= INTENSITY_EMIT_STEP) {
-            eventBus.emit('mood:changed', { agent, mood, previous });
+            eventBus.emit(EVENTS.MOOD_CHANGED, { agent, mood, previous });
         }
     }
 }

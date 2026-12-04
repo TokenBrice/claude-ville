@@ -1,4 +1,5 @@
 import { createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { REFRESH_INTERVAL } from '../config/constants.js';
 
 const POLL_TIMEOUT_MS = Math.max(5000, REFRESH_INTERVAL * 2);
@@ -26,10 +27,10 @@ export class SessionWatcher {
         this.running = true;
 
         // Subscribe to WebSocket events
-        eventBus.on('ws:init', this._onWsInit);
-        eventBus.on('ws:update', this._onWsUpdate);
-        eventBus.on('ws:disconnected', this._onWsDisconnected);
-        eventBus.on('ws:connected', this._onWsConnected);
+        eventBus.on(EVENTS.WS_INIT, this._onWsInit);
+        eventBus.on(EVENTS.WS_UPDATE, this._onWsUpdate);
+        eventBus.on(EVENTS.WS_DISCONNECTED, this._onWsDisconnected);
+        eventBus.on(EVENTS.WS_CONNECTED, this._onWsConnected);
 
         // Connect WebSocket
         this.wsClient.connect();
@@ -44,10 +45,10 @@ export class SessionWatcher {
         this.running = false;
         this._stopPolling('watcher-stopped');
 
-        eventBus.off('ws:init', this._onWsInit);
-        eventBus.off('ws:update', this._onWsUpdate);
-        eventBus.off('ws:disconnected', this._onWsDisconnected);
-        eventBus.off('ws:connected', this._onWsConnected);
+        eventBus.off(EVENTS.WS_INIT, this._onWsInit);
+        eventBus.off(EVENTS.WS_UPDATE, this._onWsUpdate);
+        eventBus.off(EVENTS.WS_DISCONNECTED, this._onWsDisconnected);
+        eventBus.off(EVENTS.WS_CONNECTED, this._onWsConnected);
 
         this.wsClient.disconnect();
     }
@@ -56,7 +57,7 @@ export class SessionWatcher {
         if (this.pollTimer || !this.running) return;
         this._pollGeneration++;
         console.log('[SessionWatcher] Started fallback polling');
-        eventBus.emit('watcher:state', { state: 'polling', reason });
+        eventBus.emit(EVENTS.WATCHER_STATE, { state: 'polling', reason });
         void this._poll();
         this.pollTimer = setInterval(() => void this._poll(), REFRESH_INTERVAL);
     }
@@ -67,7 +68,7 @@ export class SessionWatcher {
             clearInterval(this.pollTimer);
             this.pollTimer = null;
             console.log('[SessionWatcher] Stopped polling (WebSocket active)');
-            eventBus.emit('watcher:state', { state: 'idle', reason });
+            eventBus.emit(EVENTS.WATCHER_STATE, { state: 'idle', reason });
         }
         this._pollController?.abort?.('poll-stopped');
         this._pollController = null;
@@ -83,7 +84,7 @@ export class SessionWatcher {
         const aborted = new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
         const timeout = setTimeout(() => {
             controller.abort('poll-timeout');
-            eventBus.emit('watcher:state', { ok: false, code: 'poll-timeout' });
+            eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'poll-timeout' });
         }, POLL_TIMEOUT_MS);
         const pollPromise = Promise.race([this._runPoll(generation, signal), aborted])
             .finally(() => {
@@ -107,14 +108,14 @@ export class SessionWatcher {
                 if (sessions) {
                     this.agentManager.handleWebSocketMessage({ sessions });
                 }
-                eventBus.emit('watcher:state', {
+                eventBus.emit(EVENTS.WATCHER_STATE, {
                     ok: true,
                     at: Date.now(),
                     ...(sessions?.scanning !== undefined && { scanning: sessions.scanning, staleAt: sessions.staleAt }),
                 });
             } else if (sessionsResult.reason?.name !== 'AbortError') {
                 console.error('[SessionWatcher] Polling sessions failed:', sessionsResult.reason?.message || sessionsResult.reason);
-                eventBus.emit('watcher:state', { ok: false, code: 'session-poll-failed' });
+                eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'session-poll-failed' });
             }
 
             if (usageResult.status === 'fulfilled') {
@@ -126,7 +127,7 @@ export class SessionWatcher {
         } catch (err) {
             if (signal.aborted || generation !== this._pollGeneration || !this.running) return;
             console.error('[SessionWatcher] Polling failed:', err.message);
-            eventBus.emit('watcher:state', { ok: false, code: 'poll-failed' });
+            eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'poll-failed' });
         }
     }
 }

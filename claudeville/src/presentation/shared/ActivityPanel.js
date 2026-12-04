@@ -1,5 +1,6 @@
 import { resolveObservation } from '../character-mode/ObservationCertainty.js';
-import { eventBus, BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
+import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeCostSource, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
@@ -11,6 +12,7 @@ import { publishReservedRect } from './ReservedRects.js';
 import {
     collisionsForAgent,
     formatCdCommand,
+    formatCompactionLabel,
     formatCost,
     costSourceTitle,
     formatElapsed,
@@ -18,7 +20,7 @@ import {
     formatTokens,
     formatToolDetail,
     hashRows,
-    redactSecrets,
+    safePromptDetail,
     shortenHomePath,
     subscribeElapsedText,
     truncateText,
@@ -49,14 +51,23 @@ import { harborCommitCargo, normalizeHarborPanelEvent } from './HarborPanelEvent
 import { middleTruncate } from './HarborLedger.js';
 import { repoDisplayName, repoProfile } from './RepoColor.js';
 import { contextWindowLimitForModel } from './ModelVisualIdentity.js';
-import { AvatarCanvas } from '../dashboard-mode/AvatarCanvas.js';
-import { annotateMendBrackets, buildExecutionTree } from '../dashboard-mode/DashboardRenderer.js';
+import { AvatarCanvas } from './AvatarCanvas.js';
+import { annotateMendBrackets, buildExecutionTree, toolExitChip } from './ToolHistoryView.js';
+import { buildBookOfLivesViewModel } from './BookOfLivesModel.js';
 import { eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
 import { narrativeFeedEntries } from '../character-mode/VillageDirector.js';
 import { groupTodosByPhase } from '../character-mode/TaskboardBoardModel.js';
 import { buildBuildingPanelModel } from './BuildingPanelModel.js';
 import { BuildingPanelRenderer } from './BuildingPanelRenderer.js';
 import { buildCausalWaterfall, causalTimestamp } from './WorkWaterfallModel.js';
+
+const TOOL_EXIT_STYLE = {
+    color: 'var(--cv-status-errored, #e06c5b)',
+    fontSize: 'var(--fs-label)',
+    whiteSpace: 'nowrap',
+    flexShrink: '0',
+    marginLeft: 'auto',
+};
 
 const PANEL_TOOL_LIMIT = 30;
 export const PANEL_TOOL_VISIBLE = 6;
@@ -84,8 +95,6 @@ const ACTIVITY_TAB_LABELS = Object.freeze({
     work: 'WORK',
     life: 'LIFE',
 });
-const VILLAGE_DIRECTOR_EVENT = 'village:director';
-const VILLAGE_BUILDING_SIGNAL_EVENT = 'village:building-signal';
 const CONFIGURED_BUILDING_TYPES = new Set(BUILDING_DEFS.map(def => normalizeBuildingType(def.type)));
 const BUILDING_PAYLOAD_STRING_LIMIT = 512;
 const BUILDING_PAYLOAD_ARRAY_LIMIT = 3;
@@ -162,9 +171,6 @@ function promptPlanTodoNode(todo) {
         el('span', { className: 'activity-panel__todo-subject', text: todo.subject }),
     ]);
 }
-export const BOOK_OF_LIVES_VISIBLE_CHAPTER_LIMIT = 6;
-export const BOOK_OF_LIVES_CHAPTER_LIMIT = 32;
-export const BOOK_OF_LIVES_MILESTONE_LIMIT = 6;
 export const SECTION_ORDER = Object.freeze([
     'current-tool',
     'tool-history',
@@ -202,34 +208,6 @@ export const TAB_OF_SECTION = Object.freeze({
     'narration': 'life',
     'village-bonds': 'life',
 });
-
-// W4.4 (§3.2 / §4.8) — compaction chit formatting: `412K → 38K` when both
-// preTokens and postTokens exist, `412K` alone when postTokens is null;
-// `K` below one million, `1.2M` above.
-export function formatCompactionTokens(tokens) {
-    const value = Number(tokens);
-    if (!Number.isFinite(value) || value < 0) return '';
-    if (value >= 1_000_000) {
-        const millions = value / 1_000_000;
-        const text = millions >= 10 ? String(Math.round(millions)) : String(Number(millions.toFixed(1)));
-        return `${text}M`;
-    }
-    if (value >= 1_000) return `${Math.round(value / 1_000)}K`;
-    return String(Math.round(value));
-}
-
-export function formatCompactionLabel(compaction) {
-    if (!compaction || typeof compaction !== 'object') return '';
-    const pre = Number(compaction.preTokens);
-    if (!Number.isFinite(pre) || pre <= 0) return '';
-    const preText = formatCompactionTokens(pre);
-    const hasPost = compaction.postTokens !== null
-        && compaction.postTokens !== undefined
-        && Number.isFinite(Number(compaction.postTokens))
-        && Number(compaction.postTokens) >= 0;
-    if (!hasPost) return preText;
-    return `${preText} → ${formatCompactionTokens(Number(compaction.postTokens))}`;
-}
 
 // W4.4 (§4.8) — crisp 1 px provenance marginalia glyph in the left gutter,
 // drawn from the shared EventShapes silhouettes used by the thought layer.
@@ -298,17 +276,6 @@ function chapterMarginaliaShape(kind) {
     })[kind] || 'read-page';
 }
 
-// The full request, redacted and on one line. The call card clamps it in CSS
-// and keeps the complete text behind the shared disclosure.
-function safePromptDetail(agent) {
-    const source = agent?.promptDetail
-        || ((agent?.signalSource === 'hook' || agent?.signalSource === 'push') ? agent?.lastToolInput : '');
-    return redactSecrets(source || '')
-        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
 // 9.2 — the call card leads the panel for an agent in the needs-you bucket,
 // the one state that carries an ask the operator answers. Its word is the lit
 // slot's and the plates' (`ATTENTION_PARTS`, V8); the reason word names the
@@ -327,180 +294,6 @@ function callAskNodes(text) {
     return String(text).split(/`([^`]+)`/)
         .map((part, index) => (index % 2 ? el('code', { className: 'activity-panel__call-code', text: part }) : part))
         .filter(part => part !== '');
-}
-
-const BOOK_OF_LIVES_EPISODE_LABELS = Object.freeze({
-    arrived: 'Arrived',
-    departed: 'Departed',
-    completed: 'Completed a task',
-    waiting: 'Waited for you',
-    resolved: 'Recovered',
-    errored: 'Encountered an error',
-    rate_limited: 'Paused at a rate limit',
-    commit: 'Committed',
-    push: 'Pushed',
-});
-
-const BOOK_OF_LIVES_NICKNAME_LABELS = Object.freeze({
-    'nickname-errorsRecovered-10': 'Earned the nickname "the Debugger"',
-    'nickname-commitsPushed-25': 'Earned the nickname "the Shipwright"',
-    'nickname-sessionsCompleted-25': 'Earned the nickname "the Veteran"',
-    'nickname-lifetimeTokens-100000000': 'Earned the nickname "the Tokensmith"',
-});
-
-const BOOK_OF_LIVES_DATE_FORMAT = new Intl.DateTimeFormat('en', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-});
-
-function bookOfLivesDate(timestamp) {
-    const at = Number(timestamp);
-    if (!Number.isFinite(at) || at <= 0) return 'Unknown';
-    const date = new Date(at);
-    if (Number.isNaN(date.getTime())) return 'Unknown';
-    return BOOK_OF_LIVES_DATE_FORMAT.format(date);
-}
-
-function bookOfLivesProject(value) {
-    const project = String(value || '').trim().slice(0, 80);
-    return project && project !== '_unknown' ? project : '';
-}
-
-function generatedMilestoneLabel(milestone) {
-    const id = String(milestone?.id || '');
-    if (id === 'first-seen') return 'Settled in the village';
-    if (id === 'village-founder') return 'Founded the village';
-    if (BOOK_OF_LIVES_NICKNAME_LABELS[id]) return BOOK_OF_LIVES_NICKNAME_LABELS[id];
-    const match = /^(sessionsCompleted|commitsPushed|lifetimeTokens|errorsRecovered)-(\d+)$/.exec(id);
-    if (!match) return '';
-    const value = Number(match[2]);
-    switch (match[1]) {
-        case 'sessionsCompleted':
-            return value === 1 ? 'First session completed' : `${value} sessions completed`;
-        case 'commitsPushed':
-            return value === 1 ? 'First push to the harbor' : `${value} pushes to the harbor`;
-        case 'lifetimeTokens':
-            return `${value >= 1e9 ? `${value / 1e9}B` : `${value / 1e6}M`} lifetime tokens`;
-        case 'errorsRecovered':
-            return value === 1 ? 'First error overcome' : `${value} errors overcome`;
-        default:
-            return '';
-    }
-}
-
-/**
- * Build the bounded, prose-free presentation model for a villager's memory.
- * Episode and milestone labels are regenerated from closed identifiers; stored
- * labels, prompts, reasoning, and transcript text never enter the model.
- */
-export function buildBookOfLivesViewModel(biography, { now = Date.now(), chapterLimit = null } = {}) {
-    const identityKey = String(biography?.identityKey || '');
-    const projectScoped = identityKey.startsWith('project:');
-    const sessionScoped = !projectScoped && !identityKey.startsWith('named:');
-    const rawFirstSeenAt = Number(biography?.firstSeenAt);
-    const firstSeenAt = Number.isFinite(rawFirstSeenAt) && rawFirstSeenAt > 0 ? rawFirstSeenAt : 0;
-    const rawLastSeenAt = Number(biography?.lastSeenAt);
-    const lastSeenAt = Number.isFinite(rawLastSeenAt) && rawLastSeenAt > 0 ? rawLastSeenAt : firstSeenAt;
-    const rawChapterLimit = chapterLimit == null ? null : Number(chapterLimit);
-    const effectiveChapterLimit = rawChapterLimit !== null && Number.isFinite(rawChapterLimit)
-        ? Math.max(0, Math.min(BOOK_OF_LIVES_CHAPTER_LIMIT, Math.floor(rawChapterLimit)))
-        : BOOK_OF_LIVES_CHAPTER_LIMIT;
-    const rawEpisodes = Array.isArray(biography?.extensions?.lifeEpisodes)
-        ? biography.extensions.lifeEpisodes
-        : [];
-    const selectedRaw = [];
-    if (effectiveChapterLimit > 0 && rawEpisodes.length > 0) {
-        if (effectiveChapterLimit < rawEpisodes.length && effectiveChapterLimit <= 8) {
-            // Keep only the newest `effectiveChapterLimit` entries in ascending
-            // (at, _order) order without allocating or sorting discarded episodes.
-            for (let index = 0; index < rawEpisodes.length; index++) {
-                const episode = rawEpisodes[index];
-                const kind = String(episode?.kind || '');
-                const label = BOOK_OF_LIVES_EPISODE_LABELS[kind];
-                const at = Number(episode?.at);
-                if (!label || !Number.isFinite(at) || at <= 0) continue;
-                if (
-                    selectedRaw.length === effectiveChapterLimit
-                    && (at < selectedRaw[0].at || (at === selectedRaw[0].at && index < selectedRaw[0]._order))
-                ) continue;
-                const entry = { kind, at, label, rawProject: episode?.project, _order: index };
-                let insertAt = selectedRaw.length;
-                while (
-                    insertAt > 0
-                    && (
-                        selectedRaw[insertAt - 1].at > at
-                        || (selectedRaw[insertAt - 1].at === at && selectedRaw[insertAt - 1]._order > index)
-                    )
-                ) {
-                    insertAt--;
-                }
-                selectedRaw.splice(insertAt, 0, entry);
-                if (selectedRaw.length > effectiveChapterLimit) selectedRaw.shift();
-            }
-        } else {
-            const candidates = [];
-            for (let index = 0; index < rawEpisodes.length; index++) {
-                const episode = rawEpisodes[index];
-                const kind = String(episode?.kind || '');
-                const label = BOOK_OF_LIVES_EPISODE_LABELS[kind];
-                const at = Number(episode?.at);
-                if (!label || !Number.isFinite(at) || at <= 0) continue;
-                candidates.push({
-                    kind,
-                    at,
-                    label,
-                    rawProject: episode?.project,
-                    _order: index,
-                });
-            }
-            candidates.sort((a, b) => a.at - b.at || a._order - b._order);
-            const start = Math.max(0, candidates.length - effectiveChapterLimit);
-            for (let i = start; i < candidates.length; i++) selectedRaw.push(candidates[i]);
-        }
-    }
-    const episodes = selectedRaw.map(({ kind, at, label, rawProject }) => {
-        const project = bookOfLivesProject(rawProject);
-        return {
-            kind,
-            at,
-            label,
-            project,
-            copy: project ? `${label} in ${project}` : label,
-            dateLabel: bookOfLivesDate(at),
-        };
-    });
-    const visibleChapters = episodes.slice(-BOOK_OF_LIVES_VISIBLE_CHAPTER_LIMIT);
-    const archivedChapters = episodes.slice(0, -BOOK_OF_LIVES_VISIBLE_CHAPTER_LIMIT);
-    const milestones = (Array.isArray(biography?.milestones) ? biography.milestones : [])
-        .map((milestone, index) => ({
-            at: Number(milestone?.at) || 0,
-            label: generatedMilestoneLabel(milestone),
-            _order: index,
-        }))
-        .filter(milestone => milestone.label)
-        .sort((a, b) => a.at - b.at || a._order - b._order)
-        .slice(-BOOK_OF_LIVES_MILESTONE_LIMIT)
-        .map(({ _order, ...milestone }) => milestone);
-
-    return {
-        sessionScoped,
-        scopeLabel: sessionScoped
-            ? 'This history is scoped to this session; this villager has no durable identity.'
-            : projectScoped
-                ? 'This history follows the project lead across sessions. Concurrent mains on one repo share this project identity.'
-                : 'This history follows this named villager across sessions.',
-        firstSeenAt,
-        firstSeenLabel: firstSeenAt ? bookOfLivesDate(firstSeenAt) : 'Not recorded',
-        lastSeenAt,
-        lastReturnedLabel: lastSeenAt ? (formatRelative(lastSeenAt, now) || 'just now') : 'Not recorded',
-        summaryLabel: 'History is retained as a summary of generated event labels; no transcript content is stored.',
-        emptyLabel: 'No life chapters have been recorded yet.',
-        milestones,
-        visibleChapters,
-        archivedChapters,
-        chapterCount: episodes.length,
-    };
 }
 
 export function shouldFocusActivityPanel(selectionOrigin) {
@@ -893,7 +686,7 @@ export class ActivityPanel {
         }
         this._bind();
         this._refreshPinCompare();
-        eventBus.emit('agents:pins-changed', {
+        eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, {
             pinnedAgentIds: [...this._pinned].slice(0, PIN_COMPARE_LIMIT),
         });
     }
@@ -1015,7 +808,7 @@ export class ActivityPanel {
                 this._pinnedDetails.delete(fromId);
                 this._pinIdentities.delete(fromId);
                 this._persistPinnedAgentIds();
-                eventBus.emit('agents:pins-changed', {
+                eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, {
                     pinnedAgentIds: [...this._pinned].slice(0, PIN_COMPARE_LIMIT),
                 });
                 this._refreshPinCompare({ fetch: true });
@@ -1109,7 +902,7 @@ export class ActivityPanel {
         this._workingDirectoryCopyBtn?.addEventListener('click', this._onWorkingDirectoryCopyClick);
         document.addEventListener('click', this._onInteractionClick, true);
         document.addEventListener('keydown', this._onInteractionKeydown, true);
-        eventBus.on('agent:selected', this._onAgentSelected);
+        eventBus.on(EVENTS.AGENT_SELECTED, this._onAgentSelected);
         // #9 — a ship departing or docking changes the Harbor Log's labels
         // without touching the agent's events.
         this._onHarborUpdated = () => {
@@ -1117,25 +910,25 @@ export class ActivityPanel {
             const type = this._selectedBuildingType();
             if (type === 'harbor' || type === 'watchtower') this._scheduleBuildingRefresh();
         };
-        eventBus.on('harbor:updated', this._onHarborUpdated);
-        eventBus.on('agent:deselected', this._onAgentDeselected);
-        eventBus.on('agent:updated', this._onAgentUpdated);
-        eventBus.on('agent:removed', this._onAgentRemoved);
-        eventBus.on('agent:superseded', this._onAgentSuperseded);
-        eventBus.on(BUILDING_EVENTS.SELECTED, this._onBuildingSelected);
-        eventBus.on(BUILDING_EVENTS.DESELECTED, this._onBuildingDeselected);
-        eventBus.on(BUILDING_EVENTS.ACTIVE_AGENTS, this._onBuildingPresence);
-        eventBus.on(VILLAGE_BUILDING_SIGNAL_EVENT, this._onBuildingSignal);
-        eventBus.on(VILLAGE_DIRECTOR_EVENT, this._onVillageDirector);
-        eventBus.on('building:mine-assay', this._onMineAssay);
-        eventBus.on('building:forge-workload', this._onForgeWorkload);
-        eventBus.on('village:state', this._onVillageState);
-        eventBus.on('agent:added', this._onAgentRoster);
-        eventBus.on('mood:changed', this._onMoodChanged);
-        eventBus.on('biography:updated', this._onBiographyUpdated);
-        eventBus.on('affinity:changed', this._onAffinityChanged);
-        eventBus.on('affinity:ready', this._onAffinityReady);
-        eventBus.on('mode:changed', this._onModeChanged);
+        eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
+        eventBus.on(EVENTS.AGENT_DESELECTED, this._onAgentDeselected);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.on(EVENTS.AGENT_SUPERSEDED, this._onAgentSuperseded);
+        eventBus.on(EVENTS.BUILDING_SELECTED, this._onBuildingSelected);
+        eventBus.on(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected);
+        eventBus.on(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence);
+        eventBus.on(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal);
+        eventBus.on(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector);
+        eventBus.on(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay);
+        eventBus.on(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload);
+        eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentRoster);
+        eventBus.on(EVENTS.MOOD_CHANGED, this._onMoodChanged);
+        eventBus.on(EVENTS.BIOGRAPHY_UPDATED, this._onBiographyUpdated);
+        eventBus.on(EVENTS.AFFINITY_CHANGED, this._onAffinityChanged);
+        eventBus.on(EVENTS.AFFINITY_READY, this._onAffinityReady);
+        eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
         document.addEventListener('visibilitychange', this._onVisibilityChange);
     }
 
@@ -1598,7 +1391,7 @@ export class ActivityPanel {
             this._pinned.add(agent.id);
         }
         this._persistPinnedAgentIds();
-        eventBus.emit('agents:pins-changed', {
+        eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, {
             pinnedAgentIds: [...this._pinned].slice(0, PIN_COMPARE_LIMIT),
         });
         this._refreshPinCompare({ fetch: true });
@@ -2899,7 +2692,7 @@ export class ActivityPanel {
                     const glyph = marginaliaGlyph(toolMarginaliaShape(entry), `${entry?.tool || 'Tool'} call`);
                     summary.insertBefore(glyph, summary.firstChild);
                 }
-                const chip = this._toolExitChip(entry);
+                const chip = toolExitChip(entry, 'activity-panel__tool', TOOL_EXIT_STYLE);
                 if (chip) summary?.appendChild(chip);
             });
         }
@@ -2947,25 +2740,6 @@ export class ActivityPanel {
                 offset: PANEL_TOOL_VISIBLE,
             });
         }
-    }
-
-    _toolExitChip(entry) {
-        const exitCode = Number(entry?.toolExitCode);
-        if (!Number.isFinite(exitCode) || exitCode === 0) return null;
-        return el('span', {
-            className: 'activity-panel__tool-item-exit',
-            text: `exit ${exitCode}`,
-            title: entry?.toolStderr
-                ? truncateText(entry.toolStderr, 200)
-                : `Exit code ${exitCode}`,
-            style: {
-                color: 'var(--cv-status-errored, #e06c5b)',
-                fontSize: 'var(--fs-label)',
-                whiteSpace: 'nowrap',
-                flexShrink: '0',
-                marginLeft: 'auto',
-            },
-        });
     }
 
     _renderMessages(messages) {
@@ -4967,26 +4741,26 @@ export class ActivityPanel {
         this._workingDirectoryCopyBtn?.removeEventListener('click', this._onWorkingDirectoryCopyClick);
         document.removeEventListener('click', this._onInteractionClick, true);
         document.removeEventListener('keydown', this._onInteractionKeydown, true);
-        eventBus.off('agent:selected', this._onAgentSelected);
-        eventBus.off('harbor:updated', this._onHarborUpdated);
-        eventBus.off('agent:deselected', this._onAgentDeselected);
-        eventBus.off('agent:updated', this._onAgentUpdated);
-        eventBus.off('agent:removed', this._onAgentRemoved);
-        eventBus.off('agent:superseded', this._onAgentSuperseded);
-        eventBus.off(BUILDING_EVENTS.SELECTED, this._onBuildingSelected);
-        eventBus.off(BUILDING_EVENTS.DESELECTED, this._onBuildingDeselected);
-        eventBus.off(BUILDING_EVENTS.ACTIVE_AGENTS, this._onBuildingPresence);
-        eventBus.off(VILLAGE_BUILDING_SIGNAL_EVENT, this._onBuildingSignal);
-        eventBus.off(VILLAGE_DIRECTOR_EVENT, this._onVillageDirector);
-        eventBus.off('building:mine-assay', this._onMineAssay);
-        eventBus.off('building:forge-workload', this._onForgeWorkload);
-        eventBus.off('village:state', this._onVillageState);
-        eventBus.off('agent:added', this._onAgentRoster);
-        eventBus.off('mood:changed', this._onMoodChanged);
-        eventBus.off('biography:updated', this._onBiographyUpdated);
-        eventBus.off('affinity:changed', this._onAffinityChanged);
-        eventBus.off('affinity:ready', this._onAffinityReady);
-        eventBus.off('mode:changed', this._onModeChanged);
+        eventBus.off(EVENTS.AGENT_SELECTED, this._onAgentSelected);
+        eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
+        eventBus.off(EVENTS.AGENT_DESELECTED, this._onAgentDeselected);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.off(EVENTS.AGENT_SUPERSEDED, this._onAgentSuperseded);
+        eventBus.off(EVENTS.BUILDING_SELECTED, this._onBuildingSelected);
+        eventBus.off(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected);
+        eventBus.off(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence);
+        eventBus.off(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal);
+        eventBus.off(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector);
+        eventBus.off(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay);
+        eventBus.off(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload);
+        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentRoster);
+        eventBus.off(EVENTS.MOOD_CHANGED, this._onMoodChanged);
+        eventBus.off(EVENTS.BIOGRAPHY_UPDATED, this._onBiographyUpdated);
+        eventBus.off(EVENTS.AFFINITY_CHANGED, this._onAffinityChanged);
+        eventBus.off(EVENTS.AFFINITY_READY, this._onAffinityReady);
+        eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
         this._tabListEl?.removeEventListener('keydown', this._onTabListKeydown);
 
@@ -5046,7 +4820,7 @@ export class ActivityPanel {
         this._agentSections = [];
         this._pinnedDetails.clear();
         this._pinIdentities.clear();
-        eventBus.emit('agents:pins-changed', { pinnedAgentIds: [] });
+        eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, { pinnedAgentIds: [] });
         this._pinned.clear();
         this._buildingSignalByType.clear();
         this._villageDirectorByType.clear();

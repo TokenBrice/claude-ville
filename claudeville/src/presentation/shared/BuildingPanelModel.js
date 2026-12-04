@@ -52,6 +52,7 @@ import {
     formatTokens,
     formatToolDetail,
     formatWaitAge,
+    formatCompactionLabel,
     redactSecrets,
     shortProjectName,
     truncateText,
@@ -1626,28 +1627,6 @@ function buildPortal(input, ctx, roster) {
     };
 }
 
-function formatCompactionTokens(tokens) {
-    const value = Number(tokens);
-    if (!Number.isFinite(value) || value < 0) return '';
-    if (value >= 1_000_000) {
-        const millions = value / 1_000_000;
-        return `${millions >= 10 ? String(Math.round(millions)) : String(Number(millions.toFixed(1)))}M`;
-    }
-    if (value >= 1_000) return `${Math.round(value / 1_000)}K`;
-    return String(Math.round(value));
-}
-
-// Same reading as ActivityPanel's `formatCompactionLabel` (`412K → 38K`),
-// kept here so this model never imports the DOM panel.
-export function compactionLabel(compaction) {
-    if (!compaction || typeof compaction !== 'object') return '';
-    const pre = Number(compaction.preTokens);
-    if (!Number.isFinite(pre) || pre <= 0) return '';
-    const post = compaction.postTokens;
-    const hasPost = post !== null && post !== undefined && Number.isFinite(Number(post)) && Number(post) >= 0;
-    return hasPost ? `${formatCompactionTokens(pre)} → ${formatCompactionTokens(Number(post))}` : formatCompactionTokens(pre);
-}
-
 function buildArchive(input, ctx, roster) {
     let reading = 0;
     let searches = 0;
@@ -1670,11 +1649,11 @@ function buildArchive(input, ctx, roster) {
     ];
     const compactions = ctx.live.flatMap((agent) => {
         const list = Array.isArray(agent.compactions) ? agent.compactions : [];
-        const latest = [...list].reverse().find(entry => compactionLabel(entry));
+        const latest = [...list].reverse().find(entry => formatCompactionLabel(entry));
         if (!latest) return [];
         return [{
             ...agentRef(agent),
-            label: compactionLabel(latest),
+            label: formatCompactionLabel(latest),
             count: nonNegativeCount(agent.compactionCount) ?? list.length,
             at: positiveTime(latest.at),
             trigger: latest.trigger || 'unknown',

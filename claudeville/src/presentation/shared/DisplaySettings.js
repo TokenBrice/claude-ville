@@ -1,3 +1,5 @@
+import { EVENTS } from '../../domain/events/eventNames.js';
+
 // 10.2 — the one persisted display preference: "HDR highlights". Pure and
 // DOM-free like SoundSettings.js: the storage key, the vocabulary, the
 // default (M1: subtle) and the reader/writer. SET writes it and emits
@@ -8,7 +10,7 @@
 export const HDR_HIGHLIGHTS_STORAGE_KEY = 'claudeville.display.hdrHighlights';
 export const HDR_HIGHLIGHT_MODES = Object.freeze(['off', 'subtle', 'full']);
 export const HDR_HIGHLIGHTS_DEFAULT = 'subtle';
-export const HDR_HIGHLIGHTS_EVENT = 'display:hdr-highlights';
+export const HDR_HIGHLIGHTS_EVENT = EVENTS.DISPLAY_HDR_HIGHLIGHTS;
 export const HDR_HIGHLIGHT_LABELS = Object.freeze({ off: 'Off', subtle: 'Subtle', full: 'Full' });
 
 export function normalizeHdrHighlights(value) {
@@ -34,7 +36,7 @@ export const SIGNAGE_STORAGE_KEY = 'claudeville.world.signage';
 export const SIGNAGE_MODES = Object.freeze(['compact', 'motifs']);
 export const SIGNAGE_DEFAULT_MODE = 'compact';
 export const SIGNAGE_DISTRICT_ZOOM = 1.6;
-export const SIGNAGE_EVENT = 'world:signage-setting';
+export const SIGNAGE_EVENT = EVENTS.WORLD_SIGNAGE_SETTING;
 export const SIGNAGE_LABELS = Object.freeze({ compact: 'Compact', motifs: 'Carved motifs' });
 
 export function normalizeSignageMode(value) {
@@ -55,7 +57,7 @@ export function writeSignageMode(value, storage = globalThis.window?.localStorag
 export const SPEECH_DISPLAY_STORAGE_KEY = 'claudeville.world.speechDisplay';
 export const SPEECH_DISPLAY_MODES = Object.freeze(['auto', 'bubbles', 'spoken', 'both']);
 export const DEFAULT_SPEECH_DISPLAY = 'auto';
-export const SPEECH_DISPLAY_EVENT = 'world:speech-display-setting';
+export const SPEECH_DISPLAY_EVENT = EVENTS.WORLD_SPEECH_DISPLAY_SETTING;
 export const SPEECH_DISPLAY_LABELS = Object.freeze({
     auto: 'Zoom-adaptive',
     bubbles: 'Above agents',

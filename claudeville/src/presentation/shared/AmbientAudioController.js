@@ -68,6 +68,7 @@ import {
     writeStoredSoundMode,
 } from './SoundSettings.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 
 // Two directors: the signals one carries the signal route from boot and,
 // playing, is the Signals preset; the bgm one plays both Town band presets
@@ -263,9 +264,9 @@ export class AmbientAudioController {
         for (const director of Object.values(this.directors)) director.setOperatorLooking?.(looking);
         this._onAgentObserved = agent => this._observeTerminal(agent);
         this._onAgentRemoved = agent => this._terminal.forget(agent?.id);
-        eventBus.on('agent:added', this._onAgentObserved);
-        eventBus.on('agent:updated', this._onAgentObserved);
-        eventBus.on('agent:removed', this._onAgentRemoved);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentObserved);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentObserved);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         this._inactive = this._pageInactive();
         this.directors.signals.setHidden(this._inactive);
         this.directors.bgm.setCuesEnabled(this.mode === 'bgm');
@@ -291,7 +292,7 @@ export class AmbientAudioController {
         this._onAcknowledged = (payload) => {
             if (payload?.agentId != null) this._acks.set(payload.agentId, Date.now());
         };
-        eventBus.on('attention:acknowledged', this._onAcknowledged);
+        eventBus.on(EVENTS.ATTENTION_ACKNOWLEDGED, this._onAcknowledged);
         // The wait opens here; its entry call may be placed by a director
         // subscribed after this one, so the capture runs again once the
         // event has reached every subscriber.
@@ -299,10 +300,10 @@ export class AmbientAudioController {
             this._openLadderWait();
             queueMicrotask(() => this._captureEntryTrim());
         };
-        eventBus.on('attention:raised', this._onAttentionRaised);
+        eventBus.on(EVENTS.ATTENTION_RAISED, this._onAttentionRaised);
         // The popover's line follows a piece change at once (7.3).
         this._onNowPlaying = () => this._publishView();
-        eventBus.on('audio:now-playing', this._onNowPlaying);
+        eventBus.on(EVENTS.AUDIO_NOW_PLAYING, this._onNowPlaying);
         this._signalTimer = setInterval(() => this._signalTick(), SIGNAL_TICK_MS);
 
         // SND-2: a context the browser itself suspends or interrupts reads
@@ -322,7 +323,7 @@ export class AmbientAudioController {
             this._debugHelper = () => this._debugSnapshot();
             window.__claudevilleAudio = this._debugHelper;
         }
-        if (this._recalibrated) eventBus.emit('audio:recalibrated', { message: SOUND_RECALIBRATED_MESSAGE });
+        if (this._recalibrated) eventBus.emit(EVENTS.AUDIO_RECALIBRATED, { message: SOUND_RECALIBRATED_MESSAGE });
         this._emitBellState();
         this._publishView();
     }
@@ -456,7 +457,7 @@ export class AmbientAudioController {
         this._visualBeat?.dispose();
         this._visualBeat = beat;
         this._onVisualBeatChange?.(beat);
-        eventBus.emit('audio:visual-beat', { beat });
+        eventBus.emit(EVENTS.AUDIO_VISUAL_BEAT, { beat });
     }
 
     getVisualBeat() {
@@ -853,7 +854,7 @@ export class AmbientAudioController {
         const contextTime = this.engine.now();
         const perfAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
         this._awakening = { count: 1, at: contextTime, perfAt };
-        eventBus.emit('audio:awakened', { contextTime, perfAt, preset: this.preset });
+        eventBus.emit(EVENTS.AUDIO_AWAKENED, { contextTime, perfAt, preset: this.preset });
         return true;
     }
 
@@ -1170,7 +1171,7 @@ export class AmbientAudioController {
         const rings = Boolean(this.available && this._signalsAudible() && this.mayStart);
         if (rings === this._bellRings) return;
         this._bellRings = rings;
-        eventBus.emit('audio:bell-state', { rings });
+        eventBus.emit(EVENTS.AUDIO_BELL_STATE, { rings });
     }
 
     _watchContext() {
@@ -1304,7 +1305,7 @@ export class AmbientAudioController {
         if (key === this._viewKey) return;
         this._viewKey = key;
         this._view = view;
-        eventBus.emit('audio:sound-state', view);
+        eventBus.emit(EVENTS.AUDIO_SOUND_STATE, view);
     }
 
     _hasAudioSupport() {
@@ -1403,13 +1404,13 @@ export class AmbientAudioController {
         this._hiddenSummonsPending.clear();
         clearInterval(this._signalTimer);
         this._signalTimer = null;
-        eventBus.off('attention:acknowledged', this._onAcknowledged);
-        eventBus.off('agent:added', this._onAgentObserved);
-        eventBus.off('agent:updated', this._onAgentObserved);
-        eventBus.off('agent:removed', this._onAgentRemoved);
+        eventBus.off(EVENTS.ATTENTION_ACKNOWLEDGED, this._onAcknowledged);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentObserved);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentObserved);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         this._terminal.clear();
-        eventBus.off('attention:raised', this._onAttentionRaised);
-        eventBus.off('audio:now-playing', this._onNowPlaying);
+        eventBus.off(EVENTS.ATTENTION_RAISED, this._onAttentionRaised);
+        eventBus.off(EVENTS.AUDIO_NOW_PLAYING, this._onNowPlaying);
         this._closeLadderWait();
         for (const director of Object.values(this.directors)) director.destroy?.();
         // The controller owns the shared cue arbiter; directors never destroy it.

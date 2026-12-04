@@ -9,6 +9,8 @@
 // card, Esc closes it and returns focus), and on the `/m/` profile a bottom
 // sheet whose layout lives in mobile.css only.
 
+import { isMobileProfile } from './ProfileMode.js';
+import { node } from './DomSafe.js';
 import { normalizeRepoBranch } from './GitEventIdentity.js';
 import { ledgerAge, ledgerFailureText, middleTruncate } from './HarborLedger.js';
 import { normalizeChecksOutcome, safeExternalUrl } from './HarborPanelEvents.js';
@@ -457,13 +459,6 @@ function cssEscape(value) {
     return typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(text) : text.replace(/["\\]/g, '\\$&');
 }
 
-function node(tag, className, text) {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    if (text != null) element.textContent = String(text);
-    return element;
-}
-
 export class HarborFleetCard {
     /**
      * `host` is the World's canvas container. `onSelectAgent(id)` selects an
@@ -554,7 +549,7 @@ export class HarborFleetCard {
     // into the host and clear of `reserved` chrome rects.
     position(point, reserved = []) {
         if (!this.el || !point) return;
-        if (document.documentElement.dataset.cvProfile === 'mobile') {
+        if (isMobileProfile()) {
             this.el.style.left = '';
             this.el.style.top = '';
             this._placedSide = null;

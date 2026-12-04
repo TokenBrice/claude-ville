@@ -1,3 +1,4 @@
+import { isMobileProfile } from '../../shared/ProfileMode.js';
 import {
     accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
     GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
@@ -190,7 +191,7 @@ function frontierOwnedBytes(renderer) {
 function defaultFrontier(canvas, option) {
     const query = new URLSearchParams(globalThis.location?.search);
     if (query.get('frontier') === '0' || query.has('debugCaptureTargets')) return false;
-    if (globalThis.document?.documentElement?.dataset?.cvProfile === 'mobile') return false;
+    if (isMobileProfile()) return false;
     return option ?? (query.get('frontier') === '1' || (Boolean(canvas?.ownerDocument) && !query.has('sim')));
 }
 

@@ -7,7 +7,7 @@ import {
     BOOK_OF_LIVES_MILESTONE_LIMIT,
     BOOK_OF_LIVES_VISIBLE_CHAPTER_LIMIT,
     buildBookOfLivesViewModel,
-} from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+} from '../../claudeville/src/presentation/shared/BookOfLivesModel.js';
 
 const NOW = Date.UTC(2026, 7, 30, 12);
 const GENERATED_CHAPTER_LABELS = new Set([

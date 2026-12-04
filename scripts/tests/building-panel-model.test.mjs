@@ -6,7 +6,6 @@ import {
     BUILDING_PANEL_TYPES,
     BUILDING_ROSTER_VISIBLE_LIMIT,
     buildBuildingPanelModel,
-    compactionLabel,
     currentBuildingTarget,
     projectBuildingDirectorSignal,
     safePhrase,
@@ -14,7 +13,6 @@ import {
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { BUILDING_ACCENTS } from '../../claudeville/src/config/theme.js';
 import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
-import { formatCompactionLabel } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { SpendLedger } from '../../claudeville/src/application/SpendLedger.js';
 
@@ -464,9 +462,6 @@ test('Archive counts reads, searches and consulted files; compactions only when 
     assert.deepEqual(files.map(entry => [entry.path, entry.readerCount]), [['docs/guide.md', 2], ['docs/a.md', 1]]);
     assert.deepEqual(section(m, 'archive-compactions').entries.map(entry => entry.label), ['412K → 38K']);
     assert.equal(section(model('archive'), 'archive-compactions'), undefined);
-    for (const compaction of [{ preTokens: 412_000, postTokens: 38_000 }, { preTokens: 2_400_000, postTokens: null }, { preTokens: 0 }, null]) {
-        assert.equal(compactionLabel(compaction), formatCompactionLabel(compaction));
-    }
 });
 
 test('Lighthouse unions beacon and standing failed lanes, keeps — when Harbor is missing', () => {

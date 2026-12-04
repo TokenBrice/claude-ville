@@ -51,3 +51,10 @@ export function replaceChildren(parent, children = []) {
     append(parent, children);
     return parent;
 }
+
+export function node(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text != null) element.textContent = String(text);
+    return element;
+}

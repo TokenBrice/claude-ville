@@ -8,6 +8,8 @@
 // status. Pure DOM overlay (zero canvas text, so Postcard mode stays clean);
 // renders as a bottom sheet on `/m/` (mobile.css).
 
+import { isMobileProfile } from './ProfileMode.js';
+import { node } from './DomSafe.js';
 import { QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import {
     formatCreditChange,
@@ -210,13 +212,6 @@ export function buildQuotaLedgerModel(usage = null, {
 
 // ─── DOM ────────────────────────────────────────────────────────────────────
 
-function node(tag, className, text) {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    if (text != null) element.textContent = String(text);
-    return element;
-}
-
 export class QuotaLedgerCard {
     constructor({ host, onClose = () => {} } = {}) {
         this.host = host;
@@ -295,7 +290,7 @@ export class QuotaLedgerCard {
 
     position(point, reserved = [], avoidBounds = this._avoidBounds) {
         if (!this.el || !point) return;
-        if (document.documentElement?.dataset?.cvProfile === 'mobile') {
+        if (isMobileProfile()) {
             this.el.style.left = '';
             this.el.style.top = '';
             return;

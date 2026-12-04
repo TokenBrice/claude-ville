@@ -38,6 +38,7 @@
 // `percussion`.
 
 import { eventBus } from '../../../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../../../domain/events/eventNames.js';
 import { BaseLayer } from '../layers/BaseLayer.js';
 import { pick, rand } from '../AudioEngine.js';
 import { noteHz } from '../MusicalScale.js';
@@ -1428,7 +1429,7 @@ export class Sequencer extends BaseLayer {
         const key = playing ? `${playing.kind}:${playing.piece}:${playing.lead}:${playing.counter}` : null;
         if (key === this._nowPlayingKey) return;
         this._nowPlayingKey = key;
-        eventBus.emit('audio:now-playing', playing
+        eventBus.emit(EVENTS.AUDIO_NOW_PLAYING, playing
             ? {
                 preset: this.preset, kind: playing.kind, piece: playing.piece, title: playing.title,
                 lead: playing.lead, counter: playing.counter, reason: playing.reason,

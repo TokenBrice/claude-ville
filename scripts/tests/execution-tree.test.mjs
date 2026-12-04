@@ -10,7 +10,7 @@ import './support/adapter-fixture-env.cjs';
 import {
   buildExecutionTree,
   deriveChildProgress,
-} from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
+} from '../../claudeville/src/presentation/shared/ToolHistoryView.js';
 
 const require = createRequire(import.meta.url);
 const {

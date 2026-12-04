@@ -18,6 +18,7 @@ import {
     shipBellPairs,
 } from '../CueScore.js';
 import { eventBus } from '../../../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../../../domain/events/eventNames.js';
 import { place } from '../SpatialField.js';
 import {
     ESCAPEMENT,
@@ -904,7 +905,7 @@ export class CueKit {
         }
         if (kind === 'digest') payload.soundOnly = true;
         if (replaces) payload.replaces = replaces;
-        eventBus.emit('audio:cue-played', payload);
+        eventBus.emit(EVENTS.AUDIO_CUE_PLAYED, payload);
         return true;
     }
 }

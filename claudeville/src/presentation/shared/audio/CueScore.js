@@ -22,6 +22,7 @@
 // sounded, never to the collapsed announcement.
 
 import { eventBus } from '../../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../../domain/events/eventNames.js';
 import { AURORA_FIGURE, HOUR_FIGURE } from './Motifs.js';
 
 // P2 caps: eight admitted scores and forty note accents live at once. Expired
@@ -314,7 +315,7 @@ export function publishCueScore({
     state.diagnostics.published++;
     if (score.silent) state.diagnostics.silent++;
 
-    eventBus.emit('audio:cue-scheduled', {
+    eventBus.emit(EVENTS.AUDIO_CUE_SCHEDULED, {
         kind: score.kind,
         agentId: score.agentId,
         sourceEventId: score.sourceEventId,

@@ -1,3 +1,4 @@
+import { isMobileProfile } from '../shared/ProfileMode.js';
 import { WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { pulseValue, pulseAlpha } from './PulsePolicy.js';
@@ -5027,7 +5028,7 @@ export class HarborTraffic {
         if (!latest || !canvas) return;
         const queue = this.queuedScreenSummaries(now);
         if (!queue.length) queue.push(latest);
-        const mobile = options.mobile ?? (typeof document !== 'undefined' && document.documentElement?.dataset?.cvProfile === 'mobile');
+        const mobile = options.mobile ?? isMobileProfile();
         const cap = mobile ? SUMMARY_CARD_MAX_MOBILE : SUMMARY_CARD_MAX;
         const shown = queue.slice(0, cap);
         const reserved = [...(options.reserved ?? getReservedRects() ?? [])];

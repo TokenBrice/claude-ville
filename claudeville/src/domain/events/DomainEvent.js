@@ -1,23 +1,12 @@
-// Singleton event bus (observer pattern)
-//
-// Event-name contracts (string keys; no registry enforcement):
-//   agent:added, agent:updated, agent:removed, agent:superseded
-//   agent:selected, agent:deselected
-//   agents:pins-changed                       // { pinnedAgentIds: string[] } in insertion order
-//   building:selected, building:deselected     // emitted by IsometricRenderer click handler
-//   building:active-agents                      // map<type,{count,recencyScore,tier}> from LandmarkActivity (~500ms)
-//   tool:invoked, subagent:dispatched, subagent:completed
-//   mode:changed, usage:updated
-//   fps:updated                                 // number (~2/s) from IsometricRenderer loop, null when loop stops
-//   atmosphere:updated                           // atmosphere snapshot (~2/s) from IsometricRenderer; the audio directors listen
-//   ws:connected, ws:disconnected, ws:init, ws:update, ws:focus, ws:message
-//   ws:server-changed                            // { from, to, versionChanged }: a full frame from a different server (EN-4)
+import { EVENTS } from './eventNames.js';
+
 export const BUILDING_EVENTS = Object.freeze({
-    SELECTED: 'building:selected',
-    DESELECTED: 'building:deselected',
-    ACTIVE_AGENTS: 'building:active-agents',
+    SELECTED: EVENTS.BUILDING_SELECTED,
+    DESELECTED: EVENTS.BUILDING_DESELECTED,
+    ACTIVE_AGENTS: EVENTS.BUILDING_ACTIVE_AGENTS,
 });
 
+// Singleton event bus (observer pattern).
 class DomainEvent {
     constructor() {
         this.listeners = new Map();
@@ -68,6 +57,6 @@ export function createUsagePublisher() {
         });
         if (signature === previousSignature) return;
         previousSignature = signature;
-        eventBus.emit('usage:updated', usage);
+        eventBus.emit(EVENTS.USAGE_UPDATED, usage);
     };
 }

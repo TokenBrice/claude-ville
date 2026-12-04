@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { i18n } from '../config/i18n.js';
 
 export class NotificationService {
@@ -44,18 +45,18 @@ export class NotificationService {
             this.toast.show(i18n.t('serverDisconnected'), 'error');
         };
 
-        eventBus.on('village:state', this._onVillageState);
-        eventBus.on('agent:added', this._onAgentAdded);
-        eventBus.on('agent:removed', this._onAgentRemoved);
-        eventBus.on('ws:connected', this._onWsConnected);
-        eventBus.on('ws:disconnected', this._onWsDisconnected);
+        eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentAdded);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.on(EVENTS.WS_CONNECTED, this._onWsConnected);
+        eventBus.on(EVENTS.WS_DISCONNECTED, this._onWsDisconnected);
     }
 
     destroy() {
-        eventBus.off('village:state', this._onVillageState);
-        eventBus.off('agent:added', this._onAgentAdded);
-        eventBus.off('agent:removed', this._onAgentRemoved);
-        eventBus.off('ws:connected', this._onWsConnected);
-        eventBus.off('ws:disconnected', this._onWsDisconnected);
+        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentAdded);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.off(EVENTS.WS_CONNECTED, this._onWsConnected);
+        eventBus.off(EVENTS.WS_DISCONNECTED, this._onWsDisconnected);
     }
 }

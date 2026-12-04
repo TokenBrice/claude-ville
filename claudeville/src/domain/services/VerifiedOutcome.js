@@ -1,6 +1,8 @@
+import { EVENTS } from '../events/eventNames.js';
+
 // Pure records and predicates for outcomes verified by provider evidence.
 
-export const VERIFIED_OUTCOME_EVENT = 'outcome:verified';
+export const VERIFIED_OUTCOME_EVENT = EVENTS.OUTCOME_VERIFIED;
 // `mended` (D2): the same shell command that failed with a real exit code
 // later passed for the same agent (`character-mode/OutcomeMends.js`).
 export const VERIFIED_OUTCOME_KINDS = Object.freeze(['commit', 'push', 'release', 'milestone', 'mended']);

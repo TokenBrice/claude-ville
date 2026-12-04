@@ -10,6 +10,7 @@
 // (`volumeStepGain`), the standard step is its STANDARD_VOLUME_STEP. Each
 // preset keeps its own volume step (UX-18), its only level (v0.47.1).
 
+import { storageGet, storageSet } from './SafeStorage.js';
 import { STANDARD_VOLUME_STEP } from './audio/Loudness.js';
 
 const defaultStorage = () => globalThis.window?.localStorage;
@@ -125,19 +126,6 @@ export const RETIRED_SOUND_SETTING_KEYS = Object.freeze([
     'claudeville.sound.countHours',
     'claudeville.sound.townBandVoice',
 ]);
-
-function storageGet(storage, key) {
-    try { return storage?.getItem(key) ?? null; } catch { return null; }
-}
-
-function storageSet(storage, key, value) {
-    try {
-        storage?.setItem(key, value);
-        return Boolean(storage);
-    } catch {
-        return false;
-    }
-}
 
 function storedJson(storage, key) {
     try {

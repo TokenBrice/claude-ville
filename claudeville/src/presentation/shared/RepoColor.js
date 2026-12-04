@@ -20,6 +20,7 @@
 import { fnv1aMixedHash as stableHash, hexToRgbTuple as hexToRgb } from '../../domain/utils/ColorMath.js';
 import { PENNANT_PALETTE } from '../../config/artPalette.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeRepoBranch, projectNameFromPath } from './GitEventIdentity.js';
 
 export { normalizeRepoBranch };
@@ -134,9 +135,9 @@ let rosterUnsubscribers = null;
 export function installRepoColors() {
     if (rosterUnsubscribers) return;
     rosterUnsubscribers = [
-        eventBus.on('agent:added', trackAgent),
-        eventBus.on('agent:updated', trackAgent),
-        eventBus.on('agent:removed', untrackAgent),
+        eventBus.on(EVENTS.AGENT_ADDED, trackAgent),
+        eventBus.on(EVENTS.AGENT_UPDATED, trackAgent),
+        eventBus.on(EVENTS.AGENT_REMOVED, untrackAgent),
     ];
 }
 

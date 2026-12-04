@@ -1,3 +1,4 @@
+import { isMobileProfile } from '../shared/ProfileMode.js';
 import { canvasDpr } from './CanvasBudget.js';
 import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
@@ -1186,8 +1187,7 @@ export class Camera {
     autoRestTier() {
         const medium = this.shotTier('medium');
         const base = Number.isFinite(medium) ? medium : 2;
-        const mobile = typeof document !== 'undefined'
-            && document.documentElement?.dataset?.cvProfile === 'mobile';
+        const mobile = isMobileProfile();
         if (mobile || this._viewportWidth() < AUTO_REST_MIN_DESKTOP_WIDTH) return base;
         const steps = this.zoomSteps || [];
         const tiers = this.zoomTiers || [];

@@ -40,6 +40,7 @@
 // anonymous slots from boot.
 
 import { eventBus } from '../../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../../domain/events/eventNames.js';
 import { bucketCounts } from '../../../domain/services/SignalLedger.js';
 import { verifiedOutcomeFact } from '../../../application/OutcomeSignals.js';
 import { dayShiftFor } from '../../character-mode/AtmosphereState.js';
@@ -190,8 +191,8 @@ export class BgmDirector extends SignalRoute {
         this._evensongBand = null;
         this._releaseBandHold = null;
         this._ledgerOffs = [
-            eventBus.on('outcome:verified', outcome => this._recordDayFact(outcome)),
-            eventBus.on('distress:watchtower', (payload) => {
+            eventBus.on(EVENTS.OUTCOME_VERIFIED, outcome => this._recordDayFact(outcome)),
+            eventBus.on(EVENTS.DISTRESS_WATCHTOWER, (payload) => {
                 const kind = payload?.kind === 'errored' ? 'errored' : payload?.kind === 'recovered' ? 'mended' : null;
                 if (!kind) return;
                 const agentId = payload?.agentId ?? payload?.agent?.id ?? payload?.id;
@@ -199,7 +200,7 @@ export class BgmDirector extends SignalRoute {
             }),
             // An agent that leaves closes its open error, as in the Chronicle:
             // a session that ended completes, any other removal departs.
-            eventBus.on('agent:removed', (agent) => {
+            eventBus.on(EVENTS.AGENT_REMOVED, (agent) => {
                 const agentSlot = agentSlotOf(agent?.id);
                 if (agentSlot == null) return;
                 const ended = Number(agent?.sessionEndedAt);
@@ -506,7 +507,7 @@ export class BgmDirector extends SignalRoute {
         if (evensong.state === 'playing') {
             if (!evensong.announced && now >= evensong.startsAt) {
                 evensong.announced = true;
-                eventBus.emit('audio:evensong', { active: true, durationMs: evensong.durationMs, day: evensong.day });
+                eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: true, durationMs: evensong.durationMs, day: evensong.day });
             }
             if (now >= evensong.endsAt) this._settleEvensong('finished');
             return;
@@ -524,7 +525,7 @@ export class BgmDirector extends SignalRoute {
         evensong.state = reason === 'silent' ? 'silent' : 'done';
         evensong.reason = reason;
         evensong.score = reason === 'silent' ? null : evensong.score;
-        if (wasLive) eventBus.emit('audio:evensong', { active: false, reason, day: evensong.day });
+        if (wasLive) eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: false, reason, day: evensong.day });
     }
 
     _cancelEvensong(reason) {
@@ -536,7 +537,7 @@ export class BgmDirector extends SignalRoute {
         if (wasPlaying) this._evensongBand?.stop();
         evensong.state = 'cancelled';
         evensong.reason = reason;
-        eventBus.emit('audio:evensong', { active: false, reason, day: evensong.day });
+        eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: false, reason, day: evensong.day });
         return true;
     }
 

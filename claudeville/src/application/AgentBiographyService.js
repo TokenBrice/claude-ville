@@ -1,6 +1,8 @@
 import { REST_SEATS } from '../config/townPlan.js';
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
+import { TabWriteLease } from './TabWriteLease.js';
 
 const FLUSH_DEBOUNCE_MS = 3000;
 const WRITE_LEASE_KEY = 'claudeville.biography.writeLease';
@@ -28,11 +30,6 @@ export function patinaFor(biographyRecord, collaborators = biographyRecord?.coll
         allyNodEligible: otherId => Boolean(otherId) && collaborators.some(
             other => other.identityKey === otherId && other.tier === 'allies'),
     };
-}
-
-function randomToken() {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
-    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function tokenTotal(agent) {
@@ -115,7 +112,12 @@ function isCleanReturn(agent) {
 export class AgentBiographyService {
     constructor({ store = null } = {}) {
         this.store = store;
-        this._writeLeaseKey = WRITE_LEASE_KEY + (store?.storageNamespace || '');
+        this._writeLease = new TabWriteLease({
+            key: WRITE_LEASE_KEY + (store?.storageNamespace || ''),
+            ttlMs: WRITE_LEASE_TTL_MS,
+            getStorage: () => globalThis.localStorage,
+            failOpen: true,
+        });
         this._biographies = new Map(); // identityKey -> Promise<AgentBiography|null>
         this._loadingKeys = new Set();
         this._flushingKeys = new Set();
@@ -128,7 +130,6 @@ export class AgentBiographyService {
         this._flushTail = Promise.resolve();
         this._stopPromise = null;
         this._accepting = false;
-        this._leaseToken = randomToken();
         this._unsubscribers = [];
         this._channelListener = null;
     }
@@ -137,15 +138,15 @@ export class AgentBiographyService {
         if (!this.store || this._accepting || this._stopPromise) return this;
         this._accepting = true;
         const seen = (agent) => this._handleAgentSeen(agent);
-        this._unsubscribers.push(eventBus.on('agent:added', seen));
-        this._unsubscribers.push(eventBus.on('agent:updated', seen));
-        this._unsubscribers.push(eventBus.on('agent:removed', (agent) => this._handleAgentRemoved(agent)));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_ADDED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_UPDATED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_REMOVED, (agent) => this._handleAgentRemoved(agent)));
         this._unsubscribers.push(eventBus.on(
-            'subagent:completed',
+            EVENTS.SUBAGENT_COMPLETED,
             (event) => this._handleSubagentCompleted(event),
         ));
         this._unsubscribers.push(eventBus.on(
-            'chronicle:recorded',
+            EVENTS.CHRONICLE_RECORDED,
             (record) => this._handleChronicleRecord(record),
         ));
         if (this.store.channel?.addEventListener) {
@@ -423,7 +424,7 @@ export class AgentBiographyService {
                 const earned = mutator(biography) || [];
                 this._dirty.add(identityKey);
                 if (earned.length) {
-                    eventBus.emit('biography:updated', { identityKey, biography, milestones: earned });
+                    eventBus.emit(EVENTS.BIOGRAPHY_UPDATED, { identityKey, biography, milestones: earned });
                     await this.flush();
                 } else {
                     this._scheduleFlush();
@@ -520,30 +521,10 @@ export class AgentBiographyService {
     }
 
     _holdsWriteLease() {
-        if (typeof localStorage === 'undefined') return true;
-        const now = Date.now();
-        try {
-            const raw = localStorage.getItem(this._writeLeaseKey);
-            const current = raw ? JSON.parse(raw) : null;
-            if (current && current.token !== this._leaseToken && Number(current.expiresAt) > now) {
-                return false;
-            }
-            localStorage.setItem(this._writeLeaseKey, JSON.stringify({
-                token: this._leaseToken,
-                expiresAt: now + WRITE_LEASE_TTL_MS,
-            }));
-            return true;
-        } catch {
-            return true;
-        }
+        return this._writeLease.acquire().acquired;
     }
 
     _releaseWriteLease() {
-        if (typeof localStorage === 'undefined') return;
-        try {
-            const raw = localStorage.getItem(this._writeLeaseKey);
-            const current = raw ? JSON.parse(raw) : null;
-            if (current?.token === this._leaseToken) localStorage.removeItem(this._writeLeaseKey);
-        } catch { /* ignore */ }
+        this._writeLease.release();
     }
 }

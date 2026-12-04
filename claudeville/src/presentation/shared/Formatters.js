@@ -629,6 +629,34 @@ export function formatCdCommand(path) {
     return `cd '${text.replace(/'/g, `'"'"'`)}'`;
 }
 
+// W4.4 (§3.2 / §4.8) — compaction chit formatting: `412K → 38K` when both
+// preTokens and postTokens exist, `412K` alone when postTokens is null;
+// `K` below one million, `1.2M` above.
+export function formatCompactionTokens(tokens) {
+    const value = Number(tokens);
+    if (!Number.isFinite(value) || value < 0) return '';
+    if (value >= 1_000_000) {
+        const millions = value / 1_000_000;
+        const text = millions >= 10 ? String(Math.round(millions)) : String(Number(millions.toFixed(1)));
+        return `${text}M`;
+    }
+    if (value >= 1_000) return `${Math.round(value / 1_000)}K`;
+    return String(Math.round(value));
+}
+
+export function formatCompactionLabel(compaction) {
+    if (!compaction || typeof compaction !== 'object') return '';
+    const pre = Number(compaction.preTokens);
+    if (!Number.isFinite(pre) || pre <= 0) return '';
+    const preText = formatCompactionTokens(pre);
+    const hasPost = compaction.postTokens !== null
+        && compaction.postTokens !== undefined
+        && Number.isFinite(Number(compaction.postTokens))
+        && Number(compaction.postTokens) >= 0;
+    if (!hasPost) return preText;
+    return `${preText} → ${formatCompactionTokens(Number(compaction.postTokens))}`;
+}
+
 export function truncateText(value, max) {
     const text = String(value || '');
     const limit = Math.max(0, Math.floor(Number(max) || 0));
@@ -645,6 +673,16 @@ export function redactSecrets(text) {
     return String(text)
         .replace(/\b((?:[A-Za-z0-9_-]*?(?:key|token)))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&;,]+)/gi, '$1=[REDACTED]')
         .replace(/[A-Za-z0-9_-]{32,}/g, '[REDACTED]');
+}
+
+// Keep the full request redacted and on one line.
+export function safePromptDetail(agent) {
+    const source = agent?.promptDetail
+        || ((agent?.signalSource === 'hook' || agent?.signalSource === 'push') ? agent?.lastToolInput : '');
+    return redactSecrets(source || '')
+        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function normalizedPath(value) {

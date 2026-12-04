@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { actionableAgents, waitAnchor } from '../domain/services/SignalLedger.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { getActiveChronicleLog } from './ChronicleLog.js';
@@ -17,15 +18,15 @@ const DESKTOP_ALERTS_KEY = 'claudeville.alerts.desktop';
 // to represent a real absence while avoiding a digest for a quick glance at
 // another window.
 export const UNATTENDED_DIGEST_THRESHOLD_MS = 60_000;
-export const UNATTENDED_DIGEST_EVENT = 'attention:digest';
+export const UNATTENDED_DIGEST_EVENT = EVENTS.ATTENTION_DIGEST;
 
 // Acknowledgement (plan 3.3, SIG-2): selecting an agent that needs a person
 // — by click, the `A` key or its desktop notification — tells the audio
 // ladder the operator has seen it. Ack never clears the state itself.
-export const ATTENTION_ACKNOWLEDGED_EVENT = 'attention:acknowledged';
+export const ATTENTION_ACKNOWLEDGED_EVENT = EVENTS.ATTENTION_ACKNOWLEDGED;
 // The audio controller reports whether the village will ring its own bell
 // for a hidden page; a desktop alert then stays silent (UX-13).
-export const AUDIO_BELL_STATE_EVENT = 'audio:bell-state';
+export const AUDIO_BELL_STATE_EVENT = EVENTS.AUDIO_BELL_STATE;
 
 const DIGEST_NAME_LIMIT = 3;
 const DESKTOP_NOTIFICATION_MATCH_GRACE_MS = 5_000;
@@ -234,8 +235,8 @@ export class AttentionService {
         this._onChronicleStopped = (log) => {
             if (!this._chronicleLogExplicit && this.chronicleLog === log) this.chronicleLog = null;
         };
-        eventBus.on('chronicle:log-ready', this._onChronicleReady);
-        eventBus.on('chronicle:log-stopped', this._onChronicleStopped);
+        eventBus.on(EVENTS.CHRONICLE_LOG_READY, this._onChronicleReady);
+        eventBus.on(EVENTS.CHRONICLE_LOG_STOPPED, this._onChronicleStopped);
 
         this._onVisibilityChange = () => {
             if (this.doc?.visibilityState === 'hidden') this._markAway();
@@ -253,14 +254,14 @@ export class AttentionService {
         if (this.doc?.visibilityState === 'hidden') this._markAway();
 
         this._onAgentSelected = (agent) => this._acknowledge(agent);
-        eventBus.on('agent:selected', this._onAgentSelected);
+        eventBus.on(EVENTS.AGENT_SELECTED, this._onAgentSelected);
         this._onBellState = (state) => { this._villageRings = state?.rings === true; };
         eventBus.on(AUDIO_BELL_STATE_EVENT, this._onBellState);
 
         this._onWorldChanged = () => this.refresh();
-        eventBus.on('agent:added', this._onWorldChanged);
-        eventBus.on('agent:updated', this._onWorldChanged);
-        eventBus.on('agent:removed', this._onWorldChanged);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onWorldChanged);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onWorldChanged);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onWorldChanged);
     }
 
     destroy() {
@@ -268,12 +269,12 @@ export class AttentionService {
         this._destroyed = true;
         this._desktopAlertRequest++;
         this._digestGeneration++;
-        eventBus.off('agent:added', this._onWorldChanged);
-        eventBus.off('agent:updated', this._onWorldChanged);
-        eventBus.off('agent:removed', this._onWorldChanged);
-        eventBus.off('chronicle:log-ready', this._onChronicleReady);
-        eventBus.off('chronicle:log-stopped', this._onChronicleStopped);
-        eventBus.off('agent:selected', this._onAgentSelected);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onWorldChanged);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onWorldChanged);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onWorldChanged);
+        eventBus.off(EVENTS.CHRONICLE_LOG_READY, this._onChronicleReady);
+        eventBus.off(EVENTS.CHRONICLE_LOG_STOPPED, this._onChronicleStopped);
+        eventBus.off(EVENTS.AGENT_SELECTED, this._onAgentSelected);
         eventBus.off(AUDIO_BELL_STATE_EVENT, this._onBellState);
         this.doc?.removeEventListener?.('visibilitychange', this._onVisibilityChange);
         this.window?.removeEventListener?.('blur', this._onWindowBlur);
@@ -319,7 +320,7 @@ export class AttentionService {
 
     _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent])) {
         const label = attentionLabel(agent);
-        eventBus.emit('attention:raised', {
+        eventBus.emit(EVENTS.ATTENTION_RAISED, {
             agentId: agent.id,
             status: agent.status,
             label,
@@ -342,7 +343,7 @@ export class AttentionService {
         const agent = agentOrId && typeof agentOrId === 'object'
             ? agentOrId
             : this.world?.agents?.get?.(agentOrId);
-        if (agent) eventBus.emit('agent:selected', agent);
+        if (agent) eventBus.emit(EVENTS.AGENT_SELECTED, agent);
         return agent;
     }
 

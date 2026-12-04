@@ -1,5 +1,7 @@
+import { storageGet, storageSet } from './SafeStorage.js';
 import { snapshotAgeMs, linkStatusText } from '../../application/VillageState.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { getClientPerfMetrics } from './ClientPerfMetrics.js';
@@ -128,14 +130,6 @@ function syncRangeFill(input) {
 
 function presetOf(settings) {
     return SOUND_PRESETS.includes(settings?.soundPreset) ? settings.soundPreset : 'off';
-}
-
-function storageGet(storage, key) {
-    try { return storage?.getItem(key) ?? null; } catch { return null; }
-}
-
-function storageSet(storage, key, value) {
-    try { storage?.setItem(key, value); } catch { /* persistence is optional */ }
 }
 
 export function readReducedMotionOverride(storage = globalThis.window?.localStorage) {
@@ -380,7 +374,7 @@ export class SettingsPanel {
         // One sound state, many views (C-UX1): a change made in the popover,
         // by `M` or by hush expiry reaches SET through the controller's
         // change-only `audio:sound-state`.
-        this._offSoundState = eventBus.on('audio:sound-state', () => this._syncSound());
+        this._offSoundState = eventBus.on(EVENTS.AUDIO_SOUND_STATE, () => this._syncSound());
         return this.root;
     }
 

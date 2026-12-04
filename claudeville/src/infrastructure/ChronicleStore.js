@@ -1,4 +1,6 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
+import { createLeaseToken, TabWriteLease } from '../application/TabWriteLease.js';
 
 const DB_NAME = 'claudeville-chronicle';
 const DB_VERSION = 7;
@@ -161,11 +163,6 @@ function indexOrStore(store, index) {
 
 const PRUNE_STORES = ['manifests', 'monuments', 'trailSamples', 'affinities', 'biographies', 'events', 'meta'];
 
-function randomToken() {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
-    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
 function nowMs() {
     return Date.now();
 }
@@ -284,9 +281,7 @@ export class ChronicleStore {
         this.channel = typeof BroadcastChannel !== 'undefined'
             ? new BroadcastChannel(DB_NAME + this.storageNamespace)
             : null;
-        this._leaseToken = null;
-        this._metaLeaseToken = randomToken();
-        this._lastLeaseNotice = 0;
+        this._metaLeaseToken = createLeaseToken();
         this._lifetimeCounts = null;
         this._recentCommitIds = null;
         this._lifetimeCountsLoad = null;
@@ -294,9 +289,6 @@ export class ChronicleStore {
         this._openPromise = null;
         this._closed = false;
         this._onChannelMessage = (event) => {
-            if (event.data?.type === 'lease-acquired') {
-                this._lastLeaseNotice = nowMs();
-            }
             if (event.data?.type === 'lifetime-counts-updated') {
                 this._lifetimeCounts = null;
                 this._recentCommitIds = null;
@@ -452,7 +444,7 @@ export class ChronicleStore {
                 error: this.degradedError,
             });
         } catch { /* status reporting must never break storage */ }
-        eventBus.emit('chronicle:status', {
+        eventBus.emit(EVENTS.CHRONICLE_STATUS, {
             status: this.status,
             reason: this.degradedReason,
         });
@@ -1205,33 +1197,17 @@ export class ChronicleStore {
     }
 
     acquireCaptureLease({ ttlMs = DEFAULT_LEASE_TTL_MS } = {}) {
-        const token = randomToken();
-        const expiresAt = nowMs() + ttlMs;
-        const current = this._readLease();
-        if (current && current.expiresAt > nowMs() && current.token !== token) {
-            return {
-                acquired: false,
-                token: current.token,
-                expiresAt: current.expiresAt,
-                renew: () => false,
-                release: () => false,
-            };
-        }
-
-        this._writeLease({ token, expiresAt });
-        const confirmed = this._readLease();
-        const acquired = confirmed?.token === token;
-        if (acquired) {
-            this._leaseToken = token;
-            this.channel?.postMessage?.({ type: 'lease-acquired', token, expiresAt });
-        }
-
+        const lease = new TabWriteLease({
+            key: this.captureLeaseKey,
+            ttlMs,
+            getStorage: () => globalThis.localStorage,
+            channel: this.channel,
+        });
+        const result = lease.acquire();
         return {
-            acquired,
-            token,
-            expiresAt,
-            renew: () => this._renewLease(token, ttlMs),
-            release: () => this._releaseLease(token),
+            ...result,
+            renew: () => result.acquired && lease.renew(),
+            release: () => result.acquired && lease.release(),
         };
     }
 
@@ -1255,43 +1231,6 @@ export class ChronicleStore {
         if (lower != null) return IDBKeyRange.lowerBound(lower);
         if (upper != null) return IDBKeyRange.upperBound(upper);
         return null;
-    }
-
-    _readLease() {
-        if (typeof localStorage === 'undefined') return null;
-        try {
-            const raw = localStorage.getItem(this.captureLeaseKey);
-            return raw ? JSON.parse(raw) : null;
-        } catch {
-            return null;
-        }
-    }
-
-    _writeLease(record) {
-        if (typeof localStorage === 'undefined') return;
-        try {
-            localStorage.setItem(this.captureLeaseKey, JSON.stringify(record));
-        } catch { /* ignore */ }
-    }
-
-    _renewLease(token, ttlMs) {
-        const current = this._readLease();
-        if (!current || current.token !== token) return false;
-        const expiresAt = nowMs() + ttlMs;
-        this._writeLease({ token, expiresAt });
-        this.channel?.postMessage?.({ type: 'lease-renewed', token, expiresAt });
-        return true;
-    }
-
-    _releaseLease(token) {
-        const current = this._readLease();
-        if (!current || current.token !== token) return false;
-        try {
-            localStorage.removeItem(this.captureLeaseKey);
-        } catch { /* ignore */ }
-        this.channel?.postMessage?.({ type: 'lease-released', token });
-        if (this._leaseToken === token) this._leaseToken = null;
-        return true;
     }
 }
 
