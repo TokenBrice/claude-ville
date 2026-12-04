@@ -302,7 +302,7 @@ test('t3code.js reads lineage, active delegates, root states, and invalidates ca
   });
 });
 
-test('t3code.js refreshes WAL-only writes after 2 seconds and main DB changes immediately', {
+test('t3code.js refreshes WAL-only writes after 2 seconds or a clock rollback, and main DB changes immediately', {
   skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
 }, () => {
   withTempHome('cv-t3-wal-floor-', (tmp) => {
@@ -346,6 +346,10 @@ test('t3code.js refreshes WAL-only writes after 2 seconds and main DB changes im
       assert.equal(readCount(), 5);
       now++;
       assert.equal(readCount(), 6);
+
+      db.exec('INSERT INTO probe VALUES (7)');
+      now -= 60_000;
+      assert.equal(readCount(), 7, 'a backward clock jump must bypass the WAL cache floor');
     } finally {
       db.close();
     }

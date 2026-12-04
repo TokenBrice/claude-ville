@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -31,7 +32,9 @@ test('local HTTP route contracts', async (t) => {
   const originalGit = process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT;
   process.env.HOME = home;
   process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
-  t.mock.method(require('../../claudeville/services/usageQuota.js'), 'init', () => {});
+  const { promise: bootstrapped, resolve: finishBootstrap } = Promise.withResolvers();
+  t.mock.method(require('../../claudeville/services/usageQuota.js'), 'init', finishBootstrap);
+  const startupLog = t.mock.method(console, 'log');
   const runtime = require('../../claudeville/server.js');
   const listen = http.Server.prototype.listen;
   const redirect = t.mock.method(http.Server.prototype, 'listen', function (port, ...args) {
@@ -50,6 +53,16 @@ test('local HTTP route contracts', async (t) => {
   });
   await once(server, 'listening');
   const port = server.address().port;
+
+  await t.test('startup stats report the configured watch path count', async () => {
+    await bootstrapped;
+    const lines = startupLog.mock.calls.map(call => call.arguments[0]);
+    startupLog.mock.restore();
+    const start = lines.indexOf('  Startup stats:');
+    assert.ok(start >= 0);
+    assert.match(lines[start + 1], /^    - Watch paths configured: \d+$/);
+    assert.equal(lines[start + 2], '');
+  });
 
   await t.test('changelog negotiates gzip and caches the source by mtime and size', async (tt) => {
     const read = fs.readFileSync;
@@ -120,5 +133,38 @@ test('local HTTP route contracts', async (t) => {
       server.off('request', injectError);
     }
     assert.equal((await get(port, '/api/weather')).status, 200);
+  });
+
+  await t.test('a throw in the focus JSON callback returns a 500 without stopping the server', async (tt) => {
+    const tokenPath = path.join(home, 'focus-token');
+    fs.writeFileSync(tokenPath, 'focus-fixture-token', { mode: 0o600 });
+    const originalTokenPath = process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+    process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = tokenPath;
+    tt.after(() => {
+      if (originalTokenPath === undefined) delete process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+      else process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = originalTokenPath;
+    });
+
+    const { hobotnicaPush } = require('../../claudeville/adapters/hobotnicaPush');
+    const injected = new Error('injected focus resolution failure');
+    const resolveId = tt.mock.method(hobotnicaPush, 'resolveCanonicalId', () => { throw injected; });
+    const errors = tt.mock.method(console, 'error', () => {});
+    const postFocus = () => fetch(`http://127.0.0.1:${port}/api/focus`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer focus-fixture-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'focus-fixture-session' }),
+      signal: AbortSignal.timeout(2_000),
+    });
+
+    const response = await postFocus();
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: 'Internal Server Error' });
+    assert.equal(resolveId.mock.callCount(), 1);
+    assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['[HTTP] POST /api/focus failed:', injected]]);
+
+    resolveId.mock.restore();
+    const recovered = await postFocus();
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).sessionId, 'focus-fixture-session');
   });
 });

@@ -182,8 +182,7 @@ const EMPTY_CLAUDE_CREDENTIALS = Object.freeze({
 });
 
 function claudeHomeDir() {
-  if (quotaHooks.homeDir) return path.join(quotaHooks.homeDir, '.claude');
-  return activeEnv().CLAUDE_HOME || path.join(os.homedir(), '.claude');
+  return path.join(quotaHooks.homeDir || os.homedir(), '.claude');
 }
 
 function credentialFileSignature(filePath) {
@@ -1224,7 +1223,6 @@ function recordAntigravityOauthFailure(statusCode, headers = {}, now = Date.now(
     cache.antigravityOauth.available = false;
     cache.antigravityOauth.data = null;
     cache.antigravityOauth.nextAttemptAt = Math.max(cache.antigravityOauth.nextAttemptAt, now + QUOTA_API_TTL);
-    cache.antigravityTokenScan = null;
   } else if (statusCode === 429) {
     cache.antigravityOauth.nextAttemptAt = Math.max(
       cache.antigravityOauth.nextAttemptAt,
@@ -1246,7 +1244,10 @@ function antigravityFingerprintMatches(requestState, requestNow) {
 
 function tryFetchAntigravityOauth(now = Date.now()) {
   if (cache.antigravityOauth.nextAttemptAt === Infinity) return;
-  if (cache.antigravityOauth.backingOff && now < cache.antigravityOauth.nextAttemptAt) return;
+  if (cache.antigravityOauth.backingOff && now < cache.antigravityOauth.nextAttemptAt) {
+    const best = cache.antigravityTokenScan?.best;
+    if (!best || credentialFileSignature(best.filePath) === best.signature) return;
+  }
   const token = readAntigravityOauthToken(now);
   const fingerprint = token ? secretFingerprint(token.accessToken) : null;
   if (fingerprint !== cache.antigravityOauth.fingerprint) {

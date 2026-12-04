@@ -44,7 +44,7 @@ function shellParts(command) {
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
     if (escaped) {
-      token += character;
+      if (character !== '\n') token += character;
       escaped = false;
       continue;
     }
@@ -60,6 +60,10 @@ function shellParts(command) {
     if (character === '"' || character === "'") {
       quote = character;
       quoted = true;
+      continue;
+    }
+    if (character === '\n' || character === '\r') {
+      finishPart(character);
       continue;
     }
     if (/\s/.test(character)) {
@@ -85,7 +89,8 @@ function shellParts(command) {
 function commandTokens(tokens) {
   let index = 0;
   while (index < tokens.length) {
-    if (tokens[index] === 'sudo') {
+    const executable = executableName(tokens[index]);
+    if (executable === 'sudo') {
       index += 1;
       while (index < tokens.length && tokens[index].startsWith('-')) {
         const option = tokens[index];
@@ -97,7 +102,7 @@ function commandTokens(tokens) {
       }
       continue;
     }
-    if (tokens[index] === 'env') {
+    if (executable === 'env') {
       index += 1;
       while (index < tokens.length) {
         const value = tokens[index];
@@ -105,7 +110,7 @@ function commandTokens(tokens) {
           index += 1;
           break;
         }
-        if (value === '-u' || value === '--unset') {
+        if (['-u', '--unset', '-C', '--chdir', '-a', '--argv0'].includes(value)) {
           index += 2;
           continue;
         }
@@ -147,13 +152,15 @@ function gitDiscardsOnCheckout({ name, args }) {
   const checkout = name === 'checkout';
   const shortWithValue = checkout ? /^-([^-]*?)[bBU](.*)$/ : /^-([^-]*?)[cC](.*)$/;
   const longWithValue = checkout
-    ? ['--orphan', '--conflict', '--inter-hunk-context', '--pathspec-from-file']
+    ? ['--orphan', '--conflict', '--inter-hunk-context']
     : ['--orphan', '--conflict', '--create', '--force-create'];
   let positionals = 0;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--') return checkout;
     if (arg === '--force' || (!checkout && arg === '--discard-changes')) return true;
+    if (checkout && (['--ours', '--theirs', '--pathspec-from-file'].includes(arg)
+      || arg.startsWith('--pathspec-from-file='))) return true;
 
     const short = shortWithValue.exec(arg);
     if (short ? short[1].includes('f') : hasShortOption([arg], 'f')) return true;
@@ -169,9 +176,11 @@ function gitDiscardsOnCheckout({ name, args }) {
 
 function writingFormatter(tokens, executable) {
   const npmExec = executable === 'npm' && tokens[1] === 'exec';
-  const pnpmDlx = executable === 'pnpm' && tokens[1] === 'dlx';
-  let index = npmExec || pnpmDlx ? 2 : 1;
-  const wrapped = npmExec || pnpmDlx || executable === 'npx' || executable === 'bunx';
+  const subcommand = npmExec
+    || (executable === 'pnpm' && ['dlx', 'exec'].includes(tokens[1]))
+    || (executable === 'yarn' && ['dlx', 'run'].includes(tokens[1]));
+  let index = subcommand ? 2 : 1;
+  const wrapped = subcommand || ['npx', 'bunx', 'yarn'].includes(executable);
   let separated = false;
   if (wrapped) {
     while (tokens[index]?.startsWith('-')) {
@@ -196,17 +205,78 @@ function writingFormatter(tokens, executable) {
   return null;
 }
 
-function xargsExecutable(args) {
+const FIND_OPERAND_PREDICATES = new Set([
+  '-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex',
+  '-lname', '-ilname', '-type', '-xtype', '-user', '-uid', '-group', '-gid', '-perm',
+  '-size', '-inum', '-links', '-samefile', '-fstype', '-context', '-mtime', '-mmin',
+  '-ctime', '-cmin', '-atime', '-amin', '-Btime', '-Bmin', '-maxdepth', '-mindepth',
+  '-newer', '-anewer', '-cnewer', '-used', '-printf', '-fprint', '-fprint0', '-fls',
+  '-regextype', '-files0-from', '-D', '-f',
+]);
+
+function findDeletes(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const predicate = args[index];
+    if (predicate === '-delete') return true;
+    if (FIND_OPERAND_PREDICATES.has(predicate) || /^-newer[acmBt]{2}$/.test(predicate)) {
+      index += 1;
+    } else if (predicate === '-fprintf') {
+      index += 2;
+    } else if (['-exec', '-execdir', '-ok', '-okdir'].includes(predicate)) {
+      const acceptsPlus = predicate.startsWith('-exec');
+      while (++index < args.length) {
+        if (args[index] === ';' || (acceptsPlus && args[index] === '+' && args[index - 1] === '{}')) break;
+      }
+    }
+  }
+  return false;
+}
+
+function xargsCommand(args) {
   let index = 0;
   for (; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === '--') return executableName(args[index + 1]);
+    if (arg === '--') return args.slice(index + 1);
     if (!arg.startsWith('-') || arg === '-') break;
     // Required values can be attached to a short option or supplied as the next argument.
     if (/^-[0oprtx]*[adEIJLnPRsS]$/.test(arg) ||
       /^--(?:arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var)$/.test(arg)) index += 1;
   }
-  return executableName(args[index]);
+  return args.slice(index);
+}
+
+const KILL_COMMANDS = new Set(['kill', 'pkill', 'killall']);
+const WRAPPER_OPERAND_OPTIONS = new Map([
+  ['nice', ['-n', '--adjustment']],
+  ['timeout', ['-k', '--kill-after', '-s', '--signal']],
+  ['time', ['-f', '--format', '-o', '--output']],
+  ['nohup', []],
+  ['command', []],
+  ['exec', ['-a']],
+  ['setsid', []],
+  ['stdbuf', ['-i', '--input', '-o', '--output', '-e', '--error']],
+]);
+
+function xargsRunsKill(args) {
+  let tokens = xargsCommand(args);
+  while (tokens.length) {
+    tokens = commandTokens(tokens);
+    const executable = executableName(tokens[0]);
+    if (KILL_COMMANDS.has(executable)) return true;
+    const operandOptions = WRAPPER_OPERAND_OPTIONS.get(executable);
+    if (!operandOptions) return false;
+
+    let index = 1;
+    while (tokens[index]?.startsWith('-')) {
+      const option = tokens[index++];
+      if (option === '--') break;
+      if (executable === 'command' && /^-[pVv]*[Vv]/.test(option)) return false;
+      if (operandOptions.includes(option)) index += 1;
+    }
+    if (executable === 'timeout') index += 1; // Duration precedes the command.
+    tokens = tokens.slice(index);
+  }
+  return false;
 }
 
 function denyReason(command) {
@@ -241,12 +311,12 @@ function denyReason(command) {
       const force = tokens.includes('--force') || hasShortOption(tokens.slice(1), 'f');
       if (recursive && force) return 'recursive forced removal is destructive';
     }
-    if (['kill', 'pkill', 'killall'].includes(executable)) return `${executable} can terminate operator processes`;
-    if (executable === 'find' && tokens.includes('-delete')) return 'find -delete can delete files';
+    if (KILL_COMMANDS.has(executable)) return `${executable} can terminate operator processes`;
+    if (executable === 'find' && findDeletes(tokens.slice(1))) return 'find -delete can delete files';
     if (executable === 'fuser' && (tokens.includes('--kill') || hasShortOption(tokens.slice(1), 'k'))) {
       return 'fuser can terminate operator processes';
     }
-    if (executable === 'xargs' && xargsExecutable(tokens.slice(1)) === 'kill') {
+    if (executable === 'xargs' && xargsRunsKill(tokens.slice(1))) {
       const previous = normalized[index - 1];
       if (previous?.operator === '|') {
         const [source, ...args] = previous.command;

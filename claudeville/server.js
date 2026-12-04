@@ -224,41 +224,30 @@ function sendApiPayload(res, label, buildPayload, errorMessage) {
 }
 
 function readJsonBody(req, callback) {
-  let body = '';
-  let byteLength = 0;
-  let tooLarge = false;
-  let settled = false;
+  const parsed = new Promise((resolve, reject) => {
+    let body = '';
+    let byteLength = 0;
 
-  const finish = (err, data) => {
-    if (settled) return;
-    settled = true;
-    callback(err, data);
-  };
-
-  req.on('data', (chunk) => {
-    byteLength += chunk.length;
-    if (byteLength > JSON_BODY_LIMIT_BYTES) {
-      tooLarge = true;
-      body = '';
-      return;
-    }
-    if (tooLarge) return;
-    body += chunk;
+    req.on('data', (chunk) => {
+      byteLength += chunk.length;
+      if (byteLength > JSON_BODY_LIMIT_BYTES) body = '';
+      else body += chunk;
+    });
+    req.on('end', () => {
+      if (byteLength > JSON_BODY_LIMIT_BYTES) {
+        const err = new Error('Payload Too Large');
+        err.statusCode = 413;
+        return reject(err);
+      }
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
   });
-  req.on('end', () => {
-    if (tooLarge) {
-      const err = new Error('Payload Too Large');
-      err.statusCode = 413;
-      return finish(err);
-    }
-    if (!body) return finish(null, {});
-    try {
-      finish(null, JSON.parse(body));
-    } catch (err) {
-      finish(err);
-    }
-  });
-  req.on('error', finish);
+  return parsed.then(body => callback(null, body), err => callback(err));
 }
 
 function cacheControlFor(parsedUrl, filePath) {
@@ -357,36 +346,15 @@ function estimateJsonBytes(value) {
   }
 }
 
-function printStartupStats(providers) {
+function printStartupStats() {
   // Startup must remain responsive while the browser loads its module graph.
   // Session discovery begins after an initial WebSocket snapshot has been sent.
-  const sessionSnapshot = sessionCollectionSnapshot;
-  const sessions = sessionSnapshot?.live || [];
-  updateCanonicalActiveProjects(sessions);
   const watchPaths = safeCollect('getAllWatchPaths', () => getAllWatchPaths({
-    sessions,
+    sessions: sessionCollectionSnapshot?.live || [],
     activeThresholdMs: ACTIVE_THRESHOLD_MS,
   }), []);
 
-  const providerCounts = new Map();
-  for (const session of sessions) {
-    providerCounts.set(session.provider, (providerCounts.get(session.provider) || 0) + 1);
-  }
-
-  const projects = new Set(sessions.map(session => session.project).filter(Boolean));
-
   console.log('  Startup stats:');
-  if (sessionSnapshot) {
-    console.log(`    - Sessions: ${sessions.length} active across ${projects.size} project${projects.size === 1 ? '' : 's'}`);
-  } else {
-    console.log('    - Sessions: pending background scan');
-  }
-  if (providers.length > 0) {
-    const providerSummary = providers
-      .map(provider => `${provider.name}: ${providerCounts.get(provider.provider) || 0}`)
-      .join(', ');
-    console.log(`    - Provider sessions: ${providerSummary}`);
-  }
   console.log(`    - Watch paths configured: ${watchPaths.length}`);
   console.log('');
 
@@ -481,7 +449,7 @@ function handleGetSessionDetail(req, res, parsedUrl) {
  * Batch-fetch details for visible/selected sessions.
  */
 function handlePostSessionDetails(req, res) {
-  readJsonBody(req, (err, body = {}) => {
+  return readJsonBody(req, (err, body = {}) => {
     if (err) {
       const statusCode = err.statusCode === 413 ? 413 : 400;
       const message = statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body';
@@ -528,7 +496,7 @@ function ingestTokenAccepted(req) {
 function handlePostIngestHook(req, res) {
   if (!ingestTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  readJsonBody(req, (err, body) => {
+  return readJsonBody(req, (err, body) => {
     if (err) {
       const statusCode = err.statusCode === 413 ? 413 : 400;
       return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
@@ -689,7 +657,7 @@ function bridgeTokenAccepted(req) {
 function handlePostIngestHobotnica(req, res) {
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  readJsonBody(req, (err, body) => {
+  return readJsonBody(req, (err, body) => {
     if (err) {
       const statusCode = err.statusCode === 413 ? 413 : 400;
       return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
@@ -748,7 +716,7 @@ function boundedFocusId(value, maxLen = 256) {
 function handlePostFocus(req, res) {
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  readJsonBody(req, (err, body) => {
+  return readJsonBody(req, (err, body) => {
     if (err) {
       const statusCode = err.statusCode === 413 ? 413 : 400;
       return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
@@ -3880,7 +3848,7 @@ function startServer() {
     startRuntimePerfSampling();
     startupTimer = setTimeout(() => {
       startupTimer = null;
-      const watchPaths = printStartupStats(providers);
+      const watchPaths = printStartupStats();
       usageQuota.init({
         // A new quota snapshot or failure (SV-7) reaches open tabs at once
         // through the overlay broadcast, without a transcript scan.

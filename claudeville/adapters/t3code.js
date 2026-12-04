@@ -141,7 +141,8 @@ function syncCacheForPath(dbPath, reportFailure = false, now = Date.now) {
   if (cached?.main === main && cached.wal === wal) return cached;
 
   const walQueriedAt = now();
-  if (cached?.main === main && walQueriedAt - cached.walQueriedAt < T3_WAL_REQUERY_MS) {
+  const elapsed = cached ? walQueriedAt - cached.walQueriedAt : Infinity;
+  if (cached?.main === main && elapsed >= 0 && elapsed < T3_WAL_REQUERY_MS) {
     return cached;
   }
   const cache = { main, wal, walQueriedAt, entries: new Map(), schema: null, glmDiscovery: new Map() };

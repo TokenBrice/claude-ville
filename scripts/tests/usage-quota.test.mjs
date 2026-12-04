@@ -10,7 +10,6 @@ import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const ISOLATED_ENV_KEYS = [
-  'CLAUDE_HOME',
   'GLM_MCP_API_KEY',
   'ZAI_API_KEY',
   'Z_AI_API_KEY',
@@ -796,7 +795,6 @@ test('Claude HTTP 403 drops quota and backs off using only injected credentials 
   const requests = [];
   const forbidden = [];
   usageQuota.init({
-    env: { CLAUDE_HOME: path.join(dir, 'ignored-claude-home') },
     homeDir: dir,
     claudeRequest: (options, callback) => {
       requests.push(options.headers.Authorization);
@@ -830,7 +828,7 @@ test('Claude HTTP 403 drops quota and backs off using only injected credentials 
 });
 
 for (const failure of [429, 401, 403, 'network']) {
-  test(`Antigravity caches OAuth token scans and skips disk access during ${failure} backoff`, (t) => {
+  test(`Antigravity only stats the active OAuth credential during ${failure} backoff`, (t) => {
     const dir = quotaFixture(t);
     const tokenPath = path.join(dir, 'antigravity-oauth-token');
     fs.writeFileSync(tokenPath, JSON.stringify({
@@ -873,11 +871,67 @@ for (const failure of [429, 401, 403, 'network']) {
     const retryAt = failure === 429 ? now + 20 * 60_000 : NOW + QUOTA_API_TTL;
     readAntigravityQuota(NOW + CREDENTIALS_TTL);
     readAntigravityQuota(retryAt - 1);
-    assert.deepEqual([scans, tokenReads, tokenStats, requests.length], [1, 1, statsAfterFailure, 1]);
+    assert.deepEqual([scans, tokenReads, tokenStats, requests.length], [1, 1, statsAfterFailure + 2, 1]);
     readAntigravityQuota(retryAt + 1);
     assert.deepEqual([scans, tokenReads, requests.length], [2, 2, 2]);
   });
 }
+
+test('Antigravity account replacement clears 429 backoff and polls the new account immediately', (t) => {
+  const dir = quotaFixture(t);
+  const tokenPath = path.join(dir, 'antigravity-oauth-token');
+  const writeToken = (file, accessToken) => fs.writeFileSync(file, JSON.stringify({
+    access_token: accessToken, expiry: NOW + 60 * 60_000,
+  }));
+  const weekly = (usedPercent) => ({
+    buckets: [{
+      bucketId: 'gemini-weekly',
+      usedPercent,
+      resetTime: new Date(NOW + 5 * 86_400_000).toISOString(),
+      windowDurationMins: 10080,
+    }],
+  });
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  let scans = 0;
+  const requests = [];
+  setHooks({
+    homeDir: dir,
+    antigravityTokenPaths: () => { scans++; return [tokenPath]; },
+    antigravityRequest: (options, callback) => {
+      requests.push({ auth: options.headers.Authorization, callback });
+      return new FakeHttpRequest();
+    },
+  });
+  writeToken(tokenPath, 'account-a-token');
+  assert.equal(readAntigravityQuota(now), null);
+  assert.equal(requests[0].auth, 'Bearer account-a-token');
+  sendQuotaResponse(requests[0].callback, 200, weekly(71));
+  assert.equal(readAntigravityQuota(now)?.geminiWeekly?.usedPercent, 71);
+
+  now += QUOTA_API_TTL;
+  assert.equal(readAntigravityQuota(now)?.geminiWeekly?.usedPercent, 71);
+  assert.equal(requests[1].auth, 'Bearer account-a-token');
+  sendQuotaResponse(requests[1].callback, 429, null, { 'retry-after': '1200' });
+  const rateLimitedAt = now;
+  now++;
+  const limited = readAntigravityQuota(now);
+  assert.equal(limited?.geminiWeekly?.usedPercent, 71);
+  assert.deepEqual(limited?.error, { status: 429, at: rateLimitedAt });
+  assert.deepEqual([scans, requests.length], [2, 2]);
+
+  const replacement = path.join(dir, 'replacement-token');
+  writeToken(replacement, 'account-b-token');
+  fs.renameSync(replacement, tokenPath);
+  now++;
+  assert.equal(readAntigravityQuota(now), null);
+  assert.deepEqual([scans, requests.length], [3, 3]);
+  assert.equal(requests[2].auth, 'Bearer account-b-token');
+  sendQuotaResponse(requests[2].callback, 200, weekly(14));
+  const reading = readAntigravityQuota(now);
+  assert.equal(reading?.geminiWeekly?.usedPercent, 14);
+  assert.equal(reading?.error, null);
+});
 
 test('Codex quota exposes weekly and fiveHour windows separately while preserving binding usedPercent', () => {
   const NOW_MS = Date.UTC(2026, 9, 27, 12, 0, 0);
