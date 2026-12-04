@@ -307,6 +307,10 @@ function mixDigestKeyedRows(state, rows) {
     return count;
 }
 
+function activityAgeMinute(ageMs) {
+    return Number.isFinite(ageMs) ? Math.floor(ageMs / 60_000) : null;
+}
+
 /**
  * Fixed-size signature for the fields retained by an Agent. Work is bounded by
  * sampled strings, recent array rows, recursion depth, and per-field work
@@ -341,11 +345,8 @@ export function digestAgentPayload(payload, diagnostics = null) {
         };
         mixDigestValue(state, field === 'freshness' ? freshnessDigestValue(payload?.freshness) : payload?.[field], 0, budget);
     }
-    const activityAgeMinute = Number.isFinite(payload?.activityAgeMs)
-        ? Math.floor(payload.activityAgeMs / 60_000)
-        : null;
     mixDigestString(state, 'activityAgeMinute');
-    mixDigestValue(state, activityAgeMinute, 0, {
+    mixDigestValue(state, activityAgeMinute(payload?.activityAgeMs), 0, {
         values: 0,
         valueLimit: SIGNATURE_FIELD_VALUE_BUDGET,
         characters: 0,
@@ -404,52 +405,55 @@ export class AgentManager {
     }
 
     handleWebSocketMessage(data) {
-        if (!data.sessions) return;
+        const { sessions } = data;
+        if (!Array.isArray(sessions)) return;
         const changedIds = data.changes && !data.changes.shared
             ? new Set(data.changes.sessionIds)
             : null;
 
-        // Update when team data is included
         if (data.teams && !changedIds) {
             this._teamMembers = this._buildTeamMembers(data.teams);
         }
 
         const currentIds = new Set();
-
-        const gitEventWire = this._gitEventWireFrom(data, data.sessions);
-        const collisionsByAgent = this._collisionsByAgent(data.collisions || data.sessions.collisions);
+        const supersessions = [];
+        const gitEventWire = this._gitEventWireFrom(data, sessions);
+        const collisionsByAgent = this._collisionsByAgent(data.collisions || sessions.collisions);
         let failures = 0;
         let firstError = null;
         const generatedNames = this._generatedNameStore;
-        generatedNames.rosterBatchIdentities = generatedNames.rosterIdentityKeys(data.sessions, this._teamMembers);
-        for (const session of data.sessions) {
-            // EN-8 — one malformed session skips only itself: the rest of the
-            // update and its departure sweep still run.
-            try {
-                currentIds.add(session.sessionId);
-                const agent = this.world.agents.get(session.sessionId);
-                if (changedIds && !changedIds.has(String(session.sessionId)) && agent && !agent.isDeparted) {
-                    const { status, activityAgeMs } = this._sessionTiming(session, agent.gitEvents);
-                    const activityAgeMinute = Number.isFinite(activityAgeMs)
-                        ? Math.floor(activityAgeMs / 60_000)
-                        : null;
-                    const previousAgeMinute = Number.isFinite(agent.activityAgeMs)
-                        ? Math.floor(agent.activityAgeMs / 60_000)
-                        : null;
-                    // Status includes activity/quota thresholds and git-failure
-                    // expiry; a change also refreshes status-derived tools/dialogue.
-                    // Preserve the full signature's age-bucket update cadence.
-                    if (status === agent.status && activityAgeMinute === previousAgeMinute) {
-                        this._refreshUnchangedAgent(agent, activityAgeMs);
-                        this._noteVerifiedGitOutcomes(session, agent.gitEvents);
-                        continue;
-                    }
+        let invalidIdentities;
+        try {
+            generatedNames.rosterBatchIdentities = generatedNames.rosterIdentityKeys(sessions, this._teamMembers);
+        } catch {
+            // Keep the rest of the roster protected if a malformed identity fails the batch.
+            invalidIdentities = new Map();
+            const keys = new Set();
+            for (const session of sessions) {
+                try {
+                    for (const key of generatedNames.rosterIdentityKeys([session], this._teamMembers)) keys.add(key);
+                } catch (error) {
+                    invalidIdentities.set(session, error);
                 }
+            }
+            generatedNames.rosterBatchIdentities = keys;
+        }
+        for (const session of sessions) {
+            // A malformed session skips only itself, including during the identity and handoff reads.
+            try {
+                const id = session.sessionId;
+                currentIds.add(id);
+                const fromId = typeof session.supersedes === 'string' ? session.supersedes.trim() : '';
+                const toId = typeof id === 'string' ? id.trim() : '';
+                if (fromId && toId && fromId !== toId) supersessions.push([fromId, toId]);
+                if (invalidIdentities?.has(session)) throw invalidIdentities.get(session);
+                const wireId = String(id);
                 this._upsertAgent(
                     session,
                     this._teamMembers,
                     gitEventWire,
-                    collisionsByAgent.get(String(session.sessionId)) || [],
+                    collisionsByAgent.get(wireId) || [],
+                    changedIds !== null && !changedIds.has(wireId),
                 );
             } catch (err) {
                 failures++;
@@ -460,10 +464,7 @@ export class AgentManager {
         if (failures) this._noteIngestFailures(failures, firstError);
 
         this._emittedSupersedes ??= new Set();
-        for (const session of data.sessions) {
-            const fromId = typeof session?.supersedes === 'string' ? session.supersedes.trim() : '';
-            const toId = typeof session?.sessionId === 'string' ? session.sessionId.trim() : '';
-            if (!fromId || !toId || fromId === toId) continue;
+        for (const [fromId, toId] of supersessions) {
             const pairKey = `${fromId}::${toId}`;
             if (this._emittedSupersedes.has(pairKey)) continue;
             const successor = this.world.agents.get(toId);
@@ -614,16 +615,27 @@ export class AgentManager {
         return Number.isFinite(now) ? now : Date.now();
     }
 
-    _upsertAgent(session, teamMembers, gitEventWire = null, collisions = []) {
+    _upsertAgent(session, teamMembers, gitEventWire = null, collisions = [], unchangedRow = false) {
+        const id = session.sessionId;
+        const existing = this.world.agents.get(id);
+        // Even an untouched row can cross a status threshold or an age bucket.
+        if (unchangedRow && existing && !existing.isDeparted) {
+            const { status, activityAgeMs } = this._sessionTiming(session, existing.gitEvents);
+            if (status === existing.status && activityAgeMinute(activityAgeMs) === activityAgeMinute(existing.activityAgeMs)) {
+                this._refreshUnchangedAgent(existing, activityAgeMs);
+                this._noteVerifiedGitOutcomes(session, existing.gitEvents);
+                return;
+            }
+        }
+
         const payload = this._sessionToAgentPayload(session, teamMembers, gitEventWire, collisions);
         this._noteVerifiedGitOutcomes(session, payload.gitEvents);
-        const { id } = payload;
         // An explicit provider end removes presence now. Removal owns the
         // existing gate staging; a repeated closed transcript never re-adds a
         // body, while a resumed session (end cleared) takes the normal arrival.
         if (payload.sessionEndedAt) {
             this._agentSignatures.delete(id);
-            if (this.world.agents.has(id)) {
+            if (existing) {
                 this.world.updateAgent(id, {
                     sessionEndedAt: payload.sessionEndedAt,
                     gitEvents: payload.gitEvents,
@@ -635,19 +647,16 @@ export class AgentManager {
         }
         const signature = this._agentSignature(payload);
 
-        if (this.world.agents.has(id)) {
-            const agent = this.world.agents.get(id);
-            if (!agent.isDeparted && this._agentSignatures.get(id) === signature) {
-                this._refreshUnchangedAgent(agent, payload.activityAgeMs);
+        if (existing) {
+            if (!existing.isDeparted && this._agentSignatures.get(id) === signature) {
+                this._refreshUnchangedAgent(existing, payload.activityAgeMs);
                 return;
             }
             this._agentSignatures.set(id, signature);
             const { id: _id, provider: _provider, lastMessage: _lastMessage, ...agentData } = payload;
-            this.world.updateAgent(id, {
-                ...agentData,
-                projectPath: agentData.projectPath || agent.projectPath,
-                departedAt: null,
-            });
+            agentData.projectPath ||= existing.projectPath;
+            agentData.departedAt = null;
+            this.world.updateAgent(id, agentData);
         } else {
             this._agentSignatures.set(id, signature);
             const agent = new Agent(payload);
@@ -670,9 +679,12 @@ export class AgentManager {
     }
 
     _sessionTiming(session, gitEvents) {
-        const status = resolveAgentStatus({ ...session, gitEvents });
+        const now = Date.now();
+        const needsGitEvents = gitEvents !== session.gitEvents
+            && (gitEvents.length > 0 || Array.isArray(session.gitEvents));
+        const status = resolveAgentStatus(needsGitEvents ? { ...session, gitEvents } : session, { now });
         const lastSessionActivity = Number(session.lastActivity || 0) || null;
-        const activityAgeMs = lastSessionActivity ? Math.max(0, Date.now() - lastSessionActivity) : null;
+        const activityAgeMs = lastSessionActivity ? Math.max(0, now - lastSessionActivity) : null;
         return { status, lastSessionActivity, activityAgeMs };
     }
 
