@@ -109,7 +109,7 @@ function inspect(source, file, root, addExport, addUse) {
         if (partial && i + 1 < end && !is(i + 1, '+')) return;
       }
       // A lower-precedence operator can change which string reaches import().
-      if (partial && ((punct(i) && /^[?=<>!&|^]$/.test(val(i)))
+      if (partial && ((punct(i) && /^[?=<>|&^]$/.test(val(i)))
           || (tokens[i]?.type === 'ident' && ['in', 'instanceof'].includes(val(i))))) return;
       if (is(i, '+')) {
         plus = i;
@@ -299,18 +299,40 @@ function inspect(source, file, root, addExport, addUse) {
       }
     }
     if (!is(call, 'import')) return null;
+    if (tokens[before]?.type === 'ident' && val(before) === 'void') return [];
     const start = before + 1;
     const container = parent[start];
     if (container !== undefined && !is(container, '{')) return null;
     const control = mate[before] - 1;
     const followsCondition = is(before, ')') && tokens[control]?.type === 'ident'
       && ['if', 'for', 'while', 'with'].includes(val(control));
+    let followsSwitchLabel = false;
+    if (is(before, ':') && container !== undefined && is(container, '{')
+        && is(container - 1, ')') && is(mate[container - 1] - 1, 'switch')) {
+      let ternarySkip = 0;
+      for (let k = before - 1; k > container; k--) {
+        if (parent[k] !== container) continue;
+        if (is(k, ':')) {
+          ternarySkip++;
+        } else if (is(k, '?')) {
+          if (ternarySkip === 0) break;
+          ternarySkip--;
+        } else if (is(k, ';') || is(k, '}')) {
+          break;
+        } else if (ternarySkip === 0 && tokens[k]?.type === 'ident'
+            && (val(k) === 'case' || val(k) === 'default')) {
+          followsSwitchLabel = true;
+          break;
+        }
+      }
+    }
     const priorType = tokens[before]?.type;
     const priorExpression = is(before, ')') || is(before, ']')
       || ['prop', 'string', 'number', 'regex', 'template_tail'].includes(priorType)
       || (priorType === 'ident' && !/^(?:await|case|default|delete|in|instanceof|new|of|throw|typeof|void|yield)$/.test(val(before)));
     const startsStatement = before < 0 || [';', '{', '}'].some(mark => is(before, mark))
-      || followsCondition || (priorType === 'ident' && ['do', 'else'].includes(val(before)))
+      || followsCondition || followsSwitchLabel
+      || (priorType === 'ident' && ['do', 'else'].includes(val(before)))
       || (!is(start, '(') && priorExpression && lineBreak(start));
     const endsStatement = after === tokens.length || is(after, ';') || is(after, '}')
       || (tokens[after]?.type === 'ident' && !['in', 'instanceof'].includes(val(after)) && lineBreak(after));

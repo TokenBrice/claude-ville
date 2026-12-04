@@ -158,24 +158,40 @@ test('audits nested ESM binding names through defaults, computed keys and rest',
 test('resolves dynamic query fragments to the correct browser modules and named uses', t => {
   const { write, check } = fixture(t);
   write('claudeville/src/lib.js', 'export const fn = () => {}, other = 1;');
+  write('claudeville/src/query.js', 'export const used = () => {}, other = 1;');
   write('claudeville/src/template.js', 'export const fn = () => {}, other = 1;');
   write('claudeville/index.html', `
     <script type="module">
       const { fn } = await import('/src/lib.js?v=' + Date.now());
+      const { used } = await import('/src/query.js?fresh=' + !cached);
       const { fn: fromTemplate } = await import(\`/src/template.js?v=\${Date.now()}\`);
     </script>
   `);
-  check('claudeville/src/lib.js: unused export other', 'claudeville/src/template.js: unused export other');
+  check(
+    'claudeville/src/lib.js: unused export other',
+    'claudeville/src/query.js: unused export other',
+    'claudeville/src/template.js: unused export other',
+  );
 });
 
 test('discards bare dynamic imports and preserves imports consumed by expressions', t => {
   const { write, check } = fixture(t);
-  for (const name of ['boot', 'implicit', 'passed', 'returned', 'condition', 'conditional', 'member', 'operator']) {
+  for (const name of ['boot', 'preload', 'switchCase', 'switchDefault', 'switchTernary', 'implicit', 'passed', 'returned', 'condition', 'conditional', 'member', 'operator']) {
     write(`claudeville/src/${name}.js`, 'export const fn = () => {};');
   }
   write('consumer.mjs', `
     await import('/src/boot.js');
     import('/src/boot.js');
+    void import('/src/preload.js');
+    async function dispatch(mode, flag) {
+      switch (mode) {
+        case 'boot': await import('/src/switchCase.js'); break;
+        default: await import('/src/switchDefault.js'); break;
+      }
+      switch (mode) {
+        case 'keep': return flag ? null : await import('/src/switchTernary.js');
+      }
+    }
     const ready = true
     await import('/src/implicit.js')
     use(await import('/src/passed.js'));
@@ -186,7 +202,7 @@ test('discards bare dynamic imports and preserves imports consumed by expression
     typeof
       await import('/src/operator.js');
   `);
-  check(...['boot', 'conditional', 'implicit'].map(name => `claudeville/src/${name}.js: unused export fn`));
+  check(...['boot', 'conditional', 'implicit', 'preload', 'switchCase', 'switchDefault'].map(name => `claudeville/src/${name}.js: unused export fn`));
 });
 
 test('warns about computed imports with an unresolved prefix in an audited directory', t => {
