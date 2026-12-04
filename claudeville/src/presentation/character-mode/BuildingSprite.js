@@ -6,33 +6,23 @@
 //
 // Roof-fade behaviour is intentionally dropped per spec §3.
 
-import { BAYER4 as PHAROS_BAYER4, clamp01, hexToRgbObj } from '../../domain/utils/ColorMath.js';
-import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
-import { REST_SEATS } from '../../config/townPlan.js';
-import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_BODY_FONT_22, WORLD_DISPLAY_FONT_8, WORLD_DISPLAY_FONT_16 } from '../../config/theme.js';
+import { clamp01 } from '../../domain/utils/ColorMath.js';
+import { normalizeBuildingType } from '../../config/buildings.js';
+import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import {
     LABEL_INK,
-    WALNUT,
-    fitLabelText,
     measureLabelText,
-    paintWalnutBoard,
     snapScreenOrigin,
 } from './WorldLabelKit.js';
 import { fillPixelEllipse } from './PixelShapes.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
-import { ACTIONABLE_BUCKETS, bucketForStatus, isActionableBucket } from '../../domain/services/SignalLedger.js';
 import { BUILDING_EVENTS, eventBus } from '../../domain/events/DomainEvent.js';
 import { classifyTool, isScriptWrapperTool, placedBuilding as placedToolBuilding, toolVerbLabel } from '../../domain/services/ToolIdentity.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { repoProfile } from '../shared/RepoColor.js';
-import { formatWaitAge } from '../shared/Formatters.js';
-import { harborLedger, ledgerPlaqueRows } from '../shared/HarborLedger.js';
-import { squadMusterLines } from './RelationshipState.js';
-import { getReservedRects } from '../shared/ReservedRects.js';
-import { fireBreath, normalizeLightSource } from './LightSourceRegistry.js';
-import { dayShiftFor, normalizeLightingState, smokeWindDrift, sourceEnergyFor } from './AtmosphereState.js';
-import { applyGradeToRgb, lampCourseAt } from './GradeEvaluator.js';
-import { lampRoundFor } from './LamplighterRound.js';
+import { harborLedger } from '../shared/HarborLedger.js';
+import { normalizeLightingState, smokeWindDrift } from './AtmosphereState.js';
+import { applyGradeToRgb } from './GradeEvaluator.js';
 import { canvasGradeKey, statusClothPreimage } from './CanvasGrade.js';
 import { isWorkingVisitor, NON_WORKING_VISIT_ROLES } from './VisitIntentManager.js';
 import { attentionBannerState, BuildingPartGates, workerTier } from './BuildingPartGates.js';
@@ -46,41 +36,21 @@ import { LANDMARK_MASSING } from '../../config/landmarkMassing.js';
 import { buildingCenterToWorld, TILE_HALF_HEIGHT, TILE_HALF_WIDTH, tileToWorld, worldToTile } from './Projection.js';
 import { frontEdgeFoot, landmarkFootprint } from './FootprintField.js';
 import { lineOcclusionColumns } from './StaticPropDrawables.js';
-import { GPU_LANDMARK_IDS } from './gpu/GpuSceneBuilder.js';
-import { DAYTIME_WORK_BLOOM_CORE, isDaytimeHighEnergyBuilding } from './gpu/GpuWorldPolicy.js';
 import {
     TaskboardBoardModel,
     taskboardBoardLayout,
 } from './TaskboardBoardModel.js';
-import {
-    KEEPER_ROOM_GATE,
-    ROOM_APERTURE_GATE_MIN,
-    ROUTING_ROOM_GATE,
-    advanceNightOccupancyGate,
-    buildingEmissiveGate,
-    nightWindowGate,
-} from './NightOccupancyGate.js';
+import { ROOM_APERTURE_GATE_MIN } from './NightOccupancyGate.js';
 import {
     BUILDING_EMITTER_FALLBACKS,
-    BUILDING_LIGHT_FALLBACKS,
-    EMITTER_LIGHTS,
-    getBuildingAttentionBanner,
-    getBuildingBeaconBase,
-    getBuildingDoorSpillDescriptor,
     getBuildingEffectAnchor,
     getBuildingLabelAccent,
-    getBuildingLabelPriority,
     getBuildingOccupancyState,
     getBuildingPennantAnchor,
     getBuildingVisual,
-    getBuildingWindowColor,
-    getBuildingWindowRects,
-    LIGHT_SOURCE_REGISTRY,
-    windowRectBounds,
 } from './BuildingVisualRegistry.js';
 import {
     getBuildingApertureProfile,
-    getBuildingAssayProfile,
     getBuildingOpenFront,
     getBuildingPlanTabProfile,
     getBuildingRestCovers,
@@ -116,35 +86,40 @@ import { getModelVisualIdentity } from '../shared/ModelVisualIdentity.js';
 import { ROOM_GLASS_STEPS, RoomGlass, nightLitStep, readPixels } from './RoomGlass.js';
 import { shadowFamilyForPose } from './RoomShadowStamps.js';
 import { tankardLift } from './RestSeats.js';
-import { mirrorRowOf, waterlineProfile } from './CoastBake.js';
-import { ApertureLights, APERTURE_GLASS_SNAP, APERTURE_REGISTRY_CLEARANCE, apertureIntensity, apertureOverRoof, apertureRadius } from './ApertureLights.js';
+import { ApertureLights } from './ApertureLights.js';
 import { RoofWeather } from './RoofWeather.js';
 import { drawPennant, pennantFrame, pennantWind } from './PixelPennant.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { VillagePhase } from '../../application/VillageState.js';
-import { GOLD, GOLD_RAMP, dottedCurve, fillConvex, gradeTone, ringDots, snap } from './EffectStamps.js';
+import { gradeTone, ringDots } from './EffectStamps.js';
 import { postcardFrame } from './Postcard.js';
 import {
-    PLAQUE_ATTENTION,
-    PLAQUE_MUSTER_MAX_ROWS,
-    PLAQUE_PAD,
-    WORLD_ASH_ID,
-    alphaMaskFromImage,
-    carvedBracketBounds,
-    drawCarvedMotifBracket,
-    isDistrictZoom,
-    isForeignRect,
     measurePlaque,
-    normalizeSignageMode,
     paintPlaque,
-    plaqueShowsCounts,
-    roofRowFor,
-    signChitRungs,
-    signWorldPoint,
-    worldAshOrigin,
-    worldMaskEntry,
-    CARVED_MOTIF_SHEET_ID,
 } from './BuildingPlaques.js';
+import * as ForgePainters from './buildings/ForgePainters.js';
+import { RESULT_TILE_SETTLE_MS } from './buildings/ForgePainters.js';
+import * as HarborArchivePainters from './buildings/HarborArchivePainters.js';
+import * as MinePortalPainters from './buildings/MinePortalPainters.js';
+import * as CivicPainters from './buildings/CivicPainters.js';
+import { MAX_TASKBOARD_PAPERS, TASKBOARD_SLATE, taskboardPhaseMarker } from './buildings/CivicPainters.js';
+import * as WatchtowerPainters from './buildings/WatchtowerPainters.js';
+import * as BuildingLabels from './BuildingLabels.js';
+import { PATRON_SEATS_BY_TYPE, wordFitLabel } from './BuildingLabels.js';
+import * as BuildingLightSources from './BuildingLightSources.js';
+import {
+    FORGE_GLOW_BASELINE,
+    WATCHTOWER_LANTERN_FIRE,
+    LAMP_COURSE_LAMPLIGHT,
+    lampCourseFor,
+    lampsLitAt,
+    lampCycleCaught,
+    PRESENCE_TIER_TABLE,
+    mixHex,
+} from './BuildingLightSources.js';
+
+export { LIGHTHOUSE_COLUMN_COLOR, LIGHTHOUSE_COLUMN_FLASH_GAINS, lampsLitAt, SOURCE_HALO_RADIUS_CAP } from './BuildingLightSources.js';
+export { PHAROS_FLASH_STEP_MS, PHAROS_FLASH_PERIOD_STEPS, pharosFlashCourseAt } from './buildings/WatchtowerPainters.js';
 
 // READ translates canonical classifier reasons, never tool names or input text.
 export const READ_VERBS = Object.freeze({
@@ -170,29 +145,6 @@ export const READ_VERBS = Object.freeze({
     'message-agent': 'MESSAGING', 'send-agent-input': 'MESSAGING', 'ask-decision': 'ASKING',
     'watch-condition': 'WATCHING', 'watch-ci': 'WATCHING',
 });
-const LANDMARK_LABEL_TYPES = new Set(
-    BUILDING_DEFS
-        .filter((b) => b.labelPriority === 'landmark')
-        .map((b) => b.type),
-);
-const LABEL_VISIBLE_ZOOM = 1;
-const LABEL_DETAIL_ZOOM = 3;
-// T3 plaque geometry, paint, sign siting and Carved Motifs live in
-// BuildingPlaques (W4-A); BuildingSprite orchestrates the label pass.
-// AG-1 (B3-07, G7-4) — the Tavern's tally: a patron cell after the head band,
-// `│ ⊔5 · 14m`, the district's own tankard motif, the exact patron count and
-// the oldest wait on a lead's subagents (minute grain, Formatters
-// `formatWaitAge`). Patrons are no visitors (V8): the cell never joins the
-// work count. At seat capacity the cell fills with the district accent, the
-// one "full" state. Static; it changes only when a count or a minute does.
-const PATRON_SEATS_BY_TYPE = REST_SEATS.reduce((seats, seat) => {
-    if (seat.building) seats.set(seat.building, (seats.get(seat.building) || 0) + 1);
-    return seats;
-}, new Map());
-const LABEL_OVERLAP_TOLERANCE = 0.45;
-const LABEL_COMPACT_OVERLAP_TOLERANCE = 0.62;
-const MAX_TASKBOARD_PAPERS = 4;
-const FORGE_GLOW_BASELINE = 0.22;
 const FORGE_GLOW_DECAY_PER_SECOND = 0.32;
 // 4.6 — the banked hearth of a confirmed-empty village: the heat value the
 // glow decays to, well under the ordinary idle baseline. It drives no light:
@@ -213,101 +165,13 @@ export const DAYTIME_ROOM_GLASS_SHARE = 0.75;
 const WORKER_EMITTER_CHANCE = Object.freeze([1, 1.2, 1.9, 2.8]);
 const WORKER_EMITTER_EXTRA_COUNT = Object.freeze([0, 0, 1, 2]);
 const WORKER_SCALED_EMITTERS = new Set(['forgeSpark', 'forgeEmber', 'archiveMote', 'mineDust', 'portalRune']);
-// 4.6 / NE P1.2 — architecture that stays lit through a sleeping town: the
-// Pharos and the Harbor quay lantern are safety lights, not work signals, on
-// GPU and Canvas alike.
-const REST_SAFETY_LIGHT_TYPES = new Set(['watchtower', 'harbor']);
-// 6.5 — the Harbor mast pennants: [y offset from the signal anchor, cloth,
-// shaded hem]. Albedo, so they take the C2 grade on the overlay. The top
-// hoist flies white: gold is verified success only.
-const HARBOR_SIGNAL_PENNANTS = Object.freeze([
-    [-18, '#d2dcd8', '#7a929c'],
-    [-8, '#5bc0c9', '#356f74'],
-    [2, '#c23f36', '#71251f'],
-]);
-// 8.2 (M16) — on the local day of a verified release the top hoist flies the
-// release's gold pennant (the sloop's and the 6.7 bunting's pennant family)
-// in place of the white: the same flag slot, no added flag.
-const HARBOR_RELEASE_PENNANT = Object.freeze([GOLD, GOLD_RAMP[0]]);
 // 4.4 — the result shelf. Only records that say how a call *ended* land here
 // (`tool:result`, from the adapters' bounded last-result summary); invocation
 // puts nothing on the shelf and a tool disappearing removes nothing from it.
 // The newest few keep their own tile, everything older is coalesced into an
 // exact count so a busy Forge never rains stamps.
 const RESULT_SHELF_RETAINED = 24;
-const RESULT_TILE_SETTLE_MS = 260;
-const LABEL_SHORT_TEXT = Object.fromEntries(
-    BUILDING_DEFS
-        .filter((building) => typeof building.shortLabel === 'string' && building.shortLabel.trim())
-        .map((building) => [building.type, building.shortLabel.trim().toUpperCase()]),
-);
-const WATCHTOWER_LANTERN_FIRE = Object.freeze(getBuildingEffectAnchor('watchtower', 'lanternFire', {
-    flame: [200, 68],
-    light: [200, 66],
-    particle: [200, 66],
-}));
-// NE W4-L — the Pharos keeps a light characteristic instead of a beam.
-// A horizontal beam at lantern height seen in 2:1 orthographic iso has no
-// readable heading (toward the camera it projects straight down, like a
-// shaft into the ground), so the turning lens shows itself the way a real
-// light does from shore: a flash in the glass as a panel passes the viewer.
-// Clock: Fl 6 s (one 840 ms pass per 6.02 s). While a working visitor keeps
-// the watch (the building's own work signal, V8): Fl(2) 6 s (second pass at
-// step 9, 420 ms dark between the pair). Reduced motion: steady lamp (0).
-export const PHAROS_FLASH_STEP_MS = 140;
-export const PHAROS_FLASH_PERIOD_STEPS = 43; // 6.02 s (Fl 6 s)
-const PHAROS_FLASH_PASS = Object.freeze([1, 2, 3, 3, 2, 1]);
-const PHAROS_FLASH_SECOND_PASS_AT = 9; // 420 ms dark between the pair
-const PHAROS_FLARE_HALF = Object.freeze([0, 8, 24, 44]);
-const PHAROS_SPIKE_HALF = Object.freeze([0, 0, 4, 7]);
-// Water reflection shares the lantern's warm fire ramp (`beaconFire[4]`) and
-// flashes in step with the lantern across WebGPU, WebGL2, and Canvas.
-export const LIGHTHOUSE_COLUMN_COLOR = ART_RAMPS.beaconFire[4];
-const LIGHTHOUSE_COLUMN_GAIN = 1.4;
-const LIGHTHOUSE_COLUMN_REACH = 1.2;
-export const LIGHTHOUSE_COLUMN_FLASH_GAINS = Object.freeze([1, 1.15, 1.3, 1.45]);
 
-/**
- * Stepped Pharos light characteristic course (0..3) at `ms` on the motion
- * clock: Fl 6 s at rest, Fl(2) 6 s while watched. Reduced motion
- * (`motionScale <= 0`) returns 0 (steady lamp, no flash and no flare).
- */
-export function pharosFlashCourseAt(ms, watched = false, motionScale = 1) {
-    if (!(Number(motionScale) > 0)) return 0;
-    const step = Math.floor(Math.max(0, Number(ms) || 0) / PHAROS_FLASH_STEP_MS) % PHAROS_FLASH_PERIOD_STEPS;
-    if (step < PHAROS_FLASH_PASS.length) return PHAROS_FLASH_PASS[step];
-    const second = step - PHAROS_FLASH_SECOND_PASS_AT;
-    if (watched && second >= 0 && second < PHAROS_FLASH_PASS.length) return PHAROS_FLASH_PASS[second];
-    return 0;
-}
-// AD-6 — no flash by day. The Lighthouse lamps draw only once the lamp course
-// reaches `settling` (GradeEvaluator.lampCourseAt), the same minutes at which
-// the grade keys hand the island to its lamps. Weather never promotes it (a
-// stormy noon is still day) and neither does distress: action-needed agents
-// live on T1 plates and the top bar (V3).
-const LAMP_COURSE_SETTLING = 1;
-// 2.7 — the Pharos flash and column wait for full lamplight (course 2): none
-// through the dusk settling course and none at dawn once the lamps start dropping.
-const LAMP_COURSE_LAMPLIGHT = 2;
-
-function lampCourseFor(atmosphere) {
-    const minute = Number(atmosphere?.clock?.minuteOfDay);
-    if (!Number.isFinite(minute)) return 0;
-    return lampCourseAt(minute, dayShiftFor(atmosphere));
-}
-
-export function lampsLitAt(atmosphere) {
-    return lampCourseFor(atmosphere) >= LAMP_COURSE_SETTLING;
-}
-
-// D4 — a building's `lamps` cycle (the Pharos lens, Command's braziers)
-// catches on the Lamplighter's Round at the building's centre tile: the
-// Pharos first. Only reached with motion on (reduced motion runs no cycle).
-function lampCycleCaught(atmosphere, type) {
-    const def = BUILDING_DEFS.find(building => building.type === type);
-    if (!def) return true;
-    return lampRoundFor(atmosphere)(def.x + def.width / 2, def.y + def.height / 2);
-}
 
 // W3.1 — shadow-theatre windows (spec 04 §1.5). A building's stamps and
 // rhythm dips change together, at most once per quantum (<= 3.1 Hz), and at
@@ -387,23 +251,6 @@ const PARTICLE_ALIASES = {
     torch4: 'torch',
 };
 const MINE_SEAM_COLORS = ['#ffc15a', '#ff8a33', '#ff4528'];
-const MINE_CARGO_CRYSTAL_COLORS = ['#bfe9ff', '#8fd0f4', '#e6f8ff'];
-const MINE_CARGO_ORE_COLORS = ['#5c554b', '#3f3a33', '#7e6a50'];
-// Work tier (V8, `_workTierFor`) -> (emitter chance ×, light radius ×,
-// occupancy scalar 0..1). Occupancy feeds window warmth via 0.45 + 0.55 * scalar.
-const PRESENCE_TIER_TABLE = Object.freeze({
-    dormant:  { emitter: 0.3, radius: 0.85, occupancy: 0 },
-    occupied: { emitter: 1.0, radius: 1.0, occupancy: 0.7 },
-    busy:     { emitter: 1.6, radius: 1.15, occupancy: 1 },
-});
-// (V8: the tier reads working visitors only. Observed-tool recency still
-// drives the activity plate/text via `_buildingActivityInfo`, never light.)
-// 3.1 — halo area is capped by authored source geometry, not by how dark the
-// sky is. The widest authored lamps (Pharos 108 px, Harbor/Lighthouse 96 px)
-// used to reach ~140 px of soft halo at night and rivalled the work they lit;
-// the cap keeps every ambient halo inside one reviewed ceiling while the
-// emissive core and near-receiver spill keep their full energy (D4).
-export const SOURCE_HALO_RADIUS_CAP = 76;
 const BUILDING_ACTIVITY_STATE_WEIGHT = Object.freeze({
     idle: 0,
     occupied: 0.42,
@@ -436,12 +283,6 @@ const FOUNDATION_MATERIALS = Object.freeze({
     }),
 });
 
-const TASKBOARD_PHASE_MARKERS = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII']);
-// 4.5 — the re-authored board's slate, measured on base.png: `x`/`y` is the
-// top-left texel of the leftmost slate column, `w`/`h` the flat chalk area,
-// and `shear` the whole-pixel drop per column of the 2:1 plane (the slate
-// descends to the right, facing the lower-left entrance).
-const TASKBOARD_SLATE = Object.freeze({ x: 82, y: 59, w: 86, h: 57, shear: 0.5 });
 
 // A raster surface for offscreen chalk, or null outside a DOM.
 function createRasterCanvas(width, height) {
@@ -455,16 +296,6 @@ function createRasterCanvas(width, height) {
     return null;
 }
 
-function taskboardPhaseMarker(index) {
-    return TASKBOARD_PHASE_MARKERS[index] || String(index + 1);
-}
-
-// Element-wise identity equality of two arrays (cache-key comparison).
-function sameEntries(a, b) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    return true;
-}
 
 function columnHasOpaquePixels(mask, width, height, sx, sw) {
     const xEnd = Math.min(width, sx + sw);
@@ -534,34 +365,7 @@ function buildingColumnSortY(building, fp, colCenterX) {
     return sortY;
 }
 
-function lerp(a, b, t) {
-    return a + (b - a) * t;
-}
 
-function hexToRgb(hex) {
-    const text = String(hex || '').replace('#', '');
-    const normalized = text.length === 3
-        ? text.split('').map(char => char + char).join('')
-        : text.padEnd(6, '0').slice(0, 6);
-    return hexToRgbObj(`#${normalized}`);
-}
-
-function mixHex(a, b, t) {
-    const from = hexToRgb(a);
-    const to = hexToRgb(b);
-    return `rgb(${Math.round(lerp(from.r, to.r, t))}, ${Math.round(lerp(from.g, to.g, t))}, ${Math.round(lerp(from.b, to.b, t))})`;
-}
-
-
-// Chit text never breaks a word: past `maxChars` it keeps whole words only,
-// and a single over-long word stays whole (the plate grows) rather than print
-// a half-word. S14.
-function wordFitLabel(value, maxChars = 12) {
-    const text = String(value || '').replace(/\s+/g, ' ').trim();
-    if (text.length <= maxChars) return text;
-    const cut = text.lastIndexOf(' ', maxChars);
-    return cut > 0 ? text.slice(0, cut) : text.split(' ')[0];
-}
 // S14 — a taskboard paper chit carries the shared human verb (`update tasks`,
 // `plan`) for its tool, never the raw tool id, and never a mid-word cut.
 function paperLabel(ritual, fallback) {
@@ -762,26 +566,15 @@ export class BuildingSprite {
     }
 
     _nightShiftLit(type) {
-        return this._litGateByType.get(type)?.value || 0;
+        return BuildingLightSources.nightShiftLit.call(this, type);
     }
 
     _nightWindowGate() {
-        return nightWindowGate(lampCourseFor(this.atmosphereState));
+        return BuildingLightSources.buildingNightWindowGate.call(this);
     }
 
     _emissiveGateFor(building) {
-        // B3-03' — a banked hearth emits nothing: the mask covers the painted
-        // fire, so no emitter cut or light may restate it. The mask's ember
-        // floor carries its own part gate (VQ-8, `partDrawsFor`).
-        if (this._restMaskShowing(building)) return 0;
-        const gate = buildingEmissiveGate(
-            lampCourseFor(this.atmosphereState),
-            this._nightShiftLit(building?.type),
-        );
-        // NE v0.67.1 PT — calm the awake Portal's night emission/bloom 30% so
-        // the central plaza holds first glance; daytime stays unchanged.
-        if (building?.type === 'portal') return gate * (1 - 0.30 * this._nightWindowGate());
-        return gate;
+        return BuildingLightSources.emissiveGateFor.call(this, building);
     }
 
     _buildingAlertFor(building) {
@@ -1115,20 +908,8 @@ export class BuildingSprite {
         eventBus.emit('village:population', { count, empty: count === 0 });
     }
 
-    // Shared ungraded warm crown halo and Pharos light characteristic on the
-    // Canvas/GPU overlay.
     drawLanternLight(ctx) {
-        for (const building of this.buildings) {
-            if (building.type !== 'watchtower') continue;
-            const entry = this.assets.getEntry(`building.${building.type}`);
-            const center = this._buildingScreenCenter(building);
-            const [anchorX, anchorY] = this.assets.getAnchor(entry?.id || `building.${building.type}`);
-            const [flameX, flameY] = WATCHTOWER_LANTERN_FIRE.flame;
-            this._drawWatchtowerFire(ctx, {
-                x: Math.round(center.x - anchorX + flameX),
-                y: Math.round(center.y - anchorY + flameY),
-            });
-        }
+        return BuildingLightSources.drawLanternLight.call(this, ctx);
     }
 
     // Static site materials are baked with terrain. They deliberately retain
@@ -1276,395 +1057,44 @@ export class BuildingSprite {
         ctx.stroke();
     }
 
-    // T3 — carved district plaques (plan 5.3, contract C5). One square walnut
-    // board per building: a lit top row, a shaded bottom row, a 1 px outline
-    // and nail heads; the authored EventShapes district motif; the name in
-    // 8 px Press Start 2P; and, when anyone is there, the exact occupant count
-    // in 11 px Departure Mono behind a 1 px divider (`FORGE │ 8`). Screen-fixed
-    // and snapped to whole pixels; drawn on the overlay after the depth pass
-    // so plaques stay readable over roofs. Hover and selection are the
-    // plaque's own lit/gold states (5.5): there is no second pill above it.
-    // If the name does not fit, the plaque falls back to a shorter name, then
-    // to the motif alone — never to a smaller font.
-    //
-    // W4-A (Spec 04 §2.3, §4.2) — the signage diet:
-    //   - Occupied-only. A landmark with no count, no patrons and no failed
-    //     push has no chit at rest; hover, selection, READ and The Glass
-    //     bring it. The dimmed `quiet` board is retired.
-    //   - Zoom tiers on the camera's rest tier (`restZoom`, R1): OVERVIEW
-    //     (< 1.6) is the 17 px head band alone; DISTRICT (>= 1.6) adds the
-    //     Harbor ledger and Command muster rows. Reveals keep full rows.
-    //   - Layer 0 (`theatreMode`): no resting chit; READ, hover, selection
-    //     and The Glass still read the village.
-    //   - `signageMode: 'motifs'`: the Carved Motif bracket carries the tally
-    //     at rest (world pass); the walnut chit comes only on a reveal.
-    //   - Placement on the authored `sign.at` column: P0 crown, P1 eave, P2
-    //     lintel, the first whose board misses every foreign mask (another
-    //     landmark's alpha, the World Ash), then the shipped micro-offsets
-    //     and SM-7 hard boxes. The attempt ladder ends motif-only, so a board
-    //     that fits nowhere falls back to the motif chit before it is dropped.
-    //   - R4: Command's attention cell is not drawn while its cloth banner is
-    //     raised.
-    //   - T5: `plaqueDrawnTypes` records each type whose chit (showing its
-    //     counts) or bracket tally painted; `plaqueBuildingByAgentId` maps each
-    //     counted agent to its plaque building, for the next frame's exact
-    //     `+N` subtraction (CrowdClusterOverlay).
-    // `glassPass` (§4.7) is the second, clipped pass: READ-equivalent plaques
-    // for the buildings whose sign anchor satisfies `inGlass(worldX, worldY)`,
-    // leaving the resting pass's records untouched.
-    drawLabels(ctx, {
-        zoom = 1,
-        occupiedBoxes = [],
-        harborPendingRepos = [],
-        squads = [],
-        scaleMode = 'screen-fixed',
-        readMode = false,
-        selectedType = null,
-        reserved = getReservedRects(),
-        signageMode = this._signageMode || 'compact',
-        theatreMode = false,
-        restZoom = this._restZoom ?? zoom,
-        glassPass = false,
-        inGlass = null,
-        hoveredType = this.hovered?.type || null,
-        worldAsh = undefined,
-        worldAshBox = undefined,
-    } = {}) {
-        const mode = normalizeSignageMode(signageMode);
-        const labelScale = 1 / Math.max(0.01, zoom);
-        const occupied = [];
-        // 8.1 — the painted plaque boards (world rects), read by the next
-        // frame's moment stage: a moment never stands under a plaque.
-        const plaqueRects = [];
-        const drawnTypes = new Set();
-        if (!glassPass) {
-            this.plaqueWorldRects = plaqueRects;
-            this._theatreMode = Boolean(theatreMode);
-        }
-        const district = isDistrictZoom(restZoom);
-        const normalizedOccupiedBoxes = this._normalizeBoxes(occupiedBoxes);
-        const harborLedgerRows = this._harborLedgerRows(harborPendingRepos);
-        const musterRows = this._musterRows(squads);
-        const plaqueCounts = this._plaqueCountsByType();
-        const view = this._plaqueWorldViewport(ctx, labelScale);
-        // SM-7 — a plaque never covers a drawn identity label (T4 name or T2
-        // plate) or a T1 plate: the renderer's label pass hands those rects
-        // over as `identityWorldRects` just before this call. Names never
-        // move; a plaque that cannot clear them in any candidate or fallback
-        // is not drawn this frame.
-        const nameBoxes = this._normalizeBoxes(this.identityWorldRects || []);
-        // V8 — chrome over the world (the World dock) is occluded screen: a
-        // plaque whose board or post would land under it flips below it (or
-        // steps left of it), else that candidate is dropped.
-        const chromeBoxes = this._reservedWorldBoxes(ctx, reserved);
-        const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : this._worldAshFromBox(worldAshBox));
-        const bannerRaised = Boolean(this.attentionBanner?.count);
-        const buildingList = [...this.buildings].sort((a, b) => {
-            const ac = this._buildingScreenCenter(a);
-            const bc = this._buildingScreenCenter(b);
-            return ac.y - bc.y;
-        });
-
-        for (const b of buildingList) {
-            const rawLabel = this._resolveBuildingLabelText(b);
-            if (!rawLabel) continue;
-            const center = this._buildingScreenCenter(b);
-            const dims = this.assets.getDims(`building.${b.type}`);
-            if (!dims) continue;
-            const isHovered = this.hovered === b || (Boolean(hoveredType) && b.type === hoveredType);
-            const isSelected = Boolean(selectedType) && b.type === selectedType;
-            const registryLabelPriority = getBuildingLabelPriority(b.type, b.labelPriority);
-            const isLandmark = registryLabelPriority === 'landmark' || b.labelPriority === 'landmark' || LANDMARK_LABEL_TYPES.has(b.type);
-            const failedPushAlert = b.type === 'watchtower' && this.harborStatus?.failedPushActive;
-            // S2 — the plaque number is exactly the distinct live agents whose
-            // district this is: folded inside, queued on the apron, or routed
-            // here. Bodies merely crossing the footprint on the way elsewhere
-            // are not this district's (they count at their destination).
-            const count = plaqueCounts.get(b.type) || 0;
-            const patrons = this.plaquePatrons?.get(b.type) || null;
-            const patronCount = patrons?.count || 0;
-            const anchor = this.assets.getAnchor(`building.${b.type}`);
-            const anchorY = anchor?.[1] ?? dims.h;
-            const sign = signWorldPoint(b.type, center, anchor);
-            const inLens = typeof inGlass === 'function'
-                && Boolean(inGlass(sign ? sign.x : center.x, sign ? sign.y : center.y));
-            if (glassPass && !inLens) continue;
-            const reveal = isHovered || isSelected || readMode || glassPass;
-            if (!reveal) {
-                if (theatreMode || mode === 'motifs') continue;
-                if (!(count > 0 || patronCount > 0 || failedPushAlert)) continue;
-            }
-            const localLabelDensity = this._estimateLocalLabelDensity(occupied, center.x, center.y);
-            const firstOpaque = this.assets.getMask?.(`building.${b.type}`)?.indexOf(1) ?? 0;
-            const spriteTop = Math.round(center.y - anchorY) + Math.floor(Math.max(0, firstOpaque) / dims.w);
-            const roofY = sign ? this._signRoofY(b.type, sign, Math.round(center.y - anchorY), dims) ?? spriteTop : null;
-            const fullRows = district || reveal;
-            const labelAttempts = this._labelRenderAttempts(b, {
-                isHovered: isHovered || isSelected,
-                isLandmark,
-                zoom,
-                localLabelDensity,
-                harborLedgerRows: fullRows ? harborLedgerRows : [],
-                musterRows: fullRows ? musterRows : [],
-                readRows: readMode || glassPass ? this._readPlaques?.get(b.type) : null,
-            });
-            const attention = b.type === 'command' && !bannerRaised ? this.plaqueAttention : null;
-            let chosen = null;
-            let offView = false;
-            for (const attempt of labelAttempts) {
-                const plaque = this._measurePlaque(ctx, b, attempt, {
-                    count, zoom, isHovered, isLandmark, scaleMode,
-                    attention,
-                    patrons,
-                });
-                if (!plaque.title && !plaque.motif) continue;
-                const tagW = plaque.width * labelScale;
-                const tagH = plaque.height * labelScale;
-                const rungs = sign
-                    ? signChitRungs({ signX: sign.x, signY: sign.y, roofY, boardH: tagH, labelScale })
-                    : [{ level: 'legacy', x: center.x, y: spriteTop - (isHovered || isSelected ? 30 : 24) * labelScale, poleBottom: spriteTop + 2 * labelScale }];
-                for (const rung of rungs) {
-                    // §2.3 — the rung itself must miss every foreign mask.
-                    if (sign && this._chitIsForeign(rung.x, rung.y, tagW, tagH, b.type, foreignMasks, zoom)) continue;
-                    const placed = this._placeChit({
-                        plaque, attempt, rung, tagW, tagH, labelScale,
-                        occupied, normalizedOccupiedBoxes, nameBoxes, chromeBoxes, view,
-                        localLabelDensity, isLandmark, isHovered: isHovered || isSelected,
-                        building: { left: center.x - dims.w / 2, right: center.x + dims.w / 2, top: spriteTop, bottom: center.y },
-                        reject: sign
-                            ? (x, y) => this._chitIsForeign(x, y, tagW, tagH, b.type, foreignMasks, zoom)
-                            : null,
-                    });
-                    if (placed === 'off-view') {
-                        offView = true;
-                        break;
-                    }
-                    if (placed) {
-                        chosen = placed;
-                        break;
-                    }
-                }
-                if (chosen || offView) break;
-            }
-            if (!chosen) continue;
-            occupied.push(chosen.layout.box);
-            const boardW = chosen.plaque.width * labelScale;
-            const boardH = chosen.plaque.height * labelScale;
-            plaqueRects.push({
-                left: chosen.layout.x - boardW / 2,
-                top: chosen.layout.y - boardH / 2,
-                right: chosen.layout.x + boardW / 2,
-                bottom: chosen.layout.y + boardH / 2,
-                // W4-A — which building and which §2.3 rung (P0 | P1 | P2,
-                // or 'legacy' without a sign anchor): diagnostics only.
-                type: b.type,
-                level: chosen.level,
-            });
-            this._paintPlaque(ctx, chosen.plaque, {
-                x: chosen.layout.x,
-                y: chosen.layout.y,
-                labelScale,
-                poleBottom: chosen.poleBottom,
-                isHovered,
-                isSelected,
-                isLandmark,
-                alert: failedPushAlert,
-                accent: getBuildingLabelAccent(b.type, WALNUT.text),
-            });
-            if ((count > 0 || patronCount > 0) && plaqueShowsCounts(chosen.plaque, { count, patrons: patronCount })) {
-                drawnTypes.add(b.type);
-            }
-        }
-        if (!glassPass) {
-            // Brackets whose tally the world pass painted this frame own their
-            // members too; the set is consumed here, once per label frame.
-            for (const type of this._bracketTallyTypes || []) drawnTypes.add(type);
-            this._bracketTallyTypes?.clear();
-            this.plaqueDrawnTypes = drawnTypes;
-        }
+    drawLabels(ctx, ...args) {
+        return BuildingLabels.drawLabels.call(this, ctx, ...args);
     }
 
-    // One chit rung through the shipped micro-offsets, view clamp, chrome
-    // flip and SM-7 name check. Returns `{ plaque, layout, poleBottom }`,
-    // null when this rung fails, or 'off-view' when the building is out of
-    // the frame (no rung can show it then).
-    _placeChit({
-        plaque, attempt, rung, tagW, tagH, labelScale,
-        occupied, normalizedOccupiedBoxes, nameBoxes, chromeBoxes, view,
-        localLabelDensity, isLandmark, isHovered, building, reject,
-    }) {
-        const layout = this._resolveLabelLayout({
-            candidates: this._labelLayoutCandidates(isLandmark, isHovered).map(({ dx, dy }) => ({ dx: dx * labelScale, dy: dy * labelScale })),
-            occupied,
-            occupiedExternal: normalizedOccupiedBoxes,
-            hardBoxes: nameBoxes,
-            hardPad: labelScale,
-            centerX: rung.x,
-            centerY: rung.y,
-            tagW,
-            tagH,
-            maxOverlap: attempt.overlapTolerance,
-            localLabelDensity,
-            reject,
-        });
-        if (!layout) return null;
-        const labelOverlap = layout.overlap != null ? layout.overlap : this._boxesOverlapRatio(layout.box, occupied);
-        if (labelOverlap > attempt.overlapTolerance) return null;
-        if (attempt.blockAgents && this._boxesOverlapRatio(layout.box, normalizedOccupiedBoxes) > attempt.overlapTolerance) return null;
-        const candidate = { plaque, layout, poleBottom: rung.poleBottom, level: rung.level };
-        // S13 — a plaque stays inside the visible world: shifted in whole
-        // while its building stands in view, hidden when the building is
-        // off-frame (a bare count cell at the edge would be an orphan). The
-        // shift must not land it on a name either.
-        if (view && !this._placePlaqueInView(candidate, view, {
-            buildingLeft: building.left,
-            buildingRight: building.right,
-            buildingTop: building.top,
-            buildingBottom: building.bottom,
-            tagW,
-            tagH,
-        })) return 'off-view';
-        const poleBottom = rung.poleBottom;
-        if (chromeBoxes.length && !this._clearPlaqueOfChrome(layout, {
-            tagW, tagH, pad: 2 * labelScale, poleBottom, chromeBoxes, view,
-        })) return null;
-        // The post counts as much as the board: a walker's name crossing the
-        // post reads as a plaque drawn over the name.
-        if (this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, labelScale, nameBoxes, poleBottom, labelScale)) return null;
-        // A view clamp or chrome flip may have moved the board: it must still
-        // miss every foreign mask.
-        if (reject && reject(layout.x, layout.y)) return null;
-        return candidate;
+    _placeChit(options) {
+        return BuildingLabels.placeChit.call(this, options);
     }
 
-    // §2.3 — foreign(rect) for a board centred on (x, y): >= 12 px² of another
-    // landmark's or the World Ash's mask.
     _chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom) {
-        if (!foreignMasks?.length) return false;
-        return isForeignRect({ left: x - tagW / 2, top: y - tagH / 2, right: x + tagW / 2, bottom: y + tagH / 2 }, foreignMasks, ownType, zoom);
+        return BuildingLabels.chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom);
     }
 
-    // §2.3 — roofY: the first opaque row of the building's own mask inside
-    // the sign column's ± 16 band, in world rows; cached per mask and column.
-    // Null until the mask is resident.
     _signRoofY(type, sign, spriteTopWorld, dims) {
-        const mask = this.assets.getMask?.(`building.${type}`) || null;
-        if (!mask || mask.length < dims.w * dims.h) return null;
-        const cache = this._signRoofCache || (this._signRoofCache = new Map());
-        let entry = cache.get(type);
-        if (!entry || entry.mask !== mask || entry.x !== sign.at[0]) {
-            entry = { mask, x: sign.at[0], row: roofRowFor(mask, dims.w, dims.h, sign.at[0]) };
-            cache.set(type, entry);
-        }
-        return entry.row == null ? null : spriteTopWorld + entry.row;
+        return BuildingLabels.signRoofY.call(this, type, sign, spriteTopWorld, dims);
     }
 
-    // The foreign masks every chit is checked against: each building's
-    // alpha mask placed in world space, plus the World Ash. Rebuilt only when
-    // the building list, a mask or the ash changes. `worldAsh`: undefined
-    // derives the ash from its resident sheet (`setWorldAshMask` overrides),
-    // false leaves it out, or an explicit `{ mask, w, h, left?, top? }`.
-    _signForeignMasks(worldAsh = undefined) {
-        const ash = worldAsh === false ? null : worldAsh || this._resolveWorldAshMask();
-        const buildings = this.buildings || [];
-        const types = [];
-        const masks = [];
-        for (const b of buildings) {
-            types.push(b.type);
-            masks.push(this.assets.getMask?.(`building.${b.type}`) || null);
-        }
-        // Landmark integrals and the ash's are cached apart: a caller handing
-        // a fresh ash object never rebuilds the nine landmark tables. The
-        // cache keys on each resident mask's identity, not its presence, so a
-        // replaced mask (an asset reload or a re-baked sheet) rebuilds its
-        // summed-area table at once.
-        let landmarks = this._foreignLandmarkCache;
-        if (!landmarks || landmarks.buildings !== buildings
-            || !sameEntries(landmarks.types, types) || !sameEntries(landmarks.masks, masks)) {
-            const entries = [];
-            buildings.forEach((b, index) => {
-                const mask = masks[index];
-                const id = `building.${b.type}`;
-                const dims = this.assets.getDims?.(id);
-                const anchor = this.assets.getAnchor?.(id);
-                if (!mask || !dims || !Array.isArray(anchor)) return;
-                const center = this._buildingScreenCenter(b);
-                const entry = worldMaskEntry(b.type, mask, dims.w, dims.h, Math.round(center.x - anchor[0]), Math.round(center.y - anchor[1]));
-                if (entry) entries.push(entry);
-            });
-            landmarks = this._foreignLandmarkCache = { buildings, types, masks, entries };
-            this._foreignMaskCache = null;
-        }
-        let ashCache = this._foreignAshCache;
-        if (!ashCache || ashCache.ash !== ash || ashCache.mask !== ash?.mask) {
-            let entry = null;
-            if (ash?.mask && ash.w > 0 && ash.h > 0) {
-                const origin = Number.isFinite(ash.left) && Number.isFinite(ash.top) ? ash : worldAshOrigin();
-                entry = worldMaskEntry('world-ash', ash.mask, ash.w, ash.h, origin.left, origin.top);
-            }
-            ashCache = this._foreignAshCache = { ash, mask: ash?.mask || null, entry };
-            this._foreignMaskCache = null;
-        }
-        if (!this._foreignMaskCache) {
-            this._foreignMaskCache = ashCache.entry ? [...landmarks.entries, ashCache.entry] : landmarks.entries;
-        }
-        return this._foreignMaskCache;
+    _signForeignMasks(...args) {
+        return BuildingLabels.signForeignMasks.call(this, ...args);
     }
 
-    // `worldAshBox` (the integrator's World Ash prop, when it has no mask to
-    // hand): a world box `{ left, top, right, bottom }` or `{ x, y, w, h }`
-    // is taken as solid, a `{ mask, w, h, left, top }` as is. Cached by its
-    // coordinates, so a fresh object each frame costs nothing.
     _worldAshFromBox(box) {
-        if (box === undefined) return undefined;
-        if (!box) return false;
-        if (box.mask) return box;
-        const left = Math.round(box.left ?? box.x);
-        const top = Math.round(box.top ?? box.y);
-        const w = Math.round(box.w ?? ((box.right ?? NaN) - left));
-        const h = Math.round(box.h ?? ((box.bottom ?? NaN) - top));
-        if (![left, top, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return undefined;
-        const key = `${left},${top},${w},${h}`;
-        if (this._worldAshBoxCache?.key !== key) {
-            this._worldAshBoxCache = { key, ash: { mask: new Uint8Array(w * h).fill(1), w, h, left, top } };
-        }
-        return this._worldAshBoxCache.ash;
+        return BuildingLabels.worldAshFromBox.call(this, box);
     }
 
-    // The World Ash crown as a foreign mask: an explicit `setWorldAshMask`,
-    // else read once from the resident `veg.tree.ash.world` sheet.
     _resolveWorldAshMask() {
-        if (this._worldAshMask !== undefined) return this._worldAshMask;
-        const image = this.assets?.has?.(WORLD_ASH_ID, { request: false }) ? this.assets.get(WORLD_ASH_ID, { request: false }) : null;
-        if (!image) return null;
-        if (this._worldAshSource === image) return this._worldAshDerived || null;
-        this._worldAshSource = image;
-        const mask = alphaMaskFromImage(image);
-        const anchor = this.assets.getAnchor?.(WORLD_ASH_ID);
-        const origin = worldAshOrigin(Array.isArray(anchor) && (anchor[0] || anchor[1]) ? anchor : undefined);
-        this._worldAshDerived = mask ? { mask, w: image.width, h: image.height, left: origin.left, top: origin.top } : null;
-        return this._worldAshDerived;
+        return BuildingLabels.resolveWorldAshMask.call(this);
     }
 
-    // Overrides the World Ash mask (`{ mask, w, h, left?, top? }`, null for
-    // none); `undefined` returns to deriving it from the resident sheet.
     setWorldAshMask(entry) {
-        this._worldAshMask = entry === undefined ? undefined : (entry || null);
-        this._foreignAshCache = null;
-        this._foreignMaskCache = null;
+        return BuildingLabels.setWorldAshMask.call(this, entry);
     }
 
-    // §4.2 — the Settings signage value: `compact` (the walnut chit at rest)
-    // or `motifs` (the Carved Motif bracket at rest, the chit on a reveal).
     setSignageMode(mode) {
-        const next = normalizeSignageMode(mode);
-        const changed = next !== this._signageMode;
-        this._signageMode = next;
-        return changed;
+        return BuildingLabels.setSignageMode.call(this, mode);
     }
 
     getSignageMode() {
-        return normalizeSignageMode(this._signageMode);
+        return BuildingLabels.getSignageMode.call(this);
     }
 
     // §4.5 — Layer 0 (Theatre): the world pass hangs the bracket without its
@@ -1673,267 +1103,40 @@ export class BuildingSprite {
         this._theatreMode = Boolean(flag);
     }
 
-    // §4.2 Carved Motifs — the bracket bolted at `sign.at`, in the building's
-    // own depth slot (Canvas: graded with the depth pass, clipped to each
-    // column it spans; GPU: the ungraded functional overlay takes the C2
-    // grade per ink). The tally is the district's live count plus patrons,
-    // from the last label pass; Layer 0 (Theatre, postcards) hangs the sign
-    // without it. A painted tally is recorded for T5.
-    _drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole', horizonY = null, column = null) {
-        if (this._signageMode !== 'motifs') return;
-        const baseAnchor = this.assets.getAnchor?.(entry.id);
-        const sign = signWorldPoint(building.type, { x: wx, y: wy }, baseAnchor);
-        if (!sign) return;
-        if (splitPass !== 'whole' && splitPass !== 'column' && Number.isFinite(horizonY)
-            && (splitPass === 'back' ? sign.at[1] >= horizonY : sign.at[1] < horizonY)) return;
-        const stage = postcardFrame() || this._theatreMode === true;
-        const tally = stage ? 0 : this._signTally(building.type);
-        const bounds = carvedBracketBounds(sign.x, sign.y, tally);
-        const clip = splitPass === 'column' && column ? column : null;
-        if (clip && (bounds.right <= clip.worldLeft || bounds.left >= clip.worldRight)) return;
-        ctx.save();
-        if (clip) {
-            ctx.beginPath();
-            ctx.rect(clip.worldLeft, bounds.top, clip.worldRight - clip.worldLeft, bounds.bottom - bounds.top);
-            ctx.clip();
-        }
-        const painted = drawCarvedMotifBracket(ctx, {
-            x: sign.x,
-            y: sign.y,
-            type: building.type,
-            tally,
-            grade: this._overlayLightGrade(),
-            image: this._carvedMotifSheet(),
-        });
-        ctx.restore();
-        if (painted) (this._bracketTallyTypes || (this._bracketTallyTypes = new Set())).add(building.type);
+    _drawCarvedMotif(ctx, building, entry, wx, wy, ...args) {
+        return BuildingLabels.drawCarvedMotif.call(this, ctx, building, entry, wx, wy, ...args);
     }
 
-    // The live tally a bracket shows: the district's plaque count plus its
-    // patrons, from the last label pass (one frame, like plaqueWorldRects).
     _signTally(type) {
-        const work = this._plaqueCounts?.get(type) || 0;
-        const patrons = this.plaquePatrons?.get(type)?.count || 0;
-        return work + patrons;
+        return BuildingLabels.signTally.call(this, type);
     }
 
-    // The baked `prop.carvedMotifs` sheet when resident, else null (the
-    // bracket then draws the identical pixels itself).
     _carvedMotifSheet() {
-        if (!this.assets?.has?.(CARVED_MOTIF_SHEET_ID, { request: false })) return null;
-        return this.assets.get(CARVED_MOTIF_SHEET_ID, { request: false }) || null;
+        return BuildingLabels.carvedMotifSheet.call(this);
     }
 
-    // World rect of the visible canvas (inset by a screen margin), read from
-    // the overlay transform; null when the context cannot say (tests).
     _plaqueWorldViewport(ctx, labelScale) {
-        if (typeof ctx?.getTransform !== 'function' || !ctx.canvas?.width) return null;
-        const matrix = ctx.getTransform();
-        if (!matrix || typeof matrix.inverse !== 'function' || !matrix.a || !matrix.d) return null;
-        const inverse = matrix.inverse();
-        const map = (x, y) => ({ x: inverse.a * x + inverse.c * y + inverse.e, y: inverse.b * x + inverse.d * y + inverse.f });
-        const topLeft = map(0, 0);
-        const bottomRight = map(ctx.canvas.width, ctx.canvas.height);
-        const margin = 4 * labelScale;
-        return {
-            left: topLeft.x + margin,
-            top: topLeft.y + margin,
-            right: bottomRight.x - margin,
-            bottom: bottomRight.y - margin,
-        };
+        return BuildingLabels.plaqueWorldViewport(ctx, labelScale);
     }
 
-    // True when a plaque board centred on (x, y) — plus `pad` for the selected
-    // gold rim — or, when `poleBottom` is given, its post (3 screen px wide,
-    // `px` world px per screen px, from the board's foot down to
-    // `poleBottom`) crosses any box.
-    _plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, poleBottom = null, px = 1) {
-        const left = x - tagW / 2 - pad;
-        const right = x + tagW / 2 + pad;
-        const top = y - tagH / 2 - pad;
-        const bottom = y + tagH / 2 + pad;
-        const poleTop = y + tagH / 2;
-        const hasPole = Number.isFinite(poleBottom) && poleBottom > poleTop;
-        const poleLeft = x - 1.5 * px;
-        const poleRight = x + 2.5 * px;
-        for (const box of boxes) {
-            if (left < box.right && right > box.left && top < box.bottom && bottom > box.top) return true;
-            if (hasPole && poleLeft < box.right && poleRight > box.left && poleTop < box.bottom && poleBottom > box.top) return true;
-        }
-        return false;
+    _plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, ...args) {
+        return BuildingLabels.plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, ...args);
     }
 
-    // V8 reserved rects (integer CSS px over the world canvas) as world boxes
-    // under the overlay transform; empty when the context cannot say.
     _reservedWorldBoxes(ctx, reserved) {
-        const out = this._chromeWorldBoxes || (this._chromeWorldBoxes = []);
-        out.length = 0;
-        if (!reserved?.length || typeof ctx?.getTransform !== 'function') return out;
-        const matrix = ctx.getTransform();
-        if (!matrix || typeof matrix.inverse !== 'function' || !matrix.a || !matrix.d) return out;
-        const inverse = matrix.inverse();
-        // PF-4 — the renderer maintains the overlay's CSS width on the canvas
-        // (see Camera._viewportWidth); read it before any DOM layout state.
-        const cssWidth = ctx.canvas?._claudeVilleCssWidth || ctx.canvas?.clientWidth || 0;
-        const dpr = cssWidth > 0 ? ctx.canvas.width / cssWidth : (globalThis.devicePixelRatio || 1);
-        for (const rect of reserved) {
-            const x0 = rect.left * dpr;
-            const y0 = rect.top * dpr;
-            const x1 = rect.right * dpr;
-            const y1 = rect.bottom * dpr;
-            const ax = inverse.a * x0 + inverse.c * y0 + inverse.e;
-            const ay = inverse.b * x0 + inverse.d * y0 + inverse.f;
-            const bx = inverse.a * x1 + inverse.c * y1 + inverse.e;
-            const by = inverse.b * x1 + inverse.d * y1 + inverse.f;
-            out.push({ left: Math.min(ax, bx), right: Math.max(ax, bx), top: Math.min(ay, by), bottom: Math.max(ay, by) });
-        }
-        return out;
+        return BuildingLabels.reservedWorldBoxes.call(this, ctx, reserved);
     }
 
-    // Keeps a plaque (board and post) off reserved chrome: flipped just below
-    // the chrome it touches, else stepped left of it, staying inside `view`.
-    // Returns false (layout restored) when neither clears every chrome box.
-    _clearPlaqueOfChrome(layout, { tagW, tagH, pad, poleBottom, chromeBoxes, view }) {
-        const px = pad / 2;
-        const hits = () => this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, pad, chromeBoxes, poleBottom, px);
-        if (!hits()) return true;
-        const startX = layout.x;
-        const startY = layout.y;
-        const move = (x, y) => {
-            const dx = x - layout.x;
-            const dy = y - layout.y;
-            layout.x = x;
-            layout.y = y;
-            layout.box = {
-                left: layout.box.left + dx,
-                right: layout.box.right + dx,
-                top: layout.box.top + dy,
-                bottom: layout.box.bottom + dy,
-            };
-        };
-        const inView = () => !view || (layout.x - tagW / 2 >= view.left && layout.x + tagW / 2 <= view.right
-            && layout.y - tagH / 2 >= view.top && layout.y + tagH / 2 <= view.bottom);
-        for (const chrome of chromeBoxes) {
-            if (!this._plaqueHitsBoxes(startX, startY, tagW, tagH, pad, [chrome], poleBottom, px)) continue;
-            move(startX, chrome.bottom + pad + tagH / 2);
-            if (inView() && !hits()) return true;
-            move(chrome.left - pad - tagW / 2, startY);
-            if (inView() && !hits()) return true;
-        }
-        move(startX, startY);
-        return false;
+    _clearPlaqueOfChrome(layout, options) {
+        return BuildingLabels.clearPlaqueOfChrome.call(this, layout, options);
     }
 
-    // Moves a chosen plaque layout wholly inside `view`, or returns false when
-    // its building is out of view (then the plaque is not drawn at all).
-    _placePlaqueInView(chosen, view, { buildingLeft, buildingRight, buildingTop, buildingBottom, tagW, tagH }) {
-        const { layout } = chosen;
-        const left = layout.x - tagW / 2;
-        const top = layout.y - tagH / 2;
-        if (left >= view.left && top >= view.top && left + tagW <= view.right && top + tagH <= view.bottom) return true;
-        const buildingInView = buildingRight > view.left && buildingLeft < view.right
-            && buildingBottom > view.top && buildingTop < view.bottom
-            && layout.x >= view.left && layout.x <= view.right;
-        if (!buildingInView || tagW > view.right - view.left || tagH > view.bottom - view.top) return false;
-        const dx = Math.min(Math.max(left, view.left), view.right - tagW) - left;
-        const dy = Math.min(Math.max(top, view.top), view.bottom - tagH) - top;
-        layout.x += dx;
-        layout.y += dy;
-        layout.box = {
-            left: layout.box.left + dx,
-            right: layout.box.right + dx,
-            top: layout.box.top + dy,
-            bottom: layout.box.bottom + dy,
-        };
-        return true;
+    _placePlaqueInView(chosen, view, options) {
+        return BuildingLabels.placePlaqueInView(chosen, view, options);
     }
 
-    // T3 plaque count per district: each live body counted once, at the
-    // district it belongs to — the building it stands folded into, else the
-    // building its walk is routed to (walking there or queued on the apron),
-    // else its session's assigned building. A body only crossing another
-    // district's footprint on its walk counts at its destination. One pass
-    // over the sprites per label frame.
-    // W5.5a — the same pass counts every live body that needs action
-    // (SignalLedger's actionable buckets, the T1 beacon population) into
-    // `plaqueAttention`: null at zero, else the exact count and the lead
-    // bucket's hue and motif for the Command plaque's attention cell.
-    _plaqueCountsByType(now = Date.now()) {
-        const counts = this._plaqueCounts || (this._plaqueCounts = new Map());
-        counts.clear();
-        const patrons = this._plaquePatrons || (this._plaquePatrons = new Map());
-        for (const tally of patrons.values()) {
-            tally.count = 0;
-            tally.oldestSince = 0;
-        }
-        const actionable = this._plaqueActionable || (this._plaqueActionable = Object.fromEntries(ACTIONABLE_BUCKETS.map(name => [name, 0])));
-        for (const name of ACTIONABLE_BUCKETS) actionable[name] = 0;
-        let actionableTotal = 0;
-        // W4-A (§4.2 T5) — each counted body's plaque building, by the same
-        // fold/route/target derivation (patrons at their patron building),
-        // so CrowdClusterOverlay subtracts exactly the members a painted chit
-        // or bracket tally already shows.
-        const owners = this.plaqueBuildingByAgentId instanceof Map
-            ? this.plaqueBuildingByAgentId
-            : (this.plaqueBuildingByAgentId = new Map());
-        owners.clear();
-        for (const sprite of this.agentSprites || []) {
-            const agent = sprite?.agent;
-            if (!agent || agent.isDeparted || sprite._archiveAnim || sprite.isArrivalPending?.()) continue;
-            const bucket = bucketForStatus(agent.status);
-            if (isActionableBucket(bucket)) {
-                actionable[bucket]++;
-                actionableTotal++;
-            }
-            // V8 (M12) — a plaque number means work: a resting body (7.1 seat)
-            // counts in no work count, and a petitioner in the Command queue
-            // (7.2) counts at its own district, never at Command. AG-1 — a
-            // body resting at a building's seats or standing room is that
-            // building's patron, tallied apart (the Tavern's cell).
-            if (sprite.visitRole === 'rest') {
-                const at = this._arrivedPatronBuilding(sprite);
-                if (!at) continue;
-                let tally = patrons.get(at);
-                if (!tally) patrons.set(at, tally = { count: 0, oldestSince: 0 });
-                tally.count++;
-                if (agent.id != null) owners.set(agent.id, at);
-                const wait = sprite._subagentWait;
-                if (wait?.pint && wait.since > 0 && (!tally.oldestSince || wait.since < tally.oldestSince)) tally.oldestSince = wait.since;
-                continue;
-            }
-            if (sprite.visitRole === 'queue') {
-                const own = String(agent.targetBuildingType || agent.lastKnownBuildingType || '').trim();
-                if (own && own !== 'command') {
-                    counts.set(own, (counts.get(own) || 0) + 1);
-                    if (agent.id != null) owners.set(agent.id, own);
-                }
-                continue;
-            }
-            const fold = sprite._foldBuildingType || null;
-            const route = sprite._lastBuildingType || null;
-            const passing = Boolean(sprite.moving && fold && route && route !== fold);
-            const type = (passing ? route : fold)
-                || route
-                || String(agent.targetBuildingType || '').trim()
-                || null;
-            if (!type) continue;
-            counts.set(type, (counts.get(type) || 0) + 1);
-            if (agent.id != null) owners.set(agent.id, type);
-        }
-        const lead = actionableTotal ? ACTIONABLE_BUCKETS.find(name => actionable[name] > 0) : null;
-        this.plaqueAttention = lead ? { count: actionableTotal, bucket: lead, ...PLAQUE_ATTENTION[lead] } : null;
-        const tallies = this.plaquePatrons || (this.plaquePatrons = new Map());
-        tallies.clear();
-        for (const [type, tally] of patrons) {
-            if (!tally.count) continue;
-            const seats = PATRON_SEATS_BY_TYPE.get(type) || 0;
-            tallies.set(type, {
-                count: tally.count,
-                age: tally.oldestSince ? formatWaitAge(now - tally.oldestSince) : '',
-                full: seats > 0 && tally.count >= seats,
-            });
-        }
-        return counts;
+    _plaqueCountsByType(...args) {
+        return BuildingLabels.plaqueCountsByType.call(this, ...args);
     }
 
     // Plaque geometry in screen pixels (before the 1/zoom counter-scale);
@@ -1948,144 +1151,19 @@ export class BuildingSprite {
     }
 
     _labelLayoutCandidates(isLandmark, isHovered) {
-        const major = isLandmark || isHovered;
-        const drift = major ? 9 : 7;
-        return [
-            { dx: 0, dy: 0 },
-            { dx: -drift, dy: -9 },
-            { dx: drift, dy: -9 },
-            { dx: -drift, dy: 9 },
-            { dx: drift, dy: 9 },
-            { dx: major ? 0 : -4, dy: -14 },
-            { dx: major ? 0 : 4, dy: -14 },
-            { dx: 0, dy: major ? 18 : 14 },
-            { dx: -drift, dy: major ? 18 : 14 },
-            { dx: drift, dy: major ? 18 : 14 },
-            { dx: major ? 0 : -6, dy: major ? 26 : 19 },
-            { dx: major ? 0 : 6, dy: major ? 26 : 19 },
-            { dx: -drift, dy: -18 },
-            { dx: drift, dy: -18 },
-            // Escape rows for a roof crowded with names: step the board
-            // further up rather than onto a label.
-            { dx: 0, dy: -30 },
-            { dx: -drift * 2, dy: -30 },
-            { dx: drift * 2, dy: -30 },
-            { dx: 0, dy: -42 },
-        ];
+        return BuildingLabels.labelLayoutCandidates(isLandmark, isHovered);
     }
 
-    _labelRenderAttempts(building, { isHovered, isLandmark, zoom, localLabelDensity = 0, harborLedgerRows = [], musterRows = [], readRows = null }) {
-        const compactText = this._labelTextFor(building, LABEL_VISIBLE_ZOOM, false);
-        if (readRows?.length) {
-            return [{
-                text: compactText,
-                rows: readRows.map(label => ({ label })),
-                hideCount: true,
-                motif: true,
-                maxTextWidth: 180,
-                rowMaxWidth: 180,
-                overlapTolerance: 1,
-                blockAgents: false,
-            }];
-        }
-        const major = isHovered || isLandmark;
-        const overlapScale = localLabelDensity >= 2 ? 1.2 : 1;
-        const baseText = this._labelTextFor(building, zoom, isHovered);
-        const isHarborLedger = building.type === 'harbor' && harborLedgerRows.length > 0;
-        // W7.5 — the Command plaque's muster rows ride the compact name like
-        // the harbor ledger; the fallbacks below drop them, as they do there.
-        const isMuster = building.type === 'command' && musterRows.length > 0;
-        const attempts = [{
-            text: isHarborLedger || isMuster ? compactText : baseText,
-            rows: isHarborLedger ? harborLedgerRows : isMuster ? musterRows : [],
-            // The plaque's head number is a visitor count; above commit rows
-            // it read as "N pending", so the ledger plaque drops it.
-            hideCount: isHarborLedger,
-            rowMaxWidth: isHovered ? 214 : isHarborLedger ? 204 : 184,
-            motif: true,
-            maxTextWidth: isHovered ? 190 : isLandmark ? 132 : 96,
-            overlapTolerance: major ? Math.min(0.92, LABEL_OVERLAP_TOLERANCE * overlapScale) : 0.3,
-            blockAgents: true,
-        }];
-        if (compactText && compactText !== baseText) {
-            attempts.push({
-                text: compactText,
-                motif: true,
-                maxTextWidth: isLandmark ? 92 : 76,
-                overlapTolerance: major ? Math.min(0.95, LABEL_COMPACT_OVERLAP_TOLERANCE * overlapScale) : 0.38,
-                blockAgents: true,
-            });
-        }
-        // Last resort: the district motif alone (plus the exact count). The
-        // name never falls back to a smaller, off-grid font.
-        attempts.push({
-            text: '',
-            motif: true,
-            maxTextWidth: 0,
-            overlapTolerance: major ? 1 : 0.9,
-            blockAgents: false,
-        });
-        return attempts;
+    _labelRenderAttempts(building, options) {
+        return BuildingLabels.labelRenderAttempts.call(this, building, options);
     }
 
-    _resolveLabelLayout({
-        candidates,
-        occupied,
-        occupiedExternal = [],
-        hardBoxes = [],
-        hardPad = 0,
-        centerX,
-        centerY,
-        tagW,
-        tagH,
-        maxOverlap = LABEL_OVERLAP_TOLERANCE,
-        localLabelDensity = 0,
-        reject = null,
-    }) {
-        let best = null;
-        let bestOverlap = Number.POSITIVE_INFINITY;
-        const boxPad = localLabelDensity >= 2 ? 2 : 4;
-        const bottomPad = Math.max(6, Math.round(tagH * 0.55) + (localLabelDensity >= 2 ? 4 : 6));
-
-        for (const { dx, dy } of candidates) {
-            const labelX = centerX + dx;
-            const labelY = centerY + dy;
-            if (hardBoxes.length && this._plaqueHitsBoxes(labelX, labelY, tagW, tagH, hardPad, hardBoxes)) continue;
-            // §2.3 — a micro-offset never moves a chit onto a foreign mask.
-            if (reject && reject(labelX, labelY)) continue;
-            const tagLeft = labelX - tagW / 2;
-            const tagTop = labelY - tagH / 2;
-            const box = {
-                left: tagLeft - boxPad,
-                top: tagTop - (boxPad - 1),
-                right: tagLeft + tagW + boxPad,
-                bottom: tagTop + tagH + bottomPad,
-            };
-            const blocked = [...occupied, ...occupiedExternal];
-            const overlap = this._boxesMaxOverlapRatio(box, blocked);
-            if (overlap === 0) {
-                return { x: labelX, y: labelY, box };
-            }
-            if (overlap < bestOverlap) {
-                bestOverlap = overlap;
-                best = { x: labelX, y: labelY, box, overlap };
-            }
-        }
-        if (bestOverlap > maxOverlap) return null;
-        return best;
+    _resolveLabelLayout(options) {
+        return BuildingLabels.resolveLabelLayout.call(this, options);
     }
 
-    _normalizeBoxes(boxes = []) {
-        return boxes.map((box) => {
-            if (box && 'left' in box && 'right' in box && 'top' in box && 'bottom' in box) return box;
-            if (!box || !('w' in box) || !('h' in box)) return null;
-            return {
-                left: box.x,
-                right: box.x + box.w,
-                top: box.y,
-                bottom: box.y + box.h,
-            };
-        }).filter(Boolean);
+    _normalizeBoxes(...args) {
+        return BuildingLabels.normalizeBoxes(...args);
     }
 
     _spriteTilePosition(sprite) {
@@ -2094,25 +1172,15 @@ export class BuildingSprite {
     }
 
     _forgeGlowIntensity() {
-        return clamp01(this._forgeGlow);
+        return BuildingLightSources.forgeGlowIntensity.call(this);
     }
 
-    // Global beacon intensity (0..1): emitters/window-warmth/light glow all
-    // breathe with it as night deepens or a storm rolls in. Slow band, driven by
-    // AtmosphereState's time-of-day/weather lighting. Reduced motion holds a
-    // static mid value so the village stays lit without per-frame change.
-    _beaconIntensity(lightingState = this.lightingState) {
-        if (!this.motionScale) return 0.5;
-        const value = lightingState?.beaconIntensity
-            ?? this.atmosphereState?.lighting?.beaconIntensity;
-        return Number.isFinite(value) ? clamp01(value) : 0.5;
+    _beaconIntensity(...args) {
+        return BuildingLightSources.beaconIntensity.call(this, ...args);
     }
 
-    // Per-building beacon multiplier (0..1) blending the global intensity with a
-    // per-type base so strong emitters react fully and quiet ones hold back.
-    _beaconScaleFor(buildingType, lightingState = this.lightingState) {
-        if (!buildingType) return 1;
-        return this._beaconIntensity(lightingState) * getBuildingBeaconBase(buildingType);
+    _beaconScaleFor(buildingType, ...args) {
+        return BuildingLightSources.beaconScaleFor.call(this, buildingType, ...args);
     }
 
     _watchtowerActiveCount() {
@@ -2121,641 +1189,56 @@ export class BuildingSprite {
         return this.agentSprites.filter(sprite => sprite?.agent?.status === 'WORKING').length;
     }
 
-    // True while a working visitor keeps the watch at the Lighthouse (V8).
-    // Reads only the watchtower's own work signal; never errored, attention,
-    // or other buildings' state.
     _lighthouseWatched() {
-        const building = this.buildings?.find?.(b => b.type === 'watchtower');
-        if (!building) return false;
-        const count = this.partGates?.workingCount?.('watchtower')
-            ?? this._workingVisitorCountFor?.(building) ?? 0;
-        return count > 0;
+        return BuildingLightSources.lighthouseWatched.call(this);
     }
 
-    // Water-only reflection of the lantern fire, clock-gated at full lamplight
-    // and flashing in step with the lantern on all three backends.
-    lighthouseColumnSource(lightingState = this.lightingState) {
-        if (lampCourseFor(this.atmosphereState) < LAMP_COURSE_LAMPLIGHT) return null;
-        const energy = sourceEnergyFor(lightingState ?? this.atmosphereState?.lighting);
-        if (!(energy.core > 0.02)) return null;
-        const source = this._staticLightSources().find(light => light.buildingType === 'watchtower');
-        const drop = this._lighthouseMirrorDrop();
-        if (!source || drop == null) return null;
-        const ms = typeof this._partClockMs === 'function' ? this._partClockMs() : 0;
-        const flash = pharosFlashCourseAt(ms, this._lighthouseWatched(), this.motionScale ?? 1);
-        return normalizeLightSource({
-            ...source,
-            id: `${source.id}:column`,
-            color: LIGHTHOUSE_COLUMN_COLOR,
-            intensity: energy.core * LIGHTHOUSE_COLUMN_GAIN * LIGHTHOUSE_COLUMN_FLASH_GAINS[flash],
-            radius: Math.min(source.radius * energy.halo, SOURCE_HALO_RADIUS_CAP),
-            height: drop,
-            waterOnly: true,
-            columnReach: LIGHTHOUSE_COLUMN_REACH,
-            origin: source.origin || { x: source.x, y: source.y },
-        }, {
-            buildingType: source.buildingType,
-            building: source.building,
-        });
+    lighthouseColumnSource(...args) {
+        return BuildingLightSources.lighthouseColumnSource.call(this, ...args);
     }
 
-    // 2.9 — where the lamp sits in its tower's mirror, in world px below the
-    // lamp's foot: CoastBake mirrors each sprite column about its own
-    // waterline (`waterlineProfile`), a tall tower squashed so the whole
-    // shaft and lantern fit its reach (`mirrorRowOf`), so the lamp's column
-    // starts under the mirrored lantern, never a full tower height below the
-    // waterline. Read once from the tower sprite (null until it has loaded).
     _lighthouseMirrorDrop() {
-        if (this._lighthouseMirrorDropValue != null) return this._lighthouseMirrorDropValue;
-        const entry = this.assets.getEntry('building.watchtower');
-        const image = this.assets.get(entry?.id || 'building.watchtower');
-        const w = image?.naturalWidth || image?.width || 0;
-        const h = image?.naturalHeight || image?.height || 0;
-        const data = w && h ? readPixels(image, w, h) : null;
-        const foot = WATCHTOWER_LANTERN_FIRE.foot;
-        if (!data || !foot) return null;
-        const [lampX, lampY] = WATCHTOWER_LANTERN_FIRE.light;
-        const axis = waterlineProfile({ w, h, data }, 0).axis[Math.round(lampX)];
-        if (axis == null) return null;
-        this._lighthouseMirrorDropValue = Math.max(0, axis + mirrorRowOf(h, axis - lampY) - foot[1]);
-        return this._lighthouseMirrorDropValue;
+        return BuildingLightSources.lighthouseMirrorDrop.call(this);
     }
 
-    // Light sources for water/wall additive light passes (Phase 2.5.5).
-    // `overlay` is the atmosphere sprite id used for the additive reflection.
-    //
-    // 3.1 — every source reads the shared exposure envelope instead of the old
-    // stack of continuous boosts (`lightBoost` x window warmth x beacon x
-    // presence). Occupancy still decides *whether* and *how strongly* a place
-    // is lit; the envelope decides how much energy that light may spend, and
-    // `SOURCE_HALO_RADIUS_CAP` caps halo area by authored source geometry, so
-    // the wide Lighthouse and Harbor lamps stop out-glowing the work (D4).
-    // 2.4 — plus every lit window, lantern and opening of the landmarks'
-    // emissive art (`_apertureSources`), each gated by its own room.
-    getLightSources(lightingState = this.lightingState) {
-        const energy = sourceEnergyFor(lightingState ?? this.atmosphereState?.lighting);
-        const windowWarmth = this.atmosphereState?.reactions?.windowWarmth || 0;
-        const staticSources = this._staticLightSources();
-        const apertures = this._apertureSources();
-        const standIns = this._apertureStandIns;
-        const nightGate = this._nightWindowGate();
-        const lampsLit = lampsLitAt(this.atmosphereState);
-        const harborLightAt = this.assets?.getEntry?.('building.harbor')?.lightSource
-            || BUILDING_LIGHT_FALLBACKS.harbor?.at;
-        const harborLightId = Array.isArray(harborLightAt)
-            ? `building.harbor.point.${Math.round(harborLightAt[0])}.${Math.round(harborLightAt[1])}`
-            : null;
-        const out = [];
-        for (const source of staticSources) {
-            // The Lighthouse fire lights no ground, apron, steps or masonry.
-            // Its own light is the stepped Bayer-dithered crown halo and Pharos
-            // light characteristic (_drawWatchtowerFire); 2.9 adds its flashing
-            // warm column on the water through `lighthouseColumnSource`, fed to
-            // the resident loop only (no pool, cast or wet reflection reads it).
-            if (source.buildingType === 'watchtower') continue;
-            // NE P1.2 — Command's gate braziers (`emitters.torch`/`torch2`,
-            // `fire: true`) and the Harbor quay lantern (`lightSource`,
-            // REST_SAFETY_LIGHT_TYPES) are lamp-clock fixtures gated by the
-            // Lamplighter's Round, never occupancy, on GPU and Canvas alike.
-            const isCommandBrazier = source.buildingType === 'command' && source.fire === true;
-            const isHarborQuayLamp = REST_SAFETY_LIGHT_TYPES.has(source.buildingType)
-                && (!harborLightId
-                    || source.id === harborLightId
-                    || !String(source.id || '').startsWith('building.harbor.point.'));
-            const isLampFixture = isCommandBrazier || isHarborQuayLamp;
-            // V8 — only real work (isWorkingVisitor) warms a building's light;
-            // seated, queued or passing bodies leave it exactly as empty.
-            const working = !isLampFixture && source.building ? this._workingVisitorCountFor(source.building) : 0;
-            let activity = working > 0 ? 1.12 : 1;
-            let alpha = source.alpha;
-            if (source.buildingType === 'forge') {
-                activity = 0.58 + this._forgeGlowIntensity() * 0.74;
-            }
-            const warmthBoost = source.kind === 'beam' ? 0 : windowWarmth * 0.16;
-            const typeResponse = source.kind === 'beam'
-                ? 1
-                : 0.62 + 0.38 * getBuildingBeaconBase(source.buildingType);
-            const presenceRadiusMult = !isLampFixture && source.building
-                ? PRESENCE_TIER_TABLE[this._workTierFor(source.building)].radius
-                : 1;
-            const radius = Math.min(source.radius * energy.halo, SOURCE_HALO_RADIUS_CAP) * presenceRadiusMult;
-            // A registry point standing on a room's glass (`_apertureSources`)
-            // is that room's light: it takes the room's gate, never the
-            // building's, so a lit room lights and a dark room stays dark.
-            const standIn = isLampFixture ? 0 : (standIns?.get(source) || 0);
-            const emissiveGate = isLampFixture
-                ? (lampsLit && (this.motionScale <= 0 || lampCycleCaught(this.atmosphereState, source.buildingType)) ? 1 : 0)
-                : standIn > 0
-                    ? 1 - nightGate + this._roomApertureGate(source.buildingType, standIn - 1)
-                    : source.buildingType ? this._emissiveGateFor(source.building) : 1;
-            const workOpen = !isLampFixture && source.buildingType
-                ? (this.partGates?.isOpen?.(`work.${source.buildingType}`) ?? (working > 0))
-                : false;
-            const sourceCore = energy.bucket === 'daylight'
-                && standIn === 0
-                && !isLampFixture
-                && isDaytimeHighEnergyBuilding(source.buildingType, workOpen, emissiveGate)
-                ? DAYTIME_WORK_BLOOM_CORE
-                : energy.core;
-            const intensity = (activity + warmthBoost) * typeResponse * sourceCore * emissiveGate;
-            if (intensity < 0.02) continue;
-            if (alpha != null) alpha *= sourceCore * emissiveGate;
-            out.push(normalizeLightSource({
-                ...source,
-                ...(isLampFixture ? { role: 'fixture', normal: null } : {}),
-                intensity,
-                radius,
-                alpha,
-                origin: source.origin || { x: source.x, y: source.y },
-            }, {
-                buildingType: source.buildingType,
-                building: source.building,
-            }));
-        }
-        // NE v0.67.1 K — Keeper's cottage hearth: steady lamp-clock fixture at the cottage door.
-        if (lampsLit && (this.motionScale <= 0 || lampCycleCaught(this.atmosphereState, 'watchtower'))) {
-            const intensity = 0.55 * energy.core;
-            if (intensity >= 0.02) {
-                for (const building of this.buildings || []) {
-                    if (building.type !== 'watchtower') continue;
-                    const entry = this.assets?.getEntry?.('building.watchtower');
-                    const center = this._buildingScreenCenter?.(building);
-                    const baseAnchor = this.assets?.getAnchor?.(entry?.id || 'building.watchtower');
-                    if (!center || !baseAnchor) continue;
-                    const origin = { x: center.x - baseAnchor[0] + 96, y: center.y - baseAnchor[1] + 314 };
-                    const ground = { x: center.x - baseAnchor[0] + 90, y: center.y - baseAnchor[1] + 334 };
-                    out.push(normalizeLightSource({
-                        id: `building.watchtower.cottage-hearth.${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}`,
-                        kind: 'point',
-                        role: 'fixture',
-                        x: origin.x,
-                        y: origin.y,
-                        origin,
-                        ground,
-                        height: Math.max(0, ground.y - origin.y),
-                        normal: null,
-                        landmarkId: GPU_LANDMARK_IDS.watchtower || 0,
-                        color: '#ffc95e',
-                        radius: 64,
-                        intensity,
-                        overlay: 'atmosphere.light.lantern-glow',
-                        buildingType: 'watchtower',
-                        building,
-                    }, {
-                        buildingType: 'watchtower',
-                        building,
-                    }));
-                }
-            }
-        }
-        for (const source of this._ritualLightSources(energy.core)) out.push(this._withLightFoot(source, 'point'));
-        for (const source of this._forgeSpillLightSources(energy.core)) out.push(this._withLightFoot(source, 'aperture'));
-        for (const source of this._archiveSpillLightSources(energy.core)) out.push(this._withLightFoot(source, 'aperture'));
-        // 2.4 / NE P3.1 — the lit panes and openings of each landmark's
-        // emissive art: a room's glass emits its aperture pool only when its
-        // roomGate exceeds ROOM_APERTURE_GATE_MIN (0.5), so a keeper pane at
-        // 0.40 lights glass only while routing (0.6) and arrived work (1.0)
-        // lay street pools; off-glass lanterns/openings follow the building's
-        // night shift (a real worker inside, V8), each on its own wall base.
-        for (const aperture of apertures) {
-            const type = aperture.building.type;
-            const template = aperture.template;
-            const gate = template.group > 0
-                ? this._roomApertureGate(type, template.group - 1)
-                : this._nightShiftLit(type) * nightGate;
-            if (!(gate > 0)) continue;
-            const intensity = apertureIntensity(template.area, energy.core, gate);
-            if (intensity < 0.02) continue;
-            out.push(normalizeLightSource({
-                ...aperture.source,
-                intensity,
-                radius: apertureRadius(template.area),
-            }, {
-                buildingType: type,
-                building: aperture.building,
-            }));
-        }
-        return out;
+    getLightSources(...args) {
+        return BuildingLightSources.getLightSources.call(this, ...args);
     }
 
-    // Ground-spill light from the archive doorway: when reading is busy the warm
-    // lamplight bleeds out the door and across the entrance steps via the
-    // screen-composite light path (overlay sprite). Brightness tracks the read
-    // counter (_archiveReadIntensity). Lamplight, not fire: it never flickers
-    // (2.6). V8 — the read counter is village-wide; the spill stands on the
-    // Archive's own night shift (a real worker inside), so a dark Archive
-    // lights no step whatever is read elsewhere.
-    _archiveSpillLightSources(coreEnergy = 1) {
-        const readIntensity = this._archiveReadIntensity || 0;
-        if (readIntensity <= 0.4) return [];
-        const strength = clamp01((readIntensity - 0.4) / 0.6);
-        const sources = [];
-        for (const building of this.buildings) {
-            if (building.type !== 'archive') continue;
-            const gate = this._emissiveGateFor(building);
-            if (!(gate > 0)) continue;
-            const entry = this.assets.getEntry(`building.${building.type}`);
-            const center = this._buildingScreenCenter(building);
-            const baseAnchor = this.assets.getAnchor(entry?.id || `building.${building.type}`);
-            const [stepX, stepY] = getBuildingEffectAnchor('archive', 'step', [168, 142]);
-            sources.push(normalizeLightSource({
-                id: `archive:${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}:spill`,
-                kind: 'spark',
-                origin: {
-                    x: center.x - baseAnchor[0] + stepX,
-                    y: center.y - baseAnchor[1] + stepY,
-                },
-                color: '#ffd98a',
-                radius: 40 + strength * 16,
-                // WorldFrameRenderer's reflection pass scales overlay alpha by
-                // `intensity`; drive it from the read counter so the spill
-                // brightens with reading. `alpha` is kept for any alpha-aware path.
-                intensity: (0.6 + strength * 0.9) * gate,
-                alpha: (0.18 + strength * 0.30) * 0.9 * coreEnergy * gate,
-                overlay: 'atmosphere.light.lantern-glow',
-                buildingType: building.type,
-                building,
-            }, {
-                buildingType: building.type,
-                building,
-            }));
-        }
-        return sources;
+    _archiveSpillLightSources(...args) {
+        return BuildingLightSources.archiveSpillLightSources.call(this, ...args);
     }
 
-    // Ground-spill light from the forge molten pool: when the smithy is hot and
-    // the world is dark, the apron glow bleeds onto adjacent tiles/water via the
-    // screen-composite light path. Brightness tracks _forgeGlow (#11); as a
-    // fire source it breathes in the stepped quanta of 2.6 (`fire: true`,
-    // applied once per frame by the renderer), never a continuous sine. V8 —
-    // it stands on the Forge's own night shift, like its registry hearth.
-    _forgeSpillLightSources(coreEnergy = 1) {
-        const night = clamp01(this.atmosphereState?.reactions?.nightReflection ?? 0);
-        const heat = clamp01((this._forgeGlowIntensity() - FORGE_GLOW_BASELINE) / (1 - FORGE_GLOW_BASELINE));
-        const sources = [];
-        for (const building of this.buildings) {
-            if (building.type !== 'forge') continue;
-            const strength = night * heat * this._emissiveGateFor(building);
-            if (strength <= 0.05) continue;
-            const entry = this.assets.getEntry(`building.${building.type}`);
-            const center = this._buildingScreenCenter(building);
-            const baseAnchor = this.assets.getAnchor(entry?.id || `building.${building.type}`);
-            sources.push(normalizeLightSource({
-                id: `forge:${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}:spill`,
-                kind: 'spark',
-                origin: {
-                    x: center.x - baseAnchor[0] + getBuildingEffectAnchor('forge', 'spill', [77, 138])[0],
-                    y: center.y - baseAnchor[1] + getBuildingEffectAnchor('forge', 'spill', [77, 138])[1],
-                },
-                color: '#ff9a4d',
-                radius: 52 + strength * 18,
-                alpha: strength * 0.4 * 0.9 * coreEnergy,
-                fire: true,
-                overlay: 'atmosphere.light.fire-glow',
-                buildingType: building.type,
-                building,
-            }, {
-                buildingType: building.type,
-                building,
-            }));
-        }
-        return sources;
+    _forgeSpillLightSources(...args) {
+        return BuildingLightSources.forgeSpillLightSources.call(this, ...args);
     }
 
-    // V5 / 2.1 — a building light's foot, height and facing. An authored
-    // `foot` (sprite px, the space of `at`) stands a free fixture on its own
-    // base (the Lighthouse lamp on its tower); otherwise the source is a
-    // facade aperture whose foot lies straight below it, facing the face it
-    // is on, so it lights the street in front of that face and never its own
-    // wall. On a 2.3 surface-coded landmark the occluder sidecar at the
-    // source pixel says how high above the ground it is (R) and which face it
-    // is on (B): a window's foot is its wall's base, a lamp on steps or a
-    // deck stands on them. Otherwise the foot is the footprint's front edge
-    // (BUILDING_DEFS through tileToWorld), and a source already at or in
-    // front of that edge (a doorstep, an apron spill) stands on its own point.
-    _lightFootFor(building, origin, source = null, toWorld = null) {
-        const landmarkId = GPU_LANDMARK_IDS[building?.type] || 0;
-        if (Array.isArray(source?.foot) && toWorld) {
-            const ground = toWorld(source.foot);
-            return { ground, height: Math.max(0, ground.y - origin.y), normal: null, role: source.role || 'fixture', landmarkId };
-        }
-        const surface = Array.isArray(source?.at) ? this._surfaceCodeAt(building?.type, source.at) : null;
-        if (surface) {
-            const wall = surface.face === 1 || surface.face === 2;
-            const role = source?.role && (wall || source.role !== 'aperture') ? source.role : wall ? 'aperture' : 'fixture';
-            return {
-                ground: { x: origin.x, y: origin.y + surface.height },
-                height: surface.height,
-                normal: wall ? [surface.face === 1 ? -Math.SQRT1_2 : Math.SQRT1_2, Math.SQRT1_2] : null,
-                role,
-                landmarkId,
-            };
-        }
-        const foot = frontEdgeFoot(landmarkFootprint(building), origin.x);
-        if (origin.y >= foot.y - 1) {
-            // On or in front of the edge there is no face to emit from: an
-            // aperture there (a doorstep spill) lights all round like a fixture.
-            const role = source?.role && source.role !== 'aperture' ? source.role : 'fixture';
-            return { ground: { x: origin.x, y: origin.y }, height: 0, normal: null, role, landmarkId };
-        }
-        return {
-            ground: { x: foot.x, y: foot.y },
-            height: foot.y - origin.y,
-            normal: foot.normal,
-            role: source?.role || 'aperture',
-            landmarkId,
-        };
+    _lightFootFor(building, origin, ...args) {
+        return BuildingLightSources.lightFootFor.call(this, building, origin, ...args);
     }
 
-    // 2.3 — the surface code under one sprite px of a surface-coded landmark:
-    // `{ height, face }` (R = true height above ground, B >> 6 = face class,
-    // docs/material-channel-contract.md), or null (not coded, transparent
-    // there, or no pixel access). While the occluder is still loading, marks
-    // the static light cache pending so it is rebuilt once the pixels land.
-    // Canvas mode loads no material companions: the occluder sidecar is then
-    // fetched once beside the versioned albedo (as EmitterCuts and RoofWeather
-    // do), so both backends stand a light on the same foot.
     _surfaceCodeAt(type, at) {
-        const id = `building.${type}`;
-        const entry = this.assets?.getEntry?.(id);
-        if (entry?.surfaceCode !== true) return null;
-        const lx = Math.round(at[0]);
-        const ly = Math.round(at[1]);
-        const key = `${this.assets.assetVersion ?? ''}|${id}|${lx},${ly}`;
-        const cache = this._surfaceCodeCache || (this._surfaceCodeCache = new Map());
-        if (cache.has(key)) return cache.get(key);
-        let image = this.assets.getCompanion?.(id, 'occluder') || null;
-        let ox = 0;
-        let oy = 0;
-        if (!image) {
-            const frame = this.assets.getAtlasFrame?.(id);
-            image = frame ? this.assets.getAtlas?.(frame.atlas, 'occluder') : null;
-            ox = frame?.rect?.x ?? 0;
-            oy = frame?.rect?.y ?? 0;
-        }
-        let loading = false;
-        if (!image) {
-            const sidecar = this._occluderSidecar(id, entry);
-            loading = sidecar === undefined;
-            image = sidecar || null;
-            ox = 0;
-            oy = 0;
-        }
-        const scratch = this._surfaceCodeCanvas || (this._surfaceCodeCanvas = typeof OffscreenCanvas !== 'undefined'
-            ? new OffscreenCanvas(1, 1)
-            : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: 1, height: 1 }) : null);
-        if (!image || !(image.width > 0) || !scratch) {
-            if (scratch && loading) this._lightFootPending = true;
-            return null;
-        }
-        const ctx = scratch.getContext('2d', { willReadFrequently: true });
-        ctx.clearRect(0, 0, 1, 1);
-        ctx.drawImage(image, ox + lx, oy + ly, 1, 1, 0, 0, 1, 1);
-        const [r, , b, a] = ctx.getImageData(0, 0, 1, 1).data;
-        const code = a > 0 ? { height: r, face: b >> 6 } : null;
-        cache.set(key, code);
-        return code;
+        return BuildingLightSources.surfaceCodeAt.call(this, type, at);
     }
 
-    // 2.3 — the whole R channel (true height above ground, sprite px) of a
-    // surface-coded landmark as one Uint8Array (`dims.w × dims.h`), read once
-    // per asset version from the same occluder sources as `_surfaceCodeAt`;
-    // null until those pixels are readable.
     _surfaceHeights(type) {
-        const id = `building.${type}`;
-        const entry = this.assets?.getEntry?.(id);
-        const dims = this.assets?.getDims?.(id);
-        if (entry?.surfaceCode !== true || !dims) return null;
-        const key = `${this.assets.assetVersion ?? ''}|${id}`;
-        if (this._surfaceHeightsKey?.[type] === key) return this._surfaceHeightsCache[type];
-        let image = this.assets.getCompanion?.(id, 'occluder') || null;
-        let ox = 0;
-        let oy = 0;
-        if (!image) {
-            const frame = this.assets.getAtlasFrame?.(id);
-            image = frame ? this.assets.getAtlas?.(frame.atlas, 'occluder') : null;
-            ox = frame?.rect?.x ?? 0;
-            oy = frame?.rect?.y ?? 0;
-        }
-        if (!image) {
-            image = this._occluderSidecar(id, entry) || null;
-            ox = 0;
-            oy = 0;
-        }
-        if (!image || !(image.width > 0)) return null;
-        const canvas = typeof OffscreenCanvas !== 'undefined'
-            ? new OffscreenCanvas(dims.w, dims.h)
-            : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: dims.w, height: dims.h }) : null;
-        if (!canvas) return null;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        ctx.drawImage(image, ox, oy, dims.w, dims.h, 0, 0, dims.w, dims.h);
-        const data = ctx.getImageData(0, 0, dims.w, dims.h).data;
-        const heights = new Uint8Array(dims.w * dims.h);
-        for (let i = 0; i < heights.length; i++) heights[i] = data[i * 4];
-        (this._surfaceHeightsKey || (this._surfaceHeightsKey = {}))[type] = key;
-        (this._surfaceHeightsCache || (this._surfaceHeightsCache = {}))[type] = heights;
-        return heights;
+        return BuildingLightSources.surfaceHeights.call(this, type);
     }
 
-    // The `.occluder.png` sidecar of `id` fetched beside its albedo: the
-    // image, null (no sidecar, failed or no albedo url) or undefined while
-    // it loads.
     _occluderSidecar(id, entry) {
-        const key = `${this.assets.assetVersion ?? ''}|${id}`;
-        const sidecars = this._occluderSidecars || (this._occluderSidecars = new Map());
-        const cached = sidecars.get(key);
-        if (cached !== undefined) return cached === 'loading' ? undefined : cached;
-        const src = typeof this.assets.get?.(id)?.src === 'string' ? this.assets.get(id).src : '';
-        if (entry?.occluderSidecar !== true || !src || typeof Image === 'undefined') {
-            sidecars.set(key, null);
-            return null;
-        }
-        const image = new Image();
-        sidecars.set(key, 'loading');
-        image.onload = () => sidecars.set(key, image);
-        image.onerror = () => sidecars.set(key, null);
-        image.src = src.replace(/\.png(?=([?#]|$))/, '.occluder.png');
-        return undefined;
+        return BuildingLightSources.occluderSidecar.call(this, id, entry);
     }
 
-    // The per-frame building sources (rituals, spills) stand on the same feet.
     _withLightFoot(source, role) {
-        if (!source?.building || !Number.isFinite(source.x) || !Number.isFinite(source.y)) return source;
-        return Object.assign(source, this._lightFootFor(source.building, source, { role }));
+        return BuildingLightSources.withLightFoot.call(this, source, role);
     }
 
     _staticLightSources() {
-        if (this._lightSourcesCache) return this._lightSourcesCache;
-        this._lightFootPending = false;
-        const out = [];
-        for (const b of this.buildings) {
-            const entry = this.assets.getEntry(`building.${b.type}`);
-            const c = this._buildingScreenCenter(b);
-            const seen = new Set();
-            const baseAnchor = this.assets.getAnchor(entry?.id || `building.${b.type}`);
-            const toWorld = ([lx, ly]) => ({ x: c.x - baseAnchor[0] + lx, y: c.y - baseAnchor[1] + ly });
-            const pushSource = (source) => {
-                if (!source?.at) return;
-                const [lx, ly] = source.at;
-                const key = `${source.kind || 'point'}|${Math.round(lx)},${Math.round(ly)}|${source.overlay || ''}`;
-                if (seen.has(key)) return;
-                seen.add(key);
-                const origin = toWorld(source.at);
-                out.push(normalizeLightSource({
-                    id: source.id || `building.${b.type}.${source.kind || 'point'}.${Math.round(lx)}.${Math.round(ly)}`,
-                    origin,
-                    ...this._lightFootFor(b, origin, source, toWorld),
-                    fire: source.fire === true,
-                    color: source.color || entry?.lightColor || '#ffcc66',
-                    radius: source.radius || entry?.lightRadius || 64,
-                    overlay: source.overlay || entry?.lightOverlay || 'atmosphere.light.lantern-glow',
-                    buildingType: b.type,
-                    kind: source.kind || 'point',
-                    building: b,
-                    length: source.length,
-                    width: source.width,
-                    alpha: source.alpha,
-                    ttl: source.ttl,
-                    createdAt: source.createdAt,
-                    endpoints: source.endpoints,
-                    controlPoint: source.controlPoint,
-                    parent: source.parent,
-                }, {
-                    buildingType: b.type,
-                    building: b,
-                }));
-            };
-
-            if (Array.isArray(entry?.lightSources)) {
-                for (const source of entry.lightSources) pushSource(source);
-            }
-            if (entry?.lightSource) {
-                const watchtower = b.type === 'watchtower';
-                pushSource({
-                    at: watchtower ? WATCHTOWER_LANTERN_FIRE.light : entry.lightSource,
-                    foot: watchtower ? WATCHTOWER_LANTERN_FIRE.foot : undefined,
-                    color: entry.lightColor || 'rgba(255,210,140,0.4)',
-                    radius: entry.lightRadius || 64,
-                    overlay: entry.lightOverlay || 'atmosphere.light.lantern-glow',
-                    // 2.6 — the Forge hearth light shares its fallback's point
-                    // and wins the dedupe, so it carries the fallback's flag.
-                    fire: BUILDING_LIGHT_FALLBACKS[b.type]?.fire === true,
-                });
-            }
-            for (const source of LIGHT_SOURCE_REGISTRY[b.type] || []) {
-                pushSource(source);
-            }
-            if (entry?.emitters) {
-                // 2.6 — an emitter breathes when its light is a flame kind or
-                // the manifest declares a `kind: fire` emissive on its geometry.
-                const fireGeometry = new Set((entry.emissive?.sources || [])
-                    .filter(source => source?.kind === 'fire')
-                    .map(source => source.geometry));
-                for (const [name, at] of Object.entries(entry.emitters)) {
-                    const baseName = name.replace(/\d+$/, '');
-                    const light = EMITTER_LIGHTS[baseName] || EMITTER_LIGHTS[name];
-                    if (!light) continue;
-                    const fire = light.fire === true || fireGeometry.has(`emitters.${baseName}`);
-                    pushSource({ ...light, at, fire });
-                }
-            }
-            const fallback = BUILDING_LIGHT_FALLBACKS[b.type];
-            if (fallback) {
-                pushSource(fallback);
-            }
-        }
-        // A landmark whose surface code has not loaded yet keeps its analytic
-        // foot for this frame only.
-        if (!this._lightFootPending) this._lightSourcesCache = out;
-        return out;
+        return BuildingLightSources.staticLightSources.call(this);
     }
 
-    // 2.4 — every landmark's aperture templates (ApertureLights) placed in the
-    // world: `{ building, template, source }` where `source` is the static
-    // part of the light record (V5 foot, height, face normal and role from
-    // `_lightFootFor` at the template's centroid, its own emissive colour).
-    // A registry point standing on a room's glass (inside the room's glass
-    // box grown by APERTURE_GLASS_SNAP px) stands in for that room: the room
-    // template is skipped and `_apertureStandIns` maps the point to the room's
-    // glass group, so `getLightSources` gates the point by that room (its
-    // authored radius, height and normal kept). Any other room's glass lays
-    // its own aperture however near a registry point stands; an off-glass
-    // template within APERTURE_REGISTRY_CLEARANCE px of a building-gated
-    // registry point is skipped: that point already lights it on the same
-    // gate. Rebuilt when a template list lands or the static sources rebuild.
     _apertureSources() {
-        const statics = this._staticLightSources();
-        const key = this.apertureLights.revision;
-        if (this._apertureSourcesCache && this._apertureSourcesKey === key
-            && this._apertureSourcesStatics === statics && this._lightSourcesCache === statics) {
-            return this._apertureSourcesCache;
-        }
-        const pendingBefore = this._lightFootPending;
-        this._lightFootPending = false;
-        const out = [];
-        const standIns = new Map();
-        let loading = false;
-        for (const b of this.buildings) {
-            const templates = this.apertureLights.templates(b.type);
-            if (templates === null) {
-                loading = true;
-                continue;
-            }
-            if (!templates.length) continue;
-            const entry = this.assets.getEntry(`building.${b.type}`);
-            const c = this._buildingScreenCenter(b);
-            const baseAnchor = this.assets.getAnchor(entry?.id || `building.${b.type}`);
-            const toWorld = ([lx, ly]) => ({ x: c.x - baseAnchor[0] + lx, y: c.y - baseAnchor[1] + ly });
-            const registry = statics.filter(source => source.building === b);
-            const stoodIn = new Set();
-            for (const source of registry) {
-                const room = templates.find(template => {
-                    if (!(template.group > 0)) return false;
-                    const a = toWorld([template.x0 - APERTURE_GLASS_SNAP, template.y0 - APERTURE_GLASS_SNAP]);
-                    const z = toWorld([template.x1 + 1 + APERTURE_GLASS_SNAP, template.y1 + 1 + APERTURE_GLASS_SNAP]);
-                    return source.x >= a.x && source.x <= z.x && source.y >= a.y && source.y <= z.y;
-                });
-                if (!room) continue;
-                standIns.set(source, room.group);
-                stoodIn.add(room.group);
-            }
-            const clearing = registry.filter(source => !standIns.has(source));
-            for (const template of templates) {
-                const origin = toWorld([template.cx, template.cy]);
-                if (template.group > 0
-                    ? stoodIn.has(template.group)
-                    : clearing.some(source => Math.hypot(source.x - origin.x, source.y - origin.y) < APERTURE_REGISTRY_CLEARANCE)) continue;
-                // A window over its own roofs stands on the footprint's front
-                // edge below it (the analytic foot, facing that edge): its
-                // light reaches the street in front of its own face.
-                const at = apertureOverRoof(b.type, template) ? null : [template.cx, template.cy];
-                out.push({
-                    building: b,
-                    template,
-                    source: {
-                        id: `aperture:${b.type}:${template.key}`,
-                        kind: 'point',
-                        origin,
-                        x: origin.x,
-                        y: origin.y,
-                        ...this._lightFootFor(b, origin, { at, role: 'aperture' }, toWorld),
-                        color: template.color,
-                        overlay: 'atmosphere.light.lantern-glow',
-                        buildingType: b.type,
-                        building: b,
-                    },
-                });
-            }
-        }
-        const pending = this._lightFootPending;
-        this._lightFootPending = pendingBefore || pending;
-        if (!loading && !pending && this._lightSourcesCache === statics) {
-            this._apertureSourcesCache = out;
-            this._apertureSourcesKey = key;
-            this._apertureSourcesStatics = statics;
-        }
-        this._apertureStandIns = standIns;
-        return out;
+        return BuildingLightSources.apertureSources.call(this);
     }
 
     // Per-pixel hit test across all buildings (front halves and occlusion columns).
@@ -2814,78 +1297,21 @@ export class BuildingSprite {
         return null;
     }
 
-    // 5.6 — building-face chits and ground ledgers are for the building you
-    // are looking at: shown on selection or hover, or once the camera is close
-    // enough (zoom >= 3) for them to be part of the scene rather than grain.
     _chitsVisible(type) {
-        if (!type) return true;
-        return (this._zoom || 0) >= 3 || this._selectedBuildingType === type || this.hovered?.type === type;
+        return BuildingLabels.chitsVisible.call(this, type);
     }
 
-    // One small dark plate with one factual line on it, screen-fixed 11 px
-    // Departure Mono at a world anchor (5.4: never world-scaled). Used by the
-    // building instruments so counts read identically wherever they appear.
-    // S4 — a ledger never prints inside a T1 attention plate's footprint:
-    // the plate is the loudest thing there and the ledger steps aside.
-    // Returns true when drawn.
-    _drawInstrumentPlate(ctx, x, y, text, { color = '#e8e2d6', align = 'center', type = null, border = null } = {}) {
-        const line = String(text || '');
-        // XP-5 — a postcard frame prints no instrument plate.
-        if (!line || postcardFrame() || !this._chitsVisible(type)) return false;
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        ctx.save();
-        ctx.font = WORLD_BODY_FONT_11;
-        const width = measureLabelText(ctx, line) + 8;
-        const left = align === 'center' ? -Math.round(width / 2) : 0;
-        const rect = { x: x + (left - 1) / zoom, y: y - 8 / zoom, w: (width + 2) / zoom, h: 16 / zoom };
-        if (this._rectHitsAttention(rect)) {
-            ctx.restore();
-            return false;
-        }
-        ctx.translate(x, y);
-        ctx.scale(1 / zoom, 1 / zoom);
-        snapScreenOrigin(ctx);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillStyle = LABEL_INK.plateOutline;
-        ctx.fillRect(left - 1, -8, width + 2, 16);
-        ctx.fillStyle = LABEL_INK.plate;
-        ctx.fillRect(left, -7, width, 14);
-        if (border) {
-            ctx.fillStyle = border;
-            ctx.fillRect(left, -7, width, 1);
-        }
-        ctx.fillStyle = color;
-        ctx.fillText(line, left + 4, 4);
-        ctx.restore();
-        return true;
+    _drawInstrumentPlate(ctx, x, y, text, options = undefined) {
+        return BuildingLabels.drawInstrumentPlate.call(this, ctx, x, y, text, options,
+            (line, left, baseline) => ctx.fillText(line, left, baseline));
     }
 
-    // World rects ({x, y, w, h}) of this frame's T1 plates and beacons, handed
-    // over by the renderer's label pass.
     _rectHitsAttention(rect) {
-        for (const other of this.attentionWorldRects || []) {
-            if (rect.x < other.x + other.w && rect.x + rect.w > other.x
-                && rect.y < other.y + other.h && rect.y + rect.h > other.y) return true;
-        }
-        return false;
+        return BuildingLabels.rectHitsAttention.call(this, rect);
     }
 
-    // True when a world rect crosses a T1 plate/beacon, a drawn identity
-    // label (T2 plate or T4 name; last label pass) or any drawn body.
     _rectHitsSignalOrBody(rect) {
-        if (this._rectHitsAttention(rect)) return true;
-        for (const other of this.identityWorldRects || []) {
-            if (rect.x < other.x + other.w && rect.x + rect.w > other.x
-                && rect.y < other.y + other.h && rect.y + rect.h > other.y) return true;
-        }
-        for (const sprite of this.agentSprites || []) {
-            const box = sprite?._bodyBox;
-            if (!box || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
-            if (rect.x < sprite.x + box.right && rect.x + rect.w > sprite.x + box.left
-                && rect.y < sprite.y + box.bottom && rect.y + rect.h > sprite.y + box.top) return true;
-        }
-        return false;
+        return BuildingLabels.rectHitsSignalOrBody.call(this, rect);
     }
 
     // Returns drawable payloads: vertical occlusion columns driven by each
@@ -3082,45 +1508,12 @@ export class BuildingSprite {
         }
     }
 
-    // W5.3 — the attention banner's walnut count board: the exact actionable
-    // count, screen-fixed (zoom cancelled, whole pixels) under the tip of the
-    // cloth the status part (`status.<bucket>`) hangs. Static: it moves only
-    // when the drop steps, and is absent when no one needs action.
     _drawAttentionBannerBoard(ctx, building, entry, wx, wy, splitPass = 'whole', horizonY = null, column = null) {
         const state = this.attentionBanner;
-        // A postcard and Layer 0 (Theatre Pure Stage) hang the cloth without
-        // its count board.
+        // A postcard and Layer 0 (Theatre Pure Stage) hang the cloth without its count board.
         if (!state?.count || postcardFrame() || this._theatreMode === true) return;
-        const banner = getBuildingAttentionBanner(building.type);
-        if (!banner) return;
-        const drop = banner.drops[Math.max(0, Math.min(banner.drops.length - 1, state.tier | 0))];
-        const [lx, clothTop] = banner.at;
-        const ly = clothTop + drop + (banner.boardGap ?? 2);
-        if (splitPass === 'column' && column) {
-            if (lx < column.sx || lx >= column.sx + column.sw) return;
-        } else if (
-            splitPass !== 'whole'
-            && Number.isFinite(horizonY)
-            && (splitPass === 'back' ? ly >= horizonY : ly < horizonY)
-        ) return;
-        const baseAnchor = this.assets.getAnchor(entry.id);
-        if (!baseAnchor) return;
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        const text = String(state.count);
-        ctx.save();
-        ctx.translate(Math.round(wx - baseAnchor[0] + lx), Math.round(wy - baseAnchor[1] + ly));
-        ctx.scale(1 / zoom, 1 / zoom);
-        snapScreenOrigin(ctx);
-        ctx.font = WORLD_BODY_FONT_11;
-        const width = Math.round(measureLabelText(ctx, text)) + PLAQUE_PAD * 2 + 2;
-        const height = 15;
-        const left = -Math.round(width / 2);
-        paintWalnutBoard(ctx, left, 0, width, height, { nails: false, lit: false });
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillStyle = WALNUT.count;
-        ctx.fillText(text, left + 1 + PLAQUE_PAD, 11);
-        ctx.restore();
+        return BuildingLabels.drawAttentionBannerBoard.call(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, state,
+            (text, left, baseline) => ctx.fillText(text, left, baseline));
     }
 
     // #53 / 6.5 — occupancy pennant: every landmark flies a crisp, opaque
@@ -3189,186 +1582,19 @@ export class BuildingSprite {
     }
 
     _drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, splitPass = 'whole', horizonY = null, column = null) {
-        const reactions = this.atmosphereState?.reactions || {};
-        const windowWarmth = reactions.windowWarmth || 0;
-        // EN-6 — the low sun on a roof is RoofWeather's glint run (the shared
-        // roof patch, every backend), not a stroke here.
-        if (windowWarmth <= 0.035) return;
-        const baseAnchor = this.assets.getAnchor(entry.id);
-        const dims = this.assets.getDims(entry.id);
-        if (!dims) return;
-        const localPoint = (lx, ly) => ({ x: Math.round(wx - baseAnchor[0] + lx), y: Math.round(wy - baseAnchor[1] + ly) });
-        const shouldDrawLocalY = (localY) => (
-            splitPass === 'whole'
-            || splitPass === 'column'
-            || !Number.isFinite(horizonY)
-            || (splitPass === 'back' ? localY < horizonY : localY >= horizonY)
-        );
-        const seed = hashText(`${building.type}|${building.position?.tileX ?? 0}|${building.position?.tileY ?? 0}`);
-        const pulse = this.motionScale ? (Math.sin(this.frame * 0.045 + seed * 0.011) + 1) / 2 : 0.56;
-
-        ctx.save();
-        this._clipToSplitPass(ctx, entry, wx, wy, splitPass, horizonY, dims, baseAnchor, column);
-        ctx.globalCompositeOperation = 'screen';
-        if (windowWarmth > 0.035) {
-            // Dusk crossfades the work-tier warmth into the live night-shift
-            // gate; at night only a physically present working agent (V8)
-            // lights it.
-            const occupancy = PRESENCE_TIER_TABLE[this._workTierFor(building)].occupancy;
-            const lit = this._nightShiftLit(building.type);
-            const nightGate = this._nightWindowGate();
-            // 4.6 — at canonical rest the work buildings go dark and only the
-            // safety architecture (Pharos, harbour lantern) keeps its warmth:
-            // an empty village should read as between shifts, not as a lit
-            // workplace with nobody in it.
-            const restDark = this._villageAtRest() && !REST_SAFETY_LIGHT_TYPES.has(building.type);
-            const buildingWarmth = restDark
-                ? windowWarmth * 0.12
-                : windowWarmth * lerp(0.45 + 0.55 * occupancy, lit, nightGate);
-            // Window warmth breathes with the building beacon so lit windows
-            // brighten together as night deepens (static floor under reduced motion).
-            const beaconWarm = 0.82 + this._beaconScaleFor(building.type) * 0.4;
-            const warmthAlpha = Math.min(0.3, buildingWarmth * (0.12 + pulse * 0.05) * beaconWarm);
-            // 6.2 — buildings with calibrated windowRects get crisp lit windows
-            // instead of the generic mid-wall warmth blobs. 4.2 — while the
-            // selected building assigns a room per working occupant, the
-            // aggregate warmth stands down entirely: two answers to "who is in
-            // there" must never be lit at once. The doorstep spill below is a
-            // door, not a room, so it stays. 0.8 / 6.3 — a building with an
-            // authored emissive sidecar is lit by its art-shaped glass texels
-            // instead, room by room (RoomGlass; the Canvas emitter cut,
-            // `drawCanvasEmitterCuts`, as the scene pass does on WebGL): amber
-            // panes with the muntins left dark, so no flat rect is stamped
-            // over them here.
-            const windowRects = getBuildingWindowRects(building.type);
-            const sidecarLit = this.assets.getEntry?.(entry.id)?.emissiveSidecar === true;
-            if (sidecarLit) {
-                // the authored glass carries the window read, room by room
-            } else if (windowRects) {
-                this._drawWarmthWindows(
-                    ctx,
-                    windowRects,
-                    localPoint,
-                    shouldDrawLocalY,
-                    warmthAlpha,
-                    getBuildingWindowColor(building.type),
-                );
-            } else {
-                // Pixel grammar: two stepped scanline courses (outer haze,
-                // inner warm core) instead of a radial-gradient AA ellipse.
-                const lightPoints = this._buildingReactionLightPoints(building, entry, dims);
-                for (const point of lightPoints) {
-                    if (!shouldDrawLocalY(point.y)) continue;
-                    const p = localPoint(point.x, point.y);
-                    const r = point.r || 18;
-                    fillPixelEllipse(ctx, p.x, p.y, r, r * 0.48, `rgba(255, 162, 78, ${warmthAlpha * 0.34})`);
-                    fillPixelEllipse(ctx, p.x, p.y, r * 0.58, r * 0.58 * 0.48, `rgba(255, 206, 116, ${warmthAlpha * 0.66})`);
-                }
-            }
-
-            const doorSpill = getBuildingDoorSpillDescriptor(building.type, {
-                occupancy: lerp(occupancy, lit, nightGate),
-                beaconIntensity: this._beaconScaleFor(building.type),
-                weatherWetness: this.atmosphereState?.weather?.precipitation || 0,
-                atmosphereWarmth: windowWarmth,
-            });
-            if (doorSpill?.alpha > 0) {
-                this._drawDoorSpill(ctx, doorSpill, localPoint, shouldDrawLocalY);
-            }
-        }
-
-        ctx.restore();
+        return BuildingLightSources.drawAtmosphereBuildingReactions.call(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, hashText);
     }
 
     _buildingReactionLightPoints(building, entry, dims) {
-        const points = [];
-        const push = (at, radius = 18) => {
-            if (!Array.isArray(at) || !Number.isFinite(Number(at[0])) || !Number.isFinite(Number(at[1]))) return;
-            points.push({ x: Number(at[0]), y: Number(at[1]), r: radius });
-        };
-        if (building.type === 'watchtower') {
-            push(WATCHTOWER_LANTERN_FIRE.light, 20);
-            return points;
-        }
-        if (Array.isArray(entry?.lightSources)) {
-            for (const source of entry.lightSources.slice(0, 3)) push(source.at, Math.min(28, Math.max(14, (source.radius || 42) * 0.28)));
-        }
-        if (entry?.lightSource) push(entry.lightSource, 20);
-        if (entry?.emitters) {
-            for (const at of Object.values(entry.emitters).slice(0, 3)) push(at, 16);
-        }
-        const fallback = BUILDING_LIGHT_FALLBACKS[building.type];
-        if (fallback) push(fallback.at, 20);
-        if (!points.length) {
-            points.push({ x: dims.w * 0.48, y: dims.h * 0.58, r: 18 });
-        }
-        return points.slice(0, 4);
+        return BuildingLightSources.buildingReactionLightPoints(building, entry, dims);
     }
 
-    // 6.2 — crisp lit-window stamps for buildings with calibrated windowRects.
-    // Each window is a stepped two-course pixel halo + a pixel-snapped warm
-    // core (rect or scanline ellipse) + a hot center line, so the sprite reads
-    // as *lit windows* at zoom 2/3 rather than a mid-wall blob. Caller already
-    // set the 'screen' composite; alpha derives from the shared warmthAlpha math.
-    _drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, color = null) {
-        // Crisp cores punch much harder than the legacy blobs: the point is
-        // windows that stay visibly lit through the night atmosphere multiply
-        // (~50% at deep night), so the core carries an explicit night
-        // compensation (the same beacon night factor the PRIMARY re-stamps
-        // scale by). Only fires when windowWarmth is active (dusk/night), so
-        // the strong core never shows in daylight; the occupancy factor in
-        // warmthAlpha still keeps empty buildings dim.
-        const night = clamp01(this.lightingState?.beaconIntensity
-            ?? this.atmosphereState?.lighting?.beaconIntensity ?? 0);
-        const coreAlpha = Math.min(0.85, warmthAlpha * 7 * (1 + night * 1.5));
-        const glowAlpha = warmthAlpha * 1.6 * (1 + night);
-        const coreRgb = color ? hexToRgb(color) : { r: 255, g: 205, b: 112 };
-        const glowRgb = color ? coreRgb : { r: 255, g: 190, b: 96 };
-        const hot = color ? {
-            r: Math.round(lerp(coreRgb.r, 255, 0.58)),
-            g: Math.round(lerp(coreRgb.g, 244, 0.58)),
-            b: Math.round(lerp(coreRgb.b, 208, 0.58)),
-        } : {
-            r: 255,
-            g: 236,
-            b: 176,
-        };
-        const halo = `rgba(${glowRgb.r}, ${glowRgb.g}, ${glowRgb.b}, ${glowAlpha * 0.33})`;
-        const coreFill = `rgba(${coreRgb.r}, ${coreRgb.g}, ${coreRgb.b}, ${coreAlpha})`;
-        const hotFill = `rgba(${hot.r}, ${hot.g}, ${hot.b}, ${Math.min(0.8, coreAlpha * 1.35)})`;
-        for (const rect of rects) {
-            const [lx, ly] = rect.at || [];
-            if (!Number.isFinite(lx) || !Number.isFinite(ly) || !shouldDrawLocalY(ly)) continue;
-            const p = localPoint(lx, ly);
-            const { left, top, w, h } = windowRectBounds(rect, p.x, p.y);
-            // Stepped halo: the inner course overlaps the outer, so the window
-            // falls off in two hard alpha steps instead of a gradient.
-            fillPixelEllipse(ctx, p.x, p.y, w * 1.7, h * 1.5, halo);
-            fillPixelEllipse(ctx, p.x, p.y, w * 1.15, h * 1.05, halo);
-
-            if (rect.shape === 'ellipse') {
-                fillPixelEllipse(ctx, p.x, p.y, w / 2, h / 2, coreFill);
-            } else {
-                ctx.fillStyle = coreFill;
-                ctx.fillRect(left, top, w, h);
-            }
-            ctx.fillStyle = hotFill;
-            ctx.fillRect(Math.round(p.x - 1), Math.round(p.y - h / 2 + 1), 2, Math.max(2, Math.round(h * 0.45)));
-        }
+    _drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, ...args) {
+        return BuildingLightSources.drawWarmthWindows.call(this, ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, ...args);
     }
 
     _drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY) {
-        const [lx, ly] = descriptor.at;
-        const { r, g, b } = hexToRgb(descriptor.color);
-        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${descriptor.alpha})`;
-        for (const step of descriptor.steps) {
-            const offsetX = Number(step.offset?.[0]) || 0;
-            const offsetY = Number(step.offset?.[1]) || 0;
-            const localY = ly + offsetY;
-            if (!shouldDrawLocalY(localY)) continue;
-            const p = localPoint(lx + offsetX, localY);
-            ctx.fillRect(p.x, p.y, Math.max(1, step.w || 1), Math.max(1, step.h || 1));
-        }
+        return BuildingLightSources.drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY);
     }
 
     _clipToSplitPass(ctx, entry, wx, wy, splitPass = 'whole', horizonY = null, dims = null, baseAnchor = null, column = null) {
@@ -4322,70 +2548,8 @@ export class BuildingSprite {
         }
     }
 
-    _ritualLightSources(lightBoost = 1) {
-        const sources = [];
-        for (const building of this.buildings) {
-            const rituals = this._ritualsFor(building.type);
-            if (!rituals.length) continue;
-            const entry = this.assets.getEntry(`building.${building.type}`);
-            const center = this._buildingScreenCenter(building);
-            const baseAnchor = this.assets.getAnchor(entry?.id || `building.${building.type}`);
-            const toOrigin = ([lx, ly]) => ({
-                x: center.x - baseAnchor[0] + lx,
-                y: center.y - baseAnchor[1] + ly,
-            });
-            for (const ritual of rituals) {
-                const fade = this._ritualFade(ritual);
-                if (fade <= 0.03) continue;
-                if (building.type === 'forge') {
-                    sources.push(normalizeLightSource({
-                        id: `ritual:${ritual.id}:spark`,
-                        kind: 'spark',
-                        origin: toOrigin(getBuildingEffectAnchor('forge', 'anvil', [195, 150])),
-                        color: '#ffcf6a',
-                        radius: 24 + this._ritualProgress(ritual) * 34,
-                        alpha: fade * 0.5 * lightBoost,
-                        overlay: 'atmosphere.light.fire-glow',
-                        buildingType: building.type,
-                        building,
-                    }));
-                } else if (building.type === 'mine') {
-                    sources.push(normalizeLightSource({
-                        id: `ritual:${ritual.id}:ore`,
-                        kind: 'spark',
-                        origin: toOrigin(getBuildingEffectAnchor('mine', 'mouth', [128, 158])),
-                        color: ritual.cargo
-                            ? mixHex(this._mineSeamColor(), '#9fd8f0', this._mineCargoMix(ritual.cargo).bucket)
-                            : this._mineSeamColor(),
-                        radius: 44 + fade * 24,
-                        alpha: fade * 0.3 * lightBoost,
-                        overlay: 'atmosphere.light.lantern-glow',
-                        buildingType: building.type,
-                        building,
-                    }));
-                } else if (building.type === 'portal') {
-                    const color = ritual.action === 'dismiss'
-                        ? '#f08a8a'
-                        : ritual.action === 'familiar-wait'
-                            ? '#f2d36b'
-                            : ritual.action === 'familiar-return'
-                                ? '#bda7ff'
-                                : '#8feaff';
-                    sources.push(normalizeLightSource({
-                        id: `ritual:${ritual.id}:portal`,
-                        kind: 'orbit',
-                        origin: toOrigin(getBuildingEffectAnchor('portal', 'vortex', [156, 128])),
-                        color,
-                        radius: 58,
-                        alpha: fade * 0.26 * lightBoost,
-                        overlay: 'atmosphere.light.lantern-glow',
-                        buildingType: building.type,
-                        building,
-                    }));
-                }
-            }
-        }
-        return sources;
+    _ritualLightSources(...args) {
+        return BuildingLightSources.ritualLightSources.call(this, ...args);
     }
 
     _fillPixelCircle(ctx, cx, cy, radius) {
@@ -4395,217 +2559,32 @@ export class BuildingSprite {
         }
     }
 
-    // The Harbor's light is the pool path's (its static lamp sources) and the
-    // emissive sidecar's; this ungraded overlay draws no screen-blend discs or
-    // wake arcs. What remains is cloth and cargo, snapped to the art grid and
-    // taken through the frame's C2 grade so it sits in the island's light.
-    _drawHarborMasterOffice(ctx, localPoint, building = null) {
-        // 5.A — the signals hoist on the outer bunting mast of the north pier;
-        // the cargo stands on the quay deck between the door and the coping.
-        const signal = localPoint(341, 116);
-        const pier = localPoint(140, 205);
-        const lightGrade = this._overlayLightGrade();
-        const grade = lightGrade ? (tone) => gradeTone(tone, lightGrade) : null;
-        const windX = pennantWind(this.atmosphereState?.weather);
-        const tMs = this.frame * 16;
-
-        // 6.5 — signal pennants on the mast: three cloths of the shared pixel
-        // pennant strip (PixelPennant), hoisted on the mast's own line, flying
-        // downwind at 4 fps and hanging on the rest frame in calm air.
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        const releaseDay = this.releaseDay?.dayPennantUp?.(Date.now()) === true;
-        HARBOR_SIGNAL_PENNANTS.forEach(([dy, color, shade], index) => {
-            const release = index === 0 && releaseDay;
-            drawPennant(ctx, signal.x + 3, signal.y + dy + 14, {
-                accent: release ? HARBOR_RELEASE_PENNANT[0] : color,
-                shade: release ? HARBOR_RELEASE_PENNANT[1] : shade,
-                grade,
-                frame: pennantFrame(tMs, windX, { motion: this.motionScale > 0, phase: index }),
-                windX,
-                withPole: false,
-            });
-        });
-        ctx.restore();
-        this._drawHarborActivityMarkers(ctx, pier, building, lightGrade);
+    _drawHarborMasterOffice(ctx, localPoint, ...args) {
+        return HarborArchivePainters.drawHarborMasterOffice.call(this, ctx, localPoint, ...args);
     }
 
-    // Quay cargo, one static crate per activity quarter (`static` motion band;
-    // no bob). The failure itself is the HarborTraffic broken bracket on the
-    // jetty (C4); a failed push only turns the crate tags to failure red here.
-    _drawHarborActivityMarkers(ctx, pier, building, lightGrade = null) {
-        const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 }, alert: false };
-        const activeWorking = this._watchtowerActiveCount();
-        const failed = this.harborStatus?.failedPushActive;
-        const signal = Math.max(activity.intensity, activity.occupancy.ratio, Math.min(1, activeWorking / 6));
-        if (signal <= 0.16 && !failed) return;
-
-        const cargoCount = Math.max(1, Math.min(4, Math.ceil(signal * 4)));
-        // The failure tag is a reserved status colour and stays ungraded; the
-        // ordinary gold tag is cloth and takes the grade.
-        const tagColor = failed ? '#ff755d' : gradeTone('#ffd37a', lightGrade);
-        const rim = gradeTone('#1f140c', lightGrade);
-        const litTop = gradeTone('#a87a46', lightGrade);
-        const strap = gradeTone('#3d2a1b', lightGrade);
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (let i = 0; i < cargoCount; i++) {
-            // One static crate per 16 px along the coping's 2:1 run.
-            const x = Math.round(pier.x - 28 + i * 16);
-            const y = Math.round(pier.y - 15 - i * 8);
-            // Crate: 1-texel dark rim, lit top plank, timber body, iron strap.
-            ctx.fillStyle = rim;
-            ctx.fillRect(x - 5, y - 6, 10, 9);
-            ctx.fillStyle = gradeTone(i < activeWorking ? '#8a5a32' : '#5e4228', lightGrade);
-            ctx.fillRect(x - 4, y - 4, 8, 6);
-            ctx.fillStyle = litTop;
-            ctx.fillRect(x - 4, y - 5, 8, 1);
-            ctx.fillStyle = strap;
-            ctx.fillRect(x - 1, y - 5, 2, 7);
-            ctx.fillStyle = tagColor;
-            ctx.fillRect(x - 3, y - 8, 6, 2);
-        }
-        ctx.restore();
+    _drawHarborActivityMarkers(ctx, pier, building, ...args) {
+        return HarborArchivePainters.drawHarborActivityMarkers.call(this, ctx, pier, building, ...args);
     }
 
-    // The re-authored hall carries its lanterns and rose window in authored
-    // art and the emissive sidecar, and busy reading already lights the steps
-    // through the pool path (`_archiveSpillLightSources`) and drifts
-    // `archiveMote` dust through the door (`_spawnEmittersFor`). This ungraded
-    // overlay adds no screen-blend window, door or lamp discs over the face.
     _drawArchiveEnhancement(ctx, localPoint) {
-        const doorway = localPoint(...getBuildingEffectAnchor('archive', 'doorway', [168, 130]));
-        // Reduced motion: ParticleSystem is muted so the high-intensity
-        // doorway archiveMote burst would be invisible. Stamp a small fixed
-        // dot cluster so the read signal still reads at the door.
-        if (!this.motionScale && (this._archiveReadIntensity || 0) > 0.6) {
-            this._drawArchiveStaticDoorBurst(ctx, doorway);
-        }
-        this._drawArchiveRitual(ctx, doorway, this._latestRitual('archive'));
+        return HarborArchivePainters.drawArchiveEnhancement.call(this, ctx, localPoint);
     }
 
     _drawArchiveStaticDoorBurst(ctx, doorway) {
-        const dots = [
-            [0, -8], [-7, -2], [7, -2], [-3, 6], [3, 6],
-        ];
-        ctx.save();
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#fff1bd';
-        for (const [dx, dy] of dots) {
-            ctx.fillRect(doorway.x + dx, doorway.y + dy, 2, 2);
-        }
-        ctx.restore();
+        return HarborArchivePainters.drawArchiveStaticDoorBurst(ctx, doorway);
     }
 
-    // The hearth's light is the pool path's (the Forge static sources scaled by
-    // `_forgeGlow`, plus `_forgeSpillLightSources` on the apron at night) and
-    // the emissive sidecar's. This ungraded overlay draws no heat bloom, no
-    // chimney or anvil discs and no molten smear across the wall: only the
-    // anvil sparks that say work is being struck.
-    _drawForgeEnhancement(ctx, localPoint, building = null) {
-        const anvil = localPoint(...getBuildingEffectAnchor('forge', 'anvil', [104, 200]));
-        const hearth = localPoint(...getBuildingEffectAnchor('forge', 'hearth', [73, 162]));
-        const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 } };
-        this._drawForgeActivityMarks(ctx, anvil, activity, building, hearth);
+    _drawForgeEnhancement(ctx, localPoint, ...args) {
+        return ForgePainters.drawForgeEnhancement.call(this, ctx, localPoint, ...args);
     }
 
-    // Crisp pixel-stamp anvil & hearth sparks while Forge is actively working,
-    // scaled by worker tier (1 / 2–4 / 5+ workers) and silent when banked.
-    // Stepped at 4 fps (reduced motion holds frame 0), with a 1-texel hot-rust
-    // rim so sparks remain legible in bright noon daylight at zoom 1–2.
-    _drawForgeActivityMarks(ctx, anvil, activity, building = null, hearth = null) {
-        if (building && this._restMaskShowing(building)) return;
-        const workers = this.partGates?.workingCount?.('forge')
-            ?? (building ? this._workingVisitorCountFor(building) : 0);
-        const wTier = workerTier(workers);
-        const signal = Math.max(activity?.intensity || 0, activity?.occupancy?.ratio || 0);
-        if (wTier === 0 && signal <= 0.14) return;
-        const count = wTier > 0
-            ? (wTier === 1 ? 4 : wTier === 2 ? 6 : 8)
-            : Math.max(2, Math.min(4, Math.ceil(signal * 4)));
-        const step = this.motionScale > 0 ? (Math.floor(this.frame / 15) % 4) : 0;
-        const rim = activity?.alert ? '#992b1d' : '#b84214';
-        const body = activity?.alert ? '#ff755d' : '#ffb347';
-        const core = '#fff4c2';
-        // Offsets relative to anvil (and upper hearth arch for crowded tiers).
-        const offsets = [
-            [-6, -8], [4, -12], [12, -6], [-12, -4],
-            [16, -13], [-2, -16], [8, -19], [-10, -14],
-        ];
-        const stepDrift = [
-            [0, 0], [1, -2], [-1, -4], [2, -1],
-        ];
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (let i = 0; i < count; i++) {
-            const [ox, oy] = offsets[i % offsets.length];
-            const [dx, dy] = stepDrift[(step + i) % stepDrift.length];
-            const x = Math.round(anvil.x + ox + dx);
-            const y = Math.round(anvil.y + oy + dy);
-            ctx.fillStyle = rim;
-            ctx.fillRect(x - 1, y - 1, 4, 4);
-            ctx.fillStyle = body;
-            ctx.fillRect(x - 1, y, 2, 2);
-            ctx.fillRect(x + 1, y - 1, 1, 2);
-            ctx.fillStyle = core;
-            ctx.fillRect(x, y - 1, 2, 2);
-        }
-        if (hearth && wTier > 0) {
-            const embers = wTier >= 2 ? 3 : 2;
-            for (let i = 0; i < embers; i++) {
-                const phase = (step + i) % 4;
-                const ex = Math.round(hearth.x - 4 + i * 5 + (phase & 1 ? 1 : -1));
-                const ey = Math.round(hearth.y - 4 - phase * 3 - i * 2);
-                ctx.fillStyle = rim;
-                ctx.fillRect(ex - 1, ey - 1, 3, 3);
-                ctx.fillStyle = body;
-                ctx.fillRect(ex, ey, 2, 2);
-                ctx.fillStyle = core;
-                ctx.fillRect(ex, ey, 1, 1);
-            }
-        }
-        ctx.restore();
+    _drawForgeActivityMarks(ctx, anvil, activity, ...args) {
+        return ForgePainters.drawForgeActivityMarks.call(this, ctx, anvil, activity, ...args);
     }
 
-    // 4.4 — the workload. Three stepped billets by the anvil, one per observed
-    // count tier, and the exact `12 edit calls · last 60s` on inspection.
-    // These are *calls the classifier routed here*, never successful edits.
     _drawForgeWorkload(ctx, localPoint, selected) {
-        const profile = getBuildingWorkloadProfile('forge');
-        const workload = this._forgeWorkload;
-        if (!profile || !workload) return;
-        const tier = Math.max(0, Math.min(3, Number(workload.tier) || 0));
-        // On the GPU path, the anvil billets are emitted as a depth-sorted GPU
-        // record (forgeWorkloadSpriteFor) so foreground villagers paint over them.
-        if (tier > 0 && !this._ungradedOverlay) {
-            const [ax, ay] = profile.billets.at;
-            const [stepX, stepY] = profile.billets.step || [10, -5];
-            const w = Math.max(4, Math.round(profile.billets.w || 8));
-            const h = Math.max(3, Math.round(profile.billets.h || 4));
-            ctx.save();
-            for (let index = 0; index < tier; index++) {
-                const at = localPoint(ax + index * stepX, ay + index * stepY);
-                ctx.globalCompositeOperation = 'source-over';
-                ctx.globalAlpha = 1;
-                ctx.fillStyle = '#2b1d13';
-                ctx.fillRect(at.x - 1, at.y - 1, w + 2, h + 2);
-                ctx.fillStyle = index === 2 ? '#ffd36a' : index === 1 ? '#f08a4b' : '#c2601f';
-                ctx.fillRect(at.x, at.y, w, h);
-                ctx.globalCompositeOperation = 'screen';
-                ctx.globalAlpha = 0.5;
-                ctx.fillStyle = '#ffb347';
-                ctx.fillRect(at.x, at.y, w, 1);
-            }
-            ctx.restore();
-        }
-        if (selected && Array.isArray(profile.countAt)) {
-            const at = localPoint(profile.countAt[0], profile.countAt[1]);
-            this._drawInstrumentPlate(ctx, at.x, at.y, workload.label, { color: '#ffd36a', type: 'forge' });
-        }
+        return ForgePainters.drawForgeWorkload.call(this, ctx, localPoint, selected);
     }
 
     // Depth-sorted sprite layer for Forge's physical yard objects (anvil
@@ -4745,91 +2724,13 @@ export class BuildingSprite {
         }
     }
 
-    // The shelf itself: the newest few finished commands keep their own
-    // stamped tile — intact for `exit 0`, cracked for a non-zero exit, blank
-    // while the exit is unknown — and everything older is coalesced into an
-    // exact `xN`. Selecting a tile opens that session's detail record.
     _drawForgeResultShelf(ctx, localPoint, selected, registerHits = true) {
-        const profile = getBuildingWorkloadProfile('forge');
-        if (!profile?.shelf || !this._resultShelf.length) return;
-        const shelf = profile.shelf;
-        const max = Math.max(1, Math.round(shelf.max || 4));
-        const w = Math.max(5, Math.round(shelf.w || 9));
-        const h = Math.max(4, Math.round(shelf.h || 8));
-        const step = Math.max(w + 1, Math.round(shelf.step || 11));
-        const shown = this._resultShelf.slice(0, max);
-        const now = Date.now();
-        const origin = localPoint(shelf.at[0], shelf.at[1]);
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        // On the GPU path, the plank and result tiles are emitted as a depth-sorted
-        // GPU record (forgeWorkloadSpriteFor); keep hit registration and inspection
-        // count plates here.
-        if (!this._ungradedOverlay) {
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = 'rgba(38, 32, 30, 0.9)';
-            ctx.fillRect(origin.x - 2, origin.y + h, step * shown.length + 2, 2);
-        }
-        shown.forEach((entry, index) => {
-            const x = origin.x + index * step;
-            const y = origin.y;
-            if (!this._ungradedOverlay) {
-                const settle = this.motionScale
-                    ? Math.min(1, Math.max(0, (now - entry.placedAt) / RESULT_TILE_SETTLE_MS))
-                    : 1;
-                ctx.globalAlpha = 0.25 + settle * 0.75;
-                this._drawResultTile(ctx, x, y, w, h, entry.exitCode);
-            }
-            if (registerHits) {
-                this._registerInstrumentHit({
-                    kind: 'result-tile',
-                    agentId: entry.agentId,
-                    left: x - 1,
-                    top: y - 1,
-                    right: x + w + 1,
-                    bottom: y + h + 1,
-                });
-            }
-        });
-        ctx.globalAlpha = 1;
-        const coalesced = this._resultShelf.length - shown.length;
-        if (coalesced > 0 && selected) {
-            this._drawInstrumentPlate(ctx, origin.x + shown.length * step, origin.y + h / 2, `x${coalesced}`, {
-                align: 'left',
-            });
-        }
-        ctx.restore();
+        return ForgePainters.drawForgeResultShelf.call(this, ctx, localPoint, selected,
+            registerHits ? entry => this._registerInstrumentHit(entry) : null);
     }
 
     _drawResultTile(ctx, x, y, w, h, exitCode) {
-        ctx.fillStyle = 'rgba(26, 22, 20, 0.94)';
-        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-        if (exitCode === null) {
-            // Blank while the outcome is unknown: a tile with no stamp on it.
-            ctx.fillStyle = 'rgba(120, 114, 108, 0.85)';
-            ctx.fillRect(x, y, w, h);
-            ctx.fillStyle = 'rgba(58, 54, 50, 0.9)';
-            ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-            return;
-        }
-        const failed = exitCode !== 0;
-        ctx.fillStyle = failed ? '#8c4a3a' : '#c9b183';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = failed ? '#5a2c22' : '#8d7a52';
-        ctx.fillRect(x, y + h - 2, w, 2);
-        if (failed) {
-            // Cracked stamp: one stepped fracture across the tile.
-            ctx.fillStyle = '#28100c';
-            for (let index = 0; index < h; index++) {
-                ctx.fillRect(x + Math.round((index * (w - 1)) / Math.max(1, h - 1)), y + index, 1, 1);
-            }
-            return;
-        }
-        // Intact stamp: a struck seal, centred.
-        ctx.fillStyle = '#f2e2b6';
-        ctx.fillRect(x + Math.round(w / 2) - 2, y + Math.round(h / 2) - 2, 4, 3);
-        ctx.fillStyle = '#6a5a3a';
-        ctx.fillRect(x + Math.round(w / 2) - 1, y + Math.round(h / 2) - 1, 2, 1);
+        return ForgePainters.drawResultTile(ctx, x, y, w, h, exitCode);
     }
 
     _drawStaticSmokeWisp(ctx, point, { heat = 0, dust = false } = {}) {
@@ -4853,476 +2754,43 @@ export class BuildingSprite {
     }
 
     _drawArchiveRitual(ctx, doorway, ritual) {
-        const archiveWorking = Boolean(this.partGates?.isOpen?.('work.archive'));
-        if (!ritual && !archiveWorking) return;
-        const fade = ritual ? this._ritualFade(ritual) : 1;
-        let flip;
-        if (ritual) {
-            const progress = this._ritualProgress(ritual);
-            flip = ritual.motionEnabled === false
-                ? 0.5
-                : Math.abs(Math.sin(Math.min(1, progress / 0.42) * Math.PI));
-        } else if (this.motionScale > 0) {
-            // Persistent turning folio while `work.archive` is open: 4 stepped phases on the 600 ms medium band.
-            const steps = [0.05, 0.45, 0.82, 0.35];
-            flip = steps[Math.floor(this._partClockMs() / 600) % steps.length];
-        } else {
-            flip = 0.5;
-        }
-        const pageWidth = 18 * (1 - flip * 0.72);
-        const left = Math.round(doorway.x - 19);
-        const top = Math.round(doorway.y - 22);
-        const page = Math.max(2, Math.round(pageWidth));
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.fillStyle = '#2f1d12';
-        ctx.fillRect(left - 1, top - 1, 40, 26);
-        ctx.fillStyle = '#5e3c25';
-        ctx.fillRect(left, top, 38, 24);
-        ctx.fillStyle = '#e9d7a7';
-        ctx.fillRect(left + 3, top + 3, 15, 18);
-        ctx.fillStyle = '#f6e8bd';
-        ctx.fillRect(left + 21, top + 3, page, 18);
-        ctx.fillStyle = '#8a6a48';
-        for (let i = 0; i < 3; i++) {
-            const row = top + 7 + i * 5;
-            ctx.fillRect(left + 7, row, 9, 1);
-            if (page > 7) ctx.fillRect(left + 24, row, page - 7, 1);
-        }
-        if (ritual?.label) this._drawRitualLabel(ctx, doorway.x, doorway.y - 38, ritual.label, '#b3d68c', fade, ritual.building || 'archive');
-        ctx.restore();
+        return HarborArchivePainters.drawArchiveRitual.call(this, ctx, doorway, ritual);
     }
 
-    // The ore-cart track, from the tunnel threshold (`railA`) out to the last
-    // sleeper (`railB`); the ritual cart rolls along it in that direction.
     _mineRailSpan(localPoint) {
-        const railA = localPoint(...getBuildingEffectAnchor('mine', 'railFrom', [102, 181]));
-        const railB = localPoint(...getBuildingEffectAnchor('mine', 'railTo', [158, 172]));
-        const rdx = railB.x - railA.x;
-        const rdy = railB.y - railA.y;
-        const railLen = Math.hypot(rdx, rdy) || 1;
-        const ux = rdx / railLen;
-        const uy = rdy / railLen;
-        return { railA, railB, railLen, ux, uy, nx: -uy, ny: ux };
+        return MinePortalPainters.mineRailSpan(localPoint);
     }
 
     _mineCargoMix(cargo) {
-        if (!cargo || !Number.isFinite(Number(cargo.ratio))) {
-            return { ratio: 0, bucket: 0, crystalSlots: 0 };
-        }
-        const ratio = clamp01(cargo.ratio);
-        const bucket = Math.round(ratio * 8) / 8;
-        return { ratio, bucket, crystalSlots: Math.round(6 * bucket) };
+        return MinePortalPainters.mineCargoMix(cargo);
     }
 
-    _drawMineCargoHeap(ctx, x, y, cargo, alpha = 1) {
-        const mix = this._mineCargoMix(cargo);
-        for (let i = 0; i < 6; i++) {
-            const row = i < 3 ? 0 : 1;
-            const col = i % 3;
-            const px = x + (col - 1) * 7 + row * 3;
-            const py = y - 13 - row * 6;
-            const crystal = i < mix.crystalSlots;
-            const palette = crystal ? MINE_CARGO_CRYSTAL_COLORS : MINE_CARGO_ORE_COLORS;
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = palette[i % palette.length];
-            ctx.strokeStyle = crystal ? '#e6f8ff' : '#7e6a50';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            if (crystal) {
-                ctx.moveTo(px, py - 4);
-                ctx.lineTo(px + 4, py);
-                ctx.lineTo(px, py + 4);
-                ctx.lineTo(px - 4, py);
-            } else {
-                ctx.moveTo(px - 4, py + 2);
-                ctx.lineTo(px - 2, py - 3);
-                ctx.lineTo(px + 3, py - 4);
-                ctx.lineTo(px + 5, py + 2);
-            }
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            if (crystal) {
-                ctx.globalCompositeOperation = 'screen';
-                ctx.globalAlpha = alpha * 0.72;
-                ctx.fillStyle = '#e6f8ff';
-                ctx.fillRect(Math.round(px - 1), Math.round(py - 3), 1, 2);
-            }
-        }
-        ctx.globalCompositeOperation = 'source-over';
+    _drawMineCargoHeap(ctx, x, y, cargo, ...args) {
+        return MinePortalPainters.drawMineCargoHeap.call(this, ctx, x, y, cargo, ...args);
     }
 
     _drawMineRitual(ctx, mouth, rail, ritual) {
-        if (!ritual) {
-            if (!this.partGates?.isOpen?.('work.mine')) return;
-            // Occupied Mine daytime cue: park a loaded ore cart on the outer rail
-            // while `work.mine` is open (no sine bob; static while working).
-            const cartX = Math.round(rail.railA.x + rail.ux * rail.railLen * 0.78);
-            const cartY = Math.round(rail.railA.y + rail.uy * rail.railLen * 0.78);
-            const lightGrade = this._overlayLightGrade();
-            const tone = (hex) => gradeTone(hex, lightGrade);
-            ctx.save();
-            ctx.globalAlpha = 1;
-            if (this.assets?.get?.('prop.oreCart')) {
-                this.sprites.drawSprite(ctx, 'prop.oreCart', cartX, cartY);
-            } else {
-                ctx.fillStyle = tone('#2f2119');
-                ctx.fillRect(cartX - 15, cartY - 10, 30, 14);
-                ctx.fillStyle = tone('#5a3927');
-                ctx.fillRect(cartX - 14, cartY - 9, 28, 12);
-            }
-            // Stepped pixel ore and crystal chunks heaped in the cart bed.
-            const chunks = [
-                [-7, -13, 6, 4, MINE_CARGO_ORE_COLORS[0]],
-                [-1, -15, 6, 5, MINE_CARGO_CRYSTAL_COLORS[1]],
-                [5, -13, 5, 4, MINE_CARGO_ORE_COLORS[2]],
-                [-3, -18, 5, 3, MINE_CARGO_CRYSTAL_COLORS[0]],
-            ];
-            for (const [dx, dy, w, h, color] of chunks) {
-                ctx.fillStyle = tone('#221c18');
-                ctx.fillRect(cartX + dx - 1, cartY + dy - 1, w + 2, h + 2);
-                ctx.fillStyle = tone(color);
-                ctx.fillRect(cartX + dx, cartY + dy, w, h);
-            }
-            ctx.restore();
-            return;
-        }
-        const progress = this._ritualProgress(ritual);
-        const fade = this._ritualFade(ritual);
-        const swing = ritual.motionEnabled === false
-            ? -0.45
-            : -0.95 + Math.sin(Math.min(1, progress / 0.62) * Math.PI * 2) * 0.9;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.translate(mouth.x - 4, mouth.y + 2);
-        ctx.rotate(swing);
-        ctx.strokeStyle = '#3a2819';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(0, -21);
-        ctx.lineTo(0, 5);
-        ctx.stroke();
-        ctx.strokeStyle = '#d7a45c';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(-10, -23);
-        ctx.lineTo(12, -18);
-        ctx.stroke();
-        ctx.restore();
-
-        const rollProgress = ritual.motionEnabled === false
-            ? 0.6
-            : 1 - Math.pow(1 - clamp01(progress), 3);
-        const cartX = rail.railA.x + rail.ux * rail.railLen * rollProgress;
-        const cartY = rail.railA.y + rail.uy * rail.railLen * rollProgress;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        if (this.assets?.get?.('prop.oreCart')) {
-            this.sprites.drawSprite(ctx, 'prop.oreCart', cartX, cartY);
-        } else {
-            ctx.fillStyle = '#5a3927';
-            ctx.fillRect(Math.round(cartX - 15), Math.round(cartY - 10), 30, 14);
-            ctx.strokeStyle = '#2f2119';
-            ctx.strokeRect(Math.round(cartX - 15) + 0.5, Math.round(cartY - 10) + 0.5, 29, 13);
-        }
-        if (ritual.cargo && (ritual.motionEnabled === false || this._zoom >= 1)) {
-            this._drawMineCargoHeap(ctx, cartX, cartY, ritual.cargo, fade);
-        }
-        ctx.restore();
-
-        const oreProgress = ritual.motionEnabled === false ? 0.5 : clamp01((progress - 0.18) / 0.58);
-        if (oreProgress > 0 && oreProgress < 1) {
-            const mix = this._mineCargoMix(ritual.cargo);
-            const shardCount = ritual.cargo ? 2 : 1;
-            for (let i = 0; i < shardCount; i++) {
-                const shardProgress = clamp01(oreProgress - i * 0.08);
-                // Ore arcs out of the tunnel and lands where the cart stops.
-                const ox = mouth.x + (rail.railB.x - mouth.x) * shardProgress;
-                const oy = mouth.y + (rail.railB.y - 12 - mouth.y) * shardProgress
-                    - Math.sin(shardProgress * Math.PI) * (28 - i * 5);
-                const crystal = ritual.cargo && i < Math.round(2 * mix.bucket);
-                ctx.save();
-                ctx.globalAlpha = fade;
-                ctx.fillStyle = crystal
-                    ? MINE_CARGO_CRYSTAL_COLORS[i % MINE_CARGO_CRYSTAL_COLORS.length]
-                    : (ritual.cargo ? MINE_CARGO_ORE_COLORS[i % MINE_CARGO_ORE_COLORS.length] : this._mineSeamColor());
-                ctx.strokeStyle = crystal ? '#e6f8ff' : '#4a2f1c';
-                ctx.beginPath();
-                ctx.moveTo(ox - 5, oy);
-                ctx.lineTo(ox + 1, oy - 5);
-                ctx.lineTo(ox + 7, oy - 1);
-                ctx.lineTo(ox + 3, oy + 5);
-                ctx.closePath();
-                ctx.fill();
-                ctx.stroke();
-                ctx.restore();
-            }
-        }
-        if (ritual.label) this._drawRitualLabel(ctx, mouth.x, mouth.y - 40, ritual.label, this._mineSeamColor(), fade, 'mine');
-        // No percentage on the Mine (4.3): the cart's crystal/ore mix carries
-        // the class split and the selected bench carries the exact counts.
+        return MinePortalPainters.drawMineRitual.call(this, ctx, mouth, rail, ritual);
     }
 
-    // 4.3 — the assay bench. Two shallow trays retain the last 60 s of
-    // observed fresh-input ore and cache-read crystal, an assay rack states
-    // provenance one coin stamp at a time (solid = provider, hollow = estimate,
-    // half-filled = mixed), and the ledger carries exact counts. A class the
-    // provider does not report reads `unknown`; nothing here is a percentage.
-    // S5 — an empty tray or rack is not drawn (the ledger already says `0`);
-    // furniture gives way to T1 plates and bodies; the ledger rows stack on
-    // one column with no overlap, inside the visible canvas, and step off any
-    // plate or body.
     _drawMineAssayBench(ctx, localPoint) {
-        const profile = getBuildingAssayProfile('mine');
-        const assay = this._mineAssay;
-        if (!profile || !assay) return;
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        for (const tray of profile.trays) {
-            const at = localPoint(tray.at[0], tray.at[1]);
-            const value = tray.kind === 'cacheRead' ? assay.tokens.cacheRead : assay.tokens.input;
-            if (value !== null && value !== undefined && !(value > 0)) continue;
-            const w = Math.max(10, Math.round(tray.w || 26));
-            const h = Math.max(6, Math.round(tray.h || 10));
-            if (this._rectHitsSignalOrBody({ x: at.x, y: at.y, w, h })) continue;
-            this._drawAssayTray(ctx, at, tray, value);
-        }
-        const rackAt = localPoint(profile.rack.at[0], profile.rack.at[1]);
-        const stamps = Array.isArray(assay.cost?.stamps) ? assay.cost.stamps.length : 0;
-        const rackRect = {
-            x: rackAt.x,
-            y: rackAt.y,
-            w: Math.max(12, Math.round(profile.rack.w || 30)),
-            h: Math.max(8, Math.round(profile.rack.h || 12)),
-        };
-        if ((stamps > 0 || assay.cost?.stampOverflow > 0) && !this._rectHitsSignalOrBody(rackRect)) {
-            this._drawAssayRack(ctx, rackAt, profile.rack, assay.cost);
-        }
-        const rows = [];
-        if (Array.isArray(profile.countAt)) {
-            rows.push({ text: assay.tokens.label, color: MINE_CARGO_CRYSTAL_COLORS[0] });
-        }
-        if (Array.isArray(profile.costAt)) {
-            const note = assay.cost.note ? ` · ${assay.cost.note}` : '';
-            rows.push({ text: `${assay.cost.label}${note}`, color: assay.cost.coverage === 'ok' ? '#f6d384' : '#c9c2b4' });
-        }
-        const anchor = profile.countAt || profile.costAt;
-        if (rows.length && anchor && this._chitsVisible('mine')) {
-            this._drawAssayLedger(ctx, localPoint(anchor[0], anchor[1]), rows);
-        }
-        ctx.restore();
+        return MinePortalPainters.drawMineAssayBench.call(this, ctx, localPoint);
     }
 
-    // The assay ledger: one centred column of instrument plates, 17 screen px
-    // apart (16 px plate + 1 px gap), placed at the first candidate slot that
-    // is inside the canvas and clear of T1 plates and bodies.
     _drawAssayLedger(ctx, at, rows) {
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        const pitch = 17;
-        ctx.save();
-        ctx.font = WORLD_BODY_FONT_11;
-        let width = 0;
-        for (const row of rows) width = Math.max(width, measureLabelText(ctx, String(row.text || '')) + 10);
-        ctx.restore();
-        const height = rows.length * pitch;
-        const view = this._plaqueWorldViewport(ctx, 1 / zoom);
-        const blockAt = (dx, dy) => ({
-            x: at.x + (dx - width / 2) / zoom,
-            y: at.y + (dy - 8) / zoom,
-            w: width / zoom,
-            h: height / zoom,
-        });
-        const inView = rect => !view || (rect.x >= view.left && rect.y >= view.top
-            && rect.x + rect.w <= view.right && rect.y + rect.h <= view.bottom);
-        const candidates = [[0, 0], [0, 24], [0, -height - 8], [width / 2 + 24, 0], [-width / 2 - 24, 0], [0, 48], [0, -height - 32]];
-        let chosen = null;
-        for (const [dx, dy] of candidates) {
-            const rect = blockAt(dx, dy);
-            if (inView(rect) && !this._rectHitsSignalOrBody(rect)) {
-                chosen = rect;
-                break;
-            }
-        }
-        if (!chosen) {
-            // Nowhere clear: keep the home slot, clamped into view; any row
-            // that would still cover a T1 plate is dropped by the plate itself.
-            chosen = blockAt(0, 0);
-            if (view) {
-                chosen.x = Math.min(Math.max(chosen.x, view.left), view.right - chosen.w);
-                chosen.y = Math.min(Math.max(chosen.y, view.top), view.bottom - chosen.h);
-            }
-        }
-        const centerX = chosen.x + chosen.w / 2;
-        rows.forEach((row, index) => {
-            this._drawInstrumentPlate(ctx, centerX, chosen.y + (8 + index * pitch) / zoom, row.text, {
-                color: row.color,
-                type: 'mine',
-            });
-        });
+        return MinePortalPainters.drawAssayLedger.call(this, ctx, at, rows);
     }
 
-    // Quantized fill only: six nugget slots on a documented log ladder, so a
-    // tray reads as more or less at a glance while the exact number stays on
-    // the slate. `null` is an explicitly unknown class, not an empty tray.
     _drawAssayTray(ctx, at, tray, value) {
-        const w = Math.max(10, Math.round(tray.w || 26));
-        const h = Math.max(6, Math.round(tray.h || 10));
-        const left = Math.round(at.x);
-        const top = Math.round(at.y);
-        ctx.fillStyle = 'rgba(36, 28, 20, 0.92)';
-        ctx.fillRect(left, top, w, h);
-        ctx.fillStyle = 'rgba(126, 106, 80, 0.9)';
-        ctx.fillRect(left, top, w, 1);
-        ctx.fillRect(left, top + h - 1, w, 1);
-        ctx.fillRect(left, top, 1, h);
-        ctx.fillRect(left + w - 1, top, 1, h);
-        if (value === null || value === undefined) {
-            this._drawInstrumentPlate(ctx, left + w / 2, top + h / 2, 'unknown', { color: '#c6beb2', type: 'mine' });
-            return;
-        }
-        const nuggets = value <= 0 ? 0 : Math.max(1, Math.min(6, 1 + Math.floor(Math.log2(value / 100))));
-        const crystal = tray.kind === 'cacheRead';
-        const palette = crystal ? MINE_CARGO_CRYSTAL_COLORS : MINE_CARGO_ORE_COLORS;
-        for (let index = 0; index < nuggets; index++) {
-            const col = index % 3;
-            const row = index < 3 ? 0 : 1;
-            const x = left + 5 + col * 8;
-            const y = top + h - 3 - row * 4;
-            ctx.fillStyle = palette[index % palette.length];
-            if (crystal) {
-                ctx.beginPath();
-                ctx.moveTo(x, y - 3);
-                ctx.lineTo(x + 3, y);
-                ctx.lineTo(x, y + 2);
-                ctx.lineTo(x - 3, y);
-                ctx.closePath();
-                ctx.fill();
-            } else {
-                ctx.fillRect(x - 3, y - 2, 6, 4);
-            }
-        }
+        return MinePortalPainters.drawAssayTray.call(this, ctx, at, tray, value);
     }
 
-    // One coin stamp per covered session. The measured window on the slate gives the amount.
     _drawAssayRack(ctx, at, rack, cost) {
-        const w = Math.max(12, Math.round(rack.w || 30));
-        const h = Math.max(8, Math.round(rack.h || 12));
-        const left = Math.round(at.x);
-        const top = Math.round(at.y);
-        ctx.fillStyle = 'rgba(30, 24, 18, 0.9)';
-        ctx.fillRect(left, top, w, h);
-        ctx.fillStyle = 'rgba(126, 106, 80, 0.85)';
-        ctx.fillRect(left, top + h - 1, w, 1);
-        const stamps = Array.isArray(cost?.stamps) ? cost.stamps : [];
-        stamps.forEach((source, index) => {
-            const cx = left + 4 + index * 5;
-            const cy = top + Math.round(h / 2);
-            ctx.fillStyle = source === 'provider' ? '#f6d384' : 'rgba(246, 211, 132, 0.42)';
-            if (source === 'provider') {
-                ctx.fillRect(cx - 2, cy - 2, 4, 4);
-            } else {
-                ctx.fillRect(cx - 2, cy - 2, 4, 1);
-                ctx.fillRect(cx - 2, cy + 1, 4, 1);
-                ctx.fillRect(cx - 2, cy - 1, 1, 2);
-                ctx.fillRect(cx + 1, cy - 1, 1, 2);
-                if (source === 'mixed') {
-                    ctx.fillStyle = '#f6d384';
-                    ctx.fillRect(cx - 2, cy - 2, 2, 4);
-                }
-            }
-        });
-        if (cost?.stampOverflow > 0) {
-            this._drawInstrumentPlate(ctx, left + 4 + stamps.length * 5, top + h / 2, `+${cost.stampOverflow}`, {
-                align: 'left',
-                type: 'mine',
-            });
-        }
+        return MinePortalPainters.drawAssayRack.call(this, ctx, at, rack, cost);
     }
 
     _drawPortalRitual(ctx, gate, ritual) {
-        const portalWorking = Boolean(this.partGates?.isOpen?.('work.portal'));
-        if (!ritual && !portalWorking) return;
-        const fade = ritual ? this._ritualFade(ritual) : 1;
-        const action = ritual?.action || 'portal';
-        const progress = ritual
-            ? (ritual.motionEnabled === false ? 1 : this._ritualProgress(ritual))
-            : (this.motionScale > 0 ? ((this._partClockMs() % 1280) / 1280) : 0.5);
-        // Distinguish browser-preview vs Playwright-active by re-classifying
-        // the ritual's source tool. `action === 'summon'` (and other lifecycle
-        // actions) keep the full-stack rings unchanged.
-        const reason = ritual && action === 'portal' ? this._portalReasonFor(ritual) : null;
-        const color = action === 'dismiss'
-            ? '#f08a8a'
-            : action === 'familiar-wait'
-                ? '#f2d36b'
-                : action === 'familiar-return'
-                    ? '#bda7ff'
-                    : reason === 'portal-preview'
-                        ? '#7dd3ff'
-                        : '#8feaff';
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = fade;
-        // Ceremony rings as snapped dots that step outward (inward on dismiss)
-        // in four frames; reduced motion holds mid-ring.
-        const reduced = ritual ? ritual.motionEnabled === false : !(this.motionScale > 0);
-        const ringPhase = reduced ? 0.5 : Math.min(1, Math.floor(progress * 4) / 3);
-        // portal-preview = single inner ring (cool blue); other states keep the
-        // 3-ring stack so summon/dismiss/familiar/active read as full ceremony.
-        const ringCount = reason === 'portal-preview' ? 1 : 3;
-        for (let i = 0; i < ringCount; i++) {
-            const offset = action === 'dismiss' ? (1 - ringPhase) * 13 : ringPhase * 12;
-            ringDots(ctx, gate.x, gate.y + 2, Math.round(23 + i * 8 + offset), {
-                count: 12 + i * 2,
-                dot: 1,
-                color,
-                phase: i * 0.7,
-            });
-        }
-
-        if (!ritual) {
-            ctx.restore();
-            return;
-        }
-
-        const targetSprite = this._targetSpriteForRitual(ritual);
-        if (targetSprite && action !== 'summon') {
-            const target = { x: targetSprite.x, y: targetSprite.y - 42 };
-            const control = {
-                x: (gate.x + target.x) / 2,
-                y: Math.min(gate.y, target.y) - 46,
-            };
-            const travel = action === 'dismiss' || action === 'familiar-return'
-                ? 1 - progress
-                : progress;
-            const inv = 1 - travel;
-            const pulseX = inv * inv * gate.x + 2 * inv * travel * control.x + travel * travel * target.x;
-            const pulseY = inv * inv * gate.y + 2 * inv * travel * control.y + travel * travel * target.y;
-            ctx.globalAlpha = fade * 0.5;
-            dottedCurve(ctx, gate.x, gate.y, control.x, control.y, target.x, target.y, { step: 5, color });
-            ctx.globalAlpha = fade;
-            ctx.fillStyle = color;
-            ctx.fillRect(snap(pulseX) - 1, snap(pulseY) - 2, 3, 5);
-            ctx.fillRect(snap(pulseX) - 2, snap(pulseY) - 1, 5, 3);
-        }
-
-        ctx.globalCompositeOperation = 'source-over';
-        // Procedural 16x12 floating screen for portal-active. Drawn before the
-        // label so the parchment tag sits above it.
-        if (reason === 'portal-active') {
-            this._drawPortalActiveScreen(ctx, gate, fade);
-        }
-        ctx.globalAlpha = fade;
-        this._drawInstrumentPlate(ctx, gate.x, gate.y - 46, this._portalRitualLabel(ritual), {
-            color: '#d9fbff',
-            border: color,
-            type: 'portal',
-        });
-        ctx.restore();
+        return MinePortalPainters.drawPortalRitual.call(this, ctx, gate, ritual);
     }
 
     // Re-classify the ritual's source tool/input to recover the
@@ -5341,201 +2809,20 @@ export class BuildingSprite {
         return null;
     }
 
-    // Canvas-drawn 16x12 rounded screen hovering above the gate.
-    // Scanline drift uses `frame` so it pauses under reduced motion. No PixelLab.
     _drawPortalActiveScreen(ctx, gate, fade) {
-        const w = 16;
-        const h = 12;
-        const x = Math.round(gate.x - w / 2);
-        const y = Math.round(gate.y - 34);
-        ctx.save();
-        ctx.globalAlpha = fade * 0.9;
-        // A 1-texel cyan bezel around the dark screen, corners notched.
-        ctx.fillStyle = '#8feaff';
-        ctx.fillRect(x + 1, y, w - 2, h);
-        ctx.fillRect(x, y + 1, w, h - 2);
-        ctx.fillStyle = '#121c2a';
-        ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-        // Faint scanline that drifts top-to-bottom; static at row 5 when motion is off.
-        const drift = this.motionScale ? Math.floor((this.frame * 0.18) % (h - 2)) : 5;
-        ctx.globalAlpha = fade * 0.45;
-        ctx.fillStyle = '#bff2ff';
-        ctx.fillRect(x + 1, y + 1 + drift, w - 2, 1);
-        ctx.restore();
+        return MinePortalPainters.drawPortalActiveScreen.call(this, ctx, gate, fade);
     }
 
     _portalRitualLabel(ritual) {
-        const lifecycle = ritual?.commandLifecycle;
-        const fallback = lifecycle?.kind === 'spawn'
-            ? 'SUMMON'
-            : lifecycle?.kind === 'close'
-                ? 'DISMISS'
-                : lifecycle?.kind === 'wait'
-                    ? 'ATTUNE'
-                    : lifecycle?.kind === 'resume'
-                        ? 'RECALL'
-                        : lifecycle?.kind === 'send_input'
-                            ? 'TETHER'
-                            : 'PORTAL';
-        return wordFitLabel(ritual?.label || fallback, 12).toUpperCase();
+        return BuildingLabels.portalRitualLabel(ritual);
     }
 
     _drawTaskboardBoard(ctx, localPoint) {
-        const board = this._taskboardBoard();
-        const view = board?.fleet
-            ? this._taskboardFleetView(board.fleet)
-            : this._taskboardViewFor(board?.agent || null, 3);
-        if (!view) return false;
-        const zoom = this._zoom > 0 ? this._zoom : 1;
-        // XP-5 — a postcard frame shows the slate wiped (its own cache key):
-        // the chalk names tasks and agents.
-        if (postcardFrame()) this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|postcard`, () => {}, { stepped: true });
-        else this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|${JSON.stringify(view)}`, (slateCtx, slateTopLeft) => (
-            this._paintTaskboardChalk(slateCtx, slateTopLeft, view, zoom)
-        ), { stepped: true });
-        return true;
+        return CivicPainters.drawTaskboardBoard.call(this, ctx, localPoint);
     }
 
-    // The chalk layout in flat slate space, written onto the angled board.
-    // Chalk is type on the C5 grid (5.4): the frame cancels camera zoom so the
-    // header is 8 px Press Start 2P and the rows 11 px Departure Mono at every
-    // zoom. S11 — every glyph stays upright and whole on the pixel grid: a
-    // line follows the slate's slope by stepping each glyph (and each rule
-    // segment) down by whole screen pixels, never by shearing glyph pixels.
-    // A row on the 2:1 slope falls several pitches across the slate, so rows
-    // sit on a wide pitch (18 px; 30 px for the doubled z3 type) with a faint ruled line
-    // in the gap beneath each: the eye follows one row's rule, never a
-    // neighbour's glyphs. The slate's size in screen pixels decides how many
-    // rows fit; rows that do not fit fold into one exact `+N more` line of
-    // their own, never a bare ellipsis.
     _paintTaskboardChalk(ctx, slateTopLeft, view, zoom = 1) {
-        const chalk = 'rgba(231, 234, 216, 0.94)';
-        const dimChalk = 'rgba(211, 218, 201, 0.5)';
-        const accent = '#8bd7ff';
-        const unit = zoom > 0 ? zoom : 1;
-        const shear = TASKBOARD_SLATE.shear;
-        const inset = 3;
-        const k = unit >= 3 ? 2 : 1;
-        const lineHeight = k === 2 ? 30 : 18;
-        const ruleColor = 'rgba(211, 218, 201, 0.16)';
-        const drop = x => Math.round(x * shear);
-        // One upright glyph at a time, each dropped to the slope at its left edge.
-        const steppedText = (text, x, baseline, strike = null) => {
-            let cursor = x;
-            for (const glyph of String(text)) {
-                const advance = measureLabelText(ctx, glyph);
-                const y = baseline + drop(cursor);
-                ctx.fillText(glyph, cursor, y);
-                if (strike && glyph.trim()) {
-                    const fill = ctx.fillStyle;
-                    ctx.fillStyle = strike;
-                    ctx.fillRect(cursor, y - 4 * k, Math.ceil(advance), k);
-                    ctx.fillStyle = fill;
-                }
-                cursor += advance;
-            }
-        };
-        // A horizontal slate rule, stepped down the slope one whole pixel at a time.
-        const steppedRule = (x, y, width, thickness) => {
-            const step = Math.max(1, Math.round(1 / Math.max(0.01, shear)));
-            for (let px = 0; px < width; px += step) {
-                ctx.fillRect(x + px, y + drop(x + px), Math.min(step, width - px), thickness);
-            }
-        };
-        ctx.save();
-        ctx.translate(slateTopLeft.x, slateTopLeft.y);
-        ctx.scale(1 / unit, 1 / unit);
-        snapScreenOrigin(ctx);
-        // Chalk never leaves the slate: clip to the art's 2:1 slate quad
-        // (measured on building.taskboard/base.png: x82–167, top y59 at the
-        // left stile, falling one pixel per two across).
-        const slateW = Math.floor(TASKBOARD_SLATE.w * unit);
-        const slateH = Math.floor(TASKBOARD_SLATE.h * unit);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(slateW, drop(slateW));
-        ctx.lineTo(slateW, drop(slateW) + slateH);
-        ctx.lineTo(0, slateH);
-        ctx.closePath();
-        ctx.clip();
-        // The top inset clears the slope under a glyph's width, so upright
-        // header glyphs stay whole below the slate's falling top edge.
-        const inner = {
-            x: inset,
-            y: inset + 2 * k,
-            w: slateW - inset * 2,
-            h: slateH - inset * 2 - 2 * k,
-        };
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        ctx.font = k === 2 ? WORLD_DISPLAY_FONT_16 : WORLD_DISPLAY_FONT_8;
-        ctx.fillStyle = chalk;
-        // A line that ends in an exact count (` · 3/24`) shortens its words,
-        // never the count.
-        const fitKeepingCount = (text, maxWidth) => {
-            if (measureLabelText(ctx, text) <= maxWidth) return text;
-            const cut = text.lastIndexOf(' · ');
-            if (cut < 0) return fitLabelText(ctx, text, maxWidth);
-            const tail = text.slice(cut);
-            const room = maxWidth - measureLabelText(ctx, tail);
-            if (room < measureLabelText(ctx, 'Ab…')) return fitLabelText(ctx, text.slice(cut + 3), maxWidth);
-            return fitLabelText(ctx, text.slice(0, cut), room).replace(/\s+…$/, '…') + tail;
-        };
-        steppedText(fitKeepingCount(view.header, inner.w), inner.x, inner.y + 8 * k);
-        ctx.fillStyle = 'rgba(139, 215, 255, 0.42)';
-        steppedRule(inner.x, inner.y + 10 * k, inner.w, k);
-        const contentTop = inner.y + 13 * k;
-        const capacity = Math.max(0, Math.floor((inner.h - 13 * k) / lineHeight));
-        const requestedRows = view.layout.rows;
-        let rows = requestedRows;
-        if (requestedRows.length > capacity) {
-            const kept = capacity > 0 ? requestedRows.slice(0, capacity - 1) : [];
-            const hidden = requestedRows.slice(kept.length);
-            let items = 0;
-            let phases = 0;
-            for (const row of hidden) {
-                if (row.kind === 'item') items += 1;
-                else if (row.kind === 'phase') phases += 1;
-                else if (row.kind === 'plan') items += 1;
-                else if (row.kind === 'more') items += Number(row.count) || 0;
-            }
-            const parts = [];
-            if (items > 0) parts.push(`+${items} more`);
-            if (phases > 0) parts.push(`+${phases} phase${phases === 1 ? '' : 's'}`);
-            // When both counts do not fit one row, the row still states an
-            // exact number: every hidden row, items and phases together.
-            rows = capacity > 0 ? [...kept, { kind: 'more', text: parts.join(' · '), compact: `+${items + phases} more` }] : [];
-        }
-        ctx.font = k === 2 ? WORLD_BODY_FONT_22 : WORLD_BODY_FONT_11;
-        let phaseIndex = 0;
-        rows.forEach((row, index) => {
-            const itemIndent = row.kind === 'item' || row.kind === 'more' ? 6 : 0;
-            const x = inner.x + itemIndent;
-            const baseline = contentTop + 9 * k + index * lineHeight;
-            let rowText = row.kind === 'phase'
-                ? `${taskboardPhaseMarker(phaseIndex++)}. ${row.text} · ${row.done}/${row.total}`
-                : row.kind === 'plan'
-                    ? `${row.text} · ${row.done}/${row.total}`
-                    : row.text;
-            if (row.compact && measureLabelText(ctx, rowText) > inner.w - itemIndent) rowText = row.compact;
-            const text = row.kind === 'phase' || row.kind === 'plan'
-                ? fitKeepingCount(rowText, inner.w - itemIndent)
-                : fitLabelText(ctx, rowText, inner.w - itemIndent);
-            if ((row.kind === 'phase' && row.active) || row.status === 'in_progress') {
-                ctx.fillStyle = accent;
-                const markX = x - (itemIndent ? 5 : 3);
-                ctx.fillRect(markX, baseline - 6 * k + drop(markX), 2, 4 * k);
-            }
-            ctx.fillStyle = row.status === 'completed'
-                ? dimChalk
-                : row.status === 'in_progress'
-                    ? accent
-                    : chalk;
-            steppedText(text, x, baseline, row.status === 'completed' ? dimChalk : null);
-            ctx.fillStyle = ruleColor;
-            steppedRule(inner.x, baseline + 3 * k + 1, inner.w, k);
-        });
-        ctx.restore();
+        return CivicPainters.paintTaskboardChalk(ctx, slateTopLeft, view, zoom, (glyph, x, y) => ctx.fillText(glyph, x, y));
     }
 
     // 4.5 — the re-authored slate is a true 2:1 plane descending to the
@@ -5671,145 +2958,19 @@ export class BuildingSprite {
     }
 
     _drawTaskboardRitual(ctx, localPoint) {
-        const papers = this._taskboardPapers
-            .slice()
-            .sort((a, b) => a.createdAt - b.createdAt)
-            .slice(-MAX_TASKBOARD_PAPERS);
-        if (!papers.length) return;
-        const now = Date.now();
-        const pinned = papers.map((paper) => {
-            const completed = paper.status === 'completed';
-            const completeAge = completed ? Math.max(0, now - paper.completedAt) : 0;
-            const flutter = completed && this.motionScale
-                ? Math.max(0, 1 - completeAge / 2200)
-                : 0;
-            return { paper, completed, flutter };
-        });
-        // A fluttering paper repaints every frame; a still board is cached.
-        // Papers draw zero text; tag the cache key on postcard frames so the
-        // postcard cached-text check never confuses it with chalk text.
-        const signature = pinned.some(item => item.flutter > 0)
-            ? null
-            : `papers|${pinned.map(({ paper, completed }) => `${paper.slotSeed}:${completed ? 1 : 0}`).join(',')}${postcardFrame() ? '|postcard' : ''}`;
-        this._drawOnTaskboardSlate(ctx, localPoint, signature, (slateCtx, origin) => {
-            pinned.forEach(({ paper, completed, flutter }, index) => {
-                const col = index % 2;
-                const row = Math.floor(index / 2);
-                const drift = flutter ? Math.sin(this.frame * 0.42 + paper.slotSeed) * 3 : 0;
-                const angle = flutter ? Math.sin(this.frame * 0.18 + paper.slotSeed) * 0.08 : 0;
-                const x = origin.x + 16 + col * 34;
-                const y = origin.y + 6 + row * 22 + drift;
-                slateCtx.save();
-                slateCtx.translate(Math.round(x + 10), Math.round(y + 7));
-                slateCtx.rotate(angle);
-                slateCtx.globalAlpha = completed ? 0.88 : 1;
-                slateCtx.fillStyle = completed ? '#d7c088' : '#e8cf91';
-                slateCtx.strokeStyle = completed ? '#3f4e38' : '#4a3420';
-                slateCtx.lineWidth = 1;
-                slateCtx.fillRect(-10, -7, 20, 15);
-                slateCtx.strokeRect(-9.5, -6.5, 19, 14);
-                slateCtx.fillStyle = completed ? '#2d6b47' : '#9e4a35';
-                slateCtx.fillRect(-1, -9, 3, 4);
-
-                slateCtx.strokeStyle = completed ? 'rgba(50, 72, 45, 0.62)' : 'rgba(68, 44, 24, 0.55)';
-                slateCtx.lineWidth = 1;
-                for (let i = 0; i < 3; i++) {
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-6, -2 + i * 4);
-                    slateCtx.lineTo(6, -2 + i * 4);
-                    slateCtx.stroke();
-                }
-
-                if (completed) {
-                    slateCtx.strokeStyle = '#2d6b47';
-                    slateCtx.lineWidth = 2;
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-7, 1);
-                    slateCtx.lineTo(7, -2);
-                    slateCtx.stroke();
-                    slateCtx.strokeStyle = 'rgba(58, 41, 26, 0.82)';
-                    slateCtx.lineWidth = 1;
-                    slateCtx.beginPath();
-                    slateCtx.moveTo(-8, 5);
-                    slateCtx.lineTo(8, 2);
-                    slateCtx.stroke();
-                }
-                slateCtx.restore();
-            });
-        });
+        return CivicPainters.drawTaskboardRitual.call(this, ctx, localPoint);
     }
 
     _drawCommandRitual(ctx, localPoint) {
-        const rituals = this._ritualsFor('command');
-        const commandWorking = Boolean(this.partGates?.isOpen?.('work.command'));
-        if (!rituals.length && !commandWorking) return;
-        const keep = localPoint(...getBuildingEffectAnchor('command', 'keep', [174, 24]));
-        const standard = localPoint(...getBuildingEffectAnchor('command', 'standard', [174, 4]));
-        let standardAlpha = commandWorking ? 1 : 0;
-        for (const ritual of rituals) {
-            const fade = this._ritualFade(ritual);
-            if (ritual.action === 'message') {
-                this._drawCarrierBird(ctx, keep, ritual, fade);
-                continue;
-            }
-            standardAlpha = Math.max(standardAlpha, fade);
-        }
-        if (standardAlpha > 0) {
-            ctx.save();
-            ctx.globalAlpha = standardAlpha;
-            const sx = Math.round(standard.x);
-            const sy = Math.round(standard.y);
-            ctx.fillStyle = '#201814';
-            ctx.fillRect(sx, sy - 38, 2, 34);
-            // The standard: a dark-rimmed gold pennant, filled row by row.
-            ctx.fillStyle = '#3a2614';
-            fillConvex(ctx, [[sx + 2, sy - 39], [sx + 30, sy - 31], [sx + 2, sy - 23]]);
-            ctx.fillStyle = '#f2d36b';
-            fillConvex(ctx, [[sx + 2, sy - 38], [sx + 27, sy - 31], [sx + 2, sy - 24]]);
-            ctx.restore();
-        }
+        return CivicPainters.drawCommandRitual.call(this, ctx, localPoint);
     }
 
     _drawCarrierBird(ctx, source, ritual, fade) {
-        const target = this._chatTargetForRitual(ritual) || { x: source.x + 52, y: source.y + 2 };
-        const progress = ritual.motionEnabled === false ? 1 : clamp01(this._ritualProgress(ritual) / 0.72);
-        const control = { x: (source.x + target.x) / 2, y: Math.min(source.y, target.y) - 70 };
-        const inv = 1 - progress;
-        const x = inv * inv * source.x + 2 * inv * progress * control.x + progress * progress * target.x;
-        const y = inv * inv * (source.y - 24) + 2 * inv * progress * control.y + progress * progress * (target.y - 42);
-        if (ritual.motionEnabled === false) {
-            this._drawRitualLabel(ctx, source.x, source.y - 54, 'MSG', '#f2d36b', fade, ritual.building || 'command');
-            return;
-        }
-        // A pixel gull-post: a 5×3 body with a dark rim and two stepped wings
-        // that beat between two poses on the slow band.
-        const bx = snap(x);
-        const by = snap(y);
-        const up = Math.sin(this.frame * 0.3) > 0 ? 1 : 0;
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.fillStyle = '#45311c';
-        ctx.fillRect(bx - 3, by - 2, 7, 5);
-        ctx.fillStyle = '#f1ead0';
-        ctx.fillRect(bx - 2, by - 1, 5, 3);
-        ctx.fillStyle = '#f2d36b';
-        for (let i = 1; i <= 4; i++) {
-            const lift = up ? Math.min(i, 3) : Math.max(0, 2 - i);
-            ctx.fillRect(bx - 3 - i * 2, by - 1 - lift, 2, 1);
-            ctx.fillRect(bx + 2 + i * 2, by - 1 - lift, 2, 1);
-        }
-        ctx.restore();
+        return CivicPainters.drawCarrierBird.call(this, ctx, source, ritual, fade);
     }
 
-    // Building-face chit (`VISITING`, `MSG`): screen-fixed, and only for the
-    // building in view (5.6) — otherwise the plaque count already says it.
-    _drawRitualLabel(ctx, x, y, label, color, alpha = 1, type = null) {
-        const text = wordFitLabel(label, 12).toUpperCase();
-        if (!text || !this._chitsVisible(type)) return;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        this._drawInstrumentPlate(ctx, x, y, text, { color: '#fff0c4', border: color });
-        ctx.restore();
+    _drawRitualLabel(ctx, x, y, label, color, ...args) {
+        return BuildingLabels.drawRitualLabel.call(this, ctx, x, y, label, color, ...args);
     }
 
     _chatTargetForRitual(ritual) {
@@ -5865,91 +3026,15 @@ export class BuildingSprite {
     }
 
     _drawPharosLamp(ctx, beacon) {
-        const ms = this._partClockMs();
-        const motionScale = this.motionScale ?? 1;
-        const breath = fireBreath(ms, 'fire:watchtower', motionScale);
-        const flash = pharosFlashCourseAt(ms, this._lighthouseWatched(), motionScale);
-        const ox = Math.round(beacon.x);
-        const oy = Math.round(beacon.y);
-        const [, , , rim, mid, hot, core] = ART_RAMPS.beaconFire;
-        const course = breath < 0.9 ? -1 : breath < 0.98 ? 0 : 1;
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        // Outer halo courses use 4x4 Bayer dithering so the slate roof and
-        // gallery railings stay crisp underneath; inner courses fill solid.
-        this._fillDitheredCircle(ctx, ox, oy, 28 + course, 8, 0.12 + 0.02 * flash, rim);
-        this._fillDitheredCircle(ctx, ox, oy, 18 + course + flash, 12, 0.2 + 0.03 * flash, mid);
-        for (const [radius, alpha, color] of [
-            [10 + course + flash, 0.32 + 0.06 * flash, hot],
-            [5 + (flash >= 2 ? 1 : 0), 0.5 + 0.15 * flash, core],
-        ]) {
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = color;
-            this._fillPixelCircle(ctx, ox, oy, radius);
-        }
-        if (flash >= 1) this._drawPharosFlare(ctx, { x: ox, y: oy }, flash);
-        ctx.restore();
+        return WatchtowerPainters.drawPharosLamp.call(this, ctx, beacon);
     }
 
-    // The beam edge-on at lamp height: one core row and two shorter rows,
-    // ordered-dithered out to the tips in four coverage courses, plus a short
-    // vertical spike. Strictly horizontal at lamp height (never descends over
-    // the masonry below the gallery); fog lengthens it.
     _drawPharosFlare(ctx, beacon, flash) {
-        const fog = Math.max(0, Math.min(1, Number(this.atmosphereState?.weather?.fog) || 0));
-        const reach = Math.round(PHAROS_FLARE_HALF[flash] * (1 + 1.5 * fog));
-        const ox = Math.round(beacon.x);
-        const oy = Math.round(beacon.y);
-        const rows = [
-            [0, reach, ART_RAMPS.beaconFire[6], 0.95],
-            [-1, Math.round(reach * 0.45), ART_RAMPS.beaconFire[5], 0.55],
-            [1, Math.round(reach * 0.45), ART_RAMPS.beaconFire[5], 0.55],
-        ];
-        for (const [dy, half, color, alpha] of rows) {
-            if (half <= 0) continue;
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = color;
-            const y = oy + dy;
-            for (let dx = -half; dx <= half; dx++) {
-                const t = Math.abs(dx) / half;
-                const coverage = t < 0.4 ? 1 : t < 0.65 ? 0.75 : t < 0.85 ? 0.5 : 0.25;
-                const x = ox + dx;
-                if (coverage > (PHAROS_BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16) ctx.fillRect(x, y, 1, 1);
-            }
-        }
-        // A short vertical spike makes the core a four-point glint.
-        const spike = PHAROS_SPIKE_HALF[flash];
-        ctx.globalAlpha = 0.8;
-        ctx.fillStyle = ART_RAMPS.beaconFire[6];
-        for (let dy = -spike; dy <= spike; dy++) {
-            if (dy === 0 || (Math.abs(dy) > spike - 1 && ((ox + oy + dy) & 1))) continue;
-            ctx.fillRect(ox, oy + dy, 1, 1);
-        }
+        return WatchtowerPainters.drawPharosFlare.call(this, ctx, beacon, flash);
     }
 
-    // Whole-texel Bayer-dithered circle anchored to the world texel grid so it
-    // never swims during camera pans and preserves crisp sprite detail beneath.
     _fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color) {
-        if (!(radius > 0) || !(share > 0) || !(alpha > 0)) return;
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = color;
-        const r2 = radius * radius;
-        for (let dy = -radius; dy <= radius; dy++) {
-            const half = Math.floor(Math.sqrt(Math.max(0, r2 - dy * dy)));
-            const wy = oy + dy;
-            const row = (wy & 3) * 4;
-            let runStart = -half;
-            let inRun = false;
-            for (let dx = -half; dx <= half + 1; dx++) {
-                const wx = ox + dx;
-                const lit = dx <= half && PHAROS_BAYER4[row + (wx & 3)] < share;
-                if (lit === inRun) continue;
-                if (inRun) ctx.fillRect(ox + runStart, wy, dx - runStart, 1);
-                runStart = dx;
-                inRun = lit;
-            }
-        }
+        return WatchtowerPainters.fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color);
     }
 
     _spawnEmittersFor(b, dt = 16) {
@@ -6622,44 +3707,7 @@ export class BuildingSprite {
     }
 
     _updateNightLightGates(dt) {
-        const types = new Set([
-            ...this._visitorStatusByType.keys(),
-            ...this._litGateByType.keys(),
-            ...(this._patronIdsByType?.keys() || []),
-        ]);
-        for (const type of types) {
-            const target = (this._visitorStatusByType.get(type)?.working || 0) > 0
-                || (this._patronIdsByType?.get(type)?.size || 0) > 0 ? 1 : 0;
-            const current = this._litGateByType.get(type)?.value || 0;
-            const value = advanceNightOccupancyGate(current, target, dt, this.motionScale);
-            this._litGateByType.set(type, { value, target });
-        }
-        // 6.3 / NE P3.1 — each room rises (400 ms) and falls (1600 ms) toward
-        // its tier: 1.0 for an arrived worker/patron, ROUTING_ROOM_GATE (0.6)
-        // for an en-route working session at night, KEEPER_ROOM_GATE (0.40) on
-        // room 0 at lamplight/deep night (course >= 2, lamp-round gated) when
-        // empty, else 0. By day only arrived workers hold lit room slots.
-        const nightOpen = this._nightWindowGate() > 0;
-        for (const [type, slots] of this._roomSlotsByType) {
-            let lit = this._roomLitByType.get(type);
-            if (!lit || lit.length !== slots.rooms) {
-                const next = new Float32Array(slots.rooms);
-                if (lit) next.set(lit.subarray(0, Math.min(lit.length, next.length)));
-                this._roomLitByType.set(type, lit = next);
-            }
-            const workedRooms = new Set(slots.assignment.values());
-            const routingRooms = nightOpen && slots.routingAssignment?.size
-                ? new Set(slots.routingAssignment.values())
-                : null;
-            const keeper = nightOpen && this._keeperRoomActive(type);
-            for (let room = 0; room < lit.length; room++) {
-                let target = 0;
-                if (workedRooms.has(room)) target = 1;
-                else if (routingRooms?.has(room)) target = ROUTING_ROOM_GATE;
-                else if (room === 0 && keeper) target = KEEPER_ROOM_GATE;
-                lit[room] = advanceNightOccupancyGate(lit[room], target, dt, this.motionScale);
-            }
-        }
+        return BuildingLightSources.updateNightLightGates.call(this, dt);
     }
 
     _repoProjectKey(agent) {
@@ -6714,16 +3762,7 @@ export class BuildingSprite {
     }
 
     _buildingCapacityForLabel(building) {
-        const explicit = Number(building?.visitCapacity);
-        if (Number.isFinite(explicit) && explicit > 0) return Math.max(1, Math.floor(explicit));
-        const capacity = building?.capacity;
-        if (capacity && typeof capacity === 'object') {
-            const work = Number(capacity.work);
-            if (Number.isFinite(work) && work > 0) return Math.max(1, Math.floor(work));
-        }
-        return Array.isArray(building?.visitTiles)
-            ? Math.max(1, Math.min(6, building.visitTiles.filter((tile) => !tile.overflow || tile.role === 'work').length))
-            : 0;
+        return BuildingLabels.buildingCapacityForLabel(building);
     }
 
     _buildingOccupancyInfo(building, { alert = false } = {}) {
@@ -7562,16 +4601,8 @@ export class BuildingSprite {
         ctx.restore();
     }
 
-    // 4.2 / 6.3 — the exact counts beside the rooms. A room the art does not
-    // have is never invented: the surplus is the overflow number, and waiting
-    // occupants are counted, never lit.
     _drawRoomCount(ctx, localPoint, shouldDrawLocalY, state) {
-        const at = state.profile.countAt;
-        if (!Array.isArray(at) || !shouldDrawLocalY(at[1])) return;
-        const point = localPoint(at[0], at[1]);
-        const overflow = state.overflow > 0 ? ` · +${state.overflow} more` : '';
-        const text = `${state.working} working · ${state.waiting} waiting${overflow}`;
-        this._drawInstrumentPlate(ctx, point.x, point.y, text, { color: '#e8e4ec' });
+        return BuildingLabels.drawRoomCount.call(this, ctx, localPoint, shouldDrawLocalY, state);
     }
 
     // 4.6 — the canonical sleeping town. Only READY_EMPTY earns it, and only
@@ -7611,25 +4642,8 @@ export class BuildingSprite {
         return false;
     }
 
-    // 4.6 — the slate between shifts: the authored rack with nothing pinned to
-    // it, instead of the last run's papers left hanging as phantom work.
     _drawTaskboardEmptyRack(ctx, localPoint) {
-        this._drawOnTaskboardSlate(ctx, localPoint, 'empty-rack', (slateCtx, origin) => {
-            const { w, h } = TASKBOARD_SLATE;
-            const railY = origin.y + Math.round(h * 0.34);
-            slateCtx.save();
-            slateCtx.globalCompositeOperation = 'source-over';
-            slateCtx.fillStyle = 'rgba(24, 28, 26, 0.55)';
-            slateCtx.fillRect(origin.x + 4, origin.y + 4, w - 8, h - 8);
-            slateCtx.fillStyle = 'rgba(120, 104, 74, 0.85)';
-            slateCtx.fillRect(origin.x + 8, railY, w - 16, 1);
-            slateCtx.fillStyle = 'rgba(196, 178, 132, 0.9)';
-            for (let i = 0; i < 3; i++) {
-                const x = origin.x + 14 + i * Math.round((w - 28) / 2);
-                slateCtx.fillRect(x, railY - 2, 2, 3);
-            }
-            slateCtx.restore();
-        });
+        return CivicPainters.drawTaskboardEmptyRack.call(this, ctx, localPoint);
     }
 
     _buildingActivityInfo(building, { alert = this._buildingAlertFor(building) } = {}) {
@@ -7843,155 +4857,39 @@ export class BuildingSprite {
         return buildingCenterToWorld(b);
     }
 
-    // U-P4 — the Harbor plaque's ledger in the shared grammar: one row per
-    // repo (`repo · branch N`), failed repos first in the failure ink, then
-    // the oldest pending, and an explicit `+N more` row.
-    _harborLedgerRows(repos = []) {
-        return ledgerPlaqueRows(repos, { maxRows: 4 }).map((row) => {
-            if (row.more) return { label: row.label, color: WALNUT.text };
-            return {
-                label: `${row.name} · ${row.detail}`,
-                tail: String(row.count),
-                tailColor: row.failed ? STATUS_VISUALS.errored.color : null,
-                color: row.failed ? STATUS_VISUALS.errored.color : (row.profile?.labelText || row.profile?.accent || '#f6d384'),
-                profile: row.profile || null,
-            };
-        });
+    _harborLedgerRows(...args) {
+        return BuildingLabels.harborLedgerRows(...args);
     }
 
-    // W7.5 — muster rows for the Command plaque: the parent's name in its
-    // repo ink behind the repo swatch, then the exact `· out ▸ returned`.
-    _musterRows(squads = []) {
-        return squadMusterLines(squads, { maxRows: PLAQUE_MUSTER_MAX_ROWS }).map((line) => {
-            if (line.kind === 'more') return { label: line.text, color: WALNUT.text };
-            const profile = line.project ? repoProfile(line.project) : null;
-            return {
-                label: line.name,
-                color: profile?.labelText || profile?.accent || WALNUT.count,
-                profile,
-                muster: { out: line.out, returned: line.returned },
-            };
-        });
+    _musterRows(...args) {
+        return BuildingLabels.musterRows(...args);
     }
 
     _labelTextFor(building, zoom, isHovered) {
-        const label = this._resolveBuildingLabelText(building);
-        if (zoom >= LABEL_DETAIL_ZOOM) return label;
-        const short = LABEL_SHORT_TEXT[building.type];
-        if (short) return short;
-        const words = label.split(/\s+/).filter(Boolean);
-        if (words.length === 1) return label;
-        if (words.length === 2) return words.join(' ');
-        return `${words[0]} ${words[1]}`;
+        return BuildingLabels.labelTextFor.call(this, building, zoom, isHovered);
     }
 
     _resolveBuildingLabelText(building) {
-        const explicit = String(building.label || '').trim();
-        if (explicit) return explicit.toUpperCase();
-        const short = LABEL_SHORT_TEXT[building.type];
-        if (short) return short.toUpperCase();
-        if (!building.type) return '';
-        const tokenized = String(building.type).replace(/[_-]/g, ' ');
-        return tokenized
-            .split(/\s+/)
-            .map((word) => word[0]?.toUpperCase() + word.slice(1).toLowerCase())
-            .join(' ');
+        return BuildingLabels.resolveBuildingLabelText(building);
     }
 
-    _labelMetrics(ctx, building, {
-        text,
-        labelFont,
-        maxTextWidth,
-        zoom,
-        isHovered,
-        isLandmark,
-        scaleMode = 'screen-fixed',
-    }) {
-        const zoomBucket = zoom >= LABEL_DETAIL_ZOOM ? 'detail' : zoom >= LABEL_VISIBLE_ZOOM ? 'mid' : 'far';
-        const key = `${building.type}|${text}|${labelFont}|${maxTextWidth}|${zoomBucket}|${scaleMode}|${isHovered ? 1 : 0}|${isLandmark ? 1 : 0}`;
-        const cached = this._labelMetricsCache.get(key);
-        if (cached) return cached;
-
-        let displayText = text;
-        if (ctx.measureText(displayText).width > maxTextWidth) {
-            while (displayText.length > 1 && ctx.measureText(`${displayText}…`).width > maxTextWidth) {
-                displayText = displayText.slice(0, -1);
-            }
-            if (displayText.length < text.length) {
-                displayText = `${displayText}…`;
-            }
-        }
-        const metrics = {
-            displayText,
-            width: ctx.measureText(displayText).width,
-        };
-        this._labelMetricsCache.set(key, metrics);
-        return metrics;
+    _labelMetrics(ctx, building, options) {
+        return BuildingLabels.labelMetrics.call(this, ctx, building, options);
     }
 
     _boxesOverlap(a, b) {
-        return a.left < b.right
-            && a.right > b.left
-            && a.top < b.bottom
-            && a.bottom > b.top;
+        return BuildingLabels.boxesOverlap(a, b);
     }
 
     _boxesOverlapRatio(box, boxes) {
-        if (!boxes || boxes.length === 0) return 0;
-        const boxArea = Math.max(0, (box.right - box.left) * (box.bottom - box.top));
-        if (boxArea === 0) return 0;
-
-        let overlapArea = 0;
-        for (const other of boxes) {
-            const overlapLeft = Math.max(box.left, other.left);
-            const overlapTop = Math.max(box.top, other.top);
-            const overlapRight = Math.min(box.right, other.right);
-            const overlapBottom = Math.min(box.bottom, other.bottom);
-            const overlapWidth = overlapRight - overlapLeft;
-            const overlapHeight = overlapBottom - overlapTop;
-            if (overlapWidth <= 0 || overlapHeight <= 0) continue;
-            overlapArea += overlapWidth * overlapHeight;
-        }
-
-        return Math.min(1, overlapArea / boxArea);
+        return BuildingLabels.boxesOverlapRatio(box, boxes);
     }
 
     _boxesMaxOverlapRatio(box, boxes) {
-        if (!boxes || boxes.length === 0) return 0;
-        const boxArea = Math.max(0, (box.right - box.left) * (box.bottom - box.top));
-        if (boxArea === 0) return 0;
-
-        let maxOverlap = 0;
-        for (const other of boxes) {
-            const overlapLeft = Math.max(box.left, other.left);
-            const overlapTop = Math.max(box.top, other.top);
-            const overlapRight = Math.min(box.right, other.right);
-            const overlapBottom = Math.min(box.bottom, other.bottom);
-            const overlapWidth = overlapRight - overlapLeft;
-            const overlapHeight = overlapBottom - overlapTop;
-            if (overlapWidth <= 0 || overlapHeight <= 0) continue;
-            maxOverlap = Math.max(maxOverlap, (overlapWidth * overlapHeight) / boxArea);
-        }
-
-        return Math.min(1, maxOverlap);
+        return BuildingLabels.boxesMaxOverlapRatio(box, boxes);
     }
 
     _estimateLocalLabelDensity(occupiedBoxes, centerX, centerY) {
-        if (!occupiedBoxes.length) return 0;
-        const radius = 95;
-        const radiusSq = radius * radius;
-        let nearby = 0;
-
-        for (const box of occupiedBoxes) {
-            const cx = (box.left + box.right) / 2;
-            const cy = (box.top + box.bottom) / 2;
-            const dx = cx - centerX;
-            const dy = cy - centerY;
-            if (dx * dx + dy * dy <= radiusSq) {
-                nearby++;
-            }
-        }
-
-        return nearby;
+        return BuildingLabels.estimateLocalLabelDensity(occupiedBoxes, centerX, centerY);
     }
 }
