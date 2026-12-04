@@ -540,6 +540,17 @@ export function collectDampMarks({
 // Follow-up after layer extraction: move private renderer calls used here into
 // explicit layer/context methods so this module stays a frame orchestrator.
 export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = false, options = null) {
+    const frame = prepareFrame(renderer, dt, allowTerrainArtifactWait, options);
+    if (frame === false) return false;
+    renderTerrainPass(renderer, frame);
+    const entities = renderEntitiesPass(renderer, frame);
+    const composition = renderAtmospherePass(renderer, frame, entities);
+    // A deferred GPU fallback or a completed Canvas rescue ends this frame here.
+    if (typeof composition === 'boolean') return composition;
+    return renderOverlayPass(renderer, frame, entities, composition);
+}
+
+function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
     const forceCanvas = options?.forceCanvas === true;
     const deferWebGpuFailureFallback = options?.deferWebGpuFailureFallback === true;
     const ctx = renderer.ctx;
@@ -695,6 +706,18 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     renderer._updateGateDoorState?.(perfNow);
     markFrameTiming(frameTimer, 'setup');
 
+    return {
+        dt, forceCanvas, deferWebGpuFailureFallback, ctx, canvas, overlayCtx, frameTimer,
+        collectStructuralDiagnostics, paintCounts, renderNow, postcard, theatreMode, restZoom,
+        villageSnapshot, viewport, sceneCategoryFrame, sceneCategoryResolution, gpuWorldActive,
+        postFxActive, atmosphere, strike, buildingDrawables, propDrawables, frameOcclusion, perfNow,
+    };
+}
+
+function renderTerrainPass(renderer, {
+    dt, ctx, frameTimer, renderNow, villageSnapshot, viewport, gpuWorldActive, atmosphere, strike,
+    perfNow,
+}) {
     renderer._resetScreenTransform(ctx);
     ctx.clearRect(0, 0, viewport.width, viewport.height);
     // 1.5 — this frame's sun bucket for the villager contact stamps. SD-1 —
@@ -820,7 +843,12 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
         recordLiveGroundCues(renderer, groundOptions);
     }
     markFrameTiming(frameTimer, 'prelayers');
+}
 
+function renderEntitiesPass(renderer, {
+    ctx, frameTimer, collectStructuralDiagnostics, paintCounts, renderNow, viewport, sceneCategoryFrame,
+    gpuWorldActive, atmosphere, buildingDrawables, propDrawables, frameOcclusion,
+}) {
     const sortedSprites = renderer._snapshotSortedSprites();
     const agentLighting = atmosphere?.lighting || null;
     for (const sprite of sortedSprites) {
@@ -903,6 +931,19 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     }
     markFrameTiming(frameTimer, 'world-effects');
 
+    return {
+        sortedSprites, harborPendingRepos, chronicleMonumentDrawables, familiarDrawables, zoom,
+        agentRenderMode, annotationMode, drawables, cullingStats, drawableStats,
+    };
+}
+
+function renderAtmospherePass(renderer, {
+    dt, forceCanvas, deferWebGpuFailureFallback, ctx, canvas, overlayCtx, frameTimer, renderNow,
+    postcard, theatreMode, viewport, sceneCategoryResolution, gpuWorldActive, postFxActive, atmosphere,
+    strike,
+}, {
+    drawables,
+}) {
     renderer._resetScreenTransform(ctx);
     // 1.6 Canvas parity — the resident composite's stepped screen-Y aerial
     // haze over the finished Canvas world, before the frame grade.
@@ -1105,6 +1146,21 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
         renderer._setPostFxCanvasVisible?.(false);
     }
 
+    return {
+        gpuWorldRendered, gpuMarksDrawn, gpuMarks,
+    };
+}
+
+function renderOverlayPass(renderer, {
+    dt, overlayCtx, frameTimer, collectStructuralDiagnostics, paintCounts, renderNow, postcard,
+    theatreMode, restZoom, villageSnapshot, viewport, sceneCategoryFrame, sceneCategoryResolution,
+    postFxActive, atmosphere, strike, buildingDrawables, propDrawables, perfNow,
+}, {
+    sortedSprites, harborPendingRepos, chronicleMonumentDrawables, familiarDrawables, zoom,
+    agentRenderMode, annotationMode, drawables, cullingStats, drawableStats,
+}, {
+    gpuWorldRendered, gpuMarksDrawn, gpuMarks,
+}) {
     // 1.3 — the Canvas and hybrid PostFx paths grade the whole 2D frame, so
     // authored emitters keep their own light as cached cuts on the ungraded
     // overlay, under weather, marks and labels; the 2.9 water columns land
