@@ -354,7 +354,7 @@ test('the ally nod stamps and reads the motion clock, never the wall clock', () 
     const reduced = spriteStub({ motionScale: 0, _motionClock: { elapsedMs: 5_000 } });
     reduced.triggerAllyNod();
     assert.equal(reduced._allyNodStart, undefined);
-    const source = fs.readFileSync(path.join(WORLD, 'AgentSprite.js'), 'utf8');
+    const source = fs.readFileSync(path.join(WORLD, 'AgentDrawPhases.js'), 'utf8');
     const nod = source.slice(source.indexOf('// W3-D — the PairAffinity ally nod: a 1-texel dip'), source.indexOf('// V7 — every cell of this facing'));
     assert.match(nod, /this\._motionNowMs\(\) - this\._allyNodStart/);
     assert.doesNotMatch(nod, /Date\.now\(\)/);
@@ -393,7 +393,7 @@ test('Canvas strikes the body-slot marks in the GPU LAYER_ORDER, with the Report
     const records = agentLayerRecords({ body: { id: 'b' }, cairn: { id: 'c' }, tankard: { id: 't' }, artifact: { id: 'a' }, ribbon: { id: 'r' } });
     assert.deepEqual(records.map(r => [r.id, r.layer]), [['b', 2], ['a', 5], ['r', 5], ['t', 6], ['c', 6]]);
 
-    const source = fs.readFileSync(path.join(WORLD, 'AgentSprite.js'), 'utf8');
+    const source = fs.readFileSync(path.join(WORLD, 'AgentDrawPhases.js'), 'utf8');
     const start = source.indexOf("if (canvasBody && !sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'front');");
     const block = source.slice(start, source.indexOf('if (departedBody) ctx.restore();', start));
     const order = [

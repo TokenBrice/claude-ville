@@ -1,7 +1,7 @@
 import { tileKey as formatTileKey } from './TileKey.js';
 import {
     agentLayerRecords, bodyWithHead, canvasPoseCell, avatarIdleCell, headLayer, headPose, layerRecord,
-    modelLayerSheet, paletteIdentity, layerCacheStats, clearLayerCaches,
+    modelLayerSheet, layerCacheStats, clearLayerCaches,
 } from './AgentLayerRecords.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { drawEventShape, clearEventShapeCache } from '../shared/EventShapes.js';
@@ -56,13 +56,13 @@ import { Compositor, agentPaletteVariant, bakeSpriteOutline, sourceGeneration, r
 import { fillPixelEllipse } from './PixelShapes.js';
 import {
     actionNeededRingColor,
-    drawGroundMarks,
     drawSelectionChevron,
     groundMarkDepth,
     resolveGroundMarks,
     routineStatusGate,
     selectionChevronClearance,
 } from './AgentGroundMarks.js';
+import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, bodyPlacementMoving, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
@@ -152,8 +152,6 @@ const DEFAULT_BODY_BOX = Object.freeze({ left: -17, right: 17, top: -58, bottom:
 const HIT_PAD = 3;
 // S12 — the model signature clasp is a detail mark (z >= 3 or selected).
 const SIGNATURE_MIN_ZOOM = 3;
-// Plan 2.7 — crowd-pressure bodies use the baked 0.5x LOD sheet at world scale 1.
-const CROWD_LOD_SCALE = 0.5;
 // Impostor token (plan 2.1/2.7 retune): a whole-pixel provider diamond sized
 // against the 1:1 body (48–75 world px) — about a third of its height, as the
 // old kite was of the 82–120 px bodies. Half-widths per row from the apex
@@ -161,14 +159,6 @@ const CROWD_LOD_SCALE = 0.5;
 const IMPOSTOR_TOP = -16;
 const IMPOSTOR_HALF_WIDTHS = Object.freeze([1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 6, 6, 5, 4, 3, 3, 2, 1]);
 const IMPOSTOR_OUTLINE = '#070a0c';
-// Stamp box (feet-relative) covering shadow, outline and the apex status cell.
-const IMPOSTOR_BOX = Object.freeze({ left: -9, top: -22, width: 18, height: 28 });
-const BUDGET_IMPOSTOR_BODY_BOX = Object.freeze({
-    left: IMPOSTOR_BOX.left + 1,
-    right: IMPOSTOR_BOX.left + IMPOSTOR_BOX.width - 1,
-    top: IMPOSTOR_BOX.top + 1,
-    bottom: 3,
-});
 const XRAY_SILHOUETTE_CACHE_MAX = 16;
 
 function parseHexRgb(value) {
@@ -197,13 +187,6 @@ const XRAY_PALETTES = Object.freeze({
     }),
 });
 
-function releaseXraySilhouetteCache(cache) {
-    if (!cache || typeof cache.values !== 'function') return;
-    for (const entry of cache.values()) {
-        releaseCanvasBackingStore(entry?.canvas || entry);
-    }
-    cache.clear();
-}
 const WALK_PIXELS_PER_FRAME = 4.5;
 // W8.7 — the authored run cycle (actionStrip group `run`, six frames, two
 // strides) covers twice the walk's ground per frame, so at the top rung a
@@ -303,8 +286,6 @@ const TANKARD_SET_DOWN = Object.freeze({
     stool: Object.freeze({ x: 6, y: -3 }),
 });
 const PATRON_SET_DOWN_TIER = 2;
-const PATRON_SLUMP_TIER = 3;
-const PATRON_SLUMP_TEXELS = 4; // J39 — was 3
 // AG-6 — the held distress poses (`_distressPose`). An errored villager
 // stands with its back to the operator (DIR_N, the one column no resting
 // body ever holds). A rate-limited one sits the limit out on the ground,
@@ -313,7 +294,6 @@ const PATRON_SLUMP_TEXELS = 4; // J39 — was 3
 // without a sit strip holds its eye-shut idle cell GROUND_SIT_FALLBACK_DROP
 // texels lower, clipped at the ground. Static steps.
 const DISTRESS_ERRORED = 'errored';
-const DISTRESS_LIMITED = 'limited';
 const GROUND_SIT_SEAT_DY = 1;
 const GROUND_SIT_FALLBACK_DROP = 8;
 // VQ-11 — the armoured sheets (Luna, Sol and their .b) sit on a bench strip
@@ -418,13 +398,6 @@ const ACTION_STRIP_STEP_MS = Object.freeze({
     think: 440,
     celebrate: 320,
 });
-// 7.3 — authored work strips (relaxed 2026-11-23, operator decision):
-// arrived WORKING villagers hold/cycle their tool-class work strip for the
-// whole tool call on a seeded burst/pause cycle (2-3 s work, 1.5-2.5 s
-// breather), while RitualConductor keeps its 6-ritual cap for sparks and
-// overlays. During an admitted ritual the strip stays locked to the ritual's
-// gesture period so the contact frame lands on the WorkDownbeat strike.
-const WORK_STRIP_GROUPS = new Set(['strike', 'tinker', 'gaze']);
 const WORK_STRIP_PERIOD_MS = Object.freeze({
     strike: 540,
     tinker: 780,
@@ -443,9 +416,6 @@ const WAIT_HOLD_RANGE_MS = 2001;
 const WAIT_BECKON_FRAME_MS = 220;
 // 1-column head-glance pairs strictly within STRIP_FACINGS (SE<->E, W<->SW).
 const PETITIONER_GLANCE_NEIGHBOR = Object.freeze({ 1: 2, 2: 1, 6: 7, 7: 6 });
-// Explicit per-frame idle breathing bob (replaces sine rounding that evaluated
-// to 0 on every IDLE frame and scenic posture).
-const IDLE_BOB_BY_FRAME = Object.freeze([0, 0, -1, 0]);
 // Brief head-drop recoil on a rejected push (3 s; mid-walk pushes latch until
 // arrival like verified wins).
 const PUSH_RECOIL_MS = 3000;
@@ -459,9 +429,6 @@ const ACTION_STRIP_GROUPS = Object.freeze({
     [AgentAction.THINK]: 'think',
     [AgentAction.CELEBRATE]: 'celebrate',
 });
-// 2.3 — how long the resolved command slip shows its wax seal. Static mark,
-// bounded to the lifecycle event that earned it.
-const SEALED_SLIP_MS = 1800;
 
 // Immutable composed sheets share alpha archaeology, not body placement.
 // PF-3 — every sheet is indexed twice: by canvas identity (the live sheet's
@@ -526,9 +493,6 @@ function sheetMetadataEntry(source, contentKey, key, compute) {
     return value;
 }
 
-function validSpriteSource(source) {
-    return Boolean(source?.width > 0 && source?.height > 0);
-}
 
 function fallbackCellContentBounds(cell) {
     return { minX: 24, minY: 12, maxX: cell.sw - 24, maxY: cell.sh - 18 };
@@ -736,16 +700,7 @@ function rectsOverlap(a, b) {
     return Boolean(a && b) && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
-function easeOutCubic(t) {
-    const c = Math.max(0, Math.min(1, t));
-    return 1 - Math.pow(1 - c, 3);
-}
 
-// V7 — a body rides the backing-pixel grid only while it is on the move; a
-// stop-and-look pause is a stop, so the body rests on a whole texel through it.
-function bodyPlacementMoving(sprite) {
-    return Boolean(sprite.moving) && !(sprite._stopLookActiveMs > 0);
-}
 
 // Smallest angle (radians) between a direction column and a screen-space
 // bearing in atan2 space (y down), matching SpriteSheet.dirFromVelocity.
@@ -4909,641 +4864,7 @@ export class AgentSprite {
     }
 
     _drawAtScreenPosition(ctx, zoom = 1, renderMode = 'full') {
-        this._zoom = zoom;
-        // The body-frame marks (carried lantern and artifact, workflow
-        // ribbon, Report Cairn) are laid out by this frame's 1:1 body only. A
-        // hidden, impostor, overview or crowd-LOD frame keeps none, so no GPU
-        // record or Canvas blit stands at the last full-body position.
-        this._lanternMark = null;
-        this._artifactMark = null;
-        this._ribbonMark = null;
-        this._cairnMark = null;
-
-        // A pending body (materialize beat, dispatch comet, gate entry queue)
-        // is hidden on both backends: no stale GPU record stands in for it.
-        if (this.isArrivalPending()) {
-            this._lowZoomImpostor = false;
-            this._gpuFrameRecord = null;
-            this._layerFrame = null;
-            return;
-        }
-
-        // V7 — the one placement value of this frame (snapBodyPx). The body
-        // (Canvas and GPU record), crowd LOD, impostors, ground marks, x-ray,
-        // body box, hit test and every head or name anchor read it, so no
-        // per-agent layer detaches by a sub-texel from the body.
-        const placeDpr = Number(ctx?.canvas?._claudeVilleDpr) || 1;
-        const placeMoving = bodyPlacementMoving(this);
-        this._placeDpr = placeDpr;
-        this._placeX = snapBodyPx(this.x, placeMoving, zoom, placeDpr);
-        this._placeY = snapBodyPx(this.y, placeMoving, zoom, placeDpr);
-
-        // Archive fade. The renderer sets `_archiveAnim = { startedAt }` on
-        // agent:removed and disposes the sprite when progress >= 1; our job is
-        // the visual fade + sparkle flash + pinned FINAL bubble. We wrap the
-        // remaining draw body in save/restore so alpha unwinds cleanly.
-        const archiveProgress = this._archiveFadeProgress();
-        if (archiveProgress >= 1) {
-            this._lowZoomImpostor = false;
-            this._gpuFrameRecord = null;
-            this._layerFrame = null;
-            return;
-        }
-        let archivePushed = false;
-        if (archiveProgress > 0) {
-            ctx.save();
-            // Reduced-motion (motionScale === 0): hard cut, no ramp.
-            const fadeAlpha = this.motionScale > 0 ? Math.max(0, 1 - archiveProgress) : 0;
-            ctx.globalAlpha *= fadeAlpha;
-            // #32 — departure dissolves upward: lift the whole sprite a few
-            // pixels as it fades so it reads as rising away, not vanishing in
-            // place. Eased so the drift accelerates with the fade. Reduced
-            // motion already hard-cuts (fadeAlpha 0), so the shift is unseen.
-            if (this.motionScale > 0) {
-                ctx.translate(0, -easeOutCubic(archiveProgress) * 9);
-            }
-            archivePushed = true;
-        }
-
-        const currentStatus = this.agent?.status || null;
-        if (currentStatus !== this._lastStatus) {
-            if (currentStatus === AgentStatus.COMPLETED) this._completedAtMs = Date.now();
-            // 2.3 — the command slip is sealed only here, on the observed
-            // lifecycle transition out of the wait. A pending approval, however
-            // old, never earns the seal.
-            if (this._lastStatus === AgentStatus.WAITING_ON_USER && this._lastWaitReason === 'approval') {
-                this._sealedSlipUntil = Date.now() + SEALED_SLIP_MS;
-            }
-            this._lastStatus = currentStatus;
-        }
-        if (currentStatus === AgentStatus.WAITING_ON_USER) this._lastWaitReason = this.agent?.waitReason || null;
-
-        const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
-            && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
-        this._lowZoomImpostor = false;
-        this._neonPrismMark = null;
-        this._claudeHaloMark = null;
-        if (budgetMode && !this.gpuWorldEnabled) {
-            this._setBodyBox(
-                this._placeX,
-                this._placeY,
-                this._placeX + BUDGET_IMPOSTOR_BODY_BOX.left,
-                this._placeY + BUDGET_IMPOSTOR_BODY_BOX.top,
-                this._placeX + BUDGET_IMPOSTOR_BODY_BOX.right,
-                this._placeY + BUDGET_IMPOSTOR_BODY_BOX.bottom,
-            );
-            this._budgetImpostorXray = true;
-            this._drawBudgetImpostor(ctx);
-            if (departedTableau(this)) this.gpuOverlayRenderer.drawDepartedTreatment(ctx);
-            if (!this._onOpenFloor && !this.selected && !this._occludedByWorld && !this._behindBuilding) this._drawNameTag(ctx);
-            if (archivePushed) ctx.restore();
-            return;
-        }
-        this._budgetImpostorXray = false;
-
-        if (!this.compositor) {
-            this._gpuFrameRecord = null;
-            this._layerFrame = null;
-            if (archivePushed) ctx.restore();
-            return;
-        }
-
-        const profile = this._resolveDrawProfile();
-        let { identity, spriteId, profileKey } = profile;
-        const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim } = profile;
-        // 2.4 — the signature belongs to (agent id, canonical sprite family).
-        this.signature(spriteId);
-
-        const layered = Boolean(this.compositor.accessoryImage && this.assets?.get);
-        const modelSource = layered ? this.assets.get(spriteId) : null;
-        const accessorySource = layered && accessoryAssetId ? this.assets.get(accessoryAssetId) : null;
-        const committed = this._committedDrawProfile;
-        const sourcesChanged = committed && (committed.compositor !== profile.compositor
-            || committed.assets !== profile.assets || committed.compositorAssets !== profile.compositorAssets);
-        if (!validSpriteSource(this.spriteCanvas) || this._spriteProfileKey !== profileKey
-            || sourcesChanged
-            || (layered && accessorySource !== this._layerProfile?.accessorySource)
-            || (modelSource && modelSource !== this.spriteCanvas)) {
-            const profileRefs = ACTIVE_PROFILE_REFS.get(profileKey);
-            const shared = profileRefs?.baseProfile;
-            const sharedCanvas = shared?.compositor === profile.compositor && shared.assets === profile.assets
-                && shared.compositorAssets === profile.compositorAssets ? profileRefs.baseCanvas : null;
-            // Plan 2.4 — the shared rim is baked into the sheet both backends
-            // sample. Sheets that get their baked weapon scrubbed take the rim
-            // after the scrub (_prepareSpriteCanvas), so no ghost outline is
-            // left where the weapon was.
-            const baseCanvas = layered ? modelSource : sharedCanvas
-                || this.compositor.spriteFor(spriteId, paletteKey, variant, accessory, teamTrim, {
-                    outline: cleanupKey === 'raw',
-                });
-            const spriteCanvas = layered ? baseCanvas : this._prepareSpriteCanvas(baseCanvas, identity, profileKey);
-            if (validSpriteSource(spriteCanvas)) {
-                // Commit the body, bounds and GPU source generation together.
-                // A pending lazy sheet leaves the previous generation intact.
-                const spriteSheet = new SpriteSheet(spriteCanvas);
-                this._syncProfileOwnership(profileKey, [spriteId, equipmentAssetId, accessoryAssetId]);
-                if (!layered) {
-                    baseCanvas.__cvProfileKeys ||= new Set();
-                    baseCanvas.__cvProfileKeys.add(profileKey);
-                }
-                const committedRefs = ACTIVE_PROFILE_REFS.get(profileKey);
-                if (committedRefs) {
-                    committedRefs.baseCanvas = layered ? null : baseCanvas;
-                    committedRefs.baseProfile = layered ? null : profile;
-                }
-                this._gpuBaseSpriteCanvas = baseCanvas;
-                this._layerProfile = layered ? {
-                    palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim),
-                    paletteKey, accessory, identity, accessorySource,
-                    boundsKey: [spriteId, cleanupKey, accessory, sourceGeneration(accessorySource)].join('|'),
-                } : null;
-                if (layered) baseCanvas.__cvSourceGeneration ??= String(sourceGeneration(baseCanvas));
-                this._equipmentAssetId = equipmentAssetId;
-                this.spriteCanvas = spriteCanvas;
-                this.spriteSheet = spriteSheet;
-                this._spriteProfileKey = profileKey;
-                this._spriteIdentity = identity;
-                this._committedDrawProfile = profile;
-                releaseCanvasMap(this._frozenTintCellCache);
-                releaseXraySilhouetteCache(this._xraySilhouetteCache);
-                this._updatePrivateDerivedEstimate();
-                this._cellBoundsCache.clear();
-            }
-        }
-
-        if (!validSpriteSource(this.spriteCanvas) || !this.spriteSheet) {
-            this._gpuFrameRecord = null;
-            this._layerFrame = null;
-            if (archivePushed) ctx.restore();
-            return;
-        }
-        if (this._spriteProfileKey !== profileKey || (sourcesChanged && this._committedDrawProfile !== profile)) {
-            identity = this._spriteIdentity;
-            profileKey = this._spriteProfileKey;
-            spriteId = identity.spriteId || profileKey.split('|')[0];
-        }
-        this._syncProfileOwnership(profileKey, []);
-
-        // The update loop owns the body's pose (walk, stop beat, idle);
-        // lingering departures and reduced motion hold a resting idle frame
-        // even if stale movement state remains on the projected agent.
-        if (departedTableau(this) || this.motionScale <= 0) this.animState = 'idle';
-
-        // Plan 2.7 — crowd-pressure GPU bodies sample the baked 0.5x LOD sheet
-        // at world scale 1, so they stay on the world's texel grid instead of
-        // a fractional nearest minification. Selected, hovered and
-        // action-needed agents never take this branch and stay 1:1. V7 — the
-        // LOD cell stands on the same per-direction foot anchor as the 1:1
-        // body; its own bounds only size the body box.
-        if (budgetMode) {
-            // 7.1 — a seated crowd body holds its still idle cell, lowered
-            // onto the seat and clipped at the seat line like the 1:1 fallback.
-            // AG-5 — a lead risen for its blocked child stands.
-            const seat = this._risenForChild() ? null : this._seatedSeat();
-            let cell = seat
-                ? this.spriteSheet.cell('idle', this.direction, 0)
-                : this.spriteSheet.cell(this.animState, this.direction, this.frame);
-            const bounds = this._getCellContentBounds(cell);
-            const anchor = this._stableFootAnchor(this.direction);
-            const drawX = this._placeX;
-            const drawY = this._placeY;
-            const dx = drawX - Math.round(anchor.cx2 * CROWD_LOD_SCALE / 2);
-            const dy = drawY + 2 - Math.floor(anchor.maxY * CROWD_LOD_SCALE) + (seat ? FALLBACK_SEAT_DROP : 0);
-            if (seat) {
-                const rows = Math.max(1, Math.ceil((drawY + seatLineOffset(seat) - dy + 1) / CROWD_LOD_SCALE));
-                if (rows < cell.sh) cell = { ...cell, sh: rows };
-            }
-            const contentTopY = dy + Math.floor(bounds.minY * CROWD_LOD_SCALE);
-            this._setBodyBox(
-                drawX,
-                drawY,
-                dx + Math.floor(bounds.minX * CROWD_LOD_SCALE),
-                contentTopY,
-                dx + Math.ceil((bounds.maxX + 1) * CROWD_LOD_SCALE),
-                drawY + 3,
-            );
-            const poseCell = this._poseCell || (this._poseCell = {
-                sx: 0, sy: 0, sw: 0, sh: 0, source: 'sheet', group: null, meta: null, now: null, canvas: null, dx: 0, dy: 0, drawScale: 1,
-            });
-            poseCell.sx = cell.sx;
-            poseCell.sy = cell.sy;
-            poseCell.sw = cell.sw;
-            poseCell.sh = cell.sh;
-            poseCell.source = 'sheet';
-            poseCell.group = null;
-            poseCell.meta = null;
-            poseCell.now = null;
-            poseCell.canvas = this.spriteCanvas;
-            poseCell.dx = dx;
-            poseCell.dy = dy;
-            poseCell.drawScale = CROWD_LOD_SCALE;
-            this._layoutGroundMarks(this._stableContentWidth() * CROWD_LOD_SCALE);
-            const frameGeometry = this._frameGeometry || (this._frameGeometry = {});
-            frameGeometry.cell = cell;
-            frameGeometry.dx = dx;
-            frameGeometry.dy = dy;
-            frameGeometry.bounds = bounds;
-            frameGeometry.cellSize = undefined;
-            frameGeometry.drawScale = CROWD_LOD_SCALE;
-            frameGeometry.poseGroup = null;
-            frameGeometry.poseFrame = -1;
-            frameGeometry.markCell = null;
-            frameGeometry.markPose = null;
-            frameGeometry.seated = false;
-            frameGeometry.lod = true;
-            const recordArgs = this._gpuRecordArgs || (this._gpuRecordArgs = {});
-            recordArgs.cell = cell;
-            recordArgs.dx = dx;
-            recordArgs.dy = dy;
-            recordArgs.drawScale = CROWD_LOD_SCALE;
-            recordArgs.profileKey = profileKey;
-            recordArgs.spriteId = spriteId;
-            recordArgs.alpha = 1;
-            recordArgs.contentTopY = contentTopY;
-            recordArgs.identity = identity;
-            recordArgs.frameGeometry = frameGeometry;
-            recordArgs.pose = null;
-            recordArgs.lod = true;
-            recordArgs.layer = null;
-            this._setGpuFrameRecord(recordArgs);
-            if (!this.gpuWorldEnabled) this._drawBudgetImpostor(ctx);
-            if (!this.gpuWorldEnabled && !departedTableau(this) && !this._occludedByWorld && !this._behindBuilding) {
-                this._drawToolGlyphBadge(ctx, this._labelTopY(contentTopY));
-            }
-            if (!this.gpuWorldEnabled && !this._onOpenFloor && !this.selected && !this._occludedByWorld && !this._behindBuilding) {
-                this._drawNameTag(ctx);
-            }
-            if (archivePushed) ctx.restore();
-            return;
-        }
-
-        if (!this.gpuWorldEnabled && !this.selected && zoom < 1) {
-            this._lowZoomImpostor = true;
-            this._gpuFrameRecord = null;
-            this._layerFrame = null;
-            // Plan 2.3 — the overview keeps the same single contact shadow.
-            this._layoutGroundMarks(this._stableContentWidth());
-            drawGroundMarks(ctx, this._groundMarks);
-            this._drawLowZoomImpostor(ctx, zoom);
-            if (departedTableau(this)) {
-                this.gpuOverlayRenderer.drawDepartedTreatment(ctx);
-            }
-            // T1 — waiting, errored and rate-limited agents are marked by the
-            // overlay's attention beacon and plate (AttentionPlates.js), which
-            // hold at every zoom, including this overview.
-            if (!this._occludedByWorld && !this._behindBuilding) this._drawToolGlyphBadge(ctx);
-            if (archivePushed) ctx.restore();
-            return;
-        }
-
-        // #13 — tired villagers hold an eye-shut idle frame; the posture cue
-        // supplies the override so the slump reads as a held rest, not motion.
-        const posture = this._moodPostureCue();
-        // #41 — when there is no active mood override, a villager parked at a
-        // scenic loiter point adopts a place-specific resting stance (lean,
-        // read, gaze). Mood always wins; scenic posture only fills the neutral
-        // idle case. Purely static (no pulse), so reduced motion shows the same.
-        if (posture.staticDy === 0 && posture.bobScale === 1 && posture.idleFrame == null) {
-            const scenic = this._scenicPostureCue();
-            if (scenic) {
-                if (Number.isFinite(scenic.staticDy)) posture.staticDy = scenic.staticDy;
-                if (Number.isFinite(scenic.bobScale)) posture.bobScale = scenic.bobScale;
-                if (scenic.idleFrame != null) posture.idleFrame = scenic.idleFrame;
-            }
-        }
-        // 7.1 — a seated villager holds one still frame: the sit strip's held
-        // row, else the idle row-6 cell lowered onto the seat (fallback).
-        // AG-5 — a lead risen for its blocked child stands at its place.
-        // AG-6 — a distress pose holds one idle frame too: the errored back
-        // stands still, the ground sitter's fallback shuts its eyes.
-        const seat = this._risenForChild() ? null : this._seatedSeat();
-        const distress = this._distressPose();
-        const settledThink = !seat && !distress && this.animState === 'idle' && this._stillWorkSettled();
-        const renderFrame = seat
-            ? 0
-            : distress
-                ? (distress === DISTRESS_LIMITED ? IDLE_FRAMES - 1 : 0)
-                : settledThink
-                    ? 0
-                    : (this.animState === 'idle' && posture.idleFrame != null)
-                        ? posture.idleFrame
-                        : this.frame;
-        const cell = this.spriteSheet.cell(seat || distress ? 'idle' : this.animState, this.direction, renderFrame);
-        // 2.2 — an authored action pose replaces the idle body for this frame.
-        // Geometry stays the base cell's (same 92 px cell, same feet anchor), so
-        // only the source image and source rect change and the body never jumps.
-        let pose = this._actionStripPose(identity, spriteId);
-        let bodyCell = pose ? pose.cell : cell;
-        // The drawn cell before any seat clip: the W3-D body marks read its
-        // own opaque rows (`_bodyMarkRuns`).
-        const markCell = bodyCell;
-        const markPose = pose;
-        const bodySource = pose ? pose.source : this.spriteCanvas;
-        const poseCell = this._poseCell || (this._poseCell = {
-            sx: 0, sy: 0, sw: 0, sh: 0, source: 'sheet', group: null, meta: null, now: null, canvas: null, dx: 0, dy: 0, drawScale: 1,
-        });
-        poseCell.sx = bodyCell.sx;
-        poseCell.sy = bodyCell.sy;
-        poseCell.sw = bodyCell.sw;
-        poseCell.sh = bodyCell.sh;
-        poseCell.source = pose ? 'strip' : 'sheet';
-        poseCell.group = pose ? pose.group : null;
-        poseCell.meta = pose ? pose.strip.meta : null;
-        poseCell.now = pose ? pose.now : null;
-        poseCell.canvas = bodySource;
-        // Where this cell was laid out (world texels); the x-ray re-blits it.
-        poseCell.dx = 0;
-        poseCell.dy = 0;
-        poseCell.drawScale = 1;
-        const cellSize = this.spriteSheet?.cellSize || 92;
-        const bounds = this._getCellContentBounds(this._layerProfile ? bodyCell : cell, pose);
-        // Explicit 0 / 0 / -1 / 0 breathing step keyed by `this.frame` (seeded
-        // per agent via `_idlePhaseFrames`), replacing the sine rounding that
-        // collapsed to 0 on every IDLE frame and scenic posture.
-        // #40 — distressed villagers carry a head-down drop while storming the
-        // Pharos, layered on the idle bob (animated) or the static posture
-        // offset (reduced motion). Walking keeps the drop so the gait reads
-        // hunched all the way to the watchtower.
-        const distressDrop = this._distressPostureDrop();
-        const recoilDrop = this._pushRecoilDrop(Date.now());
-        // 7.3 — an authored wait or work pose holds its own frame: no idle bob.
-        // W3-D — a settled still worker holds its frame too (no breathing bob).
-        const heldStrip = Boolean(seat) || settledThink || (pose && (pose.group === 'wait' || WORK_STRIP_GROUPS.has(pose.group)));
-        const idleBob = posture.bobScale > 0 && recoilDrop === 0
-            ? (IDLE_BOB_BY_FRAME[((this.frame % IDLE_FRAMES) + IDLE_FRAMES) % IDLE_FRAMES] || 0)
-            : 0;
-        // AG-6 — a held distress pose stands on its feet, still: the pose
-        // replaces the hunch's whole-body drop while planted.
-        const bobY = departedTableau(this)
-            ? 2
-            : distress
-            ? 0
-            : this.animState === 'idle' && !heldStrip
-            ? this.motionScale > 0
-                ? idleBob + distressDrop + recoilDrop
-                : posture.staticDy + distressDrop + recoilDrop
-            : distressDrop + recoilDrop;
-        // #28 — handoff acknowledgement: a single 180ms upward dip-and-settle so
-        // the baton landing reads as the child nodding back. Half-sine envelope;
-        // never fires under reduced motion (setHandoffAck guards motionScale 0).
-        let ackBobY = 0;
-        if (Number.isFinite(this._handoffAckStart) && this.motionScale > 0) {
-            const ackAge = this._motionNowMs() - this._handoffAckStart;
-            if (ackAge >= 0 && ackAge < 180) {
-                ackBobY = -Math.round(Math.sin((ackAge / 180) * Math.PI) * 2.4);
-            } else {
-                this._handoffAckStart = null;
-            }
-        }
-        // W3-D — the PairAffinity ally nod: a 1-texel dip on the motion clock
-        // (`_motionNowMs`), so a capture or a scrub repeats it exactly.
-        if (Number.isFinite(this._allyNodStart) && this.motionScale > 0) {
-            const nodAge = this._motionNowMs() - this._allyNodStart;
-            if (nodAge >= 0 && nodAge < 180) {
-                ackBobY += Math.round(Math.sin((nodAge / 180) * Math.PI));
-            } else {
-                this._allyNodStart = null;
-            }
-        }
-        // V7 — every cell of this facing (walk, idle, action strip, GPU
-        // record) stands on one foot anchor at the frame's placement, so arm
-        // swing or a lifted foot never shifts the whole body. The per-frame
-        // bounds only size the body box, labels and hit test.
-        const anchor = this._stableFootAnchor(this.direction);
-        const drawX = this._placeX;
-        const drawY = this._placeY;
-        // #36 — context-strain tremble: a tiny ±1px horizontal shiver once the
-        // context window is nearly full (ratio >= 0.85), so the body language
-        // reads as strain. Reduced motion (motionScale 0) skips the shiver.
-        const trembleX = seat || distress ? 0 : this._contextStrainTremble();
-        const dx = drawX - Math.round(anchor.cx2 / 2) + trembleX;
-        const dy = seat
-            ? this._seatedBodyY(seat, pose, anchor, drawY) + (this._patronWaitTier() >= PATRON_SLUMP_TIER ? PATRON_SLUMP_TEXELS : 0)
-            : distress === DISTRESS_LIMITED
-                ? this._groundSitBodyY(pose, anchor, drawY)
-                : drawY - anchor.maxY + 2 + bobY + ackBobY;
-        // AG-6 — the ground sitter's lowered fallback body is clipped at the
-        // ground line; the sit strip keeps its legs, stretched forward, except
-        // on the armoured sheets (VQ-11).
-        const clipLine = seat
-            ? drawY + seatLineOffset(seat)
-            : distress === DISTRESS_LIMITED ? this._groundSitClipLine(pose, drawY) : null;
-        // The open trestle table hides the seated legs only where its boards overlap them.
-        const behindTable = seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink');
-        if (clipLine != null && !behindTable) {
-            const rows = Math.max(1, clipLine - dy + 1);
-            if (rows < bodyCell.sh) {
-                bodyCell = { ...bodyCell, sh: rows };
-                if (pose) pose = { ...pose, cell: bodyCell };
-                this._poseCell.sh = rows;
-            }
-        }
-        this._poseCell.dx = dx;
-        this._poseCell.dy = dy;
-        this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
-        this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize);
-        const bodyTopY = dy + bounds.minY;
-        const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
-        const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
-        const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY);
-        this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
-        // Plan 2.3 — one contact shadow, plus a ring only when it means
-        // something. Painted before the body so the body covers the back arc.
-        this._layoutGroundMarks(this._stableContentWidth());
-        if (!this.gpuWorldEnabled) drawGroundMarks(ctx, this._groundMarks);
-        // W8.7 — a strip group whose held-weapon hand is authored (the run
-        // rows) keeps the runtime weapon in that hand; any other strip pose
-        // with a sheathed grip parks it (below).
-        const poseGripFrame = pose ? this._poseGripFrame(spriteId, pose) : -1;
-        const frameGeometry = this._frameGeometry || (this._frameGeometry = {});
-        frameGeometry.cell = cell;
-        frameGeometry.dx = dx;
-        frameGeometry.dy = dy;
-        frameGeometry.bounds = bounds;
-        frameGeometry.cellSize = cellSize;
-        frameGeometry.drawScale = 1;
-        frameGeometry.poseGroup = poseGripFrame >= 0 ? pose.group : null;
-        frameGeometry.poseFrame = poseGripFrame;
-        frameGeometry.markCell = markCell;
-        frameGeometry.markPose = markPose;
-        // Seated bodies omit hem and cuff marks where furniture can hide them.
-        frameGeometry.seated = Boolean(seat) || distress === DISTRESS_LIMITED;
-        frameGeometry.lod = false;
-        this._layoutLanternMark(frameGeometry);
-        this._layoutArtifactMark(frameGeometry);
-        this._layoutRibbonMark(frameGeometry);
-        this._layoutCairnMark(frameGeometry);
-        const recordArgs = this._gpuRecordArgs || (this._gpuRecordArgs = {});
-        recordArgs.cell = pose ? cell : bodyCell;
-        recordArgs.dx = dx;
-        recordArgs.dy = dy;
-        recordArgs.drawScale = 1;
-        recordArgs.profileKey = profileKey;
-        recordArgs.spriteId = spriteId;
-        recordArgs.alpha = archiveProgress > 0 ? Math.max(0, 1 - archiveProgress) : 1;
-        recordArgs.contentTopY = contentTopY;
-        recordArgs.identity = identity;
-        recordArgs.frameGeometry = frameGeometry;
-        // 2.2 — the resident renderer samples the same authored cell the
-        // Canvas body blits, so both backends show one pose.
-        recordArgs.pose = pose;
-        recordArgs.lod = false;
-        recordArgs.layer = null;
-        this._setGpuFrameRecord(recordArgs);
-        // Agent records are submitted independently of terrain coverage, even
-        // beyond the island. Only the resident backend owns their body paint.
-        const canvasBody = !this.gpuWorldEnabled;
-        const departedBody = departedTableau(this) && !this.gpuWorldEnabled;
-        if (departedBody) {
-            ctx.save();
-            ctx.filter = 'grayscale(0.9) saturate(0.25) brightness(0.72)';
-            ctx.globalAlpha *= 0.72;
-        }
-        // An authored pose owns its own hands: a strip that declares a sheathed
-        // grip parks the runtime weapon instead of painting it over the prop,
-        // unless its group authors the weapon hand (`poseGripFrame`).
-        const sheathed = Boolean(pose && poseGripFrame < 0 && pose.strip?.meta?.grip?.sheathe);
-        const seatStones = this._seatStoneStamps();
-        if (canvasBody) {
-            // 7.1 — a stone seat's top face under the sitter, before the body.
-            if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
-            if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
-            if (this._claudeHaloMark) {
-                ctx.drawImage(this._claudeHaloMark.stamp, this._claudeHaloMark.x, this._claudeHaloMark.y);
-            }
-            // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
-            // tagged half-alpha rim to match the GPU daytime opaque floor.
-            const layer = this._layerFrame;
-            if (layer?.canvas) ctx.drawImage(layer.canvas, dx, dy);
-            else ctx.drawImage(bodySource, bodyCell.sx, bodyCell.sy, bodyCell.sw, bodyCell.sh, dx, dy, bodyCell.sw, bodyCell.sh);
-        }
-        if (canvasBody && this._layerFrame?.hat) {
-            const hat = this._layerFrame.hat;
-            ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, dx + hat.x, dy + hat.y, hat.sw, hat.sh);
-        }
-        if (canvasBody && this._neonPrismMark) {
-            ctx.drawImage(this._neonPrismMark.stamp, this._neonPrismMark.x, this._neonPrismMark.y);
-        }
-        // Frozen/darkened body tint while rate-limited — static overlay, so it
-        // reads identically under reduced motion. One owner per backend: this
-        // Canvas blit, or the resident record `_frostTintRecord` lays over the
-        // body from the same cell (VQ-9).
-        const frozen = this.agent?.status === AgentStatus.RATE_LIMITED;
-        const snowSettled = this._snowSettled(zoom);
-        const weatherSource = this._layerProfile && (frozen || snowSettled)
-            ? this._dressedCell(bodyCell, pose) : pose?.source;
-        const weatherCell = this._layerProfile && weatherSource ? { ...bodyCell, sx: 0, sy: 0 } : bodyCell;
-        const frost = frozen && !canvasBody ? (this._frostTintState ||= {}) : null;
-        if (frost) {
-            frost.cell = weatherCell;
-            frost.dx = dx;
-            frost.dy = dy;
-            frost.source = weatherSource;
-            frost.identity = identity;
-            frost.frameGeometry = frameGeometry;
-        }
-        this._frostTint = frost;
-        if (frozen && canvasBody) this._drawFrozenTint(ctx, weatherCell, dx, dy, weatherSource);
-        // EF-6 — the snow course rides the cell it rests on: blitted here,
-        // under the front gear, on Canvas; one resident record over the body
-        // (`_snowCapRecord`) on the GPU path.
-        let snow = null;
-        if (snowSettled) {
-            snow = this._snowCapState ||= {};
-            snow.cell = weatherCell;
-            snow.source = weatherSource;
-            snow.dx = dx;
-            snow.dy = dy;
-            snow.identity = identity;
-            snow.frameGeometry = frameGeometry;
-            snow.frame = this._gpuFrameRecord;
-            if (canvasBody) {
-                const stamp = this._snowCapCell(weatherCell, weatherSource);
-                if (stamp) ctx.drawImage(stamp, dx + stamp.__cvSnowX, dy + stamp.__cvSnowY);
-            }
-        }
-        this._snowCap = snow;
-        if (canvasBody && !sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'front');
-        // One order on both backends (AgentLayerRecords LAYER_ORDER), all
-        // after the body in its depth slot. Layer 5 rides the front gear: the
-        // carried artifact, the workflow ribbon. Layer 6 stands beside the
-        // feet: 7.1 the stone seat's front faces over the sitter's legs, 7.2
-        // the petitioner's floor candle, NL-4 the set-down lantern, the
-        // Tavern patron's tankard, and the lead's Report Cairn.
-        if (canvasBody) {
-            const artifact = this._artifactMark;
-            if (artifact) ctx.drawImage(artifact.stamp, artifact.x, artifact.y);
-            const ribbon = this._ribbonMark;
-            if (ribbon) ctx.drawImage(ribbon.stamp, ribbon.x, ribbon.y);
-            if (seatStones) ctx.drawImage(seatStones.front.canvas, this._placeX + seatStones.front.x, this._placeY + seatStones.front.y);
-            const candle = this._queueCandleMark();
-            if (candle) ctx.drawImage(candle.stamp, candle.x, candle.y);
-            const lantern = this._lanternMark;
-            if (lantern) ctx.drawImage(lantern.stamp, lantern.x, lantern.y);
-            const tankard = this._tankardMark();
-            if (tankard) ctx.drawImage(tankard.stamp, tankard.x, tankard.y);
-            const cairn = this._cairnMark;
-            if (cairn) ctx.drawImage(cairn.stamp, cairn.x, cairn.y);
-        }
-        if (departedBody) ctx.restore();
-        // These marks belong to the body frame and have exactly one owner
-        // per backend: this Canvas pass, or the resident renderer's ungraded
-        // overlay (AgentGpuOverlayRenderer.draw), which replays the identical
-        // geometry from the frame record. Running both would strike every mark
-        // twice on the GPU path — compounded alpha on any frame where the
-        // Canvas layer shows through, and double the annotation work always.
-        if (!departedTableau(this) && !this.gpuWorldEnabled) {
-            this._drawPatinaAndWeatherBody(ctx, frameGeometry);
-            this._drawSignatureMark(ctx, frameGeometry);
-            this._drawReceiveBeat(ctx, frameGeometry);
-            this._drawStanceOverlay(ctx, frameGeometry);
-            this._drawActionPoseOverlay(ctx, frameGeometry);
-            this._drawToolRitualOverlay(ctx, frameGeometry);
-        }
-        if (departedTableau(this) && !this.gpuWorldEnabled) {
-            this.gpuOverlayRenderer.drawDepartedTreatment(ctx);
-        }
-
-        // Plan 2.5 — selection frames the character, never veils it: the pixel
-        // ring is on the ground (above) and a small chevron floats over the
-        // head. The resident renderer draws the chevron on its ungraded overlay.
-        if (this.selected && !this.gpuWorldEnabled) this._drawSelectionChevron(ctx, contentTopY);
-
-        // Everything anchored over the head clears the chevron, so no label
-        // ever crosses the body. On the resident backend the ungraded overlay
-        // (AgentGpuOverlayRenderer.draw) is the one owner of the chat bubble,
-        // emote, plan and retry glyphs and name plate; striking them here too
-        // drew each twice per frame. Thoughts belong to neither: both backends
-        // paint them in the thought layer (drawThought) above the world.
-        if (!this.gpuWorldEnabled) {
-            const occluded = Boolean(this._occludedByWorld || this._behindBuilding);
-            if (!occluded || this.selected) {
-                const labelTopY = this._labelTopY(contentTopY);
-                const toolGlyphDrawn = !departedTableau(this) && Boolean(this._drawToolGlyphBadge(ctx, labelTopY));
-                if (this.chatting && !departedTableau(this)) {
-                    this._drawChatEffect(ctx, labelTopY);
-                }
-                if (!departedTableau(this) && !toolGlyphDrawn) this._drawStatusEmote(ctx, labelTopY);
-                // Plan-mode and retry glyphs sit above the silhouette. The tool
-                // glyph or status emote (kind != null) wins the slot; otherwise
-                // plan-mode glyph renders slightly higher. Retry glyph renders to
-                // the right.
-                if (!departedTableau(this)) {
-                    if (!toolGlyphDrawn) this._drawPlanModeGlyph(ctx, labelTopY);
-                    this._drawRetryGlyph(ctx, labelTopY);
-                }
-            }
-            if (!this._onOpenFloor && !this.selected && !occluded) this._drawNameTag(ctx);
-        }
-
-        // Sparkle flash during the first 200 ms of the archive fade.
-        // Reduced-motion skips entirely; otherwise we draw a brief radial puff
-        // around the sprite head using the status color (no ParticleSystem
-        // access from inside draw — keep it procedural and self-contained).
-        if (archiveProgress > 0 && this.motionScale > 0) {
-            this._drawArchiveSparkle(ctx, contentTopY, archiveProgress);
-        }
-        if (archivePushed) ctx.restore();
+        return drawAtScreenPosition.call(this, ctx, zoom, renderMode, ACTIVE_PROFILE_REFS);
     }
 
     _resolveDrawProfile() {
