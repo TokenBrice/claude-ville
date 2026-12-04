@@ -2,18 +2,12 @@
 // timer attribution, pause in place and Island Air, on the virtual clock
 // (lib/virtual.mjs). Every function returns numbers; probe.mjs turns them
 // into PASS/FAIL lines through the pure judges in checks.mjs.
+import { midOf, sliceStereo } from './dsp.mjs';
 import { renderAirUnit } from './virtual.mjs';
 import { energyRatioDb, resumeBurst } from './checks.mjs';
 import { AIR_UNIT, HIDDEN_AT, HIDDEN_SECONDS } from './scenes.mjs';
 import { rt60 } from '../metrics/amb-metrics.mjs';
 
-
-function slice(pair, sr, a, b) {
-    const i = Math.max(0, Math.round(a * sr));
-    const j = Math.min(pair.L.length, Math.round(b * sr));
-    return { L: pair.L.subarray(i, j), R: pair.R.subarray(i, j) };
-}
-const mono = ({ L, R }) => { const m = new Float32Array(L.length); for (let i = 0; i < m.length; i++) m[i] = 0.5 * (L[i] + R[i]); return m; };
 
 // -------------------------------------------------------------- transport ----
 export function transportRows(r) {
@@ -56,9 +50,9 @@ export function airRows(u) {
         t60[phase] = ir ? rt60(ir.L, ir.R, u.irRates[phase === 'day' ? 'irDay' : 'irNight'], { bands: [1000, 4000] }) : null;
     }
     const dr = AIR_UNIT.bursts.map((b) => {
-        const dry = slice(u.stems.music, u.sr, b.at, b.at + 4.4);
-        const wet = slice(u.stems.airWet, u.sr, b.at, b.at + 4.4);
-        return { d: b.d, drDb: energyRatioDb(mono(dry), mono(wet)), placed: u.meta.placements.find(p => p.at === b.at) ?? null };
+        const dry = sliceStereo(u.stems.music, u.sr, b.at, b.at + 4.4);
+        const wet = sliceStereo(u.stems.airWet, u.sr, b.at, b.at + 4.4);
+        return { d: b.d, drDb: energyRatioDb(midOf(dry.L, dry.R, Float32Array), midOf(wet.L, wet.R, Float32Array)), placed: u.meta.placements.find(p => p.at === b.at) ?? null };
     });
     return { t60, dr, bank: u.meta.diagnostics?.bank ?? null, timers: u.meta.timers, errors: u.errors };
 }
@@ -68,6 +62,8 @@ export function airRows(u) {
 export function urgentWetRows(r) {
     return r.meta.scheduled.filter(s => !s.silent && s.kind === 'summons').map((s) => {
         const t = s.notes[0];
-        return { t, wetDb: energyRatioDb(mono(slice(r.stems.airWet, r.sr, t, t + 2.5)), mono(slice(r.stems.cue, r.sr, t, t + 2.5))) };
+        const wet = sliceStereo(r.stems.airWet, r.sr, t, t + 2.5);
+        const dry = sliceStereo(r.stems.cue, r.sr, t, t + 2.5);
+        return { t, wetDb: energyRatioDb(midOf(wet.L, wet.R, Float32Array), midOf(dry.L, dry.R, Float32Array)) };
     });
 }

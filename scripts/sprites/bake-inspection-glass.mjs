@@ -25,6 +25,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { encodePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import {
     GLASS_OUTER_ROW_SPANS,
@@ -44,11 +46,6 @@ export const INSPECTION_GLASS_RIM_PATH = join(
     'overlay.inspectionGlass.rim.png',
 );
 
-const hex = (h) => [
-    parseInt(h.slice(1, 3), 16),
-    parseInt(h.slice(3, 5), 16),
-    parseInt(h.slice(5, 7), 16),
-];
 
 // Strictly ART_RAMPS stops below Tier A plus #060402 selective ink.
 const INK = [0x06, 0x04, 0x02];
@@ -144,7 +141,7 @@ export function bakeInspectionGlassRimPng() {
         }
     }
 
-    return PNG.sync.write(png, { colorType: 6 });
+    return encodePng(png, { colorType: 6 });
 }
 
 function main(argv) {

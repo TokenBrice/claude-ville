@@ -40,17 +40,16 @@
 //   node scripts/sprites/polish-mine-portal.mjs            write
 //   node scripts/sprites/polish-mine-portal.mjs --check    exit 1 if a run would change a texel
 
-import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { clonePng as clone, readPng as read, samePixels, writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const BUILDINGS = join(repoRoot, 'claudeville/assets/sprites/buildings');
 const check = process.argv.includes('--check');
 
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const STONE = ART_RAMPS.stone.map(hex);
 const ASHLAR = ART_RAMPS.ashlar.map(hex);
 const SLATE = ART_RAMPS.slate.map(hex);
@@ -69,7 +68,6 @@ function hash(a, b = 0, c = 0) {
     return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-const read = (path) => PNG.sync.read(readFileSync(path));
 
 // Rec. 709 luma (0..1) and HSV value of an RGB triple.
 const luma = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
@@ -98,16 +96,6 @@ class Sprite {
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (this.alpha(x + dx, y + dy) === 0) return false;
         return value(this.rgb(x, y)) >= INK_VALUE;
     }
-}
-
-function clone(png) {
-    const out = new PNG({ width: png.width, height: png.height, colorType: 6 });
-    png.data.copy(out.data);
-    return out;
-}
-
-function samePixels(a, b) {
-    return a.width === b.width && a.height === b.height && Buffer.compare(a.data, b.data) === 0;
 }
 
 // ─── the Mine ────────────────────────────────────────────────────────────────
@@ -406,7 +394,7 @@ function run() {
         return;
     }
     for (const [path, , png] of pending) {
-        writeFileSync(path, PNG.sync.write(png, { colorType: 6 }));
+        writePng(path, png, { colorType: 6 });
         console.log(`[polish-mine-portal] wrote ${path.slice(repoRoot.length + 1)}`);
     }
 }

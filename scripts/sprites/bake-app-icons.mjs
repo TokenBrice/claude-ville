@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
+import { encodePng, readPng } from './lib/png.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const SHEET = 'claudeville/assets/sprites/characters/agent.claude.fable/sheet.png';
@@ -30,7 +31,7 @@ const PNG_SIZES = [{ file: 'icon-192.png', scale: 5, pad: 16 }, { file: 'icon-51
 const hex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
 
 function readPortrait() {
-    const sheet = PNG.sync.read(fs.readFileSync(path.join(ROOT, SHEET)));
+    const sheet = readPng(path.join(ROOT, SHEET));
     const n = WINDOW.size;
     const grid = [];
     for (let y = 0; y < n; y++) {
@@ -94,7 +95,7 @@ function toPng(grid, scale, pad) {
             png.data[i] = rgb[0]; png.data[i + 1] = rgb[1]; png.data[i + 2] = rgb[2]; png.data[i + 3] = 255;
         }
     }
-    return PNG.sync.write(png, { colorType: 2 });
+    return encodePng(png, { colorType: 2 });
 }
 
 const portrait = readPortrait();

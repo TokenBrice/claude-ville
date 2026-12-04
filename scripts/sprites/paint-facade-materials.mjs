@@ -17,9 +17,12 @@
 //   node scripts/sprites/paint-facade-materials.mjs          # write
 //   node scripts/sprites/paint-facade-materials.mjs --check  # fail if stale
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
+import { rgbToHsv } from './lib/color.mjs';
+import { inPolygon, readPng, samePixels, writePng } from './lib/png.mjs';
 import { spritesRoot } from './manifest-utils.mjs';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
@@ -150,37 +153,22 @@ export const FACADE_REGIONS = Object.freeze({
     },
 });
 
-function hsv(r, g, b) {
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d) {
-        if (max === r) h = ((g - b) / d) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-        h *= 60;
-        if (h < 0) h += 360;
-    }
-    return { h, s: max ? d / max : 0, v: max / 255 };
-}
-
 export function isBrown(r, g, b) {
     if (OAK_FROM[hexOf(r, g, b)]) return true;
-    const { h, s, v } = hsv(r, g, b);
+    const { h, s, v } = rgbToHsv(r, g, b);
     if (h >= 330) return s >= 0.26 && s <= 0.55 && v <= 0.6;
     return h <= 42 && s >= 0.26 && v <= 0.88 && !isFlame(r, g, b);
 }
 
 function isCloth(r, g, b) {
-    const { h, s, v } = hsv(r, g, b);
+    const { h, s, v } = rgbToHsv(r, g, b);
     return ((h >= 335 || h <= 16) && s >= 0.42 && v >= 0.25)
         || (h >= 25 && h <= 60 && s >= 0.4 && v > 0.45)
         || (s <= 0.14 && v >= 0.82);
 }
 
 function isFlame(r, g, b) {
-    const { h, s, v } = hsv(r, g, b);
+    const { h, s, v } = rgbToHsv(r, g, b);
     return h <= 50 && s >= 0.55 && v > 0.9;
 }
 
@@ -189,16 +177,7 @@ const isInk = (r, g, b) => Math.max(r, g, b) < 24;
 const inside = (rects = [], x, y) => rects.some(([rx, ry, rw, rh]) => x >= rx && y >= ry && x < rx + rw && y < ry + rh);
 
 function inPoly(poly, x, y) {
-    if (!poly) return false;
-    let hit = false;
-    const px = x + 0.5;
-    const py = y + 0.5;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i];
-        const [xj, yj] = poly[j];
-        if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) hit = !hit;
-    }
-    return hit;
+    return Boolean(poly && inPolygon(poly, x + 0.5, y + 0.5));
 }
 
 // Inside an arched leaf: its rectangle, cut by a semicircular head.
@@ -219,7 +198,7 @@ const SLATE_IRON = new Set([...S, LIT]);
 
 function isFitting(r, g, b) {
     if (SLATE_IRON.has(hexOf(r, g, b))) return true;
-    const { h, s, v } = hsv(r, g, b);
+    const { h, s, v } = rgbToHsv(r, g, b);
     const gilt = h >= 25 && h <= 60 && s >= 0.4 && v > 0.45;
     const iron = s < 0.3 && v < 0.45;
     return (gilt || iron) && !isFlame(r, g, b);
@@ -335,7 +314,7 @@ export function facadeMaterial(type, albedo, emissive, existingMaterial = null) 
     return png;
 }
 
-const read = (rel) => PNG.sync.read(readFileSync(join(spritesRoot, rel)));
+const read = (rel) => readPng(join(spritesRoot, rel));
 
 export function facadeAlbedo(albedo, material, roof = null, { retoneIron = true } = {}) {
     const out = new PNG({ width: albedo.width, height: albedo.height, colorType: 6 });
@@ -416,7 +395,6 @@ export function facadeGate(gate, base) {
     return facadeStrip(gate, base, FACADE_REGIONS.command.strips[0], FACADE_REGIONS.command.leaf);
 }
 
-const same = (a, b) => a.width === b.width && a.height === b.height && Buffer.compare(a.data, b.data) === 0;
 
 function main() {
     const check = process.argv.includes('--check');
@@ -442,25 +420,25 @@ function main() {
             if (!existsSync(join(spritesRoot, rel))) continue;
             const src = read(rel);
             const next = facadeStrip(src, edited, s, cfg.leaf || []);
-            stripUpdates.push({ rel, same: same(src, next), next });
+            stripUpdates.push({ rel, same: samePixels(src, next), next });
         }
         const stripsOk = stripUpdates.every((u) => u.same);
 
         if (check) {
-            const ok = !changed && !drift && existsSync(target) && same(read(`${dir}/base.material.png`), png) && stripsOk;
+            const ok = !changed && !drift && existsSync(target) && samePixels(read(`${dir}/base.material.png`), png) && stripsOk;
             if (!ok) stale++;
             console.log(`[facade-materials] ${type} ${ok ? 'ok' : `STALE (${changed} albedo texels to edit)`} ${JSON.stringify(counts)}`);
         } else {
             if (drift) throw new Error(`${type}: the ramp edits moved the classification; review the tables`);
-            if (changed) writeFileSync(join(spritesRoot, dir, 'base.png'), PNG.sync.write(edited));
+            if (changed) writePng(join(spritesRoot, dir, 'base.png'), edited);
             for (const u of stripUpdates) {
-                if (!u.same) writeFileSync(join(spritesRoot, u.rel), PNG.sync.write(u.next));
+                if (!u.same) writePng(join(spritesRoot, u.rel), u.next);
             }
-            writeFileSync(target, PNG.sync.write(png));
+            writePng(target, png);
             console.log(`[facade-materials] ${type} -> ${dir}/base.material.png ${JSON.stringify(counts)}; ${changed} albedo texels ramp-edited`);
         }
     }
     if (stale) process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

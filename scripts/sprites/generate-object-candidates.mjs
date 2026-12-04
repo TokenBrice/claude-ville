@@ -26,9 +26,11 @@
 //       --style=vegetation/veg.tree.oak.large.png,vegetation/veg.tree.willow.large.png \
 //       --description="…" --items="…|…|…|…" --floor=1172 --item=5.5 [--plan] [--object-id=<id>]
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { hexToRgb, rgbToHsv, rgbToOklab } from './lib/color.mjs';
+import { encodePng, readPng, writePng } from './lib/png.mjs';
 import { blitPng, fetchPng, readPixellabToken, repoRoot, sleep } from './pixellab-rest.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { api, createSpend } from './pixellab-spend.mjs';
@@ -68,13 +70,13 @@ const spend = createSpend({ token, agent, floor });
 mkdirSync(outDir, { recursive: true });
 
 const styleImages = styles.map((relative) => {
-    const png = PNG.sync.read(readFileSync(join(spritesRoot, relative)));
+    const png = readPng(join(spritesRoot, relative));
     if (png.width > size || png.height > size) fail(`style ${relative} is larger than --size ${size}`);
     const canvas = new PNG({ width: size, height: size });
     const dx = Math.floor((size - png.width) / 2);
     const dy = size - png.height;
     blitPng(png, canvas, dx, dy);
-    const bytes = PNG.sync.write(canvas);
+    const bytes = encodePng(canvas);
     writeFileSync(join(outDir, `style-${relative.split('/').pop()}`), bytes);
     return { type: 'base64', base64: bytes.toString('base64'), format: 'png' };
 });
@@ -113,15 +115,15 @@ const raws = [];
 const snapped = [];
 for (let index = 0; index < urls.length; index++) {
     const raw = await fetchPng(urls[index], { label: `${name} candidate ${index}` });
-    writeFileSync(join(outDir, `candidate-${index}.raw.png`), PNG.sync.write(raw));
+    writePng(join(outDir, `candidate-${index}.raw.png`), raw);
     const remapped = paletteSnap(raw, ramps);
-    writeFileSync(join(outDir, `candidate-${index}.c1.png`), PNG.sync.write(remapped));
+    writePng(join(outDir, `candidate-${index}.c1.png`), remapped);
     raws.push(raw);
     snapped.push(remapped);
     const bounds = alphaBounds(remapped);
     console.log(`[object] candidate ${index}: ${raw.width}×${raw.height}, content ${bounds ? `${bounds.w}×${bounds.h}` : 'empty'}`);
 }
-writeFileSync(join(outDir, 'review-2x.png'), PNG.sync.write(reviewSheet([raws, snapped], 2)));
+writePng(join(outDir, 'review-2x.png'), reviewSheet([raws, snapped], 2));
 console.log(`[object] ${objectId}: ${urls.length} candidate(s) in ${outDir.slice(repoRoot.length).replace(/^\//, '')} (status ${detail.status}; select-frames not called)`);
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -161,7 +163,7 @@ function paletteSnap(src, stops) {
         if (src.data[i + 3] < 128) continue;
         const rgb = [src.data[i], src.data[i + 1], src.data[i + 2]];
         const lab = oklab(rgb);
-        const [h, s] = hueSat(rgb);
+        const { h, s } = rgbToHsv(...rgb);
         labs[p] = lab;
         kind[p] = lab[0] < 0.2 ? 1 : h >= 42 && h <= 200 && s > 0.15 ? 2 : 3;
     }
@@ -193,21 +195,7 @@ function paletteSnap(src, stops) {
     return out;
 }
 
-function oklab([r, g, b]) {
-    const lin = (v) => {
-        const c = v / 255;
-        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    };
-    const [lr, lg, lb] = [lin(r), lin(g), lin(b)];
-    const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-    const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-    const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-    return [
-        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-    ];
-}
+const oklab = ([r, g, b]) => rgbToOklab(r, g, b);
 
 function reviewSheet(rows, scale) {
     const cellW = Math.max(...rows.flat().map((png) => png.width)) * scale + 8;
@@ -251,21 +239,6 @@ function alphaBounds(png) {
         }
     }
     return maxX < 0 ? null : { minX, minY, maxX, maxY, w: maxX - minX + 1, h: maxY - minY + 1 };
-}
-
-function hexToRgb(hex) {
-    const value = parseInt(hex.slice(1), 16);
-    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
-
-function hueSat([r, g, b]) {
-    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-    if (d === 0) return [0, 0];
-    let h;
-    if (max === r) h = ((g - b) / d) % 6;
-    else if (max === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    return [(h * 60 + 360) % 360, max ? d / max : 0];
 }
 
 function fail(message) {

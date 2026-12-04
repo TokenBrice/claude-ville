@@ -3,7 +3,7 @@
 // share, stereo (S/M, correlation, mono fold loss), the small-speaker loss
 // (HAR-7: 4th-order Butterworth high-pass at 180 Hz) and the quiet share.
 import { loudness, kWeightCoeffs } from '../lib/analyze.mjs';
-import { biquadMag2, round, welch } from './dsp.mjs';
+import { biquadMag2, round, welch } from '../lib/dsp.mjs';
 
 export const LEVEL_BANDS = [
     ['sub<80', 20, 80], ['low80-250', 80, 250], ['box250-800', 250, 800], ['mid0.8-2k', 800, 2000],

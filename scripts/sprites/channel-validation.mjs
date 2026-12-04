@@ -5,6 +5,7 @@ import {
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng } from './lib/png.mjs';
 import {
     AUTHORED_KEY_LIGHT,
     MATERIAL_CHANNELS,
@@ -315,8 +316,8 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
                 continue;
             }
             try {
-                const sidecar = PNG.sync.read(readFileSync(absolute));
-                const albedo = PNG.sync.read(readFileSync(albedoPath));
+                const sidecar = readPng(absolute);
+                const albedo = readPng(albedoPath);
                 if (sidecar.width !== albedo.width || sidecar.height !== albedo.height) {
                     errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} is ${sidecar.width}x${sidecar.height}, albedo is ${albedo.width}x${albedo.height}`);
                     continue;
@@ -362,7 +363,7 @@ function validateSurfaceChannel(entry, root, logger) {
     let red = false;
     let blue = false;
     try {
-        const png = PNG.sync.read(readFileSync(path));
+        const png = readPng(path);
         for (let index = 0; index < png.width * png.height && !(red && blue); index++) {
             if (!png.data[index * 4 + 3]) continue;
             red ||= png.data[index * 4] > 0;

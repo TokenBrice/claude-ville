@@ -15,7 +15,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { alphaAt, blankPng, encodePng, setPx } from './lib/png.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -25,11 +26,6 @@ const CHECK = process.argv.includes('--check');
 
 // ------------------------------------------------------------------ palette
 
-const hex = (h) => [
-    parseInt(h.slice(1, 3), 16),
-    parseInt(h.slice(3, 5), 16),
-    parseInt(h.slice(5, 7), 16),
-];
 
 const INK = [0x06, 0x04, 0x02];
 const ASHLAR = ART_RAMPS.ashlar.map(hex);
@@ -53,26 +49,6 @@ const MAT = Object.freeze({
 });
 
 // ------------------------------------------------------------------ helpers
-
-function blankPng(w, h) {
-    const png = new PNG({ width: w, height: h, colorType: 6 });
-    png.data.fill(0);
-    return png;
-}
-
-function setPx(png, x, y, rgb, a = 255) {
-    if (x < 0 || y < 0 || x >= png.width || y >= png.height) return;
-    const i = (y * png.width + x) * 4;
-    png.data[i] = rgb[0];
-    png.data[i + 1] = rgb[1];
-    png.data[i + 2] = rgb[2];
-    png.data[i + 3] = a;
-}
-
-function alphaAt(png, x, y) {
-    if (x < 0 || y < 0 || x >= png.width || y >= png.height) return 0;
-    return png.data[(y * png.width + x) * 4 + 3];
-}
 
 function rgbAt(png, x, y) {
     const i = (y * png.width + x) * 4;
@@ -699,7 +675,7 @@ function writeOrCheck(outputs) {
     let mismatches = 0;
     for (const { rel, png } of outputs) {
         const abs = join(PROPS_DIR, rel);
-        const buf = PNG.sync.write(png, { colorType: 6 });
+        const buf = encodePng(png, { colorType: 6 });
         if (CHECK) {
             if (!existsSync(abs)) {
                 console.error(`[bake-plaza-props] MISSING: ${rel}`);

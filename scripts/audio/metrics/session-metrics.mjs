@@ -4,46 +4,20 @@
 // minute, music on-time and the Town band pieces heard, cue density. Pure
 // Node; used by the probe's --soak.
 import fs from 'node:fs';
-import zlib from 'node:zlib';
+import { fftPlan, midOf, powerSpectrum } from '../lib/dsp.mjs';
+import { encodeRgbPng } from '../lib/png.mjs';
 import { loudness, onsets } from '../lib/analyze.mjs';
-
-// ---- radix-2 FFT (power spectrum of a Hann-windowed frame) ----
-function makeFft(n) {
-    const rev = new Uint32Array(n);
-    const bits = Math.log2(n);
-    for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
-    const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
-    for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = -Math.sin(2 * Math.PI * i / n); }
-    const win = new Float64Array(n);
-    for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n);
-    const re = new Float64Array(n), im = new Float64Array(n);
-    return (x, start) => {
-        for (let i = 0; i < n; i++) { const j = start + i; const v = j >= 0 && j < x.length ? x[j] : 0; re[rev[i]] = v * win[i]; im[rev[i]] = 0; }
-        for (let size = 2; size <= n; size <<= 1) {
-            const half = size >> 1, step = n / size;
-            for (let s = 0; s < n; s += size) for (let k = 0; k < half; k++) {
-                const c = cos[k * step], si = sin[k * step];
-                const a = s + k, b = a + half;
-                const tr = re[b] * c - im[b] * si, ti = re[b] * si + im[b] * c;
-                re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
-            }
-        }
-        const p = new Float64Array(n / 2);
-        for (let k = 0; k < n / 2; k++) p[k] = re[k] * re[k] + im[k] * im[k];
-        return p;
-    };
-}
 
 // Tonal chroma per 0.5 s frame: only spectral peaks ≥ 12 dB above the local
 // median (so broadband noise and the air's reverb tails contribute ~nothing).
 function tonalChromaFrames(mid, fs) {
-    const n = 8192, hop = Math.round(fs * 0.5), fft = makeFft(n), binHz = fs / n;
+    const n = 8192, hop = Math.round(fs * 0.5), plan = fftPlan(n), binHz = fs / n;
     const kmin = Math.ceil(80 / binHz), kmax = Math.floor(4200 / binHz);
     const pc = new Int8Array(n / 2).fill(-1);
     for (let k = kmin; k <= kmax; k++) pc[k] = ((Math.round(12 * Math.log2((k * binHz) / 440)) % 12) + 12 + 9) % 12; // 0 = C
     const frames = [];
     for (let s = 0; s + n <= mid.length; s += hop) {
-        const p = fft(mid, s);
+        const p = powerSpectrum(mid, s, plan);
         const c = new Float64Array(12);
         let tonal = 0;
         for (let k = kmin + 8; k <= kmax - 8; k++) {
@@ -153,10 +127,10 @@ function repetition(rawFrames, hopS, { W = 10, H = 5, minLag = 30, thresh = 0.9 
 
 // Melodic n-grams: onset pitch classes (+ quantised IOI) re-heard ≥ 20 s later.
 function ngramRepetition(mid, fs, times, { n = 4, minLag = 20 } = {}) {
-    const N = 4096, fft = makeFft(N), binHz = fs / N;
+    const N = 4096, plan = fftPlan(N), binHz = fs / N;
     const notes = [];
     for (const t of times) {
-        const p = fft(mid, Math.round(t * fs));
+        const p = powerSpectrum(mid, Math.round(t * fs), plan);
         let bk = -1, bv = 0;
         for (let k = Math.ceil(60 / binHz); k < Math.floor(5000 / binHz); k++) if (p[k] > bv) { bv = p[k]; bk = k; }
         if (bk < 0) continue;
@@ -178,8 +152,7 @@ function ngramRepetition(mid, fs, times, { n = 4, minLag = 20 } = {}) {
 
 export function sessionMetrics(L, R, fs, { state = [], timeline = [] } = {}) {
     const n = L.length, dur = n / fs;
-    const mid = new Float32Array(n);
-    for (let i = 0; i < n; i++) mid[i] = (L[i] + R[i]) / 2;
+    const mid = midOf(L, R, Float32Array);
     const lou = loudness(L, R, fs);
     const mom = lou.momentaryCurve.map(([, v]) => v);
     const pct = f => Number((100 * mom.filter(f).length / Math.max(1, mom.length)).toFixed(1));
@@ -249,33 +222,20 @@ export function sessionMetrics(L, R, fs, { state = [], timeline = [] } = {}) {
 }
 
 // ---- tiny PNG writer for the self-similarity matrix ----
-function crc32(buf) {
-    let c, crc = 0xffffffff;
-    for (let n = 0; n < buf.length; n++) { c = (crc ^ buf[n]) & 0xff; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crc = (crc >>> 8) ^ c; }
-    return (crc ^ 0xffffffff) >>> 0;
-}
-function chunk(type, data) {
-    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
-    const td = Buffer.concat([Buffer.from(type), data]);
-    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
-    return Buffer.concat([len, td, crc]);
-}
 export function writeSsmPng(file, M, winTonal, scale = 4) {
     const N = M.length, W = N * scale;
-    const raw = Buffer.alloc((W * 3 + 1) * W);
+    const stride = W * 3 + 1;
+    const raw = Buffer.alloc(stride * W);
     for (let y = 0; y < W; y++) {
-        raw[y * (W * 3 + 1)] = 0;
         for (let x = 0; x < W; x++) {
             const i = Math.floor(y / scale), j = Math.floor(x / scale);
             const v = Math.max(0, Math.min(1, (M[i][j] - 0.5) / 0.5));
             const both = winTonal[i] && winTonal[j];
             // tonal pairs: black→yellow; non-tonal: dark blue-grey
-            const o = y * (W * 3 + 1) + 1 + x * 3;
+            const o = y * stride + 1 + x * 3;
             if (both) { raw[o] = Math.round(255 * v); raw[o + 1] = Math.round(220 * v * v); raw[o + 2] = Math.round(40 * v); }
             else { raw[o] = 20; raw[o + 1] = 24; raw[o + 2] = Math.round(40 + 30 * v); }
         }
     }
-    const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(W, 4); ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
-    fs.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+    fs.writeFileSync(file, encodeRgbPng(W, W, raw));
 }

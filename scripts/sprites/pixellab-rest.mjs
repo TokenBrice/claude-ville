@@ -3,10 +3,11 @@
 //
 // Usage: import { pixflux, keyOutEdgeBackground, ... } from './pixellab-rest.mjs';
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { clonePng } from './lib/png.mjs';
 
 export const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 export const API_BASE = 'https://api.pixellab.ai/v2';
@@ -300,29 +301,7 @@ export function trimAlphaFringe(png) {
     return out;
 }
 
-export function resizeNearest(src, width, height) {
-    if (src.width === width && src.height === height) return src;
-    const out = new PNG({ width, height });
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const sx = Math.min(src.width - 1, Math.floor(x * src.width / width));
-            const sy = Math.min(src.height - 1, Math.floor(y * src.height / height));
-            const si = (src.width * sy + sx) << 2;
-            const di = (out.width * y + x) << 2;
-            out.data[di] = src.data[si];
-            out.data[di + 1] = src.data[si + 1];
-            out.data[di + 2] = src.data[si + 2];
-            out.data[di + 3] = src.data[si + 3];
-        }
-    }
-    return out;
-}
-
-export function clonePng(src) {
-    const out = new PNG({ width: src.width, height: src.height });
-    src.data.copy(out.data);
-    return out;
-}
+export { clonePng, resizeNearest, writePngWithParents as writePng } from './lib/png.mjs';
 
 // Centre a square source frame in a `cell`×`cell` window: crop when the source
 // is larger, pad with transparency when it is smaller. Shared by the character
@@ -531,11 +510,6 @@ export async function fetchPng(url, { retries = 2, label = 'frame' } = {}) {
         }
     }
     throw lastError;
-}
-
-export function writePng(path, png) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, PNG.sync.write(png));
 }
 
 // Deterministic FNV-1a seed so rebakes of an id stay in the same seed family.

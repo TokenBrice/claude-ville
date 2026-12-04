@@ -67,10 +67,12 @@
 // The strip geometry (frame width, waterline, anchor) is printed for
 // manifest.yaml: `width`, `height`, `frames`, `anchor` (frame-local).
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { hexToRgb, luma } from './lib/color.mjs';
+import { blankPng as blank, encodePng, readPng, writePngWithParents as writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { resampleCleanEdge } from '../../claudeville/src/presentation/character-mode/CleanEdge.js';
 import { loadSpriteManifest } from './manifest-utils.mjs';
@@ -132,16 +134,8 @@ const MAX_COLOURS = 24;
 const LIP = hexToRgb('#91b2a8');
 const LIP_COLOURS = Object.freeze([LIP, hexToRgb(ART_RAMPS.shallowWater[2])].map(c => c.join()));
 
-function hexToRgb(hex) {
-    const n = parseInt(hex.slice(1), 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
 // ─── PNG helpers ─────────────────────────────────────────────────────────────
 
-function readPng(path) { return PNG.sync.read(readFileSync(path)); }
-function writePng(path, png) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, PNG.sync.write(png)); }
-function blank(w, h) { const p = new PNG({ width: w, height: h }); p.data.fill(0); return p; }
 function px(png, x, y) {
     if (x < 0 || y < 0 || x >= png.width || y >= png.height) return [0, 0, 0, 0];
     const i = (png.width * y + x) << 2;
@@ -657,7 +651,6 @@ const SUN_AWAY = [0.45, 0.9];
 // A second course one further step past the first terminator.
 const SECOND_COURSE = 0.6;
 
-function luma(c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 function timberHued(c) {
     const [r, g, b] = c;
     const mx = Math.max(r, g, b); const mn = Math.min(r, g, b);
@@ -775,7 +768,7 @@ function paletteSwatch() {
     HULL_POOL.forEach((c, i) => { for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) put(png, i * 4 + x, y, [...c, 255]); });
     return png;
 }
-function b64(png) { return { type: 'base64', base64: PNG.sync.write(png).toString('base64') }; }
+function b64(png) { return { type: 'base64', base64: encodePng(png).toString('base64') }; }
 
 async function generate(hull, { seed, strength }) {
     const spentSoFar = laneSpent();

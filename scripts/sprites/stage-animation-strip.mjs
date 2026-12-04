@@ -21,6 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     blitPng,
     characterAnimationFrames,
@@ -62,12 +63,12 @@ if (!characterId) fail(`${id} has no provenance.characterId`);
 const outDir = resolve(repoRoot, option('out', join('output', 'pose-strips')));
 const stagePath = join(outDir, `${id}.${group}.png`);
 const metaPath = stagePath.replace(/\.png$/, '.json');
-const previous = existsSync(stagePath) ? PNG.sync.read(readFileSync(stagePath)) : null;
+const previous = existsSync(stagePath) ? readPng(stagePath) : null;
 const previousMeta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, 'utf8')) : null;
 if (previous && previous.height !== CELL * frames.length) fail(`existing stage has ${previous.height / CELL} rows, not ${frames.length}`);
 
 const seat = args.includes('--seat');
-const sheet = PNG.sync.read(readFileSync(join(spritesRoot, pathForEntry(entry))));
+const sheet = readPng(join(spritesRoot, pathForEntry(entry)));
 const anchors = DIRECTIONS.map((_, col) => {
     const idle = measure(sheet, col, IDLE_ROW);
     let maxY = -1;
@@ -99,7 +100,7 @@ for (const direction of directions) {
 }
 
 mkdirSync(outDir, { recursive: true });
-writeFileSync(stagePath, PNG.sync.write(stage));
+writePng(stagePath, stage);
 writeFileSync(metaPath, `${JSON.stringify({
     id,
     groups: { [group]: { rows: [0, frames.length - 1], hold } },

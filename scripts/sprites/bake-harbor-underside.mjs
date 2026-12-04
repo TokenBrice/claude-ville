@@ -22,10 +22,11 @@
 //   node scripts/sprites/bake-harbor-underside.mjs --check   # verify on-disk bytes
 //   node scripts/sprites/bake-harbor-underside.mjs --help    # show help
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { encodePng, inPolygon, readPng, samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { SURFACE_SPECS, footY, resolveBase } from './bake-surface-channel.mjs';
 
@@ -62,16 +63,6 @@ export const HARBOR_UNDERSIDE_PALETTE = Object.freeze({
 const ALLOWED_COLOR_KEYS = new Set(
     Object.values(HARBOR_UNDERSIDE_PALETTE).map(([r, g, b]) => (r << 16) | (g << 8) | b),
 );
-
-function pointInPolygon(poly, x, y) {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i];
-        const [xj, yj] = poly[j];
-        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-}
 
 // 3x3 morphological closing (dilate then erode), clipped to opaque silhouette.
 function closeWithinOpaque(mask, opaque, width, height, radius = 1) {
@@ -215,9 +206,9 @@ export function bakeHarborUnderside({ basePng, occluderPng, materialPng }) {
             opaque[p] = 1;
             const face = occluderPng.data[i + 2] >> 6;
             const h = occluderPng.data[i];
-            if (face === 0 && h === 12 && pointInPolygon(pierZonePoly, x + 0.5, y + 0.5)) {
+            if (face === 0 && h === 12 && inPolygon(pierZonePoly, x + 0.5, y + 0.5)) {
                 rawPierDeck[p] = 1;
-            } else if (face === 0 && h === 16 && pointInPolygon(quayDeckPoly, x + 0.5, y + 0.5)) {
+            } else if (face === 0 && h === 16 && inPolygon(quayDeckPoly, x + 0.5, y + 0.5)) {
                 rawQuayDeck[p] = 1;
             }
         }
@@ -239,7 +230,7 @@ export function bakeHarborUnderside({ basePng, occluderPng, materialPng }) {
         for (let x = 0; x < width; x++) {
             const p = y * width + x;
             if (!opaque[p]) continue;
-            if (!pointInPolygon(pierZonePoly, x + 0.5, y + 0.5)) continue;
+            if (!inPolygon(pierZonePoly, x + 0.5, y + 0.5)) continue;
             const along = x + 2 * y;
             const across = 2 * y - x;
             let matchedId = 0;
@@ -281,8 +272,8 @@ export function bakeHarborUnderside({ basePng, occluderPng, materialPng }) {
             if (!opaque[p] || compId[p] > 0) continue;
             const px = x + 0.5;
             const py = y + 0.5;
-            if (!pointInPolygon(pierZonePoly, px, py)) continue;
-            const inMast = mastPolys.some(poly => pointInPolygon(poly, px, py));
+            if (!inPolygon(pierZonePoly, px, py)) continue;
+            const inMast = mastPolys.some(poly => inPolygon(poly, px, py));
             if (inMast) continue;
             // Must sit strictly beneath one of the three pier decks in this column
             // (fascia + hanging pilings), never above a deck or on the stone quay.
@@ -315,9 +306,9 @@ export function bakeHarborUnderside({ basePng, occluderPng, materialPng }) {
             if (!opaque[p] || compId[p] > 0 || pierSub[p]) continue;
             const px = x + 0.5;
             const py = y + 0.5;
-            if (pointInPolygon(quayDeckPoly, px, py)) {
+            if (inPolygon(quayDeckPoly, px, py)) {
                 // Exclude only the thin vertical lantern post top above the deck corner.
-                if (pointInPolygon(lanternPoly, px, py) && y < 164) continue;
+                if (inPolygon(lanternPoly, px, py) && y < 164) continue;
                 quaySoffit[p] = 1;
                 if (y > colQuayDeckBottom[x]) colQuayDeckBottom[x] = y;
             }
@@ -329,7 +320,7 @@ export function bakeHarborUnderside({ basePng, occluderPng, materialPng }) {
             if (!opaque[p] || compId[p] > 0 || pierSub[p] || quaySoffit[p]) continue;
             const px = x + 0.5;
             const py = y + 0.5;
-            if (pointInPolygon(housePoly, px, py)) continue;
+            if (inPolygon(housePoly, px, py)) continue;
             const fY = footY(quayBase, x);
             const deckBot = colQuayDeckBottom[x];
             if (x <= 236 && deckBot >= 0 && y > deckBot && y <= fY + 3) {
@@ -563,9 +554,9 @@ function main() {
         return;
     }
     const checkOnly = args.includes('--check');
-    const basePng = PNG.sync.read(readFileSync(HARBOR_BASE_PATH));
-    const occluderPng = PNG.sync.read(readFileSync(HARBOR_OCCLUDER_PATH));
-    const materialPng = PNG.sync.read(readFileSync(HARBOR_MATERIAL_PATH));
+    const basePng = readPng(HARBOR_BASE_PATH);
+    const occluderPng = readPng(HARBOR_OCCLUDER_PATH);
+    const materialPng = readPng(HARBOR_MATERIAL_PATH);
     const { png, stats, pierCount } = bakeHarborUnderside({ basePng, occluderPng, materialPng });
 
     if (stats.semiAlphaPixels !== 0) {
@@ -578,17 +569,14 @@ function main() {
         throw new Error(`underside bake produced ${stats.uniqueColors} colors (max 16)`);
     }
 
-    const bytes = PNG.sync.write(png, { colorType: 6 });
+    const bytes = encodePng(png, { colorType: 6 });
     if (checkOnly) {
         if (!existsSync(HARBOR_UNDERSIDE_PATH)) {
             console.error('[harbor-underside] MISSING claudeville/assets/sprites/buildings/building.harbor/underside.png');
             process.exit(1);
         }
-        const existing = PNG.sync.read(readFileSync(HARBOR_UNDERSIDE_PATH));
-        const same = existing.width === png.width
-            && existing.height === png.height
-            && Buffer.compare(existing.data, png.data) === 0;
-        if (!same) {
+        const existing = readPng(HARBOR_UNDERSIDE_PATH);
+        if (!samePixels(existing, png)) {
             console.error('[harbor-underside] STALE underside.png differs from deterministic bake');
             process.exit(1);
         }

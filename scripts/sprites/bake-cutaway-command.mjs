@@ -27,10 +27,11 @@
 //   node scripts/sprites/bake-cutaway-command.mjs --check   # verify on-disk bytes + invariants
 //   node scripts/sprites/bake-cutaway-command.mjs --help
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { hexToRgb as parseHexRgb, rgbKey } from './lib/color.mjs';
+import { encodePng, readPng as readPngFile, samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { apertureCutContains, normalizeApertureLayers } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
 import { COMMAND_CUTAWAY_PROFILE } from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
@@ -46,19 +47,12 @@ export const BUILDINGS_DIR = join(REPO_ROOT, 'claudeville/assets/sprites/buildin
 export const OUTLINE_INK = '#060402';
 export const R = ART_RAMPS;
 
+export const hexToRgb = (hex) => parseHexRgb(normHex(hex));
+
 function normHex(hex) {
     const text = String(hex || '').trim().toLowerCase();
     if (!/^#[0-9a-f]{6}$/.test(text)) throw new RangeError(`not a #rrggbb colour: ${hex}`);
     return text;
-}
-
-export function hexToRgb(hex) {
-    const text = normHex(hex);
-    return [parseInt(text.slice(1, 3), 16), parseInt(text.slice(3, 5), 16), parseInt(text.slice(5, 7), 16)];
-}
-
-function rgbKey(r, g, b) {
-    return (r << 16) | (g << 8) | b;
 }
 
 // Every authored texel is an ART_RAMPS stop or the selective outline ink.
@@ -67,15 +61,11 @@ export const CUTAWAY_PALETTE_KEYS = new Set(
 );
 
 export function readPng(path) {
-    const png = PNG.sync.read(readFileSync(path));
+    const png = readPngFile(path);
     return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
 }
 
-export function encodePng(raster) {
-    const png = new PNG({ width: raster.width, height: raster.height, colorType: 6 });
-    png.data = Buffer.from(raster.data);
-    return PNG.sync.write(png, { colorType: 6 });
-}
+export { encodePng } from './lib/png.mjs';
 
 /**
  * The texels a cutaway owns: pixel centres inside the cut parallelogram
@@ -346,12 +336,6 @@ export function inspectSlots(aperture, apertureLayer, slots) {
     return errors;
 }
 
-function bytesEqual(a, b) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    return true;
-}
-
 /**
  * Shared CLI: bake in memory, validate, then write or `--check` the on-disk
  * PNGs (decoded RGBA must match byte-for-byte).
@@ -379,7 +363,7 @@ export function runCutawayBakerCli({ label, dir, bake, argv = process.argv.slice
                 continue;
             }
             const disk = readPng(path);
-            if (disk.width !== raster.width || disk.height !== raster.height || !bytesEqual(disk.data, raster.data)) {
+            if (!samePixels(disk, raster)) {
                 console.error(`[${label}] STALE ${name}.png differs from the deterministic bake`);
                 failures++;
                 continue;

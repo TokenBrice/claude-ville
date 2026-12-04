@@ -3,7 +3,7 @@
 // interchannel correlation (ICC), Schroeder RT60 per octave band for IR
 // renders, and the wet share of a with/without-air pair. Pure Node on
 // Float32Array channels.
-import { biquad, fft, midOf, round } from './dsp.mjs';
+import { biquad, fft, midOf, round } from '../lib/dsp.mjs';
 
 // Normalised autocorrelation r(lag) over all lags via FFT on a 4×-decimated
 // copy; r(lagS, searchMs) takes the strongest value within ±searchMs (absorbs

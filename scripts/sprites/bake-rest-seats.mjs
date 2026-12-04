@@ -26,7 +26,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { encodePng, resizeNearest } from './lib/png.mjs';
 import {
     TAVERN_DRESSINGS,
     TAVERN_TABLE,
@@ -39,9 +39,7 @@ const PROPS = join(repoRoot, 'claudeville/assets/sprites/props');
 const { width: W, height: H } = TAVERN_TABLE;
 
 function png(data, width = W, height = H) {
-    const image = new PNG({ width, height });
-    image.data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    return PNG.sync.write(image, { colorType: 6 });
+    return encodePng({ data, width, height }, { colorType: 6 });
 }
 
 function files() {
@@ -91,12 +89,7 @@ function preview(scale = 8) {
             }));
         });
     });
-    const big = new Uint8ClampedArray(width * scale * height * scale * 4);
-    for (let y = 0; y < height * scale; y++) for (let x = 0; x < width * scale; x++) {
-        const s = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4;
-        big.set(base.subarray(s, s + 4), (y * width * scale + x) * 4);
-    }
-    return png(big, width * scale, height * scale);
+    return encodePng(resizeNearest({ data: base, width, height }, width * scale, height * scale));
 }
 
 const args = process.argv.slice(2);

@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     collectSpriteEntries,
     loadSpriteManifest,
@@ -43,12 +44,12 @@ if (!id || !sidecarChannels.includes(channel) || !paints.length) {
 const entry = collectSpriteEntries(manifest).find((candidate) => candidate.id === id);
 if (!entry) throw new Error(`unknown manifest id ${id}`);
 const albedoRel = pathForEntry(entry);
-const albedo = PNG.sync.read(readFileSync(join(spritesRoot, albedoRel)));
+const albedo = readPng(join(spritesRoot, albedoRel));
 const declared = companionPathForChannel(entry, channel, albedoRel);
 const sidecarRel = normalizePath(declared || derivePath(albedoRel, channel));
 const sidecarPath = join(spritesRoot, sidecarRel);
 const sidecar = existsSync(sidecarPath)
-    ? PNG.sync.read(readFileSync(sidecarPath))
+    ? readPng(sidecarPath)
     : new PNG({ width: albedo.width, height: albedo.height, colorType: 6 });
 if (sidecar.width !== albedo.width || sidecar.height !== albedo.height) {
     throw new Error(`${sidecarRel} is ${sidecar.width}x${sidecar.height}; albedo is ${albedo.width}x${albedo.height}`);
@@ -61,7 +62,7 @@ if (!declared) {
 }
 if (!dryRun) {
     mkdirSync(dirname(sidecarPath), { recursive: true });
-    writeFileSync(sidecarPath, PNG.sync.write(sidecar));
+    writePng(sidecarPath, sidecar);
 } else {
     console.log('[sidecar-mask-fix] dry run; no file written');
 }

@@ -3,9 +3,9 @@
 // --dark uses a tighter tolerance for near-black mattes.
 // Positional files are edited in place. --raw and --out preserve the input.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { PNG } from 'pngjs';
+import { readPng } from './lib/png.mjs';
 import { keyOutEdgeBackground, writePng } from './pixellab-rest.mjs';
 
 const { values: { dark, raw, out, tol }, positionals: files } = parseArgs({
@@ -32,7 +32,7 @@ for (const file of separateOutput ? [raw] : files) {
         console.error(`SKIP (missing): ${file}`);
         continue;
     }
-    const src = PNG.sync.read(readFileSync(file));
+    const src = readPng(file);
     const keyed = keyOutEdgeBackground(src, { dark, tolerance });
     const target = separateOutput ? out : file;
     writePng(target, keyed);

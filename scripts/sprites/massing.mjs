@@ -39,10 +39,11 @@
 // (sprite texels the solids miss in blue, solid texels outside the sprite in
 // red, agreement in grey).
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { encodePng, readPng } from './lib/png.mjs';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { LANDMARK_MASSING, PROP_MASSING } from '../../claudeville/src/config/landmarkMassing.js';
 import { convexHull, solidFacets } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
@@ -133,9 +134,9 @@ export function massingReport(type, { manifest = loadSpriteManifest() } = {}) {
     const id = prop ? type : `building.${type}`;
     const entry = collectSpriteEntries(manifest).find(row => row.id === id);
     if (!entry) throw new Error(`manifest has no ${id}`);
-    const sprite = PNG.sync.read(readFileSync(prop
+    const sprite = readPng(prop
         ? join(spritesRoot, 'props', `${type}.png`)
-        : join(spritesRoot, 'buildings', id, 'base.png')));
+        : join(spritesRoot, 'buildings', id, 'base.png'));
     const { width, height } = sprite;
     const art = new Uint8Array(width * height);
     for (let i = 0; i < art.length; i++) art[i] = sprite.data[i * 4 + 3] >= ALPHA_MIN ? 1 : 0;
@@ -265,7 +266,7 @@ function previewPng(report, scale = 3) {
             for (let i = 0; i < top.length; i++) line(top[i], top[(i + 1) % top.length], bright);
         }
     }
-    return PNG.sync.write(out);
+    return encodePng(out);
 }
 
 // The measuring tape: per sprite row of a window, the opaque runs of the art

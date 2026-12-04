@@ -19,6 +19,8 @@ import { ASTRA_WRIST_TABLES, ASTRA_POSE_WRIST_TABLES } from '../../claudeville/s
 import { CODEX_ENGINEER_GRIPS, clearDetachedCodexWrench } from '../../claudeville/src/presentation/character-mode/CodexEngineerGrips.js';
 import { CODEX_PALADIN_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexPaladinGrips.js';
 import { PNG } from 'pngjs';
+import { hexToRgb, rgbKey } from './lib/color.mjs';
+import { encodePng, readPng } from './lib/png.mjs';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
     actionStripPathsForEntry,
@@ -132,7 +134,7 @@ function main() {
         // The same reviewed colour classification serves the base sheet and the
         // optional C2 action strip; both are the same character's albedo pixels.
         const sources = [pathForEntry(entry), ...actionStripPathsForEntry(entry).slice(0, 1)];
-        const images = sources.map(path => PNG.sync.read(readFileSync(join(spritesRoot, path))));
+        const images = sources.map(path => readPng(join(spritesRoot, path)));
         let codes;
         if (id.startsWith('agent.')) {
             const palette = paletteFor(entry, images);
@@ -147,7 +149,7 @@ function main() {
     for (const [name, models] of [['roster-palettes', palettes], ['anchors', anchors]]) {
         const path = join(spritesRoot, 'characters', name + '.json');
         const firelight = name === 'roster-palettes'
-            ? ',"firelight":' + JSON.stringify([...PNG.sync.read(readFileSync(join(spritesRoot, 'luts/light-ramp.command.png'))).data])
+            ? ',"firelight":' + JSON.stringify([...readPng(join(spritesRoot, 'luts/light-ramp.command.png')).data])
             : '';
         const json = '{"version":1' + firelight + ',"models":{\n' + Object.entries(models)
             .map(([id, model]) => JSON.stringify(id) + ':' + JSON.stringify(model)).join(',\n') + '\n}}\n';
@@ -195,7 +197,7 @@ export function authorSidecars(entry, profile, sheets, { root = spritesRoot, che
                 } else rmSync(outputPath, { force: true });
                 continue;
             }
-            const bytes = PNG.sync.write(png, { colorType: 6 });
+            const bytes = encodePng(png, { colorType: 6 });
             if (check) {
                 if (!existsSync(outputPath) || !readFileSync(outputPath).equals(bytes)) {
                     console.error(`[author-roster-channels] STALE ${sourcePath}:${channel}`);
@@ -235,9 +237,8 @@ function terrain(material) {
 }
 
 function paletteFor(entry, images) {
-    const rgb = hex => hex.slice(1).match(/../g).map(v => parseInt(v, 16));
-    const robeAnchors = sourceList(entry.paletteSource?.robe).map(rgb);
-    const trimAnchors = sourceList(entry.paletteSource?.trim).map(rgb);
+    const robeAnchors = sourceList(entry.paletteSource?.robe).map(hexToRgb);
+    const trimAnchors = sourceList(entry.paletteSource?.trim).map(hexToRgb);
     const codes = new Map();
     const robeColors = [];
     for (const { data } of images) {
@@ -337,11 +338,7 @@ function blankLike(source) {
 function normalizeHex(value) {
     const hex = String(value).replace(/^#/, '').toLowerCase();
     if (!/^[0-9a-f]{6}$/.test(hex)) throw new Error(`invalid authored RGB ${value}`);
-    return hex;
-}
-
-function rgbKey(r, g, b) {
-    return [r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('');
+    return rgbKey(...hexToRgb(hex));
 }
 
 function countContributingPixels(png) {

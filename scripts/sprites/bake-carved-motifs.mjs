@@ -20,6 +20,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { alphaAt, encodePng, setPx } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { EVENT_SHAPES } from '../../claudeville/src/presentation/shared/EventShapes.js';
@@ -33,11 +35,6 @@ export const SHEET_WIDTH = CARVED_MOTIF_ORDER.length * CELL_SIZE; // 144
 export const SHEET_HEIGHT = CELL_SIZE; // 16
 export const CARVED_MOTIF_ANCHOR = Object.freeze([8, 14]);
 
-const hex = (h) => [
-    parseInt(h.slice(1, 3), 16),
-    parseInt(h.slice(3, 5), 16),
-    parseInt(h.slice(5, 7), 16),
-];
 
 // Strictly ART_RAMPS stops below Tier A (L <= 0.70 and !(S > 0.65 && V >= 0.50))
 // plus #060402 selective ink (OKLab dE < 0.005 from ART_RAMPS.ashlar[0]).
@@ -46,20 +43,6 @@ const TIMBER = ART_RAMPS.timber.map(hex);
 const SLATE = ART_RAMPS.slate.map(hex);
 const OCHRE = ART_RAMPS.clothOchre.map(hex);
 const GOLD_MID = hex(ART_RAMPS.trimGold[1]); // #d4984e (S 0.632, L 0.370)
-
-function setPx(png, x, y, rgb, a = 255) {
-    if (x < 0 || y < 0 || x >= png.width || y >= png.height) return;
-    const i = (y * png.width + x) * 4;
-    png.data[i] = rgb[0];
-    png.data[i + 1] = rgb[1];
-    png.data[i + 2] = rgb[2];
-    png.data[i + 3] = a;
-}
-
-function alphaAt(png, x, y) {
-    if (x < 0 || y < 0 || x >= png.width || y >= png.height) return 0;
-    return png.data[(y * png.width + x) * 4 + 3];
-}
 
 function motifGrid8x8(buildingType) {
     const padded = EVENT_SHAPES[`district-${buildingType}`];
@@ -169,7 +152,7 @@ export function bakeCarvedMotifsPng() {
             }
         }
     });
-    return PNG.sync.write(sheet, { colorType: 6 });
+    return encodePng(sheet, { colorType: 6 });
 }
 
 function main(argv) {

@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { encodePng, readPng, writePng } from './lib/png.mjs';
 import { readPixellabToken } from './pixellab-rest.mjs';
 import { api, createSpend } from './pixellab-spend.mjs';
 import { collectSpriteEntries, loadSpriteManifest, pathForEntry, repoRoot, spritesRoot } from './manifest-utils.mjs';
@@ -43,10 +44,10 @@ let rows;
 if (stripGroup) {
     const group = entry.actionStrip?.groups?.[stripGroup];
     if (!group) throw new Error(`${id} has no actionStrip group ${stripGroup}`);
-    source = PNG.sync.read(readFileSync(join(spritesRoot, entry.actionStrip.path)));
+    source = readPng(join(spritesRoot, entry.actionStrip.path));
     rows = Array.from({ length: group.rows[1] - group.rows[0] + 1 }, (_, i) => group.rows[0] + i);
 } else {
-    source = PNG.sync.read(readFileSync(join(spritesRoot, pathForEntry(entry))));
+    source = readPng(join(spritesRoot, pathForEntry(entry)));
     rows = Array.from({ length: 10 }, (_, i) => i);
 }
 // `--rows=6` measures only those sheet/strip rows (a calibration run).
@@ -63,7 +64,7 @@ for (let col = 0; col < SHORT.length; col++) {
     for (const row of rows) {
         const padded = new PNG({ width: PAD, height: PAD });
         PNG.bitblt(source, padded, col * CELL, row * CELL, CELL, CELL, OFFSET, OFFSET);
-        const bytes = PNG.sync.write(padded);
+        const bytes = encodePng(padded);
         const hash = createHash('sha256').update(padded.data).digest('hex').slice(0, 16);
         const cached = join(cacheDir, `${hash}.json`);
         let keypoints;
@@ -121,6 +122,6 @@ if (overlayPath) {
             }
         });
     }
-    writeFileSync(overlayPath, PNG.sync.write(out));
+    writePng(overlayPath, out);
     console.log(`[measure-wrists] overlay ${overlayPath}`);
 }

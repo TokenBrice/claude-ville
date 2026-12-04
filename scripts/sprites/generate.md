@@ -4,6 +4,8 @@ This runbook covers the current manifest-first sprite workflow for ClaudeVille. 
 
 For tool selection, parameter enums, animation templates, async lifecycle, and pitfalls, see [`docs/pixellab-reference.md`](../../docs/pixellab-reference.md).
 
+Run `npm run sprites:check-bakers` to verify the reviewed set of deterministic bakers and art passes against the shipped assets.
+
 ## Sources Of Truth
 
 | File | Purpose |

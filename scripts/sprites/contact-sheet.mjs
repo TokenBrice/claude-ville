@@ -11,9 +11,10 @@
 // dark checkerboard so alpha is visible; anything wider than CELL_CAP is
 // downscaled by an integer factor to keep pixels crisp.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     collectSpriteEntries,
     expectedPathsForEntry,
@@ -51,7 +52,7 @@ for (const family of families) {
             const abs = join(spritesRoot, rel);
             if (!existsSync(abs)) continue;
             try {
-                tiles.push({ rel, png: PNG.sync.read(readFileSync(abs)) });
+                tiles.push({ rel, png: readPng(abs) });
             } catch {
                 console.warn(`[contact-sheet] SKIP undecodable ${rel}`);
             }
@@ -63,7 +64,7 @@ for (const family of families) {
     }
     const out = montage(family, tiles);
     const outPath = join(outRoot, `${family}.png`);
-    writeFileSync(outPath, PNG.sync.write(out.png));
+    writePng(outPath, out.png);
     console.log(`[contact-sheet] ${family}: ${tiles.length} asset(s), ${out.cols}x${out.rows} grid -> ${outPath}`);
     written++;
 }

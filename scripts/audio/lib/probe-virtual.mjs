@@ -11,7 +11,7 @@ import {
 } from './checks.mjs';
 import { cueBandRise, presenceRise } from '../metrics/cuebands.mjs';
 import { levelMap } from '../metrics/levelmap.mjs';
-import { welch } from '../metrics/dsp.mjs';
+import { welch } from './dsp.mjs';
 import { AUDIBILITY_WINDOWS, PROGRAM_TRIM_DB } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
 import { SIGNALS_FADE_SEC } from '../../../claudeville/src/presentation/shared/AmbientAudioController.js';
 

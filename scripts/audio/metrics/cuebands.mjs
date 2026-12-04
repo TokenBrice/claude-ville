@@ -4,7 +4,7 @@
 // how many bands rise ≥ 6 dB (S2's band rule over non-music beds), and the
 // deepest band fall (the duck "hole" heard instead). `presenceRise` is the
 // band rule over music: 0.5–4 kHz energy in [t, t + 1.2) vs [t − 3, t).
-import { welch } from './dsp.mjs';
+import { welch } from '../lib/dsp.mjs';
 
 const N = 4096;
 // ⅓-octave centres 100 Hz … 8 kHz.

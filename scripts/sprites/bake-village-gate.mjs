@@ -40,7 +40,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { encodePng, resizeNearest } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { VILLAGE_GATE_GEOMETRY, SEA_TOWER_GEOMETRY } from '../../claudeville/src/config/townPlan.js';
 
@@ -48,7 +49,6 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const PROPS = join(repoRoot, 'claudeville/assets/sprites/props');
 
 // ---------------------------------------------------------------- palette
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const ASHLAR = ART_RAMPS.ashlar.map(hex);
 const INK = ASHLAR[0];
 const CREVICE = ASHLAR[1];
@@ -822,17 +822,7 @@ const SHIELD_COLOURS = Object.freeze({
 
 // ---------------------------------------------------------------- output
 function png(data, w, h) {
-    const img = new PNG({ width: w, height: h });
-    img.data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    return PNG.sync.write(img, { colorType: 6 });
-}
-function upscale(data, w, h, k) {
-    const out = new Uint8ClampedArray(w * k * h * k * 4);
-    for (let y = 0; y < h * k; y++) for (let x = 0; x < w * k; x++) {
-        const s = (Math.floor(y / k) * w + Math.floor(x / k)) * 4;
-        out.set(data.subarray(s, s + 4), (y * w * k + x) * 4);
-    }
-    return out;
+    return encodePng({ data, width: w, height: h }, { colorType: 6 });
 }
 
 function bakeGate() {
@@ -903,7 +893,7 @@ if (previewDir) {
         ['gate', gate.albedo, gate.width, gate.height], ['gate-emit', gate.emit, gate.width, gate.height],
         ['doors', doors.albedo, doors.width, doors.height], ['tower', tower.albedo, tower.width, tower.height],
         ['tower-emit', tower.emit, tower.width, tower.height]]) {
-        writeFileSync(join(previewDir, `${name}-4x.png`), png(upscale(data, w, h, 4), w * 4, h * 4));
+        writeFileSync(join(previewDir, `${name}-4x.png`), encodePng(resizeNearest({ data, width: w, height: h }, w * 4, h * 4)));
     }
 } else if (check) {
     let stale = 0;

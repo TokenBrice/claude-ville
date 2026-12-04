@@ -32,16 +32,17 @@
 //   node scripts/sprites/paint-roof-courses.mjs --check   # fail if a re-run would change a byte
 // Idempotent: painted texels are no longer interior body texels.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { PNG } from 'pngjs';
+import { pathToFileURL } from 'node:url';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { readPng, writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { loadSpriteManifest, spritesRoot } from './manifest-utils.mjs';
 
 const ID = 'building.command';
 const COURSE = 5;
 const SLATE = 8;
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const ROOF = ART_RAMPS.roofSlate.map(hex);
 // body stop -> [joint stop, lip stop, eave direction (+1 rises to the right)]
 const PITCHES = [
@@ -98,8 +99,8 @@ function main() {
     const dir = join(spritesRoot, 'buildings', ID);
     const entry = (loadSpriteManifest().buildings || []).find((item) => item.id === ID);
     const basePath = join(dir, 'base.png');
-    const base = PNG.sync.read(readFileSync(basePath));
-    const occ = PNG.sync.read(readFileSync(join(dir, 'base.occluder.png')));
+    const base = readPng(basePath);
+    const occ = readPng(join(dir, 'base.occluder.png'));
     const original = Buffer.from(base.data);
     const edits = courseEdits(base, occ);
     for (const [p, rgb] of edits) base.data.set(rgb, p * 4);
@@ -109,7 +110,7 @@ function main() {
         const f = layerFrames(entry, layer);
         const path = join(dir, `${name}.png`);
         if (!f || !existsSync(path)) continue;
-        const png = PNG.sync.read(readFileSync(path));
+        const png = readPng(path);
         let changed = 0;
         for (let k = 0; k < f.frames; k++) {
             for (let y = 0; y < f.frameH; y++) {
@@ -138,9 +139,9 @@ function main() {
     }
     for (const out of outputs) {
         if (!out.changed) continue;
-        writeFileSync(out.path, PNG.sync.write(out.png));
+        writePng(out.path, out.png);
         console.log(`[roof-courses] ${out.path}: ${out.changed} texel(s)`);
     }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

@@ -23,9 +23,11 @@
 //   node scripts/sprites/bake-room-masks.mjs --check   # verify on-disk masks
 //   node scripts/sprites/bake-room-masks.mjs --ids=archive,command
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     BUILDING_VISUAL_REGISTRY,
     windowRectBounds,
@@ -157,26 +159,26 @@ function main() {
         const dir = join(spritesRoot, 'buildings', `building.${type}`);
         const emissivePath = join(dir, 'base.emissive.png');
         if (!existsSync(emissivePath) || !roomRectsFor(visual).length) continue;
-        const emissive = PNG.sync.read(readFileSync(emissivePath));
-        const albedo = PNG.sync.read(readFileSync(join(dir, 'base.png')));
+        const emissive = readPng(emissivePath);
+        const albedo = readPng(join(dir, 'base.png'));
         const { png, rooms, errors } = bakeRoomMask({ type, visual, emissive, albedo });
         for (const error of errors) console.error(`[rooms] ${error}`);
         failures += errors.length;
         const maskPath = join(dir, 'base.rooms.png');
         const summary = rooms.map((room) => `${room.index}:${room.texels}px[${room.rects.join(',')}]`).join(' ');
         if (checkOnly) {
-            const current = existsSync(maskPath) ? PNG.sync.read(readFileSync(maskPath)) : null;
+            const current = existsSync(maskPath) ? readPng(maskPath) : null;
             if (!current || Buffer.compare(current.data, png.data) !== 0) {
                 console.error(`[rooms] STALE ${type}: base.rooms.png differs from the bake`);
                 failures++;
             }
             continue;
         }
-        writeFileSync(maskPath, PNG.sync.write(png, { colorType: 6 }));
+        writePng(maskPath, png, { colorType: 6 });
         console.log(`[rooms] ${type}: ${rooms.length} room(s) ${summary}`);
     }
     if (checkOnly) console.log(failures ? `[rooms] ${failures} problem(s)` : '[rooms] all room masks current');
     process.exit(failures ? 1 : 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

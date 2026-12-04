@@ -29,9 +29,11 @@
 //
 // Usage: node scripts/sprites/finish-isle-landmarks.mjs [--sails | --id=<ids>] [--preview=<dir>]
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { inPolygon, readPng, writePng } from './lib/png.mjs';
 import { repoRoot } from './manifest-utils.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 
@@ -43,7 +45,6 @@ const onlyIds = args.find((arg) => arg.startsWith('--id='))?.slice('--id='.lengt
 const RAW = join(repoRoot, 'output', 'landmarks');
 const PROPS = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
 
-const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;
 const ASHLAR = ART_RAMPS.ashlar.slice(3).map(hex);
 const TIMBER = ART_RAMPS.timber.map(hex);
@@ -73,16 +74,6 @@ function snap(ramp, rgb) {
     return best;
 }
 
-function inPolygon(x, y, poly) {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i];
-        const [xj, yj] = poly[j];
-        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-}
-
 // Keep polygons and plate rows in the raw (unmirrored) candidate's texels.
 const ASSETS = [
     { id: 'prop.windmill', band: 152,
@@ -90,7 +81,7 @@ const ASSETS = [
 ];
 
 function readRaw(id) {
-    return PNG.sync.read(readFileSync(join(RAW, `${id}.a.raw`)));
+    return readPng(join(RAW, `${id}.a.raw`));
 }
 
 function finish(asset) {
@@ -105,7 +96,7 @@ function finish(asset) {
             if (data[p + 3] === 0) continue;
             const [hue, s] = hsl(data[p], data[p + 1], data[p + 2]);
             const green = hue >= 65 && hue <= 160 && s > 0.2;
-            if (!inPolygon(x + 0.5, y + 0.5, asset.keep) || green) data[p + 3] = 0;
+            if (!inPolygon(asset.keep, x + 0.5, y + 0.5) || green) data[p + 3] = 0;
         }
     }
     // islands under 6 texels
@@ -161,7 +152,7 @@ function finish(asset) {
     for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) data.copy(mirrored.data, at(w - 1 - x, y), at(x, y), at(x, y) + 4);
     }
-    writeFileSync(join(PROPS, `${asset.id}.png`), PNG.sync.write(mirrored));
+    writePng(join(PROPS, `${asset.id}.png`), mirrored);
     return mirrored;
 }
 
@@ -228,7 +219,7 @@ function bakeSails() {
             }
         }
     }
-    writeFileSync(join(PROPS, 'prop.windmillSails.png'), PNG.sync.write(png));
+    writePng(join(PROPS, 'prop.windmillSails.png'), png);
     return png;
 }
 
@@ -241,5 +232,5 @@ if (!onlyIds) outputs.push(['prop.windmillSails', bakeSails()]);
 for (const [id, png] of outputs) console.log(`${id}: ${png.width}x${png.height}`);
 if (previewDir) {
     mkdirSync(previewDir, { recursive: true });
-    for (const [id, png] of outputs) writeFileSync(join(previewDir, `${id}.png`), PNG.sync.write(png));
+    for (const [id, png] of outputs) writePng(join(previewDir, `${id}.png`), png);
 }
