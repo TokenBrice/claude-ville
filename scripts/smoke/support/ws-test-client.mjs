@@ -56,6 +56,7 @@ export class WsTestClient {
       const fail = (error) => {
         this.fail(error);
         finish(error);
+        socket.destroy();
       };
       const timer = setTimeout(() => {
         fail(new Error(`WebSocket upgrade timed out on port ${this.port}`));
@@ -76,7 +77,7 @@ export class WsTestClient {
             const boundary = this.handshakeBuffer.indexOf('\r\n\r\n');
             if (boundary < 0) return;
             this.upgradeStatusLine = this.handshakeBuffer.subarray(0, boundary).toString('latin1').split('\r\n', 1)[0];
-            const match = this.upgradeStatusLine.match(/^HTTP\/1\.1\s+(\d+)/i);
+            const match = this.upgradeStatusLine.match(/^HTTP\/1\.1[ \t]+(\d{3})(?:[ \t]|$)/i);
             const receivedStatus = Number(match?.[1] || 0);
             if (receivedStatus !== 101) {
               fail(new Error(`WebSocket upgrade returned HTTP ${receivedStatus || 'unknown'}`));

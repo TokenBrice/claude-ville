@@ -202,7 +202,11 @@ async function showThreeBuckets(page) {
   });
   await page.waitForFunction(expected => Object.entries(expected).every(([bucket, count]) => {
     const part = document.querySelector(`.topbar__attn-part--${bucket}`);
-    return part && !part.hidden && part.querySelector('.topbar__kpi-num')?.textContent === String(count);
+    const number = part?.querySelector('.topbar__kpi-num');
+    if (!number || part.hidden || number.textContent !== String(count)) return false;
+    const { width, height } = number.getBoundingClientRect();
+    return width > 0 && height > 0
+      && number.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   }), { 'needs-you': waiting, error: 1, limit: 1 });
 }
 

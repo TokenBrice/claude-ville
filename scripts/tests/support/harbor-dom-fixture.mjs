@@ -56,19 +56,30 @@ export class FakeNode {
 }
 
 export function installHarborDom() {
-    const saved = ['Node', 'HTMLElement', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
-    globalThis.Node = FakeNode;
-    globalThis.HTMLElement = FakeNode;
-    globalThis.document = {
-        activeElement: null,
-        documentElement: new FakeNode('html'),
-        createElement: tag => new FakeNode(tag),
-        createTextNode: text => Object.assign(new FakeNode('#text'), { _text: String(text) }),
+    const globals = {
+        Node: FakeNode,
+        HTMLElement: FakeNode,
+        document: {
+            activeElement: null,
+            documentElement: new FakeNode('html'),
+            createElement: tag => new FakeNode(tag),
+            createTextNode: text => Object.assign(new FakeNode('#text'), { _text: String(text) }),
+        },
     };
-    return () => {
+    const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+    const restore = () => {
         for (const [key, descriptor] of saved) {
             if (descriptor) Object.defineProperty(globalThis, key, descriptor);
             else delete globalThis[key];
         }
     };
+    try {
+        for (const [key, value] of Object.entries(globals)) {
+            Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+        }
+    } catch (error) {
+        restore();
+        throw error;
+    }
+    return restore;
 }

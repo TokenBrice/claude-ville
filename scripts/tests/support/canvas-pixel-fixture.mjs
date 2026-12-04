@@ -314,13 +314,13 @@ function createPixelDocument(exactFill) {
 }
 
 export function withPixelDocument(fn, { exactFill = false } = {}) {
-    const prevDoc = globalThis.document;
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
     const doc = createPixelDocument(exactFill);
-    globalThis.document = doc;
+    Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: doc });
     try {
         return fn(doc);
     } finally {
-        if (prevDoc === undefined) delete globalThis.document;
-        else globalThis.document = prevDoc;
+        if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc);
+        else delete globalThis.document;
     }
 }
