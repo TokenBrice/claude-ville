@@ -1768,7 +1768,7 @@ Four additions that put data the adapters already parsed into the village itself
 - Harbor dock summaries now carry the oldest unpushed commit per repo and branch. The sidebar ledger reads `repo · branch: N commits, oldest 2d`, sorted oldest-first, with the best-effort disclosure (newest 120 commits on the current branch, 7-day repo-watch window) on the header.
 - The `bridge.ew` sprite, kept unreferenced since plan 2.8 awaiting an east–west hint, becomes the command-pond plank. `BridgeLanterns.js` hangs one lantern per branch holding unpushed work — capped at six, braided oldest to newest, brightness stepped by age, hover naming the branch and count, night-gated light sources, static under reduced motion. `world:validate-terrain` now checks plank bridge hints. Scenario `stale-cargo`.
 
-Regression coverage: `o2-prompt-plan-mapping`, `c10-taskboard-board`, `c16-night-occupancy-gate`, `w11-cache-ore-ratio`, `o10-stale-cargo-ledger`, `w5-bridge-lanterns`, and the scene-category suite.
+Regression coverage: `o2-prompt-plan-mapping`, `c10-taskboard-board`, `c16-night-occupancy-gate`, `w11-cache-ore-ratio`, `harbor-ledger`, `w5-bridge-lanterns`, and the scene-category suite.
 
 ---
 

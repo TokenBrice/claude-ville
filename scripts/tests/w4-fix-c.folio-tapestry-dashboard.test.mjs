@@ -1,3 +1,4 @@
+import { FolioLayoutElement as MiniElement, raster } from './support/dashboard-folio-dom.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -40,277 +41,6 @@ import { DashboardRenderer } from '../../claudeville/src/presentation/dashboard-
 const activityCssUrl = new URL('../../claudeville/css/activity-panel.css', import.meta.url);
 const dashboardCssUrl = new URL('../../claudeville/css/dashboard.css', import.meta.url);
 const modalCssUrl = new URL('../../claudeville/css/modal.css', import.meta.url);
-
-// ── Connected DOM harness (getElementById only finds connected descendants) ──
-
-class MiniClassList {
-    constructor(el) { this._el = el; }
-    _set() { return new Set(String(this._el.className || '').split(/\s+/).filter(Boolean)); }
-    _write(set) { this._el.className = [...set].join(' '); }
-    add(...names) { const s = this._set(); for (const n of names) if (n) s.add(n); this._write(s); }
-    remove(...names) { const s = this._set(); for (const n of names) s.delete(n); this._write(s); }
-    contains(name) { return this._set().has(name); }
-    toggle(name, force) {
-        const s = this._set();
-        const next = force === undefined ? !s.has(name) : Boolean(force);
-        if (next) s.add(name); else s.delete(name);
-        this._write(s);
-        return next;
-    }
-}
-
-class MiniStyle {
-    constructor() {
-        this._props = new Map();
-        return new Proxy(this, {
-            get(target, prop) {
-                if (prop in target) return target[prop];
-                return target._props.get(prop) ?? '';
-            },
-            set(target, prop, value) {
-                if (prop in target) { target[prop] = value; return true; }
-                target._props.set(prop, value == null ? '' : String(value));
-                return true;
-            },
-        });
-    }
-    setProperty(name, value) { this._props.set(name, value == null ? '' : String(value)); }
-    getPropertyValue(name) { return this._props.get(name) ?? ''; }
-    removeProperty(name) { this._props.delete(name); }
-}
-
-function matchesSimple(el, selector) {
-    if (!el || el.nodeType !== 1) return false;
-    const trimmed = selector.trim();
-    if (trimmed.includes(',')) return trimmed.split(',').some(part => matchesSimple(el, part));
-    const attrMatch = /^\[([a-z0-9_-]+)(?:="([^"]*)")?\]$/i.exec(trimmed);
-    if (attrMatch) {
-        const [, attr, expected] = attrMatch;
-        const val = attr.startsWith('data-')
-            ? el.dataset[attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]
-            : el.getAttribute(attr);
-        return expected === undefined ? val != null : String(val) === expected;
-    }
-    if (trimmed.startsWith('.')) return el.classList.contains(trimmed.slice(1));
-    if (trimmed.startsWith('#')) return el.id === trimmed.slice(1);
-    return el.tagName === trimmed.toUpperCase();
-}
-
-class MiniElement {
-    constructor(tag = 'div') {
-        this.nodeType = 1;
-        this.tagName = String(tag).toUpperCase();
-        this.id = '';
-        this.className = '';
-        this.classList = new MiniClassList(this);
-        this.dataset = {};
-        this.style = new MiniStyle();
-        this.attributes = new Map();
-        this.children = [];
-        this.parentNode = null;
-        this.hidden = false;
-        this.open = false;
-        this.tabIndex = 0;
-        this.scrollTop = 0;
-        this._textContent = '';
-        this._listeners = new Map();
-        this.rect = { left: 0, top: 0, right: 648, bottom: 36, width: 648, height: 36 };
-    }
-    get childNodes() { return this.children; }
-    get parentElement() { return this.parentNode; }
-    get firstChild() { return this.children[0] || null; }
-    get clientWidth() { return this.rect.width; }
-    get clientHeight() { return this.rect.height; }
-    getBoundingClientRect() { return { ...this.rect }; }
-    getClientRects() { return (this.hidden || this.style.display === 'none') ? [] : [{ ...this.rect }]; }
-    get nextSibling() {
-        if (!this.parentNode) return null;
-        const idx = this.parentNode.children.indexOf(this);
-        return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
-    }
-    get isConnected() {
-        let cur = this;
-        while (cur) {
-            if (cur.tagName === 'BODY') return true;
-            cur = cur.parentNode;
-        }
-        return false;
-    }
-    get textContent() {
-        if (this.children.length === 0) return this._textContent;
-        return this.children.map(child => child.textContent ?? '').join('');
-    }
-    set textContent(value) {
-        this.children = [];
-        this._textContent = value == null ? '' : String(value);
-    }
-    setAttribute(name, value) {
-        this.attributes.set(name, String(value));
-        if (name === 'class') this.className = String(value);
-        if (name === 'id') this.id = String(value);
-        if (name === 'hidden') this.hidden = true;
-    }
-    getAttribute(name) {
-        if (name === 'id' && this.id) return this.id;
-        return this.attributes.has(name) ? this.attributes.get(name) : null;
-    }
-    removeAttribute(name) {
-        this.attributes.delete(name);
-        if (name === 'hidden') this.hidden = false;
-    }
-    toggleAttribute(name, force) {
-        const has = this.attributes.has(name);
-        const next = force === undefined ? !has : Boolean(force);
-        if (next) this.attributes.set(name, '');
-        else this.attributes.delete(name);
-    }
-    appendChild(child) {
-        if (!child) return child;
-        if (child.parentNode && child.parentNode !== this) child.remove?.();
-        const existing = this.children.indexOf(child);
-        if (existing >= 0) this.children.splice(existing, 1);
-        child.parentNode = this;
-        this.children.push(child);
-        return child;
-    }
-    insertBefore(node, ref) {
-        if (!ref) return this.appendChild(node);
-        if (node.parentNode && node.parentNode !== this) node.remove?.();
-        const existing = this.children.indexOf(node);
-        if (existing >= 0) this.children.splice(existing, 1);
-        const idx = this.children.indexOf(ref);
-        node.parentNode = this;
-        if (idx < 0) this.children.push(node);
-        else this.children.splice(idx, 0, node);
-        return node;
-    }
-    append(...nodes) {
-        for (const n of nodes) {
-            if (typeof n === 'string') {
-                this.appendChild({ nodeType: 3, textContent: n, parentNode: this, remove() {} });
-            } else if (n) {
-                this.appendChild(n);
-            }
-        }
-    }
-    after(...nodes) {
-        const parent = this.parentNode;
-        if (!parent) return;
-        const ref = this.nextSibling;
-        for (const n of nodes) parent.insertBefore(n, ref);
-    }
-    replaceChildren(...nodes) {
-        for (const child of this.children) if (child) child.parentNode = null;
-        this.children = [];
-        this._textContent = '';
-        this.append(...nodes);
-    }
-    remove() {
-        if (!this.parentNode) return;
-        const idx = this.parentNode.children.indexOf(this);
-        if (idx >= 0) this.parentNode.children.splice(idx, 1);
-        this.parentNode = null;
-    }
-    removeChild(child) {
-        const idx = this.children.indexOf(child);
-        if (idx >= 0) this.children.splice(idx, 1);
-        if (child) child.parentNode = null;
-        return child;
-    }
-    contains(node) {
-        let cur = node;
-        while (cur) {
-            if (cur === this) return true;
-            cur = cur.parentNode;
-        }
-        return false;
-    }
-    closest(selector) {
-        let cur = this;
-        while (cur) {
-            if (matchesSimple(cur, selector)) return cur;
-            cur = cur.parentNode;
-        }
-        return null;
-    }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-    querySelectorAll(selector) {
-        const out = [];
-        const walk = (node) => {
-            for (const child of node.children || []) {
-                if (child.nodeType !== 1) continue;
-                if (matchesSimple(child, selector)) out.push(child);
-                walk(child);
-            }
-        };
-        walk(this);
-        return out;
-    }
-    addEventListener(type, fn) {
-        if (!this._listeners.has(type)) this._listeners.set(type, new Set());
-        this._listeners.get(type).add(fn);
-    }
-    removeEventListener(type, fn) { this._listeners.get(type)?.delete(fn); }
-    dispatchEvent(event) {
-        for (const fn of this._listeners.get(event.type) || []) fn(event);
-        return true;
-    }
-}
-
-function raster(width, height) {
-    const px = Array.from({ length: height }, () => new Array(width).fill(null));
-    const ops = [];
-    const noop = () => {};
-    return {
-        px,
-        ops,
-        ctx: {
-            fillStyle: null,
-            strokeStyle: null,
-            globalAlpha: 1,
-            lineWidth: 1,
-            font: '',
-            textAlign: 'left',
-            textBaseline: 'alphabetic',
-            imageSmoothingEnabled: false,
-            clearRect(x, y, w, h) {
-                for (let row = Math.max(0, y); row < Math.min(height, y + h); row++) {
-                    for (let col = Math.max(0, x); col < Math.min(width, x + w); col++) {
-                        px[row][col] = null;
-                    }
-                }
-            },
-            save: noop,
-            restore: noop,
-            translate: noop,
-            scale: noop,
-            rotate: noop,
-            setTransform: noop,
-            beginPath: noop,
-            closePath: noop,
-            moveTo: noop,
-            lineTo: noop,
-            arc: noop,
-            ellipse: noop,
-            roundRect: noop,
-            rect: noop,
-            fill: noop,
-            stroke: noop,
-            clip: noop,
-            drawImage(...args) { ops.push(['drawImage', ...args]); },
-            fillText(text, x, y) { ops.push(['fillText', text, x, y]); },
-            strokeRect: noop,
-            fillRect(x, y, w, h) {
-                ops.push(['fillRect', x, y, w, h, this.fillStyle]);
-                for (let row = y; row < y + h; row++) {
-                    for (let col = x; col < x + w; col++) {
-                        if (row >= 0 && row < height && col >= 0 && col < width) px[row][col] = this.fillStyle;
-                    }
-                }
-            },
-        },
-    };
-}
 
 function buildActivityPanelShell() {
     const body = new MiniElement('body');
@@ -408,7 +138,7 @@ function buildActivityPanelShell() {
         createElement: (tag) => {
             const el = new MiniElement(tag);
             if (tag === 'canvas') {
-                const { ctx } = raster(64, 64);
+                const { ctx } = raster(64, 64, { record: true });
                 el.getContext = () => ctx;
             }
             return el;
@@ -565,7 +295,7 @@ test('W4-Fix-C (P1): Tapestry decodes 24-hex, 96-bitstring, { hours }, and typed
     }
 
     // Sun-arc ribbon inside renderChronicleTapestry MUST paint bare linen (no sky) for '0'.repeat(24).
-    const emptySurface = raster(1200, 1600);
+    const emptySurface = raster(1200, 1600, { record: true });
     const emptyRes = renderChronicleTapestry({
         dateKey: '2026-11-25',
         summary: summarizeDay([]),
@@ -582,7 +312,7 @@ test('W4-Fix-C (P1): Tapestry decodes 24-hex, 96-bitstring, { hours }, and typed
     assert.ok(sunRectsEmpty.every(op => op[5] === '#32261c'), 'all 24 columns stay bare linen warp for empty hex mask');
 
     // Sun-arc paints sky ONLY on hour 0 for hour0Hex, and bare linen on hours 1..23.
-    const oneHourSurface = raster(1200, 1600);
+    const oneHourSurface = raster(1200, 1600, { record: true });
     renderChronicleTapestry({
         dateKey: '2026-11-25',
         summary: summarizeDay([]),
@@ -679,7 +409,7 @@ test('W4-Fix-C (P1): Historical Tapestry never attributes today live villagers t
     assert.equal(extractTapestryStats({ events: [], cast: strayCast }).villagers, 0);
     assert.equal(extractTapestryStats({ roster: [], cast: strayCast }).villagers, 0);
 
-    const surface = raster(1200, 1600);
+    const surface = raster(1200, 1600, { record: true });
     const rendered = renderChronicleTapestry({
         dateKey: '2026-11-25',
         summary: summarizeDay([]),
@@ -750,7 +480,7 @@ test('W4-Fix-C (P2): 24h Hours Strip paints subtle 1 px bottom baseline across a
     ledger.observeAgent('/repo/cv', { id: 'a1', currentTool: 'Edit', currentToolInput: 'a.js' }, dayStart);
     const hours = ledger.hoursFor('/repo/cv', dayStart + 1_000);
 
-    const { px, ctx } = raster(HOURS_STRIP_WIDTH, HOURS_STRIP_HEIGHT);
+    const { px, ctx } = raster(HOURS_STRIP_WIDTH, HOURS_STRIP_HEIGHT, { record: true });
     const canvas = { width: HOURS_STRIP_WIDTH, height: HOURS_STRIP_HEIGHT, getContext: () => ctx };
     paintHoursStripCanvas(canvas, hours);
 
@@ -772,7 +502,7 @@ test('W4-Fix-C (P2): 24h Hours Strip paints subtle 1 px bottom baseline across a
     }
 
     // Legacy 2-arg paintHoursStrip(ctx, hours) remains compatible with strict blank uncovered cells.
-    const legacy = raster(HOURS_STRIP_WIDTH, HOURS_STRIP_HEIGHT);
+    const legacy = raster(HOURS_STRIP_WIDTH, HOURS_STRIP_HEIGHT, { record: true });
     paintHoursStrip(legacy.ctx, hours);
     assert.equal(legacy.px[HOUR_CELL_H - 1][8 * HOUR_CELL_PITCH], null);
     assert.equal(legacy.px[HOUR_CELL_H - 1][9 * HOUR_CELL_PITCH], TAPE_INK.baseline);

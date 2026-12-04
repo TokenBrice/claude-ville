@@ -1,79 +1,12 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { FakeNode, installHarborDom } from './support/harbor-dom-fixture.mjs';
 
 // Phase 3 Wave 3A-2 (plan item 3.3, shared UI half): the fleet card's
 // `under-way` and `pr-cutter` modes and side hysteresis, and the Harbor
 // Log's sticky `pushed` state and panel-only PR / checks rows.
 
-// ─── a tiny DOM, enough for the fleet card and the Harbor Log ──────────────
-class FakeNode {
-    constructor(tagName = 'div') {
-        this.tagName = String(tagName).toUpperCase();
-        this.children = [];
-        this.parentNode = null;
-        this.dataset = {};
-        this.attributes = {};
-        this.listeners = {};
-        this._text = '';
-        this.className = '';
-        const style = {};
-        style.setProperty = (name, value) => { style[name] = value; };
-        style.removeProperty = (name) => { delete style[name]; };
-        this.style = style;
-        const self = this;
-        this.classList = {
-            add: (...names) => { self.className = [...new Set([...self.className.split(/\s+/).filter(Boolean), ...names])].join(' '); },
-            remove: (...names) => { self.className = self.className.split(/\s+/).filter(name => !names.includes(name)).join(' '); },
-            toggle: (name, on) => { (on ?? !self.classList.contains(name)) ? self.classList.add(name) : self.classList.remove(name); },
-            contains: (name) => self.className.split(/\s+/).includes(name),
-        };
-    }
-    get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
-    set textContent(value) { this._text = String(value); this.children = []; }
-    setAttribute(name, value) { this.attributes[name] = String(value); }
-    getAttribute(name) { return this.attributes[name] ?? null; }
-    removeAttribute(name) { delete this.attributes[name]; }
-    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(item => item !== fn); }
-    append(...nodes) {
-        for (const node of nodes) {
-            const child = node instanceof FakeNode ? node : Object.assign(new FakeNode('#text'), { _text: String(node) });
-            child.parentNode = this;
-            this.children.push(child);
-        }
-    }
-    appendChild(node) { this.append(node); return node; }
-    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
-    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; }
-    contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
-    *walk() { for (const child of this.children) { yield child; yield* child.walk(); } }
-    matches(selector) {
-        const focus = selector.match(/^\[data-focus-key="(.*)"\]$/);
-        if (focus) return this.dataset.focusKey === focus[1];
-        if (selector.startsWith('.')) return this.classList.contains(selector.slice(1));
-        return this.tagName === selector.toUpperCase();
-    }
-    querySelector(selector) { for (const node of this.walk()) if (node.matches(selector)) return node; return null; }
-    querySelectorAll(selector) { return [...this.walk()].filter(node => node.matches(selector)); }
-    closest(selector) { for (let n = this; n; n = n.parentNode) if (n.matches?.(selector)) return n; return null; }
-    focus() { globalThis.document.activeElement = this; }
-    getBoundingClientRect() { return { left: 0, top: 0, width: this.hostWidth ?? 800, height: 600, right: this.hostWidth ?? 800, bottom: 600 }; }
-    get offsetWidth() { return 300; }
-    get offsetHeight() { return 200; }
-}
-
-function installDom() {
-    globalThis.Node = FakeNode;
-    globalThis.HTMLElement = FakeNode;
-    globalThis.document = {
-        activeElement: null,
-        documentElement: new FakeNode('html'),
-        createElement: tag => new FakeNode(tag),
-        createTextNode: text => Object.assign(new FakeNode('#text'), { _text: String(text) }),
-    };
-}
-
-installDom();
+after(installHarborDom());
 const {
     FLEET_CARD_SIDE_HYSTERESIS_PX,
     HarborFleetCard,
@@ -256,8 +189,8 @@ test('lane mode: docked and repo queries are unchanged; PR and inbound vessels n
     assert.equal(buildFleetCardModel({ ships: ships.values() }, { shipId: 'gone' }, OPTIONS), null);
 });
 
-test('the card renders the Under Way and pull request sections', () => {
-    installDom();
+test('the card renders the Under Way and pull request sections', (t) => {
+    t.after(installHarborDom());
     const ships = harborShips();
     const host = new FakeNode('div');
     const card = new HarborFleetCard({ host });
@@ -283,8 +216,8 @@ test('the card renders the Under Way and pull request sections', () => {
     card.close();
 });
 
-test('position(): side hysteresis keeps a card tracking a moving hull from oscillating', () => {
-    installDom();
+test('position(): side hysteresis keeps a card tracking a moving hull from oscillating', (t) => {
+    t.after(installHarborDom());
     const host = new FakeNode('div');
     host.hostWidth = 1000;
     const card = new HarborFleetCard({ host });
@@ -318,7 +251,6 @@ test('position(): side hysteresis keeps a card tracking a moving hull from oscil
 // ─── Harbor Log: sticky pushed, PR and checks rows ─────────────────────────
 
 function harborLogPanel(state) {
-    installDom();
     const panel = Object.create(ActivityPanel.prototype);
     Object.assign(panel, {
         _mode: 'agent',
@@ -345,7 +277,8 @@ const commit = (id, branch, timestamp, extra = {}) => ({
     id, type: 'commit', sha: `${id}${'0'.repeat(40)}`.slice(0, 40), label: `subject ${id}`, branch, timestamp, project: PROJECT, ...extra,
 });
 
-test('sticky pushed: the commit lane replay floor is per branch, after the hull retired', () => {
+test('sticky pushed: the commit lane replay floor is per branch, after the hull retired', (t) => {
+    t.after(installHarborDom());
     const state = {
         ships: new Map(),
         commitReplayFloors: new Map([[trafficIdentity(PROJECT, 'main'), { eventTime: 2000, recordedAt: 5 }]]),
@@ -366,7 +299,8 @@ test('sticky pushed: the commit lane replay floor is per branch, after the hull 
     assert.equal(harborCommitIsPublished(state, { type: 'commit', id: 'x', project: `${PROJECT}/sub`, repoRoot: PROJECT, branch: 'main', timestamp: 1500 }), true);
 });
 
-test('sticky pushed: departing → retired → still pushed; reduced motion and late panel open', () => {
+test('sticky pushed: departing → retired → still pushed; reduced motion and late panel open', (t) => {
+    t.after(installHarborDom());
     const ship = { id: 'aa1', eventIds: ['aa1'], status: 'departing' };
     const state = { ships: new Map([['aa1', ship]]), commitReplayFloors: new Map() };
     const panel = harborLogPanel(state);
@@ -385,7 +319,8 @@ test('sticky pushed: departing → retired → still pushed; reduced motion and 
     assert.equal(chipOf(late, 'subject aa1'), 'pushed');
 });
 
-test('sticky pushed: published shas and ids work on a stub without commitReplayFloors', () => {
+test('sticky pushed: published shas and ids work on a stub without commitReplayFloors', (t) => {
+    t.after(installHarborDom());
     const full = 'abcdef1234567890abcdef1234567890abcdef12';
     const panel = harborLogPanel({ ships: new Map(), publishedCommitShas: new Map([[PROJECT, new Set([full])]]), publishedCommitIds: new Map([[PROJECT, new Set(['by-id'])]]) });
     const agent = {
@@ -460,7 +395,8 @@ test('panel-only PR and checks normalization; gitEventKind stays null for both',
     assert.equal(safeExternalUrl('/relative'), '');
 });
 
-test('Harbor Log renders PR / checks rows and re-renders on action, outcome, pr and pushed flips', () => {
+test('Harbor Log renders PR / checks rows and re-renders on action, outcome, pr and pushed flips', (t) => {
+    t.after(installHarborDom());
     const state = { ships: new Map(), commitReplayFloors: new Map() };
     const panel = harborLogPanel(state);
     const events = [
@@ -566,7 +502,8 @@ test('Astra #11: a 513-commit reduced-motion push keeps every sha; a 7-char sha 
     assert.equal(harborCommitPublished(state, { ...collision, sha: events[0].sha }), false, 'a full sha too');
 });
 
-test('Astra #11: a full event sha matches a stored 7-char sha (and the reverse)', () => {
+test('Astra #11: a full event sha matches a stored 7-char sha (and the reverse)', (t) => {
+    t.after(installHarborDom());
     const full = 'abcdef1234567890abcdef1234567890abcdef12';
     const stub = { ships: new Map(), publishedCommitShas: new Map([[PROJECT, new Set(['abcdef1'])]]) };
     const event = commit('full', 'main', 1000, { sha: full });

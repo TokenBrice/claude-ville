@@ -5,12 +5,12 @@ import * as crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as net from 'node:net';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { stableSessionObservation } from '../tests/support/session-contract.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import { WsTestClient } from './support/ws-test-client.mjs';
 import { waitForExit } from './support/isolated-server.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -347,202 +347,6 @@ function requestJson(port, requestPath, headers = {}) {
   });
 }
 
-function frameForClient(payload, opcode = 0x1) {
-  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
-  const mask = crypto.randomBytes(4);
-  const masked = Buffer.allocUnsafe(body.length);
-  for (let index = 0; index < body.length; index++) masked[index] = body[index] ^ mask[index % 4];
-
-  let header;
-  if (body.length < 126) {
-    header = Buffer.from([0x80 | opcode, 0x80 | body.length]);
-  } else if (body.length < 65_536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x80 | opcode;
-    header[1] = 0x80 | 126;
-    header.writeUInt16BE(body.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x80 | opcode;
-    header[1] = 0x80 | 127;
-    header.writeBigUInt64BE(BigInt(body.length), 2);
-  }
-  return Buffer.concat([header, mask, masked]);
-}
-
-class ReplayWebSocket {
-  constructor(port) {
-    this.port = port;
-    this.socket = null;
-    this.buffer = Buffer.alloc(0);
-    this.handshakeBuffer = Buffer.alloc(0);
-    this.handshakeComplete = false;
-    this.messages = [];
-    this.waiters = [];
-    this.closedError = null;
-  }
-
-  async connect(hello = { type: 'hello', deltas: true, deltaVersion: 2 }) {
-    const key = crypto.randomBytes(16).toString('base64');
-    const handshake = new Promise((resolve, reject) => {
-      const socket = net.createConnection({ host: '127.0.0.1', port: this.port });
-      this.socket = socket;
-      const fail = error => {
-        if (!this.closedError) this.closedError = error;
-        reject(error);
-        for (const waiter of this.waiters.splice(0)) {
-          clearTimeout(waiter.timer);
-          waiter.reject(error);
-        }
-      };
-      socket.setNoDelay(true);
-      socket.on('error', fail);
-      socket.on('close', () => {
-        if (!this.closedError) this.closedError = new Error('WebSocket closed');
-        for (const waiter of this.waiters.splice(0)) {
-          clearTimeout(waiter.timer);
-          waiter.reject(this.closedError);
-        }
-      });
-      socket.on('data', chunk => {
-        if (!this.handshakeComplete) {
-          this.handshakeBuffer = Buffer.concat([this.handshakeBuffer, chunk]);
-          const boundary = this.handshakeBuffer.indexOf('\r\n\r\n');
-          if (boundary < 0) return;
-          const headerText = this.handshakeBuffer.subarray(0, boundary).toString('utf8');
-          if (!/^HTTP\/1\.1 101 Switching Protocols\r\n/i.test(headerText)) {
-            fail(new Error(`WebSocket upgrade failed: ${headerText}`));
-            return;
-          }
-          this.handshakeComplete = true;
-          this.buffer = this.handshakeBuffer.subarray(boundary + 4);
-          this.handshakeBuffer = Buffer.alloc(0);
-          this.consumeFrames();
-          resolve();
-          return;
-        }
-        this.buffer = Buffer.concat([this.buffer, chunk]);
-        this.consumeFrames();
-      });
-      socket.on('connect', () => {
-        socket.write(
-          `GET /ws HTTP/1.1\r\n`
-          + `Host: 127.0.0.1:${this.port}\r\n`
-          + 'Upgrade: websocket\r\n'
-          + 'Connection: Upgrade\r\n'
-          + `Sec-WebSocket-Key: ${key}\r\n`
-          + 'Sec-WebSocket-Version: 13\r\n'
-          + `Origin: http://127.0.0.1:${this.port}\r\n`
-          + '\r\n',
-        );
-      });
-    });
-
-    await handshake;
-    this.sendJson(hello);
-    return this;
-  }
-
-  sendJson(value) {
-    assert.ok(this.socket && !this.socket.destroyed, 'WebSocket is not connected');
-    this.socket.write(frameForClient(JSON.stringify(value)));
-  }
-
-  consumeFrames() {
-    while (this.buffer.length >= 2) {
-      const first = this.buffer[0];
-      const second = this.buffer[1];
-      const opcode = first & 0x0f;
-      const masked = (second & 0x80) !== 0;
-      let length = second & 0x7f;
-      let offset = 2;
-
-      if (length === 126) {
-        if (this.buffer.length < 4) return;
-        length = this.buffer.readUInt16BE(2);
-        offset = 4;
-      } else if (length === 127) {
-        if (this.buffer.length < 10) return;
-        const extended = this.buffer.readBigUInt64BE(2);
-        if (extended > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('WebSocket frame is too large');
-        length = Number(extended);
-        offset = 10;
-      }
-
-      const maskBytes = masked ? 4 : 0;
-      if (this.buffer.length < offset + maskBytes + length) return;
-      let payloadOffset = offset;
-      let mask = null;
-      if (masked) {
-        mask = this.buffer.subarray(payloadOffset, payloadOffset + 4);
-        payloadOffset += 4;
-      }
-      const payload = Buffer.from(this.buffer.subarray(payloadOffset, payloadOffset + length));
-      if (mask) {
-        for (let index = 0; index < payload.length; index++) payload[index] ^= mask[index % 4];
-      }
-      this.buffer = this.buffer.subarray(payloadOffset + length);
-
-      if (opcode === 0x1) {
-        this.receiveMessage(JSON.parse(payload.toString('utf8')));
-      } else if (opcode === 0x9) {
-        this.socket.write(frameForClient(payload, 0xA));
-      } else if (opcode === 0x8) {
-        this.closedError = new Error('WebSocket closed by server');
-        return;
-      } else if (![0xA].includes(opcode)) {
-        throw new Error(`Unsupported WebSocket opcode ${opcode}`);
-      }
-    }
-  }
-
-  receiveMessage(message) {
-    for (let index = 0; index < this.waiters.length; index++) {
-      const waiter = this.waiters[index];
-      if (!waiter.predicate(message)) continue;
-      this.waiters.splice(index, 1);
-      clearTimeout(waiter.timer);
-      waiter.resolve(message);
-      return;
-    }
-    this.messages.push(message);
-  }
-
-  waitForMessage(predicate, timeout = FRAME_TIMEOUT_MS) {
-    for (let index = 0; index < this.messages.length; index++) {
-      const message = this.messages[index];
-      if (!predicate(message)) continue;
-      this.messages.splice(index, 1);
-      return Promise.resolve(message);
-    }
-    if (this.closedError) return Promise.reject(this.closedError);
-
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        predicate,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          const index = this.waiters.indexOf(waiter);
-          if (index >= 0) this.waiters.splice(index, 1);
-          reject(new Error(`Timed out waiting for a matching WebSocket message after ${timeout}ms`));
-        }, timeout),
-      };
-      this.waiters.push(waiter);
-    });
-  }
-
-  close() {
-    if (!this.socket || this.socket.destroyed) return;
-    try {
-      this.socket.write(frameForClient(Buffer.from([0x03, 0xE8]), 0x8));
-    } catch {
-      // The isolated server shutdown below also closes all client sockets.
-    }
-    this.socket.end();
-  }
-}
-
 function startIsolatedServer(fixtures) {
   return new Promise((resolve, reject) => {
     const childEnv = {
@@ -788,7 +592,9 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     const providerIds = new Set(providerPayload.providers.map(provider => provider.provider));
     assert.deepEqual(providerIds, new Set(['claude', 'codex', 'gemini', 'opencode']));
 
-    websocket = await new ReplayWebSocket(serverProcess.port).connect();
+    websocket = new WsTestClient(serverProcess.port, FRAME_TIMEOUT_MS);
+    await websocket.connect();
+    assert.match(websocket.upgradeStatusLine, /^HTTP\/1\.1 101 Switching Protocols$/i);
     const initial = await websocket.waitForMessage(message => message.type === 'init');
     assert.ok(Number.isInteger(initial.seq) && initial.seq > 0);
     assert.equal(Array.isArray(initial.sessions), true);
@@ -816,7 +622,9 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     assert.deepEqual({ ...coreState(warmup), sessions: null }, { ...coreState(initial), sessions: null });
     assert.deepEqual(warmup.sessions.map(stableSessionObservation), initial.sessions.map(stableSessionObservation));
 
-    legacyWebsocket = await new ReplayWebSocket(serverProcess.port).connect({ type: 'hello', deltas: true });
+    legacyWebsocket = new WsTestClient(serverProcess.port, FRAME_TIMEOUT_MS);
+    await legacyWebsocket.connect({ type: 'hello', deltas: true });
+    assert.match(legacyWebsocket.upgradeStatusLine, /^HTTP\/1\.1 101 Switching Protocols$/i);
     const legacyInitial = await legacyWebsocket.waitForMessage(message => message.type === 'init');
     assert.equal(legacyInitial.seq, warmup.seq);
 

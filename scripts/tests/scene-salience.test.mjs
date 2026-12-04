@@ -5,6 +5,7 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { SIGNAL_BUCKETS, bucketAgents } from '../../claudeville/src/domain/services/SignalLedger.js';
 import { statusWord } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 import { AgentAction, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
+import { VillageDirector } from '../../claudeville/src/presentation/character-mode/VillageDirector.js';
 
 test('semantic tiers preserve primary ordering and vocabulary', () => {
     assert.equal(salienceTierFor({ status: 'waiting_on_user' }), MarkTier.PRIMARY);
@@ -89,4 +90,29 @@ test('six-action vocabulary maps semantic work without provider branches', () =>
         now,
     }), AgentAction.SETTLED);
     assert.equal(resolveAgentAction({ ...completed, provider: 'unknown', model: 'unknown' }, { now }), null);
+});
+
+function scene(index, now, type = 'incident') {
+    return {
+        id: `scene-${index}`,
+        type,
+        kind: `kind-${index}`,
+        label: `Scene ${index}`,
+        startedAt: now,
+        expiresAt: now + 10_000,
+    };
+}
+
+test('keeps eight render scenes and drops the least salient first', () => {
+    const director = new VillageDirector({ buildings: new Map() });
+    const now = Date.now();
+    for (let index = 0; index < 8; index++) director._addScene(scene(index, now, 'lifecycle'));
+    for (let index = 8; index < 11; index++) director._addScene(scene(index, now));
+
+    const snapshot = director.update(null, 16, now);
+    assert.equal(director.scenes.length, 8);
+    assert.equal(snapshot.activeSceneCount, 8);
+    assert.equal(director.scenes.filter(item => item.type === 'incident').length, 3);
+    assert.equal(director.getStats().sceneDrops, 3);
+    director.dispose();
 });

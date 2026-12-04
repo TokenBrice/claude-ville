@@ -193,13 +193,17 @@ function assertSameBox(base, now, label, width) {
 // Three attention buckets on the top bar: the many-waiting fixture's waits,
 // plus one errored and one rate-limited agent.
 async function showThreeBuckets(page) {
-  await page.evaluate(() => {
+  const waiting = await page.evaluate(() => {
     const app = window.__claudeVilleApp;
-    const [a, b] = [...app.world.agents.values()];
+    const [a, b, ...remaining] = app.world.agents.values();
     app.world.updateAgent(a.id, { status: 'errored' });
     app.world.updateAgent(b.id, { status: 'rate_limited' });
+    return remaining.length;
   });
-  await page.waitForTimeout(600);
+  await page.waitForFunction(expected => Object.entries(expected).every(([bucket, count]) => {
+    const part = document.querySelector(`.topbar__attn-part--${bucket}`);
+    return part && !part.hidden && part.querySelector('.topbar__kpi-num')?.textContent === String(count);
+  }), { 'needs-you': waiting, error: 1, limit: 1 });
 }
 
 // NE P0.2 — pin FULL and settle rooms before dusk/night captures; day stays instant.

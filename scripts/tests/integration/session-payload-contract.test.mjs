@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { WsTestClient } from '../../smoke/support/ws-test-client.mjs';
 import { startIsolatedServer } from '../../smoke/support/isolated-server.mjs';
 import { assertSessionContract, stableSessionObservation } from '../support/session-contract.mjs';
 import { makeTempDir } from '../support/tmp.mjs';
@@ -69,94 +68,15 @@ function requestJson(baseUrl, pathname, headers = {}) {
   });
 }
 
-function clientFrame(value, opcode = 0x1) {
-  const body = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value), 'utf8');
-  const mask = crypto.randomBytes(4);
-  const header = body.length < 126 ? Buffer.alloc(2) : Buffer.alloc(4);
-  header[0] = 0x80 | opcode;
-  header[1] = 0x80 | (body.length < 126 ? body.length : 126);
-  if (body.length >= 126) header.writeUInt16BE(body.length, 2);
-  const masked = Buffer.alloc(body.length);
-  for (let index = 0; index < body.length; index++) masked[index] = body[index] ^ mask[index % 4];
-  return Buffer.concat([header, mask, masked]);
-}
-
-function readInitFrame(port) {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host: '127.0.0.1', port });
-    const key = crypto.randomBytes(16).toString('base64');
-    let buffer = Buffer.alloc(0);
-    let upgraded = false;
-    let settled = false;
-    const timer = setTimeout(() => finish(new Error('WebSocket init timed out')), FRAME_TIMEOUT_MS);
-
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const consume = () => {
-      if (!upgraded) {
-        const boundary = buffer.indexOf('\r\n\r\n');
-        if (boundary < 0) return;
-        const headers = buffer.subarray(0, boundary).toString('latin1');
-        if (!/^HTTP\/1\.1 101 /i.test(headers)) {
-          finish(new Error(`WebSocket upgrade failed: ${headers.split('\r\n')[0]}`));
-          return;
-        }
-        upgraded = true;
-        buffer = buffer.subarray(boundary + 4);
-        socket.write(clientFrame({ type: 'hello', deltas: true, deltaVersion: 2 }));
-      }
-      while (buffer.length >= 2) {
-        const opcode = buffer[0] & 0x0f;
-        let length = buffer[1] & 0x7f;
-        let offset = 2;
-        if (length === 126) {
-          if (buffer.length < 4) return;
-          length = buffer.readUInt16BE(2);
-          offset = 4;
-        } else if (length === 127) {
-          if (buffer.length < 10) return;
-          length = Number(buffer.readBigUInt64BE(2));
-          offset = 10;
-        }
-        if (buffer.length < offset + length) return;
-        const payload = buffer.subarray(offset, offset + length);
-        buffer = buffer.subarray(offset + length);
-        if (opcode === 0x1) {
-          const message = JSON.parse(payload.toString('utf8'));
-          if (message.type === 'init') finish(null, message);
-        } else if (opcode === 0x9) {
-          socket.write(clientFrame(payload, 0xa));
-        }
-      }
-    };
-
-    socket.once('error', finish);
-    socket.on('data', chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
-      try {
-        consume();
-      } catch (error) {
-        finish(error);
-      }
-    });
-    socket.once('connect', () => {
-      socket.write(
-        `GET /ws HTTP/1.1\r\n`
-        + `Host: 127.0.0.1:${port}\r\n`
-        + 'Upgrade: websocket\r\n'
-        + 'Connection: Upgrade\r\n'
-        + `Sec-WebSocket-Key: ${key}\r\n`
-        + 'Sec-WebSocket-Version: 13\r\n'
-        + `Origin: http://127.0.0.1:${port}\r\n\r\n`,
-      );
-    });
-  });
+async function readInitFrame(port) {
+  const client = new WsTestClient(port, FRAME_TIMEOUT_MS);
+  const deadline = performance.now() + FRAME_TIMEOUT_MS;
+  try {
+    await client.connect();
+    return await client.waitForMessage(message => message.type === 'init', deadline - performance.now());
+  } finally {
+    client.close();
+  }
 }
 
 function sessionsById(sessions, source) {

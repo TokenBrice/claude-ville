@@ -1,80 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { FakeNode, installHarborDom } from './support/harbor-dom-fixture.mjs';
 
 // Final review (08-codex-final-review.md) items #7–#10, Phase-4 scope.
 
-// ─── a tiny DOM, enough for the fleet card and the Harbor Log ──────────────
-class FakeNode {
-    constructor(tagName = 'div') {
-        this.tagName = String(tagName).toUpperCase();
-        this.children = [];
-        this.parentNode = null;
-        this.dataset = {};
-        this.attributes = {};
-        this.listeners = {};
-        this._text = '';
-        this.className = '';
-        const style = {};
-        style.setProperty = (name, value) => { style[name] = value; };
-        style.removeProperty = (name) => { delete style[name]; };
-        this.style = style;
-        const self = this;
-        this.classList = {
-            add: (...names) => { self.className = [...new Set([...self.className.split(/\s+/).filter(Boolean), ...names])].join(' '); },
-            remove: (...names) => { self.className = self.className.split(/\s+/).filter(name => !names.includes(name)).join(' '); },
-            toggle: (name, on) => { (on ?? !self.classList.contains(name)) ? self.classList.add(name) : self.classList.remove(name); },
-            contains: (name) => self.className.split(/\s+/).includes(name),
-        };
-    }
-    get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
-    set textContent(value) { this._text = String(value); this.children = []; }
-    setAttribute(name, value) { this.attributes[name] = String(value); }
-    getAttribute(name) { return this.attributes[name] ?? null; }
-    removeAttribute(name) { delete this.attributes[name]; }
-    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(item => item !== fn); }
-    append(...nodes) {
-        for (const node of nodes) {
-            const child = node instanceof FakeNode ? node : Object.assign(new FakeNode('#text'), { _text: String(node) });
-            child.parentNode = this;
-            this.children.push(child);
-        }
-    }
-    appendChild(node) { this.append(node); return node; }
-    after(node) { node.parentNode = this.parentNode; this.parentNode?.children.push(node); }
-    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
-    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; }
-    contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
-    *walk() { for (const child of this.children) { yield child; yield* child.walk(); } }
-    matches(selector) {
-        const focus = selector.match(/^\[data-focus-key="(.*)"\]$/);
-        if (focus) return this.dataset.focusKey === focus[1];
-        if (selector.startsWith('.')) return this.classList.contains(selector.slice(1));
-        return false;
-    }
-    querySelector(selector) { for (const node of this.walk()) if (node.matches(selector)) return node; return null; }
-    closest(selector) { for (let n = this; n; n = n.parentNode) if (n.matches?.(selector)) return n; return null; }
-    focus() { globalThis.document.activeElement = this; }
-    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 }; }
-    get offsetWidth() { return 300; }
-    get offsetHeight() { return 200; }
-}
-
-function installDom() {
-    globalThis.Node = FakeNode;
-    globalThis.HTMLElement = FakeNode;
-    globalThis.document = {
-        activeElement: null,
-        documentElement: new FakeNode('html'),
-        createElement: tag => new FakeNode(tag),
-        createTextNode: text => Object.assign(new FakeNode('#text'), { _text: String(text) }),
-    };
-}
-
 // ─── #7 fleet card keyboard ────────────────────────────────────────────────
 
-test('#7: the fleet card is outside World keyboard handling, and a refresh keeps focus', async () => {
-    installDom();
+test('#7: the fleet card is outside World keyboard handling, and a refresh keeps focus', async (t) => {
+    t.after(installHarborDom());
     const { HarborFleetCard, buildFleetCardModel, isInFleetCard } = await import('../../claudeville/src/presentation/shared/HarborFleetCard.js');
     const ships = [
         { id: 'a1', project: '/w/cv', branch: 'main', status: 'docked', sha: 'a1aaaaaa', label: 'one', eventTime: 1, agentId: 'wren' },
@@ -100,8 +33,8 @@ test('#7: the fleet card is outside World keyboard handling, and a refresh keeps
     card.close();
 });
 
-test('#7: World keyboard commands do nothing while focus is in the card', async () => {
-    installDom();
+test('#7: World keyboard commands do nothing while focus is in the card', async (t) => {
+    t.after(installHarborDom());
     const { IsometricRenderer } = await import('../../claudeville/src/presentation/character-mode/IsometricRenderer.js');
     const cardEl = new FakeNode('section');
     cardEl.className = 'harbor-fleet-card';
@@ -127,8 +60,8 @@ test('#7: World keyboard commands do nothing while focus is in the card', async 
 
 // ─── #8 harbor semantics while the World loop is stopped ───────────────────
 
-test('#8: harbor reconciliation runs while the World loop is stopped and only then', async () => {
-    installDom();
+test('#8: harbor reconciliation runs while the World loop is stopped and only then', async (t) => {
+    t.after(installHarborDom());
     document.hidden = false;
     const { IsometricRenderer } = await import('../../claudeville/src/presentation/character-mode/IsometricRenderer.js');
     const { eventBus } = await import('../../claudeville/src/domain/events/DomainEvent.js');
@@ -167,8 +100,8 @@ test('#8: harbor reconciliation runs while the World loop is stopped and only th
 
 // ─── #9 Harbor Log cargo invalidation ──────────────────────────────────────
 
-test('#9: a departing ship flips its commit from unpushed to pushed in the Harbor Log', async () => {
-    installDom();
+test('#9: a departing ship flips its commit from unpushed to pushed in the Harbor Log', async (t) => {
+    t.after(installHarborDom());
     const { ActivityPanel } = await import('../../claudeville/src/presentation/shared/ActivityPanel.js');
     const ship = { id: 'c1', eventIds: ['c1'], status: 'docked' };
     const panel = Object.create(ActivityPanel.prototype);
