@@ -2,6 +2,7 @@ import { classifyTool, compactToolLabel as compactLabel, isScriptWrapperTool } f
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { normalizeGitEvent, parseEventTime } from '../shared/GitEventIdentity.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { QUOTA_THROTTLE_RATIO } from '../../config/constants.js';
 import {
     clampRouteIndex,
     cloneItinerary,
@@ -24,8 +25,6 @@ const CASH_OUT_PRIORITY = 55;
 const CASH_OUT_TTL_MS = 8000;
 const CASH_OUT_STICKY_MS = 8000;
 const QUOTA_THROTTLE_PRIORITY = 20;
-const QUOTA_THROTTLE_WINDOW_MS = 60000;
-const QUOTA_THROTTLE_CLEAR_RATIO = 0.7;
 const TEAM_GATHER_PRIORITY = 70;
 const TEAM_GATHER_TTL_MS = 30000;
 const TEAM_GATHER_STICKY_MS = 30000;
@@ -258,7 +257,7 @@ export class VisitIntentManager {
         this.seenGitEventIds = new Set();
         this.lastForgeByAgent = new Map();
         this.lastToolBuildingByAgent = new Map();
-        this.throttleActiveUntil = 0;
+        this.quotaThrottled = false;
         this.throttleAgents = new Set();
         this.pendingGathers = [];
         this._eventUnsubscribers = [];
@@ -272,17 +271,8 @@ export class VisitIntentManager {
     }
 
     _subscribeEventBus() {
-        this._eventUnsubscribers.push(eventBus.on('quota:throttled', (payload) => {
-            const ts = Number(payload?.ts);
-            const base = Number.isFinite(ts) ? ts : this.now();
-            this.throttleActiveUntil = base + QUOTA_THROTTLE_WINDOW_MS;
-        }));
-        this._eventUnsubscribers.push(eventBus.on('usage:updated', (usage) => {
-            const fiveHour = Number(usage?.quota?.fiveHour);
-            if (Number.isFinite(fiveHour) && fiveHour < QUOTA_THROTTLE_CLEAR_RATIO) {
-                this.throttleActiveUntil = 0;
-            }
-        }));
+        this._eventUnsubscribers.push(eventBus.on('quota:throttled', (quota) => this.setQuotaState({ quota })));
+        this._eventUnsubscribers.push(eventBus.on('usage:updated', (usage) => this.setQuotaState(usage)));
         this._eventUnsubscribers.push(eventBus.on('team:gather', (payload) => {
             if (!payload) return;
             this.pendingGathers.push(payload);
@@ -290,6 +280,12 @@ export class VisitIntentManager {
                 this.pendingGathers.splice(0, this.pendingGathers.length - MAX_PENDING_GATHERS);
             }
         }));
+    }
+
+    setQuotaState(usage) {
+        const fiveHour = Number(usage?.quota?.fiveHour);
+        this.quotaThrottled = usage?.quotaAvailable !== false
+            && Number.isFinite(fiveHour) && fiveHour > QUOTA_THROTTLE_RATIO;
     }
 
     update(agents = null, now = this.now()) {
@@ -807,9 +803,8 @@ export class VisitIntentManager {
     }
 
     _applyQuotaThrottle(agents, now) {
-        const active = this.throttleActiveUntil > now;
         const nextActive = new Set();
-        if (active) {
+        if (this.quotaThrottled) {
             for (const agent of agents) {
                 if (!agent?.id) continue;
                 if (String(agent.status || '').toLowerCase() !== 'working') continue;
@@ -832,6 +827,7 @@ export class VisitIntentManager {
         }
         for (const previousId of this.throttleAgents) {
             if (nextActive.has(previousId)) continue;
+            this.intentsByAgent.get(previousId)?.delete(`${previousId}:quota:throttle:${previousId}`);
             const agent = agents.find((a) => a?.id === previousId);
             if (agent?.behavior && typeof agent.behavior === 'object') {
                 agent.behavior.quotaThrottle = false;

@@ -1,4 +1,5 @@
 import { normalizeBuildingType } from '../../config/buildings.js';
+import { QUOTA_THROTTLE_RATIO } from '../../config/constants.js';
 import { BUILDING_EVENTS, eventBus } from '../../domain/events/DomainEvent.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
@@ -108,6 +109,7 @@ export class VillageDirector {
         this.selectedBuilding = null;
         this.hoveredBuilding = null;
         this.quotaState = null;
+        this.quotaScene = null;
         this.harborState = null;
         this.replayActive = false;
         this.replaySamples = [];
@@ -139,7 +141,7 @@ export class VillageDirector {
             eventBus.on('subagent:completed', (event) => this._onSubagentCompleted(event)),
             eventBus.on('team:joined', (event) => this._onTeamJoined(event)),
             eventBus.on('chat:started', (event) => this._onChatStarted(event)),
-            eventBus.on('quota:throttled', (event) => this._onQuotaThrottled(event)),
+            eventBus.on('quota:throttled', ({ fiveHour } = {}) => this.setQuotaState({ ...this.quotaState, fiveHour })),
             eventBus.on('harbor:updated', (repos) => this._onHarborUpdated(repos)),
             eventBus.on('harbor:release-burst', (event) => this.triggerReleaseParade(event)),
             eventBus.on('chronicle:milestone', (event) => {
@@ -158,6 +160,7 @@ export class VillageDirector {
         this.replaySamples = [];
         this.toolEvents = [];
         this.scenes = [];
+        this.quotaScene = null;
         this._pendingBiographyBanners = [];
         this._seenBiographyMilestones.clear();
         this._distressedAgents.clear();
@@ -172,20 +175,26 @@ export class VillageDirector {
     }
 
     setQuotaState(state) {
-        const quota = state?.quota || state || null;
-        this.quotaState = quota;
-        const ratio = this._quotaRatio(quota);
-        if (ratio >= 0.86) {
-            this._addScene({
-                type: 'incident',
-                kind: 'quota',
-                building: 'mine',
-                label: ratio >= 0.95 ? 'Quota storm' : 'Quota watch',
-                intensity: clamp((ratio - 0.78) / 0.22),
-                startedAt: Date.now(),
-                expiresAt: Date.now() + INCIDENT_TTL_MS,
-            });
+        this.quotaState = state?.quotaAvailable === false ? null : (state?.quota || state || null);
+        const ratio = this._quotaRatio(this.quotaState);
+        if (ratio <= QUOTA_THROTTLE_RATIO) {
+            this.quotaScene = null;
+            return;
         }
+
+        const previous = this.quotaScene;
+        const startedAt = previous?.startedAt ?? Date.now();
+        this.quotaScene = {
+            id: `incident:mine:${startedAt}`,
+            type: 'incident',
+            kind: 'quota',
+            building: 'mine',
+            label: ratio >= 0.95 ? 'Quota storm' : 'Quota watch',
+            intensity: clamp((ratio - 0.78) / 0.22),
+            startedAt,
+            progress: 0,
+        };
+        if (!previous) eventBus.emit('village:scene', this.quotaScene);
     }
 
     // The failed-push incident scene itself comes from `harbor:updated`
@@ -347,7 +356,7 @@ export class VillageDirector {
             selectedBuildingSignal,
             hoverBuildingSignal,
             releaseParade,
-            activeSceneCount: this.scenes.length,
+            activeSceneCount: this.scenes.length + Number(Boolean(this.quotaScene)),
             workCohorts,
             // W7.5 — the Command plaque's muster rows: one exact out ▸ returned
             // rollup per live parent (RelationshipState, slow-systems tick).
@@ -818,19 +827,6 @@ export class VillageDirector {
         });
     }
 
-    _onQuotaThrottled(event) {
-        const ratio = Number(event?.fiveHour);
-        this._addScene({
-            type: 'incident',
-            kind: 'quota',
-            building: 'mine',
-            label: 'Rate limit watch',
-            intensity: clamp(ratio || 0.9),
-            startedAt: Date.now(),
-            expiresAt: Date.now() + INCIDENT_TTL_MS,
-        });
-    }
-
     _onHarborUpdated(repos = []) {
         const failing = (Array.isArray(repos) ? repos : [])
             .filter(repo => Number(repo?.failedPushes || 0) > 0)
@@ -1104,6 +1100,10 @@ export class VillageDirector {
                 center: building ? buildingCenterToWorld(building) : null,
             });
         }
+        if (this.quotaScene) {
+            const mine = this._buildingFor('mine');
+            out.push({ ...this.quotaScene, center: mine ? buildingCenterToWorld(mine) : null });
+        }
         return out.slice(-6);
     }
 
@@ -1289,7 +1289,7 @@ export class VillageDirector {
     _buildingSignalLabel(type, presence, count, recentTools) {
         if (presence?.label) return presence.label;
         if ((count?.errored || 0) > 0) return 'Needs attention';
-        if (type === 'mine' && this._quotaRatio(this.quotaState) >= 0.86) return 'Low reserves';
+        if (type === 'mine' && this.quotaScene) return 'Low reserves';
         if (type === 'watchtower' && this.harborState?.hasFailedPush) return 'Alert lit';
         if ((count?.waiting || 0) > 0) return 'Queue forming';
         if (recentTools.length) return recentTools.at(-1)?.label || 'Tool work';

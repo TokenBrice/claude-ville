@@ -1,4 +1,4 @@
-import { eventBus } from '../domain/events/DomainEvent.js';
+import { createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
 import { WS_RECONNECT_INTERVAL } from '../config/constants.js';
 import { LinkState } from '../application/VillageState.js';
 
@@ -122,12 +122,13 @@ function sessionsFromKeyedState(state) {
 
 export class WebSocketClient {
     constructor(options = {}) {
-        const { performanceMetrics = null } = options || {};
+        const { performanceMetrics = null, publishUsage = createUsagePublisher() } = options || {};
         this.ws = null;
         this.connected = false;
         this.reconnectTimer = null;
         this.reconnectAttempts = 0;
         this.performanceMetrics = performanceMetrics;
+        this._publishUsage = publishUsage;
         this.state = Object.freeze({
             state: LinkState.SYNCING,
             attempts: 0,
@@ -190,23 +191,18 @@ export class WebSocketClient {
 
             socket.onmessage = (event) => {
                 if (this.ws !== socket) return;
+                const receivedAt = Date.now();
                 const metrics = this.performanceMetrics;
                 const messagePerf = metrics && metrics.enabled !== false
                     ? metrics.beginMessage?.() || null
                     : null;
                 try {
                     const data = JSON.parse(event.data);
-                    this._missedPings = 0;
-                    this._publishState({
-                        lastMessageAt: Date.now(),
-                        stale: false,
-                        ...(this.state.lastErrorCode === 'link-silent' ? { lastErrorCode: null } : {}),
-                    });
-                    this._handleMessage(data, messagePerf);
+                    this._handleMessage(data, messagePerf, receivedAt);
                 } catch (err) {
                     if (messagePerf) metrics.cancelMessage?.(messagePerf);
                     console.error('[WS] Failed to parse message:', err.message);
-                    this._publishState({ lastErrorCode: 'message-invalid' });
+                    this._publishMessage(receivedAt, { lastErrorCode: 'message-invalid' });
                 }
             };
 
@@ -264,7 +260,7 @@ export class WebSocketClient {
         }
     }
 
-    _handleMessage(data, messagePerf = null) {
+    _handleMessage(data, messagePerf = null, receivedAt = Date.now()) {
         switch (data.type) {
             case 'init':
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
@@ -273,26 +269,28 @@ export class WebSocketClient {
                 // so half-open TCPs that never deliver init keep backing off.
                 this.reconnectAttempts = 0;
                 this._rememberSnapshot(data);
-                this._publishSnapshot();
+                this._publishSnapshot(receivedAt);
                 eventBus.emit('ws:init', data);
-                if (data.usage) eventBus.emit('usage:updated', data.usage);
+                this._publishUsage(data.usage);
                 break;
             case 'update':
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 this._noteServerIdentity(data.server);
                 this._rememberSnapshot(data);
                 this.reconnectAttempts = 0;
-                this._publishSnapshot();
+                this._publishSnapshot(receivedAt);
                 eventBus.emit('ws:update', data);
-                if (data.usage) eventBus.emit('usage:updated', data.usage);
+                this._publishUsage(data.usage);
                 break;
             case 'update-delta':
-                this._handleDelta(data, messagePerf);
+                this._handleDelta(data, messagePerf, receivedAt);
                 break;
             case 'pong':
+                this._publishMessage(receivedAt);
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 break;
             case 'focus':
+                this._publishMessage(receivedAt);
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 eventBus.emit('ws:focus', data);
                 break;
@@ -300,9 +298,10 @@ export class WebSocketClient {
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 // VB-8 — the server could not build a snapshot for this socket:
                 // reconnect with backoff instead of waiting on one.
-                this._abandonSocket(this.ws, 'snapshot-unavailable');
+                this._abandonSocket(this.ws, 'snapshot-unavailable', receivedAt);
                 break;
             default:
+                this._publishMessage(receivedAt);
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 eventBus.emit('ws:message', data);
         }
@@ -333,7 +332,7 @@ export class WebSocketClient {
                 : {},
             collisions: Array.isArray(data.collisions) ? data.collisions : [],
             teams: Array.isArray(data.teams) ? data.teams : [],
-            usage: data.usage ?? null,
+            usage: data.usage,
         };
         if (!valid) this._state = null;
         this._seq = Number.isFinite(data.seq) ? data.seq : null;
@@ -374,7 +373,7 @@ export class WebSocketClient {
     // Drop a socket that has stopped answering and take the ordinary reconnect
     // path now. A browser close of a dead TCP link can wait a long time for its
     // closing handshake, so this does not wait for `onclose`.
-    _abandonSocket(socket, errorCode) {
+    _abandonSocket(socket, errorCode, receivedAt) {
         if (!socket || this.ws !== socket) return;
         socket.onopen = null;
         socket.onmessage = null;
@@ -387,7 +386,7 @@ export class WebSocketClient {
         try { socket.close(); } catch { /* already closing */ }
         console.warn(`[WS] Dropped an unresponsive socket (${errorCode})`);
         eventBus.emit('ws:disconnected');
-        this._scheduleReconnect(errorCode);
+        this._scheduleReconnect(errorCode, receivedAt);
     }
 
     getDebugSnapshot() {
@@ -406,12 +405,13 @@ export class WebSocketClient {
         };
     }
 
-    _handleDelta(data, messagePerf = null) {
+    _handleDelta(data, messagePerf, receivedAt) {
         const metrics = this.performanceMetrics;
         const deltaPerf = metrics && metrics.enabled !== false
             ? metrics.beginDelta?.(messagePerf) || null
             : null;
         if (data.deltaVersion !== 2) {
+            this._publishMessage(receivedAt);
             if (deltaPerf) metrics.discardDelta?.(deltaPerf, 'unsupported-version');
             // A v1 server accepts the v2 hello as delta-capable. Resyncing would
             // force another scan without fixing the incompatible wire format.
@@ -426,7 +426,7 @@ export class WebSocketClient {
             || data.baseSeq !== this._seq || !Number.isFinite(data.seq)
         ) {
             if (deltaPerf) metrics.discardDelta?.(deltaPerf, 'resync');
-            this._publishState({ lastErrorCode: 'delta-baseline-mismatch' });
+            this._publishMessage(receivedAt, { lastErrorCode: 'delta-baseline-mismatch' });
             this._requestResync();
             return;
         }
@@ -442,7 +442,7 @@ export class WebSocketClient {
         } catch (err) {
             if (deltaPerf) metrics.discardDelta?.(deltaPerf, 'resync');
             console.warn('[WS] Failed to apply delta, requesting resync:', err.message);
-            this._publishState({ lastErrorCode: 'patch-failed' });
+            this._publishMessage(receivedAt, { lastErrorCode: 'patch-failed' });
             this._requestResync();
             return;
         }
@@ -450,7 +450,7 @@ export class WebSocketClient {
         this._state = next;
         this._seq = data.seq;
         this.reconnectAttempts = 0;
-        this._publishSnapshot();
+        this._publishSnapshot(receivedAt);
         const payload = {
             type: 'update',
             sessions,
@@ -466,7 +466,7 @@ export class WebSocketClient {
         };
         if (deltaPerf) metrics.markFanoutStart?.(deltaPerf);
         eventBus.emit('ws:update', payload);
-        if (payload.usage) eventBus.emit('usage:updated', payload.usage);
+        this._publishUsage(payload.usage);
         if (deltaPerf) {
             metrics.markFanoutEnd?.(deltaPerf);
             metrics.finishDelta?.(deltaPerf);
@@ -538,7 +538,7 @@ export class WebSocketClient {
         this._missedPings = 0;
     }
 
-    _scheduleReconnect(errorCode = 'socket-closed') {
+    _scheduleReconnect(errorCode = 'socket-closed', lastMessageAt) {
         this._clearReconnect();
         this.reconnectAttempts++;
         const backoff = Math.min(
@@ -552,6 +552,7 @@ export class WebSocketClient {
             state: LinkState.RECONNECTING,
             attempts: this.reconnectAttempts,
             nextRetryAt,
+            lastMessageAt,
             lastErrorCode: errorCode,
             stale: false,
         });
@@ -570,12 +571,22 @@ export class WebSocketClient {
         }
     }
 
-    _publishSnapshot() {
+    _publishMessage(receivedAt, updates = {}) {
+        this._missedPings = 0;
         this._publishState({
+            lastMessageAt: receivedAt,
+            stale: false,
+            lastErrorCode: this.state.lastErrorCode === 'link-silent' ? null : this.state.lastErrorCode,
+            ...updates,
+        });
+    }
+
+    _publishSnapshot(receivedAt) {
+        this._publishMessage(receivedAt, {
             state: LinkState.LIVE,
             attempts: 0,
             nextRetryAt: null,
-            lastSnapshotAt: Date.now(),
+            lastSnapshotAt: receivedAt,
             lastErrorCode: null,
         });
     }
@@ -601,6 +612,7 @@ export class WebSocketClient {
                 ? updates.stale === true
                 : this.state.stale === true,
         };
+        if (Object.keys(next).every(key => next[key] === this.state[key])) return;
         this.state = Object.freeze(next);
         eventBus.emit('ws:state', next);
     }

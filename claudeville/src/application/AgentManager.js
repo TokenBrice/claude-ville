@@ -77,6 +77,7 @@ const AGENT_SIGNATURE_FIELDS = Object.freeze([
     'model',
     'effort',
     'status',
+    'statusInputs',
     'role',
     'teamName',
     'agentColor',
@@ -419,6 +420,7 @@ export class AgentManager {
         this._initStoredGeneratedNames();
         this._verifiedOutcomeKeys = new Set();
         this._departureSweepTimer = null;
+        this._statusTickTimer = null;
         this._unsubscribeVerifiedMilestones = [
             eventBus.on('chronicle:milestone', (record) => this._noteVerifiedMilestone(record)),
             eventBus.on('chronicle:milestone-banner', (record) => this._noteVerifiedMilestone(record)),
@@ -443,36 +445,13 @@ export class AgentManager {
     }
 
     async loadInitialData({ signal = null } = {}) {
-        try {
-            const [sessions, teams] = await Promise.all([
-                this.dataSource.getSessions({ signal }),
-                this.dataSource.getTeams({ signal }),
-            ]);
-            if (signal?.aborted) return;
-
-            this._teamMembers = this._buildTeamMembers(teams);
-
-            const gitEventWire = this._gitEventWireFrom(sessions);
-            const collisionsByAgent = this._collisionsByAgent(sessions.collisions);
-            this._rosterBatchIdentities = this._rosterIdentityKeys(sessions, this._teamMembers);
-            try {
-                for (const session of sessions) {
-                    this._upsertAgent(
-                        session,
-                        this._teamMembers,
-                        gitEventWire,
-                        collisionsByAgent.get(String(session.sessionId)) || [],
-                    );
-                }
-            } finally {
-                this._rosterBatchIdentities = null;
-            }
-
-            console.log(`[AgentManager] ${this.world.agents.size} agents loaded`);
-        } catch (err) {
-            if (signal?.aborted || err?.name === 'AbortError') return;
-            console.error('[AgentManager] Failed to load initial data:', err.message);
-        }
+        const [sessions, teams] = await Promise.all([
+            this.dataSource.getSessions({ signal }),
+            this.dataSource.getTeams({ signal }),
+        ]);
+        if (signal?.aborted) return;
+        this.handleWebSocketMessage({ sessions, teams });
+        return sessions;
     }
 
     handleWebSocketMessage(data) {
@@ -623,8 +602,47 @@ export class AgentManager {
         this._departureSweepTimer = null;
     }
 
+    startStatusTick({ intervalMs = 15_000 } = {}) {
+        if (this._statusTickTimer || typeof setInterval !== 'function') return;
+        this._statusTickTimer = setInterval(() => this._tickStatuses(), intervalMs);
+        this._statusTickTimer.unref?.();
+    }
+
+    stopStatusTick() {
+        if (!this._statusTickTimer) return;
+        clearInterval(this._statusTickTimer);
+        this._statusTickTimer = null;
+    }
+
+    _tickStatuses() {
+        const now = this._now();
+        for (const agent of this.world.agents.values()) {
+            if (!agent.statusInputs || agent.isDeparted) continue;
+            const status = resolveAgentStatus({
+                ...agent.statusInputs,
+                lastActivity: agent.lastSessionActivity,
+                turnState: agent.turnState,
+                waitReason: agent.waitReason,
+                pendingTool: agent.pendingTool,
+                backgroundPending: agent.backgroundPending,
+                lastTool: agent.lastTool,
+                lastMessage: agent.lastMessage,
+                gitEvents: agent.gitEvents,
+            }, { now });
+            if (status === agent.status) continue;
+            // A status aging out is not new session activity.
+            Object.assign(agent, this._currentToolFields(agent, status, agent.script), {
+                status,
+                activityAgeMs: agent.lastSessionActivity ? Math.max(0, now - agent.lastSessionActivity) : null,
+            });
+            this._agentSignatures.delete(agent.id);
+            eventBus.emit('agent:updated', agent);
+        }
+    }
+
     stop() {
         this.stopDepartureSweep();
+        this.stopStatusTick();
         for (const unsubscribe of this._unsubscribeVerifiedMilestones) unsubscribe?.();
         this._unsubscribeVerifiedMilestones = [];
     }
@@ -674,8 +692,12 @@ export class AgentManager {
                 return;
             }
             this._agentSignatures.set(id, signature);
-            const { id: _id, projectPath: _projectPath, provider: _provider, lastMessage: _lastMessage, ...agentData } = payload;
-            this.world.updateAgent(id, { ...agentData, departedAt: null });
+            const { id: _id, provider: _provider, lastMessage: _lastMessage, ...agentData } = payload;
+            this.world.updateAgent(id, {
+                ...agentData,
+                projectPath: agentData.projectPath || agent.projectPath,
+                departedAt: null,
+            });
         } else {
             this._agentSignatures.set(id, signature);
             const agent = new Agent(payload);
@@ -714,6 +736,17 @@ export class AgentManager {
         const lastSessionActivity = Number(session.lastActivity || 0) || null;
         const activityAgeMs = lastSessionActivity ? Math.max(0, Date.now() - lastSessionActivity) : null;
         return { status, lastSessionActivity, activityAgeMs };
+    }
+
+    _currentToolFields(session, status, script) {
+        const watch = status === AgentStatus.WORKING && isWatchingOnPoll(session);
+        // The last real tool remains placement evidence during a script or crew wait.
+        const hasFreshTool = status === AgentStatus.WORKING && !!session.lastTool && !script && !watch
+            && session.turnState !== TurnState.AWAITING_INPUT && !isWaitingOnCrew(session);
+        return {
+            currentTool: watch ? session.pendingTool : hasFreshTool ? session.lastTool : null,
+            currentToolInput: hasFreshTool ? session.lastToolInput || null : null,
+        };
     }
 
     _noteVerifiedGitOutcomes(session, gitEvents = session?.gitEvents) {
@@ -988,11 +1021,7 @@ export class AgentManager {
                 since: wireScript.since,
             }
             : null;
-        const watch = status === AgentStatus.WORKING && isWatchingOnPoll(session);
         const signalSource = normalizeSignalSource(session.signalSource);
-        // The last real tool remains placement evidence during a script or crew wait.
-        const hasFreshTool = status === AgentStatus.WORKING && !!session.lastTool && !script && !watch
-            && session.turnState !== TurnState.AWAITING_INPUT && !isWaitingOnCrew(session);
 
         // Team name is an explicit provider field. Do not infer it from project
         // paths; Codex/Gemini intentionally degrade to null.
@@ -1041,6 +1070,12 @@ export class AgentManager {
             model: teamInfo?.model || session.model || 'unknown',
             effort: session.reasoningEffort || session.effort || null,
             status,
+            statusInputs: {
+                status: session.status,
+                apiError: Boolean(session.apiError),
+                openQuestion: Boolean(session.openQuestion),
+                rateLimit: session.rateLimit?.enforced === true ? { enforced: true } : null,
+            },
             role: teamInfo?.agentType || session.agentType || 'general',
             teamName,
             // FK-7 — the colour name Claude Code gave a teammate ('blue').
@@ -1064,8 +1099,7 @@ export class AgentManager {
                 })
                 : [],
             todos: normalizeTodoList(session.todos),
-            currentTool: watch ? session.pendingTool : hasFreshTool ? session.lastTool : null,
-            currentToolInput: hasFreshTool ? session.lastToolInput || null : null,
+            ...this._currentToolFields(session, status, script),
             lastTool: session.lastTool || null,
             lastToolInput: session.lastToolInput || null,
             lastPrompt: typeof session.lastPrompt === 'string' && session.lastPrompt.trim()

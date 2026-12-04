@@ -918,7 +918,7 @@ function hasOpenSurface(documentRef = globalThis.document) {
 }
 
 export class DashboardRenderer {
-    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null } = {}) {
+    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null } = {}) {
         this.world = world;
         this.toast = toast;
         this._onLocateInWorld = typeof onLocateInWorld === 'function' ? onLocateInWorld : null;
@@ -1114,7 +1114,7 @@ export class DashboardRenderer {
         this.quotaRailEl = null;
         this._quotaRailSignature = '';
         this._quotaRailUnsubscribes = [];
-        this._latestUsage = null;
+        this._latestUsage = initialUsage;
         this._onUsageUpdated = (usage) => {
             this._latestUsage = usage || null;
             if (this.active) this._renderQuotaRail();

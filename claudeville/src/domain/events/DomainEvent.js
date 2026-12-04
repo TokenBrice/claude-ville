@@ -57,3 +57,17 @@ class DomainEvent {
 }
 
 export const eventBus = new DomainEvent();
+
+export function createUsagePublisher() {
+    let previousSignature;
+    return (usage) => {
+        if (usage === undefined) return;
+        const signature = JSON.stringify(usage, (_key, value) => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+            return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+        });
+        if (signature === previousSignature) return;
+        previousSignature = signature;
+        eventBus.emit('usage:updated', usage);
+    };
+}

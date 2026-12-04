@@ -126,6 +126,33 @@ test('UI-8: the detail refetches as soon as the snapshot moves past its entry', 
     }
 });
 
+test('recently read and refreshed session details survive cache eviction', async (t) => {
+    const service = sessionDetailsService;
+    service.clear();
+    const previousLimit = service._maxCacheEntries;
+    service._maxCacheEntries = 2;
+    t.after(() => {
+        service._maxCacheEntries = previousLimit;
+        service.clear();
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({}) }));
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => ({ id, lastSessionActivity: 1_000 }));
+    await service.fetchSessionDetail(a);
+    await service.fetchSessionDetail(b);
+    await service.fetchSessionDetail(a);
+    await service.fetchSessionDetail(c);
+    assert.equal(fetch.mock.callCount(), 3);
+    assert.equal(service.detailCacheState(a).isFresh, true);
+    assert.equal(service.detailCacheState(b).hasEntry, false);
+
+    a.lastSessionActivity++;
+    await service.fetchSessionDetail(a);
+    await service.fetchSessionDetail(d);
+    assert.equal(fetch.mock.callCount(), 5);
+    assert.equal(service.detailCacheState(a).isFresh, true);
+    assert.equal(service.detailCacheState(c).hasEntry, false);
+});
+
 test('UI-16 (Q5): a subagent row folds under its lead unless selected, filtered, needing you or unfolded', () => {
     const liveIds = new Set(['lead', 'mid']);
     const child = { id: 'kid', parentSessionId: 'lead', status: AgentStatus.WORKING };

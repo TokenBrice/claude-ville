@@ -72,6 +72,10 @@ export class ClaudeDataSource {
                         configurable: true,
                     });
                 }
+                Object.defineProperties(sessions, {
+                    scanning: { value: data.scanning, configurable: true },
+                    staleAt: { value: data.staleAt, configurable: true },
+                });
                 return sessions;
             },
             { ...options, rejectOnError: true },

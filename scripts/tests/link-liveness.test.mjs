@@ -5,7 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { createUsagePublisher, eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { NotificationService } from '../../claudeville/src/application/NotificationService.js';
+import { SessionWatcher } from '../../claudeville/src/application/SessionWatcher.js';
 
 class FakeWebSocket {
     static CONNECTING = 0;
@@ -34,13 +36,18 @@ class FakeWebSocket {
         this.sent.push(JSON.parse(data));
     }
 
+    closeFromServer() {
+        this.close();
+        this.onclose?.();
+    }
+
     close() {
         this.closed = true;
         this.readyState = FakeWebSocket.CLOSED;
     }
 }
 
-async function harness(t) {
+async function harness(t, options) {
     const saved = {
         window: globalThis.window,
         WebSocket: globalThis.WebSocket,
@@ -80,7 +87,7 @@ async function harness(t) {
     const { WebSocketClient } = await import(
         `../../claudeville/src/infrastructure/WebSocketClient.js?liveness=${Math.random()}-${timers.length}-${Date.now()}`
     );
-    const client = new WebSocketClient();
+    const client = new WebSocketClient(options);
     t.after(() => {
         client.disconnect();
         for (const off of unsubscribe) off();
@@ -122,6 +129,95 @@ async function harness(t) {
 }
 
 const identity = (version, bootId) => ({ version, bootId });
+
+test('six failed reconnect attempts leave one disconnect toast until the next connection', async (t) => {
+    const { client, connect } = await harness(t);
+    const toasts = [];
+    const notifications = new NotificationService({ show: (...args) => toasts.push(args) });
+    t.after(() => notifications.destroy());
+
+    client.connect();
+    FakeWebSocket.instances.at(-1).closeFromServer();
+    assert.deepEqual(toasts, [], 'an initial failure is not a disconnect');
+    const first = connect();
+    first.closeFromServer();
+    for (let attempt = 0; attempt < 6; attempt++) {
+        client.reconnectTimer.callback();
+        FakeWebSocket.instances.at(-1).closeFromServer();
+    }
+    assert.deepEqual(toasts, [['Server disconnected, retrying...', 'error']]);
+
+    const second = connect();
+    second.closeFromServer();
+    assert.equal(toasts.filter(([, kind]) => kind === 'success').length, 1);
+    assert.deepEqual(toasts.filter(([, kind]) => kind === 'error'), [
+        ['Server disconnected, retrying...', 'error'],
+        ['Server disconnected, retrying...', 'error'],
+    ]);
+});
+
+test('boot, WS init and updates, and fallback polls share one usage signature', async (t) => {
+    const publishUsage = createUsagePublisher();
+    const { client, connect } = await harness(t, { publishUsage });
+    const usageUpdates = [];
+    t.after(eventBus.on('usage:updated', usage => usageUpdates.push(usage)));
+    const high = { quota: { fiveHour: 0.90, sevenDay: 0.30 }, quotaAvailable: true };
+    const reordered = { quotaAvailable: true, quota: { sevenDay: 0.30, fiveHour: 0.90 } };
+    let polledUsage = reordered;
+    const watcher = new SessionWatcher({ handleWebSocketMessage() {} }, client, {
+        getSessions: async () => [],
+        getUsage: async () => polledUsage,
+    }, { publishUsage });
+    watcher.running = true;
+    t.after(() => watcher.stop());
+
+    publishUsage(high);
+    const socket = connect();
+    socket.message({ type: 'init', seq: 1, sessions: [], usage: reordered });
+    socket.message({ type: 'update', seq: 2, sessions: [], usage: high });
+    socket.message({ type: 'update-delta', deltaVersion: 2, baseSeq: 2, seq: 3, patch: [] });
+    await watcher._poll();
+    assert.deepEqual(usageUpdates, [high]);
+
+    polledUsage = { quota: { fiveHour: 0.84, sevenDay: 0.30 }, quotaAvailable: true };
+    socket.message({
+        type: 'update-delta', deltaVersion: 2, baseSeq: 3, seq: 4,
+        patch: [{ op: 'replace', path: '/usage/quota/fiveHour', value: 0.84 }],
+    });
+    await watcher._poll();
+    assert.deepEqual(usageUpdates, [high, polledUsage]);
+
+    socket.message({ type: 'update', seq: 5, sessions: [], usage: null });
+    socket.message({ type: 'update', seq: 6, sessions: [], usage: null });
+    assert.deepEqual(usageUpdates, [high, polledUsage, null]);
+});
+
+test('each accepted snapshot publishes one link update and a pong still clears silence', async (t) => {
+    const { client, events, advance, connect } = await harness(t);
+    const socket = connect();
+    events.state.length = 0;
+    socket.message({ type: 'init', seq: 1, sessions: [] });
+    assert.equal(events.state.length, 1);
+    assert.equal(client.state.lastMessageAt, client.state.lastSnapshotAt);
+
+    advance(1);
+    socket.message({ type: 'update', seq: 2, sessions: [] });
+    assert.equal(events.state.length, 2);
+    advance(1);
+    socket.message({ type: 'update-delta', deltaVersion: 2, baseSeq: 2, seq: 3, patch: [] });
+    assert.equal(events.state.length, 3);
+
+    advance(30_000);
+    assert.equal(client.state.stale, true);
+    assert.equal(client.state.lastErrorCode, 'link-silent');
+    events.state.length = 0;
+    socket.message({ type: 'pong' });
+    socket.message({ type: 'pong' });
+    assert.equal(events.state.length, 1, 'same-time heartbeats have identical link state');
+    assert.equal(client.state.stale, false);
+    assert.equal(client.state.lastErrorCode, null);
+    assert.equal(client.state.lastMessageAt, Date.now());
+});
 
 test('EN-4: the first server identity is remembered silently; a new one is announced once', async (t) => {
     const { events, connect } = await harness(t);

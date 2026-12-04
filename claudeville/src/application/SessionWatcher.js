@@ -1,13 +1,14 @@
-import { eventBus } from '../domain/events/DomainEvent.js';
+import { createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
 import { REFRESH_INTERVAL } from '../config/constants.js';
 
 const POLL_TIMEOUT_MS = Math.max(5000, REFRESH_INTERVAL * 2);
 
 export class SessionWatcher {
-    constructor(agentManager, wsClient, dataSource) {
+    constructor(agentManager, wsClient, dataSource, { publishUsage = createUsagePublisher() } = {}) {
         this.agentManager = agentManager;
         this.wsClient = wsClient;
         this.dataSource = dataSource;
+        this._publishUsage = publishUsage;
         this.pollTimer = null;
         this.running = false;
         this._pollController = null;
@@ -70,6 +71,7 @@ export class SessionWatcher {
         }
         this._pollController?.abort?.('poll-stopped');
         this._pollController = null;
+        this._pollPromise = null;
     }
 
     _poll() {
@@ -77,8 +79,13 @@ export class SessionWatcher {
         const generation = this._pollGeneration;
         const controller = new AbortController();
         this._pollController = controller;
-        const timeout = setTimeout(() => controller.abort('poll-timeout'), POLL_TIMEOUT_MS);
-        const pollPromise = this._runPoll(generation, controller.signal)
+        const { signal } = controller;
+        const aborted = new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        const timeout = setTimeout(() => {
+            controller.abort('poll-timeout');
+            eventBus.emit('watcher:state', { ok: false, code: 'poll-timeout' });
+        }, POLL_TIMEOUT_MS);
+        const pollPromise = Promise.race([this._runPoll(generation, signal), aborted])
             .finally(() => {
                 clearTimeout(timeout);
                 if (this._pollController === controller) this._pollController = null;
@@ -91,31 +98,29 @@ export class SessionWatcher {
     async _runPoll(generation, signal) {
         try {
             const [sessionsResult, usageResult] = await Promise.allSettled([
-                this.dataSource.getSessions({ signal }),
-                this.dataSource.getUsage({ signal }),
+                Promise.resolve().then(() => this.dataSource.getSessions({ signal })),
+                Promise.resolve().then(() => this.dataSource.getUsage({ signal })),
             ]);
-            if (!this.running || generation !== this._pollGeneration) return;
-            if (signal.aborted) {
-                if (signal.reason === 'poll-timeout') {
-                    eventBus.emit('watcher:state', { ok: false, code: 'poll-timeout' });
-                }
-                return;
-            }
+            if (!this.running || generation !== this._pollGeneration || signal.aborted) return;
             if (sessionsResult.status === 'fulfilled') {
                 const sessions = sessionsResult.value;
                 if (sessions) {
                     this.agentManager.handleWebSocketMessage({ sessions });
                 }
-                eventBus.emit('watcher:state', { ok: true, at: Date.now() });
-            } else {
+                eventBus.emit('watcher:state', {
+                    ok: true,
+                    at: Date.now(),
+                    ...(sessions?.scanning !== undefined && { scanning: sessions.scanning, staleAt: sessions.staleAt }),
+                });
+            } else if (sessionsResult.reason?.name !== 'AbortError') {
                 console.error('[SessionWatcher] Polling sessions failed:', sessionsResult.reason?.message || sessionsResult.reason);
                 eventBus.emit('watcher:state', { ok: false, code: 'session-poll-failed' });
             }
 
             if (usageResult.status === 'fulfilled') {
                 const usage = usageResult.value;
-                if (usage) eventBus.emit('usage:updated', usage);
-            } else {
+                if (usage) this._publishUsage(usage);
+            } else if (usageResult.reason?.name !== 'AbortError') {
                 console.error('[SessionWatcher] Polling usage failed:', usageResult.reason?.message || usageResult.reason);
             }
         } catch (err) {
