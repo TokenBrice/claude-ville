@@ -704,7 +704,8 @@ test('W6-B-Wire (4): App weaves live Archive rear-wall panel, closes it on audio
         setInterval,
         clearInterval,
     }));
-    const { App, buildArchiveLoomPanelCanvas } = await import('../../claudeville/src/presentation/App.js');
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { buildArchiveLoomPanelCanvas } = await import('../../claudeville/src/presentation/character-mode/ChronicleMiniatures.js');
 
     const dateKey = chronicleDateKey();
     const today = new Date();
@@ -998,7 +999,8 @@ test('W6-B-Wire (6): cached 14x16 miniature resolver across all 4 call sites, po
         clearInterval,
     }));
 
-    const { App, createLoomMiniatureResolver, buildArchiveLoomPanelCanvas } = await import('../../claudeville/src/presentation/App.js');
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { createLoomMiniatureResolver, buildArchiveLoomPanelCanvas } = await import('../../claudeville/src/presentation/character-mode/ChronicleMiniatures.js');
 
     // Build two distinct synthetic idle sprite sheets (RGBA buffers) with robe colors to exercise palette swap.
     const makeSheet = (r, g, b) => {
