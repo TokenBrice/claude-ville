@@ -109,6 +109,11 @@ test('unregistered OMP and OpenCode models have usage without a cost estimate', 
       rateRevision: MODEL_REVISION,
       unknownModel: true,
     });
+    const browser = TokenUsage.estimateCost(session.tokenUsage, session.model, session.provider);
+    assert.deepEqual(
+      { usd: browser.usd, availability: browser.availability, rateMatch: browser.rateMatch, unknownModel: browser.unknownModel },
+      { usd: null, availability: 'observed', rateMatch: cost.rateMatch, unknownModel: true },
+    );
   }
 });
 

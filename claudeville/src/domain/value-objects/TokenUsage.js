@@ -140,14 +140,14 @@ export class TokenUsage {
         const billableReasoning = usage.reasoningInOutput ? 0 : usage.reasoningTokens;
         const estimate = {
             availability: usage.availability,
-            usd: usage.availability === 'unavailable' ? null : (
+            usd: !rate || usage.availability === 'unavailable' ? null : (
                 usage.input * rate.input +
                 (usage.output + billableReasoning) * rate.output +
                 usage.cacheRead * rate.cacheRead +
                 usage.cacheCreate * rate.cacheCreate
             ) / 1000000,
-            rateMatch: match,
-            unknownModel: isDefault,
+            rateMatch: match || null,
+            unknownModel: !rate || isDefault,
         };
         Object.defineProperty(estimate, 'valueOf', {
             value: () => estimate.usd,
