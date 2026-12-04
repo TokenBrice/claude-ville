@@ -16,6 +16,7 @@
     "presentation/shared/SettingsPanel.js -> presentation/character-mode/InspectionGlass.js",
     "presentation/shared/ToolHistoryView.js -> presentation/character-mode/OutcomeMends.js",
     "presentation/shared/TopBar.js -> presentation/character-mode/InspectionGlass.js",
+    "presentation/shared/VillageWeatherSettings.js -> presentation/character-mode/VillageWeather.js",
     "presentation/shared/audio/AudibleWorld.js -> presentation/character-mode/ObservationCertainty.js",
     "presentation/shared/audio/BgmDirector.js -> presentation/character-mode/AtmosphereState.js",
     "presentation/shared/audio/BgmDirector.js -> presentation/character-mode/SeasonalAmbience.js",

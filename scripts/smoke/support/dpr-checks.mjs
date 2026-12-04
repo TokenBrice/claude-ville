@@ -3,7 +3,8 @@
 // the browser only ever replicates pixels, and every resting camera tier puts
 // one authored world pixel on a whole number of backing pixels.
 import assert from 'node:assert/strict';
-import { pathToFileURL } from 'node:url';
+import { existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { CANVAS_BUDGET } from '../../../claudeville/src/presentation/character-mode/CanvasBudget.js';
 
 // Retina laptop, non-Retina desktop, 125% browser zoom on Retina, 5K, 6K.
@@ -99,7 +100,8 @@ export async function runDprChecks({ browser, baseUrl }) {
     console.log(`All ${CASES.length} viewports keep an integer device-pixel scale`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1])
+    && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
     const { launchChromium } = await import('./chromium.mjs');
     const { startIsolatedServer } = await import('./isolated-server.mjs');
     const server = await startIsolatedServer();

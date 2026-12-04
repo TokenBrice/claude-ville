@@ -27,6 +27,8 @@ if (!vm.SourceTextModule) {
 
 // Domain can read config. Application can use infrastructure (e.g. ChronicleStore).
 // Application's ModeManager.js also binds DOM buttons and toggles the mode containers directly.
+// Infrastructure can use application contracts: WebSocketClient imports VillageState,
+// and ChronicleStore imports TabWriteLease.
 const BANNED_LAYER_IMPORTS = {
   domain: ['application', 'infrastructure', 'presentation'],
   application: ['presentation'],
@@ -196,13 +198,26 @@ function isScopedToProfile(selector, prefix) {
 
 function checkLayerImports(baseline, fail) {
   const srcDirectoryUrl = pathToFileURL(SRC_DIR + path.sep);
+  const observed = new Set();
+  const comment = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/.source;
+  const trivia = String.raw`(?:\s|${comment})*`;
+  // shortcut: scan quoted literal calls and skip template literals whole, use a JS parser if imports in interpolations need checking.
+  const dynamicImportOrText = new RegExp(
+    String.raw`${comment}|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|\x60(?:\\[\s\S]|[^\x60\\])*\x60`
+    + String.raw`|(?<![\w$.])import${trivia}\(${trivia}(['"])((?:\.\.?\/|\/)[^'"\\\r\n]+)\1${trivia}(?=[),])`,
+    'g',
+  );
   for (const file of fs.readdirSync(SRC_DIR, { recursive: true }).filter(file => /\.m?js$/.test(file)).sort()) {
     const sourcePath = file.split(path.sep).join('/');
     const baseUrl = new URL(pathToFileURL(path.join(SRC_DIR, file)).href.slice(srcDirectoryUrl.href.length), SOURCE_ROOT);
     const source = fs.readFileSync(path.join(SRC_DIR, file), 'utf8');
     const module = new vm.SourceTextModule(source, { identifier: sourcePath });
     const [layer] = sourcePath.split('/');
-    for (const specifier of module.dependencySpecifiers) {
+    const specifiers = new Set(module.dependencySpecifiers);
+    for (const [, , dynamicSpecifier] of source.matchAll(dynamicImportOrText)) {
+      if (dynamicSpecifier) specifiers.add(dynamicSpecifier);
+    }
+    for (const specifier of specifiers) {
       if (!/^(?:\.\.?\/|\/)/.test(specifier)) continue;
       const url = new URL(specifier, baseUrl);
       if (!url.href.startsWith(SOURCE_ROOT)) continue;
@@ -212,29 +227,43 @@ function checkLayerImports(baseline, fail) {
       if (BANNED_LAYER_IMPORTS[layer]?.includes(targetLayer)
           || (sourcePath.startsWith('presentation/shared/') && targetPath.startsWith('presentation/dashboard-mode/'))) {
         fail(`forbidden layer import: ${edge}`);
-      } else if (sourcePath.startsWith('presentation/shared/') && targetPath.startsWith('presentation/character-mode/')
-          && !baseline.has(edge)) {
-        fail(`new shared-to-character-mode import: ${edge}`);
+      } else if (sourcePath.startsWith('presentation/shared/') && targetPath.startsWith('presentation/character-mode/')) {
+        observed.add(edge);
+        if (!baseline.has(edge)) fail(`new shared-to-character-mode import: ${edge}`);
       }
     }
   }
+  for (const edge of baseline) {
+    if (!observed.has(edge)) fail(`stale shared-to-character-mode baseline entry: ${edge}`);
+  }
 }
 
-function withoutFencedCode(markdown) {
+function withoutHiddenMarkdown(markdown) {
   const visible = [];
   let fence = null;
+  let inComment = false;
+  const codeOrComment = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
   for (const line of markdown.split(/\r?\n/)) {
     const quote = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? '';
     const depth = quote.split('>').length - 1;
     if (fence && depth < fence.depth) fence = null;
-    const marker = line.slice(quote.length).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const content = line.slice(quote.length);
+    const marker = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
       if (depth === fence.depth && marker?.[1].startsWith(fence.marker) && !marker[2].trim()) fence = null;
-    } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      visible.push('');
+    } else if (!inComment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
       fence = { marker: marker[1], depth };
       visible.push('');
+    } else if (!inComment && /^(?: {4}| {0,3}\t)/.test(content)) {
+      visible.push('');
     } else {
-      visible.push(line);
+      const uncommented = (inComment ? `<!--${line}` : line).replace(codeOrComment, (match, ticks) => {
+        if (ticks) return match;
+        inComment = !match.endsWith('-->');
+        return ' ';
+      });
+      visible.push(uncommented);
     }
   }
   return visible.join('\n');
@@ -242,11 +271,12 @@ function withoutFencedCode(markdown) {
 
 function checkMarkdownLinks(tracked, read, fail) {
   const trackedPaths = new Set(tracked);
-  // shortcut: inline links with one level of nesting, use a Markdown parser if reference links or deeper nesting need checking.
+  // shortcut: one level of inline link nesting, use a Markdown parser if deeper nesting needs checking.
   const link = /(?<!\\)(?=\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\(\s*(?:<([^<>\n]*)>|((?:\\.|[^\\\s()]|\([^()\s]*\))+))\s*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))\s*)?\))/g;
+  const reference = /^(?: {0,3}>[ \t]?)* {0,3}\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^<>\n]*)>|((?:\\.|[^\s\\<>])+))/gm;
   for (const file of tracked.filter(file => file.endsWith('.md'))) {
-    const markdown = withoutFencedCode(read(file)).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
-    for (const [, angled, bare] of markdown.matchAll(link)) {
+    const markdown = withoutHiddenMarkdown(read(file)).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
+    for (const [, angled, bare] of [...markdown.matchAll(link), ...markdown.matchAll(reference)]) {
       const href = angled ?? bare;
       if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) continue;
       const pathname = href.split(/[?#]/, 1)[0].replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
@@ -328,8 +358,9 @@ for (const fileName of fs.readdirSync(CSS_DIR).filter(name => name.endsWith('.cs
     }
   }
   const requiredScope = PROFILE_CSS_SCOPES.get(fileName);
-  if (!requiredScope && /@media\b[^{};]*\(\s*max-width\s*:/i.test(css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ''))) {
-    fail(`desktop CSS max-width media query: claudeville/css/${fileName}`);
+  if (!requiredScope && /@media\b[^{};]*(?:\(\s*max-(?:device-)?width\s*:|(?<![-\w])width\s*<|>=?\s*width(?=\s*[)>]))/i
+      .test(css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ''))) {
+    fail(`desktop CSS width upper-bound media query: claudeville/css/${fileName}`);
   }
   if (requiredScope) {
     for (const selector of collectStyleRuleSelectors(css)) {

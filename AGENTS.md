@@ -25,7 +25,7 @@ Start the maintained local server with `npm run dev` at `http://localhost:4000`.
 | Contributor workflows | `.claude/skills/` | `add-model`, `add-provider`, `sprite-character`, `release`, `verify-architecture`, `verify-server`, `verify-ui` |
 | Claude Code hooks | `.claude/settings.json` + `scripts/agent-hooks/claude-hook.cjs` | [`troubleshooting.md`](docs/troubleshooting.md#permission-prompts-are-inferred-or-arrive-late) |
 | Codex config | `.codex/config.toml` | Project-scoped PixelLab MCP |
-| Model registry | `claudeville/src/config/models.json` (+ generated `.js`/`.cjs`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
+| Model registry | `claudeville/src/config/models.json` (+ generated `.js`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
 | Tests / smoke | `scripts/tests/`, `scripts/smoke/` | [test README](scripts/tests/README.md), [smoke README](scripts/smoke/README.md) |
 | CI | `.github/workflows/ci.yml` | `npm ci` + `validate:full`, then `art:gate` and browser-free `visual:gate` (golden integrity), on Node 22, 24 and 26 |
 | Documentation | `docs/` | [`docs/README.md`](docs/README.md) |

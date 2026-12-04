@@ -26,6 +26,7 @@ const bakers = [
     'outline-landmarks.mjs',
     'paint-facade-materials.mjs',
     'paint-roof-courses.mjs',
+    'polish-mine-portal.mjs',
 ];
 
 const failures = [];
@@ -33,7 +34,7 @@ for (const baker of bakers) {
     console.log(`\nChecking ${baker}`);
     const script = fileURLToPath(new URL(baker, import.meta.url));
     const { status, signal, error } = spawnSync(
-        process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', script, '--check'],
+        process.execPath, [script, '--check'],
         { stdio: 'inherit' },
     );
     if (status !== 0) failures.push(`${baker}: ${error?.message || signal || `exit ${status}`}`);

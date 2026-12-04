@@ -56,7 +56,7 @@ Villager status has one derivation: `resolveAgentStatus` in `src/domain/services
 
 ## Event Bus
 
-The singleton `src/domain/events/DomainEvent.js` exports `eventBus`; subscriptions are global with no replay or persistence, and a throwing listener is logged without stopping the others. Its header lists the core contracts; major families include agent lifecycle/selection/pins, attention, mode, usage/FPS/atmosphere, WebSocket state/messages, building and camera, Chronicle/biography/affinity, audio/sound state, and village/director presentation signals. This list is intentionally partial: search emitters in `src/application/`, `src/presentation/`, and `src/infrastructure/WebSocketClient.js` before changing an event contract.
+The singleton `src/domain/events/DomainEvent.js` exports `eventBus`; subscriptions are global with no replay or persistence, and a throwing listener is logged without stopping the others. `src/domain/events/eventNames.js` defines the shared event names. Major families include agent lifecycle/selection/pins, attention, mode, usage/FPS/atmosphere, WebSocket state/messages, building and camera, Chronicle/biography/affinity, audio/sound state, and village/director presentation signals. This list is intentionally partial: search emitters in `src/application/`, `src/presentation/`, and `src/infrastructure/WebSocketClient.js` before changing an event contract.
 
 ## Validation and Constraints
 

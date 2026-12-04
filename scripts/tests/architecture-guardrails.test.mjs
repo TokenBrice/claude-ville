@@ -15,12 +15,10 @@ function fixture(t) {
   };
   const module = (file, source) => write(`claudeville/src/${file}.js`, source);
   write('scripts/smoke/architecture.mjs', fs.readFileSync(new URL('../smoke/architecture.mjs', import.meta.url)));
-  write('scripts/smoke/architecture-baseline.json', JSON.stringify({
-    sharedToCharacterMode: [
-      'presentation/shared/current.js -> presentation/character-mode/current.js',
-      'presentation/shared/stale.js -> presentation/character-mode/removed.js',
-    ],
+  const baseline = (...edges) => write('scripts/smoke/architecture-baseline.json', JSON.stringify({
+    sharedToCharacterMode: edges,
   }));
+  baseline();
   write('package.json', '{}');
   write('AGENTS.md', '# AGENTS\n\n');
   write('CLAUDE.md', '# CLAUDE\n\n');
@@ -44,20 +42,26 @@ function fixture(t) {
     assert.deepEqual(result.stderr.trim().split('\n').sort(),
       failures.map(message => `architecture check failed: ${message}`).sort());
   };
-  return { write, module, check, git };
+  return { write, module, baseline, check, git };
 }
 
-test('layer checks parse static imports and re-exports and ratchet shared dependencies', t => {
-  const { module, check } = fixture(t);
+test('layer checks cover static imports, re-exports and literal dynamic imports', t => {
+  const { module, baseline, check } = fixture(t);
+  baseline('presentation/shared/current.js -> presentation/character-mode/current.js');
   module('domain/current', `
     import { value } from '../config/current.js';
     // import '../presentation/current.js';
-    const example = "export * from '../infrastructure/current.js'";
-    const lazy = () => import('../presentation/current.js');
+    // import('../presentation/current.js');
+    /* import('../presentation/current.js'); */
+    const example = "import('../presentation/current.js')";
+    const template = \`import('../presentation/current.js')\`;
+    const lazyConfig = () => import('../config/current.js');
   `);
   module('config/current', "export { other } from './other.js';");
   module('application/current', "import '../infrastructure/current.js';");
-  module('presentation/shared/current', "export * from '../character-mode/./current.js';");
+  module('infrastructure/WebSocketClient', "import '../application/VillageState.js';");
+  module('infrastructure/ChronicleStore', "import '../application/TabWriteLease.js';");
+  module('presentation/shared/current', "const lazy = () => import('../character-mode/./current.js');");
   check();
 
   module('domain/current', `
@@ -65,7 +69,9 @@ test('layer checks parse static imports and re-exports and ratchet shared depend
       value,
     } /* comment */ from '../application/current.js';
     import '../infrastructure/current.js';
-    export * from '/src/presentation/current.js';
+    export * from '/src/presentation/reexport.js';
+    const lazy = () => import /* comment */ ( /* comment */ "../presentation/current.js" /* comment */ );
+    const data = () => import('../presentation/data.json', { with: { type: 'json' } });
   `);
   module('application/current', "export * as ui from '../presentation/current.js';");
   module('infrastructure/current', "import '../presentation/current.js';");
@@ -82,12 +88,25 @@ test('layer checks parse static imports and re-exports and ratchet shared depend
   `);
   check(
     ...['application', 'infrastructure', 'presentation'].map(layer => `forbidden layer import: domain/current.js -> ${layer}/current.js`),
+    'forbidden layer import: domain/current.js -> presentation/data.json',
+    'forbidden layer import: domain/current.js -> presentation/reexport.js',
     ...['application', 'domain', 'infrastructure', 'presentation'].map(layer => `forbidden layer import: config/current.js -> ${layer}/current.js`),
     'forbidden layer import: application/current.js -> presentation/current.js',
     'forbidden layer import: infrastructure/current.js -> presentation/current.js',
     'forbidden layer import: presentation/shared/current.js -> presentation/dashboard-mode/current.js',
     'new shared-to-character-mode import: presentation/shared/current.js -> presentation/character-mode/new.js',
   );
+});
+
+test('the shared dependency baseline rejects an edge after its import is removed', t => {
+  const { module, baseline, check } = fixture(t);
+  const edge = 'presentation/shared/current.js -> presentation/character-mode/current.js';
+  baseline(edge);
+  module('presentation/shared/current', "import '../character-mode/current.js';");
+  check();
+
+  module('presentation/shared/current', "// import('../character-mode/current.js');");
+  check(`stale shared-to-character-mode baseline entry: ${edge}`);
 });
 
 test('Markdown links use the Git index and skip code and external destinations', t => {
@@ -101,10 +120,23 @@ test('Markdown links use the Git index and skip code and external destinations',
     '[Directory](../scripts/agents/)',
     '[Source](#anchor) · [Site](https://example.com/) · [Docs](http://localhost/) · [Mail](mailto:a@example.com) · [Local](file:///agents/)',
     'Scratch lives in agents/ and /agents/. `[Example](missing.md)`',
+    '`<!--` [Check](../scripts/agents/check-artifacts.mjs)',
+    '<!-- [Example](/agents/) -->',
+    '<!--',
+    '~~~',
+    '[hidden]: missing.md',
+    '[Example](missing.md)',
+    '--> [Check](../scripts/agents/check-artifacts.mjs)',
+    '',
+    '    [Example](/agents/)',
+    '    [code]: missing.md',
+    '\t[Example](missing.md)',
+    '',
     '````markdown',
     '[Example](/agents/)',
     '```',
     '[Example](missing.md)',
+    '<!--',
     '````',
     '~~~',
     '[Example](missing.md)',
@@ -112,34 +144,52 @@ test('Markdown links use the Git index and skip code and external destinations',
     '> ~~~markdown',
     '> [Example](missing.md)',
     '> ~~~',
+    '',
+    '[Check][script]',
+    '[script]: ../scripts/agents/check-artifacts.mjs',
+    '[one]: <file (one).md> "One"',
   ].join('\n');
   write('docs/guide.md', guide);
   git('add', '--', 'docs', 'scripts/agents');
   write('docs/untracked.md', '[Bad link](missing.md)');
   check();
 
-  write('docs/guide.md', `${guide}\n[Relative](../agents/notes.md)\n[Root](/agents/)\n[Local](untracked.md)\n[Missing](missing.md)`);
+  write('docs/guide.md', `${guide}\n[Relative](../agents/draft.md)\n[Root](/agents/)\n[Local](untracked.md)\n[Missing](missing.md)
+
+[Read the draft][draft]
+[draft]: ../agents/notes.md
+[broken]: <reference missing.md>
+`);
   check(
     'Markdown link into agents/: docs/guide.md -> ../agents/notes.md',
     'Markdown link into agents/: docs/guide.md -> /agents/',
+    'Markdown link into agents/: docs/guide.md -> ../agents/draft.md',
     'untracked Markdown link target: docs/guide.md -> untracked.md',
     'untracked Markdown link target: docs/guide.md -> missing.md',
+    'untracked Markdown link target: docs/guide.md -> reference missing.md',
   );
 });
 
-test('desktop CSS rejects max-width media queries and preserves profile and wide-screen rules', t => {
+test('desktop CSS rejects width upper bounds and preserves profile and wide-screen rules', t => {
   const { write, check } = fixture(t);
   for (const profile of ['mobile', 'strip']) {
-    write(`claudeville/css/${profile}.css`, `@media (max-width: 500px) { :root[data-cv-profile="${profile}"] .main {} }`);
+    write(`claudeville/css/${profile}.css`, `@media (width <= 500px) { :root[data-cv-profile="${profile}"] .main {} }`);
   }
   const dashboard = `
     /* @media (max-width: 800px) {} */
     .label::after { content: "@media (max-width: 800px)"; }
     @media (prefers-reduced-motion: reduce) { .main {} }
     @media (min-width: 2400px) { .main {} }
+    @media (width >= 2400px), (2400px < width) { .main {} }
   `;
   write('claudeville/css/dashboard.css', dashboard);
   check();
-  write('claudeville/css/dashboard.css', `${dashboard}\n@media screen and\n  (max-width: 1200px) { .main {} }`);
-  check('desktop CSS max-width media query: claudeville/css/dashboard.css');
+  for (const feature of [
+    'max-width: 1200px', 'max-device-width: 1200px',
+    'width <= 1200px', 'width < 1200px', '1200px >= width', '1200px > width',
+    '400px < width < 1200px', '1200px > width >= 400px',
+  ]) {
+    write('claudeville/css/dashboard.css', `${dashboard}\n@media screen and\n  (${feature}) { .main {} }`);
+    check('desktop CSS width upper-bound media query: claudeville/css/dashboard.css');
+  }
 });
