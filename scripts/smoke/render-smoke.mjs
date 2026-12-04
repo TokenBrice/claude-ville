@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { launchChromium } from './support/chromium.mjs';
+import { runDprChecks } from './support/dpr-checks.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
 import { prepareNightCapture } from './support/night-capture.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
@@ -617,6 +618,7 @@ async function run() {
     });
 
     await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
+    await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
 
     const browserFailures = [
       ...diagnostics.consoleErrors.map(message => `console error: ${message}`),
