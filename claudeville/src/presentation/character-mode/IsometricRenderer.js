@@ -1,5 +1,5 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
-import { INCIDENT_COLORS_RGB, THEME, WORLD_BODY_FONT_11 } from '../../config/theme.js';
+import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { inVillageMasonry, PORTAL_SPAWN_TILE, REST_SEATS, TOWN_ROAD_ROUTES, VILLAGE_GATE, VILLAGE_GATE_BOUNDS, VILLAGE_GATE_GEOMETRY, VILLAGE_WALL_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
 import {
@@ -51,9 +51,9 @@ import {
 import { installP3OverlayInks, readDisplayMedia, setOverlayInksP3, watchDisplayMedia } from './DisplayColor.js';
 import { CameraDirector } from './CameraDirector.js';
 import { ParticleSystem } from './ParticleSystem.js';
-import { AgentSprite, drawFamiliarMotes, familiarMoteLightSources, MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from './AgentSprite.js';
+import { AgentSprite, MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from './AgentSprite.js';
 import { WorldAgentSprite, waypointFloorAt } from './WorldAgentSprite.js';
-import { BuildingSprite, SOURCE_HALO_RADIUS_CAP, lampsLitAt } from './BuildingSprite.js';
+import { BuildingSprite, lampsLitAt } from './BuildingSprite.js';
 import { VillageCalendar } from './VillageCalendar.js';
 import { IsleLandmarks } from './IsleLandmarks.js';
 import { buildReedSprites } from './ReedBeds.js';
@@ -72,7 +72,7 @@ import { WeatherRenderer } from './WeatherRenderer.js';
 import { WildlifeRenderer } from './WildlifeRenderer.js';
 import { FoliageRenderer } from './FoliageRenderer.js';
 import { PropWinter, WINTER_PROPS } from './PropWinter.js';
-import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, lanternLit, paintWallRun, wallLanternLight, wallRunLayout } from './VillageWall.js';
+import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, paintWallRun, wallRunLayout } from './VillageWall.js';
 import { SeasonalAmbience, phenologyForAtmosphere, seasonTokenForAtmosphere } from './SeasonalAmbience.js';
 import { ambientEventsForHost, ambientDebugSnapshot } from './AmbientEvents.js';
 import { ChimneySmoke } from './ChimneySmoke.js';
@@ -129,13 +129,12 @@ import { CouncilRibbon } from './CouncilRibbon.js';
 import { getBuildingApertureProfile } from './BuildingVisualRegistry.js';
 import { InspectionGlass, GLASS_EVENT, readGlassSetting } from './InspectionGlass.js';
 import { postcardFrame, strikePostcard } from './Postcard.js';
-import { fireBreath, fireBreathDepth, fixturePoolReach, groundCourseHeight, HEARTH_FIXTURES, HEARTH_TONE, hearthLightSources, lightStampCacheKey, normalizeLightSource } from './LightSourceRegistry.js';
-import { lampRoundFor } from './LamplighterRound.js';
+import { fireBreath, HEARTH_TONE } from './LightSourceRegistry.js';
 import { applyTeamPlazaPreferences, getCouncilRingDiagnostics, releaseCouncilRingState } from './CouncilRing.js';
 import { ArrivalDepartureController } from './ArrivalDeparture.js';
 import { agentPathAlias, extractRecipientName } from '../../domain/services/RecipientResolver.js';
 import { isAgentMessageTool } from '../../domain/services/ToolIdentity.js';
-import { bucketCounts, buckets as signalBuckets } from '../../domain/services/SignalLedger.js';
+import { bucketCounts } from '../../domain/services/SignalLedger.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { BANNER_TIER_STYLES, ChronicleMonuments } from './ChronicleMonuments.js';
 import { TrailRenderer } from './TrailRenderer.js';
@@ -173,14 +172,10 @@ import { buildRestSeatPropSprites, setRestSeatVisualBeat } from './RestSeats.js'
 import { buildOpenFrontSprites } from './OpenFront.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
 import { createDepthDrawable, propPartSortY } from './DrawablePass.js';
-import { renderWorldFrame, groundStateForAtmosphere, isoFromTile } from './WorldFrameRenderer.js';
+import { renderWorldFrame, groundStateForAtmosphere } from './WorldFrameRenderer.js';
 import { createPostFx } from './postfx/PostFx.js';
 import { createPostFxFeed } from './postfx/PostFxFeed.js';
 import { createGpuWorldRenderer, probeWebgl2Raster, snapshotWebglFence } from './gpu/GpuWorldRenderer.js';
-import { lookStrength } from './LookStrengths.js';
-import {
-    LANTERN_COLOR, LANTERN_HEIGHT, LANTERN_ID_PREFIX, lanternCandidate, lanternIntensity, lanternPoolRadius, selectLanternCarriers,
-} from './CarriedLantern.js';
 import {
     ARTIFACT_MIN_ZOOM,
     CAIRN_DOOR_ZONE_CAP,
@@ -191,7 +186,6 @@ import {
     selectCarriedArtifacts,
 } from './CarriedArtifact.js';
 import {
-    GPU_ATTENTION_LIGHT_PRIORITY,
     effectBudgetMode,
     forcedGpuWorldRendererMode,
     isChromiumBrowser,
@@ -204,13 +198,11 @@ import { NEUTRAL_GRADE } from './GradeEvaluator.js';
 import { poolReceiverMask, poolReceiverMaskPixels, releasePoolReceiverMask } from './CanvasPoolMask.js';
 import { emitterCutsVolatilePixels, releaseEmitterCutsBacking } from './EmitterCuts.js';
 import {
-    buildPoolDodgeStamp,
     canvasGradeMultiply,
     drawCanvasGradeGain,
     drawCanvasGradeGamma,
     drawCanvasGradeLift,
     drawCanvasGradeSaturation,
-    gradedPoolReceiver,
 } from './CanvasGrade.js';
 import { createLoneCloudPose, drawCloudShadowCourses, loneCloudPose } from './CloudShadowCourses.js';
 import {
@@ -224,6 +216,7 @@ import {
     unifiedRendererResourceAccounting,
 } from './CanvasBudget.js';
 import { weatherSurfaceMarks } from './WeatherSurfaceMarks.js';
+import { LIGHT_FADE_COLOR_CACHE_LIMIT, LIGHT_COLOR_RGB_CACHE_LIMIT, worldLightSources } from './WorldLightSources.js';
 
 // Keep the field through a quick return so midday shade is already in the first frame.
 const SHADE_SUSPEND_GRACE_MS = 2000;
@@ -237,9 +230,6 @@ const HOVER_PLATE_POINTER_PAD = 24;
 // voyage progress (elapsed / remaining) once a second.
 const FLEET_CARD_VOYAGE_REFRESH_MS = 1000;
 const WATER_FRAME_STEP = 0.03;
-const LIGHT_FADE_COLOR_CACHE_LIMIT = 1024;
-const LIGHT_COLOR_RGB_CACHE_LIMIT = 256;
-const LIGHT_COLOR_QUANTIZATION_STEPS = 32;
 const NICKNAME_CACHE_LIMIT = 256;
 const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
 const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
@@ -418,7 +408,6 @@ function createPreparedWebGpuWorld(prepared, canvas) {
     }
 }
 
-const EMPTY_FAMILIES = Object.freeze([]);
 
 // Work kept off the frame (a WebGPU failure's WebGL2 build and terrain
 // re-bake): an idle task, or the next task where idle callbacks are missing.
@@ -441,14 +430,6 @@ function scheduleFallbackStep(callback) {
     return setTimeout(callback, 0);
 }
 
-const MAX_LIGHT_GRADIENT_CACHE_PIXELS = CANVAS_BUDGET.maxLightCachePixels;
-const MAX_LIGHT_GRADIENT_STAMP_PIXELS = Math.floor(MAX_LIGHT_GRADIENT_CACHE_PIXELS / 5);
-// 3.2 — Canvas/hybrid wet source reflections. FULL resident reflects eight
-// sources; the Canvas fallback keeps a hard cap of four cached stamps and
-// reaches at most two tiles down-slope from the source.
-const CANVAS_WET_REFLECTION_CAP = 4;
-const WET_REFLECTION_TILE_REACH = 2;
-const clampUnit = value => Math.max(0, Math.min(1, Number(value) || 0));
 // Viewport-size gates for the cheap sky/atmosphere/prop paths. CSS pixels, not
 // backing pixels: a sharper display is not a bigger scene.
 const FAST_ATMOSPHERE_CSS_PIXELS = 800_000;
@@ -459,18 +440,6 @@ const FAST_PROP_SCREEN_MARGIN = 96;
 // this screen-space apron cannot contribute pixels to the viewport.
 const AGENT_SCREEN_CULL_MARGIN = 420;
 const AGENT_OVERLAY_GRID_CELL = 96;
-// S1 — an action-needed light is a warm ground course under the body, on the
-// same stepped pool courses as every lamp and capped per pixel (max, not
-// sum): a crowd of waiting agents never blooms white over the bodies. The T1
-// beacon and plate carry the salience; radius is world px (2:1 on the ground).
-const ATTENTION_LIGHT_STYLES = Object.freeze({
-    needsYou: Object.freeze({ color: THEME.waitingOnUser, radius: 40, intensity: 0.6 }),
-    errors: Object.freeze({ color: THEME.error, radius: 38, intensity: 0.6 }),
-    quota: Object.freeze({ color: `rgb(${INCIDENT_COLORS_RGB.quota})`, radius: 34, intensity: 0.45 }),
-});
-// V5 / 2.5 — the attention light stands on its owner's foot, this many world
-// px up: its courses fill the owner's ground and hem, never a neighbour.
-const ATTENTION_LIGHT_HEIGHT = 4;
 const TERRAIN_CACHE_MARGIN = 360;
 const TERRAIN_CACHE_CHUNK_SIZE = 16;
 const TERRAIN_CACHE_MAX_SINGLE_SURFACE_PIXELS = CANVAS_BUDGET.maxWorldCachePixels;
@@ -654,18 +623,6 @@ const THOUGHT_SHORTLIST = THOUGHT_BUDGET * 3;
 // the thought it lifts there.
 const THOUGHT_CROWN_GAP = 4;
 const THOUGHT_NO_THREAD = Object.freeze([]);
-// Street fixture pools (world px). The village keeps fewer lamp posts with a
-// wider throw, so the night chain stays continuous without a plinth every
-// tile; both stay under SOURCE_HALO_RADIUS_CAP, and deep night alone lets
-// them reach `fixturePoolReach` (L1-5) past it.
-const STREET_LAMP_POOL_RADIUS = 66;
-const BRAZIER_POOL_RADIUS = 70;
-// BR-6 / C2 — a bridge sprite's painted flames (manifest `lights`) light as
-// candle-scale fixtures: a pool well inside the street lamps' and under
-// SOURCE_HALO_RADIUS_CAP, the emissive ramp's gold, held steady (no breath).
-const BRIDGE_LIGHT_POOL_RADIUS = 28;
-const BRIDGE_LIGHT_INTENSITY = 0.62;
-const BRIDGE_LIGHT_COLOR = '#ffcf7a';
 const AVENUE_TREE_CLEARANCE = 0.5;
 
 function rectIntersectionArea(a, b) {
@@ -12646,39 +12603,8 @@ export class IsometricRenderer {
         });
     }
 
-    // The wall lanterns' and sentry braziers' fixture lights while the
-    // village's lamps are lit; a change of state repaints the lantern and
-    // brazier props (glass or fire lit or cold) and the gatehouse and sea
-    // tower, whose lamp glass is lit with them.
-    _villageWallLanternLightSources(lighting = null) {
-        const lit = lanternLit(lighting);
-        if (lit !== this._wallLanternsLit) {
-            this._wallLanternsLit = lit;
-            for (const sprite of this._wallLanternSprites || []) sprite.invalidateCache();
-            for (const sprite of this._wallBrazierSprites || []) sprite.invalidateCache();
-            for (const sprite of this._lampGlassSprites || []) sprite.invalidateCache();
-        }
-        if (!lit) return [];
-        for (const sprite of this._wallBrazierSprites || []) {
-            if (sprite.flamePending && this.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive')) {
-                sprite.flamePending = false;
-                sprite.invalidateCache();
-            }
-        }
-        const core = sourceEnergyFor(lighting).core;
-        const record = (sprite, fire) => wallLanternLight({
-            id: sprite.id,
-            fx: sprite.lanternFoot.x,
-            fy: sprite.lanternFoot.y,
-            height: sprite.lanternFoot.height,
-            lighting,
-            core,
-            fire,
-        });
-        return [
-            ...(this._wallLanternSprites || []).map((sprite) => record(sprite, false)),
-            ...(this._wallBrazierSprites || []).map((sprite) => record(sprite, true)),
-        ];
+    _villageWallLanternLightSources(...args) {
+        return worldLightSources._villageWallLanternLightSources.call(this, ...args);
     }
 
     _villageWallVisualEndTile(route, startTile, endTile) {
@@ -13490,253 +13416,40 @@ export class IsometricRenderer {
         return tileToWorld(tileX, tileY);
     }
 
-    _familiarMoteLightSources(lighting = null) {
-        const pool = this._familiarMotePool ||= {
-            byParent: new Map(), families: [], departures: [], sources: [], count: 0,
-        };
-        const { byParent, families, departures, sources } = pool;
-        const drawables = this._familiarMoteDrawables ||= [];
-        drawables.length = 0;
-        sources.length = 0;
-        let count = 0;
-        let departedCount = 0;
-        const snapshot = this.relationshipState?.getSnapshot?.();
-        const now = performance.now();
-        for (const [parentId, childIds] of snapshot?.parentToChildren || EMPTY_FAMILIES) {
-            const parentSprite = this.agentSprites.get(parentId);
-            if (!parentSprite || parentSprite.isArrivalPending?.()) continue;
-            const family = families[count++] ||= {
-                kind: 'familiar-motes', childSprites: [], childAgents: [], motes: { entries: [] },
-                draw(ctx, zoom) {
-                    this.zoom = zoom;
-                    drawFamiliarMotes(ctx, this);
-                },
-            };
-            family.parentSprite = parentSprite;
-            family.childSprites.length = 0;
-            family.childAgents.length = 0;
-            for (const id of childIds || EMPTY_FAMILIES) {
-                const child = this.agentSprites.get(id);
-                if (child && !child.isArrivalPending?.()) family.childSprites.push(child);
-            }
-            byParent.set(parentId, family);
-        }
-        for (const item of snapshot?.recentDepartures || EMPTY_FAMILIES) {
-            const family = byParent.get(item.parentSessionId);
-            if (!family) continue;
-            const child = departures[departedCount++] ||= {};
-            child.id = item.agentId;
-            child.provider = item.provider;
-            child.name = item.name;
-            family.childAgents.push(child);
-        }
-        byParent.clear();
-        for (let i = 0; i < count; i++) {
-            const family = families[i];
-            family.now = now;
-            family.motionScale = this.motionScale;
-            family.lighting = lighting;
-            familiarMoteLightSources(family, sources);
-            if (family.childSprites.length || family.childAgents.length) drawables.push(family);
-        }
-        for (let i = count; i < pool.count; i++) {
-            const family = families[i];
-            family.parentSprite = null;
-            family.childSprites.length = 0;
-            family.childAgents.length = 0;
-            family.motes.entries.length = 0;
-        }
-        pool.count = count;
-        return sources;
+    _familiarMoteLightSources(...args) {
+        return worldLightSources._familiarMoteLightSources.call(this, ...args);
     }
 
-    // Shared fixture gate for cached emission and light records, without
-    // importing BuildingSprite into the terrain/emitter helper graph.
     villageLampsLit() {
-        return lampsLitAt(this._lastAtmosphere);
+        return worldLightSources.villageLampsLit.call(this);
     }
 
-    // D4 — the Lamplighter's Round: `(tileX, tileY) => lit` for this
-    // atmosphere snapshot. Clock and fixed geography only (never agent
-    // state); reduced motion keeps the shared lamp clock.
     lampRoundLit() {
-        const atmosphere = this._lastAtmosphere;
-        const motionScale = this.motionScale ?? 1;
-        const cached = this._lampRoundCache;
-        if (cached && cached.atmosphere === atmosphere && cached.motionScale === motionScale) return cached.lit;
-        const lit = lampRoundFor(atmosphere, { motionScale });
-        this._lampRoundCache = { atmosphere, motionScale, lit };
-        return lit;
+        return worldLightSources.lampRoundLit.call(this);
     }
 
-    // The street lamps and braziers already caught on the round.
     _litLanternGlowSources() {
-        const lit = this.lampRoundLit();
-        return this._lanternGlowSources().filter(source => lit(source.tileX, source.tileY));
+        return worldLightSources._litLanternGlowSources.call(this);
     }
 
-    _lanternGroundLightSources(lighting = null) {
-        if (!this.villageLampsLit()) return [];
-        const energy = sourceEnergyFor(lighting);
-        const core = energy.core;
-        const reach = fixturePoolReach(energy);
-        // V5 — a village lantern or brazier stands on its tile (the flame
-        // source sits 10 px above it), its flame 16 (brazier) / 24 (lantern)
-        // world px up: the pool lands around the foot, and the post, the
-        // walls and the bodies around it light by their height and facing.
-        return this._litLanternGlowSources().map((source) => {
-            const isBrazier = source.fixture === 'brazier';
-            const foot = { x: source.x, y: source.y + 10 };
-            const height = isBrazier ? 16 : 24;
-            return normalizeLightSource({
-                id: `village.${source.fixture}.${source.tileX}.${source.tileY}`,
-                kind: 'point',
-                role: 'fixture',
-                x: foot.x,
-                y: foot.y - height,
-                ground: foot,
-                height,
-                fire: isBrazier,
-                color: isBrazier ? '#ffa94a' : '#ffc95e',
-                radius: Math.round(Math.min(isBrazier ? BRAZIER_POOL_RADIUS : STREET_LAMP_POOL_RADIUS, SOURCE_HALO_RADIUS_CAP) * reach),
-                intensity: (isBrazier ? 0.94 : 0.82) * core,
-            });
-        }).concat(this._hearthLightSources(lighting));
+    _lanternGroundLightSources(...args) {
+        return worldLightSources._lanternGroundLightSources.call(this, ...args);
     }
 
-    // W6.9 / W6.10 — the hearths (gatehouse guard rooms, lake shrine), the
-    // calendar's lit bonfire and the bridges' painted flames (BR-6): fixtures
-    // on the village lamp clock (LightSourceRegistry.hearthLightSources) that
-    // never read occupancy, so no work building lights without a working visitor.
-    _hearthLightSources(lighting = null) {
-        const lampsLit = lampsLitAt(this._lastAtmosphere);
-        if (!lampsLit) return [];
-        const extra = [
-            ...(this.villageCalendar?.lightFixtures?.() || []),
-            ...(this.isleLandmarks?.lightFixtures?.() || []),
-        ];
-        // D4 — each hearth catches on the round with the lamps.
-        const lit = this.lampRoundLit();
-        const caught = row => lit(row.tileX, row.tileY);
-        const lights = hearthLightSources({
-            lampsLit,
-            core: sourceEnergyFor(lighting).core,
-            // BR-6 — a bridge's lights catch together (bridgeLightsLit).
-            extra: [...extra.filter(caught), ...this._bridgeLightFixtures()],
-            fixtures: HEARTH_FIXTURES.filter(caught),
-        });
-        for (const light of lights) {
-            const tile = worldToTile(light.ground);
-            const h = supportHeight(tile.tileX, tile.tileY, this.surfaceRegistry);
-            light.y -= h;
-            light.origin.y -= h;
-            light.ground.y -= h;
-        }
-        return lights;
+    _hearthLightSources(...args) {
+        return worldLightSources._hearthLightSources.call(this, ...args);
     }
 
-    // BR-6 / C2 — the light points a bridge sprite declares in its manifest
-    // entry, `lights: [{ at: [x, y], height, radius? }]` in sprite px from
-    // the PNG's top-left (like `anchor`): `at` is a painted flame, `height`
-    // the px down to where its post stands (the light's foot, where its pool
-    // lands, as a street lamp's). The points belong to the art, so they live
-    // with the sprite, not its BRIDGE_HINTS entry, and sit wherever
-    // `_bridgeSpritePlacement` draws it: a new bridge sprite (the trestle's
-    // end-post lanterns) lights by manifest data alone. Rows for
-    // `_hearthLightSources`' extras: steady all night, and only once the
-    // bridge has caught on the round.
     _bridgeLightFixtures() {
-        const out = [];
-        for (const span of this.bridgeSpans || []) {
-            const spriteId = this._bridgeSpriteId(span);
-            const lights = this.assets?.getEntry?.(spriteId)?.lights;
-            if (!Array.isArray(lights) || !lights.length || !this.bridgeLightsLit(span)) continue;
-            const placement = this._bridgeSpritePlacement(span);
-            if (!placement) continue;
-            lights.forEach((light, index) => {
-                const [sx, sy] = Array.isArray(light?.at) ? light.at : [];
-                if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
-                const height = Math.max(0, Number(light.height) || 0);
-                const foot = worldToTile(placement.x + sx, placement.y + sy + height);
-                out.push({
-                    id: `bridge-light:${span.id || spriteId}:${index}`,
-                    tileX: foot.tileX,
-                    tileY: foot.tileY,
-                    height,
-                    radius: Math.min(Number(light.radius) || BRIDGE_LIGHT_POOL_RADIUS, SOURCE_HALO_RADIUS_CAP),
-                    intensity: BRIDGE_LIGHT_INTENSITY,
-                    color: BRIDGE_LIGHT_COLOR,
-                });
-            });
-        }
-        const farm = this._litFarmBridgePlacement();
-        const farmLights = farm && this.assets.getEntry?.(farm.id)?.lights;
-        if (Array.isArray(farmLights)) {
-            farmLights.forEach((light, index) => {
-                const [sx, sy] = Array.isArray(light?.at) ? light.at : [];
-                if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
-                const height = Math.max(0, Number(light.height) || 0);
-                const wx = farm.x + farm.dims.w - 1 - sx;
-                const wy = farm.y + sy + height;
-                const foot = worldToTile(wx, wy);
-                out.push({
-                    id: `bridge-light:north-farm-bridge:${index}`,
-                    tileX: foot.tileX,
-                    tileY: foot.tileY,
-                    height,
-                    radius: Math.min(Number(light.radius) || BRIDGE_LIGHT_POOL_RADIUS, SOURCE_HALO_RADIUS_CAP),
-                    intensity: BRIDGE_LIGHT_INTENSITY,
-                    color: BRIDGE_LIGHT_COLOR,
-                });
-            });
-        }
-        return out;
+        return worldLightSources._bridgeLightFixtures.call(this);
     }
 
-    // BR-6 — a bridge's lights (its declared light points and its flame
-    // sidecar, EmitterCuts) burn while the village lamps are lit and the
-    // Lamplighter's Round has reached the bridge's middle: one held step for
-    // the whole bridge, so its flames and pools never disagree.
     bridgeLightsLit(span) {
-        if (!span || !this.villageLampsLit()) return false;
-        const middle = worldToTile((span.start.x + span.end.x) / 2, (span.start.y + span.end.y) / 2);
-        return this.lampRoundLit()(middle.tileX, middle.tileY) === true;
+        return worldLightSources.bridgeLightsLit.call(this, span);
     }
 
     _attentionLightSources() {
-        const ledger = signalBuckets(this.world);
-        const sources = [];
-        for (const [bucket, style] of Object.entries(ATTENTION_LIGHT_STYLES)) {
-            for (const agent of ledger[bucket]) {
-                const sprite = this.agentSprites.get(agent.id);
-                if (!sprite || sprite.isArrivalPending?.()) continue;
-                // V5 / 2.5 — the attention light stands on its owner's foot
-                // (V7's one placement value), 4 world px up, and lights only
-                // that owner's ground and body (`ownerId` -> V9 owner slot).
-                const foot = {
-                    x: Number.isFinite(sprite._placeX) ? sprite._placeX : sprite.x,
-                    y: Number.isFinite(sprite._placeY) ? sprite._placeY : sprite.y,
-                };
-                sources.push({
-                    ...normalizeLightSource({
-                        id: `attention:${bucket}:${agent.id}`,
-                        kind: 'point',
-                        role: 'attention',
-                        x: foot.x,
-                        y: foot.y - ATTENTION_LIGHT_HEIGHT,
-                        ground: foot,
-                        height: ATTENTION_LIGHT_HEIGHT,
-                        ownerId: agent.id,
-                        radius: style.radius,
-                        color: style.color,
-                        intensity: style.intensity,
-                        priority: GPU_ATTENTION_LIGHT_PRIORITY,
-                    }),
-                    attention: bucket,
-                });
-            }
-        }
-        return sources;
+        return worldLightSources._attentionLightSources.call(this);
     }
 
     setVisualBeat(beat) {
@@ -14128,281 +13841,39 @@ export class IsometricRenderer {
     // tile.
 
     _carriedLanternLightSources(lighting) {
-        const sprites = this.agentSprites;
-        if (!sprites?.size) return [];
-        for (const sprite of sprites.values()) sprite.lanternCarried = false;
-        const strength = lookStrength('nl4');
-        if (!(strength > 0) || !this.villageLampsLit()) return [];
-        const candidates = [];
-        for (const [id, sprite] of sprites) candidates.push(lanternCandidate(id, sprite, worldToTile));
-        const camera = this.camera;
-        const canvas = camera?.canvas;
-        const zoom = camera?.zoom || 1;
-        const centre = camera ? {
-            x: -camera.x + (canvas?._claudeVilleCssWidth || canvas?.clientWidth || 0) / (2 * zoom),
-            y: -camera.y + (canvas?._claudeVilleCssHeight || canvas?.clientHeight || 0) / (2 * zoom),
-        } : null;
-        const carriers = selectLanternCarriers(candidates, {
-            strength,
-            lampsLit: true,
-            roundLit: this.lampRoundLit(),
-            centre,
-        });
-        const level = this.gpuWorld?._compositeQualityLevel
-            ?? (this.postFx?.isActive?.() === true ? (this.postFx?.ladder?.effectiveLevel ?? 0) : 0);
-        const pools = effectBudgetMode('carried-lanterns', level);
-        const core = sourceEnergyFor(lighting).core;
-        const out = [];
-        carriers.forEach((carrier, index) => {
-            carrier.sprite.lanternCarried = true;
-            if (index >= pools) return;
-            const foot = { x: carrier.x, y: carrier.y };
-            out.push(normalizeLightSource({
-                id: `${LANTERN_ID_PREFIX}${carrier.id}`,
-                kind: 'point',
-                role: 'fixture',
-                x: foot.x,
-                y: foot.y - LANTERN_HEIGHT,
-                ground: foot,
-                height: LANTERN_HEIGHT,
-                color: LANTERN_COLOR,
-                radius: lanternPoolRadius(strength, carrier.crowded),
-                intensity: lanternIntensity(strength, core),
-                priority: carrier.sprite?.moving === true ? 0 : -1, // NE v0.67.1 L
-            }));
-        });
-        return out;
+        return worldLightSources._carriedLanternLightSources.call(this, lighting);
     }
 
-    _computeFrameLightSources(atmosphere = null, now = performance.now(), { planWetReflections = true } = {}) {
-        const lighting = atmosphere?.lighting || null;
-        const energy = sourceEnergyFor(lighting);
-        const reach = Number.isFinite(Number(energy.reach)) ? Number(energy.reach) : 1;
-        const gain = Number.isFinite(Number(energy.gain)) ? Number(energy.gain) : 1;
-        const building = this.buildingRenderer?.getLightSources?.(lighting) || [];
-        // V3 — council rings and talk arcs are the relationship status
-        // grammar (drawn as ground cues); they throw no light, so no pool,
-        // column or cast ever restates agent state on the ground.
-        const attention = this._attentionLightSources();
-        const ambient = [
-            ...attention,
-            ...building,
-            ...this._familiarMoteLightSources(lighting),
-            ...(this.arrivalDeparture?.getLightSources?.({ now }) || []),
-            ...this._lanternGroundLightSources(lighting),
-            ...this._villageWallLanternLightSources(lighting),
-            ...(this.bridgeLanterns?.getLightSources?.(lighting) || []),
-            // 5.3 — moored and sailing ships' lamps (fixtures, budget-capped).
-            ...(this.harborTraffic?.lampLightSources?.(energy.core) || []),
-            // NL-4 — last, so no feed or admission cap ever trades a street
-            // lamp or an attention light for a lantern.
-            ...this._carriedLanternLightSources(lighting),
-        ];
-        // 2.6 — fire sources (forge door and spill, torches, village and gate
-        // braziers) breathe in stepped 140 ms quanta on the one motion clock;
-        // windows, lamps and attention lights never do. NE P2.2 — non-attention
-        // sources also take the source-energy bucket's reach and gain after
-        // authored caps. Each record is fresh this frame (and `building` shares
-        // these objects), so each multiply lands exactly once.
-        const motionTimeMs = this.motionTimeMs;
-        for (const light of ambient) {
-            if (light.attention) continue;
-            if (light.fire) {
-                const breath = fireBreath(motionTimeMs, light.fireGroup || light.id, this.motionScale, fireBreathDepth(light.radius));
-                light.fireBreath = breath;
-                light.intensity *= breath;
-            }
-            if (reach !== 1 && Number.isFinite(light.radius)) light.radius *= reach;
-            if (gain !== 1 && Number.isFinite(light.intensity)) light.intensity *= gain;
-        }
-        // 3.2 — plan the Canvas-only wet source reflections eagerly on Canvas
-        // and hybrid PostFx frames so damp marks step aside on the same frame;
-        // defer on resident GPU frames and compute lazily only if a fallback
-        // Canvas atmosphere pass runs.
-        this._wetReflectionSources = ambient;
-        if (planWetReflections) {
-            this._wetReflectionPlan = this._planWetSourceReflections(ambient);
-            this._wetReflectionPlanReady = true;
-        } else {
-            this._wetReflectionPlan = null;
-            this._wetReflectionPlanReady = false;
-        }
-        return { building, ambient };
+    _computeFrameLightSources(...args) {
+        return worldLightSources._computeFrameLightSources.call(this, ...args);
     }
 
     _ensureWetReflectionPlan() {
-        if (this._wetReflectionPlanReady === false) {
-            this._wetReflectionPlanReady = true;
-            this._wetReflectionPlan = this._planWetSourceReflections(this._wetReflectionSources);
-        }
-        return this._wetReflectionPlan;
+        return worldLightSources._ensureWetReflectionPlan.call(this);
     }
 
-    // 3.2 (Canvas/hybrid half) — at most CANVAS_WET_REFLECTION_CAP admitted
-    // sources lay a stepped patch of their own hue on genuinely wet ground.
-    // The receiver test is the authored road/quay tile set, not a guess from
-    // brightness: a lantern over grass or timber gets nothing. Cached stamps
-    // and a world-quantized origin keep the pattern still while the camera
-    // pans, matching the resident shader's world-grid dither.
     _planWetSourceReflections(sources) {
-        const wetness = clampUnit(this._atmosphereReactions?.surfaceWetness ?? 0);
-        if (wetness <= 0.05 || !sources?.length) return null;
-        if (!this.pathTiles?.size && !this.bridgeTiles?.size) return null;
-        const ranked = [];
-        for (const light of sources) {
-            if (light.attention) continue;
-            if (light.kind && light.kind !== 'point' && light.kind !== 'spark') continue;
-            if (!Number.isFinite(light.x) || !Number.isFinite(light.y)) continue;
-            const tiles = this._wetGroundTilesNear(light.x, light.y);
-            if (!tiles.length) continue;
-            ranked.push({ light, tiles });
-            if (ranked.length >= CANVAS_WET_REFLECTION_CAP * 3) break;
-        }
-        if (!ranked.length) return null;
-        ranked.sort((a, b) => (
-            (Number(b.light.priority) || 0) - (Number(a.light.priority) || 0)
-            || (Number(b.light.intensity) || 0) - (Number(a.light.intensity) || 0)
-            || String(a.light.id || '').localeCompare(String(b.light.id || ''))
-        ));
-        ranked.length = Math.min(ranked.length, CANVAS_WET_REFLECTION_CAP);
-        return { wetness, entries: ranked };
+        return worldLightSources._planWetSourceReflections.call(this, sources);
     }
 
     _wetGroundTilesNear(worldX, worldY) {
-        const out = [];
-        const origin = worldToTile(worldX, worldY);
-        if (!origin) return out;
-        const baseX = Math.round(origin.tileX);
-        const baseY = Math.round(origin.tileY);
-        for (let dy = 0; dy <= WET_REFLECTION_TILE_REACH; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                const tileX = baseX + dx + dy;
-                const tileY = baseY - dx + dy;
-                const key = `${tileX},${tileY}`;
-                const wet = this.pathTiles?.has(key)
-                    || this.bridgeTiles?.get(key)?.kind === 'dock';
-                if (!wet) continue;
-                const iso = isoFromTile(tileX, tileY);
-                if (iso) out.push(iso);
-            }
-        }
-        return out;
+        return worldLightSources._wetGroundTilesNear.call(this, worldX, worldY);
     }
 
-    // World-space test used by the damp-mark pass: does a planned reflection
-    // already carry this patch of wet ground? Half a tile of slack keeps a
-    // fleck from sitting on the reflection's own stepped edge.
     _wetReflectionCovers(worldX, worldY) {
-        const plan = this._ensureWetReflectionPlan();
-        if (!plan) return false;
-        for (const entry of plan.entries) {
-            const light = entry.light;
-            const halfWidth = light.radius * 0.30 + TILE_WIDTH / 2;
-            const reach = light.radius * 0.40 + TILE_HEIGHT / 2;
-            const drop = worldY - light.y;
-            if (drop < -TILE_HEIGHT / 2 || drop > reach) continue;
-            if (Math.abs(worldX - light.x) <= halfWidth) return true;
-        }
-        return false;
+        return worldLightSources._wetReflectionCovers.call(this, worldX, worldY);
     }
 
-    // Screen-space additive pass, drawn with the light glow stamps so both
-    // consume the same exposure envelope. The reflection is always dimmer than
-    // the core it comes from and is clipped to the wet tiles it belongs to.
-    _drawWetSourceReflections(ctx, canvas, atmosphere = null) {
-        const plan = this._ensureWetReflectionPlan();
-        if (!plan) return;
-        const core = sourceEnergyFor(atmosphere?.lighting).core;
-        if (core <= 0.2) return;
-        const zoom = this.camera?.zoom || 1;
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        for (const entry of plan.entries) {
-            const light = entry.light;
-            const p = this.camera.worldToScreen(light.x, light.y);
-            if (p.x < -120 || p.y < -120 || p.x > canvas.width + 120 || p.y > canvas.height + 120) continue;
-            const width = Math.max(6, Math.round(light.radius * 0.52 * zoom));
-            const height = Math.max(4, Math.round(light.radius * 0.40 * zoom));
-            const stamp = this._getWetReflectionStamp(light.color, width, height, plan.wetness);
-            ctx.beginPath();
-            for (const tile of entry.tiles) {
-                const c = this.camera.worldToScreen(tile.x, tile.y);
-                ctx.moveTo(c.x, c.y - (TILE_HEIGHT / 2) * zoom);
-                ctx.lineTo(c.x + (TILE_WIDTH / 2) * zoom, c.y);
-                ctx.lineTo(c.x, c.y + (TILE_HEIGHT / 2) * zoom);
-                ctx.lineTo(c.x - (TILE_WIDTH / 2) * zoom, c.y);
-                ctx.closePath();
-            }
-            ctx.save();
-            ctx.clip();
-            ctx.globalAlpha = this._quantizedAlpha(
-                Math.min(0.34, 0.30 * plan.wetness * core * (Number(light.intensity) || 1)),
-            );
-            // Quantize the origin to two screen pixels so the stepped courses
-            // stay locked to the world grid instead of crawling under a pan.
-            const x = Math.round((p.x - width / 2) / 2) * 2;
-            const y = Math.round(p.y / 2) * 2;
-            ctx.drawImage(stamp, x, y, width, height);
-            ctx.restore();
-        }
-        ctx.restore();
+    _drawWetSourceReflections(ctx, canvas, ...args) {
+        return worldLightSources._drawWetSourceReflections.call(this, ctx, canvas, ...args);
     }
 
     _getWetReflectionStamp(color, width, height, wetness) {
-        const wetBucket = Math.round(clampUnit(wetness) * 4);
-        const key = `${color}|${width}x${height}|w${wetBucket}`;
-        const cached = this.lightGradientCache.get(key);
-        if (cached) {
-            this.lightGradientCache.delete(key);
-            this.lightGradientCache.set(key, cached);
-            return cached;
-        }
-        const stamp = document.createElement('canvas');
-        stamp.width = Math.max(1, width);
-        stamp.height = Math.max(1, height);
-        const stampCtx = stamp.getContext('2d');
-        SpriteRenderer.disableSmoothing(stampCtx);
-        // Three stepped courses of the source's own hue, brightest directly
-        // under the source and broken on a 2 px ordered pattern. No gradient:
-        // the palette contract wants courses, not a smooth wash.
-        const courses = [
-            { at: 0, span: Math.max(1, Math.round(height * 0.34)), alpha: 0.9, step: 1 },
-            { at: Math.round(height * 0.34), span: Math.max(1, Math.round(height * 0.33)), alpha: 0.58, step: 2 },
-            { at: Math.round(height * 0.67), span: Math.max(1, height - Math.round(height * 0.67)), alpha: 0.3, step: 3 },
-        ];
-        for (const course of courses) {
-            stampCtx.fillStyle = this._withAlpha(color, course.alpha);
-            for (let y = course.at; y < course.at + course.span; y++) {
-                const inset = Math.round(width * 0.08 * course.step);
-                for (let x = inset; x < width - inset; x += 2) {
-                    if (((x + y * 2) & 3) === 0) continue;
-                    stampCtx.fillRect(x, y, 2, 1);
-                }
-            }
-        }
-        const stampPixels = canvasPixelCount(stamp);
-        if (stampPixels <= MAX_LIGHT_GRADIENT_STAMP_PIXELS) {
-            let retainedPixels = canvasMapPixelCount(this.lightGradientCache);
-            while (
-                this.lightGradientCache.size > 0 &&
-                (this.lightGradientCache.size >= 240 ||
-                    retainedPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS)
-            ) {
-                const oldestKey = this.lightGradientCache.keys().next().value;
-                const oldest = this.lightGradientCache.get(oldestKey);
-                retainedPixels -= canvasPixelCount(oldest);
-                releaseCanvasBackingStore(oldest);
-                this.lightGradientCache.delete(oldestKey);
-            }
-            this.lightGradientCache.set(key, stamp);
-        }
-        return stamp;
+        return worldLightSources._getWetReflectionStamp.call(this, color, width, height, wetness);
     }
 
-    _ambientLightSources(atmosphere = null) {
-        if (this._frameLightSources?.ambient) return this._frameLightSources.ambient;
-        const { ambient } = this._computeFrameLightSources(atmosphere);
-        return ambient;
+    _ambientLightSources(...args) {
+        return worldLightSources._ambientLightSources.call(this, ...args);
     }
 
     // 1.4 / 3.4 Canvas parity — called from the Canvas terrain pass with the
@@ -14901,43 +14372,12 @@ export class IsometricRenderer {
         }
     }
 
-    // Night factor from the atmosphere's beacon intensity (0 in daylight, rising
-    // through dusk to full at night); falls back to inverse ambient light.
-    _lanternNightFactor(atmosphere = null) {
-        const lighting = atmosphere?.lighting || this._lastAtmosphere?.lighting || null;
-        if (!lighting) return 0;
-        const beacon = Number(lighting.beaconIntensity);
-        if (Number.isFinite(beacon)) return Math.max(0, Math.min(1, beacon));
-        const ambient = Number(lighting.ambientLight);
-        return Number.isFinite(ambient) ? Math.max(0, Math.min(1, 1 - ambient)) : 0;
+    _lanternNightFactor(...args) {
+        return worldLightSources._lanternNightFactor.call(this, ...args);
     }
 
-    // World-space lantern/brazier positions gathered once from the scenery
-    // config (prop.lantern / prop.runeBrazier across the ambient, district, and
-    // scenic-point prop sets), lifted to the flame. Memoized — the prop layout
-    // never changes at runtime.
     _lanternGlowSources() {
-        if (this._lanternGlowSourcesCache) return this._lanternGlowSourcesCache;
-        const out = [];
-        const push = (tileX, tileY, fixture = 'lantern') => {
-            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) return;
-            const x = (tileX - tileY) * TILE_WIDTH / 2;
-            const y = (tileX + tileY) * TILE_HEIGHT / 2 - 10; // lift onto the flame
-            out.push({ x, y, fixture, tileX, tileY });
-        };
-        for (const prop of AMBIENT_GROUND_PROPS) {
-            if (prop.type === 'lantern') push(prop.tileX, prop.tileY);
-        }
-        for (const prop of DISTRICT_PROPS) {
-            if (prop.id === 'prop.lantern') push(prop.tileX, prop.tileY);
-            if (prop.id === 'prop.runeBrazier' || prop.id === 'prop.plazaBrazier') push(prop.tileX, prop.tileY, 'brazier');
-        }
-        for (const prop of SCENIC_POINT_PROPS) {
-            if (prop.id === 'prop.lantern') push(prop.tileX, prop.tileY);
-            if (prop.id === 'prop.runeBrazier' || prop.id === 'prop.plazaBrazier') push(prop.tileX, prop.tileY, 'brazier');
-        }
-        this._lanternGlowSourcesCache = out;
-        return out;
+        return worldLightSources._lanternGlowSources.call(this);
     }
 
     _shouldUseFastAtmosphere() {
@@ -15049,151 +14489,12 @@ export class IsometricRenderer {
         this._landPoolLayer(ctx);
     }
 
-    // 1.2 — one cached stepped `color-dodge` pool stamp per distinct raster
-    // signature (colour, radius, art-pixel cell, energy, grade, receiver,
-    // ground-course height, aperture normal and attention mode), shared across
-    // lamps regardless of source id or world position. The stamp is one texel
-    // per art pixel and is drawn nearest-neighbour at `cell` CSS px per texel.
-    _getLightGlowStamp(light, radius, energy = 1, atmosphere = null) {
-        const grade = atmosphere?.lightGrade || NEUTRAL_GRADE;
-        const zoom = this.camera?.zoom || 1;
-        const cell = Math.max(1, Math.round(zoom));
-        const rgb = this._parseLightColor(light.color);
-        const quantizedEnergy = this._quantizedAlpha(energy);
-        const ambientTint = grade.ambientTint || [1, 1, 1];
-        const poolGain = grade.poolGain ?? 1;
-        let frame = this._lightStampFrame || 0;
-        if (frame > 0 && (this._poolReceiverFrame !== frame || this._poolFrameGrade !== grade || this._poolPrevZoom !== zoom)) {
-            // If the grade or zoom changed since the prior frame, advance the
-            // frame stamp once more so prior-frame entries become immediately
-            // evictable rather than waiting one frame.
-            if ((this._poolPrevGrade && this._poolPrevGrade !== grade)
-                || (this._poolPrevZoom && this._poolPrevZoom !== zoom)) {
-                this._lightStampFrame = ++frame;
-            }
-            this._poolPrevGrade = grade;
-            this._poolPrevZoom = zoom;
-            this._poolReceiverFrame = frame;
-            this._poolFrameGrade = grade;
-            this._poolFrameReceiver = gradedPoolReceiver(grade);
-        }
-        // V5 — each course clamps the graded plaza under the receiver ceiling.
-        const receiver = frame > 0 ? this._poolFrameReceiver : gradedPoolReceiver(grade);
-        // V5 — the ground course of a raised light (its height beyond the
-        // resident 24 px band, a facade aperture's at its spill) and of a
-        // facade aperture (its face's half-space lobe), as on the GPU.
-        const height = groundCourseHeight(light) * zoom;
-        const normal = Array.isArray(light.normal) && light.normal.length >= 2 ? light.normal : null;
-        const attention = light.attention === true || light.role === 'attention';
-        const key = lightStampCacheKey({
-            rgb,
-            radius,
-            cell,
-            energy: quantizedEnergy,
-            ambientTint,
-            poolGain,
-            receiver,
-            height,
-            normal,
-            attention,
-        });
-        const cached = this.lightGradientCache.get(key);
-        if (cached) {
-            this.lightGradientCache.delete(key);
-            this.lightGradientCache.set(key, cached);
-            if (frame > 0) {
-                if (cached._poolLastFrame === frame) {
-                    cached._poolLastFrameUses = (cached._poolLastFrameUses || 0) + 1;
-                } else {
-                    cached._poolPrevFrameUses = cached._poolLastFrame === frame - 1
-                        ? (cached._poolLastFrameUses || 0)
-                        : 0;
-                    cached._poolLastFrameUses = 1;
-                    cached._poolLastFrame = frame;
-                }
-            }
-            return cached;
-        }
-
-        const stamp = buildPoolDodgeStamp({
-            rgb,
-            radius,
-            cell,
-            energy: quantizedEnergy,
-            ambientTint,
-            poolGain,
-            receiver,
-            height,
-            normal,
-            attention,
-        });
-        this._cacheLightGlowStamp(key, stamp, frame);
-        return stamp;
+    _getLightGlowStamp(light, radius, ...args) {
+        return worldLightSources._getLightGlowStamp.call(this, light, radius, ...args);
     }
 
-    _cacheLightGlowStamp(key, stamp, frame = 0) {
-        const stampPixels = canvasPixelCount(stamp);
-        if (stampPixels > MAX_LIGHT_GRADIENT_STAMP_PIXELS) return;
-        const cache = this.lightGradientCache;
-        let retainedPixels = canvasMapPixelCount(cache);
-        const fits = () => cache.size < 240 && retainedPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS;
-
-        if (!fits()) {
-            // Evict entries untouched in both the current and prior frame in
-            // strict LRU order first, preventing cyclic scan-thrashing when a
-            // single frame's unique stamps slightly exceed the pixel budget.
-            for (const [candidateKey, candidate] of cache) {
-                if (fits()) break;
-                if (frame > 0 && candidate._poolLastFrame >= frame - 1) continue;
-                retainedPixels -= canvasPixelCount(candidate);
-                releaseCanvasBackingStore(candidate);
-                cache.delete(candidateKey);
-            }
-        }
-
-        if (!fits() && frame > 0) {
-            // Every remaining entry is live in the current frame: avoid
-            // scan-thrashing the working set for a single-use stamp, but admit
-            // a stamp that has already repeated this frame by reclaiming
-            // single-use current-frame entries when enough pixels are available.
-            const uncached = this._frameUncachedPoolKeys || (this._frameUncachedPoolKeys = new Set());
-            if (!uncached.has(key)) {
-                uncached.add(key);
-                return;
-            }
-            const reclaim = [];
-            let reclaimPixels = 0;
-            for (const [candidateKey, candidate] of cache) {
-                if ((candidate._poolLastFrameUses || 0) > 1 || (candidate._poolPrevFrameUses || 0) > 1) continue;
-                reclaim.push([candidateKey, candidate]);
-                reclaimPixels += canvasPixelCount(candidate);
-                if (cache.size - reclaim.length < 240
-                    && retainedPixels - reclaimPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
-                    break;
-                }
-            }
-            if (cache.size - reclaim.length >= 240
-                || retainedPixels - reclaimPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
-                return;
-            }
-            for (const [candidateKey, candidate] of reclaim) {
-                retainedPixels -= canvasPixelCount(candidate);
-                releaseCanvasBackingStore(candidate);
-                cache.delete(candidateKey);
-            }
-            uncached.delete(key);
-            stamp._poolLastFrame = frame;
-            stamp._poolLastFrameUses = 2;
-            cache.set(key, stamp);
-            return;
-        }
-
-        if (!fits()) return;
-        if (frame > 0) {
-            stamp._poolLastFrame = frame;
-            stamp._poolLastFrameUses = 1;
-        }
-        cache.set(key, stamp);
+    _cacheLightGlowStamp(key, stamp, ...args) {
+        return worldLightSources._cacheLightGlowStamp.call(this, key, stamp, ...args);
     }
 
     _getAtmosphereVignette(canvas, atmosphere = null) {
@@ -15426,54 +14727,19 @@ export class IsometricRenderer {
     }
 
     _quantizedAlpha(value) {
-        return Math.max(
-            0,
-            Math.min(1, Math.round((Number(value) || 0) * LIGHT_COLOR_QUANTIZATION_STEPS) / LIGHT_COLOR_QUANTIZATION_STEPS),
-        );
+        return worldLightSources._quantizedAlpha.call(this, value);
     }
 
     _cacheLightFadeColor(key, value) {
-        if (!this.lightFadeColorCache.has(key) && this.lightFadeColorCache.size >= LIGHT_FADE_COLOR_CACHE_LIMIT) {
-            this.lightFadeColorCache.delete(this.lightFadeColorCache.keys().next().value);
-            this._lightFadeColorCacheEvictions++;
-        }
-        this.lightFadeColorCache.set(key, value);
-        return value;
+        return worldLightSources._cacheLightFadeColor.call(this, key, value);
     }
 
-    // Cache `color` → rgba(r,g,b,a) strings keyed by `${color}|${alpha}` so the
-    // light pass doesn't re-parse colors per frame.
     _withAlpha(color, alpha) {
-        const normalizedColor = String(color || '#ffffff');
-        const normalizedAlpha = this._quantizedAlpha(alpha);
-        const key = `${normalizedColor}|${normalizedAlpha}`;
-        if (this.lightFadeColorCache.has(key)) return this.lightFadeColorCache.get(key);
-        const [r, g, b] = this._parseLightColor(normalizedColor);
-        const out = `rgba(${r}, ${g}, ${b}, ${normalizedAlpha})`;
-        return this._cacheLightFadeColor(key, out);
+        return worldLightSources._withAlpha.call(this, color, alpha);
     }
 
     _parseLightColor(color) {
-        const key = String(color || '#ffffff');
-        const cached = this.lightColorRgbCache.get(key);
-        if (cached) return cached;
-        let rgb = [255, 255, 255];
-        if (key.startsWith('#') && key.length === 7) {
-            rgb = [
-                parseInt(key.slice(1, 3), 16),
-                parseInt(key.slice(3, 5), 16),
-                parseInt(key.slice(5, 7), 16),
-            ];
-        } else {
-            const match = key.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-            if (match) rgb = [+match[1], +match[2], +match[3]];
-        }
-        if (this.lightColorRgbCache.size >= LIGHT_COLOR_RGB_CACHE_LIMIT) {
-            this.lightColorRgbCache.delete(this.lightColorRgbCache.keys().next().value);
-            this._lightColorRgbCacheEvictions++;
-        }
-        this.lightColorRgbCache.set(key, rgb);
-        return rgb;
+        return worldLightSources._parseLightColor.call(this, color);
     }
 
     _drawAmbientGroundProps(ctx) {
