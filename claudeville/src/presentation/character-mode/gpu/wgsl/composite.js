@@ -71,11 +71,7 @@ const OKLAB_LMS = mat3x3f(${columnMajor(OKLAB_LMS_FROM_LINEAR_SRGB, 10)});
 const OKLAB_LAB = mat3x3f(${columnMajor(OKLAB_FROM_LMS_CBRT, 10)});
 const OKLAB_LMS_INV = mat3x3f(${columnMajor(LMS_CBRT_FROM_OKLAB, 10)});
 const OKLAB_RGB = mat3x3f(${columnMajor(LINEAR_SRGB_FROM_OKLAB_LMS, 10)});
-const EMISSION_LUMA = vec3f(${EMISSION_LUMA.join(', ')});
-const EMITTER_COURSE_LUMA = vec3f(${HDR_EMITTER_COURSE_LUMA.map(value => value.toFixed(2)).join(', ')});
 const P3_ROLE_CHROMA = ${P3_ROLE_CHROMA.toFixed(2)};
-const SRGB_LUMA = vec3f(${SRGB_LUMA.map(value => value.toFixed(9)).join(', ')});
-const P3_LUMA = vec3f(${P3_LUMA.map(value => value.toFixed(9)).join(', ')});
 fn srgbEotf(c: vec3f) -> vec3f { return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)); }
 fn srgbOetf(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308)); }
 fn oklabFromLinearSrgb(c: vec3f) -> vec3f {
@@ -127,6 +123,10 @@ export const COMPOSITE_ROLES_BINDINGS_WGSL = /* wgsl */ `
 // Bloom runs at half strength under HDR (NE P1.4), clamped into [0, 1] before
 // the role gain and hdrEmitterCap so marks keep their headroom above emitters.
 export const COMPOSITE_ROLES_MAIN_WGSL = /* wgsl */ `
+const EMISSION_LUMA = vec3f(${EMISSION_LUMA.join(', ')});
+const EMITTER_COURSE_LUMA = vec3f(${HDR_EMITTER_COURSE_LUMA.map(value => value.toFixed(2)).join(', ')});
+const SRGB_LUMA = vec3f(${SRGB_LUMA.map(value => value.toFixed(9)).join(', ')});
+const P3_LUMA = vec3f(${P3_LUMA.map(value => value.toFixed(9)).join(', ')});
 @fragment fn compositeRolesFs(in: FullscreenOut) -> @location(0) vec4f {${COMPOSITE_SCENE_WGSL}
   let rgb = color + bloomRgb * frame.bloomStrength;
   let emission = textureLoad(sceneEmission, vec2i(i32(in.position.x), i32(textureDimensions(sceneEmission).y) - 1 - i32(in.position.y)), 0);

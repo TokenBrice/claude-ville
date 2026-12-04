@@ -229,6 +229,31 @@ function createRenderFixture({ mode = 'webgl', gpuWorld = null } = {}) {
     return { r, ctx, overlayCtx, agentSprite, log };
 }
 
+test('Council Focus sizes the scrim to the capped screen DPR', (t) => {
+    const { r, overlayCtx } = createRenderFixture({ mode: 'canvas' });
+    t.mock.method(r, '_screenDpr', IsometricRenderer.prototype._screenDpr);
+    globalThis.devicePixelRatio = 3;
+    r.canvas._claudeVilleDpr = 2;
+    r.councilRibbon = { isActive: () => true, draw() {} };
+    r.focusedSquadIds = new Set();
+    const screenDraws = [];
+    t.mock.method(overlayCtx, 'drawImage', (image) => screenDraws.push(image));
+    globalThis.OffscreenCanvas = class {
+        getContext() { return createMockCtx(); }
+    };
+    t.after(() => {
+        delete globalThis.devicePixelRatio;
+        delete globalThis.OffscreenCanvas;
+    });
+
+    assert.equal(renderWorldFrame(r), true);
+    const scrimCanvas = screenDraws.find(image => image instanceof OffscreenCanvas);
+    const viewport = r._screenViewport();
+    assert.ok(scrimCanvas);
+    assert.equal(scrimCanvas.width, Math.round(viewport.width * r._screenDpr()));
+    assert.equal(scrimCanvas.height, Math.round(viewport.height * r._screenDpr()));
+});
+
 test('WebGL2 mid-frame render() returning false performs bounded same-frame full Canvas rescue and preserves recovery', () => {
     let gpuCalls = 0;
     let healthy = true;

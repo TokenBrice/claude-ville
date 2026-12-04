@@ -1741,7 +1741,7 @@ export class GpuWorldRendererWebGPU {
     // `_uploadOpenSeaUniforms` and `_present` of the WebGL2 world, one block.
     // Fields WebGL2 leaves stale when a feature is off (beam shape, puddle
     // rect/sky) are left stale here the same way.
-    _resolveFrame(feed, camera, qualityLevel, batches = null) {
+    _resolveFrame(feed, camera, qualityLevel, batches = null, windEmitters = []) {
         const s = this._frameState;
         for (const key of Object.keys(s)) delete s[key];
         const grade = resolveFrameGrade(feed);
@@ -1796,7 +1796,11 @@ export class GpuWorldRendererWebGPU {
         const sea = resolveSeaWeather(qualityLevel, camera, feed, {
             courses: this._atmosphereCourses, width: this.width, height: this.height,
         }, this._seaWeather);
-        const windField = this._frontierMask & 8 && this._frontierPasses.get('wind').pass.getCurrentFieldView();
+        // The compute field's gust channel is driven by local emitters.
+        const windField = (this._frontierMask & 8) && (windEmitters.length || !sea.gust)
+            ? this._frontierPasses.get('wind').pass.getCurrentFieldView()
+            : null;
+        if (windField) s.frontier[3] = 1;
         const gust = windField || (sea.gust
             ? this.uploadTypedTexture('sea:gust', {
                 width: sea.gust.width, height: sea.gust.height, format: 'r8', data: sea.gust.data, revision: sea.gust.revision,
@@ -2534,7 +2538,8 @@ export class GpuWorldRendererWebGPU {
             } else if (load && (load.levels === 'all' || qualityLevel === POST_FX_LEVELS.FULL)) {
                 this._frameLoadPasses = load.passes;
             }
-            this._resolveFrame(feed, camera, qualityLevel, batches);
+            const windEmitters = (this._frontierMask & 8) ? records.find(r => r.windEmitters?.length)?.windEmitters || [] : [];
+            this._resolveFrame(feed, camera, qualityLevel, batches, windEmitters);
             const bloomOn = this._frameState.bloomStrength > 0;
             const display = this._display;
             const roles = display ? display.emissionFormat : null;
@@ -2615,7 +2620,7 @@ export class GpuWorldRendererWebGPU {
             const density = this._frontierPolicy?.frontierFlags.windRippleDensity === false ? 0.5 : 1;
             const wind = mask & 8 ? this._frontierPasses.get('wind').pass.encode(encoder, { ...motion,
                 dtSeconds: density * frameGapMs / 1000, forcing: { weather: feed.weather || feed.atmosphere?.weather,
-                    emitters: records.find(r => r.windEmitters)?.windEmitters || [], timeSec: feed.timeMs / 1000 },
+                    emitters: windEmitters, timeSec: feed.timeMs / 1000 },
                 embers: 'auto', documentHidden: globalThis.document?.hidden }) : null;
             const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, density * frameGapMs / 1000) : null;
             this._frontierVisibilityReset = false;

@@ -23,6 +23,7 @@ import {
     PARTICLE_VERTEX_LAYOUT,
     assembleComposite,
     assembleParticle,
+    assembleMarkRoles,
     assembleScene,
 } from '../wgsl/index.js';
 import { COMPOSITE_ROLES_BINDING, HDR_READOUT_WGSL } from '../wgsl/composite.js';
@@ -425,7 +426,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
         const buildDisplayVariant = async ({ hdr, p3 }) => {
             rolesModules ||= Promise.all([
                 compileModule(device, assembleComposite({ roles: true }), 'composite-roles.wgsl'),
-                compileModule(device, assembleScene({ radiance: false, markRoles: true }), 'scene-mark-roles.wgsl'),
+                compileModule(device, assembleMarkRoles(), 'scene-mark-roles.wgsl'),
             ]);
             const [compositeRoles, markRoles] = await rolesModules;
             const format = hdr ? HDR_CANVAS_FORMAT : canvasFormat;

@@ -1142,7 +1142,7 @@ export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = f
     if (council) {
         const members = sortedSprites.filter(sprite => renderer.focusedSquadIds.has(sprite.agent.id));
         drawCouncilScrim(overlayCtx, viewport, members, renderer._lanternNightFactor?.(atmosphere) >= 0.5,
-            { camera: renderer.camera, zoom, dpr: renderer.dpr || globalThis.devicePixelRatio || 1 });
+            { camera: renderer.camera, zoom, dpr: renderer._screenDpr() });
     }
     renderer.camera.applyTransform(overlayCtx);
     if (gpuWorldRendered) {

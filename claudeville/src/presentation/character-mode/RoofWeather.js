@@ -103,6 +103,8 @@ export const ROOF_DRIP_FRAMES = 12;
 export const ROOF_DRIP_STEP_MS = 90;
 // Below this wetness a roof reads dry (the ground state's own dry floor).
 const WET_FLOOR = 0.02;
+const ROOF_SIDECAR_RETRY_MS = 250;
+const ROOF_SIDECAR_RETRY_MAX_MS = 4000;
 
 const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const SNOW = ART_RAMPS.snow.map(hexRgb);
@@ -1206,15 +1208,15 @@ function polygonMask(polys, width, height) {
 
 function readPixels(image, w, h) {
     if (!image || typeof document === 'undefined') return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0);
-    const data = ctx.getImageData(0, 0, w, h).data;
-    canvas.width = 0;
-    canvas.height = 0;
-    return data;
+    const canvas = canvasOf(w, h);
+    try {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) throw new Error('Roof weather needs a 2D canvas');
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, w, h).data;
+    } finally {
+        releaseCanvasBackingStore(canvas);
+    }
 }
 
 function sidecarUrl(albedo, suffix) {
@@ -1312,46 +1314,66 @@ export class RoofWeather {
     // The weather map of `type`, loading its sidecars on first use (null
     // until ready and for landmarks with nothing that takes weather).
     map(type) {
+        const assets = this.assets;
+        const version = assets?.assetVersion || '';
         const cached = this._maps.get(type);
-        if (cached !== undefined) return cached === 'loading' ? null : cached;
+        let delay = ROOF_SIDECAR_RETRY_MS;
+        if (cached !== undefined) {
+            if (!cached?.status) return cached;
+            if (cached.assets === assets && cached.version === version) {
+                if (cached.status === 'loading' || Date.now() < cached.retryAt) return null;
+                delay = cached.delay;
+            }
+            this._maps.delete(type);
+        }
         const id = `building.${type}`;
-        const albedo = this.assets?.get?.(id);
-        const dims = this.assets?.getDims?.(id);
-        const entry = this.assets?.getEntry?.(id);
+        const albedo = assets?.get?.(id);
+        const dims = assets?.getDims?.(id);
+        const entry = assets?.getEntry?.(id);
         if (!albedo || !dims || typeof document === 'undefined') return null;
-        this._maps.set(type, 'loading');
-        const version = this.assets.assetVersion || '';
-        const companion = (channel, flag) => {
-            if (entry?.[flag] !== true) return Promise.resolve(null);
-            const image = this.assets.getCompanion?.(id, channel);
-            return image ? Promise.resolve(image) : loadImage(sidecarUrl(albedo, channel));
+        // Without the surface channel there is no roof class to paint.
+        if (entry?.surfaceCode !== true || entry.occluderSidecar !== true) {
+            this._maps.set(type, null);
+            return null;
+        }
+        const pending = { status: 'loading', assets, version };
+        this._maps.set(type, pending);
+        const companion = async (channel) => {
+            if (entry[`${channel}Sidecar`] !== true) return null;
+            return assets.getCompanion?.(id, channel) || loadImage(sidecarUrl(albedo, channel));
         };
         Promise.all([
-            entry?.surfaceCode === true ? companion('occluder', 'occluderSidecar') : Promise.resolve(null),
-            companion('material', 'materialSidecar'),
-            companion('emissive', 'emissiveSidecar'),
+            companion('occluder'),
+            companion('material'),
+            companion('emissive'),
         ]).then(([occluderImage, materialImage, emissiveImage]) => {
-            if ((this.assets.assetVersion || '') !== version) {
+            if (this._maps.get(type) !== pending) return;
+            if (this.assets !== assets || (assets.assetVersion || '') !== version) {
                 this._maps.delete(type);
+                return;
+            }
+            if (!occluderImage || (entry.materialSidecar === true && !materialImage) || (entry.emissiveSidecar === true && !emissiveImage)) {
+                this._maps.set(type, { ...pending, status: 'retry', retryAt: Date.now() + delay,
+                    delay: Math.min(delay * 2, ROOF_SIDECAR_RETRY_MAX_MS) });
                 return;
             }
             const width = dims.w;
             const height = dims.h;
             const sized = (image) => (image && image.width === width && image.height === height ? image : null);
-            const pixels = readPixels(albedo, width, height);
             const occluder = sized(occluderImage);
-            // A landmark with no surface channel has no roof class: nothing
-            // lies on it until 2.3 covers it.
-            const map = occluder
-                ? roofWeatherMap({
-                    width,
-                    height,
-                    albedo: pixels,
-                    occluder: readPixels(occluder, width, height),
-                    material: sized(materialImage) ? readPixels(materialImage, width, height) : null,
-                    emissive: sized(emissiveImage) ? readPixels(emissiveImage, width, height) : null,
-                })
-                : null;
+            if (!occluder) {
+                this._maps.set(type, null);
+                return;
+            }
+            const pixels = readPixels(albedo, width, height);
+            const map = roofWeatherMap({
+                width,
+                height,
+                albedo: pixels,
+                occluder: readPixels(occluder, width, height),
+                material: sized(materialImage) ? readPixels(materialImage, width, height) : null,
+                emissive: sized(emissiveImage) ? readPixels(emissiveImage, width, height) : null,
+            });
             if (map) {
                 map.albedo = pixels;
                 // A split landmark's horizon: the glint run keeps to one half.
@@ -1372,6 +1394,8 @@ export class RoofWeather {
                     : null;
             }
             this._maps.set(type, map);
+        }).catch(() => {
+            if (this._maps.get(type) === pending) this._maps.delete(type);
         });
         return null;
     }

@@ -674,7 +674,7 @@ class PostFxInstance {
             textures: {
                 source: this.sourceTexture ? this.width * this.height * 4 : 0,
                 waterMask: this.waterMaskTexture ? this.maskWidth * this.maskHeight * 4 : 0,
-                poolMask: this.poolMaskTexture ? Math.max(1, this.poolMaskSize[0]) * Math.max(1, this.poolMaskSize[1]) * 4 : 0,
+                poolMask: this.poolMaskTexture ? Math.max(1, this.poolMaskWidth) * Math.max(1, this.poolMaskHeight) * 4 : 0,
                 emission: this.emissionTexture ? this.emissionWidth * this.emissionHeight * 4 : 0,
             },
             attachments: {
@@ -1203,6 +1203,7 @@ class PostFxInstance {
                 // Discontinuity: any skipped/empty poolMask frame invalidates
                 // the cached GPU revision so partial patches never target stale state.
                 this.poolMaskRevision = null;
+                this.poolMaskSize[0] = this.poolMaskSize[1] = 0;
             }
             const emission = level <= POST_FX_LEVELS.REDUCED && feed?.emission
                 ? this._uploadEmission(feed.emission)

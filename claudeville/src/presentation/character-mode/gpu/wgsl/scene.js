@@ -76,10 +76,7 @@ const LIGHT_ROLE_ATTENTION = LIGHT_ROLE_CODES.attention;
 const wgslRgb = (rgb) => `vec3f(${rgb.map(channel => (channel / 255).toFixed(6)).join(', ')})`;
 const grassGustRgb = (side) => `array<vec3f, ${GRASS_GUST_STOPS.length}>(${GRASS_GUST_STOPS.map(pair => wgslRgb(pair[side])).join(', ')})`;
 
-export const sceneWgsl = (capture = false, cleanBed = false) => /* wgsl */ `
-// NE P3.3b — named moon-path night lift constants (shared with openSea.js and GLSL twins).
-const MOON_PATH_UNGRADE_MIX: f32 = ${MOON_PATH_UNGRADE_MIX.toFixed(2)};
-const MOON_PATH_SILVER_TINT: vec3f = vec3f(${MOON_PATH_SILVER_TINT.map(v => v.toFixed(2)).join(', ')});
+const sceneVertexWgsl = (capture = false) => /* wgsl */ `
 // ---- The record vertex stage (quadVertexSource) ----------------------------
 // The GLSL varyings, one location each except the four loc2 surface values
 // (one vec4) and gate/ramp (one vec2): 13 locations. Interpolated fields keep
@@ -164,16 +161,27 @@ fn sceneVertex(vi: u32, ii: u32, glRows: bool) -> VsOut {
   return out;
 }
 
-// The scene MRT pass (scene + emission targets in GL row order).
-@vertex fn sceneVs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
-  return sceneVertex(vi, ii, true);
-}
+`;
 
+const MARK_VERTEX_WGSL = /* wgsl */ `
 // The T1 mark pass (Wave 10 S5), drawn on the presented frame.
 @vertex fn markVs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
   return sceneVertex(vi, ii, false);
 }
+`;
 
+export const MARK_SCENE_VERTEX_WGSL = sceneVertexWgsl() + MARK_VERTEX_WGSL;
+
+export const sceneWgsl = (capture = false, cleanBed = false) => /* wgsl */ `
+// NE P3.3b — named moon-path night lift constants (shared with openSea.js and GLSL twins).
+const MOON_PATH_UNGRADE_MIX: f32 = ${MOON_PATH_UNGRADE_MIX.toFixed(2)};
+const MOON_PATH_SILVER_TINT: vec3f = vec3f(${MOON_PATH_SILVER_TINT.map(v => v.toFixed(2)).join(', ')});
+${sceneVertexWgsl(capture)}
+// The scene MRT pass (scene + emission targets in GL row order).
+@vertex fn sceneVs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+  return sceneVertex(vi, ii, true);
+}
+${MARK_VERTEX_WGSL}
 // ---- SCENE_FRAGMENT ---------------------------------------------------------
 // The GLSL varyings, mirrored at the top of sceneFs so every helper reads them
 // by their GLSL names (the water helpers read v_world and v_uvClamp).
@@ -746,7 +754,7 @@ fn sceneSurface() -> SurfaceSample {
   if (geometry.a > 0.0) { elevation = select(geometry.r, min(1.0, geometry.r * 255.0 / 128.0), surfaceCoded); }
   let px = vec2f(glFragCoord.x, frame.resolution.y - glFragCoord.y);
   var color = albedoRgba.rgb;
-  if ((frame.frontier.x & 8u) != 0u && frame.motionScale > 0.0 && (material == 4.0 || material == 5.0)) {
+  if (frame.frontier.w != 0u && frame.motionScale > 0.0 && (material == 4.0 || material == 5.0)) {
     let gust = seaGustIntAt(floor(v_world));
     if (gust > 0.4 && bayer4(floor(v_world)) < gust * 0.25) { color *= 1.0625; }
   }

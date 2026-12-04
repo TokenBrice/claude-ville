@@ -3,9 +3,50 @@ import test from 'node:test';
 import { registerCoastBake } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { validTerrainSubstrate } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
 import { resolveFrontierFrame } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
+import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import {
     BATCH_UNIFORM_LAYOUT, FRAME_UNIFORM_BYTES, FRAME_UNIFORM_LAYOUT, RECORD_CONSTANTS_WGSL, createUniformViews, writeFrameUniforms,
 } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
+import { assembleMarkRoles } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
+
+test('Frontier without forge emitters binds the ambient weather gust field', () => {
+    const world = new GpuWorldRendererWebGPU({ width: 1280, height: 720 }, { enabled: false });
+    const computeView = {};
+    world._frontierMask = 8;
+    world._frontierPasses.set('wind', { pass: { getCurrentFieldView: () => computeView } });
+    world.uploadTypedTexture = (key, data) => ({ key, ...data });
+    world._uploadLightRecords = () => {};
+    let boundGust;
+    world._bindFrameGroup = ({ seaGust }) => { boundGust = seaGust; };
+    const feed = { timeMs: 125, weather: { type: 'storm', windX: 1.3, seed: 3 } };
+    const camera = { x: 0, y: 0, zoom: 1 };
+
+    world._resolveFrame(feed, camera, 0);
+    assert.equal(boundGust.key, 'sea:gust');
+    assert.equal(boundGust.format, 'r8');
+    assert.ok(boundGust.data.some(byte => byte > 0));
+    assert.deepEqual(world._frameState.seaGustRect, world._seaWeather.gustState.rect);
+    assert.equal(world._frameState.frontier[3], 0);
+    assert.equal(world._frameState.grassGust, 1);
+    assert.equal(world._frameState.stillWater[0], 1);
+
+    world._resolveFrame(feed, camera, 0, null, [{ strength: 0.65, hearth: true }]);
+    assert.equal(boundGust, computeView);
+    assert.equal(world._frameState.frontier[3], 1);
+    assert.notDeepEqual(world._frameState.seaGustRect, world._seaWeather.gustState.rect);
+});
+
+test('HDR/P3 mark WGSL has only its entry points and shared frame and batch bindings', () => {
+    const code = assembleMarkRoles();
+    assert.deepEqual([...code.matchAll(/@(vertex|fragment) fn (\w+)/g)].map(match => match[2]), ['markVs', 'markRolesFs']);
+    assert.deepEqual([...code.matchAll(/@group\((\d)\) @binding\((\d)\) var(?:<[^>]+>)? (\w+)/g)].map(match => match.slice(1)), [
+        ['0', '0', 'frame'],
+        ['1', '0', 'batch'], ['1', '1', 'recs'], ['1', '2', 'albedo'],
+        ['1', '3', 'albedoPage'], ['1', '7', 'albedoSampler'],
+    ]);
+    assert.ok(Buffer.byteLength(code) < 25_000);
+    assert.ok([...code.matchAll(/\bfn\s+\w+/g)].length < 30);
+});
 
 test('the Frontier suffix round-trips its uint row and clears reused staging when disabled', () => {
     assert.equal(FRAME_UNIFORM_BYTES, 960);

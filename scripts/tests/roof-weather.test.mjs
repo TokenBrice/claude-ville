@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PNG } from 'pngjs';
 
 import {
+    RoofWeather,
     ROOF_GLINT_BOX,
     roofGlintBox,
     roofSunVerdict,
@@ -65,6 +66,100 @@ function landmark(type) {
     });
     return { albedo, occluder, material, emissive, map };
 }
+
+function roofMapFixture(t) {
+    const { albedo, occluder, material } = landmark('forge');
+    albedo.src = '/base.png';
+    const entry = { surfaceCode: true, occluderSidecar: true };
+    const assets = {
+        get: () => albedo,
+        getDims: () => ({ w: albedo.width, h: albedo.height }),
+        getEntry: () => entry,
+        getCompanion: (_id, channel) => channel === 'occluder' ? occluder : null,
+    };
+    globalThis.document = { createElement: () => ({
+        getContext() {
+            let image;
+            return { drawImage: source => { image = source; }, getImageData: () => image };
+        },
+    }) };
+    t.after(() => delete globalThis.document);
+    return { assets, entry, occluder, material };
+}
+
+const settleRoofMap = () => new Promise(resolve => setImmediate(resolve));
+
+test('roof map checks the surface channel before reading pixels and recovers from canvas failures', async (t) => {
+    const { assets, entry } = roofMapFixture(t);
+    const roof = new RoofWeather(assets);
+    const create = document.createElement;
+    const createCanvas = t.mock.method(document, 'createElement', () => ({ getContext: () => null }));
+
+    entry.surfaceCode = false;
+    assert.equal(roof.map('uncoded'), null);
+    await settleRoofMap();
+    assert.equal(createCanvas.mock.callCount(), 0, 'a roof without surface code skips pixel access');
+
+    entry.surfaceCode = true;
+    createCanvas.mock.mockImplementation(() => ({ getContext() { throw new Error('context lost'); } }));
+    assert.equal(roof.map('forge'), null);
+    await settleRoofMap();
+    assert.equal(roof._maps.has('forge'), false);
+    createCanvas.mock.mockImplementation(() => ({ getContext: () => null }));
+    assert.equal(roof.map('forge'), null);
+    await settleRoofMap();
+    assert.equal(roof._maps.has('forge'), false);
+    createCanvas.mock.mockImplementation(create);
+    assert.equal(roof.map('forge'), null);
+    await settleRoofMap();
+    assert.ok(roof.map('forge')?.channels.occluder);
+});
+
+test('declared roof sidecars retry with backoff and a released load cannot overwrite its replacement', async (t) => {
+    const { assets, entry, occluder, material } = roofMapFixture(t);
+    entry.materialSidecar = true;
+    assets.getCompanion = () => null;
+    t.mock.timers.enable({ apis: ['Date'] });
+    const loads = [];
+    globalThis.Image = class {
+        set src(url) { loads.push({ image: this, url }); }
+    };
+    t.after(() => delete globalThis.Image);
+    const roof = new RoofWeather(assets);
+
+    roof.map('forge');
+    assert.deepEqual(loads.map(load => load.url), ['/base.occluder.png', '/base.material.png']);
+    loads[0].image.onerror();
+    Object.assign(loads[1].image, material).onload();
+    await settleRoofMap();
+    t.mock.timers.tick(249);
+    assert.equal(roof.map('forge'), null);
+    assert.equal(loads.length, 2);
+
+    t.mock.timers.tick(1);
+    roof.map('forge');
+    assert.equal(loads.length, 4);
+    Object.assign(loads[2].image, occluder).onload();
+    loads[3].image.onerror();
+    await settleRoofMap();
+    t.mock.timers.tick(499);
+    assert.equal(roof.map('forge'), null);
+    assert.equal(loads.length, 4);
+
+    t.mock.timers.tick(1);
+    roof.map('forge');
+    assert.equal(loads.length, 6);
+    roof.release();
+    roof.map('forge');
+    assert.equal(loads.length, 8);
+    loads[4].image.onerror();
+    loads[5].image.onerror();
+    await settleRoofMap();
+    Object.assign(loads[6].image, occluder).onload();
+    Object.assign(loads[7].image, material).onload();
+    await settleRoofMap();
+    assert.ok(roof.map('forge')?.channels.material);
+});
 
 function paint(sprite, state) {
     const { map, albedo } = sprite;

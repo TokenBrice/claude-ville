@@ -200,6 +200,7 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     ['hazeStart', 'f32'],
     ['dawnShare', 'f32'], ['crestFlash', 'f32'],
     ['skyFar', 'vec4f'], ['skyNear', 'vec4f'], ['faceKey', 'vec4f'], ['faceExtra', 'vec4f'],
+    // frontier.w selects the compute (B) gust channel over the weather R8 field.
     ['planarRect', 'vec4f'], ['basinParams', 'vec4f'], ['depthRange', 'vec4f'], ['frontier', 'vec4u'],
 ]);
 
@@ -269,13 +270,13 @@ ${RECORD_LAYOUT.map(recordAccessor).join('\n')}
 `;
 
 // Generated constants: the V9 flag bits and the receiver bias, from the JS.
+const recordFlagWgsl = (name) => `const RECORD_FLAG_${name.replace(/[A-Z]/g, letter => `_${letter}`).toUpperCase()}: u32 = ${GPU_RECORD_FLAGS[name]}u;`;
+const RECEIVER_BIAS_WGSL = `const RECEIVER_BIAS: f32 = ${RECEIVER_BIAS}.0;`;
 export const RECORD_CONSTANTS_WGSL = [
-    ...Object.entries(GPU_RECORD_FLAGS).map(([name, bit]) => (
-        `const RECORD_FLAG_${name.replace(/[A-Z]/g, letter => `_${letter}`).toUpperCase()}: u32 = ${bit}u;`
-    )),
+    ...Object.keys(GPU_RECORD_FLAGS).map(recordFlagWgsl),
     `const RECORD_FLAG_RELIEF: u32 = ${GPU_RECORD_FLAGS.reliefMaterial}u;`,
     `const RECORD_FLAG_SURFACE_DEPTH: u32 = ${GPU_RECORD_FLAGS.surfacePage}u;`,
-    `const RECEIVER_BIAS: f32 = ${RECEIVER_BIAS}.0;`,
+    RECEIVER_BIAS_WGSL,
 ].join('\n');
 
 // §2.2 — group 0, rebound per frame. Shared by the scene, particle and
@@ -293,9 +294,11 @@ export const FRAME_BINDING = Object.freeze({
     // SD-2 — the sun's shade field (RGBA8, textureLoad).
     shadeField: 17,
 });
-export const FRAME_BINDINGS_WGSL = `
+export const FRAME_UNIFORM_BINDING_WGSL = `
 ${FRAME_UNIFORM_LAYOUT.wgsl}
 @group(0) @binding(${FRAME_BINDING.frame}) var<uniform> frame: FrameUniforms;
+`;
+export const FRAME_BINDINGS_WGSL = `${FRAME_UNIFORM_BINDING_WGSL}
 @group(0) @binding(${FRAME_BINDING.cloudTile}) var cloudTile: texture_2d<f32>;
 @group(0) @binding(${FRAME_BINDING.cloudSampler}) var cloudSampler: sampler;
 @group(0) @binding(${FRAME_BINDING.seaGust}) var seaGust: texture_2d<f32>;
@@ -322,18 +325,26 @@ ${FRAME_UNIFORM_LAYOUT.wgsl}
 export const BATCH_BINDING = Object.freeze({
     batch: 0, recs: 1, albedo: 2, albedoPage: 3, materialMap: 4, emissiveMap: 5, occluderMap: 6, albedoSampler: 7,
 });
-export const BATCH_BINDINGS_WGSL = `
+const RECORD_BINDINGS_WGSL = `
 ${BATCH_UNIFORM_LAYOUT.wgsl}
 ${RECORD_STRUCT_WGSL}
-${RECORD_CONSTANTS_WGSL}
 @group(1) @binding(${BATCH_BINDING.batch}) var<uniform> batch: BatchUniforms;
 @group(1) @binding(${BATCH_BINDING.recs}) var<storage, read> recs: array<RecordInstance>;
 @group(1) @binding(${BATCH_BINDING.albedo}) var albedo: texture_2d<f32>;
 @group(1) @binding(${BATCH_BINDING.albedoPage}) var albedoPage: texture_2d_array<f32>;
+@group(1) @binding(${BATCH_BINDING.albedoSampler}) var albedoSampler: sampler;
+`;
+
+export const MARK_BINDINGS_WGSL = `${RECORD_BINDINGS_WGSL}
+${['reflect', 'screenSpace', 'actionMark'].map(recordFlagWgsl).join('\n')}
+${RECEIVER_BIAS_WGSL}
+`;
+
+export const BATCH_BINDINGS_WGSL = `${RECORD_BINDINGS_WGSL}
+${RECORD_CONSTANTS_WGSL}
 @group(1) @binding(${BATCH_BINDING.materialMap}) var materialMap: texture_2d<f32>;
 @group(1) @binding(${BATCH_BINDING.emissiveMap}) var emissiveMap: texture_2d<f32>;
 @group(1) @binding(${BATCH_BINDING.occluderMap}) var occluderMap: texture_2d<f32>;
-@group(1) @binding(${BATCH_BINDING.albedoSampler}) var albedoSampler: sampler;
 `;
 
 // Group 1 of the composite: the scene colour target (nearest) and the bloom

@@ -496,6 +496,7 @@ function createMockWebGL2Canvas() {
         texImage2D: [],
         texSubImage2D: [],
         shaders: [],
+        uniform2f: [],
     };
     const listeners = new Map();
     const gl = {
@@ -547,7 +548,7 @@ function createMockWebGL2Canvas() {
         getUniformLocation(_p, name) { return { name }; },
         uniform1i() {},
         uniform1f() {},
-        uniform2f() {},
+        uniform2f({ name }, x, y) { calls.uniform2f.push([name, x, y]); },
         uniform3f() {},
         uniform3fv() {},
         uniform4f() {},
@@ -583,6 +584,30 @@ function createMockWebGL2Canvas() {
     };
     return { canvas, gl, calls };
 }
+
+test('PostFx sends a neutral size for missing pool masks and reuses the texture', () => {
+    const { canvas, calls } = createMockWebGL2Canvas();
+    const pfx = createPostFx({ canvas, enabled: true });
+    pfx.setLevelOverride(0);
+    const src = { width: 64, height: 64 };
+    const mask = { canvas: { width: 32, height: 16 }, revision: 1 };
+    const sizes = () => calls.uniform2f.filter(([name]) => name === 'u_poolMaskSize').at(-1)?.slice(1);
+    assert.equal(pfx.render(src, { poolMask: mask }), true);
+    assert.deepEqual(sizes(), [32, 16]);
+    const texture = pfx.poolMaskTexture;
+
+    assert.equal(pfx.render(src, { poolMask: null }), true);
+    assert.deepEqual(pfx.poolMaskSize, [0, 0]);
+    assert.deepEqual(sizes(), [0, 0]);
+    assert.equal(pfx.poolMaskTexture, texture);
+    assert.equal(pfx.poolMaskRevision, null);
+
+    assert.equal(pfx.render(src, { poolMask: mask }), true);
+    assert.deepEqual(sizes(), [32, 16]);
+    assert.equal(pfx.poolMaskTexture, texture);
+    assert.equal(pfx.getDiagnostics().uploadCounters.poolMaskFull, 2);
+    pfx.dispose();
+});
 
 test('PostFx skips unchanged poolMask/emission revisions, patches dirty sub-rects with UNPACK_FLIP_Y=false, collapses scattered rects to union, and forces full upload on context restore/suspend', () => {
     const { canvas, gl, calls } = createMockWebGL2Canvas();

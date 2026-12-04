@@ -408,7 +408,7 @@ fn seaLiftedStop(stop: f32, lift0: f32, m: f32, order: f32) -> f32 {
     return max(stop - lift, min(stop, ${SEA_SUN_LIFT_FLOOR.toFixed(1)}));
 }
 fn seaGustAt(cell: vec2f) -> f32 {
-    if ((frame.frontier.x & 8u) != 0u) {
+    if (frame.frontier.w != 0u) {
         let p = vec2i(floor((cell - frame.seaGustRect.xy) / frame.seaGustRect.zw));
         return textureLoad(seaGust, p, 0).b;
     }
@@ -418,7 +418,7 @@ fn seaGustAt(cell: vec2f) -> f32 {
     return textureSampleLevel(seaGust, seaGustSampler, g, 0.0).r;
 }
 fn seaGustIntAt(cell: vec2f) -> f32 {
-    if ((frame.frontier.x & 8u) != 0u) {
+    if (frame.frontier.w != 0u) {
         let p = vec2i(floor((cell - frame.seaGustRect.xy) / frame.seaGustRect.zw));
         return textureLoad(seaGust, p, 0).b;
     }

@@ -14,7 +14,9 @@ import {
     BATCH_BINDINGS_WGSL,
     COMPOSITE_BINDINGS_WGSL,
     FRAME_BINDINGS_WGSL,
+    FRAME_UNIFORM_BINDING_WGSL,
     FULLSCREEN_WGSL,
+    MARK_BINDINGS_WGSL,
     WGSL_COMMON,
 } from './common.js';
 import { GRADE_WGSL } from './grade.js';
@@ -28,7 +30,7 @@ import { MATERIAL_WGSL } from './material.js';
 import { RADIANCE_WGSL } from './radiance.js';
 import { CUE_RUN_WGSL } from './cueRun.js';
 import { OPEN_SEA_WGSL } from './openSea.js';
-import { SCENE_WGSL } from './scene.js';
+import { MARK_SCENE_VERTEX_WGSL, SCENE_WGSL } from './scene.js';
 
 export {
     BATCH_UNIFORM_LAYOUT,
@@ -53,8 +55,7 @@ const MARK_WGSL = /* wgsl */ `
 
 // 10.2 / 10.3 — the mark fragment on an HDR or P3 screen: an action-needed
 // record (flag actionMark, §7.1 role 2) gains the mark gain in linear light
-// and, on P3, its role chroma; every texel becomes P3 numbers under P3. Only
-// the roles scene module (`assembleScene({ markRoles: true })`) carries it.
+// and, on P3, its role chroma; every texel becomes P3 numbers under P3.
 const MARK_ROLES_WGSL = /* wgsl */ `
 @fragment fn markRolesFs(in: VsOut) -> @location(0) vec4f {
   let texel = textureSampleLevel(albedo, albedoSampler, clamp(in.uv, in.uvClamp.xy, in.uvClamp.zw), 0.0);
@@ -78,7 +79,7 @@ const MARK_ROLES_WGSL = /* wgsl */ `
  * `radiance: false` is the only mode Stage A ships (the 2.10 solve is not
  * ported; the reader stays bound to a 1x1 stand-in with radianceGrid.w 0).
  */
-export function assembleScene({ radiance = false, markRoles = false } = {}) {
+export function assembleScene({ radiance = false } = {}) {
     if (radiance) throw new Error('WebGPU radiance solve is not ported (declared exclusion)');
     return [
         'diagnostic(off, derivative_uniformity);',
@@ -97,8 +98,13 @@ export function assembleScene({ radiance = false, markRoles = false } = {}) {
         CUE_RUN_WGSL,
         SCENE_WGSL,
         MARK_WGSL,
-        ...(markRoles ? [DISPLAY_COLOR_WGSL, MARK_ROLES_WGSL] : []),
     ].join('\n');
+}
+
+/** The HDR/P3 mark module shares the frame and record layouts of the scene. */
+export function assembleMarkRoles() {
+    return [FRAME_UNIFORM_BINDING_WGSL, MARK_BINDINGS_WGSL, CUE_RUN_WGSL,
+        MARK_SCENE_VERTEX_WGSL, DISPLAY_COLOR_WGSL, MARK_ROLES_WGSL].join('\n');
 }
 
 /**
