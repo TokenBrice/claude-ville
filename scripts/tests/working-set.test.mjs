@@ -1,19 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { makeTempDir } from './support/tmp.mjs';
 
-import workingSetService from '../../claudeville/services/workingSet.js';
-import adapterRegistry from '../../claudeville/adapters/index.js';
-import ompAdapter from '../../claudeville/adapters/omp.js';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { formatElapsed } from '../../claudeville/src/presentation/shared/Formatters.js';
 
-const { detectCollisions, normalizedWorkingSet, DEPARTED_GRACE_MS } = workingSetService;
-const { normalizeSession } = adapterRegistry;
+const require = createRequire(import.meta.url);
+const { detectCollisions, normalizedWorkingSet, DEPARTED_GRACE_MS } = require('../../claudeville/services/workingSet.js');
+const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const ompAdapter = require('../../claudeville/adapters/omp.js');
 
 function session(id, project, workingSet, extra = {}) {
     return {

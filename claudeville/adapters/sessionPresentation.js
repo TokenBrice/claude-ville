@@ -94,14 +94,14 @@ function estimateCost(rawUsage, model, provider) {
   const billableReasoning = usage.reasoningInOutput ? 0 : usage.reasoningTokens;
   return {
     availability: usage.availability,
-    usd: usage.availability === 'unavailable' ? null : (
+    usd: !rate || usage.availability === 'unavailable' ? null : (
       usage.input * rate.input +
       (usage.output + billableReasoning) * rate.output +
       usage.cacheRead * rate.cacheRead +
       (usage.cacheCreate - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input
     ) / 1000000,
-    rateMatch: match,
-    unknownModel: isDefault,
+    rateMatch: match || null,
+    unknownModel: !rate || isDefault,
   };
 }
 

@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { formatToolDetail, shortenHomePath } from '../../claudeville/src/presentation/shared/Formatters.js';
+import { formatToolDetail, safePromptDetail, shortenHomePath } from '../../claudeville/src/presentation/shared/Formatters.js';
+
+test('safePromptDetail redacts password and secret assignments', () => {
+    assert.equal(safePromptDetail({ promptDetail: 'export password=hunter2' }), 'export password=[REDACTED]');
+    assert.equal(
+        safePromptDetail({ promptDetail: 'SECRET="two words" -passwd=short' }),
+        'SECRET=[REDACTED] -passwd=[REDACTED]',
+    );
+});
 
 test('formatToolDetail keeps the filename on long POSIX paths', () => {
     const detail = '/Users/ahirice/Documents/git/claude-ville/src/components/Widget.tsx';

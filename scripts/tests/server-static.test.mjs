@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -7,35 +8,58 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { waitForExit } from '../smoke/support/isolated-server.mjs';
 import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 
-test('server modules load in Node with warnings enabled', () => {
+test('server CLI starts and shuts down with no module type warnings', async t => {
   const home = makeTempDir('claudeville-server-boot-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const preload = path.join(home, 'ephemeral-port.cjs');
+  // Keep the CLI entry point and its signal handlers active while isolating its fixed port.
+  fs.writeFileSync(preload, `
+    const { Server } = require('node:http');
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      if (args[0] === 4000) {
+        args[0] = 0;
+        this.once('listening', () => process.send(this.address().port));
+      }
+      return listen.apply(this, args);
+    };
+  `);
+  const child = spawn(process.execPath, ['--require', preload, 'claudeville/server.js'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    env: {
+      HOME: home,
+      USERPROFILE: home,
+      PATH: home,
+      CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1',
+      CLAUDEVILLE_REPOSITORY_SCAN_ROOT: home,
+    },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const closed = once(child, 'close');
   try {
-    const env = { ...process.env, HOME: home, CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1' };
-    delete env.NODE_NO_WARNINGS;
-    delete env.NODE_OPTIONS;
-    const result = spawnSync(process.execPath, ['-e', `
-      require('./claudeville/server.js');
-      require('./claudeville/adapters/index.js');
-      require('./claudeville/services/portraitRenderer.js');
-      require('./claudeville/services/villageWeather.js');
-      const { normalizePortraitMood } = require('./claudeville/src/config/portraitMood.cjs');
-      require('node:assert/strict').equal(normalizePortraitMood('working'), 'working');
-    `], {
-      cwd: fileURLToPath(new URL('../..', import.meta.url)),
-      env,
-      encoding: 'utf8',
-      timeout: 5_000,
-    });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
+    const [port] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.timeout(5_000) }),
+      closed.then(([code, signal]) => assert.fail(`Server exited before listening (${code ?? signal}): ${stderr}`)),
+    ]);
+    assert.ok(port > 0 && port !== 4000);
+    const response = await request(port, '/api/providers');
+    assert.equal(response.status, 200);
+    assert.ok(Array.isArray(JSON.parse(response.body).providers));
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+    child.kill('SIGTERM');
+    if (!(await waitForExit(child, 3_000))) child.kill('SIGKILL');
+    await closed;
   }
+  assert.deepEqual(await closed, [0, null], stderr);
+  assert.doesNotMatch(stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
 });
 
 function request(port, pathname, { method = 'GET', headers = {} } = {}) {

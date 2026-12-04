@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import villageWeather from '../../claudeville/services/villageWeather.js';
 import {
     AtmosphereState, WEATHER_TYPES, localDateKey, weatherHistorySampler,
 } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
@@ -22,6 +22,8 @@ import {
     weatherMode,
 } from '../../claudeville/src/presentation/shared/VillageWeatherSettings.js';
 
+const require = createRequire(import.meta.url);
+const villageWeather = require('../../claudeville/services/villageWeather.js');
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/open-meteo-london.json', import.meta.url)));
 const HOUR = 3_600_000;
 const observed = Date.parse('2026-11-19T16:00:00Z');

@@ -137,7 +137,7 @@ function executionStatus(value) {
         .replace(/^-+|-+$/g, '') || 'unknown';
 }
 
-function executionChildId(child, index) {
+export function executionChildId(child, index) {
     return String(child?.id ?? child?.sessionId ?? child?.agentId ?? `child-${index}`);
 }
 

@@ -94,6 +94,24 @@ test('unknown Claude ids disclose use of the default rate', () => {
   assert.equal(browser.rateMatch, 'default:claude');
 });
 
+test('unregistered OMP and OpenCode models have usage without a cost estimate', () => {
+  for (const session of [
+    { provider: 'omp', model: 'openrouter/qwen/qwen3-coder', tokenUsage: { input: 1200, output: 300 } },
+    { provider: 'opencode', model: 'mistral/devstral-2', tokenUsage: { input: 500, output: 100 } },
+  ]) {
+    const { cost, estimatedCost } = decorateSessionPresentation(session);
+    assert.equal(estimatedCost, null);
+    assert.deepEqual(cost, {
+      usd: null,
+      availability: 'observed',
+      source: 'estimate',
+      rateMatch: ratesForModel(session.model, session.provider).match || null,
+      rateRevision: MODEL_REVISION,
+      unknownModel: true,
+    });
+  }
+});
+
 test('server and browser estimates agree on cost provenance', () => {
   const providerForTable = {
     claude: 'claude',

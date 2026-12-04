@@ -18,6 +18,18 @@ import workingSets from '../../claudeville/services/workingSet.js';
 const rendererUrl = new URL('../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js', import.meta.url);
 const dashboardCssUrl = new URL('../../claudeville/css/dashboard.css', import.meta.url);
 
+test('Dashboard parent cards track progress from child agents', t => {
+    const parent = { id: 'parent', provider: 'codex', status: 'working' };
+    const child = { id: 'child', parentSessionId: parent.id, provider: 'codex', status: 'working' };
+    const { dash } = dashboardRows(t, [parent, child]);
+    const card = dash.cards.get(parent.id);
+    card._elements.children = {};
+
+    assert.doesNotThrow(() => dash._updateChildProgress(card, parent));
+    assert.equal(card._elements.children.textContent, '0/1 done');
+    assert.deepEqual(dash._executionChildIdsByParent.get(parent.id), [child.id]);
+});
+
 function dashboardRows(t, agents) {
     class StubElement {
         children = [];

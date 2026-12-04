@@ -3,7 +3,23 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { makeTempDir } from './support/tmp.mjs';
+import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
+
+test('literal eventBus names are registered in EVENTS', () => {
+  const root = fileURLToPath(new URL('../../claudeville/src/', import.meta.url));
+  const names = new Set(Object.values(EVENTS));
+  const calls = /\beventBus\s*\.\s*(?:on|off|emit|once)\s*\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*[,)]/g;
+  for (const file of fs.readdirSync(root, { recursive: true })) {
+    if (!/\.[cm]?js$/.test(file)) continue;
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const [, quote, name] of source.matchAll(calls)) {
+      if (quote === '`' && name.includes('${')) continue;
+      assert.ok(names.has(name), `${file}: unregistered event "${name}"`);
+    }
+  }
+});
 
 function fixture(t) {
   const root = makeTempDir('claudeville-architecture-');

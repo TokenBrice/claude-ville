@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import weather from '../../claudeville/services/villageWeather.js';
+import { createRequire } from 'node:module';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { REST_SEATS } from '../../claudeville/src/config/townPlan.js';
@@ -17,6 +17,8 @@ import { drawBenchPatina, tavernTableArt, TAVERN_TABLE } from '../../claudeville
 import { AgentBiographyService, patinaFor } from '../../claudeville/src/application/AgentBiographyService.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
+const require = createRequire(import.meta.url);
+const weather = require('../../claudeville/services/villageWeather.js');
 const NOW = Date.now();
 const worker = { id: 'scribe', status: 'working', lastActivityAt: NOW - 130_000 };
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/open-meteo-london.json', import.meta.url))).hourly;

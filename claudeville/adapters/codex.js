@@ -53,6 +53,7 @@ function applyMcpRecord(jobs, row) {
     || !['queued', 'started', 'finished'].includes(row.event) || !Number.isSafeInteger(row.ts) || row.ts <= 0) return;
   const job = jobs.get(row.job_id) || { jobId: row.job_id };
   jobs.set(row.job_id, job);
+  job.updatedAt = Math.max(job.updatedAt ?? 0, row.ts);
   if (typeof row.label === 'string' && row.label.trim()) job.label = row.label.trim().slice(0, 128);
   if (row.event === 'started') {
     job.startedAt = row.ts;
@@ -2264,7 +2265,8 @@ class CodexAdapter {
   mcpJournal = createMcpJournal(MCP_JOURNAL, {
     applyRecord: applyMcpRecord,
     readTail: readMcpTail,
-    project: jobs => [...jobs.values()].reverse(),
+    project: jobs => [...jobs.values()].sort((a, b) =>
+      Number(a.endedAt != null) - Number(b.endedAt != null) || b.updatedAt - a.updatedAt),
   });
 
   readMcpThreads() {
@@ -2282,7 +2284,7 @@ class CodexAdapter {
           threadId = mcpThreadFromEvents(dir, previousThread);
           if (!threadId && !job.endedAt && this.pendingMcpDirs.length < 64) this.pendingMcpDirs.push(dir);
         } else {
-          // A retained job can outlive a tail full of newer event heads.
+          // Preserve known threads when higher-priority jobs exhaust the read budget.
           threadId = previousThread;
         }
         if (threadId) eventThreads.set(job.jobId, threadId);

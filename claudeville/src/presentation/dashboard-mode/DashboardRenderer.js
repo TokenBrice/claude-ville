@@ -4,7 +4,7 @@ import { bucketAgents, bucketCounts, bucketForStatus, compareByWaitAge } from '.
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
-import { annotateMendBrackets, deriveChildProgress, toolExitChip } from '../shared/ToolHistoryView.js';
+import { annotateMendBrackets, deriveChildProgress, executionChildId, toolExitChip } from '../shared/ToolHistoryView.js';
 import { AvatarCanvas } from '../shared/AvatarCanvas.js';
 import {
     ghostTicksForTape,
