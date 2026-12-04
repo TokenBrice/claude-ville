@@ -15,14 +15,14 @@
 import { baseWindX } from './Wind.js';
 import { gradeTone } from './EffectStamps.js';
 
-export const PENNANT_STRIP_URL = 'assets/sprites/overlays/pennant.strip.png';
-export const PENNANT_FRAME_W = 24;
-export const PENNANT_FRAME_H = 16;
-export const PENNANT_FRAMES = 4;
+const PENNANT_STRIP_URL = 'assets/sprites/overlays/pennant.strip.png';
+const PENNANT_FRAME_W = 24;
+const PENNANT_FRAME_H = 16;
+const PENNANT_FRAMES = 4;
 export const PENNANT_REST_FRAME = 1;
-export const PENNANT_FPS = 4;
+const PENNANT_FPS = 4;
 // Below this knot wind the cloth hangs on its rest frame (fog is 0.1).
-export const PENNANT_CALM_WIND = 0.15;
+const PENNANT_CALM_WIND = 0.15;
 // The pole's left column in an unmirrored frame; mirrored, the pole sits at
 // PENNANT_FRAME_W - 1 - (this + 1).
 const POLE_X = 1;
@@ -298,7 +298,7 @@ export function drawSquadPennon(ctx, x, y, {
 //   worktree — notched triangle: the burgee with its point cut back, so a
 //              linked worktree's sub-squad reads apart from a plain branch.
 // Whole-texel fills only; the fly lifts with the shared 4-frame flutter.
-export const BRANCH_PENNON_SHAPES = Object.freeze({
+const BRANCH_PENNON_SHAPES = Object.freeze({
     default: Object.freeze([[0, 11], [0, 10], [0, 8], [0, 6], [0, 8], [0, 10], [0, 11]]),
     feature: Object.freeze([[0, 3], [0, 6], [0, 9], [0, 12], [0, 9], [0, 6], [0, 3]]),
     worktree: Object.freeze([[0, 4], [0, 7], [0, 10], [0, 7], [0, 10], [0, 7], [0, 4]]),

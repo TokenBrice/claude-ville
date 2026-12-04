@@ -70,7 +70,7 @@ export function dialogueIsHeldable(status, kind) {
 // claim more fidelity than the text has.
 const CHIP_KINDS = new Set(['thinking']);
 
-export const DIALOGUE_SHAPE = Object.freeze({ BUBBLE: 'bubble', CHIP: 'chip' });
+const DIALOGUE_SHAPE = Object.freeze({ BUBBLE: 'bubble', CHIP: 'chip' });
 
 export function dialogueShape(kind) {
     return CHIP_KINDS.has(String(kind)) ? DIALOGUE_SHAPE.CHIP : DIALOGUE_SHAPE.BUBBLE;

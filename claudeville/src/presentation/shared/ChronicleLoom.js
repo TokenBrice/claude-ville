@@ -27,8 +27,8 @@ import { THEME } from '../../config/theme.js';
 export const LOOM_PANEL_WIDTH = 96;
 export const LOOM_PANEL_HEIGHT = 72;
 export const LOOM_HOURS_PER_DAY = 24;
-export const LOOM_QUARTERS_PER_HOUR = 4;
-export const LOOM_TOTAL_QUARTERS = LOOM_HOURS_PER_DAY * LOOM_QUARTERS_PER_HOUR; // 96 bits
+const LOOM_QUARTERS_PER_HOUR = 4;
+const LOOM_TOTAL_QUARTERS = LOOM_HOURS_PER_DAY * LOOM_QUARTERS_PER_HOUR; // 96 bits
 export const LOOM_QUARTER_WIDTH = 24; // 4 * 24 = 96 px
 export const LOOM_WARP_STRIDE = 4;    // vertical warp threads every 4 px
 

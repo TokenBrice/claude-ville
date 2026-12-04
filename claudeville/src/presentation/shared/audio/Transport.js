@@ -13,7 +13,7 @@
 // it dropped as late; `rearm(now)` moves an internal cursor that fell behind
 // `now` (called on register and on resume).
 
-export const TRANSPORT_INTERVAL_MS = 250;
+const TRANSPORT_INTERVAL_MS = 250;
 export const TRANSPORT_HORIZON_SEC = 1.5;
 // The work stratum's window (S4): strikes stay cancellable.
 export const WORK_HORIZON_SEC = 0.35;

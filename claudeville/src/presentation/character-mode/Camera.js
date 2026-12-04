@@ -167,7 +167,7 @@ const DISC_HORIZON_CLEARANCE_RADII = 1.3;
 // settle on. D1 put villagers at 1:1; tier 3 is the crisp detail framing the
 // bodies are drawn for (a box too large for it falls back to the next rung
 // that fits). M21 keeps it at 3 on the DPR-2 laptop too.
-export const DEFAULT_FRAME_TIER = 3;
+const DEFAULT_FRAME_TIER = 3;
 
 // 8.3 — the opening: survey hold (pixel-exact, at rest), then one authored
 // continuous dolly (4.6) to the content.

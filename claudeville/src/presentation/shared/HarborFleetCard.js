@@ -23,8 +23,8 @@ import {
     pullRequestIdentity,
 } from '../character-mode/HarborState.js';
 
-export const FLEET_CARD_COMMIT_LIMIT = 12;
-export const FLEET_CARD_SELECTOR = '.harbor-fleet-card';
+const FLEET_CARD_COMMIT_LIMIT = 12;
+const FLEET_CARD_SELECTOR = '.harbor-fleet-card';
 // Phase 3 — a card tracking a moving hull keeps its side until the other
 // side wins by this many pixels, so it never flickers left/right at the
 // viewport's edge.
@@ -271,7 +271,7 @@ function checkCount(counts, ...keys) {
 
 // `options.checks` (an object, or a function of the ship) in the card's
 // shape: outcome, label, counts, summary and source (`pr` | `run`).
-export function normalizeFleetCardChecks(checks) {
+function normalizeFleetCardChecks(checks) {
     if (!checks || typeof checks !== 'object') return null;
     const outcome = normalizeChecksOutcome(checks.outcome ?? checks.status ?? checks.conclusion);
     const counts = checks.counts && typeof checks.counts === 'object' ? checks.counts : checks;

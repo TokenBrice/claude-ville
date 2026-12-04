@@ -440,7 +440,7 @@ export function terraceApronSnowPixels(data, width, height, bucket) {
 // the texel's own light (lit flags the top stop, their joints two down), so
 // the parapets carry the same cover as the curtain's walk. Pure.
 const FLAT_SNOW_ROWS = Object.freeze([0, 1, 2, 3, 256]);
-export function flatSnowPixels(data, surface, width, height, bucket) {
+function flatSnowPixels(data, surface, width, height, bucket) {
     const depth = FLAT_SNOW_ROWS[Math.max(0, Math.min(4, bucket | 0))];
     if (!depth || !surface || surface.length < width * height * 4) return 0;
     // Ink and crevice lines keep their line (the silhouette's top edge stays

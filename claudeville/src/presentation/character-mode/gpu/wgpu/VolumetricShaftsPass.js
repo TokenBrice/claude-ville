@@ -69,7 +69,7 @@ export const SHAFT_KINDS = Object.freeze({
 });
 
 export const SHAFT_MAX_INSTANCES = 32;
-export const SHAFT_INSTANCE_FLOATS = 20;
+const SHAFT_INSTANCE_FLOATS = 20;
 export const SHAFT_INSTANCE_BYTES = SHAFT_INSTANCE_FLOATS * 4; // 80 B (5 x vec4f)
 export const SHAFT_INSTANCE_BUFFER_BYTES = SHAFT_MAX_INSTANCES * SHAFT_INSTANCE_BYTES; // 2,560 B
 
@@ -102,7 +102,7 @@ export const SHAFT_PALETTE = Object.freeze({
     forgeHearth: Object.freeze([0.84, 0.58, 0.34]),   // Warm ochre hearth glow (role 0)
 });
 
-export const FORGE_BANKED_GLOW_THRESHOLD = 0.20;
+const FORGE_BANKED_GLOW_THRESHOLD = 0.20;
 
 export const VOLUMETRIC_SHAFTS_WGSL = /* wgsl */ `
 ${SHAFT_PARAMS_LAYOUT.wgsl}
@@ -331,12 +331,12 @@ function clamp(value, min, max) {
     return value < min ? min : value > max ? max : value;
 }
 
-export function srgbToLinear(c) {
+function srgbToLinear(c) {
     const x = clamp(finite(c, 0), 0, 1);
     return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
 }
 
-export function linearToSrgb(l) {
+function linearToSrgb(l) {
     const x = Math.max(0, finite(l, 0));
     return x <= 0.0031308 ? x * 12.92 : 1.055 * (x ** (1 / 2.4)) - 0.055;
 }

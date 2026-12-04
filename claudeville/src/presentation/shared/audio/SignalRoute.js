@@ -48,7 +48,7 @@ export function outcomeExpectationKey(fact) {
  * once publishes inside `submit`, so an expectation registered after it
  * would hold its moment to the cap.
  */
-export function expectOutcomeScore(fact) {
+function expectOutcomeScore(fact) {
     if (!fact || !isAggregatedOutcome(fact.kind)) return false;
     expectCueScore(fact.kind, outcomeExpectationKey(fact), OUTCOME_EXPECT_MS);
     return true;

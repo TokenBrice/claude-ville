@@ -86,7 +86,7 @@ export const AURORA_FIGURE = figure(call.map(note => ({
 // The hour phrase: the call's close from its peak, the answer's first note,
 // then home — an octave down, at the tower's tempo, each note keeping the
 // song's duration.
-export const HOUR_TEMPO_BPM = 72;
+const HOUR_TEMPO_BPM = 72;
 export const HOUR_FIGURE = (() => {
     const run = [...call.slice(peakIndex), MOTIF_CELL.answer[0]];
     const notes = [];

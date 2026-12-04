@@ -232,7 +232,7 @@ function itineraryFromIntentDraft(draft, { phase, goal, intentId, previous = nul
 export const NON_WORKING_VISIT_ROLES = Object.freeze(['rest', 'queue', 'stroll', 'errand', 'winddown']);
 const NON_WORKING_STATUSES = new Set(['waiting_on_user', 'errored', 'rate_limited']);
 
-export function isInferredWorkLeg(intent, building) {
+function isInferredWorkLeg(intent, building) {
     if (!intent || !building || intent.itinerary?.inferred !== true) return false;
     const target = normalizeRouteStop(intent.building);
     return Boolean(target) && target !== normalizeRouteStop(building);

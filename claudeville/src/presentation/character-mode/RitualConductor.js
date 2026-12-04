@@ -57,7 +57,7 @@ const RITUAL_GESTURE_PERIOD_MS = {
 // residue), roughly halving the old one-mark-per-cycle metronome. The beat is
 // a pure function of the wall clock the gesture animation already uses, so
 // the stamp and the drawn strike can never drift apart.
-export const DOWNBEAT_MOMENT = defineMoment('minor', { anticipation: 120, peak: 70, follow: 210 });
+const DOWNBEAT_MOMENT = defineMoment('minor', { anticipation: 120, peak: 70, follow: 210 });
 const DOWNBEAT_STRIDE = 2;
 
 // Deterministic per-agent phase offset in [0, period) so villagers never tick
@@ -85,7 +85,7 @@ function seededOffset(agentId, period) {
 // Keep only the admitted bodies of a sounding conductor here (six at most).
 const soundingGestures = new Map();
 
-export function phaseBias(agentId, pose, nowMs) {
+function phaseBias(agentId, pose, nowMs) {
     const state = soundingGestures.get(agentId);
     if (!state || state.pose !== pose || !state.beat.active()) return 0;
     const { period } = state;
@@ -671,4 +671,4 @@ export class RitualConductor {
     }
 }
 
-export { MAX_CONCURRENT_RITUALS, RITUAL_GESTURE_PERIOD_MS, RITUAL_POSE_BY_BUILDING, SCENIC_POINT_POSTURE };
+export { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE };

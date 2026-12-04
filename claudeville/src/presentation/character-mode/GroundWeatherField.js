@@ -67,7 +67,7 @@ export const GROUND_WEATHER_ROWS = MAP_SIZE * TILE_HEIGHT;
 export const GROUND_WEATHER_X0 = -MAP_SIZE * TILE_WIDTH / 2;
 export const GROUND_WEATHER_Y0 = -TILE_HEIGHT / 2;
 export const GROUND_WEATHER_NEUTRAL = Object.freeze([255, 0, 128, 0]);
-export const GROUND_WEATHER_NO_SURFACE = 255;
+const GROUND_WEATHER_NO_SURFACE = 255;
 
 // Eave band width (tiles) and the cover a leafless deciduous crown keeps.
 export const EAVE_REACH = 0.65;

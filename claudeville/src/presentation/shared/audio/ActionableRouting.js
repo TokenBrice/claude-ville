@@ -10,7 +10,7 @@
 
 import { bucketForStatus } from '../../../domain/services/SignalLedger.js';
 
-export const ACTIONABLE_CUE_DEDUPE_MS = 2500;
+const ACTIONABLE_CUE_DEDUPE_MS = 2500;
 
 const CUE_KIND_BY_FAMILY = Object.freeze({
     needsYou: 'summons',

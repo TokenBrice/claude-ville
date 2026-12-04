@@ -117,7 +117,7 @@ function setSteer(out, x, y, constrained) {
  * `constrainSteeringToTarget` written into `out` (`{ x, y, constrained }`)
  * and returned, so the renderer's per-pair steering allocates nothing (FP-8).
  */
-export function constrainSteeringInto(out, x, y, nextX, nextY, targetX, targetY) {
+function constrainSteeringInto(out, x, y, nextX, nextY, targetX, targetY) {
     const currentX = Number(x);
     const currentY = Number(y);
     const candidateX = Number(nextX);

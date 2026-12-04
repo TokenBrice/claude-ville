@@ -34,7 +34,7 @@ export const HDR_MARKS_ABOVE_EMITTER = 0.5;
 // Emission-luma floors of the three emitter courses (ColorHDR's prototype).
 export const HDR_EMITTER_COURSE_LUMA = Object.freeze([0.10, 0.30, 0.55]);
 // Each course's share of the emitter headroom (peak − 1).
-export const HDR_EMITTER_COURSE_SHARE = Object.freeze([0.35, 0.65, 1.0]);
+const HDR_EMITTER_COURSE_SHARE = Object.freeze([0.35, 0.65, 1.0]);
 const HDR_EMITTER_PEAK = Object.freeze({ subtle: 1.5, full: 2.0 });
 // "Emitters never outshine the action-needed marks" (10.2), in absolute
 // light as well as in gain: a lifted emitter pixel's linear luminance stays
@@ -43,7 +43,7 @@ const HDR_EMITTER_PEAK = Object.freeze({ subtle: 1.5, full: 2.0 });
 // mark cannot outrank a white flame core without lifting the flame below its
 // own SDR value, which the cap never does.
 export const HDR_CAP_MARK_HUE = STATUS_VISUALS.waiting_on_user.color;
-export const HDR_EMITTER_CAP_MARGIN = 0.02;
+const HDR_EMITTER_CAP_MARGIN = 0.02;
 // Rec.709 luma of the (linear-ish) emission attachment, for the courses.
 export const EMISSION_LUMA = Object.freeze([0.2126, 0.7152, 0.0722]);
 export const P3_ROLE_CHROMA = 1.22;
@@ -107,7 +107,7 @@ export function hdrGainTable(mode) {
 // The emitter courses wait for the lamps: the `settling` lamp course
 // (GradeEvaluator.lampCourseAt), the minutes BuildingSprite.lampsLitAt and
 // the Lighthouse beam use. Marks never wait.
-export const HDR_LAMP_COURSE = 1;
+const HDR_LAMP_COURSE = 1;
 
 export function hdrLampsLit(atmosphere) {
     const minute = Number(atmosphere?.clock?.minuteOfDay);
@@ -210,7 +210,7 @@ const outsideUnit = c => c.some(v => v < -1e-4 || v > 1 + 1e-4);
  * down (8 steps) until it fits the P3 gamut — step for step what the GLSL
  * and WGSL `p3RoleChroma` do to a role pixel or an action-mark texel.
  */
-export function p3RoleChroma(lin) {
+function p3RoleChroma(lin) {
     const lab = mul3(OKLAB_FROM_LMS_CBRT, mul3(OKLAB_LMS_FROM_LINEAR_SRGB, lin).map(Math.cbrt));
     const stretched = mid => p3FromOklab([lab[0], lab[1] * mid, lab[2] * mid]);
     let p3 = stretched(P3_ROLE_CHROMA);

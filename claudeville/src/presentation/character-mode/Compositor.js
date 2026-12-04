@@ -6,7 +6,7 @@ import { clearDetachedCodexWrench } from './CodexEngineerGrips.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES, IDLE_FRAMES } from './SpriteSheet.js';
 
 export {
-    agentPaletteVariant, parseTrimColor, robeHueTurn, robeVariant, shiftRobeColor, sourceList, trimIndex,
+    agentPaletteVariant, robeHueTurn, robeVariant, shiftRobeColor, sourceList,
     ROBE_HUE_LIMIT_DEG, ROBE_VALUE_RANGE, ROBE_VARIANT_COUNT,
 } from '../../domain/utils/PaletteSwap.js';
 

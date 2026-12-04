@@ -102,7 +102,7 @@ export function normalizeLightSource(source = {}, defaults = {}) {
 // on a wall: role `aperture` with a face normal) at APERTURE_SPILL (2.4: a
 // window's light spills down its own face to the street). The Canvas pool
 // stamps and the hybrid pools step their ground course on it.
-export const LIGHT_HEIGHT_BAND = 24;
+const LIGHT_HEIGHT_BAND = 24;
 export const APERTURE_SPILL = 0.35;
 export function groundCourseHeight(light) {
     const band = Math.max(0, (Number(light?.height) || 0) - LIGHT_HEIGHT_BAND);
@@ -206,7 +206,7 @@ export function fixturePoolReach(energy) {
 // a few levels per beat instead of swinging a whole block. Windows, lamps and
 // attention lights never call this; reduced motion holds 1.
 export const FIRE_BREATH_QUANTA = Object.freeze([0.86, 0.94, 1.0]);
-export const FIRE_BREATH_BEAT_MS = 140;
+const FIRE_BREATH_BEAT_MS = 140;
 // Pools up to this ground radius (world px) breathe the full quanta; a wider
 // pool breathes in proportion, never under FIRE_BREATH_MIN_DEPTH.
 const FIRE_BREATH_FULL_RADIUS = 34;

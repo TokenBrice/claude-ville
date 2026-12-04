@@ -80,20 +80,20 @@ const FISHING_SEARCH_TILES = 8;
 // operator decision), on the particle system's own dragonfly pool (never the
 // shared 240 cap). One joins every DRAGONFLY_SPAWN_GAP_MS; shed with the fauna
 // cadence under frame pressure; held still under reduced motion.
-export const DRAGONFLY_ZOOM_CAPS = Object.freeze([[2, 8], [0, 5]]);
+const DRAGONFLY_ZOOM_CAPS = Object.freeze([[2, 8], [0, 5]]);
 const DRAGONFLY_SPAWN_GAP_MS = 1800;
 const LILY_CLUSTER_TILES = 1.6;
 // Songbirds: 3 from z0.9 (wide shot), 5 from z2 (relaxed 2026-11-23, operator
 // decision); none in rain, storm or at night, and they settle into the trees
 // once the forecast squall is on the sea (W6.4); one perched bird under
 // reduced motion.
-export const SONGBIRD_ZOOM_CAPS = Object.freeze([[2, 5], [0.9, 3]]);
+const SONGBIRD_ZOOM_CAPS = Object.freeze([[2, 5], [0.9, 3]]);
 // Fireflies: Apr–Oct, dusk and night, clear air, on fixed grass homes near
 // water. Twelve at the wide shot and z2, sixteen from z3. Their 2 s blink
 // holds a dim course around a longer core + halo course; all light is drawn
 // after the grade. Drift and blink use only the stepped motion clock.
 const FIREFLY_HOMES = 48;
-export const FIREFLY_ZOOM_CAPS = Object.freeze([[3, 16], [2, 12], [0.9, 12]]);
+const FIREFLY_ZOOM_CAPS = Object.freeze([[3, 16], [2, 12], [0.9, 12]]);
 const FIREFLY_CYCLE_MS = 2000;
 const FIREFLY_ON_MS = 1400;
 const FIREFLY_CORE = '#e4d594';
@@ -279,8 +279,8 @@ const SONGBIRD_SHADOW = 'rgba(0, 0, 0, 0.16)';
 // rain and storm, under frame pressure (the fauna cadence) and under
 // reduced motion, holding the standing frame where they are; the hens and
 // the dog go in at night and in the wet, fading over LIVESTOCK_AWAY_MS.
-export const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 6], [0, 3]]);
-export const FAUNA_SHEET_ROWS = Object.freeze(['south', 'east', 'north', 'west']);
+const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 6], [0, 3]]);
+const FAUNA_SHEET_ROWS = Object.freeze(['south', 'east', 'north', 'west']);
 const LIVESTOCK_AWAY_MS = 8000;
 const LIVESTOCK_SHADOW = 'rgba(0, 0, 0, 0.16)';
 // Walk cadence: frames per second scale with speed (a trot is quicker).
@@ -2125,7 +2125,7 @@ function roostAt(x, y, facing, id) {
 
 // QW-2 — the knot wind (Wind.baseWindX) from which a bird at rest turns its
 // beak into the wind: a clear day's breeze and up, never fog's still air.
-export const UPWIND_FACING_WIND = 0.35;
+const UPWIND_FACING_WIND = 0.35;
 
 /**
  * QW-2 — a roosting gull's or standing heron's facing (1 screen right, −1
@@ -2328,7 +2328,7 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
  * DEER_WALK, grazing (turning to face the meadow halfway), back over the
  * last DEER_WALK; `alpha` steps in and out in DEER_FADE_STEPS quarters.
  */
-export function deerDawnPose(progress, spanS = 100, out = {}) {
+function deerDawnPose(progress, spanS = 100, out = {}) {
     const p = clamp(Number(progress) || 0, 0, 1);
     const { from, graze } = DEER_DAWN_ROUTE;
     const walkS = Math.max(1, DEER_WALK * (Number(spanS) || 100));
@@ -2645,7 +2645,7 @@ function hexUnit(hex) {
 }
 
 /** The night share (0 day .. 1 night) in 1/8 steps: the lighting's beacon intensity, else 1 - ambient. */
-export function faunaNightShare(lighting) {
+function faunaNightShare(lighting) {
     if (!lighting) return 0;
     const beacon = Number(lighting.beaconIntensity);
     const ambient = Number(lighting.ambientLight);
@@ -2658,7 +2658,7 @@ export function faunaNightShare(lighting) {
  * returned as is at or under the knee; above it the value compresses so that
  * graded white lands on the ceiling, by `share`. Hue and order are kept.
  */
-export function faunaNightHold(graded, { share, knee, ceiling, white }) {
+function faunaNightHold(graded, { share, knee, ceiling, white }) {
     const l = rgbLuma(graded);
     if (!(share > 0) || l <= knee || white <= knee || ceiling >= white) return graded;
     const held = knee + (l - knee) * Math.max(0, ceiling - knee) / (white - knee);

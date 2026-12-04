@@ -9,7 +9,7 @@
 // (Asia/Calcutta, Europe/Kiev) carries its target's city. 549 zones,
 // 131 of them aliases.
 
-export const ZONE_TABLE_SOURCE = 'tzdata 2026e';
+const ZONE_TABLE_SOURCE = 'tzdata 2026e';
 
 const ZONES = Object.freeze({
     "Africa": "Abidjan 53 -40,Accra 56 -2,Addis_Ababa 90 387,Algiers 368 31,Asmara 153 389,Asmera -13 368,Bamako 127 -80,Bangui 44 186,Banjul 135 -166,Bissau 119 -156,Blantyre -158 350,Brazzaville -43 153,Bujumbura -34 294,Cairo 301 313,Casablanca 337 -76,Ceuta 359 -53,Conakry 95 -137,Dakar 147 -174,Dar_es_Salaam -68 393,Djibouti 116 432,Douala 41 97,El_Aaiun 272 -132,Freetown 85 -132,Gaborone -246 259,Harare -178 311,Johannesburg -262 280,Juba 49 316,Kampala 3 324,Khartoum 156 325,Kigali -19 301,Kinshasa -43 153,Lagos 65 34,Libreville 4 95,Lome 61 12,Luanda -88 132,Lubumbashi -117 275,Lusaka -154 283,Malabo 38 88,Maputo -260 326,Maseru -295 275,Mbabane -263 311,Mogadishu 21 454,Monrovia 63 -108,Nairobi -13 368,Ndjamena 121 151,Niamey 135 21,Nouakchott 181 -159,Ouagadougou 124 -15,Porto-Novo 65 26,Sao_Tome 3 67,Timbuktu 53 -40,Tripoli 329 132,Tunis 368 102,Windhoek -226 171",

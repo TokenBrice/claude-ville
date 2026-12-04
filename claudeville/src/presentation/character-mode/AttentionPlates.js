@@ -191,7 +191,7 @@ export function crestAgeText(ms) {
 }
 
 // A plate's identity for hover hand-back: its members' ids, sorted.
-export function attentionPlateKey(ids) {
+function attentionPlateKey(ids) {
     return [...(ids || [])].map(String).sort().join('\0');
 }
 
@@ -1129,7 +1129,7 @@ export function attentionScreenRects(layout, { includeTallies = false } = {}) {
  * via `reserveAttentionPlates`) at Layer 2 (`OVERLAY_LAYER_ATTENTION`) in the
  * shared 96 px `OverlayOccupancyGrid`.
  */
-export function reserveAttentionLayoutInGrid(grid, layout, { viewport = null, outRects = null, pad = 2 } = {}) {
+function reserveAttentionLayoutInGrid(grid, layout, { viewport = null, outRects = null, pad = 2 } = {}) {
     if (!grid || !layout) return 0;
     if (Array.isArray(layout)) {
         return reserveAttentionPlates(grid, layout, viewport, outRects, pad);

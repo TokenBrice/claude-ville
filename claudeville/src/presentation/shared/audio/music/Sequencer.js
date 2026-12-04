@@ -113,7 +113,7 @@ function timedChord(name, time) {
 // ── pure score compilation ──
 
 /** `[[semi, beats]]` → `[{ beat, semi, beats }]` from `offset` beats; rests skipped. */
-export function lineFrom(notes, offset = 0) {
+function lineFrom(notes, offset = 0) {
     const out = [];
     let beat = offset;
     for (const [semi, beats] of notes || []) {
@@ -124,7 +124,7 @@ export function lineFrom(notes, offset = 0) {
 }
 
 /** Per-bar chords (a pair splits the bar in half) → `[{ beat, name }]`. */
-export function timelineFrom(chords, beatsPerBar, offsetBar = 0) {
+function timelineFrom(chords, beatsPerBar, offsetBar = 0) {
     const out = [];
     (chords || []).forEach((entry, i) => {
         const halves = Array.isArray(entry) ? entry : [entry, entry];
@@ -153,12 +153,12 @@ function canonicalLines(piece) {
 }
 
 /** The grammar's slot sizes: `[variants per position]`, empty without cells. */
-export function grammarShape(piece) {
+function grammarShape(piece) {
     if (!Array.isArray(piece?.grammar) || !piece.cells) return [];
     return piece.grammar.map(slot => Math.max(1, piece.cells[slot]?.length || 1));
 }
 
-export function renditionKey(name, tuple) {
+function renditionKey(name, tuple) {
     return `${name}:${tuple.length ? tuple.join('') : 'canonical'}`;
 }
 

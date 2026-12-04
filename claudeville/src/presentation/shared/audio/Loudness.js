@@ -22,7 +22,7 @@ export const PROGRAM_TRIM_DB = 26.7;
 // Slider law (UX-8, S2 "Slider semantics"): steps 0-10, 0 = off.
 // Master volume: 3.6 dB per step, step 10 = unity, the last gain before the
 // fade (after the limiter), so a step changes level only.
-export const VOLUME_STEP_DB = 3.6;
+const VOLUME_STEP_DB = 3.6;
 export const STANDARD_VOLUME_STEP = 6;
 
 function stepGain(step, dbPerStep) {

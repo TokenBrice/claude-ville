@@ -19,17 +19,17 @@ import { TokenUsage } from '../../../domain/value-objects/TokenUsage.js';
 import { isAudibleAgent } from './AudibleWorld.js';
 
 // Tool starts count toward a building's density for this long.
-export const DENSITY_WINDOW_MS = 60_000;
+const DENSITY_WINDOW_MS = 60_000;
 // Accent rate (per minute) = CAP · (1 − e^(−starts/KNEE)): monotonic in
 // density, saturating, and with slope CAP/KNEE < 1 it is always below the
 // start rate — never one accent per call.
 export const ACCENT_CAP_PER_MIN = 18;
-export const ACCENT_KNEE_PER_MIN = 24;
+const ACCENT_KNEE_PER_MIN = 24;
 // A token delta this large between observations is one Mine beat (the Mine's
 // worker is token burn; LandmarkActivity's ritual threshold).
-export const TOKEN_BEAT_MIN = 256;
+const TOKEN_BEAT_MIN = 256;
 // An agent works the Mine while its last token beat is this recent.
-export const MINE_ACTIVE_MS = 12_000;
+const MINE_ACTIVE_MS = 12_000;
 // Each agent owns one third of a building's slots (its pitch index mod 3),
 // so co-present agents keep distinct slots.
 const GRID_STRIDE = 3;

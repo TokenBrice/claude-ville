@@ -330,7 +330,7 @@ export function setCalmSceneHints(hints = {}) {
     return getCalmSceneHints();
 }
 
-export function getCalmSceneHints() {
+function getCalmSceneHints() {
     return { ...calmSceneHints };
 }
 

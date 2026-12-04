@@ -48,7 +48,7 @@ const COLOR_CACHE_LIMIT = 1024;
 const MIN_RECORD_ALPHA = 0.004;
 // A safety ceiling, not a budget: dropping cues would hide truth, so it sits
 // far above any observed frame (dense-100 at the overview stays under 3k).
-export const GROUND_CUE_RECORD_LIMIT = 32768;
+const GROUND_CUE_RECORD_LIMIT = 32768;
 export const GROUND_CUE_TEXTURE_KEY = 'ground:cue-atlas';
 
 // B.3 — dot runs. A run holds up to CUE_RUN_DOTS dots of one paint and one

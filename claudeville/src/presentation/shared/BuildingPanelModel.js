@@ -64,12 +64,12 @@ import { waitReasonLabel } from './AgentPresentation.js';
 export const BUILDING_ROSTER_VISIBLE_LIMIT = 6;
 export const BUILDING_HARBOR_VISIBLE_GROUPS = 6;
 export const BUILDING_HARBOR_VISIBLE_LANES = 3;
-export const BUILDING_SECTION_VISIBLE_LIMIT = 4;
-export const BUILDING_TAVERN_SEAT_CAPACITY = 8;
+const BUILDING_SECTION_VISIBLE_LIMIT = 4;
+const BUILDING_TAVERN_SEAT_CAPACITY = 8;
 // VillageDirector keeps a tool event in a building signal for 25 s.
-export const BUILDING_DIRECTOR_TOOL_TTL_MS = 25_000;
+const BUILDING_DIRECTOR_TOOL_TTL_MS = 25_000;
 // A failed CI check is beacon news for an hour unless a later run passes.
-export const BUILDING_FAILED_CHECKS_WINDOW_MS = 60 * 60_000;
+const BUILDING_FAILED_CHECKS_WINDOW_MS = 60 * 60_000;
 export const BUILDING_PANEL_TYPES = Object.freeze([
     'command', 'tavern', 'harbor', 'forge', 'taskboard', 'mine', 'portal', 'archive', 'watchtower',
 ]);
@@ -189,7 +189,7 @@ function agentIdOf(value) {
     return String(value.id ?? value.agentId ?? '');
 }
 
-export function isDepartedAgent(agent) {
+function isDepartedAgent(agent) {
     if (!agent || typeof agent !== 'object') return false;
     if (agent.isDeparted === true) return true;
     const departedAt = agent.departedAt;
@@ -351,7 +351,7 @@ function portalHostIdentity(tool, input, classification = null) {
 }
 
 /** Host for a portal call: the URL host, else the MCP server name. Never a path. */
-export function portalHostOf(tool, input, classification = null) {
+function portalHostOf(tool, input, classification = null) {
     return safePhrase(portalHostIdentity(tool, input, classification), 40);
 }
 
@@ -393,7 +393,7 @@ function intentPhrase(intent) {
  * a basename or host; otherwise the behaviour intent's known reason;
  * otherwise the honest quiet state.
  */
-export function agentDetailPhrase(agent, { behavior = null, tavernEntry = null, buildingType = '' } = {}) {
+function agentDetailPhrase(agent, { behavior = null, tavernEntry = null, buildingType = '' } = {}) {
     const status = statusOf(agent);
     const tool = liveTool(agent);
     const input = liveToolInput(agent);
@@ -1903,7 +1903,7 @@ function hash53(text) {
 }
 
 /** A bounded, deterministic signature of a model fragment (see the replacer). */
-export function buildingPanelSignature(value) {
+function buildingPanelSignature(value) {
     const json = JSON.stringify(value, signatureReplacer) ?? 'undefined';
     return `${json.length.toString(36)}.${hash53(json)}`;
 }

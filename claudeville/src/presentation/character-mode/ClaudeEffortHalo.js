@@ -127,7 +127,7 @@ export function isClaudeWizardIdentity(identity) {
     return identity.paletteKey === 'claude' && String(identity.modelClass || '').toLowerCase() !== 'haiku';
 }
 
-export function claudeEffortHaloTier(effortTier) {
+function claudeEffortHaloTier(effortTier) {
     const tier = String(effortTier || '').toLowerCase();
     return Object.prototype.hasOwnProperty.call(CLAUDE_HALO_TIERS, tier) ? tier : null;
 }

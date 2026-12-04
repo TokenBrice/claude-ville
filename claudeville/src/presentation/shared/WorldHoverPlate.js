@@ -19,7 +19,7 @@ import { BUILDING_DEFS } from '../../config/buildings.js';
 import { formatElapsed } from './Formatters.js';
 import { currentToolPresentation } from './AgentPresentation.js';
 
-export const HOVER_PLATE_DELAY_MS = 250;
+const HOVER_PLATE_DELAY_MS = 250;
 const WARM_WINDOW_MS = 300;
 const HIDE_GRACE_MS = 120;
 const POINTER_GAP = 16;
@@ -54,7 +54,7 @@ export function buildingHoverLine(buildingType, { count = 0, patrons = 0 } = {})
 }
 
 // True on the Village Strip profile (`/strip/`).
-export function isStripProfile(root = globalThis.document?.documentElement) {
+function isStripProfile(root = globalThis.document?.documentElement) {
     return root?.dataset?.cvProfile === 'strip';
 }
 

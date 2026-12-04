@@ -526,7 +526,7 @@ function classifyMcpToolName(name) {
     return classification ? { ...classification, confidence: 0.8 } : null;
 }
 
-export function normalizeToolInput(input) {
+function normalizeToolInput(input) {
     if (input == null) return '';
     if (typeof input === 'string') return input.toLowerCase();
     if (typeof input === 'object') {
@@ -548,12 +548,12 @@ export function compactToolLabel(value, fallback = '', maxChars = 18) {
     return base.length > maxChars ? `${base.slice(0, Math.max(1, maxChars - 3))}...` : base;
 }
 
-export function isDocumentationToolInput(input) {
+function isDocumentationToolInput(input) {
     const text = normalizeToolInput(input);
     return DOCUMENTATION_INPUT_PATTERN.test(text);
 }
 
-export function isCodeToolInput(input) {
+function isCodeToolInput(input) {
     const text = normalizeToolInput(input);
     return CODE_INPUT_PATTERN.test(text) && !isDocumentationToolInput(input);
 }
@@ -569,7 +569,7 @@ function tryParseToolInput(input) {
     }
 }
 
-export function extractToolCalls(input) {
+function extractToolCalls(input) {
     const parsed = tryParseToolInput(input);
     const calls = [];
     const collect = (value) => {

@@ -27,7 +27,7 @@ function optionalNumber(value, { nonnegative = false } = {}) {
     return number;
 }
 
-export const TODO_LIMIT = 64;
+const TODO_LIMIT = 64;
 
 export function normalizeTodoList(value) {
     return Array.isArray(value)

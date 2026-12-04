@@ -56,7 +56,7 @@ export const IDENTITY_LABEL = Object.freeze({
 // grow with the world while the label does not. `markDepth` is in world
 // texels below the feet (AgentGroundMarks.groundMarkDepth); the default is
 // the plain contact shadow of an ordinary body.
-export const IDENTITY_LABEL_GAP = 2;
+const IDENTITY_LABEL_GAP = 2;
 export function identityLabelTop(zoom = 1, markDepth = 6) {
     return Math.ceil((Number(markDepth) || 0) * (zoom || 1)) + IDENTITY_LABEL_GAP;
 }

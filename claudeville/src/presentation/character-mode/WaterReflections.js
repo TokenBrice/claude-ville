@@ -4,7 +4,7 @@
 import { COAST_FIELD_FLAGS, getCoastField, MAX_CONTACT_GAP } from './CoastBake.js';
 import { effectBudgetMode } from './gpu/GpuWorldPolicy.js';
 
-export const BODY_REFLECTION_CAP = 12;
+const BODY_REFLECTION_CAP = 12;
 const { water, covered } = COAST_FIELD_FLAGS;
 const _candidates = [];
 const _reflections = [];

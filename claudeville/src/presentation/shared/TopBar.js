@@ -273,7 +273,7 @@ export function usageCoverage(agents = []) {
  * unknown while a source is unreadable and nothing was read: a failed read
  * is not evidence of an empty village.
  */
-export function countsPending(state) {
+function countsPending(state) {
     const phase = state?.phase;
     if (phase === VillagePhase.STARTING || phase === VillagePhase.SYNCING) return true;
     if (phase === VillagePhase.DEGRADED) return !(Number(state?.agentCount) > 0);

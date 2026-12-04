@@ -19,11 +19,11 @@ export const MEND_WINDOW_MS = 30 * 60_000;
 // flaky fail/pass loop is one beat, never a repeating celebration.
 export const MEND_QUIET_MS = 10 * 60_000;
 // Open failures held at once (oldest dropped first).
-export const MEND_OPEN_LIMIT = 64;
+const MEND_OPEN_LIMIT = 64;
 // Adapters cut a result's command summary at 80 characters without a marker
 // (`adapters/toolResults.js`), so a summary this long may be a prefix shared
 // by two different commands: it never opens or closes a mend.
-export const MEND_DETAIL_MAX = 79;
+const MEND_DETAIL_MAX = 79;
 
 // Shell tools whose result is the command's own exit (not a stdin write).
 const SHELL_TOOLS = new Set([

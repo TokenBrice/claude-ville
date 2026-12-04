@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 
 const assert = require('assert/strict');
-const fs = require('fs');
-const path = require('path');
 const {
   mergeUnpushedGitEvents,
   parseGitEventsFromCommand,
@@ -145,13 +143,7 @@ function ids(events) {
 }
 
 async function runNormalizationChecks() {
-  const identityPath = path.join(
-    __dirname,
-    '../claudeville/src/presentation/shared/GitEventIdentity.js',
-  );
-  const identitySource = fs.readFileSync(identityPath, 'utf8');
-  const identityModule = `data:text/javascript;base64,${Buffer.from(identitySource).toString('base64')}`;
-  const { normalizeGitEvent } = await import(identityModule);
+  const { normalizeGitEvent } = await import('../claudeville/src/presentation/shared/GitEventIdentity.js');
   const agent = {
     id: 'agent-fixture',
     name: 'Fixture Agent',

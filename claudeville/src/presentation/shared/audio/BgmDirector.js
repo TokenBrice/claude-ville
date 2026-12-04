@@ -113,7 +113,7 @@ function factTime(value) {
  * (on a person or on work); `actionable` is the subset a person has to act
  * on, which is what leans the band back (the attention stage).
  */
-export function workingSectionCounts(world) {
+function workingSectionCounts(world) {
     const counts = bucketCounts(world);
     return {
         working: Number(counts.working) || 0,
@@ -135,7 +135,7 @@ export function bandForWorking(working = 0) {
  * an idle building, `PERCUSSION_FLOOR` for a working one, rising with its
  * accent rate. Pure.
  */
-export function percussionDensities(state) {
+function percussionDensities(state) {
     const out = {};
     for (const id of BUILDING_IDS) {
         const building = state?.buildings?.[id];

@@ -51,7 +51,7 @@ const PARAPET_ROWS = [
 
 let _cachedRuns = null;
 
-export function centralBridgeParapetRuns() {
+function centralBridgeParapetRuns() {
     if (_cachedRuns) return _cachedRuns;
     const runs = [];
     for (const row of PARAPET_ROWS.split(';')) {

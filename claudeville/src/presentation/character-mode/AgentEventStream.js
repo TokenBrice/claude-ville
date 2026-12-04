@@ -574,7 +574,7 @@ export class AgentEventStream {
 }
 
 // D8 — a plan needs this many items before closing it is a beat.
-export const PLAN_CLOSE_MIN_ITEMS = 3;
+const PLAN_CLOSE_MIN_ITEMS = 3;
 const PLAN_CLOSED_KEYS_PER_AGENT = 16;
 
 /**
@@ -618,5 +618,3 @@ export function resultBuilding(agent, result) {
     if (!classified?.building) return null;
     return placedToolBuilding(classified) || homeDistrictFor(agent) || null;
 }
-
-export { nowMs };

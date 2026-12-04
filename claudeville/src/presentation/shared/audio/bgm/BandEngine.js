@@ -43,12 +43,12 @@ export const EVENSONG_SEAT_OFFSET_DB = Object.freeze({
     day: Object.freeze({ lead: -1.5, bass: 11.7, engine: 11.7 }),
 });
 // Written length share per seat (the Sequencer's LENGTH for these seats).
-export const EVENSONG_LENGTH_SHARE = Object.freeze({ lead: 0.92, bass: 0.98, engine: 0.9 });
+const EVENSONG_LENGTH_SHARE = Object.freeze({ lead: 0.92, bass: 0.98, engine: 0.9 });
 // The band a voicing is read at: the harness's steady band.
 const EVENSONG_VOICING_BAND = 2;
 // After the last written beat, the players ring out this long before the
 // engine counts itself finished.
-export const EVENSONG_TAIL_SEC = 2;
+const EVENSONG_TAIL_SEC = 2;
 
 // The comp's held release tone sits under its figure.
 export const EVENSONG_RELEASE_HARMONY_VEL = 0.7;

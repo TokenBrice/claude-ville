@@ -19,7 +19,7 @@ const WAITING_ON_USER_TOOLS = new Set([
 // Heuristic gate: lastMessage text-match for ERRORED is loud (false positives
 // from agents echoing user prose). Keep off by default; flip when paired with
 // a stricter classifier.
-export const ENABLE_ERROR_HEURISTIC = false;
+const ENABLE_ERROR_HEURISTIC = false;
 const ERROR_MESSAGE_PATTERN = /^FAIL[: ]|error:|exception\b|timeout/i;
 const GIT_FAIL_WINDOW_MS = 60_000;
 

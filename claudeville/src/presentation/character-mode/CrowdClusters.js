@@ -6,7 +6,7 @@ import { worldToTile } from './Projection.js';
 // instead of a grid cell, so a busy building reads as one aura and one tab
 // with an exact count; everyone else (walkers, plaza crowds, members far from
 // their building) buckets into cells exactly as before.
-export const COHORT_MIN_MEMBERS = 2;
+const COHORT_MIN_MEMBERS = 2;
 export const COHORT_REACH_TILES = 6;
 
 function cohortSites(cohorts) {
@@ -29,7 +29,7 @@ function cohortSiteFor(entry, sites, tileX, tileY) {
     return Math.hypot(tileX - site.tileX, tileY - site.tileY) <= COHORT_REACH_TILES ? site : null;
 }
 
-export function dominantCountKey(counts) {
+function dominantCountKey(counts) {
     let bestKey = null;
     let bestCount = -1;
     for (const [key, count] of Object.entries(counts || {})) {

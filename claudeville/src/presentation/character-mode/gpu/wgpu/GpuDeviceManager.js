@@ -27,7 +27,7 @@ export function adapterInfo(adapter) {
 }
 
 /** True for a fallback (software) adapter or one naming a software rasterizer. */
-export function isSoftwareAdapter(adapter) {
+function isSoftwareAdapter(adapter) {
     const info = adapterInfo(adapter);
     return info.isFallbackAdapter
         || isSoftwareRasterizer(`${info.vendor} ${info.architecture} ${info.device} ${info.description}`);

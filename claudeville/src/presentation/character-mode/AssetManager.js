@@ -59,7 +59,7 @@ export const DERIVED_ART_PRIORITY = Object.freeze({
     BACKGROUND_PROFILE: 2,
 });
 
-export function materialChannelCacheKey(assetVersion, atlasKey, frameKey) {
+function materialChannelCacheKey(assetVersion, atlasKey, frameKey) {
     return `${String(assetVersion || '')}::${String(atlasKey || '')}::${String(frameKey || '')}`;
 }
 

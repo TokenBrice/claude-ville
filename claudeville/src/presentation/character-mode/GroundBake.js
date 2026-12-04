@@ -1458,7 +1458,7 @@ function groundFieldFrom({ bounds, cols, rows, texelW, classes, weather, dewSite
  * kept share of every candidate (SeasonalAmbience scales its odds by it).
  * Null when there are none.
  */
-export function dewSitesFrom(candidates, cols, x0, y0) {
+function dewSitesFrom(candidates, cols, x0, y0) {
     if (!candidates?.length) return null;
     const kept = [];
     for (const i of candidates) {
@@ -2811,7 +2811,7 @@ const REED_AUTUMN = Object.freeze({ base: FOLIAGE[1], mid: WILLOW_GOLD[3], tip: 
 // W2.4 (spec 02 §4.10) — the dawn dew's sites: the sunlit tufts' tip (`t`)
 // and lit (`l`) texels, kept at DEW_SITE_SHARE by a fixed hash and capped at
 // DEW_SITE_CAP, as world px pairs (`groundField.dewSites`).
-export const DEW_SITE_SHARE = 0.125;
+const DEW_SITE_SHARE = 0.125;
 export const DEW_SITE_CAP = 8192;
 
 function* drawDecals(r, ctx) {
@@ -3707,7 +3707,7 @@ function winterKeyOf(renderer) {
     return bucket || frost ? `w${bucket}f${frost}${rising ? 'r' : ''}${patches ? `p${patches}` : ''}${rising ? '' : frostShadeKey(frost)}` : '';
 }
 
-export function frostPatchStrength() {
+function frostPatchStrength() {
     return lookStrength('gw3');
 }
 

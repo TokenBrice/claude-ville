@@ -8,7 +8,7 @@
  * feature (e.g. `extensions.mood`, `extensions.affinity`).
  */
 
-export const BIOGRAPHY_SCHEMA_VERSION = 4;
+const BIOGRAPHY_SCHEMA_VERSION = 4;
 
 const RECENT_PUSH_KEY_LIMIT = 96;
 export const LIFE_EPISODE_LIMIT = 32;

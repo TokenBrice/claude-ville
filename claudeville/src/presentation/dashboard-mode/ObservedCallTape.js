@@ -33,12 +33,12 @@ export const TAPE_PITCH = 4; // a 3 px block and a 1 px gap per bucket
 export const TAPE_WIDTH = TAPE_BUCKETS * TAPE_PITCH; // 160
 export const TAPE_SHORT_WIDTH = TAPE_SHORT_BUCKETS * TAPE_PITCH; // 80
 export const TAPE_HEIGHT = 16;
-export const TAPE_MAX_BLOCKS = 3;
-export const STRIP_SCALE = 3;
+const TAPE_MAX_BLOCKS = 3;
+const STRIP_SCALE = 3;
 export const STRIP_WIDTH = TAPE_WIDTH * STRIP_SCALE; // 480
 // 9.11 — transcript ticks hang in their own lane above the 3x tape, so a
 // full column's third observed block can never touch an 8 px act tick.
-export const STRIP_TICK_LANE = 8;
+const STRIP_TICK_LANE = 8;
 export const STRIP_HEIGHT = STRIP_TICK_LANE + TAPE_HEIGHT * STRIP_SCALE; // 56
 
 export const CELL_LOOK = 1;
@@ -48,7 +48,7 @@ export const CELL_ACT = 2;
 export const HOURS_PER_DAY = 24;
 export const HOUR_CELL_W = 6;
 export const HOUR_CELL_H = 8;
-export const HOUR_CELL_GAP = 1;
+const HOUR_CELL_GAP = 1;
 export const HOUR_CELL_PITCH = HOUR_CELL_W + HOUR_CELL_GAP;
 export const HOURS_STRIP_WIDTH = HOURS_PER_DAY * HOUR_CELL_PITCH - HOUR_CELL_GAP; // 167
 export const HOURS_STRIP_HEIGHT = HOUR_CELL_H; // 8
@@ -88,7 +88,7 @@ const UNOBSERVED = Object.freeze({ observed: false, act: 0, look: 0, status: nul
 
 const ACT_CATEGORIES = new Set(['write', 'exec', 'task']);
 
-export function callClass(tool) {
+function callClass(tool) {
     return ACT_CATEGORIES.has(toolCategory(tool)) ? CELL_ACT : CELL_LOOK;
 }
 

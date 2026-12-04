@@ -10,7 +10,7 @@ import { VERIFIED_CELEBRATION_MS } from './ActionVocabulary.js';
 import { worldToTile } from './Projection.js';
 import { noteMoment } from './MomentTally.js';
 
-export const SQUAD_NOTICE_RADIUS_TILES = 8;
+const SQUAD_NOTICE_RADIUS_TILES = 8;
 export const SQUAD_NOTICE_CAP = 6;
 const NOTICED_KINDS = new Set(['commit', 'push', 'release', 'mended']);
 

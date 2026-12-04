@@ -37,7 +37,7 @@ import {
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 
 export const HULL_ROLL_FRAMES = 5;
-export const HULL_ROLL_STEP_DEG = 1.5;
+const HULL_ROLL_STEP_DEG = 1.5;
 const HULL_ROLL_CENTRE = 2;
 const TIMBER = materialClassId('timber');
 // W6.3 — the tide overlays' matter: the quay's wet course is stone, the
@@ -505,7 +505,7 @@ export function bayerDissolveStrip(strip, level) {
 
 // Phase 1.3 — the dissolve levels a leaving hull will step through (12, 8
 // and 4 of 16 Bayer texels kept), in the order it reaches them.
-export const BAYER_DISSOLVE_PREBUILD_LEVELS = Object.freeze([12, 8, 4]);
+const BAYER_DISSOLVE_PREBUILD_LEVELS = Object.freeze([12, 8, 4]);
 
 // Whether `strip`'s mask at `keep` (of 16) is already cached.
 export function bayerDissolveLevelReady(strip, keep) {
@@ -550,7 +550,7 @@ export function hullTintCacheSize() {
 // already whole-texel; the records
 // sit on the world texel grid. The tide lifts the hull, its reflection, its
 // waterline collar and its lamps alike (they ride the same water).
-export function hullRise(pose) {
+function hullRise(pose) {
     return (pose.bob | 0) + (pose.tide | 0);
 }
 
@@ -743,7 +743,7 @@ const _collars = new Map();
 // The foam collar hugs a hull lying still at its waterline: never one under
 // way (its V wake carries the foam) nor one the pose marks collar-less (a
 // hull dissolving over the horizon, a pack ghost, the release sloop).
-export function hullShowsCollar(pose) {
+function hullShowsCollar(pose) {
     return !pose?.wake && pose?.collar !== false;
 }
 

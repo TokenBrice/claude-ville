@@ -10,7 +10,7 @@ const BLUE_HOUR_KEY_MINUTE = 19 * 60 + 45;
 const PIN_COALESCE_WINDOW_MS = 15 * 60_000;
 const MAX_EVENT_PINS = 20;
 
-export const DIURNAL_BANDS = Object.freeze(['night', 'dawn', 'day', 'dusk']);
+const DIURNAL_BANDS = Object.freeze(['night', 'dawn', 'day', 'dusk']);
 export const DIURNAL_BAND_LABELS = Object.freeze({
     night: 'Night',
     dawn: 'Dawn',

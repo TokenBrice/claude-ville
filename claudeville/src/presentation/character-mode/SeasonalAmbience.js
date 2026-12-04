@@ -44,9 +44,9 @@ import { PRECIPITATING, precipitationIsFrozen } from './GroundState.js';
 
 const SPAWNS_PER_SECOND = 6;
 const SEASONAL_TAG = 'seasonal-drift';
-export const SEASONAL_DRIFT_CAP = 28;
-export const SEASONAL_DRIFT_WIDE_CAP = 18;
-export const SEASONAL_DRIFT_MIN_ZOOM = 0.9;
+const SEASONAL_DRIFT_CAP = 28;
+const SEASONAL_DRIFT_WIDE_CAP = 18;
+const SEASONAL_DRIFT_MIN_ZOOM = 0.9;
 
 /** W6.1 — the live drift cap at a camera zoom: 28 from z2, 18 at the wide shot, 0 below 0.9 (relaxed 2026-11-23, operator decision). */
 export function seasonalDriftCap(zoom) {
@@ -76,9 +76,9 @@ export const RIVER_PETAL_COLORS = Object.freeze([ART_RAMPS.blossom[2], ART_RAMPS
 // outside spring and autumn.
 export const DEW_GLINT_COLOR = ART_RAMPS.blossomIvory[3];
 export const DEW_DENSITY = 0.0035;
-export const DEW_SLOT_MS = 500;
-export const DEW_SUN_ELEVATION = Object.freeze([0, 12]);
-export const DEW_FOG_MIN = 0.25;
+const DEW_SLOT_MS = 500;
+const DEW_SUN_ELEVATION = Object.freeze([0, 12]);
+const DEW_FOG_MIN = 0.25;
 const DEW_SEASONS = new Set(['spring', 'autumn']);
 const _dewScratch = [];
 

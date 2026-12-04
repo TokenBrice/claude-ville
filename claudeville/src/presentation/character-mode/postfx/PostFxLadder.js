@@ -22,7 +22,7 @@ export const POST_FX_LEVELS = Object.freeze({
 });
 
 // The latched period snaps to one of these refresh rates.
-export const DISPLAY_REFRESH_RATES_HZ = Object.freeze([60, 75, 90, 100, 120, 144, 165, 240]);
+const DISPLAY_REFRESH_RATES_HZ = Object.freeze([60, 75, 90, 100, 120, 144, 165, 240]);
 
 export const POST_FX_LADDER_REASONS = Object.freeze({
     INITIAL: 'initial',
@@ -466,7 +466,7 @@ function finish(state) {
  * and without a timer (Safari, Firefox) the veto is waived, so pacing and the
  * shed-did-not-help guard decide alone. Returns a new state.
  */
-export function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), options = {}) {
+function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), options = {}) {
     const next = normalizeState(state, options);
     const config = next.options;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();

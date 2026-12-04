@@ -21,8 +21,8 @@ export const ALBEDO_PAGE_SIZE = 1024;
 // record's own rect (the V9 uv clamp); the gutter keeps a missed clamp from
 // ever reading a neighbour's pixels.
 export const ALBEDO_PAGE_GUTTER = 2;
-export const ALBEDO_PAGE_MAX_LAYERS = 6;
-export const ALBEDO_PAGE_UNIT_KEY = 'albedo-page';
+const ALBEDO_PAGE_MAX_LAYERS = 6;
+const ALBEDO_PAGE_UNIT_KEY = 'albedo-page';
 // A repack sizes the page so its live set fills at most this share of it.
 const REPACK_FILL = 0.6;
 const REPACK_COOLDOWN_FRAMES = 90;

@@ -302,13 +302,10 @@ module.exports = {
   HOOK_EXPIRY_MS,
   HOOK_MERGE_WINDOW_MS,
   HookOverlay,
-  KNOWN_PROVIDERS,
   MAX_HOOK_SESSIONS,
-  PROMPT_DETAIL_MAX_LENGTH,
   hookOverlay,
   mergeOverlay,
   promptDetailFrom,
   redactSecrets,
-  shouldMergeOverlay,
   truncatePromptDetail,
 };

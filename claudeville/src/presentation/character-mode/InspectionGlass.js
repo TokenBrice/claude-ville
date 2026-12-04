@@ -25,13 +25,13 @@ export const GLASS_EVENT = 'world:glass-setting';
 
 export const GLASS_DIAMETER = 220;
 export const GLASS_RADIUS = 110;
-export const GLASS_RIM_THICKNESS = 4;
+const GLASS_RIM_THICKNESS = 4;
 export const GLASS_RIM_SIZE = 228;
 export const GLASS_RIM_ANCHOR = Object.freeze([114, 114]);
 export const GLASS_DWELL_MS = 300;
 export const GLASS_EXIT_MS = 400;
 export const GLASS_TOUCH_OFFSET_Y = 134;
-export const GLASS_TOUCH_DRAG_THRESHOLD_PX = 6;
+const GLASS_TOUCH_DRAG_THRESHOLD_PX = 6;
 export const GLASS_CUTAWAY_MIN_ZOOM = 2;
 
 export const GLASS_RIM_ASSET_ID = 'overlay.inspectionGlass.rim';
@@ -70,7 +70,7 @@ export function writeGlassSetting(value, storage = globalThis.window?.localStora
  * Returns `2 * radius` frozen `{ y, x0, width }` entries for `y` in
  * `[-radius .. radius - 1]`. Zero floating-point trig or smooth curves.
  */
-export function computeSteppedDiscSpans(radius) {
+function computeSteppedDiscSpans(radius) {
     const r = Math.max(1, Math.floor(Number(radius) || 0));
     const limitSq = (2 * r) * (2 * r);
     const spans = new Array(2 * r);

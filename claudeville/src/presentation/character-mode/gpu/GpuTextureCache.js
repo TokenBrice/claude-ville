@@ -14,7 +14,7 @@ export const STALE_COLD_FRAMES = 30;
 // O(1) and bounded over multi-hour sessions.
 const MAX_EVICTED_KEY_HISTORY = 2048;
 
-export function stripChannelPrefix(key) {
+function stripChannelPrefix(key) {
     return typeof key === 'string' ? key.replace(CHANNEL_PREFIX_RE, '') : '';
 }
 

@@ -81,7 +81,7 @@ export const VILLAGE_CALENDAR_DRESSINGS = Object.freeze([
 // The mean synodic month and a reference new moon (2000-01-06 18:14 UTC):
 // the one lunation clock AtmosphereState's moon and tide read too.
 export const SYNODIC_MONTH_DAYS = 29.530588853;
-export const REFERENCE_NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14);
+const REFERENCE_NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14);
 const DAY_MS = 86400000;
 const HALF_MONTH_DAYS = SYNODIC_MONTH_DAYS / 2;
 
@@ -94,8 +94,8 @@ export function moonAgeDaysAt(utcMs) {
 // Lantern Night: a clear evening within a day of the full moon, from the
 // start of dusk to local midnight.
 export const LANTERN_NIGHT_WINDOW_DAYS = 1;
-export const LANTERN_NIGHT_FROM_MINUTE = 17 * 60;
-export const LANTERN_NIGHT_MAX_CLOUD_COVER = 0.35;
+const LANTERN_NIGHT_FROM_MINUTE = 17 * 60;
+const LANTERN_NIGHT_MAX_CLOUD_COVER = 0.35;
 
 /**
  * True on a Lantern Night evening: moon age within LANTERN_NIGHT_WINDOW_DAYS
@@ -115,11 +115,11 @@ export function isLanternNight({ moonAgeDays, phase, minuteOfDay, weatherType, c
 // The Solstice Terrace Alignment: the two local calendar days at each
 // solstice (month 1-based), and the half hour either side of the real sun's
 // transit when the noon sun stands over the Runic Tide-Terrace sundial.
-export const SOLSTICE_ALIGNMENT_DAYS = Object.freeze([
+const SOLSTICE_ALIGNMENT_DAYS = Object.freeze([
     Object.freeze({ kind: 'june', month: 6, days: Object.freeze([20, 21]) }),
     Object.freeze({ kind: 'december', month: 12, days: Object.freeze([21, 22]) }),
 ]);
-export const SOLSTICE_ALIGNMENT_HALF_WINDOW_MIN = 30;
+const SOLSTICE_ALIGNMENT_HALF_WINDOW_MIN = 30;
 
 /**
  * The solstice day a local calendar date falls on, `{ kind, month, day }`, or
@@ -228,7 +228,7 @@ export const ECLIPSE_SKY_KEYS = Object.freeze([
     }),
 ]);
 // Keys step in quarters (palette-snapped strength), never a smooth ramp.
-export const ECLIPSE_KEY_STEPS = 4;
+const ECLIPSE_KEY_STEPS = 4;
 
 function eclipseShare(row, t) {
     if (row.fullFrom != null && row.fullTo != null) {

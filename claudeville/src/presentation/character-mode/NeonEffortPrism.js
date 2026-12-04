@@ -116,7 +116,7 @@ export function neonEmissiveGate(effortTier) {
     return NEON_EMISSIVE_GATE_BY_TIER[tier] ?? NEON_EMISSIVE_GATE_BY_TIER.none;
 }
 
-export function neonEffortPrismTier(effortTier) {
+function neonEffortPrismTier(effortTier) {
     const tier = String(effortTier || '').toLowerCase();
     return Object.prototype.hasOwnProperty.call(NEON_PRISM_ROWS, tier) ? tier : null;
 }

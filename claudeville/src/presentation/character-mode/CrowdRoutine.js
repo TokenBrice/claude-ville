@@ -30,25 +30,25 @@ import { precipitationIsFrozen } from './GroundState.js';
 export const STROLL_CAP = 6;
 export const MIN_SIT_MS = 45_000;
 export const MAX_SIT_MS = 120_000;
-export const STROLL_DWELL_MIN_MS = 20_000;
-export const STROLL_DWELL_MAX_MS = 40_000;
+const STROLL_DWELL_MIN_MS = 20_000;
+const STROLL_DWELL_MAX_MS = 40_000;
 // A stroll or errand leg that never arrives (blocked, re-aimed) gives up.
 export const STROLL_LEG_TIMEOUT_MS = 90_000;
 export const ERRAND_LEG_TIMEOUT_MS = 45_000;
 // A stroll the cap refused retries after this seeded span, still seated.
-export const STROLL_RETRY_MIN_MS = 15_000;
-export const STROLL_RETRY_MAX_MS = 30_000;
+const STROLL_RETRY_MIN_MS = 15_000;
+const STROLL_RETRY_MAX_MS = 30_000;
 
 export const ERRAND_GAP_MS = 3_000;
-export const ERRAND_DWELL_MIN_MS = 6_000;
-export const ERRAND_DWELL_MAX_MS = 12_000;
-export const ERRAND_COOLDOWN_MIN_MS = 8_000;
-export const ERRAND_COOLDOWN_MAX_MS = 16_000;
+const ERRAND_DWELL_MIN_MS = 6_000;
+const ERRAND_DWELL_MAX_MS = 12_000;
+const ERRAND_COOLDOWN_MIN_MS = 8_000;
+const ERRAND_COOLDOWN_MAX_MS = 16_000;
 // How many recent building visits seed the errand table.
-export const ERRAND_RECENT_WINDOW = 6;
+const ERRAND_RECENT_WINDOW = 6;
 
-export const WIND_DOWN_DWELL_MIN_MS = 12_000;
-export const WIND_DOWN_DWELL_MAX_MS = 25_000;
+const WIND_DOWN_DWELL_MIN_MS = 12_000;
+const WIND_DOWN_DWELL_MAX_MS = 25_000;
 
 export const SUBAGENT_WAIT_PINT_MS = 60_000;
 // Codex waits in slices (wait_agent with a short timeout): the next slice
@@ -69,7 +69,7 @@ export function routineHash(text) {
 }
 
 /** A whole-ms span in [min, max], fixed by `key`. */
-export function seededSpan(key, min, max) {
+function seededSpan(key, min, max) {
     const lo = Math.min(min, max);
     const range = Math.max(0, Math.round(Math.abs(max - min)));
     return lo + (routineHash(key) % (range + 1));
@@ -102,7 +102,7 @@ export function windDownDwellMs(agentId) {
     return seededSpan(`${agentId}:winddown`, WIND_DOWN_DWELL_MIN_MS, WIND_DOWN_DWELL_MAX_MS);
 }
 
-export function isSubagentWaitTool(agent, tool) {
+function isSubagentWaitTool(agent, tool) {
     if (tool === 'wait') return agent?.provider === 'omp';
     return SUBAGENT_WAIT_TOOLS.has(tool);
 }

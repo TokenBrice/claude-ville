@@ -28,26 +28,26 @@ import { MarkTier } from './MarkGovernor.js';
 
 export const ARTIFACT_SIZE = 6;
 export const ARTIFACT_MIN_ZOOM = 1.6;
-export const ARTIFACT_ONE_OF_ZOOM = 2;
+const ARTIFACT_ONE_OF_ZOOM = 2;
 
 // Mirror of LANTERN_SET_DOWN ({ x: 9, y: 2 }): for facing sign s (+1 east, -1 west),
 // the set-down artifact spans x = -s*15 .. -s*9, bottom at y = +2.
-export const ARTIFACT_SET_DOWN = Object.freeze({ minOffset: 9, maxOffset: 15, bottomY: 2 });
+const ARTIFACT_SET_DOWN = Object.freeze({ minOffset: 9, maxOffset: 15, bottomY: 2 });
 
 export const CAIRN_WIDTH = 5;
 export const CAIRN_UNIT_STRIDE = 3;
-export const CAIRN_MAX_EXACT_UNITS = 5;
+const CAIRN_MAX_EXACT_UNITS = 5;
 export const CAIRN_MAX_EXACT_HEIGHT = 14; // 5 * 3 - 1 = 14 (5x14)
 export const CAIRN_BUNDLE_WIDTH = 5;
 export const CAIRN_BUNDLE_HEIGHT = 6;
-export const CAIRN_MIN_OFFSET = 17;
+const CAIRN_MIN_OFFSET = 17;
 export const CAIRN_MAX_OFFSET = 22;
-export const CAIRN_BOTTOM_Y = 2;
+const CAIRN_BOTTOM_Y = 2;
 export const CAIRN_VIEW_CAP = 6;
 export const CAIRN_DOOR_ZONE_CAP = 2;
 
-export const MAX_WORKFLOW_RIBBONS_PER_PARENT = 2;
-export const WORKFLOW_LABEL_MAX_CHARS = 32;
+const MAX_WORKFLOW_RIBBONS_PER_PARENT = 2;
+const WORKFLOW_LABEL_MAX_CHARS = 32;
 
 export const ARTIFACT_KINDS = Object.freeze([
     'billet',
@@ -697,7 +697,7 @@ const CAIRN_STAMP_CACHE_MAX = 64;
 const cairnStampCache = new Map();
 
 /** The stamp cache key of one cairn: its mode and every unit it stands for. */
-export function reportCairnStampKey(cairn) {
+function reportCairnStampKey(cairn) {
     if (!validCairnSpec(cairn)) return null;
     if (cairn.mode === 'bundle') return 'report-cairn:bundle';
     const units = (Array.isArray(cairn.units) ? cairn.units : [])
@@ -887,7 +887,7 @@ export function workflowRibbonRows(slot) {
 }
 
 /** The palette tone of one ribbon row code under `accent`. */
-export function workflowRibbonColor(code, accent = null) {
+function workflowRibbonColor(code, accent = null) {
     if (code === 'a') return HEX_RE.test(String(accent || '')) ? String(accent).toLowerCase() : ART_RAMPS.trimGold[2];
     if (code === 'k') return ART_RAMPS.timber[0];
     if (code === 'c') return ART_RAMPS.blossomIvory[3];

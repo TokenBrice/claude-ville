@@ -35,14 +35,14 @@
 import { buildGlassMap, glassRects, loadImage, readPixels, sidecarUrl } from './RoomGlass.js';
 
 // A > 0.1 of 255.
-export const APERTURE_ALPHA_MIN = 26;
-export const APERTURE_MIN_AREA = 10;
-export const APERTURE_MERGE_DISTANCE = 32;
+const APERTURE_ALPHA_MIN = 26;
+const APERTURE_MIN_AREA = 10;
+const APERTURE_MERGE_DISTANCE = 32;
 export const APERTURE_REGISTRY_CLEARANCE = 30;
 export const APERTURE_GLASS_SNAP = 2;
 export const APERTURE_RADIUS_CAP = 106;
 // Glass group of a template off every pane (a lantern, a forge opening).
-export const APERTURE_OFF_GLASS = -1;
+const APERTURE_OFF_GLASS = -1;
 // Masses whose face-front ground is the landmark's own roof, in sprite px
 // `[x0, y0, x1, y1]`: a window there looks out over roofs, which take no
 // light (2.3). BuildingSprite stands such a room's aperture on the
@@ -51,7 +51,7 @@ export const APERTURE_OFF_GLASS = -1;
 // of the face under it. The Command's windowed drum rises from the keep roof
 // (the surface bake's drum region, `scripts/sprites/bake-surface-channel.mjs`,
 // measures its height to the gate wall's foot, so no sidecar texel can tell).
-export const APERTURE_OVER_ROOF = Object.freeze({
+const APERTURE_OVER_ROOF = Object.freeze({
     command: Object.freeze([Object.freeze([126, 88, 226, 112])]),
 });
 
@@ -86,7 +86,7 @@ function hexByte(value) {
  * room's glass (group k >= 1) is one aperture whatever its size; off-glass
  * blobs keep area >= APERTURE_MIN_AREA and join across a muntin gap.
  */
-export function extractApertureTemplates({ width, height, emissive, glass = null }) {
+function extractApertureTemplates({ width, height, emissive, glass = null }) {
     if (!emissive || !(width > 0) || !(height > 0)) return [];
     const size = width * height;
     const label = new Int32Array(size).fill(-1);

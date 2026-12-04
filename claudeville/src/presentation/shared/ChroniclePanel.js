@@ -46,8 +46,7 @@ export const SUN_ARC_HEIGHT = 36;
 export const SUN_ARC_DEFAULT_WIDTH = 648;
 export const LOOM_STRIP_WIDTH = LOOM_HOURS_PER_DAY * LOOM_PANEL_WIDTH; // 2304 px (24 x 96)
 export const LOOM_STRIP_HEIGHT = LOOM_PANEL_HEIGHT;                    // 72 px
-export const COVERAGE_QUARTERS = 96;
-export { DIURNAL_BAND_LABELS };
+const COVERAGE_QUARTERS = 96;
 
 const KIND_GLYPH = {
     [ChronicleEventKind.ARRIVED]: '→',
@@ -128,7 +127,7 @@ function pluralizeTimelineLabel(value) {
     return [...words, plural].join(' ');
 }
 
-export const CHRONICLE_TIMELINE_PAGE_SIZE = 100;
+const CHRONICLE_TIMELINE_PAGE_SIZE = 100;
 export const HALL_OF_LIVES_CHAPTER_LIMIT = 3;
 export const HALL_OF_LIVES_PAGE_SIZE = 40;
 export const HALL_OF_LIVES_MAX_AVATAR_CANVASES = 120;
@@ -268,7 +267,7 @@ export function encodeCoverageMask(input) {
 }
 
 /** Resolve diurnal band boundaries for a Chronicle day (supplied solar times or date's real sun). */
-export function resolveChronicleSolar({ dateKey = null, solar } = {}) {
+function resolveChronicleSolar({ dateKey = null, solar } = {}) {
     if (solar !== undefined) return resolveDiurnalBands({ solar });
     if (typeof dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
         try {

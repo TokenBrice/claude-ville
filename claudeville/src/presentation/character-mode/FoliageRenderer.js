@@ -530,7 +530,7 @@ function isSnowPixel(data, i) {
  * thickens from its upper edge as the snow bucket steps 1 → 3, and every
  * written pixel is an authored snow pixel.
  */
-export function dustSnowCanopy(data, laden, width, height, depth) {
+function dustSnowCanopy(data, laden, width, height, depth) {
     for (let x = 0; x < width; x++) {
         let run = 0;
         for (let y = 0; y < height; y++) {
@@ -627,7 +627,7 @@ export function canopyDepth(indices, width) {
 // crown's last clump until the share reaches 1 (the bare sheet), so a crown
 // is never bare before its stage says so and December's young oaks keep a
 // marcescent clump (the raw key tops out near 0.8 on a small crown).
-export function shedKeys(clumps, radial, salt) {
+function shedKeys(clumps, radial, salt) {
     const raw = clumps.map((c) => SHED_KEY_HASH * pixelHash(Math.round(c.x), Math.round(c.y), salt) + SHED_KEY_CORE * (1 - radial(c)));
     const order = raw.map((_, k) => k).sort((a, b) => raw[a] - raw[b] || a - b);
     const keys = new Array(clumps.length);

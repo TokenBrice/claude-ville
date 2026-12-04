@@ -6,7 +6,7 @@ export const VERIFIED_OUTCOME_EVENT = EVENTS.OUTCOME_VERIFIED;
 // `mended` (D2): the same shell command that failed with a real exit code
 // later passed for the same agent (`character-mode/OutcomeMends.js`).
 export const VERIFIED_OUTCOME_KINDS = Object.freeze(['commit', 'push', 'release', 'milestone', 'mended']);
-export const VERIFIED_OUTCOME_LIVE_MS = 10_000;
+const VERIFIED_OUTCOME_LIVE_MS = 10_000;
 
 const VERIFIED_OUTCOME_KIND_SET = new Set(VERIFIED_OUTCOME_KINDS);
 const SUCCESS_STATES = new Set(['success', 'succeeded', 'ok', 'passed', 'pass', 'complete', 'completed', 'landed']);

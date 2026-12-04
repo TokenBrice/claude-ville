@@ -12,7 +12,7 @@
 export const NIGHT_POLL_INTERVAL_MS = 1_000;
 export const NIGHT_SETTLE_CAP_MS = 25_000;
 export const NIGHT_FALLBACK_WAIT_MS = 20_000;
-export const SIGNAL_GRACE_POLLS = 2;
+const SIGNAL_GRACE_POLLS = 2;
 
 export function isNightOrDuskPhase(phase) {
   return phase === 'night' || phase === 'dusk';
@@ -157,7 +157,7 @@ export async function settleNightCapture(
   }
 }
 
-export function pinQualityLadderFull(page) {
+function pinQualityLadderFull(page) {
   return page.evaluate(() => {
     const r = window.__claudeVilleApp?.renderer;
     r?.gpuWorld?.qualityLadder?.setOverride?.(0);
@@ -173,7 +173,7 @@ export function pinQualityLadderFull(page) {
   });
 }
 
-export function readNightCaptureState(page) {
+function readNightCaptureState(page) {
   return page.evaluate(() => {
     const r = window.__claudeVilleApp?.renderer;
     const atm = r?.atmosphereState || window.__claudeVilleAtmosphere;

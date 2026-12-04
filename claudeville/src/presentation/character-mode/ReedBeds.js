@@ -26,7 +26,7 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { baseWindX, windAt } from './Wind.js';
 
-export const REED_LAYER = 'live';
+const REED_LAYER = 'live';
 export const REED_STEP_MS = 250;
 // Below this knot wind the reeds stand still (the trees' and the mill's calm).
 export const REED_CALM = 0.15;

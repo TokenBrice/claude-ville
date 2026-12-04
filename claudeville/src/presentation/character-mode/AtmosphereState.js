@@ -84,7 +84,7 @@ const SUNRISE_KEY_MINUTE = 6 * 60;
 const BLUE_HOUR_KEY_MINUTE = 19 * 60 + 45;
 const GOLDEN_HOUR_KEY_MINUTE = 18 * 60;
 const NOON_KEY_MINUTE = 12 * 60 + 30;
-export const GOLDEN_BEFORE_SUNSET_MIN = 20;
+const GOLDEN_BEFORE_SUNSET_MIN = 20;
 // Golden hour stays at least 40 min before blue hour (the dusk lamp windows
 // need the golden/blue midpoint before blue hour less 15) and an hour after
 // noon, so the keys keep their order wherever the shift limits bind.
@@ -140,7 +140,7 @@ const _normalizedSites = new WeakMap();
  * rule (east positive) in place of the host Date's and an optional fixed
  * `dayShift`. One normalized object per input object.
  */
-export function normalizeSolarSite(site) {
+function normalizeSolarSite(site) {
     if (!site || typeof site !== 'object') return null;
     const cached = _normalizedSites.get(site);
     if (cached) return cached;
@@ -314,7 +314,7 @@ function isWithinInterval(minute, start, end) {
     return minute >= start || minute < end;
 }
 
-export function progressInInterval(minute, start, end) {
+function progressInInterval(minute, start, end) {
     let adjustedMinute = minute;
     let adjustedEnd = end;
     if (end < start) {
@@ -932,7 +932,7 @@ export function sampleSkyLadder(ladder, t) {
     ]).map(channel => clamp(channel));
 }
 
-export function skyPaletteFor(grade) {
+function skyPaletteFor(grade) {
     if (!grade) return null;
     if (grade === _skyPaletteGrade && _skyPalette) return _skyPalette;
     const top = capSaturation(hexToRgb01(grade.skyTop));
@@ -1309,10 +1309,10 @@ function buildMoon(minute, phase, phaseProgress, weather, date, solar, site, arc
 // a spring, for about an hour and a half round each low water). A level is
 // a state step on the minute; nothing animates. It is the lunar tide for the
 // site's longitude, never a prediction for a real harbour.
-export const LUNAR_TIDE_SUN_SHARE = 0.46;
+const LUNAR_TIDE_SUN_SHARE = 0.46;
 export const LUNAR_TIDE_HYSTERESIS = 0.1;
 export const LUNAR_TIDE_SANDBAR_H = -0.92;
-export const LUNAR_TIDE_MAX_LEVEL = 2;
+const LUNAR_TIDE_MAX_LEVEL = 2;
 export const LUNAR_TIDE_DESCRIPTION = "the lunar tide for the site's longitude, not a prediction for a real harbour";
 
 /** The equilibrium tide height `h` in [−1, 1]. Pure. */

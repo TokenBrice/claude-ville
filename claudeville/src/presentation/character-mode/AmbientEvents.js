@@ -37,7 +37,7 @@ import { CALM_WATER_FAUNA, SHORE_FAUNA } from '../../config/scenery.js';
 import { horizonLifeStats, liveHorizonEvents } from './HorizonLife.js';
 
 export const AMBIENT_TIERS = Object.freeze(['frequent', 'occasional', 'rare']);
-export const AMBIENT_BUCKET_MS = 10000;
+const AMBIENT_BUCKET_MS = 10000;
 // Start-to-start gaps (seconds); a slot ends at least SLOT_TAIL_S before the
 // next one starts, so a tier never runs two events at once.
 const TIER_GAPS_S = Object.freeze({
@@ -49,7 +49,7 @@ const SLOT_TAIL_S = 15;
 // The lowest cloud cover that can honestly cast a lone shadow: below it the
 // sky is cloudless and the island stays in full sun (adjusted with the 0.04
 // cloudCoveredShare floor, relaxed 2026-11-23, operator decision).
-export const LONE_CLOUD_MIN_COVER = 0.02;
+const LONE_CLOUD_MIN_COVER = 0.02;
 
 // `eligible(gates)` reads only the gates this module resolves from the
 // clock, the calendar and the timeline weather. `shed` names the
@@ -411,7 +411,7 @@ export function createAmbientScheduler(kinds = AMBIENT_EVENT_KINDS) {
 const defaultScheduler = createAmbientScheduler();
 
 /** The live ambient events for `date` (see createAmbientScheduler). */
-export function ambientEventsAt(date, ctx = {}) {
+function ambientEventsAt(date, ctx = {}) {
     return defaultScheduler.at(date, ctx);
 }
 
@@ -500,7 +500,7 @@ function withForcedEvent(events, t, motionScale) {
 }
 
 /** Every kind with its tier, consumer and whether it is scheduled yet. */
-export function ambientEventKindRows(kinds = AMBIENT_EVENT_KINDS) {
+function ambientEventKindRows(kinds = AMBIENT_EVENT_KINDS) {
     return kinds.map(kind => ({ id: kind.id, tier: kind.tier, consumer: kind.consumer, live: kind.live }));
 }
 
@@ -583,7 +583,7 @@ export function ambientDebugSnapshot(renderer) {
 //                                 gate `clock.noon-bell`)
 // Fixture beats, never work parts: no beat reads occupancy, so `no-agents`
 // still shows no work effects.
-export const DAY_PART_BEATS = Object.freeze([
+const DAY_PART_BEATS = Object.freeze([
     Object.freeze({ id: 'dawn-rise', anchor: 'sunrise', durationMin: 3, consumer: 'WildlifeRenderer' }),
     Object.freeze({ id: 'noon-bell', anchor: 'noon', durationMin: 1, consumer: 'BuildingSprite' }),
 ]);

@@ -30,11 +30,11 @@ import { createUniformViews, uniformLayout, writeUniforms } from '../wgsl/common
 
 export const WIND_FIELD_SIZE = 128;
 export const WIND_FIELD_FORMAT = 'rgba16float';
-export const WIND_FIELD_TEXEL_BYTES = 8;
+const WIND_FIELD_TEXEL_BYTES = 8;
 export const WIND_FIELD_PINGPONG_BYTES = 2 * WIND_FIELD_SIZE * WIND_FIELD_SIZE * WIND_FIELD_TEXEL_BYTES; // 262,144 B
 
 export const WIND_OBSTACLE_FORMAT = 'rgba8unorm';
-export const WIND_OBSTACLE_TEXEL_BYTES = 4;
+const WIND_OBSTACLE_TEXEL_BYTES = 4;
 export const WIND_OBSTACLE_BYTES = WIND_FIELD_SIZE * WIND_FIELD_SIZE * WIND_OBSTACLE_TEXEL_BYTES; // 65,536 B
 
 export const WIND_EMBER_DEFAULT_CAPACITY = 256;
@@ -43,18 +43,18 @@ export const WIND_EMBER_STRIDE_BYTES = 32;
 export const WIND_EMBER_DEFAULT_BYTES = WIND_EMBER_DEFAULT_CAPACITY * WIND_EMBER_STRIDE_BYTES; // 8,192 B
 export const WIND_EMBER_MAX_BYTES = WIND_EMBER_MAX_CAPACITY * WIND_EMBER_STRIDE_BYTES; // 131,072 B
 
-export const WIND_EMITTER_CAPACITY = 16;
-export const WIND_EMITTER_STRIDE_BYTES = 32;
+const WIND_EMITTER_CAPACITY = 16;
+const WIND_EMITTER_STRIDE_BYTES = 32;
 export const WIND_EMITTER_BUFFER_BYTES = WIND_EMITTER_CAPACITY * WIND_EMITTER_STRIDE_BYTES; // 512 B
 
 export const WIND_STEP_HZ = 20;
 export const WIND_FIXED_DT_S = 1 / WIND_STEP_HZ;
 export const WIND_MAX_CATCHUP_STEPS = 2;
-export const WIND_WORKGROUP_SIZE = 8;
-export const WIND_EMBER_WORKGROUP_SIZE = 64;
+const WIND_WORKGROUP_SIZE = 8;
+const WIND_EMBER_WORKGROUP_SIZE = 64;
 // Maximum decorative ember lifetime in WIND_EMBER_COMPUTE_WGSL is 0.9 + 1.4 = 2.3 s.
 // Add 1 extra dispatch after max life so the last live ember explicitly writes heat = 0.
-export const WIND_EMBER_MAX_LIFE_S = 2.3;
+const WIND_EMBER_MAX_LIFE_S = 2.3;
 export const WIND_EMBER_COOLDOWN_DISPATCHES = Math.ceil(WIND_EMBER_MAX_LIFE_S / WIND_FIXED_DT_S) + 1;
 
 export const WIND_FRONTIER_MASK_BIT = 1 << 3; // 8 (FrameUniforms.frontier.x bit 3)
@@ -377,7 +377,7 @@ function clamp(value, min, max) {
 }
 
 /** Convert world art coordinates `(worldX, worldY)` to continuous grid cell coordinates. */
-export function worldToWindCell(worldX, worldY, bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
+function worldToWindCell(worldX, worldY, bounds = WIND_WORLD_BOUNDS, size = WIND_FIELD_SIZE) {
     const u = (finite(worldX) - bounds.originX) / Math.max(1, bounds.width);
     const v = (finite(worldY) - bounds.originY) / Math.max(1, bounds.height);
     return {

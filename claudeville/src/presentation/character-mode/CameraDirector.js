@@ -236,7 +236,7 @@ function attentionHoldBox(sprites) {
     return box;
 }
 
-export function collectLiveAgents(agentSprites, { includePending = false } = {}) {
+function collectLiveAgents(agentSprites, { includePending = false } = {}) {
     const agents = [];
     for (const sprite of valuesOfAgentSprites(agentSprites)) {
         if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || (!includePending && sprite.isArrivalPending?.())) continue;
@@ -258,7 +258,7 @@ export function collectLiveAgents(agentSprites, { includePending = false } = {})
     return agents.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function scoreAgentCandidates(agents) {
+function scoreAgentCandidates(agents) {
     const candidates = [];
     for (const agent of agents || []) {
         let nearbyCount = 0;
@@ -297,7 +297,7 @@ export function scoreAgentCandidates(agents) {
     ));
 }
 
-export function selectFocus(previousFocus, candidates, now = nowMs()) {
+function selectFocus(previousFocus, candidates, now = nowMs()) {
     const top = candidates?.[0] || null;
     if (!top) return null;
 
@@ -340,7 +340,7 @@ function focusFromCandidate(candidate, now) {
     };
 }
 
-export function buildFocusBox(focusAgentId, agents, { includeAll = false } = {}) {
+function buildFocusBox(focusAgentId, agents, { includeAll = false } = {}) {
     const focus = (agents || []).find(agent => agent.id === focusAgentId) || null;
     if (!focus && !includeAll) return null;
 
@@ -386,7 +386,7 @@ export function frameShowsVillage(points, toScreen, width, height) {
 // 5.1 — the wide composition: every active district in one frame. Districts
 // come from the Director's work cohorts, so a district with nobody working is
 // never part of the shot.
-export function ambientWideBox(cohorts, pad = AMBIENT_WIDE_PADDING_PX) {
+function ambientWideBox(cohorts, pad = AMBIENT_WIDE_PADDING_PX) {
     const points = [];
     for (const cohort of cohorts || []) {
         if (!validBox(cohort?.box)) continue;
@@ -400,12 +400,12 @@ export function ambientWideBox(cohorts, pad = AMBIENT_WIDE_PADDING_PX) {
 
 // Which districts the wide shot promises. Returning "to the same wide" means
 // returning to the saved pose while this key is unchanged.
-export function ambientWideKey(cohorts) {
+function ambientWideKey(cohorts) {
     return (cohorts || []).map(cohort => cohort.type).sort().join(',');
 }
 
 // Counts, never percentages, and never a fact the snapshot did not carry.
-export function ambientWideCaption(cohorts) {
+function ambientWideCaption(cohorts) {
     let working = 0;
     let waiting = 0;
     for (const cohort of cohorts || []) {
@@ -417,7 +417,7 @@ export function ambientWideCaption(cohorts) {
     return parts.join(' · ');
 }
 
-export function ambientCohortCaption(cohort) {
+function ambientCohortCaption(cohort) {
     if (!cohort) return null;
     const parts = [`${cohort.label} · ${Number(cohort.working) || 0} working`];
     if ((Number(cohort.waiting) || 0) > 0) parts.push(`${cohort.waiting} waiting`);

@@ -47,7 +47,7 @@ function monthDay(date) {
 }
 
 /** Whether occasion `id` holds on the local day of `date`. */
-export function occasionActive(id, date, occasions = VILLAGE_OCCASIONS) {
+function occasionActive(id, date, occasions = VILLAGE_OCCASIONS) {
     const occasion = occasions[id];
     if (!occasion) return false;
     const day = date instanceof Date ? date : new Date(date);
@@ -231,7 +231,7 @@ const SPRITE_FALLBACK_BOUNDS = Object.freeze({ left: -24, right: 24, top: -48, b
 // translation (the cache itself sits at the floored corner), so a fractional
 // origin smears every texel over four canvas pixels at partial alpha: the
 // dressing paints as a faint ghost.
-export function calendarPropTile(row) {
+function calendarPropTile(row) {
     const tile = row.stamp === 'gateGarland'
         ? { tileX: VILLAGE_GATE.tileX, tileY: VILLAGE_GATE.tileY + 0.3 }
         : { tileX: row.tileX, tileY: row.tileY };
@@ -262,7 +262,7 @@ function gateGarlandColumns(originX, bounds) {
 }
 
 // The midsummer bonfire's flame stands this many world px above its foot.
-export const BONFIRE_FLAME_HEIGHT = 9;
+const BONFIRE_FLAME_HEIGHT = 9;
 
 export class VillageCalendar {
     constructor({ dressings = VILLAGE_CALENDAR_DRESSINGS, occasions = VILLAGE_OCCASIONS } = {}) {

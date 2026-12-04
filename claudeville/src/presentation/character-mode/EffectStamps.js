@@ -42,7 +42,7 @@ export const DUST_TONES = Object.freeze(['#7f6a4a', '#a38a62', '#cdb88e']);
 // Stepped follow-through: 4 alpha quanta (1, .66, .33, 0) instead of a fade.
 export const ALPHA_QUANTA = Object.freeze([1, 0.66, 0.33, 0]);
 
-export const EFFECT_TIERS = Object.freeze({
+const EFFECT_TIERS = Object.freeze({
     minor: Object.freeze({ maxActiveMs: 400, residue: false }),
     medium: Object.freeze({ maxActiveMs: 1200, residue: true }),
     major: Object.freeze({ maxActiveMs: 2500, residue: true, globalLimit: 1 }),
@@ -122,7 +122,7 @@ export function quantStep(t, count) {
 }
 
 // Quantize a fraction onto `count` steps (0..1 inclusive endpoints).
-export function quantize(t, count) {
+function quantize(t, count) {
     const n = Math.max(1, count);
     return Math.round(Math.max(0, Math.min(1, Number(t) || 0)) * n) / n;
 }
@@ -212,7 +212,7 @@ const CUE_MAX_PULL_MS = 80;
 // fact, the bell only times it. It covers a dispatch/return batch (closed
 // 560 ms after its last fact, at most 1.5 s after its first) plus CueKit's lead
 // less the comet's own 650 ms run-up.
-export const CUE_MAX_HOLD_MS = 1500;
+const CUE_MAX_HOLD_MS = 1500;
 const CUE_LOG_MAX = 32;
 const cueLog = [];
 
@@ -316,7 +316,7 @@ function openPeak(gate, now) {
 }
 
 // Peak frames against their notes (monotonic ms; `noteAt` null = no score).
-export function recentCuePeaks() {
+function recentCuePeaks() {
     return cueLog.slice();
 }
 
@@ -332,7 +332,7 @@ export function recentCuePeaks() {
 // ---------------------------------------------------------------------------
 
 // CSS px held clear inside every viewport edge.
-export const MOMENT_SAFE_MARGIN = 8;
+const MOMENT_SAFE_MARGIN = 8;
 // World texels a building column reaches above the sprite's first opaque row.
 const COLUMN_HEADROOM = 48;
 // World texels an actor-only moment may rise above the feet to clear a roof.
@@ -676,7 +676,7 @@ function logPeak(anchor, rect) {
 }
 
 // Every peak frame staged recently (screen rects in CSS px), for QA probes.
-export function recentMomentPeaks() {
+function recentMomentPeaks() {
     return peakLog.slice();
 }
 
@@ -1230,7 +1230,7 @@ export function chips(ctx, x, y, t, {
 }
 
 // A short vertical streak (rocket anticipation): `length` texels, lighter head.
-export function streak(ctx, x, y, { length = 4, color = GOLD_RAMP[1], head = GOLD_RAMP[2] } = {}) {
+function streak(ctx, x, y, { length = 4, color = GOLD_RAMP[1], head = GOLD_RAMP[2] } = {}) {
     const sx = snap(x);
     const sy = snap(y);
     ctx.fillStyle = color;

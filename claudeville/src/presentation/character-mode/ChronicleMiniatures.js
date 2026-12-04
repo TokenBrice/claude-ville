@@ -82,7 +82,7 @@ function readIdleSouthCellRgba(source, { alreadyComposited = false, documentRef 
  * sheet or composited cell (zero smoothing, tight opaque crop, bottom-aligned
  * majority-mode pixel sampling that preserves exact palette colors).
  */
-export function extractLoomMiniatureRgba(source, {
+function extractLoomMiniatureRgba(source, {
     width = LOOM_GRID.actorWidth,
     height = LOOM_GRID.actorHeight,
     paletteSource = null,

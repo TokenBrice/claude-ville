@@ -49,7 +49,7 @@ import {
     waitAnchor,
 } from '../../domain/services/SignalLedger.js';
 
-export const DOOR_FRAME_MS = 110;
+const DOOR_FRAME_MS = 110;
 
 // Worker-count scaling tiers for daytime workshop activity (sparks, page
 // motes, ore dust, chimney plumes): 0 dormant, 1 solo, 2 crew (2-4), 3 crowded (5+).
@@ -106,7 +106,7 @@ export function attentionBannerState(agents, now = Date.now()) {
 }
 
 // Looping frame for a stepped clock: frames [loopFrom, frames) at `fps`.
-export function loopingPartFrame(layer, timeMs) {
+function loopingPartFrame(layer, timeMs) {
     const frames = Math.max(1, layer?.frames | 0);
     const from = Math.max(0, Math.min(frames - 1, layer?.loopFrom | 0));
     const span = frames - from;

@@ -35,15 +35,15 @@ import { stampForShadow } from './RoomShadowStamps.js';
 export const ROOM_GLASS_STEPS = 4;
 // NE P3.1 — night glass steps in tenths so keeper (0.40), settling (0.50),
 // routing (0.60) and worked (1.0) each land on their exact stepped rung.
-export const NIGHT_ROOM_GLASS_STEPS = 10;
+const NIGHT_ROOM_GLASS_STEPS = 10;
 const NONE = -1;
 const HALL = 0;
 
 // W3.1 — the smallest clean glass a stamp may stand in (spec 04 §1.5), the
 // widths a stamp class names, and the most of a room's texels ink may cover.
-export const SHADOW_MIN_W = 4;
-export const SHADOW_MIN_H = 7;
-export const SHADOW_CLASS_WIDTHS = Object.freeze({ S4: 4, S5: 5, S6: 6 });
+const SHADOW_MIN_W = 4;
+const SHADOW_MIN_H = 7;
+const SHADOW_CLASS_WIDTHS = Object.freeze({ S4: 4, S5: 5, S6: 6 });
 export const SHADOW_INK_MAX_SHARE = 0.45;
 
 /**
@@ -170,7 +170,7 @@ function shadowPlan(map, shadowFor) {
  * SHADOW_INK_MAX_SHARE of the room. `out` (optional) is a reused scratch
  * mask of the map's size.
  */
-export function shadowInkMask(map, plan, out = null) {
+function shadowInkMask(map, plan, out = null) {
     if (!map || !plan?.rooms?.length) return null;
     const size = map.w * map.h;
     const mask = out?.length === size ? out.fill(0) : new Uint8Array(size);

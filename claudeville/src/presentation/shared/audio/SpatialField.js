@@ -37,7 +37,7 @@ const LOWPASS_FLOOR_HZ = 900;
 // Air send: 0.12 + 0.30·clamp01((d − 0.5)/2).
 const AIR_BASE = 0.12;
 const AIR_SPAN = 0.3;
-export const SIGNAL_AIR_MAX = 0.12;
+const SIGNAL_AIR_MAX = 0.12;
 // SIG-5 step 6: a building on the island map sends this much (rs 0.18).
 const MAP_AIR = 0.18;
 
@@ -82,13 +82,13 @@ function screenOffset(target) {
     };
 }
 
-export function distanceGain(distance) {
+function distanceGain(distance) {
     if (!(distance > NEAR_DISTANCE)) return 1;
     return Math.max(GAIN_FLOOR, Math.pow(NEAR_DISTANCE / distance, GAIN_EXPONENT));
 }
 
 // Null inside the knee: a near voice keeps its own tone and needs no node.
-export function distanceLowpassHz(distance) {
+function distanceLowpassHz(distance) {
     if (!(distance > LOWPASS_KNEE)) return null;
     return Math.max(
         LOWPASS_FLOOR_HZ,
@@ -96,7 +96,7 @@ export function distanceLowpassHz(distance) {
     );
 }
 
-export function distanceAir(distance) {
+function distanceAir(distance) {
     return AIR_BASE + AIR_SPAN * clamp01((Math.max(0, distance) - LOWPASS_KNEE) / 2);
 }
 

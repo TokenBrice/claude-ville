@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 
-export const CHROME_ENV = 'CLAUDEVILLE_CHROME';
+const CHROME_ENV = 'CLAUDEVILLE_CHROME';
 
 const SYSTEM_CHROME = Object.freeze({
   linux: ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'],

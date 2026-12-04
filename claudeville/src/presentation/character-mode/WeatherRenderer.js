@@ -184,7 +184,7 @@ const FOG_BUCKETS = 8;
 // W2-B (§4.11) — fog-bank density multiplier over coast `water` cells (canals,
 // lagoon, open water), capped by FOG_BUCKETS; §4.10 dawn rose-gold crest mix.
 export const FOG_WATER_DENSITY_BOOST = 1.35;
-export const DAWN_MIST_CREST_MIX = 0.22;
+const DAWN_MIST_CREST_MIX = 0.22;
 // LA-7 — sea fret: the banks lie full on the sea (the open sea past the
 // shelf too), the lake and the rivers and thin to this share over land at
 // look strength 1 (`la7`; 0 keeps today's even banks). The share rides the
@@ -312,7 +312,7 @@ export function mistBurnFor(atmosphere, look = lookStrength('ms2')) {
 // peak, four decaying steps, a re-strike at 470 ms). `stage` 1 shows the
 // first bolt, 2 the re-strike; 0 is afterglow only.
 const STRIKE_CYCLE_MS = 7200;
-export const FLASH_STEPS = Object.freeze([
+const FLASH_STEPS = Object.freeze([
     Object.freeze({ at: 0, scalar: 0.30, stage: 1 }),
     Object.freeze({ at: 83, scalar: 0.18, stage: 1 }),
     Object.freeze({ at: 166, scalar: 0.12, stage: 1 }),
@@ -1492,8 +1492,8 @@ export const RAIN_FALL_HEIGHT = 2048;
 // World px per ms of fall per overlay screen px per ms: the overlay's screen
 // speed at zoom 4/3, so a zoom-1 shot reads a little calmer and a zoom-2 one
 // a little brisker than today's screen-space field.
-export const RAIN_WORLD_SPEED_SHARE = 0.75;
-export const RAIN_MAX_INSTANCES = 65536;
+const RAIN_WORLD_SPEED_SHARE = 0.75;
+const RAIN_MAX_INSTANCES = 65536;
 export const RAIN_UNIFORM_FLAGS = Object.freeze({ static: 1, mask: 2 });
 // The streak's sideways drift per px of fall (the overlay's `fall * drift * 0.34`).
 export const RAIN_DRIFT_SLOPE = 0.34;

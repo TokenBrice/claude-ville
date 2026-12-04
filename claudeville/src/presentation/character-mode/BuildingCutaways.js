@@ -30,7 +30,7 @@ import { repoProfile } from '../shared/RepoColor.js';
 // (`APERTURE_LAYERS_*`, `APERTURE_GLASS_DWELL_MS`): one definition each.
 export const CUTAWAY_LAYERS_4 = APERTURE_LAYERS_4;
 export const CUTAWAY_LAYERS_3 = APERTURE_LAYERS_3;
-export const CUTAWAY_MIN_ZOOM = APERTURE_MIN_ZOOM; // 2
+const CUTAWAY_MIN_ZOOM = APERTURE_MIN_ZOOM; // 2
 export const BAYER_PEEL_STEP_MS = 150;
 export const BAYER_PEEL_STEPS = 4;
 
@@ -44,7 +44,7 @@ export const BAYER_4X4 = Object.freeze([
 ]);
 
 export const WAR_TABLE_MAX_PAWNS = 8;
-export const ARCHIVE_NAMED_BAY_COUNT = 4;
+const ARCHIVE_NAMED_BAY_COUNT = 4;
 export const ARCHIVE_MAX_SPINES = 12;
 export const HARBOR_MAX_LANTERNS = 4;
 
@@ -54,7 +54,7 @@ const SILL_BRASS_RULE = '#b8893f';
 
 // 3x5 pixel-art bitmap stamps for digits and '+', rendered exclusively with
 // `fillRect` (zero Canvas text calls, safe under `withPostcardFrame`).
-export const PIXEL_NUMERAL_GLYPHS = Object.freeze({
+const PIXEL_NUMERAL_GLYPHS = Object.freeze({
     '0': Object.freeze(['111', '101', '101', '101', '111']),
     '1': Object.freeze(['010', '110', '010', '010', '111']),
     '2': Object.freeze(['111', '001', '111', '100', '111']),
@@ -72,7 +72,7 @@ export const PIXEL_NUMERAL_GLYPHS = Object.freeze({
  * Draw a pixel-art numeral stamp (digits and optional leading '+') using pure
  * integer `fillRect` calls. Never emits Canvas text calls.
  */
-export function drawPixelNumeral(ctx, text, x, y, {
+function drawPixelNumeral(ctx, text, x, y, {
     color = ART_RAMPS.trimGold[3],
     outline = PIXEL_OUTLINE_INK,
     scale = 1,
@@ -748,7 +748,7 @@ export function hashDirectoryName(input) {
  * Extract the top-level directory segment from a repo-relative workingSet path.
  * Root files without a directory return `null` (routed to the 5th fallback bay).
  */
-export function topLevelDirectoryOf(filePath) {
+function topLevelDirectoryOf(filePath) {
     const raw = String(filePath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
     if (!raw) return null;
     const parts = raw.split('/').filter(Boolean);

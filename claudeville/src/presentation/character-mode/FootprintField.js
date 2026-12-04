@@ -12,7 +12,7 @@ import { finite } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { tileToWorld } from './Projection.js';
 
-export const FOOTPRINT_CELL = 4;
+const FOOTPRINT_CELL = 4;
 // World px of margin around the map diamond (harbor piers, the lighthouse
 // promontory and shore props sit on its rim).
 const FOOTPRINT_MARGIN = 128;
@@ -71,7 +71,7 @@ export function frontEdgeFoot(footprint, x) {
     };
 }
 /** A landmark's occluding height (world px): its art above the footprint's back corner. */
-export function landmarkHeight(building, assets, footprint = landmarkFootprint(building)) {
+function landmarkHeight(building, assets, footprint = landmarkFootprint(building)) {
     const id = `building.${building?.type}`;
     const dims = assets?.getDims?.(id);
     const anchor = assets?.getAnchor?.(id);
@@ -111,7 +111,7 @@ function stampDiamond(data, rect, cx, cy, halfW, halfH, height, landmark) {
  * width, height), `landmarkIds` maps a type to its V9 landmark id, `props`
  * StaticPropSprites (x, y, bounds). Pure apart from `assets` lookups.
  */
-export function buildFootprintField({ buildings = [], props = [], assets = null, landmarkIds = {}, mapSize = MAP_SIZE } = {}) {
+function buildFootprintField({ buildings = [], props = [], assets = null, landmarkIds = {}, mapSize = MAP_SIZE } = {}) {
     const rect = footprintFieldRect(mapSize);
     const data = new Uint8Array(rect.width * rect.height * 2);
     for (const prop of props) {

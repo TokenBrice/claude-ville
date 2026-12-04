@@ -405,7 +405,7 @@ export function wallRunLayout({ x1, x2, seed = 0, piers = false, ivy = false, st
  * bytes of the albedo and the 2.3 surface channel, in world px at
  * (left, top). Pure (runs in Node).
  */
-export function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, endFace = true, snowBucket = 0, openStart = false, openEnd = false, startTurret = false }) {
+function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, endFace = true, snowBucket = 0, openStart = false, openEnd = false, startTurret = false }) {
     if (x2 < x1) [x1, y1, x2, y2] = [x2, y2, x1, y1];
     x1 = Math.round(x1); y1 = Math.round(y1); x2 = Math.round(x2); y2 = Math.round(y2);
     const S = WALL_SPEC;
@@ -1166,7 +1166,7 @@ export function paintWallRun({ ivyImage = null, ...options }) {
 const SL = ART_RAMPS.slate;
 const EM = ART_RAMPS.emissive;
 const LANTERN_LIGHT_COLOR = '#ffc95e';
-export const WALL_LANTERN = Object.freeze({
+const WALL_LANTERN = Object.freeze({
     width: 7,
     height: 12,           // cap top to drip, below the arm
     radius: 46,

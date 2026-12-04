@@ -122,7 +122,7 @@ export function buildingSinkTiles(type, visitTiles = null) {
     ].filter(Boolean);
 }
 
-export function defaultSinkTiles() {
+function defaultSinkTiles() {
     const sinks = BUILDING_SINK_TYPES.map((type) => buildingSinkTiles(type));
     sinks.push([...COMMAND_QUEUE.slots, ...COMMAND_QUEUE.overflow]);
     sinks.push([...REST_SEATS.filter((seat) => seat.building === 'tavern'), ...(REST_STANDS.tavern?.tiles || [])]);

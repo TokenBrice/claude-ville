@@ -60,7 +60,7 @@ export const NOON_GLINT_GROW_GAIN = 2.5;
 export { PALETTE_LUT_WIDTH, PALETTE_LUT_HEIGHT, agentPaletteLut } from '../AgentLayerRecords.js';
 // 3.4 — the open sea's C-W3 gust field (R8, SEA_GUST_SIZE^2 over the view),
 // refreshed on SEA_GUST_STEP_MS steps of the motion clock (an 8 Hz band).
-export const SEA_GUST_SIZE = 128;
+const SEA_GUST_SIZE = 128;
 const SEA_GUST_STEP_MS = 125;
 
 const LIGHT_ROLE_POINT = LIGHT_ROLE_CODES.point;
@@ -329,7 +329,7 @@ export function createWaterFx() {
  * deep crests on lagoon water) the knot wind lays: none in fog (glassy), all
  * of today's from a partly cloudy breeze up. Weather only (V3).
  */
-export const STILL_WATER_WIND = Object.freeze([WIND_SPEED_BY_TYPE.fog, WIND_SPEED_BY_TYPE['partly-cloudy']]);
+const STILL_WATER_WIND = Object.freeze([WIND_SPEED_BY_TYPE.fog, WIND_SPEED_BY_TYPE['partly-cloudy']]);
 export function stillWaterWindShare(weather) {
     const [glassy, breeze] = STILL_WATER_WIND;
     return clamp((Math.abs(baseWindX(weather)) - glassy) / (breeze - glassy), 0, 1);
@@ -346,7 +346,7 @@ export function stillWaterWindShare(weather) {
  * motion, MINIMAL).
  */
 export const SURF_GLOW_MONTHS = Object.freeze([6, 7, 8]);
-export const SURF_GLOW_BLOOM_SHARE = 0.15;
+const SURF_GLOW_BLOOM_SHARE = 0.15;
 const SURF_GLOW_MOON = Object.freeze([0.1, 0.3]);
 const SURF_GLOW_CALM_WIND = Object.freeze([0.35, 0.45]);
 const bloomMemo = { minute: NaN, bloom: false };
@@ -407,7 +407,7 @@ export function swellDriftRows(motionTimeMs) {
 // weather's fog thins its dashes, and a fog bank (SUN_ROAD_FOG_FULL and up,
 // the fog type's 0.78) hides it at the look's full strength. Before, the road
 // showed through fog, whose cover (0.61) sits under the 0.7 cloud gate.
-export const SUN_ROAD_FADE_ALPHA = 0.15;
+const SUN_ROAD_FADE_ALPHA = 0.15;
 export const SUN_ROAD_NARROW_ALPHA = 0.5;
 export const SUN_ROAD_FOG_START = 0.05;
 export const SUN_ROAD_FOG_FULL = 0.6;
@@ -429,7 +429,7 @@ function smooth01(t) {
  * than SEA_LIFT_SNAP_TICKS (a hidden tab, a resumed clock) land on the
  * target at once, so pinned captures stay deterministic. Returns the lift.
  */
-export const SEA_LIFT_SNAP_TICKS = 12;
+const SEA_LIFT_SNAP_TICKS = 12;
 export function slewSeaLift(state, target, tick) {
     const last = state.liftTick;
     state.liftTick = tick;
@@ -764,7 +764,7 @@ export function resolveAtmosphereCourses(level, camera, feed, grade, out = creat
     return out;
 }
 
-export function createSeaGustState() {
+function createSeaGustState() {
     return {
         data: new Uint8Array(SEA_GUST_SIZE * SEA_GUST_SIZE),
         width: SEA_GUST_SIZE,
@@ -784,7 +784,7 @@ export function createSeaGustState() {
  * width, height, rect = (x0, y0, cell x, cell y), revision }), or null in
  * calm air.
  */
-export function resolveSeaGustRect(camera, feed, weather, width, height, state = createSeaGustState()) {
+function resolveSeaGustRect(camera, feed, weather, width, height, state = createSeaGustState()) {
     if (gustinessFor(baseWindX(weather)) <= 0) return null;
     const dpr = Math.max(0.25, finite(camera?._dpr?.(), 1));
     const zoom = Math.max(0.01, finite(camera?.zoom, 1));

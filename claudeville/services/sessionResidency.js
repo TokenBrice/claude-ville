@@ -143,7 +143,4 @@ class SessionResidency {
 
 module.exports = {
   SessionResidency,
-  DEFAULT_TTL_MS,
-  DEFAULT_MAX_RESIDENTS,
-  RETAINED_TURN_STATES,
 };

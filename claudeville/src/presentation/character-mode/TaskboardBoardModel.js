@@ -25,7 +25,7 @@ function todosSignature(todos) {
     ]));
 }
 
-export function resolveTaskboardAgent({
+function resolveTaskboardAgent({
     candidates,
     agentSprites,
     todosUpdatedAt,
@@ -75,7 +75,7 @@ export function resolveTaskboardAgent({
  * passed them) and then by agent id, so a tab keeps its place while sessions
  * come and go instead of churning with activity.
  */
-export function taskboardPlanSummaries({ candidates, agentSprites } = {}) {
+function taskboardPlanSummaries({ candidates, agentSprites } = {}) {
     const preferred = [];
     const seen = new Set();
     for (const candidate of Array.isArray(candidates) ? candidates : []) {

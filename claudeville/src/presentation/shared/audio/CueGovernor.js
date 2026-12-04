@@ -19,7 +19,7 @@ export const CUE_LANES = Object.freeze({
     SCENERY: 'scenery',
 });
 
-export const URGENT_CUE_LANES = Object.freeze([
+const URGENT_CUE_LANES = Object.freeze([
     CUE_LANES.NEEDS_YOU,
     CUE_LANES.ERRORS,
     CUE_LANES.QUOTA,
@@ -37,7 +37,7 @@ const LANE_PRIORITY = Object.freeze({
 
 // Outcome tiers (C4, plan 3.4): Minor one onset, Medium two, Major ≤ 2.5 s
 // and one active globally. A cue may name its own `tier`.
-export const OUTCOME_TIERS = Object.freeze({
+const OUTCOME_TIERS = Object.freeze({
     turnDone: 'minor',
     subagentReturn: 'minor',
     dispatch: 'minor',
@@ -74,15 +74,15 @@ export function longTurnDetails(outcome, governor, hidden = false) {
 
 // Outcomes share the routine cues' per-minute budget; this many of it are
 // reserved for outcomes, so routine chatter can never starve them (S7).
-export const OUTCOME_RESERVED_PER_MINUTE = 2;
+const OUTCOME_RESERVED_PER_MINUTE = 2;
 // The span a Major outcome holds the stage when it names none (C4: ≤ 2.5 s).
 const MAJOR_ACTIVE_MS = 2500;
 
 // Same-lane urgent cues this close to the first become its flock (SIG-10):
 // the first rings at once, up to MAX_FLOCK followers add one soft strike
 // each, and every one of them keeps its caption.
-export const URGENT_CLUSTER_WINDOW_MS = 400;
-export const MAX_FLOCK = 4;
+const URGENT_CLUSTER_WINDOW_MS = 400;
+const MAX_FLOCK = 4;
 
 function isSignalLane(lane) {
     return isUrgentCueLane(lane) || lane === CUE_LANES.REMINDER;
@@ -97,7 +97,7 @@ const KIND_LABELS = Object.freeze({
     aurora: ['chronicle milestone', 'chronicle milestones'],
 });
 
-export function lanePriority(lane) {
+function lanePriority(lane) {
     return LANE_PRIORITY[lane] || 0;
 }
 

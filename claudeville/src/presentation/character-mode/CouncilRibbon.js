@@ -41,13 +41,13 @@ export const PORTRAIT_H = 30;
 export const PORTRAIT_TOP = 2;
 // Clear sprite rows kept above the head top inside the portrait crop.
 export const PORTRAIT_HEADROOM = 1;
-export const STATUS_UNDERLINE_H = 3;
+const STATUS_UNDERLINE_H = 3;
 export const UNDERLINE_TOP = PORTRAIT_TOP + PORTRAIT_H;
 // One clear row between the underline and the verb, one between the verb and
 // the bottom bevel (RIBBON_HEIGHT - 2).
 export const VERB_TOP = UNDERLINE_TOP + STATUS_UNDERLINE_H + 1;
 export const RIBBON_STACK_GAP = 4;
-export const RIBBON_BOTTOM_MARGIN = 10;
+const RIBBON_BOTTOM_MARGIN = 10;
 
 export const COUNCIL_RIBBON_RESERVED_NAME = 'council-ribbon';
 export const RETOLD_SCRUBBER_RESERVED_NAME = 'retold-scrubber';
@@ -56,7 +56,7 @@ export const SCRIM_COLOR = '#0e0906';
 export const SCRIM_ALPHA_DAY = 0.28;
 export const SCRIM_ALPHA_NIGHT = 0.18;
 
-export const COUNCIL_VERBS = Object.freeze([
+const COUNCIL_VERBS = Object.freeze([
     'EDIT', 'TEST', 'READ', 'WAIT', 'EXEC', 'PLAN', 'IDLE', 'DONE', 'FAIL', 'CHAT',
 ]);
 
@@ -136,7 +136,7 @@ function memberStatus(member) {
     return String(member?.status ?? member?.agent?.status ?? 'idle').toLowerCase();
 }
 
-export function statusColorForMember(member) {
+function statusColorForMember(member) {
     const status = memberStatus(member);
     return STATUS_VISUALS[status]?.color || THEME.idle;
 }

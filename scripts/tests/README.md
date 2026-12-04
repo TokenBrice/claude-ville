@@ -83,7 +83,7 @@ Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when the normal temporary 
 
 | Area | Commands |
 | --- | --- |
-| Syntax/static contracts | `check:server`, `check:adapters`, `check:services`, `check:frontend-syntax`, `check:scripts`, `check:git-events`, `check:adapter-fixtures`, `check:theme-tokens`, `check:artifacts` |
+| Syntax/static contracts | `check:server`, `check:adapters`, `check:services`, `check:frontend-syntax`, `check:scripts`, `check:git-events`, `check:adapter-fixtures`, `check:theme-tokens`, `check:artifacts`, `check:exports` |
 | Tests | `test:unit`, `test:integration`, `test:e2e:replay` |
 | Models | `models:generate`, `models:check`, `models:resolve` |
 | Focused verification | `verify:architecture`, `verify:server`, `verify:render` |

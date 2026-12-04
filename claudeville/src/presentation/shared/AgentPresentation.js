@@ -9,7 +9,7 @@ import { formatToolDetail, hashRows, formatRelative, formatElapsed, formatWaitAg
 import { bucketForStatus } from '../../domain/services/SignalLedger.js';
 import { EVENT_SHAPES, eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
 
-export const UNKNOWN_PROJECT_KEY = '_unknown';
+const UNKNOWN_PROJECT_KEY = '_unknown';
 
 const UNKNOWN_PROJECT_PROFILE = Object.freeze({
     accent: '#8b8b9e',
@@ -146,7 +146,7 @@ export function bucketWord(bucket, form = 'title') {
 // UI-5 (= SM-8) — a working or tool-pending agent whose session has gone
 // quiet. The rungs are the hourglass ladder's (2 / 5 / 15 min), and the mark
 // is an elapsed word in ink, never an alarm hue: a long build is still work.
-export const SILENT_TIER_MS = Object.freeze([2 * 60_000, 5 * 60_000, 15 * 60_000]);
+const SILENT_TIER_MS = Object.freeze([2 * 60_000, 5 * 60_000, 15 * 60_000]);
 const AGED_QUIET_MS = 15 * 60_000;
 
 export function silentSignal(agent, now = Date.now()) {

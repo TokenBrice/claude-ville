@@ -41,10 +41,10 @@ import { footprintFieldRect } from '../FootprintField.js';
 import { fireBreath, fireBreathDepth } from '../LightSourceRegistry.js';
 import { LIGHT_ROLE_CODES } from './GpuWorldPolicy.js';
 
-export const RADIANCE_CELL = 8;
-export const RADIANCE_PROBE = 16;
-export const RADIANCE_CASCADES = 4;
-export const RADIANCE_BASE_INTERVAL = 8;
+const RADIANCE_CELL = 8;
+const RADIANCE_PROBE = 16;
+const RADIANCE_CASCADES = 4;
+const RADIANCE_BASE_INTERVAL = 8;
 // 4 Hz: a gate that opens re-lights the bounce within a quarter second.
 export const RADIANCE_MIN_SOLVE_MS = 250;
 export const RADIANCE_MAX_EMITTERS = 256;
@@ -53,11 +53,11 @@ const RADIANCE_EMITTER_ROWS = 4;
 const RADIANCE_OCCLUDER_HEIGHT = 8;
 // Radiance lost per ground unit travelled: the flatland 1/r falloff alone
 // carries a lit plaza's bounce across half the village.
-export const RADIANCE_EXTINCTION = 1 / 80;
+const RADIANCE_EXTINCTION = 1 / 80;
 // Emitted radiance per ground unit: the bounce (albedo x irradiance) and a
 // ground-level opening (colour x intensity).
-export const RADIANCE_BOUNCE_GAIN = 1;
-export const RADIANCE_APERTURE_GAIN = 1;
+const RADIANCE_BOUNCE_GAIN = 1;
+const RADIANCE_APERTURE_GAIN = 1;
 // The opening's slot: how deep it is cut into its wall (ground units); the
 // back cell emits, so the light leaves through the span as a fan.
 const RADIANCE_APERTURE_DEPTH = 40;
@@ -95,7 +95,7 @@ export function radianceGrid(rect = footprintFieldRect()) {
 const GRID = radianceGrid();
 const HALF_BYTES = 8;
 /** Resident bytes of the pilot's GL resources (scene, 2 cascades, result, emitters). */
-export const RADIANCE_BYTES = GRID.sceneW * GRID.sceneH * HALF_BYTES
+const RADIANCE_BYTES = GRID.sceneW * GRID.sceneH * HALF_BYTES
     + 2 * GRID.cascadeW * GRID.cascadeH * HALF_BYTES
     + 3 * GRID.probesX * GRID.probesY * HALF_BYTES
     + RADIANCE_MAX_EMITTERS * RADIANCE_EMITTER_ROWS * 16;
@@ -496,13 +496,13 @@ void main() {
 // bounce still lays its one course at the wall base only. The course adds
 // the field's hue x its strength (x poolWeight(1)) to the pools, and a pixel
 // lit by it alone lands with RADIANCE_LAND of the pools' warm C1 landing.
-export const RADIANCE_FAN_GAIN = 0.8;
+const RADIANCE_FAN_GAIN = 0.8;
 // The ground's own bounce is shown only by override: at any gain that reads
 // it merges neighbouring pools into wider discs (killed: bigger pool radii).
-export const RADIANCE_GROUND_GAIN = 0;
-export const RADIANCE_WALL_GAIN = 0.1;
-export const RADIANCE_GROUND_STRENGTH = 0.5;
-export const RADIANCE_WALL_STRENGTH = 0.5;
+const RADIANCE_GROUND_GAIN = 0;
+const RADIANCE_WALL_GAIN = 0.1;
+const RADIANCE_GROUND_STRENGTH = 0.5;
+const RADIANCE_WALL_STRENGTH = 0.5;
 export const RADIANCE_CONTRAST = 8;
 export const RADIANCE_WALL_REACH = 32;
 export const RADIANCE_LAND = 0.45;

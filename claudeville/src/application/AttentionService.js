@@ -18,15 +18,15 @@ const DESKTOP_ALERTS_KEY = 'claudeville.alerts.desktop';
 // to represent a real absence while avoiding a digest for a quick glance at
 // another window.
 export const UNATTENDED_DIGEST_THRESHOLD_MS = 60_000;
-export const UNATTENDED_DIGEST_EVENT = EVENTS.ATTENTION_DIGEST;
+const UNATTENDED_DIGEST_EVENT = EVENTS.ATTENTION_DIGEST;
 
 // Acknowledgement (plan 3.3, SIG-2): selecting an agent that needs a person
 // — by click, the `A` key or its desktop notification — tells the audio
 // ladder the operator has seen it. Ack never clears the state itself.
-export const ATTENTION_ACKNOWLEDGED_EVENT = EVENTS.ATTENTION_ACKNOWLEDGED;
+const ATTENTION_ACKNOWLEDGED_EVENT = EVENTS.ATTENTION_ACKNOWLEDGED;
 // The audio controller reports whether the village will ring its own bell
 // for a hidden page; a desktop alert then stays silent (UX-13).
-export const AUDIO_BELL_STATE_EVENT = EVENTS.AUDIO_BELL_STATE;
+const AUDIO_BELL_STATE_EVENT = EVENTS.AUDIO_BELL_STATE;
 
 const DIGEST_NAME_LIMIT = 3;
 const DESKTOP_NOTIFICATION_MATCH_GRACE_MS = 5_000;
@@ -36,8 +36,8 @@ const DESKTOP_NOTIFICATION_MATCH_GRACE_MS = 5_000;
 // become one summary under its own tag. Every announced wait is kept as
 // `agentId|kind|waitAnchor` in sessionStorage, so a reload (the GPU-crash
 // auto-reload included) never re-alerts a wait it already announced.
-export const DESKTOP_BURST_MS = 1000;
-export const DESKTOP_BURST_MAX = 2;
+const DESKTOP_BURST_MS = 1000;
+const DESKTOP_BURST_MAX = 2;
 export const DESKTOP_SUMMARY_TAG = 'claudeville-attention-summary';
 export const DESKTOP_ANNOUNCED_KEY = 'claudeville.alerts.announced';
 const DESKTOP_ANNOUNCED_LIMIT = 256;

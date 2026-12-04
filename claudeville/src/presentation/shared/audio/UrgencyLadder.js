@@ -17,19 +17,19 @@ import { bucketForStatus, isActionableBucket, waitAnchor } from '../../../domain
 
 const MINUTE_MS = 60_000;
 
-export const LADDER_STEPS = Object.freeze([
+const LADDER_STEPS = Object.freeze([
     Object.freeze({ atMs: 2 * MINUTE_MS, level: 2 }),
     Object.freeze({ atMs: 6 * MINUTE_MS, level: 3 }),
     Object.freeze({ atMs: 15 * MINUTE_MS, level: 4 }),
     Object.freeze({ atMs: 30 * MINUTE_MS, level: 4 }),
 ]);
 // After the second L4: one L2 every 30 min (S7).
-export const LADDER_REPEAT_MS = 30 * MINUTE_MS;
-export const LADDER_REPEAT_LEVEL = 2;
+const LADDER_REPEAT_MS = 30 * MINUTE_MS;
+const LADDER_REPEAT_LEVEL = 2;
 
 // The highest level each family reaches, and whether it repeats after its
 // steps. The most urgent family present chooses the voice.
-export const FAMILY_RULES = Object.freeze({
+const FAMILY_RULES = Object.freeze({
     needsYou: Object.freeze({ maxLevel: 4, steps: LADDER_STEPS.length, repeats: true }),
     errors: Object.freeze({ maxLevel: 3, steps: LADDER_STEPS.length, repeats: true }),
     quota: Object.freeze({ maxLevel: 2, steps: 1, repeats: false }),
@@ -51,7 +51,7 @@ export const ACK_QUIET_MS = 10 * MINUTE_MS;
 export const FOCUS_IDLE_MS = 15_000;
 export const LOOKING_L1_IDLE_MS = 10_000;
 
-export const REMINDER_SETTINGS = Object.freeze(['standard', 'gentle', 'off']);
+const REMINDER_SETTINGS = Object.freeze(['standard', 'gentle', 'off']);
 
 export function isOperatorLooking(presence, now, idleMs = FOCUS_IDLE_MS) {
     if (!presence || presence.visible === false || presence.focused === false) return false;

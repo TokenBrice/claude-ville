@@ -125,5 +125,3 @@ export class AuroraGate {
         return gate.evaluate(now, signals);
     }
 }
-
-export { localDateKey, quotaNumbers, hasLargeQuotaDrop };

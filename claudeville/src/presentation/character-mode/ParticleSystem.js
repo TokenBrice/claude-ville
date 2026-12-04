@@ -21,12 +21,12 @@ const MAX_PARTICLES = 240;
 // 0.6 — open-air drift (snow) sorts in front of the whole village: a flake
 // between the camera and a roof is in front of that roof. Finite, so the
 // Canvas sort and the GPU depth key (clamped to its nearest step) agree.
-export const PARTICLE_SORT_Y_OPEN_AIR = 100000;
+const PARTICLE_SORT_Y_OPEN_AIR = 100000;
 
 // 0.6 — event-shape motifs as one R8 mask: each 8x8 motif core (the drawn
 // rows and columns 4-11 of its padded 16x16 grid) stacked vertically in
 // EVENT_SHAPES order. The resident particle draw reads it with texelFetch.
-export const PARTICLE_MOTIF_IDS = Object.freeze(Object.keys(EVENT_SHAPES));
+const PARTICLE_MOTIF_IDS = Object.freeze(Object.keys(EVENT_SHAPES));
 const MOTIF_INDEX = new Map(PARTICLE_MOTIF_IDS.map((id, index) => [id, index]));
 const MOTIF_PAD = 4;
 let _motifMask = null;
@@ -78,7 +78,7 @@ function particleColor(text) {
     _particleColors.set(text, parsed);
     return parsed;
 }
-export const PARTICLE_ROLES = Object.freeze({
+const PARTICLE_ROLES = Object.freeze({
     fauna: Object.freeze(['butterfly', 'dragonfly']),
     ambient: Object.freeze(['sparkle', 'leaf', 'petal', 'snow']),
 });
@@ -379,11 +379,11 @@ const PUFF_STEP_ALPHA = Object.freeze([0.9, 0.75, 0.5, 0.25]);
 // the rims derived from any body by the same per-channel gains the resident
 // particle shader applies (GpuWorldPolicy), so both backends agree.
 export const SMOKE_PUFF_RADII = Object.freeze([3, 4, 5, 7]);
-export const SMOKE_PUFF_ALPHA = Object.freeze([1, 0.84, 0.66, 0.44]);
+const SMOKE_PUFF_ALPHA = Object.freeze([1, 0.84, 0.66, 0.44]);
 export const SMOKE_COLUMN_PX = 78;
 const SMOKE_ALPHA_BAND_PX = SMOKE_COLUMN_PX / SMOKE_PUFF_ALPHA.length;
 
-export function smokePuffRadius(age, maxLife) {
+function smokePuffRadius(age, maxLife) {
     const t = maxLife > 0 ? age / maxLife : 0;
     return SMOKE_PUFF_RADII[Math.max(0, Math.min(SMOKE_PUFF_RADII.length - 1, Math.floor(t * SMOKE_PUFF_RADII.length)))];
 }
@@ -448,7 +448,7 @@ function parseColor(value) {
 }
 
 /** `[body, lit, shade]` CSS colours for a body tone. */
-export function smokePuffTones(body) {
+function smokePuffTones(body) {
     let tones = smokeToneCache.get(body);
     if (tones) return tones;
     const rgb = parseColor(body);
@@ -749,7 +749,7 @@ const PARTICLE_PRESETS = {
 
 // Presets that are matter, not light: they take the scene's C2 grade. Every
 // other preset is emissive and keeps its colour (and feeds bloom on WebGL).
-export const LIT_PARTICLE_PRESETS = Object.freeze([
+const LIT_PARTICLE_PRESETS = Object.freeze([
     'smoke',
     'mineDust',
     'footstep',
@@ -764,7 +764,7 @@ const LIT_PRESET_SET = new Set(LIT_PARTICLE_PRESETS);
 
 // The painter sortY a spawn sorts at: the caller's explicit owner sortY, the
 // open-air front, or the spawn point's ground line.
-export function particleSortY(type, y, sortY = null) {
+function particleSortY(type, y, sortY = null) {
     const explicit = sortY == null ? Number.NaN : Number(sortY);
     if (!Number.isNaN(explicit)) return explicit;
     const preset = PARTICLE_PRESETS[type];

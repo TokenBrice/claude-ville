@@ -52,11 +52,11 @@ const HOVER_RING_ALPHA = 225;
 // Tier-A palette gold for selection (outer gleam L=0.74, inner body S=0.68)
 // and quieter parchment cream for 1-texel hover.
 export const SELECTED_RING_GOLD = ART_RAMPS.trimGold[3];
-export const SELECTED_RING_GOLD_INNER = EFFECT_COLORS.success;
-export const HOVER_RING_COLOR = LABEL_INK.text;
+const SELECTED_RING_GOLD_INNER = EFFECT_COLORS.success;
+const HOVER_RING_COLOR = LABEL_INK.text;
 
 // Feet sit at the anchor; the shadow centre rides one texel below it.
-export const GROUND_MARK_FOOT_Y = 1;
+const GROUND_MARK_FOOT_Y = 1;
 
 const ACTION_NEEDED_RING = Object.freeze({
     [AgentStatus.WAITING_ON_USER]: RESERVED_STATUS.needsYou,
@@ -190,7 +190,7 @@ export function contactShadowStamp(width, cast = frameCastLighting(), pointCast 
 // contact's ellipse it keeps only what the trail adds over the contact course
 // (the stronger still wins, never a sum), so the pair reads as the one stamp
 // above in the sun and as the bare contact in a building's shade.
-export function sunTrailStamp(width, cast) {
+function sunTrailStamp(width, cast) {
     const w = evenWidth(width);
     const key = `trail|${w}|${cast.key}`;
     const cached = STAMP_CACHE.get(key);
@@ -299,7 +299,7 @@ export function routineStatusGate(governor, agent, x, y, nowMs) {
     return gate.draw ? gate : null;
 }
 
-export function routineStatusRing(status) {
+function routineStatusRing(status) {
     return ROUTINE_STATUS_RING[status] || null;
 }
 
@@ -570,7 +570,7 @@ export const CHEVRON_ROWS = Object.freeze([
 ]);
 const CHEVRON_GAP = 2;
 
-export function selectionChevronUnit(zoom) {
+function selectionChevronUnit(zoom) {
     return (Number(zoom) || 1) < 1.75 ? 2 : 1;
 }
 

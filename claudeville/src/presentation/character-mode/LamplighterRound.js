@@ -20,7 +20,7 @@ import { dayShiftFor } from './AtmosphereState.js';
 export const ROUND_SPAN_MIN = 7;
 // Tiles from the lighthouse at which the round reaches its last step; the
 // island's far corner (the Portal gate, the Archive) sits past it.
-export const ROUND_REACH_TILES = 30;
+const ROUND_REACH_TILES = 30;
 
 const lighthouse = BUILDING_DEFS.find(def => def.type === 'watchtower');
 export const LIGHTHOUSE_TILE = Object.freeze({

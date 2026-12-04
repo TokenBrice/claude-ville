@@ -192,7 +192,7 @@ function isExitingPastHeldBridgeWaiter(a, b) {
 /**
  * True when an agent is executing an active `strike` weapon swing frame.
  */
-export function isStrikeSwingActive(agent) {
+function isStrikeSwingActive(agent) {
     if (!agent) return false;
     if (agent.swingActive === true) return true;
     if (agent.swingActive === false) return false;

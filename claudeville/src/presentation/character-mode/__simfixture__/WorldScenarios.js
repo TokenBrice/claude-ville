@@ -1,7 +1,7 @@
 import { AgentStatus } from '../../../domain/value-objects/AgentStatus.js';
 
-export const DEFAULT_WORLD_SCENARIO_ID = 'mixed-tools';
-export const SCENARIO_TIME_BASE = Date.UTC(2026, 4, 18, 12, 0, 0);
+const DEFAULT_WORLD_SCENARIO_ID = 'mixed-tools';
+const SCENARIO_TIME_BASE = Date.UTC(2026, 4, 18, 12, 0, 0);
 
 const CLAUDE_MODEL = 'claude-sonnet-4-5';
 const CODEX_MODEL = 'gpt-5-codex';
@@ -248,7 +248,7 @@ const DEFAULT_TIMELINE = [
     },
 ];
 
-export const NO_AGENTS_SCENARIO = {
+const NO_AGENTS_SCENARIO = {
     id: 'no-agents',
     label: 'No agents',
     description: 'Empty World mode state for baseline map, labels, lighting, and idle harbor checks.',
@@ -262,7 +262,7 @@ export const NO_AGENTS_SCENARIO = {
     },
 };
 
-export const ONE_WORKING_AGENT_SCENARIO = {
+const ONE_WORKING_AGENT_SCENARIO = {
     id: 'one-working-agent',
     label: 'One working agent',
     description: 'Single deterministic worker moving through read, edit, shell, and completion states.',
@@ -387,7 +387,7 @@ function buildDenseTimeline(count = DENSE_NAMES.length) {
     });
 }
 
-export const DENSE_AGENTS_SCENARIO = {
+const DENSE_AGENTS_SCENARIO = {
     id: 'dense-24-agents',
     label: 'Dense 24 agents',
     description: 'Twenty-four deterministic agents for label density, visit allocation, and crowd readability.',
@@ -401,7 +401,7 @@ export const DENSE_AGENTS_SCENARIO = {
     },
 };
 
-export const DENSE_100_AGENTS_SCENARIO = {
+const DENSE_100_AGENTS_SCENARIO = {
     id: 'dense-100-agents',
     label: 'Dense 100 agents',
     description: 'One hundred deterministic agents for Phase 7 crowd clustering, local avoidance, and minimap stress checks.',
@@ -438,12 +438,12 @@ function buildPerformanceScenario(count) {
     };
 }
 
-export const PERF_1_AGENTS_SCENARIO = buildPerformanceScenario(1);
-export const PERF_10_AGENTS_SCENARIO = buildPerformanceScenario(10);
-export const PERF_25_AGENTS_SCENARIO = buildPerformanceScenario(25);
-export const PERF_50_AGENTS_SCENARIO = buildPerformanceScenario(50);
+const PERF_1_AGENTS_SCENARIO = buildPerformanceScenario(1);
+const PERF_10_AGENTS_SCENARIO = buildPerformanceScenario(10);
+const PERF_25_AGENTS_SCENARIO = buildPerformanceScenario(25);
+const PERF_50_AGENTS_SCENARIO = buildPerformanceScenario(50);
 
-export const PARENT_SUBAGENTS_SCENARIO = {
+const PARENT_SUBAGENTS_SCENARIO = {
     id: 'parent-subagents',
     label: 'Parent and subagents',
     description: 'Parent session dispatches deterministic child agents and then retires one child.',
@@ -507,7 +507,7 @@ export const PARENT_SUBAGENTS_SCENARIO = {
     },
 };
 
-export const TEAM_GATHER_SCENARIO = {
+const TEAM_GATHER_SCENARIO = {
     id: 'team-gather',
     label: 'Team gather',
     description: 'A named team coordinates around Command and Task Board visit tiles.',
@@ -550,7 +550,7 @@ export const TEAM_GATHER_SCENARIO = {
     },
 };
 
-export const MIXED_TOOLS_SCENARIO = {
+const MIXED_TOOLS_SCENARIO = {
     id: 'mixed-tools',
     label: 'Mixed tools',
     description: 'Default simulator scenario covering common World mode tool/status transitions.',
@@ -602,7 +602,7 @@ const GIT_EVENTS = [
     }),
 ];
 
-export const GIT_HARBOR_SCENARIO = {
+const GIT_HARBOR_SCENARIO = {
     id: 'git-harbor',
     label: 'Git harbor',
     description: 'Commit, push, fetch, and pull sequence for future harbor reducer and ship checks.',
@@ -670,7 +670,7 @@ const FAILED_PUSH_EVENT = gitEvent({
     stderr: 'rejected: failed to push some refs to origin',
 });
 
-export const FAILED_PUSH_SCENARIO = {
+const FAILED_PUSH_SCENARIO = {
     id: 'failed-push',
     label: 'Failed push',
     description: 'Rejected push event for watchtower alert, harbor return, and failure label checks.',
@@ -712,7 +712,7 @@ export const FAILED_PUSH_SCENARIO = {
     },
 };
 
-export const WAITING_ON_USER_SCENARIO = {
+const WAITING_ON_USER_SCENARIO = {
     id: 'waiting-on-user',
     label: 'Waiting on user',
     description: 'Command-side input wait for amber bell, Director incident, and ActivityPanel attention checks.',
@@ -754,7 +754,7 @@ export const WAITING_ON_USER_SCENARIO = {
     },
 };
 
-export const MANY_WAITING_SCENARIO = {
+const MANY_WAITING_SCENARIO = {
     id: 'many-waiting',
     label: 'Many waiting',
     description: 'Nine simultaneous decisions spread across the island, beyond the six-incident visual cap.',
@@ -775,7 +775,7 @@ export const MANY_WAITING_SCENARIO = {
     },
 };
 
-export const QUOTA_RATE_LIMIT_SCENARIO = {
+const QUOTA_RATE_LIMIT_SCENARIO = {
     id: 'quota-rate-limit',
     label: 'Quota rate limit',
     description: 'Mine-side quota pressure and rate-limit state for weather, incident, and building-signal checks.',
@@ -827,7 +827,7 @@ export const QUOTA_RATE_LIMIT_SCENARIO = {
     },
 };
 
-export const RELEASE_PARADE_SCENARIO = {
+const RELEASE_PARADE_SCENARIO = {
     id: 'release-parade',
     label: 'Release parade',
     description: 'Harbor release celebration triggered from scenario metadata for parade and banner checks.',
@@ -869,7 +869,7 @@ export const RELEASE_PARADE_SCENARIO = {
     },
 };
 
-export const BUILDING_INSPECTION_REPLAY_SCENARIO = {
+const BUILDING_INSPECTION_REPLAY_SCENARIO = {
     id: 'building-inspection-replay',
     label: 'Building inspection replay',
     description: 'Selected Command building plus active replay trails for route preview and Signal panel QA.',
@@ -943,7 +943,7 @@ export const BUILDING_INSPECTION_REPLAY_SCENARIO = {
     },
 };
 
-export const SELECTED_BEHIND_BUILDING_SCENARIO = {
+const SELECTED_BEHIND_BUILDING_SCENARIO = {
     id: 'selected-behind-building',
     label: 'Selected behind building',
     description: 'Selected agent starts behind the Command Center sprite for occlusion and label checks.',
@@ -984,7 +984,7 @@ export const SELECTED_BEHIND_BUILDING_SCENARIO = {
     },
 };
 
-export const STORM_NIGHT_REDUCED_MOTION_SCENARIO = {
+const STORM_NIGHT_REDUCED_MOTION_SCENARIO = {
     id: 'storm-night-reduced-motion',
     label: 'Storm night reduced motion',
     description: 'Metadata-heavy atmosphere fixture for night, storm, and reduced-motion QA.',
@@ -1048,7 +1048,7 @@ export const STORM_NIGHT_REDUCED_MOTION_SCENARIO = {
     },
 };
 
-export const MULTI_PROVIDER_SHOWCASE_SCENARIO = {
+const MULTI_PROVIDER_SHOWCASE_SCENARIO = {
     id: 'multi-provider-showcase',
     label: 'Seven CLI houses',
     description: 'CLI identity, hosted models, observed zero, partial and unavailable billing, and stale approvals.',
@@ -1168,7 +1168,7 @@ const readmeAgent = (spec) => agentSpec({
     ...spec,
 });
 
-export const README_SHOWCASE_SCENARIO = {
+const README_SHOWCASE_SCENARIO = {
     id: 'readme-showcase',
     label: 'README showcase',
     description: 'Thirty-seven agents across all ten providers and four projects for the README and social-card captures.',
@@ -1226,7 +1226,7 @@ export const README_SHOWCASE_SCENARIO = {
     },
 };
 
-export const MATERIAL_PILOT_SCENARIO = {
+const MATERIAL_PILOT_SCENARIO = {
     id: 'material-pilot',
     label: 'Command material study',
     description: 'Sonnet fabric, Terra armor, and Command stone/banners under controlled light.',
@@ -1303,7 +1303,7 @@ export const MIDNIGHT_OIL_SCENARIO = {
 // that author the drink strip, and a Sonnet that holds the drawn tankard)
 // start in the yard and take its tables at once; a Sol researches at the
 // Portal. Evening, so the patrons light the Tavern's windows and hearth.
-export const TAVERN_EVENING_SCENARIO = {
+const TAVERN_EVENING_SCENARIO = {
     id: 'tavern-evening',
     label: 'Tavern evening',
     description: '21:30 clear night: idle villagers drink at the Tavern tables while one researches at the Portal.',
@@ -1345,7 +1345,7 @@ export const TAVERN_EVENING_SCENARIO = {
 // 1/5/15-min wait ladder, so the seats fill, the overflow stands at the
 // Tavern, and the plaque carries the tally and the oldest wait.
 const TAVERN_CROWD_WAITS_MIN = [47, 38, 31, 24, 19, 16, 13, 11, 9, 7, 6, 4, 3, 2];
-export const TAVERN_CROWD_SCENARIO = {
+const TAVERN_CROWD_SCENARIO = {
     id: 'tavern-crowd',
     label: 'Tavern crowd',
     description: '17:30 clear: fourteen leads wait on their subagents, 2 to 47 minutes; eight seated, six standing at the Tavern.',
@@ -1408,7 +1408,7 @@ const squadChild = (index, extra) => agentSpec({
     projectPath: `/sim/repos/squad-${index}`,
     ...extra,
 });
-export const SQUAD_DISTRESS_SCENARIO = {
+const SQUAD_DISTRESS_SCENARIO = {
     id: 'squad-distress',
     label: 'Squad distress',
     description: 'Tavern leads whose children wait on you or errored stand up; errored and rate-limited villagers hold their distress poses at the Pharos.',
@@ -1481,7 +1481,7 @@ const lineup = (id, name, provider, model, tileX, extra = {}) => agentSpec({
     id: `lineup-${id}`, name, provider, model, position: { tileX, tileY: 22 }, ...extra,
 });
 
-export const MODEL_LINEUP_SCENARIO = {
+const MODEL_LINEUP_SCENARIO = {
     id: 'model-lineup',
     label: 'Model lineup',
     description: 'Sprite review: both GLM, Fable and Astra bodies, GLM Flash, Sonnet, Haiku, Mythos and the three DeepSeek Flash rungs beside Opus and Luna.',
@@ -1603,7 +1603,7 @@ const TASKBOARD_PHASED_TODOS = [
     { subject: 'Capture the recognizability proof', status: 'pending', phase: 'Closure' },
 ];
 
-export const TASKBOARD_LIVE_SCENARIO = {
+const TASKBOARD_LIVE_SCENARIO = {
     id: 'taskboard-live',
     label: 'Taskboard live',
     description: 'Selected and pinned TodoWrite plans exercise truthful chalk progress and fallback.',
@@ -1681,7 +1681,7 @@ const STALE_BETA_COMMITS = [
     staleCargoCommit({ id: 'stale-beta-2', project: '/sim/repos/beta', branch: 'feature/leaks', ageMs: 5 * 86400000, label: 'Seal the cargo hold', sha: 'b2000002' }),
 ];
 
-export const STALE_CARGO_SCENARIO = {
+const STALE_CARGO_SCENARIO = {
     id: 'stale-cargo',
     label: 'Stale cargo',
     description: 'Age-sorted pending branches light the Command pond lantern braid.',
@@ -1736,7 +1736,7 @@ const COUNCIL_TEAMMATES = [
 const COUNCIL_MCP_JOBS = ['lane-sidebar', 'lane-crew', 'lane-lineage', 'lane-engine'];
 const COUNCIL_WORKFLOW_COUNT = 12;
 
-export const COUNCIL_FLEET_SCENARIO = {
+const COUNCIL_FLEET_SCENARIO = {
     id: 'council-fleet',
     label: 'Council fleet',
     description: 'A lead waits in Poll on four coloured teammates, four MCP jobs and a twelve-member workflow fan-out: one crew of 20.',
@@ -1813,7 +1813,7 @@ export const COUNCIL_FLEET_SCENARIO = {
     },
 };
 
-export const LIGHTHOUSE_WATCH_SCENARIO = {
+const LIGHTHOUSE_WATCH_SCENARIO = {
     id: 'lighthouse-watch',
     label: 'Lighthouse watch',
     description: 'One agent keeps the watch at the Lighthouse (Monitor, then a CI watch) for the Pharos light characteristic.',
@@ -1837,7 +1837,7 @@ export const LIGHTHOUSE_WATCH_SCENARIO = {
     },
 };
 
-export const WORLD_SCENARIOS = [
+const WORLD_SCENARIOS = [
     NO_AGENTS_SCENARIO,
     ONE_WORKING_AGENT_SCENARIO,
     DENSE_AGENTS_SCENARIO,

@@ -35,7 +35,7 @@ import {
 } from './DisplaySettings.js';
 import { GLASS_EVENT, normalizeGlassSetting, writeGlassSetting } from '../character-mode/InspectionGlass.js';
 
-export const REDUCED_MOTION_OVERRIDE_KEY = 'claudeville.motion.reduce';
+const REDUCED_MOTION_OVERRIDE_KEY = 'claudeville.motion.reduce';
 const HOOK_LIVE_WINDOW_MS = 15_000;
 const HEALTH_REFRESH_MS = 1_000;
 // SOUND (7.8, UX-16): the same words as the popover. Internal ids stay in

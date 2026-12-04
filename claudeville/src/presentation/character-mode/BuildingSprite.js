@@ -180,7 +180,7 @@ export const ROOM_SHADOW_QUANTUM_MS = 320;
 // The Forge rhythm pane's contact dip: one rung of ROOM_GLASS_STEPS (1.0 -> 0.75).
 export const ROOM_RHYTHM_DIP = 1 - 1 / ROOM_GLASS_STEPS;
 // Truth gate 2: a stamp needs the room's stepped night share at least this lit.
-export const ROOM_SHADOW_MIN_NIGHT = 0.5;
+const ROOM_SHADOW_MIN_NIGHT = 0.5;
 const POSE_STRIP_CELL = 92;
 
 // The group-relative strip frame a pose cell shows (C2 action strips), or 0

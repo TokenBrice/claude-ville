@@ -28,7 +28,7 @@ import {
 
 export const SLOT_HUNGARIAN_MAX = 12;
 export const SLOT_AUCTION_EPSILON = 0.5;
-export const SLOT_AUCTION_MAX_ITERS = 4096;
+const SLOT_AUCTION_MAX_ITERS = 4096;
 export const SLOT_FLOW_WEIGHT = 4.0;
 export const SLOT_OVERFLOW_PENALTY = 35;
 export const SLOT_HYSTERESIS_FACTOR = 0.15;
@@ -39,9 +39,9 @@ export const OVERLAY_LAYER_ATTENTION = 2;
 export const OVERLAY_LAYER_THOUGHT = 3;
 
 export const ATTENTION_GROUP_RADIUS = 96;
-export const ATTENTION_PLATE_HEIGHT = 17;
-export const ATTENTION_NOTCH_ROWS = 3;
-export const ATTENTION_STACK_STEP = 20;
+const ATTENTION_PLATE_HEIGHT = 17;
+const ATTENTION_NOTCH_ROWS = 3;
+const ATTENTION_STACK_STEP = 20;
 const ATTENTION_WORD_PAD = 4;
 const ATTENTION_TEXT_PAD = 5;
 const ATTENTION_AGE_NOTCH_W = 3;
@@ -756,7 +756,7 @@ function precomputeWordCellWidths(word) {
 }
 
 // Precomputed width table per (statusWord, ageTier 0..3) — zero per-frame measureText!
-export const ATTENTION_WORD_WIDTHS = Object.freeze({
+const ATTENTION_WORD_WIDTHS = Object.freeze({
     'NEEDS YOU': precomputeWordCellWidths('NEEDS YOU'),
     ERROR: precomputeWordCellWidths('ERROR'),
     LIMIT: precomputeWordCellWidths('LIMIT'),

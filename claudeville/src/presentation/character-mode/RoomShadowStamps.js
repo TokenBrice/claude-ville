@@ -16,7 +16,7 @@ export const SHADOW_STAMP_MAX_H = 10;
 // A full bust may stand at most this share of the clean glass height; a taller
 // stamp drops to its four-row head-and-shoulders cut.
 export const SHADOW_BUST_MAX_SHARE = 0.6;
-export const SHADOW_CUT_ROWS = 4;
+const SHADOW_CUT_ROWS = 4;
 
 const rows = (...lines) => Object.freeze(lines);
 
@@ -157,8 +157,8 @@ export const ROOM_SHADOW_STAMPS = Object.freeze({
     }),
 });
 
-export const SHADOW_FAMILIES = Object.freeze(Object.keys(ROOM_SHADOW_STAMPS));
-export const SHADOW_SIZES = Object.freeze(['S4', 'S5', 'S6']);
+const SHADOW_FAMILIES = Object.freeze(Object.keys(ROOM_SHADOW_STAMPS));
+const SHADOW_SIZES = Object.freeze(['S4', 'S5', 'S6']);
 
 const FAMILY_BY_POSE = Object.freeze({
     read: 'bowed',
@@ -175,7 +175,7 @@ export function shadowFamilyForPose(poseGroup) {
 }
 
 /** The family a pane of `size` really draws: a family without that size stands `upright`. */
-export function resolveShadowFamily(family, size) {
+function resolveShadowFamily(family, size) {
     return ROOM_SHADOW_STAMPS[family]?.[size] ? family : 'upright';
 }
 

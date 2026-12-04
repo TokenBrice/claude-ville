@@ -54,7 +54,7 @@ import {
     quotaPillarTooltip,
 } from './QuotaTerrace.js';
 
-export const WINDMILL_SAIL_HUB = Object.freeze([50, 86]); // windmill base-local px
+const WINDMILL_SAIL_HUB = Object.freeze([50, 86]); // windmill base-local px
 export const QUOTA_PILLAR_ID = 'prop.quotaPillar';
 export const QUOTA_PILLAR_STRIP_ID = 'prop.quotaPillarStrip';
 export const QUOTA_TERRACE_APRON_ID = 'prop.quotaTerraceApron';
@@ -88,8 +88,8 @@ const TERRACE_BASE_PROP = DISTRICT_PROPS.find((prop) => prop.terraceBase) || nul
 // Windmill casts from its doorway; the Runic Tide-Terrace casts a wide warm
 // lantern wash across its full crescent apron from the front sundial axis so
 // all four pillars (including Claude and Antigravity on the wings) read cleanly.
-export const LANDMARK_LIGHT_RADIUS = 36;
-export const LANDMARK_LIGHTS = Object.freeze({
+const LANDMARK_LIGHT_RADIUS = 36;
+const LANDMARK_LIGHTS = Object.freeze({
     'prop.windmill': Object.freeze({ foot: Object.freeze([-0.25, 0.5]), height: 16, intensity: 0.62 }),
     'prop.quotaTerraceApron': Object.freeze({ foot: Object.freeze([0.22, 0.22]), height: 44, radius: 74, intensity: 0.50 }),
 });
@@ -231,7 +231,7 @@ function keyLevel(key) {
     return /^l\d$/.test(key) ? Number(key.slice(1)) : null;
 }
 
-export class QuotaPillarSprite extends StaticPropSprite {
+class QuotaPillarSprite extends StaticPropSprite {
     constructor(host, prop, reading) {
         super({
             tileX: prop.tileX,
@@ -461,7 +461,7 @@ function plainSprite(host, prop) {
 // sorted sprite strictly behind the four quota pillars (so open-sea waves and
 // sun paths never overpaint the rocky island) with full material/occluder
 // channels and in-place PropWinter invalidation (zero GPU textureKey churn).
-export class QuotaTerraceApronSprite extends StaticPropSprite {
+class QuotaTerraceApronSprite extends StaticPropSprite {
     constructor(host, prop) {
         const center = tileToWorld(prop.tileX, prop.tileY);
         super({

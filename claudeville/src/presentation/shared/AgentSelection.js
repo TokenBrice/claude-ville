@@ -1,8 +1,8 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 
-export const AGENT_SELECTED_EVENT = EVENTS.AGENT_SELECTED;
-export const AGENT_DESELECTED_EVENT = EVENTS.AGENT_DESELECTED;
+const AGENT_SELECTED_EVENT = EVENTS.AGENT_SELECTED;
+const AGENT_DESELECTED_EVENT = EVENTS.AGENT_DESELECTED;
 
 export function emitAgentSelected(agent) {
     if (agent) eventBus.emit(AGENT_SELECTED_EVENT, agent);
@@ -55,7 +55,7 @@ function _markSelectedElements(nextId, previousId) {
 
 let _echoInstalled = false;
 let _echoCurrent = null;
-export function installSelectionEcho() {
+function installSelectionEcho() {
     if (_echoInstalled || typeof document === 'undefined') return;
     _echoInstalled = true;
     eventBus.on(AGENT_SELECTED_EVENT, (agent) => {

@@ -150,7 +150,7 @@ class RasterCache {
         return entry.value;
     }
 }
-export const MODEL_BASE_CACHE = new RasterCache(24, 16_000_000);
+const MODEL_BASE_CACHE = new RasterCache(24, 16_000_000);
 const MODEL_TILE_CACHE = new RasterCache(256, 2_000_000);
 const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000);
 const MODEL_LOD_CACHE = new RasterCache(40, 7_000_000);
@@ -294,7 +294,7 @@ export function recolorCellBytes(data, packed, row, day, material = null, model 
     }
 }
 
-export function canvasBodyCell(sheet, cell, identity, day = true) {
+function canvasBodyCell(sheet, cell, identity, day = true) {
     const {sx, sy, sw, sh} = cell;
     const key = [sheet.key, identity.key, sx, sy, sw, sh, day].join('|');
     return CANVAS_CELL_CACHE.get(key, sw*sh, () => {

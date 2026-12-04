@@ -52,8 +52,8 @@ import { Transport } from './Transport.js';
 export const MIN_GAIN = 0.0001;
 
 // Mixer groups with a persistent fader each; players name theirs via BaseLayer's `group`.
-export const AUDIO_GROUPS = Object.freeze(['music']);
-export const AUDIO_BUSES = Object.freeze(['music', 'cue']);
+const AUDIO_GROUPS = Object.freeze(['music']);
+const AUDIO_BUSES = Object.freeze(['music', 'cue']);
 const GROUP_BUS = Object.freeze({ music: 'music' });
 const DUCKED_BUSES = Object.freeze(['music']);
 
@@ -84,7 +84,7 @@ const FALLBACK_MAKEUP_CANCEL_DB = -1.14;
 const SHAPER_KNEE = Math.pow(10, -4 / 20);
 const SHAPER_CEILING = Math.pow(10, -1 / 20);
 
-export function clamp01(value, fallback = 0) {
+function clamp01(value, fallback = 0) {
     const n = Number(value);
     if (!Number.isFinite(n)) return fallback;
     return Math.max(0, Math.min(1, n));

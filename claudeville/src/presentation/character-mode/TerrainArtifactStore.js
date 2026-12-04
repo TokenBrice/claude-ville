@@ -47,7 +47,7 @@ import { captureCoastArtifact, restoreCoastArtifact, validCoastArtifact, coastAr
 // grassSpring), autumn reeds/meadows, winter trampled avenue crowns, lagoon
 // rim ice, and dawn dew sites — busting pre-Wave-2 saved terrain.
 export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.2';
-export const TERRAIN_ARTIFACT_DB = 'claudeville-terrain-artifacts';
+const TERRAIN_ARTIFACT_DB = 'claudeville-terrain-artifacts';
 // The ceiling of one entry, and (schema 3) of all stored entries together:
 // at most ENTRY_LIMIT entries whose bytes sum to TERRAIN_ARTIFACT_AGGREGATE_BYTES.
 export const TERRAIN_ARTIFACT_MAX_BYTES = 96 * 1024 * 1024;
@@ -67,8 +67,8 @@ export const TERRAIN_ARTIFACT_PITCH = Object.freeze({ groundPitch: GROUND_COLOR_
 // v3 — the elevation contract baked in ('e1': E1 bake-owned footings) and
 // the substrate revision (0: legacy painted contact; 1: reconstructed
 // contact, whose `coast.bake.exposure` / `contacts` planes are required).
-export const TERRAIN_ELEVATION_REVISION = 'e1';
-export const TERRAIN_SUBSTRATE_REVISION = 0;
+const TERRAIN_ELEVATION_REVISION = 'e1';
+const TERRAIN_SUBSTRATE_REVISION = 0;
 // A failed write (quota, abort) holds persistence off this long: the frame
 // keeps its in-memory terrain and never retries on every draw.
 const WRITE_BACKOFF_MS = 5 * 60 * 1000;
@@ -306,7 +306,7 @@ export function restoreTerrainArtifact(renderer, artifact) {
 // 'weather' (the key is backend-aware: IsometricRenderer passes
 // GroundBake.groundWeatherWanted). A mismatch is never saved and never
 // restored: it is deleted and the frame rebakes.
-export function weatherMatchesKey(key, artifact) {
+function weatherMatchesKey(key, artifact) {
     let parts;
     try { parts = JSON.parse(key); } catch { return true; }
     if (!Array.isArray(parts)) return true;

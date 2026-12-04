@@ -13,7 +13,7 @@
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 
 // Short turns are chatter (SIG-6): only a turn this long is an outcome.
-export const TURN_OUTCOME_MIN_MS = 20_000;
+const TURN_OUTCOME_MIN_MS = 20_000;
 // A turn this long ran while the operator looked away (the ladder's first
 // reminder waits as long): its end is a "your move" the directors sound out
 // loud (SND-1). Any provider that reports `lastTurnDurationMs` qualifies.
@@ -21,11 +21,11 @@ export const LONG_TURN_MS = 120_000;
 // Minor facts that land together are one fact with a count ("4 turns finished").
 export const OUTCOME_AGGREGATE_MS = 1_500;
 // A failing command loop is one fact per agent per this span, not a clank per exit.
-export const TOOL_FAILED_AGENT_GAP_MS = 30_000;
+const TOOL_FAILED_AGENT_GAP_MS = 30_000;
 // A release absorbs its own push (S6, C-SCN-7) arriving this close after it.
-export const RELEASE_ABSORBS_PUSH_MS = 10_000;
+const RELEASE_ABSORBS_PUSH_MS = 10_000;
 // A child first seen longer idle than this was dispatched before we looked.
-export const DISPATCH_FRESH_MS = 30_000;
+const DISPATCH_FRESH_MS = 30_000;
 
 // Held for the window and emitted once with a count; everything else is
 // emitted at once (a release is its own ceremony; a failed push is news now).
@@ -88,7 +88,7 @@ function turnKey(snapshot) {
  * reports a finished turn of at least `TURN_OUTCOME_MIN_MS` that was not
  * already reported. A sub-agent's end is its return, not a turn.
  */
-export function turnEndOutcome(previous, agent, { reportedKey = null } = {}) {
+function turnEndOutcome(previous, agent, { reportedKey = null } = {}) {
     if (previous?.status !== AgentStatus.WORKING) return null;
     const next = turnSnapshot(agent);
     if (next.parentId || !TURN_END_STATUSES.has(next.status)) return null;
@@ -208,7 +208,7 @@ function repoKey(repo) {
  * latest failure (`latestFailureAt`) is younger than `freshMs`: a push that
  * fails in the first harbor summary this page has seen is still news.
  */
-export const FAILED_PUSH_FRESH_MS = 15_000;
+const FAILED_PUSH_FRESH_MS = 15_000;
 
 export function failedPushFacts(previous, repos, { now = Date.now(), freshMs = FAILED_PUSH_FRESH_MS } = {}) {
     const next = new Map();
@@ -358,7 +358,7 @@ function single(values) {
 }
 
 /** One emitted outcome for a batch of same-key facts, with its exact count. */
-export function summarizeOutcomes(facts) {
+function summarizeOutcomes(facts) {
     const first = facts[0];
     const agentIds = [...new Set(facts.map(fact => fact.agentId).filter(id => id != null))];
     return {

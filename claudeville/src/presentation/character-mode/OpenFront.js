@@ -23,8 +23,8 @@ import { buildingCenterToWorld, tileToWorld, worldToTile } from './Projection.js
 import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 
-export const DEFAULT_POST_LINE_INSET = 0.25;
-export const DEFAULT_COLUMN_PX = 8;
+const DEFAULT_POST_LINE_INSET = 0.25;
+const DEFAULT_COLUMN_PX = 8;
 
 // Tavern open-front arcade runs in base.png texels.
 export const TAVERN_ARCH_ROWS = [

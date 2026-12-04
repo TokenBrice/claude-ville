@@ -47,7 +47,7 @@ const UNPLANTED_TYPES = new Set(['style']);
 // pushes a feature, a fix or a release out of the newest three.
 const LOW_STANDING_KINDS = new Set(['upkeep', 'commit']);
 
-export function monumentStanding(record) {
+function monumentStanding(record) {
     return LOW_STANDING_KINDS.has(record?.kind) ? 0 : 1;
 }
 
@@ -130,8 +130,8 @@ export function repoStoneSpriteFor(count) {
 // D3 — the billet rack counts every verified commit (`commits`), whatever
 // its subject's style; a ledger saved before the counter existed seeds it
 // from its feat/fix count, so no rack loses a tier it already earned.
-export const CHRONICLE_DRESSING_META_KEY = 'chronicleDressing';
-export const BUNTING_MAX_PENNANTS = 5;
+const CHRONICLE_DRESSING_META_KEY = 'chronicleDressing';
+const BUNTING_MAX_PENNANTS = 5;
 const DRESSING_ID_LIMIT = 512;
 const DRESSING_TIER_FRAMES = Object.freeze({
     'forge.billetRack': Object.freeze({ counter: 'commits', frames: Object.freeze({ ribbon: 0, flagship: 1, aurora: 2 }) }),
@@ -536,7 +536,7 @@ export class MonumentRules {
     }
 }
 
-export function chooseMonumentPlacement(district, options = {}) {
+function chooseMonumentPlacement(district, options = {}) {
     const normalized = normalizeDistrict(district);
     const building = BUILDING_DEFS.find(def => def.type === normalized)
         || BUILDING_DEFS.find(def => def.district === normalized)

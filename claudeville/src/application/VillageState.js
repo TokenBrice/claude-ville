@@ -94,12 +94,12 @@ function normalizeProvider(provider) {
 }
 
 /** Providers that are installed and readable, whether or not they are busy. */
-export function usableProviders(providers = []) {
+function usableProviders(providers = []) {
     return providers.filter(p => p.health === ProviderHealth.HEALTHY || p.health === ProviderHealth.EMPTY);
 }
 
 /** Providers we could see but failed to read. */
-export function degradedProviders(providers = []) {
+function degradedProviders(providers = []) {
     return providers.filter(p => p.health === ProviderHealth.DEGRADED);
 }
 
@@ -107,7 +107,7 @@ export function degradedProviders(providers = []) {
  * The one place a phase is decided. Kept separate from the reducer so a test
  * can assert every boundary without constructing an action sequence.
  */
-export function derivePhase(state) {
+function derivePhase(state) {
     if (state.failureCode) return VillagePhase.FAILED;
     if (state.phase === VillagePhase.NO_RECORDED_SAMPLES) return state.phase;
     if (!state.providersKnown || state.link.lastSnapshotAt === null) {

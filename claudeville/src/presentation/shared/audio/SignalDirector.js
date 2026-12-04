@@ -39,7 +39,7 @@ import { LinkHealth, digestNotes, waitState } from './AudibleWorld.js';
 import { SignalRoute } from './SignalRoute.js';
 
 export { URGENT_SOUNDING };
-export { OUTCOME_EXPECT_MS, expectOutcomeScore, outcomeExpectationKey } from './SignalRoute.js';
+export { OUTCOME_EXPECT_MS, outcomeExpectationKey } from './SignalRoute.js';
 
 const TICK_MS = 1000;
 const DIRECTOR_ID = 'signals';

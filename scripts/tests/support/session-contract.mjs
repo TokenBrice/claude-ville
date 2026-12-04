@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 // This is the browser-facing session contract consumed by AgentManager and by
 // WebSocketClient's snapshot cloning. "nullable" means the key is mandatory,
 // but its value may be null; "optional" is reserved for legacy/provider aliases.
-export const SESSION_FIELD_CONTRACT = Object.freeze([
+const SESSION_FIELD_CONTRACT = Object.freeze([
   { key: 'sessionId', requirement: 'required', types: ['string'] },
   { key: 'agentId', requirement: 'nullable', types: ['string'] },
   { key: 'subagentKind', requirement: 'nullable', types: ['string'] },

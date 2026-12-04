@@ -58,7 +58,7 @@ const MATERIAL_PROFILES = Object.freeze({
     fire: profile('fire', { keyResponse: 0, wetness: 0, reflection: 0, emissive: 1 }),
 });
 
-export const DEFAULT_MATERIAL_METADATA = Object.freeze({
+const DEFAULT_MATERIAL_METADATA = Object.freeze({
     materialId: 'material.default',
     materialClass: 'unlit',
     elevation: Object.freeze({ base: 0, top: 0, unit: 'sprite-px' }),
@@ -85,7 +85,7 @@ export function materialClassId(value) {
     return MATERIAL_CLASS_IDS[normalizeMaterialClass(value)];
 }
 
-export function getMaterialProfile(value) {
+function getMaterialProfile(value) {
     return MATERIAL_PROFILES[normalizeMaterialClass(value)];
 }
 
@@ -103,7 +103,7 @@ export function normalizeMaterialMetadata(source = {}, overrides = {}) {
     };
 }
 
-export function normalizeElevation(value) {
+function normalizeElevation(value) {
     if (Number.isFinite(Number(value))) {
         return { base: 0, top: Math.max(0, Number(value)), unit: 'sprite-px' };
     }
@@ -114,7 +114,7 @@ export function normalizeElevation(value) {
     return { base, top, unit };
 }
 
-export function normalizeEmissive(value) {
+function normalizeEmissive(value) {
     if (!value || typeof value !== 'object') {
         return { strength: 0, sources: [] };
     }
@@ -135,7 +135,7 @@ export function normalizeEmissive(value) {
     };
 }
 
-export function normalizeOccluder(value) {
+function normalizeOccluder(value) {
     if (value === false || value?.mode === 'none') return { mode: 'none', strength: 0 };
     if (!value || typeof value !== 'object') return { ...DEFAULT_MATERIAL_METADATA.occluder };
     const mode = value.mode === 'authored-height' ? 'authored-height' : 'alpha-silhouette';
@@ -157,7 +157,7 @@ export function normalizeAtlasFrame(value) {
     return { atlas, key, keyPrefix };
 }
 
-export function sidecarDeclaration(entry, channel) {
+function sidecarDeclaration(entry, channel) {
     const field = MATERIAL_SIDECAR_FIELDS[channel];
     if (!field) return null;
     return entry?.[field] ?? entry?.sidecars?.[channel] ?? null;

@@ -222,7 +222,7 @@ function leftPercentFromUsed(usedPercent) {
  * 0 when spent or unknown, full at 100%, and at least 1 segment whenever
  * 0 < leftPercent < 100 so `3% left` never renders as zero empty ticks.
  */
-export function quotaGaugeLitLeft(leftPercent, segments = QUOTA_GAUGE_SEGMENTS) {
+function quotaGaugeLitLeft(leftPercent, segments = QUOTA_GAUGE_SEGMENTS) {
     if (leftPercent === null || leftPercent === undefined || !Number.isFinite(leftPercent)) return 0;
     const left = Math.min(100, Math.max(0, leftPercent));
     if (left <= 0) return 0;

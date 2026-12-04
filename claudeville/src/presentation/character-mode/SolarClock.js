@@ -27,15 +27,15 @@ const J2000_MS = Date.UTC(2000, 0, 1, 12);
 // The upper limb at the horizon (34' of refraction plus the 16' semi-diameter).
 export const SUNRISE_ALTITUDE_DEG = -0.833;
 // Civil twilight: the sun 6 degrees below the horizon.
-export const CIVIL_ALTITUDE_DEG = -6;
-export const FALLBACK_LATITUDE_DEG = 45;
+const CIVIL_ALTITUDE_DEG = -6;
+const FALLBACK_LATITUDE_DEG = 45;
 
 function wrap180(degrees) {
     return ((((degrees + 180) % 360) + 360) % 360) - 180;
 }
 
 /** The sun's declination (degrees) and the equation of time (minutes) at a UTC instant. */
-export function sunCoordinates(utcMs) {
+function sunCoordinates(utcMs) {
     const n = (utcMs - J2000_MS) / DAY_MS;
     const meanLongitude = 280.460 + 0.9856474 * n;
     const anomaly = (357.528 + 0.9856003 * n) * RAD;
@@ -121,7 +121,7 @@ export function sunElevationAt(solar, minuteOfDay) {
 }
 
 /** The host's UTC offset (minutes, east positive) at `date`: the Date's own, DST included. */
-export function hostOffsetMinutes(date) {
+function hostOffsetMinutes(date) {
     return -date.getTimezoneOffset();
 }
 
@@ -143,7 +143,7 @@ export function siteForZone(zone, { standardOffset = 0 } = {}) {
     return Object.freeze({ zone: String(zone || ''), lat: FALLBACK_LATITUDE_DEG, lon: (Number(standardOffset) || 0) / 4, source: 'offset' });
 }
 
-export function runtimeZone() {
+function runtimeZone() {
     try {
         return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
     } catch {

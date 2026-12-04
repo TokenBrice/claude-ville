@@ -9,7 +9,7 @@ import {
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
 
 
-export const DEFAULT_BUILDING_OCCUPANCY_THRESHOLDS = Object.freeze({
+const DEFAULT_BUILDING_OCCUPANCY_THRESHOLDS = Object.freeze({
     idleMax: 0,
     occupiedMax: 0.49,
     busyMax: 0.84,
@@ -728,7 +728,7 @@ export function getBuildingWindowColor(type, fallback = null) {
     return getBuildingVisual(type)?.windowColor || fallback;
 }
 
-export function getBuildingDoorSpill(type) {
+function getBuildingDoorSpill(type) {
     const spill = getBuildingVisual(type)?.doorSpill;
     return Array.isArray(spill?.at) && Array.isArray(spill?.steps) && spill.steps.length ? spill : null;
 }
@@ -879,7 +879,7 @@ export function getBuildingSignAnchor(type) {
 // its rings and the 10 × 10 framed board with its ink rim. The validator
 // requires it >= 60 % on the building's own opaque texels, on no emissive
 // texel and outside every aperture cut.
-export const SIGN_BOX = Object.freeze({ dx: -6, dy: 0, w: 12, h: 14 });
+const SIGN_BOX = Object.freeze({ dx: -6, dy: 0, w: 12, h: 14 });
 
 export function signBoxFor(at) {
     return { left: at[0] + SIGN_BOX.dx, top: at[1] + SIGN_BOX.dy, w: SIGN_BOX.w, h: SIGN_BOX.h };
@@ -915,7 +915,6 @@ export function getBuildingOccupancyState(type, { count = 0, capacity = 0, alert
     return 'full';
 }
 
-export { nightWindowGate } from './NightOccupancyGate.js';
 
 function cutawaySlot(slot) {
     return {

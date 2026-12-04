@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { launchChromium } from '../smoke/support/chromium.mjs';
-import { startStaticServer, AUDIO_DIR, REPO_ROOT } from './lib/server.mjs';
+import { startStaticServer, AUDIO_DIR } from './lib/server.mjs';
 import { analyze, readWav, writeWavFloat } from './lib/analyze.mjs';
 import { openPlotter } from './lib/plot.mjs';
 import { buildTargets } from './lib/targets.mjs';
@@ -85,7 +85,7 @@ async function captureOffline(page, target) {
 }
 
 async function captureApp(browser, target) {
-    const { startIsolatedServer } = await import(path.join(REPO_ROOT, 'scripts/smoke/support/isolated-server.mjs'));
+    const { startIsolatedServer } = await import('../smoke/support/isolated-server.mjs');
     const server = await startIsolatedServer();
     const h = await newHarnessPage(browser, null, { width: 1440, height: 900 });
     try {

@@ -149,7 +149,7 @@ const CONSTELLATIONS = [
 // a day of a peak, on a clear night, meteors come every 20–70 s and every
 // one streaks away from the radiant; otherwise a sporadic one every
 // 90–180 s in a random direction.
-export const METEOR_SHOWERS = Object.freeze([
+const METEOR_SHOWERS = Object.freeze([
     { name: 'Quadrantids', month: 0, days: [3, 4], radiant: [0.46, -0.04] },
     { name: 'Lyrids', month: 3, days: [22, 22], radiant: [0.64, 0.02] },
     { name: 'eta Aquariids', month: 4, days: [6, 6], radiant: [0.86, 0.30] },
@@ -165,7 +165,7 @@ export const METEOR_SHOWERS = Object.freeze([
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The shower whose peak is within a day of `date`'s local date, or null. */
-export function meteorShowerFor(date) {
+function meteorShowerFor(date) {
     if (!(date instanceof Date) || Number.isNaN(date.getTime())) return null;
     const year = date.getFullYear();
     const today = Date.UTC(year, date.getMonth(), date.getDate());
@@ -230,7 +230,7 @@ const AURORA_SOURCE = Object.freeze(['#86d8a2', '#4fb08a', '#2f8280', '#455c96',
 export const AURORA_COURSES = Object.freeze(['#2d8150', '#037554', '#006664', '#344a82', '#453574']);
 export const AURORA_MONTHS = Object.freeze([10, 11, 0, 1]);
 export const AURORA_STEP_MS = 7200;
-export const AURORA_ALPHA = 0.7;
+const AURORA_ALPHA = 0.7;
 // Ribbon placement on the sky band B = horizonY: centre x as a share of the
 // frame, and the lift of the ribbon's lower edge above the sea horizon.
 const AURORA_RIBBONS = Object.freeze([
@@ -371,7 +371,7 @@ export function auroraPhaseIndex(ribbon, timeMs, motionScale = 1) {
 // one band ladder; on an ordinary date `skyKeyPalette` returns the palette
 // object itself and the plate, its cache key and every pixel stay as they
 // were.
-export const SKY_KEY_TINTS = Object.freeze({
+const SKY_KEY_TINTS = Object.freeze({
     // A clear full-moon evening: the lanterns' warmth on the horizon haze.
     lanternNight: Object.freeze({ hex: ART_RAMPS.emissive[0], share: 0.12, stops: Object.freeze(['horizon', 'haze']) }),
     // The solstice noon over the Runic Tide-Terrace: a thin gold course in the mid sky.
@@ -387,7 +387,7 @@ export const UMBRA_STOPS = Object.freeze({
     horizon: ART_RAMPS.trimGold[1],
     haze: ART_RAMPS.emissive[0],
 });
-export const UMBRA_MAX_SHARE = 0.8;
+const UMBRA_MAX_SHARE = 0.8;
 // A lunar eclipse dims the moonlit sky a little: the upper courses toward
 // the void ramp.
 const LUNAR_DIM_STOPS = Object.freeze({ zenith: ART_RAMPS.void[1], upperBand: ART_RAMPS.void[2], midBand: ART_RAMPS.deepWater[0] });
@@ -395,7 +395,7 @@ const LUNAR_DIM_MAX_SHARE = 0.2;
 // The blood moon: the disc toward the crimson cloth ramp, its glow on the
 // darker crimson stop.
 export const BLOOD_MOON_HEX = ART_RAMPS.clothCrimson[1];
-export const BLOOD_MOON_MAX_SHARE = 0.6;
+const BLOOD_MOON_MAX_SHARE = 0.6;
 const BLOOD_MOON_GLOW_HEX = ART_RAMPS.clothCrimson[0];
 const MOON_GLOW_RGB = Object.freeze([176, 208, 255]);
 // The umbra disc over the sun (void ramp) and the corona the halo turns to at

@@ -24,7 +24,7 @@ export const REF_DT_MS = 1000 / 60;
  * A single very long frame (tab return, GC pause, breakpoint) must not
  * teleport the village. Callers already clamp dt; this is the backstop.
  */
-export const MAX_DT_MS = 250;
+const MAX_DT_MS = 250;
 
 /** Clamp a raw frame delta into a sane range. */
 export function clampDt(dtMs, maxDtMs = MAX_DT_MS) {
@@ -127,7 +127,7 @@ export function advanceMotionClock(clock, dtMs, motionScale = 1) {
  * remainder carries into the next frame (within one period), so the pace
  * stays true over time. A clock without latch state returns the clamped dt.
  */
-export function latchStrideDt(clock, dtMs) {
+function latchStrideDt(clock, dtMs) {
     const dt = clampDt(dtMs);
     const gaps = clock?.strideGaps;
     if (dt === 0 || !gaps) return dt;

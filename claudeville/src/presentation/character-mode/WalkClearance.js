@@ -51,7 +51,7 @@ function buildingWalkExclusions(building) {
  * Returns minimal solid (non-openFloor) integer-tile rectangles `{ x0, y0, x1, y1 }`
  * (half-open `[x0, x1) × [y0, y1)`) for a building footprint.
  */
-export function extractSolidBuildingBoxes(building) {
+function extractSolidBuildingBoxes(building) {
     const { x0, y0, width, height } = buildingOrigin(building);
     if (!Number.isFinite(x0) || !Number.isFinite(y0)) return [];
     const openFloors = buildingOpenFloors(building);

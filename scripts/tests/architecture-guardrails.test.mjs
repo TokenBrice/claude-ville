@@ -30,7 +30,9 @@ function fixture(t) {
     fs.writeFileSync(target, source);
   };
   const module = (file, source) => write(`claudeville/src/${file}.js`, source);
-  write('scripts/smoke/architecture.mjs', fs.readFileSync(new URL('../smoke/architecture.mjs', import.meta.url)));
+  for (const file of ['architecture.mjs', 'support/js-tokens.mjs']) {
+    write(`scripts/smoke/${file}`, fs.readFileSync(new URL(`../smoke/${file}`, import.meta.url)));
+  }
   const baseline = (...edges) => write('scripts/smoke/architecture-baseline.json', JSON.stringify({
     sharedToCharacterMode: edges,
   }));

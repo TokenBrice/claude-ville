@@ -94,7 +94,7 @@ const BLUR_MUSIC_DB = -3;
 // Quiet hours (UX-11): Signals, a little softer.
 const QUIET_HOURS_CUE_DB = -6;
 // 7.4: the first real urgent cue after an enable names its family, once.
-export const FAMILY_LINES = Object.freeze({
+const FAMILY_LINES = Object.freeze({
     summons: 'That call means an agent needs you.',
     distress: 'That call means an agent hit an error.',
     limit: 'That call means an agent hit a limit.',

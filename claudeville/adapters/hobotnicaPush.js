@@ -1599,19 +1599,8 @@ function getHobotnicaDetail(provider, sessionId, project = '') {
 }
 
 module.exports = {
-  PROTOCOL_VERSION,
   PUSH_STALE_TTL_MS,
   PUSH_DROP_TTL_MS,
-  MAX_INSTANCES,
-  MAX_ENTRIES_PER_INSTANCE,
-  MAX_TOMBSTONES,
-  TOMBSTONE_TTL_MS,
-  MAX_SNAPSHOT_CHUNKS,
-  MAX_RECENT_TOOLS,
-  MAX_RECENT_MESSAGES,
-  SUPPORTED_PROVIDERS,
-  SYNTHETIC_PUSH_PROVIDERS,
-  SYNTHETIC_DEFAULT_MODEL,
   HobotnicaPushStore,
   hobotnicaPush,
   foldHobotnicaPush,
@@ -1620,5 +1609,4 @@ module.exports = {
   isSyntheticPushProvider,
   isSyntheticPushSessionId,
   resolveSyntheticModel,
-  codexRolloutCanonicalId,
 };

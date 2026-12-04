@@ -13,7 +13,7 @@ export const LINK_LOST_AFTER_MS = 10_000;
 
 // The digest phrase (SIG-15): at most five notes, at most two per family —
 // the ear hears "some", the toast holds the number.
-export const DIGEST_MAX_NOTES = 5;
+const DIGEST_MAX_NOTES = 5;
 const DIGEST_FAMILY_MAX = 2;
 // Past first, the open wait last (3.7): what shipped, what finished, what
 // failed, then who is still waiting.

@@ -40,10 +40,10 @@ function placeRng(seed) {
     };
 }
 // How far each phase leans into the night IR (0 = day, 1 = night).
-export const AIR_PHASE_NIGHT = Object.freeze({ dawn: 0, day: 0, dusk: 0.5, night: 1 });
-export const AIR_CROSSFADE_TAU_SEC = 6;
+const AIR_PHASE_NIGHT = Object.freeze({ dawn: 0, day: 0, dusk: 0.5, night: 1 });
+const AIR_CROSSFADE_TAU_SEC = 6;
 export const AIR_RETURN_GAIN = 0.55;
-export const AIR_HIGHPASS_HZ = 140;
+const AIR_HIGHPASS_HZ = 140;
 
 const PRE_DELAY_MS = 8;
 const TAIL_START_MS = 14;
@@ -91,7 +91,7 @@ export function lowBandGain(t, t60) {
 }
 
 // Raised-cosine fade-in over the tail's first 50 ms.
-export function tailFadeIn(t) {
+function tailFadeIn(t) {
     if (t <= 0) return 0;
     return t < TAIL_FADE_SEC ? 0.5 - 0.5 * Math.cos(Math.PI * t / TAIL_FADE_SEC) : 1;
 }
@@ -158,7 +158,7 @@ function rawChannel(rng, length, sampleRate, t60, taps) {
 }
 
 // A SampleBank recipe for one mood's IR at `sampleRate`.
-export function airIrRecipe(mood, sampleRate) {
+function airIrRecipe(mood, sampleRate) {
     const { t60 } = AIR_MOODS[mood];
     const seconds = irSeconds(t60);
     return {

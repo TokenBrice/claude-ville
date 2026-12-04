@@ -44,7 +44,7 @@ import { tileToWorld } from './Projection.js';
 let cacheProps = null;
 
 /** Cache-layer (terrain-baked) prop placements, in the bake's order. */
-export function cacheLayerProps() {
+function cacheLayerProps() {
     if (cacheProps) return cacheProps;
     const out = [];
     const push = (id, tileX, tileY) => {

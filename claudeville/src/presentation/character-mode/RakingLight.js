@@ -76,8 +76,8 @@ export const SUN_LIFT = 14 / 64;
 // The real sun's elevation (degrees) from which the lift is whole; under it
 // the lift follows the sun's sine, floored at SUN_LIFT_ELEVATION_FLOOR once
 // clear of the horizon (>= 15 deg) so winter noon still lifts clearly.
-export const SUN_LIFT_FULL_DEG = 45;
-export const SUN_LIFT_ELEVATION_FLOOR = 0.75;
+const SUN_LIFT_FULL_DEG = 45;
+const SUN_LIFT_ELEVATION_FLOOR = 0.75;
 // The cloud cover under which the sky is clear for the lift, and at which it
 // is gone (the overcast weather rows start there).
 const SUN_LIFT_CLEAR = Object.freeze([0.15, 0.85]);
@@ -110,7 +110,7 @@ let _villagerCastClip = false;
 let _villagerCast = null;
 
 /** 0..1 in eighths: how raking the sun is under this grade. */
-export function rakeForGrade(grade) {
+function rakeForGrade(grade) {
     const direct = clamp(finite(grade?.daylight, 1) / 0.5);
     // The power keeps the long light to the last hours around the keys.
     return Math.round(Math.pow(clamp(finite(grade?.rake, 0)) * direct, 1.5) * 8) / 8;
@@ -950,7 +950,7 @@ const _pointCasts = new Map();
  * LRU of POINT_CAST_CACHE_MAX keys; returns `{ canvas, offsetX, offsetY,
  * key }` relative to the feet.
  */
-export function pointCastStamp(contactWidth, angleBucket, reachBucket, alphaBucket) {
+function pointCastStamp(contactWidth, angleBucket, reachBucket, alphaBucket) {
     const w = Math.max(8, Math.round(finite(contactWidth, 20)));
     const key = `pc|${w}|${angleBucket}|${reachBucket}|${alphaBucket}`;
     const hit = _pointCasts.get(key);

@@ -10,7 +10,7 @@ export function parseEventTime(value, fallback = 0) {
     return fallback;
 }
 
-export function stripShellQuotes(value = '') {
+function stripShellQuotes(value = '') {
     const text = String(value).trim();
     if (text.length >= 2) {
         const first = text[0];
@@ -108,7 +108,7 @@ function normalizeGitCommandStatus(event) {
     return 'unknown';
 }
 
-export function normalizePushStatus(event) {
+function normalizePushStatus(event) {
     if (!event || typeof event !== 'object') return 'unknown';
     // rejected: non-fast-forward or upstream refused. An explicit status (the
     // server classifies from the segment's own output, so `|| true` cannot
@@ -322,7 +322,7 @@ function optionalWireFields(event) {
     return fields;
 }
 
-export function collectGitEventsFromAgents(agents, options = {}) {
+function collectGitEventsFromAgents(agents, options = {}) {
     const events = [];
     for (const agent of agents || []) {
         if (!Array.isArray(agent?.gitEvents)) continue;

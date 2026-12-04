@@ -99,9 +99,9 @@ import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { liquidPrecipitation, PRECIPITATING, snowBucketOf } from './GroundState.js';
 import { SHADE_CELL_H, SHADE_CELL_W, SHADE_SURFACE, buildShadeField, createShadeViewBuild, shadeFieldRect, shadeSurfaceAt } from './ShadeField.js';
 
-export const ROOF_WET_QUANTA = 4;
-export const ROOF_DRIP_FRAMES = 12;
-export const ROOF_DRIP_STEP_MS = 90;
+const ROOF_WET_QUANTA = 4;
+const ROOF_DRIP_FRAMES = 12;
+const ROOF_DRIP_STEP_MS = 90;
 // Below this wetness a roof reads dry (the ground state's own dry floor).
 const WET_FLOOR = 0.02;
 const ROOF_SIDECAR_RETRY_MS = 250;
@@ -1117,7 +1117,7 @@ export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint
  * `box.w × box.h`, every point at its own phase. Returns `{ data, box }` or
  * null when the roof has no drip points.
  */
-export function paintRoofDrips(map) {
+function paintRoofDrips(map) {
     if (!map?.drips?.length) return null;
     let x0 = Infinity;
     let x1 = -Infinity;

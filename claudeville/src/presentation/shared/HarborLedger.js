@@ -16,7 +16,7 @@ import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeRepoBranch } from './GitEventIdentity.js';
 import { branchPennonKind, repoDisplayName, repoProfile } from './RepoColor.js';
 
-export const LEDGER_ELLIPSIS = '…';
+const LEDGER_ELLIPSIS = '…';
 
 // Middle truncation: keep the head and the tail, which carry a name's
 // identity (`claude/feature-very-long-name-1234` → `claude/feat…1234`).
@@ -186,7 +186,7 @@ export function harborLedger(repos = [], {
 }
 
 // `+3 more` / `+3 more · 41 commits`.
-export function ledgerMoreText(hidden, hiddenCommits = 0) {
+function ledgerMoreText(hidden, hiddenCommits = 0) {
     if (!(hidden > 0)) return '';
     return hiddenCommits > 0 ? `+${hidden} more · ${hiddenCommits}` : `+${hidden} more`;
 }

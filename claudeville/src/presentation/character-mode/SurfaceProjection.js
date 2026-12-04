@@ -17,19 +17,18 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 
-export { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE };
 
-export const TILE_HALF_WIDTH = TILE_WIDTH / 2;   // 32
-export const TILE_HALF_HEIGHT = TILE_HEIGHT / 2; // 16
-export const MAX_TILE_INDEX = MAP_SIZE * MAP_SIZE - 1; // 1599
+const TILE_HALF_WIDTH = TILE_WIDTH / 2;   // 32
+const TILE_HALF_HEIGHT = TILE_HEIGHT / 2; // 16
+const MAX_TILE_INDEX = MAP_SIZE * MAP_SIZE - 1; // 1599
 
-export const HEIGHT_SCALE = 16;
-export const POLY_SCALE = 256;
-export const FLAT_GROUND_ID = 0;
-export const DEFAULT_WATER_ID = 1;
-export const MAX_SURFACE_ID = 65535;
-export const MIN_HEIGHT16 = -32768;
-export const MAX_HEIGHT16 = 32767;
+const HEIGHT_SCALE = 16;
+const POLY_SCALE = 256;
+const FLAT_GROUND_ID = 0;
+const DEFAULT_WATER_ID = 1;
+const MAX_SURFACE_ID = 65535;
+const MIN_HEIGHT16 = -32768;
+const MAX_HEIGHT16 = 32767;
 
 export const DEPTH_MAX = 6144;
 export const DEPTH_SPAN = 8192;
@@ -43,7 +42,7 @@ export const FULL_TILE_POLY = Object.freeze([
 
 // Triangle Strategy face-value ladder (specs/01 §4):
 // top k, sun k-1, shade k-2, joint k-3 with clamped ramp indices.
-export const FACE_VALUE_DELTAS = Object.freeze({
+const FACE_VALUE_DELTAS = Object.freeze({
     top: 0,
     sun: -1,
     shade: -2,
@@ -223,7 +222,7 @@ export function planeHeight(plane16, a = 0.5, b = 0.5) {
 }
 
 /** Exact per-surface plane elevation in 1/16 art px at local (a, b). */
-export function planeHeight16(plane16, a = 0.5, b = 0.5) {
+function planeHeight16(plane16, a = 0.5, b = 0.5) {
     return plane16[0] + plane16[1] * a + plane16[2] * b;
 }
 
@@ -292,7 +291,7 @@ function hasSelfIntersection(poly) {
  * Ear-clipping triangulation of a simple CCW polygon.
  * Returns an array of index triples `[i0, i1, i2]`.
  */
-export function triangulatePolygon(poly) {
+function triangulatePolygon(poly) {
     if (!Array.isArray(poly) || poly.length < 3) return [];
     if (poly.length === 3) return [[0, 1, 2]];
     const idx = poly.map((_, i) => i);
@@ -401,7 +400,7 @@ export function pickProjectedTriangles(sx, sy, triangles) {
  * Project a surface's local polygon vertices through `projectSurface` and test
  * `(sx, sy)` with `pickProjectedTriangles` under the top-left fill rule.
  */
-export function pickProjectedPolygon(sx, sy, tx, ty, plane16, poly = FULL_TILE_POLY) {
+function pickProjectedPolygon(sx, sy, tx, ty, plane16, poly = FULL_TILE_POLY) {
     const triIndices = triangulatePolygon(poly);
     if (!triIndices.length) return null;
     const verts = poly.map(([pa, pb]) => {
@@ -422,7 +421,7 @@ export function pickProjectedPolygon(sx, sy, tx, ty, plane16, poly = FULL_TILE_P
  * the exact top-left fill rule. On FULL_TILE_POLY this is identical to
  * `pa >= 0 && pa < 256 && pb >= 0 && pb < 256`.
  */
-export function pointInPolygonTopLeft(pa, pb, poly) {
+function pointInPolygonTopLeft(pa, pb, poly) {
     if (isFullTilePoly(poly)) {
         return pa >= 0 && pa < POLY_SCALE && pb >= 0 && pb < POLY_SCALE;
     }

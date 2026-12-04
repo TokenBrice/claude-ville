@@ -27,7 +27,7 @@ import {
 } from '../character-mode/QuotaTerrace.js';
 
 export const QUOTA_LEDGER_SEGMENTS = 12;
-export const QUOTA_LEDGER_CARD_SELECTOR = '.quota-ledger-card';
+const QUOTA_LEDGER_CARD_SELECTOR = '.quota-ledger-card';
 
 export function isInQuotaLedgerCard(element) {
     return Boolean(element?.closest?.(QUOTA_LEDGER_CARD_SELECTOR));

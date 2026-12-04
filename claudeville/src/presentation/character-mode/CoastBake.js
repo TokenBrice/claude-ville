@@ -95,7 +95,7 @@ const RIPPLE_SEED_DENSITY = 0.011;
 // How far (tiles) the shelf may continue past the map edges into the ocean;
 // its deepening (see `outerShelfSd`) reaches the deepest stop before this.
 // The open sea (GpuWorldRenderer) bends its stop seams only past it.
-export const OUTER_SHELF_TILES = 4;
+const OUTER_SHELF_TILES = 4;
 // Far-edge land (NW/NE, whose cliff faces away from the camera) scallops
 // organically on a two-octave cove/spit contour (`BACK_SHORE_COVE` inward,
 // `BACK_SHORE_SPIT` seaward), clamped away from buildings, clearings & props.
@@ -1422,7 +1422,7 @@ function recordContact(coast, at, src, alpha) {
 }
 
 // Fine coverage is finalized after the opaque bridge decks and foundations land.
-export function packCoastContacts(samples, exposure, cols) {
+function packCoastContacts(samples, exposure, cols) {
     const stride = cols * 2;
     const indices = Array.from(samples.keys()).filter(at => {
         const x = at % stride, y = Math.floor(at / stride);
@@ -2300,7 +2300,7 @@ const MIRROR_RIPPLE_EVERY = 4;
 // Pier-span columns of `building.harbor` (seaward of the house/quay footprint)
 // cast short, crisp local reflections under their decks rather than inheriting
 // the tall warehouse's 112+ px mirror reach.
-export const HARBOR_PIER_MIRROR_REACH = 4;
+const HARBOR_PIER_MIRROR_REACH = 4;
 const HARBOR_PIER_MIRROR_SHAPE = Object.freeze({ reach: HARBOR_PIER_MIRROR_REACH, squash: 1, tall: 0 });
 // The last rows of a mirror's reach dither out on the Bayer order.
 const MIRROR_FADE_ROWS = 16;
@@ -2315,7 +2315,7 @@ const MIRROR_FADE_ROWS = 16;
  * frame, unscaled by the quality ladder: the GPU shaders' `u_mirrorBreak`,
  * the Canvas mood layer and both accent paths read `mirrorStormDrop`.
  */
-export const MIRROR_STORM = Object.freeze({ from: 0.3, span: 0.4, steps: 8 });
+const MIRROR_STORM = Object.freeze({ from: 0.3, span: 0.4, steps: 8 });
 export function mirrorRainDrop(precipitation) {
     const share = Math.max(0, Math.min(1, ((Number(precipitation) || 0) - MIRROR_STORM.from) / MIRROR_STORM.span));
     return Math.floor(share * MIRROR_STORM.steps + 0.5) / MIRROR_STORM.steps;
@@ -3390,7 +3390,7 @@ export function mirrorAccentRainCut(layer, drop, share = 1) {
  * the 'finish' pass (after bridges, foundations and ground props) bakes the
  * static reflections and the resident water fields.
  */
-export function coastSubstrateRevision(renderer) {
+function coastSubstrateRevision(renderer) {
     return renderer.substrateRevision ?? renderer.gpuWorld?.substrateRevision ?? 0;
 }
 
@@ -3832,7 +3832,7 @@ function goldenSeaSky(grade) {
  * dark wash and sea, and a rain front's arrival never steps either. Weather
  * only. WeatherRenderer's overcast wash reads it too.
  */
-export const PEARL_RAIN_PRECIPITATION = Object.freeze([0.05, 0.3]);
+const PEARL_RAIN_PRECIPITATION = Object.freeze([0.05, 0.3]);
 export function overcastPearlShare(weather, look = lookStrength('la5')) {
     if (!(look > 0)) return 0;
     const [start, full] = PEARL_RAIN_PRECIPITATION;
@@ -3841,7 +3841,7 @@ export function overcastPearlShare(weather, look = lookStrength('la5')) {
 }
 
 /** LA-5 — the pewter sea's share: the pearl times a cloud deck (OVERCAST_SEA_COVER). */
-export function overcastSeaShare(weather, look = lookStrength('la5')) {
+function overcastSeaShare(weather, look = lookStrength('la5')) {
     const pearl = overcastPearlShare(weather, look);
     if (!(pearl > 0)) return 0;
     const cover = Math.max(0, Math.min(1, Number(weather?.cloudCover) || 0));
@@ -4286,7 +4286,7 @@ export const OPEN_SEA_DEEPEST = OPEN_SEA_STOPS.length - 1;
 export const OPEN_SEA_BAND_DEPTH = 128;
 export const OPEN_SEA_BAND_WEIGHTS = Object.freeze([0.60, 0.46, 0.34, 0.24]);
 // The haze courses at the very top step from the sky plate's haze into the sea.
-export const OPEN_SEA_HAZE_WEIGHTS = Object.freeze([1, 0.6, 0.28]);
+const OPEN_SEA_HAZE_WEIGHTS = Object.freeze([1, 0.6, 0.28]);
 // 3.3 (d) — the share of the band's last course over which it dithers out
 // into the sea (a Bayer seam, not a hard edge), and how much more of the sky
 // a swell mark (a cap, a crest) inside the band takes than its course, so the
@@ -4357,7 +4357,7 @@ export function seaBandBend(x, band) {
 }
 
 /** Whole world rows the open sea's stop seam near world texel (x, y) bends. */
-export function seaSeamRowsAt(x, y) {
+function seaSeamRowsAt(x, y) {
     const t = y - OCEAN_HORIZON_WORLD_Y;
     if (t < SEA_SEAM_BAND * 0.5 || t >= SEA_SEAM_BAND * 3.5) return 0;
     const band = Math.floor((t + SEA_SEAM_BAND * 0.5) / SEA_SEAM_BAND);
@@ -4861,8 +4861,8 @@ export function canvasSeaMarkRgb(renderer, stop, x, y, marked, outer = true) {
 // boulder, dock or foundation baked over the water) and never inside its
 // `keepClear` boxes.
 export const TIDE_WET_COURSE_ZONES = Object.freeze([2, 3, 4]);
-export const TIDE_BAKED_WET_ROWS = 1;
-export const TIDE_MAX_WET_ROWS = 3;
+const TIDE_BAKED_WET_ROWS = 1;
+const TIDE_MAX_WET_ROWS = 3;
 const TIDE_FOOT_CODE_MIN = 33;
 const TIDE_FOOT_CODE_MAX = 32 + 80;
 // Rows above a foot at which the face's bank zone is read (the bake reads it

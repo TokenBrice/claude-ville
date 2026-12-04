@@ -9,7 +9,7 @@
  * they stop working together.
  */
 
-export const AFFINITY_SCHEMA_VERSION = 2;
+const AFFINITY_SCHEMA_VERSION = 2;
 const RECENT_INTERACTION_KEY_LIMIT = 192;
 const RECENT_INTERACTION_KEYS_PER_CATEGORY = 64;
 

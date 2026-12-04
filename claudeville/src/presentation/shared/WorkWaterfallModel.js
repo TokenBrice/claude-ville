@@ -7,7 +7,7 @@
 // silence after an event becomes a `stall` row instead of a longer bar.
 import { redactSecrets } from './Formatters.js';
 
-export const CAUSAL_WATERFALL_WINDOW_MS = 20 * 60_000;
+const CAUSAL_WATERFALL_WINDOW_MS = 20 * 60_000;
 const CAUSAL_WATERFALL_STALL_MIN_MS = 1_000;
 const CAUSAL_WATERFALL_RETRY_WINDOW_MS = 20_000;
 

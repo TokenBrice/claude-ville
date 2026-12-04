@@ -24,7 +24,7 @@ export const DEPARTED_AGENT_GRACE_MS = 90 * 1000;
 // moment the server has nothing left to report — which is exactly when the last
 // villager departs. Sweep on our own cadence so departures never wait on
 // unrelated traffic.
-export const DEPARTED_SWEEP_INTERVAL_MS = 15 * 1000;
+const DEPARTED_SWEEP_INTERVAL_MS = 15 * 1000;
 // Bound world presence independently of Chronicle history. A 20-agent fan-out
 // fits comfortably while pathological churn evicts the oldest departures.
 export const MAX_DEPARTED_AGENTS = 100;

@@ -126,7 +126,7 @@ const PURKINJE_BLUE = Object.freeze(lumaNormalized([0.93, 1.0, 1.07]));
 // black to deep indigo, so silhouettes part from the ground.
 // `MOONLIT_NIGHT_STRENGTH` scales the blue-hour, night and deep-night exposure,
 // saturation and lift, and the moon saturation term, together.
-export const MOONLIT_NIGHT_STRENGTH = 1;
+const MOONLIT_NIGHT_STRENGTH = 1;
 
 function moonlit(base, full) {
     return base + (full - base) * MOONLIT_NIGHT_STRENGTH;
@@ -247,7 +247,7 @@ export const GRADE_KEYFRAMES = Object.freeze([
 
 // OA-L1 — face-keyed split tone per key: faceMix blends the luma key toward
 // the face key; k = [up (sun), SW wall, SE wall, roof]; shade = up in cast shade.
-export const GRADE_FACE_KEYS = Object.freeze({
+const GRADE_FACE_KEYS = Object.freeze({
     'deep-night':  Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
     'pre-dawn':    Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
     sunrise:       Object.freeze({ faceMix: 0.55, k: [0.30, 0.70, -0.55, 0.30],  shade: -0.55 }),
@@ -292,7 +292,7 @@ export const seaFresnelGate = (night) => Math.max(0, Math.min(1, (0.85 - night) 
 // multiplies (rain #b2c4d6, storm #8e9fb4). Once the sky dims the multiply
 // keeps its hue but spends less value (the night key already owns the
 // darkness); storm keeps a little extra night darkness (`nightCourse`).
-export const GRADE_WEATHER_ROWS = Object.freeze({
+const GRADE_WEATHER_ROWS = Object.freeze({
     rain:     Object.freeze({ saturation: 0.74, tint: '#b2c4d6', nightCourse: 1,    flatten: 0.70, keyFlatten: 0.85, fillFlatten: 0.35, gammaTarget: 1.04, rakeKill: 0.90 }),
     storm:    Object.freeze({ saturation: 0.62, tint: '#8e9fb4', nightCourse: 0.94, flatten: 0.85, keyFlatten: 0.95, fillFlatten: 0.45, gammaTarget: 1.06, rakeKill: 1.00 }),
     overcast: Object.freeze({ saturation: 0.90, tint: '#c4ccd4', nightCourse: 1,    flatten: 0.55, keyFlatten: 0.80, fillFlatten: 0.30, gammaTarget: 1.04, rakeKill: 0.90 }),

@@ -105,7 +105,7 @@ export const SHADE_CEILING_STEP = 2;
 export const SHADE_TIP_SHARE = 0.25;
 export const SHADE_TIP_MIN_PX = 4;
 // A receiver must stand this far under the ceiling to count as shaded.
-export const SHADE_POINT_BIAS = 2;
+const SHADE_POINT_BIAS = 2;
 // Sides of a round solid's plan polygon, and rings of a dome.
 const ROUND_SIDES = 12;
 const DOME_RINGS = 4;
@@ -117,7 +117,7 @@ const LATHE_ALPHA_MIN = 128;
 // SD-2 — a wall counts as turned from the sun by the sweep's ground angle
 // held inside this (rad): the authored sun never passes behind the plane of
 // a street wall (the fan's ends graze it), so no wall flips at dawn or dusk.
-export const SHADE_FACING_MAX = 0.7;
+const SHADE_FACING_MAX = 0.7;
 // SD-2 receivers. A point must stand this far (world px) under the ceiling to
 // be in shade; a sunward wall is tested this far outside its foot (ground
 // px), so its own mass never counts; an upright's foot moves this far toward

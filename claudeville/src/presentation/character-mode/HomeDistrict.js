@@ -7,7 +7,7 @@ export const WORK_DISTRICTS = Object.freeze(BUILDING_DEFS
         && building.visitTiles?.some(slot => slot.role === 'work'))
     .map(building => building.type));
 
-export const HOME_DISTRICT_HOLD_MS = 120000;
+const HOME_DISTRICT_HOLD_MS = 120000;
 const homeBySession = new Map();
 let projectMix = new Map();
 let districtLoads = new Map();

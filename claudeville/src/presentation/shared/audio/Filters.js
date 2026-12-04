@@ -11,8 +11,8 @@
 //                             'gentle' name the same linear values).
 //   lowshelf / highshelf      Q ignored; `gain` in dB.
 
-export const Q_BUTTERWORTH = Math.SQRT1_2;
-export const Q_GENTLE = 0.5;
+const Q_BUTTERWORTH = Math.SQRT1_2;
+const Q_GENTLE = 0.5;
 
 const DB_Q_TYPES = new Set(['lowpass', 'highpass']);
 const GAIN_TYPES = new Set(['peaking', 'lowshelf', 'highshelf']);

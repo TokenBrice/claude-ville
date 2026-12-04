@@ -92,7 +92,7 @@ function sliceDist(point, mainDir, pd, ub, u, uf, uff, b, c, f, ff, db, d, df, d
     }
     return NONE;
 }
-export function cleanEdgeSample(src, sx, sy) {
+function cleanEdgeSample(src, sx, sy) {
     const T = (x, y) => texel(src, Math.floor(x), Math.floor(y));
     const local = [sx - Math.floor(sx), sy - Math.floor(sy)];
     const cx = Math.floor(sx) + 0.5; const cy = Math.floor(sy) + 0.5;

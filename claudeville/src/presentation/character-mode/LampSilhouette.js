@@ -28,11 +28,11 @@ import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { POINT_CAST_RGB } from './RakingLight.js';
 import { materialClassId } from './gpu/GpuWorldPolicy.js';
 
-export const LAMP_SHADOW_ALPHA = 0.7;
+const LAMP_SHADOW_ALPHA = 0.7;
 // The share of the shadow's reach whose texels dither out to the tip.
 export const LAMP_SHADOW_TIP = 0.2;
 // World px of clearance round a building footprint (its contact shade).
-export const LAMP_SHADOW_CLEARANCE = 4;
+const LAMP_SHADOW_CLEARANCE = 4;
 // A lamp lower than this (a fire at its own foot) counts as this high.
 const MIN_LAMP_HEIGHT = 10;
 

@@ -149,6 +149,5 @@ module.exports = {
   estimateCost,
   formatModelLabel,
   modelIdentity,
-  normalizeTokenUsage,
   ratesForModel,
 };

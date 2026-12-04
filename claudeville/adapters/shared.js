@@ -1261,7 +1261,6 @@ function buildWorkingSet(items, { newestFirst = false, defaultAt, ...pathOptions
 
 module.exports = {
   buildWorkingSet,
-  canonicalAcpPath,
   canonicalizeWorkingSetPath,
   createJsonlReader,
   DEFAULT_TOOL_FIELDS,
@@ -1301,8 +1300,6 @@ module.exports = {
   normalizeCacheTokens,
   parseJsonLines,
   pruneTailStates,
-  readByteRangeText,
-  readHeadLines,
   readHeadText,
   readJsonLineWindows,
   readJsonLines,

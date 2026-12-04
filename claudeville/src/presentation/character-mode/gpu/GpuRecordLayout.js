@@ -73,7 +73,7 @@ function receiverToUint16(value) {
 
 // True when a record's V9 tail (loc3-loc6) is all defaults, so its batch may
 // stage the head alone.
-export function recordHasDefaultTail(record) {
+function recordHasDefaultTail(record) {
     return (record.emissiveGate ?? 1) >= 1
         && !record.paletteRamp
         && !record.recolorRow && !record.meta
@@ -89,7 +89,7 @@ export function recordHasDefaultTail(record) {
 
 // One V9 instance at `byteOffset`; `tail` false stages the 48-byte head only.
 // The float and uint16 views share one ArrayBuffer.
-export function writeGpuRecordInstance(f32, u16, byteOffset, record, tail) {
+function writeGpuRecordInstance(f32, u16, byteOffset, record, tail) {
     const f = byteOffset >> 2;
     // B.1b — a paged record addresses its slot in a page layer.
     const paged = record.pageLayer >= 0;

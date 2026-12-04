@@ -48,12 +48,12 @@ import { getBuildingSignAnchor, signBoxFor } from './BuildingVisualRegistry.js';
 // 12-row ledger lines (harbor commits, READ verbs, Command muster lines).
 export const PLAQUE_PAD = 5;
 export const PLAQUE_HEAD_H = 17;
-export const PLAQUE_ROW_H = 12;
+const PLAQUE_ROW_H = 12;
 // W7.5 — the muster line's carved ▸ (3 px, a space either side) and its row
 // budget: up to three squads, else two and one exact `+N squads` line.
-export const PLAQUE_MUSTER_ARROW_W = 3;
+const PLAQUE_MUSTER_ARROW_W = 3;
 export const PLAQUE_MUSTER_MAX_ROWS = 3;
-export const DISTRICT_MOTIFS = Object.freeze(Object.fromEntries(
+const DISTRICT_MOTIFS = Object.freeze(Object.fromEntries(
     BUILDING_DEFS
         .map((building) => [building.type, `district-${building.type}`])
         .filter(([, motif]) => Boolean(EVENT_SHAPES[motif])),
@@ -66,11 +66,11 @@ export const PLAQUE_ATTENTION = Object.freeze({
     errors: Object.freeze({ motif: 'alert', color: STATUS_VISUALS.errored.color }),
     quota: Object.freeze({ motif: 'limit-gate', color: STATUS_VISUALS.rate_limited.color }),
 });
-export const PLAQUE_ATTENTION_GAP = 4;
+const PLAQUE_ATTENTION_GAP = 4;
 // AG-1 — the Tavern's patron cell carries the district's own tankard motif.
-export const PATRON_MOTIF = 'district-tavern';
+const PATRON_MOTIF = 'district-tavern';
 
-export { SIGNAGE_DEFAULT_MODE, SIGNAGE_DISTRICT_ZOOM, normalizeSignageMode } from '../shared/DisplaySettings.js';
+export { normalizeSignageMode } from '../shared/DisplaySettings.js';
 
 // R1 — OVERVIEW `z < 1.6` (ROUTINE_NAME_MIN_ZOOM) drops the Harbor ledger and
 // Command muster rows; DISTRICT `z >= 1.6` keeps them. Read on the camera's
@@ -80,12 +80,12 @@ export function isDistrictZoom(restZoom) {
 }
 
 // §2.3 ladder gaps (screen px) and the roof band half-width (texels).
-export const PLAQUE_CROWN_GAP = 7;
-export const PLAQUE_EAVE_GAP = 6;
-export const PLAQUE_LINTEL_GAP = 4;
-export const ROOF_BAND_HALF = 16;
+const PLAQUE_CROWN_GAP = 7;
+const PLAQUE_EAVE_GAP = 6;
+const PLAQUE_LINTEL_GAP = 4;
+const ROOF_BAND_HALF = 16;
 // foreign(rect): >= 12 px² of another landmark's or the World Ash's mask.
-export const FOREIGN_MIN_PX2 = 12;
+const FOREIGN_MIN_PX2 = 12;
 export const WORLD_ASH_ID = 'veg.tree.ash.world';
 // The world ash sheet's own anchor (FoliageRenderer `ash.world`: 240 × 271,
 // the trunk planted at the bottom-centre texel).
@@ -396,7 +396,7 @@ export function signChitRungs({ signX, signY, roofY, boardH, labelScale = 1 }) {
 
 // Summed-area table of a 0/1 mask: (w + 1) × (h + 1), so any rectangle's
 // opaque count is four reads.
-export function maskIntegral(mask, w, h) {
+function maskIntegral(mask, w, h) {
     const stride = w + 1;
     const sat = new Int32Array(stride * (h + 1));
     for (let y = 0; y < h; y++) {
@@ -414,7 +414,7 @@ export function maskIntegral(mask, w, h) {
 
 // Opaque texels of a world-space mask entry `{ left, top, w, h, sat }` under
 // the world rect `rect` ({ left, top, right, bottom }), whole texels.
-export function maskTexelsIn(entry, rect) {
+function maskTexelsIn(entry, rect) {
     const x0 = Math.max(0, Math.floor(rect.left - entry.left));
     const y0 = Math.max(0, Math.floor(rect.top - entry.top));
     const x1 = Math.min(entry.w, Math.ceil(rect.right - entry.left));
@@ -503,7 +503,7 @@ const CARVED_CELL = 16;
 // The baked cell's anchor is [8, 14]: the cell's origin is one row above and
 // eight columns left of `sign.at`, so its arm runs along sign.y and its board
 // fills `signBoxFor(at)` exactly.
-export const CARVED_CELL_OFFSET = Object.freeze([-8, -1]);
+const CARVED_CELL_OFFSET = Object.freeze([-8, -1]);
 // Joined dynamically until the W4 integrator merges the manifest entry for
 // the baked sheet (as InspectionGlass does for its rim stamp): no manifest
 // entry, no resident sheet, so the bracket draws its recipe pixels.
@@ -512,7 +512,7 @@ export const CARVED_MOTIF_ORDER = Object.freeze(BUILDING_DEFS.map((building) => 
 const CARVED_INK = '#060402';
 const TALLY_WALNUT = ART_RAMPS.timber[0];
 const TALLY_BRASS = ART_RAMPS.trimGold[1];
-export const TALLY_PIP_MAX = 5;
+const TALLY_PIP_MAX = 5;
 // The tally plate hangs one texel under the board's ink rim.
 const TALLY_GAP = 2;
 
@@ -618,7 +618,7 @@ function carvedMotifRuns(type) {
 }
 
 // 3 × 5 pixel numerals, brass on walnut (no font, no text call).
-export const PIXEL_DIGITS = Object.freeze({
+const PIXEL_DIGITS = Object.freeze({
     0: ['###', '#.#', '#.#', '#.#', '###'],
     1: ['.#.', '##.', '.#.', '.#.', '###'],
     2: ['###', '..#', '###', '#..', '###'],

@@ -53,11 +53,11 @@ export function easeInOutCubic(t) {
     return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
-export function easeInOutSine(t) {
+function easeInOutSine(t) {
     return -(Math.cos(Math.PI * clamp01(t)) - 1) / 2;
 }
 
-export function curveForFamily(family = 'director') {
+function curveForFamily(family = 'director') {
     if (family === 'wheel') return easeOutCubic;
     if (family === 'ambient') return easeInOutSine;
     return easeInOutCubic;

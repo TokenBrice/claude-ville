@@ -15,14 +15,14 @@ import { el } from './DomSafe.js';
 // (CLEAN CAPTION · WOODCUT MAT), live crop overlay preview, SAVE PNG,
 // COPY PNG (with automatic save fallback), and 6s LIVING POSTCARD recording.
 
-export const POSTCARD_ASPECT_LABELS = Object.freeze({
+const POSTCARD_ASPECT_LABELS = Object.freeze({
     full: 'FULL',
     '16:9': '16:9',
     '4:3': '4:3',
     '1:1': '1:1',
 });
 
-export const POSTCARD_BORDER_LABELS = Object.freeze({
+const POSTCARD_BORDER_LABELS = Object.freeze({
     clean: 'CLEAN CAPTION',
     woodcut: 'WOODCUT MAT',
 });

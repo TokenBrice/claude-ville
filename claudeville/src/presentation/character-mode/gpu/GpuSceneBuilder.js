@@ -210,7 +210,7 @@ function atlasChannelRevision(assets, atlasId) {
     return `${assets?.assetVersion || ''}::${atlasId}::channels`;
 }
 
-export function terrainSourceHasAuthoredChannels(assets, source) {
+function terrainSourceHasAuthoredChannels(assets, source) {
     if (!source?.id || !assets) return false;
     if (typeof assets.resolveMaterialChannels === 'function') {
         const resolved = assets.resolveMaterialChannels(source.id);

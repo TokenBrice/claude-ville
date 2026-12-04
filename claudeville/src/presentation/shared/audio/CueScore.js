@@ -86,7 +86,7 @@ const HOUR_COUNT_START_MS = 4200;
 const HOUR_GREAT_BELL_GAP_MS = 1800;
 const HOUR_STRIKE_GAP_MS = 1400;
 // The return digest: ≤ 5 notes, 220 ms apart (≤ 1.2 s).
-export const DIGEST_MAX_NOTES = 5;
+const DIGEST_MAX_NOTES = 5;
 const DIGEST_SPACING_MS = 220;
 
 // The note a body-led accent claims, for cues whose visual mark belongs to a
@@ -98,7 +98,7 @@ export const CUE_ACCENT_NOTE = Object.freeze({
     release: 0,
 });
 
-export function councilBellCount(teamSize) {
+function councilBellCount(teamSize) {
     const size = Number(teamSize);
     if (!Number.isFinite(size)) return 3;
     return Math.max(2, Math.min(5, Math.round(size)));
@@ -132,7 +132,7 @@ export function hourCount(hour) {
 }
 
 // Whether an hour cue counts: only when asked, never soft or at night.
-export function hourCounts({ count = false, soft = false, phase = 'day' } = {}) {
+function hourCounts({ count = false, soft = false, phase = 'day' } = {}) {
     return Boolean(count) && !soft && phase !== 'night';
 }
 

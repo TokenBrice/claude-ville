@@ -374,10 +374,10 @@ export const SCENE_SAMPLER_UNITS = Object.freeze({
     // RGBA16F, filtered): fluence and the light arriving from SW and SE.
     radiance: 15,
 });
-export const PARTICLE_SAMPLER_UNITS = Object.freeze({ motifs: 0, cloudTile: 1 });
+const PARTICLE_SAMPLER_UNITS = Object.freeze({ motifs: 0, cloudTile: 1 });
 // 3.3 / 3.4 — the composite's open sea reads the cloud tile and the C-W3
 // gust field on its own units.
-export const COMPOSITE_SAMPLER_UNITS = Object.freeze({ scene: 0, bloom: 1, cloudTile: 2, seaGust: 3 });
+const COMPOSITE_SAMPLER_UNITS = Object.freeze({ scene: 0, bloom: 1, cloudTile: 2, seaGust: 3 });
 // V9 typed-texture formats: `bytesPerTexel` is the real resident size (the
 // cache's accounting unit), never the x4 of an RGBA canvas.
 const TEXTURE_FORMATS = Object.freeze({
@@ -4157,7 +4157,7 @@ void main() {
 // is the overlay's three-frame 7x4 crown on open ground (the R8 tile mask),
 // held on its ring frame under reduced motion. Nothing feeds bloom.
 const RT = RAIN_LAYER_TABLE;
-export const RAIN_HASH_GLSL = `
+const RAIN_HASH_GLSL = `
 uint rainHash(uint v) {
     uint x = v;
     x ^= x >> 16u;
@@ -4363,7 +4363,7 @@ function uniformLocations(gl, program, names) {
     }, {});
 }
 
-export { captureRecordWords, RAIN_LAYER_TABLE, RAIN_SPLASH_BITS, rainFrameChoice, rainLayerChoice };
+export { captureRecordWords, RAIN_SPLASH_BITS };
 export { isEvictableAgentTexture as evictableAgentTexture } from './GpuTextureCache.js';
 
 function deleteSourceTexture(renderer, texture) {

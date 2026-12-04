@@ -100,7 +100,7 @@ const KEY_U = -3 / Math.sqrt(10);
 const KEY_V = -1 / Math.sqrt(10);
 
 /** The face an edge with outward unit normal (nu, nv) shows to the key. */
-export function stoneFace(nu, nv) {
+function stoneFace(nu, nv) {
     const f = nu * KEY_U + nv * KEY_V;
     if (f > 0.6) return STONE_FACE.LIT;
     if (f > 0.2) return STONE_FACE.LIT_HALF;

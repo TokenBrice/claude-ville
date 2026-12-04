@@ -60,7 +60,7 @@ const CANVAS_SCENE_BACKEND = Object.freeze({ id: 'canvas-2d', canvasFallback: tr
 // 3.5 — the authored palette-ramp table (11x3 RGBA, nearest-sampled). Declared
 // in the sprite manifest like every other asset; absent means the Command
 // pilot keeps today's additive light response.
-export const PALETTE_RAMP_ASSET_ID = 'lut.light-ramp.command';
+const PALETTE_RAMP_ASSET_ID = 'lut.light-ramp.command';
 
 // 0.10 — ground haze is one world-locked field baked per map revision: HAZE_TEXEL
 // world px per texel over the island's bounds plus a margin, cut into three
@@ -68,21 +68,21 @@ export const PALETTE_RAMP_ASSET_ID = 'lut.light-ramp.command';
 // only in a narrow band at each seam, and drawn at a stepped strength. Both
 // backends read the same canvas (Canvas drawImage, the GPU `ground:haze`
 // record); it never re-projects with the camera and carries no gradient.
-export const HAZE_TEXEL = 2;
+const HAZE_TEXEL = 2;
 export const HAZE_ALPHA_CAP = 0.3;
-export const HAZE_COURSES = Object.freeze([0.22, 0.44, 0.68]);
+const HAZE_COURSES = Object.freeze([0.22, 0.44, 0.68]);
 export const HAZE_COURSE_ALPHA = Object.freeze([0.34, 0.64, 1]);
-export const HAZE_STRENGTH_STEPS = 8;
-export const HAZE_WATER_FALLOFF_PX = 220;
-export const HAZE_LOWLAND_FALLOFF_PX = 160;
-export const HAZE_ROAD_CARVE_RADIUS_PX = 28;
-export const HAZE_ROAD_CARVE = 0.12;
+const HAZE_STRENGTH_STEPS = 8;
+const HAZE_WATER_FALLOFF_PX = 220;
+const HAZE_LOWLAND_FALLOFF_PX = 160;
+const HAZE_ROAD_CARVE_RADIUS_PX = 28;
+const HAZE_ROAD_CARVE = 0.12;
 const HAZE_SEAM = 0.08;
 const HAZE_MARGIN = 96;
 const HAZE_OCCUPANCY_CELL = 8;
 const HAZE_FIELD_RGB = Object.freeze([214, 228, 236]);
-export const DAMP_MARK_LIMIT = 24;
-export const DAMP_MATERIAL_MULTIPLIER = Object.freeze({
+const DAMP_MARK_LIMIT = 24;
+const DAMP_MATERIAL_MULTIPLIER = Object.freeze({
     roof: 1,
     dock: 1.12,
     stone: 0.82,
@@ -217,7 +217,7 @@ export function collectRoadCarvePoints({
     return points;
 }
 
-export function lowlandPointsFromDiamond(points) {
+function lowlandPointsFromDiamond(points) {
     if (!Array.isArray(points) || points.length < 4) return [];
     const bottom = points[2];
     const left = points[3];
@@ -470,7 +470,7 @@ function fractHash(col, row) {
     return v - Math.floor(v);
 }
 
-export function drawCanvasPuddles(renderer, ctx, atmosphere) {
+function drawCanvasPuddles(renderer, ctx, atmosphere) {
     const puddles = renderer._groundState?.puddles || 0;
     const mask = renderer.groundPuddleMask;
     if (puddles <= 0.001 || !mask?.data) return;
@@ -1441,9 +1441,9 @@ function handPeakMarksToGpu(renderer, rects, t1Marks) {
 // (building halos, team auras, incidents, council rings, tethers, trails, the
 // hovered/selected building's routes, the shared-file knot) is recorded as
 // native ground records each frame.
-export const GROUND_CUES_ALL = 'all';
-export const GROUND_CUES_RETAINED = 'retained';
-export const GROUND_CUES_LIVE = 'live';
+const GROUND_CUES_ALL = 'all';
+const GROUND_CUES_RETAINED = 'retained';
+const GROUND_CUES_LIVE = 'live';
 
 const EMPTY_LIST = Object.freeze([]);
 
@@ -1580,7 +1580,7 @@ export function recordLiveGroundCues(renderer, options) {
     return renderer._groundCueRecords;
 }
 
-export function semanticGroundScale(viewport) {
+function semanticGroundScale(viewport) {
     // Integer texel grid only: 1:1, or exactly 2x magnified on wide viewports.
     return Math.max(Number(viewport?.width) || 0, Number(viewport?.height) || 0) > 1024 ? 0.5 : 1;
 }

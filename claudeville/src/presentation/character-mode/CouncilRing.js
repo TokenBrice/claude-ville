@@ -199,7 +199,7 @@ function scaleHex(hex, k) {
 // larger squad draws one cord per building cluster (to the member nearest the
 // leader), and every cord while the leader is selected or hovered. Members
 // within about a tile of the leader never need one: their closeness says it.
-export const SQUAD_ALL_CORDS_MAX = 4;
+const SQUAD_ALL_CORDS_MAX = 4;
 const SQUAD_CLUSTER_TILES = 4;
 
 // A member clusters by its building only on recorded arrival: its behavior

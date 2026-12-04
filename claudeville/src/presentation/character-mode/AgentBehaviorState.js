@@ -547,5 +547,3 @@ export class AgentBehaviorState {
         };
     }
 }
-
-export default AgentBehaviorState;

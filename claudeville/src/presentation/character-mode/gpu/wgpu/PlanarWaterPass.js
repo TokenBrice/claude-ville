@@ -47,8 +47,8 @@ export const PLANAR_MIRROR_BYTES = PLANAR_COLOR_BYTES + PLANAR_DEPTH_BYTES;
 export const PLANAR_CLEAR_COLOR = Object.freeze({ r: 0, g: 0, b: 0, a: 0 });
 export const PLANAR_CLEAR_DEPTH = 1.0;
 
-export const PLANAR_COLLAR_PX = 8;
-export const PLANAR_CONTACT_BAND_PX = 2;
+const PLANAR_COLLAR_PX = 8;
+const PLANAR_CONTACT_BAND_PX = 2;
 export const PLANAR_MAX_SHIFT_PX = 2;
 
 export const PLANAR_BED_MAX_BYTES = 1024 * 1024;
@@ -94,23 +94,23 @@ export function selectPlanarBedStripHeight(bedWidth, viewportHeight, {
     return Math.min(clamped, safeH);
 }
 
-export const PLANAR_DEPTH_MIN = -2048;
-export const PLANAR_DEPTH_MAX = 6144;
-export const PLANAR_DEPTH_SPAN = PLANAR_DEPTH_MAX - PLANAR_DEPTH_MIN;
-export const PLANAR_DEPTH_RECIP = 1 / PLANAR_DEPTH_SPAN;
+const PLANAR_DEPTH_MIN = -2048;
+const PLANAR_DEPTH_MAX = 6144;
+const PLANAR_DEPTH_SPAN = PLANAR_DEPTH_MAX - PLANAR_DEPTH_MIN;
+const PLANAR_DEPTH_RECIP = 1 / PLANAR_DEPTH_SPAN;
 
-export const WATER_HORIZON_Y = -144;
-export const WATER_COURSE_SPAN = 1408;
+const WATER_HORIZON_Y = -144;
+const WATER_COURSE_SPAN = 1408;
 
 export const WATER_RECEIVER_LINEAR_LUMA_MAX = 0.70;
 export const WATER_RECEIVER_ENCODED_LUMA_MAX = 0.74;
-export const WATER_RECEIVER_TIER_A_SAT_MAX = 0.65;
-export const WATER_RECEIVER_TIER_A_VAL_MIN = 0.50;
+const WATER_RECEIVER_TIER_A_SAT_MAX = 0.65;
+const WATER_RECEIVER_TIER_A_VAL_MIN = 0.50;
 
 // Bit 19 (0x80000 = 524288): real reflectable scene object in the admitted
 // basin's mirror list. Supports both `reflectMirror` and `mirrorSource` names.
 export const MIRROR_SOURCE_FLAG = GPU_RECORD_FLAGS.reflectMirror ?? GPU_RECORD_FLAGS.mirrorSource ?? 524288;
-export const MIRROR_FORBIDDEN_FLAGS = (
+const MIRROR_FORBIDDEN_FLAGS = (
     GPU_RECORD_FLAGS.reflect
     | GPU_RECORD_FLAGS.screenSpace
     | GPU_RECORD_FLAGS.cueRun
@@ -131,9 +131,9 @@ export const CANONICAL_BAYER4_RANKS = Object.freeze([
 // 4 sky courses k = 0..3: F = (128 - 16 * k) / 256 (far 1/2 -> near 5/16).
 export const FRESNEL_COURSE_WEIGHTS = Object.freeze([128, 112, 96, 80]);
 // Quantized course blend k / 3 into [0, 256] via round-half-up.
-export const SKY_COURSE_WEIGHTS = Object.freeze([0, 85, 171, 256]);
+const SKY_COURSE_WEIGHTS = Object.freeze([0, 85, 171, 256]);
 // Seam Y coordinates: -144 + 1408 * (j + 0.5) / 3 for j = 0, 1, 2.
-export const SKY_COURSE_BOUNDARIES = Object.freeze([
+const SKY_COURSE_BOUNDARIES = Object.freeze([
     WATER_HORIZON_Y + (WATER_COURSE_SPAN * 0.5) / 3,
     WATER_HORIZON_Y + (WATER_COURSE_SPAN * 1.5) / 3,
     WATER_HORIZON_Y + (WATER_COURSE_SPAN * 2.5) / 3,
@@ -151,14 +151,14 @@ export const PLANAR_WATER_RESOLVE_BINDING = Object.freeze({
 });
 
 // Group 0 bindings for mirror capture pipeline.
-export const PLANAR_MIRROR_BINDING = Object.freeze({
+const PLANAR_MIRROR_BINDING = Object.freeze({
     params: 0,
     albedo: 1,
     albedoSampler: 2,
 });
 
 // Uniform blocks (generated via common.js uniformLayout so offsets never drift).
-export const PLANAR_MIRROR_UNIFORM_LAYOUT = uniformLayout('PlanarMirrorUniforms', [
+const PLANAR_MIRROR_UNIFORM_LAYOUT = uniformLayout('PlanarMirrorUniforms', [
     ['planarRect', 'vec4f'],      // left, top, validW, validH (art px)
     ['basinParams', 'vec4f'],     // waterZ, contactBandPx, collarPx, maxShiftPx
     ['depthRange', 'vec4f'],      // Dmin=-2048, Dmax=6144, recip=1/8192, reserved
@@ -169,7 +169,7 @@ export const PLANAR_MIRROR_UNIFORM_LAYOUT = uniformLayout('PlanarMirrorUniforms'
     ['gradeHighlight', 'vec3f'], ['gradeShadow', 'vec3f'],
 ]);
 
-export const PLANAR_WATER_PARAMS_LAYOUT = uniformLayout('PlanarWaterParams', [
+const PLANAR_WATER_PARAMS_LAYOUT = uniformLayout('PlanarWaterParams', [
     ['cameraXy', 'vec2f'], ['resolution', 'vec2f'],
     ['cameraScale', 'f32'], ['waterZ', 'f32'], ['maxSat', 'f32'], ['reducedMotion', 'u32'],
     ['planarRect', 'vec4f'],      // left, top, validWidth, validHeight (0 disables live mirror)
@@ -203,7 +203,7 @@ export const SRGB8_TO_LINEAR16 = Uint16Array.from({ length: 256 }, (_, byte) => 
 
 // For each boundary b in 0..254, store the smallest linear Q16 value that
 // inverse-encodes to at least byte (b + 1) under round-half-up.
-export const LINEAR16_TO_SRGB8_THRESHOLDS = Uint16Array.from({ length: 255 }, (_, byte) => {
+const LINEAR16_TO_SRGB8_THRESHOLDS = Uint16Array.from({ length: 255 }, (_, byte) => {
     const srgbMid = (byte + 0.5) / 255;
     const linMid = srgbMid <= 0.04045 ? srgbMid / 12.92 : ((srgbMid + 0.055) / 1.055) ** 2.4;
     let q = Math.max(0, Math.min(65535, Math.floor(linMid * 65535)));

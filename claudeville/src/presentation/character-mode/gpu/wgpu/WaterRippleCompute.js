@@ -32,8 +32,8 @@ export const RIPPLE_GRID_HEIGHT = 256;
 export const RIPPLE_STATE_FORMAT = 'rgba16float';
 export const RIPPLE_BOUNDARY_FORMAT = 'rgba8unorm';
 
-export const RIPPLE_STATE_BYTES_PER_TEXEL = 8;
-export const RIPPLE_BOUNDARY_BYTES_PER_TEXEL = 4;
+const RIPPLE_STATE_BYTES_PER_TEXEL = 8;
+const RIPPLE_BOUNDARY_BYTES_PER_TEXEL = 4;
 export const RIPPLE_PINGPONG_BYTES = 2 * RIPPLE_GRID_WIDTH * RIPPLE_GRID_HEIGHT * RIPPLE_STATE_BYTES_PER_TEXEL;
 export const RIPPLE_BOUNDARY_BYTES = RIPPLE_GRID_WIDTH * RIPPLE_GRID_HEIGHT * RIPPLE_BOUNDARY_BYTES_PER_TEXEL;
 export const RIPPLE_TOTAL_TEXTURE_BYTES = RIPPLE_PINGPONG_BYTES + RIPPLE_BOUNDARY_BYTES;
@@ -45,11 +45,11 @@ export const RIPPLE_DEFAULT_COURANT = 0.42;
 export const RIPPLE_DEFAULT_DAMPING = 0.985;
 export const RIPPLE_MAX_AMPLITUDE = 4.0;
 export const RIPPLE_MAX_STEPS_PER_FRAME = 2;
-export const RIPPLE_WORKGROUP_SIZE = 8;
+const RIPPLE_WORKGROUP_SIZE = 8;
 
 export const RIPPLE_MAX_IMPULSES = 64;
-export const RIPPLE_IMPULSE_STRIDE_BYTES = 32; // 2 x vec4f per impulse
-export const RIPPLE_IMPULSE_BUFFER_BYTES = RIPPLE_MAX_IMPULSES * RIPPLE_IMPULSE_STRIDE_BYTES;
+const RIPPLE_IMPULSE_STRIDE_BYTES = 32; // 2 x vec4f per impulse
+const RIPPLE_IMPULSE_BUFFER_BYTES = RIPPLE_MAX_IMPULSES * RIPPLE_IMPULSE_STRIDE_BYTES;
 
 export const RIPPLE_IMPULSE_KINDS = Object.freeze({
     wake: 1,
@@ -228,7 +228,7 @@ export const RIPPLE_COMPUTE_BINDING = Object.freeze({
     impulses: 4,
 });
 
-export const RIPPLE_PARAMS_LAYOUT = uniformLayout('RippleParams', [
+const RIPPLE_PARAMS_LAYOUT = uniformLayout('RippleParams', [
     ['gridSize', 'vec2u'], ['impulseCount', 'u32'], ['reducedMotion', 'u32'],
     ['dt', 'f32'], ['courant', 'f32'], ['damping', 'f32'], ['maxAmplitude', 'f32'],
     ['flowScale', 'f32'], ['revision', 'u32'], ['pad0', 'u32'], ['pad1', 'u32'],
@@ -339,7 +339,7 @@ export function setBoundaryWallCpu(field, x, y, solid = true) {
     }
 }
 
-export function setBoundaryFlowCpu(field, x, y, flowX = 0, flowY = 0, dampingWeight = 1) {
+function setBoundaryFlowCpu(field, x, y, flowX = 0, flowY = 0, dampingWeight = 1) {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     if (ix < 0 || iy < 0 || ix >= field.width || iy >= field.height) return;

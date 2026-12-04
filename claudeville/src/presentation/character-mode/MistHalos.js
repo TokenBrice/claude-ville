@@ -160,7 +160,7 @@ function haloStamp(radius, color) {
 // a lantern's glass, so the record reads as the overlay stamp did.
 // r2: 2.0 (was 2.2, whose halo texels on the flame head reached luma
 // 236–247; the head is now excluded, MIST_HALO.core).
-export const MIST_HALO_EMISSIVE = 2.0;
+const MIST_HALO_EMISSIVE = 2.0;
 
 /**
  * The frame's mist halos as V9 scene records (resident GPU paths), each at

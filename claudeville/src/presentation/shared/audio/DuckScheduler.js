@@ -14,8 +14,8 @@
 // crossings between them) describe it exactly.
 
 export const DUCK_FLOOR_DB = -9;
-export const DEFAULT_DUCK_ATTACK_SEC = 0.04;
-export const DEFAULT_DUCK_RELEASE_SEC = 0.6;
+const DEFAULT_DUCK_ATTACK_SEC = 0.04;
+const DEFAULT_DUCK_RELEASE_SEC = 0.6;
 // Every ramp is at least this long (S8: a gain move ≥ 60 ms never clicks).
 const MIN_RELEASE_SEC = 0.06;
 const MIN_ATTACK_SEC = 0.005;

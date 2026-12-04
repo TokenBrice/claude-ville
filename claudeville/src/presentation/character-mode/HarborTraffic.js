@@ -1601,7 +1601,7 @@ function rimmedBox(ctx, x, y, w, h, body, rim) {
     ctx.fillRect(left + width - 1, top, 1, height);
 }
 
-export function bayerHalo(ctx, cx, cy, inner, outer, color, alpha = 1) {
+function bayerHalo(ctx, cx, cy, inner, outer, color, alpha = 1) {
     if (!(alpha > 0.01) || !(outer >= 1)) return;
     const previous = ctx.globalAlpha;
     ctx.globalAlpha = previous * Math.min(1, alpha);

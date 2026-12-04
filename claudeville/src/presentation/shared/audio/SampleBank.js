@@ -341,7 +341,7 @@ export const NOISE_POOL = Object.freeze({
 // hollow (world-bed ICC 0.15–0.5; mono fold of a lane −1.6 dB).
 export const NOISE_ICC = 0.35;
 // Loop seam: the last 50 ms blend into the start (equal power, independent noise).
-export const NOISE_SEAM_SEC = 0.05;
+const NOISE_SEAM_SEC = 0.05;
 // Read heads on one buffer stay this far apart (buffer seconds) for as
 // long as both lanes live.
 export const LANE_SEPARATION_SEC = 5;

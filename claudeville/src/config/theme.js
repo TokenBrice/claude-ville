@@ -23,7 +23,7 @@ export const THEME = {
 // glyph than Press Start 2P, so labels pack tighter when dezoomed.
 // Single-weight face: never request "bold" (synthetic bold smears the pixels).
 export const WORLD_BODY_FONT = '"Departure Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-export const WORLD_DISPLAY_FACE = '"Press Start 2P", monospace';
+const WORLD_DISPLAY_FACE = '"Press Start 2P", monospace';
 
 // C5 type grid (plan 5.4). Both faces are bitmap fonts on fixed grids — Press
 // Start 2P is 8 px/em, Departure Mono 11 px/em — so every canvas `ctx.font`

@@ -22,7 +22,7 @@ const REFRESH_MS = 5000;
 const CREST_INK = '#2b2a33';
 // Sprite-local top-left of the 7×8 crest shield, on each stone's front face
 // (measured on the baked prop.repoStone.* PNGs).
-export const REPO_STONE_CRESTS = Object.freeze({
+const REPO_STONE_CRESTS = Object.freeze({
     'prop.repoStone.cairn': Object.freeze({ x: 12, y: 15 }),
     'prop.repoStone.stone': Object.freeze({ x: 9, y: 15 }),
     'prop.repoStone.pillar': Object.freeze({ x: 15, y: 22 }),

@@ -40,8 +40,8 @@ import { OFFSHORE_SCENERY } from '../../config/scenery.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { tileToWorld } from './Projection.js';
 
-export const OFFSHORE_RECORD_PREFIX = 'ground:offshore:';
-export const OFFSHORE_STANDING_PREFIX = 'offshore:standing:';
+const OFFSHORE_RECORD_PREFIX = 'ground:offshore:';
+const OFFSHORE_STANDING_PREFIX = 'offshore:standing:';
 export const OFFSHORE_STANDING_KIND = 'offshore-prop';
 
 // The OFFSHORE_SCENERY keys drawn as depth-sorted standing drawables: the

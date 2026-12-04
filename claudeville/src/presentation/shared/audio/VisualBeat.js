@@ -2,13 +2,13 @@
 // milliseconds except phaseBiasFor, the bridge for the wall-clock gestures.
 import { monotonicTimeForAudioTime } from './cues/CueKit.js';
 
-export const PULL_IN_MAX_MS = 80;
-export const HOLD_MAX_MS = 250;
-export const VISUAL_LEAD_MS = 8;
-export const HIT_RING = 32;
-export const CLOCK_RESYNC_MS = 1000;
-export const LOCK_TOLERANCE = 0.125;
-export const UNCOUPLED = new Set(['watchtower']);
+const PULL_IN_MAX_MS = 80;
+const HOLD_MAX_MS = 250;
+const VISUAL_LEAD_MS = 8;
+const HIT_RING = 32;
+const CLOCK_RESYNC_MS = 1000;
+const LOCK_TOLERANCE = 0.125;
+const UNCOUPLED = new Set(['watchtower']);
 
 export function createVisualBeat({ engine, sequencer, musicClock, perfNow = () => performance.now(), isEnabled = () => true }) {
     const ctx = engine.context;

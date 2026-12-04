@@ -57,21 +57,21 @@ import { nightRainOn, weatherHistorySampler } from './AtmosphereState.js';
 export const GROUND_BUCKET_MINUTES = 10;
 // 10 (was 30): a street under steady rain is wet along its drying order
 // within about 15 minutes instead of an hour (GW-1 reads this history).
-export const WET_GAIN_MINUTES = 10;
-export const WET_DRAIN_PER_MINUTE = 0.008;
-export const WET_CAP = 1.1;
-export const PUDDLE_ON = 0.35;
-export const PUDDLE_FULL = 0.7;
-export const SNOW_GAIN_PER_HOUR = 0.5;
-export const SNOW_MELT_PER_HOUR = 0.02;
+const WET_GAIN_MINUTES = 10;
+const WET_DRAIN_PER_MINUTE = 0.008;
+const WET_CAP = 1.1;
+const PUDDLE_ON = 0.35;
+const PUDDLE_FULL = 0.7;
+const SNOW_GAIN_PER_HOUR = 0.5;
+const SNOW_MELT_PER_HOUR = 0.02;
 // A dry, not overcast winter afternoon (11:00–16:00) thaws faster in the sun:
 // a full cover lasts about two such afternoons. 0.10 (was 0.06) since the
 // night rain (WX-1) made winter snowfall more frequent: snow then lies on
 // about three winter hours in four instead of nine in ten.
-export const SNOW_SUN_MELT_PER_HOUR = 0.10;
+const SNOW_SUN_MELT_PER_HOUR = 0.10;
 // Precipitation that settles as snow: rain- and storm-strength winter
 // weather, not the 0.04 drizzle of an overcast day.
-export const SNOWFALL_ON = 0.18;
+const SNOWFALL_ON = 0.18;
 // The weather layer's own threshold: above it WeatherRenderer draws rain (or
 // snow in winter).
 export const PRECIPITATING = 0.02;
@@ -106,7 +106,7 @@ export function snowfallOn(monthIndex, weather) {
 }
 // Minimum precipitation that counts as rain for the rainbow.
 const RAIN_ON = SNOWFALL_ON;
-export const RAINBOW_WINDOW_MINUTES = 20;
+const RAINBOW_WINDOW_MINUTES = 20;
 
 const DAY_MINUTES = 24 * 60;
 const WET_STEP_MINUTES = 5;
@@ -144,7 +144,7 @@ function smoothstep(edge0, edge1, value) {
     return t * t * (3 - 2 * t);
 }
 
-export function isWinterMonth(monthIndex) {
+function isWinterMonth(monthIndex) {
     return monthIndex === 11 || monthIndex === 0 || monthIndex === 1;
 }
 

@@ -38,8 +38,8 @@
 
 import { AUDIBILITY_WINDOWS, LIMITER_CEILING_DBFS, LOUDNESS_TARGETS, PROGRAM_TRIM_DB } from './Loudness.js';
 
-export const CUE_AIM_OVER_FLOOR_LU = 1;
-export const URGENT_AIM_OVER_FLOOR_LU = 2;
+const CUE_AIM_OVER_FLOOR_LU = 1;
+const URGENT_AIM_OVER_FLOOR_LU = 2;
 const AIM_OVER_FLOOR_BY_LANE = Object.freeze({
     needsYou: URGENT_AIM_OVER_FLOOR_LU,
     error: URGENT_AIM_OVER_FLOOR_LU,
@@ -122,7 +122,7 @@ export function isUrgentLevelLane(lane) {
 }
 
 /** The S2 window floor (LU over the bed) a lane must clear in a bed context. */
-export function laneFloorLu(lane, bed = 'village') {
+function laneFloorLu(lane, bed = 'village') {
     const windows = AUDIBILITY_WINDOWS.lanes[lane];
     if (!windows) return null;
     const floor = (windows[bed] ?? windows.village)?.min;

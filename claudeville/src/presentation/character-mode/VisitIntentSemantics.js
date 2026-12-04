@@ -1,4 +1,4 @@
-export const WORKING_PHASES = Object.freeze([
+const WORKING_PHASES = Object.freeze([
     'reading',
     'editing',
     'testing',
@@ -11,7 +11,7 @@ export const WORKING_PHASES = Object.freeze([
     'watching',
 ]);
 
-export const AGENT_GOALS = Object.freeze([
+const AGENT_GOALS = Object.freeze([
     'complete-task',
     'assist-parent',
     'monitor-quota',

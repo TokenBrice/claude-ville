@@ -37,7 +37,7 @@ import {
 
 export const TAPESTRY_WIDTH = 1200;
 export const TAPESTRY_HEIGHT = 1600;
-export const TAPESTRY_BORDER_PX = 24;
+const TAPESTRY_BORDER_PX = 24;
 
 export const TAPESTRY_BANDS = Object.freeze({
     border: Object.freeze({ x: 0, y: 0, width: 1200, height: 1600, inset: 24 }),
@@ -49,7 +49,7 @@ export const TAPESTRY_BANDS = Object.freeze({
     cast: Object.freeze({ x: 24, y: 1364, width: 1152, height: 188 }),
 });
 
-export const TAPESTRY_LEDGER_LABELS = Object.freeze([
+const TAPESTRY_LEDGER_LABELS = Object.freeze([
     'COMMITS',
     'PUSHES',
     'MENDS',

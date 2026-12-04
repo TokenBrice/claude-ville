@@ -76,7 +76,7 @@ const SEAT_KINDS = Object.freeze({
     tavern: { half: 0.5, depth: 0.1, height: 7, ramp: 'timber', art: true },
 });
 
-export function isArtSeat(seat) {
+function isArtSeat(seat) {
     return Boolean(SEAT_KINDS[seat?.occluder]?.art);
 }
 
@@ -87,7 +87,7 @@ const RAMPS = Object.freeze({
     masonry: { top: PLAZA[4], lit: PLAZA[3], shade: PLAZA[0], dark: STONE[0], soft: PLAZA[2], seam: STONE[3] },
 });
 
-export function isStoneSeat(seat) {
+function isStoneSeat(seat) {
     return Boolean(SEAT_KINDS[seat?.occluder]?.stone);
 }
 
@@ -118,7 +118,7 @@ export const TAVERN_TABLE = Object.freeze({
     dressing: Object.freeze({ along: -0.35, across: 0.45 }),
 });
 // The candle's emissive contribution (the front slice's `.emissive.png`).
-export const TAVERN_CANDLE_ALPHA = 160;
+const TAVERN_CANDLE_ALPHA = 160;
 export const TAVERN_DRESSINGS = Object.freeze(['tankard', 'parchment', 'trencher']);
 
 const OAK = TIMBER;
@@ -136,7 +136,7 @@ const TAVERN_TABLE_IDS = Object.freeze({
 });
 
 /** The sprite id of a Tavern seat's slice: `back`, `front`. */
-export function tavernTableSpriteId(facing, part) {
+function tavernTableSpriteId(facing, part) {
     return TAVERN_TABLE_IDS[facing === 'south-east' ? 'south-east' : 'south-west'][part] || null;
 }
 
@@ -153,7 +153,7 @@ function seatHash(text) {
 }
 
 /** The seat's seeded table dressing (one of TAVERN_DRESSINGS). */
-export function tableDressingFor(seat) {
+function tableDressingFor(seat) {
     return TAVERN_DRESSINGS[(seatHash(`table:${seat?.id ?? ''}`) >>> 7) % TAVERN_DRESSINGS.length];
 }
 
@@ -445,7 +445,7 @@ export function tableDressingStamp(kind, facing = 'south-west') {
 }
 
 /** World px from the seat point to the dressing stamp's top-left texel. */
-export function tableDressingOrigin(seat, stamp) {
+function tableDressingOrigin(seat, stamp) {
     const se = seat?.facing === 'south-east';
     const { along, across } = TAVERN_TABLE.dressing;
     const [u, v] = se ? [across, along] : [along, across];
@@ -805,7 +805,7 @@ export const TANKARD_SIP_LIFT = Object.freeze([0, 3, 6, 7, 7, 6, 3]);
 // The authored `drink` strip frame for each sip step (0 rest, 1 raising, 2–3
 // at the mouth, 4 lowering), for profiles whose action strip draws the drink.
 export const DRINK_FRAME_BY_STEP = Object.freeze([0, 1, 2, 3, 3, 4, 4]);
-export const TANKARD_SIP_STEP_MS = 160;
+const TANKARD_SIP_STEP_MS = 160;
 const TANKARD_SIP_MIN_MS = 7000;
 const TANKARD_SIP_MAX_MS = 15000;
 

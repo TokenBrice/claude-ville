@@ -3,7 +3,7 @@
 // input, a textarea, a select or an editable element), under the modal or
 // an open auto popover (they own the keyboard), or on a held key's repeats.
 
-export function isEditTarget(target) {
+function isEditTarget(target) {
     const tag = String(target?.tagName || '').toUpperCase();
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
 }

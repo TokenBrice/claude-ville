@@ -22,7 +22,7 @@ import {
     trafficIdentity,
 } from '../character-mode/HarborState.js';
 
-export const HARBOR_PANEL_PR_ACTIONS = Object.freeze(['create', 'merge']);
+const HARBOR_PANEL_PR_ACTIONS = Object.freeze(['create', 'merge']);
 
 const CHECKS_OUTCOME_ALIASES = Object.freeze({
     pass: 'pass', passed: 'pass', passing: 'pass', success: 'pass', succeeded: 'pass', ok: 'pass', green: 'pass',
@@ -30,7 +30,7 @@ const CHECKS_OUTCOME_ALIASES = Object.freeze({
     pending: 'pending', running: 'pending', queued: 'pending', in_progress: 'pending', waiting: 'pending',
 });
 
-export const CHECKS_OUTCOME_LABEL = Object.freeze({
+const CHECKS_OUTCOME_LABEL = Object.freeze({
     pass: 'Checks passed',
     fail: 'Checks failed',
     pending: 'Checks pending',
@@ -61,7 +61,7 @@ export function safeExternalUrl(value) {
 
 // A pull request's number: explicit `number` / `prNumber` / `pr`, else the
 // one in its pull URL; null when neither names it.
-export function panelPullRequestNumber(event = {}) {
+function panelPullRequestNumber(event = {}) {
     for (const value of [event.number, event.prNumber, event.pr]) {
         if (value === null || value === undefined || value === '') continue;
         const n = Number(String(value).replace(/^#/, ''));
@@ -108,7 +108,7 @@ const PR_ACTION_WORDS = Object.freeze({
     merge: { success: 'merged', failed: 'merge failed', cancelled: 'merge cancelled', unknown: 'merging' },
 });
 
-export function pullRequestPanelLabel({ action, pr, status }) {
+function pullRequestPanelLabel({ action, pr, status }) {
     const words = PR_ACTION_WORDS[action] || PR_ACTION_WORDS.create;
     return `PR${pr ? ` #${pr}` : ''} ${words[status] || words.unknown}`;
 }
@@ -221,7 +221,7 @@ export function harborCommitReplayFloor(state, event = {}) {
  * its ship cap: its own (repo, branch) lane holds an overflow dock count
  * whose event-time span covers it. Such a commit was never pushed.
  */
-export function harborCommitEvictedDocked(state, event = {}) {
+function harborCommitEvictedDocked(state, event = {}) {
     const records = state?.overflowDockCounts;
     if (!records || typeof records.values !== 'function') return false;
     const timestamp = Number(event.timestamp);

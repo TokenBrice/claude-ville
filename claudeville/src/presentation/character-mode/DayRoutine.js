@@ -18,13 +18,13 @@
 // Score delta per doubling of a scenic weight. The renderer's scenic scorer
 // spreads candidates over ~0‥36 by seed plus 1.4 per tile of distance, so a
 // ×2 weight is worth about eight tiles of walking: a tilt, never a mandate.
-export const SCENIC_BIAS_PER_DOUBLING = 12;
+const SCENIC_BIAS_PER_DOUBLING = 12;
 
 // The Tavern's seats (its bar and beer garden) count this many walk steps nearer, so an
 // idle villager goes for a pint before it sits on a step or the pier kerb;
 // at night the pull grows, so one across the water crosses over too.
-export const TAVERN_SEAT_STEPS = 24;
-export const TAVERN_NIGHT_SEAT_STEPS = 40;
+const TAVERN_SEAT_STEPS = 24;
+const TAVERN_NIGHT_SEAT_STEPS = 40;
 
 const freezeEntry = (entry) => Object.freeze({
     ...entry,
@@ -37,7 +37,7 @@ const freezeEntry = (entry) => Object.freeze({
 // districts / tags: scenic-point weights by AMBIENT_SCENIC_POINTS district and
 // tag (a point's weight is its district weight times each of its tags').
 // strollCap: concurrent idle strollers. sitScale: multiplies the seeded sit.
-export const DAYPART_TABLE = Object.freeze({
+const DAYPART_TABLE = Object.freeze({
     morning: freezeEntry({
         buildings: { command: 2, taskboard: 1.8, harbor: 0.8, mine: 0.8 },
         districts: { civic: 2, harbor: 0.8 },
@@ -69,7 +69,7 @@ export const DAYPART_TABLE = Object.freeze({
 });
 
 /** The hour folded into [0, 24); a missing or non-finite hour reads as midday. */
-export function normalizeHour(hour) {
+function normalizeHour(hour) {
     if (hour == null || hour === '') return 12;
     const value = Number(hour);
     if (!Number.isFinite(value)) return 12;
@@ -84,7 +84,7 @@ export function daypartForHour(hour) {
     return 'night';
 }
 
-export function daypartEntry(hour) {
+function daypartEntry(hour) {
     return DAYPART_TABLE[daypartForHour(hour)];
 }
 
@@ -98,7 +98,7 @@ export function buildingWeightForHour(hour, buildingType) {
     return Number.isFinite(weight) ? weight : 1;
 }
 
-export function scenicWeightForHour(hour, point) {
+function scenicWeightForHour(hour, point) {
     const entry = daypartEntry(hour);
     let weight = entry.districts[point?.district] ?? 1;
     for (const tag of point?.tags || []) weight *= entry.tags[tag] ?? 1;

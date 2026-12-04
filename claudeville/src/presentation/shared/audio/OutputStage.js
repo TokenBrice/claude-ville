@@ -8,9 +8,9 @@
 //               probe's scenes, so mono is as loud as stereo (≤ 0.5 LU)
 
 export const OUTPUT_MODES = Object.freeze(['speakers', 'headphones', 'mono']);
-export const DEFAULT_OUTPUT = 'speakers';
+const DEFAULT_OUTPUT = 'speakers';
 
-export const HEADPHONE_PAN_SCALE = 0.6;
+const HEADPHONE_PAN_SCALE = 0.6;
 // Mono fold compensation (dB): what the program loses when folded to
 // (L + R) / 2, measured on the probe's `listening` scene (the Town band
 // with an arrival and a needs-you; BS.1770 LUFS-I stereo vs folded): the
@@ -18,11 +18,11 @@ export const HEADPHONE_PAN_SCALE = 0.6;
 // S/M sits near −14 dB), 0.23 LU through the engine's limiter (mono at
 // 1.2 dB read +0.97 LU over speakers); Signals' cues fold to −0.15. The
 // Village's wide world beds, which lost 1.1–1.4 LU, are gone.
-export const MONO_FOLD_COMP_DB = 0.2;
+const MONO_FOLD_COMP_DB = 0.2;
 
 export const WIDTH_TAU_SEC = 0.1;
 
-export function normalizeOutput(mode) {
+function normalizeOutput(mode) {
     return OUTPUT_MODES.includes(mode) ? mode : DEFAULT_OUTPUT;
 }
 

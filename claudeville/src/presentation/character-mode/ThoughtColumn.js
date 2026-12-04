@@ -21,7 +21,7 @@ export const THOUGHT_HISTORY_LIMIT = 2;
 export const THOUGHT_STACK_STEP = 24;
 export const THOUGHT_CHAR_ADVANCE = 7;
 export const THOUGHT_DISPLAY_ADVANCE = 8;
-export const THOUGHT_CONFIDENCE_THRESHOLD = 0.72;
+const THOUGHT_CONFIDENCE_THRESHOLD = 0.72;
 
 // Head bubble: fill spans centerY ± height/2, the tail hangs `tail` px below.
 export const THOUGHT_HEAD = Object.freeze({
@@ -51,7 +51,7 @@ export const THOUGHT_HISTORY = Object.freeze({
 // W3.6 — the repo pennant chip at the head's leading edge (3 × 7 px).
 export const THOUGHT_CHIP = Object.freeze({ inset: 4, width: 3, height: 7, gap: 4 });
 // W3.6 — the 3-letter speaker tag a displaced head carries after the chip.
-export const THOUGHT_TAG = Object.freeze({ chars: 3, gap: 5 });
+const THOUGHT_TAG = Object.freeze({ chars: 3, gap: 5 });
 // W3.7 — the ×N count of a lossless merge, at the head's trailing edge.
 export const THOUGHT_COUNT_GAP = 5;
 // Where a leader lands over an undisplaced head: the tail tip of a home bubble.
@@ -118,7 +118,7 @@ export function createThoughtColumn() {
 // pair, and without the spaces and stops that would dangle before the
 // ellipsis. A box sized from the kept characters fits its line; one sized from
 // the whole line would keep the cells the word boundary gave back.
-export function thoughtTextKeep(text, maxWidth, suffix = 0) {
+function thoughtTextKeep(text, maxWidth, suffix = 0) {
     if ((text.length + suffix) * THOUGHT_CHAR_ADVANCE <= maxWidth) return text.length;
     let cut = Math.max(0, Math.floor(maxWidth / THOUGHT_CHAR_ADVANCE) - 1);
     const boundary = text.lastIndexOf(' ', cut);
@@ -137,7 +137,7 @@ function danglesBeforeEllipsis(code) {
 // Width of a line `length` characters long that keeps `keep` of them: the
 // ellipsis takes one more cell when the line is cut, the `suffix` cells follow
 // a whole one.
-export function thoughtTextWidth(length, keep, suffix = 0) {
+function thoughtTextWidth(length, keep, suffix = 0) {
     return (keep < length ? keep + 1 : length + suffix) * THOUGHT_CHAR_ADVANCE;
 }
 

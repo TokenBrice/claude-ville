@@ -18,12 +18,8 @@ import {
 } from '../infrastructure/ChronicleStore.js';
 
 export {
-    COVERAGE_WRITE_INTERVAL_MS,
-    coverageMetaKey,
     hasCoverageQuarter,
     quarterIndexForTime,
-    setCoverageQuarter,
-    skyMetaKey,
 };
 
 // The village has always been a live view: look away for forty minutes and
@@ -65,7 +61,7 @@ const STATUS_EVENTS = {
 };
 
 const DIGEST_DETAIL_LIMIT = 8;
-export const DIGEST_STATE_LIMIT = 2048;
+const DIGEST_STATE_LIMIT = 2048;
 const PENDING_ARRIVAL_LIMIT = 512;
 let activeChronicleLog = null;
 
@@ -124,7 +120,7 @@ const SHELL_LOOKING = /^\s*git\b|<<\s*'?EOF|\$\(/;
 // Identity key for a commit subject. The two records for one commit rarely
 // agree character-for-character — one carries trailing heredoc text, the other
 // a clean subject — so they are compared on a normalized prefix.
-export function subjectKey(subject) {
+function subjectKey(subject) {
     if (!subject) return null;
     return String(subject).toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 48);
 }
@@ -1090,7 +1086,7 @@ export function pushOutcome(event = {}) {
     return null;
 }
 
-export function pushLanded(event = {}) {
+function pushLanded(event = {}) {
     const status = String(event.status || '').toLowerCase();
     return status === 'success' || event.success === true || (event.exitCode != null && Number(event.exitCode) === 0);
 }
@@ -1100,7 +1096,7 @@ function pushOccurrenceKey(event = {}) {
 }
 
 // `origin main`, `origin feature:main`, or the push's own label.
-export function pushLabel(event = {}) {
+function pushLabel(event = {}) {
     const target = event.branch || event.targetRef || event.refspec || '';
     const label = [event.remote || (target ? 'origin' : ''), target].filter(Boolean).join(' ');
     return boundedText(label || String(event.label || '').replace(/^push\s+/i, '') || 'a branch');

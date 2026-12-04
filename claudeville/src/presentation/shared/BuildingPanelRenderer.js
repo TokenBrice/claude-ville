@@ -193,7 +193,7 @@ function findFocusKey(root, key) {
 }
 
 /** Signature of a section as painted: the model's own plus what the renderer adds. */
-export function buildingSectionSignature(section, model) {
+function buildingSectionSignature(section, model) {
     if (section?.key === 'roster') return `${section.signature}|${JSON.stringify(model?.capacitySummary || null)}`;
     return String(section?.signature ?? JSON.stringify(section ?? null));
 }

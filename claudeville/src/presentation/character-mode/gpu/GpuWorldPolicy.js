@@ -17,7 +17,7 @@ const FOOTPRINT_FIELD_BYTES = FOOTPRINT_FIELD_RECT.width * FOOTPRINT_FIELD_RECT.
 // (CanvasGrade) lands on the same rule.
 export const LAND_FULL_STRENGTH = 0.2;
 
-export const GPU_WORLD_RENDERER_MODES = Object.freeze({
+const GPU_WORLD_RENDERER_MODES = Object.freeze({
     WEBGL: 'webgl',
     CANVAS: 'canvas',
     // Wave 10 Stage A — opt-in only (`?renderer=webgpu`), never a default.
@@ -1077,7 +1077,7 @@ export const CLOUD_FIELD_PERIOD = 7168;
 // W6.3 — the lone cumulus: the shaders mix the field 0.3 : 0.7 with a dome
 // (1 - r / radius) round the cloud's field point and cut two courses at
 // these values, so the patch reaches about 0.35–0.6 of its radius.
-export const LONE_CLOUD_MIX = 0.7;
+const LONE_CLOUD_MIX = 0.7;
 export const LONE_CLOUD_THRESHOLDS = Object.freeze([0.55, 0.68]);
 // SEA-1 (look `sea1` > 0) — the cloud field lies on the ground plane: a world
 // point (x, y) reads the field at (x * 0.64, y * 1.0) (relaxed 2026-11-23,
@@ -1169,10 +1169,10 @@ export function cloudPlaneScale(strength) {
 // degrees of elevation (the shaders take floor(lift + the sea's own Bayer
 // order), so a stop arrives a sixteenth of the sea per JS step, world-
 // anchored, never the whole sea in one frame).
-export const SEA_LIFT_ELEVATIONS = Object.freeze([0, 10]);
-export const SEA_LIFT_BAND = 2;
+const SEA_LIFT_ELEVATIONS = Object.freeze([0, 10]);
+const SEA_LIFT_BAND = 2;
 // r6 — the C2 sun band from which the lift is on (whole at the second).
-export const SEA_LIFT_SUN_GATE = Object.freeze([0.5, 0.7]);
+const SEA_LIFT_SUN_GATE = Object.freeze([0.5, 0.7]);
 // r6 — the frame lift moves at most this many stops per 6 Hz water tick
 // toward its target (GpuFrameState.slewSeaLift): a sixteenth a second, so a
 // weather change spreads a stop over 16 s (under a stop in any 10 s) and
@@ -1243,7 +1243,7 @@ export function cloudFieldAt(data, x, y, size = CLOUD_TILE_SIZE) {
  * PERF-01 — exact JS twin of the GLSL/WGSL positive 32-bit integer bilinear
  * cloud-tile sampler (returns 0..16711680 = 255 * 65536).
  */
-export function cloudTileBilinear16(data, u16x, u16y, size = CLOUD_TILE_SIZE) {
+function cloudTileBilinear16(data, u16x, u16y, size = CLOUD_TILE_SIZE) {
     const sx = (u16x - 128) & 65535;
     const sy = (u16y - 128) & 65535;
     const t0x = sx >> 8;
@@ -2174,7 +2174,7 @@ export function lightLaysColumn(light) {
  * height below the foot; dashes at most 2 + floor(r/32) texels either side
  * plus a hashed end, the row wobble and a flight frame's covered cell).
  */
-export function lightReachRect(light, { wet = false } = {}, out = {}) {
+function lightReachRect(light, { wet = false } = {}, out = {}) {
     const x = finite(light?.footX);
     const y = finite(light?.footY);
     const radius = Math.max(1, finite(light?.radiusWorld, 64));

@@ -1227,7 +1227,7 @@ function cometLightSource(item, id, now) {
 // 2.5/6.3 — a child returned without a live sprite to fly from. Neutral stone
 // throughout: the miniature arcs home, lands with one cream frame, then holds
 // with the exact count in stepped alpha. Returning is not succeeding.
-export function drawSubagentCompletionCue(ctx, cue, {
+function drawSubagentCompletionCue(ctx, cue, {
     zoom = 1,
     now = nowMs(),
     motionScale = 1,
@@ -1268,7 +1268,7 @@ export function drawSubagentCompletionCue(ctx, cue, {
 // Departure sigil: a static ground mark where a session left — a violet rune
 // ring with a stone diamond, fading in four held alpha steps. Reduced motion
 // holds one fixed step for its shorter window.
-export function drawDepartureSigil(ctx, sigil, {
+function drawDepartureSigil(ctx, sigil, {
     now = nowMs(),
     motionScale = 1,
 } = {}) {
@@ -1287,4 +1287,4 @@ export function drawDepartureSigil(ctx, sigil, {
     ctx.restore();
 }
 
-export { providerColor, tileToScreen };
+export { providerColor };

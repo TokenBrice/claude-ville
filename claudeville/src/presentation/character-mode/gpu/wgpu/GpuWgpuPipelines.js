@@ -35,8 +35,8 @@ export const SCENE_COLOR_FORMAT = 'rgba8unorm';
 // compares the shipped picture. 10.2 moves it to rgba16float only while HDR
 // is presenting (SCENE_EMISSION_HDR_FORMAT); an SDR screen never sees it.
 export const SCENE_EMISSION_FORMAT = 'rgba8unorm';
-export const SCENE_EMISSION_HDR_FORMAT = 'rgba16float';
-export const HDR_CANVAS_FORMAT = 'rgba16float';
+const SCENE_EMISSION_HDR_FORMAT = 'rgba16float';
+const HDR_CANVAS_FORMAT = 'rgba16float';
 export const SCENE_DEPTH_FORMAT = 'depth16unorm';
 export const BLOOM_FORMAT = 'rgba8unorm';
 // The light-record storage buffer (wgsl/common.js `lightData`): the WebGL2
@@ -49,7 +49,7 @@ export const BLEND_NORMAL = Object.freeze({
     color: Object.freeze({ srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }),
     alpha: Object.freeze({ srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }),
 });
-export const BLEND_ADD = Object.freeze({
+const BLEND_ADD = Object.freeze({
     color: Object.freeze({ srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
     alpha: Object.freeze({ srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
 });
@@ -59,11 +59,11 @@ export const BLEND_ADD = Object.freeze({
 // 1 for a building/prop emitter batch, 0 otherwise): a covering fragment
 // writes its role, an uncovered texel keeps the role beneath, and additive
 // batches never change it.
-export const BLEND_NORMAL_ROLE = Object.freeze({
+const BLEND_NORMAL_ROLE = Object.freeze({
     color: BLEND_NORMAL.color,
     alpha: Object.freeze({ srcFactor: 'constant', dstFactor: 'one-minus-src-alpha', operation: 'add' }),
 });
-export const BLEND_ADD_ROLE = Object.freeze({
+const BLEND_ADD_ROLE = Object.freeze({
     color: BLEND_ADD.color,
     alpha: Object.freeze({ srcFactor: 'zero', dstFactor: 'one', operation: 'add' }),
 });
@@ -80,7 +80,7 @@ function sampler(binding) {
     return { binding, visibility: stages(), sampler: { type: 'filtering' } };
 }
 
-export function createWorldLayouts(device) {
+function createWorldLayouts(device) {
     const F = FRAME_BINDING;
     const B = BATCH_BINDING;
     const frame = device.createBindGroupLayout({
@@ -546,7 +546,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
 // record 1's first lane and record 0's loc3/loc4/loc5 lanes, so the words it
 // returns are their byte offsets / 4. `assertRecordStride` throws unless the
 // array stride is exactly RECORD_INSTANCE_BYTES.
-export async function probeRecordStride(device) {
+async function probeRecordStride(device) {
     const u = globalThis.GPUBufferUsage;
     const module = await compileModule(device, `
 ${RECORD_STRUCT_WGSL}

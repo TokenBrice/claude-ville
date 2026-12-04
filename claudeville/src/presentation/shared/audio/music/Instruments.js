@@ -68,17 +68,17 @@ import { holdAt } from '../AudioEngine.js';
 import { makeFilter } from '../Filters.js';
 import { rngStream } from '../Rng.js';
 
-export const MUSIC_BANK_CLIENT = 'music';
+const MUSIC_BANK_CLIENT = 'music';
 // The rate the MUSL recipes were tuned at; bakes map their loop filters from it.
-export const REFERENCE_RATE = 48000;
+const REFERENCE_RATE = 48000;
 // Roots every ROOT_STEP semitones: a note plays within ±1.5 st of one.
 export const ROOT_STEP = 3;
-export const BRIGHT_MIN_HZ = 800;
-export const BRIGHT_SPAN = 15; // bright 1 ↔ 12 kHz; at 1 no filter is built
-export const SOFT_ATTACK_SEC = 0.03;
+const BRIGHT_MIN_HZ = 800;
+const BRIGHT_SPAN = 15; // bright 1 ↔ 12 kHz; at 1 no filter is built
+const SOFT_ATTACK_SEC = 0.03;
 // Stem loudness of a role phrase at vel 1 (LUFS-I, mono at the seat input);
 // the chip lead at today's gain. See the calibration note in Loudness.js.
-export const INSTRUMENT_REFERENCE_LUFS = -36.9;
+const INSTRUMENT_REFERENCE_LUFS = -36.9;
 // Bakes trim where the take stays this far under its peak (S8).
 const TRIM_DB = -60;
 const TRIM_FADE_SEC = 0.01;
@@ -92,7 +92,7 @@ const TAIL_TAUS = 8;
 const A4 = 440;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-export const semiOf = hz => 12 * Math.log2(hz / A4);
+const semiOf = hz => 12 * Math.log2(hz / A4);
 export const hzOf = semi => A4 * 2 ** (semi / 12);
 
 const freezeAll = (value) => {
@@ -280,7 +280,7 @@ const ROWS = {
 };
 
 // Roots cover [lo, hi] in ROOT_STEP-semitone cells, each root central to its cell.
-export function rootsOf(range) {
+function rootsOf(range) {
     if (!range) return [];
     const [lo, hi] = range;
     const roots = [];
@@ -390,7 +390,7 @@ function applyEq(x, sr, eq) {
 
 // Peak-normalise, then trim where the take stays TRIM_DB under its peak,
 // with a short fade into the cut.
-export function finishTake(x, sr) {
+function finishTake(x, sr) {
     let peak = 0;
     for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
     if (!(peak > 0)) return new Float32Array(1);
@@ -409,7 +409,7 @@ export function finishTake(x, sr) {
 // onto it: the two-point average becomes a symmetric three-tap FIR matched
 // at sr/4, each one-pole keeps its corner (pole^(48k/sr)). The loop length
 // subtracts the filters' delay; a first-order allpass carries the fraction.
-export function renderString(sr, f0, recipe, rng, seconds = recipe.t60(f0)) {
+function renderString(sr, f0, recipe, rng, seconds = recipe.t60(f0)) {
     const k = REFERENCE_RATE / sr;
     const bright = 1 - (1 - recipe.bright) ** k;
     const damp = recipe.damp > 0 ? recipe.damp ** k : 0;
@@ -488,7 +488,7 @@ function renderCourse(sr, f0, recipe, rng) {
 
 // A bank of exponentially decaying modes, a soft attack and an optional
 // first-difference noise click.
-export function renderModal(sr, f0, recipe, rng) {
+function renderModal(sr, f0, recipe, rng) {
     const T = recipe.t1(f0);
     const modes = recipe.modes(T);
     const seconds = Math.max(...modes.map(m => m[2])) * 1.05 + 0.01;
@@ -633,7 +633,7 @@ function settle(bank, s, key, ok) {
 
 // Queue an instrument's bakes (idempotent). Resolves true once all are
 // resident, false when any failed or did not fit.
-export function bakeInstrument(bank, name) {
+function bakeInstrument(bank, name) {
     if (!bank || typeof bank.slice !== 'function') return Promise.resolve(false);
     const s = stateOf(bank);
     const pending = bakeSpecs(name).filter(spec => !bank.has(spec.key));
