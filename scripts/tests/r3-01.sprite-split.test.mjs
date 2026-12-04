@@ -174,20 +174,23 @@ test('departed sprites settle once and allocate no ongoing animation work', () =
 });
 
 test('split preserves model-tier behaviour and Agent.speech as the sole copy authority', async () => {
-    const source = await readFile(
-        new URL('../../claudeville/src/presentation/character-mode/AgentSprite.js', import.meta.url),
-        'utf8',
-    );
-    const overlaySource = await readFile(
-        new URL('../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js', import.meta.url),
-        'utf8',
-    );
+    const world = new URL('../../claudeville/src/presentation/character-mode/', import.meta.url);
+    const read = name => readFile(new URL(name, world), 'utf8');
+    const [source, motionSource, drawSource, equipmentSource, overlaySource] = await Promise.all([
+        'AgentSprite.js',
+        'AgentMotionController.js',
+        'AgentDrawPhases.js',
+        'CodexEquipmentRenderer.js',
+        'AgentGpuOverlayRenderer.js',
+    ].map(read));
 
     assert.match(source, /modelBehaviorProfile\(agent\?\.model, agent\?\.effort\)/);
     assert.match(source, /agent\.speech/);
     // The preset-pool era is over: the sprite must not reach for the old
     // bubbleText contract or manufacture its own line.
-    assert.doesNotMatch(source, /agent\.bubbleText|visitIntentBubble/);
-    assert.match(source, /this\.motionScale/);
+    for (const implementation of [source, motionSource, drawSource, equipmentSource]) {
+        assert.doesNotMatch(implementation, /agent\.bubbleText|visitIntentBubble/);
+    }
+    assert.match(motionSource, /this\.motionScale/);
     assert.doesNotMatch(overlaySource, /Math\.sin|setInterval|requestAnimationFrame/);
 });
