@@ -2,12 +2,12 @@
 
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { stableSessionObservation } from '../tests/support/session-contract.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
@@ -86,30 +86,11 @@ function createOpenCodeDatabase(dbPath, { project, now }) {
 
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
+  const database = new DatabaseSync(dbPath);
   try {
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
-    const database = new DatabaseSync(dbPath);
     database.exec(sql);
+  } finally {
     database.close();
-    return 'node';
-  } catch (nodeSqliteError) {
-    // Node 18 does not expose node:sqlite. The production adapter has the
-    // same sqlite3 CLI fallback, so use it when the host provides that tool.
-    try {
-      fs.rmSync(dbPath, { force: true });
-      execFileSync('sqlite3', ['-batch', dbPath, sql], {
-        cwd: REPO_ROOT,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        encoding: 'utf8',
-      });
-      return 'cli';
-    } catch (cliError) {
-      const nodeMessage = nodeSqliteError?.message || String(nodeSqliteError);
-      const cliMessage = cliError?.message || String(cliError);
-      throw new Error(
-        `OpenCode replay needs node:sqlite or the sqlite3 CLI (node:sqlite: ${nodeMessage}; sqlite3: ${cliMessage})`,
-      );
-    }
   }
 }
 
@@ -274,14 +255,13 @@ function createFixtures(root) {
   touch(geminiSessionFile, providerActivity);
 
   const openCodeDatabase = path.join(home, '.local', 'share', 'opencode', 'opencode.db');
-  const openCodeStrategy = createOpenCodeDatabase(openCodeDatabase, { project, now: providerActivity });
+  createOpenCodeDatabase(openCodeDatabase, { project, now: providerActivity });
 
   return {
     root,
     home,
     project,
     now,
-    openCodeStrategy,
     claude: {
       historyFile: claudeHistoryFile,
       sessionFile: claudeSessionFile,
@@ -581,7 +561,6 @@ function startIsolatedServer(fixtures) {
       CLAUDEVILLE_OPENCODE_CONFIG_DIR: path.join(fixtures.home, '.config', 'opencode'),
       CLAUDEVILLE_OPENCODE_STATE_DIR: path.join(fixtures.home, '.local', 'share', 'opencode'),
       CLAUDEVILLE_OPENCODE_DB: path.join(fixtures.home, '.local', 'share', 'opencode', 'opencode.db'),
-      CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY: fixtures.openCodeStrategy,
       CLAUDEVILLE_CODEX_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'codex-cc-mcp'),
       CLAUDEVILLE_DEEPSEEK_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'deepseek-cc-mcp'),
       CLAUDEVILLE_GLM_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'glm-cc-mcp'),

@@ -10,7 +10,6 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.cjs');
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
@@ -38,8 +37,6 @@ const RECENT_PART_LIMIT = 100;
 const DETAIL_PART_LIMIT = 300;
 const DETAIL_TOOL_LIMIT = 15;
 const DETAIL_MESSAGE_OUTPUT_LIMIT = 5;
-const SQL_TIMEOUT_MS = 3000;
-const SQL_MAX_BUFFER = 4 * 1024 * 1024;
 const DIALOGUE_CANDIDATE_LIMIT = 8;
 const OPENCODE_TOOL_INPUT_FIELDS = Object.freeze([
   'description',
@@ -75,8 +72,6 @@ const ACTIVE_SESSION_CANDIDATE_SQL = `
   LIMIT :limit
 `;
 
-let _sqliteModule = undefined;
-let _sqliteCliAvailable = undefined;
 const _activeSessionsCache = {
   signature: null,
   threshold: null,
@@ -93,73 +88,21 @@ function databaseSignature() {
   }).join('|');
 }
 
-function loadNodeSqlite() {
-  if (process.env.CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY === 'cli') return null;
-  if (_sqliteModule !== undefined) return _sqliteModule;
-  try {
-    _sqliteModule = require('node:sqlite');
-  } catch {
-    _sqliteModule = null;
-  }
-  return _sqliteModule;
-}
-
-function sqliteCliAvailable() {
-  if (process.env.CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY === 'node') return false;
-  if (_sqliteCliAvailable !== undefined) return _sqliteCliAvailable;
-  try {
-    execFileSync('sqlite3', ['-version'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: SQL_TIMEOUT_MS,
-    });
-    _sqliteCliAvailable = true;
-  } catch {
-    _sqliteCliAvailable = false;
-  }
-  return _sqliteCliAvailable;
-}
-
-function hasReadStrategy() {
-  return !!loadNodeSqlite()?.DatabaseSync || sqliteCliAvailable();
-}
-
 function sqlString(value) {
   return `'${String(value || '').replace(/'/g, "''")}'`;
 }
 
 function queryRows(sql, params = {}) {
-  const sqlite = loadNodeSqlite();
-  if (sqlite?.DatabaseSync) {
-    let db;
-    try {
-      db = new sqlite.DatabaseSync(OPENCODE_DB, { readOnly: true });
-      return db.prepare(sql).all(params);
-    } catch (error) {
-      noteReadFailure(error, OPENCODE_DB);
-      return [];
-    } finally {
-      try { db?.close(); } catch (error) { noteReadFailure(error, OPENCODE_DB); }
-    }
-  }
-
-  if (!sqliteCliAvailable()) return [];
-  let cliSql = sql;
-  for (const [key, value] of Object.entries(params)) {
-    cliSql = cliSql.replaceAll(`:${key}`, Number.isFinite(Number(value)) ? String(Number(value)) : sqlString(value));
-  }
-  let out = '';
+  let db;
   try {
-    out = execFileSync('sqlite3', ['-readonly', '-json', OPENCODE_DB, cliSql], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: SQL_TIMEOUT_MS,
-      maxBuffer: SQL_MAX_BUFFER,
-    });
-    return out.trim() ? JSON.parse(out) : [];
+    const { DatabaseSync } = require('node:sqlite');
+    db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
+    return db.prepare(sql).all(params);
   } catch (error) {
     noteReadFailure(error, OPENCODE_DB);
     return [];
+  } finally {
+    try { db?.close(); } catch (error) { noteReadFailure(error, OPENCODE_DB); }
   }
 }
 
@@ -779,7 +722,7 @@ class OpenCodeAdapter {
   get homeDir() { return OPENCODE_STATE_DIR; }
 
   isAvailable() {
-    return fs.statSync(OPENCODE_DB, { throwIfNoEntry: false })?.isFile() === true && hasReadStrategy();
+    return fs.statSync(OPENCODE_DB, { throwIfNoEntry: false })?.isFile() === true;
   }
 
   getActiveSessions(activeThresholdMs) {

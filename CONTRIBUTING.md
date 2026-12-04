@@ -23,7 +23,7 @@ Feature ideas usually work best in [GitHub Discussions](https://github.com/Token
 
 ## Local Setup
 
-Use Node.js 22.7 or newer and Git:
+Use Node.js 22.13.0 or newer and Git:
 
 ```bash
 git clone https://github.com/TokenBrice/claude-ville.git

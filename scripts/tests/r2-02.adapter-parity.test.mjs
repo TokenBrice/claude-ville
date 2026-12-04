@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
 
-const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
 function writeText(filePath, text) {
@@ -46,21 +45,11 @@ function createOpenCodeFixture(dbPath, project, now) {
   ].join('\n');
 
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const database = new DatabaseSync(dbPath);
   try {
-    const { DatabaseSync } = require('node:sqlite');
-    const database = new DatabaseSync(dbPath);
     database.exec(sql);
+  } finally {
     database.close();
-    return 'node';
-  } catch (nodeSqliteError) {
-    try {
-      execFileSync('sqlite3', ['-batch', dbPath], { input: sql, encoding: 'utf8' });
-      return 'cli';
-    } catch (cliError) {
-      throw new Error(
-        `OpenCode fixture needs node:sqlite or sqlite3 (node:sqlite: ${nodeSqliteError.message}; sqlite3: ${cliError.message})`,
-      );
-    }
   }
 }
 
@@ -161,13 +150,13 @@ function createFixtures(root) {
   ]);
 
   const openCodeDb = path.join(root, '.local', 'share', 'opencode', 'opencode.db');
-  const openCodeStrategy = createOpenCodeFixture(openCodeDb, project, now);
+  createOpenCodeFixture(openCodeDb, project, now);
   fs.mkdirSync(path.join(root, '.config', 'opencode', 'agents'), { recursive: true });
 
-  return { project, openCodeDb, openCodeStrategy };
+  return { project, openCodeDb };
 }
 
-function readFixtureSessions(root, openCodeDb, openCodeStrategy) {
+function readFixtureSessions(root, openCodeDb) {
   const childScript = `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
@@ -224,7 +213,6 @@ function readFixtureSessions(root, openCodeDb, openCodeStrategy) {
       CLAUDEVILLE_OPENCODE_STATE_DIR: path.dirname(openCodeDb),
       CLAUDEVILLE_OPENCODE_CONFIG_DIR: path.join(root, '.config', 'opencode'),
       CLAUDEVILLE_OPENCODE_DB: openCodeDb,
-      CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY: openCodeStrategy,
     },
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024,
@@ -236,7 +224,7 @@ test('adapter fixtures keep genuinely shared optional fields aligned', () => {
   const root = makeTempDir('claudeville-r2-02-');
   try {
     const fixture = createFixtures(root);
-    const sessions = readFixtureSessions(root, fixture.openCodeDb, fixture.openCodeStrategy);
+    const sessions = readFixtureSessions(root, fixture.openCodeDb);
     const expectedTools = {
       claude: 'Bash',
       codex: 'shell',

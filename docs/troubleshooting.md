@@ -6,7 +6,7 @@ The dashboard observes local AI CLI session files. It writes nothing back to tho
 
 ## "No providers detected" / `/api/providers` has an empty provider list
 
-At least one provider source must exist and be readable: `~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi/`, `~/.kimi-code/`, `~/.local/share/opencode/opencode.db`, `~/.omp/agent/sessions/`, `~/.local/state/deepseek-cc-mcp/`, or `~/.local/state/glm-cc-mcp/`. Most adapters register by home-directory presence, not by whether session subdirectories already contain data. OMP requires its session directory. OpenCode requires its database and either Node's `node:sqlite` support or the `sqlite3` CLI for read-only access. A fresh machine with none of these sources correctly returns `providers: []` and `count: 0` in the API response.
+At least one provider source must exist and be readable: `~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi/`, `~/.kimi-code/`, `~/.local/share/opencode/opencode.db`, `~/.omp/agent/sessions/`, `~/.local/state/deepseek-cc-mcp/`, or `~/.local/state/glm-cc-mcp/`. Most adapters register by home-directory presence, not by whether session subdirectories already contain data. OMP requires its session directory. OpenCode requires its database and reads it through Node's built-in `node:sqlite`. A fresh machine with none of these sources correctly returns `providers: []` and `count: 0` in the API response.
 
 Server log on startup will say:
 
@@ -400,9 +400,9 @@ If you renamed an agent in code and the rename was overwritten, check that the c
 
 `server.js` resolves the request URL inside `STATIC_DIR` and rejects anything outside that directory with `403 Forbidden`. Do not add symlinks pointing outside `claudeville/`; they will be refused.
 
-## Required runtime: Node 22.7+, no Windows path support in adapters
+## Required runtime on Linux and macOS
 
-`package.json` declares `"node": ">=22.7.0"` and CI runs Node 22, 24 and 26. The server alone uses only Node built-ins, but the browser modules are `.js` ES modules, so the syntax checks and the unit suite need Node's unflagged module-syntax detection (22.7+).
+`package.json` declares `"node": ">=22.13.0"` and CI tests that exact version alongside the latest Node 22, 24, and 26 releases. Node 22.13.0 provides `node:sqlite` without a flag and detects `.js` ES module syntax for the browser module checks and unit tests.
 
 The adapters target POSIX path conventions and have no `process.platform === 'win32'` branches. Linux and macOS are tested. Windows path normalization is not implemented today.
 

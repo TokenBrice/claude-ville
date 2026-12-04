@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/TokenBrice/claude-ville)](https://github.com/TokenBrice/claude-ville/releases)
 [![CI](https://github.com/TokenBrice/claude-ville/actions/workflows/ci.yml/badge.svg)](https://github.com/TokenBrice/claude-ville/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D22.7-3c873a)](./package.json)
+[![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-3c873a)](./package.json)
 
 ClaudeVille is a local dashboard for people running several AI coding agents across projects and providers. See who is working, who needs your approval, and where tokens are going—without cycling through every terminal.
 
@@ -17,7 +17,7 @@ Each session becomes a villager in a living pixel-art world. Leave it on a secon
 
 ## Quick start
 
-You need **Node.js 22.7+**, Git, macOS or Linux, and a desktop browser at least **1280px wide**.
+You need **Node.js 22.13.0+**, Git, macOS or Linux, and a desktop browser at least **1280px wide**.
 
 ```bash
 git clone https://github.com/TokenBrice/claude-ville.git
@@ -94,7 +94,7 @@ Choose **Signals** for attention bells or **Town band** for music with the same 
 | **DeepSeek agents (deepseek-cc-mcp MCP server)** | `~/.local/state/deepseek-cc-mcp/` (or `DEEPSEEK_CC_STATE_DIR`) |
 | **GLM agents (glm-cc-mcp MCP server)** | `~/.local/state/glm-cc-mcp/` (or `GLM_CC_STATE_DIR`) |
 
-Providers are detected independently; you only need one, and the simulator needs none. OpenCode requires Node's `node:sqlite` or the `sqlite3` CLI for read-only database access. Model families served through another provider retain their identity, including Google Gemini (Carbon, Argon, Neon, Hydrogen, Flash) through Antigravity and DeepSeek and z.AI GLM through OMP.
+Providers are detected independently; you only need one, and the simulator needs none. OpenCode uses Node's built-in `node:sqlite` for read-only database access. Model families served through another provider retain their identity, including Google Gemini (Carbon, Argon, Neon, Hydrogen, Flash) through Antigravity and DeepSeek and z.AI GLM through OMP.
 
 See the [adapter reference](./claudeville/adapters/README.md) for provider-specific capabilities and the [model registry](./claudeville/src/config/models.json) for labels, pricing, context windows, and sprites.
 

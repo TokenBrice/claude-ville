@@ -89,7 +89,6 @@ The remaining runtime environment variables the server and adapters read. Each i
 | `CLAUDEVILLE_OPENCODE_CONFIG_DIR` | `~/.config/opencode` | OpenCode config directory |
 | `CLAUDEVILLE_OPENCODE_STATE_DIR` | `~/.local/share/opencode` | OpenCode state directory |
 | `CLAUDEVILLE_OPENCODE_DB` | `<state dir>/opencode.db` | OpenCode SQLite database path |
-| `CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY` | auto | `node` forces `node:sqlite`; `cli` forces the `sqlite3` CLI; auto prefers `node:sqlite` and falls back to the CLI |
 | `CLAUDEVILLE_REPOSITORY_UNPUSHED_EVENT_TTL_MS` | 7 days (≥ 1 h) | Unpushed-commit horizon: branches with a commit inside the window are scanned (checked-out and session-observed branches are scanned whatever their age), and commit events older than the window drop out of standalone Repo Watch sessions |
 | `CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES` | 8 MiB (≥ 64 KiB) | Claude transcript reads larger than this scan off the poll tick; the poll serves the cached aggregate until the scan lands |
 | `CLAUDEVILLE_WATCH_ZERO_CLIENT_GRACE_MS` | `15000` (≥ 50) | How long dynamic watchers stay up after the last WebSocket client leaves |
@@ -477,7 +476,7 @@ The adapter discovers sessions under `~/.grok/sessions/`, uses `summary.json` fo
 {"type":"text","text":"Done.","time":{"start":1737567890123,"end":1737567891123}}
 ```
 
-OpenCode support is SQLite read-only. It uses `node:sqlite` with read-only mode when available and falls back to `sqlite3 -readonly` when the CLI is present. It never mutates provider config files and does not issue writes, migrations, checkpoints, or vacuum commands against OpenCode's database. DeepSeek-backed sessions are represented as `provider: 'opencode'` with `model: 'deepseek/<model-id>'`, which lets the UI keep the source CLI distinct from the model family.
+OpenCode opens its database in read-only mode through Node's built-in `node:sqlite`. It never mutates provider config files and does not issue writes, migrations, checkpoints, or vacuum commands against OpenCode's database. DeepSeek-backed sessions are represented as `provider: 'opencode'` with `model: 'deepseek/<model-id>'`, which lets the UI keep the source CLI distinct from the model family.
 
 ### OMP — `~/.omp/agent/sessions/<project>/<timestamp>_<uuid>.jsonl` (one line per record)
 

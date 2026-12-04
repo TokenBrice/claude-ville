@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { makeTempDir } = require('../tests/support/tmp.cjs');
 
 require('../tests/support/adapter-fixture-env.cjs');
@@ -17,11 +17,9 @@ if (kimiFixture) {
 const codexFixture = kimiFixture ? buildCodexFixture(kimiFixture.root) : null;
 
 const fixture = buildOpenCodeFixture();
-if (fixture) {
-  process.env.CLAUDEVILLE_OPENCODE_STATE_DIR = fixture.stateDir;
-  process.env.CLAUDEVILLE_OPENCODE_CONFIG_DIR = fixture.configDir;
-  process.env.CLAUDEVILLE_OPENCODE_DB = fixture.dbPath;
-}
+process.env.CLAUDEVILLE_OPENCODE_STATE_DIR = fixture.stateDir;
+process.env.CLAUDEVILLE_OPENCODE_CONFIG_DIR = fixture.configDir;
+process.env.CLAUDEVILLE_OPENCODE_DB = fixture.dbPath;
 
 const {
   getSessionDetailByProvider,
@@ -413,15 +411,15 @@ if (kimiFixture) {
   fs.rmSync(kimiFixture.root, { recursive: true, force: true });
 }
 
-if (fixture) {
+try {
   const adapter = new OpenCodeAdapter();
+  const threshold = 10 * 60 * 1000;
   assert.equal(adapter.isAvailable(), true);
 
-  const { DatabaseSync } = require('node:sqlite');
   const planDb = new DatabaseSync(fixture.dbPath, { readOnly: true });
   try {
     const plan = planDb.prepare(`EXPLAIN QUERY PLAN ${openCodeTest.ACTIVE_SESSION_CANDIDATE_SQL}`)
-      .all({ cutoff: Date.now() - (10 * 60 * 1000), limit: 256 })
+      .all({ cutoff: Date.now() - threshold, limit: 256 })
       .map(row => String(row.detail || ''))
       .join('\n');
     assert.match(plan, /SEARCH (?:recent_part|candidate_part) USING INDEX part_session_idx/);
@@ -434,11 +432,11 @@ if (fixture) {
     planDb.close();
   }
 
-  const sessions = adapter.getActiveSessions(10 * 60 * 1000);
+  const sessions = adapter.getActiveSessions(threshold);
   const parent = sessions.find((session) => session.sessionId === 'opencode-ses_parent');
   const child = sessions.find((session) => session.sessionId === 'opencode-ses_child');
   const firstPerf = adapter.getPerfStats();
-  const cachedSessions = adapter.getActiveSessions(10 * 60 * 1000);
+  const cachedSessions = adapter.getActiveSessions(threshold);
   const warmPerf = adapter.getPerfStats();
   assert.deepEqual(cachedSessions, sessions);
   assert.ok(warmPerf.activeSessionCacheHits > firstPerf.activeSessionCacheHits);
@@ -485,11 +483,18 @@ if (fixture) {
   assert.equal(registryDetail.provider, 'opencode');
   assert.equal(registryDetail.sessionId, 'opencode-ses_parent');
 
-  runOpenCodeCliFallbackFixture(fixture);
+  fs.writeFileSync(fixture.dbPath, 'not a SQLite database');
+  assert.deepEqual(adapter.getActiveSessions(threshold), []);
+  assert.deepEqual(adapter.getSessionDetail('opencode-ses_parent', '/tmp/claude-ville').messages, []);
+  assert.equal(fs.readFileSync(fixture.dbPath, 'utf8'), 'not a SQLite database');
 
+  fs.unlinkSync(fixture.dbPath);
+  assert.equal(adapter.isAvailable(), false);
+  assert.deepEqual(adapter.getActiveSessions(threshold), []);
+  assert.deepEqual(adapter.getSessionDetail('opencode-ses_parent', '/tmp/claude-ville').messages, []);
+  assert.equal(fs.existsSync(fixture.dbPath), false);
+} finally {
   fs.rmSync(fixture.root, { recursive: true, force: true });
-} else {
-  console.log('opencode adapter fixture skipped: node:sqlite unavailable');
 }
 
 const ompRoot = makeTempDir('claudeville-omp-outcomes-fixture-');
@@ -1250,14 +1255,6 @@ function buildKimiCodeFixture() {
 }
 
 function buildOpenCodeFixture() {
-  let sqlite = null;
-  try {
-    sqlite = require('node:sqlite');
-  } catch {
-    return null;
-  }
-  if (!sqlite?.DatabaseSync) return null;
-
   const root = makeTempDir('cv-opencode-fixture-');
   const stateDir = path.join(root, 'state');
   const configDir = path.join(root, 'config');
@@ -1265,7 +1262,7 @@ function buildOpenCodeFixture() {
   fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true });
 
   const dbPath = path.join(stateDir, 'opencode.db');
-  const db = new sqlite.DatabaseSync(dbPath);
+  const db = new DatabaseSync(dbPath);
   try {
     db.exec(`
       CREATE TABLE project (
@@ -1423,47 +1420,4 @@ function buildOpenCodeFixture() {
   }
 
   return { root, stateDir, configDir, dbPath };
-}
-
-function runOpenCodeCliFallbackFixture(fixture) {
-  try {
-    execFileSync('sqlite3', ['-version'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1000,
-    });
-  } catch {
-    console.log('opencode sqlite3 CLI fallback fixture skipped: sqlite3 unavailable');
-    return;
-  }
-
-  const script = `
-    const assert = require('node:assert/strict');
-    const { OpenCodeAdapter } = require('./claudeville/adapters/opencode');
-    const adapter = new OpenCodeAdapter();
-    assert.equal(adapter.isAvailable(), true);
-    const sessions = adapter.getActiveSessions(10 * 60 * 1000);
-    const parent = sessions.find((session) => session.sessionId === 'opencode-ses_parent');
-    assert.ok(parent);
-    assert.equal(parent.model, 'deepseek/deepseek-v4-pro');
-    assert.equal(parent.lastTool, 'Bash');
-    assert.equal(parent.tokenUsage.contextWindow, 520);
-    assert.equal(parent.gitEvents.length, 1);
-    const detail = adapter.getSessionDetail('opencode-ses_parent', '/tmp/claude-ville');
-    assert.equal(detail.toolHistory[0].tool, 'Bash');
-  `;
-
-  execFileSync(process.execPath, ['-e', script], {
-    cwd: path.join(__dirname, '..', '..'),
-    env: {
-      ...process.env,
-      CLAUDEVILLE_OPENCODE_STATE_DIR: fixture.stateDir,
-      CLAUDEVILLE_OPENCODE_CONFIG_DIR: fixture.configDir,
-      CLAUDEVILLE_OPENCODE_DB: fixture.dbPath,
-      CLAUDEVILLE_OPENCODE_SQLITE_STRATEGY: 'cli',
-    },
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 5000,
-  });
 }
