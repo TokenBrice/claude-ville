@@ -52,6 +52,13 @@ test('the mist never lifts past today\'s fog cap and lays no smooth gradient', (
     // Today's strongest fog: the top bank course (alpha 0.31) under the
     // veil's 0.06 luma cap.
     assert.ok(MIST.riseShare <= 0.31 && MIST.riseFloor <= 0.06);
+    // Equal RGB channels let scalar values stand in for vectors at the same luma.
+    const applyMist = scalarShaderFunction(MIST_WGSL, 'applyMist', ['color', 'course', 'fogColor', 'additive'], {
+        dot: (value, luma) => value * luma,
+        GRADE_LUMA: 1,
+    });
+    const brightestMist = applyMist(0, 3, 1, false);
+    assert.ok(Math.abs(brightestMist - 0.37) < 1e-9, `white fog over black is capped at 0.37, got ${brightestMist}`);
     for (const source of [MIST_GLSL, MIST_WGSL]) {
         assert.ok(shaderTokens(source).every(token => !['smoothstep', 'fwidth', 'dFdx', 'dFdy', 'dpdx', 'dpdy'].includes(token)));
     }

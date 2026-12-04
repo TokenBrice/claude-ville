@@ -295,10 +295,21 @@ test('the shell boots Strip without changing the requested renderer, and wires i
     assert.match(bar, /on\('stripSound', \(\) => this\._toggleSound\(\)\)/);
 });
 
-test('the Chronicle panel exports a tapestry with the cropped postcard and a dated PNG name', async t => {
+test('the Chronicle panel exports the cropped postcard and villagers in a dated tapestry PNG', async t => {
     installFrameCanvas(t);
+    const previousWindow = globalThis.window;
+    globalThis.window = new EventTarget();
+    globalThis.window.location = new URL('http://localhost/');
+    t.after(() => {
+        if (previousWindow) globalThis.window = previousWindow;
+        else delete globalThis.window;
+    });
     const { App } = await import('../../claudeville/src/presentation/App.js');
     const postcard = recordingCanvas(320, 204);
+    const villagers = ['Atlas', 'Bram'].map(name => ({
+        agent: { id: name.toLowerCase(), name },
+        _poseCell: { canvas: recordingCanvas(64, 64) },
+    }));
     const downloads = [];
     const canvases = [];
     document.createElement = tag => {
@@ -317,13 +328,20 @@ test('the Chronicle panel exports a tapestry with the cropped postcard and a dat
         _ensureStylesheet: async () => {},
         _getLoomMiniatureResolver: () => () => null,
         modeManager: { getCurrentMode: () => 'character' },
-        renderer: { async strikePostcard(options) {
-            calls.push(options);
-            return { ok: true, canvas: postcard };
-        } },
+        renderer: {
+            agentSprites: new Map(villagers.map(sprite => [sprite.agent.id, sprite])),
+            async strikePostcard(options) {
+                calls.push(options);
+                return { ok: true, canvas: postcard };
+            },
+        },
     });
     await app._openChroniclePanel();
-    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-19', events: [] });
+    const events = villagers.map(({ agent }, index) => ({
+        kind: 'arrived', agentId: agent.id, agentName: agent.name,
+        ts: new Date(2026, 10, 19, 10 + index).getTime(),
+    }));
+    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-19', events });
     assert.deepEqual(calls, [{ save: false, crop: '16:9' }]);
     assert.deepEqual(downloads, ['claudeville-chronicle-2026-11-19.png']);
     const [diorama, tapestry] = canvases;
@@ -332,6 +350,10 @@ test('the Chronicle panel exports a tapestry with the cropped postcard and a dat
     assert.deepEqual([tapestry.width, tapestry.height], [TAPESTRY_WIDTH, TAPESTRY_HEIGHT]);
     const slot = TAPESTRY_BANDS.diorama;
     assert.ok(tapestry.getContext().calls.some(call => call[0] === 'drawImage' && call[3] === diorama && call[10] === slot.width));
+    const band = TAPESTRY_BANDS.cast;
+    const castDraws = tapestry.getContext().calls.filter(call => call[0] === 'drawImage'
+        && call[9] >= band.y && call[9] + call[11] <= band.y + band.height);
+    assert.deepEqual(castDraws.map(call => call[3]), villagers.map(sprite => sprite._poseCell.canvas), 'both recorded villagers appear in the cast band');
 });
 
 test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {

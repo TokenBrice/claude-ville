@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
     postcardCaption,
     postcardBandHeight,
@@ -13,6 +14,7 @@ import { BuildingSprite } from '../../claudeville/src/presentation/character-mod
 
 import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
+import { applyTeamGatherChoreography, releaseCouncilRingState } from '../../claudeville/src/presentation/character-mode/CouncilRing.js';
 import { peakMarkSink } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { prepareSemanticGround, renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
@@ -20,6 +22,87 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { frameFixture, installFrameCanvas, RecordingContext } from './support/world-frame.mjs';
 
 const textPaint = ctx => ctx.calls.filter(([kind]) => kind === 'fillText' || kind === 'strokeText');
+
+// Counts cover every paint call in a symbol. Guarded includes passes omitted
+// during capture and debug-only entry points. Helpers paint on behalf of callers.
+const WORLD_TEXT_SITES = {
+    guarded: {
+        'AgentGpuOverlayRenderer.js#drawDepartedTreatment': 1,
+        'AgentSprite.js#_drawThoughtHead': 3,
+        'AgentSprite.js#_drawThoughtHistory': 1,
+        'AgentSprite.js#_drawNamePlate': 1,
+        'AgentSprite.js#_drawObservationSeal': 1,
+        'AgentSprite.js#_drawTurnSand': 1,
+        'AgentSprite.js#drawFamiliarMotes': 1,
+        'ArrivalDeparture.js#drawChildMiniature': 1,
+        'ArrivalDeparture.js#_drawCompactionRite': 1,
+        'AttentionPlates.js#drawPlateText': 4,
+        'AttentionPlates.js#drawTallyTab': 1,
+        'BuildingPlaques.js#paintPlaque': 9,
+        'BuildingSprite.js#_drawInstrumentPlate': 1,
+        'BuildingSprite.js#_drawAttentionBannerBoard': 1,
+        'BuildingSprite.js#_paintTaskboardChalk': 1,
+        'BuildingSprite.js#_drawTaskboardPlanTabs': 2,
+        'BuildingSprite.js#_drawApertureLegend': 1,
+        'BuildingSprite.js#drawGroundingDebug': 1,
+        'ChronicleMonuments.js#_drawBanner': 1,
+        'CouncilRing.js#drawGatherRollCall': 1,
+        'CrowdClusterOverlay.js#drawCrowdClusterBadges': 2,
+        'DebugOverlay.js#draw': 1,
+        'DebugOverlay.js#drawScreen': 1,
+        'DebugOverlay.js#_drawAmbientBlock': 1,
+        'EffectStamps.js#drawMomentEdgePlates': 1,
+        'HarborTraffic.js#_drawShipTierBadge': 1,
+        'HarborTraffic.js#_drawRepoShield': 1,
+        'HarborTraffic.js#_drawCommitPennant': 1,
+        'IsometricRenderer.js#_drawAtmosphereDebug': 1,
+        'SharedFileKnot.js#drawPlate': 1,
+        'VillageDirectorOverlay.js#drawVillageDirectorScreen': 1,
+        'VillageDirectorOverlay.js#drawOffscreenCueEdges': 1,
+        'WorldFrameRenderer.js#drawAmbientCaption': 2,
+    },
+    'postcard-safe': { 'Postcard.js#composePostcard': 1 },
+    helper: {
+        'HarborTraffic.js#_fillReadableText': 2,
+        'WorldFrameRenderer.js#paintBoundsContext': 2,
+        'WorldLabelKit.js#paintOutlinedText': 2,
+    },
+};
+
+const WORLD = new URL('../../claudeville/src/presentation/character-mode/', import.meta.url);
+const CONTROL_FLOW = new Set(['if', 'for', 'while', 'switch', 'catch', 'with']);
+const COMMENTS_AND_STRINGS = /\/\*[^]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`/g;
+const TEXT_CALL = /\.\s*(?:fillText|strokeText)\s*(?:\?\.\s*)?\(/g;
+const PARAMETERS = /(?:[^()]|\((?:[^()]|\([^()]*\))*\))*/.source;
+const DEFINITION = new RegExp(
+    /^[ \t]*(?:(?:export|default|async|static)\s+)*(?:function\s+)?([$\w]+)\s*\(/.source + PARAMETERS + /\)\s*\{/.source,
+    'gm',
+);
+
+test('every World canvas text call is classified for postcard capture', () => {
+    const expected = new Map();
+    for (const sites of Object.values(WORLD_TEXT_SITES)) {
+        for (const [key, count] of Object.entries(sites)) {
+            assert.ok(!expected.has(key), `multiple classifications for ${key}`);
+            expected.set(key, count);
+        }
+    }
+    const actual = new Map();
+    for (const file of readdirSync(WORLD, { recursive: true }).filter(name => name.endsWith('.js'))) {
+        const source = readFileSync(new URL(file, WORLD), 'utf8');
+        // shortcut: match direct canvas calls and named painters, use a JS parser if indirect calls are introduced.
+        const code = source.replace(COMMENTS_AND_STRINGS, value => value.replace(/[^\n]/g, ' '));
+        const calls = [...code.matchAll(TEXT_CALL)];
+        if (!calls.length) continue;
+        const definitions = [...code.matchAll(DEFINITION)].filter(([, name]) => !CONTROL_FLOW.has(name));
+        for (const { index } of calls) {
+            const owner = definitions.findLast(definition => definition.index < index)?.[1] ?? '<module>';
+            const key = `${file}#${owner}`;
+            actual.set(key, (actual.get(key) ?? 0) + 1);
+        }
+    }
+    assert.deepEqual(actual, expected, 'classify each new canvas text call and remove stale entries');
+});
 
 test('a live postcard renders beacons and the scene, redraws live chrome, and exports only its caption', async t => {
     installFrameCanvas(t);
@@ -93,6 +176,44 @@ test('a live postcard renders beacons and the scene, redraws live chrome, and ex
         assert.equal(card.canvas.height, 180 + postcardBandHeight());
         assert.ok(out[0][3] >= 180, 'caption below the cropped scene');
     }
+});
+
+test('a postcard keeps the council roll call notches and skips its team name', async t => {
+    installFrameCanvas(t);
+    const { renderer, overlay } = frameFixture();
+    renderer.overlayCanvas = overlay.canvas;
+    renderer.motionScale = 0;
+    const teamName = 'Loom Council';
+    const memberIds = ['ada', 'bram'];
+    const relationship = { teamToMembers: new Map([[teamName, memberIds]]) };
+    t.after(() => releaseCouncilRingState(relationship));
+    renderer.relationshipState = relationship;
+    renderer.agentSprites = new Map(memberIds.map((id, i) => [id, {
+        x: 120 + 12 * i, y: 110,
+        agent: { id, status: AgentStatus.IDLE },
+        getSortY: () => 110,
+        draw() {},
+    }]));
+    applyTeamGatherChoreography(relationship, renderer.agentSprites);
+
+    const frames = [];
+    renderer.renderNow = () => {
+        overlay.calls.length = 0;
+        const painted = renderWorldFrame(renderer);
+        frames.push({
+            postcard: postcardFrame(),
+            text: textPaint(overlay).map(([, value]) => value),
+            notches: overlay.calls.filter(([kind, , , , , w, h]) => kind === 'fillRect' && w === 4 && h === 4).length,
+        });
+        return painted;
+    };
+    const card = await strikePostcard(renderer, { save: false, trace: true });
+    assert.equal(card.ok, true);
+    assert.equal(card.textCalls, 0, JSON.stringify(card.textSites));
+    assert.deepEqual(frames.map(frame => frame.postcard), [true, false]);
+    assert.equal(frames[0].notches, memberIds.length, 'the captured roll call draws one notch per villager');
+    assert.deepEqual(frames[0].text, []);
+    assert.ok(frames[1].text.includes(`${teamName} · 2`), 'the restored live frame prints the team name');
 });
 
 test('the retained ground redraws on the postcard and again on the next live frame', t => {

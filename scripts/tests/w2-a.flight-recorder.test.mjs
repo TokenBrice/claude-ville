@@ -188,18 +188,20 @@ test('recording never reads samples back, while taking a snapshot computes perce
     assert.ok(reads > 0, 'only the snapshot samples the ring');
 });
 
-test('live frame timing writes bounded rings and reuses its segment objects', () => {
+test('live frame timing writes bounded rings and reuses its segment array and objects', () => {
     const { renderer } = frameFixture();
     assert.equal(renderWorldFrame(renderer), true);
     assert.equal(renderer._frameTimingSamples, undefined);
     renderer._performanceSamples = {};
     assert.equal(renderWorldFrame(renderer), true);
     const timings = renderer._lastRenderStats.timings;
-    const slots = [...timings.segments];
+    const segments = timings.segments;
+    const slots = [...segments];
     const ring = renderer._frameTimingSamples.get('total');
     for (let i = 0; i < ring.capacity + 2; i++) {
         assert.equal(renderWorldFrame(renderer), true);
         assert.equal(renderer._lastRenderStats.timings, timings);
+        assert.strictEqual(timings.segments, segments);
         assert.ok(timings.segments.every((segment, index) => segment === slots[index]));
         assert.ok(timings.segments.every(segment => segment.p95 === 0));
     }

@@ -138,10 +138,11 @@ function cssTokens(value) {
 test('W0-A: Sound Popover range slider and buttons use the Keep brass and gold tokens', () => {
     const slider = '.topbar__sound-vol';
     assert.equal(soundRule(slider).get('width'), '100%');
-    const track = soundRule(slider + '::-webkit-slider-runnable-track');
-    assert.equal(track.get('height'), '2px');
-    assert.deepEqual(new Set(cssTokens(track.get('background'))), new Set(['--gold', '--fill', '--line-2']));
-    assert.equal(soundRule(slider + '::-moz-range-track').get('height'), '2px');
+    for (const pseudo of ['::-webkit-slider-runnable-track', '::-moz-range-track']) {
+        const track = soundRule(slider + pseudo);
+        assert.equal(track.get('height'), '2px');
+        assert.deepEqual(cssTokens(track.get('background')), ['--gold', '--fill', '--line-2', '--fill']);
+    }
     for (const pseudo of ['::-webkit-slider-thumb', '::-moz-range-thumb']) {
         const thumb = soundRule(slider + pseudo);
         assert.equal(thumb.get('width'), '8px');

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { assertShaderUses, captureWebGlPrograms, captureWebGpuFrame, scalarShaderExpression } from './support/shader-probe.mjs';
+import { assertShaderUses, captureWebGlPrograms, captureWebGpuFrame, scalarShaderExpression, scalarShaderFunction } from './support/shader-probe.mjs';
 import { WATER_WGSL, WATER_SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js';
 import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 import { OPEN_SEA_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/openSea.js';
@@ -18,7 +18,7 @@ import {
     surfGlowBloomNight,
     swellDriftRows,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
-import { NOON_DASH_HOLD, SEA_SWELL_GLSL, SWELL_SET_PERIOD, SWASH_PEEL_ROWS, SWASH_STEP_RATE, SWASH_STEP_TILES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { NOON_DASH_HOLD, SEA_SWELL_GLSL, SWELL_SET_NORMAL, SWELL_SET_PERIOD, SWASH_PEEL_ROWS, SWASH_STEP_RATE, SWASH_STEP_TILES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
 
@@ -76,7 +76,6 @@ test('the squall and shower reach the in-map open water on both GPU backends', (
     const squall = openSeaSquall(RAIN, motionTime);
     const wgpu = captureWebGpuFrame();
     for (const level of [0, 2]) {
-        renderer._resolveSeaWeather(level, camera, feed);
         const expected = level === 0 ? [squall.x, squall.y, squall.halfWidth, squall.strength] : [0, 0, 1, 0];
         renderer.qualityLadder.setOverride(level);
         renderer.prepareFrame(feed);
@@ -175,9 +174,18 @@ test('the swell drift steps one row per step of the motion clock, in every swell
     assert.equal(swellDriftRows(SWELL_DRIFT_STEP_MS * (SWELL_DRIFT_WRAP_ROWS + 3)), 3);
     const fx = resolveWaterFx({ timeMs: SWELL_DRIFT_STEP_MS * 7, motionScale: 1, weather: { type: 'clear' } }, { zoom: 1 }, 0, { sunBand: 0, night: 0 }, 0, 1920, createWaterFx());
     assert.equal(fx.swellDrift, 7);
-    for (const [source, drift] of [[SEA_SWELL_GLSL, 'u_swellDrift'], [WATER_WGSL, 'frame.swellDrift']]) {
-        assertShaderUses(source, `+ ${drift}) / ${SWELL_SET_PERIOD.toFixed(1)}`);
-    }
+    assertShaderUses(SEA_SWELL_GLSL, `+ u_swellDrift) / ${SWELL_SET_PERIOD.toFixed(1)}`);
+    // Flatten the noise field to isolate the wave's spatial slope and clock drift.
+    const phase = scalarShaderFunction(WATER_WGSL, 'swellPhase', ['p', 'frame'], {
+        vec2f: (x, y) => ({ x, y }),
+        dot: (a, b) => a.x * b.x + a.y * b.y,
+        seaNoise: () => 0,
+    }, body => body.replace(/seaNoise \( p \/ vec2f \( [^)]* \) \+ vec2f \( [^)]* \) \)/g, 'seaNoise()'));
+    const origin = { x: 0, y: 0 };
+    const downwave = { x: 25, y: 30 };
+    const frame = { swellDrift: fx.swellDrift };
+    assert.equal(phase(origin, frame), fx.swellDrift / SWELL_SET_PERIOD);
+    assert.equal(phase(downwave, frame), (downwave.x * SWELL_SET_NORMAL[0] + downwave.y + fx.swellDrift) / SWELL_SET_PERIOD);
     const canvas = read('CanvasWaterState.js');
     assertShaderUses(canvas, 'return (x * normal + y + drift) / SWELL_SET_PERIOD');
     assertShaderUses(canvas, 'swellDrift: swellDriftRows(renderer.motionTimeMs)');

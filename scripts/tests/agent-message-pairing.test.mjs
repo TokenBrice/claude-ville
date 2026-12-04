@@ -15,7 +15,7 @@ import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { AgentSprite, MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { Pathfinder } from '../../claudeville/src/presentation/character-mode/Pathfinder.js';
-import { drawTalkArcs } from '../../claudeville/src/presentation/character-mode/CouncilRing.js';
+import { applyTeamPlazaPreferences, drawTalkArcs } from '../../claudeville/src/presentation/character-mode/CouncilRing.js';
 import { RecordingContext } from './support/world-frame.mjs';
 import { RelationshipState } from '../../claudeville/src/presentation/character-mode/RelationshipState.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
@@ -319,7 +319,7 @@ test('a Codex orchestrator messaging a sub-agent pairs the two bodies', () => {
     assert.equal(child.chatPartner, null);
 });
 
-test('co-located unrelated idle villagers never form a chat or a gossip cluster', () => {
+test('co-located unrelated idle villagers never form a chat or a gossip cluster', t => {
     const actors = ['idle-a', 'idle-b'].map(id => new Agent({
         id, status: AgentStatus.IDLE, provider: 'claude', model: 'claude-sonnet-4-5',
     }));
@@ -330,16 +330,21 @@ test('co-located unrelated idle villagers never form a chat or a gossip cluster'
         return [agent.id, sprite];
     }));
     const relationship = new RelationshipState({ agents });
+    t.after(() => relationship.dispose());
     const renderer = { agentSprites, _isGateTransit: () => false };
     for (let frame = 0; frame < 120; frame++) {
+        const now = frame * 1000 / 60;
         IsometricRenderer.prototype._updateChatMatching.call(renderer);
+        relationship.reconcile({ agentSprites, now });
+        applyTeamPlazaPreferences(relationship, agentSprites);
         for (const sprite of agentSprites.values()) {
+            assert.equal(sprite.chatPartner, null, 'council choreography starts no idle approach');
+            assert.equal(sprite.chatting, false, 'council choreography starts no idle conversation');
             sprite.update(null, 1000 / 60);
             assert.equal(sprite.chatting, false);
             assert.equal(sprite.chatPartner, null);
         }
-        relationship.update({ agentSprites, now: frame * 1000 / 60 });
-        const snapshot = relationship.getSnapshot();
+        const snapshot = relationship.update({ agentSprites, now });
         assert.deepEqual(snapshot.chatPairs, []);
         assert.equal('gossipClusters' in snapshot, false);
     }

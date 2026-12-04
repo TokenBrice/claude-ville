@@ -179,7 +179,7 @@ test('moon glint branches share the road width, density, and two silver stops', 
             waterHash12: ({ x }) => x === 37 ? 0 : x === 5 ? stopHash : densityHash,
         }));
     for (const dash of probes) {
-        const at = (x, kind = 3) => dash({ x: 0, y: 0 }, { x, y: 0 }, { x: 0, y: 1, z: kind, w: 0 }, 1, 0);
+        const at = (x, kind = 3, strength = 1) => dash({ x: 0, y: 0 }, { x, y: 0 }, { x: 0, y: strength, z: kind, w: 0 }, 1, 0);
         assert.equal(at(0, 0), 0);
         assert.equal(at(4.749), 2);
         assert.equal(at(4.751), 0, 'moon half-width is 5 × 0.95');
@@ -191,6 +191,13 @@ test('moon glint branches share the road width, density, and two silver stops', 
         assert.equal(at(2), 1);
         densityHash += 2e-6;
         assert.equal(at(2), 0);
+        for (const strength of [1, 0.4]) {
+            const threshold = 0.28 * strength;
+            densityHash = threshold - 1e-6;
+            assert.equal(at(0, 3, strength), 2);
+            densityHash = threshold + 1e-6;
+            assert.equal(at(0, 3, strength), 0, `moon dash density scales with strength ${strength}`);
+        }
         densityHash = 0;
         stopHash = 0.99;
         assert.equal(at(0, 1), 2, 'the golden sun branch keeps its full weight');
