@@ -27,11 +27,14 @@ const {
   createDetailResponse,
   fileSignature,
   normalizeCacheTokens,
-  readJsonLines: readSharedJsonLines,
+  createJsonlReader,
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
   readFailures,
   sessionFromFiles,
+  isPathInside,
+  safeExistingFile,
+  stripSessionIdPrefix,
 } = require('./shared');
 
 const KIMI_DIR = path.join(os.homedir(), '.kimi');
@@ -128,26 +131,6 @@ function md5(str) {
   return crypto.createHash('md5').update(str).digest('hex');
 }
 
-function stripKimiSessionPrefix(sessionId) {
-  return String(sessionId || '').replace(/^kimi-/, '');
-}
-
-function isPathInside(childPath, rootPath) {
-  const relative = path.relative(rootPath, childPath);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
-function safeExistingFile(candidatePath, rootPath) {
-  try {
-    if (!fs.existsSync(candidatePath)) return null;
-    const rootReal = fs.realpathSync(rootPath);
-    const fileReal = fs.realpathSync(candidatePath);
-    return isPathInside(fileReal, rootReal) ? fileReal : null;
-  } catch {
-    return null;
-  }
-}
-
 function safeExistingDirectory(candidatePath, rootPath) {
   try {
     if (!candidatePath || !fs.existsSync(candidatePath)) return null;
@@ -161,17 +144,13 @@ function safeExistingDirectory(candidatePath, rootPath) {
   }
 }
 
-function readJsonLines(filePath, { from = 'end', count = 100 } = {}) {
-  return readSharedJsonLines(filePath, {
-    from,
-    count,
-    headMaxBytes: MAX_HEAD_BYTES,
-    tailChunkBytes: TAIL_CHUNK_BYTES,
-    tailMaxBytes: MAX_TAIL_BYTES,
-    source: 'kimi',
-  });
-}
-
+const readJsonLines = createJsonlReader({
+  count: 100,
+  headMaxBytes: MAX_HEAD_BYTES,
+  tailChunkBytes: TAIL_CHUNK_BYTES,
+  tailMaxBytes: MAX_TAIL_BYTES,
+  source: 'kimi',
+});
 function tailEntries(entries, count) {
   return entries.length > count ? entries.slice(-count) : entries;
 }
@@ -1819,7 +1798,7 @@ class KimiAdapter {
   }
 
   getSessionDetail(sessionId, project) {
-    const cleanId = stripKimiSessionPrefix(sessionId);
+    const cleanId = stripSessionIdPrefix(sessionId, 'kimi');
 
     // Kimi Code (~/.kimi-code) layout takes priority
     const codeWire = findKimiCodeWire(cleanId);
@@ -1890,7 +1869,7 @@ class KimiAdapter {
     }
 
     for (const session of sessions) {
-      const cleanId = stripKimiSessionPrefix(session.sessionId);
+      const cleanId = stripSessionIdPrefix(session.sessionId, 'kimi');
       const baseId = cleanId.split('::', 1)[0];
       let sourcePath = null;
 

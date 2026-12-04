@@ -4,11 +4,12 @@
 // never write to disk. The registry owns one bounded, short-lived record per
 // session and exposes normalized turn-state fields and explicit session ends.
 
+const { PROMPT_DETAIL_MAX_LENGTH, redactSecrets, truncatePromptDetail } = require('./lib/hookRedaction');
+
 const MAX_HOOK_SESSIONS = 256;
 const HOOK_EXPIRY_MS = 30_000;
 const HOOK_MERGE_WINDOW_MS = 10_000;
 const HOOK_WAIT_RETENTION_MS = 30 * 60_000;
-const PROMPT_DETAIL_MAX_LENGTH = 200;
 
 const KNOWN_PROVIDERS = new Set([
   'antigravity',
@@ -75,22 +76,6 @@ function safeTimestamp(value, now) {
   // Provider clocks are advisory. Reception time remains the freshness and
   // expiry authority so a future timestamp cannot pin an overlay forever.
   return Math.max(0, Math.min(timestamp, now + 5000));
-}
-
-function redactSecrets(value) {
-  return String(value || '')
-    .replace(/(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*(?:key|token|secret|password|passwd))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&;,]+)/gi, '$1$2=[REDACTED]')
-    .replace(/[A-Za-z0-9_-]{32,}/g, '[REDACTED]');
-}
-
-function truncatePromptDetail(value) {
-  const clean = redactSecrets(value)
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!clean) return null;
-  if (clean.length <= PROMPT_DETAIL_MAX_LENGTH) return clean;
-  return `${clean.slice(0, PROMPT_DETAIL_MAX_LENGTH - 1).trimEnd()}…`;
 }
 
 function promptCandidate(input) {

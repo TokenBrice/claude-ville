@@ -31,6 +31,11 @@ const {
   stripShellLocationPrefix,
   summarizeToolInput,
   trimCache,
+  hobotnicaHomeDir,
+  parseEpochMsScalingSeconds,
+  SESSION_ID_PREFIXES,
+  stripSessionIdPrefix,
+  buildWorkingSet,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
@@ -51,7 +56,7 @@ const {
 } = require('./gitEvents');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
 
-const SESSION_PREFIX = 'antigravity-';
+const SESSION_PREFIX = SESSION_ID_PREFIXES.antigravity;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 // Orchestrator mode alternates planner steps (`gemini-pro-orchestrator-neon`)
 // with executor steps (`gemini-flash-worker-agy`) inside one conversation.
@@ -114,17 +119,7 @@ function sessionIdFor(convId) {
 }
 
 function rawConvId(sessionId) {
-  const value = String(sessionId || '').trim();
-  return value.startsWith(SESSION_PREFIX) ? value.slice(SESSION_PREFIX.length) : value;
-}
-
-function parseTimestamp(value) {
-  if (value == null) return 0;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 1e12 ? value * 1000 : value;
-  }
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : 0;
+  return stripSessionIdPrefix(String(sessionId || '').trim(), 'antigravity');
 }
 
 function normalizeEffortToken(raw) {
@@ -305,23 +300,6 @@ function summarizeAntigravityTool(toolName, args) {
   }) || '';
 }
 
-function canonicalWorkingSetPath(rawPath, project, readSelector = false) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
-  const cleaned = rawPath.trim().replace(/^file:\/\//, '');
-  const resolved = path.isAbsolute(cleaned)
-    ? path.normalize(cleaned)
-    : (project ? path.resolve(project, cleaned) : null);
-  if (!resolved) return null;
-  if (project) {
-    const normProj = path.resolve(project);
-    if (resolved === normProj) return readSelector ? '.' : null;
-    if (resolved.startsWith(`${normProj}${path.sep}`)) {
-      return resolved.slice(normProj.length + 1).split(path.sep).join('/');
-    }
-  }
-  return resolved;
-}
-
 const _repoRootCache = new Map();
 function inferProjectRootFromPath(filePath, geminiRoot) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return null;
@@ -453,7 +431,7 @@ function reduceAntigravityTranscript(steps, {
 
   for (const step of steps) {
     parked = false;
-    const stepTs = parseTimestamp(step.created_at);
+    const stepTs = parseEpochMsScalingSeconds(step.created_at);
     if (stepTs > latestActivity) latestActivity = stepTs;
     if (stepTs > latestTranscriptStepTs) latestTranscriptStepTs = stepTs;
 
@@ -810,20 +788,11 @@ function reduceAntigravityTranscript(steps, {
   const resolvedModel = model || 'gemini';
   const underlyingProvider = inferUnderlyingProvider(resolvedModel);
 
-  const workingSet = [];
-  const seenPaths = new Set();
-  for (let i = workingSetRaw.length - 1; i >= 0 && workingSet.length < 16; i--) {
-    const item = workingSetRaw[i];
-    const canonical = canonicalWorkingSetPath(item.path, project, item.readSelector);
-    if (!canonical || seenPaths.has(canonical)) continue;
-    seenPaths.add(canonical);
-    workingSet.push({
-      path: canonical,
-      op: item.op,
-      at: item.at,
-      source: 'transcript',
-    });
-  }
+  const workingSet = buildWorkingSet(workingSetRaw, {
+    project,
+    relativeWithoutProject: false,
+    allowProjectRoot: true,
+  });
 
   const gitEvents = [];
   for (const cmd of commandRecords) {
@@ -989,13 +958,6 @@ function presentReducedEntry(reduced, { now = Date.now(), lineage = null, backgr
 
 function t3InstancesDir() {
   return path.join(t3UserDataDir(), 'providers', 'antigravity');
-}
-
-function hobotnicaHomeDir() {
-  const configured = typeof process.env.HOBOTNICA_HOME === 'string'
-    ? process.env.HOBOTNICA_HOME.trim()
-    : '';
-  return configured || path.join(os.homedir(), '.local', 'share', 'hobotnica');
 }
 
 function hobotnicaInstancesDirs() {
@@ -1191,7 +1153,7 @@ class AntigravityAdapter {
         if (!entry || typeof entry.conversationId !== 'string') continue;
         const rec = ensure(entry.conversationId);
         if (!rec) continue;
-        const ts = parseTimestamp(entry.timestamp);
+        const ts = parseEpochMsScalingSeconds(entry.timestamp);
         const workspace = typeof entry.workspace === 'string' && entry.workspace.trim()
           ? entry.workspace.trim()
           : '';
@@ -1231,7 +1193,7 @@ class AntigravityAdapter {
           for (const [convId, meta] of Object.entries(convs)) {
             const rec = ensure(convId);
             if (!rec || !meta || typeof meta !== 'object') continue;
-            const modTs = parseTimestamp(meta.last_modified_time);
+            const modTs = parseEpochMsScalingSeconds(meta.last_modified_time);
             if (modTs > rec.metaModifiedMs) rec.metaModifiedMs = modTs;
           }
         }

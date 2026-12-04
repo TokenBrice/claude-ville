@@ -16,26 +16,19 @@ const {
   noteReadFailure,
   readFailures,
   sessionFromFiles,
-  stripShellLocationPrefix,
   summarizeToolInput,
   trimCache,
+  safeJsonParse,
+  hobotnicaHomeDir,
+  loadNodeSqlite,
+  T3_PARENT_PREFIXES: T3_PARENT_PREFIX,
+  stripSessionIdPrefix,
 } = require('./shared');
-const { makeDialogue, pickDialogue } = require('./dialogue');
+const { pickDialogue } = require('./dialogue');
 const { deriveTurnState, toEpochMs } = require('./turnState');
-const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
-const {
-  dedupeGitEvents,
-  extractGitEventsFromCommandSource,
-  normalizeProjectPath,
-} = require('./gitEvents');
+const { normalizeProjectPath } = require('./gitEvents');
+const { createGlmTranscript, projectT3Todos, summarizeGlmCommand } = require('./lib/glmTranscript');
 const { contextWindowForModel } = require('../src/config/models.generated.cjs');
-
-const T3_PARENT_PREFIX = Object.freeze({
-  claudeAgent: '',
-  antigravity: 'antigravity-',
-  codex: 'codex-',
-  acpRegistry_glm_agent: 'zai-',
-});
 
 const T3_ACTIVE_RUN_STATUSES = Object.freeze([
   'queued',
@@ -52,7 +45,6 @@ const T3_ENDED_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled', 'inte
 
 const T3_TURN_ITEM_LIMIT = 500;
 const T3_MESSAGE_LIMIT = 60;
-const T3_TODO_LIMIT = 64;
 const T3_QUERY_FAILED = Symbol('T3_QUERY_FAILED');
 const T3_QUERY_CACHE_MAX = 128;
 const T3_WAL_REQUERY_MS = 2_000;
@@ -64,13 +56,6 @@ function t3UserDataDir() {
 
 function t3StateDbPath() {
   return path.join(t3UserDataDir(), 'statev2.sqlite');
-}
-
-function hobotnicaHomeDir() {
-  const configured = typeof process.env.HOBOTNICA_HOME === 'string'
-    ? process.env.HOBOTNICA_HOME.trim()
-    : '';
-  return configured || path.join(os.homedir(), '.local', 'share', 'hobotnica');
 }
 
 function hobotnicaUserDataDir() {
@@ -98,18 +83,6 @@ function dbPathExists(dbPath) {
 
 function t3StateDbExists(source = 'all', { reportFailure = false } = {}) {
   return resolveSourceDbPaths(source).some(dbPath => reportFailure ? Boolean(statPart(dbPath, dbPath)) : dbPathExists(dbPath));
-}
-
-let _nodeSqlite;
-function loadNodeSqlite() {
-  if (_nodeSqlite === undefined) {
-    try {
-      _nodeSqlite = require('node:sqlite');
-    } catch {
-      _nodeSqlite = null;
-    }
-  }
-  return _nodeSqlite;
 }
 
 function statPart(filePath, failurePath) {
@@ -216,15 +189,6 @@ function readSchemaInfo(db, cache) {
   return schema;
 }
 
-function safeJsonParse(raw) {
-  if (typeof raw !== 'string' || !raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
 function parseTs(value) {
   if (value == null) return 0;
   const ms = toEpochMs(value);
@@ -257,22 +221,6 @@ function parentSessionIdFor(provider, nativeId) {
   }
   if (prefix === undefined) return null;
   return `${prefix}${nativeId.trim()}`;
-}
-
-function canonicalWorkingSetPath(rawPath, project) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
-  const cleaned = rawPath.trim().replace(/^file:\/\//, '');
-  const resolved = path.isAbsolute(cleaned)
-    ? path.normalize(cleaned)
-    : (project ? path.resolve(project, cleaned) : cleaned);
-  if (project) {
-    const normProj = path.resolve(project);
-    if (resolved === normProj) return null;
-    if (resolved.startsWith(`${normProj}${path.sep}`)) {
-      return resolved.slice(normProj.length + 1).split(path.sep).join('/');
-    }
-  }
-  return resolved;
 }
 
 function cleanT3UserPrompt(text) {
@@ -317,28 +265,6 @@ function extractThoughtLevel(modelSelection) {
     if (typeof raw === 'string') return normalizeEffort(raw);
   }
   return null;
-}
-
-function projectT3Todos(rawTodos) {
-  if (!Array.isArray(rawTodos)) return null;
-  return rawTodos.slice(0, T3_TODO_LIMIT).flatMap((todo) => {
-    if (!todo || typeof todo !== 'object') return [];
-    const rawSubject = typeof todo.subject === 'string' && todo.subject.trim()
-      ? todo.subject
-      : (typeof todo.content === 'string' && todo.content.trim()
-        ? todo.content
-        : (typeof todo.title === 'string' ? todo.title : ''));
-    const subject = rawSubject.replace(/\s+/g, ' ').trim().slice(0, 200);
-    if (!subject) return [];
-    const rawStatus = typeof todo.status === 'string' ? todo.status.trim().toLowerCase() : '';
-    let status = 'pending';
-    if (rawStatus === 'completed' || rawStatus === 'complete' || rawStatus === 'done' || rawStatus === 'skipped') {
-      status = 'completed';
-    } else if (rawStatus === 'in_progress' || rawStatus === 'in-progress' || rawStatus === 'running') {
-      status = 'in_progress';
-    }
-    return [{ subject, status, phase: null }];
-  });
 }
 
 // ─── 1. Renamed titles ────────────────────────────────────
@@ -800,7 +726,7 @@ function normalizeKeepGlmNativeIds(keepSessionIds) {
     if (typeof id !== 'string') continue;
     const trimmed = id.trim();
     if (!trimmed) continue;
-    raw.push(trimmed.startsWith('zai-') ? trimmed.slice(4) : trimmed);
+    raw.push(stripSessionIdPrefix(trimmed, 'zai'));
   }
   return normalizedIdsKey(raw);
 }
@@ -1288,15 +1214,7 @@ function queryT3AcpGlmRecords(db, schema, {
 
     // Turn items reduction
     const items = itemsByThread.get(row.threadId) || [];
-    const dialogueRaw = [];
-    const workingSetRaw = [];
-    const lastResults = [];
-    const gitEvents = [];
-    const toolHistory = [];
-    let todos = [];
-    let lastTool = null;
-    let lastToolInput = null;
-    let lastMessage = null;
+    const transcript = createGlmTranscript({ sessionId, project, alternatePathField: 'filePath', multiEdit: true });
     let pendingTool = null;
     let pendingSince = null;
     let errorItem = null;
@@ -1315,325 +1233,202 @@ function queryT3AcpGlmRecords(db, schema, {
       const isActiveItem = isLive && T3_ACTIVE_ITEM_STATUSES.has(itemStatus)
         && (!latestRun || !itemRow.runId || itemRow.runId === latestRun.runId);
 
-        if (itemType === 'command_execution') {
-          const cmd = typeof p.input === 'string' ? p.input : '';
-          const summary = cmd ? stripShellLocationPrefix(cmd).slice(0, 200) : (typeof p.title === 'string' ? p.title.slice(0, 160) : '');
-          lastTool = 'run_command';
-          lastToolInput = summary || null;
-          toolHistory.push({
-            tool: 'run_command',
-            detail: summary || '',
-            input: summary || '',
-            ts: startedAt || itemTs || 0,
-            ...(Number.isFinite(Number(p.exitCode)) ? { toolExitCode: Number(p.exitCode) } : {}),
-            ...(startedAt && completedAt && completedAt >= startedAt ? { durationMs: completedAt - startedAt } : {}),
-          });
-          if (isActiveItem) {
-            pendingTool = 'run_command';
-            pendingSince = startedAt || itemTs || null;
-          }
-          if (itemStatus === 'completed' || itemStatus === 'failed') {
-            const hasExit = p.exitCode !== null && p.exitCode !== undefined && Number.isFinite(Number(p.exitCode));
-            const exitCode = hasExit ? Number(p.exitCode) : (itemStatus === 'failed' ? 1 : null);
-            const exitCodeSource = hasExit ? 'exit' : (itemStatus === 'failed' ? 'flag' : null);
-            const doneAt = completedAt || updatedAt || startedAt;
-            if (exitCode !== null && doneAt) {
-              lastResults.push({
-                id: toolResultId({
-                  provider: 'zai',
-                  sessionId,
-                  callId: p.nativeItemRef?.nativeId || p.id || `ord-${itemRow.ordinal}`,
-                  tool: 'run_command',
-                  detail: summary,
-                  completedAt: doneAt,
-                }),
-                tool: 'run_command',
-                detail: summary,
-                exitCode,
-                exitCodeSource,
-                durationMs: startedAt && doneAt >= startedAt ? doneAt - startedAt : null,
-                completedAt: doneAt,
-                source: 'transcript',
-                location: toolResultLocation({ cwd: project, command: cmd }),
-                noOutput: typeof p.output === 'string' ? p.output.trim().length === 0 : null,
-              });
-            }
-            if (cmd) {
-              const extracted = extractGitEventsFromCommandSource(
-                { command: cmd, cwd: project },
-                {
-                  sessionId,
-                  provider: 'zai',
-                  project: project || '',
-                  cwd: project || '',
-                  ts: startedAt || doneAt,
-                  completedAt: doneAt,
-                  sourceId: p.nativeItemRef?.nativeId || p.id || `ord-${itemRow.ordinal}`,
-                  exitCode: exitCode ?? undefined,
-                  isError: exitCode !== null ? exitCode !== 0 : itemStatus === 'failed',
-                  output: typeof p.output === 'string' ? p.output : '',
-                },
-              );
-              if (Array.isArray(extracted) && extracted.length) gitEvents.push(...extracted);
-            }
-          }
-        } else if (itemType === 'file_change') {
-          const fileName = typeof p.fileName === 'string'
-            ? p.fileName
-            : (typeof p.path === 'string' ? p.path : (typeof p.file_path === 'string' ? p.file_path : null));
-          const summary = fileName ? path.basename(fileName) : (typeof p.title === 'string' ? p.title.slice(0, 160) : '');
-          lastTool = 'write_file';
-          lastToolInput = summary || null;
-          toolHistory.push({
-            tool: 'write_file',
-            detail: summary || '',
-            input: summary || '',
-            ts: startedAt || itemTs || 0,
-          });
-          if (fileName) {
-            workingSetRaw.push({ path: fileName, op: 'write', at: itemTs || null });
-          }
-          if (isActiveItem) {
-            pendingTool = 'write_file';
-            pendingSince = startedAt || itemTs || null;
-          }
-        } else if (itemType === 'dynamic_tool') {
-          const rawToolName = typeof p.toolName === 'string' ? p.toolName.trim() : '';
-          const input = p.input && typeof p.input === 'object' ? p.input : null;
-          const isTodoCall = Boolean(input && Array.isArray(input.todos))
-            || rawToolName.toLowerCase() === 'todowrite'
-            || /^task\s+list:/i.test(rawToolName);
+      const title = typeof p.title === 'string' ? p.title.slice(0, 160) : '';
+      const toolTs = startedAt || itemTs || 0;
+      const actionId = p.nativeItemRef?.nativeId || `item-${itemRow.ordinal}`;
+      let tool;
+      let summary;
+      let toolMetadata;
 
-          if (isTodoCall && Array.isArray(input?.todos)) {
-            const projected = projectT3Todos(input.todos);
-            if (projected) {
-              todos = projected;
-              const activeTodo = input.todos.find(t => String(t?.status || '').toLowerCase() === 'in_progress');
-              const planText = activeTodo?.activeForm || activeTodo?.active_form || activeTodo?.content || activeTodo?.subject || null;
-              if (typeof planText === 'string' && planText.trim()) {
-                dialogueRaw.push({
-                  kind: 'plan',
-                  source: 'glm.todowrite',
-                  text: planText.trim(),
-                  observedAt: itemTs,
-                  actionId: p.nativeItemRef?.nativeId || `item-${itemRow.ordinal}`,
-                });
-              }
-            }
-            const doneCount = todos.filter(t => t.status === 'completed').length;
-            const activeSubject = todos.find(t => t.status === 'in_progress')?.subject;
-            const summary = activeSubject
-              ? `${activeSubject} (${doneCount}/${todos.length})`.slice(0, 160)
-              : (todos.length ? `${doneCount}/${todos.length} todos` : rawToolName.slice(0, 160));
-            lastTool = 'todowrite';
-            lastToolInput = summary || null;
-            toolHistory.push({ tool: 'todowrite', detail: summary || '', input: summary || '', ts: startedAt || itemTs || 0 });
-            if (isActiveItem) {
-              pendingTool = 'todowrite';
-              pendingSince = startedAt || itemTs || null;
-            }
-          } else {
-            const toolName = rawToolName || 'dynamic_tool';
-            const lowerTool = toolName.toLowerCase();
-            const targetPath = typeof input?.path === 'string'
-              ? input.path
-              : (typeof input?.file_path === 'string' ? input.file_path : (typeof input?.filePath === 'string' ? input.filePath : null));
-            if (targetPath) {
-              if (['read', 'read_file', 'view_file'].includes(lowerTool)) {
-                workingSetRaw.push({ path: targetPath, op: 'read', at: itemTs || null });
-              } else if (['write', 'write_file', 'edit', 'edit_file', 'multiedit'].includes(lowerTool)) {
-                workingSetRaw.push({ path: targetPath, op: 'write', at: itemTs || null });
-              }
-            }
-            const summary = summarizeToolInput(input || p.title, { maxLength: 160 }) || (typeof p.title === 'string' ? p.title.slice(0, 160) : '');
-            lastTool = toolName;
-            lastToolInput = summary || null;
-            toolHistory.push({ tool: toolName, detail: summary || '', input: summary || '', ts: startedAt || itemTs || 0 });
-            if (isActiveItem) {
-              pendingTool = toolName;
-              pendingSince = startedAt || itemTs || null;
-            }
-          }
-        } else if (itemType === 'web_search') {
-          const query = Array.isArray(p.patterns) && typeof p.patterns[0] === 'string'
-            ? p.patterns[0]
-            : (typeof p.query === 'string' ? p.query : (typeof p.title === 'string' ? p.title : ''));
-          const summary = query.trim().slice(0, 160);
-          lastTool = 'web_search';
-          lastToolInput = summary || null;
-          toolHistory.push({ tool: 'web_search', detail: summary || '', input: summary || '', ts: startedAt || itemTs || 0 });
-          if (isActiveItem) {
-            pendingTool = 'web_search';
-            pendingSince = startedAt || itemTs || null;
-          }
-        } else if (itemType === 'reasoning' && typeof p.text === 'string' && p.text.trim()) {
-          dialogueRaw.push({
-            kind: 'thinking',
-            source: 'glm.reasoning',
-            text: p.text,
-            observedAt: itemTs,
-            actionId: p.nativeItemRef?.nativeId || `item-${itemRow.ordinal}`,
+      if (itemType === 'command_execution') {
+        const command = typeof p.input === 'string' ? p.input : '';
+        tool = 'run_command';
+        summary = command ? summarizeGlmCommand(command) : title;
+        toolMetadata = {
+          ...(Number.isFinite(Number(p.exitCode)) ? { toolExitCode: Number(p.exitCode) } : {}),
+          ...(startedAt && completedAt && completedAt >= startedAt ? { durationMs: completedAt - startedAt } : {}),
+        };
+        if (itemStatus === 'completed' || itemStatus === 'failed') {
+          const hasExit = p.exitCode != null && Number.isFinite(Number(p.exitCode));
+          const exitCode = hasExit ? Number(p.exitCode) : (itemStatus === 'failed' ? 1 : null);
+          const doneAt = completedAt || updatedAt || startedAt;
+          const output = typeof p.output === 'string' ? p.output : '';
+          transcript.completeCommand({
+            tool,
+            summary,
+            command,
+            callId: p.nativeItemRef?.nativeId || p.id || `ord-${itemRow.ordinal}`,
+            startedAt: startedAt || doneAt,
+            completedAt: doneAt,
+            exitCode,
+            exitCodeSource: hasExit ? 'exit' : 'flag',
+            durationMs: startedAt && doneAt >= startedAt ? doneAt - startedAt : null,
+            noOutput: typeof p.output === 'string' ? output.trim().length === 0 : null,
+            output,
           });
-        } else if (itemType === 'assistant_message' && typeof p.text === 'string' && p.text.trim()) {
-          lastMessage = p.text.trim().slice(0, 400);
-          dialogueRaw.push({
-            kind: 'assistant',
-            source: 'glm.assistant',
-            text: p.text,
-            observedAt: itemTs,
-            actionId: p.nativeItemRef?.nativeId || `item-${itemRow.ordinal}`,
-          });
-        } else if (itemType === 'error') {
-          if (!latestRun || !itemRow.runId || itemRow.runId === latestRun.runId) {
-            errorItem = {
-              kind: typeof p.failure?.class === 'string' && p.failure.class.trim() ? p.failure.class.trim() : 'provider_error',
-              status: Number.isFinite(Number(p.failure?.code)) ? Number(p.failure.code) : null,
-              at: itemTs || null,
-            };
-          }
         }
-      }
-
-      // Messages & lastPrompt
-      const rawMessages = messagesByThread.get(row.threadId) || [];
-      let lastPrompt = null;
-      const detailMessages = [];
-      for (const msgRow of rawMessages) {
-        const mp = safeJsonParse(msgRow.payloadJson) || {};
-        const role = msgRow.role || mp.role || 'assistant';
-        const text = typeof mp.text === 'string' ? mp.text : '';
-        const ts = parseTs(msgRow.updatedAt || msgRow.createdAt);
-        if (role === 'user') {
-          const cleaned = cleanT3UserPrompt(text);
-          if (cleaned) lastPrompt = cleaned;
-          if (cleaned) detailMessages.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
-        } else if (role === 'assistant' && text.trim()) {
-          if (!lastMessage) lastMessage = text.trim().slice(0, 400);
-          detailMessages.push({ role: 'assistant', text: text.trim().slice(0, 1600), ts });
-        }
-      }
-
-      // Working set deduped newest first
-      const workingSet = [];
-      const seenPaths = new Set();
-      for (let i = workingSetRaw.length - 1; i >= 0 && workingSet.length < 16; i--) {
-        const item = workingSetRaw[i];
-        const canonical = canonicalWorkingSetPath(item.path, project);
-        if (!canonical || seenPaths.has(canonical)) continue;
-        seenPaths.add(canonical);
-        workingSet.push({ path: canonical, op: item.op, at: item.at || 0, source: 'transcript' });
-      }
-
-      const dialogueCandidates = [];
-      for (const raw of dialogueRaw.slice(-24)) {
-        const candidate = makeDialogue({
-          text: raw.text,
-          kind: raw.kind,
-          source: raw.source,
-          observedAt: raw.observedAt,
-          actionId: raw.actionId,
-          project,
-        });
-        if (candidate) dialogueCandidates.push(candidate);
-      }
-
-      // Run lifecycle & turn state
-      const turnStartedAt = parseTs(runPayload.startedAt || latestRun?.requestedAt) || null;
-      const runCompletedAt = parseTs(latestRun?.completedAt || runPayload.completedAt) || null;
-      const runEnded = T3_ENDED_RUN_STATUSES.has(runStatus);
-      const runActivity = Math.max(
-        runCompletedAt || 0,
-        turnStartedAt || 0,
-        parseTs(latestRun?.requestedAt),
-        latestItemTs,
-      );
-      // Thread metadata can be refreshed in bulk long after a run finishes.
-      const lastActivity = runEnded
-        ? runActivity
-        : Math.max(runActivity, parseTs(row.threadUpdatedAt), parseTs(row.ptUpdatedAt));
-
-      let turn;
-      if (isLive && runStatus === 'waiting') {
-        turn = deriveTurnState({
-          pendingTool: pendingTool || lastTool || 'waiting',
-          pendingSince: pendingSince || turnStartedAt || lastActivity,
-        });
-      } else if (isLive) {
-        if (pendingTool) {
-          turn = deriveTurnState({ pendingTool, pendingSince: pendingSince || turnStartedAt || lastActivity });
+      } else if (itemType === 'file_change') {
+        const fileName = typeof p.fileName === 'string' ? p.fileName
+          : typeof p.path === 'string' ? p.path : p.file_path;
+        tool = 'write_file';
+        summary = typeof fileName === 'string' && fileName ? path.basename(fileName) : title;
+        if (typeof fileName === 'string') transcript.addPath(fileName, 'write', itemTs);
+      } else if (itemType === 'dynamic_tool') {
+        const rawToolName = typeof p.toolName === 'string' ? p.toolName.trim() : '';
+        const input = p.input && typeof p.input === 'object' ? p.input : null;
+        if (Array.isArray(input?.todos)) {
+          tool = 'todowrite';
+          summary = transcript.addTodos(input.todos, itemTs, actionId, rawToolName.slice(0, 160));
         } else {
-          turn = deriveTurnState({ turnEnded: false });
+          tool = rawToolName || 'dynamic_tool';
+          transcript.addToolPath(tool.toLowerCase(), input, itemTs);
+          summary = summarizeToolInput(input || p.title, { maxLength: 160 }) || title;
         }
-      } else if (runEnded) {
-        turn = deriveTurnState({ turnEnded: true, turnEndedAt: runCompletedAt || lastActivity || null });
-      } else {
-        turn = deriveTurnState({ known: false });
+      } else if (itemType === 'web_search') {
+        const query = Array.isArray(p.patterns) && typeof p.patterns[0] === 'string'
+          ? p.patterns[0]
+          : (typeof p.query === 'string' ? p.query : (typeof p.title === 'string' ? p.title : ''));
+        tool = 'web_search';
+        summary = query.trim().slice(0, 160);
+      } else if (itemType === 'reasoning') {
+        transcript.addDialogue('thinking', p.text, itemTs, actionId);
+      } else if (itemType === 'assistant_message') {
+        transcript.addDialogue('assistant', p.text, itemTs, actionId);
+      } else if (itemType === 'error' && (!latestRun || !itemRow.runId || itemRow.runId === latestRun.runId)) {
+        errorItem = {
+          kind: typeof p.failure?.class === 'string' && p.failure.class.trim() ? p.failure.class.trim() : 'provider_error',
+          status: Number.isFinite(Number(p.failure?.code)) ? Number(p.failure.code) : null,
+          at: itemTs || null,
+        };
       }
-
-      const lastTurnDurationMs = runStatus === 'completed' && turnStartedAt && runCompletedAt && runCompletedAt >= turnStartedAt
-        ? runCompletedAt - turnStartedAt
-        : null;
-
-      const apiError = runStatus && T3_FAILED_RUN_STATUSES.has(runStatus)
-        ? (errorItem || { kind: 'provider_error', status: null, at: runCompletedAt || lastActivity || null })
-        : null;
-
-      const dedupedGitEvents = gitEvents.length ? dedupeGitEvents(gitEvents) : [];
-      const normalizedResults = normalizeToolResults(lastResults);
-
-      records.push({
-        threadId: row.threadId,
-        nativeId,
-        isLive,
-        isArchivedOrDeleted,
-        lastActivity,
-        dialogueCandidates,
-        session: {
-          sessionId,
-          provider: 'zai',
-          agentId: nativeId,
-          agentType,
-          agentName: rawTitle || null,
-          userNamed,
-          headless: Boolean(parentSessionId),
-          model,
-          reasoningEffort,
-          status: 'active',
-          lastActivity,
-          project,
-          gitBranch,
-          ...turn,
-          turnStartedAt,
-          lastTurnDurationMs,
-          apiError,
-          lastTool,
-          lastToolInput,
-          lastMessage,
-          lastPrompt,
-          dialogue: null,
-          workingSet,
-          lastResults: normalizedResults,
-          gitEvents: dedupedGitEvents,
-          todos,
-          tokenUsage,
-          contextWindowMax,
-          parentSessionId,
-          rootSessionId: parentSessionId,
-          subagentKind,
-          signalSource: 'transcript',
-        },
-        detail: createDetailResponse({
-          provider: 'zai',
-          sessionId,
-          project: project || '',
-          agentName: rawTitle || null,
-          toolHistory: toolHistory.slice(-120),
-          messages: detailMessages.slice(-50),
-          tokenUsage,
-          gitEvents: dedupedGitEvents,
-        }),
-      });
+      if (tool) {
+        transcript.addTool(tool, summary, toolTs, toolMetadata);
+        if (isActiveItem) {
+          pendingTool = tool;
+          pendingSince = toolTs || null;
+        }
+      }
     }
+
+    const {
+      dialogueCandidates, workingSet, lastResults, gitEvents, toolHistory, todos, lastTool, lastToolInput,
+      lastMessage: itemMessage,
+    } = transcript.finish();
+    let lastMessage = itemMessage;
+
+    // Messages & lastPrompt
+    const rawMessages = messagesByThread.get(row.threadId) || [];
+    let lastPrompt = null;
+    const detailMessages = [];
+    for (const msgRow of rawMessages) {
+      const mp = safeJsonParse(msgRow.payloadJson) || {};
+      const role = msgRow.role || mp.role || 'assistant';
+      const text = typeof mp.text === 'string' ? mp.text : '';
+      const ts = parseTs(msgRow.updatedAt || msgRow.createdAt);
+      if (role === 'user') {
+        const cleaned = cleanT3UserPrompt(text);
+        if (cleaned) lastPrompt = cleaned;
+        if (cleaned) detailMessages.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
+      } else if (role === 'assistant' && text.trim()) {
+        if (!lastMessage) lastMessage = text.trim().slice(0, 400);
+        detailMessages.push({ role: 'assistant', text: text.trim().slice(0, 1600), ts });
+      }
+    }
+
+    // Run lifecycle & turn state
+    const turnStartedAt = parseTs(runPayload.startedAt || latestRun?.requestedAt) || null;
+    const runCompletedAt = parseTs(latestRun?.completedAt || runPayload.completedAt) || null;
+    const runEnded = T3_ENDED_RUN_STATUSES.has(runStatus);
+    const runActivity = Math.max(
+      runCompletedAt || 0,
+      turnStartedAt || 0,
+      parseTs(latestRun?.requestedAt),
+      latestItemTs,
+    );
+    // Thread metadata can be refreshed in bulk long after a run finishes.
+    const lastActivity = runEnded
+      ? runActivity
+      : Math.max(runActivity, parseTs(row.threadUpdatedAt), parseTs(row.ptUpdatedAt));
+
+    let turn;
+    if (isLive && runStatus === 'waiting') {
+      turn = deriveTurnState({
+        pendingTool: pendingTool || lastTool || 'waiting',
+        pendingSince: pendingSince || turnStartedAt || lastActivity,
+      });
+    } else if (isLive) {
+      if (pendingTool) {
+        turn = deriveTurnState({ pendingTool, pendingSince: pendingSince || turnStartedAt || lastActivity });
+      } else {
+        turn = deriveTurnState({ turnEnded: false });
+      }
+    } else if (runEnded) {
+      turn = deriveTurnState({ turnEnded: true, turnEndedAt: runCompletedAt || lastActivity || null });
+    } else {
+      turn = deriveTurnState({ known: false });
+    }
+
+    const lastTurnDurationMs = runStatus === 'completed' && turnStartedAt && runCompletedAt && runCompletedAt >= turnStartedAt
+      ? runCompletedAt - turnStartedAt
+      : null;
+
+    const apiError = runStatus && T3_FAILED_RUN_STATUSES.has(runStatus)
+      ? (errorItem || { kind: 'provider_error', status: null, at: runCompletedAt || lastActivity || null })
+      : null;
+
+    records.push({
+      threadId: row.threadId,
+      nativeId,
+      isLive,
+      isArchivedOrDeleted,
+      lastActivity,
+      dialogueCandidates,
+      session: {
+        sessionId,
+        provider: 'zai',
+        agentId: nativeId,
+        agentType,
+        agentName: rawTitle || null,
+        userNamed,
+        headless: Boolean(parentSessionId),
+        model,
+        reasoningEffort,
+        status: 'active',
+        lastActivity,
+        project,
+        gitBranch,
+        ...turn,
+        turnStartedAt,
+        lastTurnDurationMs,
+        apiError,
+        lastTool,
+        lastToolInput,
+        lastMessage,
+        lastPrompt,
+        dialogue: null,
+        workingSet,
+        lastResults,
+        gitEvents,
+        todos,
+        tokenUsage,
+        contextWindowMax,
+        parentSessionId,
+        rootSessionId: parentSessionId,
+        subagentKind,
+        signalSource: 'transcript',
+      },
+      detail: createDetailResponse({
+        provider: 'zai',
+        sessionId,
+        project: project || '',
+        agentName: rawTitle || null,
+        toolHistory,
+        messages: detailMessages.slice(-50),
+        tokenUsage,
+        gitEvents,
+      }),
+    });
+  }
 
   return records;
 }

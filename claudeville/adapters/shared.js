@@ -1,4 +1,6 @@
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 // The bounded readers stat a regular file, then open it by path. A FIFO
 // swapped in between would block a plain 'r' open forever, stalling every
@@ -976,28 +978,32 @@ function sameStateVersion(before, after) {
     && after.size === before.size && after.mtimeMs === before.mtimeMs && after.ctimeMs === before.ctimeMs;
 }
 
-function readStateWindow(file, stat, limit, mode = 'whole') {
-  if (!stat || (mode === 'whole' && stat.size > limit)) return null;
+function readStateRange(file, stat, offset, length) {
   let fd;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || !sameStateVersion(stat, opened) || fs.realpathSync(file) !== file) return null;
-    const length = Math.min(opened.size, limit);
-    const offset = mode === 'tail' ? opened.size - length : 0;
     const bytes = Buffer.allocUnsafe(length);
     if (fs.readSync(fd, bytes, 0, length, offset) !== length || !sameStateVersion(stat, stateFileStat(file))) return null;
-    const text = bytes.toString('utf8');
-    if (offset) {
-      const newline = text.indexOf('\n');
-      return newline < 0 ? '' : text.slice(newline + 1);
-    }
-    return text;
+    return bytes;
   } catch (error) {
     noteReadFailure(error, file);
     return null;
   }
   finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function readStateWindow(file, stat, limit, mode = 'whole') {
+  if (!stat || (mode === 'whole' && stat.size > limit)) return null;
+  const length = Math.min(stat.size, limit);
+  const offset = mode === 'tail' ? stat.size - length : 0;
+  const bytes = readStateRange(file, stat, offset, length);
+  if (!bytes) return null;
+  const text = bytes.toString('utf8');
+  if (!offset) return text;
+  const newline = text.indexOf('\n');
+  return newline < 0 ? '' : text.slice(newline + 1);
 }
 
 function mcpProcessParent(job, leads, readProcess = readLinuxProcess) {
@@ -1025,7 +1031,252 @@ function recentMcpJobs(jobs) {
   }));
 }
 
+function isPathInside(childPath, rootPath) {
+  const relative = path.relative(rootPath, childPath);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+// Resolve a candidate file only if it stays within rootPath after symlink
+// resolution. Guards the client-supplied sessionId/agentId in session-detail
+// paths against traversal (e.g. '../../../../etc/foo').
+function safeExistingFile(candidatePath, rootPath) {
+  try {
+    if (!fs.existsSync(candidatePath)) return null;
+    const rootReal = fs.realpathSync(rootPath);
+    const fileReal = fs.realpathSync(candidatePath);
+    return isPathInside(fileReal, rootReal) ? fileReal : null;
+  } catch {
+    return null;
+  }
+}
+
+function mtimeOf(filePath) {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function finiteOrNull(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function safeJsonParse(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function hobotnicaHomeDir() {
+  const configured = typeof process.env.HOBOTNICA_HOME === 'string'
+    ? process.env.HOBOTNICA_HOME.trim()
+    : '';
+  return configured || path.join(os.homedir(), '.local', 'share', 'hobotnica');
+}
+
+let _nodeSqlite;
+function loadNodeSqlite() {
+  if (_nodeSqlite === undefined) {
+    try {
+      _nodeSqlite = require('node:sqlite');
+    } catch {
+      _nodeSqlite = null;
+    }
+  }
+  return _nodeSqlite;
+}
+
+function parseEpochMsScalingSeconds(value) {
+  if (value == null) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value < 1e12 ? value * 1000 : value;
+  }
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function parseEpochMsRaw(value) {
+  if (value == null) return 0;
+  if (Number.isFinite(Number(value))) return Number(value);
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+const T3_PARENT_PREFIXES = Object.freeze({
+  claudeAgent: '',
+  antigravity: 'antigravity-',
+  codex: 'codex-',
+  acpRegistry_glm_agent: 'zai-',
+});
+
+const SESSION_ID_PREFIXES = Object.freeze({
+  antigravity: T3_PARENT_PREFIXES.antigravity,
+  codex: T3_PARENT_PREFIXES.codex,
+  zai: T3_PARENT_PREFIXES.acpRegistry_glm_agent,
+  deepseek: 'deepseek-',
+  grok: 'grok-',
+  kimi: 'kimi-',
+  omp: 'omp-',
+});
+
+function stripSessionIdPrefix(sessionId, provider) {
+  const value = String(sessionId || '');
+  const prefix = SESSION_ID_PREFIXES[provider];
+  return prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
+function createJsonlReader(defaults, projectionFor = null) {
+  return (filePath, { from = 'end', count = defaults.count } = {}) => readJsonLines(filePath, {
+    ...defaults,
+    from,
+    count,
+    ...projectionFor?.(from),
+  });
+}
+
+// Missing files are valid writes. Realpath the nearest existing ancestor so
+// symlinked worktrees and new files use the same working-set key.
+function realpathWithMissingTail(absolute, native) {
+  const missing = [];
+  let cursor = absolute;
+  while (true) {
+    const parent = path.dirname(cursor);
+    if (native && fs.existsSync(cursor)) {
+      try {
+        const resolved = fs.realpathSync.native ? fs.realpathSync.native(cursor) : fs.realpathSync(cursor);
+        return path.resolve(resolved, ...missing);
+      } catch {
+        return absolute;
+      }
+    }
+    if (parent === cursor) return absolute;
+    if (!native) {
+      try { return path.join(fs.realpathSync(cursor), ...missing); } catch { /* try the parent */ }
+    }
+    missing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function slashPath(value) {
+  return value.split(path.sep).join('/');
+}
+
+function canonicalAcpPath(rawPath, project, {
+  pushed = false, relativeWithoutProject = true, readSelector = false, allowProjectRoot = false,
+} = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  if (pushed && /[\u0000\r\n]/.test(rawPath)) return null;
+  const cleaned = rawPath.trim().replace(pushed ? /^file:\/\//i : /^file:\/\//, '');
+  if (pushed) project = typeof project === 'string' ? project.trim() : null;
+  const absolute = path.isAbsolute(cleaned);
+  let resolved = absolute ? path.normalize(cleaned)
+    : (project && !pushed ? path.resolve(project, cleaned) : cleaned);
+  if (project && (absolute || !pushed)) {
+    const base = path.resolve(project);
+    if (resolved === base) return allowProjectRoot && readSelector ? '.' : null;
+    if (resolved.startsWith(base + path.sep)) resolved = slashPath(resolved.slice(base.length + 1));
+  }
+  if (pushed) {
+    const normalized = absolute ? slashPath(resolved) : resolved.replace(/\\/g, '/');
+    return normalized.trim().slice(0, 240) || null;
+  }
+  return absolute || project || relativeWithoutProject ? resolved : null;
+}
+
+function canonicalizeWorkingSetPath(rawPath, {
+  project = null,
+  cwd = null,
+  filesystem = null,
+  home = null,
+  ompSelectors = false,
+  readSelector = false,
+  ...lexicalOptions
+} = {}) {
+  if (!filesystem) return canonicalAcpPath(rawPath, project, { ...lexicalOptions, readSelector });
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+
+  const native = filesystem === 'native';
+  let filePath = rawPath;
+  if (ompSelectors) {
+    if (filePath.includes('\0')) return null;
+    filePath = filePath.trim().slice(0, 4096);
+    if (readSelector) filePath = filePath.replace(/:(?:raw|img|conflicts|\d+(?:[-+]\d*)?|-\d+)(?:,\d+(?:-\d+)?)?(?=:|$)/g, '');
+    if (!filePath || /[:?*;]/.test(filePath)) return null;
+    if (filePath.startsWith('~/')) filePath = path.join(home, filePath.slice(2));
+  } else if (native) {
+    if (filePath.includes('\0')) return null;
+    if (typeof project !== 'string' || !project.trim()) project = null;
+    if (typeof cwd !== 'string' || !cwd.trim()) cwd = null;
+  }
+
+  const absolute = path.resolve(cwd || project || process.cwd(), filePath);
+  if (ompSelectors) {
+    try { if (fs.statSync(absolute).isDirectory()) return null; } catch { /* missing files are valid writes */ }
+  }
+  const canonical = realpathWithMissingTail(absolute, native);
+  for (const [basePath, prefix] of [[project, ''], [home, native ? '' : '~/']]) {
+    if (!basePath) continue;
+    let base = path.resolve(basePath);
+    if (native) base = realpathWithMissingTail(base, true);
+    else {
+      try { base = fs.realpathSync(base); } catch { /* keep the resolved path */ }
+    }
+    if (!isPathInside(canonical, base)) continue;
+    const relative = path.relative(base, canonical);
+    if (relative) return prefix + (native ? relative : slashPath(relative));
+    if (ompSelectors) continue;
+    if (native) return '.';
+    return prefix ? '~' : path.basename(canonical);
+  }
+  return native ? canonical : slashPath(canonical);
+}
+
+function* reverseWorkingSet(items) {
+  for (let i = items.length - 1; i >= 0; i--) yield items[i];
+}
+
+function buildWorkingSet(items, { newestFirst = false, defaultAt, ...pathOptions } = {}) {
+  const result = [];
+  const seen = new Set();
+  for (const item of newestFirst ? items : reverseWorkingSet(items)) {
+    const canonical = canonicalizeWorkingSetPath(item.path, {
+      ...pathOptions,
+      cwd: item.cwd ?? pathOptions.cwd,
+      readSelector: item.readSelector,
+    });
+    if (!canonical || seen.has(canonical)) continue;
+    seen.add(canonical);
+    const at = defaultAt === undefined ? item.at : item.at || defaultAt;
+    result.push({ path: canonical, op: item.op, at, source: 'transcript' });
+    if (result.length === 16) break;
+  }
+  return result;
+}
+
 module.exports = {
+  buildWorkingSet,
+  canonicalAcpPath,
+  canonicalizeWorkingSetPath,
+  createJsonlReader,
+  DEFAULT_TOOL_FIELDS,
+  finiteOrNull,
+  hobotnicaHomeDir,
+  isPathInside,
+  loadNodeSqlite,
+  mtimeOf,
+  parseEpochMsRaw,
+  parseEpochMsScalingSeconds,
+  safeExistingFile,
+  safeJsonParse,
+  SESSION_ID_PREFIXES,
+  stripSessionIdPrefix,
+  T3_PARENT_PREFIXES,
   observeReads,
   readFailures,
   TORN_JSON,
@@ -1035,6 +1286,7 @@ module.exports = {
   mcpJobOwnerAlive,
   mcpProcessParent,
   readLinuxProcess,
+  readStateRange,
   readStateWindow,
   sameStateVersion,
   stateFileStat,

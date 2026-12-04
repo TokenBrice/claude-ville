@@ -1,3 +1,4 @@
+const { parseEpochMsRaw } = require('./shared');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -1106,13 +1107,6 @@ function stableHash(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex').slice(0, 16);
 }
 
-function parseTimestamp(value) {
-  if (value == null) return 0;
-  if (Number.isFinite(Number(value))) return Number(value);
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
 function tryParseJson(value) {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
@@ -2165,7 +2159,7 @@ function gitEventIdentity(type, commandHash, context, segmentIndex) {
     context.sessionId || null,
     context.sourceId || null,
     normalizeProjectPath(context.project),
-    parseTimestamp(context.identityTs ?? context.ts),
+    parseEpochMsRaw(context.identityTs ?? context.ts),
     type,
     commandHash,
   ];
@@ -2245,9 +2239,9 @@ function createGitEvent(segmentText, type, dryRun, context, parsed = {}) {
   const provider = context.provider || 'unknown';
   const sessionId = context.sessionId || null;
   const sourceId = context.sourceId || null;
-  const ts = parseTimestamp(context.ts);
+  const ts = parseEpochMsRaw(context.ts);
   const project = normalizeProjectPath(context.project);
-  const completedAt = parseTimestamp(context.completedAt);
+  const completedAt = parseEpochMsRaw(context.completedAt);
   const confidence = forge
     ? 0.7
     : (parsed.completionKnown ? 0.98 : (parsed.evidence ? 0.92 : 0.85));
@@ -2907,7 +2901,7 @@ function parseGitEventsFromCommand(command, context = {}, options = {}) {
         || context.status === 'rejected'
         || GH_CHECKS_REJECTED_OUTPUT_RE.test(output);
       if (cancelledOrRejected || segment.outcome === 'notRun') continue;
-      const completedAt = parseTimestamp(context.completedAt);
+      const completedAt = parseEpochMsRaw(context.completedAt);
       const hasCompletion = completedAt > 0
         || exit !== null
         || contextExitCode !== null
@@ -2968,7 +2962,7 @@ function parseGitEventsFromCommand(command, context = {}, options = {}) {
       const rawNormalized = normalizeCommand(displayCommand(segment.text));
       const commandHash = stableHash(stripSecrets(rawNormalized));
       const segmentIndex = Number(segment.index) || 0;
-      const ts = parseTimestamp(context.ts);
+      const ts = parseEpochMsRaw(context.ts);
       events.push(scrubEventStrings({
         id: `git-checks-${stableHash(gitEventIdentity('checks', commandHash, context, segmentIndex))}`,
         type: 'checks',
@@ -3279,7 +3273,7 @@ function compactGitEventsForWire(sessions) {
 }
 
 function eventTime(event) {
-  return parseTimestamp(event?.completedAt || event?.completed_at || event?.ts || event?.timestamp || event?.time);
+  return parseEpochMsRaw(event?.completedAt || event?.completed_at || event?.ts || event?.timestamp || event?.time);
 }
 
 function eventSha(event) {

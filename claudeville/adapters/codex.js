@@ -9,6 +9,7 @@
  *   {"type":"event_msg","payload":{"type":"turn_complete","usage":{...}}}
  */
 const fs = require('fs');
+const { createMcpJournal } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
 const { fileURLToPath } = require('url');
@@ -21,15 +22,17 @@ const {
   readLinuxProcess,
   readStateWindow,
   stateFileStat,
-  statCacheKey,
   parseJsonLines,
   readHeadText: readSharedHeadText,
   readJsonLineWindows: readSharedJsonLineWindows,
-  readJsonLines: readSharedJsonLines,
+  createJsonlReader,
   stripShellLocationPrefix,
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
   sessionFromFiles,
+  parseEpochMsRaw,
+  safeJsonParse,
+  buildWorkingSet,
 } = require('./shared');
 const { WaitReason, deriveTurnState, toEpochMs } = require('./turnState');
 const { makeDialogue, pickDialogue } = require('./dialogue');
@@ -45,31 +48,28 @@ const MCP_STATE_DIR = path.resolve(process.env.CLAUDEVILLE_CODEX_STATE_DIR || pr
 const MCP_JOURNAL = path.join(MCP_STATE_DIR, 'journal.jsonl');
 const MCP_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
-function readMcpJournal(stat) {
-  const jobs = new Map();
-  const text = readStateWindow(MCP_JOURNAL, stat, 4 * 1024 * 1024, 'tail');
-  if (text === null) return null;
-  for (const line of text.split('\n').slice(-8000)) {
-    let row;
-    try { row = JSON.parse(line); } catch { continue; }
-    if (typeof row?.job_id !== 'string' || !MCP_ID.test(row.job_id)
-      || !['queued', 'started', 'finished'].includes(row.event) || !Number.isSafeInteger(row.ts) || row.ts <= 0) continue;
-    const job = jobs.get(row.job_id) || { jobId: row.job_id };
-    jobs.set(row.job_id, job);
-    if (typeof row.label === 'string' && row.label.trim()) job.label = row.label.trim().slice(0, 128);
-    if (row.event === 'started') {
-      job.startedAt = row.ts;
-      job.ownerPid = row.pid;
-      job.ownerStart = typeof row.pid_start === 'string' ? row.pid_start : null;
-    }
-    if (row.event === 'finished') {
-      job.endedAt = row.ts;
-      job.status = row.status;
-      job.errorKind = typeof row.error_kind === 'string' && /^[a-z0-9_-]{1,64}$/i.test(row.error_kind) ? row.error_kind : null;
-      if (typeof row.session_id === 'string' && MCP_ID.test(row.session_id)) job.threadId = row.session_id;
-    }
+function applyMcpRecord(jobs, row) {
+  if (typeof row?.job_id !== 'string' || !MCP_ID.test(row.job_id)
+    || !['queued', 'started', 'finished'].includes(row.event) || !Number.isSafeInteger(row.ts) || row.ts <= 0) return;
+  const job = jobs.get(row.job_id) || { jobId: row.job_id };
+  jobs.set(row.job_id, job);
+  if (typeof row.label === 'string' && row.label.trim()) job.label = row.label.trim().slice(0, 128);
+  if (row.event === 'started') {
+    job.startedAt = row.ts;
+    job.ownerPid = row.pid;
+    job.ownerStart = typeof row.pid_start === 'string' ? row.pid_start : null;
   }
-  return [...jobs.values()].reverse();
+  if (row.event === 'finished') {
+    job.endedAt = row.ts;
+    job.status = row.status;
+    job.errorKind = typeof row.error_kind === 'string' && /^[a-z0-9_-]{1,64}$/i.test(row.error_kind) ? row.error_kind : null;
+    if (typeof row.session_id === 'string' && MCP_ID.test(row.session_id)) job.threadId = row.session_id;
+  }
+}
+
+function readMcpTail(file, stat, maxBytes, maxLines) {
+  const text = readStateWindow(file, stat, maxBytes, 'tail');
+  return text === null ? null : text.split('\n').slice(-maxLines).map(safeJsonParse);
 }
 
 function mcpThreadFromEvents(jobDir, previousThread) {
@@ -113,7 +113,6 @@ const INJECTED_USER_PREFIXES = /^\s*(<environment_context>|<recommended_plugins>
 const HEADLESS_SOURCES = new Set(['exec', 'mcp']);
 const GIT_EVENT_SCAN_LINES = 5000;
 const MAX_CURRENT_TOOL_INPUT_CHARS = 500;
-const MAX_WORKING_SET_ITEMS = 16;
 const MAX_ROLLOUT_DAY_DIRS = 8192;
 const MAX_ROLLOUT_FILES = Math.max(
   1,
@@ -160,17 +159,13 @@ function readHeadText(filePath, maxBytes = MAX_METADATA_BYTES) {
   return readSharedHeadText(filePath, maxBytes);
 }
 
-function readJsonLines(filePath, { from = 'end', count = 50 } = {}) {
-  return readSharedJsonLines(filePath, {
-    from,
-    count,
-    headMaxBytes: MAX_HEAD_BYTES,
-    tailChunkBytes: TAIL_CHUNK_BYTES,
-    tailMaxBytes: MAX_TAIL_BYTES,
-    source: 'codex',
-  });
-}
-
+const readJsonLines = createJsonlReader({
+  count: 50,
+  headMaxBytes: MAX_HEAD_BYTES,
+  tailChunkBytes: TAIL_CHUNK_BYTES,
+  tailMaxBytes: MAX_TAIL_BYTES,
+  source: 'codex',
+});
 function readJsonLineWindows(filePath, counts) {
   return readSharedJsonLineWindows(filePath, counts, {
     tailChunkBytes: TAIL_CHUNK_BYTES,
@@ -870,101 +865,31 @@ function inferCodexModel(detail) {
   return `gpt-5.6-${match[1].toLowerCase()}`;
 }
 
-function realpathWithMissingTail(value) {
-  const resolved = path.resolve(value);
-  let cursor = resolved;
-  const missing = [];
-
-  while (!fs.existsSync(cursor)) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) return resolved;
-    missing.unshift(path.basename(cursor));
-    cursor = parent;
-  }
-
-  try {
-    const canonicalParent = fs.realpathSync.native
-      ? fs.realpathSync.native(cursor)
-      : fs.realpathSync(cursor);
-    return path.resolve(canonicalParent, ...missing);
-  } catch {
-    return resolved;
-  }
-}
-
-function relativeWithin(basePath, targetPath) {
-  if (!basePath) return null;
-  const relative = path.relative(basePath, targetPath);
-  if (relative === '') return '.';
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
-  return relative;
-}
-
-function canonicalWorkingSetPath(rawPath, { cwd = null, project = null } = {}) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return null;
-  const base = typeof cwd === 'string' && cwd.trim()
-    ? cwd
-    : (typeof project === 'string' && project.trim() ? project : process.cwd());
-  const absolute = path.isAbsolute(rawPath)
-    ? path.normalize(rawPath)
-    : path.resolve(base, rawPath);
-  const canonical = realpathWithMissingTail(absolute);
-  const canonicalProject = typeof project === 'string' && project.trim()
-    ? realpathWithMissingTail(project)
-    : null;
-  const projectRelative = relativeWithin(canonicalProject, canonical);
-  if (projectRelative !== null) return projectRelative;
-
-  const canonicalHome = realpathWithMissingTail(path.dirname(CODEX_DIR));
-  const homeRelative = relativeWithin(canonicalHome, canonical);
-  return homeRelative === null ? canonical : homeRelative;
-}
-
-function fileChangeRecords(changes) {
+function fileChangePaths(changes) {
   if (Array.isArray(changes)) {
-    return changes.flatMap((change) => {
-      if (typeof change === 'string') return [{ path: change, change: null }];
-      if (!change || typeof change !== 'object') return [];
-      const changePath = typeof change.path === 'string'
-        ? change.path
-        : (typeof change.file_path === 'string' ? change.file_path : null);
-      return changePath ? [{ path: changePath, change }] : [];
-    });
+    return changes.map(change => typeof change === 'string' ? change
+      : typeof change?.path === 'string' ? change.path : change?.file_path);
   }
-  if (!changes || typeof changes !== 'object') return [];
-  return Object.entries(changes).map(([changePath, change]) => ({ path: changePath, change }));
+  return changes && typeof changes === 'object' ? Object.keys(changes) : [];
 }
 
-function appendFileChanges(workingSet, seenPaths, entry, project) {
-  const payload = entry?.payload;
-  const item = payload?.item;
-  if (
-    entry?.type !== 'event_msg'
-    || payload?.type !== 'item_completed'
-    || !item
-    || typeof item !== 'object'
-    || item.type !== 'FileChange'
-  ) return;
+function* fileChangesNewestFirst(entries, project) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    const payload = entry?.payload;
+    const item = payload?.item;
+    if (entry?.type !== 'event_msg' || payload?.type !== 'item_completed' || item?.type !== 'FileChange') continue;
 
-  const at = toEpochMs(payload.completed_at_ms)
-    || toEpochMs(payload.started_at_ms)
-    || toEpochMs(entry.timestamp)
-    || 0;
-  const cwd = typeof item.cwd === 'string'
-    ? item.cwd
-    : (typeof payload.cwd === 'string' ? payload.cwd : project);
-
-  for (const record of fileChangeRecords(item.changes)) {
-    if (workingSet.length >= MAX_WORKING_SET_ITEMS) return;
-    const canonicalPath = canonicalWorkingSetPath(record.path, { cwd, project });
-    if (!canonicalPath || seenPaths.has(canonicalPath)) continue;
-    seenPaths.add(canonicalPath);
-    workingSet.push({
-      path: canonicalPath,
-      op: 'write',
-      at,
-      source: 'transcript',
-    });
+    const at = toEpochMs(payload.completed_at_ms)
+      || toEpochMs(payload.started_at_ms)
+      || toEpochMs(entry.timestamp)
+      || 0;
+    const cwd = typeof item.cwd === 'string'
+      ? item.cwd
+      : (typeof payload.cwd === 'string' ? payload.cwd : project);
+    for (const filePath of fileChangePaths(item.changes)) {
+      yield { path: filePath, op: 'write', at, cwd };
+    }
   }
 }
 
@@ -1087,8 +1012,6 @@ function parseRollout(filePath, scanContext = null) {
     || readJsonLines(filePath, { from: 'end', count: SUMMARY_SCAN_LINES });
   const candidates = [];
   const candidateCounts = { plan: 0, thinking: 0, assistant: 0 };
-  const workingSet = [];
-  const workingSetPaths = new Set();
   const lastResults = [];
   const sessionId = rolloutSessionId(path.basename(filePath));
   let tailPermissionMode = null;
@@ -1104,7 +1027,7 @@ function parseRollout(filePath, scanContext = null) {
       text,
       kind,
       source,
-      observedAt: parseTimestamp(entry?.timestamp),
+      observedAt: parseEpochMsRaw(entry?.timestamp),
       actionId: payload?.call_id || payload?.id || null,
       project: detail.project,
     });
@@ -1190,7 +1113,6 @@ function parseRollout(filePath, scanContext = null) {
     }
 
     if (entry.type === 'event_msg') {
-      appendFileChanges(workingSet, workingSetPaths, entry, detail.project);
       if (!detail.lastPrompt && payload.type === 'user_message') {
         detail.lastPrompt = projectCodexPrompt(payload.message ?? payload.text ?? payload.content);
       }
@@ -1273,7 +1195,12 @@ function parseRollout(filePath, scanContext = null) {
     detail.awaitingSince = tracker.question.since;
   }
   detail.signalSource = 'transcript';
-  detail.workingSet = workingSet;
+  detail.workingSet = buildWorkingSet(fileChangesNewestFirst(entries, detail.project), {
+    newestFirst: true,
+    project: detail.project,
+    filesystem: 'native',
+    home: path.dirname(CODEX_DIR),
+  });
   detail.lastResults = lastResults;
   detail.dialogue = pickDialogue(candidates, { now: Date.now() });
 
@@ -1728,13 +1655,6 @@ function normalizeCommand(command) {
   return String(command || '').trim().replace(/\s+/g, ' ');
 }
 
-function parseTimestamp(value) {
-  if (value == null) return 0;
-  if (Number.isFinite(Number(value))) return Number(value);
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
 function commandFromExecPayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
   if (typeof payload.command === 'string') return payload.command;
@@ -1761,7 +1681,7 @@ function completionFromExecEvent(entry) {
 
   const rawExitCode = payload.exit_code ?? payload.exitCode ?? payload.code;
   const exitCode = Number.isFinite(Number(rawExitCode)) ? Number(rawExitCode) : null;
-  const completedAt = parseTimestamp(entry.timestamp || payload.timestamp || payload.completedAt || payload.completed_at);
+  const completedAt = parseEpochMsRaw(entry.timestamp || payload.timestamp || payload.completedAt || payload.completed_at);
   let success = null;
   if (typeof payload.success === 'boolean') {
     success = payload.success;
@@ -2341,26 +2261,31 @@ function recordRolloutDiscoveryStats(startedAt, activeThresholdMs, counters, res
 // ─── Adapter class ────────────────────────────────────
 
 class CodexAdapter {
+  mcpJournal = createMcpJournal(MCP_JOURNAL, {
+    applyRecord: applyMcpRecord,
+    readTail: readMcpTail,
+    project: jobs => [...jobs.values()].reverse(),
+  });
+
   readMcpThreads() {
-    const stat = stateFileStat(MCP_JOURNAL);
-    const key = stat && statCacheKey(MCP_JOURNAL, stat);
-    if (this.mcpJournal?.key !== key) {
-      const jobs = stat ? readMcpJournal(stat) : [];
-      if (!jobs) return this.mcpThreads ?? new Map();
-      this.mcpJournal = { key, jobs };
-    }
     const threads = new Map();
     const eventThreads = new Map();
     this.pendingMcpDirs = [];
     let heads = 0;
-    for (const job of this.mcpJournal.jobs) {
+    for (const job of this.mcpJournal.read()) {
       let threadId = job.threadId;
-      if (!threadId && (job.startedAt || job.endedAt) && heads < 256) {
-        heads++;
-        const dir = path.join(MCP_STATE_DIR, 'jobs', job.jobId);
-        threadId = mcpThreadFromEvents(dir, this.mcpEventThreads?.get(job.jobId));
+      if (!threadId && (job.startedAt || job.endedAt)) {
+        const previousThread = this.mcpEventThreads?.get(job.jobId);
+        if (heads < 256) {
+          heads++;
+          const dir = path.join(MCP_STATE_DIR, 'jobs', job.jobId);
+          threadId = mcpThreadFromEvents(dir, previousThread);
+          if (!threadId && !job.endedAt && this.pendingMcpDirs.length < 64) this.pendingMcpDirs.push(dir);
+        } else {
+          // A retained job can outlive a tail full of newer event heads.
+          threadId = previousThread;
+        }
         if (threadId) eventThreads.set(job.jobId, threadId);
-        if (!threadId && !job.endedAt && this.pendingMcpDirs.length < 64) this.pendingMcpDirs.push(dir);
       }
       if (!threadId) continue;
       if (!threads.has(threadId)) threads.set(threadId, []);

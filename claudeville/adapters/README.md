@@ -30,6 +30,8 @@ Adapters never write. Provider session files are inputs; do not mutate them.
 - `shared.js`: bounded JSONL tail readers, parse diagnostics, read-failure tracking, shared detail/summary helpers, the MCP job-owner liveness rule (`mcpJobOwnerAlive`) that `deepseek.js` and `glm.js` share, and non-blocking opens: every bounded reader opens its file read-only with `O_NONBLOCK`, and an `EAGAIN` read counts as zero bytes, so a stray pipe or socket planted in a state directory reads empty instead of hanging the scan.
 - `t3code.js`: read-only `node:sqlite` queries against T3 Code (`~/.t3/userdata/statev2.sqlite`) and Hobotnica (`$HOBOTNICA_HOME/userdata/statev2.sqlite`, default `~/.local/share/hobotnica/userdata/statev2.sqlite`) state databases, shared by `antigravity.js`, `claude.js`, `codex.js`, and `glm.js` (delegate lineage, renamed threads, active runs/delegates, and ACP GLM discovery).
 
+Adapter implementation helpers live in `lib/`. [`mcpJournal.js`](lib/mcpJournal.js) folds bounded journal tails and guarded appends for GLM, DeepSeek, and Codex while retaining live jobs and recent completions. [`glmTranscript.js`](lib/glmTranscript.js) accumulates standalone ACP GLM and T3 GLM transcript output. [`hookRedaction.js`](lib/hookRedaction.js) shares credential redaction between the server overlay and the lightweight shell hook client.
+
 Adapter availability is automatic; empty provider output is not necessarily an error. `adapters/index.js` caches lists for 2000 ms and details for 5000 ms. A detail failure returns stale cached data when available, otherwise an empty detail shape.
 
 Registration and runtime metadata live in `claudeville/adapters/index.js`:
