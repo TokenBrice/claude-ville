@@ -6,6 +6,7 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { DASHBOARD_LOCATE_IN_WORLD_EVENT } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
 import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudeville/src/presentation/shared/ChronicleTapestry.js';
 import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
+import { installFolioGlobals } from './support/dashboard-folio-dom.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { InspectionGlass, writeGlassSetting } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
@@ -20,18 +21,14 @@ const source = path => readFileSync(new URL('../../claudeville/' + path, import.
 const html = source('index.html');
 
 function surface(t) {
-    const oldWindow = globalThis.window, oldDoc = globalThis.document;
     const topbar = new EventTarget();
     topbar.getBoundingClientRect = () => ({ height: 48 });
     const root = { dataset: {} };
-    globalThis.window = new EventTarget();
-    globalThis.window.location = new URL('http://localhost/');
-    globalThis.document = { documentElement: root, getElementById: id => id === 'topbar' ? topbar : null };
-    t.after(() => {
-        if (oldWindow) globalThis.window = oldWindow;
-        else delete globalThis.window;
-        if (oldDoc) globalThis.document = oldDoc;
-        else delete globalThis.document;
+    const fakeWindow = new EventTarget();
+    fakeWindow.location = new URL('http://localhost/');
+    installFolioGlobals(t, {
+        window: fakeWindow,
+        document: { documentElement: root, getElementById: id => id === 'topbar' ? topbar : null },
     });
     const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
         camera: {}, _worldModeActive: true, motionScale: 0,
@@ -297,13 +294,9 @@ test('the shell boots Strip without changing the requested renderer, and wires i
 
 test('the Chronicle panel exports the cropped postcard and villagers in a dated tapestry PNG', async t => {
     installFrameCanvas(t);
-    const previousWindow = globalThis.window;
-    globalThis.window = new EventTarget();
-    globalThis.window.location = new URL('http://localhost/');
-    t.after(() => {
-        if (previousWindow) globalThis.window = previousWindow;
-        else delete globalThis.window;
-    });
+    const fakeWindow = new EventTarget();
+    fakeWindow.location = new URL('http://localhost/');
+    installFolioGlobals(t, { window: fakeWindow });
     const { App } = await import('../../claudeville/src/presentation/App.js');
     const postcard = recordingCanvas(320, 204);
     const villagers = ['Atlas', 'Bram'].map(name => ({
@@ -358,28 +351,17 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
 
 test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {
     installFrameCanvas(t);
-    const previousWindow = globalThis.window;
-    globalThis.window = new EventTarget();
-    t.after(() => {
-        if (previousWindow) globalThis.window = previousWindow;
-        else delete globalThis.window;
+    const pending = new Map();
+    let nextRaf = 0;
+    installFolioGlobals(t, {
+        window: new EventTarget(),
+        requestAnimationFrame: callback => { pending.set(++nextRaf, callback); return nextRaf; },
+        cancelAnimationFrame: id => pending.delete(id),
     });
     document.getElementById = () => null;
     document.querySelector = () => null;
     document.addEventListener = document.removeEventListener = () => {};
     const { App } = await import('../../claudeville/src/presentation/App.js');
-    const pending = new Map();
-    let nextRaf = 0;
-    const previousRaf = globalThis.requestAnimationFrame;
-    const previousCancel = globalThis.cancelAnimationFrame;
-    globalThis.requestAnimationFrame = callback => { pending.set(++nextRaf, callback); return nextRaf; };
-    globalThis.cancelAnimationFrame = id => pending.delete(id);
-    t.after(() => {
-        if (previousRaf) globalThis.requestAnimationFrame = previousRaf;
-        else delete globalThis.requestAnimationFrame;
-        if (previousCancel) globalThis.cancelAnimationFrame = previousCancel;
-        else delete globalThis.cancelAnimationFrame;
-    });
     const actor = { id: 'village-actor', name: 'Atlas' };
     const calls = [];
     let resume;
