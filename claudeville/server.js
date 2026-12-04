@@ -21,6 +21,7 @@ const {
   getGitEnrichmentPerfStats,
   getJsonlDiagnostics,
   setAdapterDataReadyCallback,
+  normalizeDirtyDescriptor,
   adapters,
 } = require('./adapters');
 const { clearTailCache, getTailCacheDiagnostics, pruneTailStates } = require('./adapters/shared');
@@ -223,7 +224,7 @@ function sendApiPayload(res, label, buildPayload, errorMessage) {
   }
 }
 
-function readJsonBody(req, callback) {
+function readJsonBody(req, res, callback) {
   const parsed = new Promise((resolve, reject) => {
     let body = '';
     let byteLength = 0;
@@ -247,7 +248,11 @@ function readJsonBody(req, callback) {
     });
     req.on('error', reject);
   });
-  return parsed.then(body => callback(null, body), err => callback(err));
+  return parsed.then(callback, err => (
+    err.statusCode === 413
+      ? sendError(res, 413, 'Payload Too Large')
+      : sendError(res, 400, 'invalid JSON body')
+  ));
 }
 
 function cacheControlFor(parsedUrl, filePath) {
@@ -449,12 +454,7 @@ function handleGetSessionDetail(req, res, parsedUrl) {
  * Batch-fetch details for visible/selected sessions.
  */
 function handlePostSessionDetails(req, res) {
-  return readJsonBody(req, (err, body = {}) => {
-    if (err) {
-      const statusCode = err.statusCode === 413 ? 413 : 400;
-      const message = statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body';
-      return sendError(res, statusCode, message);
-    }
+  return readJsonBody(req, res, (body = {}) => {
     const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
     const valid = [];
     for (const item of items) {
@@ -496,11 +496,7 @@ function ingestTokenAccepted(req) {
 function handlePostIngestHook(req, res) {
   if (!ingestTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  return readJsonBody(req, (err, body) => {
-    if (err) {
-      const statusCode = err.statusCode === 413 ? 413 : 400;
-      return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
-    }
+  return readJsonBody(req, res, body => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return sendError(res, 400, 'invalid hook event');
     }
@@ -657,11 +653,7 @@ function bridgeTokenAccepted(req) {
 function handlePostIngestHobotnica(req, res) {
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  return readJsonBody(req, (err, body) => {
-    if (err) {
-      const statusCode = err.statusCode === 413 ? 413 : 400;
-      return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
-    }
+  return readJsonBody(req, res, body => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return sendError(res, 400, 'invalid hobotnica telemetry envelope');
     }
@@ -693,7 +685,8 @@ function handlePostIngestHobotnica(req, res) {
         assetVersion: portraitAck.assetVersion,
       });
     } catch (ingestError) {
-      const message = typeof ingestError?.code === 'string' && ingestError.code.startsWith('INVALID_')
+      const code = sanitizeErrorCode(ingestError?.code);
+      const message = code?.startsWith('INVALID_') && code === ingestError.code
         ? String(ingestError.message || 'invalid hobotnica telemetry envelope')
         : 'invalid hobotnica telemetry envelope';
       return sendError(res, 400, message);
@@ -716,11 +709,7 @@ function boundedFocusId(value, maxLen = 256) {
 function handlePostFocus(req, res) {
   if (!bridgeTokenAccepted(req)) return sendError(res, 401, 'Unauthorized');
 
-  return readJsonBody(req, (err, body) => {
-    if (err) {
-      const statusCode = err.statusCode === 413 ? 413 : 400;
-      return sendError(res, statusCode, statusCode === 413 ? 'Payload Too Large' : 'invalid JSON body');
-    }
+  return readJsonBody(req, res, body => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return sendError(res, 400, 'invalid focus request');
     }
@@ -773,7 +762,7 @@ function handlePostFocus(req, res) {
 const PROVIDER_HEALTH_STATES = new Set(['unavailable', 'empty', 'healthy', 'degraded']);
 const PROVIDER_WATCH_STATES = new Set(['unavailable', 'pending', 'idle', 'watching', 'failed']);
 
-function safeProviderErrorCode(value) {
+function sanitizeErrorCode(value) {
   if (typeof value !== 'string' || !value) return null;
   const normalized = value
     .toUpperCase()
@@ -790,7 +779,7 @@ function serializeProviderHealth(records = []) {
     sessions: Math.max(0, Number(record?.sessions) || 0),
     lastScanStartedAt: Number(record?.lastScanStartedAt) || null,
     lastSuccessAt: Number(record?.lastSuccessAt) || null,
-    errorCode: safeProviderErrorCode(record?.errorCode),
+    errorCode: sanitizeErrorCode(record?.errorCode),
     watchState: PROVIDER_WATCH_STATES.has(record?.watchState) ? record.watchState : 'unavailable',
     skippedLines: Math.max(0, Number(record?.skippedLines) || 0),
   }));
@@ -1028,105 +1017,6 @@ function findTeamMemberInfoForPortrait(agentId) {
   return null;
 }
 
-function findMatchedHobotnicaPushEntry({
-  agentId,
-  sessionId,
-  nativeSessionId,
-  threadId,
-  subagentId,
-  provider,
-}) {
-  hobotnicaPush.prune(Date.now());
-  const normProvider = normalizePortraitProviderKey(provider);
-  const lookup = hobotnicaPush._canonicalByLookup;
-  const byNative = hobotnicaPush._canonicalByNative;
-  const entryRefs = hobotnicaPush._canonicalToEntryRef;
-  const instances = hobotnicaPush._instances;
-
-  const lookupEntryByCanonical = (canonicalId) => {
-    if (!canonicalId) return null;
-    const ref = entryRefs?.get(canonicalId);
-    const entry = ref ? instances?.get(ref.instanceId)?.entries?.get(ref.entryKey) || null : null;
-    return { canonicalId, entry };
-  };
-
-  if (lookup) {
-    if (threadId && subagentId) {
-      const both = lookup.get(`thread+subagent::${threadId}::${subagentId}`);
-      if (both) return lookupEntryByCanonical(both);
-    }
-    if (subagentId) {
-      const bySub = lookup.get(`subagent::${subagentId}`);
-      if (bySub) return lookupEntryByCanonical(bySub);
-    }
-    if (threadId) {
-      const byThread = lookup.get(`thread::${threadId}`) || lookup.get(`key::${threadId}`);
-      if (byThread) return lookupEntryByCanonical(byThread);
-    }
-    if (nativeSessionId) {
-      if (normProvider && byNative) {
-        const byProvNative = byNative.get(`${normProvider}::${nativeSessionId}`)
-          || byNative.get(`${normProvider}::${nativeSessionId.toLowerCase()}`);
-        if (byProvNative) return lookupEntryByCanonical(byProvNative);
-      }
-      const matchedNative = lookup.get(`native::${nativeSessionId}`);
-      if (matchedNative) return lookupEntryByCanonical(matchedNative);
-    }
-    for (const directId of [sessionId, agentId]) {
-      if (!directId) continue;
-      const byDirect = lookup.get(`session::${directId}`)
-        || lookup.get(`thread::${directId}`)
-        || lookup.get(`native::${directId}`);
-      if (byDirect) return lookupEntryByCanonical(byDirect);
-    }
-  }
-
-  if (instances) {
-    for (const instance of instances.values()) {
-      for (const entry of instance.entries.values()) {
-        const expectedDisk = hobotnicaPush._expectedDiskCanonicalId(entry);
-        const syntheticId = hobotnicaPush._syntheticCanonicalId(entry);
-        const matchesPair = Boolean(
-          threadId
-          && subagentId
-          && (entry.owningThreadId === threadId || entry.childThreadId === threadId || entry.agentThreadId === threadId)
-          && entry.subagentId === subagentId,
-        );
-        const matchesSub = Boolean(subagentId && !threadId && entry.subagentId === subagentId);
-        const matchesThread = Boolean(
-          threadId
-          && !subagentId
-          && (entry.agentThreadId === threadId || entry.key === threadId || (entry.origin === 'root' && entry.owningThreadId === threadId)),
-        );
-        const matchesNative = Boolean(
-          nativeSessionId
-          && entry.nativeSessionId
-          && entry.nativeSessionId.toLowerCase() === nativeSessionId.toLowerCase()
-          && (!normProvider || entry.provider === normProvider),
-        );
-        const matchesDirect = [sessionId, agentId].some((id) => Boolean(
-          id
-          && (
-            entry.key === id
-            || entry.agentThreadId === id
-            || (expectedDisk && expectedDisk === id)
-            || (syntheticId && syntheticId === id)
-            || (entry.nativeSessionId && entry.nativeSessionId.toLowerCase() === id.toLowerCase() && (!normProvider || entry.provider === normProvider))
-          ),
-        ));
-        if (matchesPair || matchesSub || matchesThread || matchesNative || matchesDirect) {
-          const directSynthetic = Boolean(syntheticId && (sessionId === syntheticId || agentId === syntheticId));
-          return {
-            canonicalId: (directSynthetic ? syntheticId : (expectedDisk || syntheticId)) || null,
-            entry,
-          };
-        }
-      }
-    }
-  }
-  return null;
-}
-
 function findLiveSessionForPortrait(sessions, {
   canonicalId,
   agentId,
@@ -1249,13 +1139,13 @@ function handleGetPortrait(req, res, parsedUrl) {
     const hasIdentityHint = Boolean(agentId || sessionId || nativeSessionId || threadId || subagentId);
     const liveSessions = hasIdentityHint ? getLiveSessionsForPortrait() : [];
     const pushMatch = hasIdentityHint
-      ? findMatchedHobotnicaPushEntry({
+      ? hobotnicaPush.resolveCanonicalEntry({
         agentId,
         sessionId,
         nativeSessionId,
         threadId,
         subagentId,
-        provider: queryProvider,
+        provider: normalizePortraitProviderKey(queryProvider),
       })
       : null;
     const liveSession = hasIdentityHint
@@ -1948,16 +1838,11 @@ function flushWebSocket(socket) {
   if (socket._cvNeedsFullUpdate) {
     socket._cvNeedsFullUpdate = false;
     // A queued init can report a pending scan before the next broadcast does.
-    const staleAt = lastBroadcastScan.staleAt ?? provisionalInitStaleAt;
-    wsSend(socket, {
-      type: 'update',
-      ...lastBroadcastState,
-      scanning: lastBroadcastScan.scanning || provisionalInitStaleAt !== null,
-      staleAt,
-      server: SERVER_IDENTITY,
+    wsSend(socket, buildFullFrame(lastBroadcastState, {
       seq: broadcastSeq,
-      timestamp: Date.now(),
-    });
+      scanning: lastBroadcastScan.scanning || provisionalInitStaleAt !== null,
+      staleAt: lastBroadcastScan.staleAt ?? provisionalInitStaleAt,
+    }));
   }
 }
 
@@ -1991,6 +1876,10 @@ function startWebSocketHeartbeat() {
 }
 
 // ─── Data broadcast ────────────────────────────────
+
+function buildFullFrame(state, { type = 'update', seq, scanning, staleAt, timestamp = Date.now() }) {
+  return { type, ...state, server: SERVER_IDENTITY, seq, scanning, staleAt, timestamp };
+}
 
 function sendInitialData(socket, { scanning = null, staleAt = null, forceFresh = false } = {}) {
   try {
@@ -2034,10 +1923,7 @@ function sendInitialData(socket, { scanning = null, staleAt = null, forceFresh =
       if (replacesBaseline) {
         const compacted = compactGitEventsForWire(clientSnapshot.sessions);
         state = {
-          sessions: compacted.sessions,
-          gitEventFields: compacted.gitEventFields,
-          gitEventStringTables: compacted.gitEventStringTables,
-          gitEventsById: compacted.gitEventsById,
+          ...compacted,
           collisions: clientSnapshot.collisions,
           teams: getTeamsCached({ force: true }),
           usage: usageQuota.fetchUsage(),
@@ -2067,21 +1953,9 @@ function sendInitialData(socket, { scanning = null, staleAt = null, forceFresh =
       lastDeltaSnapshotAt = Date.now();
       providerDataDirty = false;
     }
-    const initialMessage = {
-      type: 'init',
-      sessions: state.sessions,
-      gitEventFields: state.gitEventFields,
-      gitEventStringTables: state.gitEventStringTables,
-      gitEventsById: state.gitEventsById,
-      collisions: state.collisions,
-      teams: state.teams,
-      usage: state.usage,
-      server: SERVER_IDENTITY,
-      seq,
-      scanning: isScanning,
-      staleAt: snapshotStaleAt,
-      timestamp: Date.now(),
-    };
+    const initialMessage = buildFullFrame(state, {
+      type: 'init', seq, scanning: isScanning, staleAt: snapshotStaleAt,
+    });
     wsSend(socket, initialMessage);
     if (replacesBaseline) {
       // Every delta client shares this sequence. Peers need the new full state,
@@ -2107,21 +1981,12 @@ function replySnapshotUnavailable(socket, err) {
     return;
   }
   provisionalInitStaleAt = sessionSnapshotStaleAt || serverPerf.lastDirty?.at || Date.now();
-  wsSend(socket, {
+  wsSend(socket, buildFullFrame(state, {
     type: 'init',
-    sessions: state.sessions,
-    gitEventFields: state.gitEventFields,
-    gitEventStringTables: state.gitEventStringTables,
-    gitEventsById: state.gitEventsById,
-    collisions: state.collisions,
-    teams: state.teams,
-    usage: state.usage,
-    server: SERVER_IDENTITY,
     seq: broadcastSeq,
     scanning: true,
     staleAt: provisionalInitStaleAt,
-    timestamp: Date.now(),
-  });
+  }));
 }
 
 let watchDebounce = null;
@@ -2266,14 +2131,11 @@ const DELTA_MAX_PATCH_OPS = 500;
 function normalizeServerDirtyDescriptor(value = 'watch', provider = null) {
   const input = value && typeof value === 'object'
     ? value
-    : { reason: value, provider, kind: 'reconcile' };
+    : { reason: value, provider };
   return {
-    provider: input.provider ? String(input.provider).toLowerCase() : null,
-    path: input.path ? path.resolve(String(input.path)) : null,
+    ...normalizeDirtyDescriptor({ ...input, reason: input.reason || 'watch' }),
+    // Overlay and watcher kinds are meaningful to the server before adapter invalidation.
     kind: input.kind || 'reconcile',
-    reason: String(input.reason || 'watch'),
-    sessionId: input.sessionId ? String(input.sessionId) : null,
-    project: input.project ? path.resolve(String(input.project)) : null,
   };
 }
 
@@ -2647,7 +2509,7 @@ function createJsonPatch(prevState, nextState) {
   }
 }
 
-function collectBroadcastPayload({ force = false, overlayOnly = false } = {}) {
+function collectBroadcastState({ force = false, overlayOnly = false } = {}) {
   const stages = {};
   const stage = (label, fn) => {
     const start = Date.now();
@@ -2664,24 +2526,20 @@ function collectBroadcastPayload({ force = false, overlayOnly = false } = {}) {
     return { sessions, collisions: detectCollisions(sessions), generation: sessionDirtyGeneration };
   });
   if (!sessionSnapshot || sessionSnapshot.generation !== sessionDirtyGeneration) {
-    return { payload: null, stages, generation: null };
+    return { state: null, stages, generation: null };
   }
   const compacted = stage('git-events-wire', () => compactGitEventsForWire(sessionSnapshot.sessions));
-  const payload = {
-    type: 'update',
-    sessions: compacted.sessions,
-    gitEventFields: compacted.gitEventFields,
-    gitEventStringTables: compacted.gitEventStringTables,
-    gitEventsById: compacted.gitEventsById,
+  const state = {
+    ...compacted,
     collisions: sessionSnapshot.collisions,
     teams: stage('teams', () => getTeamsCached({ force })),
     usage: stage('usage', () => usageQuota.fetchUsage()),
-    server: SERVER_IDENTITY,
+  };
+  const scan = {
     scanning: pendingTranscript,
     staleAt: pendingTranscript ? sessionSnapshotStaleAt : null,
-    timestamp: Date.now(),
   };
-  return { payload, stages, generation: sessionSnapshot.generation };
+  return { state, scan, stages, generation: sessionSnapshot.generation };
 }
 
 function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' } = {}) {
@@ -2692,26 +2550,19 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
   try {
     const collectStart = Date.now();
     const stampAtCollect = cacheStampCounter;
-    const { payload, stages, generation } = collectBroadcastPayload({ force, overlayOnly });
-    if (!payload || generation !== sessionDirtyGeneration) {
+    const { state: nextState, scan, stages, generation } = collectBroadcastState({ force, overlayOnly });
+    if (!nextState || generation !== sessionDirtyGeneration) {
       scheduleCoordinatedSessionWork({ broadcastReason: reason });
       return;
     }
 
+    const timestamp = Date.now();
     const sigStart = Date.now();
     let signature = lastBroadcastSignature;
     let signatureSkipped = false;
     let serializedState = null;
     if (force || stampAtCollect !== lastBroadcastStamp || lastBroadcastSignature === null) {
-      serializedState = JSON.stringify({
-        sessions: payload.sessions,
-        gitEventFields: payload.gitEventFields,
-        gitEventStringTables: payload.gitEventStringTables,
-        gitEventsById: payload.gitEventsById,
-        collisions: payload.collisions,
-        teams: payload.teams,
-        usage: payload.usage,
-      });
+      serializedState = JSON.stringify(nextState);
       signature = crypto
         .createHash('sha1')
         .update(serializedState)
@@ -2722,25 +2573,16 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
     }
     stages.signature = Date.now() - sigStart;
 
-    const scanChanged = lastBroadcastScan.scanning !== payload.scanning
-      || (provisionalInitStaleAt !== null && !payload.scanning);
+    const scanChanged = lastBroadcastScan.scanning !== scan.scanning
+      || (provisionalInitStaleAt !== null && !scan.scanning);
     if ((signatureSkipped || signature === lastBroadcastSignature) && !scanChanged) {
       // Stamp or payload matched; nothing changed since the last broadcast.
       if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
-      lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
+      lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
       return;
     }
 
     const deltaStart = Date.now();
-    const nextState = {
-      sessions: payload.sessions,
-      gitEventFields: payload.gitEventFields,
-      gitEventStringTables: payload.gitEventStringTables,
-      gitEventsById: payload.gitEventsById,
-      collisions: payload.collisions,
-      teams: payload.teams,
-      usage: payload.usage,
-    };
     const nextKeyedState = keyedBroadcastState(nextState);
     const snapshotDue = now - lastDeltaSnapshotAt >= DELTA_SNAPSHOT_INTERVAL_MS;
     const patch = lastBroadcastKeyedState && nextKeyedState && !snapshotDue && !scanChanged
@@ -2752,7 +2594,7 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
       // Structurally identical to the last broadcast (e.g. key-order churn
       // changed the signature); refresh bookkeeping without waking clients.
       lastBroadcastSignature = signature;
-      lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
+      lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
       lastBroadcastState = nextState;
       lastBroadcastKeyedState = nextKeyedState;
       if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
@@ -2764,20 +2606,20 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
       const serializedPatch = JSON.stringify(patch);
       if (serializedState !== null && serializedPatch.length < serializedState.length) {
         const nextSeq = broadcastSeq + 1;
-        serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"timestamp":${payload.timestamp}}`;
+        serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"timestamp":${timestamp}}`;
       }
     }
 
     broadcastSeq++;
-    payload.seq = broadcastSeq;
+    const payload = buildFullFrame(nextState, { ...scan, seq: broadcastSeq, timestamp });
     lastBroadcastSignature = signature;
-    lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
+    lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
     lastBroadcastState = nextState;
-    lastBroadcastScan = { scanning: payload.scanning, staleAt: payload.staleAt };
+    lastBroadcastScan = scan;
     lastBroadcastKeyedState = nextKeyedState;
     if (!serializedDelta) lastDeltaSnapshotAt = now;
     wsBroadcast(payload, serializedDelta);
-    if (!payload.scanning) provisionalInitStaleAt = null;
+    if (!scan.scanning) provisionalInitStaleAt = null;
     if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
     const elapsed = Date.now() - collectStart;
     serverPerf.lastBroadcast = { elapsed, stages, reason, sessions: payload.sessions.length, clients: wsClients.size, mode: serializedDelta ? 'delta' : 'full', deltaOps: patch ? patch.length : null, ts: now };

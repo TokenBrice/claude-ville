@@ -39,7 +39,6 @@ const GLM_ALLOWED_HOSTS = Object.freeze(new Set([
   'dev.bigmodel.cn',
 ]));
 const GLM_MAX_LIMIT_ROWS = 64;
-const GLM_ERROR_STATUSES = new Set([401, 403, 429, 'invalid-credential']);
 
 // Antigravity quota constants
 const ANTIGRAVITY_CACHE_POLL_MS = 30_000;
@@ -51,15 +50,10 @@ const ANTIGRAVITY_ALLOWED_HOSTS = Object.freeze(new Set([
   'daily-cloudcode-pa.googleapis.com',
   'cloudcode-pa.googleapis.com',
 ]));
-const ANTIGRAVITY_ERROR_STATUSES = new Set([401, 403, 429, 'invalid-credential']);
 
 // Cache store
 const cache = {
-  credentials: null,
   stats: null,
-  quota: { data: null, nextAttemptAt: 0, available: false, lastSuccessTs: 0, error: null, fingerprint: null },
-  glmCreds: { key: null, fingerprint: null, ts: 0 },
-  glm: { data: null, nextAttemptAt: 0, available: false, lastSuccessTs: 0, error: null, fingerprint: null },
   antigravityFile: {
     lastPollAt: 0,
     mtimeMs: -1,
@@ -68,14 +62,12 @@ const cache = {
     data: null,
     signature: '',
   },
-  antigravityTokenScan: null,
-  antigravityOauth: { data: null, nextAttemptAt: 0, available: false, lastSuccessTs: 0, error: null, fingerprint: null, backingOff: false },
 };
 // Set by init(). `onChange` hears when a quota snapshot or its failure state
 // changes, so the server can push the new usage without waiting for a session
 // scan. `codexRateLimits` returns the Codex adapter's newest rate-limit
 // observation (SV-6). Optional injection overrides stay null in production.
-const quotaHooks = {
+const defaultQuotaHooks = {
   onChange: null,
   codexRateLimits: null,
   claudeRequest: null,
@@ -90,6 +82,7 @@ const quotaHooks = {
   env: null,
   homeDir: null,
 };
+const quotaHooks = { ...defaultQuotaHooks };
 let antigravityPollTimer = null;
 
 function aggregateHistoryFile(filePath, todayStart, weekStart) {
@@ -193,30 +186,56 @@ function credentialFileSignature(filePath) {
   return null;
 }
 
+function credentialCacheFresh({ readAt }, now) {
+  return now - readAt < CREDENTIALS_TTL;
+}
+
+function createCredentialCache(load, isFresh) {
+  let entry = null;
+  return {
+    read(now, key, source) {
+      if (entry && entry.key === key && isFresh(entry, now, source)) return entry.value;
+      const value = load(now, key, source);
+      entry = { key, value, readAt: now };
+      return value;
+    },
+    get current() { return entry?.value ?? null; },
+    reset() { entry = null; },
+  };
+}
+
+const claudeCredentials = createCredentialCache(
+  (_now, filePath, readSignature) => {
+    const signature = readSignature();
+    if (signature) {
+      try {
+        const oauth = JSON.parse(fs.readFileSync(filePath, 'utf8')).claudeAiOauth || {};
+        return {
+          signature,
+          data: {
+            subscriptionType: oauth.subscriptionType || null,
+            rateLimitTier: oauth.rateLimitTier || null,
+            accessToken: oauth.accessToken || null,
+            fingerprint: secretFingerprint(oauth.accessToken),
+          },
+        };
+      } catch { /* cache unreadable credentials for the negative TTL */ }
+    }
+    return { signature: null, data: EMPTY_CLAUDE_CREDENTIALS };
+  },
+  (entry, now, readSignature) => entry.value.signature
+    ? readSignature() === entry.value.signature
+    : credentialCacheFresh(entry, now),
+);
+
 function readClaudeOauthCredentials(now = Date.now()) {
   const filePath = path.join(claudeHomeDir(), '.credentials.json');
-  const cached = cache.credentials?.filePath === filePath ? cache.credentials : null;
-  if (cached && cached.signature === null && now < cached.retryAt) return cached.data;
-
-  let signature = credentialFileSignature(filePath);
-  if (signature && cached?.signature === signature) return cached.data;
-
-  let data = EMPTY_CLAUDE_CREDENTIALS;
-  if (signature) {
-    try {
-      const oauth = JSON.parse(fs.readFileSync(filePath, 'utf8')).claudeAiOauth || {};
-      data = {
-        subscriptionType: oauth.subscriptionType || null,
-        rateLimitTier: oauth.rateLimitTier || null,
-        accessToken: oauth.accessToken || null,
-        fingerprint: secretFingerprint(oauth.accessToken),
-      };
-    } catch {
-      signature = null;
-    }
-  }
-  cache.credentials = { filePath, signature, data, retryAt: now + CREDENTIALS_TTL };
-  return data;
+  let signature;
+  const readSignature = () => {
+    if (signature === undefined) signature = credentialFileSignature(filePath);
+    return signature;
+  };
+  return claudeCredentials.read(now, filePath, readSignature).data;
 }
 
 // ─── Real-time history.jsonl parsing ────────
@@ -309,7 +328,8 @@ function activeQuotaLimit(limit) {
 
 // SV-7 — surface auth failures and throttling. Other failures retry while the
 // last snapshot ages out after QUOTA_MAX_STALE_MS.
-const QUOTA_ERROR_STATUSES = new Set([401, 403, 429]);
+const QUOTA_ERROR_STATUSES = new Set([401, 403, 429, 'invalid-credential']);
+const CLAUDE_ERROR_STATUSES = new Set([401, 403, 429]);
 const EMPTY_QUOTA = Object.freeze({
   fiveHour: null,
   sevenDay: null,
@@ -335,7 +355,7 @@ function quotaRetryDelayMs(retryAfter, now = Date.now()) {
   return Math.min(QUOTA_MAX_STALE_MS, Math.max(2 * QUOTA_API_TTL, delay));
 }
 
-function recordQuotaSuccess(data, now = Date.now()) {
+function parseClaudeQuota(data) {
   const limits = Array.isArray(data?.limits) ? data.limits : [];
   const highestActiveLimit = limits.map(activeQuotaLimit).filter(Boolean).reduce((best, limit) => (
     !best || limit.usedPercent > best.usedPercent ? limit : best
@@ -346,8 +366,8 @@ function recordQuotaSuccess(data, now = Date.now()) {
   const useSessionLimit = legacyFiveHour === null && Number.isFinite(sessionLimit?.percent) && sessionLimit.percent >= 0;
   const fiveHour = useSessionLimit ? Math.min(1, sessionLimit.percent / 100) : legacyFiveHour;
   const sevenDay = quotaRatio(data?.seven_day);
-  if (fiveHour === null && sevenDay === null && highestActiveLimit === null) return;
-  cache.quota.data = {
+  if (fiveHour === null && sevenDay === null && highestActiveLimit === null) return null;
+  return {
     provider: 'claude',
     fiveHour,
     sevenDay,
@@ -356,32 +376,6 @@ function recordQuotaSuccess(data, now = Date.now()) {
     ...(useSessionLimit && { fiveHourSource: 'limits' }),
     ...(highestActiveLimit && { highestActiveLimit }),
   };
-  cache.quota.lastSuccessTs = now;
-  cache.quota.error = null;
-  if (!cache.quota.available) console.log('[Usage] Quota API available');
-  cache.quota.available = true;
-  notifyQuotaChange();
-}
-
-function recordQuotaFailure(statusCode, headers = {}, now = Date.now()) {
-  if (!QUOTA_ERROR_STATUSES.has(statusCode)) return;
-  const previous = cache.quota.error;
-  const hadSnapshot = cache.quota.data !== null;
-  // `at` is when this failure began; a repeat of the same status keeps it.
-  cache.quota.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
-  if (statusCode === 401 || statusCode === 403) {
-    if (previous?.status !== statusCode) {
-      console.log(`[Usage] Quota API rejected the stored token (${statusCode})`);
-    }
-    cache.quota.available = false;
-    cache.quota.data = null;
-    cache.quota.lastSuccessTs = 0;
-    cache.quota.nextAttemptAt = Math.max(cache.quota.nextAttemptAt, now + QUOTA_API_TTL);
-  } else {
-    // 429: the last snapshot stays until it ages out; the next check backs off.
-    cache.quota.nextAttemptAt = Math.max(cache.quota.nextAttemptAt, now + quotaRetryDelayMs(headers?.['retry-after'], now));
-  }
-  if (cache.quota.error !== previous || (hadSnapshot && cache.quota.data === null)) notifyQuotaChange();
 }
 
 function consumeQuotaResponse(res, onJson, { maxBytes = QUOTA_RESPONSE_MAX_BYTES, onFailure = null } = {}) {
@@ -414,50 +408,156 @@ function consumeQuotaResponse(res, onJson, { maxBytes = QUOTA_RESPONSE_MAX_BYTES
   });
 }
 
-function tryFetchQuota(now = Date.now(), creds = readClaudeOauthCredentials(now)) {
-  if (cache.quota.nextAttemptAt === Infinity) return;
-  const { accessToken, fingerprint, subscriptionType } = creds;
-  if (fingerprint !== cache.quota.fingerprint) {
-    const hadState = cache.quota.data !== null || cache.quota.error !== null;
-    cache.quota = { data: null, nextAttemptAt: 0, available: false, lastSuccessTs: 0, error: null, fingerprint };
-    if (hadState) notifyQuotaChange();
+function createQuotaChannel({
+  name,
+  method = 'GET',
+  url,
+  headers,
+  body,
+  readCredential,
+  requestHook,
+  parse,
+  secret = credential => credential,
+  fingerprint = credential => secretFingerprint(secret(credential)),
+  errorStatuses = QUOTA_ERROR_STATUSES,
+  authBackoff = false,
+  backoffOnInvalidCredential = false,
+  credentialUnchanged,
+  responseCredentialTime,
+  availableMessage = `${name} available`,
+  rejectedMessage = `${name} rejected credentials`,
+  malformedMessage = `${name} skipped: malformed credential`,
+}) {
+  function emptyState(fingerprint = null, nextAttemptAt = 0) {
+    return { data: null, nextAttemptAt, lastSuccessTs: 0, error: null, fingerprint, backingOff: false };
   }
-  if (now < cache.quota.nextAttemptAt || !subscriptionType || !isValidHeaderCredential(accessToken)) return;
+  let state = emptyState();
 
-  const requestState = cache.quota;
-  requestState.nextAttemptAt = now + QUOTA_API_TTL;
-  const isCurrent = () => cache.quota === requestState && readClaudeOauthCredentials().fingerprint === fingerprint;
+  function recordFailure(statusCode, headers = {}, now = Date.now()) {
+    state.backingOff = true;
+    if (!errorStatuses.has(statusCode)) return;
+    const previous = state.error;
+    // A repeat of the same status keeps the start time of the failure.
+    state.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
+    if (statusCode === 429) {
+      state.nextAttemptAt = Math.max(state.nextAttemptAt, now + quotaRetryDelayMs(headers?.['retry-after'], now));
+    } else {
+      if (previous?.status !== statusCode) {
+        const message = statusCode === 'invalid-credential' ? malformedMessage : `${rejectedMessage} (${statusCode})`;
+        console.log(`[Usage] ${message}`);
+      }
+      state.data = null;
+      state.lastSuccessTs = 0;
+      if (authBackoff) state.nextAttemptAt = Math.max(state.nextAttemptAt, now + QUOTA_API_TTL);
+    }
+    if (state.error !== previous) notifyQuotaChange();
+  }
 
-  const options = {
-    hostname: 'api.anthropic.com',
-    path: '/api/oauth/usage',
-    method: 'GET',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    timeout: QUOTA_REQUEST_TIMEOUT_MS,
-  };
+  function recordSuccess(payload, now = Date.now()) {
+    const { snapshot, statusCode } = parse(payload, now);
+    if (statusCode !== undefined) {
+      recordFailure(statusCode, {}, now);
+      return;
+    }
+    if (!snapshot) return;
+    if (state.data === null) console.log(`[Usage] ${availableMessage}`);
+    state.data = snapshot;
+    state.lastSuccessTs = now;
+    state.error = null;
+    notifyQuotaChange();
+  }
 
-  const requester = quotaHooks.claudeRequest || https.request;
-  try {
-    const req = requester(options, (res) => {
-      consumeQuotaResponse(res, data => {
-        if (isCurrent()) recordQuotaSuccess(data, Date.now());
-      }, {
-        onFailure: (statusCode, headers) => {
-          if (isCurrent()) recordQuotaFailure(statusCode, headers, Date.now());
-        },
+  function poll(now = Date.now(), credential) {
+    if (state.nextAttemptAt === Infinity) return;
+    if (state.backingOff && now < state.nextAttemptAt && credentialUnchanged?.()) return;
+
+    if (credential === undefined) credential = readCredential(now);
+    const account = fingerprint(credential);
+    if (account !== state.fingerprint) {
+      const hadState = state.data !== null || state.error !== null;
+      state = emptyState(account);
+      if (hadState) notifyQuotaChange();
+    }
+
+    const token = secret(credential);
+    if (!token || now < state.nextAttemptAt) return;
+    if (!isValidHeaderCredential(token)) {
+      if (backoffOnInvalidCredential) state.nextAttemptAt = now + QUOTA_API_TTL;
+      recordFailure('invalid-credential', {}, now);
+      return;
+    }
+    const endpoint = url();
+    if (!endpoint) return;
+
+    const requestState = state;
+    requestState.nextAttemptAt = now + QUOTA_API_TTL;
+    requestState.backingOff = false;
+    const isCurrent = () => state === requestState && (!responseCredentialTime
+      || fingerprint(readCredential(responseCredentialTime(now))) === account);
+    const backOff = () => {
+      if (state === requestState) requestState.backingOff = true;
+    };
+    const options = {
+      hostname: endpoint.hostname,
+      path: endpoint.pathname,
+      method,
+      headers: headers(token),
+      timeout: QUOTA_REQUEST_TIMEOUT_MS,
+    };
+    const requester = quotaHooks[requestHook] || https.request;
+    try {
+      const req = requester(options, res => {
+        consumeQuotaResponse(res, data => {
+          if (isCurrent()) recordSuccess(data);
+        }, {
+          onFailure: (statusCode, responseHeaders) => {
+            if (isCurrent()) recordFailure(statusCode, responseHeaders);
+          },
+        });
       });
-    });
-
-    req.on('error', () => { /* ignore network errors */ });
-    req.on('timeout', () => { req.destroy(); });
-    req.end();
-  } catch {
-    /* never crash startup on malformed credential or transport setup failure */
+      req.on('error', backOff);
+      req.on('timeout', () => {
+        backOff();
+        req.destroy();
+      });
+      if (body === undefined) req.end();
+      else req.end(body);
+    } catch {
+      if (state === requestState) recordFailure('invalid-credential', {}, now);
+    }
   }
+
+  return {
+    poll,
+    recordSuccess,
+    recordFailure,
+    get data() { return state.data; },
+    get error() { return state.error; },
+    isFresh(now) {
+      return state.data !== null && now - state.lastSuccessTs <= QUOTA_MAX_STALE_MS;
+    },
+    reset(nextAttemptAt) { state = emptyState(null, nextAttemptAt); },
+  };
 }
+
+const claudeQuotaUrl = new URL('https://api.anthropic.com/api/oauth/usage');
+const claudeQuota = createQuotaChannel({
+  name: 'Quota API',
+  url: () => claudeQuotaUrl,
+  headers: token => ({
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  }),
+  readCredential: readClaudeOauthCredentials,
+  requestHook: 'claudeRequest',
+  parse: payload => ({ snapshot: parseClaudeQuota(payload) }),
+  secret: credential => credential.subscriptionType ? credential.accessToken : null,
+  fingerprint: credential => credential.fingerprint,
+  errorStatuses: CLAUDE_ERROR_STATUSES,
+  authBackoff: true,
+  responseCredentialTime: () => Date.now(),
+  rejectedMessage: 'Quota API rejected the stored token',
+});
 
 // ─── Codex quota (SV-6 / PV-7) ─────────────────────────────────
 
@@ -620,9 +720,14 @@ function readGlmApiKey(now = Date.now()) {
   if (typeof quotaHooks.glmApiKey === 'string') {
     return quotaHooks.glmApiKey.trim() || null;
   }
-  if (cache.glmCreds.ts > 0 && (now - cache.glmCreds.ts) < CREDENTIALS_TTL) {
-    return cache.glmCreds.key;
-  }
+  return glmCredentials.read(now);
+}
+
+const glmCredentials = createCredentialCache(discoverGlmApiKey, (entry, now) => (
+  entry.readAt > 0 && credentialCacheFresh(entry, now)
+));
+
+function discoverGlmApiKey() {
   const env = activeEnv();
   let key = null;
   for (const name of ['GLM_MCP_API_KEY', 'ZAI_API_KEY', 'Z_AI_API_KEY']) {
@@ -647,19 +752,11 @@ function readGlmApiKey(now = Date.now()) {
       }
     } catch { /* ignore unreadable/malformed credentials file */ }
   }
-  cache.glmCreds = { key, fingerprint: secretFingerprint(key), ts: now };
   return key;
 }
 
-/**
- * Resolve and validate the GLM quota endpoint against the strict HTTPS host
- * allowlist (`api.z.ai`, `open.bigmodel.cn`, `dev.bigmodel.cn`). Rejects any
- * non-HTTPS, custom-port, credential-bearing, or non-allowlisted URL.
- */
-function resolveGlmQuotaUrl(rawUrl) {
-  const candidate = rawUrl === undefined
-    ? (quotaHooks.glmEndpoint || activeEnv().GLM_QUOTA_URL || activeEnv().ACP_GLM_BASE_URL || DEFAULT_GLM_QUOTA_URL)
-    : rawUrl;
+// Endpoints can choose an allowlisted HTTPS host, but never the request path.
+function resolveQuotaUrl(candidate, hosts, pathname) {
   if (typeof candidate !== 'string' || !candidate.trim()) return null;
   let parsed;
   try {
@@ -667,14 +764,17 @@ function resolveGlmQuotaUrl(rawUrl) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:'
-    || parsed.username
-    || parsed.password
-    || parsed.port
-    || !GLM_ALLOWED_HOSTS.has(parsed.hostname)) {
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !hosts.has(parsed.hostname)) {
     return null;
   }
-  return new URL('/api/monitor/usage/quota/limit', parsed.origin);
+  return new URL(pathname, parsed.origin);
+}
+
+function resolveGlmQuotaUrl(rawUrl) {
+  const candidate = rawUrl === undefined
+    ? (quotaHooks.glmEndpoint || activeEnv().GLM_QUOTA_URL || activeEnv().ACP_GLM_BASE_URL || DEFAULT_GLM_QUOTA_URL)
+    : rawUrl;
+  return resolveQuotaUrl(candidate, GLM_ALLOWED_HOSTS, '/api/monitor/usage/quota/limit');
 }
 
 function normalizeGlmWindow(row, now = Date.now()) {
@@ -761,130 +861,28 @@ function parseGlmQuotaPayload(payload, now = Date.now()) {
   };
 }
 
-function recordGlmQuotaSuccess(payload, now = Date.now()) {
-  const parsed = parseGlmQuotaPayload(payload, now);
-  if (parsed.status === 'error') {
-    recordGlmQuotaFailure(parsed.statusCode, {}, now);
-    return;
-  }
-  if (parsed.status !== 'ok') return;
-  cache.glm.data = parsed.snapshot;
-  cache.glm.lastSuccessTs = now;
-  cache.glm.error = null;
-  if (!cache.glm.available) console.log('[Usage] GLM quota API available');
-  cache.glm.available = true;
-  notifyQuotaChange();
-}
-
-function recordGlmQuotaFailure(statusCode, headers = {}, now = Date.now()) {
-  if (!GLM_ERROR_STATUSES.has(statusCode)) return;
-  const previous = cache.glm.error;
-  const hadSnapshot = cache.glm.data !== null;
-  cache.glm.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
-  if (statusCode === 401 || statusCode === 403 || statusCode === 'invalid-credential') {
-    if (previous?.status !== statusCode) {
-      console.log(statusCode === 'invalid-credential'
-        ? '[Usage] GLM quota skipped: malformed credential'
-        : `[Usage] GLM quota API rejected credentials (${statusCode})`);
-    }
-    cache.glm.available = false;
-    cache.glm.data = null;
-  } else if (statusCode === 429) {
-    cache.glm.nextAttemptAt = Math.max(cache.glm.nextAttemptAt, now + quotaRetryDelayMs(headers?.['retry-after'], now));
-  }
-  if (cache.glm.error !== previous || (hadSnapshot && cache.glm.data === null)) notifyQuotaChange();
-}
-
-function tryFetchGlmQuota(now = Date.now()) {
-  if (cache.glm.nextAttemptAt === Infinity) return;
-  const apiKey = readGlmApiKey(now);
-  const fingerprint = secretFingerprint(apiKey);
-  if (fingerprint !== cache.glm.fingerprint) {
-    // Credential rotation or removal invalidates prior cached state.
-    const hadState = cache.glm.available || cache.glm.data !== null || cache.glm.error !== null;
-    cache.glm.fingerprint = fingerprint;
-    cache.glm.data = null;
-    cache.glm.available = false;
-    cache.glm.lastSuccessTs = 0;
-    cache.glm.error = null;
-    cache.glm.nextAttemptAt = 0;
-    if (hadState) notifyQuotaChange();
-  }
-  if (!apiKey) return;
-  if (now < cache.glm.nextAttemptAt) return;
-
-  if (!isValidHeaderCredential(apiKey)) {
-    cache.glm.nextAttemptAt = now + QUOTA_API_TTL;
-    recordGlmQuotaFailure('invalid-credential', {}, now);
-    return;
-  }
-
-  const url = resolveGlmQuotaUrl();
-  if (!url) return;
-
-  const requestFingerprint = fingerprint;
-  cache.glm.nextAttemptAt = now + QUOTA_API_TTL;
-
-  const options = {
-    hostname: url.hostname,
-    path: url.pathname,
-    method: 'GET',
-    headers: {
-      // Z.AI's official usage monitor script and glm-acp-agent send the raw API key
-      // in Authorization (no Bearer prefix) across api.z.ai and bigmodel.cn.
-      Authorization: apiKey,
-      Accept: 'application/json',
-    },
-    timeout: QUOTA_REQUEST_TIMEOUT_MS,
-  };
-
-  const requester = quotaHooks.glmRequest || https.request;
-  try {
-    const req = requester(options, (res) => {
-      consumeQuotaResponse(res, data => {
-        if (cache.glm.fingerprint !== requestFingerprint) return;
-        recordGlmQuotaSuccess(data, Date.now());
-      }, {
-        onFailure: (statusCode, headers) => {
-          if (cache.glm.fingerprint !== requestFingerprint) return;
-          recordGlmQuotaFailure(statusCode, headers, Date.now());
-        },
-      });
-    });
-
-    req.on('error', () => { /* ignore network errors; never log key */ });
-    req.on('timeout', () => { req.destroy(); });
-    req.end();
-  } catch {
-    recordGlmQuotaFailure('invalid-credential', {}, now);
-  }
-}
+const glmQuota = createQuotaChannel({
+  name: 'GLM quota API',
+  url: resolveGlmQuotaUrl,
+  // Z.AI expects the raw key as Authorization across all allowlisted hosts.
+  headers: token => ({ Authorization: token, Accept: 'application/json' }),
+  readCredential: readGlmApiKey,
+  requestHook: 'glmRequest',
+  parse: parseGlmQuotaPayload,
+  backoffOnInvalidCredential: true,
+  malformedMessage: 'GLM quota skipped: malformed credential',
+});
 
 function readGlmQuota(now = Date.now()) {
-  tryFetchGlmQuota(now);
-
-  const fresh = cache.glm.available
-    && cache.glm.data !== null
-    && (now - cache.glm.lastSuccessTs) <= QUOTA_MAX_STALE_MS;
-
-  if (!fresh && !cache.glm.error) return null;
-
-  if (!fresh) {
-    return {
-      plan: null,
-      weekly: null,
-      fiveHour: null,
-      observedAt: null,
-      error: cache.glm.error,
-    };
-  }
-
+  glmQuota.poll(now);
+  const data = glmQuota.isFresh(now) ? glmQuota.data : null;
+  if (!data && !glmQuota.error) return null;
   return {
-    plan: cache.glm.data.plan,
-    weekly: dropExpiredIsoWindow(cache.glm.data.weekly, now),
-    fiveHour: dropExpiredIsoWindow(cache.glm.data.fiveHour, now),
-    observedAt: cache.glm.data.observedAt,
-    error: cache.glm.error,
+    plan: data?.plan ?? null,
+    weekly: dropExpiredIsoWindow(data?.weekly, now),
+    fiveHour: dropExpiredIsoWindow(data?.fiveHour, now),
+    observedAt: data?.observedAt ?? null,
+    error: glmQuota.error,
   };
 }
 
@@ -1070,15 +1068,21 @@ function defaultAntigravityTokenPaths() {
   return [...new Set(candidates)];
 }
 
-function readAntigravityOauthToken(now = Date.now()) {
-  const cached = cache.antigravityTokenScan;
-  if (cached && now < cached.nextScanAt) {
-    const best = cached.best;
-    if (!best) return null;
-    if (best.token.expiryMs > now + ANTIGRAVITY_OAUTH_MIN_REMAINING_MS
-      && credentialFileSignature(best.filePath) === best.signature) return best.token;
-  }
+function sameCredentialFile(entry) {
+  return entry && credentialFileSignature(entry.filePath) === entry.signature;
+}
 
+const antigravityCredentials = createCredentialCache(scanAntigravityOauthTokens, (entry, now) => {
+  const best = entry.value;
+  return credentialCacheFresh(entry, now)
+    && (!best || (best.token.expiryMs > now + ANTIGRAVITY_OAUTH_MIN_REMAINING_MS && sameCredentialFile(best)));
+});
+
+function readAntigravityOauthToken(now = Date.now()) {
+  return antigravityCredentials.read(now)?.token ?? null;
+}
+
+function scanAntigravityOauthTokens(now) {
   const paths = typeof quotaHooks.antigravityTokenPaths === 'function'
     ? quotaHooks.antigravityTokenPaths()
     : (Array.isArray(quotaHooks.antigravityTokenPaths) ? quotaHooks.antigravityTokenPaths : defaultAntigravityTokenPaths());
@@ -1103,30 +1107,15 @@ function readAntigravityOauthToken(now = Date.now()) {
       }
     } catch { /* ignore unreadable/malformed token file */ }
   }
-  // shortcut: other candidates are rediscovered after the TTL, or sooner if the selected file changes.
-  cache.antigravityTokenScan = { best, nextScanAt: now + CREDENTIALS_TTL };
-  return best?.token ?? null;
+  // shortcut: rediscover other candidates after the TTL or when the selected file changes.
+  return best;
 }
 
 function resolveAntigravityOauthUrl(rawUrl) {
   const candidate = rawUrl === undefined
     ? (quotaHooks.antigravityEndpoint || DEFAULT_ANTIGRAVITY_OAUTH_URL)
     : rawUrl;
-  if (typeof candidate !== 'string' || !candidate.trim()) return null;
-  let parsed;
-  try {
-    parsed = new URL(candidate.trim());
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:'
-    || parsed.username
-    || parsed.password
-    || parsed.port
-    || !ANTIGRAVITY_ALLOWED_HOSTS.has(parsed.hostname)) {
-    return null;
-  }
-  return new URL('/v1internal:retrieveUserQuotaSummary', parsed.origin);
+  return resolveQuotaUrl(candidate, ANTIGRAVITY_ALLOWED_HOSTS, '/v1internal:retrieveUserQuotaSummary');
 }
 
 function classifyAntigravityBucket(entry) {
@@ -1197,124 +1186,32 @@ function parseAntigravityOauthPayload(payload, now = Date.now()) {
   return result;
 }
 
-function recordAntigravityOauthSuccess(payload, now = Date.now()) {
-  const parsed = parseAntigravityOauthPayload(payload, now);
-  if (!parsed) return;
-  cache.antigravityOauth.data = parsed;
-  cache.antigravityOauth.lastSuccessTs = now;
-  cache.antigravityOauth.error = null;
-  if (!cache.antigravityOauth.available) console.log('[Usage] Antigravity OAuth quota fallback available');
-  cache.antigravityOauth.available = true;
-  notifyQuotaChange();
-}
-
-function recordAntigravityOauthFailure(statusCode, headers = {}, now = Date.now()) {
-  cache.antigravityOauth.backingOff = true;
-  if (!ANTIGRAVITY_ERROR_STATUSES.has(statusCode)) return;
-  const previous = cache.antigravityOauth.error;
-  const hadSnapshot = cache.antigravityOauth.data !== null;
-  cache.antigravityOauth.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
-  if (statusCode === 401 || statusCode === 403 || statusCode === 'invalid-credential') {
-    if (previous?.status !== statusCode) {
-      console.log(statusCode === 'invalid-credential'
-        ? '[Usage] Antigravity OAuth quota skipped: malformed credential'
-        : `[Usage] Antigravity OAuth quota rejected credentials (${statusCode})`);
-    }
-    cache.antigravityOauth.available = false;
-    cache.antigravityOauth.data = null;
-    cache.antigravityOauth.nextAttemptAt = Math.max(cache.antigravityOauth.nextAttemptAt, now + QUOTA_API_TTL);
-  } else if (statusCode === 429) {
-    cache.antigravityOauth.nextAttemptAt = Math.max(
-      cache.antigravityOauth.nextAttemptAt,
-      now + quotaRetryDelayMs(headers?.['retry-after'], now),
-    );
-  }
-  if (cache.antigravityOauth.error !== previous || (hadSnapshot && cache.antigravityOauth.data === null)) {
-    notifyQuotaChange();
-  }
-}
-
-function antigravityFingerprintMatches(requestState, requestNow) {
-  if (cache.antigravityOauth !== requestState) return false;
-  const checkNow = Math.abs(Date.now() - requestNow) < 60_000 ? Date.now() : requestNow;
-  const current = readAntigravityOauthToken(checkNow);
-  const currentFp = current ? secretFingerprint(current.accessToken) : null;
-  return currentFp === requestState.fingerprint;
-}
-
-function tryFetchAntigravityOauth(now = Date.now()) {
-  if (cache.antigravityOauth.nextAttemptAt === Infinity) return;
-  if (cache.antigravityOauth.backingOff && now < cache.antigravityOauth.nextAttemptAt) {
-    const best = cache.antigravityTokenScan?.best;
-    if (!best || credentialFileSignature(best.filePath) === best.signature) return;
-  }
-  const token = readAntigravityOauthToken(now);
-  const fingerprint = token ? secretFingerprint(token.accessToken) : null;
-  if (fingerprint !== cache.antigravityOauth.fingerprint) {
-    // Credential rotation, expiry, or removal immediately clears cached OAuth state and backoff.
-    const hadState = cache.antigravityOauth.available
-      || cache.antigravityOauth.data !== null
-      || cache.antigravityOauth.error !== null;
-    cache.antigravityOauth = { data: null, nextAttemptAt: 0, available: false, lastSuccessTs: 0, error: null, fingerprint, backingOff: false };
-    if (hadState) notifyQuotaChange();
-  }
-  if (!token) return;
-  if (now < cache.antigravityOauth.nextAttemptAt) return;
-
-  if (!isValidHeaderCredential(token.accessToken)) {
-    recordAntigravityOauthFailure('invalid-credential', {}, now);
-    return;
-  }
-
-  const url = resolveAntigravityOauthUrl();
-  if (!url) return;
-
-  const requestState = cache.antigravityOauth;
-  requestState.nextAttemptAt = now + QUOTA_API_TTL;
-  requestState.backingOff = false;
-  const backOff = () => {
-    if (cache.antigravityOauth === requestState) requestState.backingOff = true;
-  };
-  const body = '{}';
-  const options = {
-    hostname: url.hostname,
-    path: url.pathname,
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token.accessToken}`,
-      // The generic Antigravity client only receives the shared Claude/GPT pool.
-      'User-Agent': 'antigravity/cli/1.5.13',
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'Content-Length': Buffer.byteLength(body),
-    },
-    timeout: QUOTA_REQUEST_TIMEOUT_MS,
-  };
-
-  const requester = quotaHooks.antigravityRequest || https.request;
-  try {
-    const req = requester(options, (res) => {
-      consumeQuotaResponse(res, data => {
-        if (!antigravityFingerprintMatches(requestState, now)) return;
-        recordAntigravityOauthSuccess(data, Date.now());
-      }, {
-        onFailure: (statusCode, headers) => {
-          if (!antigravityFingerprintMatches(requestState, now)) return;
-          recordAntigravityOauthFailure(statusCode, headers, Date.now());
-        },
-      });
-    });
-
-    req.on('error', backOff);
-    req.on('timeout', () => {
-      backOff();
-      req.destroy();
-    });
-    req.end(body);
-  } catch {
-    recordAntigravityOauthFailure('invalid-credential', {}, now);
-  }
-}
+const antigravityBody = '{}';
+const antigravityOauthQuota = createQuotaChannel({
+  name: 'Antigravity OAuth quota',
+  method: 'POST',
+  url: resolveAntigravityOauthUrl,
+  headers: token => ({
+    Authorization: `Bearer ${token}`,
+    // The generic Antigravity client only receives the shared Claude/GPT pool.
+    'User-Agent': 'antigravity/cli/1.5.13',
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'Content-Length': Buffer.byteLength(antigravityBody),
+  }),
+  body: antigravityBody,
+  readCredential: now => readAntigravityOauthToken(now)?.accessToken,
+  requestHook: 'antigravityRequest',
+  parse: (payload, now) => ({ snapshot: parseAntigravityOauthPayload(payload, now) }),
+  authBackoff: true,
+  // During failure backoff, detect replacement without discovering other files.
+  credentialUnchanged: () => !antigravityCredentials.current || sameCredentialFile(antigravityCredentials.current),
+  responseCredentialTime: requestNow => {
+    const now = Date.now();
+    return Math.abs(now - requestNow) < 60_000 ? now : requestNow;
+  },
+  availableMessage: 'Antigravity OAuth quota fallback available',
+});
 
 function readAntigravityQuota(now = Date.now()) {
   const rawFile = pollAntigravityCacheFile(now);
@@ -1327,33 +1224,17 @@ function readAntigravityQuota(now = Date.now()) {
 
   // Fallback: only when T3 cache is absent or stale, try standalone OAuth
   // with a strictly unexpired token (never attempts OAuth refresh).
-  tryFetchAntigravityOauth(now);
-
-  const oauthFresh = cache.antigravityOauth.available
-    && cache.antigravityOauth.data !== null
-    && (now - cache.antigravityOauth.lastSuccessTs) <= QUOTA_MAX_STALE_MS;
-
-  if (oauthFresh) {
+  antigravityOauthQuota.poll(now);
+  const data = antigravityOauthQuota.isFresh(now) ? antigravityOauthQuota.data : null;
+  if (data || antigravityOauthQuota.error) {
     return {
       source: 'oauth-api',
-      geminiWeekly: dropExpiredIsoWindow(cache.antigravityOauth.data.geminiWeekly, now),
-      geminiFiveHour: dropExpiredIsoWindow(cache.antigravityOauth.data.geminiFiveHour, now),
-      sharedWeekly: dropExpiredIsoWindow(cache.antigravityOauth.data.sharedWeekly, now),
-      sharedFiveHour: dropExpiredIsoWindow(cache.antigravityOauth.data.sharedFiveHour, now),
-      observedAt: cache.antigravityOauth.data.observedAt,
-      error: cache.antigravityOauth.error,
-    };
-  }
-
-  if (cache.antigravityOauth.error) {
-    return {
-      source: 'oauth-api',
-      geminiWeekly: null,
-      geminiFiveHour: null,
-      sharedWeekly: null,
-      sharedFiveHour: null,
-      observedAt: null,
-      error: cache.antigravityOauth.error,
+      geminiWeekly: dropExpiredIsoWindow(data?.geminiWeekly, now),
+      geminiFiveHour: dropExpiredIsoWindow(data?.geminiFiveHour, now),
+      sharedWeekly: dropExpiredIsoWindow(data?.sharedWeekly, now),
+      sharedFiveHour: dropExpiredIsoWindow(data?.sharedFiveHour, now),
+      observedAt: data?.observedAt ?? null,
+      error: antigravityOauthQuota.error,
     };
   }
 
@@ -1386,13 +1267,11 @@ function fetchUsage() {
   const stats = readStats(now);
 
   // Try the quota API asynchronously (store results in the cache)
-  tryFetchQuota(now, credentials);
+  claudeQuota.poll(now, credentials);
 
   // A snapshot that has not refreshed in QUOTA_MAX_STALE_MS is treated as
   // unavailable so consumers fall back cleanly instead of trusting frozen numbers.
-  const quotaFresh = cache.quota.available
-    && cache.quota.data !== null
-    && (now - cache.quota.lastSuccessTs) <= QUOTA_MAX_STALE_MS;
+  const quotaFresh = claudeQuota.isFresh(now);
 
   return {
     provider: 'claude',
@@ -1400,10 +1279,10 @@ function fetchUsage() {
       subscriptionType: credentials.subscriptionType,
       rateLimitTier: credentials.rateLimitTier,
     },
-    quota: quotaFresh ? cache.quota.data : EMPTY_QUOTA,
+    quota: quotaFresh ? claudeQuota.data : EMPTY_QUOTA,
     // `{ status: 401 | 403 | 429, at }` while the last quota check failed that way
     // (`at` is when the failure began); null otherwise.
-    quotaError: cache.quota.error,
+    quotaError: claudeQuota.error,
     activity: {
       today: stats.today,
       thisWeek: stats.thisWeek,
@@ -1444,10 +1323,10 @@ function init({
   quotaHooks.antigravityRequest = typeof antigravityRequest === 'function' ? antigravityRequest : null;
   quotaHooks.env = env;
   quotaHooks.homeDir = homeDir;
-  cache.antigravityTokenScan = null;
+  antigravityCredentials.reset();
   // Initial quota attempts
-  tryFetchQuota();
-  tryFetchGlmQuota();
+  claudeQuota.poll();
+  glmQuota.poll();
   pollAntigravityCacheFile(Date.now(), { force: true });
   if (pollAntigravity) startAntigravityCachePoller();
 }
@@ -1464,14 +1343,14 @@ module.exports = {
     codexQuotaFromObservation,
     consumeQuotaResponse,
     quotaRetryDelayMs,
-    recordQuotaFailure,
-    recordQuotaSuccess,
+    recordQuotaFailure: claudeQuota.recordFailure,
+    recordQuotaSuccess: claudeQuota.recordSuccess,
     resetsAtMs,
     resolveGlmQuotaUrl,
     parseGlmQuotaPayload,
-    recordGlmQuotaSuccess,
-    recordGlmQuotaFailure,
-    tryFetchGlmQuota,
+    recordGlmQuotaSuccess: glmQuota.recordSuccess,
+    recordGlmQuotaFailure: glmQuota.recordFailure,
+    tryFetchGlmQuota: glmQuota.poll,
     readGlmQuota,
     readGlmApiKey,
     parseAntigravityT3Cache,
@@ -1479,33 +1358,21 @@ module.exports = {
     pollAntigravityCacheFile,
     readAntigravityOauthToken,
     resolveAntigravityOauthUrl,
-    recordAntigravityOauthSuccess,
-    recordAntigravityOauthFailure,
-    tryFetchAntigravityOauth,
+    recordAntigravityOauthSuccess: antigravityOauthQuota.recordSuccess,
+    recordAntigravityOauthFailure: antigravityOauthQuota.recordFailure,
+    tryFetchAntigravityOauth: antigravityOauthQuota.poll,
     readAntigravityQuota,
     resetQuotaCache({ nextAttemptAt = Infinity } = {}) {
       stopAntigravityCachePoller();
-      cache.credentials = null;
       cache.stats = null;
-      cache.quota = { data: null, nextAttemptAt, available: false, lastSuccessTs: 0, error: null, fingerprint: null };
-      cache.glmCreds = { key: null, fingerprint: null, ts: 0 };
-      cache.glm = { data: null, nextAttemptAt, available: false, lastSuccessTs: 0, error: null, fingerprint: null };
+      claudeCredentials.reset();
+      claudeQuota.reset(nextAttemptAt);
+      glmCredentials.reset();
+      glmQuota.reset(nextAttemptAt);
       cache.antigravityFile = { lastPollAt: 0, mtimeMs: -1, size: -1, exists: false, data: null, signature: '' };
-      cache.antigravityTokenScan = null;
-      cache.antigravityOauth = { data: null, nextAttemptAt, available: false, lastSuccessTs: 0, error: null, fingerprint: null, backingOff: false };
-      quotaHooks.onChange = null;
-      quotaHooks.codexRateLimits = null;
-      quotaHooks.claudeRequest = null;
-      quotaHooks.glmApiKey = null;
-      quotaHooks.glmEndpoint = null;
-      quotaHooks.glmRequest = null;
-      quotaHooks.glmCredentialsPath = null;
-      quotaHooks.antigravityCachePath = null;
-      quotaHooks.antigravityTokenPaths = null;
-      quotaHooks.antigravityEndpoint = null;
-      quotaHooks.antigravityRequest = null;
-      quotaHooks.env = null;
-      quotaHooks.homeDir = null;
+      antigravityCredentials.reset();
+      antigravityOauthQuota.reset(nextAttemptAt);
+      Object.assign(quotaHooks, defaultQuotaHooks);
     },
     setCodexRateLimitsSource(source) {
       quotaHooks.codexRateLimits = source;
@@ -1515,7 +1382,7 @@ module.exports = {
     },
     setHooks(overrides = {}) {
       Object.assign(quotaHooks, overrides);
-      cache.antigravityTokenScan = null;
+      antigravityCredentials.reset();
     },
     CREDENTIALS_TTL,
     QUOTA_API_TTL,

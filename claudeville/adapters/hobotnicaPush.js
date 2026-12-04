@@ -1431,44 +1431,42 @@ class HobotnicaPushStore {
     return out.sort((a, b) => (Number(b.lastActivity) || 0) - (Number(a.lastActivity) || 0));
   }
 
-  resolveCanonicalId(query = {}) {
-    if (!query || typeof query !== 'object') return null;
-    const now = this._now();
-    this.prune(now);
-
-    const sessionId = boundStr(query.sessionId, 256);
-    const nativeSessionId = boundStr(query.nativeSessionId, 256);
-    const threadId = boundStr(query.threadId, 256);
-    const subagentId = boundStr(query.subagentId, 256);
-    const provider = query.provider ? normalizeProvider({ provider: query.provider }) : null;
+  _resolveCanonicalMatch({ sessionId, agentId, nativeSessionId, threadId, subagentId, provider }, matchDirect = false) {
+    this.prune();
+    const fromIndex = (canonicalId) => {
+      const ref = this._canonicalToEntryRef.get(canonicalId);
+      const entry = ref ? this._instances.get(ref.instanceId)?.entries.get(ref.entryKey) || null : null;
+      return { canonicalId, entry };
+    };
+    const directIds = [sessionId, agentId].filter(Boolean);
 
     if (threadId && subagentId) {
       const both = this._canonicalByLookup.get(`thread+subagent::${threadId}::${subagentId}`);
-      if (both) return both;
+      if (both) return fromIndex(both);
     }
     if (subagentId) {
       const bySub = this._canonicalByLookup.get(`subagent::${subagentId}`);
-      if (bySub) return bySub;
+      if (bySub) return fromIndex(bySub);
     }
     if (threadId) {
       const byThread = this._canonicalByLookup.get(`thread::${threadId}`)
         || this._canonicalByLookup.get(`key::${threadId}`);
-      if (byThread) return byThread;
+      if (byThread) return fromIndex(byThread);
     }
     if (nativeSessionId) {
       if (provider) {
         const byProvNative = this._canonicalByNative.get(`${provider}::${nativeSessionId}`)
           || this._canonicalByNative.get(`${provider}::${nativeSessionId.toLowerCase()}`);
-        if (byProvNative) return byProvNative;
+        if (byProvNative) return fromIndex(byProvNative);
       }
       const byNative = this._canonicalByLookup.get(`native::${nativeSessionId}`);
-      if (byNative) return byNative;
+      if (byNative) return fromIndex(byNative);
     }
-    if (sessionId) {
-      const bySession = this._canonicalByLookup.get(`session::${sessionId}`)
-        || this._canonicalByLookup.get(`thread::${sessionId}`)
-        || this._canonicalByLookup.get(`native::${sessionId}`);
-      if (bySession) return bySession;
+    for (const id of directIds) {
+      const bySession = this._canonicalByLookup.get(`session::${id}`)
+        || this._canonicalByLookup.get(`thread::${id}`)
+        || this._canonicalByLookup.get(`native::${id}`);
+      if (bySession) return fromIndex(bySession);
     }
 
     // Fallback scan over live store entries (handles focus before first fold).
@@ -1483,15 +1481,49 @@ class HobotnicaPushStore {
         const matchesNative = nativeSessionId && entry.nativeSessionId
           && entry.nativeSessionId.toLowerCase() === nativeSessionId.toLowerCase()
           && (!provider || entry.provider === provider);
-        if (matchesPair || matchesSub || matchesThread || matchesNative) {
-          if (isSyntheticPushProvider(entry.provider)) {
-            return this._expectedDiskCanonicalId(entry) || this._syntheticCanonicalId(entry);
-          }
-          const expected = this._expectedDiskCanonicalId(entry);
-          if (expected) return expected;
-        }
+        const matchesIdentity = matchesPair || matchesSub || matchesThread || matchesNative;
+        if (!matchesIdentity && (!matchDirect || directIds.length === 0)) continue;
+
+        const expected = this._expectedDiskCanonicalId(entry);
+        const synthetic = this._syntheticCanonicalId(entry);
+        if (matchDirect && synthetic && directIds.includes(synthetic)) return { canonicalId: synthetic, entry };
+        const matchesDirect = matchDirect && directIds.some(id => (
+          id === entry.key || id === entry.agentThreadId || id === expected
+          || (entry.nativeSessionId && (!provider || entry.provider === provider)
+            && entry.nativeSessionId.toLowerCase() === id.toLowerCase())
+        ));
+        const canonicalId = expected || synthetic;
+        if ((matchesIdentity || matchesDirect) && (canonicalId || matchDirect)) return { canonicalId, entry };
       }
     }
+
+    return null;
+  }
+
+  // Portraits match direct IDs before the first fold and also use raw entry metadata.
+  resolveCanonicalEntry(query = {}) {
+    if (!query || typeof query !== 'object') return null;
+    return this._resolveCanonicalMatch({
+      sessionId: boundStr(query.sessionId),
+      agentId: boundStr(query.agentId),
+      nativeSessionId: boundStr(query.nativeSessionId),
+      threadId: boundStr(query.threadId),
+      subagentId: boundStr(query.subagentId),
+      provider: boundStr(query.provider, 64),
+    }, true);
+  }
+
+  resolveCanonicalId(query = {}) {
+    if (!query || typeof query !== 'object') return null;
+
+    const sessionId = boundStr(query.sessionId);
+    const nativeSessionId = boundStr(query.nativeSessionId);
+    const threadId = boundStr(query.threadId);
+    const subagentId = boundStr(query.subagentId);
+    const provider = query.provider ? normalizeProvider({ provider: query.provider }) : null;
+
+    const match = this._resolveCanonicalMatch({ sessionId, nativeSessionId, threadId, subagentId, provider });
+    if (match) return match.canonicalId;
 
     if (nativeSessionId && provider) {
       if (provider === 'claude') return nativeSessionId;

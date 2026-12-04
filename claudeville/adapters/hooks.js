@@ -110,9 +110,12 @@ function urgency(value = {}) {
   return -1;
 }
 
+function hookExpiresAt(entry, ttl = HOOK_EXPIRY_MS) {
+  return entry.lastHookAt + (entry.waitReason || entry.sessionEndedAt ? HOOK_WAIT_RETENTION_MS : ttl);
+}
+
 function shouldMergeOverlay(session, overlay, now = Date.now()) {
-  const retained = overlay?.waitReason || overlay?.sessionEndedAt;
-  if (!overlay || now - overlay.lastHookAt >= (retained ? HOOK_WAIT_RETENTION_MS : HOOK_MERGE_WINDOW_MS)) return false;
+  if (!overlay || now >= hookExpiresAt(overlay, HOOK_MERGE_WINDOW_MS)) return false;
   if (session?.provider && overlay.provider && session.provider !== overlay.provider) return false;
   if (Number(session?.sessionEndedAt) > overlay.eventAt) return false;
   // A recorded resolution newer than the hook closes the unanswered wait.
@@ -254,18 +257,17 @@ class HookOverlay {
     if (!provider && matches.length !== 1) return null;
     const key = `${provider || matches[0].provider}::${sessionId}`;
     const entry = this._entries.get(key);
-    if (!entry) return null;
-    if (now - entry.lastHookAt >= (entry.waitReason || entry.sessionEndedAt ? HOOK_WAIT_RETENTION_MS : HOOK_EXPIRY_MS)) {
-      this._entries.delete(key);
-      return null;
-    }
+    if (!entry || this._pruneEntry(key, entry, now)) return null;
     return { ...entry };
   }
 
+  _pruneEntry(key, entry, now) {
+    if (now >= hookExpiresAt(entry)) return this._entries.delete(key);
+    return false;
+  }
+
   prune(now = this._now()) {
-    for (const [sessionId, entry] of this._entries) {
-      if (now - entry.lastHookAt >= (entry.waitReason || entry.sessionEndedAt ? HOOK_WAIT_RETENTION_MS : HOOK_EXPIRY_MS)) this._entries.delete(sessionId);
-    }
+    for (const [key, entry] of this._entries) this._pruneEntry(key, entry, now);
   }
 
   nextMergeExpiryAt(now = this._now()) {
@@ -281,7 +283,7 @@ class HookOverlay {
   nextExpiryAt(now = this._now()) {
     let next = null;
     for (const entry of this._entries.values()) {
-      const at = entry.lastHookAt + (entry.waitReason || entry.sessionEndedAt ? HOOK_WAIT_RETENTION_MS : HOOK_EXPIRY_MS);
+      const at = hookExpiresAt(entry);
       if (at <= now) continue;
       if (next === null || at < next) next = at;
     }
