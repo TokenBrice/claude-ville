@@ -12,10 +12,37 @@ import { AssetManager } from '../../claudeville/src/presentation/character-mode/
 import { VillageDirector } from '../../claudeville/src/presentation/character-mode/VillageDirector.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { ActivityPanel } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+import { DisposerRegistry } from '../../claudeville/src/presentation/shared/DisposerRegistry.js';
 import { buildBuildingInstrumentModel } from '../../claudeville/src/presentation/shared/BuildingInstrumentModel.js';
 import { Modal } from '../../claudeville/src/presentation/shared/Modal.js';
 import { ChroniclePanel } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
 import { connectionChip, TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
+
+test('disposers run once in order and isolate throwing and rejecting cleanup', async (t) => {
+    const warning = t.mock.method(console, 'warn', () => {});
+    const teardown = new DisposerRegistry('Test');
+    const order = [];
+    let finish;
+    teardown.add(
+        () => {
+            order.push('throw');
+            throw new Error('sync cleanup failed');
+        },
+        () => {
+            order.push('drain');
+            return new Promise((_resolve, reject) => { finish = reject; });
+        },
+        () => order.push('release'),
+    );
+
+    const drained = teardown.dispose();
+    assert.equal(teardown.dispose(), drained);
+    assert.deepEqual(order, ['throw', 'drain', 'release']);
+    assert.equal(warning.mock.callCount(), 1);
+    finish(new Error('async cleanup failed'));
+    await drained;
+    assert.equal(warning.mock.callCount(), 2);
+});
 
 async function shell(t) {
     const browser = new EventTarget();

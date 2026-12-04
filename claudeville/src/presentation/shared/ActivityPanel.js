@@ -8,6 +8,7 @@ import { SESSION_DETAIL_PANEL_REFRESH_INTERVAL } from '../../config/constants.js
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { dialogueShape, dialogueSourceLabel } from '../../config/dialogue.js';
 import { el, replaceChildren } from './DomSafe.js';
+import { DisposerRegistry } from './DisposerRegistry.js';
 import { publishReservedRect } from './ReservedRects.js';
 import {
     collisionsForAgent,
@@ -684,6 +685,7 @@ export class ActivityPanel {
         } else {
             this.panelEl?.querySelector?.('.activity-panel__header')?.appendChild(this._detailFreshnessEl);
         }
+        this._listeners = new DisposerRegistry('ActivityPanel');
         this._bind();
         this._refreshPinCompare();
         eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, {
@@ -895,14 +897,14 @@ export class ActivityPanel {
         // Pause polling while the tab is hidden; refresh once on return.
         this._onVisibilityChange = () => this._syncPollingForVisibility();
 
-        this.closeBtn.addEventListener('click', this._onCloseClick);
-        this._pinStripEl?.addEventListener('click', this._onPinStripClick);
-        this._pinToggleBtn?.addEventListener('click', this._onPinToggleClick);
-        this._openHobotnicaBtn?.addEventListener('click', this._onOpenHobotnicaClick);
-        this._workingDirectoryCopyBtn?.addEventListener('click', this._onWorkingDirectoryCopyClick);
-        document.addEventListener('click', this._onInteractionClick, true);
-        document.addEventListener('keydown', this._onInteractionKeydown, true);
-        eventBus.on(EVENTS.AGENT_SELECTED, this._onAgentSelected);
+        this._listeners.listen(this.closeBtn, 'click', this._onCloseClick);
+        this._listeners.listen(this._pinStripEl, 'click', this._onPinStripClick);
+        this._listeners.listen(this._pinToggleBtn, 'click', this._onPinToggleClick);
+        this._listeners.listen(this._openHobotnicaBtn, 'click', this._onOpenHobotnicaClick);
+        this._listeners.listen(this._workingDirectoryCopyBtn, 'click', this._onWorkingDirectoryCopyClick);
+        this._listeners.listen(document, 'click', this._onInteractionClick, true);
+        this._listeners.listen(document, 'keydown', this._onInteractionKeydown, true);
+        this._listeners.add(eventBus.on(EVENTS.AGENT_SELECTED, this._onAgentSelected));
         // #9 — a ship departing or docking changes the Harbor Log's labels
         // without touching the agent's events.
         this._onHarborUpdated = () => {
@@ -910,26 +912,30 @@ export class ActivityPanel {
             const type = this._selectedBuildingType();
             if (type === 'harbor' || type === 'watchtower') this._scheduleBuildingRefresh();
         };
-        eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
+        this._listeners.add(eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdated));
         eventBus.on(EVENTS.AGENT_DESELECTED, this._onAgentDeselected);
-        eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
-        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
-        eventBus.on(EVENTS.AGENT_SUPERSEDED, this._onAgentSuperseded);
-        eventBus.on(EVENTS.BUILDING_SELECTED, this._onBuildingSelected);
-        eventBus.on(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected);
-        eventBus.on(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence);
-        eventBus.on(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal);
-        eventBus.on(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector);
-        eventBus.on(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay);
-        eventBus.on(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload);
-        eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState);
-        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentRoster);
-        eventBus.on(EVENTS.MOOD_CHANGED, this._onMoodChanged);
-        eventBus.on(EVENTS.BIOGRAPHY_UPDATED, this._onBiographyUpdated);
-        eventBus.on(EVENTS.AFFINITY_CHANGED, this._onAffinityChanged);
-        eventBus.on(EVENTS.AFFINITY_READY, this._onAffinityReady);
-        eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
-        document.addEventListener('visibilitychange', this._onVisibilityChange);
+        this._listeners.add(() => {
+            eventBus.off(EVENTS.AGENT_DESELECTED, this._onAgentDeselected);
+        });
+        this._listeners.add(eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated));
+        this._listeners.add(eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved));
+        this._listeners.add(eventBus.on(EVENTS.AGENT_SUPERSEDED, this._onAgentSuperseded));
+        this._listeners.add(eventBus.on(EVENTS.BUILDING_SELECTED, this._onBuildingSelected));
+        this._listeners.add(eventBus.on(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected));
+        this._listeners.add(eventBus.on(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence));
+        this._listeners.add(eventBus.on(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal));
+        this._listeners.add(eventBus.on(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector));
+        this._listeners.add(eventBus.on(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay));
+        this._listeners.add(eventBus.on(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload));
+        this._listeners.add(eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState));
+        this._listeners.add(eventBus.on(EVENTS.AGENT_ADDED, this._onAgentRoster));
+        this._listeners.add(eventBus.on(EVENTS.MOOD_CHANGED, this._onMoodChanged));
+        this._listeners.add(eventBus.on(EVENTS.BIOGRAPHY_UPDATED, this._onBiographyUpdated));
+        this._listeners.add(eventBus.on(EVENTS.AFFINITY_CHANGED, this._onAffinityChanged));
+        this._listeners.add(eventBus.on(EVENTS.AFFINITY_READY, this._onAffinityReady));
+        this._listeners.add(eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged));
+        this._listeners.listen(document, 'visibilitychange', this._onVisibilityChange);
+        this._listeners.add(() => this._tabListEl?.removeEventListener('keydown', this._onTabListKeydown));
     }
 
     _recordSelectionIntent(origin, trigger) {
@@ -4708,22 +4714,24 @@ export class ActivityPanel {
         this._detailFetchSeq++;
         this._chronicleFetchSeq++;
         this._pinFetchSeq++;
-        this._unpublishReservedRect?.();
-        this._focusRequestVersion++;
-        this._stopPolling();
-        this._stopBuildingPolling();
-        this._cancelBuildingRefresh();
-        this._stopPanelKeyboardHandling();
-        this._flushExitCleanup();
-        this._teardownHeroPortrait();
-        this._teardownBuildingView();
-        this._buildingRenderer?.destroy();
-        this._buildingRenderer = null;
-        this._elapsedUnsubscribe?.();
-        this._elapsedUnsubscribe = null;
-        this._callAgeUnsubscribe?.();
-        this._callAgeUnsubscribe = null;
-        this._clearCausalWaterfallSubscriptions();
+        new DisposerRegistry('ActivityPanel').add(
+            () => this._unpublishReservedRect?.(),
+            () => { this._focusRequestVersion++; },
+            () => this._stopPolling(),
+            () => this._stopBuildingPolling(),
+            () => this._cancelBuildingRefresh(),
+            () => this._stopPanelKeyboardHandling(),
+            () => this._flushExitCleanup(),
+            () => this._teardownHeroPortrait(),
+            () => this._teardownBuildingView(),
+            () => this._buildingRenderer?.destroy(),
+            () => { this._buildingRenderer = null; },
+            () => this._elapsedUnsubscribe?.(),
+            () => { this._elapsedUnsubscribe = null; },
+            () => this._callAgeUnsubscribe?.(),
+            () => { this._callAgeUnsubscribe = null; },
+            () => this._clearCausalWaterfallSubscriptions(),
+        ).dispose();
         if (this.panelEl) {
             this.panelEl.setAttribute('data-cut', '');
             this.panelEl.style.display = 'none';
@@ -4736,35 +4744,7 @@ export class ActivityPanel {
         this._currentBiographyIdentityKey = null;
         this._selectedBuilding = null;
         this._mode = null;
-        this.closeBtn?.removeEventListener('click', this._onCloseClick);
-        this._pinStripEl?.removeEventListener('click', this._onPinStripClick);
-        this._pinToggleBtn?.removeEventListener('click', this._onPinToggleClick);
-        this._openHobotnicaBtn?.removeEventListener('click', this._onOpenHobotnicaClick);
-        this._workingDirectoryCopyBtn?.removeEventListener('click', this._onWorkingDirectoryCopyClick);
-        document.removeEventListener('click', this._onInteractionClick, true);
-        document.removeEventListener('keydown', this._onInteractionKeydown, true);
-        eventBus.off(EVENTS.AGENT_SELECTED, this._onAgentSelected);
-        eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
-        eventBus.off(EVENTS.AGENT_DESELECTED, this._onAgentDeselected);
-        eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
-        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
-        eventBus.off(EVENTS.AGENT_SUPERSEDED, this._onAgentSuperseded);
-        eventBus.off(EVENTS.BUILDING_SELECTED, this._onBuildingSelected);
-        eventBus.off(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected);
-        eventBus.off(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence);
-        eventBus.off(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal);
-        eventBus.off(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector);
-        eventBus.off(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay);
-        eventBus.off(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload);
-        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
-        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentRoster);
-        eventBus.off(EVENTS.MOOD_CHANGED, this._onMoodChanged);
-        eventBus.off(EVENTS.BIOGRAPHY_UPDATED, this._onBiographyUpdated);
-        eventBus.off(EVENTS.AFFINITY_CHANGED, this._onAffinityChanged);
-        eventBus.off(EVENTS.AFFINITY_READY, this._onAffinityReady);
-        eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
-        document.removeEventListener('visibilitychange', this._onVisibilityChange);
-        this._tabListEl?.removeEventListener('keydown', this._onTabListKeydown);
+        this._listeners.dispose();
 
         // Unwrap the shell's token grid from the generated disclosure and move
         // all original shell sections back to their original parent/order BEFORE
@@ -4832,7 +4812,7 @@ export class ActivityPanel {
         this._directorFeed = [];
         this._directorFeedIds.clear();
         this._dependencies = null;
-        if (this._ownsToast) this.toast?.destroy?.();
+        if (this._ownsToast) new DisposerRegistry('ActivityPanel').add(() => this.toast?.destroy?.()).dispose();
         this.toast = null;
         this.dom = null;
         this._toolEls = null;
