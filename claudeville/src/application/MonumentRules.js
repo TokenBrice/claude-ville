@@ -2,6 +2,7 @@
 // usage, and rollover events are deliberately excluded; the Token Mine owns
 // token-cap visuals and this module must not create quota stones.
 
+import { fnv1aHash } from '../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../config/buildings.js';
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { verifiedOutcomeFromGitEvent } from '../domain/services/VerifiedOutcome.js';
@@ -310,13 +311,7 @@ function eventTs(event, fallback = Date.now()) {
 }
 
 export function stableHash(input) {
-    const text = String(input || '');
-    let hash = 2166136261;
-    for (let i = 0; i < text.length; i++) {
-        hash ^= text.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    return (hash >>> 0).toString(36);
+    return fnv1aHash(input).toString(36);
 }
 
 function projectName(project) {

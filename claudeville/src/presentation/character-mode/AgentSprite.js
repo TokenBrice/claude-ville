@@ -1,3 +1,4 @@
+import { tileKey as formatTileKey } from './TileKey.js';
 import {
     agentLayerRecords, bodyWithHead, canvasPoseCell, avatarIdleCell, equipmentLayer, headLayer, headPose, layerRecord,
     modelLayerSheet, paletteIdentity, layerCacheStats, clearLayerCaches,
@@ -727,7 +728,7 @@ function placeKeyOf(place) {
 
 function tileKeyOf(tile) {
     return tile && Number.isFinite(Number(tile.tileX)) && Number.isFinite(Number(tile.tileY))
-        ? `${Number(tile.tileX)},${Number(tile.tileY)}` : null;
+        ? formatTileKey(Number(tile.tileX), Number(tile.tileY)) : null;
 }
 
 function rectsOverlap(a, b) {
@@ -3168,7 +3169,7 @@ export class AgentSprite {
         const viaKey = viaWaypoints?.length
             ? '|' + viaWaypoints.map((w) => `${Math.round(w.tileX)},${Math.round(w.tileY)}`).join('|')
             : '';
-        const tileKey = `${Math.round(targetTileX)},${Math.round(targetTileY)}${viaKey}`;
+        const tileKey = `${formatTileKey(Math.round(targetTileX), Math.round(targetTileY))}${viaKey}`;
         if (tileKey === this._lastPathTileKey && this.waypoints.length > 0 && this._pathAgeFrames < 30) {
             this._pathAgeFrames++;
             return;

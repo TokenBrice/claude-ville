@@ -12,7 +12,7 @@ import {
     RAIN_SPLASH_BITS,
     rainFrameChoice,
     rainLayerChoice,
-} from '../GpuWorldRenderer.js';
+} from '../GpuWorldRendererShared.js';
 import { RAIN_DRIFT_SLOPE, RAIN_GROUND_CELL, RAIN_UNIFORM_FLAGS } from '../../WeatherRenderer.js';
 import { FRAME_BINDINGS_WGSL, WGSL_COMMON } from './common.js';
 

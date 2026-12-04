@@ -45,6 +45,7 @@
 // specks, the phase-0 caustics, a fixed 20 % ring set, the frozen path and
 // columns).
 
+import { BAYER4 as CB_BAYER4, finiteClamp01 as clamp01 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
@@ -286,11 +287,6 @@ function fract(x) {
     return x - Math.floor(x);
 }
 
-function clamp01(value) {
-    const n = Number(value);
-    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
-}
-
 // Fast clamp for known-finite floating-point expressions in hot loops.
 function clamp01f(v) {
     return v <= 0 ? 0 : (v >= 1 ? 1 : v);
@@ -354,7 +350,6 @@ for (let by = 0; by < 4; by++) {
     for (let bx = 0; bx < 4; bx++) WATER_BAYER4[(by << 2) | bx] = waterBayer4(bx, by);
 }
 
-const CB_BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 function openSeaStop(x, y) {
     return openSeaStopAt(openSeaDepthAt(x, y), CB_BAYER4[((y & 3) << 2) | (x & 3)] / 16);
 }

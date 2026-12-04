@@ -19,6 +19,7 @@
 //
 // Pure apart from `document.createElement('canvas')` in `paintWallRun`: the
 // constants and the lantern record helper import in Node.
+import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { wallWalkSnow } from './PropWinter.js';
@@ -84,7 +85,6 @@ const P_BODY = 1, P_WALK = 2, P_MERLON = 3, P_PIER = 4, P_TRIM = 5, P_GREEN = 6,
 const FACE_UP = 0, FACE_SW = 1, FACE_SE = 2;
 const EMPTY = 255;
 
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const bayer = (x, y) => (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
 
 function hash(a, b = 0, c = 0) {

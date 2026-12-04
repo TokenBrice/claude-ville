@@ -41,6 +41,7 @@ import {
     routeGraphMetadata,
     stableHash,
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import { BAYER4 as SHARED_BAYER4 } from '../../claudeville/src/domain/utils/ColorMath.js';
 import { BAYER4, WAKE_CREST, WAKE_FOAM } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import { CHECKS_PENNANT_HOLD_MS, HarborTraffic, harborShipClass } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 
@@ -565,7 +566,8 @@ test('4.2: one tier lookup, one Bayer table, one foam pair, one pier deck lift',
     const traffic = readFileSync(`${MODE_DIR}HarborTraffic.js`, 'utf8');
     const hulls = readFileSync(`${MODE_DIR}HarborHulls.js`, 'utf8');
     const bayerLiteral = /\[\s*0,\s*8,\s*2,\s*10,\s*12,\s*4,\s*14,\s*6,\s*3,\s*11,\s*1,\s*9,\s*15,\s*7,\s*13,\s*5\s*\]/g;
-    assert.equal((hulls.match(bayerLiteral) || []).length, 1, 'HarborHulls owns the one Bayer table');
+    assert.equal((hulls.match(bayerLiteral) || []).length, 0, 'HarborHulls imports the shared Bayer table');
+    assert.equal(BAYER4, SHARED_BAYER4);
     assert.equal((traffic.match(bayerLiteral) || []).length, 0, 'HarborTraffic imports it');
     assert.deepEqual([...BAYER4], [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
     assert.equal(WAKE_FOAM, '#c8e4de');

@@ -33,6 +33,7 @@ export function writeHdrHighlights(value, storage = globalThis.window?.localStor
 export const SIGNAGE_STORAGE_KEY = 'claudeville.world.signage';
 export const SIGNAGE_MODES = Object.freeze(['compact', 'motifs']);
 export const SIGNAGE_DEFAULT_MODE = 'compact';
+export const SIGNAGE_DISTRICT_ZOOM = 1.6;
 export const SIGNAGE_EVENT = 'world:signage-setting';
 export const SIGNAGE_LABELS = Object.freeze({ compact: 'Compact', motifs: 'Carved motifs' });
 

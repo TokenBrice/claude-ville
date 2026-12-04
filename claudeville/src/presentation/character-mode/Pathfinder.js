@@ -1,3 +1,4 @@
+import { tileKey } from './TileKey.js';
 import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
 import { AMBIENT_SCENIC_POINTS } from '../../config/scenery.js';
@@ -1755,7 +1756,7 @@ export class Pathfinder {
     // ---- Legacy string-keyed helpers (tests and route descriptions) --------
 
     _tileTravelWeight(tileX, tileY, bridgeTiles, pathOptions) {
-        const key = `${tileX},${tileY}`;
+        const key = tileKey(tileX, tileY);
         let weight = 1;
         const weights = pathOptions.weights || TILE_WEIGHTS;
         const isBridge = !!(bridgeTiles?.has(key) || pathOptions.bridgeTiles?.has(key));
@@ -1901,7 +1902,7 @@ export class Pathfinder {
             const tileX = Math.round(Number(tile?.tileX ?? tile?.x));
             const tileY = Math.round(Number(tile?.tileY ?? tile?.y));
             if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
-            const key = `${tileX},${tileY}`;
+            const key = tileKey(tileX, tileY);
             if (pathOptions.roadTiles?.has(key) || pathOptions.preferredTiles?.has(key)) roadSteps++;
             if (pathOptions.bridgeTiles?.has(key)) bridgeSteps++;
             if (pathOptions.laneTiles?.has(key)) laneSteps++;
@@ -1956,7 +1957,7 @@ export class Pathfinder {
 
     _isBridgeCrossingTile(tile, bridgeTiles) {
         if (!tile || !bridgeTiles?.size) return false;
-        const key = `${tile.tileX},${tile.tileY}`;
+        const key = tileKey(tile.tileX, tile.tileY);
         if (!bridgeTiles.has(key)) return false;
         const info = bridgeTiles.get?.(key);
         return !info || info.kind !== 'dock';

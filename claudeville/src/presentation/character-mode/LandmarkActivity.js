@@ -1,3 +1,4 @@
+import { hash31 as stableHash } from '../../domain/utils/ColorMath.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { measureLabelText } from './WorldLabelKit.js';
@@ -267,15 +268,6 @@ function assayProjectKey(agent) {
 function costProvenanceOf(cost) {
     if (!cost) return null;
     return `${cost.source || 'estimate'}|${cost.rateRevision || ''}|${cost.rateMatch ?? ''}`;
-}
-
-function stableHash(input) {
-    const text = String(input || '');
-    let hash = 0;
-    for (let i = 0; i < text.length; i++) {
-        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    }
-    return Math.abs(hash);
 }
 
 function activityKey(agent, kind) {

@@ -93,6 +93,7 @@
 // `roofDripRecord`) with the roof texels' own material and surface-code crops,
 // so snow and the wet course shade exactly like the slate under them.
 
+import { loadImage, sidecarUrl } from './RoomGlass.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { liquidPrecipitation, PRECIPITATING, snowBucketOf } from './GroundState.js';
@@ -1217,24 +1218,6 @@ function readPixels(image, w, h) {
     } finally {
         releaseCanvasBackingStore(canvas);
     }
-}
-
-function sidecarUrl(albedo, suffix) {
-    const src = typeof albedo?.src === 'string' ? albedo.src : '';
-    return src ? src.replace(/\.png(?=([?#]|$))/, `.${suffix}.png`) : '';
-}
-
-function loadImage(url) {
-    return new Promise((resolve) => {
-        if (!url || typeof Image === 'undefined') {
-            resolve(null);
-            return;
-        }
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.onerror = () => resolve(null);
-        image.src = url;
-    });
 }
 
 // The (dx, dy, w, h) crop of a roof map's channel canvases (material,

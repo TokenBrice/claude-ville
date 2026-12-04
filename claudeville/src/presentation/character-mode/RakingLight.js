@@ -23,6 +23,7 @@
 // sun throws a trail of the same length (`villagerCastLighting`). At 0 every
 // function here returns what it did before the look existed.
 
+import { clamp, finite } from '../../domain/utils/ColorMath.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { COAST_FIELD_FLAGS } from './CoastBake.js';
 import { lookStrength, lookStrengthsVersion } from './LookStrengths.js';
@@ -107,15 +108,6 @@ let _sunShadeHeld = null;
 let _villagerCastSource = null;
 let _villagerCastClip = false;
 let _villagerCast = null;
-
-function clamp(value, min = 0, max = 1) {
-    return Math.max(min, Math.min(max, value));
-}
-
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
 
 /** 0..1 in eighths: how raking the sun is under this grade. */
 export function rakeForGrade(grade) {

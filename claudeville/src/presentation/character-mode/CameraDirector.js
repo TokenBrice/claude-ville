@@ -1,3 +1,4 @@
+import { canvasDpr } from './CanvasBudget.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { COMMAND_QUEUE } from '../../config/townPlan.js';
 import { TILE_HALF_WIDTH, buildingCenterToWorld, tileToWorld } from './Projection.js';
@@ -682,7 +683,7 @@ export class CameraDirector {
             station: prom?.station || null,
             stationIndex: prom?.stationIndex ?? this._promenadePaused?.stationIndex ?? -1,
             attentionAgentId: prom?.attentionAgentId || null,
-            zoom: prom?.zoom ?? stripZoomForDpr(this.camera?._dpr?.() || this.camera?.canvas?._claudeVilleDpr || 1),
+            zoom: prom?.zoom ?? stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas)),
         };
     }
 
@@ -698,7 +699,7 @@ export class CameraDirector {
             attentionAgentId: null,
             attentionStartedAt: -Infinity,
             attentionSettledAt: -Infinity,
-            zoom: stripZoomForDpr(this.camera?._dpr?.() || this.camera?.canvas?._claudeVilleDpr || 1),
+            zoom: stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas)),
         };
     }
 
@@ -1356,7 +1357,7 @@ export class CameraDirector {
 
         const prom = state.promenade || (state.promenade = this._createPromenadeState());
         const reducedMotion = this.motionScale <= 0 || Boolean(camera._reducedMotion);
-        const dpr = camera._dpr?.() || camera.canvas?._claudeVilleDpr || 1;
+        const dpr = camera._dpr?.() || canvasDpr(camera.canvas);
         const zoom = stripZoomForDpr(dpr);
         const viewportH = camera._viewportHeight?.() || camera.canvas?.clientHeight || 0;
         const stripHeight = viewportH > 0 ? viewportH + STRIP_RAIL_HEIGHT_PX : 240;

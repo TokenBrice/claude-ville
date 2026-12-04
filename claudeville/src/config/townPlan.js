@@ -379,7 +379,7 @@ export const REST_SEATS = Object.freeze([
     { id: 'command-west-step', tileX: 12, tileY: 17, facing: 'south-west', occluder: 'step' },
     { id: 'harbor-pier', tileX: 26, tileY: 21, facing: 'south-west', occluder: 'pier' },
     // The Tavern's bar: three stools on its floor behind the front beam, the
-    // drinkers' backs to the counter (Building.openFloor, TavernArcade).
+    // drinkers' backs to the counter (Building.openFloor, the Tavern arcade).
     { id: 'tavern-bar-w', tileX: 21, tileY: 16, facing: 'south-west', occluder: 'stool', building: 'tavern' },
     { id: 'tavern-bar-mid', tileX: 22, tileY: 16, facing: 'south-west', occluder: 'stool', building: 'tavern' },
     { id: 'tavern-bar-e', tileX: 23, tileY: 16, facing: 'south-west', occluder: 'stool', building: 'tavern' },

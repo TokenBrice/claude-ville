@@ -27,6 +27,7 @@
 // renderer consumers; the nested aliases are for downstream tooling (HUDs,
 // debug overlays) that already destructure `atmosphere.clock`.
 
+import { clamp, rgbLuma } from '../../domain/utils/ColorMath.js';
 import { applyGradeToRgb, evaluateGrade, lampCourseAt } from './GradeEvaluator.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
@@ -295,10 +296,6 @@ export const IDYLLIC_WEATHER = Object.freeze({
 // The sun has no asset: SkyRenderer bakes a flat-to-core stepped disc (0.10).
 // The sky's clouds are SkyRenderer's baked horizon deck (5.7), not sprites.
 const SKY_ASSETS = Object.freeze({ moon: 'atmosphere.moon.crescent.cool' });
-
-function clamp(value, min = 0, max = 1) {
-    return Math.max(min, Math.min(max, value));
-}
 
 function smoothstep(value) {
     const t = clamp(value);
@@ -861,10 +858,6 @@ function hexToRgb01(hex) {
 
 function rgb01ToHex(rgb) {
     return rgbToHex({ r: clamp(rgb[0]) * 255, g: clamp(rgb[1]) * 255, b: clamp(rgb[2]) * 255 });
-}
-
-function rgbLuma(rgb) {
-    return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
 
 function hsvSaturation(rgb) {

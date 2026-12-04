@@ -24,6 +24,7 @@
 //
 // Strength: the record's alpha is LAMP_SHADOW_ALPHA x `nl3`.
 
+import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { POINT_CAST_RGB } from './RakingLight.js';
 import { materialClassId } from './gpu/GpuWorldPolicy.js';
 
@@ -34,7 +35,6 @@ export const LAMP_SHADOW_TIP = 0.2;
 export const LAMP_SHADOW_CLEARANCE = 4;
 // A lamp lower than this (a fire at its own foot) counts as this high.
 const MIN_LAMP_HEIGHT = 10;
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 function bayer(x, y) {
     return (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;

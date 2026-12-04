@@ -1,3 +1,4 @@
+import { clamp01 } from '../../domain/utils/ColorMath.js';
 export const MIDNIGHT_OIL_RISE_MS = 400;
 export const MIDNIGHT_OIL_FALL_MS = 1600;
 // NE P3.1 (D-1, 2026-11-24) — dim night room tiers:
@@ -8,10 +9,6 @@ export const MIDNIGHT_OIL_FALL_MS = 1600;
 export const KEEPER_ROOM_GATE = 0.40;
 export const ROUTING_ROOM_GATE = 0.6;
 export const ROOM_APERTURE_GATE_MIN = 0.5;
-
-function clamp01(value) {
-    return Math.max(0, Math.min(1, Number(value) || 0));
-}
 
 // B3-02 — the window clock is the lamp clock. `lampCourse` is
 // GradeEvaluator.lampCourseAt (0 daylight, 1 settling, 2 lamplight, 3 deep

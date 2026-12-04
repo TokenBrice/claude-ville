@@ -1,4 +1,11 @@
-import { preferAgentModelCells } from '../AgentLayerRecords.js';
+import {
+    accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
+    GPU_TIMER_EVERY, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
+    rainF, rainFrameChoice, rainLayerChoice, RAIN_SPLASH_BITS,
+    recordFrameTimerSample, recordPass, resizeWorldBacking,
+    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics,
+} from './GpuWorldRendererShared.js';
+import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
     buildStableGpuBatches,
     LIGHT_BREATH_MASK,
@@ -11,9 +18,7 @@ import {
     LIGHT_TILE_STRIDE,
     MAX_LIGHT_RECORDS,
     WATER_COLUMN_REACH,
-    createGpuTimingMetricsScratch,
     effectBudgetMode,
-    shedEffectsForLevel,
     localLightPhaseForLighting,
     selectGpuTimingMetrics,
     GRADE_GLSL,
@@ -27,30 +32,26 @@ import {
     SEA_SUN_LIFT_FLOOR,
     EFFECT_BUDGET,
     GPU_PARTICLE_FLAGS,
-    GPU_PARTICLE_INSTANCE_BYTES,
     GPU_PARTICLE_MOTIF_SIZE,
     GPU_PARTICLE_SHAPES,
     SMOKE_PUFF_LIT_GAIN,
     SMOKE_PUFF_SHADE_GAIN,
+    GPU_PARTICLE_INSTANCE_BYTES,
     GPU_RECORD_FLAGS,
     DAYTIME_WORK_BLOOM_CORE,
     DAYTIME_WORK_BLOOM_STRENGTH,
     hasActiveBloomEmitters,
     isSoftwareRasterizer,
-    gpuRecordPageable,
 } from './GpuWorldPolicy.js';
 import {
     cloudTile,
     createAtmosphereCourses,
     DEEP_DASH_DENSITY,
-    createLightFrameState,
     createPuddleUniforms,
     createSeaWeather,
     createWaterFx,
     LOCAL_LIGHT_VISIBILITY_FLOOR,
     MIST,
-    PALETTE_LUT_HEIGHT,
-    PALETTE_LUT_WIDTH,
     agentPaletteLut,
     resolveAtmosphereCourses,
     resolveCamera,
@@ -80,14 +81,12 @@ import {
     stageGpuRecords,
 } from './GpuRecordLayout.js';
 import { GpuFrameReuse, stageGpuFrameBindings } from './GpuFrameReuse.js';
-import { ALBEDO_PAGE_GUTTER, ALBEDO_PAGE_SIZE, GpuAlbedoPage, validTexturePatch } from './GpuAlbedoPage.js';
+import { GpuAlbedoPage, validTexturePatch } from './GpuAlbedoPage.js';
 import {
     GpuTextureCacheState,
     immutableSourceSignature,
-    isEvictableAgentTexture,
     isImageSourceUnloaded,
     isImmutableTextureSource,
-    selectEvictionCandidates,
 } from './GpuTextureCache.js';
 import { FIRELIGHT_DARK_SHARE, FIRELIGHT_PILOT_LANDMARK, resolveFirelight } from './Firelight.js';
 import { buildRadianceEmitters, GroundRadiance, RADIANCE_MIN_SOLVE_MS, RADIANCE_SCENE_GLSL } from './GroundRadiance.js';
@@ -125,12 +124,9 @@ import { GRASS_GUST_STOPS } from '../GroundBake.js';
 import { GROUND_WET_GLSL, GROUND_WET_UNIFORMS_GLSL, GROUND_WET_MIRROR_GLSL } from './GroundWetShader.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../config/constants.js';
 import { ART_RAMPS } from '../../../config/artPalette.js';
-import {
-    createPostFxLadder,
-    POST_FX_LEVELS,
-} from '../postfx/PostFxLadder.js';
+import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { glslMaterialWeatherFunctions } from '../MaterialRegistry.js';
-import { NEUTRAL_SOURCE_ENERGY, sourceEnergyFor } from '../AtmosphereState.js';
+import { sourceEnergyFor } from '../AtmosphereState.js';
 import {
     columnMajor,
     EMISSION_LUMA,
@@ -151,16 +147,11 @@ import { APERTURE_SPILL } from '../LightSourceRegistry.js';
 import { lookStrength } from '../LookStrengths.js';
 import { GPU_DEPTH_KEY_MAX, GPU_DEPTH_KEY_STEPS_PER_PX, GPU_DEPTH_SORT_Y_MIN } from './GpuWorldPolicy.js';
 import {
-    createGpuRainField,
     gpuRainField,
-    RAIN_DIM,
     RAIN_DRIFT_SLOPE,
     RAIN_GROUND_CELL,
-    RAIN_LAYERS,
-    RAIN_LIGHT,
     RAIN_UNIFORM_FLAGS,
     rainSplashMask,
-    SPLASH_FRAMES,
 } from '../WeatherRenderer.js';
 
 const OPEN_SEA_ZERO4 = new Float32Array(4);
@@ -399,37 +390,6 @@ const TEXTURE_FORMATS = Object.freeze({
 // 0.6 — an emissive particle's bloom share, scaled by the same source-energy
 // core as authored emission (fire props without a sidecar sit at 0.35).
 export const PARTICLE_EMISSION = 0.5;
-// The app caps live particles at 240 (ParticleSystem MAX_PARTICLES).
-const MAX_PARTICLE_INSTANCES = 240;
-const BLOOM_SCALE = 0.375;
-// Retain optional targets through short ladder/light changes, not all day.
-const TARGET_RETENTION_MS = 5000;
-const EMA_ALPHA = 0.1;
-// 3.5's ramp table (11x3 RGBA = 132 B) and 3.3's ground-receiver field
-// (2 x 256x144 RGBA8 = 294,912 B) are new resident bytes, so the evictable
-// cached-source ceiling gives up exactly that much.
-// B.2 — the ceiling is 160 MiB, not the shipped 48 MiB: the sources every
-// frame samples already exceed 48 MiB, so the old cap was always "exceeded"
-// and only evicted what the camera had just left (re-upload churn). The
-// original dense fixtures sampled 105–137 MB of terrain, ground fields,
-// agent atlases and pilot channels. The four current 2026×1801 RGBA8
-// world-pilot channels together use 55.7 MiB of GPU memory.
-const PALETTE_LUT_BYTES = PALETTE_LUT_WIDTH * PALETTE_LUT_HEIGHT * 4;
-const SPILL_FIELD_WIDTH = 256;
-const SPILL_FIELD_HEIGHT = 144;
-const SPILL_FIELD_BYTES = SPILL_FIELD_WIDTH * SPILL_FIELD_HEIGHT * 4 * 2;
-const MAX_CACHED_TEXTURE_BYTES = 160 * 1024 * 1024 - PALETTE_LUT_BYTES - SPILL_FIELD_BYTES;
-const MAX_CACHED_TEXTURES = 512;
-const GPU_PASS_NAMES = ['upload', 'scene', 'bloom', 'present'];
-const PASS_RING_CAPACITY = 32;
-// 0.1 — the whole-frame GPU timer is a veto, not a clock. It is begun on 1
-// frame in 4 (each begin/end forces an ANGLE-Metal command-buffer flush), on
-// every frame while at least 10 % of the pacing window misses (a real overload
-// then confirms within 2 s), and the ladder reads the p25 of the last 30
-// samples: contention only ever lengthens a span.
-const GPU_TIMER_EVERY = 4;
-const GPU_TIMER_DENSE_MISS_SHARE = 0.1;
-const GPU_TIMER_RING = 30;
 // 0.1 — debug-only injected GPU load (`setDebugLoad`, `?gpuLoad=N`): one
 // composite-sized pass (a scene fetch and ~20 ALU) that adds exactly zero,
 // which no compiler can prove, so every pass executes and the frame is
@@ -4196,36 +4156,6 @@ void main() {
 // layer dashed, in the overlay's ungraded rain colours and alphas; a splash
 // is the overlay's three-frame 7x4 crown on open ground (the R8 tile mask),
 // held on its ring frame under reduced motion. Nothing feeds bloom.
-const rainRgb = hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255);
-const rainBits = mark => SPLASH_FRAMES.map(rows => rows.reduce((bits, line, row) => {
-    for (let col = 0; col < line.length; col++) if (line[col] === mark) bits |= 1 << (row * line.length + col);
-    return bits >>> 0;
-}, 0));
-export const RAIN_SPLASH_BITS = Object.freeze({ light: Object.freeze(rainBits('#')), dim: Object.freeze(rainBits('+')) });
-const rainF = value => value.toFixed(5);
-// A per-layer constant as one nested choice on `layer` (GLSL and WGSL forms).
-export function rainLayerChoice(values, wgsl = false) {
-    const [a, b, c] = values;
-    return wgsl ? `select(select(${c}, ${b}, layer == 1), ${a}, layer == 0)` : `(layer == 0 ? ${a} : (layer == 1 ? ${b} : ${c}))`;
-}
-export function rainFrameChoice(bits, wgsl = false) {
-    const [a, b, c] = bits.map(value => `${value}u`);
-    return wgsl ? `select(select(${c}, ${b}, frame == 1), ${a}, frame == 0)` : `(frame == 0 ? ${a} : (frame == 1 ? ${b} : ${c}))`;
-}
-// The layer tables both twins read (WeatherRenderer RAIN_LAYERS).
-export const RAIN_LAYER_TABLE = Object.freeze({
-    cut0: RAIN_LAYERS[0].frac,
-    cut1: RAIN_LAYERS[0].frac + RAIN_LAYERS[1].frac,
-    windMul: RAIN_LAYERS.map(layer => rainF(layer.windMul)),
-    speedMul: RAIN_LAYERS.map(layer => rainF(layer.speedMul)),
-    alpha: RAIN_LAYERS.map(layer => rainF(layer.alpha)),
-    minCells: RAIN_LAYERS.map(layer => String(layer.cells[0])),
-    maxCells: RAIN_LAYERS.map(layer => String(layer.cells[1])),
-    dashed: RAIN_LAYERS.map(layer => (layer.dashed ? '1' : '0')),
-    rgb: RAIN_LAYERS.map(layer => rainRgb(layer.color).map(rainF).join(', ')),
-    light: rainRgb(RAIN_LIGHT).map(rainF).join(', '),
-    dim: rainRgb(RAIN_DIM).map(rainF).join(', '),
-});
 const RT = RAIN_LAYER_TABLE;
 export const RAIN_HASH_GLSL = `
 uint rainHash(uint v) {
@@ -4360,20 +4290,6 @@ void main() {
     outEmission = vec4(0.0);
 }`;
 
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
-
-function ema(previous, sample) {
-    const value = Math.max(0, finite(sample));
-    return previous == null ? value : previous + (value - previous) * EMA_ALPHA;
-}
-
 function compileShader(gl, type, source) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
@@ -4447,41 +4363,11 @@ function uniformLocations(gl, program, names) {
     }, {});
 }
 
-// Slots refer to the frozen input, including holes left by rejected records.
-// Normalization and atlas placement may replace the original object.
-export function captureRecordWords(raw, normalized, batches, offset = 0, marks = false) {
-    if (offset + raw.length > 65535) throw new RangeError('Too many records for 16-bit attribution');
-    let next = 0;
-    return Uint32Array.from(batches.flatMap(batch => batch.records.map(record => {
-        while (next < raw.length && raw[next] !== record && normalized?.[next] !== record) next++;
-        if (next === raw.length) throw new Error('Attribution batch differs from the frozen input');
-        const index = next++;
-        const source = raw[index];
-        const id = String(source.id || source.debugId || source.key || '').toLowerCase();
-        const kind = String(source.kind || source.role || '').toLowerCase();
-        const flags = record.flags;
-        let region = 1;
-        if (flags & GPU_RECORD_FLAGS.reflect || id.includes('reflect') || kind === 'reflection') region = 8;
-        else if (marks || flags & (GPU_RECORD_FLAGS.screenSpace | GPU_RECORD_FLAGS.cueRun | GPU_RECORD_FLAGS.actionMark)
-            || /^(mark:|overlay\.)/.test(id) || kind === 'mark') region = 10;
-        else if (/^(weather:|atmosphere\.|ground:fog)/.test(id) || /^(weather|rain)$/.test(kind)) region = 9;
-        else if (id.startsWith('agent:') || kind.startsWith('agent')) {
-            const attachment = Number.isFinite(source.layer) ? source.layer !== 2
-                : /[-:](head|hat|weapon|attachment|artifact|cape|frost-tint|snow-cap)(?:[-:]|$)/.test(id);
-            region = attachment || kind === 'agent-attachment' ? 7 : 6;
-        } else if (/^building[.:]/.test(id) || kind.startsWith('building')) region = id.includes('roof') || kind === 'building-roof' ? 3 : 4;
-        else if (id.startsWith('water:') || id.includes('coast-water') || kind === 'water') region = 2;
-        else if (/^(prop[.:]|veg\.|bridge\.|dock\.)/.test(id) || kind === 'prop' || kind === 'tree') region = 5;
-        const layer = Math.max(0, Math.min(255, source.layer | 0));
-        return (offset + index + 1) | (region << 16) | (layer << 24);
-    })));
-}
+export { captureRecordWords, RAIN_LAYER_TABLE, RAIN_SPLASH_BITS, rainFrameChoice, rainLayerChoice };
+export { isEvictableAgentTexture as evictableAgentTexture } from './GpuTextureCache.js';
 
-// Sidecars use the model key directly, without the albedo's agent-model prefix.
-// Full model sheets remain live-evictable (demoting to 92x92 cells via
-// preferAgentModelCells); live `|cell:` entries have no smaller fallback.
-export function evictableAgentTexture(key) {
-    return isEvictableAgentTexture(key);
+function deleteSourceTexture(renderer, texture) {
+    renderer.gl.deleteTexture(texture);
 }
 
 export class GpuWorldRenderer {
@@ -4492,141 +4378,35 @@ export class GpuWorldRenderer {
         this.contextHealthy = false;
         this.disposed = false;
         this.suspended = false;
-        this.width = Math.max(1, Math.floor(canvas?.width || 1));
-        this.height = Math.max(1, Math.floor(canvas?.height || 1));
-        this.frames = 0;
-        this.records = 0;
-        this.batches = 0;
-        // Wave 10 S5 — T1 mark records drawn this frame (and those with role 2).
-        this.markRecords = 0;
-        this.markRoleRecords = 0;
-        // 10.2 — the late mark pass this frame (the C4 verified-success peak).
-        this.lateMarkRecords = 0;
-        this.lateMarkRoleRecords = 0;
-        this.lightCount = 0;
-        this.sourceEnergy = NEUTRAL_SOURCE_ENERGY;
-        this.wetReflectionCount = 0;
-        this.localLightPhase = 0;
-        this.uploadMs = null;
-        this.cpuMs = null;
-        this.shaderCpuMs = null;
-        this.gpuMs = null;
+        initializeWorldRenderer(this, canvas);
         this.timerExtension = null;
         this.pendingGpuQueries = [];
-        this.passSamplingEnabled = false;
-        this._passCursor = 0;
-        this._sampledPass = null;
         this._activePassQuery = null;
-        this.gpuDisjointDiscards = 0;
-        this._passStarted = 0;
-        this._passUploadBytes = 0;
-        this._passResults = Object.fromEntries(GPU_PASS_NAMES.map(name => [name, {
-            samples: new Array(PASS_RING_CAPACITY).fill(null),
-            count: 0, next: 0, gpuSum: 0, gpuCount: 0, cpuSum: 0, latest: null,
-        }]));
-        this.qualityTimingSource = 'cpu-fallback';
-        this._qualityTimingScratch = createGpuTimingMetricsScratch();
-        this._qualityTimingInput = {
-            uploadMs: 0,
-            shaderCpuMs: 0,
-            gpuMs: null,
-            gpuTimerSupported: false,
-            frameGapMs: 0,
-        };
-        this.gpuTimerErrors = 0;
-        this.frameGapMs = null;
-        this.uploads = 0;
-        this.uploadBytes = 0;
-        this.skippedOccluderUploads = 0;
-        this.textureBytes = 0;
-        this.textureEvictions = 0;
-        // 0.1 — the pacing-true ladder. It boots at MINIMAL (shader compilation
-        // and first-use uploads land together on a fresh context), latches the
-        // display period from that warm-up, and climbs through pacing probes.
-        // DISABLED would render MINIMAL's composition here, so pacing never
-        // demotes past MINIMAL.
-        this.qualityLadder = createPostFxLadder({ maxLevel: POST_FX_LEVELS.MINIMAL });
-        this.qualityLadder.reset(POST_FX_LEVELS.MINIMAL);
-        this.gpuMsP25 = null;
-        this._gpuTimerRing = null;
-        this._gpuTimerEvery = GPU_TIMER_EVERY;
-        this._pendingPresentIntervalMs = null;
-        this._presentIntervalsNoted = false;
-        this._displayDpr = null;
-        this._displayScreenWidth = 0;
-        this._displayScreenHeight = 0;
         this._onVisibilityChange = () => {
             this._pendingPresentIntervalMs = null;
             this.qualityLadder.clearPacing();
         };
-        // 2.4 — admission counters for Shift-D: `offered` lights on screen,
-        // `admitted`, and why the rest were not (`overCap`: past the ladder
-        // count, `tileFull`: a tile they reach had 16 lights), plus the walk.
-        // GpuFrameState.resolveLights fills this block every frame.
-        this._lightFrame = createLightFrameState();
-        this.lightAdmission = this._lightFrame.admission;
-        // 2.4 — the Phase 5 A/B switch: true / false forces the clustered or
-        // the flat walk; null follows EFFECT_BUDGET `light-clusters`.
-        this.lightClusterOverride = null;
         // 2.10 — the Phase 5 A/B switch for the ground radiance pilot: true
         // / false forces it on or off at any level; null follows EFFECT_BUDGET
         // `radiance-bounce`.
-        this.radianceOverride = null;
         this._radiance = null;
         this._radianceFeedKey = 0;
         this._radianceCheckMs = -Infinity;
-        this._debugLoad = null;
-        this._frameLoadPasses = 0;
-        this._frameLoadArm = null;
         const debugParams = new URLSearchParams(globalThis.location?.search || '');
         const debugLoadPasses = Number(debugParams.get('gpuLoad'));
         if (debugLoadPasses > 0) {
             this.setDebugLoad({ passes: debugLoadPasses, levels: debugParams.get('gpuLoadLevels') || 'full' });
         }
-        this._frameUploadMs = 0;
-        this._lastRenderAtMs = null;
-        this._textureEntries = new Map();
-        this._textureCacheState = new GpuTextureCacheState();
         this._deferredDeleteTextures = [];
-        this._cachedTextureBytes = 0;
-        this._textureCacheNeedsTrim = false;
-        this._lastTextureTrimFrame = 0;
         // V9 instance staging (GpuRecordLayout): one ArrayBuffer seen as
         // float32 and uint16.
         this._recordStaging = createRecordStaging();
         this._vertexScratchUsed = 0;
-        this.vertexBufferBytes = 0;
         this._pointedInstance = -1;
-        // 0.6 — the particle instance scratch (<= 240 x 28 B), written by
-        // ParticleSystem.packGpuInstances through these views.
-        this._particleBytes = new ArrayBuffer(MAX_PARTICLE_INSTANCES * GPU_PARTICLE_INSTANCE_BYTES);
-        this._particleViews = {
-            f32: new Float32Array(this._particleBytes),
-            u16: new Uint16Array(this._particleBytes),
-            u8: new Uint8Array(this._particleBytes),
-            capacity: MAX_PARTICLE_INSTANCES,
-        };
-        this._particleCount = 0;
-        this._particleMotifTexture = null;
-        this.particleInstances = 0;
         // RN-1 — the world rain field (WeatherRenderer.gpuRainField) and the
         // share of the rain this frame drew (the overlay draws the rest).
-        this._rain = createGpuRainField();
         this._rainMaskTexture = null;
-        this.rainShare = 0;
-        this.rainInstances = 0;
-        this._batchScratch = [];
-        // B.1b — the albedo texture-array page and the pager the batcher
-        // calls for every normalized record.
-        this._albedoPage = null;
-        this.emptyAlbedoPage = null;
         this._albedoPagedBound = false;
-        this._pageRecord = (record) => (
-            this._albedoPage && gpuRecordPageable(record, ALBEDO_PAGE_SIZE - ALBEDO_PAGE_GUTTER)
-                ? this._albedoPage.place(record)
-                : null
-        );
-        this._normalizedRecordScratch = [];
         // GpuFrameState scratch, filled once per frame by its resolvers (the
         // light records and tile index live in `_lightFrame`, uploaded to
         // units 9 and 10 only on a revision change).
@@ -4639,15 +4419,6 @@ export class GpuWorldRenderer {
         this._seaState = createSeaState();
         this._seaWeather = createSeaWeather();
         this._puddles = createPuddleUniforms();
-        this.cloudCourses = 0;
-        this.aerialHaze = 0;
-        this.footprintMarchSteps = 0;
-        this._sourceCensus = {
-            atlasRecords: 0,
-            individualRecords: 0,
-            batchCount: 0,
-            uploadBytes: 0,
-        };
         this._renderErrorLogged = false;
         this._onContextLost = event => {
             event.preventDefault();
@@ -5224,12 +4995,8 @@ export class GpuWorldRenderer {
     }
 
     resize(width, height) {
-        this._canvasGeneration = (this._canvasGeneration || 0) + 1;
-        this.width = Math.max(1, Math.floor(finite(width, this.width)));
-        this.height = Math.max(1, Math.floor(finite(height, this.height)));
+        resizeWorldBacking(this, width, height);
         if (this.canvas) {
-            if (this.canvas.width !== this.width) this.canvas.width = this.width;
-            if (this.canvas.height !== this.height) this.canvas.height = this.height;
             this.canvas.style.pointerEvents = 'none';
             this.canvas.style.imageRendering = 'pixelated';
         }
@@ -5506,53 +5273,7 @@ export class GpuWorldRenderer {
     _trimTextureCache(protectedFrame = this.frames + 1) {
         this._flushDeferredTextureDeletes();
         const nonTextureBytes = (this.vertexBufferBytes || 0) + (this.particleBuffer ? this._particleBytes.byteLength : 0);
-        const sourceBudget = Math.min(MAX_CACHED_TEXTURE_BYTES,
-            160 * 1024 * 1024 - (this.textureBytes - this._cachedTextureBytes) - nonTextureBytes);
-        const overBytes = this._cachedTextureBytes > sourceBudget;
-        const overCount = this._textureEntries.size > MAX_CACHED_TEXTURES;
-        if (!overBytes && !overCount) {
-            this._textureCacheNeedsTrim = false;
-            return;
-        }
-        if (!this._textureCacheNeedsTrim && sourceBudget === this._lastSourceBudget && this.frames - this._lastTextureTrimFrame < 120) return;
-        this._lastSourceBudget = sourceBudget;
-        this._lastTextureTrimFrame = this.frames;
-        this._textureCacheNeedsTrim = false;
-        const cache = this._textureCache();
-        const candidates = selectEvictionCandidates(this._textureEntries, { protectedFrame, overBytes });
-        const evict = ({ key, entry, isLive, evictableSheet, lastUsed }, bytePressure) => {
-            const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: true });
-            if (destroyedTexture) this.gl.deleteTexture(destroyedTexture);
-            if (evictableSheet && (isLive || (bytePressure && protectedFrame - lastUsed <= 60))) {
-                preferAgentModelCells(key, { pressure: bytePressure });
-            }
-            this._textureEntries.delete(key);
-            this._cachedTextureBytes -= freedBytes;
-            this.textureEvictions++;
-            cache.recordEviction(key, freedBytes, { isLive });
-        };
-        let deferredLive = null;
-        for (const candidate of candidates) {
-            const needBytes = this._cachedTextureBytes > sourceBudget;
-            const needCount = this._textureEntries.size > MAX_CACHED_TEXTURES;
-            if (!needBytes && !needCount) break;
-            if (candidate.isLive && !needBytes) {
-                (deferredLive ||= []).push(candidate);
-                continue;
-            }
-            evict(candidate, needBytes);
-        }
-        // Under count-only pressure (`size > MAX_CACHED_TEXTURES` with bytes
-        // within budget), cold entries absorb the trim first; if the cache is
-        // still over the key cap after exhausting cold entries, trim live
-        // eligible sheets down to `MAX_CACHED_TEXTURES`.
-        if (deferredLive && this._textureEntries.size > MAX_CACHED_TEXTURES) {
-            for (const candidate of deferredLive) {
-                if (this._textureEntries.size <= MAX_CACHED_TEXTURES) break;
-                evict(candidate, false);
-            }
-        }
-        this._updateTextureBytes();
+        trimTextureCache(this, protectedFrame, nonTextureBytes, deleteSourceTexture);
     }
 
     setPassSamplingEnabled(enabled) {
@@ -5571,32 +5292,8 @@ export class GpuWorldRenderer {
         const cpuMs = performance.now() - this._passStarted;
         const sample = { pass: name, draws, bytes: bytes + this.uploadBytes - this._passUploadBytes, cpuMs };
         if (this._activePassQuery) this._endGpuTimer(this._activePassQuery, sample);
-        else this._recordPass({ ...sample, gpuMs: null });
+        else recordPass(this, { ...sample, gpuMs: null });
         this._activePassQuery = null;
-    }
-
-    // The ring is fixed capacity and its aggregates are maintained on write:
-    // getDiagnostics() runs every frame from the render-stats builder and must
-    // never walk the samples.
-    _recordPass(sample) {
-        const ring = this._passResults[sample.pass];
-        const evicted = ring.samples[ring.next];
-        if (evicted) {
-            ring.cpuSum -= evicted.cpuMs;
-            if (evicted.gpuMs != null) {
-                ring.gpuSum -= evicted.gpuMs;
-                ring.gpuCount -= 1;
-            }
-        }
-        ring.samples[ring.next] = sample;
-        ring.next = (ring.next + 1) % PASS_RING_CAPACITY;
-        ring.count = Math.min(PASS_RING_CAPACITY, ring.count + 1);
-        ring.cpuSum += sample.cpuMs;
-        if (sample.gpuMs != null) {
-            ring.gpuSum += sample.gpuMs;
-            ring.gpuCount += 1;
-        }
-        ring.latest = sample;
     }
 
     _beginGpuTimer() {
@@ -5650,7 +5347,7 @@ export class GpuWorldRenderer {
                 }
                 const gpuMs = Number(gl.getQueryParameter(sample.query, gl.QUERY_RESULT)) / 1e6;
                 if (Number.isFinite(gpuMs) && gpuMs >= 0) {
-                    if (sample.pass) this._recordPass({ ...sample, query: undefined, gpuMs });
+                    if (sample.pass) recordPass(this, { ...sample, query: undefined, gpuMs });
                     else this._recordFrameTimerSample(gpuMs, sample.arm);
                 }
             } catch {
@@ -5662,24 +5359,8 @@ export class GpuWorldRenderer {
         }
     }
 
-    // 0.1 — raw EMA for the readout, p25 of the last GPU_TIMER_RING samples
-    // for the ladder's veto. The sort copy is at most 30 numbers, on 1 frame
-    // in 4. A K-slope arm (`setDebugLoad({ schedule })`) also gets its sample.
     _recordFrameTimerSample(gpuMs, arm = undefined) {
-        this.gpuMs = ema(this.gpuMs, gpuMs);
-        const ring = this._gpuTimerRing ||= {
-            samples: new Float64Array(GPU_TIMER_RING),
-            sorted: new Float64Array(GPU_TIMER_RING),
-            count: 0,
-            next: 0,
-        };
-        ring.samples[ring.next] = gpuMs;
-        ring.next = (ring.next + 1) % GPU_TIMER_RING;
-        ring.count = Math.min(GPU_TIMER_RING, ring.count + 1);
-        const sorted = ring.sorted.subarray(0, ring.count);
-        sorted.set(ring.samples.subarray(0, ring.count));
-        sorted.sort();
-        this.gpuMsP25 = sorted[Math.floor((ring.count - 1) * 0.25)];
+        recordFrameTimerSample(this, gpuMs);
         if (arm !== undefined) this._debugLoad?.samples?.[arm]?.push(gpuMs);
     }
 
@@ -6789,25 +6470,7 @@ export class GpuWorldRenderer {
      * window so a hidden page never reads as missed frames.
      */
     notePresentInterval(intervalMs) {
-        if (!this._presentIntervalsNoted) {
-            this._presentIntervalsNoted = true;
-            globalThis.document?.addEventListener?.('visibilitychange', this._onVisibilityChange);
-        }
-        this._pendingPresentIntervalMs = intervalMs;
-        const dpr = globalThis.devicePixelRatio || 1;
-        const screenWidth = globalThis.screen?.width || 0;
-        const screenHeight = globalThis.screen?.height || 0;
-        if (dpr !== this._displayDpr
-            || screenWidth !== this._displayScreenWidth
-            || screenHeight !== this._displayScreenHeight) {
-            if (this._displayDpr !== null) {
-                this.qualityLadder.relatch();
-                this._pendingPresentIntervalMs = null;
-            }
-            this._displayDpr = dpr;
-            this._displayScreenWidth = screenWidth;
-            this._displayScreenHeight = screenHeight;
-        }
+        notePresentInterval(this, intervalMs);
     }
 
     prepareFrame(feed = {}) {
@@ -7289,22 +6952,8 @@ export class GpuWorldRenderer {
     }
 
     getDiagnostics() {
-        const quality = this.qualityLadder.getState();
         return {
-            supported: this.supported,
-            active: this.isActive(),
-            contextHealthy: this.contextHealthy,
-            suspended: this.suspended,
-            width: this.width,
-            height: this.height,
-            frames: this.frames,
-            skippedFrames: this.skippedFrames || 0,
-            records: this.records,
-            batches: this.batches,
-            markRecords: this.markRecords,
-            markRoleRecords: this.markRoleRecords,
-            lateMarkRecords: this.lateMarkRecords,
-            lateMarkRoleRecords: this.lateMarkRoleRecords,
+            ...worldDiagnostics(this),
             // 10.2 / 10.3 — the display path (Shift-D's display row). WebGL
             // never presents HDR; P3 swaps the drawing buffer's colour space.
             hdrEnabled: false,
@@ -7316,102 +6965,13 @@ export class GpuWorldRenderer {
             canvasFormat: 'rgba8unorm',
             canvasColorSpace: this.gl?.drawingBufferColorSpace || 'srgb',
             canvasToneMapping: 'standard',
-            lights: this.lightCount,
-            localLightPhase: this.localLightPhase,
-            // 3.1/3.2 receipts an operator can read in Shift-D beside the bands.
-            exposureBucket: this.sourceEnergy?.bucket ?? 'unreviewed',
-            wetReflections: this.wetReflectionCount,
-            // C2 / 1.4 / 1.6 receipts: which grade keys are blending, and
-            // whether the record passes spent their cloud fetch and haze mix.
-            gradeKey: this._frameGradeForComposite?.key ?? null,
-            gradeExposure: this._frameGradeForComposite?.exposure ?? null,
-            cloudCourses: this.cloudCourses,
-            aerialHaze: this.aerialHaze,
-            uploads: this.uploads,
-            uploadBytes: this.uploadBytes,
-            skippedOccluderUploads: this.skippedOccluderUploads,
-            uploadMs: this.uploadMs ?? 0,
-            cpuMs: this.cpuMs ?? 0,
-            shaderCpuMs: this.shaderCpuMs ?? 0,
-            // 0.1 — raw EMA beside the contention-robust p25 the ladder reads.
-            gpuMs: this.gpuMs,
-            gpuMsP25: this.gpuMsP25,
-            gpuTimerSamples: this._gpuTimerRing?.count ?? 0,
-            gpuTimerEvery: this._gpuTimerEvery,
             gpuTimerSupported: Boolean(this.timerExtension),
             gpuTimerExtension: this.timerExtension ? 'EXT_disjoint_timer_query_webgl2' : null,
             gpuTimerPendingQueries: this.pendingGpuQueries.length,
             gpuTimerErrors: this.gpuTimerErrors,
-            gpuDisjointDiscards: this.gpuDisjointDiscards,
-            passSamplingEnabled: this.passSamplingEnabled,
-            passes: Object.fromEntries(GPU_PASS_NAMES.map(name => {
-                const ring = this._passResults[name];
-                return [name, {
-                    gpuMs: ring.gpuCount ? ring.gpuSum / ring.gpuCount : null,
-                    cpuMs: ring.count ? ring.cpuSum / ring.count : null,
-                    draws: ring.latest?.draws ?? null,
-                    bytes: ring.latest?.bytes ?? null,
-                    samples: ring.count,
-                }];
-            })),
-            qualityTimingSource: this.qualityTimingSource,
-            frameGapMs: this.frameGapMs ?? 0,
-            textureBytes: this.textureBytes,
-            residentTextureBytes: this.textureBytes,
-            cachedTextureBytes: this._cachedTextureBytes,
-            cachedTextureCapBytes: MAX_CACHED_TEXTURE_BYTES,
-            cachedTextureCapExceeded: this._cachedTextureBytes > MAX_CACHED_TEXTURE_BYTES,
-            cachedTextures: this._textureEntries.size,
-            // B.1b — layers, bytes, slots, paged/overflow records this frame.
-            albedoPage: this._albedoPage?.getDiagnostics() || null,
-            textureCache: this._textureCache().getDiagnostics({
-                cachedKeys: this._textureEntries.size,
-                cachedBytes: this._cachedTextureBytes,
-                pageDiagnostics: this._albedoPage?.getDiagnostics() || null,
-            }),
-            // 2.10 — the ground radiance pilot: solves, emitters, bytes.
             radiance: this._radiance ? { ...this._radiance.getDiagnostics(), override: this.radianceOverride } : null,
-            textureEvictions: this.textureEvictions,
-            maxCachedTextureBytes: MAX_CACHED_TEXTURE_BYTES,
-            maxCachedTextures: MAX_CACHED_TEXTURES,
             materialAttachments: this.sceneTarget?.textures.length || 0,
-            // 0.6 — live world particles drawn this frame (one instanced draw).
-            particleInstances: this.particleInstances,
-            // 2.2 — the footprint march length this frame (0 = off).
-            footprintMarchSteps: this.footprintMarchSteps,
-            bloomScale: BLOOM_SCALE,
-            qualityLevel: quality.effectiveLevel,
-            qualityReason: quality.lastDecisionReason,
-            shedEffects: shedEffectsForLevel(quality.effectiveLevel),
-            shedReason: quality.lastDecisionReason,
-            qualityDegradationReason: quality.lastDegradationReason,
-            qualityTransitionReason: quality.lastTransitionReason,
-            qualityTransitionAtMs: quality.lastTransitionAtMs,
-            qualityTransitionMetrics: quality.lastTransitionMetrics,
-            qualityTransitions: quality.transitions,
-            pacing: {
-                refreshHz: quality.refreshHz,
-                periodMs: quality.periodMs,
-                budgetMs: quality.budgetMs,
-                timerVeto: quality.timerVeto,
-                missShare: quality.missShare,
-                intervals: Math.min(quality.pacingCount, quality.options.pacingWindow),
-                window: quality.options.pacingWindow,
-                pending: quality.pending ? `${quality.pending.kind} from ${quality.pending.fromLevel}` : null,
-                pacedLevel: quality.pacedLevel,
-                coolDownUntilMs: quality.holdUntilMs,
-                nextProbeAtMs: quality.nextProbeAtMs,
-                sampledAtMs: quality.lastSampleAtMs,
-            },
-            lightAdmission: { ...this.lightAdmission },
-            debugLoad: this._debugLoad
-                ? { passes: this._debugLoad.passes, levels: this._debugLoad.levels, arms: this._debugLoad.schedule?.length ?? 0 }
-                : null,
             resources: this.getResourceAccounting(),
-            atlasRecords: this._sourceCensus?.atlasRecords || 0,
-            individualRecords: this._sourceCensus?.individualRecords || 0,
-            sourceBatchCount: this._sourceCensus?.batchCount || this.batches,
-            sourceUploadBytes: this._sourceCensus?.uploadBytes || this.uploadBytes,
         };
     }
 
@@ -7419,28 +6979,7 @@ export class GpuWorldRenderer {
         if (this.suspended || !this.contextHealthy) {
             return { textures: {}, attachments: {}, buffers: {} };
         }
-        let pinnedSourceBytes = 0;
-        let evictableSourceBytes = 0;
-        const atlasPages = [];
-        const backingState = new Map();
-        for (const [name, entry] of this._textureEntries) {
-            const bytes = entry.bytes || 0;
-            const pinned = entry.lastUsedFrame >= this.frames && !evictableAgentTexture(name);
-            const handle = entry.backing || entry;
-            const prev = backingState.get(handle);
-            if (prev) {
-                if (pinned) prev.pinned = true;
-            } else {
-                backingState.set(handle, { bytes: entry.backing ? entry.backing.bytes : bytes, pinned });
-            }
-            if (name.includes('world-pilot') || name.includes('agent-frame-atlas')) {
-                atlasPages.push({ name, width: entry.width, height: entry.height, bytes, pinned });
-            }
-        }
-        for (const state of backingState.values()) {
-            if (state.pinned) pinnedSourceBytes += state.bytes;
-            else evictableSourceBytes += state.bytes;
-        }
+        const { pinnedSourceBytes, evictableSourceBytes, atlasPages } = accountSourceTextures(this);
         const targetBytes = target => target ? target.width * target.height * 4 : 0;
         const depthBytes = target => target?.depthBuffer
             ? target.width * target.height * SCENE_DEPTH_BYTES_PER_PIXEL

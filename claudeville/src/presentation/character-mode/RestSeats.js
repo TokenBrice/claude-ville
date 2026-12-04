@@ -31,6 +31,7 @@
 // cap and an ember flame. It never animates: the stamp
 // only changes when the age crosses a step. An unknown age shows an unlit stub.
 
+import { tileKey } from './TileKey.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { ART_RAMPS, EFFECT_COLORS } from '../../config/artPalette.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
@@ -514,13 +515,12 @@ function boxPixels(kind, project, southEast, colours, parts) {
     const x0 = Math.floor(minX) - 1; const x1 = Math.ceil(maxX) + 1;
     const y0 = Math.floor(minY) - 1; const y1 = Math.ceil(maxY) + 2;
     const cells = new Map();
-    const key = (x, y) => `${x},${y}`;
     for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
             const cx = x + 0.5; const cy = y + 0.5;
             const hit = faces.find((face) => insideConvex(face.poly, cx, cy));
             if (!hit) continue;
-            cells.set(key(x, y), { x, y, part: hit.part, face: hit.face });
+            cells.set(tileKey(x, y), { x, y, part: hit.part, face: hit.face });
         }
     }
     // Face texture, then the selective outline on the silhouette: the lit
@@ -546,15 +546,15 @@ function boxPixels(kind, project, southEast, colours, parts) {
             if (!topRow && positiveMod(row, kind.courses) === kind.courses - 1) colour = colours.seam;
             else if (!topRow && positiveMod(x + offset, kind.block) === 0) colour = colours.seam;
         }
-        const up = cells.has(key(x, y - 1)); const down = cells.has(key(x, y + 1));
-        const left = cells.has(key(x - 1, y)); const right = cells.has(key(x + 1, y));
+        const up = cells.has(tileKey(x, y - 1)); const down = cells.has(tileKey(x, y + 1));
+        const left = cells.has(tileKey(x - 1, y)); const right = cells.has(tileKey(x + 1, y));
         if (!down || !right) colour = colours.dark;
         else if (!up || !left) colour = colours.soft;
         out.push({ x, y, part: cell.part, colour });
     }
     // One contact row under the front faces.
     for (const cell of cells.values()) {
-        if (cell.part !== parts.front || cells.has(key(cell.x, cell.y + 1))) continue;
+        if (cell.part !== parts.front || cells.has(tileKey(cell.x, cell.y + 1))) continue;
         if (cell.face === 'top') continue;
         out.push({ x: cell.x, y: cell.y + 1, part: parts.front, colour: CONTACT });
     }

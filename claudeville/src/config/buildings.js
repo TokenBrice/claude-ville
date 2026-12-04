@@ -325,7 +325,7 @@ export const BUILDING_DEFS = [
         ],
         walkExclusion: [{ dx: 4, dy: 0, width: 1, height: 5 }],
         // The open veranda under the arches and the bar floor behind the beam:
-        // walkable, and a body there paints inside the Tavern (TavernArcade).
+        // walkable, and a body there paints inside the Tavern (the Tavern arcade).
         openFloor: [{ dx: 0, dy: 2, width: 3, height: 2 }],
         scenery: {
             excludePadding: { x: 2, y: 1 },

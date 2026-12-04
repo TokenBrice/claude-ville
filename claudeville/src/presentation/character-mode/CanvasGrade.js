@@ -18,15 +18,12 @@
 //
 // Everything here is cached by the caller; nothing runs a smooth gradient.
 
+import { BAYER4, clamp, hexToRgb01 } from '../../domain/utils/ColorMath.js';
 import { AFTERGLOW, SEA_FRESNEL_Y, SEA_FRESNEL_BANDS, SEA_FRESNEL_FAR, SEA_FRESNEL_WEIGHT, applyGradeToRgb, faceGuard, capSaturation, WATER_MAX_SATURATION, waterMaxSaturation } from './GradeEvaluator.js';
 import { GRADE_CONSTANTS, LAND_FULL_STRENGTH } from './gpu/GpuWorldPolicy.js';
 import { ART_RAMPS, RECEIVER_LUMA_CEILING } from '../../config/artPalette.js';
 
 const LUMA = [0.2126, 0.7152, 0.0722];
-
-function clamp(value, min = 0, max = 1) {
-    return Math.max(min, Math.min(max, value));
-}
 
 function rgbCss(channels) {
     return `rgb(${channels.map(channel => Math.round(clamp(channel) * 255)).join(', ')})`;
@@ -491,7 +488,6 @@ export class CanvasOverlayStampCache {
 }
 
 // 4x4 Bayer in [0, 1).
-const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const BAYER4_POOL_OFFSET = Float64Array.from(BAYER4, value => (value / 16 - 0.5) * 0.08);
 
 // The C1 emissive ramp, luma-normalised (#ff9d4a rim, #ffcf7a mid, #ffe9b8
@@ -514,11 +510,6 @@ const ATTENTION_TINT_STOPS = Object.freeze([POOL_RIM, POOL_MID, POOL_CORE]);
 // V5 — the brightest ground stop (dressed plaza) is the receiver the stamp
 // clamps against.
 const PLAZA_PEAK = ART_RAMPS.plaza[ART_RAMPS.plaza.length - 1];
-
-function hexToRgb01(hex) {
-    const value = Number.parseInt(String(hex).replace('#', ''), 16);
-    return [((value >> 16) & 0xff) / 255, ((value >> 8) & 0xff) / 255, (value & 0xff) / 255];
-}
 
 /** The graded plaza receiver for one grade (0..1 channels). */
 export function gradedPoolReceiver(grade) {

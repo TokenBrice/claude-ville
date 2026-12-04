@@ -1,11 +1,15 @@
-import { preferAgentModelCells } from '../AgentLayerRecords.js';
-import { evictableAgentTexture, captureRecordWords, RAIN_LAYER_TABLE } from './GpuWorldRenderer.js';
+import {
+    accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
+    GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
+    recordFrameTimerSample, recordPass, resizeWorldBacking,
+    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics,
+} from './GpuWorldRendererShared.js';
+import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
     GpuTextureCacheState,
     immutableSourceSignature,
     isImageSourceUnloaded,
     isImmutableTextureSource,
-    selectEvictionCandidates,
 } from './GpuTextureCache.js';
 // Wave 10 (10.1 Stage A) — the resident world on WebGPU, behind WebGL2 and
 // opt-in (`?renderer=webgpu`). The same interface as GpuWorldRenderer (contract
@@ -20,24 +24,20 @@ import {
 import {
     buildStableGpuBatches,
     CLOUD_TILE_SIZE,
-    createGpuTimingMetricsScratch,
     DAYTIME_WORK_BLOOM_CORE,
     DAYTIME_WORK_BLOOM_STRENGTH,
     effectBudgetMode,
     EFFECT_BUDGET,
     GPU_PARTICLE_INSTANCE_BYTES,
     GPU_RECORD_FLAGS,
-    gpuRecordPageable,
     hasActiveBloomEmitters,
     LIGHT_TILE_STRIDE,
     selectGpuTimingMetrics,
     resolveFrontierPolicy,
-    shedEffectsForLevel,
 } from './GpuWorldPolicy.js';
 import {
     cloudTile,
     createAtmosphereCourses,
-    createLightFrameState,
     createPuddleUniforms,
     createSeaWeather,
     createWaterFx,
@@ -55,18 +55,16 @@ import {
     resolveOccluderChannel,
     resolvePaletteLut,
     agentPaletteLut,
-    PALETTE_LUT_WIDTH,
-    PALETTE_LUT_HEIGHT,
     resolvePuddles,
     resolveSeaWeather,
     resolveWaterFx,
     resolveWeatherUniform,
 } from './GpuFrameState.js';
 import { createRecordStaging, RECORD_INSTANCE_BYTES, stageGpuRecords } from './GpuRecordLayout.js';
-import { ALBEDO_PAGE_GUTTER, ALBEDO_PAGE_SIZE, validTexturePatch } from './GpuAlbedoPage.js';
+import { ALBEDO_PAGE_SIZE, validTexturePatch } from './GpuAlbedoPage.js';
 import { coastFieldTexels, mirrorStormDrop, openSeaHazeRows, openSeaSky, openSeaSquall, waterMoodFor } from '../CoastBake.js';
-import { createPostFxLadder, POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
-import { NEUTRAL_SOURCE_ENERGY, sourceEnergyFor } from '../AtmosphereState.js';
+import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
+import { sourceEnergyFor } from '../AtmosphereState.js';
 import { particleMotifMask } from '../ParticleSystem.js';
 import { CUE_RUN_VERTICES, GROUND_CUE_TEXTURE_KEY } from '../GroundCueRecords.js';
 import {
@@ -128,28 +126,19 @@ import { waterMaxSaturation } from '../GradeEvaluator.js';
 import { resolveFirelight } from './Firelight.js';
 import { resolveSunShade } from './SunShade.js';
 import { GpuFrameReuse, stageGpuFrameBindings } from './GpuFrameReuse.js';
-import { createGpuRainField, gpuRainField, rainSplashMask } from '../WeatherRenderer.js';
+import { gpuRainField, rainSplashMask } from '../WeatherRenderer.js';
 import { lookStrength } from '../LookStrengths.js';
 import { RAIN_BINDING, RAIN_UNIFORM_BYTES } from './wgsl/rain.js';
 
 export { probeWebGpu };
 
 const SCENE_DEPTH_BYTES_PER_PIXEL = EFFECT_BUDGET['particle-depth'].cost.attachmentBytesPerPixel;
-const MAX_PARTICLE_INSTANCES = 240;
-const BLOOM_SCALE = 0.375;
-// Keep recently used optional targets through brief ladder/light changes.
-const TARGET_RETENTION_MS = 5000;
-const EMA_ALPHA = 0.1;
-// The same evictable-source ceiling as the WebGL2 cache (GpuWorldRenderer).
-const PALETTE_LUT_BYTES = PALETTE_LUT_WIDTH * PALETTE_LUT_HEIGHT * 4;
-const SPILL_FIELD_BYTES = 256 * 144 * 4 * 2;
-const MAX_CACHED_TEXTURE_BYTES = 160 * 1024 * 1024 - PALETTE_LUT_BYTES - SPILL_FIELD_BYTES;
-const MAX_CACHED_TEXTURES = 512;
-const GPU_PASS_NAMES = ['upload', 'scene', 'bloom', 'present'];
-const PASS_RING_CAPACITY = 32;
-const GPU_TIMER_EVERY = 4;
-const GPU_TIMER_DENSE_MISS_SHARE = 0.1;
-const GPU_TIMER_RING = 30;
+const isFrontierTexture = key => key.startsWith('frontier:');
+
+function destroySourceTexture(_renderer, texture) {
+    texture.destroy?.();
+}
+
 const DRAIN_TIMEOUT_MS = 2000;
 const ZERO4 = Object.freeze([0, 0, 0, 0]);
 // Precomputed dword offsets into BatchUniforms (derived from BATCH_UNIFORM_LAYOUT
@@ -315,20 +304,6 @@ export function waterInputs(terrain) {
     };
 }
 
-function finite(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-}
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-}
-
-function ema(previous, sample) {
-    const value = Math.max(0, finite(sample));
-    return previous == null ? value : previous + (value - previous) * EMA_ALPHA;
-}
-
 // Stable identities for GPU objects, so bind-group cache keys are cheap strings.
 const gpuIds = new WeakMap();
 let nextGpuId = 1;
@@ -383,114 +358,29 @@ export class GpuWorldRendererWebGPU {
         this.context = null;
         this.canvasFormat = globalThis.navigator?.gpu?.getPreferredCanvasFormat?.() || 'bgra8unorm';
         this.pipelines = null;
-        this.width = Math.max(1, Math.floor(canvas?.width || 1));
-        this.height = Math.max(1, Math.floor(canvas?.height || 1));
-        this.frames = 0;
-        this.records = 0;
-        this.batches = 0;
-        this.markRecords = 0;
-        this.markRoleRecords = 0;
-        // 10.2 — the late mark pass this frame (the C4 verified-success peak).
-        this.lateMarkRecords = 0;
-        this.lateMarkRoleRecords = 0;
-        this.lightCount = 0;
-        this.sourceEnergy = NEUTRAL_SOURCE_ENERGY;
-        this.wetReflectionCount = 0;
-        this.localLightPhase = 0;
-        this.uploadMs = null;
-        this.cpuMs = null;
-        this.shaderCpuMs = null;
-        this.gpuMs = null;
+        initializeWorldRenderer(this, canvas);
         this.timerSupported = false;
         this._timer = null;
-        this.passSamplingEnabled = false;
-        this._passCursor = 0;
-        this._sampledPass = null;
-        this.gpuDisjointDiscards = 0;
-        this._passStarted = 0;
-        this._passUploadBytes = 0;
-        this._passResults = Object.fromEntries(GPU_PASS_NAMES.map(name => [name, {
-            samples: new Array(PASS_RING_CAPACITY).fill(null),
-            count: 0, next: 0, gpuSum: 0, gpuCount: 0, cpuSum: 0, latest: null,
-        }]));
-        this.qualityTimingSource = 'cpu-fallback';
-        this._qualityTimingScratch = createGpuTimingMetricsScratch();
-        this._qualityTimingInput = { uploadMs: 0, shaderCpuMs: 0, gpuMs: null, gpuTimerSupported: false, frameGapMs: 0 };
-        this.gpuTimerErrors = 0;
-        this.frameGapMs = null;
-        this.uploads = 0;
-        this.uploadBytes = 0;
         this._uploadByteKinds = { wholeImages: 0, imagePatches: 0, albedoPage: 0, typedFields: 0, lightRecords: 0 };
-        this.skippedOccluderUploads = 0;
-        this.textureBytes = 0;
-        this.textureEvictions = 0;
-        // 0.1 — the pacing-true ladder, exactly as the WebGL2 world runs it.
-        this.qualityLadder = createPostFxLadder({ maxLevel: POST_FX_LEVELS.MINIMAL });
-        this.qualityLadder.reset(POST_FX_LEVELS.MINIMAL);
-        this.gpuMsP25 = null;
-        this._gpuTimerRing = null;
-        this._gpuTimerEvery = GPU_TIMER_EVERY;
-        this._pendingPresentIntervalMs = null;
-        this._presentIntervalsNoted = false;
-        this._displayDpr = null;
-        this._displayScreenWidth = 0;
-        this._displayScreenHeight = 0;
         this._onVisibilityChange = () => {
             this._frontierVisibilityReset = true;
             this._pendingPresentIntervalMs = null;
             this.qualityLadder.clearPacing();
         };
-        this._lightFrame = createLightFrameState();
-        this.lightAdmission = this._lightFrame.admission;
-        this.lightClusterOverride = null;
-        this.radianceOverride = null;
         this.fatPixelsOverride = null;
         this.fatPixelsFrame = false;
-        this._debugLoad = null;
-        this._frameLoadPasses = 0;
-        this._frameLoadArm = null;
         const debugParams = new URLSearchParams(globalThis.location?.search || '');
         const debugLoadPasses = Number(debugParams.get('gpuLoad'));
         if (debugLoadPasses > 0) {
             this.setDebugLoad({ passes: debugLoadPasses, levels: debugParams.get('gpuLoadLevels') || 'full' });
         }
-        this._frameUploadMs = 0;
-        this._lastRenderAtMs = null;
-        this._textureEntries = new Map();
-        this._textureCacheState = new GpuTextureCacheState();
         this._deferredDestroyTextures = [];
-        this._cachedTextureBytes = 0;
-        this._textureCacheNeedsTrim = false;
-        this._lastTextureTrimFrame = 0;
         this._recordStaging = createRecordStaging();
         this._markStaging = createRecordStaging();
         this._markBatches = [];
         this._markNormalized = [];
-        this.vertexBufferBytes = 0;
-        this._particleBytes = new ArrayBuffer(MAX_PARTICLE_INSTANCES * GPU_PARTICLE_INSTANCE_BYTES);
-        this._particleViews = {
-            f32: new Float32Array(this._particleBytes),
-            u16: new Uint16Array(this._particleBytes),
-            u8: new Uint8Array(this._particleBytes),
-            capacity: MAX_PARTICLE_INSTANCES,
-        };
-        this._particleCount = 0;
-        this._particleMotifTexture = null;
-        this.particleInstances = 0;
         // RN-1 — the world rain field (WeatherRenderer.gpuRainField).
-        this._rain = createGpuRainField();
         this._rainMaskView = null;
-        this.rainShare = 0;
-        this.rainInstances = 0;
-        this._batchScratch = [];
-        this._albedoPage = null;
-        this.emptyAlbedoPage = null;
-        this._pageRecord = (record) => (
-            this._albedoPage && gpuRecordPageable(record, ALBEDO_PAGE_SIZE - ALBEDO_PAGE_GUTTER)
-                ? this._albedoPage.place(record)
-                : null
-        );
-        this._normalizedRecordScratch = [];
         this._lightTilesEmpty = new Uint16Array(1);
         this._camera = { xy: [0, 0], scale: 0 };
         this._waterFx = createWaterFx();
@@ -502,13 +392,9 @@ export class GpuWorldRendererWebGPU {
         this._seaWeatherFrame = { sunlit: 0, gust: null };
         this._puddles = createPuddleUniforms();
         this._puddleActive = false;
-        this.cloudCourses = 0;
-        this.aerialHaze = 0;
-        this.footprintMarchSteps = 0;
         this.paletteLutActive = false;
         this.waterFieldsActive = false;
         this.openSeaDiagnostics = null;
-        this._sourceCensus = { atlasRecords: 0, individualRecords: 0, batchCount: 0, uploadBytes: 0 };
         this._renderErrorLogged = false;
         // Uniform staging (common.js layouts): one frame block, a batch ring.
         this._frameViews = createUniformViews(FRAME_UNIFORM_LAYOUT.size);
@@ -1104,12 +990,8 @@ export class GpuWorldRendererWebGPU {
     }
 
     resize(width, height) {
-        this._canvasGeneration = (this._canvasGeneration || 0) + 1;
-        this.width = Math.max(1, Math.floor(finite(width, this.width)));
-        this.height = Math.max(1, Math.floor(finite(height, this.height)));
+        resizeWorldBacking(this, width, height);
         if (this.canvas) {
-            if (this.canvas.width !== this.width) this.canvas.width = this.width;
-            if (this.canvas.height !== this.height) this.canvas.height = this.height;
             if (this.canvas.style) {
                 this.canvas.style.pointerEvents = 'none';
                 this.canvas.style.imageRendering = 'pixelated';
@@ -1583,101 +1465,16 @@ export class GpuWorldRendererWebGPU {
             + (this._particleBuffer ? this._particleBytes.byteLength : 0) + (this._lightRecordBuffer ? LIGHT_RECORD_BUFFER_BYTES : 0)
             + (this.sceneTarget ? this.width * this.height * texelBytes(this.presentFormat) : 0)
             + frontierBytes + sceneUniformBytes(this);
-        const sourceBudget = Math.min(MAX_CACHED_TEXTURE_BYTES,
-            160 * 1024 * 1024 - (this.textureBytes - this._cachedTextureBytes) - nonTextureBytes);
-        const overBytes = this._cachedTextureBytes > sourceBudget;
-        const overCount = this._textureEntries.size > MAX_CACHED_TEXTURES;
-        if (!overBytes && !overCount) {
-            this._textureCacheNeedsTrim = false;
-            return;
-        }
-        if (!this._textureCacheNeedsTrim && sourceBudget === this._lastSourceBudget && this.frames - this._lastTextureTrimFrame < 120) return;
-        this._lastSourceBudget = sourceBudget;
-        this._lastTextureTrimFrame = this.frames;
-        this._textureCacheNeedsTrim = false;
-        const cache = this._textureCache();
-        const candidates = selectEvictionCandidates(this._textureEntries, {
-            protectedFrame,
-            overBytes,
-            skipKey: key => key.startsWith('frontier:'),
-        });
-        const evict = ({ key, entry, isLive, evictableSheet, lastUsed }, bytePressure) => {
-            // Destroyed after this frame's submit (trim runs post-submit).
-            const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: true });
-            destroyedTexture?.destroy?.();
-            if (evictableSheet && (isLive || (bytePressure && protectedFrame - lastUsed <= 60))) {
-                preferAgentModelCells(key, { pressure: bytePressure });
-            }
-            this._textureEntries.delete(key);
-            this._cachedTextureBytes -= freedBytes;
-            this.textureEvictions++;
-            cache.recordEviction(key, freedBytes, { isLive });
-        };
-        let deferredLive = null;
-        for (const candidate of candidates) {
-            const needBytes = this._cachedTextureBytes > sourceBudget;
-            const needCount = this._textureEntries.size > MAX_CACHED_TEXTURES;
-            if (!needBytes && !needCount) break;
-            if (candidate.isLive && !needBytes) {
-                (deferredLive ||= []).push(candidate);
-                continue;
-            }
-            evict(candidate, needBytes);
-        }
-        // Under count-only pressure (`size > MAX_CACHED_TEXTURES` with bytes
-        // within budget), cold entries absorb the trim first; if the cache is
-        // still over the key cap after exhausting cold entries, trim live
-        // eligible sheets down to `MAX_CACHED_TEXTURES`.
-        if (deferredLive && this._textureEntries.size > MAX_CACHED_TEXTURES) {
-            for (const candidate of deferredLive) {
-                if (this._textureEntries.size <= MAX_CACHED_TEXTURES) break;
-                evict(candidate, false);
-            }
-        }
-        this._updateTextureBytes();
+        trimTextureCache(this, protectedFrame, nonTextureBytes, destroySourceTexture, isFrontierTexture);
     }
 
     setPassSamplingEnabled(enabled) {
         this.passSamplingEnabled = Boolean(enabled);
     }
 
-    _recordPass(sample) {
-        const ring = this._passResults[sample.pass];
-        const evicted = ring.samples[ring.next];
-        if (evicted) {
-            ring.cpuSum -= evicted.cpuMs;
-            if (evicted.gpuMs != null) {
-                ring.gpuSum -= evicted.gpuMs;
-                ring.gpuCount -= 1;
-            }
-        }
-        ring.samples[ring.next] = sample;
-        ring.next = (ring.next + 1) % PASS_RING_CAPACITY;
-        ring.count = Math.min(PASS_RING_CAPACITY, ring.count + 1);
-        ring.cpuSum += sample.cpuMs;
-        if (sample.gpuMs != null) {
-            ring.gpuSum += sample.gpuMs;
-            ring.gpuCount += 1;
-        }
-        ring.latest = sample;
-    }
-
     _recordFrameTimerSample(gpuMs, arm = undefined) {
-        this.gpuMs = ema(this.gpuMs, gpuMs);
-        const ring = this._gpuTimerRing ||= {
-            samples: new Float64Array(GPU_TIMER_RING),
-            sorted: new Float64Array(GPU_TIMER_RING),
-            count: 0,
-            next: 0,
-        };
-        ring.samples[ring.next] = gpuMs;
-        ring.next = (ring.next + 1) % GPU_TIMER_RING;
-        ring.count = Math.min(GPU_TIMER_RING, ring.count + 1);
-        const sorted = ring.sorted.subarray(0, ring.count);
-        sorted.set(ring.samples.subarray(0, ring.count));
-        sorted.sort();
-        this.gpuMsP25 = sorted[Math.floor((ring.count - 1) * 0.25)];
-        this.gpuMsP95 = sorted[Math.ceil(ring.count * 0.95) - 1];
+        const sorted = recordFrameTimerSample(this, gpuMs);
+        this.gpuMsP95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
         if (this._frontierMask) this._frontierWindow++;
         if (arm !== undefined && arm !== null) this._debugLoad?.samples?.[arm]?.push(gpuMs);
     }
@@ -1690,7 +1487,7 @@ export class GpuWorldRendererWebGPU {
         this._recordFrameTimerSample(frameMs, metadata?.arm ?? undefined);
         if (!metadata?.passes) return;
         for (const [pass, sample] of Object.entries(metadata.passes)) {
-            this._recordPass({ pass, draws: sample.draws, bytes: sample.bytes, cpuMs: sample.cpuMs, gpuMs: passes[pass] ?? null });
+            recordPass(this, { pass, draws: sample.draws, bytes: sample.bytes, cpuMs: sample.cpuMs, gpuMs: passes[pass] ?? null });
         }
     }
 
@@ -2194,23 +1991,7 @@ export class GpuWorldRendererWebGPU {
     }
 
     notePresentInterval(intervalMs) {
-        if (!this._presentIntervalsNoted) {
-            this._presentIntervalsNoted = true;
-            globalThis.document?.addEventListener?.('visibilitychange', this._onVisibilityChange);
-        }
-        this._pendingPresentIntervalMs = intervalMs;
-        const dpr = globalThis.devicePixelRatio || 1;
-        const screenWidth = globalThis.screen?.width || 0;
-        const screenHeight = globalThis.screen?.height || 0;
-        if (dpr !== this._displayDpr || screenWidth !== this._displayScreenWidth || screenHeight !== this._displayScreenHeight) {
-            if (this._displayDpr !== null) {
-                this.qualityLadder.relatch();
-                this._pendingPresentIntervalMs = null;
-            }
-            this._displayDpr = dpr;
-            this._displayScreenWidth = screenWidth;
-            this._displayScreenHeight = screenHeight;
-        }
+        notePresentInterval(this, intervalMs);
     }
 
     prepareFrame(feed = {}) {
@@ -2813,7 +2594,7 @@ export class GpuWorldRendererWebGPU {
             timer?.collect(slot, result => this._onTimerResult(result));
             if (this._sampledPass && !(slot >= 0 && this.passSamplingEnabled)) {
                 const sample = passCpu[this._sampledPass];
-                if (sample) this._recordPass({ pass: this._sampledPass, ...sample, gpuMs: null });
+                if (sample) recordPass(this, { pass: this._sampledPass, ...sample, gpuMs: null });
             }
             this._trimTextureCache();
             this._pruneBindGroups();
@@ -3196,7 +2977,6 @@ export class GpuWorldRendererWebGPU {
 
     getDiagnostics() {
         const renderer = this;
-        const quality = this.qualityLadder.getState();
         return {
             frontier: this._frontierDiagnostics(),
             backend: 'webgpu',
@@ -3217,20 +2997,7 @@ export class GpuWorldRendererWebGPU {
                 gpuMs: this.gpuMs,
                 gpuMsP25: this.gpuMsP25,
             },
-            supported: this.supported,
-            active: this.isActive(),
-            contextHealthy: this.contextHealthy,
-            suspended: this.suspended,
-            width: this.width,
-            height: this.height,
-            frames: this.frames,
-            skippedFrames: this.skippedFrames || 0,
-            records: this.records,
-            batches: this.batches,
-            markRecords: this.markRecords,
-            markRoleRecords: this.markRoleRecords,
-            lateMarkRecords: this.lateMarkRecords,
-            lateMarkRoleRecords: this.lateMarkRoleRecords,
+            ...worldDiagnostics(this),
             // 10.2 / 10.3 — the display path (Shift-D's display row).
             hdrEnabled: Boolean(this._display?.hdr),
             hdrMode: this.hdrMode,
@@ -3246,123 +3013,21 @@ export class GpuWorldRendererWebGPU {
             displayError: this.displayError,
             uncapturedErrors: this.uncapturedErrors,
             lastUncapturedError: this.lastUncapturedError,
-            lights: this.lightCount,
-            localLightPhase: this.localLightPhase,
-            exposureBucket: this.sourceEnergy?.bucket ?? 'unreviewed',
-            wetReflections: this.wetReflectionCount,
-            gradeKey: this._frameGradeForComposite?.key ?? null,
-            gradeExposure: this._frameGradeForComposite?.exposure ?? null,
-            cloudCourses: this.cloudCourses,
-            aerialHaze: this.aerialHaze,
-            uploads: this.uploads,
-            uploadBytes: this.uploadBytes,
-            uploadBytesByKind: { ...this._uploadByteKinds },
-            sceneTextureBindings: this._sceneTextureBindings,
-            skippedOccluderUploads: this.skippedOccluderUploads,
-            uploadMs: this.uploadMs ?? 0,
-            cpuMs: this.cpuMs ?? 0,
-            shaderCpuMs: this.shaderCpuMs ?? 0,
-            gpuMs: this.gpuMs,
-            gpuMsP25: this.gpuMsP25,
-            gpuTimerSamples: this._gpuTimerRing?.count ?? 0,
-            gpuTimerEvery: this._gpuTimerEvery,
             gpuTimerSupported: this.timerSupported,
             gpuTimerExtension: this.timerSupported ? 'timestamp-query' : null,
             gpuTimerPendingQueries: this._timer?.pending ?? 0,
             gpuTimerErrors: this.gpuTimerErrors + (this._timer?.errors ?? 0),
-            gpuDisjointDiscards: this.gpuDisjointDiscards,
-            passSamplingEnabled: this.passSamplingEnabled,
-            passes: Object.fromEntries(GPU_PASS_NAMES.map(name => {
-                const ring = this._passResults[name];
-                return [name, {
-                    gpuMs: ring.gpuCount ? ring.gpuSum / ring.gpuCount : null,
-                    cpuMs: ring.count ? ring.cpuSum / ring.count : null,
-                    draws: ring.latest?.draws ?? null,
-                    bytes: ring.latest?.bytes ?? null,
-                    samples: ring.count,
-                }];
-            })),
-            qualityTimingSource: this.qualityTimingSource,
-            frameGapMs: this.frameGapMs ?? 0,
-            textureBytes: this.textureBytes,
-            residentTextureBytes: this.textureBytes,
-            cachedTextureBytes: this._cachedTextureBytes,
-            cachedTextureCapBytes: MAX_CACHED_TEXTURE_BYTES,
-            cachedTextureCapExceeded: this._cachedTextureBytes > MAX_CACHED_TEXTURE_BYTES,
-            cachedTextures: this._textureEntries.size,
-            albedoPage: this._albedoPage?.getDiagnostics() || null,
-            textureCache: this._textureCache().getDiagnostics({
-                cachedKeys: this._textureEntries.size,
-                cachedBytes: this._cachedTextureBytes,
-                pageDiagnostics: this._albedoPage?.getDiagnostics() || null,
-            }),
+            uploadBytesByKind: { ...this._uploadByteKinds },
+            sceneTextureBindings: this._sceneTextureBindings,
             radiance: { supported: false, override: this.radianceOverride, reason: 'not ported to WebGPU (Stage A declared exclusion)' },
-            textureEvictions: this.textureEvictions,
-            maxCachedTextureBytes: MAX_CACHED_TEXTURE_BYTES,
-            maxCachedTextures: MAX_CACHED_TEXTURES,
             materialAttachments: this.sceneTarget ? (this.sceneTarget.emission ? 2 : 1) : 0,
-            particleInstances: this.particleInstances,
-            footprintMarchSteps: this.footprintMarchSteps,
-            bloomScale: BLOOM_SCALE,
-            qualityLevel: quality.effectiveLevel,
-            qualityReason: quality.lastDecisionReason,
-            shedEffects: shedEffectsForLevel(quality.effectiveLevel),
-            shedReason: quality.lastDecisionReason,
-            qualityDegradationReason: quality.lastDegradationReason,
-            qualityTransitionReason: quality.lastTransitionReason,
-            qualityTransitionAtMs: quality.lastTransitionAtMs,
-            qualityTransitionMetrics: quality.lastTransitionMetrics,
-            qualityTransitions: quality.transitions,
-            pacing: {
-                refreshHz: quality.refreshHz,
-                periodMs: quality.periodMs,
-                budgetMs: quality.budgetMs,
-                timerVeto: quality.timerVeto,
-                missShare: quality.missShare,
-                intervals: Math.min(quality.pacingCount, quality.options.pacingWindow),
-                window: quality.options.pacingWindow,
-                pending: quality.pending ? `${quality.pending.kind} from ${quality.pending.fromLevel}` : null,
-                pacedLevel: quality.pacedLevel,
-                coolDownUntilMs: quality.holdUntilMs,
-                nextProbeAtMs: quality.nextProbeAtMs,
-                sampledAtMs: quality.lastSampleAtMs,
-            },
-            lightAdmission: { ...this.lightAdmission },
-            debugLoad: this._debugLoad
-                ? { passes: this._debugLoad.passes, levels: this._debugLoad.levels, arms: this._debugLoad.schedule?.length ?? 0 }
-                : null,
             get resources() { return renderer.getResourceAccounting(); },
-            atlasRecords: this._sourceCensus?.atlasRecords || 0,
-            individualRecords: this._sourceCensus?.individualRecords || 0,
-            sourceBatchCount: this._sourceCensus?.batchCount || this.batches,
-            sourceUploadBytes: this._sourceCensus?.uploadBytes || this.uploadBytes,
         };
     }
 
     getResourceAccounting() {
         if (this.suspended || !this.contextHealthy) return { textures: {}, attachments: {}, buffers: {} };
-        let pinnedSourceBytes = 0;
-        let evictableSourceBytes = 0;
-        const atlasPages = [];
-        const backingState = new Map();
-        for (const [name, entry] of this._textureEntries) {
-            const bytes = entry.bytes || 0;
-            const pinned = name.startsWith('frontier:') || entry.lastUsedFrame >= this.frames && !evictableAgentTexture(name);
-            const handle = entry.backing || entry;
-            const prev = backingState.get(handle);
-            if (prev) {
-                if (pinned) prev.pinned = true;
-            } else {
-                backingState.set(handle, { bytes: entry.backing ? entry.backing.bytes : bytes, pinned });
-            }
-            if (name.includes('world-pilot') || name.includes('agent-frame-atlas')) {
-                atlasPages.push({ name, width: entry.width, height: entry.height, bytes, pinned });
-            }
-        }
-        for (const state of backingState.values()) {
-            if (state.pinned) pinnedSourceBytes += state.bytes;
-            else evictableSourceBytes += state.bytes;
-        }
+        const { pinnedSourceBytes, evictableSourceBytes, atlasPages } = accountSourceTextures(this, isFrontierTexture);
         const targetBytes = (target, format) => target ? target.width * target.height * texelBytes(format) : 0;
         const colorBytes = targetBytes(this.sceneTarget, SCENE_COLOR_FORMAT);
         const emissionBytes = this.sceneTarget?.emission ? targetBytes(this.sceneTarget, this.sceneTarget.emissionFormat) : 0;

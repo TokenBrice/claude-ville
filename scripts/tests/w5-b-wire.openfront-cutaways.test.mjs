@@ -187,7 +187,7 @@ test('D6 scope: Command, Archive and Harbor carry 4-layer lifted-roof cutaways; 
         }
         if (visual.openFront) assert.ok(OPEN_FRONT_BUILDINGS.includes(type));
     }
-    assert.equal(getBuildingOpenFront('tavern').drawables, 'TavernArcade');
+    assert.equal(getBuildingOpenFront('tavern').drawables, 'OpenFront');
     assert.equal(getBuildingOpenFront('forge').drawables, 'BuildingSprite');
     assert.equal(getBuildingOpenFront('mine'), null);
     assert.equal(getBuildingOpenFront('taskboard'), null);
@@ -384,7 +384,7 @@ test('the Forge open front is a two-arch arcade: the bake reproduces every file,
     assert.equal(forge.blocksWalkTile(29, 29), true);
 
     assert.deepEqual(openFrontReport('forge', getBuildingOpenFront('forge'), undefined, BUILDING_DEFS).errors, []);
-    assert.equal(openFrontReport('tavern', getBuildingOpenFront('tavern')), null, "the Tavern's drawables are TavernArcade's");
+    assert.equal(openFrontReport('tavern', getBuildingOpenFront('tavern')), null, "the Tavern's drawables come from OpenFront");
     const onPier = { ...forgeDef, visitTiles: forgeDef.visitTiles.filter((tile) => tile.tileY !== 29), openFloor: [] };
     const broken = openFrontReport('forge', getBuildingOpenFront('forge'), undefined, [onPier]).errors;
     assert.ok(broken.some((error) => /not a work visit tile/.test(error)));
@@ -802,7 +802,7 @@ test('BuildingSprite: Forge arch split drawables exist only while a smith stands
     r.sprites.hitTest = () => false;
     assert.doesNotThrow(() => r.hitTest(bayWorld.x, bayWorld.y));
 
-    // The depth pass takes the slice as a `prop-column` payload, like TavernArcade's.
+    // The depth pass takes the slice as a `prop-column` payload, like the Tavern arcade's.
     const target = [];
     appendDepthSortedDrawables(target, { buildingDrawables: drawables });
     const pooled = target.filter((d) => d.kind === 'prop-column');

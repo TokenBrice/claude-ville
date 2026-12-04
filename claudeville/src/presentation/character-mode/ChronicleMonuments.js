@@ -1,3 +1,4 @@
+import { canvasDpr } from './CanvasBudget.js';
 import { MonumentPlanter, MonumentRules, milestoneTitle } from '../../application/MonumentRules.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { RepoStones } from './RepoStones.js';
@@ -769,7 +770,7 @@ export class ChronicleMonuments {
         const matrix = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
         const cssW = ctx.canvas?._claudeVilleCssWidth || ctx.canvas?.clientWidth || 0;
         const cssH = ctx.canvas?._claudeVilleCssHeight || ctx.canvas?.clientHeight || 0;
-        const dpr = cssW > 0 && ctx.canvas?.width ? ctx.canvas.width / cssW : (ctx.canvas?._claudeVilleDpr || 1);
+        const dpr = cssW > 0 && ctx.canvas?.width ? ctx.canvas.width / cssW : (canvasDpr(ctx.canvas));
         const vpW = cssW || (ctx.canvas?.width ? ctx.canvas.width / dpr : 0);
         const vpH = cssH || (ctx.canvas?.height ? ctx.canvas.height / dpr : 0);
         const hasViewport = Boolean(matrix && vpW > 0 && vpH > 0);

@@ -46,6 +46,7 @@ import {
     readHdrHighlights,
     readSignageMode,
     readSpeechDisplay,
+    SIGNAGE_DISTRICT_ZOOM as ROUTINE_NAME_MIN_ZOOM,
 } from '../shared/DisplaySettings.js';
 import { installP3OverlayInks, readDisplayMedia, setOverlayInksP3, watchDisplayMedia } from './DisplayColor.js';
 import { CameraDirector } from './CameraDirector.js';
@@ -169,7 +170,7 @@ import {
 } from './ThoughtColumn.js';
 import { StaticPropSprite, buildStaticPropDrawables, lineOcclusionColumns } from './StaticPropDrawables.js';
 import { buildRestSeatPropSprites, setRestSeatVisualBeat } from './RestSeats.js';
-import { buildTavernArcadeSprites } from './TavernArcade.js';
+import { buildOpenFrontSprites } from './OpenFront.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
 import { createDepthDrawable, propPartSortY } from './DrawablePass.js';
 import {
@@ -223,6 +224,7 @@ import {
     canvasMapPixelCount,
     canvasPixelCount,
     gpuResourceAccounting,
+    canvasDpr,
     releaseCanvasBackingStore,
     releaseCanvasMap,
     unifiedRendererResourceAccounting,
@@ -618,7 +620,6 @@ function agentBodyRenderMode(count, viewport, zoom) {
 // actors per 200 px screen region at zoom >= 1.6, and dropped — never slotted
 // sideways — when they would overlap an admitted label. Action-needed agents
 // are named by their T1 attention plate instead. Geometry: WorldLabelKit.
-const ROUTINE_NAME_MIN_ZOOM = 1.6;
 const ROUTINE_NAME_REGION_PX = 200;
 const ROUTINE_NAMES_PER_REGION = 3;
 const ROUTINE_NAMES_PER_REGION_DETAIL = 6;
@@ -3506,11 +3507,11 @@ export class IsometricRenderer {
         if (!this._worldResourcesSuspended) return true;
         const width = Math.round(
             (this.canvas?._claudeVilleCssWidth || this.canvas?.clientWidth || 0)
-            * (this.canvas?._claudeVilleDpr || 1),
+            * (canvasDpr(this.canvas)),
         );
         const height = Math.round(
             (this.canvas?._claudeVilleCssHeight || this.canvas?.clientHeight || 0)
-            * (this.canvas?._claudeVilleDpr || 1),
+            * (canvasDpr(this.canvas)),
         );
         if (this.canvas && width > 0 && height > 0) {
             this.canvas.width = width;
@@ -4932,7 +4933,7 @@ export class IsometricRenderer {
     }
 
     _screenDpr() {
-        return this.canvas?._claudeVilleDpr || 1;
+        return canvasDpr(this.canvas);
     }
 
     _screenWidth() {
@@ -4968,7 +4969,7 @@ export class IsometricRenderer {
             if (!surface) continue;
             if (surface.width !== backingWidth) surface.width = backingWidth;
             if (surface.height !== backingHeight) surface.height = backingHeight;
-            surface._claudeVilleDpr = this.canvas?._claudeVilleDpr || 1;
+            surface._claudeVilleDpr = canvasDpr(this.canvas);
             surface._claudeVilleCssWidth = this.canvas?._claudeVilleCssWidth || this.canvas?.clientWidth || 0;
             surface._claudeVilleCssHeight = this.canvas?._claudeVilleCssHeight || this.canvas?.clientHeight || 0;
         }
@@ -12700,7 +12701,7 @@ export class IsometricRenderer {
             sprites.push(new FountainWaterSprite(this, fountain));
         }
         // The Tavern's arches and beam, over the drinkers on its floor.
-        sprites.push(...buildTavernArcadeSprites({ building: this.world?.buildings?.get?.('tavern'), assets: this.assets }));
+        sprites.push(...buildOpenFrontSprites({ buildingId: 'tavern', building: this.world?.buildings?.get?.('tavern'), assets: this.assets }));
         return sprites;
     }
 
