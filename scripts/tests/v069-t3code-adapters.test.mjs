@@ -179,6 +179,20 @@ function withTempHome(prefix, fn) {
 
 // ─── 1. t3code.js helpers & graceful no-op ───────────────
 
+test('t3code.js and its CommonJS dependencies load without require cycles', () => {
+  const visited = new Set();
+  const ancestors = new Set();
+  function visit(module) {
+    assert.ok(!ancestors.has(module), `CommonJS require cycle at ${module.id}`);
+    if (visited.has(module)) return;
+    ancestors.add(module);
+    for (const child of module.children) visit(child);
+    ancestors.delete(module);
+    visited.add(module);
+  }
+  visit(require.cache[require.resolve('../../claudeville/adapters/t3code.js')]);
+});
+
 test('t3code.js gracefully no-ops when DB is missing without poisoning readFailures', () => {
   withTempHome('cv-v069-t3-missing-', () => {
     const failuresBefore = readFailures.count;
@@ -350,6 +364,37 @@ test('t3code.js refreshes WAL-only writes after 2 seconds or a clock rollback, a
       db.exec('INSERT INTO probe VALUES (7)');
       now -= 60_000;
       assert.equal(readCount(), 7, 'a backward clock jump must bypass the WAL cache floor');
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test('clearT3Cache refreshes both state queries and GLM discovery inside the WAL floor', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, (t) => {
+  withTempHome('cv-t3-clear-cache-', () => {
+    const db = createFullT3Db(t3code.t3StateDbPath());
+    try {
+      t.mock.method(Date, 'now', () => 10_000);
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, created_at, updated_at, payload_json)
+          VALUES ('thread', 'proj', 'Before', 'acpRegistry_glm_agent', '2026-11-26', '2026-11-26', '{"titleRenamed":true}');
+        INSERT INTO orchestration_v2_projection_run_attempts
+          (attempt_id, thread_id, run_id, attempt_ordinal, provider, payload_json)
+          VALUES ('attempt', 'thread', 'run', 1, 'acpRegistry_glm_agent', '{"nativeThreadId":"native"}');
+      `);
+      const readTitles = () => [
+        t3code.readT3RenamedTitles('acpRegistry_glm_agent', ['native'], { source: 't3' }).get('native'),
+        t3code.readT3AcpGlmSessions(null, { source: 't3' })[0]?.agentName,
+      ];
+      assert.deepEqual(readTitles(), ['Before', 'Before']);
+      db.exec("UPDATE orchestration_v2_projection_threads SET title = 'After'");
+      assert.deepEqual(readTitles(), ['Before', 'Before']);
+      t3code.clearT3Cache();
+      assert.deepEqual(readTitles(), ['After', 'After']);
     } finally {
       db.close();
     }

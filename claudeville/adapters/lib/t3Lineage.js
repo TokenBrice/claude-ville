@@ -1,0 +1,533 @@
+const { T3_PARENT_PREFIXES: T3_PARENT_PREFIX } = require('../shared');
+const { toEpochMs } = require('../turnState');
+const { cachedStateQuery, resolveSourceDbPaths } = require('./t3StateDb');
+
+const T3_ACTIVE_RUN_STATUSES = Object.freeze([
+  'queued',
+  'preparing',
+  'starting',
+  'running',
+  'waiting',
+]);
+
+function parseTs(value) {
+  if (value == null) return 0;
+  const ms = toEpochMs(value);
+  return ms != null && ms > 0 ? ms : 0;
+}
+
+function normalizedIdsKey(ids) {
+  return [...new Set(
+    (Array.isArray(ids) ? ids : [])
+      .map(id => String(id || '').trim().toLowerCase())
+      .filter(Boolean),
+  )].sort();
+}
+
+function isSubagentLineage(lineage) {
+  if (!lineage || typeof lineage !== 'object') return false;
+  const parentThreadId = typeof lineage.parentThreadId === 'string' ? lineage.parentThreadId.trim() : '';
+  if (!parentThreadId) return false;
+  const rel = typeof lineage.relationshipToParent === 'string' ? lineage.relationshipToParent.trim().toLowerCase() : '';
+  return !rel || rel === 'subagent';
+}
+
+const GLM_PROVIDER_HINT_RE = /(?:^|[^a-z0-9])(?:glm|zai)(?:$|[^a-z0-9])/i;
+
+function parentSessionIdFor(provider, nativeId) {
+  if (typeof provider !== 'string' || typeof nativeId !== 'string' || !nativeId.trim()) return null;
+  let prefix = T3_PARENT_PREFIX[provider];
+  if (prefix === undefined && GLM_PROVIDER_HINT_RE.test(provider)) {
+    prefix = 'zai-';
+  }
+  if (prefix === undefined) return null;
+  return `${prefix}${nativeId.trim()}`;
+}
+
+function normalizeEffort(raw) {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower === 'minimal') return 'low';
+  if (lower === 'extra-high' || lower === 'extra') return 'xhigh';
+  if (lower === 'med') return 'medium';
+  if (['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(lower)) return lower;
+  return lower;
+}
+
+function extractThoughtLevel(modelSelection) {
+  const options = modelSelection?.options;
+  if (Array.isArray(options)) {
+    for (const opt of options) {
+      if (!opt || typeof opt !== 'object') continue;
+      if (['thought_level', 'reasoning_effort', 'effort'].includes(opt.id) && typeof opt.value === 'string') {
+        return normalizeEffort(opt.value);
+      }
+    }
+  } else if (options && typeof options === 'object') {
+    const raw = options.thought_level ?? options.reasoning_effort ?? options.effort;
+    if (typeof raw === 'string') return normalizeEffort(raw);
+  }
+  return null;
+}
+
+// ─── 1. Renamed titles ────────────────────────────────────
+
+const T3_RENAMED_SQL = `
+SELECT DISTINCT lower(json_extract(a.payload_json, '$.nativeThreadId')) AS native, t.title AS title
+FROM orchestration_v2_projection_run_attempts a
+JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+WHERE a.provider = ?
+  AND json_extract(t.payload_json, '$.titleRenamed') = 1
+  AND lower(json_extract(a.payload_json, '$.nativeThreadId')) IN (SELECT value FROM json_each(?))
+`;
+
+function readT3RenamedTitles(provider, nativeIds, { source = 'all' } = {}) {
+  const uniqueIds = normalizedIdsKey(nativeIds);
+  if (!provider || uniqueIds.length === 0) return new Map();
+  const idsJson = JSON.stringify(uniqueIds);
+  const key = `renamed:${provider}:${idsJson}`;
+  const merged = new Map();
+  for (const dbPath of resolveSourceDbPaths(source)) {
+    const result = cachedStateQuery(dbPath, key, (db, schema) => {
+      const titles = new Map();
+      if (!schema.tables.has('orchestration_v2_projection_run_attempts')
+        || !schema.tables.has('orchestration_v2_projection_threads')) {
+        return titles;
+      }
+      for (const row of db.prepare(T3_RENAMED_SQL).all(provider, idsJson)) {
+        const title = typeof row.title === 'string' ? row.title.trim().slice(0, 128) : '';
+        if (title && row.native) titles.set(row.native, title);
+      }
+      return titles;
+    }, new Map());
+    for (const [native, title] of result) merged.set(native, title);
+  }
+  return merged;
+}
+
+// ─── 2. Lineage ───────────────────────────────────────────
+
+function buildAttemptCteBody(schema) {
+  const hasRuns = schema.tables.has('orchestration_v2_projection_runs');
+  const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts') || new Set();
+  const hasRunId = hasRuns && attemptCols.has('run_id');
+  const hasAttemptOrdinal = attemptCols.has('attempt_ordinal');
+  const orderBy = hasRunId
+    ? `r.ordinal DESC${hasAttemptOrdinal ? ', a.attempt_ordinal DESC' : ''}, a.rowid DESC`
+    : (hasAttemptOrdinal ? 'a.attempt_ordinal DESC, a.rowid DESC' : 'a.rowid DESC');
+  const joinRuns = hasRunId
+    ? 'JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id'
+    : '';
+  return `
+    attempt AS (
+      SELECT a.thread_id, a.provider, json_extract(a.payload_json, '$.nativeThreadId') AS native,
+        ROW_NUMBER() OVER (PARTITION BY a.thread_id ORDER BY ${orderBy}) AS rank
+      FROM orchestration_v2_projection_run_attempts a
+      ${joinRuns}
+      WHERE json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+    )
+  `;
+}
+
+function buildAttemptCte(schema) {
+  return `WITH ${buildAttemptCteBody(schema)}`;
+}
+
+function buildActiveRunNativeCte(schema) {
+  const runCols = schema.columns.get('orchestration_v2_projection_runs');
+  if (!runCols || !runCols.has('status')) return null;
+  const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts');
+  const threadCols = schema.columns.get('orchestration_v2_projection_threads');
+  const hasAttempts = Boolean(attemptCols && attemptCols.has('run_id'));
+  const hasThreads = Boolean(threadCols);
+  const hasProviderThreads = schema.tables.has('orchestration_v2_projection_provider_threads');
+  const ptKeyExpr = hasProviderThreads
+    ? (runCols.has('provider_thread_id') && hasThreads && threadCols.has('active_provider_thread_id')
+      ? 'COALESCE(r.provider_thread_id, t.active_provider_thread_id)'
+      : (runCols.has('provider_thread_id')
+        ? 'r.provider_thread_id'
+        : (hasThreads && threadCols.has('active_provider_thread_id') ? 't.active_provider_thread_id' : null)))
+    : null;
+  if (!hasAttempts && !ptKeyExpr) return null;
+
+  const attemptOrder = attemptCols?.has('attempt_ordinal')
+    ? 'a.attempt_ordinal DESC, a.rowid DESC'
+    : 'a.rowid DESC';
+  const providerParts = [];
+  if (hasAttempts) providerParts.push('ra.provider');
+  if (runCols.has('provider')) providerParts.push('r.provider');
+  if (ptKeyExpr) providerParts.push('pt.provider');
+  if (hasThreads && threadCols.has('default_provider')) providerParts.push('t.default_provider');
+  const providerExpr = providerParts.length > 1
+    ? `COALESCE(${providerParts.join(', ')})`
+    : (providerParts[0] || 'NULL');
+  const ptNativeExpr = ptKeyExpr ? "lower(json_extract(pt.payload_json, '$.nativeThreadRef.nativeId'))" : null;
+  const nativeExpr = hasAttempts && ptNativeExpr
+    ? `COALESCE(ra.native, ${ptNativeExpr})`
+    : (hasAttempts ? 'ra.native' : ptNativeExpr);
+  const deletedFilter = hasThreads && threadCols.has('deleted_at') ? 'AND t.deleted_at IS NULL' : '';
+
+  const attemptCte = hasAttempts ? `
+    active_run_attempt AS (
+      SELECT a.run_id,
+             a.provider,
+             lower(json_extract(a.payload_json, '$.nativeThreadId')) AS native,
+             ROW_NUMBER() OVER (PARTITION BY a.run_id ORDER BY ${attemptOrder}) AS rn
+      FROM orchestration_v2_projection_run_attempts a
+      WHERE json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+    ),` : '';
+
+  return `
+    ${attemptCte}
+    active_run_native AS (
+      SELECT DISTINCT
+        ${providerExpr} AS provider,
+        ${nativeExpr} AS native
+      FROM orchestration_v2_projection_runs r
+      ${hasAttempts ? 'LEFT JOIN active_run_attempt ra ON ra.run_id = r.run_id AND ra.rn = 1' : ''}
+      ${hasThreads ? 'LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id' : ''}
+      ${ptKeyExpr ? `LEFT JOIN orchestration_v2_projection_provider_threads pt ON pt.provider_thread_id = ${ptKeyExpr}` : ''}
+      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        ${deletedFilter}
+        AND ${nativeExpr} IS NOT NULL
+    )
+  `;
+}
+
+/**
+ * Resolve T3 Code parent thread lineage for subagent threads of `provider`.
+ * Returns Map<lowerNativeId, { parentSessionId, parentProvider, parentNative, title, titleRenamed, relationshipToParent }>.
+ */
+function readT3Lineage(provider, nativeIds, { source = 'all' } = {}) {
+  const uniqueIds = normalizedIdsKey(nativeIds);
+  if (!provider || uniqueIds.length === 0) return new Map();
+  const idsJson = JSON.stringify(uniqueIds);
+  const key = `lineage:${provider}:${idsJson}`;
+  const merged = new Map();
+  for (const dbPath of resolveSourceDbPaths(source)) {
+    const result = cachedStateQuery(dbPath, key, (db, schema) => {
+      const links = new Map();
+      if (!schema.tables.has('orchestration_v2_projection_run_attempts')
+        || !schema.tables.has('orchestration_v2_projection_threads')) {
+        return links;
+      }
+      const sql = `
+        ${buildAttemptCte(schema)}
+        SELECT lower(child.native) AS native,
+               t.title AS title,
+               json_extract(t.payload_json, '$.titleRenamed') AS titleRenamed,
+               json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationshipToParent,
+               parent.provider AS parentProvider,
+               parent.native AS parentNative
+        FROM attempt child
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = child.thread_id
+        JOIN attempt parent ON parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId') AND parent.rank = 1
+        WHERE child.provider = ?
+          AND lower(child.native) IN (SELECT value FROM json_each(?))
+      `;
+      for (const row of db.prepare(sql).all(provider, idsJson)) {
+        const rel = typeof row.relationshipToParent === 'string' ? row.relationshipToParent.trim() : null;
+        if (rel && rel.toLowerCase() !== 'subagent') continue;
+        const parentSessionId = parentSessionIdFor(row.parentProvider, row.parentNative);
+        if (!parentSessionId || !row.native) continue;
+        links.set(row.native, {
+          parentSessionId,
+          parentProvider: row.parentProvider,
+          parentNative: row.parentNative,
+          title: typeof row.title === 'string' ? row.title.trim().slice(0, 128) || null : null,
+          titleRenamed: row.titleRenamed === 1 || row.titleRenamed === true,
+          relationshipToParent: rel,
+        });
+      }
+      return links;
+    }, new Map());
+    for (const [k, v] of result) merged.set(k, { ...v });
+  }
+  return merged;
+}
+
+// ─── 3. Active delegates grouped by parent session ID ─────
+
+/**
+ * Query indexed `orchestration_v2_projection_runs` for active child runs
+ * (`status IN ('queued','preparing','starting','running','waiting')`),
+ * grouped by parent session ID so parents waiting on cross-provider T3
+ * delegates stay alive and get accurate `backgroundPending`.
+ *
+ * Returns Map<parentSessionId, { count, since, parentProvider, parentNative, children }>.
+ */
+function readT3ActiveDelegates({ source = 'all' } = {}) {
+  const key = 'activeDelegates';
+  const merged = new Map();
+  for (const dbPath of resolveSourceDbPaths(source)) {
+    const result = cachedStateQuery(dbPath, key, (db, schema) => {
+      const byParent = new Map();
+      const runCols = schema.columns.get('orchestration_v2_projection_runs');
+      const threadCols = schema.columns.get('orchestration_v2_projection_threads');
+      if (!runCols || !threadCols
+        || !runCols.has('status')
+        || !schema.tables.has('orchestration_v2_projection_run_attempts')) {
+        return byParent;
+      }
+
+      const startedExpr = runCols.has('payload_json') && runCols.has('requested_at')
+        ? "COALESCE(json_extract(r.payload_json, '$.startedAt'), r.requested_at)"
+        : (runCols.has('requested_at') ? 'r.requested_at' : 'NULL');
+      const childDeletedFilter = threadCols.has('deleted_at') ? 'AND t.deleted_at IS NULL' : '';
+      const hasProviderThreads = schema.tables.has('orchestration_v2_projection_provider_threads');
+      const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts') || new Set();
+      const hasAttemptRunId = attemptCols.has('run_id');
+      const attemptOrder = attemptCols.has('attempt_ordinal') ? 'a.attempt_ordinal DESC, a.rowid DESC' : 'a.rowid DESC';
+      const ptJoinKey = runCols.has('provider_thread_id') && threadCols.has('active_provider_thread_id')
+        ? 'COALESCE(r.provider_thread_id, t.active_provider_thread_id)'
+        : (runCols.has('provider_thread_id') ? 'r.provider_thread_id' : 't.active_provider_thread_id');
+      const ptJoin = hasProviderThreads
+        ? `LEFT JOIN orchestration_v2_projection_provider_threads pt ON pt.provider_thread_id = ${ptJoinKey}`
+        : '';
+      const ptNativeExpr = hasProviderThreads
+        ? "COALESCE(child.native, json_extract(pt.payload_json, '$.nativeThreadRef.nativeId'))"
+        : 'child.native';
+      const childProviderExpr = runCols.has('provider')
+        ? 'COALESCE(child.provider, r.provider)'
+        : 'child.provider';
+      const runAttemptCte = hasAttemptRunId
+        ? `,
+      run_attempt AS (
+        SELECT a.run_id, a.provider, json_extract(a.payload_json, '$.nativeThreadId') AS native,
+          ROW_NUMBER() OVER (PARTITION BY a.run_id ORDER BY ${attemptOrder}) AS rank
+        FROM orchestration_v2_projection_run_attempts a
+        WHERE json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+      )`
+        : '';
+      const childAttemptJoin = hasAttemptRunId
+        ? 'LEFT JOIN run_attempt child ON child.run_id = r.run_id AND child.rank = 1'
+        : 'LEFT JOIN attempt child ON child.thread_id = r.thread_id AND child.rank = 1';
+
+      const sql = `
+      WITH ${buildAttemptCteBody(schema)}
+      ${runAttemptCte}
+      SELECT r.thread_id AS childThreadId,
+             r.status AS runStatus,
+             ${startedExpr} AS startedAt,
+             ${childProviderExpr} AS childProvider,
+             ${ptNativeExpr} AS childNative,
+             json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationshipToParent,
+             parent.provider AS parentProvider,
+             parent.native AS parentNative
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+      JOIN attempt parent ON parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId') AND parent.rank = 1
+      ${childAttemptJoin}
+      ${ptJoin}
+      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+        ${childDeletedFilter}
+    `;
+
+      const seenChildrenByParent = new Map();
+      for (const row of db.prepare(sql).all()) {
+        const rel = typeof row.relationshipToParent === 'string' ? row.relationshipToParent.trim().toLowerCase() : '';
+        if (rel && rel !== 'subagent') continue;
+        const parentSessionId = parentSessionIdFor(row.parentProvider, row.parentNative);
+        if (!parentSessionId) continue;
+
+        const startedAt = parseTs(row.startedAt) || null;
+        const childSessionId = parentSessionIdFor(row.childProvider, row.childNative);
+
+        let childrenByThread = seenChildrenByParent.get(parentSessionId);
+        if (!childrenByThread) {
+          childrenByThread = new Map();
+          seenChildrenByParent.set(parentSessionId, childrenByThread);
+        }
+        const existingChild = childrenByThread.get(row.childThreadId);
+        if (existingChild) {
+          if (startedAt && (!existingChild.startedAt || startedAt < existingChild.startedAt)) {
+            existingChild.startedAt = startedAt;
+          }
+          continue;
+        }
+        childrenByThread.set(row.childThreadId, {
+          childThreadId: row.childThreadId,
+          childProvider: row.childProvider || null,
+          childNative: row.childNative || null,
+          childSessionId,
+          startedAt,
+        });
+
+        if (!byParent.has(parentSessionId)) {
+          byParent.set(parentSessionId, {
+            parentProvider: row.parentProvider,
+            parentNative: row.parentNative,
+            count: 0,
+            since: null,
+            children: [],
+          });
+        }
+      }
+
+      for (const [parentSessionId, entry] of byParent) {
+        const children = [...(seenChildrenByParent.get(parentSessionId)?.values() || [])];
+        const starts = children.map(c => c.startedAt).filter(ts => Number.isFinite(ts) && ts > 0);
+        entry.children = children;
+        entry.count = children.length;
+        entry.since = starts.length > 0 ? Math.min(...starts) : null;
+      }
+
+      return byParent;
+    }, new Map());
+
+    for (const [parentSessionId, entry] of result) {
+      const existing = merged.get(parentSessionId);
+      if (!existing) {
+        merged.set(parentSessionId, {
+          ...entry,
+          children: entry.children.map(c => ({ ...c })),
+        });
+      } else {
+        const byChildId = new Map(existing.children.map(c => [c.childThreadId, c]));
+        for (const child of entry.children) {
+          byChildId.set(child.childThreadId, { ...child });
+        }
+        const children = [...byChildId.values()];
+        const starts = children.map(c => c.startedAt).filter(ts => Number.isFinite(ts) && ts > 0);
+        merged.set(parentSessionId, {
+          ...entry,
+          children,
+          count: children.length,
+          since: starts.length > 0 ? Math.min(...starts) : null,
+        });
+      }
+    }
+  }
+
+  return merged;
+}
+
+// ─── 4. Root thread state & active run native IDs ─────────
+
+/**
+ * Return per-nativeId `{ settledAt, archivedAt, deletedAt, isSubagent, activeRun }`
+ * from `orchestration_v2_projection_threads` + `orchestration_v2_projection_runs`.
+ */
+function readT3RootThreadState(provider, nativeIds, { source = 'all' } = {}) {
+  const uniqueIds = normalizedIdsKey(nativeIds);
+  if (!provider || uniqueIds.length === 0) return new Map();
+  const idsJson = JSON.stringify(uniqueIds);
+  const key = `rootState:${provider}:${idsJson}`;
+  const merged = new Map();
+  for (const dbPath of resolveSourceDbPaths(source)) {
+    const result = cachedStateQuery(dbPath, key, (db, schema) => {
+      const states = new Map();
+      const threadCols = schema.columns.get('orchestration_v2_projection_threads');
+      if (!threadCols || !schema.tables.has('orchestration_v2_projection_run_attempts')) {
+        return states;
+      }
+      const activeRunCte = buildActiveRunNativeCte(schema);
+      const archivedExpr = threadCols.has('archived_at')
+        ? "COALESCE(t.archived_at, json_extract(t.payload_json, '$.archivedAt'))"
+        : "json_extract(t.payload_json, '$.archivedAt')";
+      const deletedExpr = threadCols.has('deleted_at')
+        ? "COALESCE(t.deleted_at, json_extract(t.payload_json, '$.deletedAt'))"
+        : "json_extract(t.payload_json, '$.deletedAt')";
+      const updatedOrder = threadCols.has('updated_at') ? 'ORDER BY t.updated_at ASC' : '';
+      const activeRunExpr = activeRunCte
+        ? `EXISTS (
+          SELECT 1 FROM active_run_native arn
+          WHERE arn.provider = a.provider
+            AND arn.native = lower(json_extract(a.payload_json, '$.nativeThreadId'))
+        )`
+        : '0';
+
+      const sql = `
+      ${activeRunCte ? `WITH ${activeRunCte}` : ''}
+      SELECT DISTINCT lower(json_extract(a.payload_json, '$.nativeThreadId')) AS native,
+             t.thread_id AS threadId,
+             json_extract(t.payload_json, '$.settledAt') AS settledAt,
+             json_extract(t.payload_json, '$.unsettledAt') AS unsettledAt,
+             json_extract(t.payload_json, '$.settledOverride') AS settledOverride,
+             ${archivedExpr} AS archivedAt,
+             ${deletedExpr} AS deletedAt,
+             json_extract(t.payload_json, '$.lineage.parentThreadId') AS parentThreadId,
+             json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationshipToParent,
+             ${activeRunExpr} AS activeRun
+      FROM orchestration_v2_projection_run_attempts a
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+      WHERE a.provider = ?
+        AND lower(json_extract(a.payload_json, '$.nativeThreadId')) IN (SELECT value FROM json_each(?))
+      ${updatedOrder}
+    `;
+
+      for (const row of db.prepare(sql).all(provider, idsJson)) {
+        if (!row.native) continue;
+        let settledAt = typeof row.settledAt === 'string' && row.settledAt.trim() ? row.settledAt.trim() : null;
+        const unsettledAt = typeof row.unsettledAt === 'string' && row.unsettledAt.trim() ? row.unsettledAt.trim() : null;
+        if (row.settledOverride === 'unsettled' || (settledAt && unsettledAt && parseTs(unsettledAt) >= parseTs(settledAt))) {
+          settledAt = null;
+        }
+        const archivedAt = typeof row.archivedAt === 'string' && row.archivedAt.trim() ? row.archivedAt.trim() : null;
+        const deletedAt = typeof row.deletedAt === 'string' && row.deletedAt.trim() ? row.deletedAt.trim() : null;
+        const isSubagent = isSubagentLineage({
+          parentThreadId: row.parentThreadId,
+          relationshipToParent: row.relationshipToParent,
+        });
+        states.set(row.native, {
+          settledAt,
+          archivedAt,
+          deletedAt,
+          isSubagent,
+          activeRun: Boolean(row.activeRun),
+        });
+      }
+      return states;
+    }, new Map());
+    for (const [k, v] of result) merged.set(k, { ...v });
+  }
+
+  return merged;
+}
+
+/**
+ * Return lowercased nativeIds for `provider` that currently have an active run
+ * in `orchestration_v2_projection_runs`. Cheap indexed scan used to keep quiet
+ * running turns in candidate discovery even without `/proc/locks`.
+ */
+function readT3ActiveRunNativeIds(provider, { source = 'all' } = {}) {
+  if (!provider) return new Set();
+  const key = `activeRunNatives:${provider}`;
+  const merged = new Set();
+  for (const dbPath of resolveSourceDbPaths(source)) {
+    const result = cachedStateQuery(dbPath, key, (db, schema) => {
+      const ids = new Set();
+      const activeRunCte = buildActiveRunNativeCte(schema);
+      if (!activeRunCte) return ids;
+      const sql = `
+      WITH ${activeRunCte}
+      SELECT DISTINCT native
+      FROM active_run_native
+      WHERE provider = ?
+    `;
+      for (const row of db.prepare(sql).all(provider)) {
+        if (row.native) ids.add(row.native);
+      }
+      return ids;
+    }, new Set());
+    for (const id of result) merged.add(id);
+  }
+  return merged;
+}
+
+module.exports = {
+  T3_ACTIVE_RUN_STATUSES,
+  buildAttemptCte,
+  extractThoughtLevel,
+  isSubagentLineage,
+  normalizedIdsKey,
+  parentSessionIdFor,
+  parseTs,
+  readT3ActiveDelegates,
+  readT3ActiveRunNativeIds,
+  readT3Lineage,
+  readT3RenamedTitles,
+  readT3RootThreadState,
+};
