@@ -73,6 +73,7 @@ function inspect(source, file, root, addExport, addUse) {
     }
   }
   const next = i => mate[i] > i ? mate[i] + 1 : i + 1;
+  const lineBreak = i => /[\r\n\u2028\u2029]/.test(source.slice(tokens[i - 1]?.end, tokens[i]?.start));
 
   function commaItems(start, end) {
     const items = [];
@@ -96,28 +97,44 @@ function inspect(source, file, root, addExport, addUse) {
   }
 
   // Resolve the constant path expressions used by smoke scripts without running them.
-  function constant(start, end, depth = 0) {
+  function constant(start, end, depth = 0, partial) {
     if (start >= end || depth > 12) return;
     if (isString(start) && start + 1 === end) return val(start);
+    if (is(start, '(') && mate[start] === end - 1) return constant(start + 1, end - 1, depth + 1, partial);
+    let plus;
     for (let i = start; i < end; i = next(i)) {
       if (tokens[i]?.type === 'template_head') {
         while (tokens[mate[i]]?.type === 'template_middle') i = mate[i];
         i = mate[i];
+        if (partial && i + 1 < end && !is(i + 1, '+')) return;
       }
+      // A lower-precedence operator can change which string reaches import().
+      if (partial && ((punct(i) && /^[?=<>!&|^]$/.test(val(i)))
+          || (tokens[i]?.type === 'ident' && ['in', 'instanceof'].includes(val(i))))) return;
       if (is(i, '+')) {
-        const left = constant(start, i, depth + 1);
-        const right = constant(i + 1, end, depth + 1);
-        return left !== undefined && right !== undefined ? left + right : undefined;
+        plus = i;
+        if (!partial) break;
       }
+    }
+    if (plus !== undefined) {
+      const left = constant(start, plus, depth + 1, partial);
+      if (left === undefined) return;
+      const right = constant(plus + 1, end, depth + 1, partial);
+      if (right !== undefined) return left + right;
+      if (partial) partial.prefix = left + (partial.prefix ?? '');
+      return;
     }
     if (isString(start)) return;
     if (tokens[start]?.type === 'template_head') {
       let result = val(start);
       for (let i = start; mate[i] < end; i = mate[i]) {
         // Query/hash interpolation cannot affect the module path.
-        if (/[?#]/.test(result)) return result;
+        if (/[?#]/.test(result) && !partial) return result;
         const value = constant(i + 1, mate[i], depth + 1);
-        if (value === undefined) return;
+        if (value === undefined) {
+          if (partial) partial.prefix = result;
+          return;
+        }
         result += value + val(mate[i]);
         if (tokens[mate[i]].type === 'template_tail') return result;
       }
@@ -137,14 +154,13 @@ function inspect(source, file, root, addExport, addUse) {
         let finish = declaration + 3;
         while (finish < tokens.length && !is(finish, ';') && !is(finish, ',') && !is(finish, '}')) {
           const after = next(finish);
-          if (/[\r\n]/.test(source.slice(tokens[after - 1].end, tokens[after]?.start))
-              && !['.', '+'].includes(val(after))) {
+          if (lineBreak(after) && !['.', '+'].includes(val(after))) {
             finish = after;
             break;
           }
           finish = after;
         }
-        return constant(declaration + 3, finish, depth + 1);
+        return constant(declaration + 3, finish, depth + 1, partial);
       }
       return;
     }
@@ -181,6 +197,20 @@ function inspect(source, file, root, addExport, addUse) {
       }
     }
     return keys;
+  }
+
+  function exportBindings(start) {
+    if (is(start, '...')) start++;
+    const object = is(start, '{');
+    if (object || is(start, '[')) {
+      for (const [first, end] of commaItems(start + 1, mate[start])) {
+        if (first === end) continue;
+        const separator = next(first);
+        exportBindings(object && is(separator, ':') ? separator + 1 : first);
+      }
+    } else if (isName(start)) {
+      addExport(val(start));
+    }
   }
 
   function member(after) {
@@ -268,7 +298,23 @@ function inspect(source, file, root, addExport, addUse) {
         return patternUse(binding, after, mate[parent[binding]] ?? tokens.length);
       }
     }
-    return null;
+    if (!is(call, 'import')) return null;
+    const start = before + 1;
+    const container = parent[start];
+    if (container !== undefined && !is(container, '{')) return null;
+    const control = mate[before] - 1;
+    const followsCondition = is(before, ')') && tokens[control]?.type === 'ident'
+      && ['if', 'for', 'while', 'with'].includes(val(control));
+    const priorType = tokens[before]?.type;
+    const priorExpression = is(before, ')') || is(before, ']')
+      || ['prop', 'string', 'number', 'regex', 'template_tail'].includes(priorType)
+      || (priorType === 'ident' && !/^(?:await|case|default|delete|in|instanceof|new|of|throw|typeof|void|yield)$/.test(val(before)));
+    const startsStatement = before < 0 || [';', '{', '}'].some(mark => is(before, mark))
+      || followsCondition || (priorType === 'ident' && ['do', 'else'].includes(val(before)))
+      || (!is(start, '(') && priorExpression && lineBreak(start));
+    const endsStatement = after === tokens.length || is(after, ';') || is(after, '}')
+      || (tokens[after]?.type === 'ident' && !['in', 'instanceof'].includes(val(after)) && lineBreak(after));
+    return startsStatement && endsStatement ? [] : null;
   }
 
   for (let i = 0; i < tokens.length; i++) {
@@ -320,23 +366,11 @@ function inspect(source, file, root, addExport, addUse) {
         } else if (['const', 'let', 'var'].includes(val(cursor))) {
           do {
             cursor++;
-            if (is(cursor, '{')) {
-              for (const [first] of commaItems(cursor + 1, mate[cursor])) {
-                // Bindings, unlike module property names, use the alias after a colon.
-                const name = is(first + 1, ':') ? first + 2 : first;
-                addExport(val(is(name, '...') ? name + 1 : name));
-              }
-            } else if (is(cursor, '[')) {
-              for (const [first, end] of commaItems(cursor + 1, mate[cursor])) {
-                if (first < end) addExport(val(is(first, '...') ? first + 1 : first));
-              }
-            } else {
-              addExport(val(cursor));
-            }
+            exportBindings(cursor);
             cursor = next(cursor);
             while (cursor < tokens.length && ![';', ',', '}'].some(value => is(cursor, value))) {
               const after = next(cursor);
-              if (/[\r\n]/.test(source.slice(tokens[after - 1].end, tokens[after]?.start))
+              if (lineBreak(after)
                   && /^(?:export|import|const|let|var|class|function)$/.test(val(after))) break;
               cursor = after;
             }
@@ -348,7 +382,13 @@ function inspect(source, file, root, addExport, addUse) {
     if ((is(i, 'module') && is(i + 1, '.') && is(i + 2, 'exports')) || is(i, 'exports')) {
       const after = i + (is(i, 'module') ? 3 : 1);
       if (is(i, 'module') && is(after, '=') && is(after + 1, '{')) {
-        for (const [key] of commaItems(after + 2, mate[after + 1])) {
+        for (const [start] of commaItems(after + 2, mate[after + 1])) {
+          let key = start;
+          if (isName(start) && ['get', 'set', 'async'].includes(val(start))) {
+            const method = start + (is(start + 1, '*') ? 2 : 1);
+            if ((isName(method) || isString(method) || is(method, '[')) && is(next(method), '(')) key = method;
+          }
+          if (is(key, '*')) key++;
           if (isName(key) || isString(key)) addExport(val(key), true);
           else if (is(key, '[') && isString(key + 1) && is(key + 2, ']')) addExport(val(key + 1), true);
         }
@@ -363,10 +403,12 @@ function inspect(source, file, root, addExport, addUse) {
       const close = mate[i + 1];
       const args = commaItems(i + 2, close);
       if (!args.length) continue;
-      const specifier = constant(...args[0]);
-      // Runtime-selected snippets and alternate worktrees have no fixed module here.
-      // shortcut: add a declarative path at the caller if it selects an audited library at runtime.
-      if (specifier === undefined) continue;
+      const partial = is(i, 'import') ? {} : undefined;
+      const specifier = constant(...args[0], 0, partial);
+      if (specifier === undefined) {
+        if (partial?.prefix) addUse(partial.prefix, dynamicUse(i, close), true);
+        continue;
+      }
       if (is(i, 'loadConfigExports') && is(args[1]?.[0], '[')) {
         const names = commaItems(args[1][0] + 1, mate[args[1][0]]).map(([name]) => val(name));
         addUse(path.resolve(root, specifier), names);
@@ -377,19 +419,14 @@ function inspect(source, file, root, addExport, addUse) {
   }
 }
 
-function targetPath(root, files, importer, specifier) {
-  let target;
-  if (specifier.startsWith('file:')) {
-    target = path.relative(root, fileURLToPath(specifier));
-  } else {
-    const clean = decodeURIComponent(specifier.split(/[?#]/, 1)[0]);
-    if (clean.startsWith('/src/')) target = `claudeville${clean}`;
-    else if (clean.startsWith('/')) target = path.relative(root, clean);
-    else if (clean.startsWith('./') || clean.startsWith('../') || importer.endsWith('.html')) {
-      target = path.posix.join(path.posix.dirname(importer), clean);
-    } else return;
+function targetPath(root, importer, specifier) {
+  if (specifier.startsWith('file:')) return path.relative(root, fileURLToPath(specifier));
+  const clean = decodeURIComponent(specifier.split(/[?#]/, 1)[0]);
+  if (clean.startsWith('/src/')) return path.posix.join('claudeville', clean);
+  if (clean.startsWith('/')) return path.relative(root, clean);
+  if (clean.startsWith('./') || clean.startsWith('../') || importer.endsWith('.html')) {
+    return path.posix.join(path.posix.dirname(importer), clean);
   }
-  return [target, `${target}.js`, `${target}/index.js`].find(file => files.has(file));
 }
 
 function findUnusedExports(root) {
@@ -405,8 +442,14 @@ function findUnusedExports(root) {
     for (const source of sourceScripts(file, readFileSync(filename, 'utf8'))) {
       inspect(source, file, root, (name, commonJs = false) => {
         if (audit && name) exported.set(name, commonJs);
-      }, (specifier, names) => {
-        const target = targetPath(root, files, file, specifier);
+      }, (specifier, names, partial = false) => {
+        const base = targetPath(root, file, specifier);
+        const hasFilename = !partial || (/^[^?#]*[?#]/.test(specifier) && !base?.endsWith('/'));
+        const target = base && hasFilename && [base, `${base}.js`, `${base}/index.js`].find(file => files.has(file));
+        if (!target && partial && base && /^(?:\.\.?\/|\/src\/)/.test(specifier)
+            && ROOTS.some(prefix => base.startsWith(prefix) || base === prefix.slice(0, -1))) {
+          console.warn(`${file}: unresolvable computed import with prefix ${JSON.stringify(specifier)}`);
+        }
         if (!target || used.get(target) === null) return;
         if (names === null) {
           used.set(target, null);
