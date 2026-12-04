@@ -789,6 +789,7 @@ export class App {
         this._deepLinkBound = false;
         this.villageState = initialVillageState();
         this._villageBound = false;
+        this._wsSnapshotGeneration = 0;
         this._foundationReady = false;
         this._surfacesBound = false;
         this._surfaceRenderQueued = false;
@@ -1238,17 +1239,17 @@ export class App {
             }
         };
         const onWsSnapshot = (data) => {
-            const count = Array.isArray(data?.sessions)
-                ? data.sessions.length
-                : (this.world?.agents?.size || 0);
+            if (!Array.isArray(data?.sessions)) return;
+            this._wsSnapshotGeneration++;
             this._dispatchVillage({
                 type: 'snapshot',
                 source: 'websocket',
-                agentCount: count,
+                agentCount: data.sessions.length,
                 at: Date.now(),
-                scanning: data?.scanning,
-                staleAt: data?.staleAt,
+                scanning: data.scanning,
+                staleAt: data.staleAt,
             }, { coalesce: true });
+            if (!this.sessionWatcher) this.agentManager?.handleWebSocketMessage(data);
         };
         const onChronicleStatus = (payload = {}) => {
             this._dispatchVillage({
@@ -1311,7 +1312,7 @@ export class App {
         const websocket = await this._waitForInitialWebSocketSnapshot({ signal });
         if (websocket?.ok || this._destroyed || signal?.aborted) return websocket;
         const rest = await this._readInitialSessions({ signal });
-        return { ...rest, source: 'rest' };
+        return { source: 'rest', ...rest };
     }
 
     _waitForInitialWebSocketSnapshot({ signal = null } = {}) {
@@ -1334,7 +1335,6 @@ export class App {
             };
             const onInit = (data) => {
                 if (!Array.isArray(data?.sessions)) return;
-                this.agentManager.handleWebSocketMessage(data);
                 finish({
                     ok: true,
                     failed: false,
@@ -1391,22 +1391,20 @@ export class App {
 
     async _readInitialSessions({ signal = null } = {}) {
         const dataSource = this.dataSource;
+        const wsGenAtStart = this._wsSnapshotGeneration;
         if (!dataSource) {
             this._dispatchVillage({ type: 'source-failed', code: 'source-unavailable' });
             return { ok: false, failed: true };
         }
 
         try {
-            let sessions;
-            if (this.agentManager && !this.sessionWatcher) {
-                sessions = await this.agentManager.loadInitialData({ signal });
-            } else {
-                sessions = await dataSource.getSessions({ signal });
-                if (!this._destroyed && !signal?.aborted && Array.isArray(sessions)) {
-                    this.agentManager?.handleWebSocketMessage({ sessions });
-                }
-            }
+            const [sessions, teams] = await Promise.all([
+                dataSource.getSessions({ signal }),
+                this.agentManager && !this.sessionWatcher ? dataSource.getTeams({ signal }) : null,
+            ]);
             if (this._destroyed || signal?.aborted) return { ok: false, failed: false };
+            if (this._wsSnapshotGeneration !== wsGenAtStart) return { ok: true, failed: false, source: 'websocket' };
+            if (Array.isArray(sessions)) this.agentManager?.handleWebSocketMessage({ sessions, teams });
             this._dispatchVillage({
                 type: 'snapshot',
                 source: 'rest',
@@ -1417,7 +1415,9 @@ export class App {
             });
             return { ok: true, failed: false };
         } catch (err) {
-            if (this._destroyed || signal?.aborted || err?.name === 'AbortError') return { ok: false, failed: false };
+            if (this._destroyed || signal?.aborted) return { ok: false, failed: false };
+            if (this._wsSnapshotGeneration !== wsGenAtStart) return { ok: true, failed: false, source: 'websocket' };
+            if (err?.name === 'AbortError') return { ok: false, failed: false };
             // Snapshot then fail in one turn: DEGRADED is unreachable until
             // providersKnown and lastSnapshotAt are both set, and a lone
             // source-failed would leave the operator stuck on SYNCING without retry.
@@ -2820,7 +2820,9 @@ export class App {
             this.renderer?.setQuotaState?.(usage);
             const fiveHour = Number(usage?.quota?.fiveHour);
             if (usage?.quotaAvailable !== false && Number.isFinite(fiveHour) && fiveHour > QUOTA_THROTTLE_RATIO) {
-                eventBus.emit('quota:throttled', { fiveHour, ts: Date.now() });
+                eventBus.emit('quota:throttled', {
+                    fiveHour, fiveHourResetsAt: usage.quota.fiveHourResetsAt, ts: Date.now(),
+                });
             }
             this._trackChronicleTask(this.auroraGate?.handleUsageUpdate(usage).then((result) => {
                 if (result === 'fire') {

@@ -4,7 +4,7 @@ import { BUILDING_EVENTS, eventBus } from '../../domain/events/DomainEvent.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { buildingCenterToWorld } from './Projection.js';
-import { shortProjectName } from '../shared/Formatters.js';
+import { parseResetTimestamp, shortProjectName } from '../shared/Formatters.js';
 import { noteMoment } from './MomentTally.js';
 
 const SCENE_LIMIT = 8;
@@ -109,6 +109,7 @@ export class VillageDirector {
         this.selectedBuilding = null;
         this.hoveredBuilding = null;
         this.quotaState = null;
+        this.quotaResetsAt = null;
         this.quotaScene = null;
         this.harborState = null;
         this.replayActive = false;
@@ -141,7 +142,8 @@ export class VillageDirector {
             eventBus.on('subagent:completed', (event) => this._onSubagentCompleted(event)),
             eventBus.on('team:joined', (event) => this._onTeamJoined(event)),
             eventBus.on('chat:started', (event) => this._onChatStarted(event)),
-            eventBus.on('quota:throttled', ({ fiveHour } = {}) => this.setQuotaState({ ...this.quotaState, fiveHour })),
+            eventBus.on('quota:throttled', ({ fiveHour, fiveHourResetsAt } = {}) =>
+                this.setQuotaState({ ...this.quotaState, fiveHour, fiveHourResetsAt })),
             eventBus.on('harbor:updated', (repos) => this._onHarborUpdated(repos)),
             eventBus.on('harbor:release-burst', (event) => this.triggerReleaseParade(event)),
             eventBus.on('chronicle:milestone', (event) => {
@@ -176,14 +178,16 @@ export class VillageDirector {
 
     setQuotaState(state) {
         this.quotaState = state?.quotaAvailable === false ? null : (state?.quota || state || null);
+        this.quotaResetsAt = parseResetTimestamp(this.quotaState?.fiveHourResetsAt);
+        const now = Date.now();
         const ratio = this._quotaRatio(this.quotaState);
-        if (ratio <= QUOTA_THROTTLE_RATIO) {
+        if (ratio <= QUOTA_THROTTLE_RATIO || (this.quotaResetsAt !== null && now >= this.quotaResetsAt)) {
             this.quotaScene = null;
             return;
         }
 
         const previous = this.quotaScene;
-        const startedAt = previous?.startedAt ?? Date.now();
+        const startedAt = previous?.startedAt ?? now;
         this.quotaScene = {
             id: `incident:mine:${startedAt}`,
             type: 'incident',
@@ -953,6 +957,7 @@ export class VillageDirector {
 
     _prune(now) {
         this._pruneReplay(now);
+        if (this.quotaResetsAt !== null && now >= this.quotaResetsAt) this.quotaScene = null;
         for (const [id, entry] of this._recoveries) {
             if (now - (entry.recoveredAt || 0) > RECOVERY_TTL_MS) this._recoveries.delete(id);
         }

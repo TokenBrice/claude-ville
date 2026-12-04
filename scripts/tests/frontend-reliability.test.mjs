@@ -15,7 +15,7 @@ import { ActivityPanel } from '../../claudeville/src/presentation/shared/Activit
 import { buildBuildingInstrumentModel } from '../../claudeville/src/presentation/shared/BuildingInstrumentModel.js';
 import { Modal } from '../../claudeville/src/presentation/shared/Modal.js';
 import { ChroniclePanel } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
-import { TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
+import { connectionChip, TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
 
 async function shell(t) {
     const browser = new EventTarget();
@@ -76,6 +76,23 @@ test('one high quota observation keeps visit and incident pressure for over a mi
     app._publishUsage(null);
     assert.equal(visit(), undefined);
     assert.equal(scene(), undefined);
+
+    for (const resetIn of [null, 120_000, 60_000]) {
+        const resetsAt = resetIn === null ? null : now + resetIn;
+        app._publishUsage({ quota: { fiveHour: 0.95, fiveHourResetsAt: resetsAt } });
+        assert.ok(visit());
+        assert.equal(scene()?.label, 'Quota storm');
+        now += resetIn === 60_000 ? 59_999 : 65_000;
+        assert.ok(visit());
+        assert.equal(agent.behavior.quotaThrottle, true);
+        assert.equal(scene()?.label, 'Quota storm');
+        if (resetIn === 60_000) {
+            now = resetsAt;
+            assert.equal(visit(), undefined);
+            assert.equal(agent.behavior.quotaThrottle, false);
+            assert.equal(scene(), undefined);
+        }
+    }
 });
 
 test('REST and WebSocket snapshots drive the same scan freshness state', async (t) => {
@@ -84,6 +101,7 @@ test('REST and WebSocket snapshots drive the same scan freshness state', async (
     const { WebSocketClient } = await import('../../claudeville/src/infrastructure/WebSocketClient.js');
     const ws = new WebSocketClient();
     const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
     let scanning = true;
     let readError = null;
     const reads = [];
@@ -101,6 +119,7 @@ test('REST and WebSocket snapshots drive the same scan freshness state', async (
     app.agentManager = new AgentManager(app.world, app.dataSource);
     t.after(() => app.agentManager.stop());
     app._bindVillageObservations();
+    app._dispatchVillage({ type: 'providers', providers: [] });
 
     const scan = () => [app.villageState.source, app.villageState.scanning, app.villageState.staleAt, isStale(app.villageState)];
     assert.deepEqual(await app._readInitialSessions(), { ok: true, failed: false });
@@ -115,22 +134,74 @@ test('REST and WebSocket snapshots drive the same scan freshness state', async (
     assert.deepEqual(scan(), ['polling', false, null, false]);
 
     ws._handleMessage({ type: 'init', seq: 1, sessions: [], scanning: true, staleAt: now });
-    assert.deepEqual(scan(), ['websocket', true, now, true]);
+    assert.deepEqual(scan(), ['websocket', true, now, false]);
+    assert.equal(connectionChip(app.villageState, now).label, 'LIVE');
+    ws._publishState({ stale: true });
+    assert.equal(isStale(app.villageState, now), true);
     ws._handleMessage({ type: 'update-delta', deltaVersion: 2, baseSeq: 1, seq: 2, patch: [] });
     ws._handleMessage({ type: 'pong' });
-    assert.deepEqual(scan(), ['websocket', true, now, true]);
+    assert.deepEqual(scan(), ['websocket', true, now, false]);
+    assert.equal(isStale(app.villageState, now + 2_000), false);
+    assert.equal(isStale(app.villageState, now + 2_001), true);
+    assert.equal(connectionChip(app.villageState, now + 2_001).state, 'stale');
     ws._handleMessage({ type: 'update', seq: 3, sessions: [], scanning: false, staleAt: null });
     assert.deepEqual(scan(), ['websocket', false, null, false]);
+    assert.equal(isStale(app.villageState, now + 2_001), false);
 
     const controller = new AbortController();
     controller.abort();
     assert.deepEqual(await app._readInitialSessions({ signal: controller.signal }), { ok: false, failed: false });
     assert.deepEqual(scan(), ['websocket', false, null, false]);
-    app._dispatchVillage({ type: 'providers', providers: [] });
     readError = new Error('HTTP 503');
     assert.deepEqual(await app._readInitialSessions(), { ok: false, failed: true });
     assert.equal(app.villageState.phase, VillagePhase.DEGRADED);
     assert.equal(app.villageState.link.lastErrorCode, 'server-error');
+});
+
+test('a newer WebSocket roster supersedes both a late REST snapshot and a late REST failure', async (t) => {
+    const app = await shell(t);
+    const { WebSocketClient } = await import('../../claudeville/src/infrastructure/WebSocketClient.js');
+    const ws = new WebSocketClient();
+    let read = Promise.withResolvers();
+    app.dataSource = { getSessions: () => read.promise, getTeams: async () => [] };
+    app.agentManager = new AgentManager(app.world, app.dataSource);
+    t.after(() => app.agentManager.stop());
+    app._bindVillageObservations();
+    const assertLive = () => {
+        assert.equal(app.villageState.source, 'websocket');
+        assert.equal(app.villageState.scanning, false);
+        assert.equal(isStale(app.villageState), false);
+        assert.equal(app.world.agents.get('live')?.isDeparted, false);
+    };
+    const snapshot = {
+        sessions: [{ sessionId: 'live', name: 'Ada', status: 'active' }],
+        scanning: false,
+    };
+
+    const bootRead = app._readInitialSessions();
+    ws._handleMessage({ type: 'init', seq: 1, ...snapshot });
+    assertLive();
+    read.resolve(Object.assign([], { scanning: true, staleAt: Date.now() }));
+    assert.deepEqual(await bootRead, { ok: true, failed: false, source: 'websocket' });
+    assertLive();
+
+    const watcher = new SessionWatcher(app.agentManager, ws, app.dataSource);
+    t.mock.method(ws, 'connect', () => { ws.connected = true; });
+    app.sessionWatcher = watcher;
+    watcher.start();
+    t.after(() => watcher.stop());
+
+    for (const seq of [2, 3]) {
+        read = Promise.withResolvers();
+        const retry = app._readInitialSessions();
+        ws._handleMessage({ type: 'update', seq, ...snapshot });
+        const liveState = app.villageState;
+        if (seq === 2) read.resolve(Object.assign([], { scanning: true, staleAt: Date.now() }));
+        else read.reject(new Error('HTTP 503'));
+        assert.deepEqual(await retry, { ok: true, failed: false, source: 'websocket' });
+        assert.equal(app.villageState, liveState);
+        assertLive();
+    }
 });
 
 test('changelog release names and both date formats render as text', () => {
