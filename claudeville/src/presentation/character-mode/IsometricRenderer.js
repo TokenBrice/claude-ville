@@ -10,6 +10,7 @@ import {
     WATCHTOWER_BEACON_BUOY_TILES,
 } from '../../config/scenery.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { patinaFor } from '../../application/AgentBiographyService.js';
@@ -78,13 +79,13 @@ import { openGroundTiles } from './AmbientGround.js';
 import { GROUND_CLASS, TERRAIN_HAZE_COURSES, drawRaisedCoast, groundWeatherWanted, installGroundBake } from './GroundBake.js';
 import { drawSunLift, releaseFrameShade } from './RakingLight.js';
 import { releaseShadeField, shadeFieldBufferBytes } from './ShadeField.js';
-import { OCEAN_HORIZON_WORLD_Y, coastDistanceProbe, drawCanvasWaterMood, drawOuterOcean, registerCoastBake, riverCurrentAt } from './CoastBake.js';
+import { OCEAN_HORIZON_WORLD_Y, coastDistanceProbe, drawCanvasWaterMood, drawOuterOcean, registerCoastBake, releaseOuterOcean, riverCurrentAt } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
 import {
     TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash,
     captureTerrainArtifactFields, captureTerrainArtifact, restoreTerrainArtifact, terrainArtifactManifest,
 } from './TerrainArtifactStore.js';
-import { drawCanvasWaterState } from './CanvasWaterState.js';
+import { canvasWaterBudget, drawCanvasWaterState, releaseCanvasWaterLayers } from './CanvasWaterState.js';
 import { REVEAL_SAMPLE_H, REVEAL_SAMPLE_W, sampleRevealBands, sampleRevealBandsAsync } from './RevealBands.js';
 import { Compositor } from './Compositor.js';
 import { HarborTraffic } from './HarborTraffic.js';
@@ -143,7 +144,7 @@ import { VILLAGE_SURFACES, spillContact, supportHeight, tileCoords, planeHeight 
 import { TERRACE_ANCHORS } from './TerraceWallPattern.js';
 import { tileToWorld, worldToTile, worldTileX, worldTileY, buildingCenterToWorld, tileToWorldElevated, pickSurfaceAtWorld } from './Projection.js';
 import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
-import { attentionKeyAt, attentionScreenRects, isAttentionStatus, layoutAttentionPlates } from './AttentionPlates.js';
+import { attentionKeyAt, attentionScreenRects, layoutAttentionPlates } from './AttentionPlates.js';
 import { IDENTITY_LABEL, identityLabelTop, identityLabelWidth } from './WorldLabelKit.js';
 import {
     THOUGHT_CANDIDATE_COUNT,
@@ -410,6 +411,18 @@ function resolveWebGpuWorld() {
 function releaseWebGpuWorld(entry) {
     entry?.promise.then(value => value?.device?.destroy?.());
 }
+
+function createPreparedWebGpuWorld(prepared, canvas) {
+    let world;
+    try {
+        world = prepared.create({ canvas, enabled: true, device: prepared.device, adapter: prepared.adapter, pipelines: prepared.pipelines });
+        return world;
+    } finally {
+        if (!world) prepared.device?.destroy?.();
+    }
+}
+
+const EMPTY_FAMILIES = Object.freeze([]);
 
 // Work kept off the frame (a WebGPU failure's WebGL2 build and terrain
 // re-bake): an idle task, or the next task where idle callbacks are missing.
@@ -2010,17 +2023,20 @@ export class IsometricRenderer {
      */
     async resolveBackend(search = window.location.search) {
         this.releaseResolvedBackend();
+        if (this._disposed) return null;
         const key = String(search || '');
         IsometricRenderer.prewarmBackend(key);
         const entry = earlyWebGpu?.search === key ? earlyWebGpu.entry : null;
         earlyWebGpu = null;
         if (!entry) return null;
+        this._pendingWebGpu = entry;
         if (forcedGpuWorldRendererMode(new URLSearchParams(key)) === 'webgpu') await entry.promise;
+        if (this._pendingWebGpu !== entry) return null;
         if (entry.settled) {
+            this._pendingWebGpu = null;
             this._resolvedBackend = entry.value;
             return entry.value;
         }
-        this._pendingWebGpu = entry;
         return { available: false, pending: true, reason: 'compiling' };
     }
 
@@ -2050,11 +2066,8 @@ export class IsometricRenderer {
     // loop, which swaps it in at a frame boundary (`_beginWorldSwap`).
     _queueWebGpuSwitch(entry) {
         this._pendingWebGpu = entry;
-        entry.promise.then((prepared) => {
-            if (this._pendingWebGpu !== entry) {
-                prepared?.device?.destroy?.();
-                return;
-            }
+        return entry.promise.then((prepared) => {
+            if (this._pendingWebGpu !== entry) return;
             this._pendingWebGpu = null;
             if (!prepared?.available || !this.running || this._disposed || this.worldRendererMode !== 'webgl' || !this.fxCanvas) {
                 prepared?.device?.destroy?.();
@@ -2062,11 +2075,10 @@ export class IsometricRenderer {
                 return;
             }
             const canvas = this.fxCanvas.cloneNode(false);
-            const next = prepared.create({ canvas, enabled: true, device: prepared.device, adapter: prepared.adapter, pipelines: prepared.pipelines });
-            if (!next?.isActive?.()) {
+            const next = createPreparedWebGpuWorld(prepared, canvas);
+            if (this._disposed || !next?.isActive?.()) {
                 next?.dispose?.();
-                prepared.device?.destroy?.();
-                this._noteWorldBackend('failed to start');
+                if (!this._disposed) this._noteWorldBackend('failed to start');
                 return;
             }
             this._worldSwap = { gpuWorld: next, canvas, previous: null };
@@ -2376,7 +2388,13 @@ export class IsometricRenderer {
         this.gpuWorld = null;
         let webgpuStartFailed = false;
         if (postFxEnabled && requestedMode === 'webgpu' && this.fxCanvas) {
-            this.gpuWorld = webgpu.create({ canvas: this.fxCanvas, enabled: true, device: webgpu.device, adapter: webgpu.adapter, pipelines: webgpu.pipelines });
+            const world = createPreparedWebGpuWorld(webgpu, this.fxCanvas);
+            if (this._disposed) {
+                world?.dispose?.();
+                releaseWebGpuWorld(pendingWebGpu);
+                return false;
+            }
+            this.gpuWorld = world;
             if (!this.gpuWorld?.isActive?.()) {
                 // The canvas already holds a WebGPU context: WebGL2 needs a
                 // fresh element in its place.
@@ -3297,8 +3315,8 @@ export class IsometricRenderer {
         this._poolLayerRect = null;
         releasePoolReceiverMask(this);
         releaseEmitterCutsBacking(this);
-        const idleWaterCanvases = this._canvasWater?.canvasPool;
-        while (idleWaterCanvases?.length) releaseCanvasBackingStore(idleWaterCanvases.pop());
+        releaseCanvasWaterLayers(this._canvasWater);
+        releaseOuterOcean(this);
         releaseCanvasMap(this.lightGradientCache);
         this.lightFadeColorCache?.clear?.();
         this.lightColorRgbCache?.clear?.();
@@ -3857,22 +3875,9 @@ export class IsometricRenderer {
     _cameraAgentFrameWeight(sprite) {
         const agent = sprite?.agent;
         if (!agent) return 0;
-        let weight = 0;
-        switch (agent.status) {
-            case AgentStatus.ERRORED:
-            case AgentStatus.RATE_LIMITED:
-            case AgentStatus.WAITING_ON_USER:
-                weight = 4;
-                break;
-            case AgentStatus.WAITING:
-                weight = 3;
-                break;
-            case AgentStatus.WORKING:
-                weight = 2;
-                break;
-            default:
-                weight = 0;
-        }
+        let weight = isAttentionStatus(agent.status) ? 4 : 0;
+        if (agent.status === AgentStatus.WAITING) weight = 3;
+        if (agent.status === AgentStatus.WORKING) weight = 2;
         if (sprite?.moving) weight += 1;
         if (agent.currentTool) weight += 1;
         return weight;
@@ -9605,12 +9610,10 @@ export class IsometricRenderer {
             // 7.4 — an exact stack (dist 0) is an overlap too; the stable
             // hash settles which of the two moves when neither rerouted last.
             if (dist >= threshold) return true;
-            const aSnap = a.getBehaviorDebugSnapshot?.();
-            const bSnap = b.getBehaviorDebugSnapshot?.();
-            const sameBuilding = aSnap?.building && aSnap.building === bSnap?.building;
+            const sameBuilding = a._lastBuildingType && a._lastBuildingType === b._lastBuildingType;
             if (!sameBuilding && dist > 14) return true;
-            const aRerouted = aSnap?.behavior?.lastRerouteAt || 0;
-            const bRerouted = bSnap?.behavior?.lastRerouteAt || 0;
+            const aRerouted = a.behavior?.lastRerouteAt || 0;
+            const bRerouted = b.behavior?.lastRerouteAt || 0;
             const loser = aRerouted === bRerouted
                 ? (this._stableHash(`${this._spriteStableId(a)}|${this._spriteStableId(b)}`) % 2 ? a : b)
                 : aRerouted < bRerouted ? a : b;
@@ -9687,11 +9690,10 @@ export class IsometricRenderer {
     }
 
     _canStationaryRetarget(sprite, now = Date.now()) {
-        const snap = sprite.getBehaviorDebugSnapshot?.();
-        const state = snap?.behaviorState;
-        if (['performing', 'cooldown', 'chatting', 'chat-approach', 'blocked'].includes(state)) return false;
-        if (String(snap?.building || '').startsWith('ambient:') && state === 'lingering') return false;
-        const arrivedAt = Number(snap?.behavior?.arrivedAt || 0);
+        const state = sprite.behavior?.state;
+        if (state === 'performing' || state === 'cooldown' || state === 'chatting' || state === 'chat-approach' || state === 'blocked') return false;
+        if (String(sprite._lastBuildingType || '').startsWith('ambient:') && state === 'lingering') return false;
+        const arrivedAt = Number(sprite.behavior?.arrivedAt || 0);
         if (arrivedAt && now - arrivedAt < 2500) return false;
         return true;
     }
@@ -9907,37 +9909,13 @@ export class IsometricRenderer {
 
     _enumerateFamiliarMoteDrawables(atmosphere = null) {
         const drawables = this._familiarMoteDrawables;
-        drawables.length = 0;
-        const snapshot = this.relationshipState?.getSnapshot?.();
-        if (!snapshot?.parentToChildren?.size) return drawables;
+        // The light pass collects the families before the depth draw.
         const now = performance.now();
-        for (const [parentId, childIds] of snapshot.parentToChildren.entries()) {
-            const parentSprite = this.agentSprites.get(parentId);
-            if (!parentSprite || parentSprite.isArrivalPending?.()) continue;
-            const childSprites = Array.from(childIds || [])
-                .map(id => this.agentSprites.get(id))
-                .filter(sprite => sprite && !sprite.isArrivalPending?.());
-            const departedChildren = (snapshot.recentDepartures || [])
-                .filter(item => item.parentSessionId === parentId)
-                .map(item => ({
-                    id: item.agentId,
-                    provider: item.provider,
-                    name: item.name,
-                }));
-            if (!childSprites.length && !departedChildren.length) continue;
-            drawables.push({
-                kind: 'familiar-motes',
-                sortY: parentSprite.y - 50,
-                draw: (ctx, zoom) => drawFamiliarMotes(ctx, {
-                    parentSprite,
-                    childSprites,
-                    childAgents: departedChildren,
-                    zoom,
-                    now,
-                    motionScale: this.motionScale,
-                    lighting: atmosphere?.lighting,
-                }),
-            });
+        for (const family of drawables) {
+            family.now = now;
+            family.sortY = family.parentSprite.y - 50;
+            family.motionScale = this.motionScale;
+            family.lighting = atmosphere?.lighting;
         }
         return drawables;
     }
@@ -11591,10 +11569,7 @@ export class IsometricRenderer {
 
     _isRoutineFoldCandidate(sprite) {
         if (!sprite || sprite.selected || sprite.hovered || sprite.agent?.userNamed) return false;
-        const status = sprite.agent?.status;
-        if ([AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(status)) {
-            return false;
-        }
+        if (isAttentionStatus(sprite.agent?.status)) return false;
         const spawnAge = performance.now() - (sprite.addedAt || 0);
         // A burst must not grant twelve seconds of overlapping names to the whole crowd.
         if (this.agentSprites.size < 24 && spawnAge >= 0 && spawnAge < 12000) return false;
@@ -14121,32 +14096,62 @@ export class IsometricRenderer {
     }
 
     _familiarMoteLightSources(lighting = null) {
+        const pool = this._familiarMotePool ||= {
+            byParent: new Map(), families: [], departures: [], sources: [], count: 0,
+        };
+        const { byParent, families, departures, sources } = pool;
+        const drawables = this._familiarMoteDrawables ||= [];
+        drawables.length = 0;
+        sources.length = 0;
+        let count = 0;
+        let departedCount = 0;
         const snapshot = this.relationshipState?.getSnapshot?.();
-        if (!snapshot?.parentToChildren?.size) return [];
-        const sources = [];
         const now = performance.now();
-        for (const [parentId, childIds] of snapshot.parentToChildren.entries()) {
+        for (const [parentId, childIds] of snapshot?.parentToChildren || EMPTY_FAMILIES) {
             const parentSprite = this.agentSprites.get(parentId);
             if (!parentSprite || parentSprite.isArrivalPending?.()) continue;
-            const childSprites = Array.from(childIds || [])
-                .map(id => this.agentSprites.get(id))
-                .filter(sprite => sprite && !sprite.isArrivalPending?.());
-            const departedChildren = (snapshot.recentDepartures || [])
-                .filter(item => item.parentSessionId === parentId)
-                .map(item => ({
-                    id: item.agentId,
-                    provider: item.provider,
-                    name: item.name,
-                }));
-            sources.push(...familiarMoteLightSources({
-                parentSprite,
-                childSprites,
-                childAgents: departedChildren,
-                now,
-                motionScale: this.motionScale,
-                lighting,
-            }));
+            const family = families[count++] ||= {
+                kind: 'familiar-motes', childSprites: [], childAgents: [], motes: { entries: [] },
+                draw(ctx, zoom) {
+                    this.zoom = zoom;
+                    drawFamiliarMotes(ctx, this);
+                },
+            };
+            family.parentSprite = parentSprite;
+            family.childSprites.length = 0;
+            family.childAgents.length = 0;
+            for (const id of childIds || EMPTY_FAMILIES) {
+                const child = this.agentSprites.get(id);
+                if (child && !child.isArrivalPending?.()) family.childSprites.push(child);
+            }
+            byParent.set(parentId, family);
         }
+        for (const item of snapshot?.recentDepartures || EMPTY_FAMILIES) {
+            const family = byParent.get(item.parentSessionId);
+            if (!family) continue;
+            const child = departures[departedCount++] ||= {};
+            child.id = item.agentId;
+            child.provider = item.provider;
+            child.name = item.name;
+            family.childAgents.push(child);
+        }
+        byParent.clear();
+        for (let i = 0; i < count; i++) {
+            const family = families[i];
+            family.now = now;
+            family.motionScale = this.motionScale;
+            family.lighting = lighting;
+            familiarMoteLightSources(family, sources);
+            if (family.childSprites.length || family.childAgents.length) drawables.push(family);
+        }
+        for (let i = count; i < pool.count; i++) {
+            const family = families[i];
+            family.parentSprite = null;
+            family.childSprites.length = 0;
+            family.childAgents.length = 0;
+            family.motes.entries.length = 0;
+        }
+        pool.count = count;
         return sources;
     }
 
@@ -14556,7 +14561,17 @@ export class IsometricRenderer {
         }
 
         const childTrims = this._childTrimById ||= new Map();
-        const spriteById = new Map();
+        const { spriteById, agentsById, squadsByParent, squads, retainedChildIds, rollupByParent, doorCounts, returnedTrims } =
+            this._cairnScratch ||= {
+                spriteById: new Map(), agentsById: new Map(), squadsByParent: new Map(), squads: [],
+                retainedChildIds: new Set(), rollupByParent: new Map(), doorCounts: new Map(), returnedTrims: [],
+            };
+        spriteById.clear();
+        agentsById.clear();
+        squadsByParent.clear();
+        retainedChildIds.clear();
+        rollupByParent.clear();
+        doorCounts.clear();
         for (const sprite of this.agentSprites?.values?.() || []) {
             if (sprite?.agent?.id) spriteById.set(sprite.agent.id, sprite);
         }
@@ -14566,7 +14581,6 @@ export class IsometricRenderer {
             }
         }
 
-        const agentsById = new Map();
         for (const agent of this.world?.agents?.values?.() || []) {
             if (agent?.id) agentsById.set(agent.id, agent);
         }
@@ -14574,17 +14588,22 @@ export class IsometricRenderer {
             if (!agentsById.has(id) && sprite?.agent) agentsById.set(id, sprite.agent);
         }
 
-        const squadsByParent = new Map();
         const ensureSquad = (parentId) => {
             let entry = squadsByParent.get(parentId);
             if (!entry) {
-                entry = {
+                const index = squadsByParent.size;
+                entry = squads[index] ||= {
                     outstandingIds: new Set(),
                     completedLiveIds: new Set(),
                     departedOrRetainedIds: new Set(),
                     returnedOrder: [],
                     returnedSeen: new Set(),
                 };
+                entry.outstandingIds.clear();
+                entry.completedLiveIds.clear();
+                entry.departedOrRetainedIds.clear();
+                entry.returnedOrder.length = 0;
+                entry.returnedSeen.clear();
                 squadsByParent.set(parentId, entry);
             }
             return entry;
@@ -14596,7 +14615,6 @@ export class IsometricRenderer {
             }
         };
 
-        const retainedChildIds = new Set();
         for (const agent of agentsById.values()) {
             const parentId = agent.parentSessionId || null;
             if (!parentId) continue;
@@ -14630,7 +14648,6 @@ export class IsometricRenderer {
             }
         }
 
-        const rollupByParent = new Map();
         for (const row of rollupRows) {
             if (row?.parentId) rollupByParent.set(row.parentId, row);
         }
@@ -14640,7 +14657,6 @@ export class IsometricRenderer {
         }
 
         const gov = this.markGovernor || getActiveMarkGovernor();
-        const doorCounts = new Map();
         const admittedCairns = [];
         let viewCount = 0;
 
@@ -14661,7 +14677,7 @@ export class IsometricRenderer {
             if (returned + outstanding <= 0) continue;
 
             // Keep returnedTrims index-aligned with returned units (never strip null trims).
-            const returnedTrims = [];
+            returnedTrims.length = 0;
             if (entry) {
                 for (const childId of entry.returnedOrder) {
                     const childSprite = spriteById.get(childId) || null;
@@ -14699,6 +14715,9 @@ export class IsometricRenderer {
             viewCount += 1;
             if (doorKey) doorCounts.set(doorKey, doorCount + 1);
         }
+        spriteById.clear();
+        agentsById.clear();
+        rollupByParent.clear();
         return admittedCairns;
     }
 
@@ -15920,7 +15939,8 @@ export class IsometricRenderer {
             postFxMask: postFxFeed.volatilePixels || 0,
             atmosphere: canvasPixelCount(this.atmosphereVignetteCache),
             lightGradients: canvasMapPixelCount(this.lightGradientCache),
-            idleWaterChunks: this._canvasWater?.canvasPool?.reduce((sum, canvas) => sum + canvasPixelCount(canvas), 0) || 0,
+            ...canvasWaterBudget(this._canvasWater),
+            outerOcean: canvasPixelCount(this._outerOcean?.strip),
             poolReceiverMask: poolReceiverMaskPixels(this),
             emitterCuts: emitterCutsVolatilePixels(this).total,
             gpuAgentAtlas: canvasPixelCount(this._gpuAgentFrameAtlas),

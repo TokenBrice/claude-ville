@@ -307,8 +307,11 @@ test('EY-5: on Canvas the first frost quarter stages its weather field off the f
         _groundState: { frost: 0 },
     });
     installGroundBake(renderer);
-    const ctx = { drawImage() {} };
+    let drawn;
+    const ctx = { drawImage(source) { drawn = source; } };
     pass.draw(ctx);
+    const replacedBase = drawn;
+    assert.ok(replacedBase.width * replacedBase.height > 0);
     const shown = renderer.groundField;
     assert.equal(shown.weather, undefined, 'no frost, no weather field on Canvas');
     const base = pass.baseRevision();
@@ -321,8 +324,11 @@ test('EY-5: on Canvas the first frost quarter stages its weather field off the f
     while (!step()) slices++;
     assert.ok(slices > 10, `prepared in slices: ${slices}`);
     assert.equal(renderer.groundField, shown, 'the shown field stays until the stage publishes');
+    assert.equal(replacedBase.width * replacedBase.height, 0, 'adopting the staged base releases its predecessor');
     assert.equal(pass.prepare(), null, 'nothing left for the frame to bake');
     pass.draw(ctx);
+    assert.notEqual(drawn, replacedBase);
+    assert.ok(drawn.width * drawn.height > 0);
     assert.ok(validGroundWeather(renderer.groundField.weather), 'the weather field publishes with the stage');
 });
 

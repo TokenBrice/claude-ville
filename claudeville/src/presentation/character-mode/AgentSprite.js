@@ -1514,9 +1514,9 @@ export class AgentSprite {
         this.plateOffFrame = false;
         this.gpuActionOverlay = false;
         // #28 — handoff acknowledgement bob. A child agent gives a short upward
-        // dip when a parent's handoff baton lands on it. Timestamp of the most
-        // recent ack; 0 means inactive. Reduced motion never sets it.
-        this._handoffAckStart = 0;
+        // dip when a parent's handoff baton lands on it. Null means inactive
+        // since the motion clock can start at zero.
+        this._handoffAckStart = null;
         this.teamPlazaPreference = false;
         this._arrivalState = 'visible';
 
@@ -1715,6 +1715,8 @@ export class AgentSprite {
         this.spriteSheet = null;
         this._spriteProfileKey = '';
         this._spriteIdentity = null;
+        this._drawProfile = null;
+        this._committedDrawProfile = null;
         this._gpuFrameRecord = null;
         this._gpuBaseSpriteCanvas = null;
         this._layerProfile = null;
@@ -3739,12 +3741,9 @@ export class AgentSprite {
 
     setMotionScale(scale) {
         this.motionScale = scale;
-        // Arming guards (setHandoffAck) reject reduced motion, but they only run
-        // once. An effect already in flight kept reading wall-clock time, so
-        // switching reduced motion ON mid-animation did not stop it. Cancel
-        // in-flight one-shots here so the gate holds in both directions.
+        // Turning on reduced motion cancels an acknowledgement already in flight.
         if (!(scale > 0)) {
-            this._handoffAckStart = 0;
+            this._handoffAckStart = null;
             // V7 — reduced motion snaps: a turn in progress lands on its goal
             // and the gait beats end, so the static frame is the settled one.
             if (this._facingGoal != null) this.direction = this._facingGoal;
@@ -3772,7 +3771,7 @@ export class AgentSprite {
     // bob, matching the static-arc fallback in the overlay.
     setHandoffAck(active) {
         if (!active || this.motionScale <= 0) return;
-        this._handoffAckStart = Date.now();
+        this._handoffAckStart = this._motionNowMs();
     }
 
     setLightingState(lighting) {
@@ -5104,43 +5103,33 @@ export class AgentSprite {
             return;
         }
 
-        let identity = getModelVisualIdentity(this.agent.model, this.agent.effort, this.agent.provider, this.agent.id);
-        const provider = this._providerKey();
-        const variant = this._hashVariant();
-        let spriteId = identity.spriteId || `agent.${provider}.base`;
+        const profile = this._resolveDrawProfile();
+        let { identity, spriteId, profileKey } = profile;
+        const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim } = profile;
         // 2.4 — the signature belongs to (agent id, canonical sprite family).
         this.signature(spriteId);
-        const paletteKey = identity.paletteKey || provider;
-        const accessory = this._runtimeHeadAccessory(identity, this.agent);
-        const equipmentKey = this._runtimeCodexEquipment(identity) || '_';
-        const cleanupKey = this._shouldScrubBakedCodexWeapon(identity)
-            ? `clean:${String(identity.modelClass || 'codex').toLowerCase()}`
-            : 'raw';
-        // Team-colored sash trim. teamTrim is null when the agent has no
-        // teamName, so spriteFor falls back to the variant-derived trim color
-        // and cache hits remain identical to the pre-team behavior.
-        const teamTrim = this._teamTrimAccent();
-        const teamHash = teamTrim || '_';
-        let profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamHash}`;
-        const equipmentAssetId = CODEX_WEAPON_ASSETS[equipmentKey]?.id || null;
-        const accessoryAssetId = accessory
-            ? accessory.startsWith('overlay.') ? accessory : `overlay.accessory.${accessory}`
-            : null;
 
         const layered = Boolean(this.compositor.accessoryImage && this.assets?.get);
         const modelSource = layered ? this.assets.get(spriteId) : null;
         const accessorySource = layered && accessoryAssetId ? this.assets.get(accessoryAssetId) : null;
+        const committed = this._committedDrawProfile;
+        const sourcesChanged = committed && (committed.compositor !== profile.compositor
+            || committed.assets !== profile.assets || committed.compositorAssets !== profile.compositorAssets);
         if (!validSpriteSource(this.spriteCanvas) || this._spriteProfileKey !== profileKey
+            || sourcesChanged
             || (layered && accessorySource !== this._layerProfile?.accessorySource)
             || (modelSource && modelSource !== this.spriteCanvas)) {
             const profileRefs = ACTIVE_PROFILE_REFS.get(profileKey);
+            const shared = profileRefs?.baseProfile;
+            const sharedCanvas = shared?.compositor === profile.compositor && shared.assets === profile.assets
+                && shared.compositorAssets === profile.compositorAssets ? profileRefs.baseCanvas : null;
             // Plan 2.4 — the shared rim is baked into the sheet both backends
             // sample. Sheets that get their baked weapon scrubbed take the rim
             // after the scrub (_prepareSpriteCanvas), so no ghost outline is
             // left where the weapon was.
-            const baseCanvas = layered ? modelSource : profileRefs?.baseCanvas
+            const baseCanvas = layered ? modelSource : sharedCanvas
                 || this.compositor.spriteFor(spriteId, paletteKey, variant, accessory, teamTrim, {
-                    outline: !this._shouldScrubBakedCodexWeapon(identity),
+                    outline: cleanupKey === 'raw',
                 });
             const spriteCanvas = layered ? baseCanvas : this._prepareSpriteCanvas(baseCanvas, identity, profileKey);
             if (validSpriteSource(spriteCanvas)) {
@@ -5153,7 +5142,10 @@ export class AgentSprite {
                     baseCanvas.__cvProfileKeys.add(profileKey);
                 }
                 const committedRefs = ACTIVE_PROFILE_REFS.get(profileKey);
-                if (committedRefs) committedRefs.baseCanvas = layered ? null : baseCanvas;
+                if (committedRefs) {
+                    committedRefs.baseCanvas = layered ? null : baseCanvas;
+                    committedRefs.baseProfile = layered ? null : profile;
+                }
                 this._gpuBaseSpriteCanvas = baseCanvas;
                 this._layerProfile = layered ? {
                     palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim),
@@ -5166,6 +5158,7 @@ export class AgentSprite {
                 this.spriteSheet = spriteSheet;
                 this._spriteProfileKey = profileKey;
                 this._spriteIdentity = identity;
+                this._committedDrawProfile = profile;
                 releaseCanvasMap(this._frozenTintCellCache);
                 releaseXraySilhouetteCache(this._xraySilhouetteCache);
                 this._updatePrivateDerivedEstimate();
@@ -5179,7 +5172,7 @@ export class AgentSprite {
             if (archivePushed) ctx.restore();
             return;
         }
-        if (this._spriteProfileKey !== profileKey) {
+        if (this._spriteProfileKey !== profileKey || (sourcesChanged && this._committedDrawProfile !== profile)) {
             identity = this._spriteIdentity;
             profileKey = this._spriteProfileKey;
             spriteId = identity.spriteId || profileKey.split('|')[0];
@@ -5389,12 +5382,12 @@ export class AgentSprite {
         // the baton landing reads as the child nodding back. Half-sine envelope;
         // never fires under reduced motion (setHandoffAck guards motionScale 0).
         let ackBobY = 0;
-        if (this._handoffAckStart && this.motionScale > 0) {
-            const ackAge = Date.now() - this._handoffAckStart;
+        if (Number.isFinite(this._handoffAckStart) && this.motionScale > 0) {
+            const ackAge = this._motionNowMs() - this._handoffAckStart;
             if (ackAge >= 0 && ackAge < 180) {
                 ackBobY = -Math.round(Math.sin((ackAge / 180) * Math.PI) * 2.4);
             } else {
-                this._handoffAckStart = 0;
+                this._handoffAckStart = null;
             }
         }
         // W3-D — the PairAffinity ally nod: a 1-texel dip on the motion clock
@@ -5648,9 +5641,46 @@ export class AgentSprite {
         if (archivePushed) ctx.restore();
     }
 
-    _prepareSpriteCanvas(baseCanvas, identity, cacheKey) {
+    _resolveDrawProfile() {
+        const { id, model, effort, provider, teamName, agentColor } = this.agent;
+        const { assets, compositor } = this;
+        const compositorAssets = compositor.assets;
+        const cached = this._drawProfile;
+        const sameInputs = cached && cached.id === id && cached.model === model && cached.effort === effort
+            && cached.provider === provider && cached.teamName === teamName && cached.agentColor === agentColor
+            && cached.compositor === compositor && cached.assets === assets && cached.compositorAssets === compositorAssets;
+        const providerKey = sameInputs ? cached.providerKey : this._providerKey();
+        const identity = sameInputs ? cached.identity : getModelVisualIdentity(model, effort, provider, id);
+        const spriteId = sameInputs ? cached.spriteId : (identity.spriteId || `agent.${providerKey}.base`);
+        const entry = compositorAssets?.getEntry?.(spriteId);
+        const headBare = entry?.headBare === true;
+        const headCovered = entry?.headCovered === true;
+        if (sameInputs && cached.headBare === headBare && cached.headCovered === headCovered) return cached;
+
+        const paletteKey = identity.paletteKey || providerKey;
+        const variant = this._hashVariant();
+        const accessory = this._runtimeHeadAccessory(identity, this.agent);
+        const equipmentKey = this._runtimeCodexEquipment(identity) || '_';
+        const cleanupKey = this._shouldScrubBakedCodexWeapon(identity)
+            ? `clean:${String(identity.modelClass || 'codex').toLowerCase()}`
+            : 'raw';
+        const teamTrim = this._teamTrimAccent();
+        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}`;
+        const equipmentAssetId = CODEX_WEAPON_ASSETS[equipmentKey]?.id || null;
+        const accessoryAssetId = accessory
+            ? accessory.startsWith('overlay.') ? accessory : `overlay.accessory.${accessory}`
+            : null;
+        return (this._drawProfile = {
+            id, model, effort, provider, teamName, agentColor, assets, compositor, compositorAssets, headBare, headCovered,
+            identity, spriteId, providerKey, paletteKey, variant, accessory, equipmentAssetId,
+            accessoryAssetId, cleanupKey, teamTrim, profileKey,
+        });
+    }
+
+    _prepareSpriteCanvas(baseCanvas, identity, profileKey) {
         if (!validSpriteSource(baseCanvas)) return null;
         if (!this._shouldScrubBakedCodexWeapon(identity)) return baseCanvas;
+        const cacheKey = `${profileKey}|${sourceGeneration(baseCanvas)}`;
         if (PROCESSED_SPRITE_CACHE.has(cacheKey)) {
             const cached = PROCESSED_SPRITE_CACHE.get(cacheKey);
             PROCESSED_SPRITE_CACHE.delete(cacheKey);
@@ -5668,7 +5698,7 @@ export class AgentSprite {
         // Plan 2.4 — the rim follows the scrub so it traces only what remains.
         bakeSpriteOutline(ctx, canvas.width, canvas.height, Math.round(canvas.width / DIRECTIONS.length) || DEFAULT_CELL);
         PROCESSED_SPRITE_CACHE.set(cacheKey, canvas);
-        canvas.__cvProfileKey = cacheKey;
+        canvas.__cvProfileKey = profileKey;
         // The scrub derives from the composed sheet, so it inherits its
         // source generation: its pixels moved when the composed sheet's did.
         canvas.__cvSourceGeneration = baseCanvas.__cvSourceGeneration;
@@ -10033,15 +10063,24 @@ function familiarMoteEntries({
     now = performance.now(),
     motionScale = 1,
     maxVisible = MAX_VISIBLE_FAMILIAR_MOTES,
+    motes = { entries: [] },
 } = {}) {
-    if (!parentSprite) return { entries: [], hiddenCount: 0 };
-    const children = [...childSprites, ...childAgents]
-        .filter(Boolean)
-        .slice(0, Math.max(0, maxVisible));
-    const hiddenCount = Math.max(0, childSprites.length + childAgents.length - children.length);
+    const { entries } = motes;
+    const total = childSprites.length + childAgents.length;
+    const limit = Math.max(0, Math.trunc(maxVisible));
+    let count = 0;
+    for (let i = 0; parentSprite && i < total && count < limit; i++) {
+        const child = i < childSprites.length ? childSprites[i] : childAgents[i - childSprites.length];
+        if (!child) continue;
+        const entry = entries[count++] ||= {};
+        entry.agent = child.agent || child;
+    }
+    entries.length = count;
+    motes.hiddenCount = parentSprite ? total - count : 0;
     const motion = motionScale === 0 ? 0 : 1;
-    const entries = children.map((child, i) => {
-        const agent = child.agent || child;
+    for (let i = 0; i < count; i++) {
+        const entry = entries[i];
+        const { agent } = entry;
         const base = hashPhase(agent?.id || i);
         // 6.3 — persona-shaped orbit: each familiar keeps its own altitude,
         // eccentricity, pace, and size, all seeded from its id (the motion
@@ -10051,47 +10090,30 @@ function familiarMoteEntries({
         const orbitRy = 5.5 + hashPhase(`${agent?.id || i}:bob`) * 3;
         const baseY = -46 - hashPhase(`${agent?.id || i}:alt`) * 8;
         const pace = 0.75 + persona * 0.5;
-        const staticAngle = (Math.PI * 2 * i) / Math.max(1, children.length);
+        const staticAngle = (Math.PI * 2 * i) / count;
         const angle = motion
             ? staticAngle + base * Math.PI * 2 + (now / 900) * pace * (i % 2 ? -1 : 1)
             : staticAngle;
         const orbitX = Math.cos(angle) * orbitRx;
         const orbitY = baseY + Math.sin(angle) * orbitRy;
-        return {
-            agent,
-            index: i,
-            x: parentSprite.x + orbitX,
-            y: parentSprite.y + orbitY,
-            orbitX,
-            orbitY,
-            radius: 3.6 + persona * 1.6,
-            color: providerMoteColor(agent),
-            shape: providerMoteShape(agent),
-        };
-    });
-    return { entries, hiddenCount };
+        entry.index = i;
+        entry.x = parentSprite.x + orbitX;
+        entry.y = parentSprite.y + orbitY;
+        entry.orbitX = orbitX;
+        entry.orbitY = orbitY;
+        entry.radius = 3.6 + persona * 1.6;
+        entry.color = providerMoteColor(agent);
+        entry.shape = providerMoteShape(agent);
+    }
+    return motes;
 }
 
-export function familiarMoteLightSources({
-    parentSprite,
-    childSprites = [],
-    childAgents = [],
-    now = performance.now(),
-    motionScale = 1,
-    lighting = null,
-    maxVisible = MAX_VISIBLE_FAMILIAR_MOTES,
-} = {}) {
-    const { entries } = familiarMoteEntries({
-        parentSprite,
-        childSprites,
-        childAgents,
-        now,
-        motionScale,
-        maxVisible,
-    });
-    const boost = lighting?.lightBoost ?? 1;
-    return entries.map(entry => ({
-        id: `familiar:${parentSprite?.agent?.id || 'parent'}:${entry.agent?.id || entry.index}`,
+export function familiarMoteLightSources(options = {}, sources = []) {
+    const { entries } = familiarMoteEntries(options);
+    const boost = options.lighting?.lightBoost ?? 1;
+    const parentId = options.parentSprite?.agent?.id || 'parent';
+    for (const entry of entries) sources.push({
+        id: `familiar:${parentId}:${entry.agent?.id || entry.index}`,
         kind: 'spark',
         x: entry.x,
         y: entry.y,
@@ -10099,28 +10121,14 @@ export function familiarMoteLightSources({
         radius: 24,
         alpha: 0.18,
         intensity: 0.18 * boost,
-    }));
+    });
+    return sources;
 }
 
-export function drawFamiliarMotes(ctx, {
-    parentSprite,
-    childSprites = [],
-    childAgents = [],
-    zoom = 1,
-    now = performance.now(),
-    motionScale = 1,
-    lighting = null,
-    maxVisible = MAX_VISIBLE_FAMILIAR_MOTES,
-} = {}) {
+export function drawFamiliarMotes(ctx, options = {}) {
+    const { parentSprite, zoom = 1, lighting = null } = options;
     if (!ctx || !parentSprite) return;
-    const { entries, hiddenCount } = familiarMoteEntries({
-        parentSprite,
-        childSprites,
-        childAgents,
-        now,
-        motionScale,
-        maxVisible,
-    });
+    const { entries, hiddenCount } = familiarMoteEntries(options);
     if (!entries.length && hiddenCount <= 0) return;
 
     const lightBoost = lighting?.lightBoost ?? 1;

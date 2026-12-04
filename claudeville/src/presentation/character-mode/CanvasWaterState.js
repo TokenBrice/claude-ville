@@ -48,6 +48,7 @@
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
+import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import * as CanvasGrade from './CanvasGrade.js';
 import { cloudCourseOffset, cloudPlane, cloudSunlitTile, cloudTileSample } from './CloudShadowCourses.js';
 import { drawCarvedTerrainLayer } from './EmitterCuts.js';
@@ -3480,16 +3481,67 @@ function resolveSun(renderer, atmosphere, fx) {
     };
 }
 
-function releaseChunkCanvas(canvas) {
-    if (!canvas) return;
-    canvas.width = 0;
-    canvas.height = 0;
+const WATER_CHUNK_CANVASES = ['bodyCanvas', 'liftCanvas', 'shadeCanvas'];
+const WATER_LAYERS = ['overlay', 'path', 'sun', 'glow', 'columns'];
+
+function* waterChunks(state) {
+    yield* state.chunks?.values?.() || [];
+    yield* state.caps?.values?.() || [];
+    yield* state.nextCaps?.values?.() || [];
+    yield* state.seaCanvasChunks || [];
+    if (state.capWork?.prev) yield state.capWork.prev;
+    if (state.nextCapWork?.prev) yield state.nextCapWork.prev;
+}
+
+function visitWaterCanvases(state, visit) {
+    const seen = new Set();
+    const once = (canvas, idle = false) => {
+        if (!canvas || seen.has(canvas)) return;
+        seen.add(canvas);
+        visit(canvas, idle);
+    };
+    for (const name of WATER_LAYERS) once(state[name]?.canvas);
+    for (const chunk of waterChunks(state)) {
+        once(chunk?.canvas);
+        for (const name of WATER_CHUNK_CANVASES) once(chunk?.[name]);
+    }
+    for (const canvas of state.canvasPool || []) once(canvas, true);
+}
+
+export function canvasWaterBudget(state) {
+    let activeWaterLayers = 0;
+    let idleWaterChunks = 0;
+    if (state) visitWaterCanvases(state, (canvas, idle) => {
+        if (idle) idleWaterChunks += canvasPixelCount(canvas);
+        else activeWaterLayers += canvasPixelCount(canvas);
+    });
+    return { activeWaterLayers, idleWaterChunks };
+}
+
+export function releaseCanvasWaterLayers(state) {
+    if (!state) return;
+    visitWaterCanvases(state, releaseCanvasBackingStore);
+    for (const name of WATER_LAYERS) state[name] = {};
+    for (const chunk of waterChunks(state)) {
+        if (!chunk) continue;
+        if (chunk.canvas) chunk.canvas = null;
+        for (const name of WATER_CHUNK_CANVASES) {
+            if (chunk[name]) chunk[name] = null;
+        }
+        chunk.bodyKey = chunk.liftKey = chunk.shadeKey = '';
+    }
+    if (state.canvasPool) state.canvasPool.length = 0;
+    state.seaCanvasChunks?.clear?.();
+    state.overlayValid = state.glowValid = state.glowLive = state.glowDraw = false;
+    state.pathOn = state.pathLive = state.pathPostGrade = state.columnsOn = state.columnsLive = false;
+    state.pathKey = state.sunKey = state.columnKey = '';
+    state.columnForceFull = true;
 }
 
 function trimCanvasPool(state, maxPool = SEA_CANVAS_POOL_MAX) {
     const pool = state.canvasPool;
     while (pool && pool.length > maxPool) {
-        releaseChunkCanvas(pool.pop());
+        releaseCanvasBackingStore(pool.pop());
     }
 }
 
@@ -3511,12 +3563,12 @@ function acquireChunkCanvas(state) {
 
 function recycleChunkCanvases(state, chunk, maxPool = SEA_CANVAS_POOL_MAX) {
     const pool = state.canvasPool;
-    for (const name of ['bodyCanvas', 'liftCanvas', 'shadeCanvas']) {
+    for (const name of WATER_CHUNK_CANVASES) {
         const c = chunk[name];
         if (c) {
             chunk[name] = null;
             if (pool && pool.length < maxPool) pool.push(c);
-            else releaseChunkCanvas(c);
+            else releaseCanvasBackingStore(c);
         }
     }
     chunk.bodyKey = '';

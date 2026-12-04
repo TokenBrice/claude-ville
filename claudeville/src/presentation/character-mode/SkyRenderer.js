@@ -1984,37 +1984,43 @@ export class SkyRenderer {
         return null;
     }
 
+    *_cacheCanvases() {
+        yield this.cache;
+        yield this._frameCache;
+        yield this._sunStamp?.canvas;
+        yield this._godrayStamp?.canvas;
+        yield this._codeMoonStamp?.canvas;
+        yield this._umbraStamp?.canvas;
+        yield this._bloodMoon?.canvas;
+        yield this._rainbowStamp?.canvas;
+        yield this._seaBow?.canvas;
+        yield* this._glowStamps?.values() || [];
+        yield* this._deck || [];
+        yield* this._aurora?.stamps || [];
+        for (const ribbon of this._sheen?.ribbons || []) yield* ribbon.stamps;
+    }
+
     // Drop the cached plate strip, celestial frame and stamps. Used by
     // viewport/resize cache invalidation paths; ambient meteors in flight
     // survive it.
     releaseCache() {
-        releaseCanvasBackingStore(this.cache);
+        for (const canvas of new Set(this._cacheCanvases())) releaseCanvasBackingStore(canvas);
         this.cache = null;
         this.cacheKey = '';
-        releaseCanvasBackingStore(this._frameCache);
         this._frameCache = null;
         this._frameCacheKey = '';
-        releaseCanvasBackingStore(this._sunStamp?.canvas);
         this._sunStamp = null;
-        releaseCanvasBackingStore(this._godrayStamp?.canvas);
         this._godrayStamp = null;
-        releaseCanvasBackingStore(this._codeMoonStamp?.canvas);
         this._codeMoonStamp = null;
-        releaseCanvasBackingStore(this._umbraStamp?.canvas);
         this._umbraStamp = null;
-        releaseCanvasBackingStore(this._bloodMoon?.canvas);
         this._bloodMoon = null;
-        for (const stamp of this._glowStamps?.values() || []) releaseCanvasBackingStore(stamp);
         this._glowStamps?.clear();
-        for (const strip of this._deck || []) releaseCanvasBackingStore(strip);
         this._deck = null;
         this._deckKey = '';
-        releaseCanvasBackingStore(this._rainbowStamp?.canvas);
         this._rainbowStamp = null;
-        this._releaseAurora();
-        releaseCanvasBackingStore(this._seaBow?.canvas);
+        this._aurora = null;
         this._seaBow = null;
-        this._releaseAuroraSheen();
+        this._sheen = null;
     }
 
     dispose() {
@@ -2026,8 +2032,10 @@ export class SkyRenderer {
     }
 
     getCanvasBudget() {
+        let volatilePixels = 0;
+        for (const canvas of new Set(this._cacheCanvases())) volatilePixels += canvasPixelCount(canvas);
         return {
-            volatilePixels: canvasPixelCount(this.cache) + canvasPixelCount(this._frameCache),
+            volatilePixels,
             cacheKey: this.cacheKey,
         };
     }

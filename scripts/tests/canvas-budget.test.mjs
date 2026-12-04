@@ -9,6 +9,7 @@ import {
 } from '../../claudeville/src/presentation/character-mode/CanvasBudget.js';
 import { displayPixelZoomSteps } from '../../claudeville/src/presentation/character-mode/Camera.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { SkyRenderer } from '../../claudeville/src/presentation/character-mode/SkyRenderer.js';
 
 test('idle water canvases count toward the volatile budget and release on suspension', () => {
     const recycled = { width: 384, height: 192 };
@@ -23,6 +24,75 @@ test('idle water canvases count toward the volatile budget and release on suspen
     renderer.releaseVolatileCaches();
     assert.equal(recycled.width * recycled.height, 0);
     assert.equal(renderer.getCanvasBudget().volatile.idleWaterChunks, 0);
+});
+
+test('water release counts and releases active chunks, layers, and pooled canvases once', () => {
+    const makeCanvas = () => ({
+        _width: 4, height: 8, releases: 0,
+        get width() { return this._width; },
+        set width(value) { this._width = value; if (value === 0) this.releases++; },
+    });
+    const [deep, body, lift, shade, pendingCap, overlay, path, sun, glow, columns, idle, ocean] =
+        Array.from({ length: 12 }, makeCanvas);
+    const cap = { bodyCanvas: body, liftCanvas: lift, shadeCanvas: shade, bodyKey: 'baked' };
+    const state = {
+        chunks: new Map([['deep', { canvas: deep }]]),
+        caps: new Map([['cap', cap]]),
+        nextCaps: new Map([['next', { bodyCanvas: pendingCap }]]),
+        seaCanvasChunks: new Set([cap]),
+        canvasPool: [idle, body, idle],
+        overlay: { canvas: overlay }, path: { canvas: path }, sun: { canvas: sun },
+        glow: { canvas: glow }, columns: { canvas: columns },
+        overlayValid: true, glowDraw: true, columnsLive: true, pathPostGrade: true,
+        sunKey: 'baked', pathKey: 'baked', columnKey: 'baked',
+    };
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        _canvasWater: state,
+        _outerOcean: { strip: ocean, key: 'ocean', spec: { palette: {} } },
+        _screenDpr: () => 1,
+        _releaseTerrainArtifactWork() {},
+        getTerrainCacheDiagnostics: () => null,
+        getWorldPerformanceDiagnostics: () => null,
+    });
+    const before = renderer.getCanvasBudget();
+    assert.equal(before.volatile.activeWaterLayers, 10 * 32);
+    assert.equal(before.volatile.idleWaterChunks, 32);
+    assert.equal(before.volatile.outerOcean, 32);
+    assert.equal(before.resources.canvasBytes, 12 * 32 * 4);
+    renderer.releaseVolatileCaches();
+    for (const canvas of [deep, body, lift, shade, pendingCap, overlay, path, sun, glow, columns, idle, ocean]) {
+        assert.equal(canvas.width * canvas.height, 0);
+        assert.equal(canvas.releases, 1);
+    }
+    assert.equal(cap.bodyCanvas, null);
+    assert.equal(cap.bodyKey, '');
+    assert.equal(state.seaCanvasChunks.size, 0);
+    assert.equal(state.overlayValid, false);
+    assert.equal(state.pathPostGrade, false);
+    assert.equal(state.glowDraw, false);
+    assert.equal(state.sunKey, '');
+    assert.equal(state.columnForceFull, true);
+    assert.deepEqual(renderer._outerOcean, { strip: null, key: '', spec: null });
+    assert.equal(renderer.getCanvasBudget().volatilePixels, 0);
+});
+
+test('sky stamp canvases are counted and released through the same inventory', () => {
+    const stamp = () => ({ width: 4, height: 8 });
+    const [plate, frame, sun, godray, moon, umbra, bloodMoon, glow, deck, rainbow, bow, aurora, sheen] =
+        Array.from({ length: 13 }, stamp);
+    const sky = Object.assign(Object.create(SkyRenderer.prototype), {
+        cache: plate, _frameCache: frame, _sunStamp: { canvas: sun }, _godrayStamp: { canvas: godray },
+        _codeMoonStamp: { canvas: moon }, _umbraStamp: { canvas: umbra }, _bloodMoon: { canvas: bloodMoon },
+        _glowStamps: new Map([['glow', glow], ['alias', glow]]), _deck: [deck],
+        _rainbowStamp: { canvas: rainbow }, _seaBow: { canvas: bow },
+        _aurora: { stamps: [aurora] }, _sheen: { ribbons: [{ stamps: [sheen] }] },
+    });
+    assert.equal(sky.getCanvasBudget().volatilePixels, 13 * 32);
+    sky.releaseCache();
+    for (const canvas of [plate, frame, sun, godray, moon, umbra, bloodMoon, glow, deck, rainbow, bow, aurora, sheen]) {
+        assert.equal(canvas.width * canvas.height, 0);
+    }
+    assert.equal(sky.getCanvasBudget().volatilePixels, 0);
 });
 
 test('GPU accounting names and sums textures, attachments, and buffers once', () => {

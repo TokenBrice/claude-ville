@@ -26,7 +26,6 @@ import {
     assembleScene,
 } from '../wgsl/index.js';
 import { COMPOSITE_ROLES_BINDING, HDR_READOUT_WGSL } from '../wgsl/composite.js';
-import { PLANAR_WATER_RESOLVE_WGSL } from './PlanarWaterPass.js';
 import { SCENE_WGSL, sceneWgsl, SURFACE_DEPTH_WGSL } from '../wgsl/scene.js';
 import { assembleRain, RAIN_BINDING, RAIN_UNIFORM_BYTES } from '../wgsl/rain.js';
 
@@ -242,21 +241,10 @@ function rainDescriptor(layouts, module, { roles = null, attachment = true } = {
     };
 }
 
-// Adapt the planar pass's source lookups to GL-row scene targets and the
-// persisted sparse contact stream. The integer resolve and collar stay shared.
-export async function prepareWorldWaterResolve(device, pass, layouts, roles) {
-    const emissionFormat = roles || SCENE_EMISSION_FORMAT;
-    const code = PLANAR_WATER_RESOLVE_WGSL;
-    const module = await compileModule(device, code, 'world-water-resolve.wgsl');
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [pass.resolveParamsLayout, pass.resolveTexturesLayout] });
-    const pipeline = (entryPoint, targets) => device.createRenderPipelineAsync({
-        label: entryPoint, layout, vertex: { module, entryPoint: 'fullscreenVs' },
-        fragment: { module, entryPoint, targets }, primitive: { topology: 'triangle-list' },
-    });
+// The clean bed draws terrain into the scene before the planar resolve samples it.
+export async function prepareWorldWaterBed(device, pass, layouts, roles) {
     const bed = await compileModule(device, assembleScene().replace(SCENE_WGSL, () => sceneWgsl(false, true)), 'clean-bed.wgsl');
-    [pass.resolveColorOnlyPipeline, pass.resolvePipeline, pass.bedColorPipeline, pass.bedPipeline] = await Promise.all([
-        pipeline('planarWaterResolveColorFs', [{ format: SCENE_COLOR_FORMAT }]),
-        pipeline('planarWaterResolveFs', [{ format: SCENE_COLOR_FORMAT }, { format: emissionFormat }]),
+    [pass.bedColorPipeline, pass.bedPipeline] = await Promise.all([
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { attachment: false })),
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { roles })),
     ]);
@@ -298,11 +286,26 @@ export async function prepareEmberPipelines(device, layouts, roles) {
 export async function prepareSurfacePipelines(device, layouts, roles = null) {
     const shader = assembleScene().replace(SCENE_WGSL, () => sceneWgsl(false, true));
     const depthFor = (sy, foot) => `clamp((6144.0 - (2.0 * ${sy} + 2.5 * max(0.0, ${foot} - ${sy}))) / 8192.0, 0.000001, 0.999999)`;
+    // Keep the flat rain field and reconstruct each exposed terrace landing.
+    const terraceRain = assembleRain()
+        .replace('let ground =', 'let plan =')
+        .replace('  let phase =', `
+  let isoPlan = vec2f(plan.y * 2.0 + plan.x, plan.y * 2.0 - plan.x) / 64.0;
+  let planTile = vec2i(floor(isoPlan + 0.5));
+  var supportH = 0.0;
+  if (all(planTile >= vec2i(0)) && all(planTile < vec2i(textureDimensions(rainMask)))) {
+    let receiver = round(textureLoad(rainMask, planTile, 0).r * 255.0);
+    if (receiver > 127.0) { supportH = 255.0 - receiver; }
+  }
+  let ground = plan - vec2f(0.0, supportH);
+  let phase =`)
+        .replace('let tile = vec2i(floor(iso + 0.5));', 'let tile = planTile;')
+        .replace('1.0 - key / 65535.0', 'clamp((6144.0 - (2.0 * world.y + 2.5 * (supportH + max(0.0, ground.y - world.y)))) / 8192.0, 0.000001, 0.999999)');
     const [scene, particle, rain] = await Promise.all([
         compileModule(device, shader + SURFACE_DEPTH_WGSL, 'surface-v1.wgsl'),
         compileModule(device, assembleParticle().replace('1.0 - f32(depth.x) / 65535.0',
             depthFor('world.y', '(f32(depth.x) / 8.0 - 2048.0)')), 'surface-particles.wgsl'),
-        compileModule(device, assembleRain().replace('1.0 - key / 65535.0', depthFor('world.y', 'ground.y')), 'surface-rain.wgsl'),
+        compileModule(device, terraceRain, 'terrace-rain'),
     ]);
     const variants = new Map();
     const tasks = [];

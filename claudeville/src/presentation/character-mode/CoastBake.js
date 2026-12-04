@@ -45,6 +45,7 @@ import {
 } from '../../config/scenery.js';
 import { YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { HARBOR_PIER_DECKS } from './HarborLayout.js';
 import { offshoreSceneryReflectionSources } from './OffshoreScenery.js';
 import * as CanvasGrade from './CanvasGrade.js';
@@ -4802,6 +4803,15 @@ export function drawOuterOcean(ctx, renderer, atmosphere, { gpuGraded = false } 
     ctx.imageSmoothingEnabled = false;
     paintOcean(ctx, state, state.strip, state.spec.palette.water[OPEN_SEA_DEEPEST], view);
     ctx.restore();
+}
+
+export function releaseOuterOcean(renderer) {
+    const state = renderer._outerOcean;
+    if (!state) return;
+    releaseCanvasBackingStore(state.strip);
+    state.strip = null;
+    state.key = '';
+    state.spec = null;
 }
 
 /** The ocean bake's key (a mark colour cache follows it), or '' before it. */
