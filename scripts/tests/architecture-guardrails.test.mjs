@@ -117,9 +117,14 @@ test('layer checks cover static imports, re-exports and literal dynamic imports'
     const apostrophe = /'/;
     const slashClass = /[/'"]\\//g;
     if (apostrophe) /'/;
+    if (apostrophe) { Math.abs(1); } /'/;
+    const half = { valueOf: () => 4 } / 2;
     const quotient = a / b + import('../presentation/current.js') / c;
     const interp = \`\${import('../presentation/reexport.js')}\`;
-    const tmpl = import(\`../presentation/data.json\`);
+    const tmpl = import(\`\\x2e./presentation/data.json\`);
+    const unicodeTmpl = import(\`\\u002e./presentation/unicode.js\`);
+    const fnDiv = function() { return 4; } / 2;
+    import('../presentation/after-fn-div.js');
     const safeProp = obj.import('../presentation/ignored.js');
     const safeOpt = obj?.import('../presentation/ignored2.js');
     const safeText = "import('../presentation/ignored3.js')";
@@ -133,6 +138,8 @@ test('layer checks cover static imports, re-exports and literal dynamic imports'
     'forbidden layer import: domain/current.js -> presentation/current.js',
     'forbidden layer import: domain/current.js -> presentation/reexport.js',
     'forbidden layer import: domain/current.js -> presentation/data.json',
+    'forbidden layer import: domain/current.js -> presentation/unicode.js',
+    'forbidden layer import: domain/current.js -> presentation/after-fn-div.js',
   );
 });
 
@@ -183,6 +190,28 @@ test('Markdown links use the Git index and skip code and external destinations',
     '> [Example](missing.md)',
     '> ~~~',
     '',
+    '- Item',
+    '# Heading',
+    '',
+    '    [Code after heading](/agents/code-after-heading.md)',
+    '',
+    '- Item',
+    '---',
+    '',
+    '    [Code after hr](/agents/code-after-hr.md)',
+    '',
+    '-     [Indented on marker line](/agents/list-5sp.md)',
+    '',
+    '- ```',
+    '  [Code in list fence](/agents/code-in-list.md)',
+    '  ```',
+    '',
+    '- ```',
+    '  [Code in dedented list fence](/agents/code-in-list2.md)',
+    '```',
+    '[Still inside reopened top fence](/agents/still-code.md)',
+    '```',
+    '',
     '[Check][script]',
     '[script]: ../scripts/agents/check-artifacts.mjs',
     '[one]: <file (one).md> "One"',
@@ -203,6 +232,11 @@ test('Markdown links use the Git index and skip code and external destinations',
 
 A paragraph line
     [Indented continuation draft](/agents/indented-para.md)
+
+- \`\`\`
+  [Code in list](/agents/hidden-list-fence.md)
+  \`\`\`
+[After list fence](/agents/after-list-fence.md)
 `);
   check(
     'Markdown link into agents/: docs/guide.md -> ../agents/notes.md',
@@ -210,6 +244,7 @@ A paragraph line
     'Markdown link into agents/: docs/guide.md -> ../agents/draft.md',
     'Markdown link into agents/: docs/guide.md -> /agents/nested-list.md',
     'Markdown link into agents/: docs/guide.md -> /agents/indented-para.md',
+    'Markdown link into agents/: docs/guide.md -> /agents/after-list-fence.md',
     'untracked Markdown link target: docs/guide.md -> untracked.md',
     'untracked Markdown link target: docs/guide.md -> missing.md',
     'untracked Markdown link target: docs/guide.md -> reference missing.md',

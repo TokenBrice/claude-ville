@@ -200,18 +200,64 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete',
   'new', 'do', 'else', 'yield', 'await', 'of', 'export', 'default',
 ]);
+const EXPR_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete',
+  'in', 'instanceof', 'of', 'case', 'default',
+]);
+const EXPR_PRECEDING_PUNCTS = new Set([
+  '=', '(', '[', ',', '?', '!', '&', '|', '^', '+', '-', '*', '/', '/=', '%', '<', '>', '~', '${',
+]);
 const CONDITION_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+function readJsEscape(source, i) {
+  if (i + 1 >= source.length) return { text: '', next: source.length };
+  const esc = source[i + 1];
+  if (esc === '\n') return { text: '', next: i + 2 };
+  if (esc === '\r') return { text: '', next: source[i + 2] === '\n' ? i + 3 : i + 2 };
+  if (esc === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(i + 2, i + 4))) {
+    return { text: String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16)), next: i + 4 };
+  }
+  if (esc === 'u' && source[i + 2] === '{') {
+    const close = source.indexOf('}', i + 3);
+    const hex = close > i + 3 ? source.slice(i + 3, close) : '';
+    if (/^[0-9a-fA-F]+$/.test(hex)) {
+      return { text: String.fromCodePoint(parseInt(hex, 16)), next: close + 1 };
+    }
+  }
+  if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(i + 2, i + 6))) {
+    return { text: String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16)), next: i + 6 };
+  }
+  const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
+  return { text: esc in simple ? simple[esc] : esc, next: i + 2 };
+}
 
 function collectDynamicImportSpecifiers(source) {
   const specifiers = [];
   const parenStack = [];
+  const braceIsBlockStack = [];
   const templateBraceStack = [];
   let braceDepth = 0;
+  let ternaryDepth = 0;
   let prev = null;
   let lastCloseWasCondition = false;
+  let lastCloseWasBlock = true;
+  let pendingExprCallable = false;
+  let pendingExprCallableParens = false;
   let stage = 0;
   let pendingSpecifier = '';
   let i = 0;
+
+  const isExpressionPosition = () => {
+    if (!prev) return false;
+    if (prev.type === 'ident') return EXPR_PRECEDING_KEYWORDS.has(prev.value);
+    if (prev.type === 'punct') {
+      if (prev.value === ':') {
+        return ternaryDepth > 0 || (braceIsBlockStack.length > 0 && !braceIsBlockStack.at(-1));
+      }
+      return EXPR_PRECEDING_PUNCTS.has(prev.value);
+    }
+    return false;
+  };
 
   const advanceImportMatcher = token => {
     if (stage === 1) {
@@ -248,8 +294,9 @@ function collectDynamicImportSpecifiers(source) {
     while (i < source.length) {
       const ch = source[i];
       if (ch === '\\') {
-        if (i + 1 < source.length) value += source[i + 1];
-        i += 2;
+        const escaped = readJsEscape(source, i);
+        value += escaped.text;
+        i = escaped.next;
         continue;
       }
       if (ch === '`') {
@@ -260,6 +307,7 @@ function collectDynamicImportSpecifiers(source) {
       if (ch === '$' && source[i + 1] === '{') {
         i += 2;
         braceDepth++;
+        braceIsBlockStack.push(true);
         templateBraceStack.push(braceDepth);
         emit({ type: 'punct', value: '${' });
         return;
@@ -275,6 +323,7 @@ function collectDynamicImportSpecifiers(source) {
     if (prev.type === 'ident') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
     if (prev.type === 'punct') {
       if (prev.value === ')') return lastCloseWasCondition;
+      if (prev.value === '}') return lastCloseWasBlock;
       return prev.value !== ']' && prev.value !== '++' && prev.value !== '--';
     }
     return false;
@@ -302,32 +351,10 @@ function collectDynamicImportSpecifiers(source) {
       i++;
       let value = '';
       while (i < source.length && source[i] !== quote && source[i] !== '\n' && source[i] !== '\r') {
-        if (source[i] === '\\' && i + 1 < source.length) {
-          const esc = source[i + 1];
-          if (esc === '\n') {
-            i += 2;
-          } else if (esc === '\r') {
-            i += source[i + 2] === '\n' ? 3 : 2;
-          } else if (esc === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(i + 2, i + 4))) {
-            value += String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16));
-            i += 4;
-          } else if (esc === 'u' && source[i + 2] === '{') {
-            const close = source.indexOf('}', i + 3);
-            const hex = close > i + 3 ? source.slice(i + 3, close) : '';
-            if (/^[0-9a-fA-F]+$/.test(hex)) {
-              value += String.fromCodePoint(parseInt(hex, 16));
-              i = close + 1;
-            } else {
-              value += esc;
-              i += 2;
-            }
-          } else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(i + 2, i + 6))) {
-            value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
-            i += 6;
-          } else {
-            value += esc;
-            i += 2;
-          }
+        if (source[i] === '\\') {
+          const escaped = readJsEscape(source, i);
+          value += escaped.text;
+          i = escaped.next;
         } else {
           value += source[i++];
         }
@@ -397,35 +424,53 @@ function collectDynamicImportSpecifiers(source) {
       while (i < source.length && /[A-Za-z0-9_$\u0080-\uffff]/.test(source[i])) i++;
       const word = source.slice(start, i);
       const isProp = prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.');
+      if (!isProp && (word === 'function' || word === 'class')) {
+        pendingExprCallable = isExpressionPosition();
+        pendingExprCallableParens = word === 'function';
+      }
       emit({ type: isProp ? 'prop' : 'ident', value: word });
       continue;
     }
     if (ch === '(') {
-      parenStack.push(prev?.type === 'ident' && CONDITION_KEYWORDS.has(prev.value));
+      const isCondition = prev?.type === 'ident' && CONDITION_KEYWORDS.has(prev.value);
+      const isExprFuncParam = pendingExprCallable && pendingExprCallableParens;
+      if (isExprFuncParam) pendingExprCallableParens = false;
+      parenStack.push({ isCondition, isExprFuncParam });
       i++;
       emit({ type: 'punct', value: '(' });
       continue;
     }
     if (ch === ')') {
-      lastCloseWasCondition = parenStack.pop() ?? false;
+      const entry = parenStack.pop() ?? { isCondition: false, isExprFuncParam: false };
+      lastCloseWasCondition = entry.isCondition;
+      if (entry.isExprFuncParam) pendingExprCallable = true;
       i++;
       emit({ type: 'punct', value: ')' });
       continue;
     }
     if (ch === '{') {
       braceDepth++;
+      let isBlock = !isExpressionPosition();
+      if (pendingExprCallable && (prev?.value === ')' || (prev?.type === 'ident' && !EXPR_PRECEDING_KEYWORDS.has(prev.value)))) {
+        isBlock = false;
+      }
+      pendingExprCallable = false;
+      pendingExprCallableParens = false;
+      braceIsBlockStack.push(isBlock);
       i++;
       emit({ type: 'punct', value: '{' });
       continue;
     }
     if (ch === '}') {
       i++;
+      const wasBlock = braceIsBlockStack.pop() ?? true;
       if (templateBraceStack.length && templateBraceStack.at(-1) === braceDepth) {
         templateBraceStack.pop();
         braceDepth--;
         scanTemplate(false);
       } else {
         if (braceDepth > 0) braceDepth--;
+        lastCloseWasBlock = wasBlock;
         emit({ type: 'punct', value: '}' });
       }
       continue;
@@ -435,6 +480,15 @@ function collectDynamicImportSpecifiers(source) {
       i += 2;
       emit({ type: 'punct', value: pair });
       continue;
+    }
+    if (ch === '?') {
+      ternaryDepth++;
+    } else if (ch === ':' && ternaryDepth > 0 && (!braceIsBlockStack.length || braceIsBlockStack.at(-1))) {
+      ternaryDepth--;
+    }
+    if (ch === ';' || ch === ',') {
+      pendingExprCallable = false;
+      pendingExprCallableParens = false;
     }
     i++;
     emit({ type: 'punct', value: ch });
@@ -489,14 +543,26 @@ function measureMarkdownIndent(line) {
   return { col, trimmed: line.slice(idx) };
 }
 
-function listItemContentColumn(startCol, marker, spaces, rest) {
+function listItemMetrics(startCol, marker, spaces, rest) {
   const afterMarker = startCol + marker.length;
-  if (!rest) return afterMarker + 1;
+  if (!rest) return { contentCol: afterMarker + 1, indentedCode: false, textCol: afterMarker + 1 };
   let wsCols = 0;
   for (const ch of spaces) {
     wsCols += ch === '\t' ? 4 - ((afterMarker + wsCols) % 4) : 1;
   }
-  return afterMarker + (wsCols >= 5 ? 1 : wsCols);
+  const indentedCode = wsCols >= 5;
+  return {
+    contentCol: afterMarker + (indentedCode ? 1 : wsCols),
+    indentedCode,
+    textCol: afterMarker + wsCols,
+  };
+}
+
+function matchFenceOpener(text) {
+  const marker = text.match(/^(`{3,}|~{3,})(.*)$/);
+  if (!marker) return null;
+  if (marker[1][0] === '`' && marker[2].includes('`')) return null;
+  return marker[1];
 }
 
 function withoutHiddenMarkdown(markdown) {
@@ -507,6 +573,12 @@ function withoutHiddenMarkdown(markdown) {
   let inParagraph = false;
   let prevDepth = 0;
   const codeOrComment = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
+  const currentBaseCol = depth => (listStack.length && listStack.at(-1).depth === depth ? listStack.at(-1).contentCol : 0);
+  const popListTo = (depth, col) => {
+    while (listStack.length && listStack.at(-1).depth === depth && listStack.at(-1).contentCol > col) {
+      listStack.pop();
+    }
+  };
   for (const line of markdown.split(/\r?\n/)) {
     const quote = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? '';
     const depth = quote.split('>').length - 1;
@@ -519,13 +591,25 @@ function withoutHiddenMarkdown(markdown) {
     const content = line.slice(quote.length);
     const { col, trimmed } = measureMarkdownIndent(content);
     if (fence) {
-      const close = depth === fence.depth && col - fence.baseCol < 4
-        ? trimmed.match(/^(`{3,}|~{3,})[ \t]*$/)
-        : null;
-      if (close && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) fence = null;
-      visible.push('');
-      inParagraph = false;
-      continue;
+      if (!trimmed) {
+        visible.push('');
+        inParagraph = false;
+        continue;
+      }
+      if (depth === fence.depth && col < fence.baseCol) {
+        // Dedenting past the enclosing list item ends both the list item and its fence;
+        // re-process this line outside the closed fence.
+        fence = null;
+        inParagraph = false;
+      } else {
+        const close = depth === fence.depth && col - fence.baseCol < 4
+          ? trimmed.match(/^(`{3,}|~{3,})[ \t]*$/)
+          : null;
+        if (close && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) fence = null;
+        visible.push('');
+        inParagraph = false;
+        continue;
+      }
     }
     if (!trimmed) {
       visible.push('');
@@ -542,42 +626,70 @@ function withoutHiddenMarkdown(markdown) {
       if (!inComment) inParagraph = false;
       continue;
     }
+    const isAtxHeading = /^#{1,6}(?:[ \t]|$)/.test(trimmed);
+    const isThematicBreakText = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(trimmed);
+    const isFenceText = matchFenceOpener(trimmed) !== null;
+    const isListStart = !isThematicBreakText && /^([-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.test(trimmed);
+    const isHtmlCommentStart = trimmed.startsWith('<!--');
     if (!inParagraph) {
-      while (listStack.length && listStack.at(-1).depth === depth && listStack.at(-1).contentCol > col) {
-        listStack.pop();
+      popListTo(depth, col);
+    } else if (col < currentBaseCol(depth)) {
+      // Only a lazy paragraph continuation stays inside a deeper list item;
+      // any block-interrupting construct exits all list items deeper than `col`.
+      let poppedBase = 0;
+      for (let k = listStack.length - 1; k >= 0; k--) {
+        if (listStack[k].depth === depth && listStack[k].contentCol <= col) {
+          poppedBase = listStack[k].contentCol;
+          break;
+        }
+      }
+      if (col - poppedBase <= 3 && (isAtxHeading || isThematicBreakText || isFenceText || isListStart || isHtmlCommentStart)) {
+        popListTo(depth, col);
+        inParagraph = false;
       }
     }
-    let baseCol = listStack.length && listStack.at(-1).depth === depth ? listStack.at(-1).contentCol : 0;
+    let baseCol = currentBaseCol(depth);
     let relCol = col - baseCol;
     if (!inParagraph && relCol >= 4) {
       visible.push('');
       continue;
     }
-    const marker = relCol <= 3 ? trimmed.match(/^(`{3,}|~{3,})(.*)$/) : null;
-    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = { marker: marker[1], depth, baseCol };
+    const fenceMarker = relCol <= 3 ? matchFenceOpener(trimmed) : null;
+    if (fenceMarker) {
+      fence = { marker: fenceMarker, depth, baseCol };
       visible.push('');
       inParagraph = false;
       continue;
     }
-    const isThematicBreak = relCol <= 3 && /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(trimmed);
     let effectiveText = trimmed;
-    if (!isThematicBreak) {
-      const listMatch = trimmed.match(/^([-+*]|\d{1,9}[.)])(?:([ \t]+)(.*)|$)/);
-      if (listMatch) {
-        while (listStack.length && listStack.at(-1).depth === depth && listStack.at(-1).contentCol > col) {
-          listStack.pop();
-        }
-        baseCol = listStack.length && listStack.at(-1).depth === depth ? listStack.at(-1).contentCol : 0;
-        relCol = col - baseCol;
-        if (relCol <= 3) {
-          listStack.push({
-            depth,
-            contentCol: listItemContentColumn(col, listMatch[1], listMatch[2] || '', listMatch[3] || ''),
-          });
-          effectiveText = listMatch[3] || '';
-        }
+    let curCol = col;
+    let isThematicBreak = relCol <= 3 && isThematicBreakText;
+    let openedCodeOnListLine = false;
+    while (!isThematicBreak && effectiveText) {
+      const curRel = curCol - currentBaseCol(depth);
+      if (curRel > 3) break;
+      const listMatch = effectiveText.match(/^([-+*]|\d{1,9}[.)])(?:([ \t]+)(.*)|$)/);
+      if (!listMatch) break;
+      const metrics = listItemMetrics(curCol, listMatch[1], listMatch[2] || '', listMatch[3] || '');
+      listStack.push({ depth, contentCol: metrics.contentCol });
+      if (metrics.indentedCode) {
+        openedCodeOnListLine = true;
+        break;
       }
+      effectiveText = listMatch[3] || '';
+      curCol = metrics.textCol;
+      const innerFence = matchFenceOpener(effectiveText);
+      if (innerFence) {
+        fence = { marker: innerFence, depth, baseCol: metrics.contentCol };
+        openedCodeOnListLine = true;
+        break;
+      }
+      isThematicBreak = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(effectiveText);
+    }
+    if (openedCodeOnListLine) {
+      visible.push('');
+      inParagraph = false;
+      continue;
     }
     const uncommented = line.replace(codeOrComment, (match, ticks) => {
       if (ticks) return match;
