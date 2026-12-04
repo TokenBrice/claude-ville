@@ -3759,6 +3759,7 @@ export function installGroundBake(renderer) {
             revision: key,
         };
         withWeatherField(mask, baked.weather);
+        releaseCanvasBackingStore(cached?.canvas);
         cached = { key, ...baked, mask };
     };
     // The renderer's ground fields follow the base the terrain was drawn

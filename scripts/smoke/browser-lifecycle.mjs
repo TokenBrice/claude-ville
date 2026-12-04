@@ -753,6 +753,7 @@ async function runAudioLifecycleProbe(page) {
       currentPhase() { return 'day'; },
       setHidden() {},
       setSignalRouting() {},
+      setCuesEnabled() {},
       playReminder() { return false; },
       snapshot() { return {}; },
       cue() {},
@@ -937,7 +938,7 @@ async function runFrameFailureProbe(page) {
 }
 
 async function runContextRecoveryProbe(page) {
-  return page.evaluate(async () => {
+  const lost = await page.evaluate(async () => {
     const app = window.__claudeVilleApp;
     const renderer = app?.renderer;
     const canvas = document.getElementById('worldCanvas');
@@ -953,17 +954,16 @@ async function runContextRecoveryProbe(page) {
     canvas.dispatchEvent(new Event('contextrestored'));
     // A restore rebuilds every World resource (the Dashboard-trip resume).
     await renderer._worldResumePromise;
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return {
-      lost,
-      restored: {
-        contextLost: renderer._contextLost,
-        contextReady: Boolean(renderer.ctx),
-        framePending: renderer.frameId !== null,
-        volatilePixels: renderer.getCanvasBudget().volatilePixels,
-      },
-    };
+    return lost;
   });
+  // The paced loop may skip callbacks while terrain is rehydrating.
+  const restored = await page.waitForFunction(() => {
+    const renderer = window.__claudeVilleApp?.renderer;
+    if (!renderer || renderer._contextLost || !renderer.ctx || renderer.frameId === null) return false;
+    const volatilePixels = renderer.getCanvasBudget().volatilePixels;
+    return volatilePixels > 0 && { contextLost: false, contextReady: true, framePending: true, volatilePixels };
+  });
+  return { lost, restored: await restored.jsonValue() };
 }
 
 async function primeInteractiveState(page) {
@@ -1529,7 +1529,7 @@ async function main() {
     page.on('console', (message) => {
       if (message.type() === 'error') browserErrors.push(`console: ${message.text()}`);
     });
-    page.on('pageerror', (error) => browserErrors.push(`pageerror: ${error.message}`));
+    page.on('pageerror', (error) => browserErrors.push(`pageerror: ${error.stack || error.message}`));
 
     await installListenerAudit(page);
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: options.timeoutMs });

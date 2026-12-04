@@ -131,6 +131,71 @@ test('a first pending sheet retains default body/identity geometry and retries o
     assert.equal(s._stableContentWidth(), 41);
 });
 
+test('draw profiles are reused only for the same agent and asset inputs', t => {
+    installRaster(t);
+    const before = bodySource({ minX: 24, minY: 11, maxX: 65, maxY: 80 });
+    const after = bodySource({ minX: 16, minY: 9, maxX: 73, maxY: 82 });
+    const s = sprite({ spriteFor: () => before }, 'cache-first');
+    t.after(() => s.releaseRenderResources());
+    const ctx = canvas(100, 100).getContext('2d');
+    s.draw(ctx);
+    assert.equal(s.spriteCanvas, before);
+    const first = s._resolveDrawProfile();
+    s.draw(ctx);
+    assert.equal(s._resolveDrawProfile(), first);
+    for (const [key, value] of [
+        ['id', 'cache-second'], ['teamName', 'Other team'], ['agentColor', 'blue'],
+        ['effort', 'high'], ['model', 'claude-opus-4-6'], ['provider', 'codex'],
+    ]) {
+        const previous = s._resolveDrawProfile();
+        s.agent[key] = value;
+        const changed = s._resolveDrawProfile();
+        assert.notEqual(changed, previous, key);
+        assert.deepEqual(changed.identity, getModelVisualIdentity(s.agent.model, s.agent.effort, s.agent.provider, s.agent.id));
+    }
+    s.agent.provider = 'claude';
+    s.draw(ctx);
+    const oldProfileKey = s._spriteProfileKey;
+    const previous = s._resolveDrawProfile();
+    s.compositor = { spriteFor: () => after };
+    assert.notEqual(s._resolveDrawProfile(), previous);
+    s.draw(ctx);
+    assert.equal(s._spriteProfileKey, oldProfileKey);
+    assert.equal(s.spriteCanvas, after);
+    const withCompositor = s._resolveDrawProfile();
+    s.assets = {};
+    assert.notEqual(s._resolveDrawProfile(), withCompositor);
+    s.compositor.assets = { getEntry: () => ({ headCovered: true }) };
+    assert.equal(s._resolveDrawProfile().headCovered, true);
+});
+
+test('handoff acknowledgement follows the pinned motion clock even when it starts at zero', t => {
+    installRaster(t);
+    const source = bodySource({ minX: 22, minY: 10, maxX: 65, maxY: 80 });
+    const s = sprite({ spriteFor: () => source }, 'handoff-clock');
+    t.after(() => s.releaseRenderResources());
+    const ctx = canvas(100, 100).getContext('2d');
+    s.setMotionScale(1);
+    s._motionTimeMs = 0;
+    s.setHandoffAck(true);
+    assert.equal(s._handoffAckStart, 0);
+    s.draw(ctx);
+    const restY = s._gpuFrameRecord.y;
+    s._motionTimeMs = 90;
+    s.draw(ctx);
+    assert.equal(s._gpuFrameRecord.y, restY - 2);
+    s.draw(ctx);
+    assert.equal(s._gpuFrameRecord.y, restY - 2);
+    s._motionTimeMs = 180;
+    s.draw(ctx);
+    assert.equal(s._gpuFrameRecord.y, restY);
+    assert.equal(s._handoffAckStart, null);
+    s.setHandoffAck(true);
+    s.setMotionScale(0);
+    s.setHandoffAck(true);
+    assert.equal(s._handoffAckStart, null);
+});
+
 test('bounds and facing anchors share immutable sheet metadata without sharing placement', t => {
     installRaster(t);
     const bounds = { minX: 19, minY: 7, maxX: 69, maxY: 84 };

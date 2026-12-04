@@ -1,5 +1,6 @@
 import { trailSampleId } from '../../infrastructure/ChronicleStore.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
@@ -22,7 +23,6 @@ const MAX_RENDER_SAMPLES_TOTAL = 4000;
 const MAX_SELECTED_RENDER_SAMPLES = 24;
 const MAX_ACTION_RENDER_SAMPLES = 12;
 const DIRECT_RENDER_SAMPLE_LIMIT = 512;
-const ACTION_NEEDED_STATUSES = new Set(['waiting_on_user', 'errored', 'rate_limited']);
 const CAMERA_MOTION_MODES = Object.freeze([
     'stationary',
     'manual-pan',
@@ -615,7 +615,7 @@ export class TrailRenderer {
     _trailImportance(agentId) {
         if (agentId === this.selectedAgentId) return 'selected';
         const status = String(this.world?.agents?.get?.(agentId)?.status || '').toLowerCase();
-        return ACTION_NEEDED_STATUSES.has(status) ? 'action-needed' : 'ambient';
+        return isAttentionStatus(status) ? 'action-needed' : 'ambient';
     }
 
     _worldTrailPoints(samples) {

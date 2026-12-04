@@ -195,11 +195,7 @@ export function attentionPlateKey(ids) {
     return [...(ids || [])].map(String).sort().join('\0');
 }
 
-export function isAttentionStatus(status) {
-    return status === AgentStatus.WAITING_ON_USER
-        || status === AgentStatus.ERRORED
-        || status === AgentStatus.RATE_LIMITED;
-}
+export { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 
 function spriteName(sprite) {
     return String(sprite.agent?.name || sprite.agent?.displayName || '').trim() || 'Agent';

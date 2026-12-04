@@ -318,6 +318,58 @@ test('AgentGpuOverlayRenderer reuses live frame record and records array across 
     assert.notEqual(host._gpuFrameRecord, firstRec);
 });
 
+test('familiar drawables and lights share one reusable family traversal', () => {
+    const parent = { agent: { id: 'parent' }, x: 100, y: 200 };
+    const live = { agent: { id: 'live', provider: 'codex' } };
+    const waiting = { agent: { id: 'waiting' }, isArrivalPending: () => true };
+    const childIds = new Set(['waiting', 'live']);
+    const snapshot = {
+        parentToChildren: new Map([['parent', childIds]]),
+        recentDepartures: [{ agentId: 'departed', parentSessionId: 'parent', provider: 'claude' }],
+    };
+    let snapshots = 0;
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        motionScale: 0,
+        agentSprites: new Map([['parent', parent], ['live', live], ['waiting', waiting]]),
+        relationshipState: { getSnapshot() { snapshots++; return snapshot; } },
+    });
+    const lights = renderer._familiarMoteLightSources();
+    const drawables = renderer._enumerateFamiliarMoteDrawables();
+    const family = drawables[0];
+    assert.equal(snapshots, 1);
+    assert.deepEqual(lights.map(light => light.id), ['familiar:parent:live', 'familiar:parent:departed']);
+    assert.deepEqual(family.childSprites, [live]);
+    assert.equal(family.sortY, 150);
+    const childSprites = family.childSprites;
+    const childAgents = family.childAgents;
+
+    childIds.delete('live');
+    parent.y = 215;
+    assert.equal(renderer._familiarMoteLightSources(), lights);
+    assert.equal(renderer._enumerateFamiliarMoteDrawables(), drawables);
+    assert.equal(snapshots, 2);
+    assert.equal(drawables[0], family);
+    assert.equal(family.childSprites, childSprites);
+    assert.equal(family.childAgents, childAgents);
+    assert.equal(family.sortY, 165);
+    assert.deepEqual(lights.map(light => light.id), ['familiar:parent:departed']);
+});
+
+test('stationary retarget uses current behavior without a debug snapshot', () => {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const sprite = {
+        _lastBuildingType: 'ambient:tree',
+        behavior: { state: 'lingering', arrivedAt: 1000 },
+        getBehaviorDebugSnapshot() { assert.fail('allocated a debug snapshot'); },
+    };
+    assert.equal(renderer._canStationaryRetarget(sprite, 3500), false);
+    sprite._lastBuildingType = 'archive';
+    assert.equal(renderer._canStationaryRetarget(sprite, 3499), false);
+    assert.equal(renderer._canStationaryRetarget(sprite, 3500), true);
+    sprite.behavior.state = 'cooldown';
+    assert.equal(renderer._canStationaryRetarget(sprite, 4000), false);
+});
+
 test('_admitFrameReportCairns exits cleanly with zero cairns when no squads exist', () => {
     const renderer = Object.create(IsometricRenderer.prototype);
     renderer.agentSprites = new Map([['a1', { agent: { id: 'a1' }, _cairnSpec: { stale: true } }]]);

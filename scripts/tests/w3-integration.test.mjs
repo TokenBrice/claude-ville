@@ -367,6 +367,16 @@ test('W3 Integration: _admitFrameReportCairns handles retained squads, outstandi
         assert.equal(outOnlySprite._cairnSpec.outstanding, 1);
         assert.equal(outOnlySprite._cairnSpec.label, '1 out');
 
+        const scratch = renderer._cairnScratch;
+        const firstCairn = leadSprite._cairnSpec;
+        const firstUnits = structuredClone(firstCairn.units);
+        c1Sprite._providerTrimColor = () => '#f9a8d4';
+        gov.beginFrame({ regionSize: 200 });
+        IsometricRenderer.prototype._admitFrameReportCairns.call(renderer, [leadSprite], 2);
+        assert.equal(renderer._cairnScratch, scratch);
+        assert.equal(leadSprite._cairnSpec.units[1].trim, '#f9a8d4');
+        assert.deepEqual(firstCairn.units, firstUnits, 'reusing scratch does not change the previous spec');
+
         // Below ARTIFACT_MIN_ZOOM (1.6) clears all cairn specs cleanly.
         IsometricRenderer.prototype._admitFrameReportCairns.call(
             renderer,

@@ -85,7 +85,7 @@ import { COMPOSITE_ROLES_BINDING } from './wgsl/composite.js';
 import { HDR_HIGHLIGHT_MODES, HDR_HIGHLIGHTS_DEFAULT, hdrLampsLit, resolveDisplayColor } from '../DisplayColor.js';
 import { adapterInfo, probeWebGpu, requestWebGpuDevice } from './wgpu/GpuDeviceManager.js';
 import {
-    BLEND_NORMAL, BLEND_NORMAL_ROLE,
+    BLEND_NORMAL,
     BLOOM_FORMAT,
     LIGHT_RECORD_BUFFER_BYTES,
     SCENE_COLOR_FORMAT,
@@ -93,7 +93,7 @@ import {
     SCENE_EMISSION_FORMAT,
     prepareWorldPipelines,
     prepareSurfacePipelines,
-    prepareWorldWaterResolve,
+    prepareWorldWaterBed,
     prepareEmberPipelines,
 } from './wgpu/GpuWgpuPipelines.js';
 import {
@@ -130,7 +130,7 @@ import { resolveSunShade } from './SunShade.js';
 import { GpuFrameReuse, stageGpuFrameBindings } from './GpuFrameReuse.js';
 import { createGpuRainField, gpuRainField, rainSplashMask } from '../WeatherRenderer.js';
 import { lookStrength } from '../LookStrengths.js';
-import { assembleRain, RAIN_BINDING, RAIN_UNIFORM_BYTES } from './wgsl/rain.js';
+import { RAIN_BINDING, RAIN_UNIFORM_BYTES } from './wgsl/rain.js';
 
 export { probeWebGpu };
 
@@ -203,35 +203,6 @@ function defaultFrontier(canvas, option) {
     if (query.get('frontier') === '0' || query.has('debugCaptureTargets')) return false;
     if (globalThis.document?.documentElement?.dataset?.cvProfile === 'mobile') return false;
     return option ?? (query.get('frontier') === '1' || (Boolean(canvas?.ownerDocument) && !query.has('sim')));
-}
-
-// The Frontier variant keeps the flat rain field's hash, shape and admission,
-// and reconstructs each exposed landing before projecting its fall and depth.
-async function prepareTerraceRain(device, layouts, roles, pipelines) {
-    const code = assembleRain()
-        .replace('let ground =', 'let plan =')
-        .replace('  let phase =', `
-  let isoPlan = vec2f(plan.y * 2.0 + plan.x, plan.y * 2.0 - plan.x) / 64.0;
-  let planTile = vec2i(floor(isoPlan + 0.5));
-  var supportH = 0.0;
-  if (all(planTile >= vec2i(0)) && all(planTile < vec2i(textureDimensions(rainMask)))) {
-    let receiver = round(textureLoad(rainMask, planTile, 0).r * 255.0);
-    if (receiver > 127.0) { supportH = 255.0 - receiver; }
-  }
-  let ground = plan - vec2f(0.0, supportH);
-  let phase =`)
-        .replace('let tile = vec2i(floor(iso + 0.5));', 'let tile = planTile;')
-        .replace('1.0 - key / 65535.0', 'clamp((6144.0 - (2.0 * world.y + 2.5 * (supportH + max(0.0, ground.y - world.y)))) / 8192.0, 0.000001, 0.999999)');
-    const module = device.createShaderModule({ label: 'terrace-rain', code });
-    for (const attachment of roles ? [true] : [false, true]) {
-        const targets = [{ format: SCENE_COLOR_FORMAT, blend: BLEND_NORMAL }];
-        if (attachment) targets.push({ format: roles || SCENE_EMISSION_FORMAT, blend: roles ? BLEND_NORMAL_ROLE : BLEND_NORMAL });
-        pipelines.set('rain' + attachment, await device.createRenderPipelineAsync({
-            label: 'terrace-rain', layout: layouts.rainPipeline, primitive: { topology: 'triangle-list' },
-            vertex: { module, entryPoint: 'rainVs' }, fragment: { module, entryPoint: 'rainFs', targets },
-            depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
-        }));
-    }
 }
 
 export function planarMirrorFoot(record, waterZ) {
@@ -601,6 +572,7 @@ export class GpuWorldRendererWebGPU {
                 this._adoptDevice(device, adapter, pipelines);
                 this.ready = Promise.resolve(true);
             } catch (error) {
+                this._discardDevice(device);
                 this._initFailed(error);
                 this.ready = Promise.resolve(false);
             }
@@ -608,15 +580,21 @@ export class GpuWorldRendererWebGPU {
             // A caller holding no prepared pipelines (a harness) waits on
             // `ready`; isActive() stays false until the shaders are built.
             this.ready = (async () => {
+                let candidate = device;
                 try {
                     const probe = device ? { device, adapter } : await requestWebGpuDevice();
-                    const prepared = await prepareWorldPipelines(probe.device, this.canvasFormat);
-                    if (this.disposed) return false;
-                    this._adoptDevice(probe.device, probe.adapter, prepared);
+                    candidate = probe.device;
+                    if (this.disposed || this.device) return false;
+                    const prepared = await prepareWorldPipelines(candidate, this.canvasFormat);
+                    if (this.disposed || this.device) return false;
+                    this._adoptDevice(candidate, probe.adapter, prepared);
+                    candidate = null;
                     return true;
                 } catch (error) {
-                    this._initFailed(error);
+                    if (!this.disposed && (!this.device || this.device === candidate)) this._initFailed(error);
                     return false;
+                } finally {
+                    if (candidate) this._discardDevice(candidate);
                 }
             })();
         }
@@ -626,6 +604,19 @@ export class GpuWorldRendererWebGPU {
         this.initError = String(error?.message || error);
         this.contextHealthy = false;
         console.warn('[GpuWorldRendererWebGPU] initialization failed:', error);
+    }
+
+    _discardDevice(device) {
+        try {
+            if (this.device === device) {
+                this.device = null;
+                this.pipelines = null;
+                this.contextHealthy = false;
+                this._abandonGpuResources();
+            }
+        } finally {
+            device.destroy();
+        }
     }
 
     // A device (fresh or rebuilt) becomes this renderer's: configure the
@@ -819,24 +810,29 @@ export class GpuWorldRendererWebGPU {
     /** Re-request the adapter and device, rebuild pipelines and resources. Re-entrant. */
     _rebuildDevice() {
         if (this._rebuildPromise) return this._rebuildPromise;
+        if (this.disposed || !this.context) return Promise.resolve(false);
+        const previous = this.device;
+        const context = this.context;
         this._rebuildPromise = (async () => {
+            let candidate = null;
             try {
-                if (this.disposed || !this.context) return false;
                 const { adapter, device } = await requestWebGpuDevice();
+                candidate = device;
+                if (this.disposed || this.device !== previous || this.context !== context) return false;
                 const pipelines = await prepareWorldPipelines(device, this.canvasFormat);
-                if (this.disposed) {
-                    device.destroy();
-                    return false;
-                }
-                if (this.contextHealthy && this.device && this.device !== device) {
+                if (this.disposed || this.device !== previous || this.context !== context) return false;
+                if (this.contextHealthy && previous) {
                     this._releaseGpuResources();
-                    this.device.destroy();
+                    this.device = null;
+                    this.contextHealthy = false;
+                    previous.destroy();
                 }
                 this.failure = null;
                 this._adoptDevice(device, adapter, pipelines);
+                if (this.suspended) this._releaseGpuResources();
+                candidate = null;
                 this.deviceRebuilds++;
                 this.deviceRebuildError = null;
-                if (this.suspended) this._releaseGpuResources();
                 return true;
             } catch (error) {
                 this.deviceRebuildError = String(error?.message || error);
@@ -844,6 +840,7 @@ export class GpuWorldRendererWebGPU {
                 return false;
             } finally {
                 this._rebuildPromise = null;
+                if (candidate) this._discardDevice(candidate);
             }
         })();
         return this._rebuildPromise;
@@ -1216,10 +1213,9 @@ export class GpuWorldRendererWebGPU {
                 if (pass) {
                     await pass.prepare(device, { emissionFormat: format });
                     if (name === 'wind' && this._frontierPasses.get(name) === entry) entry.embers = await prepareEmberPipelines(device, this.pipelines.layouts, roles);
-                    if (name === 'mirror' && this._frontierPasses.get(name) === entry) await prepareWorldWaterResolve(device, pass, this.pipelines.layouts, roles);
+                    if (name === 'mirror' && this._frontierPasses.get(name) === entry) await prepareWorldWaterBed(device, pass, this.pipelines.layouts, roles);
                 } else {
                     entry.pipelines = await prepareSurfacePipelines(device, this.pipelines.layouts, roles);
-                    await prepareTerraceRain(device, this.pipelines.layouts, roles, entry.pipelines);
                 }
             };
             // The synchronous GPU allocations belong to this optional pass's validation scope.
@@ -2443,7 +2439,7 @@ export class GpuWorldRendererWebGPU {
         const group = this._resolveGroups[index] ||= pass.createResolveTextureBindGroup({
             bed: this._waterBedView, occupancy: upload('exposure', exposure, 'r8', width / 2, height / 2),
             contacts: upload('contacts', contact, 'rgba8', width, height), basinMap: upload('basin', basin, 'r16ui', width / 2, height / 2),
-            cycle: empty, coast: maskView, gust: empty, rippleState: ripple ? ripple.getReadView() : empty,
+            coast: maskView, rippleState: ripple ? ripple.getReadView() : empty,
         });
         const linearSky = row => [...row.slice(0, 3).map(c => srgb8ToLinear16(Math.round(255 * c)) / 65535), row[3]];
         pass.encode(encoder, { ...state, waterZ, planarRect, basinId: 1, records, admittedCount, mirrorBatches, captureMirror,

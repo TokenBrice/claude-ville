@@ -96,6 +96,8 @@ function createMockWebGpuDevice() {
     const textures = [];
     const buffers = [];
     const bindGroups = [];
+    const shaderModules = [];
+    const renderPipelines = [];
     const renderPasses = [];
     const computePasses = [];
     const writes = [];
@@ -104,6 +106,8 @@ function createMockWebGpuDevice() {
         textures,
         buffers,
         bindGroups,
+        shaderModules,
+        renderPipelines,
         renderPasses,
         computePasses,
         writes,
@@ -142,15 +146,19 @@ function createMockWebGpuDevice() {
             return { ...desc };
         },
         createShaderModule(desc) {
-            return {
+            const module = {
                 ...desc,
                 async getCompilationInfo() {
                     return { messages: [] };
                 },
             };
+            shaderModules.push(module);
+            return module;
         },
         async createRenderPipelineAsync(desc) {
-            return { kind: 'render', ...desc };
+            const pipeline = { kind: 'render', ...desc };
+            renderPipelines.push(pipeline);
+            return pipeline;
         },
         async createComputePipelineAsync(desc) {
             return { kind: 'compute', ...desc };
@@ -687,6 +695,49 @@ test('W5-A: WebGPU mock lifecycle for PlanarWaterPass & WaterRippleCompute (disj
     ripple.release();
     assert.equal(ripple.getDiagnostics().ready, false);
     assert.equal(ripple.getDiagnostics().allocatedBytes, 0);
+});
+
+test('Frontier builds one resolve and one terrace rain module with one pipeline per draw variant', async t => {
+    const { GpuWorldRendererWebGPU } = await import('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js');
+    const renderer = new GpuWorldRendererWebGPU(null, { frontierEnabled: true });
+    Object.assign(renderer.frontierConfig, { ripples: false, wind: false, shafts: false });
+    renderer.pipelines = { layouts: {} };
+    const oldColorWrite = globalThis.GPUColorWrite;
+    globalThis.GPUColorWrite = { ALL: 15 };
+    t.after(() => { globalThis.GPUColorWrite = oldColorWrite; });
+    t.after(() => renderer._releaseFrontier());
+
+    for (const roles of [null, 'rgba16float']) {
+        const { device } = createMockWebGpuDevice();
+        device.pushErrorScope = () => {};
+        device.popErrorScope = async () => null;
+        renderer.device = device;
+        renderer._display = roles ? { emissionFormat: roles } : null;
+        renderer._prepareFrontier(null, { reducedMotion: false });
+        await new Promise(resolve => setImmediate(resolve));
+        const surface = renderer._frontierPasses.get('surfaceDepth');
+        const mirror = renderer._frontierPasses.get('mirror');
+        assert.equal(surface.ready, true, surface.error);
+        assert.equal(mirror.ready, true, mirror.error);
+
+        const resolve = device.shaderModules.filter(module => module.code.includes('fn planarWaterResolveFs'));
+        assert.equal(resolve.length, 1);
+        const resolveDraws = device.renderPipelines.filter(pipeline => pipeline.fragment.module === resolve[0]);
+        assert.deepEqual(resolveDraws, [mirror.pass.resolvePipeline, mirror.pass.resolveColorOnlyPipeline]);
+        assert.deepEqual(resolveDraws.map(draw => draw.fragment.targets.length), [2, 1]);
+        assert.deepEqual(mirror.pass.resolveTexturesLayout.entries.map(entry => entry.binding), [0, 1, 2, 3, 6, 7, 8]);
+        const views = Object.fromEntries(Object.keys(PLANAR_WATER_RESOLVE_BINDING).map(name => [name, { name }]));
+        assert.deepEqual(mirror.pass.createResolveTextureBindGroup(views).entries.map(entry => entry.resource), Object.values(views));
+
+        const rain = device.shaderModules.filter(module => module.code.includes('fn rainVs'));
+        assert.equal(rain.length, 1);
+        assert.match(rain[0].code, /let ground = plan - vec2f\(0.0, supportH\)/);
+        const rainDraws = device.renderPipelines.filter(pipeline => pipeline.fragment.module === rain[0]);
+        assert.deepEqual(rainDraws, (roles ? [true] : [false, true]).map(attachment => surface.pipelines.get('rain' + attachment)));
+        const bedDraws = device.renderPipelines.filter(pipeline => pipeline.fragment.module.label === 'clean-bed.wgsl');
+        assert.deepEqual(bedDraws, [mirror.pass.bedColorPipeline, mirror.pass.bedPipeline]);
+        assert.deepEqual(bedDraws.map(draw => draw.fragment.targets.length), [1, 2]);
+    }
 });
 
 // ----------------------------------------- Harbor underside proxy & WGSL checks

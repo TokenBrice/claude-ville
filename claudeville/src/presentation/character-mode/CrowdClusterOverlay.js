@@ -3,7 +3,7 @@ import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { getActiveMarkGovernor, MarkTier } from './MarkGovernor.js';
 import { BUILDING_ACCENTS_RGB, STATUS_VISUALS, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { worldToTile } from './Projection.js';
-import { isAttentionStatus } from './AttentionPlates.js';
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { paintWalnutBoard, snapScreenOrigin } from './WorldLabelKit.js';
 import { fillPixelEllipse } from './PixelShapes.js';
 import { ringDots } from './EffectStamps.js';
@@ -282,7 +282,7 @@ export function drawCrowdClusterBadges(ctx, {
     for (const sprite of agentSprites?.values?.() || []) {
         sprite.staleGrouped = false;
         if (agentSprites.size < 24 || !sprite.agent?.resident || sprite.observation?.state !== 'stale'
-            || sprite.selected || sprite.hovered || ['waiting_on_user', 'errored', 'rate_limited'].includes(sprite.agent.status)) continue;
+            || sprite.selected || sprite.hovered || isAttentionStatus(sprite.agent.status)) continue;
         const building = sprite._lastBuildingType || sprite.agent.lastKnownBuildingType;
         if (!building) continue;
         let group = staleGroups.get(building);

@@ -139,14 +139,12 @@ export const SKY_COURSE_BOUNDARIES = Object.freeze([
     WATER_HORIZON_Y + (WATER_COURSE_SPAN * 2.5) / 3,
 ]);
 
-// Group 1 bindings 0..8 for the water resolve pipeline (Spec 01 §1, §2).
+// Stable group 1 bindings for the seven water resolve textures.
 export const PLANAR_WATER_RESOLVE_BINDING = Object.freeze({
     bed: 0,
     contacts: 1,
     occupancy: 2,
     coast: 3,
-    cycle: 4,
-    gust: 5,
     planarColor: 6,
     rippleState: 7,
     basinMap: 8,
@@ -636,8 +634,6 @@ ${PLANAR_WATER_PARAMS_LAYOUT.wgsl}
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.contacts}) var contactTex: texture_2d<f32>;
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.occupancy}) var occupancyTex: texture_2d<f32>;
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.coast}) var coastTex: texture_2d<f32>;
-@group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.cycle}) var cycleTex: texture_2d<f32>;
-@group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.gust}) var gustTex: texture_2d<f32>;
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.planarColor}) var planarColorTex: texture_2d<f32>;
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.rippleState}) var rippleStateTex: texture_2d<f32>;
 @group(1) @binding(${PLANAR_WATER_RESOLVE_BINDING.basinMap}) var basinMapTex: texture_2d<u32>;
@@ -1063,8 +1059,6 @@ export class PlanarWaterPass {
                 { binding: B.contacts, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: B.occupancy, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: B.coast, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.cycle, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.gust, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: B.planarColor, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: B.rippleState, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: B.basinMap, visibility: stage.FRAGMENT, texture: { sampleType: 'uint' } },
@@ -1155,7 +1149,7 @@ export class PlanarWaterPass {
     }
 
     /**
-     * Creates a group-1 bind group for the 9 resolve textures (bindings 0..8).
+     * Creates a group-1 bind group for the seven resolve textures.
      */
     createResolveTextureBindGroup(views) {
         if (!this.device || !this.resolveTexturesLayout) {
@@ -1170,8 +1164,6 @@ export class PlanarWaterPass {
                 { binding: B.contacts, resource: views.contacts },
                 { binding: B.occupancy, resource: views.occupancy },
                 { binding: B.coast, resource: views.coast },
-                { binding: B.cycle, resource: views.cycle },
-                { binding: B.gust, resource: views.gust },
                 { binding: B.planarColor, resource: views.planarColor || this.colorView },
                 { binding: B.rippleState, resource: views.rippleState },
                 { binding: B.basinMap, resource: views.basinMap },
