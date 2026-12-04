@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { VERIFIED_OUTCOME_EVENT } from '../domain/services/VerifiedOutcome.js';
@@ -184,7 +185,7 @@ export class ChronicleLog {
         this._stopPromise = null;
         this.running = true;
         activeChronicleLog = this;
-        eventBus.emit('chronicle:log-ready', this);
+        eventBus.emit(EVENTS.CHRONICLE_LOG_READY, this);
         // Reloading the tab is not an arrival. Replay today's book so agents
         // that were already in town stay in town across a refresh.
         this._replayToday();
@@ -235,10 +236,10 @@ export class ChronicleLog {
             else this._replayPromise.then(() => this._noteVerifiedOutcome(outcome));
         };
 
-        eventBus.on('agent:added', this._onAdded);
-        eventBus.on('agent:updated', this._onUpdated);
-        eventBus.on('agent:removed', this._onRemoved);
-        eventBus.on('outcome:mended', this._onMended);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAdded);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onUpdated);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onRemoved);
+        eventBus.on(EVENTS.OUTCOME_MENDED, this._onMended);
         eventBus.on(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
         return this;
     }
@@ -248,14 +249,14 @@ export class ChronicleLog {
         const stoppedSampling = this.stopMetaSampling();
         if (this.running) {
             this.running = false;
-            eventBus.off('agent:added', this._onAdded);
-            eventBus.off('agent:updated', this._onUpdated);
-            eventBus.off('agent:removed', this._onRemoved);
-            eventBus.off('outcome:mended', this._onMended);
+            eventBus.off(EVENTS.AGENT_ADDED, this._onAdded);
+            eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdated);
+            eventBus.off(EVENTS.AGENT_REMOVED, this._onRemoved);
+            eventBus.off(EVENTS.OUTCOME_MENDED, this._onMended);
             eventBus.off(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
             if (activeChronicleLog === this) {
                 activeChronicleLog = null;
-                eventBus.emit('chronicle:log-stopped', this);
+                eventBus.emit(EVENTS.CHRONICLE_LOG_STOPPED, this);
             }
         }
         this._stopPromise = Promise.all([this.flush(), stoppedSampling]).then(() => undefined);
@@ -655,7 +656,7 @@ export class ChronicleLog {
         ]) {
             record[key] = boundedText(record[key]);
         }
-        eventBus.emit('chronicle:recorded', record);
+        eventBus.emit(EVENTS.CHRONICLE_RECORDED, record);
         this._writeTail = this._writeTail
             .then(() => this.store.put('events', record))
             .catch(() => { /* the day book is best effort; never break the app */ });

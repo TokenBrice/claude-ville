@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
 import {
     AFFINITY_HALF_LIFE_MS,
@@ -7,6 +8,7 @@ import {
 } from '../domain/value-objects/PairAffinity.js';
 import { agentPathAlias, extractRecipientName } from '../domain/services/RecipientResolver.js';
 import { isAgentMessageTool } from '../domain/services/ToolIdentity.js';
+import { TabWriteLease } from './TabWriteLease.js';
 
 const FLUSH_DEBOUNCE_MS = 3000;
 const WRITE_LEASE_KEY = 'claudeville.affinity.writeLease';
@@ -38,11 +40,6 @@ function interactionTotal(affinity) {
         + Number(affinity?.chats || 0)
         + Number(affinity?.sharedCommits || 0)
     );
-}
-
-function randomToken() {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
-    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function isCountableGitEvent(event) {
@@ -219,7 +216,12 @@ function sharesContext(a, b) {
 export class RelationshipAffinityService {
     constructor({ store = null } = {}) {
         this.store = store;
-        this._writeLeaseKey = WRITE_LEASE_KEY + (store?.storageNamespace || '');
+        this._writeLease = new TabWriteLease({
+            key: WRITE_LEASE_KEY + (store?.storageNamespace || ''),
+            ttlMs: WRITE_LEASE_TTL_MS,
+            getStorage: () => globalThis.localStorage,
+            failOpen: true,
+        });
         this._affinities = new Map(); // pairKey -> PairAffinity
         this._roster = new Map(); // agent.id -> resident telemetry + observation baseline
         this._metSessionPairs = new Set();
@@ -235,7 +237,6 @@ export class RelationshipAffinityService {
         // callers that exercise pair mutation directly; those have no preload
         // gate to wait for.
         this._readyState = store ? 'idle' : 'ready';
-        this._leaseToken = randomToken();
         this._unsubscribers = [];
         this._channelListener = null;
         this._capacityDrops = 0;
@@ -253,7 +254,7 @@ export class RelationshipAffinityService {
                 this._readyState = 'ready';
                 if (!this._accepting) return;
                 this._replayRoster();
-                eventBus.emit('affinity:ready', { service: this });
+                eventBus.emit(EVENTS.AFFINITY_READY, { service: this });
             })
             .catch((err) => {
                 // _preload currently degrades internally, but keep the ready
@@ -262,7 +263,7 @@ export class RelationshipAffinityService {
                 if (this._accepting) {
                     console.warn('[RelationshipAffinityService] preload degraded:', err?.message || err);
                     this._replayRoster();
-                    eventBus.emit('affinity:ready', { service: this });
+                    eventBus.emit(EVENTS.AFFINITY_READY, { service: this });
                 }
             });
         const seen = (agent) => {
@@ -271,9 +272,9 @@ export class RelationshipAffinityService {
             // bounded roster entry and replay it once when preload settles.
             this._handleAgentSeen(agent);
         };
-        this._unsubscribers.push(eventBus.on('agent:added', seen));
-        this._unsubscribers.push(eventBus.on('agent:updated', seen));
-        this._unsubscribers.push(eventBus.on('agent:removed', (agent) => this._handleAgentRemoved(agent)));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_ADDED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_UPDATED, seen));
+        this._unsubscribers.push(eventBus.on(EVENTS.AGENT_REMOVED, (agent) => this._handleAgentRemoved(agent)));
         if (this.store.channel?.addEventListener) {
             this._channelListener = (event) => {
                 if (event.data?.type !== 'affinity-updated') return;
@@ -675,7 +676,7 @@ export class RelationshipAffinityService {
         if (!affinity.recordInteraction(kind, now, interactionKey)) return false;
         this._dirty.add(pairKey);
         this._scheduleFlush();
-        eventBus.emit('affinity:changed', { pairKey, affinity, kind });
+        eventBus.emit(EVENTS.AFFINITY_CHANGED, { pairKey, affinity, kind });
         return true;
     }
 
@@ -708,7 +709,7 @@ export class RelationshipAffinityService {
                 this._affinities.set(pairKey, affinity);
                 this._touchAffinity(pairKey);
                 this._pruneAffinityCache();
-                eventBus.emit('affinity:changed', { pairKey, affinity, kind: 'sync' });
+                eventBus.emit(EVENTS.AFFINITY_CHANGED, { pairKey, affinity, kind: 'sync' });
             })
             .catch(() => {});
     }
@@ -770,30 +771,10 @@ export class RelationshipAffinityService {
     }
 
     _holdsWriteLease() {
-        if (typeof localStorage === 'undefined') return true;
-        const now = Date.now();
-        try {
-            const raw = localStorage.getItem(this._writeLeaseKey);
-            const current = raw ? JSON.parse(raw) : null;
-            if (current && current.token !== this._leaseToken && Number(current.expiresAt) > now) {
-                return false;
-            }
-            localStorage.setItem(this._writeLeaseKey, JSON.stringify({
-                token: this._leaseToken,
-                expiresAt: now + WRITE_LEASE_TTL_MS,
-            }));
-            return true;
-        } catch {
-            return true;
-        }
+        return this._writeLease.acquire().acquired;
     }
 
     _releaseWriteLease() {
-        if (typeof localStorage === 'undefined') return;
-        try {
-            const raw = localStorage.getItem(this._writeLeaseKey);
-            const current = raw ? JSON.parse(raw) : null;
-            if (current?.token === this._leaseToken) localStorage.removeItem(this._writeLeaseKey);
-        } catch { /* ignore */ }
+        this._writeLease.release();
     }
 }

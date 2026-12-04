@@ -1,7 +1,8 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 
-export const AGENT_SELECTED_EVENT = 'agent:selected';
-export const AGENT_DESELECTED_EVENT = 'agent:deselected';
+export const AGENT_SELECTED_EVENT = EVENTS.AGENT_SELECTED;
+export const AGENT_DESELECTED_EVENT = EVENTS.AGENT_DESELECTED;
 
 export function emitAgentSelected(agent) {
     if (agent) eventBus.emit(AGENT_SELECTED_EVENT, agent);

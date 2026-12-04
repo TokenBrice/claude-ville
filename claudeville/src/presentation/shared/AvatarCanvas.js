@@ -3,8 +3,8 @@ import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
  * Mini character avatar canvas for the dashboard
  * Static recreation of AgentSprite drawing logic
  */
-import { getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
-import { agentTrimAccent } from '../shared/TeamColor.js';
+import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
+import { agentTrimAccent } from './TeamColor.js';
 import { Compositor, agentPaletteVariant, resolveHeadAccessory } from '../character-mode/Compositor.js';
 
 let SPRITE_METADATA_PROMISE = null;

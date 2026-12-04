@@ -13,12 +13,13 @@ import {
 } from '../../application/ChronicleScenario.js';
 import { THEME } from '../../config/theme.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { Appearance } from '../../domain/value-objects/Appearance.js';
 import { solarDayFor } from '../character-mode/SolarClock.js';
 import { withPostcardFrame } from '../character-mode/Postcard.js';
-import { AvatarCanvas } from '../dashboard-mode/AvatarCanvas.js';
-import { buildBookOfLivesViewModel } from './ActivityPanel.js';
+import { AvatarCanvas } from './AvatarCanvas.js';
+import { buildBookOfLivesViewModel } from './BookOfLivesModel.js';
 import { providerPresentation } from './AgentPresentation.js';
 import {
     LOOM_HOURS_PER_DAY,
@@ -188,9 +189,6 @@ const CHRONICLE_EXPORT_MIME = {
     markdown: 'text/markdown;charset=utf-8',
     csv: 'text/csv;charset=utf-8',
 };
-
-const CHRONICLE_READ_FAILURE_EVENT = 'chronicle:read-failed';
-const CHRONICLE_EXPORT_FAILURE_EVENT = 'chronicle:export-failed';
 
 function clockTime(ts) {
     const date = new Date(ts);
@@ -1058,7 +1056,7 @@ export class ChroniclePanel {
                 && this.modal.isRequestCurrent(request)
             ) {
                 this._reportFailure(
-                    CHRONICLE_READ_FAILURE_EVENT,
+                    EVENTS.CHRONICLE_READ_FAILED,
                     'Could not load today\'s Chronicle.',
                     { dateKey, error },
                 );
@@ -1160,7 +1158,7 @@ export class ChroniclePanel {
                 && this.modal.isRequestCurrent(request)
             ) {
                 this._reportFailure(
-                    CHRONICLE_READ_FAILURE_EVENT,
+                    EVENTS.CHRONICLE_READ_FAILED,
                     'Could not load that Chronicle day.',
                     { dateKey, error },
                 );
@@ -1250,7 +1248,7 @@ export class ChroniclePanel {
             });
         } catch (error) {
             this._reportFailure(
-                CHRONICLE_EXPORT_FAILURE_EVENT,
+                EVENTS.CHRONICLE_EXPORT_FAILED,
                 'Could not export the Chronicle as Tapestry PNG.',
                 { format: 'tapestry', dateKey, error },
             );
@@ -1284,7 +1282,7 @@ export class ChroniclePanel {
             return exported;
         } catch (error) {
             this._reportFailure(
-                CHRONICLE_EXPORT_FAILURE_EVENT,
+                EVENTS.CHRONICLE_EXPORT_FAILED,
                 'Could not export the Chronicle Loom Scroll PNG.',
                 { format: 'loom-scroll', dateKey, error },
             );
@@ -1309,7 +1307,7 @@ export class ChroniclePanel {
         } catch (error) {
             const formatLabel = format === 'csv' ? 'CSV' : 'Markdown';
             this._reportFailure(
-                CHRONICLE_EXPORT_FAILURE_EVENT,
+                EVENTS.CHRONICLE_EXPORT_FAILED,
                 `Could not export the Chronicle as ${formatLabel}.`,
                 { format, dateKey, error },
             );
@@ -1386,7 +1384,7 @@ export class ChroniclePanel {
                             if (!this._destroyed && request === this._request
                                 && this.modal?.isRequestCurrent?.(request)) {
                                 this._reportFailure(
-                                    CHRONICLE_READ_FAILURE_EVENT,
+                                    EVENTS.CHRONICLE_READ_FAILED,
                                     'Could not load the Hall of Lives.',
                                     { error },
                                 );
@@ -1480,7 +1478,7 @@ export class ChroniclePanel {
                     void this._loadMoreHall(request, viewSeq, listEl, moreWrapEl, moreButton).catch(error => {
                         if (!this._destroyed && request === this._request && viewSeq === this._viewSeq
                             && this.modal?.isRequestCurrent?.(request)) {
-                            this._reportFailure(CHRONICLE_READ_FAILURE_EVENT, 'Could not load more lineages.', { error });
+                            this._reportFailure(EVENTS.CHRONICLE_READ_FAILED, 'Could not load more lineages.', { error });
                         }
                     });
                 },
@@ -1490,7 +1488,7 @@ export class ChroniclePanel {
             if (!this._destroyed && request === this._request && viewSeq === this._viewSeq
                 && this.modal?.isRequestCurrent?.(request)) {
                 this._releaseAvatars();
-                this._reportFailure(CHRONICLE_READ_FAILURE_EVENT, 'Could not load the Hall of Lives.', { error });
+                this._reportFailure(EVENTS.CHRONICLE_READ_FAILED, 'Could not load the Hall of Lives.', { error });
             }
         }
     }
@@ -1547,7 +1545,7 @@ export class ChroniclePanel {
                     moreButton.disabled = false;
                     moreButton.textContent = 'Show more';
                 }
-                this._reportFailure(CHRONICLE_READ_FAILURE_EVENT, 'Could not load more lineages.', { error });
+                this._reportFailure(EVENTS.CHRONICLE_READ_FAILED, 'Could not load more lineages.', { error });
             }
         } finally {
             this._hallLoadingMore = false;

@@ -55,7 +55,7 @@ Detail payloads should return `{ sessionId, toolHistory, messages, tokenUsage }`
 1. Add manifest entries under `claudeville/assets/sprites/manifest.yaml`; keep sprite IDs stable and descriptive, and record the source generation dimensions in `generationSize` for character entries.
 2. Generate or add PNGs using the manifest-first workflow in [`scripts/sprites/generate.md`](../scripts/sprites/generate.md).
 3. Point the relevant model registry row or provider default at the new sprite id and palette. Update `claudeville/src/presentation/shared/ModelVisualIdentity.js` only for effort/accessory/equipment policy that cannot be represented by registry data.
-4. Verify `claudeville/src/presentation/dashboard-mode/AvatarCanvas.js`, World mode sprite composition, Activity Panel, and Dashboard cards all use the shared identity mapping.
+4. Verify `claudeville/src/presentation/shared/AvatarCanvas.js`, World mode sprite composition, Activity Panel, and Dashboard cards all use the shared identity mapping.
 5. Run sprite validation when dev dependencies are available.
 
 ## Validation Matrix

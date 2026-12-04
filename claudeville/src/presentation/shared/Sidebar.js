@@ -1,4 +1,6 @@
+import { isMobileProfile } from './ProfileMode.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { i18n } from '../../config/i18n.js';
 import { agentTrimAccent, getTeamColor, harnessAccent, isImplicitSessionTeam, shortTeamName } from './TeamColor.js';
 import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, ledgerLaneLabel, middleTruncate } from './HarborLedger.js';
@@ -37,7 +39,7 @@ import {
     statusWord,
     waitReasonLabel,
 } from './AgentPresentation.js';
-import { AvatarCanvas } from '../dashboard-mode/AvatarCanvas.js';
+import { AvatarCanvas } from './AvatarCanvas.js';
 
 // EN-1: a degraded village whose link is down is the server, not a source.
 const SERVER_UNREACHABLE = 'server-unreachable';
@@ -68,8 +70,6 @@ const WORKFLOW_STATE_GRACE_LIMIT = 32;
 // FK-4 — a crew past this many rows folds behind its 'N crew' toggle.
 const CREW_FOLD_ROWS = 8;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'claudeville.sidebarCollapsed';
-const DASHBOARD_FILTER_EVENT = 'dashboard:filter-changed';
-const DASHBOARD_FILTER_REQUEST_EVENT = 'dashboard:filter-requested';
 
 // One agent's part of the list render signature: every field that moves a
 // row between groups, crews or folds, or changes its text. `rootSessionId`
@@ -273,7 +273,7 @@ export class Sidebar {
         this._renderWhileHidden = false;
         // The /m/ profile turns the sidebar into an overlay drawer: it boots
         // closed whatever the desktop fold says, and never writes that fold back.
-        this._mobileDrawer = document.documentElement?.dataset?.cvProfile === 'mobile';
+        this._mobileDrawer = isMobileProfile();
         this.isCollapsed = this._mobileDrawer || safeStorageGet(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
         this.selection = new AgentSelectionMirror({
             onChange: (nextId, previousId) => {
@@ -319,12 +319,12 @@ export class Sidebar {
             this._villagePhase = phase;
             if (this._emptyLegendEl) this._paintEmptyLegend(this._emptyLegendEl);
         };
-        eventBus.on('village:state', this._onVillageState);
-        eventBus.on('agent:added', this._onAgentUpdate);
-        eventBus.on('agent:updated', this._onAgentUpdate);
-        eventBus.on('agent:removed', this._onAgentRemoved);
-        eventBus.on('harbor:updated', this._onHarborUpdate);
-        eventBus.on(DASHBOARD_FILTER_REQUEST_EVENT, this._onSharedFilterRequest);
+        eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onAgentUpdate);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdate);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdate);
+        eventBus.on(EVENTS.DASHBOARD_FILTER_REQUESTED, this._onSharedFilterRequest);
         document.addEventListener('visibilitychange', this._onVisibilityChange);
 
         this._bindToggle();
@@ -965,7 +965,7 @@ export class Sidebar {
             .join('\u0002')}`;
         if (!force && signature === this._sharedFilterSignature) return;
         this._sharedFilterSignature = signature;
-        eventBus.emit(DASHBOARD_FILTER_EVENT, {
+        eventBus.emit(EVENTS.DASHBOARD_FILTER_CHANGED, {
             query: this._filter,
             matches: matches.map(match => ({
                 agentId: match.agentId,
@@ -1691,12 +1691,12 @@ export class Sidebar {
         this._cancelReactiveFrame();
         this._pendingAgentChanges.clear();
         this._reactiveRenderPending = false;
-        eventBus.off('agent:added', this._onAgentUpdate);
-        eventBus.off('agent:updated', this._onAgentUpdate);
-        eventBus.off('agent:removed', this._onAgentRemoved);
-        eventBus.off('harbor:updated', this._onHarborUpdate);
-        eventBus.off(DASHBOARD_FILTER_REQUEST_EVENT, this._onSharedFilterRequest);
-        eventBus.off('village:state', this._onVillageState);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onAgentUpdate);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdate);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdate);
+        eventBus.off(EVENTS.DASHBOARD_FILTER_REQUESTED, this._onSharedFilterRequest);
+        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', this._onVisibilityChange);
         }

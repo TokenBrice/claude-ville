@@ -2,6 +2,7 @@
 // controls when it listens and how its mix voices the resulting cues.
 
 import { eventBus } from '../../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../../domain/events/eventNames.js';
 import {
     OUTCOME_AGGREGATE_MS,
     OutcomeRouter,
@@ -159,7 +160,7 @@ export class SignalRoute {
     }
 
     _subscribeAtmosphere() {
-        this._atmosphereOff ??= eventBus.on('atmosphere:updated', (snapshot) => {
+        this._atmosphereOff ??= eventBus.on(EVENTS.ATMOSPHERE_UPDATED, (snapshot) => {
             if (!snapshot) return;
             this._atmosphere = snapshot;
             this._atmosphereAt = Date.now();

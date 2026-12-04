@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BUILDING_EVENTS, eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 
 import {
     resolveClose,
@@ -45,8 +46,9 @@ test('activity panel closes on agent deselection without re-emitting or moving f
     const handler = source.slice(handlerStart, handlerEnd);
     assert.match(handler, /this\._onAgentDeselected = \(\) => \{\s*if \(this\._viewMode === 'dashboard'\) \{\s*this\.currentAgent = null;\s*return;\s*\}\s*if \(this\._mode === 'agent' && this\.currentAgent\) this\._close\(\{ origin: 'event' \}\);\s*\};/);
     assert.doesNotMatch(handler, /this\.hide\(\)/);
-    assert.match(source, /eventBus\.on\('agent:deselected', this\._onAgentDeselected\);/);
-    assert.match(source, /eventBus\.off\('agent:deselected', this\._onAgentDeselected\);/);
+    assert.equal(EVENTS.AGENT_DESELECTED, 'agent:deselected');
+    assert.match(source, /eventBus\.on\(EVENTS\.AGENT_DESELECTED, this\._onAgentDeselected\);/);
+    assert.match(source, /eventBus\.off\(EVENTS\.AGENT_DESELECTED, this\._onAgentDeselected\);/);
     assert.match(source, /this\._mode = null;\s*if \(wasAgent && emit\) emitAgentDeselected\(\);/);
 
     const bus = {

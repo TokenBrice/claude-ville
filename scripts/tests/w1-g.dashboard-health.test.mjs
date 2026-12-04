@@ -280,7 +280,7 @@ test('dashboard CSS covers every emitted health-strip class and never shrinks by
 
 
 test('avatar fit preserves wide and tall silhouettes within native niche bounds', async () => {
-    const { fitAvatarFrame } = await import('../../claudeville/src/presentation/dashboard-mode/AvatarCanvas.js');
+    const { fitAvatarFrame } = await import('../../claudeville/src/presentation/shared/AvatarCanvas.js');
     for (const [width, height] of [[92, 30], [20, 92], [60, 60], [180, 110]]) {
         for (const [maxWidth, maxHeight, integer] of [[40, 46, false], [88, 82, true]]) {
             const fit = fitAvatarFrame(width, height, maxWidth, maxHeight, integer);

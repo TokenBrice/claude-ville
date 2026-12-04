@@ -3,7 +3,7 @@
  *
  * DEPRECATED FIELDS (skin, shirt, hair, hairStyle, pants, accessory, eyeStyle):
  * These fields are only consumed by the dashboard avatar's procedural fallback
- * path in the dashboard-mode `AvatarCanvas.js` (i.e. when
+ * path in the shared `AvatarCanvas.js` (i.e. when
  * `getModelVisualIdentity(...).spriteId` is null, when the sprite PNG fails to
  * load, or on the first frame before the PNG is decoded). World mode
  * (the character-mode renderers) renders agents from sprite sheets with

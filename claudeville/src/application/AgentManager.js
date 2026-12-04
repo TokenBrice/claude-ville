@@ -3,6 +3,7 @@ import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { isWaitingOnCrew, isWatchingOnPoll, normalizeSignalSource, resolveAgentStatus, TurnState } from '../domain/services/StatusResolver.js';
 import { isScriptWrapperTool } from '../domain/services/ToolIdentity.js';
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
 import { dialogueIsHeldable } from '../config/dialogue.js';
 import {
@@ -422,8 +423,8 @@ export class AgentManager {
         this._departureSweepTimer = null;
         this._statusTickTimer = null;
         this._unsubscribeVerifiedMilestones = [
-            eventBus.on('chronicle:milestone', (record) => this._noteVerifiedMilestone(record)),
-            eventBus.on('chronicle:milestone-banner', (record) => this._noteVerifiedMilestone(record)),
+            eventBus.on(EVENTS.CHRONICLE_MILESTONE, (record) => this._noteVerifiedMilestone(record)),
+            eventBus.on(EVENTS.CHRONICLE_MILESTONE_BANNER, (record) => this._noteVerifiedMilestone(record)),
         ];
     }
 
@@ -523,7 +524,7 @@ export class AgentManager {
                 const oldest = this._emittedSupersedes.values().next().value;
                 if (oldest !== undefined) this._emittedSupersedes.delete(oldest);
             }
-            eventBus.emit('agent:superseded', { fromId, toId, agent: successor });
+            eventBus.emit(EVENTS.AGENT_SUPERSEDED, { fromId, toId, agent: successor });
         }
 
         this._sweepDepartedAgents(currentIds);
@@ -636,7 +637,7 @@ export class AgentManager {
                 activityAgeMs: agent.lastSessionActivity ? Math.max(0, now - agent.lastSessionActivity) : null,
             });
             this._agentSignatures.delete(agent.id);
-            eventBus.emit('agent:updated', agent);
+            eventBus.emit(EVENTS.AGENT_UPDATED, agent);
         }
     }
 

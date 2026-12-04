@@ -16,7 +16,7 @@ Conditional files:
 - `claudeville/adapters/<provider>.js` — only if the adapter does not preserve the observed model string.
 - Focused `scripts/tests/*.test.mjs` — only for behavior not covered by registry completeness and resolver parity.
 - `claudeville/src/presentation/shared/ModelVisualIdentity.js` — only for a new `modelClass` needing bespoke effort policy; update `EFFORT_ACCESSORIES`, `EFFORT_FLOOR_RINGS`, or related class-keyed tables.
-- `claudeville/src/presentation/dashboard-mode/AvatarCanvas.js` — only when the new class needs a distinct procedural fallback in `_drawModelInsignia`.
+- `claudeville/src/presentation/shared/AvatarCanvas.js` — only when the new class needs a distinct procedural fallback in `_drawModelInsignia`.
 - `claudeville/src/presentation/character-mode/AgentSprite.js` — only for new Codex equipment/class mapping (`CODEX_EQUIPMENT_BY_CLASS`, `CODEX_WEAPON_ASSETS`, and `_runtimeCodexEquipment`), baked-weapon cleanup, or tier-specific effects.
 
 ## New sprite

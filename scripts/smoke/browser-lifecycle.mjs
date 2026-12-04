@@ -1296,7 +1296,7 @@ async function runBoundedCleanupProbe(page) {
 async function runAvatarFallbackCleanupProbe(page) {
   return page.evaluate(async () => {
     const [{ AvatarCanvas }, { Compositor }, { Agent }] = await Promise.all([
-      import('/src/presentation/dashboard-mode/AvatarCanvas.js'),
+      import('/src/presentation/shared/AvatarCanvas.js'),
       import('/src/presentation/character-mode/Compositor.js'),
       import('/src/domain/entities/Agent.js'),
     ]);

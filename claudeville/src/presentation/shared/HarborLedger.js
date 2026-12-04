@@ -12,6 +12,7 @@
 //   - an explicit `+N more` wherever a surface cuts the list.
 // Pure: no DOM, no canvas.
 
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeRepoBranch } from './GitEventIdentity.js';
 import { branchPennonKind, repoDisplayName, repoProfile } from './RepoColor.js';
 
@@ -240,7 +241,7 @@ export function ledgerLaneLabel(lane, { branchChars = 22, worktreeChars = 14 } =
 
 // Sidebar ledger rows and the building panel ask the World to focus a fleet
 // and open its card: `{ project, branch }` (`branch: null` = the whole repo).
-export const HARBOR_FOCUS_FLEET_EVENT = 'harbor:focus-fleet';
+export const HARBOR_FOCUS_FLEET_EVENT = EVENTS.HARBOR_FOCUS_FLEET;
 
 // U-P6 — a repo's shield monogram: the initials of its name's words
 // (`claude-ville` → `CV`), or its first two letters when it is one word

@@ -1,4 +1,5 @@
 import { eventBus } from '../events/DomainEvent.js';
+import { EVENTS } from '../events/eventNames.js';
 import { bucketAgents, bucketCounts } from '../services/SignalLedger.js';
 
 export class World {
@@ -10,14 +11,14 @@ export class World {
 
     addAgent(agent) {
         this.agents.set(agent.id, agent);
-        eventBus.emit('agent:added', agent);
+        eventBus.emit(EVENTS.AGENT_ADDED, agent);
     }
 
     removeAgent(id) {
         const agent = this.agents.get(id);
         if (agent) {
             this.agents.delete(id);
-            eventBus.emit('agent:removed', agent);
+            eventBus.emit(EVENTS.AGENT_REMOVED, agent);
         }
     }
 
@@ -25,7 +26,7 @@ export class World {
         const agent = this.agents.get(id);
         if (agent) {
             agent.update(data);
-            eventBus.emit('agent:updated', agent);
+            eventBus.emit(EVENTS.AGENT_UPDATED, agent);
         }
     }
 

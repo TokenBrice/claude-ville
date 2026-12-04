@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 
 export class ModeManager {
     constructor() {
@@ -20,7 +21,7 @@ export class ModeManager {
         if (this._destroyed || mode === this.currentMode) return;
         this.currentMode = mode;
         this._applyMode(mode);
-        eventBus.emit('mode:changed', mode);
+        eventBus.emit(EVENTS.MODE_CHANGED, mode);
     }
 
     // 0.3 — a mode switch is a cut, whole within one task: the incoming

@@ -1,4 +1,6 @@
+import { isMobileProfile } from './ProfileMode.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { EVENTS } from '../../domain/events/eventNames.js';
 import { elapsedTickNow, formatCost, formatNumber, formatWaitAge, shortProjectName, subscribeElapsedText } from './Formatters.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { emitAgentSelected } from './AgentSelection.js';
@@ -442,14 +444,14 @@ export class TopBar {
             if (this.world?.agents?.has?.(agent?.id)) this._unknownModelSeenToday(agent);
             this._scheduleReactiveRender();
         };
-        eventBus.on('agent:added', this._onUpdate);
-        eventBus.on('agent:updated', this._onUpdate);
-        eventBus.on('agent:removed', this._onUpdate);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onUpdate);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onUpdate);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onUpdate);
 
         this._onFps = (fps) => this.renderFps(fps);
-        eventBus.on('fps:updated', this._onFps);
+        eventBus.on(EVENTS.FPS_UPDATED, this._onFps);
         this._onAtmosphere = snapshot => this._renderWitnessClock(snapshot);
-        eventBus.on('atmosphere:updated', this._onAtmosphere);
+        eventBus.on(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere);
 
         // EN-4: the server came back as another build or boot; this tab
         // still runs the client it loaded. A static chip offers the reload.
@@ -458,7 +460,7 @@ export class TopBar {
             this._serverChange = change;
             this._renderServerChange();
         };
-        eventBus.on('ws:server-changed', this._onServerChanged);
+        eventBus.on(EVENTS.WS_SERVER_CHANGED, this._onServerChanged);
 
         this._onVillageState = (state) => {
             if (!state?.link) return;
@@ -471,11 +473,11 @@ export class TopBar {
             // The first snapshot turns the count placeholders into real numbers.
             if (this._countsPending !== countsPending(state)) this._scheduleReactiveRender();
         };
-        eventBus.on('village:state', this._onVillageState);
+        eventBus.on(EVENTS.VILLAGE_STATE, this._onVillageState);
         this._onChronicleStatus = (payload = {}) => {
             this._chronicleStatus = String(payload.status || 'unknown');
         };
-        eventBus.on('chronicle:status', this._onChronicleStatus);
+        eventBus.on(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus);
         this._initConnectionInstrument();
 
         if (this.modal && this.els.version) {
@@ -576,8 +578,8 @@ export class TopBar {
         const controller = new AbortController();
         this._worldToolsController = controller;
         const on = (id, fn) => document.getElementById(id)?.addEventListener('click', fn, { signal: controller.signal });
-        on('worldReadLock', () => eventBus.emit('world:read-unlock'));
-        on('worldGlass', () => eventBus.emit('world:glass-arm'));
+        on('worldReadLock', () => eventBus.emit(EVENTS.WORLD_READ_UNLOCK));
+        on('worldGlass', () => eventBus.emit(EVENTS.WORLD_GLASS_ARM));
         on('theatreWake', () => this.frameAttention?.());
         if (this.stripProfile) {
             const rail = document.getElementById('stripRail');
@@ -587,10 +589,10 @@ export class TopBar {
         }
         if (glass) glass.hidden = readGlassSetting() !== 'on';
         this._worldToolOff = [
-            eventBus.on('world:read-lock', locked => { if (lock) lock.hidden = !locked; }),
-            eventBus.on('world:glass-armed', armed => glass?.setAttribute('aria-pressed', String(armed))),
+            eventBus.on(EVENTS.WORLD_READ_LOCK, locked => { if (lock) lock.hidden = !locked; }),
+            eventBus.on(EVENTS.WORLD_GLASS_ARMED, armed => glass?.setAttribute('aria-pressed', String(armed))),
             eventBus.on(GLASS_EVENT, ({ mode }) => { if (glass) glass.hidden = mode !== 'on'; }),
-            eventBus.on('world:theatre', () => this._renderWorldRail()),
+            eventBus.on(EVENTS.WORLD_THEATRE, () => this._renderWorldRail()),
         ];
     }
 
@@ -773,7 +775,7 @@ export class TopBar {
         } else {
             this._applySoundView(storedSoundView());
         }
-        eventBus.emit('camera:auto-camera', { enabled: true });
+        eventBus.emit(EVENTS.CAMERA_AUTO_CAMERA, { enabled: true });
         eventBus.emit(HDR_HIGHLIGHTS_EVENT, { mode: HDR_HIGHLIGHTS_DEFAULT });
         eventBus.emit(SIGNAGE_EVENT, { mode: SIGNAGE_DEFAULT_MODE });
         eventBus.emit(SPEECH_DISPLAY_EVENT, { mode: DEFAULT_SPEECH_DISPLAY });
@@ -936,16 +938,16 @@ export class TopBar {
         this.els.soundGroup?.addEventListener('pointerenter', this._onSoundPrewarm);
         this.els.soundGroup?.addEventListener('focusin', this._onSoundPrewarm);
         this._onSoundState = (view) => this._applySoundView(view);
-        eventBus.on('audio:sound-state', this._onSoundState);
+        eventBus.on(EVENTS.AUDIO_SOUND_STATE, this._onSoundState);
         // 7.5: the invite's accept runs inside its click, so the activation holds.
         this._onSoundInviteAccepted = ({ bucket } = {}) => this._withAudio((audio) => {
             audio.setPreset('signals', { fromUser: true });
             audio.testCall(bucket);
         });
-        eventBus.on('sound:invite-accepted', this._onSoundInviteAccepted);
+        eventBus.on(EVENTS.SOUND_INVITE_ACCEPTED, this._onSoundInviteAccepted);
         // SND-2: the armed notice's START SOUND (a click: a user activation).
         this._onSoundStartRequested = () => this._withAudio(audio => audio.startFromUser());
-        eventBus.on('sound:start-requested', this._onSoundStartRequested);
+        eventBus.on(EVENTS.SOUND_START_REQUESTED, this._onSoundStartRequested);
         // 7.6: `M` turns sound on and off from anywhere (a key press is a
         // user activation), never from a text field or under a modal.
         this._onSoundKey = (event) => {
@@ -990,7 +992,7 @@ export class TopBar {
             audio.toggleFromUser();
             if (!announce) return;
             const { preset } = audio.soundView();
-            eventBus.emit('sound:status', {
+            eventBus.emit(EVENTS.SOUND_STATUS, {
                 message: preset === 'off' ? 'Sound off' : `Sound on · ${SOUND_PRESET_LABELS[preset]}`,
             });
         };
@@ -1420,7 +1422,7 @@ export class TopBar {
     // onto the clipped second row. Desktop only: `/m/` sheds in mobile.css.
     _fitCenter() {
         const center = this.els.center;
-        if (!center?.isConnected || document.documentElement?.dataset?.cvProfile === 'mobile') return;
+        if (!center?.isConnected || isMobileProfile()) return;
         for (const unit of CENTER_SHED_ORDER) center.classList.remove(`topbar__center--shed-${unit}`);
         for (const unit of CENTER_SHED_ORDER) {
             if (center.scrollHeight <= center.clientHeight) break;
@@ -2075,12 +2077,12 @@ export class TopBar {
         for (const off of this._worldToolOff || []) off();
         this._villageWeather?.destroy();
         this._cancelReactiveFrame();
-        eventBus.off('atmosphere:updated', this._onAtmosphere);
+        eventBus.off(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere);
         this._unpublishReservedRect?.();
         this.els.attention?.remove();
         this._unsubscribeOldestWait?.();
         this._unsubscribeOldestWait = null;
-        eventBus.off('ws:server-changed', this._onServerChanged);
+        eventBus.off(EVENTS.WS_SERVER_CHANGED, this._onServerChanged);
         if (this.timeInterval) {
             clearInterval(this.timeInterval);
             this.timeInterval = null;
@@ -2092,12 +2094,12 @@ export class TopBar {
         this._stopStaleTick();
         this._changelogController?.abort?.();
         this._changelogController = null;
-        eventBus.off('agent:added', this._onUpdate);
-        eventBus.off('agent:updated', this._onUpdate);
-        eventBus.off('agent:removed', this._onUpdate);
-        eventBus.off('fps:updated', this._onFps);
-        eventBus.off('village:state', this._onVillageState);
-        eventBus.off('chronicle:status', this._onChronicleStatus);
+        eventBus.off(EVENTS.AGENT_ADDED, this._onUpdate);
+        eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdate);
+        eventBus.off(EVENTS.AGENT_REMOVED, this._onUpdate);
+        eventBus.off(EVENTS.FPS_UPDATED, this._onFps);
+        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
+        eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus);
         if (this.els.connection) {
             this.els.connection.removeEventListener('click', this._onConnectionClick);
             this.els.connection.removeEventListener('mouseenter', this._onConnectionEnter);
@@ -2172,9 +2174,9 @@ export class TopBar {
         this.els.soundGroup?.removeEventListener('pointerenter', this._onSoundPrewarm);
         this.els.soundGroup?.removeEventListener('focusin', this._onSoundPrewarm);
         document.removeEventListener('keydown', this._onSoundKey);
-        eventBus.off('audio:sound-state', this._onSoundState);
-        eventBus.off('sound:invite-accepted', this._onSoundInviteAccepted);
-        eventBus.off('sound:start-requested', this._onSoundStartRequested);
+        eventBus.off(EVENTS.AUDIO_SOUND_STATE, this._onSoundState);
+        eventBus.off(EVENTS.SOUND_INVITE_ACCEPTED, this._onSoundInviteAccepted);
+        eventBus.off(EVENTS.SOUND_START_REQUESTED, this._onSoundStartRequested);
         this._reducedMotionQuery?.removeEventListener?.('change', this._onReducedMotionChange);
         this._reducedMotionQuery = null;
         this.chronicle?.destroy?.();

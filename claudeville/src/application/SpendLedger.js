@@ -1,4 +1,5 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { TokenUsage } from '../domain/value-objects/TokenUsage.js';
 
 // What the topbar used to show was the sum of every resident session's
@@ -208,14 +209,14 @@ export class SpendLedger {
         // Stopped while loading: stop() found nothing to unsubscribe yet.
         if (!this.running) return this;
         this._onChange = (agent) => this.observe(agent);
-        eventBus.on('agent:added', this._onChange);
-        eventBus.on('agent:updated', this._onChange);
+        eventBus.on(EVENTS.AGENT_ADDED, this._onChange);
+        eventBus.on(EVENTS.AGENT_UPDATED, this._onChange);
         // A removed agent's last observation stays banked; only the baseline goes.
         this._onRemoved = (agent) => {
             this._lastSeen.delete(agent.id);
             this._updateActive(agent.id, null);
         };
-        eventBus.on('agent:removed', this._onRemoved);
+        eventBus.on(EVENTS.AGENT_REMOVED, this._onRemoved);
         this.sample();
         return this;
     }
@@ -224,9 +225,9 @@ export class SpendLedger {
         if (this._stopPromise) return this._stopPromise;
         if (this.running) {
             this.running = false;
-            eventBus.off('agent:added', this._onChange);
-            eventBus.off('agent:updated', this._onChange);
-            eventBus.off('agent:removed', this._onRemoved);
+            eventBus.off(EVENTS.AGENT_ADDED, this._onChange);
+            eventBus.off(EVENTS.AGENT_UPDATED, this._onChange);
+            eventBus.off(EVENTS.AGENT_REMOVED, this._onRemoved);
         }
         this._stopPromise = this.flush();
         return this._stopPromise;
