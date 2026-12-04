@@ -47,10 +47,10 @@ function seedFixtureHome(home) {
   })}\n`);
 }
 
-function requestJson(baseUrl, pathname) {
+function requestJson(baseUrl, pathname, headers = {}) {
   const url = new URL(pathname, baseUrl);
   return new Promise((resolve, reject) => {
-    const request = http.get(url, { headers: { Host: url.host } }, response => {
+    const request = http.get(url, { headers: { Host: url.host, ...headers } }, response => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { body += chunk; });
@@ -183,7 +183,7 @@ test('HTTP sessions and WebSocket init honor the client session contract', { tim
     assert.notEqual(server.port, 4000);
 
     const websocketInit = await readInitFrame(server.port);
-    const httpPayload = await requestJson(server.baseUrl, '/api/sessions?force=1');
+    const httpPayload = await requestJson(server.baseUrl, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
     const wsSessions = sessionsById(websocketInit.sessions, 'WebSocket init');
     const httpSessions = sessionsById(httpPayload.sessions, 'HTTP');
 

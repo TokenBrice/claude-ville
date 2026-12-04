@@ -41,8 +41,8 @@ function seedOuterProviderDirs(t) {
   return env;
 }
 
-async function readServer(baseUrl, path) {
-  const response = await fetch(baseUrl + path, { signal: AbortSignal.timeout(5_000) });
+async function readServer(baseUrl, path, headers) {
+  const response = await fetch(baseUrl + path, { headers, signal: AbortSignal.timeout(5_000) });
   assert.equal(response.status, 200, path);
   return response.json();
 }
@@ -51,7 +51,7 @@ test('isolated server ignores discoverable GLM sessions and T3 quota inherited f
   const env = seedOuterProviderDirs(t);
   const explicit = await startIsolatedServer({ env });
   try {
-    const { sessions } = await readServer(explicit.baseUrl, '/api/sessions?force=1');
+    const { sessions } = await readServer(explicit.baseUrl, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
     assert.ok(sessions.some((session) => session.sessionId === `zai-${GLM_ID}`), 'control: GLM sentinel is discoverable');
     const { antigravity } = await readServer(explicit.baseUrl, '/api/usage');
     assert.equal(antigravity.geminiWeekly.usedPercent, USAGE_PERCENT, 'control: T3 quota sentinel is discoverable');
@@ -61,7 +61,7 @@ test('isolated server ignores discoverable GLM sessions and T3 quota inherited f
 
   const isolated = await startIsolatedServer();
   try {
-    const { sessions } = await readServer(isolated.baseUrl, '/api/sessions?force=1');
+    const { sessions } = await readServer(isolated.baseUrl, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
     assert.ok(!sessions.some((session) => session.sessionId === `zai-${GLM_ID}`));
     const { antigravity } = await readServer(isolated.baseUrl, '/api/usage');
     assert.equal(antigravity, null);

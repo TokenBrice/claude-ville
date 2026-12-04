@@ -12,7 +12,7 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { formatElapsed } from '../../claudeville/src/presentation/shared/Formatters.js';
 
-const { detectCollisions, DEPARTED_GRACE_MS } = workingSetService;
+const { detectCollisions, normalizedWorkingSet, DEPARTED_GRACE_MS } = workingSetService;
 const { normalizeSession } = adapterRegistry;
 
 function session(id, project, workingSet, extra = {}) {
@@ -29,6 +29,14 @@ function session(id, project, workingSet, extra = {}) {
 function file(pathname, op, at = 1) {
     return { path: pathname, op, at, source: 'transcript' };
 }
+
+test('working-set normalization always returns a Map', () => {
+    for (const input of [undefined, {}, { workingSet: null }, { workingSet: {} }, { workingSet: [] }]) {
+        assert.deepEqual(normalizedWorkingSet(input), new Map());
+    }
+    assert.deepEqual(normalizedWorkingSet({ workingSet: [file(' src/router.ts ', 'write')] }),
+        new Map([['src/router.ts', { op: 'write', at: 1 }]]));
+});
 
 test('two sessions writing the same canonical project path yield one loud collision', () => {
     const sessions = [

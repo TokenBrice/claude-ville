@@ -51,7 +51,12 @@ function pricingProvider(model, provider) {
 }
 
 function ratesForModel(model, provider = '') {
-    const selected = findModelRow(model, pricingProvider(model, provider));
+    const providerKey = registryProvider(provider);
+    const pricingKey = pricingProvider(model, providerKey);
+    const selected = findModelRow(model, pricingKey);
+    if (selected.isDefault && pricingKey === 'claude' && (providerKey === 'omp' || providerKey === 'opencode')) {
+        return { rate: null, match: selected.match, isDefault: true };
+    }
     return {
         rate: selected.row?.pricing && !selected.isDefault
             ? { match: selected.match, ...selected.row.pricing }

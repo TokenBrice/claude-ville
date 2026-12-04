@@ -54,16 +54,18 @@ class Socket extends EventEmitter {
   constructor() {
     super();
     this.writable = true;
+    this.writableLength = 0;
+    this.blockWrites = false;
     this.destroyed = false;
     this.messages = [];
   }
 
   write(frame) {
-    if ((frame[0] & 0xf) !== 1) return true;
+    if ((frame[0] & 0xf) !== 1) return !this.blockWrites;
     const marker = frame[1] & 0x7f;
     const offset = marker === 127 ? 10 : marker === 126 ? 4 : 2;
     this.messages.push(JSON.parse(frame.subarray(offset).toString('utf8')));
-    return true;
+    return !this.blockWrites;
   }
 
   end() { this.writable = false; }
@@ -79,6 +81,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
   process.env.HOME = home;
   process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
   Date.now = () => now;
+  require('../../claudeville/services/usageQuota.js')._test.resetQuotaCache();
   const registry = require('../../claudeville/adapters/index.js');
   let rows = [
     { sessionId: 'claude-slash/id', lastActivity: now, lastMessage: 'first' },
@@ -434,6 +437,135 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(next.type, 'update', 'the next broadcast is a full update');
       assert.equal(next.scanning, false);
       assert.equal(next.sessions[0].lastMessage, 'after a failed resync');
+    });
+
+    await t.test('a draining delta client resumes from the newest canonical snapshot and latest controls', () => {
+      const slow = new Socket();
+      wire.wsClients.add(slow);
+      wire.sendInitialData(slow, { scanning: false });
+      wire.handleTextMessage(slow, JSON.stringify({ type: 'hello', deltas: true, deltaVersion: 2 }));
+      slow.blockWrites = true;
+      const accepted = update(rows.map(row => ({ ...row, lastMessage: 'accepted before drain' })));
+      assert.equal(accepted.type, 'update-delta');
+      assert.deepEqual(slow.messages.at(-1), accepted, 'a write returning false was accepted by the socket');
+      const frames = slow.messages.length;
+
+      const firstSkipped = update(rows.map(row => ({ ...row, lastMessage: 'first missed delta' })));
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      wire.sendInitialData(slow, { scanning: false });
+      wire.wsSend(slow, { type: 'focus-external-result', ok: false });
+      assert.equal(firstSkipped.type, 'update-delta');
+      const nextSkipped = update([...rows, { sessionId: 'while-draining', lastActivity: now }]);
+      assert.equal(nextSkipped.type, 'update-delta');
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      wire.sendInitialData(slow, { scanning: false });
+      wire.wsSend(slow, { type: 'focus-external-result', ok: true });
+      const pongAt = now;
+
+      assert.equal(slow.messages.length, frames);
+      slow.emit('drain');
+      assert.deepEqual(slow.messages.slice(frames), [{ type: 'pong', timestamp: pongAt }]);
+      const latest = update(rows.map(row => ({ ...row, lastMessage: 'newest while draining again' })));
+      assert.equal(latest.type, 'update-delta');
+      slow.blockWrites = false;
+      slow.emit('drain');
+      const [, init, focusResult, full] = slow.messages.slice(frames);
+      assert.deepEqual(slow.messages.slice(frames).map(message => message.type), ['pong', 'init', 'focus-external-result', 'update']);
+      assert.equal(init.seq, nextSkipped.seq);
+      assert.deepEqual(focusResult, { type: 'focus-external-result', ok: true });
+      assert.equal(full.seq, latest.seq);
+      assert.deepEqual(full, legacy.messages.at(-1));
+
+      const resumed = update(rows.map(row => ({ ...row, lastMessage: 'resumed deltas' })));
+      assert.deepEqual(slow.messages.at(-1), resumed);
+      assert.equal(resumed.baseSeq, full.seq);
+      assert.deepEqual(reconstruct(applyPatch(wire.keyedBroadcastState(coreState(full)), resumed.patch)),
+        coreState(legacy.messages.at(-1)));
+      wire.wsClients.delete(slow);
+    });
+
+    await t.test('unchanged sessions still clear a provisional init, including during backpressure', () => {
+      const slow = new Socket();
+      wire.wsClients.add(slow);
+      slow.blockWrites = true;
+      wire.sendInitialData(slow, { scanning: false });
+      const missed = update(rows.map(row => ({ ...row, lastMessage: 'before the provisional init' })));
+      wire.sendInitialData(slow, { scanning: true, staleAt: now });
+      slow.blockWrites = false;
+      slow.emit('drain');
+      const [, init, recovery] = slow.messages;
+      assert.equal(init.type, 'init');
+      assert.equal(init.scanning, true);
+      assert.equal(init.staleAt, now);
+      assert.equal(recovery.type, 'update');
+      assert.equal(recovery.seq, missed.seq);
+      assert.equal(recovery.scanning, true);
+      assert.equal(recovery.staleAt, now);
+
+      slow.blockWrites = true;
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      wire.broadcastUpdate({ reason: 'scan-complete' });
+      assert.equal(slow.messages.at(-1).type, 'pong');
+      slow.blockWrites = false;
+      slow.emit('drain');
+      const full = slow.messages.at(-1);
+      assert.equal(full.type, 'update');
+      assert.ok(full.seq > init.seq);
+      assert.equal(full.scanning, false);
+      assert.equal(full.staleAt, null);
+      assert.deepEqual(coreState(full), coreState(init));
+      const frames = slow.messages.length;
+      wire.broadcastUpdate({ reason: 'still-unchanged' });
+      assert.equal(slow.messages.length, frames);
+      wire.wsClients.delete(slow);
+    });
+
+    await t.test('a draining socket closes above the writable byte cap', () => {
+      const slow = new Socket();
+      wire.wsClients.add(slow);
+      slow.blockWrites = true;
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      slow.writableLength = wire.WS_BACKPRESSURE_BYTES;
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      assert.equal(slow.writable, true);
+      slow.writableLength++;
+      wire.handleTextMessage(slow, '{"type":"ping"}');
+      assert.equal(slow.writable, false);
+      assert.equal(wire.wsClients.has(slow), false);
+      slow.emit('drain');
+      assert.equal(slow.messages.length, 1, 'closing discards the pending controls');
+    });
+
+    await t.test('failed or destroyed upgrades never register a WebSocket', () => {
+      const host = 'localhost:4000';
+      const request = {
+        method: 'GET',
+        url: '/ws',
+        headers: {
+          host,
+          origin: `http://${host}`,
+          upgrade: 'websocket',
+          connection: 'Upgrade',
+          'sec-websocket-version': '13',
+          'sec-websocket-key': Buffer.alloc(16).toString('base64'),
+        },
+      };
+      const socket = new Socket();
+      let finishUpgrade;
+      socket.write = (headers, callback) => { finishUpgrade = callback; };
+      wire.handleWebSocketUpgrade(request, socket);
+      finishUpgrade(new Error('upgrade write failed'));
+      assert.equal(socket.destroyed, true);
+      assert.equal(wire.wsClients.has(socket), false);
+
+      const closed = new Socket();
+      closed.write = socket.write;
+      wire.handleWebSocketUpgrade(request, closed);
+      closed.destroy();
+      finishUpgrade();
+      assert.equal(wire.wsClients.has(closed), false);
+      closed.write = () => assert.fail('wrote to an already destroyed socket');
+      wire.handleWebSocketUpgrade(request, closed);
     });
 
     await t.test('EN-9: a heartbeat after a process pause refreshes every socket instead of closing it', () => {
