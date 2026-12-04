@@ -1,0 +1,1003 @@
+import { overlayContextAttributes } from '../shared/DisplaySettings.js';
+import { installP3OverlayInks } from './DisplayColor.js';
+import { AgentSprite } from './AgentSprite.js';
+import { SpriteRenderer } from './SpriteRenderer.js';
+import { releaseFrameShade } from './RakingLight.js';
+import { releaseShadeField } from './ShadeField.js';
+import { releaseOuterOcean } from './CoastBake.js';
+import { releaseCanvasWaterLayers } from './CanvasWaterState.js';
+import { createPostFx } from './postfx/PostFx.js';
+import { createPostFxFeed } from './postfx/PostFxFeed.js';
+import { createGpuWorldRenderer, probeWebgl2Raster } from './gpu/GpuWorldRenderer.js';
+import {
+    forcedGpuWorldRendererMode,
+    isChromiumBrowser,
+    resolveGpuWorldRendererMode,
+    shouldProbeWebGpu,
+    webGpuOutcomeSkipsProbe,
+} from './gpu/GpuWorldPolicy.js';
+import { releasePoolReceiverMask } from './CanvasPoolMask.js';
+import { releaseEmitterCutsBacking } from './EmitterCuts.js';
+import { canvasDpr, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+
+// Keep the field through a quick return so midday shade is already in the first frame.
+const SHADE_SUSPEND_GRACE_MS = 2000;
+
+const WORLD_FALLBACK_PREP_TIMEOUT_MS = 5000;
+
+// Stage B (webgpu contract §8.1) — the default WebGPU world (module, hardware
+// adapter, device, every pipeline) resolves as soon as App loads the renderer
+// (`IsometricRenderer.prewarmBackend`, beside the asset fetch),
+// so on a warm shader cache it is ready by the mount. One still compiling at
+// the mount (a cold cache: the first boot after a WGSL, browser or driver
+// change) never delays the first frame: the World mounts WebGL2 and switches
+// to WebGPU once it is ready and the reveal is done (`_queueWebGpuSwitch`).
+// `?renderer=webgpu` waits for it instead.
+let earlyWebGpu = null;
+
+// FP-9 — the last WebGPU resolution's outcome on this browser build
+// (`webGpuOutcomeSkipsProbe`): a found adapter clears it.
+const WEBGPU_OUTCOME_KEY = 'cv-webgpu-outcome';
+function knownNoWebGpuAdapter() {
+    try {
+        const record = JSON.parse(globalThis.localStorage?.getItem(WEBGPU_OUTCOME_KEY) || 'null');
+        return webGpuOutcomeSkipsProbe(record, { userAgent: globalThis.navigator?.userAgent });
+    } catch (_) {
+        return false;
+    }
+}
+function storeWebGpuOutcome(value) {
+    try {
+        if (value?.available) globalThis.localStorage?.removeItem(WEBGPU_OUTCOME_KEY);
+        else if (value?.reason === 'no-adapter') {
+            globalThis.localStorage?.setItem(WEBGPU_OUTCOME_KEY, JSON.stringify({ webgpu: 'no-adapter', ua: String(globalThis.navigator?.userAgent || ''), at: Date.now() }));
+        }
+    } catch (_) { /* storage unavailable */ }
+}
+
+function wantsWebGpu(params) {
+    const softwareRaster = !forcedGpuWorldRendererMode(params) && probeWebgl2Raster().softwareRaster;
+    return shouldProbeWebGpu(params, {
+        chromium: isChromiumBrowser(globalThis.navigator),
+        gpu: Boolean(globalThis.navigator?.gpu),
+        softwareRaster,
+        knownNoAdapter: knownNoWebGpuAdapter(),
+    });
+}
+
+function resolveWebGpuWorld() {
+    const entry = { settled: false, value: null, promise: null };
+    entry.promise = import('./gpu/GpuWorldRendererWebGPU.js')
+        .then(async module => ({ ...(await module.prepareGpuWorldWebGPU()), create: module.createGpuWorldRendererWebGPU }))
+        .catch(error => ({ available: false, reason: String(error?.message || error) }))
+        .then((value) => {
+            entry.settled = true;
+            entry.value = value;
+            storeWebGpuOutcome(value);
+            return value;
+        });
+    return entry;
+}
+
+function releaseWebGpuWorld(entry) {
+    entry?.promise.then(value => value?.device?.destroy?.());
+}
+
+function createPreparedWebGpuWorld(prepared, canvas) {
+    let world;
+    try {
+        world = prepared.create({ canvas, enabled: true, device: prepared.device, adapter: prepared.adapter, pipelines: prepared.pipelines });
+        return world;
+    } finally {
+        if (!world) prepared.device?.destroy?.();
+    }
+}
+
+// Staged WebGPU fallback recovery runs outside the hot rAF frame so the last
+// good frame stays visible on screen, while using a next-task timer instead of
+// low-priority `requestIdleCallback` (which can defer up to its 100 ms timeout
+// per stage under host or GPU-process contention).
+function scheduleFallbackStep(callback) {
+    return setTimeout(callback, 0);
+}
+
+export const worldBackendController = {
+    initializeWorldBackend(canvas) {
+        this.canvas = canvas;
+        this.fxCanvas = canvas.parentElement?.querySelector?.('#worldFxCanvas') || null;
+        this.overlayCanvas = canvas.parentElement?.querySelector?.('#worldOverlayCanvas') || null;
+        // alpha:false matches App.js resize; the sky pass repaints the full
+        // viewport opaquely every frame (context attributes are fixed by the
+        // first getContext call, so every main-canvas site must agree).
+        this.ctx = canvas.getContext('2d', { alpha: false });
+        if (!this.ctx) {
+            console.warn('[IsometricRenderer] show skipped: failed to get 2d context');
+            return false;
+        }
+        this._resizeAuxiliaryBackingStores(canvas.width, canvas.height);
+        if (!this.overlayCtx) {
+            console.warn('[IsometricRenderer] show skipped: failed to get overlay 2d context');
+            return false;
+        }
+        // The parity, lifecycle, memory, and reference-hardware gates promote
+        // the GPU-resident diorama to the default on a hardware rasterizer; a
+        // software one (SwiftShader, llvmpipe) takes the Canvas world.
+        // Stage B: a Chromium browser takes WebGPU when `resolveBackend` had
+        // its adapter, device and pipelines (still compiling: WebGL2 now, and
+        // the switch once ready); Safari and Firefox take WebGL2.
+        // `?renderer=canvas` keeps the production fallback, `?renderer=webgl`
+        // forces WebGL2 and `?renderer=webgpu` WebGPU (only these skip the
+        // probe; an empty or unknown value probes like no parameter), and
+        // `?postfx=0` is the allocation-free escape. Any WebGPU failure
+        // before or at this synchronous mount lands on WebGL2 first.
+        const params = new URLSearchParams(window.location.search);
+        const postFxEnabled = params.get('postfx') !== '0';
+        const forced = forcedGpuWorldRendererMode(params);
+        const chromium = isChromiumBrowser(globalThis.navigator);
+        const webgpu = this._resolvedBackend;
+        const pendingWebGpu = this._pendingWebGpu;
+        this._resolvedBackend = null;
+        this._pendingWebGpu = null;
+        const raster = forced ? { webgl2: true, softwareRaster: false } : probeWebgl2Raster();
+        const requestedMode = resolveGpuWorldRendererMode(params, {
+            ...raster,
+            webgpu: webgpu?.available === true,
+            webgpuSoftware: webgpu?.isFallbackAdapter === true,
+            chromium,
+        });
+        this.gpuWorld = null;
+        let webgpuStartFailed = false;
+        if (postFxEnabled && requestedMode === 'webgpu' && this.fxCanvas) {
+            const world = createPreparedWebGpuWorld(webgpu, this.fxCanvas);
+            if (this._disposed) {
+                world?.dispose?.();
+                releaseWebGpuWorld(pendingWebGpu);
+                return false;
+            }
+            this.gpuWorld = world;
+            if (!this.gpuWorld?.isActive?.()) {
+                // The canvas already holds a WebGPU context: WebGL2 needs a
+                // fresh element in its place.
+                console.warn('[IsometricRenderer] WebGPU world failed to start; falling back to WebGL2');
+                webgpuStartFailed = true;
+                this.gpuWorld?.dispose?.();
+                this.gpuWorld = null;
+                this._replaceFxCanvas(this.fxCanvas.cloneNode(false));
+            }
+        } else {
+            webgpu?.device?.destroy?.();
+        }
+        if (!this.gpuWorld && postFxEnabled && (requestedMode === 'webgl' || requestedMode === 'webgpu') && this.fxCanvas) {
+            this.gpuWorld = createGpuWorldRenderer({ canvas: this.fxCanvas, enabled: true });
+        }
+        this.worldRendererMode = this.gpuWorld?.isActive?.() ? (this.gpuWorld.backend || 'webgl') : 'canvas';
+        const switchLater = Boolean(pendingWebGpu) && this.worldRendererMode === 'webgl';
+        if (pendingWebGpu && !switchLater) releaseWebGpuWorld(pendingWebGpu);
+        // §8.1 — one console line naming the backend and why (field reports).
+        let webgpuNote = chromium ? 'not requested' : 'not requested (not Chromium)';
+        if (chromium && !forced && !raster.softwareRaster && knownNoWebGpuAdapter()) webgpuNote = 'not requested (no adapter on a recent boot)';
+        if (webgpuStartFailed) webgpuNote = 'failed to start';
+        else if (switchLater) webgpuNote = 'compiling (switches when ready)';
+        else if (webgpu) webgpuNote = webgpu.available ? 'ready' : `unavailable: ${webgpu.reason}`;
+        this._backendSelection = {
+            forced,
+            postFxEnabled,
+            webglNote: forced ? 'not probed' : (raster.webgl2 ? (raster.softwareRaster ? 'software' : 'hardware') : 'none'),
+        };
+        this._noteWorldBackend(webgpuNote);
+        if (switchLater) this._queueWebGpuSwitch(pendingWebGpu);
+        this._applyDisplayColor();
+        this.postFx = (!this.gpuWorld && postFxEnabled && this.fxCanvas)
+            ? createPostFx({ canvas: this.fxCanvas, enabled: true })
+            : null;
+        this.postFxFeed = createPostFxFeed();
+        this.postFx?.resize?.(canvas.width, canvas.height);
+        this.gpuWorld?.resize?.(canvas.width, canvas.height);
+        for (const sprite of this.agentSprites.values()) {
+            sprite.setGpuWorldEnabled?.(this.gpuWorld?.isActive?.() === true);
+        }
+        this._postFxCanvasVisible = null;
+        this._setPostFxCanvasVisible(
+            this.gpuWorld?.isActive?.() === true || this.postFx?.isActive?.() === true,
+        );
+    },
+
+    disposeWorldBackend() {
+        this.postFx?.dispose?.();
+        this.postFx = null;
+        this.gpuWorld?.dispose?.();
+        this.gpuWorld = null;
+        this.worldRendererMode = 'canvas';
+        this.worldBackendReason = null;
+        this.worldBackendNotes = null;
+        this.releaseResolvedBackend();
+        this._cancelFallbackPrep();
+        this._worldSwap?.gpuWorld?.dispose?.();
+        this._worldSwap = null;
+        this.postFxFeed?.dispose?.();
+        this.postFxFeed = null;
+        this._setPostFxCanvasVisible(false);
+    },
+
+    shouldHoldFallbackFrame(now) {
+        this._fallBackFromWebGpu();
+        if (this._fallbackPrep) {
+            const prep = this._fallbackPrep;
+            if (now - prep.startedAt < WORLD_FALLBACK_PREP_TIMEOUT_MS) return true;
+            this._failFallbackPrep(prep, new Error('World fallback preparation exceeded its 5 s frame hold'));
+        }
+        return false;
+    },
+
+    prewarmBackend(search = globalThis.location?.search || '') {
+        const key = String(search || '');
+        if (earlyWebGpu?.search === key) return true;
+        releaseWebGpuWorld(earlyWebGpu?.entry);
+        earlyWebGpu = null;
+        if (!wantsWebGpu(new URLSearchParams(key))) return false;
+        earlyWebGpu = { search: key, entry: resolveWebGpuWorld() };
+        return true;
+    },
+
+    async resolveBackend(Renderer, search = window.location.search) {
+        this.releaseResolvedBackend();
+        if (this._disposed) return null;
+        const key = String(search || '');
+        Renderer.prewarmBackend(key);
+        const entry = earlyWebGpu?.search === key ? earlyWebGpu.entry : null;
+        earlyWebGpu = null;
+        if (!entry) return null;
+        this._pendingWebGpu = entry;
+        if (forcedGpuWorldRendererMode(new URLSearchParams(key)) === 'webgpu') await entry.promise;
+        if (this._pendingWebGpu !== entry) return null;
+        if (entry.settled) {
+            this._pendingWebGpu = null;
+            this._resolvedBackend = entry.value;
+            return entry.value;
+        }
+        return { available: false, pending: true, reason: 'compiling' };
+    },
+
+    releaseResolvedBackend() {
+        this._resolvedBackend?.device?.destroy?.();
+        this._resolvedBackend = null;
+        releaseWebGpuWorld(this._pendingWebGpu);
+        this._pendingWebGpu = null;
+    },
+
+    // §8.1 — `worldBackendReason` (Shift-D, diagnostics) and one console line
+    // naming the World backend and why, so a field report is diagnosable;
+    // `worldBackendNotes` holds the same parts for Shift-D's rows. A session
+    // note (`_backendSessionNote`: the GPU-crash Canvas policy) belongs to the
+    // selection, not to either backend's outcome.
+    _noteWorldBackend(webgpuNote) {
+        const { forced = null, postFxEnabled = true, webglNote = 'not probed' } = this._backendSelection || {};
+        const selection = `${forced ? `?renderer=${forced}` : 'default'}${postFxEnabled ? '' : ' ?postfx=0'}`;
+        const session = this._backendSessionNote || null;
+        this.worldBackendNotes = { selection, session, webgpu: String(webgpuNote), webgl2: webglNote };
+        this.worldBackendReason = `${selection}${session ? ` (${session})` : ''} · webgpu ${webgpuNote} · webgl2 ${webglNote}`;
+        console.info(`[IsometricRenderer] world backend: ${this.worldRendererMode} (${this.worldBackendReason})`);
+    },
+
+    // Stage B — the WebGPU world finished compiling after a WebGL2 mount:
+    // build it on a fresh fx canvas (off the document) and hand it to the
+    // loop, which swaps it in at a frame boundary (`_beginWorldSwap`).
+    _queueWebGpuSwitch(entry) {
+        this._pendingWebGpu = entry;
+        return entry.promise.then((prepared) => {
+            if (this._pendingWebGpu !== entry) return;
+            this._pendingWebGpu = null;
+            if (!prepared?.available || !this.running || this._disposed || this.worldRendererMode !== 'webgl' || !this.fxCanvas) {
+                prepared?.device?.destroy?.();
+                if (this.running && this.worldRendererMode === 'webgl') this._noteWorldBackend(`unavailable: ${prepared?.reason || 'renderer changed'}`);
+                return;
+            }
+            const canvas = this.fxCanvas.cloneNode(false);
+            const next = createPreparedWebGpuWorld(prepared, canvas);
+            if (this._disposed || !next?.isActive?.()) {
+                next?.dispose?.();
+                if (!this._disposed) this._noteWorldBackend('failed to start');
+                return;
+            }
+            this._worldSwap = { gpuWorld: next, canvas, previous: null };
+            this._invalidateIdleFrame();
+        });
+    },
+
+    // The swap waits for a healthy WebGL2 world and no armed first-frame
+    // signal (the reveal samples the fx canvas it presented). The frame then
+    // renders on the WebGPU world; `_endWorldSwap` keeps it only if it drew.
+    // The WebGPU ladder starts at the level WebGL2 shows (and any override):
+    // a fresh ladder would open at MINIMAL while it latches, a visible drop.
+    // A fallback swap (`_fallBackFromWebGpu`) runs the other way, from a
+    // failed (inactive) WebGPU world to a fresh WebGL2 one, and runs on an
+    // armed first frame too: that frame's reveal then samples the WebGL2
+    // canvas it drew, never a Canvas-world frame of the failed one.
+    _beginWorldSwap() {
+        const swap = this._worldSwap;
+        if (!swap || (this._firstFrameReason && !swap.fallback) || !this.gpuWorld) return null;
+        if (!swap.fallback && !this.gpuWorld.isActive?.()) return null;
+        this._worldSwap = null;
+        swap.previous = this.gpuWorld;
+        swap.gpuWorld.resize?.(swap.previous.width, swap.previous.height);
+        // Both backends keep the same fall history even if the swap frame is retried.
+        if (swap.previous._rain && swap.gpuWorld._rain) swap.gpuWorld._rain.motion = swap.previous._rain.motion;
+        const ladder = swap.previous.qualityLadder?.getState?.();
+        if (ladder && swap.gpuWorld.qualityLadder) {
+            swap.gpuWorld.qualityLadder.reset(ladder.level);
+            if (ladder.override != null) swap.gpuWorld.qualityLadder.setOverride(ladder.override);
+        }
+        this.gpuWorld = swap.gpuWorld;
+        this.worldRendererMode = swap.gpuWorld.backend || 'webgl';
+        this._applyDisplayColor();
+        return swap;
+    },
+
+    _endWorldSwap(swap) {
+        const next = swap.gpuWorld;
+        if (this.gpuWorld === next && next.isActive?.() && next.frames > 0) {
+            // The frame drew on the new canvas in this task: it replaces the
+            // old canvas before the page presents, so no frame is skipped.
+            this._replaceFxCanvas(swap.canvas);
+            this._postFxCanvasVisible = null;
+            this._setPostFxCanvasVisible(true);
+            swap.previous.dispose?.();
+            this._noteWorldBackend(swap.fallback || 'ready (switched from WebGL2 after compiling)');
+            return;
+        }
+        // Not drawn (a Canvas-required frame, or a failure): this frame's
+        // Canvas fallback stands and the previous world resumes (a failed
+        // WebGPU one stays inactive, so Canvas draws); a healthy next world
+        // retries on the next frame.
+        if (this.gpuWorld === next) {
+            this.gpuWorld = swap.previous;
+            this.worldRendererMode = swap.previous.backend || 'webgl';
+            this._applyDisplayColor();
+        }
+        if (next.isActive?.() && this.running && this.gpuWorld === swap.previous) {
+            this._worldSwap = { gpuWorld: next, canvas: swap.canvas, previous: null, fallback: swap.fallback };
+            return;
+        }
+        next.dispose?.();
+        if (!this.running) return;
+        if (swap.fallback && this.gpuWorld === swap.previous) this._dropToCanvasWorld(`${swap.fallback} · WebGL2 fallback failed`);
+        else if (!swap.fallback) this._noteWorldBackend('failed to start');
+    },
+
+    // An unrecoverable WebGPU world (its `failure`: a frame exception, a
+    // validation or out-of-memory error in its frame scope, a destroyed
+    // device, a failed rebuild) swaps in reverse to a fresh WebGL2 world on
+    // a cloned fx canvas (without WebGL2, the Canvas world for the session).
+    // An asynchronous failure, found at a frame's start, left the last good
+    // frame presented: the loop holds it (draws nothing) while idle tasks
+    // build the WebGL2 world, re-bake the terrain canvas and draw the swap
+    // frame (`_stepFallbackPrep`, through `renderNow`), so no loop frame
+    // carries that work and the camera resumes with an ordinary step. A frame
+    // exception (`inFrame`) left a broken frame in this task: the fallback
+    // resolves now and `_loop` renders that frame again in the same task.
+    _fallBackFromWebGpu({ inFrame = false } = {}) {
+        const failure = this.gpuWorld?.failure;
+        if (!failure || this.worldRendererMode !== 'webgpu' || this._worldSwap || this._fallbackPrep || !this.fxCanvas) return;
+        const prep = {
+            note: `failed in frame: ${failure.summary}`,
+            failed: this.gpuWorld,
+            stage: 'build',
+            startedAt: performance.now(),
+            canvas: null,
+            next: null,
+            timerId: null,
+        };
+        this._fallbackPrep = prep;
+        try {
+            if (inFrame) this._stepFallbackPrep({ now: true });
+            else prep.timerId = scheduleFallbackStep(() => {
+                prep.timerId = null;
+                this._stepFallbackPrep({ prep });
+            });
+        } catch (error) {
+            this._failFallbackPrep(prep, error);
+        }
+    },
+
+    // One staged task of the pending fallback: build the WebGL2 world; re-bake
+    // the terrain canvas it uploads; arm the swap and draw it (`renderNow`).
+    // `now` (a frame exception, or `renderNow` drawing during the hold) builds
+    // and arms in this task and leaves the bake to the frame about to draw.
+    // A World that stopped, left for Dashboard or changed world meanwhile
+    // drops the pending fallback; the next frame starts it again.
+    _stepFallbackPrep({ now = false, prep = this._fallbackPrep } = {}) {
+        if (!prep || prep !== this._fallbackPrep) return;
+        if (prep.timerId != null) {
+            clearTimeout(prep.timerId);
+            prep.timerId = null;
+        }
+        try {
+            if (
+                !this.running
+                || this._disposed
+                || !this._worldModeActive
+                || this._worldResourcesSuspended
+                || this._contextLost
+                || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+                || this.gpuWorld !== prep.failed
+            ) {
+                this._cancelFallbackPrep();
+                return;
+            }
+            if (performance.now() - prep.startedAt >= WORLD_FALLBACK_PREP_TIMEOUT_MS) {
+                throw new Error('World fallback preparation exceeded its 5 s frame hold');
+            }
+            if (prep.stage === 'build') {
+                prep.canvas = this.fxCanvas.cloneNode(false);
+                prep.next = createGpuWorldRenderer({ canvas: prep.canvas, enabled: true });
+                prep.stage = 'bake';
+                if (!now) {
+                    prep.timerId = scheduleFallbackStep(() => {
+                        prep.timerId = null;
+                        this._stepFallbackPrep({ prep });
+                    });
+                    return;
+                }
+            } else if (prep.stage === 'bake' && !now) {
+                this._getTerrainCache();
+                prep.stage = 'swap';
+                prep.timerId = scheduleFallbackStep(() => {
+                    prep.timerId = null;
+                    this._stepFallbackPrep({ prep });
+                });
+                return;
+            }
+            if (prep.next?.isActive?.()) {
+                this._worldSwap = { gpuWorld: prep.next, canvas: prep.canvas, previous: null, fallback: prep.note };
+                this._fallbackPrep = null;
+            } else {
+                this._cancelFallbackPrep();
+                this._dropToCanvasWorld(`${prep.note} · WebGL2 unavailable`);
+            }
+            this._invalidateIdleFrame();
+            if (now) return;
+            // A hold is not a motion interval; resume with an ordinary step.
+            this._lastFrameTime = null;
+            this.renderNow();
+        } catch (error) {
+            this._failFallbackPrep(prep, error);
+        }
+    },
+
+    _failFallbackPrep(prep, error) {
+        if (prep?.timerId != null) {
+            clearTimeout(prep.timerId);
+            prep.timerId = null;
+        }
+        if (this._fallbackPrep === prep) this._fallbackPrep = null;
+        if (this._worldSwap?.gpuWorld === prep.next) this._worldSwap = null;
+        try {
+            prep.next?.dispose?.();
+        } catch (disposeError) {
+            this._reportFrameFailure(disposeError, 'fallback-dispose');
+        }
+        prep.next = null;
+        this._reportFrameFailure(error, `fallback-${prep.stage}`);
+        try {
+            this._dropToCanvasWorld(`${prep.note} · ${error?.message || error} · Canvas recovery`);
+        } catch (recoveryError) {
+            this._reportFrameFailure(recoveryError, 'fallback-canvas');
+        } finally {
+            this._lastFrameTime = null;
+            this._invalidateIdleFrame();
+            this._startLoop();
+        }
+    },
+
+    _cancelFallbackPrep() {
+        const prep = this._fallbackPrep;
+        this._fallbackPrep = null;
+        if (prep?.timerId != null) {
+            clearTimeout(prep.timerId);
+            prep.timerId = null;
+        }
+        const next = prep?.next;
+        if (prep) prep.next = null;
+        next?.dispose?.();
+    },
+
+    // The Canvas world for the rest of the session (no GPU world at all).
+    _dropToCanvasWorld(note) {
+        const prep = this._fallbackPrep;
+        const swap = this._worldSwap;
+        const previous = this.gpuWorld;
+        this._fallbackPrep = null;
+        if (prep?.timerId != null) {
+            clearTimeout(prep.timerId);
+            prep.timerId = null;
+        }
+        this._worldSwap = null;
+        this.gpuWorld = null;
+        this.worldRendererMode = 'canvas';
+        this._postFxCanvasVisible = null;
+        try {
+            this._setPostFxCanvasVisible(false);
+            this._applyDisplayColor();
+            this._noteWorldBackend(note);
+        } finally {
+            try {
+                prep?.next?.dispose?.();
+            } finally {
+                try {
+                    swap?.gpuWorld?.dispose?.();
+                } finally {
+                    previous?.dispose?.();
+                }
+            }
+        }
+    },
+
+    // Every #worldFxCanvas replacement goes through here: the new element
+    // takes the live one's CSS box and App's resize bookkeeping (a resize
+    // since the clone would otherwise leave it at a stale box), and App's
+    // resize resolves the surfaces from the DOM, so later resizes reach it.
+    _replaceFxCanvas(next) {
+        const current = this.fxCanvas;
+        if (!current || !next || current === next) return;
+        next.style.width = current.style.width;
+        next.style.height = current.style.height;
+        next._claudeVilleDpr = current._claudeVilleDpr;
+        next._claudeVilleCssWidth = current._claudeVilleCssWidth;
+        next._claudeVilleCssHeight = current._claudeVilleCssHeight;
+        current.replaceWith(next);
+        this.fxCanvas = next;
+    },
+
+    pauseForVisibility() {
+        this._visibilityPaused = true;
+        this._worldResourceGeneration++;
+        this._stopLoop();
+        if (this._worldResourcesSuspended) this.assets?.suspend?.();
+        this.releaseVolatileCaches({ deferShade: true });
+    },
+
+    resumeFromVisibility({ active = true } = {}) {
+        this._visibilityPaused = false;
+        this._worldModeActive = Boolean(active);
+        this._lastFrameTime = performance.now();
+        if (this._worldModeActive) {
+            void this._beginWorldModeResume();
+        } else {
+            this._worldResourceGeneration++;
+            this._stopLoop();
+            this._suspendWorldModeResources();
+        }
+    },
+
+    // A lost 2D World context. App reloads the page on a real GPU-process
+    // crash (it blanks every accelerated canvas, module caches included);
+    // this in-place path serves a crash App may not reload for
+    // (`canvasFallback`: a second one within its window, which also drops the
+    // GPU world for the Canvas world) and a synthetic loss. The loss only
+    // stops the loop (resizing a DOM canvas to zero here would stop the
+    // browser restoring it); the restore runs a Dashboard trip: drop every
+    // World resource, rebuild them all.
+    handleContextLost() {
+        this._contextLost = true;
+        this._worldResourceGeneration++;
+        this._stopLoop();
+        this.releaseVolatileCaches();
+    },
+
+    handleContextRestored({ canvasFallback = false } = {}) {
+        this._contextLost = false;
+        this._resumeFrameFailures();
+        this._lastFrameTime = performance.now();
+        if (canvasFallback && this.worldRendererMode !== 'canvas') {
+            // A session policy, not a WebGPU outcome: the note sits in the
+            // selection slot (the webgpu/webgl2 slots keep what they said).
+            this._backendSessionNote = 'GPU process crashed twice in 2 min: Canvas world, no reload';
+            this._dropToCanvasWorld(this.worldBackendNotes?.webgpu ?? 'not probed');
+        }
+        if (!this._worldModeActive) return Promise.resolve(false);
+        this._suspendWorldModeResources({ keepSurfaces: true });
+        return this._beginWorldModeResume();
+    },
+
+    _releaseWorldShade() {
+        clearTimeout(this._shadeReleaseTimer);
+        this._shadeReleaseTimer = null;
+        releaseFrameShade(this);
+        releaseShadeField(this);
+    },
+
+    releaseVolatileCaches({ deferShade = false } = {}) {
+        if (deferShade && this._shadeFieldState?.ready) {
+            this._shadeReleaseTimer ??= setTimeout(() => this._releaseWorldShade(), SHADE_SUSPEND_GRACE_MS);
+        } else {
+            this._releaseWorldShade();
+        }
+        this._releaseTerrainArtifactWork();
+        releaseCanvasBackingStore(this.terrainCache);
+        this.terrainCache = null;
+        this._terrainResident = null;
+        this.terrainCacheKey = '';
+        this._cancelTerrainRestage();
+        this.terrainCacheBounds = null;
+        this.terrainCacheMeta = null;
+        releaseCanvasBackingStore(this.atmosphereVignetteCache);
+        this.atmosphereVignetteCache = null;
+        this.atmosphereVignetteCacheKey = '';
+        releaseCanvasBackingStore(this._fastVignetteStamp);
+        this._fastVignetteStamp = null;
+        this._fastVignetteStampKey = '';
+        releaseCanvasBackingStore(this._poolLayer);
+        releaseCanvasBackingStore(this._poolShadeLayer);
+        this._poolLayer = null;
+        this._poolShadeLayer = null;
+        this._poolLayerRect = null;
+        releasePoolReceiverMask(this);
+        releaseEmitterCutsBacking(this);
+        releaseCanvasWaterLayers(this._canvasWater);
+        releaseOuterOcean(this);
+        releaseCanvasMap(this.lightGradientCache);
+        this.lightFadeColorCache?.clear?.();
+        this.lightColorRgbCache?.clear?.();
+        this.skyRenderer?.releaseCache?.();
+        this.trailRenderer?.pause?.();
+        this.weatherRenderer?.dispose?.();
+        // The water mask is a viewport-sized volatile surface like the rest of
+        // this list; `fillWater` rebuilds it on the next frame. Without this it
+        // survived context loss, which the lifecycle smoke reports as leaked
+        // volatile pixels.
+        this.postFxFeed?.dispose?.();
+        releaseCanvasBackingStore(this._semanticGroundCanvas);
+        this._semanticGroundCanvas = null;
+        this._semanticGroundKey = null;
+        // 0.2 — the ground-cue stamp atlas (and the pooled records that point
+        // at it) rebuilds from the first painted cue after release.
+        releaseCanvasBackingStore(this._groundCueRecorder?.atlas?.canvas);
+        this._groundCueRecorder = null;
+        this._groundCueRecords = null;
+        releaseCanvasBackingStore(this._gpuAgentFrameAtlas);
+        this._gpuAgentFrameAtlas = null;
+        releaseCanvasBackingStore(this._gpuAgentMaterialAtlas);
+        this._gpuAgentMaterialAtlas = null;
+        releaseCanvasBackingStore(this._gpuAgentEmissiveAtlas);
+        this._gpuAgentEmissiveAtlas = null;
+        this._gpuAgentMaterialAtlasState = null;
+        this._gpuAgentEmissiveAtlasState = null;
+        this._gpuAgentAlbedoTextureUpdates = [];
+        this._gpuAgentMaterialTextureUpdates = [];
+        this._gpuAgentEmissiveTextureUpdates = [];
+        this._gpuAgentFrameAtlasSignature = '';
+        this._gpuAgentFrameAtlasRevision = 0;
+        this._gpuAgentAtlasSlots?.clear?.();
+        this._gpuAgentAtlasFrameKeys?.clear?.();
+        this._gpuAgentAtlasPoses?.clear?.();
+        this._gpuAgentAtlasNextSlot = 0;
+        this._gpuAgentAtlasRosterSignature = '';
+        this._gpuAgentAtlasUpdatedAt = 0;
+        for (const entry of this._gpuPackedMaterialSidecars?.values?.() || []) {
+            releaseCanvasBackingStore(entry?.canvas);
+        }
+        this._gpuPackedMaterialSidecars?.clear?.();
+        releaseCanvasBackingStore(this._gpuTerrainMaterialSidecar?.canvas);
+        this._gpuTerrainMaterialSidecar = null;
+    },
+
+    // `keepSurfaces` (a context restore): the viewport canvases stay sized, so
+    // the page's loading bands show through the cleared surfaces while the
+    // resources rebuild, never a black 0x0 opaque canvas.
+    _suspendWorldModeResources({ keepSurfaces = false, deferShade = false } = {}) {
+        this._cancelFrameFailureRecovery();
+        // Always forward suspension so an in-flight decoded-asset reload is
+        // aborted even when the renderer already released its own surfaces.
+        this.assets?.suspend?.();
+        if (this._worldResourcesSuspended) return;
+        this.releaseVolatileCaches({ deferShade });
+        for (const sprite of this.agentSprites.values()) sprite?.releaseRenderResources?.();
+        AgentSprite.releaseSharedCaches?.();
+        this.compositor?.releaseCache?.();
+        this.foliageRenderer?.releaseCache?.();
+        this._atmosphereEffectSpriteCache.clear();
+        const staticSprites = new Set(
+            this._staticPropDrawables.map(drawable => drawable?.payload?.sprite).filter(Boolean),
+        );
+        for (const sprite of staticSprites) sprite.releaseCache?.();
+        this.postFxFeed?.dispose?.();
+        this.postFx?.suspend?.();
+        this.gpuWorld?.suspend?.();
+        if (!keepSurfaces) {
+            releaseCanvasBackingStore(this.fxCanvas);
+            releaseCanvasBackingStore(this.canvas);
+            // The UI surface is as volatile as the world backing store; keeping it
+            // alive in Dashboard mode would retain a full-screen alpha canvas.
+            releaseCanvasBackingStore(this.overlayCanvas);
+        }
+        this._worldResourcesSuspended = true;
+    },
+
+    _beginWorldModeResume() {
+        if (
+            this._disposed
+            || !this.running
+            || !this._worldModeActive
+            || this._contextLost
+            || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+        ) return Promise.resolve(false);
+
+        clearTimeout(this._shadeReleaseTimer);
+        this._shadeReleaseTimer = null;
+        const generation = this._worldResourceGeneration;
+        if (this._worldResumePromise && this._worldResumeGeneration === generation) {
+            return this._worldResumePromise;
+        }
+        if (this._worldResourcesSuspended) this._stopLoop();
+        const operation = Promise.resolve()
+            .then(() => this._resumeWorldModeResources(generation))
+            .then((ready) => {
+                if (
+                    !ready
+                    || this._disposed
+                    || !this.running
+                    || !this._worldModeActive
+                    || generation !== this._worldResourceGeneration
+                    || this._contextLost
+                    || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+                ) return false;
+                this._resumeFrameFailures();
+                if (this._worldSpritesDirty) this._reconcileSpritesWithWorld();
+                this.invalidateViewportCaches();
+                this._startLoop();
+                return this.frameId !== null;
+            })
+            .catch((err) => {
+                if (
+                    !this._disposed
+                    && this._worldModeActive
+                    && generation === this._worldResourceGeneration
+                ) {
+                    this._worldResumeFailures++;
+                    console.error('[IsometricRenderer] World asset resume failed:', err);
+                }
+                return false;
+            });
+        const wrapped = operation.finally(() => {
+            if (this._worldResumePromise === wrapped) {
+                this._worldResumePromise = null;
+                this._worldResumeGeneration = null;
+            }
+            if (generation === this._worldResourceGeneration && this.frameId === null) {
+                this._startLoop();
+            }
+        });
+        this._worldResumePromise = wrapped;
+        this._worldResumeGeneration = generation;
+        return wrapped;
+    },
+
+    async _resumeWorldModeResources(generation = this._worldResourceGeneration) {
+        if (this._disposed || !this.running || !this._worldModeActive) return false;
+        if (!this._worldResourcesSuspended) {
+            this.trailRenderer?.resume?.();
+            if (!this.terrainCache && !this._terrainResident && this._terrainArtifactNeedsRead) {
+                this._prepareTerrainArtifactRead();
+                const prep = this._terrainArtifactPreparation;
+                if (prep) {
+                    let timer = null;
+                    await Promise.race([
+                        prep.then(() => (this._terrainArtifactRead ? this._terrainArtifactReadPromise : null)),
+                        new Promise((resolve) => { timer = setTimeout(resolve, 250); }),
+                    ]);
+                    clearTimeout(timer);
+                }
+                if (
+                    this._disposed
+                    || !this.running
+                    || !this._worldModeActive
+                    || this._contextLost
+                    || generation !== this._worldResourceGeneration
+                ) return false;
+            }
+            return true;
+        }
+        if (this.assets?.resume) {
+            const assetsReadyPromise = this.assets.resume();
+            this._prepareTerrainArtifactRead();
+            const assetsReady = await assetsReadyPromise;
+            if (!assetsReady) return false;
+        }
+        if (
+            this._disposed
+            || !this.running
+            || !this._worldModeActive
+            || this._contextLost
+            || generation !== this._worldResourceGeneration
+        ) return false;
+        if (!this._worldResourcesSuspended) return true;
+        const width = Math.round(
+            (this.canvas?._claudeVilleCssWidth || this.canvas?.clientWidth || 0)
+            * (canvasDpr(this.canvas)),
+        );
+        const height = Math.round(
+            (this.canvas?._claudeVilleCssHeight || this.canvas?.clientHeight || 0)
+            * (canvasDpr(this.canvas)),
+        );
+        if (this.canvas && width > 0 && height > 0) {
+            this.canvas.width = width;
+            this.canvas.height = height;
+            this.ctx = this.canvas.getContext('2d', { alpha: false });
+            if (this.ctx) SpriteRenderer.disableSmoothing(this.ctx);
+            this._resizeAuxiliaryBackingStores(width, height);
+        }
+        this.postFx?.resume?.();
+        this.gpuWorld?.resume?.();
+        for (const sprite of this.agentSprites.values()) {
+            sprite.setGpuWorldEnabled?.(this.gpuWorld?.isActive?.() === true);
+        }
+        this.trailRenderer?.resume?.();
+        this._worldResourcesSuspended = false;
+        this.camera?.onViewportResize?.();
+        return true;
+    },
+
+    _resizeAuxiliaryBackingStores(width, height) {
+        const backingWidth = Math.max(0, Math.round(Number(width) || 0));
+        const backingHeight = Math.max(0, Math.round(Number(height) || 0));
+        for (const surface of [this.fxCanvas, this.overlayCanvas]) {
+            if (!surface) continue;
+            if (surface.width !== backingWidth) surface.width = backingWidth;
+            if (surface.height !== backingHeight) surface.height = backingHeight;
+            surface._claudeVilleDpr = canvasDpr(this.canvas);
+            surface._claudeVilleCssWidth = this.canvas?._claudeVilleCssWidth || this.canvas?.clientWidth || 0;
+            surface._claudeVilleCssHeight = this.canvas?._claudeVilleCssHeight || this.canvas?.clientHeight || 0;
+        }
+        // 10.3 — on a P3 screen the overlay is display-p3 from its first
+        // getContext (App's resize or here; attributes never change later),
+        // and its reserved status and C4 hues draw as their P3 variants.
+        this.overlayCtx = this.overlayCanvas?.getContext?.('2d', overlayContextAttributes()) || null;
+        if (this.overlayCtx) installP3OverlayInks(this.overlayCtx);
+        if (this.overlayCtx) SpriteRenderer.disableSmoothing(this.overlayCtx);
+        if (backingWidth > 0 && backingHeight > 0) {
+            this.postFx?.resize?.(backingWidth, backingHeight);
+            this.gpuWorld?.resize?.(backingWidth, backingHeight);
+        }
+    },
+
+    _setPostFxCanvasVisible(active) {
+        const visible = Boolean(active);
+        if (this._postFxCanvasVisible === visible) return;
+        this._postFxCanvasVisible = visible;
+        if (this.fxCanvas) this.fxCanvas.style.display = visible ? 'block' : 'none';
+    },
+
+    // 0.3 (b) — draw one frame synchronously, outside the loop. The resize
+    // closure calls it after reallocating the canvases (which clears them), so
+    // a cleared backing store never presents. Nothing draws before the loop's
+    // first frame (which runs the first update). Returns whether it drew.
+    // A failed WebGPU world's pending fallback resolves here and the frame
+    // draws on it, never on the failed world's Canvas stand-in.
+    renderNow() {
+        if (
+            !this.running
+            || this._disposed
+            || !this._worldModeActive
+            || this._worldResourcesSuspended
+            || this._visibilityPaused
+            || this._contextLost
+            || this._frameFailureStats.paused
+            || !this.camera
+            || !this._lastAtmosphere
+        ) return false;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+        const previousFreshOutput = this._forceFreshGpuOutput;
+        this._forceFreshGpuOutput = true;
+        try {
+            if (!this._fallbackPrep && !this._worldSwap && this.worldRendererMode === 'webgpu' && this.gpuWorld?.failure) {
+                this._fallBackFromWebGpu({ inFrame: true });
+            } else {
+                this._stepFallbackPrep({ now: true });
+            }
+            const swap = this._worldSwap?.fallback ? this._beginWorldSwap() : null;
+            const painted = this._renderWithFallback(0, false, swap);
+            if (painted === false) {
+                this._recordFrameSuccess();
+                return false;
+            }
+            this._recordIdleRenderState();
+            this.presentGeneration += 1;
+            this._signalFirstFrame();
+            this._recordFrameSuccess();
+        } catch (error) {
+            this._reportFrameFailure(error, 'render');
+            return false;
+        } finally {
+            this._forceFreshGpuOutput = previousFreshOutput;
+        }
+        return true;
+    },
+
+    _requiresFreshGpuOutput() {
+        return Boolean(
+            this._forceFreshGpuOutput
+            || this._firstFrameReason
+            || this._revealSnapshotPending
+            || this._idleFrameDirty
+            || this._worldSwap
+            || this._contextLost
+            || this.gpuWorld?.hasPendingGpuQueries?.()
+            || this.gpuWorld?._readbackPending
+        );
+    },
+
+    _pendingIdleResourceWork() {
+        const assets = this.assets;
+        const pending = Boolean(
+            this._worldResumePromise
+            || this._chronicleUpdatePromise
+            || assets?._loadPromise
+            || assets?._materialLoadPromise
+            || assets?._characterLoads?.size
+            || assets?._derivedArtQueue?.size
+            || this.gpuWorld?.hasPendingGpuQueries?.()
+            || this._firstFrameReason
+            || this._revealSnapshotPending
+        );
+        if (pending) {
+            this._idleResourceWorkObserved = true;
+            return true;
+        }
+        // Resource completion can change drawable pixels without a domain
+        // event. Force exactly one post-completion frame before becoming idle.
+        if (this._idleResourceWorkObserved) {
+            this._idleResourceWorkObserved = false;
+            return true;
+        }
+        return false;
+    },
+
+    _resetContextAfterFrameFailure() {
+        // A painter can throw with saves and a clip still on either canvas.
+        for (const ctx of [this.ctx, this.overlayCtx]) {
+            if (!ctx) continue;
+            try {
+                if (typeof ctx.reset === 'function') ctx.reset();
+                else if (ctx.canvas) ctx.canvas.width = ctx.canvas.width;
+                if (ctx === this.overlayCtx) this._resetScreenTransform(ctx);
+            } catch { /* context recovery is best-effort */ }
+        }
+    },
+
+    _renderWithFallback(dt, allowTerrainArtifactWait, worldSwap) {
+        const deferWebGpuFailureFallback = !worldSwap
+            && this.worldRendererMode === 'webgpu'
+            && !this._fallbackPrep
+            && Boolean(this.fxCanvas);
+        let painted;
+        try {
+            painted = this._render(
+                dt,
+                allowTerrainArtifactWait,
+                deferWebGpuFailureFallback ? { deferWebGpuFailureFallback: true } : null,
+            );
+        } finally {
+            if (worldSwap) this._endWorldSwap(worldSwap);
+        }
+        // A WebGPU frame that failed mid-render left no presented resident
+        // output: resolve its WebGL2 (or Canvas) fallback in this task and
+        // render again without deferring Canvas rescue, so even a failing
+        // WebGL2 fallback still lands a complete Canvas frame.
+        if (painted !== false && !worldSwap && this.worldRendererMode === 'webgpu' && this.gpuWorld?.failure) {
+            this._fallBackFromWebGpu({ inFrame: true });
+            const fallbackSwap = this._beginWorldSwap();
+            if (fallbackSwap) {
+                try {
+                    painted = this._render(0);
+                } finally {
+                    this._endWorldSwap(fallbackSwap);
+                }
+            } else if (this.worldRendererMode === 'canvas') {
+                painted = this._render(0);
+            } else if (deferWebGpuFailureFallback) {
+                painted = this._render(0, false, { forceCanvas: true });
+            }
+        }
+        return painted;
+    },
+};
