@@ -237,9 +237,7 @@ function formatModelLabel(model, effort, provider = '') {
   }
   return label
     .replace('claude-', '')
-    .replace(/-\d{8}$/, '')
-    .replace('-20250929', '')
-    .replace('-20251001', '');
+    .replace(/-\d{8}(?=\s|$)/, '');
 }
 
 function decorateSessionPresentation(session) {

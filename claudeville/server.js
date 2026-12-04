@@ -56,6 +56,7 @@ const LOOPBACK_HOST = '127.0.0.1';
 const WEBSOCKET_PATH = '/ws';
 const STATIC_DIR = __dirname;
 const STATIC_ROOT = path.resolve(STATIC_DIR);
+const CHANGELOG_PATH = path.join(__dirname, '..', 'CHANGELOG.md');
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
 const STATIC_REAL_ROOT = realpathSync(STATIC_ROOT);
 const ACTIVE_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes
@@ -164,10 +165,10 @@ function acceptsGzip(req) {
   if (!header) return false;
   let wildcardQuality = null;
   for (const entry of header.split(',')) {
-    const [name, ...parameters] = entry.trim().split(';');
+    const [name, ...parameters] = entry.split(';').map(part => part.trim());
     let quality = 1;
     for (const parameter of parameters) {
-      const match = parameter.trim().match(/^q\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)$/);
+      const match = parameter.match(/^q\s*=\s*(0(?:\.\d*)?|1(?:\.0*)?)$/);
       if (match) quality = Number(match[1]);
     }
     if (name === 'gzip') return quality > 0;
@@ -333,20 +334,6 @@ function realpathExistingPath(filePath) {
   return realpathSync(filePath);
 }
 
-function formatAge(ms) {
-  if (!Number.isFinite(ms) || ms < 0) return 'unknown';
-  if (ms < 1000) return 'now';
-
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s ago`;
-
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-
-  const hours = Math.round(minutes / 60);
-  return `${hours}h ago`;
-}
-
 function safeCollect(label, fn, fallback = null, warnMs = STARTUP_STATS_WARNING_MS) {
   const start = Date.now();
   try {
@@ -387,10 +374,6 @@ function printStartupStats(providers) {
   }
 
   const projects = new Set(sessions.map(session => session.project).filter(Boolean));
-  const namedCodexAgents = sessions.filter(session => session.provider === 'codex' && (session.name || session.agentName)).length;
-  const namedKimiAgents = sessions.filter(session => session.provider === 'kimi' && (session.name || session.agentName)).length;
-  const sessionsWithTools = sessions.filter(session => session.lastTool).length;
-  const latestActivity = sessions.reduce((latest, session) => Math.max(latest, session.lastActivity || 0), 0);
 
   console.log('  Startup stats:');
   if (sessionSnapshot) {
@@ -404,14 +387,10 @@ function printStartupStats(providers) {
       .join(', ');
     console.log(`    - Provider sessions: ${providerSummary}`);
   }
-  console.log(`    - Named Codex agents: ${namedCodexAgents}`);
-  console.log(`    - Named Kimi agents: ${namedKimiAgents}`);
-  console.log(`    - Sessions with current tool: ${sessionsWithTools}`);
-  console.log(`    - Latest activity: ${latestActivity ? formatAge(Date.now() - latestActivity) : 'none'}`);
   console.log(`    - Watch paths configured: ${watchPaths.length}`);
   console.log('');
 
-  return { sessions, watchPaths };
+  return watchPaths;
 }
 
 // ─── API handlers ─────────────────────────────────────────
@@ -422,7 +401,8 @@ function printStartupStats(providers) {
  */
 function handleGetSessions(req, res, parsedUrl) {
   sendApiPayload(res, 'Failed to fetch sessions', () => {
-    const force = ['1', 'true', 'yes'].includes(String(parsedUrl.searchParams.get('force') || '').toLowerCase());
+    const force = req.headers['x-claudeville-request'] === '1'
+      && ['1', 'true', 'yes'].includes(parsedUrl.searchParams.get('force')?.toLowerCase());
     if (force) {
       markProviderDataDirty(
         { kind: 'reconcile', reason: 'explicit-api-force' },
@@ -989,19 +969,33 @@ function handleGetPerf(req, res) {
   }), 'Unable to load performance information.');
 }
 
+let changelogCache = null;
+
 /**
  * GET /api/changelog
  * Returns CHANGELOG.md as plain text for the in-app changelog viewer.
  */
 function handleGetChangelog(req, res) {
-  const changelogPath = path.join(__dirname, '..', 'CHANGELOG.md');
   try {
-    const content = fs.readFileSync(changelogPath, 'utf-8');
-    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end(content);
-  } catch (err) {
-    sendError(res, 404, 'Changelog not found');
+    const { mtimeMs, size } = fs.statSync(CHANGELOG_PATH);
+    if (!changelogCache || mtimeMs !== changelogCache.mtimeMs || size !== changelogCache.size) {
+      changelogCache = { mtimeMs, size, content: fs.readFileSync(CHANGELOG_PATH) };
+    }
+  } catch {
+    changelogCache = null;
+    return sendError(res, 404, 'Changelog not found');
   }
+
+  const headers = { 'Content-Type': 'text/plain; charset=utf-8', Vary: 'Accept-Encoding' };
+  let body = changelogCache.content;
+  if (acceptsGzip(req)) {
+    changelogCache.gzip ??= zlib.gzipSync(body);
+    body = changelogCache.gzip;
+    headers['Content-Encoding'] = 'gzip';
+  }
+  headers['Content-Length'] = body.length;
+  res.writeHead(200, headers);
+  res.end(body);
 }
 
 function boundedQueryParam(searchParams, name, maxLen) {
@@ -1560,6 +1554,7 @@ function isValidWebSocketKey(key) {
 }
 
 function handleWebSocketUpgrade(req, socket, head = Buffer.alloc(0)) {
+  if (socket.destroyed) return;
   const localRequest = validateLocalRequest(req, { requireOrigin: true });
   if (!localRequest.ok) {
     rejectWebSocketUpgrade(socket, localRequest.statusCode, localRequest.message);
@@ -1596,7 +1591,12 @@ function handleWebSocketUpgrade(req, socket, head = Buffer.alloc(0)) {
     'Sec-WebSocket-Accept: ' + acceptKey + '\r\n' +
     '\r\n';
 
-  socket.write(responseStr, () => {
+  socket.write(responseStr, (err) => {
+    if (socket.destroyed) return;
+    if (err) {
+      socket.destroy();
+      return;
+    }
     socket._cvLastSeen = Date.now();
     socket._cvDraining = false;
     socket._cvDeltaVersion = null;
@@ -1711,7 +1711,7 @@ function handleWebSocketFrame(socket, buffer) {
       closeWebSocket(socket, 1000);
       break;
     case 0x9:
-      socket.write(createWebSocketFrame(payload, 0xa));
+      writeWebSocketFrame(socket, createWebSocketFrame(payload, 0xa), 'protocol-pong');
       break;
     case 0xa:
       socket._cvLastSeen = Date.now();
@@ -1727,7 +1727,8 @@ function closeWebSocket(socket, code = 1000, { sendFrame = true } = {}) {
     clearTimeout(socket._cvInitialTimer);
     socket._cvInitialTimer = null;
   }
-  socket._cvPendingFrame = null;
+  socket._cvPendingControls = null;
+  socket._cvNeedsFullUpdate = false;
   socket._cvDraining = false;
   if (removed && wsClients.size === 0) onLastWebSocketClient();
   if (!sendFrame || socket.destroyed || !socket.writable) return;
@@ -1907,29 +1908,36 @@ function createWebSocketFrame(data, opcode = 0x1) {
 
 function wsSend(socket, data) {
   try {
-    writeWebSocketFrame(socket, createWebSocketFrame(JSON.stringify(data)));
+    // A later init supersedes a snapshot error, and vice versa.
+    const control = data.type === 'snapshot-error' ? 'init' : data.type;
+    writeWebSocketFrame(socket, createWebSocketFrame(JSON.stringify(data)), control);
   } catch {
     closeWebSocket(socket, null, { sendFrame: false });
   }
 }
 
-function wsBroadcast(fullMessage, serializedDelta = null) {
+function wsBroadcast(fullMessage, serializedDelta = null, except = null) {
   // Frames are built lazily: a fleet of delta-capable clients never pays for
   // serializing the full payload, and vice versa.
   let fullFrame = null;
   let deltaFrame = null;
   for (const socket of wsClients) {
+    if (socket === except) continue;
+    if (socket._cvDraining) {
+      writeWebSocketFrame(socket, null, 'update');
+      continue;
+    }
     if (serializedDelta && socket._cvDeltaVersion === 2) {
       if (!deltaFrame) deltaFrame = createWebSocketFrame(serializedDelta);
-      writeWebSocketFrame(socket, deltaFrame, { queueLatest: true });
+      writeWebSocketFrame(socket, deltaFrame, 'update');
     } else {
       if (!fullFrame) fullFrame = createWebSocketFrame(JSON.stringify(fullMessage));
-      writeWebSocketFrame(socket, fullFrame, { queueLatest: true });
+      writeWebSocketFrame(socket, fullFrame, 'update');
     }
   }
 }
 
-function writeWebSocketFrame(socket, frame, { queueLatest = false } = {}) {
+function writeWebSocketFrame(socket, frame, kind = null) {
   if (!socket || socket.destroyed || !socket.writable) {
     closeWebSocket(socket, null, { sendFrame: false });
     return false;
@@ -1941,24 +1949,47 @@ function writeWebSocketFrame(socket, frame, { queueLatest = false } = {}) {
   }
   if (socket._cvDraining) {
     serverPerf.skippedWrites++;
-    if (queueLatest) socket._cvPendingFrame = frame;
+    if (kind === 'update') {
+      // The next delta would be based on a frame this socket never received.
+      socket._cvNeedsFullUpdate = true;
+    } else if (kind) {
+      socket._cvPendingControls ??= new Map();
+      socket._cvPendingControls.set(kind, frame);
+    }
     return false;
   }
   try {
     const ok = socket.write(frame);
     if (!ok) {
       socket._cvDraining = true;
-      socket.once('drain', () => {
-        socket._cvDraining = false;
-        const pendingFrame = socket._cvPendingFrame;
-        socket._cvPendingFrame = null;
-        if (pendingFrame) writeWebSocketFrame(socket, pendingFrame, { queueLatest: true });
-      });
+      socket.once('drain', () => flushWebSocket(socket));
     }
     return ok;
   } catch {
     closeWebSocket(socket, null, { sendFrame: false });
     return false;
+  }
+}
+
+function flushWebSocket(socket) {
+  socket._cvDraining = false;
+  for (const [kind, frame] of socket._cvPendingControls || []) {
+    socket._cvPendingControls.delete(kind);
+    if (!writeWebSocketFrame(socket, frame)) return;
+  }
+  if (socket._cvNeedsFullUpdate) {
+    socket._cvNeedsFullUpdate = false;
+    // A queued init can report a pending scan before the next broadcast does.
+    const staleAt = lastBroadcastScan.staleAt ?? provisionalInitStaleAt;
+    wsSend(socket, {
+      type: 'update',
+      ...lastBroadcastState,
+      scanning: lastBroadcastScan.scanning || provisionalInitStaleAt !== null,
+      staleAt,
+      server: SERVER_IDENTITY,
+      seq: broadcastSeq,
+      timestamp: Date.now(),
+    });
   }
 }
 
@@ -2062,10 +2093,9 @@ function sendInitialData(socket, { scanning = null, staleAt = null, forceFresh =
       ? staleAt || sessionSnapshotStaleAt || serverPerf.lastDirty?.at || Date.now()
       : null;
     if (isScanning) {
-      provisionalInitPending = true;
-      lastDeltaSnapshotAt = 0;
+      provisionalInitStaleAt = snapshotStaleAt;
     } else if (replacesBaseline) {
-      provisionalInitPending = false;
+      provisionalInitStaleAt = null;
       lastDeltaSnapshotAt = Date.now();
       providerDataDirty = false;
     }
@@ -2088,12 +2118,8 @@ function sendInitialData(socket, { scanning = null, staleAt = null, forceFresh =
     if (replacesBaseline) {
       // Every delta client shares this sequence. Peers need the new full state,
       // but not the requesting client's init/boot semantics.
-      let peerFrame = null;
-      for (const peer of wsClients) {
-        if (peer === socket) continue;
-        if (!peerFrame) peerFrame = createWebSocketFrame(JSON.stringify({ ...initialMessage, type: 'update' }));
-        writeWebSocketFrame(peer, peerFrame, { queueLatest: true });
-      }
+      lastBroadcastScan = { scanning: isScanning, staleAt: snapshotStaleAt };
+      wsBroadcast({ ...initialMessage, type: 'update' }, null, socket);
     }
   } catch (err) {
     replySnapshotUnavailable(socket, err);
@@ -2112,8 +2138,7 @@ function replySnapshotUnavailable(socket, err) {
     wsSend(socket, { type: 'snapshot-error', code: 'snapshot-unavailable', server: SERVER_IDENTITY, timestamp: Date.now() });
     return;
   }
-  provisionalInitPending = true;
-  lastDeltaSnapshotAt = 0;
+  provisionalInitStaleAt = sessionSnapshotStaleAt || serverPerf.lastDirty?.at || Date.now();
   wsSend(socket, {
     type: 'init',
     sessions: state.sessions,
@@ -2126,7 +2151,7 @@ function replySnapshotUnavailable(socket, err) {
     server: SERVER_IDENTITY,
     seq: broadcastSeq,
     scanning: true,
-    staleAt: sessionSnapshotStaleAt || serverPerf.lastDirty?.at || Date.now(),
+    staleAt: provisionalInitStaleAt,
     timestamp: Date.now(),
   });
 }
@@ -2157,11 +2182,12 @@ let lastReconciliationAt = 0;
 // clients can detect a broken patch chain and ask for a resync.
 let broadcastSeq = 0;
 let lastBroadcastState = null;
+let lastBroadcastScan = { scanning: false, staleAt: null };
 let lastBroadcastKeyedState = null;
 let lastDeltaSnapshotAt = 0;
 // SV-3 — when a resync last took the fresh-collect path (see RESYNC_FRESH_WINDOW_MS).
 let lastResyncFreshAt = 0;
-let provisionalInitPending = false;
+let provisionalInitStaleAt = null;
 let sessionDirtyGeneration = 1;
 let sessionCollectionSnapshot = null;
 let sessionScanRunning = false;
@@ -2693,7 +2719,7 @@ function collectBroadcastPayload({ force = false, overlayOnly = false } = {}) {
 function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' } = {}) {
   if (wsClients.size === 0) return;
   const now = Date.now();
-  if (!force && !providerDataDirty) return;
+  if (!force && !providerDataDirty && provisionalInitStaleAt === null && !lastBroadcastScan.scanning) return;
 
   try {
     const collectStart = Date.now();
@@ -2728,7 +2754,9 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
     }
     stages.signature = Date.now() - sigStart;
 
-    if ((signatureSkipped || signature === lastBroadcastSignature) && !provisionalInitPending) {
+    const scanChanged = lastBroadcastScan.scanning !== payload.scanning
+      || (provisionalInitStaleAt !== null && !payload.scanning);
+    if ((signatureSkipped || signature === lastBroadcastSignature) && !scanChanged) {
       // Stamp or payload matched; nothing changed since the last broadcast.
       if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
       lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
@@ -2747,7 +2775,7 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
     };
     const nextKeyedState = keyedBroadcastState(nextState);
     const snapshotDue = now - lastDeltaSnapshotAt >= DELTA_SNAPSHOT_INTERVAL_MS;
-    const patch = lastBroadcastKeyedState && nextKeyedState && !snapshotDue
+    const patch = lastBroadcastKeyedState && nextKeyedState && !snapshotDue && !scanChanged
       ? createJsonPatch(lastBroadcastKeyedState, nextKeyedState)
       : null;
     stages.delta = Date.now() - deltaStart;
@@ -2777,10 +2805,11 @@ function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' }
     lastBroadcastSignature = signature;
     lastBroadcastStamp = payload.scanning ? -1 : stampAtCollect;
     lastBroadcastState = nextState;
+    lastBroadcastScan = { scanning: payload.scanning, staleAt: payload.staleAt };
     lastBroadcastKeyedState = nextKeyedState;
     if (!serializedDelta) lastDeltaSnapshotAt = now;
     wsBroadcast(payload, serializedDelta);
-    if (!payload.scanning) provisionalInitPending = false;
+    if (!payload.scanning) provisionalInitStaleAt = null;
     if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
     const elapsed = Date.now() - collectStart;
     serverPerf.lastBroadcast = { elapsed, stages, reason, sessions: payload.sessions.length, clients: wsClients.size, mode: serializedDelta ? 'delta' : 'full', deltaOps: patch ? patch.length : null, ts: now };
@@ -3406,8 +3435,6 @@ function onFirstWebSocketClient() {
   }
   if (dynamicWatchersEnabled) return;
   dynamicWatchersEnabled = true;
-  provisionalInitPending = true;
-  lastDeltaSnapshotAt = 0;
   if (sessionCollectionSnapshot) {
     refreshWatchPaths(null, { sessions: sessionCollectionSnapshot.live });
   } else {
@@ -3771,15 +3798,20 @@ const server = http.createServer((req, res) => {
   }
   const pathname = parsedUrl.pathname;
 
-  const routeHandler = API_ROUTES[req.method]?.get(pathname);
-  if (routeHandler) {
-    return routeHandler(req, res, parsedUrl);
-  }
-  if (POST_ONLY_API_ROUTES.has(pathname) || GET_ONLY_API_ROUTES.has(pathname)) {
+  const apiHandler = API_ROUTES[req.method]?.get(pathname);
+  if (!apiHandler && (POST_ONLY_API_ROUTES.has(pathname) || GET_ONLY_API_ROUTES.has(pathname))) {
     return sendError(res, 405, 'Method Not Allowed');
   }
 
-  handleStaticFile(req, res, parsedUrl);
+  const routeHandler = apiHandler || handleStaticFile;
+  return Promise.resolve()
+    .then(() => routeHandler(req, res, parsedUrl))
+    .catch((err) => {
+      console.error(`[HTTP] ${req.method} ${pathname} failed:`, err);
+      if (res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else sendError(res, 500, 'Internal Server Error');
+    });
 });
 
 server.on('upgrade', (req, socket, head) => {
@@ -3848,14 +3880,14 @@ function startServer() {
     startRuntimePerfSampling();
     startupTimer = setTimeout(() => {
       startupTimer = null;
-      const startupStats = printStartupStats(providers);
+      const watchPaths = printStartupStats(providers);
       usageQuota.init({
         // A new quota snapshot or failure (SV-7) reaches open tabs at once
         // through the overlay broadcast, without a transcript scan.
         onChange: () => markProviderDataDirty({ kind: 'overlay', reason: 'usage-quota' }, null, { coalesce: false }),
         codexRateLimits: () => codexAdapter?.getRateLimitObservation?.() || null,
       });
-      startFileWatcher(startupStats.watchPaths);
+      startFileWatcher(watchPaths);
       startWebSocketHeartbeat();
     }, STARTUP_BOOTSTRAP_DELAY_MS);
   });
@@ -3982,9 +4014,11 @@ module.exports = {
   _wireTest: {
     keyedBroadcastState,
     createJsonPatch,
+    handleWebSocketUpgrade,
     handleTextMessage,
     heartbeatTick,
     sendInitialData,
+    wsSend,
     broadcastUpdate,
     markProviderDataDirty,
     wsClients,
@@ -3992,6 +4026,7 @@ module.exports = {
     SERVER_IDENTITY,
     DELTA_SNAPSHOT_INTERVAL_MS,
     RESYNC_FRESH_WINDOW_MS,
+    WS_BACKPRESSURE_BYTES,
   },
   _staticTest: {
     handleStaticFile,

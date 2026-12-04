@@ -88,7 +88,9 @@ test('/api/sessions: branch labels beside a detached worktree, and no phantom ca
   let commits = [];
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    const response = await fetch(`${server.baseUrl}/api/sessions?force=1`, { headers: { Host: `127.0.0.1:${server.port}` } });
+    const response = await fetch(`${server.baseUrl}/api/sessions?force=1`, {
+      headers: { Host: `127.0.0.1:${server.port}`, 'X-ClaudeVille-Request': '1' },
+    });
     payload = await response.json();
     commits = decodeWire(payload).filter((event) => event.type === 'commit' && event.repoRoot === repos.main);
     if (commits.length >= 5 && decodeWire(payload).some((event) => event.type === 'rewritten')) break;

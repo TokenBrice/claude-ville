@@ -337,13 +337,13 @@ function appendClaudeReplay(fixtures, phase) {
   return { message, tool, at: now };
 }
 
-function requestJson(port, requestPath) {
+function requestJson(port, requestPath, headers = {}) {
   return new Promise((resolve, reject) => {
     const request = http.get({
       hostname: '127.0.0.1',
       port,
       path: requestPath,
-      headers: { Host: `127.0.0.1:${port}` },
+      headers: { Host: `127.0.0.1:${port}`, ...headers },
     }, response => {
       let body = '';
       response.setEncoding('utf8');
@@ -818,7 +818,7 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     assert.equal(initial.usage.antigravity, null, 'Replay fixture does not supply Antigravity quota');
     assertProviderPayload(initial.sessions, fixtures);
 
-    const initialApi = await requestJson(serverProcess.port, '/api/sessions?force=1');
+    const initialApi = await requestJson(serverProcess.port, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
     assert.deepEqual(
       new Set(initialApi.sessions.map(session => session.sessionId)),
       new Set(initial.sessions.map(session => session.sessionId)),
@@ -857,7 +857,7 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     assert.equal(legacyUpdate.type, 'update', 'Legacy deltas:true clients must receive full updates only');
     assert.deepEqual(coreState(legacyUpdate), reconstructed);
     assert.equal(legacyWebsocket.messages.some(message => message.type === 'update-delta'), false);
-    const deltaApi = await requestJson(serverProcess.port, '/api/sessions?force=1');
+    const deltaApi = await requestJson(serverProcess.port, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
     assert.deepEqual(reconstructed.sessions.map(stableSessionObservation), deltaApi.sessions.map(stableSessionObservation));
 
     let floor = null;
@@ -887,7 +887,7 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
       const floorClaude = sessionForProvider(floor.sessions, 'claude');
       assert.equal(floorClaude.lastMessage, phaseTwo.message);
       assert.equal(floorClaude.lastTool, phaseTwo.tool);
-      const floorApi = await requestJson(serverProcess.port, '/api/sessions?force=1');
+      const floorApi = await requestJson(serverProcess.port, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
       assert.deepEqual(floor.sessions.map(stableSessionObservation), floorApi.sessions.map(stableSessionObservation));
     }
 

@@ -39,8 +39,8 @@ function isWithinDepartedGrace(session, now) {
 }
 
 function normalizedWorkingSet(session) {
-  if (!Array.isArray(session?.workingSet)) return [];
   const byPath = new Map();
+  if (!Array.isArray(session?.workingSet)) return byPath;
   for (const item of session.workingSet.slice(0, MAX_WORKING_SET_ITEMS)) {
     const path = typeof item?.path === 'string' ? item.path.trim() : '';
     const op = item?.op === 'write' ? 'write' : (item?.op === 'read' ? 'read' : null);
@@ -126,4 +126,5 @@ module.exports = {
   DEPARTED_GRACE_MS,
   MAX_COLLISIONS_PER_PROJECT,
   detectCollisions,
+  normalizedWorkingSet,
 };

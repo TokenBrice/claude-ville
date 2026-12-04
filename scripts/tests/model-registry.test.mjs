@@ -59,6 +59,32 @@ test('Claude Opus 4.5 rates and Sonnet 4.6 context match the audited pricing tab
     }
 });
 
+test('aggregators keep matched Claude rates and leave unknown models unpriced', () => {
+    for (const registry of [browserRegistry, serverRegistry]) {
+        for (const provider of ['omp', 'opencode']) {
+            assert.deepEqual(registry.ratesForModel('opus-4-1', provider), {
+                rate: { match: 'opus', input: 15, output: 75, cacheRead: 1.5, cacheCreate: 18.75 },
+                match: 'opus', isDefault: false,
+            });
+            assert.deepEqual(registry.ratesForModel('sonnet-4-5', provider), {
+                rate: { match: 'sonnet', input: 3, output: 15, cacheRead: 0.3, cacheCreate: 3.75 },
+                match: 'sonnet', isDefault: false,
+            });
+            assert.deepEqual(registry.ratesForModel('qwen3-coder', provider), {
+                rate: null, match: 'default:claude', isDefault: true,
+            });
+        }
+        assert.ok(registry.ratesForModel('unregistered-claude-model', 'claude').rate);
+    }
+});
+
+test('server labels strip a date suffix before the effort and preserve embedded dates', () => {
+    assert.equal(serverFormatModelLabel('custom-20251231'), 'custom');
+    assert.equal(serverFormatModelLabel('custom-20251231', 'high'), 'custom high');
+    assert.equal(serverFormatModelLabel('custom-20250929-preview', 'high'), 'custom-20250929-preview high');
+    assert.equal(serverFormatModelLabel('custom-20251001build'), 'custom-20251001build');
+});
+
 test('Astra identity resolves canonical and provider-qualified IDs without claiming other models', () => {
     for (const raw of ['gpt-6-astra', 'GPT-6-Astra', 'gpt_6_astra', 'openai/gpt-6-astra']) {
         for (const registry of [browserRegistry, serverRegistry]) {

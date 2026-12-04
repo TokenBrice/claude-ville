@@ -4,7 +4,7 @@ The server is hardcoded to port `4000` and the IPv4 loopback interface. Requests
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/sessions` | Live sessions and retained observations from available providers, with a shared git-event table and scan state. `force=1`, `force=true`, or `force=yes` bypasses the session-list cache. |
+| `GET /api/sessions` | Live sessions and retained observations from available providers, with a shared git-event table and scan state. `force=1`, `force=true`, or `force=yes` bypasses the session-list cache only with `X-ClaudeVille-Request: 1`. Without that header, the normal cache policy applies. |
 | `GET /api/session-detail?sessionId=&project=&provider=` | Tool history, recent messages, and token usage where available. |
 | `POST /api/session-details` | Batch detail fetch. Body: `{ "items": [{ "key", "sessionId", "project", "provider" }] }`; max 256 KiB, first 100 items, invalid providers skipped; `count` is the number of returned detail payloads. |
 | `POST /api/ingest/hook` | Opt-in lifecycle events from local CLI hooks (loopback, in memory, expiring). Set `CLAUDEVILLE_INGEST_TOKEN` to require a matching `X-ClaudeVille-Ingest-Token` header. Hook stanzas: [docs/troubleshooting.md](troubleshooting.md#permission-prompts-are-inferred-or-arrive-late). |
@@ -17,7 +17,7 @@ The server is hardcoded to port `4000` and the IPv4 loopback interface. Requests
 | `GET /api/usage` | Claude subscription, activity and quota, plus optional Codex, GLM (z.AI), and Antigravity account limits ([fields](#usage-and-quota)). |
 | `GET /api/weather` | Optional hourly forecast for the server’s timezone city ([request and response](#village-weather)). |
 | `GET /api/perf` | Runtime counters: watchers, caches, adapter scan cost, event loop, memory. `eventLoop.processUtilization` (a `process.cpuUsage()` delta) is the honest idle measure; `eventLoop.utilization` over-reports while a sampling profiler such as `--cpu-prof` is attached. |
-| `GET /api/changelog` | Raw `CHANGELOG.md` text for the in-app changelog modal. |
+| `GET /api/changelog` | Raw `CHANGELOG.md` text for the in-app changelog modal. Supports gzip. |
 | `ws://localhost:4000/ws` | Same-origin snapshot, delta updates, and ping/pong heartbeats. |
 
 Claude sessions on `/api/sessions` expose `script` while `pendingTool` is a REPL or Poll wrapper. It contains `tool`, a sanitized `description` of up to 120 characters (or null), and `since` in epoch ms. Poll uses the latest REPL description from the same turn. Otherwise `script` is null. `lastTool` and `lastToolInput` retain the newest inner call. In `lastResults`, failures take priority within a tied burst.
@@ -74,6 +74,8 @@ The village adapts forecast data from [Open-Meteo](https://open-meteo.com/) unde
 
 `/ws` sends JSON text frames. A full frame, `init` (on connect and on resync) or `update`, carries `sessions`, the git-event tables, `collisions`, `teams`, `usage`, `seq`, `scanning`, `staleAt` and `timestamp`. A client that sent `{ type: 'hello', deltas: true, deltaVersion: 2 }` also receives `update-delta` patches between full frames ([framing and sequencing](design-decisions.md#hand-written-websocket-framing)).
 
+If the socket backs up during broadcasts, it receives a full update at the current sequence when it drains. A provisional `init` is followed by a full frame with `scanning: false` and `staleAt: null` when scanning completes, even if the sessions are unchanged.
+
 - `server: { version, bootId }` rides on every full frame, never on a delta. It holds the `package.json` version and a random id minted at boot. `WebSocketClient` remembers the first identity it sees and emits `ws:server-changed` `{ from, to, versionChanged }` once per new identity, so a long-lived tab can offer a reload after a restart (`versionChanged: false`) or an upgrade.
 - `{ type: 'resync' }` asks for a fresh baseline, answered by an `init`. Within 5 s of the last fresh collect, the canonical snapshot answers instead (no new collection, sequence advance, or peer frames), so a resync burst costs one collect; the client's 10 s watchdog retry always lands outside that window. If the fresh collection fails, the retained baseline comes back as an `init` with `scanning: true`; before any baseline exists, the reply is `{ type: 'snapshot-error', code: 'snapshot-unavailable' }`. The client re-sends an unanswered resync after 10 s and drops the socket for a reconnect after a second miss.
 - `{ type: 'ping' }` is answered with `{ type: 'pong', timestamp }`, and `WebSocketClient` sends one every 20 s. A quiet, healthy village receives no broadcasts (unchanged payloads are skipped), so liveness keys on the last message of any kind, never on snapshot age. No message within 10 s of a ping sets `stale: true` and `lastErrorCode: 'link-silent'` on `ws:state` (which also carries `lastMessageAt`), and a second unanswered ping drops the socket for a reconnect. The server's own 30-second heartbeat (protocol ping frames) closes a client silent for 90 s, except on the first tick after the server process itself was paused.
@@ -87,6 +89,7 @@ With `npm run dev` running, inspect provider detection and session discovery:
 ```bash
 curl http://localhost:4000/api/providers
 curl http://localhost:4000/api/sessions
+curl -H 'X-ClaudeVille-Request: 1' 'http://localhost:4000/api/sessions?force=1'
 ```
 
 These responses can contain private paths and session content; redact them before sharing.

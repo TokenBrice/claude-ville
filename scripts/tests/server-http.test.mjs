@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import { makeTempDir } from './support/tmp.mjs';
+import './support/adapter-fixture-env.cjs';
+
+const require = createRequire(import.meta.url);
+const changelogPath = fileURLToPath(new URL('../../CHANGELOG.md', import.meta.url));
+
+function get(port, path, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.setTimeout(2_000, () => req.destroy(new Error(`${path} timed out`)));
+    req.on('error', reject);
+  });
+}
+
+test('local HTTP route contracts', async (t) => {
+  const home = makeTempDir('claudeville-server-http-');
+  const originalHome = process.env.HOME;
+  const originalGit = process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT;
+  process.env.HOME = home;
+  process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
+  t.mock.method(require('../../claudeville/services/usageQuota.js'), 'init', () => {});
+  const runtime = require('../../claudeville/server.js');
+  const listen = http.Server.prototype.listen;
+  const redirect = t.mock.method(http.Server.prototype, 'listen', function (port, ...args) {
+    assert.equal(port, 4000);
+    return listen.call(this, 0, ...args);
+  });
+  const server = runtime.startServer();
+  redirect.mock.restore();
+  t.after(async () => {
+    const closed = server.listening ? once(server, 'close') : null;
+    runtime.shutdownRuntime({ reason: 'http-test', exitProcess: false });
+    await closed;
+    if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+    if (originalGit === undefined) delete process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT; else process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = originalGit;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const port = server.address().port;
+
+  await t.test('changelog negotiates gzip and caches the source by mtime and size', async (tt) => {
+    const read = fs.readFileSync;
+    const stat = fs.statSync;
+    let content = '# Changelog\n\nFirst release\n';
+    let mtimeMs = 123;
+    let reads = 0;
+    tt.mock.method(fs, 'statSync', (path, ...args) => path === changelogPath
+      ? { mtimeMs, size: Buffer.byteLength(content) }
+      : stat(path, ...args));
+    tt.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path !== changelogPath) return read(path, ...args);
+      reads++;
+      return Buffer.from(content);
+    });
+    const identity = await get(port, '/api/changelog');
+    assert.equal(identity.status, 200);
+    assert.equal(identity.headers['content-type'], 'text/plain; charset=utf-8');
+    assert.equal(identity.headers.vary, 'Accept-Encoding');
+    assert.equal(identity.body.toString(), content);
+    const gzip = await get(port, '/api/changelog', { 'Accept-Encoding': 'br, gzip ;q=0.8' });
+    assert.equal(gzip.status, 200);
+    assert.equal(gzip.headers.vary, 'Accept-Encoding');
+    assert.equal(gzip.headers['content-encoding'], 'gzip');
+    assert.deepEqual(gunzipSync(gzip.body), identity.body);
+    const refused = await get(port, '/api/changelog', { 'Accept-Encoding': 'gzip;q=0., *;q=1' });
+    assert.equal(refused.headers['content-encoding'], undefined);
+    assert.deepEqual(refused.body, identity.body);
+    assert.equal(reads, 1);
+
+    mtimeMs++;
+    content = content.replace('First', 'Other');
+    const rewritten = await get(port, '/api/changelog', { 'Accept-Encoding': 'gzip' });
+    assert.equal(gunzipSync(rewritten.body).toString(), content);
+    content += 'New entry\n';
+    assert.equal((await get(port, '/api/changelog')).body.toString(), content);
+    assert.equal(reads, 3);
+  });
+
+  await t.test('forcing a sessions scan requires the exact opt-in header', async () => {
+    const pathname = '/api/sessions?force=1';
+    const dirty = async () => JSON.parse((await get(port, '/api/perf')).body).dirty;
+    assert.equal((await get(port, '/api/sessions')).status, 200);
+    const before = await dirty();
+    assert.equal((await get(port, pathname)).status, 200);
+    assert.equal((await get(port, pathname, { 'X-ClaudeVille-Request': '0' })).status, 200);
+    assert.equal((await dirty()).generation, before.generation);
+    assert.equal((await get(port, pathname, { 'X-ClaudeVille-Request': '1' })).status, 200);
+    const after = await dirty();
+    assert.equal(after.generation, before.generation + 1);
+    assert.equal(after.last.reason, 'explicit-api-force');
+  });
+
+  await t.test('async route failures send JSON before headers and close partial responses', async (tt) => {
+    const errors = tt.mock.method(console, 'error', () => {});
+    const injectError = (req, res) => {
+      if (req.url === '/api/weather?partial') res.writeHead(200);
+      res.setHeader = () => { throw new Error('injected async route rejection'); };
+    };
+    server.prependListener('request', injectError);
+    try {
+      const failed = await get(port, '/api/weather');
+      assert.equal(failed.status, 500);
+      assert.deepEqual(JSON.parse(failed.body), { error: 'Internal Server Error' });
+      await assert.rejects(get(port, '/api/weather?partial'), { code: 'ECONNRESET' });
+      assert.equal(errors.mock.callCount(), 2);
+    } finally {
+      server.off('request', injectError);
+    }
+    assert.equal((await get(port, '/api/weather')).status, 200);
+  });
+});
