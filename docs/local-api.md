@@ -74,6 +74,10 @@ The village adapts forecast data from [Open-Meteo](https://open-meteo.com/) unde
 
 `/ws` sends JSON text frames. A full frame, `init` (on connect and on resync) or `update`, carries `sessions`, the git-event tables, `collisions`, `teams`, `usage`, `seq`, `scanning`, `staleAt` and `timestamp`. A client that sent `{ type: 'hello', deltas: true, deltaVersion: 2 }` also receives `update-delta` patches between full frames ([framing and sequencing](design-decisions.md#hand-written-websocket-framing)).
 
+Each session's `gitEvents` array holds short aliases for keys in `gitEventsById`. The table stores compact positional rows. Each row starts with presence masks for the sorted `gitEventFields`, followed by the values for its present fields. `gitEventStringTables` maps selected field indexes to dictionaries for repeated strings. This encoding also appears in `GET /api/sessions`. The client decoder also accepts keyed event objects as table rows.
+
+A v2 delta can edit individual git-event entries or replace a whole git-event table with a single patch operation. The server uses a table replacement when the individual edits would exceed the 500-operation budget or take more space than the replacement. It sends a full update if the final delta exceeds the operation limit or is too large.
+
 If the socket backs up during broadcasts, it receives a full update at the current sequence when it drains. A provisional `init` is followed by a full frame with `scanning: false` and `staleAt: null` when scanning completes, even if the sessions are unchanged.
 
 - `server: { version, bootId }` rides on every full frame, never on a delta. It holds the `package.json` version and a random id minted at boot. `WebSocketClient` remembers the first identity it sees and emits `ws:server-changed` `{ from, to, versionChanged }` once per new identity, so a long-lived tab can offer a reload after a restart (`versionChanged: false`) or an upgrade.

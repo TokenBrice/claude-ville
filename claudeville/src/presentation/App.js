@@ -37,6 +37,7 @@ import { Toast } from './shared/Toast.js';
 import { Modal } from './shared/Modal.js';
 import { shortcutBlocked } from './shared/ShortcutGuard.js';
 import { el } from './shared/DomSafe.js';
+import { DisposerRegistry } from './shared/DisposerRegistry.js';
 import { emitAgentSelected, emitAgentDeselected, resetAgentSelection } from './shared/AgentSelection.js';
 import { installRepoColors, uninstallRepoColors } from './shared/RepoColor.js';
 import { installVerifiedOutcomeMemory, uninstallVerifiedOutcomeMemory } from './character-mode/ActionVocabulary.js';
@@ -460,6 +461,8 @@ export class App {
                         : Promise.resolve(true);
                     return Promise.all([albedo, materials]);
                 });
+                // Boot may still be waiting for the source that started this load.
+                assetsReady.catch(() => {});
             };
             const sourceResult = await this._syncVillageSources({
                 signal,
@@ -2760,80 +2763,55 @@ export class App {
         const worldFxCanvas = document.getElementById('worldFxCanvas');
         const worldOverlayCanvas = document.getElementById('worldOverlayCanvas');
 
-        this._bootController?.abort?.();
-
-        if (this._chroniclePruneInterval) {
-            window.clearInterval(this._chroniclePruneInterval);
-            this._chroniclePruneInterval = null;
-        }
-        if (this._archiveLoomRefreshTimer !== null) {
-            clearTimeout(this._archiveLoomRefreshTimer);
-            this._archiveLoomRefreshTimer = null;
-        }
+        const dispose = (...callbacks) => new DisposerRegistry('App').add(...callbacks).dispose();
+        dispose(
+            () => this._bootController?.abort(),
+            () => window.clearInterval(this._chroniclePruneInterval),
+            () => clearTimeout(this._archiveLoomRefreshTimer),
+        );
+        this._chroniclePruneInterval = null;
+        this._archiveLoomRefreshTimer = null;
         this._archiveLoomSeq++;
         this._archiveLoomClosedDate = null;
         this._archiveLoomPanelState = null;
-        this._loomMiniatureResolver?.clearCache?.();
+        dispose(
+            () => this._loomMiniatureResolver?.clearCache?.(),
+            () => { if (this._resizeHandle) cancelAnimationFrame(this._resizeHandle); },
+            () => { if (this._loadRendererRetryHandle) cancelAnimationFrame(this._loadRendererRetryHandle); },
+            () => { if (this._centerCameraHandle) cancelAnimationFrame(this._centerCameraHandle); },
+        );
         this._loomMiniatureResolver = null;
-        if (this._resizeHandle) {
-            cancelAnimationFrame(this._resizeHandle);
-            this._resizeHandle = null;
-        }
-        if (this._loadRendererRetryHandle) {
-            cancelAnimationFrame(this._loadRendererRetryHandle);
-            this._loadRendererRetryHandle = null;
-        }
+        this._resizeHandle = null;
+        this._loadRendererRetryHandle = null;
         this._loadRendererRetryScheduled = false;
-        if (this._centerCameraHandle) {
-            cancelAnimationFrame(this._centerCameraHandle);
-            this._centerCameraHandle = null;
-        }
+        this._centerCameraHandle = null;
 
-        for (const unsubscribe of this._eventUnsubscribers.splice(0)) {
-            unsubscribe?.();
-        }
-        if (this._onGlobalKeydown) {
-            window.removeEventListener('keydown', this._onGlobalKeydown, true);
-            this._onGlobalKeydown = null;
-        }
-        if (this._onDashboardIntent) {
-            document.getElementById('btnModeDashboard')?.removeEventListener(
-                'click',
-                this._onDashboardIntent,
-                true,
-            );
-            this._onDashboardIntent = null;
-        }
-        if (this._onDeferredModalIntent) {
-            document.removeEventListener('click', this._onDeferredModalIntent, true);
-            document.removeEventListener('keydown', this._onDeferredModalIntent, true);
-            this._onDeferredModalIntent = null;
-        }
-        if (this._onDeferredInteractionClick) {
-            document.removeEventListener('click', this._onDeferredInteractionClick, true);
-            this._onDeferredInteractionClick = null;
-        }
-        if (this._onDeferredInteractionKeydown) {
-            document.removeEventListener('keydown', this._onDeferredInteractionKeydown, true);
-            this._onDeferredInteractionKeydown = null;
-        }
+        dispose(...this._eventUnsubscribers.splice(0));
+        dispose(
+            () => window.removeEventListener('keydown', this._onGlobalKeydown, true),
+            () => document.getElementById('btnModeDashboard')?.removeEventListener('click', this._onDashboardIntent, true),
+            () => document.removeEventListener('click', this._onDeferredModalIntent, true),
+            () => document.removeEventListener('keydown', this._onDeferredModalIntent, true),
+            () => document.removeEventListener('click', this._onDeferredInteractionClick, true),
+            () => document.removeEventListener('keydown', this._onDeferredInteractionKeydown, true),
+        );
+        this._onGlobalKeydown = null;
+        this._onDashboardIntent = null;
+        this._onDeferredModalIntent = null;
+        this._onDeferredInteractionClick = null;
+        this._onDeferredInteractionKeydown = null;
         this._deferredSelectionIntent = null;
         this._pendingActivitySelection = null;
-        this._readControlCleanup?.();
-        this._cameraModeCleanup?.();
-        this._worldDockCleanup?.();
-        if (this._onFirstRunHintDismiss) {
-            document.getElementById('firstRunHintDismiss')?.removeEventListener(
-                'click',
-                this._onFirstRunHintDismiss,
-            );
-            this._onFirstRunHintDismiss = null;
-        }
-        if (this._onBootRetry && this._bootActionEl) {
-            this._bootActionEl.removeEventListener('click', this._onBootRetry);
-        }
-        this._bootStatusWrap?.remove?.();
-        this._bootAnnouncementEl?.remove?.();
+        dispose(
+            () => this._readControlCleanup?.(),
+            () => this._cameraModeCleanup?.(),
+            () => this._worldDockCleanup?.(),
+            () => document.getElementById('firstRunHintDismiss')?.removeEventListener('click', this._onFirstRunHintDismiss),
+            () => this._bootActionEl?.removeEventListener('click', this._onBootRetry),
+            () => this._bootStatusWrap?.remove?.(),
+            () => this._bootAnnouncementEl?.remove?.(),
+        );
+        this._onFirstRunHintDismiss = null;
         this._bootStatusWrap = null;
         this._bootStatusEl = null;
         this._bootAnnouncementEl = null;
@@ -2854,124 +2832,99 @@ export class App {
         this._usageRequested = false;
         this._firstRunHintRevealed = false;
         this.villageState = initialVillageState();
-        resetAgentSelection();
-        // Only an app that booted owns them: a never-booted instance's
-        // teardown leaves a live app's registries alone.
+        dispose(resetAgentSelection);
+        // The module registries belong to the app that booted them.
         if (this._ownsModuleRegistries) {
             this._ownsModuleRegistries = false;
-            uninstallRepoColors();
-            uninstallVerifiedOutcomeMemory();
+            dispose(uninstallRepoColors, uninstallVerifiedOutcomeMemory);
         }
 
-        if (this._onWindowResize) {
-            window.removeEventListener('resize', this._onWindowResize);
-            this._onWindowResize = null;
-        }
-        if (this._dprQuery && this._onDevicePixelRatioChange) {
-            this._dprQuery.removeEventListener?.('change', this._onDevicePixelRatioChange);
-        }
+        dispose(
+            () => window.removeEventListener('resize', this._onWindowResize),
+            () => this._dprQuery?.removeEventListener?.('change', this._onDevicePixelRatioChange),
+            () => this._resizeObserver?.disconnect?.(),
+            () => this._worldCanvas?.removeEventListener('contextlost', this._onWorldContextLost),
+            () => this._worldCanvas?.removeEventListener('contextrestored', this._onWorldContextRestored),
+            () => document.removeEventListener('visibilitychange', this._onVisibilityChange),
+            () => window.removeEventListener('pagehide', this._onPageHide),
+            () => window.removeEventListener('hashchange', this._onHashChange),
+        );
+        this._onWindowResize = null;
         this._dprQuery = null;
         this._onDevicePixelRatioChange = null;
         this._watchDevicePixelRatio = null;
-        this._resizeObserver?.disconnect?.();
         this._resizeObserver = null;
-
-        if (this._worldCanvas && this._onWorldContextLost) {
-            this._worldCanvas.removeEventListener('contextlost', this._onWorldContextLost);
-            this._worldCanvas.removeEventListener('contextrestored', this._onWorldContextRestored);
-        }
         this._onWorldContextLost = null;
         this._onWorldContextRestored = null;
         this._worldCanvas = null;
-
-        if (this._onVisibilityChange) {
-            document.removeEventListener('visibilitychange', this._onVisibilityChange);
-            this._onVisibilityChange = null;
-        }
-
-        if (this._onPageHide) {
-            window.removeEventListener('pagehide', this._onPageHide);
-            this._onPageHide = null;
-        }
-        if (this._onHashChange) {
-            window.removeEventListener('hashchange', this._onHashChange);
-            this._onHashChange = null;
-        }
+        this._onVisibilityChange = null;
+        this._onPageHide = null;
+        this._onHashChange = null;
         this._pendingFocusAgent = null;
         this._selectedAgentId = null;
 
-        this._callLifecycle('SessionWatcher.stop', () => this.sessionWatcher?.stop?.());
-        this._callLifecycle('WebSocketClient.disconnect', () => this.wsClient?.disconnect?.());
-        this._callLifecycle('AgentManager.stop', () => this.agentManager?.stop?.());
-        this._callLifecycle('AgentSimulator.stop', () => this.agentSimulator?.stop?.());
-        this._callLifecycle('NotificationService.destroy', () => this.notificationService?.destroy?.());
-        this._callLifecycle('AttentionService.destroy', () => this.attentionService?.destroy?.());
-        const chronicleStop = this._callLifecycle(
-            'ChronicleLog.stop',
-            () => this.chronicleLog?.stop?.(),
+        dispose(
+            () => this.sessionWatcher?.stop?.(),
+            () => this.wsClient?.disconnect?.(),
+            () => this.agentManager?.stop?.(),
+            () => this.agentSimulator?.stop?.(),
+            () => this.notificationService?.destroy?.(),
+            () => this.attentionService?.destroy?.(),
         );
-        const spendStop = this._callLifecycle(
-            'SpendLedger.stop',
+        const writeDrain = dispose(
+            () => this.chronicleLog?.stop?.(),
             () => this.spendLedger?.stop?.(),
         );
-        this._callLifecycle('ActivityPanel.destroy', () => this.activityPanel?.destroy?.());
-        this._callLifecycle('DashboardRenderer.destroy', () => this.dashboardRenderer?.destroy?.());
-        this._callLifecycle('ChroniclePanel.destroy', () => this.chroniclePanel?.destroy?.());
-        this._callLifecycle('SessionDetailsService.clear', () => sessionDetailsService.clear());
-        this._callLifecycle('ModeManager.destroy', () => this.modeManager?.destroy?.());
-        this._callLifecycle('Sidebar.destroy', () => this.sidebar?.destroy?.());
-        const topBarStop = this._callLifecycle('TopBar.destroy', () => this.topBar?.destroy?.());
-        this._callLifecycle('Modal.destroy', () => this.modal?.destroy?.());
-        this._unpublishFirstRunHint?.();
-        this._unpublishFirstRunHint = null;
-        this._callLifecycle('Toast.destroy', () => this.toast?.destroy?.());
-        this._callLifecycle('MoodService.stop', () => this.moodService?.stop?.());
-
-        const biographyStop = this._callLifecycle(
-            'AgentBiographyService.stop',
-            () => this.biographyService?.stop?.(),
+        dispose(
+            () => this.activityPanel?.destroy?.(),
+            () => this.dashboardRenderer?.destroy?.(),
+            () => this.chroniclePanel?.destroy?.(),
+            () => sessionDetailsService.clear(),
+            () => this.modeManager?.destroy?.(),
+            () => this.sidebar?.destroy?.(),
         );
-        const affinityStop = this._callLifecycle(
-            'RelationshipAffinityService.stop',
+        const topBarStop = dispose(() => this.topBar?.destroy?.());
+        dispose(
+            () => this.modal?.destroy?.(),
+            () => this._unpublishFirstRunHint?.(),
+        );
+        this._unpublishFirstRunHint = null;
+        dispose(
+            () => this.toast?.destroy?.(),
+            () => this.moodService?.stop?.(),
+        );
+
+        const storeStops = dispose(
+            () => this.biographyService?.stop?.(),
             () => this.affinityService?.stop?.(),
         );
-        const prune = this._chroniclePruneState.promise;
-        const chronicleTasks = [...this._chronicleTasks];
+        const storeTasks = [storeStops, this._chroniclePruneState.promise, ...this._chronicleTasks];
 
-        this._callLifecycle('IsometricRenderer.pauseForVisibility', () => renderer?.pauseForVisibility?.());
-        const chronicleDrain = this._callLifecycle(
-            'IsometricRenderer.drainChronicleUpdates',
+        dispose(() => renderer?.pauseForVisibility?.());
+        const rendererDrain = dispose(
             () => renderer?.drainChronicleUpdates?.(),
+            () => {
+                const trail = renderer?.trailRenderer;
+                if (typeof trail?.dispose === 'function') return trail.dispose();
+                if (typeof trail?.drain === 'function') return trail.drain();
+                return trail?.flush?.();
+            },
         );
-        const trail = renderer?.trailRenderer || null;
-        const trailDrain = this._callLifecycle('TrailRenderer.dispose', () => {
-            if (typeof trail?.dispose === 'function') return trail.dispose();
-            if (typeof trail?.drain === 'function') return trail.drain();
-            return trail?.flush?.();
-        });
-        await this._settleLifecycleTasks([chronicleDrain, trailDrain]);
-        this._callLifecycle('IsometricRenderer.hide', () => renderer?.hide?.());
-        for (const canvas of [worldCanvas, worldFxCanvas, worldOverlayCanvas]) {
-            if (!canvas) continue;
-            canvas.width = 0;
-            canvas.height = 0;
-        }
-        const assetsDispose = this._callLifecycle('AssetManager.dispose', () => this.assets?.dispose?.());
+        await this._settleLifecycleTasks([rendererDrain]);
+        dispose(
+            () => renderer?.hide?.(),
+            ...[worldCanvas, worldFxCanvas, worldOverlayCanvas].filter(Boolean).map(canvas => () => {
+                canvas.width = 0;
+                canvas.height = 0;
+            }),
+        );
+        const assetsDispose = dispose(() => this.assets?.dispose?.());
 
-        const storeTasks = [
-            biographyStop,
-            affinityStop,
-            prune,
-            ...chronicleTasks,
-        ].filter(task => task && typeof task.then === 'function');
-        // These two tails own writes that are not represented in
-        // _chronicleTasks. They must finish before IndexedDB closes.
-        await Promise.allSettled(
-            [chronicleStop, spendStop].filter(task => task && typeof task.then === 'function'),
-        );
+        // The write producers must finish before IndexedDB closes.
+        await writeDrain;
         await this._settleLifecycleTasks(storeTasks);
         await this._settleLifecycleTasks([topBarStop, assetsDispose]);
-        this._callLifecycle('ChronicleStore.close', () => store?.close?.());
+        dispose(() => store?.close?.());
 
         if (typeof window !== 'undefined') {
             if (window.__chronicle === store) delete window.__chronicle;
@@ -2979,7 +2932,7 @@ export class App {
             if (window.cameraSet === this._cameraSetHelper) delete window.cameraSet;
             // Stop before unpublishing: the collector owns a PerformanceObserver and
             // a pending-delta ring that must not outlive the app instance.
-            this.clientPerfMetrics?.stop?.();
+            dispose(() => this.clientPerfMetrics?.stop?.());
             for (const [name, fn] of Object.entries(this._clientPerfHelpers || {})) {
                 if (window.__claudeVillePerf?.[name] === fn) delete window.__claudeVillePerf[name];
             }
@@ -3043,15 +2996,6 @@ export class App {
         this._activityPanelLoadPromise = null;
         this._chroniclePanelLoadPromise = null;
         this._stylesheetPromises.clear();
-    }
-
-    _callLifecycle(label, callback) {
-        try {
-            return callback();
-        } catch (err) {
-            console.warn(`[App] ${label} failed:`, err?.message || err);
-            return null;
-        }
     }
 
     async _settleLifecycleTasks(tasks, timeoutMs = LIFECYCLE_DRAIN_TIMEOUT_MS) {

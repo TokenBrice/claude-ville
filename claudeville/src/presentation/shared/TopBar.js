@@ -3,6 +3,7 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { elapsedTickNow, formatCost, formatNumber, formatWaitAge, shortProjectName, subscribeElapsedText } from './Formatters.js';
 import { el, replaceChildren } from './DomSafe.js';
+import { DisposerRegistry } from './DisposerRegistry.js';
 import { emitAgentSelected } from './AgentSelection.js';
 import {
     installReducedMotionOverride,
@@ -1148,17 +1149,18 @@ export class TopBar {
             }
         };
         this._onSoundResize = () => this._hideSoundPanel({ restoreFocus: false });
-        trigger.addEventListener('click', this._onSoundMenuClick);
-        trigger.addEventListener('keydown', this._onSoundMenuKeydown);
-        trigger.addEventListener('focusout', this._onSoundFocusOut);
-        panel.addEventListener('keydown', this._onSoundPanelKeydown);
-        panel.addEventListener('click', this._onSoundPanelClick);
-        panel.addEventListener('input', this._onSoundPanelInput);
-        panel.addEventListener('focusout', this._onSoundFocusOut);
-        panel.addEventListener('pointerenter', this._onSoundPrewarm);
-        panel.addEventListener('focusin', this._onSoundPrewarm);
-        document.addEventListener('pointerdown', this._onSoundOutside);
-        window.addEventListener('resize', this._onSoundResize);
+        const listeners = this._soundPanelListeners = new DisposerRegistry('TopBar sound panel');
+        listeners.listen(trigger, 'click', this._onSoundMenuClick);
+        listeners.listen(trigger, 'keydown', this._onSoundMenuKeydown);
+        listeners.listen(trigger, 'focusout', this._onSoundFocusOut);
+        listeners.listen(panel, 'keydown', this._onSoundPanelKeydown);
+        listeners.listen(panel, 'click', this._onSoundPanelClick);
+        listeners.listen(panel, 'input', this._onSoundPanelInput);
+        listeners.listen(panel, 'focusout', this._onSoundFocusOut);
+        listeners.listen(panel, 'pointerenter', this._onSoundPrewarm);
+        listeners.listen(panel, 'focusin', this._onSoundPrewarm);
+        listeners.listen(document, 'pointerdown', this._onSoundOutside);
+        listeners.listen(window, 'resize', this._onSoundResize);
     }
 
     // A 0–10 step slider row: `n / 10`, `aria-valuetext` `n of 10` or `Off`.
@@ -2073,118 +2075,82 @@ export class TopBar {
     destroy() {
         if (this._destroyed) return this._destroyPromise;
         this._destroyed = true;
-        this._worldToolsController?.abort();
-        for (const off of this._worldToolOff || []) off();
-        this._villageWeather?.destroy();
-        this._cancelReactiveFrame();
-        eventBus.off(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere);
-        this._unpublishReservedRect?.();
-        this.els.attention?.remove();
-        this._unsubscribeOldestWait?.();
-        this._unsubscribeOldestWait = null;
-        eventBus.off(EVENTS.WS_SERVER_CHANGED, this._onServerChanged);
-        if (this.timeInterval) {
-            clearInterval(this.timeInterval);
-            this.timeInterval = null;
-        }
-        if (this._sweepTimer) {
-            clearTimeout(this._sweepTimer);
-            this._sweepTimer = null;
-        }
-        this._stopStaleTick();
-        this._changelogController?.abort?.();
-        this._changelogController = null;
-        eventBus.off(EVENTS.AGENT_ADDED, this._onUpdate);
-        eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdate);
-        eventBus.off(EVENTS.AGENT_REMOVED, this._onUpdate);
-        eventBus.off(EVENTS.FPS_UPDATED, this._onFps);
-        eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
-        eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus);
-        if (this.els.connection) {
-            this.els.connection.removeEventListener('click', this._onConnectionClick);
-            this.els.connection.removeEventListener('mouseenter', this._onConnectionEnter);
-            this.els.connection.removeEventListener('mouseleave', this._onConnectionLeave);
-            this.els.connection.removeEventListener('keydown', this._onConnectionKeydown);
-        }
-        this._centerSnap?.disconnect();
-        this._centerSnap = null;
-        if (this._onConnectionOutside) document.removeEventListener('pointerdown', this._onConnectionOutside);
-        if (this._connectionPanelEl && this._onConnectionPanelLeave) {
-            this._connectionPanelEl.removeEventListener('mouseleave', this._onConnectionPanelLeave);
-        }
-        this._connectionPanelEl?.remove();
-        this._connectionLiveEl?.remove();
-        this._connectionPanelEl = null;
-        this._connectionLiveEl = null;
-        if (this._onVersionClick && this.els.version) {
-            this.els.version.removeEventListener('click', this._onVersionClick);
-        }
-        if (this._onVersionKeydown && this.els.version) {
-            this.els.version.removeEventListener('keydown', this._onVersionKeydown);
-        }
-        if (this._onAlertsClick && this.els.alertsToggle) {
-            this.els.alertsToggle.removeEventListener('click', this._onAlertsClick);
-        }
-        if (this._onAttentionKey) document.removeEventListener('keydown', this._onAttentionKey);
-        if (this._onChronicleClick && this.els.chronicleBtn) {
-            this.els.chronicleBtn.removeEventListener('click', this._onChronicleClick);
-        }
-        if (this._onSettingsClick && this._settingsButtonEl) {
-            this._settingsButtonEl.removeEventListener('click', this._onSettingsClick);
-        }
-        this._settingsButtonEl?.remove();
-        this._settingsButtonEl = null;
-        this._settingsPanel?.destroy();
-        this._settingsPanel = null;
-        if (this._onSpendClick && this.els.rateWrap) {
-            this.els.rateWrap.removeEventListener('click', this._onSpendClick);
-            this.els.rateWrap.removeEventListener('keydown', this._onSpendKeydown);
-            this.els.rateWrap.removeEventListener('focusout', this._onSpendFocusOut);
-        }
-        if (this._onSpendOutside) document.removeEventListener('pointerdown', this._onSpendOutside);
-        if (this._onSpendResize) window.removeEventListener('resize', this._onSpendResize);
-        if (this._spendPanelEl && this._onSpendPanelKeydown) {
-            this._spendPanelEl.removeEventListener('keydown', this._onSpendPanelKeydown);
-        }
-        if (this._spendPanelEl && this._onSpendPanelClick) {
-            this._spendPanelEl.removeEventListener('click', this._onSpendPanelClick);
-        }
-        if (this._spendPanelEl && this._onSpendFocusOut) {
-            this._spendPanelEl.removeEventListener('focusout', this._onSpendFocusOut);
-        }
-        this._spendPanelEl?.remove();
-        this._spendPanelEl = null;
-        if (this._soundEls) {
-            const { panel } = this._soundEls;
-            this.els.soundMenu?.removeEventListener('click', this._onSoundMenuClick);
-            this.els.soundMenu?.removeEventListener('keydown', this._onSoundMenuKeydown);
-            this.els.soundMenu?.removeEventListener('focusout', this._onSoundFocusOut);
-            panel.removeEventListener('keydown', this._onSoundPanelKeydown);
-            panel.removeEventListener('click', this._onSoundPanelClick);
-            panel.removeEventListener('input', this._onSoundPanelInput);
-            panel.removeEventListener('focusout', this._onSoundFocusOut);
-            panel.removeEventListener('pointerenter', this._onSoundPrewarm);
-            panel.removeEventListener('focusin', this._onSoundPrewarm);
-            document.removeEventListener('pointerdown', this._onSoundOutside);
-            window.removeEventListener('resize', this._onSoundResize);
-            panel.remove();
-            this._soundEls = null;
-        }
-        this.els.soundToggle?.removeEventListener('click', this._onSoundToggleClick);
-        this.els.soundGroup?.removeEventListener('pointerenter', this._onSoundPrewarm);
-        this.els.soundGroup?.removeEventListener('focusin', this._onSoundPrewarm);
-        document.removeEventListener('keydown', this._onSoundKey);
-        eventBus.off(EVENTS.AUDIO_SOUND_STATE, this._onSoundState);
-        eventBus.off(EVENTS.SOUND_INVITE_ACCEPTED, this._onSoundInviteAccepted);
-        eventBus.off(EVENTS.SOUND_START_REQUESTED, this._onSoundStartRequested);
-        this._reducedMotionQuery?.removeEventListener?.('change', this._onReducedMotionChange);
-        this._reducedMotionQuery = null;
-        this.chronicle?.destroy?.();
-        this.chronicle = null;
-        this._cancelAudioRoute();
-        this._audioOptions = null;
-        document.body?.classList.remove('cv-offline', 'cv-reconnect-sweep');
-        this._destroyPromise = Promise.resolve(this.audio?.destroy?.());
+        const cleanup = new DisposerRegistry('TopBar').add(
+            () => this._worldToolsController?.abort(),
+            ...(this._worldToolOff || []),
+            () => this._villageWeather?.destroy(),
+            () => this._cancelReactiveFrame(),
+            () => eventBus.off(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere),
+            () => this._unpublishReservedRect?.(),
+            () => this.els.attention?.remove(),
+            () => this._unsubscribeOldestWait?.(),
+            () => { this._unsubscribeOldestWait = null; },
+            () => eventBus.off(EVENTS.WS_SERVER_CHANGED, this._onServerChanged),
+            () => clearInterval(this.timeInterval),
+            () => { this.timeInterval = null; },
+            () => clearTimeout(this._sweepTimer),
+            () => { this._sweepTimer = null; },
+            () => this._stopStaleTick(),
+            () => this._changelogController?.abort?.(),
+            () => { this._changelogController = null; },
+            () => eventBus.off(EVENTS.AGENT_ADDED, this._onUpdate),
+            () => eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdate),
+            () => eventBus.off(EVENTS.AGENT_REMOVED, this._onUpdate),
+            () => eventBus.off(EVENTS.FPS_UPDATED, this._onFps),
+            () => eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState),
+            () => eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus),
+            () => this.els.connection?.removeEventListener('click', this._onConnectionClick),
+            () => this.els.connection?.removeEventListener('mouseenter', this._onConnectionEnter),
+            () => this.els.connection?.removeEventListener('mouseleave', this._onConnectionLeave),
+            () => this.els.connection?.removeEventListener('keydown', this._onConnectionKeydown),
+            () => this._centerSnap?.disconnect(),
+            () => { this._centerSnap = null; },
+            () => document.removeEventListener('pointerdown', this._onConnectionOutside),
+            () => this._connectionPanelEl?.removeEventListener('mouseleave', this._onConnectionPanelLeave),
+            () => this._connectionPanelEl?.removeEventListener('keydown', this._onConnectionKeydown),
+            () => this._connectionPanelEl?.remove(),
+            () => this._connectionLiveEl?.remove(),
+            () => { this._connectionPanelEl = this._connectionLiveEl = null; },
+            () => this.els.version?.removeEventListener('click', this._onVersionClick),
+            () => this.els.version?.removeEventListener('keydown', this._onVersionKeydown),
+            () => this.els.alertsToggle?.removeEventListener('click', this._onAlertsClick),
+            () => document.removeEventListener('keydown', this._onAttentionKey),
+            () => this.els.chronicleBtn?.removeEventListener('click', this._onChronicleClick),
+            () => this._settingsButtonEl?.removeEventListener('click', this._onSettingsClick),
+            () => this._settingsButtonEl?.remove(),
+            () => { this._settingsButtonEl = null; },
+            () => this._settingsPanel?.destroy(),
+            () => { this._settingsPanel = null; },
+            () => this.els.rateWrap?.removeEventListener('click', this._onSpendClick),
+            () => this.els.rateWrap?.removeEventListener('keydown', this._onSpendKeydown),
+            () => this.els.rateWrap?.removeEventListener('focusout', this._onSpendFocusOut),
+            () => document.removeEventListener('pointerdown', this._onSpendOutside),
+            () => window.removeEventListener('resize', this._onSpendResize),
+            () => this._spendPanelEl?.removeEventListener('keydown', this._onSpendPanelKeydown),
+            () => this._spendPanelEl?.removeEventListener('click', this._onSpendPanelClick),
+            () => this._spendPanelEl?.removeEventListener('focusout', this._onSpendFocusOut),
+            () => this._spendPanelEl?.remove(),
+            () => { this._spendPanelEl = null; },
+            () => this._soundPanelListeners?.dispose(),
+            () => this._soundEls?.panel.remove(),
+            () => { this._soundEls = null; },
+            () => this.els.soundToggle?.removeEventListener('click', this._onSoundToggleClick),
+            () => this.els.soundGroup?.removeEventListener('pointerenter', this._onSoundPrewarm),
+            () => this.els.soundGroup?.removeEventListener('focusin', this._onSoundPrewarm),
+            () => document.removeEventListener('keydown', this._onSoundKey),
+            () => eventBus.off(EVENTS.AUDIO_SOUND_STATE, this._onSoundState),
+            () => eventBus.off(EVENTS.SOUND_INVITE_ACCEPTED, this._onSoundInviteAccepted),
+            () => eventBus.off(EVENTS.SOUND_START_REQUESTED, this._onSoundStartRequested),
+            () => this._reducedMotionQuery?.removeEventListener?.('change', this._onReducedMotionChange),
+            () => { this._reducedMotionQuery = null; },
+            () => this.chronicle?.destroy?.(),
+            () => { this.chronicle = null; },
+            () => this._cancelAudioRoute(),
+            () => { this._audioOptions = null; },
+            () => document.body?.classList.remove('cv-offline', 'cv-reconnect-sweep'),
+            () => this.audio?.destroy?.(),
+        );
+        this._destroyPromise = Promise.resolve(cleanup.dispose()).then(() => {});
         this.audio = null;
         return this._destroyPromise;
     }

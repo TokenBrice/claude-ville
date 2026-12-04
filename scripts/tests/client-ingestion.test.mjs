@@ -309,28 +309,75 @@ test('untouched sessions match full status, tool, dialogue and outcome transitio
 test('shared git-wire changes refresh referenced events and outcomes for every session', () => {
     const previousNow = Date.now;
     const previousRandom = Math.random;
-    Date.now = () => START;
+    let now = START;
+    Date.now = () => now;
     Math.random = () => 0.5;
     const world = new World();
     const manager = new AgentManager(world, null, { clock: () => START });
     const outcomes = [];
     const off = eventBus.on(VERIFIED_OUTCOME_EVENT, outcome => outcomes.push(outcome));
     try {
-        const sessions = [resident('alpha', { gitEvents: ['commit'] }), resident('beta', { gitEvents: ['commit'] })];
+        const references = Object.freeze(['commit']);
+        const sessions = [
+            Object.freeze(resident('alpha', { gitEvents: references })),
+            Object.freeze(resident('beta', { gitEvents: references })),
+        ];
         manager.handleWebSocketMessage({ sessions, gitEventsById: {}, teams: [] });
+        const commit = Object.freeze({ id: 'commit', type: 'push', success: true, ts: START });
+        const collisions = [{ agents: ['alpha', 'beta'], path: 'src/shared.js', kind: 'write-write' }];
         manager.handleWebSocketMessage({
             sessions, changes: changes([], true),
-            gitEventsById: { commit: { id: 'commit', type: 'push', success: true, ts: START } },
+            gitEventsById: { commit },
+            teams: [{ name: 'crew', members: [{ agentId: 'alpha', name: 'Ada' }] }],
+            collisions,
         });
         assert.deepEqual(outcomes.map(outcome => [outcome.kind, outcome.agentId]), [['push', 'alpha'], ['push', 'beta']]);
-        assert.equal(world.agents.get('alpha').gitEvents[0].type, 'push');
-        assert.equal(world.agents.get('beta').gitEvents[0].type, 'push');
+        for (const [index, id] of ['alpha', 'beta'].entries()) {
+            const agent = world.agents.get(id);
+            assert.equal(sessions[index].gitEvents, references);
+            assert.deepEqual(agent.gitEvents, [commit]);
+            assert.notEqual(agent.gitEvents[0], commit);
+            assert.equal(agent.collisions[0].path, 'src/shared.js');
+        }
+        assert.equal(world.agents.get('alpha').name, 'Ada');
+
+        const annotated = { ...commit, annotation: 'updated between age buckets' };
+        const sharedEdit = { sessions, collisions, gitEventsById: { commit: annotated } };
+        manager.handleWebSocketMessage({ ...sharedEdit, changes: changes([], true) });
+        now += 60_000;
+        manager.handleWebSocketMessage({ ...sharedEdit, changes: changes() });
+        assert.deepEqual(world.agents.get('alpha').gitEvents, [annotated]);
+        assert.deepEqual(world.agents.get('beta').gitEvents, [annotated]);
     } finally {
         off();
         manager.stop();
         Date.now = previousNow;
         Math.random = previousRandom;
     }
+});
+
+test('malformed identities and payloads leave sibling updates, handoffs and departures intact', (t) => {
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => START });
+    t.after(() => manager.stop());
+    const warning = t.mock.method(console, 'warn', () => {});
+    const handoffs = [];
+    t.after(eventBus.on('agent:superseded', ({ fromId, toId }) => handoffs.push([fromId, toId])));
+    manager.handleWebSocketMessage({ sessions: [resident('departing')] });
+    const invalidValue = { toString: null, valueOf: null };
+    const sessions = [
+        resident('bad-identity', { name: null, project: invalidValue }),
+        resident('bad-payload', { estimatedCost: invalidValue }),
+        resident('successor', { supersedes: 'departing' }),
+    ];
+
+    manager.handleWebSocketMessage({ sessions });
+    assert.equal(manager.ingestErrors, 2);
+    assert.equal(warning.mock.callCount(), 1);
+    assert.deepEqual([...world.agents.keys()], ['departing', 'successor']);
+    assert.equal(world.agents.get('departing').departedAt, START);
+    assert.deepEqual(handoffs, [['departing', 'successor']]);
+    assert.equal(manager._generatedNameStore.rosterBatchIdentities, null);
 });
 
 test('client ingests normalized names, ancestry and usage and drops integer git references', (t) => {
