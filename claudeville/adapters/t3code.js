@@ -5,8 +5,8 @@
  * (default `~/.local/share/hobotnica/userdata/statev2.sqlite`) strictly read-only
  * through `node:sqlite` (unflagged from Node 22.13; graceful no-op when `node:sqlite`
  * is unavailable, or when a database is missing, locked, or uses a reduced schema).
- * Queries are cached per database path + `-wal` stat signature so frequent 2s adapter
- * polls cost only stat calls.
+ * Queries are cached per database path and file stats. WAL-only changes refresh
+ * cached queries at most once every two seconds.
  */
 const fs = require('fs');
 const os = require('os');
@@ -18,6 +18,7 @@ const {
   sessionFromFiles,
   stripShellLocationPrefix,
   summarizeToolInput,
+  trimCache,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState, toEpochMs } = require('./turnState');
@@ -53,6 +54,8 @@ const T3_TURN_ITEM_LIMIT = 500;
 const T3_MESSAGE_LIMIT = 60;
 const T3_TODO_LIMIT = 64;
 const T3_QUERY_FAILED = Symbol('T3_QUERY_FAILED');
+const T3_QUERY_CACHE_MAX = 128;
+const T3_WAL_REQUERY_MS = 2_000;
 const T3_DISCOVERY_CACHE_MAX = 16;
 
 function t3UserDataDir() {
@@ -120,31 +123,29 @@ function statPart(filePath, failurePath) {
   }
 }
 
-function stateDbSignature(dbPath, reportFailure = false) {
-  const failurePath = reportFailure ? dbPath : null;
-  const main = statPart(dbPath, failurePath);
-  if (!main) return null;
-  const wal = statPart(`${dbPath}-wal`, failurePath) || 'none';
-  return `${dbPath}|${main}|${wal}`;
-}
-
 const _cachesByPath = new Map();
 
 function clearT3Cache() {
   _cachesByPath.clear();
 }
 
-function syncCacheForPath(dbPath, reportFailure = false) {
-  const sig = stateDbSignature(dbPath, reportFailure);
-  if (!sig) {
+function syncCacheForPath(dbPath, reportFailure = false, now = Date.now) {
+  const failurePath = reportFailure ? dbPath : null;
+  const main = statPart(dbPath, failurePath);
+  if (!main) {
     _cachesByPath.delete(dbPath);
     return null;
   }
-  let cache = _cachesByPath.get(dbPath);
-  if (!cache || cache.sig !== sig) {
-    cache = { sig, entries: new Map(), schema: null, glmDiscovery: new Map() };
-    _cachesByPath.set(dbPath, cache);
+  const wal = statPart(`${dbPath}-wal`, failurePath);
+  const cached = _cachesByPath.get(dbPath);
+  if (cached?.main === main && cached.wal === wal) return cached;
+
+  const walQueriedAt = now();
+  if (cached?.main === main && walQueriedAt - cached.walQueriedAt < T3_WAL_REQUERY_MS) {
+    return cached;
   }
+  const cache = { main, wal, walQueriedAt, entries: new Map(), schema: null, glmDiscovery: new Map() };
+  _cachesByPath.set(dbPath, cache);
   return cache;
 }
 
@@ -164,16 +165,22 @@ function withStateDb(dbPath, fn, fallback = null, reportFailure = false) {
   }
 }
 
-function cachedStateQuery(dbPath, cacheKey, compute, fallback) {
-  const cache = syncCacheForPath(dbPath);
+function cachedStateQuery(dbPath, cacheKey, compute, fallback, now = Date.now) {
+  const cache = syncCacheForPath(dbPath, false, now);
   if (!cache) return fallback;
-  if (cache.entries.has(cacheKey)) return cache.entries.get(cacheKey);
+  if (cache.entries.has(cacheKey)) {
+    const value = cache.entries.get(cacheKey);
+    cache.entries.delete(cacheKey);
+    cache.entries.set(cacheKey, value);
+    return value;
+  }
   const value = withStateDb(dbPath, db => {
     const schema = readSchemaInfo(db, cache);
     return compute(db, schema);
   }, T3_QUERY_FAILED);
   if (value === T3_QUERY_FAILED) return fallback;
   cache.entries.set(cacheKey, value);
+  trimCache(cache.entries, T3_QUERY_CACHE_MAX);
   return value;
 }
 
@@ -1731,4 +1738,5 @@ module.exports = {
   t3StateDbExists,
   t3StateDbPath,
   t3UserDataDir,
+  _test: { cachedStateQuery },
 };

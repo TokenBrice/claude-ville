@@ -105,13 +105,13 @@ test('provider observations survive failure, recover and expire; Grok activity u
     assert.equal(record({ messages: [{ type: 'gemini', finishReason: 'STOP' }] }).turnState, 'awaiting_input');
     const adapter = adapters.find(a => a.provider === 'gemini'); adapter.isAvailable = () => true;
     assert.ok(scan().some(s => s.provider === 'gemini'));
-    const readFile = fs.readFileSync;
+    const open = fs.openSync;
     registry.invalidateSessionCaches({ provider: 'gemini', dirty: { kind: 'transcript', path: file } });
-    fs.readFileSync = function (target, ...args) { if (target === file) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return readFile.call(this, target, ...args); };
+    fs.openSync = function (target, ...args) { if (target === file) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return open.call(this, target, ...args); };
     const failed = scan().find(s => s.provider === 'gemini');
     assert.equal(failed.freshness.state, 'stale');
     assert.equal(registry.getProviderHealth().find(p => p.id === 'gemini').health, 'degraded');
-    fs.readFileSync = readFile;
+    fs.openSync = open;
     registry.invalidateSessionCaches({ provider: 'gemini', dirty: { kind: 'transcript', path: file } });
     assert.equal(scan().find(s => s.provider === 'gemini').freshness.state, 'fresh');
   `;

@@ -138,11 +138,11 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       const scan = () => new Map(registry.getAllSessions(ACTIVE_THRESHOLD_MS, { force: true })
         .filter(session => session.provider === 'gemini').map(session => [session.sessionId, session]));
       const deny = () => Object.assign(new Error(`fixture denial at ${root}`), { code: 'EACCES' });
-      const readFileSync = fs.readFileSync;
+      const openSync = fs.openSync;
       let blockSlow = false;
-      t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      t.mock.method(fs, 'openSync', (file, ...args) => {
         if (blockSlow && file === slow) throw deny();
-        return readFileSync(file, ...args);
+        return openSync(file, ...args);
       });
       writeSession(slow, 'original');
       writeSession(fast, 'healthy');

@@ -302,6 +302,75 @@ test('t3code.js reads lineage, active delegates, root states, and invalidates ca
   });
 });
 
+test('t3code.js refreshes WAL-only writes after 2 seconds and main DB changes immediately', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  withTempHome('cv-t3-wal-floor-', (tmp) => {
+    const dbPath = path.join(tmp, 'statev2.sqlite');
+    const db = new nodeSqlite.DatabaseSync(dbPath);
+    try {
+      db.exec('PRAGMA journal_mode = WAL; CREATE TABLE probe (id INTEGER); INSERT INTO probe VALUES (1)');
+      const mainBefore = fs.statSync(dbPath);
+      let now = 10_000;
+      const readCount = () => t3code._test.cachedStateQuery(
+        dbPath, 'count', reader => reader.prepare('SELECT count(*) AS n FROM probe').get().n, null, () => now,
+      );
+
+      assert.equal(readCount(), 1);
+      db.exec('INSERT INTO probe VALUES (2)');
+      now += 1_000;
+      assert.equal(readCount(), 1);
+      db.exec('INSERT INTO probe VALUES (3)');
+      now += 999;
+      assert.equal(readCount(), 1);
+      const mainAfter = fs.statSync(dbPath);
+      assert.equal(mainAfter.mtimeMs, mainBefore.mtimeMs);
+      assert.equal(mainAfter.ctimeMs, mainBefore.ctimeMs);
+      assert.equal(mainAfter.size, mainBefore.size);
+      now++;
+      assert.equal(readCount(), 3);
+
+      db.exec('INSERT INTO probe VALUES (4)');
+      const bump = new Date(mainBefore.mtimeMs + 5_000);
+      fs.utimesSync(dbPath, bump, bump);
+      now++;
+      assert.equal(readCount(), 4);
+
+      db.exec('INSERT INTO probe VALUES (5)');
+      now++;
+      assert.equal(readCount(), 4);
+      t3code.clearT3Cache();
+      assert.equal(readCount(), 5);
+      db.exec('INSERT INTO probe VALUES (6)');
+      now += 1_999;
+      assert.equal(readCount(), 5);
+      now++;
+      assert.equal(readCount(), 6);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test('t3code.js bounds cached query results and keeps recently used keys', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  withTempHome('cv-t3-query-lru-', (tmp) => {
+    const dbPath = path.join(tmp, 'statev2.sqlite');
+    const db = new nodeSqlite.DatabaseSync(dbPath);
+    db.exec('CREATE TABLE probe (id INTEGER)');
+    db.close();
+
+    let queries = 0;
+    const read = id => t3code._test.cachedStateQuery(dbPath, `renamed:[${id}]`, () => ++queries, null);
+    for (let id = 0; id < 128; id++) assert.equal(read(id), id + 1);
+    assert.equal(read(0), 1);
+    assert.equal(read(128), 129);
+    assert.equal(read(0), 1, 'a hit moves the oldest key to the back of the cache');
+    assert.equal(read(1), 130, 'the least recent key is evicted at 128 entries');
+  });
+});
+
 // ─── 2. GLM-5.4 ACP support (T3 DB + standalone JSON + probe filter + todowrite) ─
 
 test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.9KB probes, and extracts todowrite + uncached tokens', {
