@@ -20,19 +20,15 @@ function fixture(t) {
   }
   return {
     write,
-    check(...unused) {
+    check(...diagnostics) {
       git('add', '.');
       const result = spawnSync(process.execPath, ['scripts/smoke/check-exports.mjs'], { cwd: root, encoding: 'utf8' });
       assert.ifError(result.error);
-      assert.equal(result.status, unused.length ? 1 : 0, result.stderr);
-      if (unused.length) {
-        assert.deepEqual(result.stderr.trim().split('\n'), [
-          ...unused,
-          `check:exports failed (${unused.length} unused exports)`,
-        ]);
-      } else {
-        assert.match(result.stdout, /0 unused exports/);
-      }
+      const unused = diagnostics.filter(line => line.includes(': unused export ')).length;
+      assert.equal(result.status, unused ? 1 : 0, result.stderr);
+      if (unused) diagnostics.push(`check:exports failed (${unused} unused exports)`);
+      else assert.match(result.stdout, /0 unused exports/);
+      assert.equal(result.stderr.trim(), diagnostics.join('\n'));
     },
   };
 }
@@ -120,6 +116,98 @@ test('keeps opaque module objects and resolves computed paths in browser evaluat
     const { browse } = await import('./scripts/tests/support/test-tool.mjs');
   `);
   check('claudeville/src/precise.js: unused export two');
+});
+
+test('audits CommonJS accessors and methods by their property names', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/server/methods.cjs', `
+    module.exports = {
+      get value() { return 1; },
+      set write(v) {},
+      async load() {},
+      *iterate() {},
+      async *stream() {},
+      get: () => 1,
+      async() {},
+    };
+  `);
+  write('scripts/consumer.cjs', `
+    const { value, write, load, iterate, stream, get, async } = require('../claudeville/server/methods.cjs');
+  `);
+  check();
+  write('scripts/consumer.cjs', `
+    const { get, async } = require('../claudeville/server/methods.cjs');
+  `);
+  check(...['iterate', 'load', 'stream', 'value', 'write'].map(name => (
+    `claudeville/server/methods.cjs: unused export ${name}`
+  )));
+});
+
+test('audits nested ESM binding names through defaults, computed keys and rest', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/src/bindings.js', `
+    export const { a, b: { c }, d: [e = 1], ['key']: alias, ...rest } = obj;
+    export const [x, , { y: z }] = list;
+  `);
+  write('consumer.mjs', `import { a, c, e, alias, rest, x, z } from './claudeville/src/bindings.js';`);
+  check();
+  write('consumer.mjs', `import { a, e, alias, rest, x } from './claudeville/src/bindings.js';`);
+  check('claudeville/src/bindings.js: unused export c', 'claudeville/src/bindings.js: unused export z');
+});
+
+test('resolves dynamic query fragments to the correct browser modules and named uses', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/src/lib.js', 'export const fn = () => {}, other = 1;');
+  write('claudeville/src/template.js', 'export const fn = () => {}, other = 1;');
+  write('claudeville/index.html', `
+    <script type="module">
+      const { fn } = await import('/src/lib.js?v=' + Date.now());
+      const { fn: fromTemplate } = await import(\`/src/template.js?v=\${Date.now()}\`);
+    </script>
+  `);
+  check('claudeville/src/lib.js: unused export other', 'claudeville/src/template.js: unused export other');
+});
+
+test('discards bare dynamic imports and preserves imports consumed by expressions', t => {
+  const { write, check } = fixture(t);
+  for (const name of ['boot', 'implicit', 'passed', 'returned', 'condition', 'conditional', 'member', 'operator']) {
+    write(`claudeville/src/${name}.js`, 'export const fn = () => {};');
+  }
+  write('consumer.mjs', `
+    await import('/src/boot.js');
+    import('/src/boot.js');
+    const ready = true
+    await import('/src/implicit.js')
+    use(await import('/src/passed.js'));
+    async function load() { return await import('/src/returned.js'); }
+    if (await import('/src/condition.js')) use();
+    if (ready) await import('/src/conditional.js');
+    (await import('/src/member.js')).fn();
+    typeof
+      await import('/src/operator.js');
+  `);
+  check(...['boot', 'conditional', 'implicit'].map(name => `claudeville/src/${name}.js: unused export fn`));
+});
+
+test('warns about computed imports with an unresolved prefix in an audited directory', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/src/index.js', 'export const unused = 1;');
+  write('claudeville/src/consumer.js', `
+    consume(await import('./?v=' + Date.now()));
+    consume(await import('/src/' + filename));
+    consume(await import(\`../services/\${name}.js\`));
+    consume(await import(\`/src/missing.js?v=\${Date.now()}\`));
+    consume(await import('../assets/' + filename));
+    consume(await import('/src/' + filename ? first : second));
+    consume(await import(pathFromRuntime));
+  `);
+  check(
+    'claudeville/src/consumer.js: unresolvable computed import with prefix "./?v="',
+    'claudeville/src/consumer.js: unresolvable computed import with prefix "/src/"',
+    'claudeville/src/consumer.js: unresolvable computed import with prefix "../services/"',
+    'claudeville/src/consumer.js: unresolvable computed import with prefix "/src/missing.js?v="',
+    'claudeville/src/index.js: unused export unused',
+  );
 });
 
 test('preserves all five hashed terrain config namespaces and the explicit entrypoints', t => {

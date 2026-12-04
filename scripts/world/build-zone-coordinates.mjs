@@ -75,8 +75,6 @@ writeFileSync(OUT, `// claudeville/src/config/zoneCoordinates.js
 // (Asia/Calcutta, Europe/Kiev) carries its target's city. ${coords.size} zones,
 // ${aliases} of them aliases.
 
-export const ZONE_TABLE_SOURCE = 'tzdata ${version}';
-
 const ZONES = Object.freeze({
 ${body}
 });

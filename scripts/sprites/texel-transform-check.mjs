@@ -14,6 +14,7 @@ const WHOLE_FILES = [
     'HarborTraffic.js',
     'HarborHulls.js',
     'WeaponFrames.js',
+    'CodexEquipmentRenderer.js',
     'CodexWeaponPose.js',
     'AstraWeaponPose.js',
 ];
