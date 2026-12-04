@@ -1357,6 +1357,7 @@ export class App {
             };
 
             unsubscribers.push(eventBus.on('ws:init', onInit));
+            unsubscribers.push(eventBus.on('ws:update', onInit));
             unsubscribers.push(eventBus.on('ws:disconnected', onDisconnected));
             signal?.addEventListener?.('abort', onAbort, { once: true });
             timeoutHandle = window.setTimeout(() => finish({

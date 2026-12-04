@@ -43,7 +43,7 @@ export const ProviderHealth = Object.freeze({
  * one poll interval so a single slow response does not flash the whole town.
  */
 export const DEFAULT_STALE_AFTER_MS = 15000;
-const SCAN_STALE_GRACE_MS = 2000;
+export const SCAN_STALE_GRACE_MS = 2000;
 
 export function initialVillageState() {
     return {

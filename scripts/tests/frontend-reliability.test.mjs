@@ -1345,3 +1345,160 @@ test('AssetManager observes optional strip rejections from launch on both load p
         console.warn = origWarn;
     }
 });
+
+test('App._retryVillage accepts a roster-bearing ws:update during the retry wait without falling back to REST 503', async (t) => {
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { initialVillageState, VillagePhase } = await import('../../claudeville/src/application/VillageState.js');
+    const previousWindow = globalThis.window;
+    const timers = new Map();
+    let nextTimer = 1;
+    globalThis.window = {
+        setTimeout: (fn) => {
+            const id = nextTimer++;
+            timers.set(id, fn);
+            return id;
+        },
+        clearTimeout: (id) => { timers.delete(id); },
+    };
+    t.after(() => { globalThis.window = previousWindow; });
+
+    const { reduceVillageState } = await import('../../claudeville/src/application/VillageState.js');
+    let restCalled = 0;
+    const app = Object.assign(Object.create(App.prototype), {
+        _destroyed: false,
+        _bootController: null,
+        _bootState: 'ready',
+        villageState: initialVillageState(),
+        _wsSnapshotGeneration: 0,
+        world: { agents: new Map() },
+        dataSource: {
+            getProviders: async () => [{ id: 'claude', health: 'healthy', sessions: 1 }],
+            getSessions: async () => {
+                restCalled += 1;
+                const err = new Error('HTTP 503');
+                err.status = 503;
+                throw err;
+            },
+        },
+        wsClient: {
+            connect() {
+                queueMicrotask(() => {
+                    app._wsSnapshotGeneration += 1;
+                    app._dispatchVillage({
+                        type: 'snapshot',
+                        source: 'websocket',
+                        agentCount: 1,
+                        at: Date.now(),
+                        scanning: false,
+                        staleAt: null,
+                    });
+                    eventBus.emit('ws:update', { sessions: [{ sessionId: 'live-1' }], teams: [] });
+                });
+            },
+            disconnect() {},
+        },
+        sessionWatcher: null,
+        agentManager: { handleWebSocketMessage() {} },
+        topBar: null,
+        sidebar: null,
+        renderer: {},
+        dashboardRenderer: null,
+        activityPanel: null,
+        _renderVillageSurfaces() {},
+    });
+    app._dispatchVillage = function (action) {
+        this.villageState = reduceVillageState(this.villageState, action);
+    };
+
+    await app._retryVillage();
+    assert.equal(restCalled, 0, 'roster-bearing ws:update must satisfy retry wait without triggering REST fallback');
+    assert.equal(app.villageState.phase, VillagePhase.READY_LIVE);
+    assert.equal(timers.size, 0, 'retry wait timer must be cleared');
+});
+
+test('TopBar schedules a refresh at the scan grace deadline and cancels it when scanning completes', async (t) => {
+    const { TopBar } = await import('../../claudeville/src/presentation/shared/TopBar.js');
+    const {
+        initialVillageState,
+        reduceVillageState,
+        LinkState,
+        SCAN_STALE_GRACE_MS,
+    } = await import('../../claudeville/src/application/VillageState.js');
+
+    let now = 10_000;
+    t.mock.method(Date, 'now', () => now);
+    const scheduled = [];
+    const cleared = [];
+    let nextId = 1;
+    t.mock.method(globalThis, 'setTimeout', (fn, delay) => {
+        const id = nextId++;
+        scheduled.push({ id, fn, delay });
+        return id;
+    });
+    t.mock.method(globalThis, 'clearTimeout', (id) => {
+        cleared.push(id);
+    });
+
+    const classes = new Set();
+    const chip = {
+        textContent: '',
+        classList: {
+            toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+        },
+    };
+    const liveEl = { textContent: '' };
+    let state = reduceVillageState(initialVillageState(), {
+        type: 'providers',
+        providers: [{ id: 'claude', health: 'healthy', sessions: 1 }],
+    });
+    state = reduceVillageState(state, { type: 'link', state: LinkState.LIVE, lastMessageAt: now, stale: false });
+    state = reduceVillageState(state, {
+        type: 'snapshot',
+        source: 'websocket',
+        agentCount: 1,
+        at: now,
+        scanning: true,
+        staleAt: now,
+    });
+
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        _destroyed: false,
+        _villageState: state,
+        _staleTimer: null,
+        _staleTimerDueAt: 0,
+        _connectionAnnouncementKey: null,
+        _connectionLiveEl: liveEl,
+        stripProfile: false,
+        els: { connection: chip },
+        _renderConnectionDetails() {},
+    });
+
+    bar._renderConnection(now);
+    assert.equal(chip.textContent, 'LIVE');
+    assert.equal(classes.has('topbar__conn--stale'), false);
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delay, SCAN_STALE_GRACE_MS + 1);
+
+    // Advance past the grace deadline and fire the scheduled timer without new messages.
+    now += SCAN_STALE_GRACE_MS + 50;
+    scheduled[0].fn();
+    assert.match(chip.textContent, /^STALE/);
+    assert.equal(classes.has('topbar__conn--stale'), true);
+    assert.equal(scheduled.length, 2);
+    assert.equal(scheduled[1].delay, 1000);
+
+    // When the scan completes, the chip returns to LIVE and cancels the timer.
+    bar._villageState = reduceVillageState(bar._villageState, {
+        type: 'snapshot',
+        source: 'websocket',
+        agentCount: 1,
+        at: now,
+        scanning: false,
+        staleAt: null,
+    });
+    bar._renderConnection(now);
+    assert.equal(chip.textContent, 'LIVE');
+    assert.equal(classes.has('topbar__conn--stale'), false);
+    assert.equal(cleared.includes(scheduled[1].id), true);
+    assert.equal(bar._staleTimer, null);
+});

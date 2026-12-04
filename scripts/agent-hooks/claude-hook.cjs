@@ -23,6 +23,7 @@ function readInput() {
 
 function shellParts(command) {
   const parts = [];
+  const pendingHeredocs = [];
   let tokens = [];
   let token = '';
   let quote = '';
@@ -39,6 +40,23 @@ function shellParts(command) {
     finishToken();
     if (tokens.length) parts.push({ tokens, operator });
     tokens = [];
+  }
+
+  function skipQuotedHeredocs(afterNewlineIndex) {
+    let cursor = afterNewlineIndex;
+    while (pendingHeredocs.length > 0 && cursor < command.length) {
+      const { delimiter, stripTabs } = pendingHeredocs.shift();
+      while (cursor < command.length) {
+        const nextNl = command.indexOf('\n', cursor);
+        const lineEnd = nextNl === -1 ? command.length : nextNl;
+        let line = command.slice(cursor, lineEnd);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
+        cursor = nextNl === -1 ? command.length : nextNl + 1;
+        if (candidate === delimiter) break;
+      }
+    }
+    return cursor - 1;
   }
 
   for (let index = 0; index < command.length; index += 1) {
@@ -62,8 +80,57 @@ function shellParts(command) {
       quoted = true;
       continue;
     }
+    if (character === '<' && command[index + 1] === '<' && command[index + 2] !== '<') {
+      finishToken();
+      let cursor = index + 2;
+      let stripTabs = false;
+      if (command[cursor] === '-') {
+        stripTabs = true;
+        cursor += 1;
+      }
+      while (cursor < command.length && (command[cursor] === ' ' || command[cursor] === '\t')) cursor += 1;
+      let delimiter = '';
+      let delimQuote = '';
+      let delimQuoted = false;
+      let delimEscaped = false;
+      while (cursor < command.length) {
+        const ch = command[cursor];
+        if (delimEscaped) {
+          delimiter += ch;
+          delimEscaped = false;
+          cursor += 1;
+          continue;
+        }
+        if (ch === '\\' && delimQuote !== "'") {
+          delimEscaped = true;
+          delimQuoted = true;
+          cursor += 1;
+          continue;
+        }
+        if (delimQuote) {
+          if (ch === delimQuote) delimQuote = '';
+          else delimiter += ch;
+          cursor += 1;
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          delimQuote = ch;
+          delimQuoted = true;
+          cursor += 1;
+          continue;
+        }
+        if (/[\s;&|<>()]/.test(ch)) break;
+        delimiter += ch;
+        cursor += 1;
+      }
+      if (delimiter && delimQuoted) pendingHeredocs.push({ delimiter, stripTabs });
+      index = cursor - 1;
+      continue;
+    }
     if (character === '\n' || character === '\r') {
       finishPart(character);
+      if (character === '\r' && command[index + 1] === '\n') index += 1;
+      if (pendingHeredocs.length > 0) index = skipQuotedHeredocs(index + 1);
       continue;
     }
     if (/\s/.test(character)) {

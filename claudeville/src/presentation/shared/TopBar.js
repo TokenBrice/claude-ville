@@ -13,6 +13,7 @@ import {
     LinkState,
     linkDown,
     linkStatusText,
+    SCAN_STALE_GRACE_MS,
     snapshotAgeMs,
     VillagePhase,
 } from '../../application/VillageState.js';
@@ -1809,22 +1810,35 @@ export class TopBar {
             setText(this._connectionLiveEl, `Connection ${label}`);
         }
         this._renderConnectionDetails(now);
-        if (stale) this._scheduleStaleTick();
-        else this._stopStaleTick();
+        if (stale) {
+            this._scheduleStaleTick(1000, now);
+        } else if (this._villageState?.scanning && this._villageState?.staleAt != null && this._villageState?.link?.lastSnapshotAt) {
+            const delay = Math.max(1, (this._villageState.staleAt + SCAN_STALE_GRACE_MS + 1) - now);
+            this._scheduleStaleTick(delay, now);
+        } else {
+            this._stopStaleTick();
+        }
     }
 
-    _scheduleStaleTick() {
-        if (this._staleTimer || this._destroyed) return;
+    _scheduleStaleTick(delayMs = 1000, now = Date.now()) {
+        if (this._destroyed) return;
+        const waitMs = Math.max(1, Math.ceil(delayMs));
+        const dueAt = now + waitMs;
+        if (this._staleTimer && this._staleTimerDueAt > 0 && this._staleTimerDueAt <= dueAt) return;
+        this._stopStaleTick();
+        this._staleTimerDueAt = dueAt;
         this._staleTimer = setTimeout(() => {
             this._staleTimer = null;
-            if (!this._destroyed && isStale(this._villageState)) this._renderConnection();
-        }, 1000);
+            this._staleTimerDueAt = 0;
+            if (!this._destroyed) this._renderConnection();
+        }, waitMs);
     }
 
     _stopStaleTick() {
         if (!this._staleTimer) return;
         clearTimeout(this._staleTimer);
         this._staleTimer = null;
+        this._staleTimerDueAt = 0;
     }
 
     _ensureConnectionDetails() {

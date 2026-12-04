@@ -113,7 +113,8 @@ const deniedCommands = [
   ['lsof -ti :4000 | xargs killall node', 'process lookup pipeline'],
   ['fuser 4000/tcp | xargs env kill', 'process lookup pipeline'],
   ['xargs -r nohup time command pkill', 'xargs kill'],
-  ['xargs --max-args 1 -- /usr/bin/env MODE=test sudo -u root nice -n 2 timeout -s TERM 5 /bin/kill', 'xargs kill']
+  ['xargs --max-args 1 -- /usr/bin/env MODE=test sudo -u root nice -n 2 timeout -s TERM 5 /bin/kill', 'xargs kill'],
+  ["cat <<'EOF'\ngit restore sample.txt\nEOF\ngit restore real.txt", 'git restore']
 ];
 
 test('guard denies every destructive command class with the required message', async (t) => {
@@ -171,7 +172,11 @@ test('guard allows documented safe cases and produces no output', () => {
     'fuser 4000/tcp | xargs rg kill',
     'printf "%s\\n" "quoted value"',
     'printf "%s" "first line\nrm -rf build"',
-    'printf "%s" first\\\nline'
+    'printf "%s" first\\\nline',
+    "cat <<'EOF'\ngit restore sample.txt\nEOF",
+    'cat <<"EOF"\ngit reset --hard\nEOF',
+    "cat <<-'EOF'\n\tgit restore sample.txt\n\tEOF",
+    'cat <<\\EOF\ngit restore sample.txt\nEOF'
   ]) {
     const result = run('guard', bash(command));
     assert.equal(result.status, 0, command);
