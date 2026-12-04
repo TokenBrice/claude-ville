@@ -32,10 +32,12 @@
 //   node scripts/sprites/emissive-sidecars.mjs            write
 //   node scripts/sprites/emissive-sidecars.mjs --check    exit 1 if a run would change a PNG
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
+import { hexToRgb, normalizedRgbToHsv, rgbToOklab } from './lib/color.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import {
     collectSpriteEntries,
@@ -158,49 +160,13 @@ const HELD_SIDECAR_IDS = new Set([
 
 export const LIGHT_RAMP = Object.freeze([...ART_RAMPS.emissive, ...EFFECT_COLORS.work]);
 const RAMP_RGB = LIGHT_RAMP.map(hexToRgb);
+export const oklab = ([r, g, b]) => rgbToOklab(r, g, b);
+
 const RAMP_LAB = RAMP_RGB.map(oklab);
 
-export function hexToRgb(hex) {
-    const text = String(hex).replace('#', '');
-    return [0, 2, 4].map((offset) => parseInt(text.slice(offset, offset + 2), 16));
-}
+export { hexToRgb };
 
-function linear(channel) {
-    const c = channel / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
-
-export function oklab([r8, g8, b8]) {
-    const r = linear(r8);
-    const g = linear(g8);
-    const b = linear(b8);
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    return [
-        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-    ];
-}
-
-export function hsv([r8, g8, b8]) {
-    const r = r8 / 255;
-    const g = g8 / 255;
-    const b = b8 / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d > 0) {
-        if (max === r) h = ((g - b) / d) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-        h *= 60;
-        if (h < 0) h += 360;
-    }
-    return { h, s: max > 0 ? d / max : 0, v: max };
-}
+export const hsv = ([r, g, b]) => normalizedRgbToHsv(r, g, b);
 
 export function nearestRampStop(rgb) {
     const lab = oklab(rgb);
@@ -230,14 +196,6 @@ export function rampDecision(rgb, { cool = false } = {}) {
     if (nearest.distance <= ON_RAMP_DELTA_E) return { action: 'keep' };
     if (colour.s >= CHROMATIC_SATURATION || lime) return { action: 'snap', rgb: nearest.rgb, hex: nearest.hex };
     return { action: 'remove' };
-}
-
-function readPng(path) {
-    return PNG.sync.read(readFileSync(path));
-}
-
-function samePixels(a, b) {
-    return a.width === b.width && a.height === b.height && Buffer.compare(a.data, b.data) === 0;
 }
 
 function derivePropSidecar(albedo, rule, entry) {
@@ -374,7 +332,7 @@ function run() {
         return;
     }
     for (const { path, png } of changes) {
-        writeFileSync(path, PNG.sync.write(png, { colorType: 6 }));
+        writePng(path, png, { colorType: 6 });
         console.log(`[emissive-sidecars] wrote ${path.slice(spritesRoot.length + 1)}`);
     }
 }

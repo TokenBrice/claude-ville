@@ -5,7 +5,7 @@ import {
     arrangementSwitch, automationCurve, bandStep, breathsPerWindow, coveredSec, earlyReturns, judgeIsleArm, judgeStemBalance,
     loopsPerPieceHour, nightDarker, spearman,
 } from '../audio/lib/checks.mjs';
-import { noteRows, percussionPerBar, visitRows } from '../audio/lib/probe-wave6.mjs';
+import { noteRows, percussionPerBar, visitRows } from '../audio/lib/probe-music.mjs';
 
 test('stem balance holds each admitted seat to its MUSL-2 window, the floor and under the lead', () => {
     const seats = { lead: -40, bass: -43.5, counter: -46, engine: -48, percussion: -54 };

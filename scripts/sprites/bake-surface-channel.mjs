@@ -28,9 +28,12 @@
 //   node scripts/sprites/bake-surface-channel.mjs --ids=harbor,portal
 // After writing, rerun `npm run sprites:atlas-bake -- --atlas=world-pilot`.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
+import { rgbToHsv } from './lib/color.mjs';
+import { encodePng, inPolygon, readPng } from './lib/png.mjs';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../claudeville/src/config/buildingGrounding.js';
 import { parseArchRows, TAVERN_ARCH_ROWS } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
@@ -271,31 +274,6 @@ export function footY(base, x) {
     return Number.isFinite(base.minY) ? Math.max(base.minY, raw) : raw;
 }
 
-function pointInPolygon(poly, x, y) {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i];
-        const [xj, yj] = poly[j];
-        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-}
-
-function rgbToHsv(r, g, b) {
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d > 0) {
-        if (max === r) h = ((g - b) / d) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-        h *= 60;
-        if (h < 0) h += 360;
-    }
-    return { h, s: max === 0 ? 0 : d / max, v: max / 255 };
-}
-
 function matchesColourRule(rule, r, g, b) {
     const { h, s, v } = rgbToHsv(r, g, b);
     const [h0, h1] = rule.hue;
@@ -393,7 +371,7 @@ export function classifySurfacePixel(spec, base, x, y, rgb, masks = [], width = 
     const regions = spec.regions || [];
     for (let index = 0; index < regions.length; index++) {
         const region = regions[index];
-        if (!pointInPolygon(region.poly, px, py)) continue;
+        if (!inPolygon(region.poly, px, py)) continue;
         if (masks[index] && !masks[index][y * width + x]) continue;
         const regionBase = resolveBase(region.base) || base;
         const lift = region.lift || 0;
@@ -502,16 +480,16 @@ function main() {
         const entry = entries.get(`building.${def.type}`);
         if (!entry) throw new Error(`manifest has no building.${def.type}`);
         const dir = join(spritesRoot, 'buildings', `building.${def.type}`);
-        const albedo = PNG.sync.read(readFileSync(join(dir, 'base.png')));
+        const albedo = readPng(join(dir, 'base.png'));
         const sidecarPath = join(dir, 'base.occluder.png');
-        const previous = existsSync(sidecarPath) ? PNG.sync.read(readFileSync(sidecarPath)) : null;
+        const previous = existsSync(sidecarPath) ? readPng(sidecarPath) : null;
         if (previous && (previous.width !== albedo.width || previous.height !== albedo.height)) {
             throw new Error(`${def.type}: occluder sidecar ${previous.width}x${previous.height} differs from albedo`);
         }
         const emissivePath = join(dir, 'base.emissive.png');
-        const emissive = existsSync(emissivePath) ? PNG.sync.read(readFileSync(emissivePath)) : null;
+        const emissive = existsSync(emissivePath) ? readPng(emissivePath) : null;
         const { png } = bakeSurfaceChannel({ entry, def, albedo, emissive, spec });
-        const bytes = PNG.sync.write(png, { colorType: 6 });
+        const bytes = encodePng(png, { colorType: 6 });
         if (checkOnly) {
             const same = previous && Buffer.compare(previous.data, png.data) === 0;
             if (!same) {
@@ -530,4 +508,4 @@ function main() {
     }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

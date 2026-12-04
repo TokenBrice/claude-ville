@@ -2,31 +2,19 @@
 // features, the ladder, wake, cluster, outcome, caption and honesty
 // measurements. Every function returns numbers; probe.mjs judges them with
 // lib/checks.mjs and prints the lines.
+import { midOf, sliceStereo } from './dsp.mjs';
+import { outputGainDb } from './probe-virtual.mjs';
 import { analyze, loudness, noteName, peaks } from './analyze.mjs';
 import { marginAt } from './timeline.mjs';
 import { limiterGainReduction, maxGrIn, phaseLockedPairs, quickSamePitchOpening } from './checks.mjs';
 import { CLUSTER_AT, CLUSTER_KIND, gallerySlots } from './scenes.mjs';
 import { cueFeatures } from '../metrics/discrim.mjs';
-import { AUDIBILITY_WINDOWS, PROGRAM_TRIM_DB } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
+import { AUDIBILITY_WINDOWS } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
 import { noteHz } from '../../../claudeville/src/presentation/shared/audio/MusicalScale.js';
 import { CUE_ACCENT_NOTE, cueNoteOffsetsMs } from '../../../claudeville/src/presentation/shared/audio/CueScore.js';
 
 const MARGIN = { bedWindowSec: AUDIBILITY_WINDOWS.bedWindowSec, cueWindowSec: 2.5, silenceFloorLufs: -80 };
-const volumeDb = step => (step > 0 ? (step - 10) * 3.6 : -Infinity);
 const toDb = x => (x > 0 ? 20 * Math.log10(x) : -Infinity);
-const outputGainDb = r => PROGRAM_TRIM_DB + volumeDb(r.meta.volumeStep ?? 6);
-
-function slice(pair, sr, t0, t1) {
-    const a = Math.max(0, Math.round(t0 * sr));
-    const b = Math.min(pair.L.length, Math.round(t1 * sr));
-    return { L: pair.L.subarray(a, b), R: pair.R.subarray(a, b) };
-}
-
-function mono(pair) {
-    const m = new Float32Array(pair.L.length);
-    for (let i = 0; i < m.length; i++) m[i] = 0.5 * (pair.L[i] + pair.R[i]);
-    return m;
-}
 
 // The first non-silent published score of `kind` raised in [t0, t1].
 function scoreIn(scheduled, kinds, t0, t1, agentId = null) {
@@ -45,7 +33,7 @@ export function galleryRows(r, voices) {
         const score = scoreIn(r.meta.scheduled, [slot.kind], t0 - 0.02, t0 + 2);
         if (!score) return { ...slot, missing: 'no sounding score' };
         const start = score.notes[0];
-        const cut = slice(r.stems.cue, r.sr, start - 0.25, t1);
+        const cut = sliceStereo(r.stems.cue, r.sr, start - 0.25, t1);
         const { metrics } = analyze(cut.L, cut.R, r.sr);
         if (!Number.isFinite(metrics.loudness.momentaryMaxLUFS)) return { ...slot, missing: 'no audible cue' };
         const notes = score.notes.map((t, i) => {
@@ -87,7 +75,8 @@ export function wallToAudio(states, wall) {
 // Hidden with sound on: each reminder's first note (wall time) and whether
 // it rendered on the cue stem (≥ −60 dBFS within 1 s of its audio time).
 export function wakeRows(r) {
-    const cue = mono(r.stems.cue);
+    const { L, R } = r.stems.cue;
+    const cue = midOf(L, R, Float32Array);
     const rows = [];
     for (const s of r.meta.scheduled.filter(x => x.kind === 'reminder')) {
         const wall = s.notes[0];
@@ -110,7 +99,7 @@ export function ladderTrimRows(r) {
     const gr = limiterGainReduction(r.stems.limiterIn.L, r.stems.limiterIn.R, r.stems.limiterOut.L, r.stems.limiterOut.R, r.sr);
     const cueMax = (t) => {
         if (!r.stems.cue) return null;
-        const cut = slice(r.stems.cue, r.sr, t, t + MARGIN.cueWindowSec);
+        const cut = sliceStereo(r.stems.cue, r.sr, t, t + MARGIN.cueWindowSec);
         return loudness(cut.L, cut.R, r.sr).momentaryMax + outputGainDb(r);
     };
     return r.meta.scheduled.filter(s => !s.silent && (s.kind === 'summons' || s.kind === 'reminder')).map((s) => {

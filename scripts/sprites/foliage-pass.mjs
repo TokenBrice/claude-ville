@@ -27,6 +27,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { hexToRgb, hsvToRgb, normalizedRgbToHsv } from './lib/color.mjs';
+import { encodePng, readPng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { TREE_SPRITES } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { repoRoot } from './manifest-utils.mjs';
@@ -83,7 +85,7 @@ const TARGETS = [
     },
 ];
 
-const RAMP = ART_RAMPS.foliage.map(hexToHsv); // dark -> light
+const RAMP = ART_RAMPS.foliage.map((hex) => normalizedRgbToHsv(...hexToRgb(hex))); // dark -> light
 
 let processed = 0;
 for (const target of TARGETS) {
@@ -98,7 +100,7 @@ for (const target of TARGETS) {
     const stats = processSprite(png, target);
     processed++;
     console.log(`[foliage-pass] ${target.file}: cut ${stats.cut} px, re-toned ${stats.foliage} foliage + ${stats.wood} wood px`);
-    const out = PNG.sync.write(png);
+    const out = encodePng(png);
     if (previewDir) {
         mkdirSync(previewDir, { recursive: true });
         writeFileSync(join(previewDir, basename(target.file)), out);
@@ -128,7 +130,7 @@ let failures = 0;
 for (const [key, sprite] of Object.entries(TREE_SPRITES)) {
     const leafy = Object.entries(TREE_SPRITES).find(([, s]) => s.bare === key || s.snow === key);
     if (!/\.(tall|world)$/.test(key) && !leafy) continue;
-    const png = PNG.sync.read(readFileSync(join(VEG, `${sprite.id}.png`)));
+    const png = readPng(join(VEG, `${sprite.id}.png`));
     const problems = [];
     const off = new Set();
     let semi = 0;
@@ -192,7 +194,7 @@ function processSprite(png, { cutRow, lastRow, spans, tone }) {
         for (let x = 0; x < width; x++) {
             const p = idx(x, y);
             if (data[p + 3] === 0) continue;
-            const [h, s, v] = rgbToHsv(data[p], data[p + 1], data[p + 2]);
+            const { h, s, v } = normalizedRgbToHsv(data[p], data[p + 1], data[p + 2]);
             let nh = h; let ns = s; let nv = v;
             if (isFoliageHue(h, s)) {
                 nv = v * tone.val;
@@ -215,7 +217,7 @@ function processSprite(png, { cutRow, lastRow, spans, tone }) {
 }
 
 function classify(r, g, b) {
-    const [h, s, v] = rgbToHsv(r, g, b);
+    const { h, s, v } = normalizedRgbToHsv(r, g, b);
     if (v < 0.2) return 'dark';
     if (isFoliageHue(h, s)) return 'grass';
     if (v > 0.66 && s < 0.4) return 'sand';
@@ -245,40 +247,4 @@ function lerpHue(a, b, t) {
     if (d > 180) d -= 360;
     if (d < -180) d += 360;
     return (a + d * t + 360) % 360;
-}
-
-function hexToHsv(hex) {
-    const n = Number.parseInt(hex.slice(1), 16);
-    const [h, s, v] = rgbToHsv((n >> 16) & 255, (n >> 8) & 255, n & 255);
-    return { h, s, v };
-}
-
-function rgbToHsv(r, g, b) {
-    r /= 255; g /= 255; b /= 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d > 0) {
-        if (max === r) h = ((g - b) / d) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-        h *= 60;
-        if (h < 0) h += 360;
-    }
-    return [h, max === 0 ? 0 : d / max, max];
-}
-
-function hsvToRgb(h, s, v) {
-    const c = v * s;
-    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    const m = v - c;
-    let r = 0; let g = 0; let b = 0;
-    if (h < 60) { r = c; g = x; }
-    else if (h < 120) { r = x; g = c; }
-    else if (h < 180) { g = c; b = x; }
-    else if (h < 240) { g = x; b = c; }
-    else if (h < 300) { r = x; b = c; }
-    else { r = c; b = x; }
-    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
 }

@@ -9,6 +9,7 @@ import {
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { encodePng } from './lib/png.mjs';
 import { getBuildingVisual, windowRectBounds } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import {
     defaultChannelPixel,
@@ -92,7 +93,7 @@ const channelHashes = {};
 for (const channel of channels) {
     const declaredPath = plan.channels[channel];
     if (!declaredPath) throw new Error(`atlas ${plan.id} does not declare ${channel} output`);
-    const bytes = PNG.sync.write(outputs[channel], { colorType: 6 });
+    const bytes = encodePng(outputs[channel], { colorType: 6 });
     const outputPath = absoluteSpritePath(declaredPath);
     mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, bytes);

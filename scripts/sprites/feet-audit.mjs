@@ -67,9 +67,10 @@
 // or prop that comes and goes between frames.
 // Exit code 1 when any audited strip frame fails a check.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import { dilate, newIslands } from './cell-islands.mjs';
 import { collectSpriteEntries, loadSpriteManifest, repoRoot, spritesRoot } from './manifest-utils.mjs';
 
@@ -592,7 +593,7 @@ function writeContactSheet(path, tiles) {
         }
     });
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, PNG.sync.write(out));
+    writePng(path, out);
     console.log(`[feet-audit] contact sheet ${relative(path)} (${out.width}×${out.height})`);
 }
 
@@ -629,10 +630,6 @@ function parseGroups(text) {
         if (!match || Number(match[3]) < Number(match[2])) fail(`bad group "${spec}"; use name:first-last`);
         return { name: match[1], rows: [Number(match[2]), Number(match[3])] };
     });
-}
-
-function readPng(path) {
-    return PNG.sync.read(readFileSync(path));
 }
 
 function resolvePath(path) {

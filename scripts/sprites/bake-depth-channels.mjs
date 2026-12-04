@@ -23,8 +23,10 @@
 //   node scripts/sprites/bake-depth-channels.mjs --check --id=building.forge
 //   node scripts/sprites/bake-depth-channels.mjs --id=building.forge --out=/tmp/preview
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { encodePng, readPng, samePixels } from './lib/png.mjs';
 
 export const SURFACE_V1_VERSION = 1;
 export const OCT_64_TABLE_VERSION = 1;
@@ -583,7 +585,6 @@ async function runCli(argv = process.argv.slice(2)) {
     const outArg = argv.find((arg) => arg.startsWith('--out='));
     const outDir = outArg ? outArg.slice('--out='.length).trim() : null;
 
-    const { PNG } = await import('pngjs');
     const { collectSpriteEntries, loadSpriteManifest, spritesRoot } = await import('./manifest-utils.mjs');
 
     const manifest = loadSpriteManifest();
@@ -611,9 +612,9 @@ async function runCli(argv = process.argv.slice(2)) {
             failures++;
             continue;
         }
-        const albedo = PNG.sync.read(readFileSync(albedoPath));
-        const occluder = PNG.sync.read(readFileSync(occPath));
-        const material = existsSync(matPath) ? PNG.sync.read(readFileSync(matPath)) : null;
+        const albedo = readPng(albedoPath);
+        const occluder = readPng(occPath);
+        const material = existsSync(matPath) ? readPng(matPath) : null;
 
         const baked = bakeBuildingSurfaceV1({ albedo, occluder, material });
         if (!baked.validation.ok) {
@@ -622,15 +623,13 @@ async function runCli(argv = process.argv.slice(2)) {
             continue;
         }
 
-        const outPng = new PNG({ width: baked.width, height: baked.height, colorType: 6 });
-        outPng.data = Buffer.from(baked.surfaceData);
-        const bytes = PNG.sync.write(outPng, { colorType: 6 });
+        const raster = { width: baked.width, height: baked.height, data: baked.surfaceData };
 
         const diskSurfacePath = join(dir, 'base.surface.png');
         if (checkOnly) {
             if (existsSync(diskSurfacePath)) {
-                const previous = PNG.sync.read(readFileSync(diskSurfacePath));
-                if (Buffer.compare(previous.data, outPng.data) !== 0) {
+                const previous = readPng(diskSurfacePath);
+                if (!samePixels(previous, raster)) {
                     console.error(`[depth] STALE ${entry.id}: base.surface.png differs from deterministic bake`);
                     failures++;
                     continue;
@@ -644,6 +643,7 @@ async function runCli(argv = process.argv.slice(2)) {
 
         const targetPath = outDir ? join(outDir, `${entry.id}.surface.png`) : diskSurfacePath;
         if (outDir) mkdirSync(outDir, { recursive: true });
+        const bytes = encodePng(raster, { colorType: 6 });
         writeFileSync(targetPath, bytes);
         console.log(`[depth] WROTE ${targetPath} (${bytes.length} bytes)`);
     }
@@ -651,6 +651,6 @@ async function runCli(argv = process.argv.slice(2)) {
     return failures ? 1 : 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     runCli().then((code) => process.exit(code));
 }

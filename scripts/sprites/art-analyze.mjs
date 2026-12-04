@@ -37,7 +37,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PNG } from 'pngjs';
+import { hexToRgb, luminance, rgbToHsv, rgbToOklab as oklab } from './lib/color.mjs';
+import { readPng } from './lib/png.mjs';
 import * as artPalette from '../../claudeville/src/config/artPalette.js';
 import {
     CANOPY_SEASONS,
@@ -175,34 +176,7 @@ function idMatcher(patterns) {
 
 // ------------------------------------------------------------------ colour
 
-const SRGB_TO_LINEAR = new Float64Array(256);
-for (let i = 0; i < 256; i++) {
-    const c = i / 255;
-    SRGB_TO_LINEAR[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
-
-export function luminance(r, g, b) {
-    return 0.2126 * SRGB_TO_LINEAR[r] + 0.7152 * SRGB_TO_LINEAR[g] + 0.0722 * SRGB_TO_LINEAR[b];
-}
-
-export function oklab(r, g, b) {
-    const lr = SRGB_TO_LINEAR[r];
-    const lg = SRGB_TO_LINEAR[g];
-    const lb = SRGB_TO_LINEAR[b];
-    const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-    const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-    const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-    return [
-        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-    ];
-}
-
-function hexToRgb(hex) {
-    const n = parseInt(String(hex).replace('#', ''), 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
+export { luminance, rgbToOklab as oklab } from './lib/color.mjs';
 
 const RAMP_STOPS = Object.fromEntries(Object.entries(ART_RAMPS).map(([key, stops]) => [
     key,
@@ -475,10 +449,6 @@ function median(values) {
     if (list.length === 0) return null;
     const mid = list.length >> 1;
     return list.length % 2 ? list[mid] : (list[mid - 1] + list[mid]) / 2;
-}
-
-function readPng(absPath) {
-    return PNG.sync.read(readFileSync(absPath));
 }
 
 function emissiveMask(absPath, width, height) {
@@ -845,20 +815,7 @@ const SEASONAL_RAMP_RULES = Object.freeze({
     tideline: { maxSat: 0.36 },
 });
 
-function hexHsv(hex) {
-    const [r, g, b] = hexToRgb(hex);
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d > 0) {
-        if (max === r) h = ((g - b) / d) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-        h = (h * 60 + 360) % 360;
-    }
-    return { h, s: max === 0 ? 0 : d / max, v: max / 255 };
-}
+const hexHsv = (hex) => rgbToHsv(...hexToRgb(hex));
 
 function isTierAHex(hex) {
     const [r, g, b] = hexToRgb(hex);

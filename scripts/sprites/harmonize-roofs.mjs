@@ -42,9 +42,11 @@
 // drift.
 // `PROP_TARGETS` (B3-05) brings the isle landmark props under the same rule.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { hexToRgb as hex, rgbToHsv } from './lib/color.mjs';
+import { inPolygon, readPng, writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { loadSpriteManifest, spritesRoot } from './manifest-utils.mjs';
 
@@ -99,7 +101,6 @@ const PROP_TARGETS = {
 // Landmarks whose roofs --check holds to the family ramps.
 const CHECKED = ['building.tavern', 'building.harbor', ...Object.keys(TARGETS), ...Object.keys(PROP_TARGETS)];
 
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const key = (r, g, b) => (r << 16) | (g << 8) | b;
 const toHex = (k) => `#${k.toString(16).padStart(6, '0')}`;
 const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
@@ -107,19 +108,6 @@ const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
 const ROOF = ART_RAMPS.roofSlate.map(hex);
 const ROOF_STOP = new Map(ROOF.map((c, stop) => [key(...c), stop]));
 const ROOF_OK = new Set([...ART_RAMPS.roofSlate, ...ART_RAMPS.slate, ...ART_RAMPS.wetSlate].map((h) => key(...hex(h))));
-
-function hsv(r, g, b) {
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d) {
-        if (max === r) h = ((g - b) / d + 6) % 6;
-        else if (max === g) h = (b - r) / d + 2;
-        else h = (r - g) / d + 4;
-    }
-    return { h: h * 60, s: max ? d / max : 0, v: max / 255 };
-}
 
 function inside(regions = [], x, y) {
     return regions.some((reg) => {
@@ -131,18 +119,9 @@ function inside(regions = [], x, y) {
             const [cx, cy, rx, ry] = reg.ellipse;
             return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
         }
-        let hit = false;
-        const p = reg.poly;
-        for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
-            const [xi, yi] = p[i];
-            const [xj, yj] = p[j];
-            if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
-        }
-        return hit;
+        return inPolygon(reg.poly, x, y);
     });
 }
-
-const readPng = (path) => PNG.sync.read(readFileSync(path));
 
 function texel(png, x, y) {
     const i = (y * png.width + x) * 4;
@@ -157,7 +136,7 @@ function roofMask(base, occ, keep, region = null) {
     const eligible = (x, y) => {
         const [r, g, b, a] = texel(base, x, y);
         if (a < 128 || luma(r, g, b) < INK_LUMA || inside(keep, x, y)) return false;
-        const { h, s } = hsv(r, g, b);
+        const { h, s } = rgbToHsv(r, g, b);
         return h >= 170 && h <= 260 && s >= 0.08;
     };
     const onRoof = occ
@@ -190,7 +169,7 @@ function roofMask(base, occ, keep, region = null) {
 // Masonry greys, including the violet shade the Forge's stone is painted in
 // (hue 240-300); slate-blue iron and glass (~220) and fire stay out.
 function isStone(r, g, b) {
-    const { h, s } = hsv(r, g, b);
+    const { h, s } = rgbToHsv(r, g, b);
     return s <= 0.22 || (h >= 240 && h <= 300 && s <= 0.5);
 }
 
@@ -447,7 +426,7 @@ for (const [id, spec] of [...Object.entries(TARGETS), ...Object.entries(PROP_TAR
     // --out=<dir>: write a preview tree (<dir>/<id>/<file>) instead of the assets.
     const target = (path) => (outDir ? join(outDir, id, basename(path)) : path);
     if (outDir) mkdirSync(join(outDir, id), { recursive: true });
-    writeFileSync(target(basePath), PNG.sync.write(base));
-    for (const l of layerOut) writeFileSync(target(l.path), PNG.sync.write(l.png));
+    writePng(target(basePath), base);
+    for (const l of layerOut) writePng(target(l.path), l.png);
 }
 if (dryRun) console.log('[harmonize-roofs] dry run: nothing written');

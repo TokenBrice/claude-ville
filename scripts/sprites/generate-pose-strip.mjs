@@ -48,6 +48,7 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { encodePng, readPng, writePng as writeOutputPng, writePngWithParents as writePng } from './lib/png.mjs';
 import {
     blitPng,
     characterAnimationFrames,
@@ -374,7 +375,7 @@ for (const name of directions) if (!DIRECTIONS.includes(name)) fail(`unknown dir
 
 const entry = collectSpriteEntries(loadSpriteManifest()).find((candidate) => candidate.id === id);
 if (!entry) fail(`${id} is not a manifest character`);
-const sheet = PNG.sync.read(readFileSync(join(spritesRoot, 'characters', id, 'sheet.png')));
+const sheet = readPng(join(spritesRoot, 'characters', id, 'sheet.png'));
 const sheetPalette = snapMode === 'sheet' ? paletteOf(sheet) : null;
 const snapStats = { pixels: 0, moved: 0, maxDistance: 0 };
 const snapMemo = new Map();
@@ -405,7 +406,7 @@ console.log(`[pose-strip] ${id}: ${quote.map((row) => `${row.name} (${row.route}
 console.log(`[pose-strip] balance ${await spend.balance()}, floor ${spend.floor}; description "${description}"`);
 if (plan) process.exit(0);
 if (estimateOnly) {
-    for (const direction of directions) await estimatedSkeleton(direction, PNG.sync.write(paddedIdleCell(direction)));
+    for (const direction of directions) await estimatedSkeleton(direction, encodePng(paddedIdleCell(direction)));
     console.log(`[pose-strip] skeletons cached in ${rel(cacheDir)}`);
     process.exit(0);
 }
@@ -457,7 +458,7 @@ for (const name of groupNames) {
     }
 }
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, `${stem}.png`), PNG.sync.write(strip));
+writeOutputPng(join(outDir, `${stem}.png`), strip);
 writeFileSync(join(outDir, `${stem}.json`), `${JSON.stringify({ ...provenance, cell: CELL, groups: layout, jobs: provenance.groups, keypoints: keypointLog }, null, 2)}\n`);
 console.log(`[pose-strip] wrote ${rel(join(outDir, `${stem}.png`))} (${strip.width}×${strip.height}); groups ${JSON.stringify(layout)}`);
 if (sheetPalette) console.log(`[pose-strip] palette snap: ${snapStats.moved}/${snapStats.pixels} px moved onto the ${sheetPalette.length}-colour sheet palette (max RGB distance ${snapStats.maxDistance.toFixed(1)})`);
@@ -471,7 +472,7 @@ console.log(`[pose-strip] audit: node scripts/sprites/feet-audit.mjs --id=${id} 
 // `<group>-<direction>` cache names; a clip caches as `<a>+<b>-<direction>`.
 async function skeletonClip(names, direction) {
     const firstFrame = paddedIdleCell(direction);
-    const firstFramePng = PNG.sync.write(firstFrame);
+    const firstFramePng = encodePng(firstFrame);
     const base = await estimatedSkeleton(direction, firstFramePng);
     const perGroup = Object.fromEntries(names.map((name) => [name, GROUPS[name].frames.map((pose) => poseSkeleton(base, pose, direction, GROUPS[name]))]));
     const frames = names.flatMap((name) => perGroup[name]);
@@ -1048,11 +1049,6 @@ function snapToSheet(cell) {
         cell.data[i + 3] = 255;
     }
     return cell;
-}
-
-function writePng(path, png) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, PNG.sync.write(png));
 }
 
 function dist(a, b) {

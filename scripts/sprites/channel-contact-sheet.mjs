@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     MATERIAL_CHANNELS,
 } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
@@ -76,7 +77,7 @@ function renderAtlasSheets() {
     const metadata = JSON.parse(readFileSync(metadataPath, 'utf8'));
     for (const channel of channels) {
         const sourcePath = absoluteSpritePath(atlas.channels[channel]);
-        const source = PNG.sync.read(readFileSync(sourcePath));
+        const source = readPng(sourcePath);
         const tiles = metadata.packOrder.map((key) => ({ key, source, rect: metadata.frames[key].rect }));
         writeSheet(`${atlas.id}.${channel}.png`, tiles, channel);
     }
@@ -93,7 +94,7 @@ function renderSidecarSheets() {
             if (!sidecarPath) continue;
             const absolute = absoluteSpritePath(sidecarPath);
             if (!existsSync(absolute)) continue;
-            const source = PNG.sync.read(readFileSync(absolute));
+            const source = readPng(absolute);
             tiles.push({ key: entry.id, source, rect: { x: 0, y: 0, w: source.width, h: source.height } });
         }
         if (!tiles.length) {
@@ -108,7 +109,7 @@ function writeSheet(filename, tiles, channel) {
     const sheet = montage(tiles, channel);
     const outputPath = join(outRoot, filename);
     mkdirSync(dirname(outputPath), { recursive: true });
-    writeFileSync(outputPath, PNG.sync.write(sheet));
+    writePng(outputPath, sheet);
     console.log(`[channel-contact-sheet] ${channel}: ${tiles.length} frames -> ${outputPath}`);
 }
 

@@ -25,6 +25,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { hexToRgb as hex } from './lib/color.mjs';
+import { encodePng, readPng } from './lib/png.mjs';
 import { repoRoot } from './manifest-utils.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import { QUOTA_TERRACE_PROVIDERS, QUOTA_TERRACE_SLOTS } from '../../claudeville/src/config/scenery.js';
@@ -44,11 +46,6 @@ import { encodeSurface, SURFACE_FACE } from './bake-surface-channel.mjs';
 const PROPS_DIR = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
 const ISLAND_SOURCE_PATH = join(repoRoot, 'scripts', 'sprites', 'sources', 'quota-terrace-island.png');
 
-const hex = (h) => [
-    parseInt(h.slice(1, 3), 16),
-    parseInt(h.slice(3, 5), 16),
-    parseInt(h.slice(5, 7), 16),
-];
 
 const INK = Object.freeze([0x06, 0x04, 0x02]);
 const ASHLAR = ART_RAMPS.ashlar.map(hex);
@@ -171,7 +168,7 @@ function makeCanvas(width, height) {
 let _cachedIslandSource = null;
 function loadIslandSource() {
     if (!_cachedIslandSource) {
-        _cachedIslandSource = PNG.sync.read(readFileSync(ISLAND_SOURCE_PATH));
+        _cachedIslandSource = readPng(ISLAND_SOURCE_PATH);
     }
     return _cachedIslandSource;
 }
@@ -1031,7 +1028,7 @@ function main() {
     let mismatched = 0;
     for (const { name, png } of outputs) {
         const dest = join(PROPS_DIR, name);
-        const bytes = PNG.sync.write(png);
+        const bytes = encodePng(png);
         if (check) {
             if (!existsSync(dest) || !readFileSync(dest).equals(bytes)) {
                 console.error(`[bake-quota-terrace] stale or missing: ${name}`);

@@ -5,7 +5,7 @@ import {
     captionExpected, expectedLadder, judgeCaptionParity, judgeCluster, judgeDiscrimination,
     judgeHeldTrim, judgeLadder, judgeWakes, phaseLockedPairs, quickSamePitchOpening,
 } from '../audio/lib/checks.mjs';
-import { wallToAudio } from '../audio/lib/probe-wave3.mjs';
+import { wallToAudio } from '../audio/lib/probe-gallery.mjs';
 
 const at = (xs) => xs.map(([atSec, level]) => ({ atSec, level }));
 

@@ -16,9 +16,10 @@
 //   node scripts/sprites/bake-portal-slumber.mjs [--dry-run]
 //   node scripts/sprites/bake-portal-slumber.mjs --check
 
-import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { luma } from './lib/color.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { loadSpriteManifest, spritesRoot } from './manifest-utils.mjs';
 
 const COURSES_DOWN = 2;
@@ -28,15 +29,14 @@ const args = process.argv.slice(2);
 const check = args.includes('--check');
 const dryRun = args.includes('--dry-run');
 
-const luma = (rgb) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
 const keyOf = (data, i) => (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
 const rgbOf = (k) => [k >> 16, (k >> 8) & 255, k & 255];
 const hexOf = (k) => `#${k.toString(16).padStart(6, '0')}`;
 
 const entry = loadSpriteManifest().buildings.find((item) => item.id === ID);
 const glowLayer = entry.layers.portalGlow;
-const base = PNG.sync.read(readFileSync(join(dir, 'base.png')));
-const glow = PNG.sync.read(readFileSync(join(dir, 'portalGlow.png')));
+const base = readPng(join(dir, 'base.png'));
+const glow = readPng(join(dir, 'portalGlow.png'));
 const left = Math.round(glowLayer.anchor[0] - glow.width / 2);
 const top = Math.round(glowLayer.anchor[1] - glow.height);
 
@@ -65,9 +65,9 @@ const path = join(dir, 'slumber.png');
 console.log(`[bake-portal-slumber] ${vortex.length} vortex texels, ramp ${ramp.map(hexOf).join(' ')}`);
 console.log(`[bake-portal-slumber] ${ramp.map((k) => `${hexOf(k)}→${hexOf(down.get(k))}`).join(' ')}`);
 if (check) {
-    const disk = PNG.sync.read(readFileSync(path));
-    const same = disk.width === out.width && disk.height === out.height && Buffer.compare(disk.data, out.data) === 0;
+    const disk = readPng(path);
+    const same = samePixels(disk, out);
     console[same ? 'log' : 'error'](`[bake-portal-slumber] slumber.png ${same ? 'matches' : 'differs from'} its derivation`);
     process.exit(same ? 0 : 1);
 }
-if (!dryRun) writeFileSync(path, PNG.sync.write(out));
+if (!dryRun) writePng(path, out);

@@ -91,7 +91,7 @@ on or off) through Toast's `storage` option, and records every caption it render
 action starts from empty caption stacks so every cue is judged alone. Every `audio:cue-played` is
 logged with its Wave-3 fields (`level`, `family`, `count`, `soundOnly`) and every published score with
 each note's pitch (`hz`), plus the page-clock time (`wall`) beside the audio time; `wallToAudio`
-(`lib/probe-wave3.mjs`) maps a page time into a frozen render through the context's state changes.
+(`lib/probe-gallery.mjs`) maps a page time into a frozen render through the context's state changes.
 
 Scene vocabulary added for Wave 3 (`page/scene.js`, `page/virtual.js`): `world.agents` (explicit
 agents with fields such as `signalStale` or `lastTurnDurationMs`; an actionable agent starts its wait
@@ -229,7 +229,7 @@ channels, not files, so the probe and later waves' acceptance lines call them di
 | `metrics/session-metrics.mjs` | `scn-snippets/session-metrics.mjs` | `sessionMetrics` (silence, tonal and n-gram re-hearing, music on-time, cue density), `writeSsmPng` |
 | `metrics/amb-metrics.mjs` | `amb-snippets/metrics.mjs` | `repetition` (autocorrelation lags, ICC), `rt60` (Schroeder T20 per octave, C80), `wetDry`, `autocorrelation`, `icc` |
 | `metrics/musl-measure.mjs` | `musl-snippets/measure.mjs` | `musicMeasure`: LUFS, laptop Δ, 2–5 kHz share, holes per minute, momentary spread |
-| `metrics/dsp.mjs` | — | the FFT, RBJ biquads, Welch PSD and helpers the libraries share |
+| `lib/dsp.mjs` | — | the FFT, RBJ biquads, Welch PSD and helpers the libraries share |
 | `fixtures/scn-plans.mjs` | `scn-snippets/plans.mjs` | SCN's session and moment plans (`busySessionActions`, `PLANS`) |
 
 ## Listening harness
@@ -396,12 +396,12 @@ dashed white line. Time axis in seconds.
 - `probe.mjs` — the probe (`npm run audio:probe`): CLI, pool, verdicts, baseline
 - `lib/probe-virtual.mjs` — virtual-clock scene, margin, limiter, switch, duck and sync measurements, the band level and the twin-render level difference
 - `lib/probe-app.mjs` — the live-app checks (routing, away, ceremony, continuity, frame cost) and the lint units
-- `lib/probe-wave2.mjs` — Wave-2 measurement rows (transport, pause, air T60 with the bank diagnostics, urgent wet and silent arrivals)
-- `lib/probe-wave3.mjs` — Wave-3 rows (the gallery's features, ladder calls and wakes, cluster, outcomes, the crown, caption parity)
-- `lib/probe-wave7.mjs` — Wave-7 rows (the Signals floor, the awakening, output, tone and soften)
+- `lib/probe-transport-air.mjs` — Wave-2 measurement rows (transport, pause, air T60 with the bank diagnostics, urgent wet and silent arrivals)
+- `lib/probe-gallery.mjs` — Wave-3 rows (the gallery's features, ladder calls and wakes, cluster, outcomes, the crown, caption parity)
+- `lib/probe-listening-options.mjs` — Wave-7 rows (the Signals floor, the awakening, output, tone and soften)
 - `lib/soak.mjs` — the realtime soak (`--soak`)
 - `lib/checks.mjs` — pure judges: the S2 Town band target, lane windows (the Signals bed's ceiling exemption), limiter GR, the preset switch (fade out, entry), ducked time, onsets and AV sync (live onsets and silent body accents), baseline comparison, Wave 2's transport, resume burst, air T60, bank and frame-cost judges, Wave 3's ladder, cluster, discrimination and caption judges, 5.6's quiet mix, and Wave 6's music judges (stem balance, band steps, the Isle arm, the envelope rebuild, rank correlation, rotation, breaths, loops) (unit-tested in `scripts/tests/audio-probe-*.test.mjs`)
-- `lib/probe-wave6.mjs` — Wave-6 measurements: seat stems and bands, the Isle/Chip arm (music + air), nodes per note, the stop lint, visits, breaths and renditions from the sequencer's marks, the workshop kit per bar against the density the band read
+- `lib/probe-music.mjs` — Wave-6 measurements: seat stems and bands, the Isle/Chip arm (music + air), nodes per note, the stop lint, visits, breaths and renditions from the sequencer's marks, the workshop kit per bar against the density the band read
 - `lib/music-sim.mjs` — the shipped Sequencer headless in Node (a fake node-less graph, a stepped Transport): hours of score in seconds
 - `score-analyzer.mjs` — the score analyzer (MUS-18): parallels, cue clash, ranges, renditions, re-hearing and motif statements on rendered notes, and `node scripts/audio/score-analyzer.mjs` — the songbook's composition gate (exits 1 on a failure; `scripts/tests/audio-score-analyzer.test.mjs`)
 - `lib/scenes.mjs` — the probe's named scenes and cue placements

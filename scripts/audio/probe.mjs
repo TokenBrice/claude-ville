@@ -81,7 +81,7 @@ import {
 } from './lib/scenes.mjs';
 import {
     captionRows, clusterRow, galleryRows, ladderCalls, ladderCaptioned, ladderTrimRows, laneEvents, retiredAccentRows, retiredCueRow, retiredGalleryRows, wakeRows,
-} from './lib/probe-wave3.mjs';
+} from './lib/probe-gallery.mjs';
 import { renderSilent, renderVirtual } from './lib/virtual.mjs';
 import { discriminationMatrix } from './metrics/discrim.mjs';
 import {
@@ -90,15 +90,15 @@ import {
 } from './lib/probe-virtual.mjs';
 import {
     airRows, pauseRows, renderAir, transportRows, urgentWetRows,
-} from './lib/probe-wave2.mjs';
+} from './lib/probe-transport-air.mjs';
 import {
     appAwakeningUnit, appBusyUnit, appCaptionUnit, appCeremonyUnit, appContinuityUnit, appFrameCostUnit, judgeAwakening, judgeBusy, judgeCaption, judgeCeremony,
     judgeContinuity, judgeFrameCost, lintUnits,
 } from './lib/probe-app.mjs';
 import {
     bandRows, armRow, dutyOf, nodesPerNoteRow, noteRows, percussionPerBar, seatLufs, seatPairs, stopLevels, visitRows,
-} from './lib/probe-wave6.mjs';
-import { awakenRows, outputRow, signalsRows, softenRow, townBandOnlyRows } from './lib/probe-wave7.mjs';
+} from './lib/probe-music.mjs';
+import { awakenRows, outputRow, signalsRows, softenRow, townBandOnlyRows } from './lib/probe-listening-options.mjs';
 import { townBandHours } from './lib/music-sim.mjs';
 import {
     cueClash, identicalRenditionGap, motifStatements, parallelPerfects, phraseReheard, range, renditions, seatLine, tonalReheard,
@@ -954,7 +954,7 @@ function wave6Units(render, renderOnce, scene, marginBed) {
                 const from = r.meta.warmup;
                 const end = from + r.meta.seconds;
                 // Judged on the bars that can drum (piece passes); each bar's
-                // kit level in units of the piece's own rows (probe-wave6).
+                // kit level in units of the piece's own rows (probe-music).
                 const all = percussionPerBar(marks, { from, to: end, rowsOf: name => PIECES.find(p => p.name === name)?.percussion ?? null });
                 const bars = all.filter(b => b.capacity > 0);
                 const rho = spearman(bars.map(b => b.level), bars.map(b => b.density));

@@ -21,9 +21,8 @@
 //   node scripts/sprites/outline-landmarks.mjs [--id=<sprite id>[,<id>…]] [--dry-run]
 //   node scripts/sprites/outline-landmarks.mjs --check [--id=…]
 
-import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import { pathForEntry, spritesRoot } from './manifest-utils.mjs';
 
 const TARGETS = Object.freeze([
@@ -158,7 +157,7 @@ for (const id of ids) {
     const rel = pathForEntry(id);
     if (!rel) throw new Error(`[outline-landmarks] ${id}: no sprite path`);
     const path = join(spritesRoot, rel);
-    const png = PNG.sync.read(readFileSync(path));
+    const png = readPng(path);
     if (check) {
         const share = edgeInkShare(png, id);
         const minShare = minInkFor(id);
@@ -172,7 +171,7 @@ for (const id of ids) {
     }
     const added = outlinePng(png, id);
     console.log(`[outline-landmarks] ${id}: ${added} ink texel(s) added, edge ink ${(edgeInkShare(png, id) * 100).toFixed(1)} %`);
-    if (!dryRun && added) writeFileSync(path, PNG.sync.write(png));
+    if (!dryRun && added) writePng(path, png);
 }
 if (dryRun && !check) console.log('[outline-landmarks] dry run: nothing written');
 process.exit(bad ? 1 : 0);

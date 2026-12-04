@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { encodePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import { TERRACE_ANCHORS, wallCourseStop } from '../../claudeville/src/presentation/character-mode/TerraceWallPattern.js';
@@ -90,7 +91,7 @@ export function writeSpriteChannels(outputs, args) {
         for (const [suffix, image] of [['', png], ['.material', material], ['.occluder', occluder]]) {
             const name = rel.replace(/\.png$/, suffix + '.png');
             const file = new URL('../../claudeville/assets/sprites/props/' + name, import.meta.url);
-            const bytes = PNG.sync.write(image);
+            const bytes = encodePng(image);
             if (args.includes('--check')) {
                 if (!existsSync(file) || !readFileSync(file).equals(bytes)) throw Error('Stale or missing ' + name);
                 console.log('ok: ' + name);

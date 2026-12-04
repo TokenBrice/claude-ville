@@ -7,7 +7,7 @@
 //   holesPerMin   momentary (400 ms) dips ≥ 3 dB under the running 3 s median
 //   mStdLu        standard deviation of momentary loudness over gated blocks
 import { loudness } from '../lib/analyze.mjs';
-import { biquad, midOf, round } from './dsp.mjs';
+import { biquad, midOf, round } from '../lib/dsp.mjs';
 
 function hp4(x, fs, f0) {
     // Butterworth 4th order as two biquads (Q 0.54, 1.31).

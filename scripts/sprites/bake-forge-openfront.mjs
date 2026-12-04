@@ -59,6 +59,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
@@ -1165,10 +1166,6 @@ function readBlock(source) {
     return { start, end: end + BLOCK_CLOSE.length, text: source.slice(start, end + BLOCK_CLOSE.length) };
 }
 
-function sameRaster(a, b) {
-    return Boolean(a && b && a.width === b.width && a.height === b.height && Buffer.compare(Buffer.from(a.data), Buffer.from(b.data)) === 0);
-}
-
 export function forgeFingerprints(dir = FORGE_DIR) {
     return {
         base: rasterSha12(readPng(join(dir, 'base.png'))),
@@ -1207,7 +1204,7 @@ function main(argv = process.argv.slice(2)) {
 
     if (checkOnly) {
         for (const [key, name] of Object.entries(FILES)) {
-            if (!sameRaster(current[key], bake.files[key])) errors.push(`${name} is stale (run without --check)`);
+            if (!current[key] || !samePixels(current[key], bake.files[key])) errors.push(`${name} is stale (run without --check)`);
         }
         if (block && block.text !== bake.block) errors.push('OpenFront.js FORGE_OPEN_FRONT_PROFILE is stale (run without --check)');
         if (OPEN_FRONT_PROFILES.forge?.frontArchRows !== bake.calibration.rows.join('')) errors.push('OPEN_FRONT_PROFILES.forge is not the measured arcade profile');
@@ -1226,7 +1223,7 @@ function main(argv = process.argv.slice(2)) {
         return 0;
     }
     for (const [key, name] of Object.entries(FILES)) {
-        if (sameRaster(current[key], bake.files[key])) continue;
+        if (current[key] && samePixels(current[key], bake.files[key])) continue;
         writeFileSync(join(FORGE_DIR, name), encodePng(bake.files[key]));
         console.log(`[forge:open-front] WROTE building.forge/${name}`);
     }

@@ -7,7 +7,7 @@ import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
-import { PNG } from 'pngjs';
+import { readPng } from './lib/png.mjs';
 import {
     collectSpriteEntries,
     expectedPathsForEntry,
@@ -393,7 +393,7 @@ function validateActionStrip(entry) {
     let png = null;
     if (existsSync(abs)) {
         try {
-            png = PNG.sync.read(readFileSync(abs));
+            png = readPng(abs);
         } catch (err) {
             invalid(`PNG cannot be decoded (${err.message})`);
         }
@@ -574,7 +574,7 @@ function validateCharacterSheet(entry) {
     const expectedHeight = (CHARACTER_WALK_FRAMES + CHARACTER_IDLE_FRAMES) * cell;
     let png;
     try {
-        png = PNG.sync.read(readFileSync(abs));
+        png = readPng(abs);
     } catch (err) {
         console.error(`INVALID CHARACTER: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -608,7 +608,7 @@ function validateEquipmentPng(entry) {
     const expected = expectedEquipmentDimensions(entry);
     let png;
     try {
-        png = PNG.sync.read(readFileSync(abs));
+        png = readPng(abs);
     } catch (err) {
         console.error(`INVALID EQUIPMENT: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -658,7 +658,7 @@ function validateAtmospherePng(entry) {
 
     let png;
     try {
-        png = PNG.sync.read(readFileSync(abs));
+        png = readPng(abs);
     } catch (err) {
         console.error(`INVALID ATMOSPHERE: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -699,7 +699,7 @@ function readPngQuietly(rel) {
     const abs = join(spritesRoot, rel);
     if (!existsSync(abs)) return null;
     try {
-        return PNG.sync.read(readFileSync(abs));
+        return readPng(abs);
     } catch {
         return null;
     }

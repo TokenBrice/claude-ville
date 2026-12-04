@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import yaml from 'js-yaml';
+import { readPng, writePng } from './lib/png.mjs';
 import { blitPng, fitCenterToCell } from './pixellab-rest.mjs';
 import { rewriteEntryKeys } from './manifest-utils.mjs';
 
@@ -109,7 +110,7 @@ async function main() {
     });
 
     const outPath = join(spritesRoot, id, 'sheet.png');
-    const sheet = groupName ? readPng(outPath) : new PNG({ width: CELL * COLS, height: CELL * ROWS });
+    const sheet = groupName ? readFramePng(outPath) : new PNG({ width: CELL * COLS, height: CELL * ROWS });
     if (sheet.width !== CELL * COLS || sheet.height !== CELL * ROWS) throw new Error('Existing sheet dimensions do not match base-sheet contract');
     for (const selection of selections) {
         const [start, end] = selection.rows;
@@ -123,7 +124,7 @@ async function main() {
             const frames = skipReference ? exportedFrames?.slice(1) : exportedFrames;
             if (!frames || frames.length !== end - start + 1) throw new Error(`${selection.name} missing direction ${dir} or wrong frame count`);
             for (let f = 0; f < frames.length; f++) {
-                const frame = fitCenter(readPng(join(extractDir, frames[f])), SOURCE);
+                const frame = fitCenter(readFramePng(join(extractDir, frames[f])), SOURCE);
                 blitPng(frame, sheet, col * CELL, (start + f) * CELL);
             }
         }
@@ -139,14 +140,14 @@ async function main() {
 
     // Commit ledger only after all direction frames have assembled successfully.
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, PNG.sync.write(sheet));
+    writePng(outPath, sheet);
     if (updatedManifest !== null) writeFileSync(manifestPath, updatedManifest);
     console.log(`wrote ${outPath} (${CELL * COLS}×${CELL * ROWS}, generation=${entry.generationSize}px/${entry.generationMode || 'standard'}, source=${SOURCE})`);
 }
 
-function readPng(p) {
+function readFramePng(p) {
     if (!existsSync(p)) throw new Error(`missing ${p}`);
-    return PNG.sync.read(readFileSync(p));
+    return readPng(p);
 }
 
 function characterManifestEntry(spriteId) {

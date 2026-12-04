@@ -260,9 +260,7 @@ export const BUILDING_GROUNDING_PROFILES = Object.freeze({
 });
 
 // The tallest column a footing paints (rows): its row table, its stair (a
-// tread and a riser row per step) or, for a rock headland, the cap. (A
-// const, like every export here: scripts/world/config-loader.mjs reads
-// this file as plain `export const` declarations.)
+// tread and a riser row per step) or, for a rock headland, the cap.
 export const footingHeight = (footing) => {
     if (!footing) return 0;
     if (footing.kind === 'rock') return FOOTING_MAX_ROWS;

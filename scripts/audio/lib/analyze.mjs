@@ -4,6 +4,7 @@
 // onset pitch estimates, chroma, marker-window cue margins, voice counts, and
 // the log-frequency spectrogram matrix the plotter draws. Pure Node, no deps.
 import fs from 'node:fs';
+import { fftPlan, filterBiquad, powerSpectrum } from './dsp.mjs';
 
 // ------------------------------------------------------------------ WAV ----
 // 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT). Cue tails and the
@@ -67,53 +68,6 @@ export function readWav(file) {
     return { sampleRate: fmt.sampleRate, L, R, channels };
 }
 
-// ------------------------------------------------------------------ FFT ----
-const fftCache = new Map();
-function fftPlan(n) {
-    let plan = fftCache.get(n);
-    if (plan) return plan;
-    const levels = Math.log2(n);
-    const rev = new Uint32Array(n);
-    for (let i = 0; i < n; i++) {
-        let r = 0;
-        for (let b = 0; b < levels; b++) r |= ((i >> b) & 1) << (levels - 1 - b);
-        rev[i] = r;
-    }
-    const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
-    for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = -Math.sin(2 * Math.PI * i / n); }
-    const hann = new Float64Array(n);
-    for (let i = 0; i < n; i++) hann[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n);
-    let wsum = 0, w2sum = 0;
-    for (let i = 0; i < n; i++) { wsum += hann[i]; w2sum += hann[i] * hann[i]; }
-    plan = { n, rev, cos, sin, hann, wsum, w2sum, re: new Float64Array(n), im: new Float64Array(n), mag2: new Float64Array(n / 2 + 1) };
-    fftCache.set(n, plan);
-    return plan;
-}
-
-// Windowed power spectrum |X_k|^2 (k = 0..n/2) of x[start .. start+n) (zero padded).
-function powerSpectrum(x, start, plan) {
-    const { n, rev, cos, sin, hann, re, im, mag2 } = plan;
-    for (let i = 0; i < n; i++) {
-        const j = start + i;
-        re[rev[i]] = (j >= 0 && j < x.length ? x[j] : 0) * hann[i];
-        im[rev[i]] = 0;
-    }
-    for (let size = 2; size <= n; size <<= 1) {
-        const half = size >> 1, step = n / size;
-        for (let i = 0; i < n; i += size) {
-            for (let j = 0, k = 0; j < half; j++, k += step) {
-                const a = i + j, b = a + half;
-                const tr = re[b] * cos[k] - im[b] * sin[k];
-                const ti = re[b] * sin[k] + im[b] * cos[k];
-                re[b] = re[a] - tr; im[b] = im[a] - ti;
-                re[a] += tr; im[a] += ti;
-            }
-        }
-    }
-    for (let k = 0; k <= n / 2; k++) mag2[k] = re[k] * re[k] + im[k] * im[k];
-    return mag2;
-}
-
 const db = (v, floor = -200) => (v > 0 ? Math.max(floor, 10 * Math.log10(v)) : floor);
 const NOTE_NAMES = ['A', 'A#', 'B', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#'];
 export function noteName(hz) {
@@ -124,17 +78,6 @@ export function noteName(hz) {
     const idx = ((r % 12) + 12) % 12;
     const octave = 4 + Math.floor((r + 9) / 12);
     return { name: `${NOTE_NAMES[idx]}${octave}`, cents };
-}
-
-// ------------------------------------------------------------- biquads ----
-function biquad(x, [b0, b1, b2, a1, a2]) {
-    const y = new Float64Array(x.length);
-    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-    for (let i = 0; i < x.length; i++) {
-        const v = b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-        x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v;
-    }
-    return y;
 }
 
 // BS.1770-4 K-weighting at any sample rate (same design pyloudnorm uses).
@@ -156,8 +99,8 @@ export function kWeightCoeffs(fs) {
 // ------------------------------------------------------------ loudness ----
 export function loudness(L, R, fs) {
     const { shelf, hp } = kWeightCoeffs(fs);
-    const kl = biquad(biquad(L, shelf), hp);
-    const kr = biquad(biquad(R, shelf), hp);
+    const kl = filterBiquad(filterBiquad(L, shelf), hp);
+    const kr = filterBiquad(filterBiquad(R, shelf), hp);
     const hop = Math.round(fs * 0.1);
     const n = L.length;
     // prefix sums of per-sample K-weighted power (L + R)

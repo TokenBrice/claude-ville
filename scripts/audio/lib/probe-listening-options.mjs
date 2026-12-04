@@ -2,16 +2,11 @@
 // (7.2), Town band only (v0.69 3.A), the awakening (7.4), and the listening
 // options — output and soften (7.7) — on the virtual clock. Every function
 // returns numbers; probe.mjs turns them into PASS/FAIL lines.
+import { sliceStereo } from './dsp.mjs';
 import { loudness } from './analyze.mjs';
 import { energyMeanLufs } from './checks.mjs';
 
 const toDb = x => (x > 0 ? 10 * Math.log10(x) : -Infinity);
-
-function slice(pair, sr, a, b) {
-    const i = Math.max(0, Math.round(a * sr));
-    const j = Math.min(pair.L.length, Math.round(b * sr));
-    return { L: pair.L.subarray(i, j), R: pair.R.subarray(i, j) };
-}
 
 // Program RMS (dBFS, both channels' energy mean) in `winSec` windows every
 // `hopSec` → [[start, dB]].
@@ -60,7 +55,7 @@ export function signalsRows(r, { ringSec = 6, winSec = 0.4 } = {}) {
 // stem stays silent, zero non-silent cue scores or ducks occur, and urgent
 // captions still fire under `auto`.
 export function townBandOnlyRows(r, { winSec = 0.4 } = {}) {
-    const prog = slice(r.program, r.sr, r.meta.warmup, r.program.L.length / r.sr);
+    const prog = sliceStereo(r.program, r.sr, r.meta.warmup, r.program.L.length / r.sr);
     const musicLufsI = loudness(prog.L, prog.R, r.sr).integrated;
     const cueCurve = rmsCurveDb(r.stems.cue, r.sr, { winSec, from: r.meta.warmup });
     const cuePeakDb = maxOf(cueCurve);
@@ -82,7 +77,7 @@ export function townBandOnlyRows(r, { winSec = 0.4 } = {}) {
 
 // Momentary max (LUFS) of a stem over [a, b].
 function mMax(pair, sr, a, b) {
-    const s = slice(pair, sr, a, b);
+    const s = sliceStereo(pair, sr, a, b);
     return loudness(s.L, s.R, sr).momentaryMax;
 }
 
@@ -108,7 +103,7 @@ export function awakenRows(r, { steadyFrom, steadyTo, stAtSec }) {
 // 7.7 output: program loudness of a render after its warmup; `lrDiffDb` is
 // the largest |L − R| sample (dBFS) — a true mono program has none.
 export function outputRow(r) {
-    const s = slice(r.program, r.sr, r.meta.warmup, r.program.L.length / r.sr);
+    const s = sliceStereo(r.program, r.sr, r.meta.warmup, r.program.L.length / r.sr);
     let d = 0;
     for (let i = 0; i < s.L.length; i++) d = Math.max(d, Math.abs(s.L[i] - s.R[i]));
     return { lufsI: loudness(s.L, s.R, r.sr).integrated, lrDiffDb: d > 0 ? 20 * Math.log10(d) : -Infinity, output: r.meta.output ?? null };

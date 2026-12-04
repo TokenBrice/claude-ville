@@ -19,7 +19,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import { encodeRgbPng } from './lib/png.mjs';
 import { pathToFileURL } from 'node:url';
 import {
     EVENSONG_BARS,
@@ -341,55 +341,6 @@ export function generateSyntheticDays(count = 10, seed = DEFAULT_SEED) {
     return days;
 }
 
-// --------------------------------------------------- pure-Node PNG writer ----
-
-const CRC_TABLE = (() => {
-    const t = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-        let c = n;
-        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-        t[n] = c >>> 0;
-    }
-    return t;
-})();
-
-function crc32(buf) {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const kind = Buffer.from(type, 'ascii');
-    const crcBuf = Buffer.alloc(4);
-    crcBuf.writeUInt32BE(crc32(Buffer.concat([kind, data])), 0);
-    return Buffer.concat([len, kind, data, crcBuf]);
-}
-
-function encodeRgbPng(width, height, rgb) {
-    const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-    const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(width, 0);
-    ihdr.writeUInt32BE(height, 4);
-    ihdr[8] = 8; // 8-bit depth
-    ihdr[9] = 2; // RGB
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-
-    const stride = width * 3;
-    const raw = Buffer.alloc(height * (stride + 1));
-    for (let y = 0; y < height; y++) {
-        const dst = y * (stride + 1);
-        raw[dst] = 0; // filter None
-        rgb.copy(raw, dst + 1, y * stride, (y + 1) * stride);
-    }
-    const idat = zlib.deflateSync(raw, { level: 6 });
-    return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
-}
-
 // Minimal 5x7 uppercase bitmap font (zero external font dependencies).
 const FONT_5X7 = Object.freeze({
     ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
@@ -445,14 +396,15 @@ const FONT_5X7 = Object.freeze({
 export function renderPianoRollPng(score, { dayLabel = 'DAY 01', lufsI = null } = {}) {
     const W = 960;
     const H = 360;
-    const rgb = Buffer.alloc(W * H * 3);
+    const stride = W * 3 + 1;
+    const raw = Buffer.alloc(stride * H);
 
     const setPx = (x, y, r, g, b) => {
         if (x < 0 || x >= W || y < 0 || y >= H) return;
-        const o = (y * W + x) * 3;
-        rgb[o] = r;
-        rgb[o + 1] = g;
-        rgb[o + 2] = b;
+        const o = y * stride + 1 + x * 3;
+        raw[o] = r;
+        raw[o + 1] = g;
+        raw[o + 2] = b;
     };
     const fillRect = (x, y, w, h, [r, g, b]) => {
         const x0 = Math.max(0, Math.floor(x));
@@ -633,7 +585,7 @@ export function renderPianoRollPng(score, { dayLabel = 'DAY 01', lufsI = null } 
     drawText('BASS', plotX, bassTop - 11, INK, 1);
     drawText('CLOSE', Math.floor(closeX + 6), leadTop - 11, score.close?.kind === 'suspension' ? LEAD_SUSP : LEAD_TAG, 1);
 
-    return encodeRgbPng(W, H, rgb);
+    return encodeRgbPng(W, H, raw);
 }
 
 // -------------------------------------------------- schedule compilation ----

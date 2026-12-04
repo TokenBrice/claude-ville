@@ -28,6 +28,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import { collectSpriteEntries, loadSpriteManifest, repoRoot, spritesRoot } from './manifest-utils.mjs';
 
 const CELL = 92;
@@ -57,7 +58,7 @@ const sources = new Map();
 if (entry.actionStrip?.path) {
     const path = join(spritesRoot, entry.actionStrip.path);
     if (existsSync(path)) {
-        const png = PNG.sync.read(readFileSync(path));
+        const png = readPng(path);
         for (const [name, group] of Object.entries(entry.actionStrip.groups || {})) {
             const { rows, hold, ...extra } = group;
             sources.set(name, { png, rows, hold, extra, origin: 'shipped' });
@@ -82,7 +83,7 @@ const animationGroups = {};
 
 for (const stagePath of list(option('stage')).map((path) => join(repoRoot, path))) {
     if (!existsSync(stagePath)) fail(`stage ${stagePath} does not exist`);
-    const png = PNG.sync.read(readFileSync(stagePath));
+    const png = readPng(stagePath);
     const sidecar = stagePath.replace(/\.png$/, '.json');
     if (!existsSync(sidecar)) fail(`stage ${stagePath} has no .json sidecar`);
     const meta = JSON.parse(readFileSync(sidecar, 'utf8'));
@@ -119,7 +120,7 @@ for (const stagePath of list(option('stage')).map((path) => join(repoRoot, path)
 
 const sitPath = join(repoRoot, 'output', 'waking-isle', 'Villagers', 'sit', `${id}.sit.png`);
 if (!flag('no-sit') && existsSync(sitPath) && (!only.size || only.has('sit'))) {
-    const png = PNG.sync.read(readFileSync(sitPath));
+    const png = readPng(sitPath);
     const sidecar = sitPath.replace(/\.png$/, '.json');
     const meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : {};
     const rowsCount = png.height / CELL;
@@ -209,7 +210,7 @@ if (dry) process.exit(0);
 
 const target = join(spritesRoot, relPath);
 mkdirSync(dirname(target), { recursive: true });
-writeFileSync(target, PNG.sync.write(out));
+writePng(target, out);
 mkdirSync(dirname(shippedKeypoints), { recursive: true });
 const shippedGroups = Object.fromEntries(Object.entries(keypoints.groups).filter(([name]) => layout[name]));
 writeFileSync(shippedKeypoints, `${JSON.stringify({ ...keypoints, groups: shippedGroups })}\n`);

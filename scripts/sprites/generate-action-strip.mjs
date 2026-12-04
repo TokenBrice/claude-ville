@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { PNG } from 'pngjs';
+import { readPng, writePng } from './lib/png.mjs';
 import {
     blitPng,
     createCharacterAnimation,
@@ -233,7 +234,7 @@ async function runCharacter(id) {
     // Assemble every requested group; unrequested rows keep their current pixels.
     const outPath = join(spritesRoot, 'characters', id, 'actions.png');
     const rowsNeeded = rowsNeededFor(groupNames);
-    const previous = existsSync(outPath) ? PNG.sync.read(readFileSync(outPath)) : null;
+    const previous = existsSync(outPath) ? readPng(outPath) : null;
     if (previous && (previous.width !== CELL * DIRECTIONS.length || previous.height % CELL !== 0)) {
         throw new Error(`existing strip ${previous.width}×${previous.height} is not whole ${CELL}px cells of 8 columns`);
     }
@@ -267,7 +268,7 @@ async function runCharacter(id) {
     }
 
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, PNG.sync.write(strip));
+    writePng(outPath, strip);
     console.log(`[action-strip] wrote ${outPath} (${strip.width}×${strip.height})`);
 
     // Declare only the groups this strip really carries: the ones just
@@ -320,10 +321,10 @@ async function cachedFrame(url, key) {
     const source = new URL(url);
     const revision = createHash('sha256').update(`${source.origin}${source.pathname}`).digest('hex').slice(0, 16);
     const cached = join(cacheRoot, `${key}-${revision}.png`);
-    if (existsSync(cached)) return PNG.sync.read(readFileSync(cached));
+    if (existsSync(cached)) return readPng(cached);
     const png = await fetchPng(url, { label: key });
     mkdirSync(dirname(cached), { recursive: true });
-    writeFileSync(cached, PNG.sync.write(png));
+    writePng(cached, png);
     return png;
 }
 
@@ -384,6 +385,6 @@ function writeContactSheet(id, strip, requestedPath) {
         offsetX += strip.width * scale + gap;
     }
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, PNG.sync.write(sheet));
+    writePng(path, sheet);
     console.log(`[action-strip] ${id}: contact sheet ${path} (${width}×${height}, 1×/2×/3×)`);
 }

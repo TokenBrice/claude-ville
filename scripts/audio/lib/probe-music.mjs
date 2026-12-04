@@ -3,20 +3,14 @@
 // cadences, percussion, arrangement switches) against the rendered seat
 // stems and program. Every function returns numbers; probe.mjs judges them
 // through checks.mjs.
+import { sliceStereo, welch } from './dsp.mjs';
 import { loudness } from './analyze.mjs';
 import { automationCurve, coveredSec } from './checks.mjs';
 import { outputGainDb } from './probe-virtual.mjs';
 import { levelMap } from '../metrics/levelmap.mjs';
 import { musicMeasure } from '../metrics/musl-measure.mjs';
-import { welch } from '../metrics/dsp.mjs';
 
 export const OCTAVE_CENTERS = Object.freeze([63, 125, 250, 500, 1000, 2000, 4000, 8000]);
-
-function slice(pair, sr, a, b) {
-    const i = Math.max(0, Math.round(a * sr));
-    const j = Math.min(pair.L.length, Math.round(b * sr));
-    return { L: pair.L.subarray(i, j), R: pair.R.subarray(i, j) };
-}
 
 // A stem scaled to the output (bus and seat taps sit before the program
 // trim and the volume), so BS.1770's absolute gate reads what is heard.
@@ -63,7 +57,7 @@ export function seatPairs(r, win = windowOf(r)) {
     const out = {};
     for (const [name, pair] of Object.entries(r.stems)) {
         if (!name.startsWith('seat:')) continue;
-        out[name.slice(5)] = toOutput(slice(pair, r.sr, win.from, win.to), g);
+        out[name.slice(5)] = toOutput(sliceStereo(pair, r.sr, win.from, win.to), g);
     }
     return out;
 }
@@ -104,8 +98,8 @@ export function bandRows(r, pairs, admittedByBand, win = windowOf(r)) {
 // sum without the room.
 export function armRow(r, win = windowOf(r)) {
     const g = outputGainDb(r);
-    const music = toOutput(slice(r.stems.music, r.sr, win.from, win.to), g);
-    const wet = r.stems.airWet ? toOutput(slice(r.stems.airWet, r.sr, win.from, win.to), g) : null;
+    const music = toOutput(sliceStereo(r.stems.music, r.sr, win.from, win.to), g);
+    const wet = r.stems.airWet ? toOutput(sliceStereo(r.stems.airWet, r.sr, win.from, win.to), g) : null;
     const mix = wet ? sumOf([music, wet], music.L.length) : music;
     const measure = (pair) => {
         const m = musicMeasure(pair.L, pair.R, r.sr);

@@ -16,9 +16,9 @@
 // ignores the cache. Characters and terrain tilesets are intentionally out of
 // scope (different generation surfaces).
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { PNG } from 'pngjs';
+import { readPng } from './lib/png.mjs';
 import {
     collectSpriteEntries,
     expectedPathsForEntry,
@@ -150,7 +150,7 @@ async function bakeOne(token, spec) {
     const cachePath = join(cacheRoot, cacheKey);
     let raw;
     if (!force && existsSync(cachePath)) {
-        raw = PNG.sync.read(readFileSync(cachePath));
+        raw = readPng(cachePath);
         console.log(`[bake] cached raw for ${spec.id}`);
     } else {
         console.log(`[bake] generating ${spec.id} (${spec.width}x${spec.height})`);

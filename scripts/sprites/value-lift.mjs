@@ -23,9 +23,9 @@
 //       unlifted PixelLab rig) before assembly onto an already-lifted sheet.
 //       Skeleton stages snap to the lifted sheet and must not be lifted again.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { PNG } from 'pngjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { repoRoot, spritesRoot } from './manifest-utils.mjs';
 
 const HUE_MIN = 95;
@@ -125,9 +125,9 @@ function lift(png) {
 }
 
 if (inPath) {
-    const png = PNG.sync.read(readFileSync(inPath));
+    const png = readPng(inPath);
     const { colors, pixels } = lift(png);
-    writeFileSync(outPath, PNG.sync.write(png));
+    writePng(outPath, png);
     console.log(`[value-lift] ${inPath} -> ${outPath}: ${colors} colours, ${pixels} px lifted (k=${k})`);
     process.exit(0);
 }
@@ -138,21 +138,21 @@ for (const name of files) {
     const backup = join(backupDir, name);
     if (flag('check')) {
         if (!existsSync(backup)) fail(`${backup} is missing: nothing to check against`);
-        const expected = PNG.sync.read(readFileSync(backup));
+        const expected = readPng(backup);
         lift(expected);
-        const actual = PNG.sync.read(readFileSync(target));
-        const same = expected.width === actual.width && expected.height === actual.height && expected.data.equals(actual.data);
+        const actual = readPng(target);
+        const same = samePixels(expected, actual);
         console.log(`[value-lift] ${id}/${name}: ${same ? 'matches' : 'DIFFERS from'} the k=${k} lift of ${backup.slice(repoRoot.length)}`);
         if (!same) mismatches += 1;
         continue;
     }
-    const png = PNG.sync.read(readFileSync(target));
+    const png = readPng(target);
     const { colors, pixels } = lift(png);
     console.log(`[value-lift] ${id}/${name}: ${colors} colours, ${pixels} px ${flag('dry-run') ? 'would change' : 'lifted'} (k=${k})`);
     if (flag('dry-run')) continue;
     if (existsSync(backup)) fail(`${backup} exists: ${id} looks lifted already (the lift is not idempotent)`);
     mkdirSync(backupDir, { recursive: true });
     copyFileSync(target, backup);
-    writeFileSync(target, PNG.sync.write(png));
+    writePng(target, png);
 }
 if (mismatches) process.exit(1);
