@@ -1,3 +1,21 @@
+export function installFolioGlobals(t, globals, cleanup) {
+    const entries = Object.entries(globals);
+    const saved = entries.map(([key]) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+    t.after(() => {
+        try {
+            cleanup?.();
+        } finally {
+            for (const [key, descriptor] of saved) {
+                if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+                else delete globalThis[key];
+            }
+        }
+    });
+    for (const [key, value] of entries) {
+        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    }
+}
+
 class MiniClassList {
     constructor(el) {
         this._el = el;

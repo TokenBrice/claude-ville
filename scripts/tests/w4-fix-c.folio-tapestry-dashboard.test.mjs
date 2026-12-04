@@ -1,4 +1,4 @@
-import { FolioLayoutElement as MiniElement, raster } from './support/dashboard-folio-dom.mjs';
+import { FolioLayoutElement as MiniElement, installFolioGlobals, raster } from './support/dashboard-folio-dom.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -155,15 +155,11 @@ function buildActivityPanelShell() {
 
 test('W4-Fix-C (P1): ActivityPanel.destroy() restores original shell sections and token grid so remounting succeeds cleanly', (t) => {
     const { doc, panelEl, header, meta, costSec, curSec, histSec, msgSec, tokenUsage, tokenGrid } = buildActivityPanelShell();
-    globalThis.Node = MiniElement;
-    globalThis.Image = class MockImage { set src(_) {} };
-    globalThis.window = new EventTarget();
-    globalThis.document = doc;
-    t.after(() => {
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Image;
-        delete globalThis.Node;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        Image: class MockImage { set src(_) {} },
+        window: new EventTarget(),
+        document: doc,
     });
 
     const appearance = { pants: '#3b4252', shirt: '#5e81ac', skin: '#e8c4a0', hair: '#4c3a2d' };
@@ -215,19 +211,14 @@ test('W4-Fix-C (P1): ActivityPanel.destroy() restores original shell sections an
 
 test('W4-Fix-C (P2): Observation freshness sits inside .activity-panel__body below pinned tabs so tabs never jump', async (t) => {
     const { doc, header } = buildActivityPanelShell();
-    globalThis.Node = MiniElement;
-    globalThis.Image = class MockImage { set src(_) {} };
-    globalThis.window = new EventTarget();
-    globalThis.document = doc;
-
-    const panel = new ActivityPanel({ toast: { show() {}, destroy() {} } });
-    t.after(() => {
-        panel.destroy();
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Image;
-        delete globalThis.Node;
-    });
+    let panel;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        Image: class MockImage { set src(_) {} },
+        window: new EventTarget(),
+        document: doc,
+    }, () => panel?.destroy());
+    panel = new ActivityPanel({ toast: { show() {}, destroy() {} } });
 
     assert.equal(header.contains(panel._detailFreshnessEl), false, 'freshness line must NOT live in pinned header above tabs');
     assert.equal(panel._bodyEl.contains(panel._detailFreshnessEl), true, 'freshness line sits inside scrollable body below pinned tabs');
@@ -330,14 +321,12 @@ test('W4-Fix-C (P1): Tapestry decodes 24-hex, 96-bitstring, { hours }, and typed
 // ── Finding 4: Historical Tapestry villager isolation ────────────────────────
 
 test('W4-Fix-C (P1): Historical Tapestry never attributes today live villagers to an empty or past day', async (t) => {
-    globalThis.window = Object.assign(new EventTarget(), {
-        location: { origin: 'http://fixture.invalid' },
-        __claudeVillePerf: {},
-    });
-    globalThis.document = Object.assign(new EventTarget(), { getElementById: () => null });
-    t.after(() => {
-        delete globalThis.window;
-        delete globalThis.document;
+    installFolioGlobals(t, {
+        window: Object.assign(new EventTarget(), {
+            location: { origin: 'http://fixture.invalid' },
+            __claudeVillePerf: {},
+        }),
+        document: Object.assign(new EventTarget(), { getElementById: () => null }),
     });
     const { buildTapestryCast } = await import('../../claudeville/src/presentation/App.js');
 
@@ -435,23 +424,20 @@ test('W4-Fix-C (P1/P2): Dashboard LAST 5 MIN column removes letter-spacing and L
     assert.match(dashCss, /\.dash-card__call-locate-arrow\s*\{[^}]*shape-rendering:\s*crispEdges\s*;/);
 
     const gridEl = new MiniElement('div');
-    globalThis.Node = MiniElement;
-    globalThis.window = new EventTarget();
-    globalThis.document = Object.assign(new EventTarget(), {
-        body: new MiniElement('body'),
-        activeElement: null,
-        getElementById: (id) => (id === 'dashboardGrid' ? gridEl : null),
-        createElement: (tag) => new MiniElement(tag),
-        createElementNS: (_ns, tag) => new MiniElement(tag),
-        createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
-    });
-    const dash = new DashboardRenderer({ agents: new Map() });
-    t.after(() => {
-        dash.destroy();
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Node;
-    });
+    let dash;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        window: new EventTarget(),
+        document: Object.assign(new EventTarget(), {
+            body: new MiniElement('body'),
+            activeElement: null,
+            getElementById: (id) => (id === 'dashboardGrid' ? gridEl : null),
+            createElement: (tag) => new MiniElement(tag),
+            createElementNS: (_ns, tag) => new MiniElement(tag),
+            createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+        }),
+    }, () => dash?.destroy());
+    dash = new DashboardRenderer({ agents: new Map() });
 
     const card = new MiniElement('div');
     card.dataset.agentId = 'a1';
@@ -518,12 +504,7 @@ test('W4-Fix-C (P2): Sun-arc canvas stays 1:1 with CSS width (648 px) and Postca
     assert.equal(sunArcBackingWidth(0), 648, 'unmounted 0 width falls back to 648');
 
     const { doc } = buildActivityPanelShell();
-    globalThis.Node = MiniElement;
-    globalThis.document = doc;
-    t.after(() => {
-        delete globalThis.document;
-        delete globalThis.Node;
-    });
+    installFolioGlobals(t, { Node: MiniElement, document: doc });
 
     const contentEl = new MiniElement('div');
     const panel = new ChroniclePanel({

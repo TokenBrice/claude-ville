@@ -1,4 +1,4 @@
-import { MiniElement, raster } from './support/dashboard-folio-dom.mjs';
+import { installFolioGlobals, MiniElement, raster } from './support/dashboard-folio-dom.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -65,16 +65,19 @@ test('W4-D: >= 30% grid-level column allocation hides tracks at 2/10 (20%) with 
     assert.equal(shouldAllocateOptionalColumn(0, 0), false);
 
     const grid = new MiniElement('div');
-    globalThis.Node = MiniElement;
-    globalThis.window = new EventTarget();
-    globalThis.document = Object.assign(new EventTarget(), {
-        body: new MiniElement('body'),
-        activeElement: null,
-        getElementById: (id) => (id === 'dashboardGrid' ? grid : null),
-        createElement: (tag) => new MiniElement(tag),
-        createElementNS: (_ns, tag) => new MiniElement(tag),
-        createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
-    });
+    let dash;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        window: new EventTarget(),
+        document: Object.assign(new EventTarget(), {
+            body: new MiniElement('body'),
+            activeElement: null,
+            getElementById: (id) => (id === 'dashboardGrid' ? grid : null),
+            createElement: (tag) => new MiniElement(tag),
+            createElementNS: (_ns, tag) => new MiniElement(tag),
+            createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+        }),
+    }, () => dash?.destroy());
     // 10 lead rows split across 2 projects (grid-level alignment decision!)
     const now = Date.now();
     const agents = Array.from({ length: 10 }, (_, idx) => ({
@@ -86,13 +89,7 @@ test('W4-D: >= 30% grid-level column allocation hides tracks at 2/10 (20%) with 
         workingSet: idx < 2 ? [{ path: `a-${idx}.js`, op: 'write', at: now }, { path: `b-${idx}.js`, op: 'read', at: now }] : [],
         taskProgress: idx < 2 ? { done: 0, total: 1, source: 'exact' } : null,
     }));
-    const dash = new DashboardRenderer({ agents: new Map(agents.map(a => [a.id, a])) });
-    t.after(() => {
-        dash.destroy();
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Node;
-    });
+    dash = new DashboardRenderer({ agents: new Map(agents.map(a => [a.id, a])) });
 
     const makeCard = (agent) => {
         const card = new MiniElement('div');
@@ -212,21 +209,18 @@ test('W4-D: ObservedCallTape uses 80px (<5m, LAST 5 MIN) vs 160px (>=5m, LAST 10
 // ─── 3. Dashboard Finishing Touches (9 backdrops, 24h hours strip, mend brackets, provider pips, locate) ─
 
 test('W4-D: Portraits in situ cache all 9 44x40 district backdrops without per-frame allocation', (t) => {
-    const originalDoc = globalThis.document;
-    globalThis.document = {
-        createElement() {
-            const { ctx } = raster(44, 40);
-            return {
-                width: 0,
-                height: 0,
-                getContext: () => ctx,
-                toDataURL: () => 'data:image/png;base64,stub',
-            };
+    installFolioGlobals(t, {
+        document: {
+            createElement() {
+                const { ctx } = raster(44, 40);
+                return {
+                    width: 0,
+                    height: 0,
+                    getContext: () => ctx,
+                    toDataURL: () => 'data:image/png;base64,stub',
+                };
+            },
         },
-    };
-    t.after(() => {
-        if (originalDoc === undefined) delete globalThis.document;
-        else globalThis.document = originalDoc;
     });
 
     assert.equal(DISTRICT_BACKDROP_KEYS.length, 9);
@@ -303,19 +297,31 @@ test('W4-D: Provider pips render 2x6 color bars and Bell Lane LOCATE IN WORLD bu
     const worldBtn = new MiniElement('button');
     let switchedToWorld = 0;
     worldBtn.addEventListener('click', () => { switchedToWorld++; });
-    globalThis.Node = MiniElement;
-    globalThis.window = new EventTarget();
-    globalThis.document = Object.assign(new EventTarget(), {
-        body: new MiniElement('body'),
-        activeElement: null,
-        getElementById: (id) => ({
-            dashboardAttentionQueue: attentionEl,
-            dashboardGrid: gridEl,
-            btnModeCharacter: worldBtn,
-        })[id] || null,
-        createElement: (tag) => new MiniElement(tag),
-        createElementNS: (_ns, tag) => new MiniElement(tag),
-        createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+    const located = [];
+    const framed = [];
+    const selected = [];
+    const unsubLocate = eventBus.on(DASHBOARD_LOCATE_IN_WORLD_EVENT, (payload) => located.push(payload.agentId));
+    const unsubSel = eventBus.on('agent:selected', (a) => selected.push(a?.id));
+    let dash;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        window: new EventTarget(),
+        document: Object.assign(new EventTarget(), {
+            body: new MiniElement('body'),
+            activeElement: null,
+            getElementById: (id) => ({
+                dashboardAttentionQueue: attentionEl,
+                dashboardGrid: gridEl,
+                btnModeCharacter: worldBtn,
+            })[id] || null,
+            createElement: (tag) => new MiniElement(tag),
+            createElementNS: (_ns, tag) => new MiniElement(tag),
+            createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+        }),
+    }, () => {
+        unsubLocate();
+        unsubSel();
+        dash?.destroy();
     });
     const agent = {
         id: 'moss',
@@ -324,23 +330,10 @@ test('W4-D: Provider pips render 2x6 color bars and Bell Lane LOCATE IN WORLD bu
         status: 'waiting_on_user',
         projectPath: '/repo/cv',
     };
-    const located = [];
-    const framed = [];
-    const selected = [];
-    const unsubLocate = eventBus.on(DASHBOARD_LOCATE_IN_WORLD_EVENT, (payload) => located.push(payload.agentId));
-    const unsubSel = eventBus.on('agent:selected', (a) => selected.push(a?.id));
-    const dash = new DashboardRenderer(
+    dash = new DashboardRenderer(
         { agents: new Map([[agent.id, agent]]) },
         { frameAttention: (a) => framed.push(a.id) },
     );
-    t.after(() => {
-        unsubLocate();
-        unsubSel();
-        dash.destroy();
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Node;
-    });
 
     // Provider pips in attention tally bar.
     dash._renderAttentionQueue([agent]);
@@ -384,11 +377,6 @@ test('W4-D: TAB_OF_SECTION covers all 15 SECTION_ORDER keys (LIVE: 4, WORK: 5, L
 
 test('W4-D: ActivityPanel 3-tab folio persists claudeville.activityPanel.tab, supports keyboard nav, and keeps tab across agents', (t) => {
     const storageMap = new Map([['claudeville.activityPanel.villageOpen', 'true']]);
-    const origStorage = globalThis.localStorage;
-    globalThis.localStorage = {
-        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-        setItem: (k, v) => { storageMap.set(k, String(v)); },
-    };
 
     const byId = new Map();
     const reg = (el, id) => { el.id = id; byId.set(id, el); return el; };
@@ -443,37 +431,35 @@ test('W4-D: ActivityPanel 3-tab folio persists claudeville.activityPanel.tab, su
 
     panelEl.append(header, meta, costSec, curSec, histSec, msgSec);
 
-    globalThis.Node = MiniElement;
-    globalThis.Image = class MockImage { set src(_) {} };
-    globalThis.window = new EventTarget();
-    globalThis.document = Object.assign(new EventTarget(), {
-        body: new MiniElement('body'),
-        activeElement: null,
-        hidden: true,
-        getElementById: (id) => byId.get(id) || null,
-        createElement: (tag) => {
-            const el = new MiniElement(tag);
-            if (tag === 'canvas') {
-                const { ctx } = raster(64, 64);
-                el.getContext = () => ctx;
-            }
-            return el;
+    let panel;
+    installFolioGlobals(t, {
+        localStorage: {
+            getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+            setItem: (k, v) => { storageMap.set(k, String(v)); },
         },
-        createElementNS: (_ns, tag) => new MiniElement(tag),
-        createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
-        querySelectorAll: () => [],
-    });
+        Node: MiniElement,
+        Image: class MockImage { set src(_) {} },
+        window: new EventTarget(),
+        document: Object.assign(new EventTarget(), {
+            body: new MiniElement('body'),
+            activeElement: null,
+            hidden: true,
+            getElementById: (id) => byId.get(id) || null,
+            createElement: (tag) => {
+                const el = new MiniElement(tag);
+                if (tag === 'canvas') {
+                    const { ctx } = raster(64, 64);
+                    el.getContext = () => ctx;
+                }
+                return el;
+            },
+            createElementNS: (_ns, tag) => new MiniElement(tag),
+            createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+            querySelectorAll: () => [],
+        }),
+    }, () => panel?.destroy());
 
-    const panel = new ActivityPanel({ toast: { show() {}, destroy() {} } });
-    t.after(() => {
-        panel.destroy();
-        if (origStorage === undefined) delete globalThis.localStorage;
-        else globalThis.localStorage = origStorage;
-        delete globalThis.document;
-        delete globalThis.window;
-        delete globalThis.Image;
-        delete globalThis.Node;
-    });
+    panel = new ActivityPanel({ toast: { show() {}, destroy() {} } });
 
     // Default tab is 'live' (ignores legacy villageOpen key).
     assert.equal(panel._activeTab, 'live');
