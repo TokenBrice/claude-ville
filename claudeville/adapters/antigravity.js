@@ -1400,16 +1400,13 @@ class AntigravityAdapter {
 
     trimCache(this._parsedCache, PARSED_CACHE_MAX);
     this._parsedCache.set(cacheKey, { sig, reduced });
-    this._convFileIndex.set(String(convId).toLowerCase(), {
-      transcriptPath,
-      rootDir: meta?.rootDir || this.homeDir,
-    });
     return reduced;
   }
 
   _collectReducedConversations(activeThresholdMs = null) {
     const now = this.now();
     const reducedByConvId = new Map();
+    const staleIndexIds = new Set(this._convFileIndex.keys());
     const parentGraceMs = activeThresholdMs != null
       ? Math.max(Number(activeThresholdMs) * 4, 60 * 60 * 1000)
       : null;
@@ -1466,6 +1463,9 @@ class AntigravityAdapter {
 
         const transcriptPath = this._resolveTranscriptPath(brainDir, convId);
         if (!transcriptPath) continue;
+        if (this._convFileIndex.get(lowerId)?.transcriptPath === transcriptPath) {
+          staleIndexIds.delete(lowerId);
+        }
 
         let stat;
         try {
@@ -1495,6 +1495,7 @@ class AntigravityAdapter {
         });
       }
     }
+    for (const id of staleIndexIds) this._convFileIndex.delete(id);
 
     candidates.sort((a, b) => b.effectiveMtime - a.effectiveMtime);
     const sourceByConvId = new Map();
@@ -1509,7 +1510,6 @@ class AntigravityAdapter {
         transcriptPath,
       } = candidate;
       const reduced = this._readConversation(convId, transcriptPath, {
-        rootDir,
         workspace: convMeta?.workspace || null,
         display: convMeta?.display || null,
         agentName: convMeta?.agentName || null,
@@ -1524,6 +1524,7 @@ class AntigravityAdapter {
         if (!prev || reduced.session.lastActivity >= prev.session.lastActivity) {
           reducedByConvId.set(lowerId, reduced);
           transcriptByConvId.set(lowerId, transcriptPath);
+          this._convFileIndex.set(lowerId, { transcriptPath, rootDir });
           sourceByConvId.set(
             lowerId,
             isHobotnicaAcpRoot(rootDir) ? 'hobotnica' : (isT3AcpRoot(rootDir) ? 't3' : null),
@@ -1738,6 +1739,8 @@ class AntigravityAdapter {
 
     let indexed = this._convFileIndex.get(lowerId) || null;
     if (!indexed || !fs.existsSync(indexed.transcriptPath)) {
+      this._convFileIndex.delete(lowerId);
+      indexed = null;
       for (const rootDir of this._surfaceDirs()) {
         const brainDir = path.join(rootDir, 'brain');
         const transcriptPath = this._resolveTranscriptPath(brainDir, convId);
@@ -1753,7 +1756,6 @@ class AntigravityAdapter {
     const surfaceMeta = this._readSurfaceMetadata(indexed.rootDir);
     const convMeta = surfaceMeta.byConvId.get(lowerId) || null;
     const reduced = this._readConversation(convId, indexed.transcriptPath, {
-      rootDir: indexed.rootDir,
       workspace: convMeta?.workspace || project || null,
       display: convMeta?.display || null,
       agentName: convMeta?.agentName || null,

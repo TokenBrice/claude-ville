@@ -46,6 +46,33 @@ test('parseAntigravityModel and cleanUserPrompt extract model, effort, and promp
   assert.equal(cleanUserPrompt(wrapped), 'Ship Carbon sprites');
 });
 
+test('Antigravity scans prune missing transcripts and keep detail for older conversations', (t) => {
+  const rootDir = makeTempDir('cv-antigravity-index-');
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  let now = Date.parse('2026-11-20T19:45:25Z');
+  const transcriptPath = id => path.join(rootDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+  writeFile(transcriptPath(PARENT_ID), fs.readFileSync(path.join(FIXTURE_DIR, 'carbon-parent.jsonl')), now);
+  writeFile(transcriptPath(CHILD_ID), fs.readFileSync(path.join(FIXTURE_DIR, 'neon-subagent.jsonl')), now);
+  const adapter = new AntigravityAdapter({ rootDir, now: () => now, readLocks: () => '' });
+
+  adapter.getAllSessions();
+  assert.equal(adapter.getPerfStats().indexedConversations, 2);
+  fs.unlinkSync(transcriptPath(CHILD_ID));
+  const sessions = adapter.getAllSessions();
+  assert.equal(adapter.getPerfStats().indexedConversations, 1);
+  assert.ok(adapter.getWatchPaths({ sessions }).some(watch => watch.path === transcriptPath(PARENT_ID)));
+  assert.deepEqual(adapter.getSessionDetail(`antigravity-${CHILD_ID}`, PROJECT).messages, []);
+
+  now += 2 * 60 * 60 * 1000;
+  assert.deepEqual(adapter.getActiveSessions(60_000), []);
+  assert.equal(adapter.getPerfStats().indexedConversations, 1);
+  assert.equal(adapter.getSessionDetail(`antigravity-${PARENT_ID}`, PROJECT).messages.length, 2);
+
+  fs.unlinkSync(transcriptPath(PARENT_ID));
+  adapter.getActiveSessions(60_000);
+  assert.equal(adapter.getPerfStats().indexedConversations, 0);
+});
+
 test('AntigravityAdapter parses transcripts, compact args, tokens, workingSet, gitEvents, and subagent lineage', () => {
   const tmp = makeTempDir('cv-antigravity-test-');
   try {

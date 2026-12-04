@@ -37,7 +37,8 @@ const {
 const GEMINI_DIR = path.join(os.homedir(), '.gemini');
 const TMP_DIR = path.join(GEMINI_DIR, 'tmp');
 const SESSION_CACHE_MAX = 256;
-const SESSION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_GEMINI_JSON_BYTES = 16 * 1024 * 1024;
+const SESSION_CACHE_MAX_BYTES = 2 * MAX_GEMINI_JSON_BYTES;
 const HASH_TO_PATH_CACHE_MAX = 512;
 const GEMINI_TOOL_INPUT_FIELDS = Object.freeze(['command', 'file_path']);
 
@@ -141,9 +142,30 @@ function resolveProjectPath(projectHash) {
   return cacheResolvedProjectPath(projectHash, null);
 }
 
+function readSessionJson(filePath, size) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size !== size) return null;
+
+    // One extra byte detects growth between stat and read while keeping the read bounded.
+    const buffer = Buffer.allocUnsafe(size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const bytesRead = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return offset === size ? buffer.toString('utf8', 0, offset) : null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function getParsedSession(filePath) {
   try {
     const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
     const key = statCacheKey(filePath, stat);
     const cached = _parsedSessionCache.get(filePath);
     if (cached?.key === key) {
@@ -152,17 +174,20 @@ function getParsedSession(filePath) {
       return cached.session;
     }
 
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const session = JSON.parse(content);
-    deleteParsedSessionCache(filePath);
-    const estimatedBytes = Math.max(stat.size * 2, content.length * 2);
-    if (estimatedBytes <= SESSION_CACHE_MAX_BYTES) {
-      _parsedSessionCache.set(filePath, { key, session, estimatedBytes });
-      _parsedSessionCacheBytes += estimatedBytes;
-      trimParsedSessionCache();
-    } else {
+    let session = null;
+    let estimatedBytes = 0;
+    if (stat.size > MAX_GEMINI_JSON_BYTES) {
       _parsedSessionCacheRejected++;
+    } else {
+      const content = readSessionJson(filePath, stat.size);
+      if (content === null) return null;
+      session = JSON.parse(content);
+      estimatedBytes = stat.size * 2;
     }
+    deleteParsedSessionCache(filePath);
+    _parsedSessionCache.set(filePath, { key, session, estimatedBytes });
+    _parsedSessionCacheBytes += estimatedBytes;
+    trimParsedSessionCache();
     return session;
   } catch (error) {
     noteReadFailure(error, filePath);
