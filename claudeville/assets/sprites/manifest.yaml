@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-09-nb3-anim-repairs"
+  assetVersion: "2026-12-09-nb3-chronicle-dressings"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -2420,6 +2420,18 @@ buildings:
     splitForOcclusion: true
     horizonY: 112
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      laurels:
+        tool: nb3-surgical-overlay
+        prompt: "Command Keep Chronicle laurels strip: gilded brass laurel crest medallion over the main arch at ribbon tier, flanked by crimson-and-gold ceremonial ribbon swags at flagship tier"
+        width: 124
+        height: 57
+        frames: 2
+        frameW: 62
+        frameH: 57
+        anchor: [133, 159]
+        dressing: true
+        materialClass: fabric
       # 4.1 — inspection aperture (plan claudeville-frontier-visual-plan §4.1).
       # Hand-authored at the base's own 360x240 pixel scale and clipped to the
       # east wing's plain right-facing wall (x 228–312), measured per column
@@ -2590,6 +2602,7 @@ buildings:
   # one warm mirror shaft, clock-gated embers and crown exhaust at
   # registry.effectAnchors.smokeTop; windows (two on the shaft, one in the
   # cottage) still require working visitors.
+
   - id: building.watchtower
     portrait: buildings/building.watchtower/portrait.png
     tool: create_image_pro
@@ -2616,6 +2629,18 @@ buildings:
     splitForOcclusion: true
     horizonY: 300
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      pennants:
+        tool: nb3-surgical-overlay
+        prompt: "Watchtower Chronicle maritime pennants strip: navy-and-gold heraldic crest banner on the lighthouse gallery parapet at flagship tier, flanked by twin gilded swallowtail signal pennants at aurora tier"
+        width: 156
+        height: 49
+        frames: 2
+        frameW: 78
+        frameH: 49
+        anchor: [164, 170]
+        dressing: true
+        materialClass: fabric
       # 6.1 — the Pharos lamp: the original generated 64x64 beacon.png cropped
       # to its flame and bowl (cols 23-40, rows 5-29; the pedestal dropped),
       # seated on the lantern floor in the central pane, under the cone. Static art (the old
@@ -2672,6 +2697,7 @@ buildings:
   # lantern and the tide-clock dial (its own sea-glass hue). The crane, door
   # and bunting strips are re-cropped from this base; the bunting rope runs
   # between the two masts baked on the north pier.
+
   - id: building.harbor
     portrait: buildings/building.harbor/portrait.png
     tool: create_image_pro
@@ -2841,6 +2867,18 @@ buildings:
     lightColor: '#ffcf7a'
     lightRadius: 58
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      garland:
+        tool: nb3-surgical-overlay
+        prompt: "Tavern Chronicle hops garland strip: festive woven hops-vine and amber-crimson guild pennants along the front porch beam at ribbon tier, extending around the side beam at flagship tier"
+        width: 348
+        height: 88
+        frames: 2
+        frameW: 174
+        frameH: 88
+        anchor: [115, 241]
+        dressing: true
+        materialClass: foliage
       # B3-03' — the banked hearth, the Forge's 4.6 recipe: the hearth fire
       # and its firelight spill are painted into base.png, so an empty Tavern
       # (no patron, no worker) lays this mask over exactly those pixels: a
@@ -2868,6 +2906,7 @@ buildings:
   # crystal braziers (night-shift gated like every landmark); material = stone,
   # gold metal, glass-rune on the vortex/runes/crystals and the slate-glass
   # tower slits; occluder = 2.3 surface channel (SURFACE_SPECS.portal).
+
   - id: building.portal
     portrait: buildings/building.portal/portrait.png
     tool: generate-image-v2
@@ -2896,6 +2935,18 @@ buildings:
     splitForOcclusion: true
     horizonY: 150
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      obeliskBraziers:
+        tool: nb3-surgical-overlay
+        prompt: "Portal Chronicle rune waystones strip: one carved stone-and-brass rune waystone obelisk on the dais at flagship tier, twin symmetrical crystal-tipped obelisks flanking the steps at aurora tier"
+        width: 432
+        height: 75
+        frames: 2
+        frameW: 216
+        frameH: 75
+        anchor: [156, 192]
+        dressing: true
+        materialClass: stone
       # The vortex texels of base.png, cut out as a static overlay that is a
       # fixture: identical to the base by day, it emits its own violet through
       # no occupancy gate. MB-4 (D4) — only while the Portal is awake (a
@@ -2966,6 +3017,7 @@ buildings:
   # (harmonize-roofs); the limestone is already the family masonry. Sidecars,
   # the hearth tongues and the banked mask are re-derived from the new fire
   # and glass; the bellows and billet-rack strips are unchanged.
+
   - id: building.forge
     portrait: buildings/building.forge/portrait.png
     tool: create_image_pro
@@ -3105,6 +3157,18 @@ buildings:
     lightRadius: 80
     lightOverlay: 'atmosphere.light.lantern-glow'
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      crystalPlinth:
+        tool: nb3-surgical-overlay
+        prompt: "Token Mine Chronicle crystal plinth strip: oak-and-stone ore assay stand at flagship tier, crowned with triple mint-cyan crystal spires and gold ingots at aurora tier"
+        width: 56
+        height: 34
+        frames: 2
+        frameW: 28
+        frameH: 34
+        anchor: [116, 207]
+        dressing: true
+        materialClass: stone
       # 6.1 — the headframe sheave winds (spokes turn 11.25° per step, 8
       # spokes, one 45° period over 4 frames) at 6 fps while the Mine has a
       # working visitor (V8). Frame 0 is the base crop, so an empty Mine is
@@ -3135,6 +3199,7 @@ buildings:
   # sheared along the board's 2:1 slope) are hand-painted into the slate so an
   # empty board reads as a chalkboard, not a dark screen. Deliberately no
   # notices or pins: only live tasks may put marks on the board.
+
   - id: building.taskboard
     portrait: buildings/building.taskboard/portrait.png
     tool: generate-image-v2
@@ -3170,6 +3235,18 @@ buildings:
     lightRadius: 80
     lightOverlay: 'atmosphere.light.fire-glow'
     layers:
+      # Chronicle dressing: earned by verified lifetime counts, static & unlit.
+      ribbons:
+        tool: nb3-surgical-overlay
+        prompt: "Task Board Chronicle ribbons strip: crimson-and-gold wax-sealed ceremonial swag along the front eave beam at ribbon tier, plus three gilded brass ridge finials at flagship tier"
+        width: 256
+        height: 102
+        frames: 2
+        frameW: 128
+        frameH: 102
+        anchor: [128, 102]
+        dressing: true
+        materialClass: fabric
       # 6.1 / 6.3 — each eave lantern IS one of the Task board's two rooms
       # (base.rooms.png R=1 west, R=2 east): it burns while a working
       # visitor (V8) holds that room, so N workers light min(N, 2). The slate
@@ -3220,6 +3297,7 @@ buildings:
   # ~83 px, ≥ 1.2× the 1:1 body; the rose window gave way), generator palette
   # snapped to this sprite's own colours, baked lantern wall-glow repainted to
   # wall stone; emissive/material sidecars re-authored in that region only.
+
   - id: building.archive
     portrait: buildings/building.archive/portrait.png
     tool: generate-image-v2

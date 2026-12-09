@@ -136,6 +136,12 @@ const DRESSING_ID_LIMIT = 512;
 const DRESSING_TIER_FRAMES = Object.freeze({
     'forge.billetRack': Object.freeze({ counter: 'commits', frames: Object.freeze({ ribbon: 0, flagship: 1, aurora: 2 }) }),
     'archive.lectern': Object.freeze({ counter: 'records', frames: Object.freeze({ flagship: 0, aurora: 1 }) }),
+    'command.laurels': Object.freeze({ counter: 'commits', frames: Object.freeze({ ribbon: 0, flagship: 1, aurora: 1 }) }),
+    'taskboard.ribbons': Object.freeze({ counter: 'records', frames: Object.freeze({ ribbon: 0, flagship: 1, aurora: 1 }) }),
+    'mine.crystalPlinth': Object.freeze({ counter: 'records', frames: Object.freeze({ flagship: 0, aurora: 1 }) }),
+    'tavern.garland': Object.freeze({ counter: 'commits', frames: Object.freeze({ ribbon: 0, flagship: 1, aurora: 1 }) }),
+    'watchtower.pennants': Object.freeze({ counter: 'records', frames: Object.freeze({ flagship: 0, aurora: 1 }) }),
+    'portal.obeliskBraziers': Object.freeze({ counter: 'records', frames: Object.freeze({ flagship: 0, aurora: 1 }) }),
 });
 
 /**

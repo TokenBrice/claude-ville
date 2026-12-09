@@ -24,12 +24,18 @@ export const VILLAGE_OCCASIONS = Object.freeze({
 });
 
 // The anchors the Chronicle dressing owns (ChronicleDressingLedger:
-// `harbor.bunting`, `forge.billetRack`, `archive.lectern`). A calendar
+// one earned layer per landmark across all nine village buildings). A calendar
 // dressing never claims one.
 export const CHRONICLE_DRESSING_ANCHORS = Object.freeze([
     'harbor.bunting',
     'forge.billetRack',
     'archive.lectern',
+    'command.laurels',
+    'taskboard.ribbons',
+    'mine.crystalPlinth',
+    'tavern.garland',
+    'watchtower.pennants',
+    'portal.obeliskBraziers',
 ]);
 
 // One row per placed dressing. `sprite` names the authored manifest prop a

@@ -98,3 +98,23 @@ test('the billet rack counts every verified commit and keeps a feat/fix tier ear
     assert.equal(ledger.counts.commits, 12);
     assert.equal(ledger.frameFor('forge', 'billetRack'), 0);
 });
+
+test('all six additional landmark Chronicle dressings unlock cleanly at their lifetime tiers', () => {
+    assert.equal(chronicleDressingFrame({ commits: 9 }, 'command', 'laurels'), null);
+    assert.equal(chronicleDressingFrame({ commits: 10 }, 'command', 'laurels'), 0);
+    assert.equal(chronicleDressingFrame({ commits: 100 }, 'command', 'laurels'), 1);
+
+    assert.equal(chronicleDressingFrame({ records: 9 }, 'taskboard', 'ribbons'), null);
+    assert.equal(chronicleDressingFrame({ records: 10 }, 'taskboard', 'ribbons'), 0);
+    assert.equal(chronicleDressingFrame({ records: 100 }, 'taskboard', 'ribbons'), 1);
+
+    assert.equal(chronicleDressingFrame({ commits: 9 }, 'tavern', 'garland'), null);
+    assert.equal(chronicleDressingFrame({ commits: 10 }, 'tavern', 'garland'), 0);
+    assert.equal(chronicleDressingFrame({ commits: 100 }, 'tavern', 'garland'), 1);
+
+    for (const [type, name] of [['mine', 'crystalPlinth'], ['watchtower', 'pennants'], ['portal', 'obeliskBraziers']]) {
+        assert.equal(chronicleDressingFrame({ records: 99 }, type, name), null);
+        assert.equal(chronicleDressingFrame({ records: 100 }, type, name), 0);
+        assert.equal(chronicleDressingFrame({ records: 1000 }, type, name), 1);
+    }
+});
