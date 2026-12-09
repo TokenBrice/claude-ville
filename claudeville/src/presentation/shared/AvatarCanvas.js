@@ -5,13 +5,17 @@ import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
  */
 import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
 import { agentTrimAccent } from './TeamColor.js';
+import { applyPaletteSwap, paletteSwapColors, robeVariant, variantIndex } from '../../domain/utils/PaletteSwap.js';
 import { Compositor, agentPaletteVariant, resolveHeadAccessory } from '../character-mode/Compositor.js';
 
 let SPRITE_METADATA_PROMISE = null;
 let SPRITE_ASSET_VERSION = '2026-04-26-visual-revamp'; // overwritten asynchronously on first load
-// Portrait entries resolved from the manifest: spriteId -> { crop, bust, face }.
+// Portrait entries resolved from the manifest: spriteId -> { crop, bust, face, paletteSource }.
 let PORTRAIT_ENTRIES = new Map();
+let MANIFEST_PALETTES = {};
 const AVATAR_CANVASES = new Set();
+const RECOLORED_BUST_CACHE = new Map();
+const RECOLORED_BUST_CACHE_LIMIT = 128;
 
 function normalizeCrop(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -53,15 +57,29 @@ function loadSpriteMetadata() {
                 return { assetVersion: 'unknown', portraits: new Map() };
             }
             const portraits = new Map();
+            let palettes = {};
             let assetVersion = null;
             try {
                 const manifest = (await yamlParser())?.load(text);
                 assetVersion = manifest?.style?.assetVersion || null;
+                if (manifest?.palettes && typeof manifest.palettes === 'object') {
+                    palettes = manifest.palettes;
+                }
                 for (const entry of manifest?.characters || []) {
                     if (!entry?.id) continue;
                     const crop = normalizeCrop(entry.portraitCrop);
                     const bust = typeof entry.portrait === 'string' && entry.portrait ? entry.portrait : null;
-                    if (crop || bust) portraits.set(entry.id, { crop, bust, face: crop ? normalizeFace(entry.portraitFace) : null });
+                    const paletteSource = entry.paletteSource && typeof entry.paletteSource === 'object'
+                        ? entry.paletteSource
+                        : null;
+                    if (crop || bust || paletteSource) {
+                        portraits.set(entry.id, {
+                            crop,
+                            bust,
+                            face: crop ? normalizeFace(entry.portraitFace) : null,
+                            paletteSource,
+                        });
+                    }
                 }
             } catch {
                 // Manifest shape or parser unavailable: portraits stay empty
@@ -71,16 +89,18 @@ function loadSpriteMetadata() {
                 const m = text.match(/^\s*assetVersion:\s*"([^"]+)"/m);
                 assetVersion = m ? m[1] : 'unknown';
             }
-            return { assetVersion, portraits };
+            return { assetVersion, portraits, palettes };
         })();
     }
     return SPRITE_METADATA_PROMISE;
 }
 
-loadSpriteMetadata().then(({ assetVersion, portraits }) => {
+loadSpriteMetadata().then(({ assetVersion, portraits, palettes }) => {
     const previousVersion = SPRITE_ASSET_VERSION;
     SPRITE_ASSET_VERSION = assetVersion;
     PORTRAIT_ENTRIES = portraits;
+    MANIFEST_PALETTES = palettes || {};
+    if (previousVersion !== assetVersion) RECOLORED_BUST_CACHE.clear();
     for (const avatar of AVATAR_CANVASES) {
         avatar._onSpriteMetadataLoaded(previousVersion !== assetVersion);
     }
@@ -93,7 +113,12 @@ loadSpriteMetadata().then(({ assetVersion, portraits }) => {
 // full-body avatar.
 function portraitSourceFor(spriteId) {
     const entry = PORTRAIT_ENTRIES.get(spriteId);
-    return { crop: entry?.crop || null, bust: entry?.bust || null, face: entry?.face || null };
+    return {
+        crop: entry?.crop || null,
+        bust: entry?.bust || null,
+        face: entry?.face || null,
+        paletteSource: entry?.paletteSource || null,
+    };
 }
 
 // 9.9 — where a fixed-scale window sits in the authored crop. `top` (the
@@ -178,7 +203,7 @@ export function fitAvatarFrame(width, height, maxWidth, maxHeight, integer = fal
 
 // Canvas box and the frame area the sprite is fitted into, per size.
 const AVATAR_SIZES = Object.freeze({
-    hero: { w: 96, h: 96, bodyW: 88, bodyH: 82, portraitW: 92, portraitH: 92 },
+    hero: { w: 64, h: 64, bodyW: 60, bodyH: 58, portraitW: 64, portraitH: 64 },
     // 7.8 + 9.9 — Dashboard row niche and child-strip chip. `crisp` sizes blit
     // the portrait at an exact integer scale (1x clipped when the crop is
     // larger than the box), with no vector ground ellipse and no effort crest:
@@ -449,11 +474,12 @@ export class AvatarCanvas {
     _drawPortrait(ctx, identity, accent, spriteId) {
         const box = AVATAR_SIZES[this.size];
         if (!box.portraitW || !box.portraitH) return false;
-        const { crop, bust, face } = portraitSourceFor(spriteId);
+        const { crop, bust, face, paletteSource } = portraitSourceFor(spriteId);
 
         const bustImage = bust ? this._bustImage(bust) : null;
         if (bustImage && bustImage.naturalWidth <= box.portraitW && bustImage.naturalHeight <= box.portraitH) {
-            this._drawPortraitImage(ctx, bustImage, 0, 0, bustImage.naturalWidth, bustImage.naturalHeight, box, {
+            const paintedBust = this._recoloredBust(bustImage, bust, identity, spriteId, paletteSource);
+            this._drawPortraitImage(ctx, paintedBust, 0, 0, bustImage.naturalWidth, bustImage.naturalHeight, box, {
                 bottomAlign: true,
             });
             this._drawEffortCrest(ctx, identity, accent);
@@ -521,6 +547,59 @@ export class AvatarCanvas {
             if (AVATAR_CANVASES.has(this)) this.redraw();
         });
         return null;
+    }
+
+    // Apply the exact PaletteSwap robe variant + team/harness trim shift that
+    // Compositor applies to the world sheet. Portraits are quantized strictly
+    // onto their character's own sheet palette, so robe/trim anchors match 1:1.
+    _recoloredBust(bustImage, bustPath, identity, spriteId, manifestSource) {
+        const compositor = Compositor.shared();
+        const providerKey = providerPaletteKey(this.agent);
+        const paletteKey = identity.paletteKey || providerKey;
+        const sheetSource = compositor?.assets?.getEntry?.(spriteId)?.paletteSource || manifestSource || null;
+        if (!sheetSource) return bustImage;
+        const trimRamp = compositor?.assets?.palettes?.[paletteKey]?.trim
+            || MANIFEST_PALETTES?.[paletteKey]?.trim
+            || null;
+        const variant = this._paletteVariant(providerKey);
+        const index = variantIndex(variant);
+        const style = robeVariant(index);
+        const teamTrim = this._teamTrimAccent();
+        const activeSource = style.value !== 1 || style.hue !== 0
+            ? sheetSource
+            : { trim: sheetSource?.trim };
+        const colors = paletteSwapColors(activeSource, trimRamp, index, teamTrim);
+        if (!colors.robe.length && !colors.trim.length) return bustImage;
+
+        const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}`;
+        const cached = RECOLORED_BUST_CACHE.get(key);
+        if (cached) {
+            RECOLORED_BUST_CACHE.delete(key);
+            RECOLORED_BUST_CACHE.set(key, cached);
+            return cached;
+        }
+        const w = bustImage.naturalWidth || bustImage.width;
+        const h = bustImage.naturalHeight || bustImage.height;
+        if (!w || !h || typeof document === 'undefined') return bustImage;
+        const off = document.createElement('canvas');
+        off.width = w;
+        off.height = h;
+        const octx = off.getContext('2d', { willReadFrequently: true });
+        if (!octx) return bustImage;
+        octx.imageSmoothingEnabled = false;
+        octx.drawImage(bustImage, 0, 0);
+        try {
+            const img = octx.getImageData(0, 0, w, h);
+            applyPaletteSwap(img.data, index, colors);
+            octx.putImageData(img, 0, 0);
+        } catch {
+            return bustImage;
+        }
+        RECOLORED_BUST_CACHE.set(key, off);
+        while (RECOLORED_BUST_CACHE.size > RECOLORED_BUST_CACHE_LIMIT) {
+            RECOLORED_BUST_CACHE.delete(RECOLORED_BUST_CACHE.keys().next().value);
+        }
+        return off;
     }
 
     // 1.7 — the avatar requests the exact composited bitmap the world draws

@@ -120,6 +120,7 @@ test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, an
   for (const entry of expected.characters) {
     const parsed = actual.characters.get(entry.id);
     assert.ok(parsed, `missing character ${entry.id}`);
+    assert.equal(parsed.portrait, entry.portrait ?? null, `portrait mismatch for ${entry.id}`);
     assert.deepEqual(parsed.portraitCrop, entry.portraitCrop ?? null, `portraitCrop mismatch for ${entry.id}`);
     assert.deepEqual(parsed.portraitFace, entry.portraitFace ?? null, `portraitFace mismatch for ${entry.id}`);
     assert.equal(parsed.paletteLayer, entry.palette_layer ?? null, `paletteLayer mismatch for ${entry.id}`);
@@ -402,19 +403,22 @@ test('the glm provider alias conveys the same unknown-model identity on the wire
   assert.equal(portrait.paletteKey, 'zai');
 });
 
-test('rendered portrait pixels match AgentLayerRecords recolor + AvatarCanvas nicheRoomy crop byte-for-byte', () => {
+test('rendered 32px crop matches AgentLayerRecords recolor byte-for-byte and 64px serves recolored bust', () => {
   const manifest = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   const entry = manifest.characters.find((c) => c.id === 'agent.codex.gpt6astra.b');
   assert.ok(entry?.portraitFace, 'gpt6astra.b must have portraitFace');
+  assert.ok(entry?.portrait, 'gpt6astra.b must have dedicated 64px bust portrait');
   const variant = 7;
   const paletteKey = 'codex';
-  const rendered = portraitRenderer.renderSpritePortrait({
+
+  // At 32px, portraitRenderer keeps the authored portraitCrop at 1x with AgentLayerRecords parity.
+  const rendered32 = portraitRenderer.renderSpritePortrait({
     spriteId: entry.id,
     paletteKey,
     variant,
-    size: 64,
+    size: 32,
   });
-  const actualPng = PNG.sync.read(rendered.png);
+  const actualPng32 = PNG.sync.read(rendered32.png);
 
   // Reference: decode sheet + material sidecar via pngjs, outline + recolor via AgentLayerRecords.
   const sheet = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, 'characters', entry.id, 'sheet.png')));
@@ -450,28 +454,47 @@ test('rendered portrait pixels match AgentLayerRecords recolor + AvatarCanvas ni
   writePaletteRow(row, identity);
   recolorCellBytes(cellData, null, row, true, matData, entry.id);
 
-  // NicheRoomy cropWindow at 2x
+  // 32px cropWindow at 1x
   const winW = Math.min(entry.portraitCrop.w, 32);
   const winH = Math.min(entry.portraitCrop.h, 32);
   const sx = Math.max(0, Math.min(cellSize - winW, entry.portraitFace.x - Math.floor(winW / 2)));
   const sy = Math.max(0, Math.min(cellSize - winH, entry.portraitFace.y - Math.floor(winH * 0.45)));
-  const expectedOut = new Uint8Array(64 * 64 * 4);
+  const expectedOut32 = new Uint8Array(32 * 32 * 4);
+  const dx0 = Math.round((32 - winW) / 2);
+  const dy0 = 32 - winH;
   for (let py = 0; py < winH; py++) {
     for (let px = 0; px < winW; px++) {
       const s = ((sy + py) * cellSize + (sx + px)) * 4;
-      for (let oy = 0; oy < 2; oy++) {
-        for (let ox = 0; ox < 2; ox++) {
-          const d = ((py * 2 + oy) * 64 + (px * 2 + ox)) * 4;
-          expectedOut[d] = cellData[s];
-          expectedOut[d + 1] = cellData[s + 1];
-          expectedOut[d + 2] = cellData[s + 2];
-          expectedOut[d + 3] = cellData[s + 3];
-        }
-      }
+      const d = ((dy0 + py) * 32 + (dx0 + px)) * 4;
+      expectedOut32[d] = cellData[s];
+      expectedOut32[d + 1] = cellData[s + 1];
+      expectedOut32[d + 2] = cellData[s + 2];
+      expectedOut32[d + 3] = cellData[s + 3];
     }
   }
+  assert.equal(Buffer.compare(actualPng32.data, Buffer.from(expectedOut32)), 0);
 
-  assert.equal(Buffer.compare(actualPng.data, Buffer.from(expectedOut)), 0);
+  // At 64px, portraitRenderer serves the dedicated 64x64 bust portrait with exact silhouette parity.
+  const rendered64 = portraitRenderer.renderSpritePortrait({
+    spriteId: entry.id,
+    paletteKey,
+    variant: 0,
+    size: 64,
+  });
+  const bustRef = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, entry.portrait)));
+  const actualPng64 = PNG.sync.read(rendered64.png);
+  assert.equal(actualPng64.width, 64);
+  assert.equal(actualPng64.height, 64);
+  for (let i = 3; i < bustRef.data.length; i += 4) {
+    assert.equal(actualPng64.data[i], bustRef.data[i], `alpha mismatch at byte ${i}`);
+  }
+  const rendered64v7 = portraitRenderer.renderSpritePortrait({
+    spriteId: entry.id,
+    paletteKey,
+    variant,
+    size: 64,
+  });
+  assert.notEqual(rendered64.etag, rendered64v7.etag, '64px bust must reflect robe variant shift');
 });
 
 test('path traversal and malicious inputs are rejected cleanly', () => {

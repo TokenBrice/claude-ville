@@ -442,6 +442,7 @@ function parseSpriteManifest(yamlText) {
           if (id) {
             currentChar = {
               id,
+              portrait: null,
               portraitCrop: null,
               portraitFace: null,
               paletteLayer: null,
@@ -459,6 +460,12 @@ function parseSpriteManifest(yamlText) {
       if (indent <= 4) {
         flushNested();
         if (indent === 4) {
+          const bustMatch = line.match(/^    portrait:\s*(.+)$/);
+          if (bustMatch) {
+            const bust = stripYamlScalar(bustMatch[1]);
+            if (bust) currentChar.portrait = bust;
+            continue;
+          }
           const cropMatch = line.match(/^    portraitCrop:\s*(.*)$/);
           if (cropMatch) {
             const inline = parseInlineIntMap(cropMatch[1]);
@@ -667,6 +674,7 @@ function blitNearest(src, srcW, srcH, sx, sy, sw, sh, dst, dstW, dstH, dx, dy, s
 
 let metadataCache = null;
 const idleCellCache = new Map();
+const bustImageCache = new Map();
 const portraitLruCache = new Map();
 
 function statSignature(filePath) {
@@ -715,6 +723,7 @@ function loadMetadata() {
 
   // Invalidate derived caches whenever manifest or palettes change on disk.
   idleCellCache.clear();
+  bustImageCache.clear();
   portraitLruCache.clear();
 
   metadataCache = {
@@ -738,6 +747,50 @@ function resolveContainedSheetPath(spriteId) {
   }
   if (!isContainedPath(CHARACTERS_REAL_ROOT, realPath)) return null;
   return realPath;
+}
+
+function resolveContainedBustPath(spriteId, relativePath) {
+  if (typeof spriteId !== 'string' || !SAFE_SPRITE_ID_RE.test(spriteId)) return null;
+  if (typeof relativePath !== 'string' || !relativePath || relativePath.includes('..')) return null;
+  const expectedPrefix = `characters/${spriteId}/`;
+  if (!relativePath.startsWith(expectedPrefix) || !relativePath.endsWith('.png')) return null;
+  const candidate = path.resolve(SPRITES_ROOT, relativePath);
+  if (!isContainedPath(CHARACTERS_ROOT, candidate)) return null;
+  let realPath;
+  try {
+    realPath = realpathSync(candidate);
+  } catch {
+    return null;
+  }
+  if (!isContainedPath(CHARACTERS_REAL_ROOT, realPath)) return null;
+  return realPath;
+}
+
+function loadBustImage(spriteId, relativePath) {
+  const key = `${spriteId}|${relativePath}`;
+  const cached = bustImageCache.get(key);
+  if (cached) {
+    bustImageCache.delete(key);
+    bustImageCache.set(key, cached);
+    return cached;
+  }
+  const bustPath = resolveContainedBustPath(spriteId, relativePath);
+  if (!bustPath) return null;
+  let decoded;
+  try {
+    decoded = decodePng(fs.readFileSync(bustPath));
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.width <= 0 || decoded.height <= 0) return null;
+  const record = { width: decoded.width, height: decoded.height, data: decoded.data };
+  while (bustImageCache.size >= MAX_IDLE_CELL_CACHE_ENTRIES) {
+    const oldest = bustImageCache.keys().next().value;
+    if (oldest === undefined) break;
+    bustImageCache.delete(oldest);
+  }
+  bustImageCache.set(key, record);
+  return record;
 }
 
 function loadIdleSouthCell(spriteId) {
@@ -819,13 +872,6 @@ function renderSpritePortrait({
     return cached;
   }
 
-  const idleCell = loadIdleSouthCell(spriteId);
-  if (!idleCell) return null;
-
-  const { cellSize, data: baseCell } = idleCell;
-  const work = new Uint8Array(baseCell);
-  bakeCellOutlineInPlace(work, cellSize);
-
   const trimRamp = metadata.manifest.palettes?.[resolvedPaletteKey]?.trim || [];
   const trimRgb = parseTrimColor(resolvedTeamTrim)
     || (trimRamp.length > 0
@@ -833,47 +879,66 @@ function renderSpritePortrait({
       : null);
   const modelPalette = metadata.rosterModels[spriteId] || null;
   const robeColorMap = metadata.robeColorMaps.get(spriteId) || null;
-  recolorCellInPlace(work, modelPalette, robeColorMap, trimRgb, resolvedVariant);
 
   const output = new Uint8Array(targetSize * targetSize * 4);
-  const crop = entry?.portraitCrop || null;
-  const face = entry?.portraitFace || null;
-
-  if (crop && crop.x + crop.w <= cellSize && crop.y + crop.h <= cellSize) {
-    const cropScale = targetSize === 64 ? 2 : 1;
-    const winW = Math.min(crop.w, Math.floor(targetSize / cropScale));
-    const winH = Math.min(crop.h, Math.floor(targetSize / cropScale));
-    const { sx, sy } = cropWindow(crop, face, winW, winH, cellSize, 'face');
-    const drawW = winW * cropScale;
-    const drawH = winH * cropScale;
+  const bust = targetSize >= 64 && entry?.portrait ? loadBustImage(spriteId, entry.portrait) : null;
+  if (bust && bust.width <= targetSize && bust.height <= targetSize) {
+    const bustWork = new Uint8Array(bust.data);
+    recolorCellInPlace(bustWork, modelPalette, robeColorMap, trimRgb, resolvedVariant);
+    const scale = Math.max(1, Math.min(4, Math.floor(Math.min(targetSize / bust.width, targetSize / bust.height))));
+    const drawW = bust.width * scale;
+    const drawH = bust.height * scale;
     const dx = Math.round((targetSize - drawW) / 2);
-    const dy = targetSize - drawH;
-    blitNearest(work, cellSize, cellSize, sx, sy, winW, winH, output, targetSize, targetSize, dx, dy, cropScale);
+    const dy = Math.max(0, targetSize - drawH);
+    blitNearest(bustWork, bust.width, bust.height, 0, 0, bust.width, bust.height, output, targetSize, targetSize, dx, dy, scale);
   } else {
-    const bounds = opaqueCellBounds(work, cellSize);
-    const sourceW = bounds.maxX - bounds.minX + 1;
-    const sourceH = bounds.maxY - bounds.minY + 1;
-    const fit = Math.min(targetSize / sourceW, targetSize / sourceH);
-    const scale = Math.max(1, Math.min(4, Math.floor(fit)));
-    const drawW = sourceW * scale;
-    const drawH = sourceH * scale;
-    const dx = Math.round((targetSize - drawW) / 2);
-    const dy = drawH > targetSize ? 1 : Math.round((targetSize - drawH) / 2);
-    blitNearest(
-      work,
-      cellSize,
-      cellSize,
-      bounds.minX,
-      bounds.minY,
-      sourceW,
-      sourceH,
-      output,
-      targetSize,
-      targetSize,
-      dx,
-      dy,
-      scale,
-    );
+    const idleCell = loadIdleSouthCell(spriteId);
+    if (!idleCell) return null;
+
+    const { cellSize, data: baseCell } = idleCell;
+    const work = new Uint8Array(baseCell);
+    bakeCellOutlineInPlace(work, cellSize);
+    recolorCellInPlace(work, modelPalette, robeColorMap, trimRgb, resolvedVariant);
+
+    const crop = entry?.portraitCrop || null;
+    const face = entry?.portraitFace || null;
+
+    if (crop && crop.x + crop.w <= cellSize && crop.y + crop.h <= cellSize) {
+      const cropScale = targetSize === 64 ? 2 : 1;
+      const winW = Math.min(crop.w, Math.floor(targetSize / cropScale));
+      const winH = Math.min(crop.h, Math.floor(targetSize / cropScale));
+      const { sx, sy } = cropWindow(crop, face, winW, winH, cellSize, 'face');
+      const drawW = winW * cropScale;
+      const drawH = winH * cropScale;
+      const dx = Math.round((targetSize - drawW) / 2);
+      const dy = targetSize - drawH;
+      blitNearest(work, cellSize, cellSize, sx, sy, winW, winH, output, targetSize, targetSize, dx, dy, cropScale);
+    } else {
+      const bounds = opaqueCellBounds(work, cellSize);
+      const sourceW = bounds.maxX - bounds.minX + 1;
+      const sourceH = bounds.maxY - bounds.minY + 1;
+      const fit = Math.min(targetSize / sourceW, targetSize / sourceH);
+      const scale = Math.max(1, Math.min(4, Math.floor(fit)));
+      const drawW = sourceW * scale;
+      const drawH = sourceH * scale;
+      const dx = Math.round((targetSize - drawW) / 2);
+      const dy = drawH > targetSize ? 1 : Math.round((targetSize - drawH) / 2);
+      blitNearest(
+        work,
+        cellSize,
+        cellSize,
+        bounds.minX,
+        bounds.minY,
+        sourceW,
+        sourceH,
+        output,
+        targetSize,
+        targetSize,
+        dx,
+        dy,
+        scale,
+      );
+    }
   }
 
   if (resolvedMood) {
@@ -953,6 +1018,7 @@ function getPortraitStatus() {
 function clearPortraitCache() {
   metadataCache = null;
   idleCellCache.clear();
+  bustImageCache.clear();
   portraitLruCache.clear();
 }
 

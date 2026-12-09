@@ -704,7 +704,7 @@
 
 .chronicle__life {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-columns: 68px minmax(0, 1fr);
     gap: 12px;
     padding: 8px 0;
     border-bottom: 1px solid var(--line-1);
@@ -712,12 +712,14 @@
 
 .chronicle__life-bust {
     align-self: start;
+    width: 68px;
+    height: 68px;
     padding: 2px;
     background: var(--bg-0);
     box-shadow: inset 0 0 0 1px var(--line-2);
 }
 
-.chronicle__life-bust canvas { display: block; }
+.chronicle__life-bust canvas { display: block; width: 64px; height: 64px; image-rendering: pixelated; }
 
 .chronicle__life-heading {
     display: flex;

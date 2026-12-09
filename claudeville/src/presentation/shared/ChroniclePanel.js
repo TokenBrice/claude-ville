@@ -1599,7 +1599,7 @@ export class ChroniclePanel {
                 model: null,
                 effort: null,
                 appearance: Appearance.fromIdentityKey(life.identityKey),
-            }, 'niche');
+            }, 'sheet');
             this._avatars.push(avatar);
             bustContent = avatar.canvas;
         } else {
@@ -1609,8 +1609,8 @@ export class ChroniclePanel {
                 style: {
                     display: 'grid',
                     placeItems: 'center',
-                    width: '44px',
-                    height: '40px',
+                    width: '64px',
+                    height: '64px',
                 },
             });
         }

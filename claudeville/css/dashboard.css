@@ -796,17 +796,18 @@
 .dash-card__call { display: none; }
 .dash-card--call .dash-card__call {
     display: grid;
-    grid-template-columns: 96px minmax(0, 1fr) auto;
+    grid-template-columns: 68px minmax(0, 1fr) auto;
     column-gap: 16px;
     align-items: start;
-    min-height: 112px;
+    min-height: 84px;
     /* 3 px frame + 8/12/16 keeps the content where the 1 px border + spine put it. */
     padding: 8px 12px 8px 16px;
 }
 .dash-card__call-hero {
     display: block;
-    width: 96px;
-    height: 96px;
+    width: 68px;
+    height: 68px;
+    padding: 2px;
     background: var(--bg-0);
     box-shadow: inset 0 0 0 1px var(--line-2), inset 0 0 0 2px var(--seam);
 }
@@ -995,8 +996,9 @@
 }
 .dash-card__hero-slot {
     flex: none;
-    width: 96px;
-    height: 96px;
+    width: 68px;
+    height: 68px;
+    padding: 2px;
     background: var(--bg-1);
     box-shadow: inset 0 0 0 1px var(--line-2), inset 0 0 0 2px var(--seam);
 }
