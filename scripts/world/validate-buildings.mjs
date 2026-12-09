@@ -15,13 +15,19 @@ import { OPEN_FRONT_PROFILES, parseArchRows } from '../../claudeville/src/presen
 import {
     BUILDING_CUTAWAY_PROFILES,
     HARBOR_MAX_LANTERNS,
+    MINE_MAX_CLUSTERS,
     WAR_TABLE_LANDMARKS,
     WAR_TABLE_MAX_PAWNS,
+    WATCHTOWER_MAX_LAMPS,
     buildArchiveCutawayState,
     buildHarborCutawayState,
+    buildMineCutawayState,
+    buildWatchtowerCutawayState,
     drawArchiveCutaway,
     drawCommandWarTable,
     drawHarborCutaway,
+    drawMineCutaway,
+    drawWatchtowerCutaway,
     warTableTexelToSprite,
 } from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
 import { checkAoMonotonicity, validateSurfaceV1Buffer } from '../sprites/bake-depth-channels.mjs';
@@ -542,9 +548,10 @@ export function validateSignAnchors(reporter, buildings, registry) {
 }
 
 // W5-B (D6, R9) — which buildings may open, and how: lifted-roof cutaways
-// for Command, Archive and Harbor only; open fronts for the Tavern and the
-// Forge only. The Mine and the Task board get nothing.
-export const CUTAWAY_BUILDINGS = Object.freeze(['command', 'archive', 'harbor']);
+// for every enclosed roofed landmark (Command, Archive, Harbor, Watchtower,
+// Mine); open fronts for the Tavern and the Forge. The open-air Portal arch
+// and Task board get nothing.
+export const CUTAWAY_BUILDINGS = Object.freeze(['command', 'archive', 'harbor', 'watchtower', 'mine']);
 export const OPEN_FRONT_BUILDINGS = Object.freeze(['tavern', 'forge']);
 
 function pngAlphaAt(png, x, y) {
@@ -683,6 +690,18 @@ export function livingPainterReport(type, aperture, readPng = (name) => readSpri
             harborPendingRepos: Array.from({ length: HARBOR_MAX_LANTERNS + 99 }, (_, i) => ({ repo: `repo-${i}`, pendingCommits: 1 })),
         });
         drawHarborCutaway(ctx, state, { layer: 'all' });
+    } else if (type === 'watchtower') {
+        const state = buildWatchtowerCutawayState({
+            agents: [],
+            allAgents: Array.from({ length: WATCHTOWER_MAX_LAMPS + 99 }, (_, i) => ({ id: `w-${i}`, status: 'waiting_on_user' })),
+        });
+        drawWatchtowerCutaway(ctx, state, { layer: 'all' });
+    } else if (type === 'mine') {
+        const state = buildMineCutawayState({
+            agents: [],
+            activeCount: MINE_MAX_CLUSTERS + 99,
+        });
+        drawMineCutaway(ctx, state, { layer: 'all' });
     } else {
         return null;
     }
@@ -711,7 +730,7 @@ export function validateCutaways(reporter, registry = BUILDING_VISUAL_REGISTRY) 
     for (const [type, visual] of Object.entries(registry)) {
         const aperture = visual?.aperture;
         if (aperture && !CUTAWAY_BUILDINGS.includes(type)) {
-            reporter.error(`registry.${type}.aperture`, 'D6: only Command, Archive and Harbor open a lifted-roof cutaway');
+            reporter.error(`registry.${type}.aperture`, 'D6: only Command, Archive, Harbor, Watchtower and Mine open a lifted-roof cutaway');
             continue;
         }
         if (visual?.openFront && !OPEN_FRONT_BUILDINGS.includes(type)) {

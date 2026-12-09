@@ -28,6 +28,8 @@ import {
     COMMAND_CUTAWAY_PROFILE,
     CutawayPeelController,
     HARBOR_CUTAWAY_PROFILE,
+    MINE_CUTAWAY_PROFILE,
+    WATCHTOWER_CUTAWAY_PROFILE,
     warTableTexelToSprite,
 } from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
 import { BuildingSprite, gradedPainterContext, resolveOpenFrontProfile } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
@@ -48,6 +50,8 @@ import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presen
 import { bakeArchiveCutaway } from '../sprites/bake-cutaway-archive.mjs';
 import { bakeCommandCutaway, cutawayMask, readPng } from '../sprites/bake-cutaway-command.mjs';
 import { bakeHarborCutaway } from '../sprites/bake-cutaway-harbor.mjs';
+import { bakeMineCutaway } from '../sprites/bake-cutaway-mine.mjs';
+import { bakeWatchtowerCutaway } from '../sprites/bake-cutaway-watchtower.mjs';
 import {
     FORGE_ARCADE,
     LINTEL_TOP,
@@ -111,12 +115,16 @@ function mockAssets({ missing = new Set() } = {}) {
         'building.command': { w: 360, h: 240 },
         'building.archive': { w: 336, h: 240 },
         'building.harbor': { w: 384, h: 284 },
+        'building.watchtower': { w: 288, h: 384 },
+        'building.mine': { w: 256, h: 232 },
         'building.forge': { w: 256, h: 232 },
     };
     const anchors = {
         'building.command': [199, 164],
         'building.archive': [167, 182],
         'building.harbor': [131, 154],
+        'building.watchtower': [144, 320],
+        'building.mine': [128, 203],
         'building.forge': [128, 169],
     };
     return {
@@ -172,8 +180,8 @@ function agentSprite(id, { building = null, status = 'working', parentSessionId 
 
 // ─── 1. Registry, D6 scope and the aperture model ────────────────────────────
 
-test('D6 scope: Command, Archive and Harbor carry 4-layer lifted-roof cutaways; Tavern and Forge are open fronts; Mine and Task board get nothing', () => {
-    assert.deepEqual([...CUTAWAY_BUILDINGS], ['command', 'archive', 'harbor']);
+test('D6 scope: Command, Archive, Harbor, Watchtower and Mine carry 4-layer lifted-roof cutaways; Tavern and Forge are open fronts; Portal and Task board get nothing', () => {
+    assert.deepEqual([...CUTAWAY_BUILDINGS], ['command', 'archive', 'harbor', 'watchtower', 'mine']);
     assert.deepEqual([...OPEN_FRONT_BUILDINGS], ['tavern', 'forge']);
     for (const [type, visual] of Object.entries(BUILDING_VISUAL_REGISTRY)) {
         const profile = getBuildingApertureProfile(type);
@@ -189,7 +197,7 @@ test('D6 scope: Command, Archive and Harbor carry 4-layer lifted-roof cutaways; 
     }
     assert.equal(getBuildingOpenFront('tavern').drawables, 'OpenFront');
     assert.equal(getBuildingOpenFront('forge').drawables, 'BuildingSprite');
-    assert.equal(getBuildingOpenFront('mine'), null);
+    assert.equal(getBuildingOpenFront('portal'), null);
     assert.equal(getBuildingOpenFront('taskboard'), null);
     assert.equal(hasBuildingSurfaceSidecar('forge'), true);
     assert.equal(hasBuildingSurfaceSidecar('command'), true);
@@ -208,6 +216,10 @@ test('D6 scope: Command, Archive and Harbor carry 4-layer lifted-roof cutaways; 
     assert.deepEqual(getBuildingApertureProfile('archive').slots.map((slot) => slot.at), ARCHIVE_CUTAWAY_PROFILE.bays.map((bay) => bay.at));
     assert.deepEqual(getBuildingApertureProfile('harbor').slots.map((slot) => slot.id), HARBOR_CUTAWAY_PROFILE.slots.map((slot) => slot.id));
     assert.equal(getBuildingApertureProfile('harbor').legend, undefined, 'the Chart Loft adds no text');
+    assert.deepEqual(getBuildingApertureProfile('watchtower').slots.map((slot) => slot.id), WATCHTOWER_CUTAWAY_PROFILE.slots.map((slot) => slot.id));
+    assert.equal(getBuildingApertureProfile('watchtower').legend, undefined, 'Keeper Signal Room adds no text');
+    assert.deepEqual(getBuildingApertureProfile('mine').slots.map((slot) => slot.id), MINE_CUTAWAY_PROFILE.slots.map((slot) => slot.id));
+    assert.equal(getBuildingApertureProfile('mine').legend, undefined, 'Crystal Assay Drift adds no text');
 });
 
 test('aperture model: 3 or 4 layers, selection at z >= 2 or a 300 ms Glass dwell — never hover-peep, never zoom-auto', () => {
@@ -237,11 +249,13 @@ test('aperture model: 3 or 4 layers, selection at z >= 2 or a 300 ms Glass dwell
 
 // ─── 2. The 12 cutaway layers and the bakers ─────────────────────────────────
 
-test('bakers are deterministic: in-memory bakes match the on-disk 12 layers byte-for-byte and pass every invariant', () => {
+test('bakers are deterministic: in-memory bakes match the on-disk 20 layers byte-for-byte and pass every invariant', () => {
     for (const [type, bake, size] of [
         ['command', bakeCommandCutaway, [360, 240]],
         ['archive', bakeArchiveCutaway, [336, 240]],
         ['harbor', bakeHarborCutaway, [384, 284]],
+        ['watchtower', bakeWatchtowerCutaway, [288, 384]],
+        ['mine', bakeMineCutaway, [256, 232]],
     ]) {
         const result = bake();
         assert.deepEqual(result.errors, [], `${type} bake invariants`);
@@ -263,7 +277,14 @@ test('bakers are deterministic: in-memory bakes match the on-disk 12 layers byte
         assert.ok(covered > 500, `${type} cut covers the wall`);
     }
     // The CLIs agree (`--check` exits 0).
-    for (const script of ['bake-cutaway-command.mjs', 'bake-cutaway-archive.mjs', 'bake-cutaway-harbor.mjs', 'bake-forge-openfront.mjs']) {
+    for (const script of [
+        'bake-cutaway-command.mjs',
+        'bake-cutaway-archive.mjs',
+        'bake-cutaway-harbor.mjs',
+        'bake-cutaway-watchtower.mjs',
+        'bake-cutaway-mine.mjs',
+        'bake-forge-openfront.mjs',
+    ]) {
         const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts/sprites', script), '--check'], {
             encoding: 'utf8',
             env: { ...process.env, NODE_NO_WARNINGS: '1' },
@@ -313,9 +334,9 @@ test('every cutaway slot lies inside its cut, below its floor line, on an opaque
     const reported = [];
     validateCutaways({ error: (where, message) => reported.push(`${where}: ${message}`), warn() {} }, {
         ...BUILDING_VISUAL_REGISTRY,
-        mine: { ...BUILDING_VISUAL_REGISTRY.mine, aperture: BUILDING_VISUAL_REGISTRY.command.aperture },
+        taskboard: { ...BUILDING_VISUAL_REGISTRY.taskboard, aperture: BUILDING_VISUAL_REGISTRY.command.aperture },
     });
-    assert.ok(reported.some((line) => /registry\.mine\.aperture: D6/.test(line)));
+    assert.ok(reported.some((line) => /registry\.taskboard\.aperture: D6/.test(line)));
 
     // W5 Fix-B (Fable P1-2) — every living-painter texel lies inside its cut,
     // and a painter that overhangs the cut is caught.
@@ -448,10 +469,18 @@ test('BuildingSprite: selection at rest zoom 2 opens a cutaway, a Glass dwell op
     r.setGlassCutawayTarget('harbor', now + 5000);
     r._updateInspection();
     assert.equal(r.getApertureModel().buildingType, 'harbor', 'the same target keeps its dwell');
-    r.setGlassCutawayTarget('mine', now);
+    r.setGlassCutawayTarget('taskboard', now);
     now += 1000;
     r._updateInspection();
-    assert.equal(r.getApertureModel(), null, 'the Mine never opens');
+    assert.equal(r.getApertureModel(), null, 'the open-air Task board never opens');
+    r.setGlassCutawayTarget('watchtower', now);
+    now += 300;
+    r._updateInspection();
+    assert.equal(r.getApertureModel()?.buildingType, 'watchtower', 'Watchtower opens on Glass dwell');
+    r.setGlassCutawayTarget('mine', now);
+    now += 300;
+    r._updateInspection();
+    assert.equal(r.getApertureModel()?.buildingType, 'mine', 'Mine opens on Glass dwell');
     r.setGlassCutawayTarget('harbor', now);
     r._selectedBuildingType = 'command';
     now += 400;
@@ -831,7 +860,7 @@ test('postcard safety: cutaways paint text only through the existing aperture le
     assert.match(bodyOf('_drawInspectionAperture'), /this\._drawApertureLegend\(/);
     assert.match(bodyOf('_drawApertureLegend'), textPaint);
     const painters = readFileSync(path.join(world, 'BuildingCutaways.js'), 'utf8');
-    for (const painter of ['drawArchiveCutaway', 'drawCommandWarTable', 'drawHarborCutaway']) {
+    for (const painter of ['drawArchiveCutaway', 'drawCommandWarTable', 'drawHarborCutaway', 'drawWatchtowerCutaway', 'drawMineCutaway']) {
         assert.match(painters, new RegExp(`^export function ${painter}\\(`, 'm'));
     }
     assert.doesNotMatch(painters, textPaint);

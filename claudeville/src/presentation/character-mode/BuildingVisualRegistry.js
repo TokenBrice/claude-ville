@@ -5,6 +5,8 @@ import {
     COMMAND_CUTAWAY_PROFILE,
     CUTAWAY_LAYERS_4,
     HARBOR_CUTAWAY_PROFILE,
+    MINE_CUTAWAY_PROFILE,
+    WATCHTOWER_CUTAWAY_PROFILE,
 } from './BuildingCutaways.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
 
@@ -348,6 +350,19 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             countAt: [150, 267],
             costAt: [150, 276],
         },
+        // Lifted-roof Bayer cutaway — Crystal Assay Drift: cut into the east
+        // granite flank (-0.5 slope), clear of the tunnel mouth, sign, and
+        // Chronicle plinth. Zero text; pixel numeral overflow only.
+        aperture: {
+            minZoom: MINE_CUTAWAY_PROFILE.minZoom,
+            layers: [...CUTAWAY_LAYERS_4],
+            cutaway: 'mine',
+            cut: { ...MINE_CUTAWAY_PROFILE.cut },
+            occupant: { ...MINE_CUTAWAY_PROFILE.occupant },
+            floor: { at: [...MINE_CUTAWAY_PROFILE.floor.at], slope: MINE_CUTAWAY_PROFILE.floor.slope },
+            crystalSeam: MINE_CUTAWAY_PROFILE.crystalSeam,
+            slots: MINE_CUTAWAY_PROFILE.slots.map(cutawaySlot),
+        },
     },
     archive: {
         material: BUILDING_MATERIAL_REGISTRY.archive,
@@ -558,6 +573,19 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
                 foot: [166, 324],
             },
         },
+        // Lifted-roof Bayer cutaway — Keeper's Signal Room: under the cottage's
+        // SE slate roof (-0.5 slope), clear of the SW gable sign ([95, 284]).
+        // Zero text; pixel numeral overflow only.
+        aperture: {
+            minZoom: WATCHTOWER_CUTAWAY_PROFILE.minZoom,
+            layers: [...CUTAWAY_LAYERS_4],
+            cutaway: 'watchtower',
+            cut: { ...WATCHTOWER_CUTAWAY_PROFILE.cut },
+            occupant: { ...WATCHTOWER_CUTAWAY_PROFILE.occupant },
+            floor: { at: [...WATCHTOWER_CUTAWAY_PROFILE.floor.at], slope: WATCHTOWER_CUTAWAY_PROFILE.floor.slope },
+            signalBoard: WATCHTOWER_CUTAWAY_PROFILE.signalBoard,
+            slots: WATCHTOWER_CUTAWAY_PROFILE.slots.map(cutawaySlot),
+        },
     },
     harbor: {
         material: BUILDING_MATERIAL_REGISTRY.harbor,
@@ -763,9 +791,9 @@ export function getBuildingDoorSpillDescriptor(type, {
 // 4.1 — optional authored inspection aperture. A building without a profile
 // never opens; the caller keeps the exterior exactly as it ships.
 // W5-B (D6) — a 3-layer aperture (`aperture, interior, foreground`) or a
-// 4-layer lifted-roof cutaway (`roof` first). Only Command, Archive and
-// Harbor carry one (R9): the Tavern and the Forge are open fronts, the Mine
-// and the Task board get nothing.
+// 4-layer lifted-roof cutaway (`roof` first). Command, Archive, Harbor,
+// Watchtower and Mine carry lifted-roof cutaways; the Tavern and the Forge are
+// open fronts; the open-air Portal and Task board get nothing.
 export function getBuildingApertureProfile(type) {
     const aperture = getBuildingVisual(type)?.aperture;
     if (!aperture?.cut || !Array.isArray(aperture.slots) || !aperture.slots.length) return null;

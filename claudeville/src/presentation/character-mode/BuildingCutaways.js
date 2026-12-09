@@ -6,6 +6,8 @@
 //   - §5.1 Command — Miniature War Table (`buildCommandWarTableState`, `drawCommandWarTable`)
 //   - §5.2 Archive — 5 Repo Directory Bays & Compaction Shelf (`buildArchiveCutawayState`, `drawArchiveCutaway`)
 //   - §5.3 Harbor — Chart Loft (`buildHarborCutawayState`, `drawHarborCutaway`)
+//   - Watchtower — Keeper's Signal Room (`buildWatchtowerCutawayState`, `drawWatchtowerCutaway`)
+//   - Mine — Crystal Assay Drift (`buildMineCutawayState`, `drawMineCutaway`)
 //
 // Postcard safety: this module never invokes `fillText` or `strokeText`.
 // Overflow counts on Archive and Harbor use integer 3x5 pixel numeral stamps
@@ -47,6 +49,8 @@ export const WAR_TABLE_MAX_PAWNS = 8;
 const ARCHIVE_NAMED_BAY_COUNT = 4;
 export const ARCHIVE_MAX_SPINES = 12;
 export const HARBOR_MAX_LANTERNS = 4;
+export const WATCHTOWER_MAX_LAMPS = 4;
+export const MINE_MAX_CLUSTERS = 6;
 
 const PIXEL_OUTLINE_INK = '#0e0906';
 const SILL_PLATE_BG = '#1c130c';
@@ -207,10 +211,67 @@ export const HARBOR_CUTAWAY_PROFILE = Object.freeze({
     }),
 });
 
+// The Keeper's Signal Room under the cottage's SE slate roof: sheared along
+// the cottage wall slope (-0.5) clear of the SW gable sign ([95, 284]).
+// Wall rows run from the cut top (row 282) to the plank floor (row 312) and
+// down to the stone sill (row 326).
+export const WATCHTOWER_CUTAWAY_PROFILE = Object.freeze({
+    buildingType: 'watchtower',
+    minZoom: CUTAWAY_MIN_ZOOM,
+    layers: CUTAWAY_LAYERS_4,
+    cut: Object.freeze({ x0: 114, x1: 155, top: 292, bottom: 332, slope: -0.5 }),
+    floor: Object.freeze({ at: Object.freeze([114, 320]), slope: -0.5 }),
+    occupant: Object.freeze({ h: 20 }),
+    slots: Object.freeze([
+        Object.freeze({ id: 'signalDesk', bay: 'signal-desk', at: Object.freeze([128, 319]), pose: 'tinker', facing: 'south-east' }),
+        Object.freeze({ id: 'watchPost', bay: 'watch-post', at: Object.freeze([142, 312]), pose: 'gaze', facing: 'south-east' }),
+    ]),
+    logDesk: Object.freeze({ at: Object.freeze([120, 316]), width: 7, depth: 3 }),
+    compassStand: Object.freeze({ at: Object.freeze([149, 301]), width: 5, depth: 2 }),
+    signalBoard: Object.freeze({
+        at: Object.freeze([117, 298]),
+        slope: -0.5,
+        spacing: 4,
+        lampWidth: 2,
+        lampHeight: 4,
+        maxLamps: WATCHTOWER_MAX_LAMPS,
+        maxOverflow: 99,
+    }),
+});
+
+// The Crystal Assay Drift cut into the Mine's east granite flank (-0.5 slope),
+// clear of the tunnel mouth, its sign ([76, 116]), and the Chronicle plinth.
+// Wall rows run from the timber cap-beam (row 126) to the drift floor
+// (row 156) and down to the rough-hewn stone sill (row 170).
+export const MINE_CUTAWAY_PROFILE = Object.freeze({
+    buildingType: 'mine',
+    minZoom: CUTAWAY_MIN_ZOOM,
+    layers: CUTAWAY_LAYERS_4,
+    cut: Object.freeze({ x0: 126, x1: 184, top: 126, bottom: 170, slope: -0.5 }),
+    floor: Object.freeze({ at: Object.freeze([126, 156]), slope: -0.5 }),
+    occupant: Object.freeze({ h: 20 }),
+    slots: Object.freeze([
+        Object.freeze({ id: 'veinFace', bay: 'vein-face', at: Object.freeze([144, 154]), pose: 'strike', facing: 'south-east' }),
+        Object.freeze({ id: 'assayBench', bay: 'assay-bench', at: Object.freeze([162, 145]), pose: 'tinker', facing: 'south-east' }),
+    ]),
+    assayTable: Object.freeze({ at: Object.freeze([174, 127]), width: 10, depth: 3 }),
+    crystalSeam: Object.freeze({
+        at: Object.freeze([137, 134]),
+        slope: -0.5,
+        spacing: 5,
+        clusterWidth: 3,
+        clusterHeight: 5,
+        maxClusters: MINE_MAX_CLUSTERS,
+        maxOverflow: 99,
+    }),
+});
+
 export const BUILDING_CUTAWAY_PROFILES = Object.freeze({
     command: COMMAND_CUTAWAY_PROFILE,
     archive: ARCHIVE_CUTAWAY_PROFILE,
     harbor: HARBOR_CUTAWAY_PROFILE,
+    watchtower: WATCHTOWER_CUTAWAY_PROFILE,
+    mine: MINE_CUTAWAY_PROFILE,
 });
 
 // ─── 4-Layer Bayer Cutaway Peel State Machine ────────────────────────────────
@@ -1512,4 +1573,301 @@ export function drawHarborCutaway(ctx, state, {
     }
 
     return { drawnLanterns, overflowStamped };
+}
+
+// ─── Watchtower — Keeper's Signal Room ───────────────────────────────────────
+
+function watchLampColorFor(agent) {
+    const status = String(agent?.status || '').toLowerCase();
+    if (status === 'error' || status === 'errored') return ART_RAMPS.clothCrimson[1];
+    if (status === 'waiting_on_user' || status === 'waiting') return ART_RAMPS.trimGold[3];
+    if (status === 'rate_limited') return ART_RAMPS.emissive[0];
+    if (status === 'working') return ART_RAMPS.shallowWater[2];
+    return ART_RAMPS.emissive[1];
+}
+
+/**
+ * Pure presentation state for the Watchtower's Keeper's Signal Room:
+ *   - 2 keeper floor slots (`signalDesk`, `watchPost`).
+ *   - Wall-mounted signal-lamp board showing up to 4 active alert / watch
+ *     lamps (or 1 steady watchman's lamp when calm) + overflow count.
+ */
+export function buildWatchtowerCutawayState({
+    agents = [],
+    allAgents = [],
+} = {}) {
+    const visitors = Array.isArray(agents) ? agents : [];
+    const roster = Array.isArray(allAgents) ? allAgents : [];
+
+    const slots = WATCHTOWER_CUTAWAY_PROFILE.slots.map((slotDef, index) => {
+        const occupant = visitors[index] || null;
+        return {
+            id: slotDef.id,
+            bay: slotDef.bay,
+            at: slotDef.at,
+            pose: slotDef.pose,
+            facing: slotDef.facing,
+            agentId: occupant ? childIdOf(occupant) : null,
+            occupant,
+        };
+    });
+
+    const signals = [];
+    const seen = new Set();
+    const pushSignal = (agent, priority) => {
+        if (!agent || typeof agent !== 'object') return;
+        const id = childIdOf(agent) || `sig-${signals.length}`;
+        if (seen.has(id)) return;
+        seen.add(id);
+        signals.push({
+            agentId: id,
+            status: String(agent.status || 'watch').toLowerCase(),
+            color: watchLampColorFor(agent),
+            priority,
+        });
+    };
+    for (const agent of roster) {
+        const status = String(agent?.status || '').toLowerCase();
+        if (status === 'error' || status === 'errored') pushSignal(agent, 0);
+        else if (status === 'waiting_on_user' || status === 'rate_limited') pushSignal(agent, 1);
+    }
+    for (const agent of visitors) pushSignal(agent, 2);
+    signals.sort((a, b) => (a.priority - b.priority) || (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0));
+
+    const lamps = signals.length
+        ? signals.slice(0, WATCHTOWER_MAX_LAMPS)
+        : [{ agentId: 'keeper-beacon', status: 'calm', color: ART_RAMPS.emissive[1], priority: 3 }];
+    const overflow = Math.max(0, signals.length - WATCHTOWER_MAX_LAMPS);
+
+    return {
+        slots,
+        slotOverflow: Math.max(0, visitors.length - slots.length),
+        signalBoard: {
+            ...WATCHTOWER_CUTAWAY_PROFILE.signalBoard,
+            totalSignals: signals.length,
+            lamps,
+            overflow,
+        },
+        hasText: false,
+    };
+}
+
+export function watchtowerSignalBoardGeometry(board = WATCHTOWER_CUTAWAY_PROFILE.signalBoard) {
+    const slope = Number(board.slope) || 0;
+    const spacing = board.spacing || 4;
+    const beamWidth = Math.max(8, (board.maxLamps || WATCHTOWER_MAX_LAMPS) * spacing + 2);
+    const [ax, ay] = board.at;
+    const beamY = (x) => ay + Math.round(slope * (x - ax));
+    const x1 = ax + beamWidth - 1;
+    const lampAt = (i) => {
+        const x = ax + 1 + i * spacing;
+        return { x, y: beamY(x) + 2 };
+    };
+    const stampX = x1 + 3;
+    return { slope, spacing, beamWidth, x0: ax, x1, beamY, lampAt, stamp: { x: stampX, y: beamY(stampX) + 1 } };
+}
+
+/**
+ * Paint Watchtower's Keeper's Signal Room (zero text, postcard-safe).
+ * `layer: 'wall'` draws the back-wall signal-lamp board; `layer: 'props'`
+ * draws the keeper's log desk and brass compass stand tops; `'all'` both.
+ */
+export function drawWatchtowerCutaway(ctx, state, {
+    localPoint = (x, y) => ({ x: Math.round(x), y: Math.round(y) }),
+    layer = 'all',
+} = {}) {
+    if (!ctx || !state) return { drawnLamps: 0, overflowStamped: false };
+    const profile = WATCHTOWER_CUTAWAY_PROFILE;
+    let drawnLamps = 0;
+    let overflowStamped = false;
+
+    if (layer === 'all' || layer === 'wall') {
+        const board = { ...profile.signalBoard, ...(state.signalBoard || {}) };
+        const geometry = watchtowerSignalBoardGeometry(board);
+        const lamps = (board.lamps || []).slice(0, WATCHTOWER_MAX_LAMPS);
+        const lw = board.lampWidth || 2;
+        const lh = board.lampHeight || 4;
+        for (let x = geometry.x0 - 1; x <= geometry.x1 + 1; x++) {
+            const p = localPoint(x, geometry.beamY(x));
+            ctx.fillStyle = PIXEL_OUTLINE_INK;
+            ctx.fillRect(p.x, p.y - 1, 1, 3);
+            if (x < geometry.x0 || x > geometry.x1) continue;
+            ctx.fillStyle = ART_RAMPS.timber[2];
+            ctx.fillRect(p.x, p.y, 1, 1);
+        }
+        for (let i = 0; i < lamps.length; i++) {
+            const lamp = lamps[i];
+            const at = geometry.lampAt(i);
+            const p = localPoint(at.x, at.y);
+            ctx.fillStyle = PIXEL_OUTLINE_INK;
+            ctx.fillRect(p.x - 1, p.y - 1, lw + 2, lh + 2);
+            ctx.fillStyle = lamp.color || ART_RAMPS.emissive[1];
+            ctx.fillRect(p.x, p.y, lw, lh);
+            ctx.fillStyle = ART_RAMPS.emissive[2];
+            ctx.fillRect(p.x, p.y + 1, 1, 1);
+        }
+        drawnLamps = lamps.length;
+        if ((board.overflow || 0) > 0) {
+            const stamp = localPoint(geometry.stamp.x, geometry.stamp.y);
+            drawPixelNumeral(ctx, `+${Math.min(board.maxOverflow || 99, board.overflow)}`, stamp.x, stamp.y, {
+                color: ART_RAMPS.emissive[2],
+            });
+            overflowStamped = true;
+        }
+    }
+
+    if (layer === 'all' || layer === 'props') {
+        const slope = Number(profile.cut.slope) || 0;
+        // Keeper's log desk: oak top with open watch ledger and crimson wax seal.
+        drawShearedTop(ctx, localPoint, profile.logDesk, slope, (col, row) => {
+            if (row === profile.logDesk.depth - 1) return ART_RAMPS.timber[0];
+            if (col === 5 && row === 1) return ART_RAMPS.clothCrimson[1];
+            return col >= 2 && col <= 4 ? ART_RAMPS.sand[4] : ART_RAMPS.timber[2];
+        });
+        // Brass compass & signal instrument stand.
+        drawShearedTop(ctx, localPoint, profile.compassStand, slope, (col, row) => {
+            if (row === profile.compassStand.depth - 1) return ART_RAMPS.timber[1];
+            return col === 2 ? ART_RAMPS.trimGold[3] : ART_RAMPS.trimGold[1];
+        });
+    }
+
+    return { drawnLamps, overflowStamped };
+}
+
+// ─── Mine — Crystal Assay Drift ──────────────────────────────────────────────
+
+/**
+ * Pure presentation state for the Mine's Crystal Assay Drift:
+ *   - 2 drift floor slots (`veinFace`, `assayBench`).
+ *   - Embedded rock-wall crystal seam (2 quiet baseline crystals at rest,
+ *     expanding up to 6 glowing cyan/amber clusters with active miners /
+ *     token activity) + overflow count for pixel numeral stamp.
+ */
+export function buildMineCutawayState({
+    agents = [],
+    activeCount = 0,
+} = {}) {
+    const miners = Array.isArray(agents) ? agents : [];
+    const slots = MINE_CUTAWAY_PROFILE.slots.map((slotDef, index) => {
+        const occupant = miners[index] || null;
+        return {
+            id: slotDef.id,
+            bay: slotDef.bay,
+            at: slotDef.at,
+            pose: slotDef.pose,
+            facing: slotDef.facing,
+            agentId: occupant ? childIdOf(occupant) : null,
+            occupant,
+        };
+    });
+
+    const total = Math.max(miners.length, Math.max(0, Math.floor(Number(activeCount) || 0)));
+    const clusters = [];
+    const liveCount = Math.min(MINE_MAX_CLUSTERS, total);
+    for (let i = 0; i < liveCount; i++) {
+        const amber = i % 3 === 2;
+        clusters.push({
+            lit: true,
+            bodyColor: amber ? ART_RAMPS.trimGold[2] : ART_RAMPS.shallowWater[2],
+            glintColor: amber ? ART_RAMPS.trimGold[3] : ART_RAMPS.seaPath[3],
+        });
+    }
+    while (clusters.length < 2) {
+        clusters.push({
+            lit: false,
+            bodyColor: ART_RAMPS.shallowWater[0],
+            glintColor: ART_RAMPS.shallowWater[1],
+        });
+    }
+    const overflow = Math.max(0, total - MINE_MAX_CLUSTERS);
+
+    return {
+        slots,
+        slotOverflow: Math.max(0, miners.length - slots.length),
+        activeAssayBars: Math.min(3, Math.max(1, total)),
+        crystalSeam: {
+            ...MINE_CUTAWAY_PROFILE.crystalSeam,
+            totalClusters: total,
+            clusters,
+            overflow,
+        },
+        hasText: false,
+    };
+}
+
+export function mineCrystalSeamGeometry(seam = MINE_CUTAWAY_PROFILE.crystalSeam) {
+    const slope = Number(seam.slope) || 0;
+    const spacing = seam.spacing || 5;
+    const [ax, ay] = seam.at;
+    const seamY = (x) => ay + Math.round(slope * (x - ax));
+    const clusterAt = (i) => {
+        const x = ax + i * spacing;
+        return { x, y: seamY(x) };
+    };
+    const lastX = ax + ((seam.maxClusters || MINE_MAX_CLUSTERS) - 1) * spacing + (seam.clusterWidth || 3);
+    const stampX = lastX + 2;
+    return { slope, spacing, x0: ax, seamY, clusterAt, stamp: { x: stampX, y: seamY(stampX) } };
+}
+
+/**
+ * Paint Mine's Crystal Assay Drift (zero text, postcard-safe).
+ * `layer: 'wall'` draws the crystal seam embedded in the granite drift back
+ * wall; `layer: 'props'` draws the assay workbench top with ore ingots and
+ * sampled crystal shards; `'all'` both.
+ */
+export function drawMineCutaway(ctx, state, {
+    localPoint = (x, y) => ({ x: Math.round(x), y: Math.round(y) }),
+    layer = 'all',
+} = {}) {
+    if (!ctx || !state) return { drawnClusters: 0, overflowStamped: false };
+    const profile = MINE_CUTAWAY_PROFILE;
+    let drawnClusters = 0;
+    let overflowStamped = false;
+
+    if (layer === 'all' || layer === 'wall') {
+        const seam = { ...profile.crystalSeam, ...(state.crystalSeam || {}) };
+        const geometry = mineCrystalSeamGeometry(seam);
+        const clusters = (seam.clusters || []).slice(0, MINE_MAX_CLUSTERS);
+        const cw = seam.clusterWidth || 3;
+        const ch = seam.clusterHeight || 5;
+        for (let i = 0; i < clusters.length; i++) {
+            const cluster = clusters[i];
+            const at = geometry.clusterAt(i);
+            const p = localPoint(at.x, at.y);
+            // Dark crevice socket + central spire + flanking crystal point.
+            ctx.fillStyle = PIXEL_OUTLINE_INK;
+            ctx.fillRect(p.x - 1, p.y - 1, cw + 2, ch + 2);
+            ctx.fillStyle = cluster.bodyColor || ART_RAMPS.shallowWater[1];
+            ctx.fillRect(p.x, p.y + 1, cw, ch - 1);
+            ctx.fillRect(p.x + 1, p.y, 1, ch);
+            ctx.fillStyle = cluster.glintColor || ART_RAMPS.seaPath[3];
+            ctx.fillRect(p.x + 1, p.y, 1, 2);
+            if (cluster.lit) ctx.fillRect(p.x, p.y + 2, 1, 1);
+        }
+        drawnClusters = clusters.length;
+        if ((seam.overflow || 0) > 0) {
+            const stamp = localPoint(geometry.stamp.x, geometry.stamp.y);
+            drawPixelNumeral(ctx, `+${Math.min(seam.maxOverflow || 99, seam.overflow)}`, stamp.x, stamp.y, {
+                color: ART_RAMPS.seaPath[3],
+            });
+            overflowStamped = true;
+        }
+    }
+
+    if (layer === 'all' || layer === 'props') {
+        const slope = Number(profile.cut.slope) || 0;
+        const bars = Math.max(1, Math.min(3, Number(state.activeAssayBars) || 1));
+        // Oak assay bench top: amber ore ingots + faceted cyan crystal sample.
+        drawShearedTop(ctx, localPoint, profile.assayTable, slope, (col, row) => {
+            if (col === 0 || col === profile.assayTable.width - 1) return ART_RAMPS.timber[1];
+            if (row === profile.assayTable.depth - 1) return ART_RAMPS.timber[0];
+            if (col >= 1 && col <= 2 && row === 0) return ART_RAMPS.shallowWater[2];
+            if (col >= 4 && col < 4 + bars * 2 && (col - 4) % 2 === 0 && row <= 1) {
+                return row === 0 ? ART_RAMPS.trimGold[3] : ART_RAMPS.trimGold[2];
+            }
+            return ART_RAMPS.timber[2];
+        });
+    }
+
+    return { drawnClusters, overflowStamped };
 }

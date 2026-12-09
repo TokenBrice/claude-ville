@@ -38,22 +38,32 @@ import {
     CutawayPeelController,
     HARBOR_CUTAWAY_PROFILE,
     HARBOR_MAX_LANTERNS,
+    MINE_CUTAWAY_PROFILE,
+    MINE_MAX_CLUSTERS,
     WAR_TABLE_LANDMARKS,
     WAR_TABLE_MAX_PAWNS,
+    WATCHTOWER_CUTAWAY_PROFILE,
+    WATCHTOWER_MAX_LAMPS,
     applyBayerPeelToRgba,
     assignArchiveBays,
     buildArchiveCutawayState,
     buildBayerPeelMask,
     buildCommandWarTableState,
     buildHarborCutawayState,
+    buildMineCutawayState,
+    buildWatchtowerCutawayState,
     drawArchiveCutaway,
     drawCommandWarTable,
     drawHarborCutaway,
+    drawMineCutaway,
+    drawWatchtowerCutaway,
     formatCommandSillBar,
     archiveShelfGeometry,
     harborRackGeometry,
     hashDirectoryName,
+    mineCrystalSeamGeometry,
     projectWarTableDot,
+    watchtowerSignalBoardGeometry,
 } from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
 import {
     CURVATURE_CLASS,
@@ -638,6 +648,56 @@ test('§5.3 Harbor Chart Loft: 2 Harbor-classified slots, 4-lantern cap + numera
     assert.equal(drawHarborCutaway(wallCtx, full, { layer: 'wall' }).drawnLanterns, 4);
     assert.equal(drawHarborCutaway(propsCtx, full, { layer: 'props' }).drawnLanterns, 0);
     assert.equal(wallCtx.rects.length + propsCtx.rects.length, rackCtx.rects.length);
+});
+
+test('Watchtower & Mine cutaways: signal lamps, crystal seam, zero text, strict cut containment', () => {
+    const wtState = buildWatchtowerCutawayState({
+        agents: [{ id: 'keeper-1', status: 'working' }],
+        allAgents: Array.from({ length: WATCHTOWER_MAX_LAMPS + 12 }, (_, i) => ({ id: `w-${i}`, status: i === 0 ? 'errored' : 'waiting_on_user' })),
+    });
+    assert.equal(wtState.hasText, false);
+    assert.equal(wtState.signalBoard.lamps.length, WATCHTOWER_MAX_LAMPS);
+    assert.ok(wtState.signalBoard.overflow > 0);
+    const wtCtx = makeRecordingCtx();
+    const wtRun = withPostcardFrame(() => drawWatchtowerCutaway(wtCtx, wtState, { layer: 'all' }));
+    assert.equal(wtRun.textCalls, 0);
+    assert.equal(wtRun.result.drawnLamps, WATCHTOWER_MAX_LAMPS);
+    assert.equal(wtRun.result.overflowStamped, true);
+    let wtOutside = 0;
+    for (const rect of wtCtx.rects) {
+        for (let y = rect.y; y < rect.y + rect.h; y++) {
+            for (let x = rect.x; x < rect.x + rect.w; x++) {
+                if (!apertureCutContains(WATCHTOWER_CUTAWAY_PROFILE.cut, x + 0.5, y + 0.5)) wtOutside++;
+            }
+        }
+    }
+    assert.equal(wtOutside, 0, 'every Watchtower cutaway texel stays inside its cut');
+    const wtGeom = watchtowerSignalBoardGeometry();
+    assert.equal(wtGeom.beamY(wtGeom.x1) - wtGeom.beamY(wtGeom.x0), Math.round(-0.5 * (wtGeom.x1 - wtGeom.x0)));
+
+    const mineState = buildMineCutawayState({
+        agents: [{ id: 'miner-1', status: 'working' }],
+        activeCount: MINE_MAX_CLUSTERS + 25,
+    });
+    assert.equal(mineState.hasText, false);
+    assert.equal(mineState.crystalSeam.clusters.length, MINE_MAX_CLUSTERS);
+    assert.equal(mineState.crystalSeam.overflow, 25);
+    const mineCtx = makeRecordingCtx();
+    const mineRun = withPostcardFrame(() => drawMineCutaway(mineCtx, mineState, { layer: 'all' }));
+    assert.equal(mineRun.textCalls, 0);
+    assert.equal(mineRun.result.drawnClusters, MINE_MAX_CLUSTERS);
+    assert.equal(mineRun.result.overflowStamped, true);
+    let mineOutside = 0;
+    for (const rect of mineCtx.rects) {
+        for (let y = rect.y; y < rect.y + rect.h; y++) {
+            for (let x = rect.x; x < rect.x + rect.w; x++) {
+                if (!apertureCutContains(MINE_CUTAWAY_PROFILE.cut, x + 0.5, y + 0.5)) mineOutside++;
+            }
+        }
+    }
+    assert.equal(mineOutside, 0, 'every Mine cutaway texel stays inside its cut');
+    const mineGeom = mineCrystalSeamGeometry();
+    assert.ok(mineGeom.clusterAt(0).x < mineGeom.stamp.x);
 });
 
 // ─── 5. Bayer Cutaway Peel Controller & OpenFront Engine ─────────────────────

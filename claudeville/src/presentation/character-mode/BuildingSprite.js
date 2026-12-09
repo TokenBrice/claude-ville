@@ -76,9 +76,13 @@ import {
     buildBayerPeelMask,
     buildCommandWarTableState,
     buildHarborCutawayState,
+    buildMineCutawayState,
+    buildWatchtowerCutawayState,
     drawArchiveCutaway,
     drawCommandWarTable,
     drawHarborCutaway,
+    drawMineCutaway,
+    drawWatchtowerCutaway,
     formatCommandSillBar,
 } from './BuildingCutaways.js';
 import { buildOpenFrontSprites, OPEN_FRONT_PROFILES } from './OpenFront.js';
@@ -4032,14 +4036,18 @@ export class BuildingSprite {
                 : living.archive;
             drawArchiveCutaway(paint, archiveState, { localPoint, showBayNames: false });
         }
-        // The Harbor's signal rack hangs on the back wall, behind the loft's occupants.
+        // Back-wall living fixtures behind occupants.
         if (living?.harbor) drawHarborCutaway(paint, living.harbor, { localPoint, layer: 'wall' });
+        if (living?.watchtower) drawWatchtowerCutaway(paint, living.watchtower, { localPoint, layer: 'wall' });
+        if (living?.mine) drawMineCutaway(paint, living.mine, { localPoint, layer: 'wall' });
         for (const { slot, at, height } of placements) {
             this._drawApertureOccupant(ctx, localPoint(at[0], at[1]), slot, height, grade);
         }
         layer(stack.interior);
         if (living?.warTable) drawCommandWarTable(paint, { ...living.warTable, sillBar: null }, { localPoint });
         if (living?.harbor) drawHarborCutaway(paint, living.harbor, { localPoint, layer: 'props' });
+        if (living?.watchtower) drawWatchtowerCutaway(paint, living.watchtower, { localPoint, layer: 'props' });
+        if (living?.mine) drawMineCutaway(paint, living.mine, { localPoint, layer: 'props' });
         for (const { slot, at } of placements) this._drawApertureSlotMark(ctx, localPoint(at[0], at[1]), slot);
         layer(stack.foreground);
         if (stack.roof && peel) this._drawCutawayRoof(ctx, entry, stack.roof, wx, wy, peel, grade);
@@ -4272,6 +4280,13 @@ export class BuildingSprite {
                     color: repoProfile(group.project).accent,
                 }));
             state = { harbor: buildHarborCutawayState({ agents: visitors, harborPendingRepos: pending }) };
+        } else if (profile?.cutaway === 'watchtower') {
+            const visitors = sessions.map((session) => spriteById.get(session.agentId)?.agent).filter(Boolean);
+            state = { watchtower: buildWatchtowerCutawayState({ agents: visitors, allAgents: agents }) };
+        } else if (profile?.cutaway === 'mine') {
+            const visitors = sessions.map((session) => spriteById.get(session.agentId)?.agent).filter(Boolean);
+            const activeCount = agents.filter((agent) => String(agent?.status || '').toLowerCase() === 'working').length;
+            state = { mine: buildMineCutawayState({ agents: visitors, activeCount }) };
         }
         this._cutawayLiving = { serial, type, model, state };
         return state;

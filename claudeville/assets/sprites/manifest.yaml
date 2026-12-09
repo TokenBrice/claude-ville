@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-09-nb3-chronicle-dressings"
+  assetVersion: "2026-12-09-cutaways-watchtower-mine"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -2675,6 +2675,40 @@ buildings:
         anchor: [164, 109]
         fixture: true
         cycle: { gate: lamps, art: beacon, frames: 8, bandPx: 4, riseStepPx: 2, fixedBelowRankFrac: 0.25, rampStops: 6, heightFromMask: true, hz: 4 }
+      # 4-layer Watchtower Keeper's Signal Room lifted-roof cutaway,
+      # baked deterministically by scripts/sprites/bake-cutaway-watchtower.mjs.
+      roof:
+        tool: procedural
+        prompt: "exact pixel crop of Watchtower keeper's cottage slate roof and wall over the Keeper's Signal Room cutaway for 4-step Bayer peel; baked deterministically from base.png"
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: stone
+        atlasExclude: true
+      aperture:
+        tool: procedural
+        prompt: "sectional cut through the Watchtower Keeper's Signal Room: lime-plaster half-timbered back wall, leaded window, sconce, and planked oak floor; baked deterministically"
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: timber
+        atlasExclude: true
+      interior:
+        tool: procedural
+        prompt: "Watchtower Keeper's Signal Room interior dressing: log desk legs and brass compass cabinet; baked deterministically"
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: timber
+        atlasExclude: true
+      foreground:
+        tool: procedural
+        prompt: "near frame of the Watchtower Keeper's Signal Room cutaway: eave tie-beam, corner jambs, and sill plate; baked deterministically"
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: timber
+        atlasExclude: true
     emitters:
       torch: [164, 97]
     # Phase 2.5.5: light-reflection compositing reads these to additively
@@ -3187,6 +3221,40 @@ buildings:
         gate: work.mine
         restIsBase: true
         materialClass: timber
+      # 4-layer Mine Crystal Assay Drift lifted-roof cutaway,
+      # baked deterministically by scripts/sprites/bake-cutaway-mine.mjs.
+      roof:
+        tool: procedural
+        prompt: "exact pixel crop of Mine east granite rock face over the Crystal Assay Drift cutaway for 4-step Bayer peel; baked deterministically from base.png"
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        materialClass: stone
+        atlasExclude: true
+      aperture:
+        tool: procedural
+        prompt: "sectional cut through the Mine Crystal Assay Drift: timber-shored subterranean granite wall, pit-props, drift sconce, and tracked plank floor; baked deterministically"
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        materialClass: stone
+        atlasExclude: true
+      interior:
+        tool: procedural
+        prompt: "Mine Crystal Assay Drift interior dressing: crystal ore-bin and oak assay workbench trestles; baked deterministically"
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        materialClass: timber
+        atlasExclude: true
+      foreground:
+        tool: procedural
+        prompt: "near frame of the Mine Crystal Assay Drift cutaway: overhead timber cap-beam, granite cut jambs, and stone sill; baked deterministically"
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        materialClass: stone
+        atlasExclude: true
 
   # ── HERO: Task Board (Town Quest Board) ──
   # 4.5 (aesthetic plan, D3) — re-authored as a true-isometric board: REST

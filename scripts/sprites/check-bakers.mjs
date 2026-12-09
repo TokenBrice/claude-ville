@@ -8,6 +8,8 @@ const bakers = [
     'bake-cutaway-archive.mjs',
     'bake-cutaway-command.mjs',
     'bake-cutaway-harbor.mjs',
+    'bake-cutaway-mine.mjs',
+    'bake-cutaway-watchtower.mjs',
     'bake-depth-channels.mjs',
     'bake-forge-openfront.mjs',
     'bake-harbor-underside.mjs',
