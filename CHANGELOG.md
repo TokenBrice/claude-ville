@@ -2,6 +2,21 @@
 
 ---
 
+## v0.72.1 — *The Calm Reach* · Dec 09, 2026
+
+Eliminates the blocky pale-blue diamond seam around the WebGPU Frontier Harbor basin so Harbor water blends seamlessly into the surrounding ocean across every lighting mood while preserving crisp live planar reflections and wave ripples.
+
+- **Unified Harbor-to-sea water sky and glint continuity.**
+  - Removes the `!planarOwns(v_world)` carve-out in `gpu/wgsl/scene.js` so the Harbor clean bed receives the exact same `applyWaterSky` and `seaSkyHue` shading, wave swells, and sun/moon glints as the open sea.
+  - Passes `skyFar[3] = 0` from `GpuWorldRendererWebGPU._encodeFrontierWater` and short-circuits empty planar rays (`skyWeight == 0u && objAlpha == 0u`) in `PlanarWaterPass.js` to return `refracted.rgb` directly—preserving horizontal wave-ripple refraction, foam crests, and glints bit-exact while keeping live building, pier, piling, and boat reflections at full Fresnel strength.
+- **Smooth organic Harbor reflection basin envelope.**
+  - Smooths the coarse `64×32` iso-tile Harbor footprint in `GpuWorldRendererWebGPU.waterInputs()` with a two-pass separable box blur on the 2 px coast grid (`blurR = 14`, threshold `0.24`), rounding jagged tile stair-steps and preserving the full Harbor clocktower reflection tip inside the `1024×512` mirror budget.
+  - Adds regression coverage in `scripts/tests/w5-a-wire.gpu-frontier.test.mjs` for unified clean-bed sky continuity, empty-ray pass-through, and smoothed basin rounding.
+
+Collected from commit `c360d788`.
+
+---
+
 ## v0.72.0 — *The Gilder's Atelier* · Dec 09, 2026
 
 A village-wide pixel-art and animation milestone built on a deterministic sprite post-processing pipeline—shipping bespoke 64×64 RPG bust portraits for all 40 characters, nine Building Sheet landmark emblems, pixel-registered Chronicle dressings across all nine buildings, lifted-roof cutaways for the Watchtower and Token Mine, zero feet-audit debt, 40/40 Tavern `sit` and Archive `read` coverage, and 8-direction `run` gaits for all seven Claude models.
