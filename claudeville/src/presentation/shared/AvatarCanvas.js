@@ -452,8 +452,10 @@ export class AvatarCanvas {
         const { crop, bust, face } = portraitSourceFor(spriteId);
 
         const bustImage = bust ? this._bustImage(bust) : null;
-        if (bustImage) {
-            this._drawPortraitImage(ctx, bustImage, 0, 0, bustImage.naturalWidth, bustImage.naturalHeight, box);
+        if (bustImage && bustImage.naturalWidth <= box.portraitW && bustImage.naturalHeight <= box.portraitH) {
+            this._drawPortraitImage(ctx, bustImage, 0, 0, bustImage.naturalWidth, bustImage.naturalHeight, box, {
+                bottomAlign: true,
+            });
             this._drawEffortCrest(ctx, identity, accent);
             return true;
         }
@@ -492,7 +494,7 @@ export class AvatarCanvas {
         return true;
     }
 
-    _drawPortraitImage(ctx, image, sx, sy, sw, sh, box) {
+    _drawPortraitImage(ctx, image, sx, sy, sw, sh, box, { bottomAlign = false } = {}) {
         let { width: targetW, height: targetH } = fitAvatarFrame(sw, sh, box.portraitW, box.portraitH, true);
         if (box.crisp && (targetW < sw || targetH < sh)) {
             // 7.8 — never downscale a crisp portrait: 1x, centred, clipped.
@@ -500,7 +502,9 @@ export class AvatarCanvas {
             targetH = sh;
         }
         const dx = Math.round((this.canvas.width - targetW) / 2);
-        const dy = Math.round((this.canvas.height - targetH) / 2);
+        const dy = bottomAlign
+            ? Math.max(0, this.canvas.height - targetH)
+            : Math.round((this.canvas.height - targetH) / 2);
         ctx.save();
         ctx.drawImage(image, sx, sy, sw, sh, dx, dy, targetW, targetH);
         ctx.restore();

@@ -333,6 +333,31 @@ rebake and review the channel contact sheet. Do not use automatic luminance
 thresholding as a substitute for authored emission.
 
 
+## Nano Banana 3 Post-Processing (`finish-nb3.mjs`)
+
+Nano Banana 3 produces `1024x1024` native-RGBA PNGs (alpha=0 background when prompted), often on an exact `4x`, `8x`, or `13x`–`16x` macro-pixel grid. Raw outputs carry diffusion softness and never pass `npm run art:gate` directly. Use `npm run sprites:finish-nb3` to convert them deterministically:
+
+```bash
+# 1. Prepare a pixel-locked 1024x1024 input canvas (4x padded building or 2x2 character quad sheet)
+npm run sprites:finish-nb3 -- --prepare-canvas=edit --in=claudeville/assets/sprites/buildings/building.forge/base.png --out=/tmp/forge_4x.png
+npm run sprites:finish-nb3 -- --prepare-canvas=quad-sheet --character=agent.claude.opus --dir=e --cell-pad=128 --out=/tmp/opus_e_quad.png
+
+# 2. Finish a standalone landmark/prop (unzoom -> ART_RAMPS quantize -> #060402 outline)
+npm run sprites:finish-nb3 -- --mode=sprite --in=<raw.png> --palette=building --outline --out=<out.png>
+
+# 3. Diff-extract a zero-shift surgical overlay (Chronicle dressing / rest mask) onto byte-exact base
+npm run sprites:finish-nb3 -- --mode=overlay --in=<edited.png> --base=<base.png> --pad-y=12 --out=<layer.png>
+
+# 4. Finish a 64x64 RPG bust portrait (`manifest.yaml` `portrait: characters/<id>/portrait.png`)
+#    Quantizes strictly onto the character's own sheet.png palette (0 new colours, binary alpha)
+npm run sprites:finish-nb3 -- --mode=portrait --in=<raw.png> --character=<sprite-id> --size=64 --out=claudeville/assets/sprites/characters/<sprite-id>/portrait.png
+
+# 5. Slice a pre-padded 2x2 action sheet into foot-locked 92x92 cells
+npm run sprites:finish-nb3 -- --mode=action-strip --in=<sheet.png> --character=<sprite-id> --dir=e --pre-padded-cell=128 --out=/tmp/strip.png
+```
+
+Dedicated character portraits (`portrait: characters/<id>/portrait.png`) must be `64x64` binary-alpha PNGs; `manifest-validator.mjs` checks their path, dimensions, and alpha, and `AvatarCanvas.js` displays them bottom-aligned in `64px+` slots (`sheet`, `nicheRoomy`, `hero`) while keeping `portraitCrop` for compact `niche`/`chip` slots.
+
 ## Smoke Before Bulk Work
 
 Before broad regeneration, prove the pipeline with one low-risk asset:

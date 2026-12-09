@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-03-titan-stack-nw-keel"
+  assetVersion: "2026-12-09-nb3-portraits-opus-celebrate"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -89,6 +89,7 @@ characters:
         generationSize: 128
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "3ea95fc1-4bbd-47f4-aaa5-a3ed9f22afd8", w: "d24c9c05-8061-4829-8429-34fef1260b15", se: "3e946315-6463-4151-87b2-f8f8676434cf", sw: "6edd6e38-2523-45be-9f79-1b6944c40271" }, gaze: { e: "fe975891-8a2a-42c4-b599-13949db6d53e", w: "22993b0d-1c62-4a2a-85b9-b00864891373", se: "9edfa7b2-1f45-477d-8fab-a6aced696e83", sw: "a1b9882f-f10c-4982-9d48-c14e4f8116c4" }, drink: { se: "69658de1-531d-4af5-a521-ae2d6c521561", sw: "d08fe413-0341-4e08-b653-f677a4c6106b" } } }
         animationStrips: { groups: { read: { s: "977ba596-a922-4f43-8a5d-6e5624535275", se: "46d9f912-e5ef-4163-9d33-f54cf271d710", e: "46d9f912-e5ef-4163-9d33-f54cf271d710", ne: "46d9f912-e5ef-4163-9d33-f54cf271d710", nw: "46d9f912-e5ef-4163-9d33-f54cf271d710", w: "46d9f912-e5ef-4163-9d33-f54cf271d710", sw: "46d9f912-e5ef-4163-9d33-f54cf271d710" }, celebrate: { se: "da9d3b83-0677-4c24-a013-0edd6213cb8b", e: "da9d3b83-0677-4c24-a013-0edd6213cb8b", w: "da9d3b83-0677-4c24-a013-0edd6213cb8b", sw: "da9d3b83-0677-4c24-a013-0edd6213cb8b" }, think: { se: "959cb1fa-b5be-4b2c-9934-163608e8888d", e: "959cb1fa-b5be-4b2c-9934-163608e8888d", w: "959cb1fa-b5be-4b2c-9934-163608e8888d", sw: "959cb1fa-b5be-4b2c-9934-163608e8888d" } } }
+    portrait: characters/agent.claude.fable/portrait.png
     portraitCrop: { x: 28, y: 9, w: 34, h: 30 }
     provenance: { characterId: 3cef2064-b3dd-4f17-ab8a-ff35ed2ee379 }
     palette_layer: claude
@@ -204,6 +205,7 @@ characters:
         generationSize: 128
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "8dc48034-cc01-409c-8e08-7499dceb7076", w: "65904eff-3b6d-4669-abcb-0c51a7e9d4ae", se: "e660d5d7-6d85-4779-a798-be1c69427024", sw: "6a2a7f6a-5d47-4ee5-bd40-e48310c3041e" }, gaze: { e: "c9f7c53d-5dd1-4b2d-acd9-d460ec743ee7", w: "7c73170f-e827-4072-bbb7-21d48f09c82b", se: "818df9f2-7368-4494-9c3d-aa0192b84a9b", sw: "35a563a4-6c8e-4e27-b6d9-c1849f1c7713" }, drink: { se: "f22d70a6-b8e0-42ec-9c5e-4e9cf7096351", sw: "798da86e-6de1-4e15-b938-e92b260e94b1" } } }
         animationStrips: { groups: { read: { s: "3bf107c6-92c2-499c-8575-0f68dba182b1", se: "aa5ebade-2e50-4cb8-a3d6-a617b184cde2", e: "81f378a4-ef83-40b2-82c4-445664fd3851", ne: "1719c56c-9f71-41fd-aa8d-5263a973aaf1", nw: "bff633d2-91b9-4dbe-91bb-ac87657b0988", w: "e5495c02-a8aa-4856-8740-d940a2c98403", sw: "89ccb05a-c375-4263-884b-6473691bdf70" }, think: { se: "2773e90d-c28b-48fe-a334-0c2741d652c7", e: "485d3324-a890-4972-822a-3052196e3903", w: "dba7a1ec-3fbd-4ae5-87c0-ae1d4d27f656", sw: "cb892fa3-2b48-448e-ba2e-9017d2234c9b" }, celebrate: { se: "4f795552-93d5-4bf2-8d8a-3f06b7aae759", e: "0e8aff22-5442-4bcc-969a-3941bf125b7e", w: "f263c693-cc0f-41a8-bb7d-19d726d41d4b", sw: "eb44e92d-b07e-4b3b-9150-6fa6b45c2232" } } }
+    portrait: characters/agent.claude.mythos/portrait.png
     portraitCrop: { x: 31, y: 17, w: 34, h: 30 }
     provenance: { characterId: 315e38ff-ffc8-49a2-81c2-1062e34351eb, generationSize: 76, generationMode: pro }
     palette_layer: claude
@@ -238,7 +240,7 @@ characters:
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [55, 49], w: [35, 49], se: [50, 52], sw: [43, 50] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [58, 47], w: [37, 50], se: [49, 53], sw: [44, 51] } }
         gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [46, 35], w: [45, 32], se: [43, 34], sw: [50, 34] } }
-        celebrate: { rows: [25, 27], hold: 27, directions: [se, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
         think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
         drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 65, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose + tankard, scripts/sprites/generate-pose-strip.mjs --groups=drink)", jobs: { se: "31c6cadd-17c1-44d0-95a9-1fb4c6f9d708", sw: "155aad8e-27de-463e-b37a-ec394b7e3bea" } }, directions: [se, sw] }
       grip: { hand: both, sheathe: true }
@@ -246,7 +248,8 @@ characters:
         characterId: "f8a273d6-1b74-4192-ba60-c9854d8e2683"
         generationSize: 128
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "4aa926e2-fc13-4afc-8489-9818de80d0c8", w: "26f39a00-7b38-4a44-adb8-1750f6210cda", se: "54abff10-40a8-43b3-94e5-2a7097440530", sw: "6c209e9f-922d-4d7f-8b2f-aadb9d61eb59" }, gaze: { e: "3073784b-15a2-47e9-b226-a90a87d49a4a", w: "1822ad0e-d318-41ae-a803-14a3e3c44979", se: "382911cc-977a-478b-acf4-5adfe21f166c", sw: "e007fc4d-28ed-4fcc-8d20-fd1c0aa4e515" }, drink: { se: "31c6cadd-17c1-44d0-95a9-1fb4c6f9d708", sw: "155aad8e-27de-463e-b37a-ec394b7e3bea" } } }
-        animationStrips: { groups: { read: { s: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", se: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", e: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", ne: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", nw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", w: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", sw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b" }, wait: { se: "caaa99b9-5eab-475d-a280-b4c9b2615650", e: "caaa99b9-5eab-475d-a280-b4c9b2615650", w: "caaa99b9-5eab-475d-a280-b4c9b2615650", sw: "caaa99b9-5eab-475d-a280-b4c9b2615650" }, think: { se: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", e: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", w: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", sw: "1a5022f7-3fea-4579-aeee-a3f140b8a49c" }, celebrate: { se: "916c4129-59fd-4e3b-a6d7-520502af2835", w: "916c4129-59fd-4e3b-a6d7-520502af2835", sw: "916c4129-59fd-4e3b-a6d7-520502af2835" } } }
+        animationStrips: { groups: { read: { s: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", se: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", e: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", ne: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", nw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", w: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", sw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b" }, wait: { se: "caaa99b9-5eab-475d-a280-b4c9b2615650", e: "caaa99b9-5eab-475d-a280-b4c9b2615650", w: "caaa99b9-5eab-475d-a280-b4c9b2615650", sw: "caaa99b9-5eab-475d-a280-b4c9b2615650" }, think: { se: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", e: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", w: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", sw: "1a5022f7-3fea-4579-aeee-a3f140b8a49c" }, celebrate: { se: "916c4129-59fd-4e3b-a6d7-520502af2835", e: "nano-banana-3-finish-nb3-2026-12-09", w: "916c4129-59fd-4e3b-a6d7-520502af2835", sw: "916c4129-59fd-4e3b-a6d7-520502af2835" } } }
+    portrait: characters/agent.claude.opus/portrait.png
     portraitCrop: { x: 29, y: 8, w: 34, h: 32 }
     provenance: { characterId: f8a273d6-1b74-4192-ba60-c9854d8e2683 }
     palette_layer: claude
@@ -334,6 +337,7 @@ characters:
         generationSize: 128
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker": { e: "12f095a5-563d-47cb-80f9-2b95dc42f011", w: "b04793f3-7af8-4217-ae2c-a4c47ced1e0f", se: "cb84a9c6-114d-41e4-91d9-1b01aa7b6b12", sw: "cd567f36-5ac1-455d-aa0e-cd686c1efc35" }, gaze: { w: "f6aa32af-6694-4294-b940-9d95e9efca7f", se: "16d60573-7c27-488f-bc13-aa75e8d14f4d", sw: "a7c06966-254a-475b-aef8-980c8fb37c4f" }, drink: { se: "11aefe18-444e-40fe-be47-caad162f1347", sw: "ccdce499-f533-4373-8c35-0f42bbc7a52b" } } }
         animationStrips: { groups: { read: { s: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", se: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", e: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", ne: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", nw: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", w: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", sw: "5415fb2f-47c6-42a5-888e-439bf5fc14d6" }, wait: { se: "3250ab63-aa8c-45eb-a5d2-163455d38f79", e: "3250ab63-aa8c-45eb-a5d2-163455d38f79", w: "3250ab63-aa8c-45eb-a5d2-163455d38f79", sw: "3250ab63-aa8c-45eb-a5d2-163455d38f79" }, think: { se: "6952fac4-00b2-458d-91b2-8addf5a53b0c", e: "6952fac4-00b2-458d-91b2-8addf5a53b0c", w: "6952fac4-00b2-458d-91b2-8addf5a53b0c", sw: "6952fac4-00b2-458d-91b2-8addf5a53b0c" }, celebrate: { e: "38560c0e-b909-4f3e-8a64-495ea6f7fe96", w: "38560c0e-b909-4f3e-8a64-495ea6f7fe96", sw: "38560c0e-b909-4f3e-8a64-495ea6f7fe96" } } }
+    portrait: characters/agent.claude.sonnet/portrait.png
     portraitCrop: { x: 28, y: 14, w: 34, h: 32 }
     provenance: { characterId: 7044aaa0-6c61-4de2-896b-274eb15274b7, generationSize: 76, generationMode: pro }
     palette_layer: claude
@@ -570,6 +574,7 @@ characters:
     generationSize: 76
     generationMode: pro
     animations: [walk, breathing-idle]
+    portrait: characters/agent.codex.gpt6astra/portrait.png
     portraitCrop: { x: 23, y: 12, w: 46, h: 42 }
     portraitFace: { x: 45, y: 24 }
     palette_layer: codex
@@ -1316,6 +1321,7 @@ characters:
     generationSize: 80
     generationMode: pro
     animations: [walk, breathing-idle]
+    portrait: characters/agent.gemini.neon/portrait.png
     portraitCrop: { x: 29, y: 15, w: 34, h: 32 }
     palette_layer: gemini
     # Sampled from sheet.png: charcoal-obsidian coat & cape take the crowd hue;
@@ -1620,6 +1626,7 @@ characters:
         animationGroupId: "0157e4c7-afb9-45df-a655-dcde185657c0"
         generationSize: 136
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "fb7cd0a3-3804-4362-9286-99422dd4aed5", w: "80d29bd4-1bda-491f-92c7-acdfe2f9d1f8", se: "b255d46b-f06e-46a7-8739-3c89161ac0be", sw: "47842fbf-f8e8-4a8a-9ce4-baf15092d570" } } }
+    portrait: characters/agent.deepseek.pro/portrait.png
     portraitCrop: { x: 29, y: 12, w: 34, h: 32 }
     portraitFace: { x: 45, y: 25 }
     provenance: { characterId: b43a2e2e-8e6e-40a0-ba6c-b9d4514ffb57 }
@@ -1916,6 +1923,7 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "bdbe5558-f5b3-4356-8f2f-1e05c159378a", w: "f7f5258a-a58c-4d47-851b-7a6d2d734f06", se: "e425b8d2-4189-4c3d-9d48-9fcda5a8d5be", sw: "73d9d057-23c9-4e0e-bdcf-90b782537ccc" }, gaze: { e: "7fa64355-cff8-4448-a923-d5c1fc663441", w: "1967ffab-5c78-42ad-9603-7f8e8c417a3c", se: "55717dc8-e28c-4ed8-9b5f-c5643f6d9013", sw: "02221b3d-9471-48c5-889b-ec003ffbdf06" }, drink: { se: "a7a309e9-d380-46b6-bbe4-375a0934c47c", sw: "62bf1d8d-41a8-4b20-bea1-4de32023efbb" } } }
         animationStrips: { groups: { read: { s: "76e4d402-f7fa-4152-aae1-4cdd87785a92", se: "76e4d402-f7fa-4152-aae1-4cdd87785a92", e: "76e4d402-f7fa-4152-aae1-4cdd87785a92", ne: "76e4d402-f7fa-4152-aae1-4cdd87785a92", nw: "76e4d402-f7fa-4152-aae1-4cdd87785a92", w: "76e4d402-f7fa-4152-aae1-4cdd87785a92", sw: "76e4d402-f7fa-4152-aae1-4cdd87785a92" }, celebrate: { se: "4e57e930-efda-45d8-b7f7-a22104f1506d", e: "4e57e930-efda-45d8-b7f7-a22104f1506d", w: "4e57e930-efda-45d8-b7f7-a22104f1506d", sw: "4e57e930-efda-45d8-b7f7-a22104f1506d" }, think: { se: "cf63c80c-8ced-4dd5-be08-567defa99da9", e: "cf63c80c-8ced-4dd5-be08-567defa99da9", w: "cf63c80c-8ced-4dd5-be08-567defa99da9", sw: "cf63c80c-8ced-4dd5-be08-567defa99da9" } } }
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "dd962b01-ba98-4c43-8425-dfad1ee14ff4", se: "3ceef2f8-8a2b-4c5f-9c88-7f6509431fdf", e: "ccd42e36-ceff-47cd-afc1-71d70a65185c", ne: "ad826b68-b83f-475d-bb41-9e17351a6359", n: "5b5cf464-49a7-4443-8cad-efe6950746f6", nw: "271fd144-885a-450c-80a5-a61e0cc913bc", w: "ad16fe46-e492-4781-971a-d03664ecda96", sw: "2e944a59-c143-4720-a160-3c6ff08db6bc" } } }
+    portrait: characters/agent.zai.glm/portrait.png
     portraitCrop: { x: 29, y: 17, w: 34, h: 32 }
     provenance: { characterId: 6714016d-77c0-4aea-92e7-316c69f5bd3e, generationSize: 76, generationMode: pro }
     palette_layer: zai

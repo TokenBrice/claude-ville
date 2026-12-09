@@ -73,3 +73,17 @@ test('the pilot trims only the unused power-of-two margins', () => {
     assert.equal(compact.width, Math.max(...rects.map(r => r.x + r.w)));
     assert.equal(compact.height, Math.max(...rects.map(r => r.y + r.h)));
 });
+
+test('manifest validation rejects malformed character portrait paths', (t) => {
+    const manifest = loadSpriteManifest();
+    t.mock.method(console, 'warn', () => {});
+    const error = t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'log', () => {});
+    const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
+    assert.ok(fable);
+    fable.portrait = 'characters/other/portrait.png';
+    assert.equal(validateManifest(manifest), 1);
+    assert.ok(
+        error.mock.calls.some(({ arguments: [msg] }) => /INVALID MANIFEST: agent\.claude\.fable portrait must sit under/.test(msg)),
+    );
+});

@@ -1,0 +1,1309 @@
+#!/usr/bin/env node
+// Deterministic post-processor and canvas-prep baker for Nano Banana 3 assets.
+//
+// Nano Banana 3 outputs high-res 1024x1024 RGBA PNGs (often on an exact 4x,
+// 8x, or 16x macro-pixel grid when the target divides 1024). Raw outputs carry
+// diffusion softness (tens of thousands of colours and 1-10% semi-alpha fringe)
+// and never pass `npm run art:gate` directly. This baker turns them into crisp,
+// 1x1-lattice, palette-locked ClaudeVille assets:
+//
+//   --mode=sprite        Unzoom -> binary alpha -> ART_RAMPS quantize -> ink
+//   --mode=overlay       Verify (0,0) registration against --base, diff-extract
+//                        connected dressing/edit components onto byte-exact base
+//   --mode=portrait      Unzoom/fit to 64x64 RPG bust, snap to character sheet
+//                        palette (0 new colours), bottom-align cleanly
+//   --mode=action-strip  Slice 2x2 or 1x4 character strip into 92x92 cells,
+//                        lock feet to idle row 6, quantize to sheet palette
+//   --prepare-canvas     Pad & integer-upscale a base sprite or character cell
+//                        onto a pixel-locked 1024x1024 canvas for NB3 input
+//
+// Usage examples:
+//   node scripts/sprites/finish-nb3.mjs --mode=sprite --in=raw.png --out=out.png --palette=building --outline
+//   node scripts/sprites/finish-nb3.mjs --mode=overlay --in=raw.png --base=base.png --pad-y=12 --out=layer.png
+//   node scripts/sprites/finish-nb3.mjs --mode=portrait --in=raw.png --character=agent.claude.fable --out=portrait.png
+//   node scripts/sprites/finish-nb3.mjs --mode=action-strip --in=raw.png --character=agent.claude.opus --dir=e --out=stage.png
+//   node scripts/sprites/finish-nb3.mjs --prepare-canvas=edit --in=base.png --out=canvas_4x.png
+
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
+import { measureGrainDensity } from './art-analyze.mjs';
+import { hexToRgb, luminance, rgbKey, rgbToHsv, rgbToOklab } from './lib/color.mjs';
+import { blankPng, clonePng, readPng, writePngWithParents } from './lib/png.mjs';
+import { spritesRoot } from './manifest-utils.mjs';
+
+const INK_RGB = Object.freeze([6, 4, 2]);
+const CHARACTER_CELL = 92;
+const CHARACTER_IDLE_ROW = 6;
+const DIRECTION_INDEX = Object.freeze({
+    s: 0,
+    south: 0,
+    se: 1,
+    'south-east': 1,
+    e: 2,
+    east: 2,
+    ne: 3,
+    'north-east': 3,
+    n: 4,
+    north: 4,
+    nw: 5,
+    'north-west': 5,
+    w: 6,
+    west: 6,
+    sw: 7,
+    'south-west': 7,
+});
+
+const PALETTE_PRESET_KEYS = Object.freeze({
+    building: [
+        'ashlar', 'stone', 'roofSlate', 'domeSlate', 'slate', 'timber',
+        'clothCrimson', 'clothOchre', 'sand', 'plaza', 'plazaCool',
+        'trimGold', 'foliage', 'emissive',
+    ],
+    prop: [
+        'ashlar', 'stone', 'roofSlate', 'slate', 'timber', 'clothCrimson',
+        'clothOchre', 'sand', 'plaza', 'trimGold', 'foliage', 'dirt', 'emissive',
+    ],
+    vegetation: ['foliage', 'grass', 'grassSpring', 'timber', 'dirt', 'blossomIvory', 'stone'],
+    'all-ramps': Object.keys(ART_RAMPS),
+});
+
+let cachedTavernGrain = null;
+function tavernGrainDensity() {
+    if (cachedTavernGrain !== null) return cachedTavernGrain;
+    const p = join(spritesRoot, 'buildings', 'building.tavern', 'base.png');
+    if (!existsSync(p)) return null;
+    cachedTavernGrain = measureGrainDensity(readPng(p)).densityPer32x32;
+    return cachedTavernGrain;
+}
+
+export function alphaBounds(png, alphaThreshold = 128) {
+    const { width: w, height: h, data } = png;
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            if (data[(y * w + x) * 4 + 3] >= alphaThreshold) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    if (maxX < 0) return null;
+    return { minX, maxX, minY, maxY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+export function isTierAColor(r, g, b) {
+    const lum = luminance(r, g, b);
+    const { s, v } = rgbToHsv(r, g, b);
+    return lum > 0.70 || (s > 0.65 && v >= 0.50);
+}
+
+/**
+ * Estimate the integer macro-pixel pitch `k` and phase `(ox, oy)` of an
+ * upscaled pixel-art image using edge autocorrelation and intra-block L1 error.
+ */
+export function detectPixelGrid(png, {
+    minScale = 2,
+    maxScale = 20,
+    forceScale = null,
+    forcePhase = null,
+    alphaThreshold = 128,
+} = {}) {
+    const { width: w, height: h, data } = png;
+    const bb = alphaBounds(png, alphaThreshold);
+    if (!bb) return { scale: forceScale || 1, ox: 0, oy: 0, rCol: 0, rRow: 0, meanCorr: 0, avgDev: 0 };
+
+    const colE = new Float64Array(w);
+    const rowE = new Float64Array(h);
+    for (let y = bb.minY; y < bb.maxY; y++) {
+        for (let x = bb.minX; x < bb.maxX; x++) {
+            const i = (y * w + x) * 4;
+            const ir = i + 4;
+            const id = i + w * 4;
+            if (data[i + 3] >= alphaThreshold && data[ir + 3] >= alphaThreshold) {
+                colE[x] += Math.abs(data[i] - data[ir])
+                    + Math.abs(data[i + 1] - data[ir + 1])
+                    + Math.abs(data[i + 2] - data[ir + 2]);
+            }
+            if (data[i + 3] >= alphaThreshold && data[id + 3] >= alphaThreshold) {
+                rowE[y] += Math.abs(data[i] - data[id])
+                    + Math.abs(data[i + 1] - data[id + 1])
+                    + Math.abs(data[i + 2] - data[id + 2]);
+            }
+        }
+    }
+
+    const autocorr = (arr, start, end, lag) => {
+        let s = 0;
+        let norm = 0;
+        for (let i = start; i <= end; i++) norm += arr[i] * arr[i];
+        if (!norm) return 0;
+        for (let i = start; i <= end - lag; i++) s += arr[i] * arr[i + lag];
+        return s / norm;
+    };
+
+    let chosen;
+    if (Number.isInteger(forceScale) && forceScale >= 1) {
+        const rCol = forceScale >= 2 ? autocorr(colE, bb.minX, bb.maxX, forceScale) : 1;
+        const rRow = forceScale >= 2 ? autocorr(rowE, bb.minY, bb.maxY, forceScale) : 1;
+        chosen = { k: forceScale, rCol, rRow, mean: (rCol + rRow) / 2 };
+    } else {
+        const lags = [];
+        const hi = Math.min(maxScale, Math.floor(Math.min(bb.width, bb.height) / 3));
+        for (let k = minScale; k <= hi; k++) {
+            const rCol = autocorr(colE, bb.minX, bb.maxX, k);
+            const rRow = autocorr(rowE, bb.minY, bb.maxY, k);
+            lags.push({ k, rCol, rRow, mean: (rCol + rRow) / 2 });
+        }
+        chosen = lags[0] || { k: 1, rCol: 1, rRow: 1, mean: 1 };
+        for (const item of lags) {
+            if (item.mean > chosen.mean + 0.03) chosen = item;
+        }
+        // Prefer fundamental divisor when it carries >= 85% of the harmonic score.
+        for (const item of lags) {
+            if (item.k < chosen.k && chosen.k % item.k === 0 && item.mean >= chosen.mean * 0.85) {
+                chosen = item;
+                break;
+            }
+        }
+    }
+
+    const k = chosen.k;
+    if (k <= 1) {
+        return { scale: 1, ox: 0, oy: 0, rCol: 1, rRow: 1, meanCorr: 1, avgDev: 0 };
+    }
+
+    const phaseCandidates = [];
+    if (Array.isArray(forcePhase) && forcePhase.length === 2) {
+        phaseCandidates.push([((forcePhase[0] % k) + k) % k, ((forcePhase[1] % k) + k) % k]);
+    } else {
+        for (let oy = 0; oy < k; oy++) {
+            for (let ox = 0; ox < k; ox++) phaseCandidates.push([ox, oy]);
+        }
+    }
+
+    let bestPhase = { ox: 0, oy: 0, avgDev: Infinity };
+    const nCell = k * k;
+    // Subsample cells when k is large so phase search stays fast even on 1024px canvases.
+    const cellStride = k >= 8 ? 2 : 1;
+    const step = k * cellStride;
+    for (const [ox, oy] of phaseCandidates) {
+        let varSum = 0;
+        let cnt = 0;
+        for (let y = oy; y + k - 1 < h; y += step) {
+            for (let x = ox; x + k - 1 < w; x += step) {
+                let mr = 0;
+                let mg = 0;
+                let mb = 0;
+                let ma = 0;
+                for (let dy = 0; dy < k; dy++) {
+                    for (let dx = 0; dx < k; dx++) {
+                        const i = ((y + dy) * w + (x + dx)) * 4;
+                        mr += data[i];
+                        mg += data[i + 1];
+                        mb += data[i + 2];
+                        ma += data[i + 3];
+                    }
+                }
+                ma /= nCell;
+                if (ma < 10) continue;
+                mr /= nCell;
+                mg /= nCell;
+                mb /= nCell;
+                for (let dy = 0; dy < k; dy++) {
+                    for (let dx = 0; dx < k; dx++) {
+                        const i = ((y + dy) * w + (x + dx)) * 4;
+                        varSum += Math.abs(data[i] - mr)
+                            + Math.abs(data[i + 1] - mg)
+                            + Math.abs(data[i + 2] - mb)
+                            + Math.abs(data[i + 3] - ma);
+                    }
+                }
+                cnt++;
+            }
+        }
+        const avgDev = cnt ? varSum / (cnt * nCell) : Infinity;
+        if (avgDev < bestPhase.avgDev) bestPhase = { ox, oy, avgDev };
+    }
+
+    return {
+        scale: k,
+        ox: bestPhase.ox,
+        oy: bestPhase.oy,
+        rCol: +chosen.rCol.toFixed(4),
+        rRow: +chosen.rRow.toFixed(4),
+        meanCorr: +chosen.mean.toFixed(4),
+        avgDev: Number.isFinite(bestPhase.avgDev) ? +bestPhase.avgDev.toFixed(2) : 0,
+    };
+}
+
+/**
+ * Downscale an upscaled pixel-art PNG by integer factor `scale` using the
+ * interior core of each macro-pixel block to avoid 1-px diffusion seam bleed.
+ */
+export function unzoomPng(png, { scale, ox = 0, oy = 0, alphaThreshold = 128 } = {}) {
+    if (!Number.isInteger(scale) || scale < 1) {
+        throw new RangeError(`scale must be a positive integer (got ${scale})`);
+    }
+    if (scale === 1 && ox === 0 && oy === 0) {
+        const copy = clonePng(png);
+        for (let i = 0; i < copy.data.length; i += 4) {
+            if (copy.data[i + 3] >= alphaThreshold) copy.data[i + 3] = 255;
+            else copy.data[i] = copy.data[i + 1] = copy.data[i + 2] = copy.data[i + 3] = 0;
+        }
+        return copy;
+    }
+
+    const { width: w, height: h, data } = png;
+    const gw = Math.floor((w - ox) / scale);
+    const gh = Math.floor((h - oy) / scale);
+    const out = blankPng(gw, gh);
+    const margin = scale >= 4 ? Math.max(1, Math.floor(scale / 4)) : 0;
+    const lo = margin;
+    const hi = scale - 1 - margin;
+    const span = (hi - lo + 1) * (hi - lo + 1);
+
+    for (let gy = 0; gy < gh; gy++) {
+        for (let gx = 0; gx < gw; gx++) {
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            let a = 0;
+            let opq = 0;
+            for (let dy = lo; dy <= hi; dy++) {
+                for (let dx = lo; dx <= hi; dx++) {
+                    const i = ((oy + gy * scale + dy) * w + (ox + gx * scale + dx)) * 4;
+                    const pa = data[i + 3];
+                    a += pa;
+                    if (pa >= alphaThreshold) {
+                        r += data[i];
+                        g += data[i + 1];
+                        b += data[i + 2];
+                        opq++;
+                    }
+                }
+            }
+            if (a / span >= alphaThreshold && opq > 0) {
+                const o = (gy * gw + gx) * 4;
+                out.data[o] = Math.round(r / opq);
+                out.data[o + 1] = Math.round(g / opq);
+                out.data[o + 2] = Math.round(b / opq);
+                out.data[o + 3] = 255;
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * Sample a PNG on a possibly fractional pitch grid `(pitchX, pitchY)` from
+ * `(originX, originY)` into `targetWidth x targetHeight` with binary alpha.
+ */
+export function resampleGrid(png, {
+    targetWidth,
+    targetHeight,
+    originX = 0,
+    originY = 0,
+    pitchX,
+    pitchY = pitchX,
+    alphaThreshold = 128,
+} = {}) {
+    const out = blankPng(targetWidth, targetHeight);
+    const { width: w, height: h, data } = png;
+    for (let y = 0; y < targetHeight; y++) {
+        const sy = Math.round(originY + (y + 0.5) * pitchY);
+        if (sy < 0 || sy >= h) continue;
+        for (let x = 0; x < targetWidth; x++) {
+            const sx = Math.round(originX + (x + 0.5) * pitchX);
+            if (sx < 0 || sx >= w) continue;
+            const si = (sy * w + sx) * 4;
+            if (data[si + 3] < alphaThreshold) continue;
+            const di = (y * targetWidth + x) * 4;
+            out.data[di] = data[si];
+            out.data[di + 1] = data[si + 1];
+            out.data[di + 2] = data[si + 2];
+            out.data[di + 3] = 255;
+        }
+    }
+    return out;
+}
+
+export function paletteFromHexList(hexes) {
+    const seen = new Set();
+    const list = [];
+    for (const hex of hexes) {
+        const rgb = hexToRgb(hex);
+        const key = rgbKey(rgb[0], rgb[1], rgb[2]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({
+            rgb,
+            lab: rgbToOklab(rgb[0], rgb[1], rgb[2]),
+            tierA: isTierAColor(rgb[0], rgb[1], rgb[2]),
+        });
+    }
+    return list;
+}
+
+export function paletteFromPng(png, { alphaThreshold = 128, excludeTierA = false } = {}) {
+    const seen = new Set();
+    const list = [];
+    const { data } = png;
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < alphaThreshold) continue;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const key = rgbKey(r, g, b);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const tierA = isTierAColor(r, g, b);
+        if (excludeTierA && tierA) continue;
+        list.push({ rgb: [r, g, b], lab: rgbToOklab(r, g, b), tierA });
+    }
+    return list;
+}
+
+export function resolvePalette(spec) {
+    if (!spec || spec === 'none') return null;
+    if (Array.isArray(spec)) return spec;
+    if (typeof spec === 'string' && spec.startsWith('character:')) {
+        const id = spec.slice('character:'.length).trim();
+        const sheetPath = join(spritesRoot, 'characters', id, 'sheet.png');
+        if (!existsSync(sheetPath)) throw new Error(`Character sheet not found for palette: ${sheetPath}`);
+        return paletteFromPng(readPng(sheetPath));
+    }
+    if (typeof spec === 'string' && PALETTE_PRESET_KEYS[spec]) {
+        const hexes = ['#060402'];
+        for (const key of PALETTE_PRESET_KEYS[spec]) {
+            if (Array.isArray(ART_RAMPS[key])) hexes.push(...ART_RAMPS[key]);
+        }
+        return paletteFromHexList(hexes);
+    }
+    if (typeof spec === 'string' && existsSync(spec)) {
+        return paletteFromPng(readPng(spec));
+    }
+    throw new Error(`Unknown palette spec "${spec}" (use building, prop, vegetation, all-ramps, character:<id>, or a PNG path)`);
+}
+
+function nearestPaletteColor(lab, palette) {
+    let best = palette[0];
+    let bestD = Infinity;
+    for (let i = 0; i < palette.length; i++) {
+        const c = palette[i];
+        const dl = lab[0] - c.lab[0];
+        const da = lab[1] - c.lab[1];
+        const db = lab[2] - c.lab[2];
+        const d = dl * dl + da * da + db * db;
+        if (d < bestD) {
+            bestD = d;
+            best = c;
+        }
+    }
+    return { color: best, deltaE: Math.sqrt(bestD) };
+}
+
+/**
+ * Snap every opaque pixel to the nearest OKLab colour in `palette`.
+ * Optionally clamps Tier-A pixel share to `maxTierAShare` by remapping the
+ * least-bright excess Tier-A pixels onto non-Tier-A palette entries.
+ */
+export function quantizePng(png, palette, { maxTierAShare = null, offRampThreshold = 0.04 } = {}) {
+    if (!palette || palette.length === 0) {
+        return { png: clonePng(png), meanDeltaE: 0, offRampShare: 0 };
+    }
+    const out = blankPng(png.width, png.height);
+    const { data } = png;
+    const labCache = new Map();
+    const lookupLab = (r, g, b) => {
+        const k = rgbKey(r, g, b);
+        let hit = labCache.get(k);
+        if (!hit) {
+            hit = rgbToOklab(r, g, b);
+            if (labCache.size < 65536) labCache.set(k, hit);
+        }
+        return hit;
+    };
+
+    let vis = 0;
+    let dESum = 0;
+    let offRamp = 0;
+    const tierAPixels = [];
+
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        vis++;
+        const lab = lookupLab(data[i], data[i + 1], data[i + 2]);
+        const { color, deltaE } = nearestPaletteColor(lab, palette);
+        dESum += deltaE;
+        if (deltaE > offRampThreshold) offRamp++;
+        out.data[i] = color.rgb[0];
+        out.data[i + 1] = color.rgb[1];
+        out.data[i + 2] = color.rgb[2];
+        out.data[i + 3] = 255;
+        if (color.tierA) tierAPixels.push({ offset: i, lab });
+    }
+
+    if (maxTierAShare !== null && vis > 0) {
+        const allowed = Math.floor(vis * maxTierAShare);
+        if (tierAPixels.length > allowed) {
+            const nonTierA = palette.filter((c) => !c.tierA);
+            if (nonTierA.length > 0) {
+                // Demote lowest-luminance Tier-A pixels first so brightest highlights stay intact.
+                tierAPixels.sort((a, b) => a.lab[0] - b.lab[0]);
+                const excess = tierAPixels.length - allowed;
+                for (let idx = 0; idx < excess; idx++) {
+                    const { offset, lab } = tierAPixels[idx];
+                    const { color } = nearestPaletteColor(lab, nonTierA);
+                    out.data[offset] = color.rgb[0];
+                    out.data[offset + 1] = color.rgb[1];
+                    out.data[offset + 2] = color.rgb[2];
+                }
+            }
+        }
+    }
+
+    return {
+        png: out,
+        meanDeltaE: vis ? +(dESum / vis).toFixed(4) : 0,
+        offRampShare: vis ? +(offRamp / vis).toFixed(4) : 0,
+    };
+}
+
+export function cleanIsolatedIslands(png, { minSize = 3, alphaThreshold = 128 } = {}) {
+    const out = clonePng(png);
+    const { width: w, height: h, data } = out;
+    const seen = new Uint8Array(w * h);
+    for (let idx = 0; idx < w * h; idx++) {
+        if (seen[idx] || data[idx * 4 + 3] < alphaThreshold) continue;
+        const stack = [idx];
+        const comp = [];
+        seen[idx] = 1;
+        while (stack.length) {
+            const k = stack.pop();
+            comp.push(k);
+            const x = k % w;
+            const y = (k - x) / w;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                const n = ny * w + nx;
+                if (seen[n] || data[n * 4 + 3] < alphaThreshold) continue;
+                seen[n] = 1;
+                stack.push(n);
+            }
+        }
+        if (comp.length < minSize) {
+            for (const k of comp) {
+                const i = k * 4;
+                data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+            }
+        }
+    }
+    return out;
+}
+
+export function applySelectiveInk(png, { ink = INK_RGB, lumaThreshold = 30 } = {}) {
+    const out = clonePng(png);
+    const { width: w, height: h, data: src } = png;
+    const dst = out.data;
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            if (src[i + 3] < 128) continue;
+            const isExt = x === 0 || y === 0 || x === w - 1 || y === h - 1
+                || src[(y * w + x - 1) * 4 + 3] < 128
+                || src[(y * w + x + 1) * 4 + 3] < 128
+                || src[((y - 1) * w + x) * 4 + 3] < 128
+                || src[((y + 1) * w + x) * 4 + 3] < 128;
+            if (!isExt) continue;
+            const l601 = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+            if (l601 >= lumaThreshold) {
+                dst[i] = ink[0];
+                dst[i + 1] = ink[1];
+                dst[i + 2] = ink[2];
+                dst[i + 3] = 255;
+            }
+        }
+    }
+    return out;
+}
+
+export function cropPng(png, x0, y0, width, height) {
+    const out = blankPng(width, height);
+    for (let y = 0; y < height; y++) {
+        const sy = y0 + y;
+        if (sy < 0 || sy >= png.height) continue;
+        for (let x = 0; x < width; x++) {
+            const sx = x0 + x;
+            if (sx < 0 || sx >= png.width) continue;
+            const si = (sy * png.width + sx) * 4;
+            const di = (y * width + x) * 4;
+            out.data[di] = png.data[si];
+            out.data[di + 1] = png.data[si + 1];
+            out.data[di + 2] = png.data[si + 2];
+            out.data[di + 3] = png.data[si + 3];
+        }
+    }
+    return out;
+}
+
+/**
+ * Diff-extract surgical additions/edits from an unzoomed edited PNG onto a
+ * byte-exact base sprite. Measures `(dx, dy)` registration shift and filters
+ * out sub-component outline noise below `minComponentPx`.
+ */
+export function extractSurgicalOverlay(editedPng, basePng, {
+    deltaEThreshold = 0.05,
+    minComponentPx = 25,
+    maxShift = 2,
+    palette = null,
+} = {}) {
+    if (editedPng.width !== basePng.width || editedPng.height !== basePng.height) {
+        throw new Error(
+            `Overlay extraction requires matching dimensions (edited=${editedPng.width}x${editedPng.height}, base=${basePng.width}x${basePng.height})`,
+        );
+    }
+    const { width: w, height: h } = basePng;
+
+    let bestShift = null;
+    for (let dy = -maxShift; dy <= maxShift; dy++) {
+        for (let dx = -maxShift; dx <= maxShift; dx++) {
+            let total = 0;
+            let close = 0;
+            let alphaMismatch = 0;
+            for (let y = 0; y < h; y++) {
+                const ey = y + dy;
+                if (ey < 0 || ey >= h) continue;
+                for (let x = 0; x < w; x++) {
+                    const ex = x + dx;
+                    if (ex < 0 || ex >= w) continue;
+                    const bi = (y * w + x) * 4;
+                    const ei = (ey * w + ex) * 4;
+                    const a1 = basePng.data[bi + 3] >= 128;
+                    const a2 = editedPng.data[ei + 3] >= 128;
+                    if (!a1 && !a2) continue;
+                    total++;
+                    if (a1 !== a2) {
+                        alphaMismatch++;
+                        continue;
+                    }
+                    const l1 = rgbToOklab(basePng.data[bi], basePng.data[bi + 1], basePng.data[bi + 2]);
+                    const l2 = rgbToOklab(editedPng.data[ei], editedPng.data[ei + 1], editedPng.data[ei + 2]);
+                    if (Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]) <= 0.03) close++;
+                }
+            }
+            const score = total ? close / total : 0;
+            if (!bestShift || score > bestShift.score) {
+                bestShift = { dx, dy, total, close, alphaMismatch, score };
+            }
+        }
+    }
+
+    const diffMask = new Uint8Array(w * h);
+    let unchanged = 0;
+    let changed = 0;
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const idx = y * w + x;
+            const i = idx * 4;
+            const a1 = basePng.data[i + 3] >= 128;
+            const a2 = editedPng.data[i + 3] >= 128;
+            if (!a1 && !a2) continue;
+            let isDiff = false;
+            if (a1 !== a2) {
+                isDiff = true;
+            } else {
+                const l1 = rgbToOklab(basePng.data[i], basePng.data[i + 1], basePng.data[i + 2]);
+                const l2 = rgbToOklab(editedPng.data[i], editedPng.data[i + 1], editedPng.data[i + 2]);
+                if (Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]) > deltaEThreshold) isDiff = true;
+            }
+            if (isDiff) {
+                changed++;
+                if (a2) diffMask[idx] = 1;
+            } else {
+                unchanged++;
+            }
+        }
+    }
+
+    const seen = new Uint8Array(w * h);
+    let overlayPng = blankPng(w, h);
+    const componentSizes = [];
+    for (let idx = 0; idx < w * h; idx++) {
+        if (!diffMask[idx] || seen[idx]) continue;
+        const stack = [idx];
+        const comp = [];
+        seen[idx] = 1;
+        while (stack.length) {
+            const k = stack.pop();
+            comp.push(k);
+            const cx = k % w;
+            const cy = (k - cx) / w;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const nx = cx + dx;
+                    const ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    const ni = ny * w + nx;
+                    if (diffMask[ni] && !seen[ni]) {
+                        seen[ni] = 1;
+                        stack.push(ni);
+                    }
+                }
+            }
+        }
+        if (comp.length >= minComponentPx) {
+            componentSizes.push(comp.length);
+            for (const k of comp) {
+                const i = k * 4;
+                overlayPng.data[i] = editedPng.data[i];
+                overlayPng.data[i + 1] = editedPng.data[i + 1];
+                overlayPng.data[i + 2] = editedPng.data[i + 2];
+                overlayPng.data[i + 3] = 255;
+            }
+        }
+    }
+
+    if (palette) {
+        overlayPng = quantizePng(overlayPng, palette).png;
+    }
+
+    const compositePng = clonePng(basePng);
+    for (let i = 0; i < w * h * 4; i += 4) {
+        if (overlayPng.data[i + 3] >= 128) {
+            compositePng.data[i] = overlayPng.data[i];
+            compositePng.data[i + 1] = overlayPng.data[i + 1];
+            compositePng.data[i + 2] = overlayPng.data[i + 2];
+            compositePng.data[i + 3] = 255;
+        }
+    }
+
+    const totalCompare = unchanged + changed;
+    return {
+        overlayPng,
+        compositePng,
+        shift: { dx: bestShift?.dx ?? 0, dy: bestShift?.dy ?? 0 },
+        alphaMismatchCount: bestShift?.alphaMismatch ?? 0,
+        unchangedShare: totalCompare ? +(unchanged / totalCompare).toFixed(4) : 1,
+        changedShare: totalCompare ? +(changed / totalCompare).toFixed(4) : 0,
+        componentSizes: componentSizes.sort((a, b) => b - a),
+    };
+}
+
+/**
+ * Finish a Nano Banana 3 RPG bust portrait to an exact square pixel-art canvas
+ * (default 64x64 for AvatarCanvas `sheet`, `nicheRoomy`, and `hero` slots).
+ */
+export function finishPortrait(rawPng, {
+    targetSize = 64,
+    scale = null,
+    phase = null,
+    palette = null,
+    outline = false,
+    maxTierAShare = null,
+    bottomAlign = true,
+    minIslandSize = 2,
+} = {}) {
+    const forceScale = scale ?? (rawPng.width === 1024 && rawPng.height === 1024 && targetSize === 64 ? null : null);
+    const grid = detectPixelGrid(rawPng, {
+        minScale: 2,
+        maxScale: Math.min(24, Math.floor(rawPng.width / 32)),
+        forceScale,
+        forcePhase: phase,
+    });
+
+    let working = unzoomPng(rawPng, { scale: grid.scale, ox: grid.ox, oy: grid.oy });
+
+    // If the detected native grid is a clean integer multiple of targetSize
+    // (e.g. 128x128 -> 64x64), center-sample down by that integer factor.
+    if (working.width > targetSize && working.width === working.height) {
+        const bb = alphaBounds(working);
+        if (bb) {
+            const fitScale = Math.max(bb.width, bb.height) / (targetSize - 2);
+            if (fitScale > 1) {
+                const pitch = working.width / targetSize;
+                working = resampleGrid(working, {
+                    targetWidth: targetSize,
+                    targetHeight: targetSize,
+                    originX: 0,
+                    originY: 0,
+                    pitchX: pitch,
+                    pitchY: pitch,
+                });
+            }
+        }
+    }
+
+    working = cleanIsolatedIslands(working, { minSize: minIslandSize });
+
+    // Fit cleanly into targetSize x targetSize (horizontally centered, bust
+    // anchored cleanly to the bottom edge if bottomAlign is true).
+    const bb = alphaBounds(working);
+    let framed = blankPng(targetSize, targetSize);
+    if (bb) {
+        let fitted = working;
+        if (bb.width > targetSize || bb.height > targetSize) {
+            const scaleDown = Math.max(bb.width / targetSize, bb.height / targetSize);
+            const nw = Math.max(1, Math.min(targetSize, Math.round(bb.width / scaleDown)));
+            const nh = Math.max(1, Math.min(targetSize, Math.round(bb.height / scaleDown)));
+            fitted = resampleGrid(working, {
+                targetWidth: nw,
+                targetHeight: nh,
+                originX: bb.minX,
+                originY: bb.minY,
+                pitchX: bb.width / nw,
+                pitchY: bb.height / nh,
+            });
+            const fbb = alphaBounds(fitted) || { minX: 0, maxX: nw - 1, minY: 0, maxY: nh - 1, width: nw, height: nh };
+            const dx = Math.floor((targetSize - fbb.width) / 2) - fbb.minX;
+            const dy = bottomAlign
+                ? targetSize - fbb.maxY - 1
+                : Math.floor((targetSize - fbb.height) / 2) - fbb.minY;
+            for (let y = fbb.minY; y <= fbb.maxY; y++) {
+                for (let x = fbb.minX; x <= fbb.maxX; x++) {
+                    const si = (y * fitted.width + x) * 4;
+                    if (fitted.data[si + 3] < 128) continue;
+                    const tx = x + dx;
+                    const ty = y + dy;
+                    if (tx < 0 || ty < 0 || tx >= targetSize || ty >= targetSize) continue;
+                    const di = (ty * targetSize + tx) * 4;
+                    framed.data[di] = fitted.data[si];
+                    framed.data[di + 1] = fitted.data[si + 1];
+                    framed.data[di + 2] = fitted.data[si + 2];
+                    framed.data[di + 3] = 255;
+                }
+            }
+        } else {
+            const dx = Math.floor((targetSize - bb.width) / 2) - bb.minX;
+            const dy = bottomAlign
+                ? targetSize - bb.maxY - 1
+                : Math.floor((targetSize - bb.height) / 2) - bb.minY;
+            for (let y = bb.minY; y <= bb.maxY; y++) {
+                for (let x = bb.minX; x <= bb.maxX; x++) {
+                    const si = (y * working.width + x) * 4;
+                    if (working.data[si + 3] < 128) continue;
+                    const tx = x + dx;
+                    const ty = y + dy;
+                    if (tx < 0 || ty < 0 || tx >= targetSize || ty >= targetSize) continue;
+                    const di = (ty * targetSize + tx) * 4;
+                    framed.data[di] = working.data[si];
+                    framed.data[di + 1] = working.data[si + 1];
+                    framed.data[di + 2] = working.data[si + 2];
+                    framed.data[di + 3] = 255;
+                }
+            }
+        }
+    }
+
+    let meanDeltaE = 0;
+    let offRampShare = 0;
+    if (palette) {
+        const q = quantizePng(framed, palette, { maxTierAShare });
+        framed = q.png;
+        meanDeltaE = q.meanDeltaE;
+        offRampShare = q.offRampShare;
+    }
+    if (outline) framed = applySelectiveInk(framed);
+
+    return {
+        png: framed,
+        grid,
+        meanDeltaE,
+        offRampShare,
+        stats: inspectArtGateMetrics(framed),
+    };
+}
+
+/**
+ * Prepare a pixel-locked 1024x1024 input canvas for Nano Banana 3 editing or
+ * 2x2 animation sheet generation.
+ */
+export function prepareCanvas(srcPng, { mode = 'edit', targetSize = 1024, cellPad = 128 } = {}) {
+    if (mode === 'edit') {
+        const maxDim = Math.max(srcPng.width, srcPng.height);
+        const logicalSize = maxDim <= 256 ? 256 : (maxDim <= 512 ? 512 : maxDim);
+        const scale = Math.max(1, Math.floor(targetSize / logicalSize));
+        const canvasSize = logicalSize * scale;
+        const padX = Math.floor((logicalSize - srcPng.width) / 2);
+        const padY = Math.floor((logicalSize - srcPng.height) / 2);
+        const out = blankPng(canvasSize, canvasSize);
+        for (let y = 0; y < srcPng.height; y++) {
+            for (let x = 0; x < srcPng.width; x++) {
+                const si = (y * srcPng.width + x) * 4;
+                if (srcPng.data[si + 3] < 128) continue;
+                for (let dy = 0; dy < scale; dy++) {
+                    for (let dx = 0; dx < scale; dx++) {
+                        const di = (((y + padY) * scale + dy) * canvasSize + ((x + padX) * scale + dx)) * 4;
+                        out.data[di] = srcPng.data[si];
+                        out.data[di + 1] = srcPng.data[si + 1];
+                        out.data[di + 2] = srcPng.data[si + 2];
+                        out.data[di + 3] = 255;
+                    }
+                }
+            }
+        }
+        return { png: out, scale, logicalSize, padX, padY };
+    }
+
+    if (mode === 'quad-sheet') {
+        const quadPx = Math.floor(targetSize / 2);
+        const scale = Math.floor(quadPx / cellPad);
+        if (scale < 1) throw new RangeError(`cellPad=${cellPad} exceeds half of targetSize=${targetSize}`);
+        const padX = Math.floor((cellPad - srcPng.width) / 2);
+        const padY = Math.floor((cellPad - srcPng.height) / 2);
+        const out = blankPng(quadPx * 2, quadPx * 2);
+        for (let y = 0; y < srcPng.height; y++) {
+            for (let x = 0; x < srcPng.width; x++) {
+                const si = (y * srcPng.width + x) * 4;
+                if (srcPng.data[si + 3] < 128) continue;
+                for (let dy = 0; dy < scale; dy++) {
+                    for (let dx = 0; dx < scale; dx++) {
+                        const di = (((y + padY) * scale + dy) * out.width + ((x + padX) * scale + dx)) * 4;
+                        out.data[di] = srcPng.data[si];
+                        out.data[di + 1] = srcPng.data[si + 1];
+                        out.data[di + 2] = srcPng.data[si + 2];
+                        out.data[di + 3] = 255;
+                    }
+                }
+            }
+        }
+        return { png: out, scale, cellPad, padX, padY };
+    }
+
+    throw new Error(`Unknown prepare-canvas mode "${mode}" (use edit or quad-sheet)`);
+}
+
+function footMetrics(png, alphaThreshold = 128) {
+    const bb = alphaBounds(png, alphaThreshold);
+    if (!bb) return null;
+    let sumX = 0;
+    let cnt = 0;
+    for (let y = Math.max(bb.minY, bb.maxY - 2); y <= bb.maxY; y++) {
+        for (let x = bb.minX; x <= bb.maxX; x++) {
+            if (png.data[(y * png.width + x) * 4 + 3] >= alphaThreshold) {
+                sumX += x;
+                cnt++;
+            }
+        }
+    }
+    return { ...bb, footY: bb.maxY, footCX: cnt ? sumX / cnt : (bb.minX + bb.maxX) / 2 };
+}
+
+/**
+ * Slice a 2x2 (or cols x rows) Nano Banana 3 character animation sheet into
+ * 92x92 ClaudeVille cells aligned to `refCellPng`'s exact foot baseline.
+ */
+export function extractActionStripFrames(sheetPng, refCellPng, {
+    cols = 2,
+    rows = 2,
+    cellSize = CHARACTER_CELL,
+    palette = null,
+    prePaddedCell = null,
+    maxTierAShare = null,
+} = {}) {
+    const quadW = Math.floor(sheetPng.width / cols);
+    const quadH = Math.floor(sheetPng.height / rows);
+    const refFoot = footMetrics(refCellPng);
+    if (!refFoot) throw new Error('Reference character cell is empty');
+
+    const rawQuads = [];
+    for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+            rawQuads.push(cropPng(sheetPng, c * quadW, r * quadH, quadW, quadH));
+        }
+    }
+
+    let pitch;
+    let originX;
+    let originY;
+
+    if (Number.isInteger(prePaddedCell) && prePaddedCell >= cellSize && quadW % prePaddedCell === 0) {
+        pitch = quadW / prePaddedCell;
+        const padX = Math.floor((prePaddedCell - cellSize) / 2);
+        const padY = Math.floor((prePaddedCell - cellSize) / 2);
+        originX = padX * pitch;
+        originY = padY * pitch;
+    } else {
+        const f0 = footMetrics(rawQuads[0]);
+        if (!f0) throw new Error('First quadrant of action sheet is empty');
+        pitch = f0.height / refFoot.height;
+        const baseOX = f0.footCX - (refFoot.footCX + 0.5) * pitch;
+        const baseOY = f0.footY - (refFoot.footY + 0.5) * pitch;
+        // Refine sub-cell alignment on the lower body against refCellPng.
+        let best = { odx: 0, ody: 0, score: -1 };
+        const lowerStart = Math.max(0, Math.floor((refFoot.minY + refFoot.maxY) / 2));
+        for (let ody = -6; ody <= 6; ody++) {
+            for (let odx = -8; odx <= 8; odx++) {
+                let tot = 0;
+                let mat = 0;
+                for (let y = lowerStart; y <= refFoot.footY; y++) {
+                    const sy = Math.round(baseOY + ody + (y + 0.5) * pitch);
+                    for (let x = refFoot.minX; x <= refFoot.maxX; x++) {
+                        const sx = Math.round(baseOX + odx + (x + 0.5) * pitch);
+                        const ri = (y * cellSize + x) * 4;
+                        const a1 = refCellPng.data[ri + 3] >= 128;
+                        const a2 = sx >= 0 && sx < quadW && sy >= 0 && sy < quadH
+                            && rawQuads[0].data[(sy * quadW + sx) * 4 + 3] >= 128;
+                        if (!a1 && !a2) continue;
+                        tot++;
+                        if (a1 && a2) {
+                            const si = (sy * quadW + sx) * 4;
+                            const l1 = rgbToOklab(refCellPng.data[ri], refCellPng.data[ri + 1], refCellPng.data[ri + 2]);
+                            const l2 = rgbToOklab(rawQuads[0].data[si], rawQuads[0].data[si + 1], rawQuads[0].data[si + 2]);
+                            if (Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]) <= 0.14) mat++;
+                        }
+                    }
+                }
+                const score = tot ? mat / tot : 0;
+                if (score > best.score) best = { odx, ody, score };
+            }
+        }
+        originX = baseOX + best.odx;
+        originY = baseOY + best.ody;
+    }
+
+    const frames = [];
+    const metrics = [];
+    const lowerStart = Math.max(0, Math.floor((refFoot.minY + refFoot.maxY) / 2));
+
+    for (let idx = 0; idx < rawQuads.length; idx++) {
+        let cell = resampleGrid(rawQuads[idx], {
+            targetWidth: cellSize,
+            targetHeight: cellSize,
+            originX,
+            originY,
+            pitchX: pitch,
+            pitchY: pitch,
+        });
+        cell = cleanIsolatedIslands(cell, { minSize: 2 });
+        if (palette) cell = quantizePng(cell, palette, { maxTierAShare }).png;
+
+        const fm = footMetrics(cell);
+        let lowerTot = 0;
+        let lowerSil = 0;
+        for (let y = lowerStart; y <= refFoot.footY; y++) {
+            for (let x = 0; x < cellSize; x++) {
+                const ri = (y * cellSize + x) * 4;
+                const a1 = refCellPng.data[ri + 3] >= 128;
+                const a2 = cell.data[ri + 3] >= 128;
+                if (!a1 && !a2) continue;
+                lowerTot++;
+                if (a1 && a2) lowerSil++;
+            }
+        }
+        frames.push(cell);
+        metrics.push({
+            frame: idx,
+            footY: fm ? fm.footY : null,
+            dy: fm ? fm.footY - refFoot.footY : null,
+            dx: fm ? +(fm.footCX - refFoot.footCX).toFixed(2) : null,
+            lowerSilhouetteIoU: lowerTot ? +(lowerSil / lowerTot).toFixed(4) : 0,
+        });
+    }
+
+    return { frames, metrics, pitch: +pitch.toFixed(4), originX: +originX.toFixed(2), originY: +originY.toFixed(2) };
+}
+
+export function extractCharacterCell(sheetPng, direction, row = CHARACTER_IDLE_ROW, cellSize = CHARACTER_CELL) {
+    const col = DIRECTION_INDEX[String(direction || 's').toLowerCase()];
+    if (col === undefined) throw new Error(`Unknown character direction "${direction}"`);
+    return cropPng(sheetPng, col * cellSize, row * cellSize, cellSize, cellSize);
+}
+
+export function inspectArtGateMetrics(png) {
+    const { width: w, height: h, data } = png;
+    const cols = new Set();
+    let vis = 0;
+    let trans = 0;
+    let semi = 0;
+    let tierA = 0;
+    let border = 0;
+    let inked = 0;
+
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            const a = data[i + 3];
+            if (a === 0) {
+                trans++;
+                continue;
+            }
+            vis++;
+            if (a < 255) semi++;
+            cols.add(rgbKey(data[i], data[i + 1], data[i + 2]));
+            if (isTierAColor(data[i], data[i + 1], data[i + 2])) tierA++;
+            const isExt = x === 0 || y === 0 || x === w - 1 || y === h - 1
+                || data[(y * w + x - 1) * 4 + 3] === 0
+                || data[(y * w + x + 1) * 4 + 3] === 0
+                || data[((y - 1) * w + x) * 4 + 3] === 0
+                || data[((y + 1) * w + x) * 4 + 3] === 0;
+            if (isExt) {
+                border++;
+                const l601 = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                if (l601 < 35) inked++;
+            }
+        }
+    }
+
+    const grain = measureGrainDensity(png).densityPer32x32;
+    const tGrain = tavernGrainDensity();
+    return {
+        size: `${w}x${h}`,
+        transparentBgPct: +(trans / (w * h) * 100).toFixed(1),
+        visiblePx: vis,
+        uniqueColors: cols.size,
+        semiAlphaPct: vis ? +(semi / vis * 100).toFixed(2) : 0,
+        tierAPct: vis ? +(tierA / vis * 100).toFixed(2) : 0,
+        inkCoveragePct: border ? +(inked / border * 100).toFixed(1) : 0,
+        grainRatioVsTavern: grain !== null && tGrain ? +(grain / tGrain).toFixed(3) : null,
+    };
+}
+
+// ---------------------------------------------------------------------- CLI
+
+function parseArgs(argv) {
+    const opts = {
+        mode: 'sprite',
+        prepareCanvas: null,
+        inPath: null,
+        outPath: null,
+        basePath: null,
+        compositePath: null,
+        character: null,
+        dir: 's',
+        palette: null,
+        scale: null,
+        phase: null,
+        targetSize: 64,
+        padX: 0,
+        padY: 0,
+        cellPad: 128,
+        cols: 2,
+        rows: 2,
+        prePaddedCell: null,
+        deltaE: 0.05,
+        minComponent: 25,
+        maxTierA: null,
+        outline: false,
+        crop: false,
+        dryRun: false,
+        help: false,
+    };
+
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        const nextVal = () => (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[++i]);
+        if (arg === '--help' || arg === '-h') opts.help = true;
+        else if (arg === '--outline') opts.outline = true;
+        else if (arg === '--crop') opts.crop = true;
+        else if (arg === '--dry-run') opts.dryRun = true;
+        else if (arg === '--mode' || arg.startsWith('--mode=')) opts.mode = nextVal();
+        else if (arg === '--prepare-canvas' || arg.startsWith('--prepare-canvas=')) opts.prepareCanvas = nextVal();
+        else if (arg === '--in' || arg.startsWith('--in=')) opts.inPath = resolve(nextVal());
+        else if (arg === '--out' || arg.startsWith('--out=')) opts.outPath = resolve(nextVal());
+        else if (arg === '--base' || arg.startsWith('--base=')) opts.basePath = resolve(nextVal());
+        else if (arg === '--composite' || arg.startsWith('--composite=')) opts.compositePath = resolve(nextVal());
+        else if (arg === '--character' || arg.startsWith('--character=')) opts.character = nextVal();
+        else if (arg === '--dir' || arg.startsWith('--dir=')) opts.dir = nextVal();
+        else if (arg === '--palette' || arg.startsWith('--palette=')) opts.palette = nextVal();
+        else if (arg === '--scale' || arg.startsWith('--scale=')) opts.scale = Number(nextVal());
+        else if (arg === '--phase' || arg.startsWith('--phase=')) opts.phase = nextVal().split(',').map(Number);
+        else if (arg === '--size' || arg.startsWith('--size=')) opts.targetSize = Number(nextVal());
+        else if (arg === '--pad-x' || arg.startsWith('--pad-x=')) opts.padX = Number(nextVal());
+        else if (arg === '--pad-y' || arg.startsWith('--pad-y=')) opts.padY = Number(nextVal());
+        else if (arg === '--cell-pad' || arg.startsWith('--cell-pad=')) opts.cellPad = Number(nextVal());
+        else if (arg === '--cols' || arg.startsWith('--cols=')) opts.cols = Number(nextVal());
+        else if (arg === '--rows' || arg.startsWith('--rows=')) opts.rows = Number(nextVal());
+        else if (arg === '--pre-padded-cell' || arg.startsWith('--pre-padded-cell=')) opts.prePaddedCell = Number(nextVal());
+        else if (arg === '--delta-e' || arg.startsWith('--delta-e=')) opts.deltaE = Number(nextVal());
+        else if (arg === '--min-component' || arg.startsWith('--min-component=')) opts.minComponent = Number(nextVal());
+        else if (arg === '--max-tier-a' || arg.startsWith('--max-tier-a=')) opts.maxTierA = Number(nextVal());
+        else throw new Error(`Unknown option: ${arg}`);
+    }
+    return opts;
+}
+
+function printHelp() {
+    console.log(`ClaudeVille Nano Banana 3 post-processor & canvas-prep baker
+
+Usage:
+  node scripts/sprites/finish-nb3.mjs --mode=sprite --in=<raw.png> [--out=<out.png>]
+      [--palette=building|prop|vegetation|all-ramps|character:<id>|<png>]
+      [--scale=<k>] [--phase=<ox,oy>] [--outline] [--crop] [--max-tier-a=<0..1>]
+
+  node scripts/sprites/finish-nb3.mjs --mode=overlay --in=<raw.png> --base=<base.png>
+      [--out=<overlay.png>] [--composite=<comp.png>] [--scale=4]
+      [--pad-x=<px>] [--pad-y=<px>] [--delta-e=0.05] [--min-component=25] [--palette=building]
+
+  node scripts/sprites/finish-nb3.mjs --mode=portrait --in=<raw.png> [--character=<id>]
+      [--out=<portrait.png>] [--size=64] [--scale=<k>] [--max-tier-a=<0..1>] [--outline]
+
+  node scripts/sprites/finish-nb3.mjs --mode=action-strip --in=<sheet.png> --character=<id>
+      --dir=<s|se|e|ne|n|nw|w|sw> [--cols=2] [--rows=2] [--pre-padded-cell=128] [--out=<strip.png>]
+
+  node scripts/sprites/finish-nb3.mjs --prepare-canvas=edit|quad-sheet --in=<src.png>
+      [--character=<id> --dir=<facing>] --out=<canvas.png> [--cell-pad=128]
+`);
+}
+
+function runCli(argv = process.argv.slice(2)) {
+    const opts = parseArgs(argv);
+    if (opts.help) {
+        printHelp();
+        return 0;
+    }
+
+    if (opts.prepareCanvas) {
+        let src;
+        if (opts.character && opts.prepareCanvas === 'quad-sheet') {
+            const sheet = readPng(join(spritesRoot, 'characters', opts.character, 'sheet.png'));
+            src = extractCharacterCell(sheet, opts.dir);
+        } else {
+            if (!opts.inPath) throw new Error('--in is required for --prepare-canvas');
+            src = readPng(opts.inPath);
+        }
+        const prepared = prepareCanvas(src, { mode: opts.prepareCanvas, cellPad: opts.cellPad });
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, prepared.png);
+        console.log('[finish-nb3] prepared canvas:', {
+            mode: opts.prepareCanvas,
+            size: `${prepared.png.width}x${prepared.png.height}`,
+            scale: prepared.scale,
+            padX: prepared.padX,
+            padY: prepared.padY,
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
+    if (!opts.inPath) throw new Error('--in=<raw.png> is required (pass --help for usage)');
+    const raw = readPng(opts.inPath);
+
+    if (opts.mode === 'sprite') {
+        const grid = detectPixelGrid(raw, { forceScale: opts.scale, forcePhase: opts.phase });
+        let out = unzoomPng(raw, { scale: grid.scale, ox: grid.ox, oy: grid.oy });
+        out = cleanIsolatedIslands(out, { minSize: 2 });
+        const pal = resolvePalette(opts.palette);
+        const q = pal ? quantizePng(out, pal, { maxTierAShare: opts.maxTierA }) : { png: out, meanDeltaE: 0, offRampShare: 0 };
+        out = q.png;
+        if (opts.outline) out = applySelectiveInk(out);
+        if (opts.crop) {
+            const bb = alphaBounds(out);
+            if (bb) out = cropPng(out, bb.minX, bb.minY, bb.width, bb.height);
+        }
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, out);
+        console.log('[finish-nb3] sprite:', {
+            grid,
+            meanDeltaE: q.meanDeltaE,
+            offRampPct: +(q.offRampShare * 100).toFixed(2),
+            metrics: inspectArtGateMetrics(out),
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
+    if (opts.mode === 'overlay') {
+        if (!opts.basePath) throw new Error('--base=<base.png> is required for --mode=overlay');
+        const base = readPng(opts.basePath);
+        const grid = detectPixelGrid(raw, { forceScale: opts.scale || 4, forcePhase: opts.phase || [0, 0] });
+        let edited = unzoomPng(raw, { scale: grid.scale, ox: grid.ox, oy: grid.oy });
+        if (edited.width !== base.width || edited.height !== base.height) {
+            edited = cropPng(edited, opts.padX, opts.padY, base.width, base.height);
+        }
+        const pal = resolvePalette(opts.palette || 'building');
+        const res = extractSurgicalOverlay(edited, base, {
+            deltaEThreshold: opts.deltaE,
+            minComponentPx: opts.minComponent,
+            palette: pal,
+        });
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, res.overlayPng);
+        if (!opts.dryRun && opts.compositePath) writePngWithParents(opts.compositePath, res.compositePng);
+        console.log('[finish-nb3] overlay:', {
+            grid,
+            shift: res.shift,
+            alphaMismatchCount: res.alphaMismatchCount,
+            unchangedPct: +(res.unchangedShare * 100).toFixed(2),
+            changedPct: +(res.changedShare * 100).toFixed(2),
+            componentSizes: res.componentSizes,
+            overlayMetrics: inspectArtGateMetrics(res.overlayPng),
+            compositeMetrics: inspectArtGateMetrics(res.compositePng),
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
+    if (opts.mode === 'portrait') {
+        const palSpec = opts.palette || (opts.character ? `character:${opts.character}` : null);
+        const pal = resolvePalette(palSpec);
+        const res = finishPortrait(raw, {
+            targetSize: opts.targetSize,
+            scale: opts.scale,
+            phase: opts.phase,
+            palette: pal,
+            outline: opts.outline,
+            maxTierAShare: opts.maxTierA,
+        });
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, res.png);
+        console.log('[finish-nb3] portrait:', {
+            character: opts.character,
+            grid: res.grid,
+            meanDeltaE: res.meanDeltaE,
+            offRampPct: +(res.offRampShare * 100).toFixed(2),
+            metrics: res.stats,
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
+    if (opts.mode === 'action-strip') {
+        if (!opts.character) throw new Error('--character=<id> is required for --mode=action-strip');
+        const sheet = readPng(join(spritesRoot, 'characters', opts.character, 'sheet.png'));
+        const refCell = extractCharacterCell(sheet, opts.dir);
+        const pal = resolvePalette(opts.palette || `character:${opts.character}`);
+        const res = extractActionStripFrames(raw, refCell, {
+            cols: opts.cols,
+            rows: opts.rows,
+            palette: pal,
+            prePaddedCell: opts.prePaddedCell,
+            maxTierAShare: opts.maxTierA,
+        });
+        // Stack extracted cells vertically into a single-column (92 x 92*N) review/stage strip.
+        const stacked = blankPng(CHARACTER_CELL, CHARACTER_CELL * res.frames.length);
+        for (let f = 0; f < res.frames.length; f++) {
+            const cell = res.frames[f];
+            for (let y = 0; y < CHARACTER_CELL; y++) {
+                const si = y * CHARACTER_CELL * 4;
+                const di = (f * CHARACTER_CELL + y) * CHARACTER_CELL * 4;
+                cell.data.copy(stacked.data, di, si, si + CHARACTER_CELL * 4);
+            }
+        }
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, stacked);
+        console.log('[finish-nb3] action-strip:', {
+            character: opts.character,
+            dir: opts.dir,
+            pitch: res.pitch,
+            frames: res.metrics,
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
+    throw new Error(`Unknown --mode="${opts.mode}" (use sprite, overlay, portrait, or action-strip)`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    try {
+        process.exitCode = runCli();
+    } catch (err) {
+        console.error(`[finish-nb3] ${err.message}`);
+        process.exitCode = 1;
+    }
+}

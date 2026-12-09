@@ -14,6 +14,7 @@ import {
     loadSpriteManifest,
     palettesPath,
     pathForEntry,
+    portraitPathForEntry,
     repoRoot,
     roomMaskPathForEntry,
     spritesRoot,
@@ -351,6 +352,17 @@ function validateCharacterLedger(entry) {
             }
         }
     }
+    if (entry.portrait !== undefined) {
+        if (typeof entry.portrait !== 'string' || !entry.portrait.trim()) {
+            invalid('portrait must be a non-empty relative PNG path');
+        } else {
+            const rel = portraitPathForEntry(entry);
+            const expectedPrefix = `characters/${entry.id}/`;
+            if (!rel || !rel.startsWith(expectedPrefix) || !rel.endsWith('.png') || rel.includes('..')) {
+                invalid(`portrait must sit under ${expectedPrefix}*.png (got ${entry.portrait})`);
+            }
+        }
+    }
     return errors;
 }
 
@@ -596,6 +608,46 @@ function validateCharacterSheet(entry) {
         errors++;
     }
     errors += validateRequiredEquipment(entry, png, cell, rel);
+    errors += validatePortraitPng(entry);
+    return errors;
+}
+
+const PORTRAIT_BUST_SIZE = 64;
+
+function validatePortraitPng(entry) {
+    const rel = portraitPathForEntry(entry);
+    if (!rel) return 0;
+    const abs = join(spritesRoot, rel);
+    if (!existsSync(abs)) return 0;
+
+    let png;
+    try {
+        png = readPng(abs);
+    } catch (err) {
+        console.error(`INVALID PORTRAIT: ${rel} cannot be decoded (${err.message})`);
+        return 1;
+    }
+
+    let errors = 0;
+    if (png.width !== PORTRAIT_BUST_SIZE || png.height !== PORTRAIT_BUST_SIZE) {
+        console.error(`INVALID PORTRAIT: ${rel} is ${png.width}x${png.height}, expected ${PORTRAIT_BUST_SIZE}x${PORTRAIT_BUST_SIZE}`);
+        errors++;
+    }
+    let opaque = 0;
+    let semi = 0;
+    for (let i = 3; i < png.data.length; i += 4) {
+        const a = png.data[i];
+        if (a === 255) opaque++;
+        else if (a > 0) semi++;
+    }
+    if (opaque === 0) {
+        console.error(`INVALID PORTRAIT: ${rel} has no opaque pixels`);
+        errors++;
+    }
+    if (semi > 0) {
+        console.error(`INVALID PORTRAIT: ${rel} contains ${semi} semi-transparent pixels (expected binary alpha)`);
+        errors++;
+    }
     return errors;
 }
 
