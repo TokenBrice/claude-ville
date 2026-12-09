@@ -204,6 +204,13 @@ const RUN_MODELS = {
 };
 // Run profiles with no runtime weapon (empty-handed or baked-prop bodies): nothing to grip.
 const UNARMED_RUN_MODELS = {
+    'agent.claude.fable': ['claude-fable-5-2', 'claude'],
+    'agent.claude.fable.b': ['claude-fable-5-2', 'claude'],
+    'agent.claude.mythos': ['claude-mythos-5-2', 'claude'],
+    'agent.claude.opus': ['claude-opus-5-5', 'claude'],
+    'agent.claude.opus.b': ['claude-opus-5-5', 'claude'],
+    'agent.claude.sonnet': ['claude-sonnet-4-5', 'claude'],
+    'agent.claude.haiku': ['claude-haiku-3-5', 'claude'],
     'agent.zai.flash': ['glm-5.3-flash', 'zai'],
     'agent.zai.glm': ['glm-5.3', 'zai'],
     'agent.zai.glm.b': ['glm-5.3', 'zai'],
