@@ -832,19 +832,21 @@ test('world-pilot retains its landmark and prop lookups with zero agent cells', 
     const root = new URL('../../claudeville/assets/sprites/atlases/', import.meta.url);
     const pilot = JSON.parse(readFileSync(new URL('world-pilot.json', root), 'utf8'));
 
-    assert.equal(pilot.width, 2039);
-    assert.equal(pilot.height, 944);
+    assert.equal(pilot.width, 2028);
+    assert.equal(pilot.height, 1007);
 
     const pilot4chBytes = pilot.width * pilot.height * 16;
     const baseline4chBytes = 2046 * 1693 * 16; // previous combined world-pilot
-    assert.equal(pilot4chBytes, 30797056);
-    assert.equal(baseline4chBytes - pilot4chBytes, 24624992, 'saves 23.48 MiB of GPU-resident 4-channel VRAM');
+    assert.equal(pilot4chBytes, 32675136);
+    assert.equal(baseline4chBytes - pilot4chBytes, 22746912, 'saves 21.69 MiB of GPU-resident 4-channel VRAM');
 
-    // All 9 landmarks and 4 pilot props remain in world-pilot.
+    // All 9 landmarks, 6 Chronicle dressings, and 4 pilot props remain in world-pilot.
     for (const key of [
         'building.command', 'building.watchtower', 'building.harbor',
         'building.tavern', 'building.portal', 'building.forge',
         'building.mine', 'building.taskboard', 'building.archive',
+        'building.command.laurels', 'building.taskboard.ribbons', 'building.mine.crystalPlinth',
+        'building.tavern.garland', 'building.watchtower.pennants', 'building.portal.obeliskBraziers',
         'prop.lantern', 'prop.plazaBrazier', 'prop.plazaBrazier.lit', 'prop.bridgeLanternPost',
     ]) {
         assert.ok(pilot.frames[key]?.rect, `${key} remains in world-pilot`);
