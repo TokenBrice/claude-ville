@@ -1202,6 +1202,21 @@
     color: var(--cv-building-accent, var(--brass));
 }
 
+.activity-panel__crest-portrait {
+    display: none;
+    width: 64px;
+    height: 64px;
+    image-rendering: pixelated;
+}
+
+.activity-panel__crest--portrait .cv-pixel-icon {
+    display: none;
+}
+
+.activity-panel__crest--portrait .activity-panel__crest-portrait {
+    display: block;
+}
+
 .activity-panel[data-mode="building"] .activity-panel__name-row {
     align-items: flex-start;
 }

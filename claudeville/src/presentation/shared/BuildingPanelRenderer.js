@@ -269,10 +269,24 @@ export class BuildingPanelRenderer {
         if (!info || !model?.type) return;
         if (this._crestEl && this._crestType === model.type && this._crestEl.parentNode === info) return;
         this._removeCrest();
+        const fallback = pixelIcon(model.type);
+        const assetVersion = this._getWorld?.()?.assetManager?.assetVersion || '';
+        const query = assetVersion ? `?v=${encodeURIComponent(assetVersion)}` : '';
+        const img = el('img', {
+            className: 'activity-panel__crest-portrait',
+        });
+        img.setAttribute('src', `assets/sprites/buildings/building.${model.type}/portrait.png${query}`);
+        img.setAttribute('width', '64');
+        img.setAttribute('height', '64');
+        img.setAttribute('alt', '');
+        img.setAttribute('decoding', 'async');
         const crest = el('div', {
             className: ['activity-panel__hero-portrait', 'activity-panel__crest', 'cv-frame', 'cv-frame--walnut'],
             title: model.district ? `${titleCase(model.district)} district` : null,
-        }, [pixelIcon(model.type)]);
+        }, [fallback, img]);
+        img.onload = () => crest.classList.add('activity-panel__crest--portrait');
+        img.onerror = () => img.remove();
+        if (img.complete && img.naturalWidth > 0) crest.classList.add('activity-panel__crest--portrait');
         hidden(crest);
         setVar(crest, '--cv-building-accent', model.accent);
         const ident = info.querySelector('.activity-panel__ident');

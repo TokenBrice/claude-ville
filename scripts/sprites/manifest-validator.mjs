@@ -492,6 +492,21 @@ function validateBuildingManifestEntry(entry) {
         console.error(`INVALID BUILDING: ${entry.id} PNG is ${png.width}x${png.height}, manifest declares ${width}x${height}`);
         errors++;
     }
+    if (entry.portrait !== undefined) {
+        if (typeof entry.portrait !== 'string' || !entry.portrait.trim()) {
+            console.error(`INVALID BUILDING: ${entry.id} portrait must be a non-empty relative PNG path`);
+            errors++;
+        } else {
+            const rel = portraitPathForEntry(entry);
+            const expectedPrefix = `buildings/${entry.id}/`;
+            if (!rel || !rel.startsWith(expectedPrefix) || !rel.endsWith('.png') || rel.includes('..')) {
+                console.error(`INVALID BUILDING: ${entry.id} portrait must sit under ${expectedPrefix}*.png (got ${entry.portrait})`);
+                errors++;
+            } else {
+                errors += validatePortraitPng(entry);
+            }
+        }
+    }
     errors += validateStructureMask(entry, width, height);
     return errors;
 }

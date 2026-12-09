@@ -483,7 +483,10 @@ test('all nine buildings paint a crest, a clean title, the tagline, a KPI strip 
         assert.ok(crest.classList.contains('cv-frame') && crest.classList.contains('cv-frame--walnut'));
         assert.equal(crest.getAttribute('aria-hidden'), 'true');
         assert.equal(crest.style.getPropertyValue('--cv-building-accent'), BUILDING_ACCENTS[type]);
-        assert.ok(crest.querySelector('svg'), `${type}: district icon`);
+        assert.ok(crest.querySelector('svg'), `${type}: district icon fallback`);
+        const portraitImg = crest.querySelector('.activity-panel__crest-portrait');
+        assert.ok(portraitImg, `${type}: 64px building portrait img`);
+        assert.match(portraitImg.getAttribute('src') || '', new RegExp(`assets/sprites/buildings/building\\.${type}/portrait\\.png`));
 
         const strip = panel._buildingContentEl.querySelector('dl');
         assert.ok(strip?.classList.contains('activity-panel__kpi-strip') && strip.classList.contains('cv-frame--well'), `${type}: KPI strip`);
