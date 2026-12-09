@@ -2,6 +2,31 @@
 
 ---
 
+## v0.72.0 — *The Gilder's Atelier* · Dec 09, 2026
+
+A village-wide pixel-art and animation milestone built on a deterministic sprite post-processing pipeline—shipping bespoke 64×64 RPG bust portraits for all 40 characters, nine Building Sheet landmark emblems, pixel-registered Chronicle dressings across all nine buildings, lifted-roof cutaways for the Watchtower and Token Mine, zero feet-audit debt, 40/40 Tavern `sit` and Archive `read` coverage, and 8-direction `run` gaits for all seven Claude models.
+
+- **64×64 RPG bust portraits across all 40 characters and portrait pipeline.**
+  - Introduces the deterministic Nano Banana 3 post-processor and canvas-prep baker (`scripts/sprites/finish-nb3.mjs` and `scripts/tests/finish-nb3.test.mjs`) enforcing integer grid snapping, binary alpha, selective `#060402` inking, and strict sheet-palette locking (`0` new colors).
+  - Authors dedicated `64×64` RPG bust portraits for all 40 character bodies (`claudeville/assets/sprites/characters/*/portrait.png`), replacing zoomed sprite crops across the Agent Roster, Call Card (`68×68` framing), Dashboard, and Hall of Lives (`64×64`).
+  - Wires bust `PaletteSwap` robe/trim/accent recoloring and clean 64 px framing through `AvatarCanvas.js`, `services/portraitRenderer.js` (`/api/portrait`), `ChroniclePanel.js`, and `manifest-validator.mjs`.
+- **Landmark emblems and complete 9/9 Chronicle building dressings.**
+  - Authors nine `64×64` medieval landmark emblems (`buildings/building.*/emblem.png`) wired into the Building Sheet header (`BuildingPanelRenderer.js`) and enforced by `manifest-validator.mjs`.
+  - Completes pixel-registered, two-frame Chronicle dressing layers for the remaining six landmarks (Watchtower, Token Mine, Task Board, Command Center, Portal Gate, and Git Harbor — 9/9 landmarks), updating `MonumentRules.js`, `BuildingVisualRegistry.js`, `villageCalendar.js`, and the rebaked `world-pilot` atlas (`2028×1007`).
+- **Lifted-roof Bayer cutaways for Watchtower and Token Mine.**
+  - Authors lifted-roof interior cutaways and deterministic bakers for the Watchtower (*Keeper's Signal Room*, `scripts/sprites/bake-cutaway-watchtower.mjs`) and Token Mine (*Crystal Assay Drift*, `scripts/sprites/bake-cutaway-mine.mjs`), wired into `BuildingCutaways.js`, `BuildingSprite.js`, `check-bakers.mjs`, and `validate-buildings.mjs` with OpenFront cutaway tests.
+- **Full roster animation parity, zero feet-audit debt, and 8-direction Claude run gaits.**
+  - Repairs all 15 ratcheted `legacyFeetAuditGroups` entries (`15 → 0`) and fills all four missing directional facings (`agent.claude.opus` east `celebrate`, `agent.claude.sonnet` south-east `celebrate` and east `gaze`, and `agent.codex.gpt56sol.b` north `read`).
+  - Completes `agent.deepseek.pro` (`sit`, `gaze`, `celebrate`, `think`, `drink` — achieving 40/40 Tavern `sit` coverage) and adds Archive `read` for `agent.codex.gpt55.high` and `agent.grok.base` (achieving 40/40 Archive `read` coverage).
+  - Authors 8-direction, 6-frame `run` gaits (`336` cells) for all seven Claude models (`fable`, `fable.b`, `mythos`, `opus`, `opus.b`, `sonnet`, `haiku`), centers `agent.claude.mythos` run hoods on the effort-crest apex window, updates all semantic sidecars and `anchors.json`, and registers all seven baked-prop Claude models in `scripts/tests/run-gait.test.mjs`.
+- **Legacy palette harmonization, Fable bust app icons, and refreshed showcase.**
+  - Harmonizes 20 legacy high-color weapons, effort overlays, and village props onto crisp palettes (tightening 44 allowlisted entries in `scripts/sprites/art-budget.json` at 0 `art:gate` violations across 286 assets).
+  - Bakes crisp `64×64` Fable bust app icons and favicons (`scripts/sprites/bake-app-icons.mjs`) and refreshes all six GPU marketing screenshots under `docs/assets/github/`.
+
+Collected from commits `e87a933f` through `d6267cda`.
+
+---
+
 ## v0.71.0 — *The Mason's Plumb* · Dec 04, 2026
 
 A six-phase code-health, hardening, and architecture pass across the server, adapters, WebGPU/Canvas world renderer, audio engine, and test suite—decomposing nine monoliths in half (51,627 → 25,113 LOC), tightening runtime/GPU/wire reliability, introducing zero-tolerance architecture and export ratchets, and speeding up the unit test suite by 59% with bit-exact zero-pixel WebGPU parity.
