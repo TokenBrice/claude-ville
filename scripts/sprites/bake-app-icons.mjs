@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// ClaudeVille's app icon: Fable's head, cut from her south-facing idle frame
-// and scaled only by whole numbers, so every block is a sprite pixel.
+// ClaudeVille's app icon: Fable's 64 x 64 RPG bust portrait, scaled only by
+// whole numbers, so every block is a sprite pixel.
 //
 //   node scripts/sprites/bake-app-icons.mjs
 //
-// Rerun after Fable's sheet is regenerated. Outputs:
-//   claudeville/favicon.svg        browser tab (32 x 32 pixel grid)
+// Rerun after Fable's portrait is regenerated. Outputs:
+//   claudeville/favicon.svg        browser tab (64 x 64 pixel grid)
 //   claudeville/favicon-alert.svg  the same with the attention dot
 //                                  (AttentionService swaps the two)
-//   claudeville/icon-192.png       x5, apple-touch-icon and web manifests
-//   claudeville/icon-512.png       x14, web manifests
+//   claudeville/icon-192.png       x2, apple-touch-icon and web manifests
+//   claudeville/icon-512.png       x7, web manifests
 //   favicon.svg                    repo root copy, for tools that look for a
 //                                  project icon there (T3 Code, ...)
 // The PNGs are opaque with the art inside the maskable safe zone, so the
@@ -20,28 +20,26 @@ import { PNG } from 'pngjs';
 import { encodePng, readPng } from './lib/png.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
-const SHEET = 'claudeville/assets/sprites/characters/agent.claude.fable/sheet.png';
-const CELL = 92;
-const FRAME = { col: 0, row: 6 }; // DIRECTIONS[0] = 's', first breathing-idle row
-const WINDOW = { x: 29, y: 9, size: 32 }; // cell-local, crown to shoulders
+const PORTRAIT = 'claudeville/assets/sprites/characters/agent.claude.fable/portrait.png';
 const BG = [0x1b, 0x12, 0x0d];
-const ALERT = { cx: 25, cy: 7, ring: 5.5, dot: 4.5, color: [0xe0, 0x55, 0x3c] };
-const PNG_SIZES = [{ file: 'icon-192.png', scale: 5, pad: 16 }, { file: 'icon-512.png', scale: 14, pad: 32 }];
+const ALERT = { cx: 50, cy: 14, ring: 11, dot: 9, color: [0xe0, 0x55, 0x3c] };
+const PNG_SIZES = [{ file: 'icon-192.png', scale: 2, pad: 32 }, { file: 'icon-512.png', scale: 7, pad: 32 }];
 
 const hex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
 
 function readPortrait() {
-    const sheet = readPng(path.join(ROOT, SHEET));
-    const n = WINDOW.size;
+    const portrait = readPng(path.join(ROOT, PORTRAIT));
+    if (portrait.width !== 64 || portrait.height !== 64) {
+        throw new Error(`Expected 64x64 portrait at ${PORTRAIT}, got ${portrait.width}x${portrait.height}`);
+    }
+    const n = portrait.width;
     const grid = [];
     for (let y = 0; y < n; y++) {
         const row = [];
         for (let x = 0; x < n; x++) {
-            const sx = FRAME.col * CELL + WINDOW.x + x;
-            const sy = FRAME.row * CELL + WINDOW.y + y;
-            const i = (sy * sheet.width + sx) * 4;
-            const a = sheet.data[i + 3] / 255;
-            row.push([0, 1, 2].map((c) => Math.round(sheet.data[i + c] * a + BG[c] * (1 - a))));
+            const i = (y * n + x) * 4;
+            const a = portrait.data[i + 3] / 255;
+            row.push([0, 1, 2].map((c) => Math.round(portrait.data[i + c] * a + BG[c] * (1 - a))));
         }
         grid.push(row);
     }
@@ -72,8 +70,9 @@ function toSvg(grid) {
         }
     }
     const paths = [...runs].map(([color, d]) => `    <path fill="${color}" d="${d}"/>`).join('\n');
+    const rx = Math.round(n / 8);
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges">
-  <clipPath id="r"><rect width="${n}" height="${n}" rx="4"/></clipPath>
+  <clipPath id="r"><rect width="${n}" height="${n}" rx="${rx}"/></clipPath>
   <g clip-path="url(#r)">
     <rect width="${n}" height="${n}" fill="${bg}"/>
 ${paths}
