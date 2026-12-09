@@ -256,54 +256,23 @@
       "reason": "pre-Wave-0 bridges baseline; ratchet down on touch"
     },
     "building.command": {
-      "maxTierA": 0.0868,
+      "maxTierA": 0.0857,
       "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
     },
     "building.portal": {
-      "maxTierA": 0.1451,
+      "maxTierA": 0.1385,
       "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
     },
     "building.watchtower": {
       "maxColours": 120,
       "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
     },
-    "equipment.codex.crescentSaber": {
-      "maxColours": 171,
-      "maxTierA": 0.3556,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
     "equipment.codex.dawnblade": {
-      "maxColours": 140,
-      "maxTierA": 0.4797,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.earthbreaker": {
-      "maxColours": 171,
-      "maxTierA": 0.2046,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.engineerWrench": {
-      "maxColours": 151,
-      "maxTierA": 0.2538,
+      "maxTierA": 0.4086,
       "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
     },
     "equipment.codex.greatsword": {
-      "maxColours": 113,
-      "maxTierA": 0.3221,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.polearm": {
-      "maxColours": 137,
-      "maxTierA": 0.1195,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.runeblade": {
-      "maxColours": 122,
-      "maxTierA": 0.2523,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.worldsplitter": {
-      "maxColours": 79,
+      "maxTierA": 0.279,
       "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
     },
     "overlay.accessory.circlet": {
@@ -315,8 +284,7 @@
       "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
     },
     "overlay.accessory.effortUltra": {
-      "maxColours": 172,
-      "maxTierA": 0.7593,
+      "maxTierA": 0.6752,
       "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
     },
     "overlay.accessory.effortXhigh": {
@@ -351,14 +319,6 @@
     "overlay.accessory.wingedHelm": {
       "maxTierA": 0.5366,
       "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.status.effortHigh": {
-      "maxColours": 87,
-      "reason": "pre-Wave-0 statusOverlays baseline; ratchet down on touch"
-    },
-    "overlay.status.effortLow": {
-      "maxColours": 88,
-      "reason": "pre-Wave-0 statusOverlays baseline; ratchet down on touch"
     },
     "prop.anchorChain": {
       "maxGrainRatio": 1.3607,
@@ -485,8 +445,7 @@
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.fishSchoolKoi": {
-      "maxColours": 102,
-      "maxTierA": 0.7637,
+      "maxTierA": 0.7591,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.flowerCart": {
@@ -587,11 +546,6 @@
       "minGrainRatio": 0.5823,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.lakeShrine": {
-      "maxColours": 102,
-      "maxTierA": 0.0605,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.laundryLine": {
       "minGrainRatio": 0.5049,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -649,8 +603,7 @@
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.runeFountain": {
-      "maxColours": 135,
-      "maxTierA": 0.2587,
+      "maxTierA": 0.2175,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.runestone": {
@@ -659,11 +612,6 @@
     },
     "prop.saltCrates": {
       "maxTierA": 0.1027,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.scrollCrates": {
-      "maxColours": 115,
-      "maxTierA": 0.0936,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.seaStack.a": {
@@ -785,9 +733,7 @@
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "veg.boulder.granite.large": {
-      "maxColours": 103,
-      "maxTierA": 0.0542,
-      "minGrainRatio": 0.6885,
+      "maxTierA": 0.0524,
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.boulder.granite.small": {
@@ -795,9 +741,8 @@
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.boulder.mossy.large": {
-      "maxColours": 101,
-      "maxTierA": 0.1154,
-      "minGrainRatio": 0.512,
+      "maxTierA": 0.0516,
+      "minGrainRatio": 0.5505,
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.boulder.mossy.small": {
@@ -823,15 +768,8 @@
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.flowerBed": {
-      "maxColours": 107,
-      "maxTierA": 0.2179,
-      "minGrainRatio": 0.5174,
-      "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
-    },
-    "veg.hedge": {
-      "maxColours": 188,
-      "maxTierA": 0.3592,
-      "maxGrainRatio": 1.5941,
+      "maxTierA": 0.1774,
+      "minGrainRatio": 0.6052,
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.hedgerow": {
@@ -842,12 +780,6 @@
       "maxColours": 43,
       "maxTierA": 0.0567,
       "maxGrainRatio": 1.5444,
-      "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
-    },
-    "veg.planter": {
-      "maxColours": 211,
-      "maxTierA": 0.1126,
-      "maxGrainRatio": 1.3895,
       "reason": "pre-Wave-0 vegetation baseline; ratchet down on touch"
     },
     "veg.root.arch": {
