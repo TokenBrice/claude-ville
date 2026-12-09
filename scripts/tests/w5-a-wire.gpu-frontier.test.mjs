@@ -3,11 +3,13 @@ import test from 'node:test';
 import { registerCoastBake } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { validTerrainSubstrate } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
 import { resolveFrontierFrame } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
-import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
+import { GpuWorldRendererWebGPU, waterInputs } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
+import { PLANAR_WATER_RESOLVE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/PlanarWaterPass.js';
 import {
     BATCH_UNIFORM_LAYOUT, FRAME_UNIFORM_BYTES, FRAME_UNIFORM_LAYOUT, RECORD_CONSTANTS_WGSL, createUniformViews, writeFrameUniforms,
 } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
 import { assembleMarkRoles } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
+import { sceneWgsl } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 
 test('Frontier without forge emitters binds the ambient weather gust field', () => {
     const world = new GpuWorldRendererWebGPU({ width: 1280, height: 720 }, { enabled: false });
@@ -103,6 +105,55 @@ test('the opt-in coast keeps real bank contacts out of the bed and registers the
     assert.ok(changed > 0);
     clean.bake.exposure[0] |= 16;
     assert.equal(validTerrainSubstrate({ substrateRevision: 1 }, clean), false);
+});
+
+test('Harbor planar water keeps unified sea sky continuity and smooths coarse tile corners in waterInputs', () => {
+    // 1. Clean-bed scene shader must apply applyWaterSky uniformly (never carving
+    //    out planarOwns) and PlanarWaterPass must pass through refracted open water
+    //    untouched when skyWeight == 0 && objAlpha == 0.
+    const cleanBedWgsl = sceneWgsl({ cleanBed: true });
+    assert.ok(!cleanBedWgsl.includes('!planarOwns(v_world)'), 'clean bed must not carve out applyWaterSky inside planarOwns');
+    assert.match(PLANAR_WATER_RESOLVE_WGSL, /if\s*\(skyWeight\s*==\s*0u\s*&&\s*objAlpha\s*==\s*0u\)\s*\{\s*return\s+vec4f\(refracted\.rgb,\s*1\.0\);/);
+
+    // 2. waterInputs rounds coarse iso-tile harbor boundaries into a smooth organic
+    //    envelope while preserving every seeded harbor cell inside 1024x512.
+    const coast = { x: -400, y: 400, cols: 800, rows: 500 };
+    const exposure = new Uint8Array(coast.cols * coast.rows).fill(15);
+    const waterMeta = new Map();
+    const harborTiles = new Set();
+    // L-shaped staircase of harbor tiles (strong concave inner corner)
+    for (let tx = 30; tx <= 35; tx++) for (let ty = 18; ty <= 21; ty++) {
+        const key = `${tx},${ty}`;
+        waterMeta.set(key, { region: 'harbor' });
+        harborTiles.add(key);
+    }
+    for (let tx = 30; tx <= 32; tx++) for (let ty = 22; ty <= 25; ty++) {
+        const key = `${tx},${ty}`;
+        waterMeta.set(key, { region: 'harbor' });
+        harborTiles.add(key);
+    }
+    const inputs = waterInputs({
+        frontierCoast: { coast, contacts: new Uint8Array(0), exposure, key: 'test-smooth-basin' },
+        waterMeta,
+        harborTiles,
+        spillwaySplashes: [],
+    });
+    const [rx, ry, rw, rh] = inputs.planarRect;
+    assert.ok(rw > 0 && rw <= 1024 && rw % 2 === 0, `planarRect width ${rw} must be even and <= 1024`);
+    assert.ok(rh > 0 && rh <= 512 && rh % 2 === 0, `planarRect height ${rh} must be even and <= 512`);
+    assert.ok(rx >= coast.x && ry >= coast.y && rx + rw <= coast.x + coast.cols * 2 && ry + rh <= coast.y + coast.rows * 2);
+
+    // Every seeded tile center stays inside localBasin.
+    for (const key of harborTiles) {
+        const [tx, ty] = key.split(',').map(Number);
+        const cx = (tx - ty) * 32, cy = (tx + ty) * 16;
+        const lx = (cx - rx) >> 1, ly = (cy - ry) >> 1;
+        assert.equal(inputs.basin[ly * (rw / 2) + lx], 1, `seeded harbor tile ${key} must stay in basin`);
+    }
+    // The concave notch just outside tile (33,22) is smoothly filled by the blurred envelope.
+    const notchX = (33 - 22) * 32 - 20, notchY = (33 + 22) * 16 - 4;
+    const nlx = (notchX - rx) >> 1, nly = (notchY - ry) >> 1;
+    assert.equal(inputs.basin[nly * (rw / 2) + nlx], 1, 'concave tile stair-step notch must be smoothed into the basin');
 });
 
 // The ordinary unit gate runs on GPU-less hosts. Opt in to the real compiler,

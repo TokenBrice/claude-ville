@@ -868,6 +868,9 @@ fn resolveWaterAt(fragPos: vec2f) -> vec4f {
   let skyNear16 = vec3u(floor(clamp(params.skyNear.rgb, vec3f(0.0), vec3f(1.0)) * 65535.0 + 0.5));
   let sky16 = mix256rgb(skyFar16, skyNear16, SKY_COURSE_MIX[course]);
   let skyWeight = u32(floor(clamp(params.skyFar.w, 0.0, 1.0) * 256.0 + 0.5));
+  if (skyWeight == 0u && objAlpha == 0u) {
+    return vec4f(refracted.rgb, 1.0);
+  }
 
   let bed16 = srgbBytesToLin16(vec3u(round(refracted.rgb * 255.0)));
   let skyRay = mix256rgb(bed16, sky16, skyWeight);

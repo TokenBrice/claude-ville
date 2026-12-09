@@ -847,7 +847,7 @@ fn sceneSurface() -> SurfaceSample {
         color = capSaturation(mix(color, poolAlbedo * MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX * frame.waterMood.x), waterMaxSat());
       }
       color = seaPathCap(color);
-    } else${cleanBed ? ' if (!planarOwns(v_world) || batch.terrainBatch == 0u || frame.skyFar.w == 0.0)' : ''} {
+    } else {
       color = capSaturation(applyWaterSky(color, skyCourse), waterMaxSat());
       // SEA-2 / SEA-3 — open water's share of the cool sky (applyWaterState).
       if (skyCourse == 3 && seaSkyTake > 0.0) { color = capSaturation(seaSkyHue(color, frame.waterSky.rgb, seaSkyTake), waterMaxSat()); }

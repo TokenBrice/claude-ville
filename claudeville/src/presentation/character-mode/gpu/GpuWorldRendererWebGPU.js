@@ -205,7 +205,7 @@ export function planarMirrorFoot(record, waterZ) {
 
 export function waterInputs(terrain) {
     const { coast, contacts } = terrain.frontierCoast;
-    const basin = new Uint16Array(coast.cols * coast.rows);
+    const basinSeed = new Uint8Array(coast.cols * coast.rows);
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     let wetLeft = Infinity, wetRight = -Infinity, wetTop = Infinity, wetBottom = -Infinity;
     for (let ty = 0; ty < MAP_SIZE; ty++) for (let tx = 0; tx < MAP_SIZE; tx++) {
@@ -223,13 +223,77 @@ export function waterInputs(terrain) {
                 if (Math.abs((x + 1 - cx) / (TILE_WIDTH / 2)) + Math.abs((y + 1 - cy) / (TILE_HEIGHT / 2)) > 1) continue;
                 const col = (x - coast.x) >> 1, row = (y - coast.y) >> 1;
                 if (col < 0 || col >= coast.cols || row < 0 || row >= coast.rows) continue;
-                basin[row * coast.cols + col] = 1;
+                basinSeed[row * coast.cols + col] = 1;
             }
         }
         left = Math.min(left, cx - TILE_WIDTH / 2); right = Math.max(right, cx + TILE_WIDTH / 2);
         top = Math.min(top, cy - TILE_HEIGHT / 2); bottom = Math.max(bottom, cy + TILE_HEIGHT / 2);
     }
-    const rect = right < left ? [0, 0, 0, 0] : [left - 10, top - 10, Math.min(1024, right - left + 20), Math.min(512, bottom - top + 20)];
+    // Smooth the coarse iso-tile harbor footprint into a rounded organic basin
+    // envelope (two separable box blurs on the 2 px coast grid, thresholded so
+    // convex corners round cleanly past the Harbor spire reflection and east
+    // map edge without jagged tile stair-steps, staying inside the 1024x512 cap).
+    const basin = new Uint16Array(coast.cols * coast.rows);
+    if (right >= left) {
+        const blurR = 14;
+        const padCells = blurR * 2 + 4;
+        const c0 = Math.max(0, ((left - coast.x) >> 1) - padCells);
+        const c1 = Math.min(coast.cols - 1, ((right - coast.x) >> 1) + padCells);
+        const r0 = Math.max(0, ((top - coast.y) >> 1) - padCells);
+        const r1 = Math.min(coast.rows - 1, ((bottom - coast.y) >> 1) + padCells);
+        const bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+        const bufA = new Float32Array(bw * bh);
+        const bufB = new Float32Array(bw * bh);
+        for (let r = 0; r < bh; r++) {
+            const srcRow = (r0 + r) * coast.cols + c0;
+            const dstRow = r * bw;
+            for (let c = 0; c < bw; c++) bufA[dstRow + c] = basinSeed[srcRow + c];
+        }
+        const span = blurR * 2 + 1;
+        for (let pass = 0; pass < 2; pass++) {
+            for (let r = 0; r < bh; r++) {
+                const row = r * bw;
+                let sum = 0;
+                for (let k = -blurR; k <= blurR; k++) sum += bufA[row + Math.min(bw - 1, Math.max(0, k))];
+                for (let c = 0; c < bw; c++) {
+                    bufB[row + c] = sum / span;
+                    sum += bufA[row + Math.min(bw - 1, c + blurR + 1)] - bufA[row + Math.max(0, c - blurR)];
+                }
+            }
+            for (let c = 0; c < bw; c++) {
+                let sum = 0;
+                for (let k = -blurR; k <= blurR; k++) sum += bufB[Math.min(bh - 1, Math.max(0, k)) * bw + c];
+                for (let r = 0; r < bh; r++) {
+                    bufA[r * bw + c] = sum / span;
+                    sum += bufB[Math.min(bh - 1, r + blurR + 1) * bw + c] - bufB[Math.max(0, r - blurR) * bw + c];
+                }
+            }
+        }
+        let sLeft = left, sRight = right, sTop = top, sBottom = bottom;
+        for (let r = 0; r < bh; r++) {
+            const row = r0 + r;
+            const wy = coast.y + row * 2;
+            for (let c = 0; c < bw; c++) {
+                const col = c0 + c;
+                const cell = row * coast.cols + col;
+                if (!basinSeed[cell] && bufA[r * bw + c] < 0.24) continue;
+                basin[cell] = 1;
+                const wx = coast.x + col * 2;
+                if (wx < sLeft) sLeft = wx;
+                if (wx + 2 > sRight) sRight = wx + 2;
+                if (wy < sTop) sTop = wy;
+                if (wy + 2 > sBottom) sBottom = wy + 2;
+            }
+        }
+        left = sLeft; right = sRight; top = sTop; bottom = sBottom;
+    }
+    const coastMaxX = coast.x + coast.cols * 2;
+    const coastMaxY = coast.y + coast.rows * 2;
+    const rectX = right < left ? 0 : Math.max(coast.x, Math.floor((left - 10) / 2) * 2);
+    const rectY = right < left ? 0 : Math.max(coast.y, Math.floor((top - 10) / 2) * 2);
+    const rectW = right < left ? 0 : Math.min(1024, Math.min(coastMaxX - rectX, Math.ceil((right + 10 - rectX) / 2) * 2));
+    const rectH = right < left ? 0 : Math.min(512, Math.min(coastMaxY - rectY, Math.ceil((bottom + 10 - rectY) / 2) * 2));
+    const rect = right < left ? [0, 0, 0, 0] : [rectX, rectY, rectW, rectH];
     // A single field covers the duck ponds and Harbor. Only the Harbor owns planar color.
     const rippleScale = Math.min(RIPPLE_GRID_WIDTH / Math.max(1, wetRight - wetLeft), RIPPLE_GRID_HEIGHT / Math.max(1, wetBottom - wetTop));
     const rippleOrigin = Number.isFinite(wetLeft) ? [wetLeft, wetTop] : [0, 0];
@@ -2227,7 +2291,10 @@ export class GpuWorldRendererWebGPU {
             contacts: upload('contacts', contact, 'rgba8', width, height), basinMap: upload('basin', basin, 'r16ui', width / 2, height / 2),
             coast: maskView, rippleState: ripple ? ripple.getReadView() : empty,
         });
-        const linearSky = row => [...row.slice(0, 3).map(c => srgb8ToLinear16(Math.round(255 * c)) / 65535), row[3]];
+        // The clean bed already carries the ocean's unified applyWaterSky + seaSkyHue
+        // reflection, so PlanarWaterPass blends only real reflected objects over the
+        // bed (skyWeight = 0) and leaves empty harbor water continuous with the sea.
+        const linearSky = row => [...row.slice(0, 3).map(c => srgb8ToLinear16(Math.round(255 * c)) / 65535), 0];
         pass.encode(encoder, { ...state, waterZ, planarRect, basinId: 1, records, admittedCount, mirrorBatches, captureMirror,
             bedCopy: { source: target.color.texture, bed: this._waterBed, origin: [x, y], size: [w, h] },
             featureMask: this._frontierMask, maxSat: waterMaxSaturation({ night: state.waterMood[0], storm: state.waterMood[1] }),
