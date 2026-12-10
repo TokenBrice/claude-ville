@@ -559,6 +559,9 @@ function main() {
     const materialPng = readPng(HARBOR_MATERIAL_PATH);
     const { png, stats, pierCount } = bakeHarborUnderside({ basePng, occluderPng, materialPng });
 
+    if (pierCount < 3) {
+        throw new Error(`underside bake detected only ${pierCount} pier(s) (expected >= 3 — check SURFACE_SPECS.harbor pier deck RGB matchers)`);
+    }
     if (stats.semiAlphaPixels !== 0) {
         throw new Error(`underside bake produced ${stats.semiAlphaPixels} semi-alpha pixels (expected 0)`);
     }

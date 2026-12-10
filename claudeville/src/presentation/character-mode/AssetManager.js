@@ -490,7 +490,9 @@ export class AssetManager {
         const entries = this._entriesCache || [];
         this._loadMisses = [];
         const criticalEntries = entries.filter((entry) => (
-            entry?.sourceOnly !== true && (
+            entry?.sourceOnly !== true
+            && entry?.seasonalOverlay !== true
+            && (
                 !this._isCharacterEntry(entry)
                 || !this._characterSelectionProvided
                 || this._requestedCharacterIds.has(entry.id)
@@ -873,6 +875,7 @@ export class AssetManager {
         for (const controller of this._actionStripLoadControllers.values()) controller.abort();
         this._actionStripLoadControllers.clear();
         this._actionStripLoads.clear();
+        this._seasonalLoads?.clear();
     }
 
     async _fetchText(path, { signal = null } = {}) {
@@ -898,6 +901,43 @@ export class AssetManager {
         return out;
     }
 
+    /**
+     * Load authored seasonal architectural overlays (`winter` or `autumn`)
+     * off the critical boot path when a season activates. Idempotent per season.
+     */
+    requestSeasonalAssets(season, { signal = null } = {}) {
+        if (season !== 'winter' && season !== 'autumn') return Promise.resolve(false);
+        if (this._disposed || this._suspended || signal?.aborted) return Promise.resolve(false);
+        this._seasonalLoads ||= new Map();
+        const existing = this._seasonalLoads.get(season);
+        if (existing) return existing;
+        const generation = this._loadGeneration;
+        const entries = this._entriesCache || [];
+        const jobs = [];
+        for (const entry of entries) {
+            if (!entry || entry.sourceOnly === true) continue;
+            if (entry.seasonalOverlay === true && entry.id?.endsWith(`.${season}`)) {
+                if (!this.has(entry.id, { request: false })) {
+                    jobs.push(this._loadEntry(entry, { signal, generation }));
+                }
+            }
+            if (entry.id?.startsWith('building.') && entry.layers) {
+                const layer = entry.layers[season];
+                if (layer && layer.seasonal === season) {
+                    const layerId = `${entry.id}.${season}`;
+                    if (!this.has(layerId, { request: false })) {
+                        const layerPath = `assets/sprites/buildings/${entry.id}/${season}.png`;
+                        jobs.push(this._loadLayer(layerId, layer, layerPath, { signal, generation }));
+                    }
+                }
+            }
+        }
+        if (!jobs.length) return Promise.resolve(true);
+        const promise = Promise.all(jobs).then(() => true).catch(() => false);
+        this._seasonalLoads.set(season, promise);
+        return promise;
+    }
+
     _indexManifestEntries(entries) {
         const indexed = new Map(entries.map((entry) => [entry.id, entry]));
         for (const entry of entries) {
@@ -913,7 +953,7 @@ export class AssetManager {
                     materialClass: layer.materialClass || entry.materialClass,
                     elevation: layer.elevation || entry.elevation,
                     occluder: layer.occluder || entry.occluder,
-                    atlasFrame: parentAtlas?.atlas && layer?.atlasExclude !== true
+                    atlasFrame: parentAtlas?.atlas && layer?.atlasExclude !== true && !layer?.seasonal
                         ? { atlas: parentAtlas.atlas, key: id }
                         : null,
                     parentId: entry.id,
@@ -943,7 +983,7 @@ export class AssetManager {
             : null;
         const layersPromise = entry.layers
             ? Promise.all(Object.entries(entry.layers).map(([name, layer]) => {
-                if (name === 'base') return null;
+                if (name === 'base' || layer?.seasonal) return null;
                 const layerId = `${entry.id}.${name}`;
                 // Building overlay layers (e.g. watchfire, beacon) live beside the
                 // base PNG at buildings/<id>/<name>.png — same convention the

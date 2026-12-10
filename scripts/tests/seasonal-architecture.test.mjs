@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
+import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
 import { PropWinter } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
 import { buildCentralBridgeParapetSprite } from '../../claudeville/src/presentation/character-mode/BridgeParapet.js';
 import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
@@ -580,4 +581,103 @@ test('BridgeParapet follows PropWinter across Summer/Autumn/Winter and attaches 
     assert.equal(surfaceRecords[0].surfaceKey, 'bridge.landmark.civic.ns');
     assert.equal(surfaceRecords[0].surfaceSource, surfPage);
     assert.deepEqual(surfaceRecords[0].surfaceOffset, [4 + 58, 6 + 34]);
+});
+
+test('BuildingSprite masks only the cutaway polygon when a canvas DOM is present and caches the cut copy', (t) => {
+    const prevDocument = globalThis.document;
+    const ops = [];
+    globalThis.document = {
+        createElement(tag) {
+            if (tag !== 'canvas') return {};
+            const canvas = {
+                width: 0,
+                height: 0,
+                getContext() {
+                    return {
+                        imageSmoothingEnabled: true,
+                        globalCompositeOperation: 'source-over',
+                        save() {},
+                        restore() {},
+                        drawImage(img, x, y) { ops.push({ op: 'drawImage', img, x, y }); },
+                        beginPath() { ops.push({ op: 'beginPath' }); },
+                        moveTo(x, y) { ops.push({ op: 'moveTo', x, y }); },
+                        lineTo(x, y) { ops.push({ op: 'lineTo', x, y }); },
+                        closePath() { ops.push({ op: 'closePath' }); },
+                        fill() { ops.push({ op: 'fill', gco: this.globalCompositeOperation }); },
+                    };
+                },
+            };
+            return canvas;
+        },
+    };
+    t.after(() => {
+        if (prevDocument === undefined) delete globalThis.document;
+        else globalThis.document = prevDocument;
+    });
+
+    const { sprite, building, winterImg } = makeBuildingFixture();
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 3;
+    sprite._apertureModel = { buildingType: 'forge', state: 'open' };
+    sprite._apertureProfile = { cut: { x0: 100, x1: 180, top: 80, bottom: 160, slope: -0.5 } };
+
+    const cut1 = sprite.buildingSeasonalLayerFor(building);
+    assert.ok(cut1, 'returns cutaway-masked overlay instead of dropping entire building snow');
+    assert.equal(cut1.revision, 'seasonal:winter:cut');
+    assert.notEqual(cut1.canvas, winterImg);
+    assert.ok(ops.some((o) => o.op === 'fill' && o.gco === 'destination-out'), 'cuts parallelogram with destination-out');
+    const opsAfterFirst = ops.length;
+
+    const cut2 = sprite.buildingSeasonalLayerFor(building);
+    assert.strictEqual(cut2, cut1, 'second call returns cached cutaway-masked descriptor with zero redraw');
+    assert.equal(ops.length, opsAfterFirst);
+});
+
+test('AssetManager excludes seasonal overlays from critical boot and atlasFrame, and lazy-loads them per season', async () => {
+    const am = new AssetManager();
+    const manifest = {
+        buildings: [{
+            id: 'building.command',
+            width: 360,
+            height: 240,
+            atlasFrame: { atlas: 'world-pilot', key: 'building.command' },
+            layers: {
+                gate: { width: 120, height: 80, frames: 3, frameW: 40, frameH: 80 },
+                winter: { width: 360, height: 240, seasonal: 'winter', minSnowBucket: 2 },
+                autumn: { width: 360, height: 240, seasonal: 'autumn' },
+            },
+        }],
+        bridges: [
+            { id: 'bridge.landmark.civic.ns', width: 256, height: 208 },
+            { id: 'bridge.landmark.civic.ns.winter', width: 256, height: 208, seasonalOverlay: true },
+            { id: 'bridge.landmark.civic.ns.autumn', width: 256, height: 208, seasonalOverlay: true },
+        ],
+    };
+    const flat = am._flattenManifest(manifest);
+    const indexed = am._indexManifestEntries(flat);
+    assert.ok(indexed.get('building.command.gate')?.atlasFrame, 'non-seasonal layer retains atlasFrame');
+    assert.equal(indexed.get('building.command.winter')?.atlasFrame, null, 'seasonal winter layer excluded from atlasFrame');
+    assert.equal(indexed.get('building.command.autumn')?.atlasFrame, null, 'seasonal autumn layer excluded from atlasFrame');
+
+    const loadedLayers = [];
+    const loadedEntries = [];
+    am._entriesCache = flat;
+    am._entryById = indexed;
+    am._loadLayer = async (id) => { loadedLayers.push(id); };
+    am._loadEntry = async (entry) => { loadedEntries.push(entry.id); };
+
+    // Request autumn only -> loads autumn building layer + autumn bridge overlay, never winter.
+    await am.requestSeasonalAssets('autumn');
+    assert.deepEqual(loadedLayers, ['building.command.autumn']);
+    assert.deepEqual(loadedEntries, ['bridge.landmark.civic.ns.autumn']);
+
+    // Idempotent second call for autumn triggers no extra loads.
+    await am.requestSeasonalAssets('autumn');
+    assert.deepEqual(loadedLayers, ['building.command.autumn']);
+    assert.deepEqual(loadedEntries, ['bridge.landmark.civic.ns.autumn']);
+
+    // Request winter -> loads winter building layer + winter bridge overlay.
+    await am.requestSeasonalAssets('winter');
+    assert.deepEqual(loadedLayers, ['building.command.autumn', 'building.command.winter']);
+    assert.deepEqual(loadedEntries, ['bridge.landmark.civic.ns.autumn', 'bridge.landmark.civic.ns.winter']);
 });

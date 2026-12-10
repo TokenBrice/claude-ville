@@ -100,7 +100,12 @@ export const FACADE_REGIONS = Object.freeze({
             [131, 14, 18, 28],
         ],
         quayStonePoly: [
-            [0, 166], [42, 154], [42, 206], [94, 206], [96, 226], [3, 187],
+            [0, 166], [38, 154], [42, 206], [94, 206], [96, 226], [3, 187],
+        ],
+        // Stone quay surface & coping face between the house and pier roots
+        // (keeps weathered sandy-buff pavers STONE while crane & pier decks stay TIMBER).
+        quayDeckStonePoly: [
+            [94, 170], [210, 124], [238, 128], [232, 140], [96, 214], [94, 206],
         ],
         leaf: [[130, 136, 14, 25]],
         metal: [
@@ -159,6 +164,8 @@ export function isBrown(r, g, b) {
     if (OAK_FROM[hexOf(r, g, b)]) return true;
     const { h, s, v } = rgbToHsv(r, g, b);
     if (h >= 330) return s >= 0.26 && s <= 0.55 && v <= 0.6;
+    // Aged cream plaster and sunlit warm limestone stay STONE, not TIMBER.
+    if (v >= 0.68 && s < 0.36) return false;
     return h <= 42 && s >= 0.26 && v <= 0.88 && !isFlame(r, g, b);
 }
 
@@ -283,6 +290,7 @@ export function facadeMaterial(type, albedo, emissive, existingMaterial = null) 
             } else if (inside(regions.metal, x, y) && isFitting(r, g, b) && !isInk(r, g, b)) {
                 cls[y * width + x] = METAL;
             } else if (!inPoly(regions.quayStonePoly, x, y)
+                && !inPoly(regions.quayDeckStonePoly, x, y)
                 && (inside(regions.timber, x, y) || inLeaf(regions.leaf, x, y))
                 && isBrown(r, g, b)) {
                 cls[y * width + x] = TIMBER;
@@ -398,6 +406,15 @@ export function facadeGate(gate, base) {
 }
 
 
+const MIN_STONE_PIXELS = Object.freeze({
+    command: 34000,
+    tavern: 22500,
+    harbor: 22000,
+    watchtower: 18000,
+    forge: 24500,
+    mine: 22000,
+});
+
 function main() {
     const check = process.argv.includes('--check');
     let stale = 0;
@@ -415,6 +432,8 @@ function main() {
         const counts = {};
         for (let p = 0; p < png.width * png.height; p++) if (png.data[p * 4 + 3]) counts[png.data[p * 4]] = (counts[png.data[p * 4]] || 0) + 1;
         const drift = Buffer.compare(first.data, png.data) !== 0;
+        const stoneFloor = MIN_STONE_PIXELS[type] || 0;
+        const stoneDrift = (counts[STONE] || 0) < stoneFloor;
 
         const stripUpdates = [];
         for (const s of (cfg.strips || [])) {
@@ -427,9 +446,9 @@ function main() {
         const stripsOk = stripUpdates.every((u) => u.same);
 
         if (check) {
-            const ok = !changed && !drift && existsSync(target) && samePixels(read(`${dir}/base.material.png`), png) && stripsOk;
+            const ok = !changed && !drift && !stoneDrift && existsSync(target) && samePixels(read(`${dir}/base.material.png`), png) && stripsOk;
             if (!ok) stale++;
-            console.log(`[facade-materials] ${type} ${ok ? 'ok' : `STALE (${changed} albedo texels to edit)`} ${JSON.stringify(counts)}`);
+            console.log(`[facade-materials] ${type} ${ok ? 'ok' : `STALE (${changed} albedo texels to edit${stoneDrift ? `, stone ${counts[STONE] || 0} < ${stoneFloor}` : ''})`} ${JSON.stringify(counts)}`);
         } else {
             if (drift) throw new Error(`${type}: the ramp edits moved the classification; review the tables`);
             if (changed) writePng(join(spritesRoot, dir, 'base.png'), edited);

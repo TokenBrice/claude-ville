@@ -254,8 +254,22 @@ test('§2.6.5: winter civic bridge grass pads remap onto grassDormant, flowers g
     }
     // Pass 2 remastered bridge abutments replace the old neon pink flower dots
     // with natural mossy turf/ferns (`leaves > 2000`), while still verifying any
-    // bloom texel remaps onto dormant stems if present.
+    // bloom texel remaps onto dormant stems via a synthetic bloom-in-green fixture.
     assert.ok(leaves > 2000, `expected >2000 mossy pad leaf pixels, got ${leaves}`);
+    {
+        const sw = 5, sh = 5;
+        const syn = new Uint8ClampedArray(sw * sh * 4);
+        for (let p = 0; p < sw * sh; p++) {
+            syn[p * 4] = 88; syn[p * 4 + 1] = 132; syn[p * 4 + 2] = 60; syn[p * 4 + 3] = 255;
+        }
+        // Center bloom pixel surrounded by green turf
+        const mid = 12 * 4;
+        syn[mid] = 224; syn[mid + 1] = 120; syn[mid + 2] = 148; syn[mid + 3] = 255;
+        const synMask = plantMask(syn, sw, sh);
+        assert.equal(synMask[12], 2, 'synthetic center texel detected as bloom');
+        winterPropPixels(syn, sw, sh, { ...spec, winter: true, bucket: 0 });
+        assert.ok(stems.has(rgbKey(syn, mid)), 'synthetic bloom remaps onto dormant stem');
+    }
 
     // Winter with snow (bucket 2): pads take snow on top while keeping dormant turf below.
     const winterSnow = Uint8ClampedArray.from(png.data);

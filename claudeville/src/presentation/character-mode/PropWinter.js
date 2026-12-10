@@ -500,10 +500,29 @@ export class PropWinter {
     }
 
     // True when the state changed (callers repaint their flora prop caches),
-    // or when a baked prop's surface channel arrived for a snowed state.
+    // or when a baked prop's surface channel or seasonal overlay arrived.
     sync(season, snowCover) {
         const next = season || 'summer';
         const bucket = snowBucketOf(snowCover);
+        const assets = this.host?.assets || this.assets;
+        if ((next === 'winter' || next === 'autumn') && assets?.requestSeasonalAssets) {
+            this._requestedSeasonal ||= new Set();
+            if (!this._requestedSeasonal.has(next)) {
+                this._requestedSeasonal.add(next);
+                assets.requestSeasonalAssets(next).then((loaded) => {
+                    if (loaded) this._seasonalOverlayArrived = true;
+                });
+            }
+        }
+        if (this._seasonalOverlayArrived) {
+            this._seasonalOverlayArrived = false;
+            if (next === 'winter' || next === 'autumn') {
+                this.season = next;
+                this.bucket = bucket;
+                this.release();
+                return true;
+            }
+        }
         if (this._surfaceArrived) {
             this._surfaceArrived = false;
             if (this.bucket) {

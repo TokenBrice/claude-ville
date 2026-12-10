@@ -3654,7 +3654,11 @@ export class BuildingSprite {
     syncRoofWeather(atmosphere, ground, motionScale = this.motionScale, motionTimeMs = 0, lightningSheen = 0) {
         this.roofWeather.sync(atmosphere, ground, motionScale, motionTimeMs, lightningSheen);
         const season = seasonTokenForAtmosphere(atmosphere);
-        this.roofWeather.season = season || (typeof atmosphere?.season === 'string' && atmosphere.season ? atmosphere.season : 'summer');
+        const resolved = season || (typeof atmosphere?.season === 'string' && atmosphere.season ? atmosphere.season : 'summer');
+        this.roofWeather.season = resolved;
+        if (resolved === 'winter' || resolved === 'autumn') {
+            this.assets?.requestSeasonalAssets?.(resolved);
+        }
     }
 
     // The roof snow / wet-course / low-sun glint patch of `building`
@@ -3683,32 +3687,110 @@ export class BuildingSprite {
     }
 
     // Authored sculpted seasonal overlay (`winter` snowdrifts/icicles or `autumn`
-    // ivy/fallen leaves) on `building`, cached per (type, season) with zero
-    // per-frame allocations. Returns null in spring/summer, below minSnowBucket,
-    // when the overlay image is absent/unloaded, or while an inspection cutaway
-    // aperture is open on the building.
+    // ivy/fallen leaves) on `building`, cached per type with zero per-frame string
+    // or object allocations. Returns null in spring/summer, below minSnowBucket,
+    // or when the overlay image is absent/unloaded. When an inspection cutaway
+    // aperture is open, returns a lazily cached copy with only the cutaway polygon
+    // cleared so uncut roofs and walls retain their seasonal snow/ivy (falls back
+    // to null in headless runtimes without a DOM canvas).
     buildingSeasonalLayerFor(building) {
         const type = building?.type;
         if (!type) return null;
         const season = this.roofWeather?.season;
         if (season !== 'winter' && season !== 'autumn') return null;
-        if (this._openApertureFor(building)) return null;
-        const entry = this.assets?.getEntry?.(`building.${type}`);
+        const slots = this._seasonalLayerCache || (this._seasonalLayerCache = new Map());
+        let slot = slots.get(type);
+        if (!slot) {
+            slot = {
+                entryId: `building.${type}`,
+                winterId: `building.${type}.winter`,
+                autumnId: `building.${type}.autumn`,
+                winter: null,
+                autumn: null,
+                winterCut: null,
+                autumnCut: null,
+                winterCutSrc: null,
+                autumnCutSrc: null,
+            };
+            slots.set(type, slot);
+        }
+        const entry = this.assets?.getEntry?.(slot.entryId);
         const layer = season === 'winter' ? entry?.layers?.winter : entry?.layers?.autumn;
         if (!layer || layer.seasonal !== season) return null;
         if (season === 'winter') {
             const minBucket = layer.minSnowBucket ?? 2;
             if ((this.roofWeather?.bucket || 0) < minBucket) return null;
         }
-        const img = this.assets?.get?.(season === 'winter' ? `building.${type}.winter` : `building.${type}.autumn`);
-        if (!img || img.complete === false || img.naturalWidth === 0) return null;
+        const imgId = season === 'winter' ? slot.winterId : slot.autumnId;
+        const img = this.assets?.get?.(imgId);
+        if (!img || img.complete === false || img.naturalWidth === 0) {
+            this.assets?.requestSeasonalAssets?.(season);
+            return null;
+        }
         const w = img.naturalWidth || img.width || 0;
         const h = img.naturalHeight || img.height || 0;
         if (!(w > 0 && h > 0)) return null;
-        const cache = this._seasonalLayerCache || (this._seasonalLayerCache = new Map());
-        const cacheKey = `${type}:${season}`;
         const materialClass = layer.materialClass || (season === 'winter' ? 'stone' : 'foliage');
-        let desc = cache.get(cacheKey);
+
+        const open = this._openApertureFor(building);
+        if (open) {
+            const cut = open.profile?.cut;
+            if (!cut || typeof document === 'undefined') return null;
+            const cutKey = season === 'winter' ? 'winterCut' : 'autumnCut';
+            const srcKey = season === 'winter' ? 'winterCutSrc' : 'autumnCutSrc';
+            let cutDesc = slot[cutKey];
+            if (!cutDesc || slot[srcKey] !== img) {
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const g = canvas.getContext('2d');
+                if (!g) return null;
+                g.imageSmoothingEnabled = false;
+                g.drawImage(img, 0, 0);
+                // Clear only the cutaway parallelogram so the open room stays unobstructed
+                // while uncut roofs, buttresses, and walls keep their snow/ivy.
+                const x0 = cut.x0 ?? 0;
+                const x1 = cut.x1 ?? 0;
+                const slope = cut.slope ?? 0;
+                const top0 = cut.top ?? 0;
+                const bot0 = cut.bottom ?? 0;
+                const dx = x1 - x0;
+                g.save();
+                g.globalCompositeOperation = 'destination-out';
+                g.beginPath();
+                g.moveTo(x0, top0);
+                g.lineTo(x1, top0 + slope * dx);
+                g.lineTo(x1, bot0 + slope * dx);
+                g.lineTo(x0, bot0);
+                g.closePath();
+                g.fill();
+                g.restore();
+                slot[srcKey] = img;
+                if (!cutDesc) {
+                    cutDesc = {
+                        canvas,
+                        left: 0,
+                        top: 0,
+                        w,
+                        h,
+                        sx: 0,
+                        revision: season === 'winter' ? 'seasonal:winter:cut' : 'seasonal:autumn:cut',
+                        materialClass,
+                    };
+                    slot[cutKey] = cutDesc;
+                } else {
+                    cutDesc.canvas = canvas;
+                    cutDesc.w = w;
+                    cutDesc.h = h;
+                    cutDesc.materialClass = materialClass;
+                }
+            } else if (cutDesc.materialClass !== materialClass) {
+                cutDesc.materialClass = materialClass;
+            }
+            return cutDesc;
+        }
+
+        let desc = season === 'winter' ? slot.winter : slot.autumn;
         if (!desc) {
             desc = {
                 canvas: img,
@@ -3717,10 +3799,11 @@ export class BuildingSprite {
                 w,
                 h,
                 sx: 0,
-                revision: `seasonal:${season}`,
+                revision: season === 'winter' ? 'seasonal:winter' : 'seasonal:autumn',
                 materialClass,
             };
-            cache.set(cacheKey, desc);
+            if (season === 'winter') slot.winter = desc;
+            else slot.autumn = desc;
         } else if (desc.canvas !== img || desc.w !== w || desc.h !== h || desc.materialClass !== materialClass) {
             desc.canvas = img;
             desc.w = w;

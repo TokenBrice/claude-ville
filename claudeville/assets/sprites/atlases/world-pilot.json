@@ -99,14 +99,12 @@
         "emissive.archive.windows",
         "emissive.archive.door-spill"
       ],
-      "frameCount": 6,
+      "frameCount": 4,
       "frames": [
         "building.archive",
         "building.archive.astrolabe",
-        "building.archive.autumn",
         "building.archive.door",
-        "building.archive.lectern",
-        "building.archive.winter"
+        "building.archive.lectern"
       ],
       "id": "building.archive",
       "materialClass": "stone",
@@ -133,23 +131,21 @@
         "emissive.command.windows",
         "emissive.command.braziers"
       ],
-      "frameCount": 10,
+      "frameCount": 8,
       "frames": [
         "building.command",
-        "building.command.autumn",
         "building.command.banner",
         "building.command.bannerError",
         "building.command.bannerLimit",
         "building.command.brazierFlames",
         "building.command.braziers",
         "building.command.gate",
-        "building.command.laurels",
-        "building.command.winter"
+        "building.command.laurels"
       ],
       "id": "building.command",
       "materialClass": "stone",
       "sourcePath": "buildings/building.command/base.png",
-      "sourceSha256": "7289b0589deeff172a7c67a92b1034616a2fcc83d4e8079b14356acac4015f6d",
+      "sourceSha256": "d597dc252bdc4565976015f7d44453878bc34f24f4991e14f6191bb013d0345f",
       "sourceSize": {
         "h": 240,
         "w": 360
@@ -170,20 +166,18 @@
       "emissiveSources": [
         "emissive.forge.furnace"
       ],
-      "frameCount": 7,
+      "frameCount": 5,
       "frames": [
         "building.forge",
-        "building.forge.autumn",
         "building.forge.banked",
         "building.forge.bellows",
         "building.forge.billetRack",
-        "building.forge.hearth",
-        "building.forge.winter"
+        "building.forge.hearth"
       ],
       "id": "building.forge",
       "materialClass": "stone",
       "sourcePath": "buildings/building.forge/base.png",
-      "sourceSha256": "2fec66776cdc5af3aaa6ee69e2f620ea2a8f10ec420b184da4429c128e4ba7c5",
+      "sourceSha256": "10fb9f4ede2afda83791a2a972e3d3b165bee403c4079f9ddb8bc4166f7079f9",
       "sourceSize": {
         "h": 232,
         "w": 256
@@ -206,14 +200,12 @@
         "emissive.harbor.lantern",
         "emissive.harbor.tideClock"
       ],
-      "frameCount": 6,
+      "frameCount": 4,
       "frames": [
         "building.harbor",
-        "building.harbor.autumn",
         "building.harbor.bunting",
         "building.harbor.crane",
-        "building.harbor.door",
-        "building.harbor.winter"
+        "building.harbor.door"
       ],
       "id": "building.harbor",
       "materialClass": "stone",
@@ -240,14 +232,12 @@
         "emissive.mine.cave",
         "emissive.mine.crystals"
       ],
-      "frameCount": 6,
+      "frameCount": 4,
       "frames": [
         "building.mine",
-        "building.mine.autumn",
         "building.mine.crystalPlinth",
         "building.mine.crystalPlinthGlow",
-        "building.mine.sheave",
-        "building.mine.winter"
+        "building.mine.sheave"
       ],
       "id": "building.mine",
       "materialClass": "stone",
@@ -274,16 +264,14 @@
         "emissive.portal.vortex",
         "emissive.portal.runes"
       ],
-      "frameCount": 8,
+      "frameCount": 6,
       "frames": [
         "building.portal",
-        "building.portal.autumn",
         "building.portal.obeliskBraziers",
         "building.portal.obeliskBraziersGlow",
         "building.portal.portalGlow",
         "building.portal.runes",
-        "building.portal.slumber",
-        "building.portal.winter"
+        "building.portal.slumber"
       ],
       "id": "building.portal",
       "materialClass": "stone",
@@ -309,19 +297,17 @@
       "emissiveSources": [
         "emissive.taskboard.lanterns"
       ],
-      "frameCount": 6,
+      "frameCount": 4,
       "frames": [
         "building.taskboard",
-        "building.taskboard.autumn",
         "building.taskboard.lanternEast",
         "building.taskboard.lanternWest",
-        "building.taskboard.ribbons",
-        "building.taskboard.winter"
+        "building.taskboard.ribbons"
       ],
       "id": "building.taskboard",
       "materialClass": "timber",
       "sourcePath": "buildings/building.taskboard/base.png",
-      "sourceSha256": "e9a32e9f003b90e46664c19ca8ede1c3c9e7b1d753e5e854867110306e0767bd",
+      "sourceSha256": "356b30f97d54f3649c257a46dcaea5efc4ce797f555bce77e1e0276c7cae6d2f",
       "sourceSize": {
         "h": 232,
         "w": 256
@@ -342,19 +328,17 @@
       "emissiveSources": [
         "emissive.tavern.windows"
       ],
-      "frameCount": 6,
+      "frameCount": 4,
       "frames": [
         "building.tavern",
-        "building.tavern.autumn",
         "building.tavern.banked",
         "building.tavern.garland",
-        "building.tavern.hearth",
-        "building.tavern.winter"
+        "building.tavern.hearth"
       ],
       "id": "building.tavern",
       "materialClass": "stone",
       "sourcePath": "buildings/building.tavern/base.png",
-      "sourceSha256": "f436e9f0b36da81390f08490cd50ffdfb653885b571aac7aa9cc9487dcd59638",
+      "sourceSha256": "827200db176fa9983f7be20fed52f02e81e7cd1a180ff8c27f815104e6727545",
       "sourceSize": {
         "h": 288,
         "w": 296
@@ -376,20 +360,18 @@
         "emissive.watchtower.windows",
         "emissive.watchtower.beacon"
       ],
-      "frameCount": 7,
+      "frameCount": 5,
       "frames": [
         "building.watchtower",
-        "building.watchtower.autumn",
         "building.watchtower.beacon",
         "building.watchtower.door",
         "building.watchtower.lens",
-        "building.watchtower.pennants",
-        "building.watchtower.winter"
+        "building.watchtower.pennants"
       ],
       "id": "building.watchtower",
       "materialClass": "stone",
       "sourcePath": "buildings/building.watchtower/base.png",
-      "sourceSha256": "96bff9137fe998fc389d237e35e915c33acd4421e3f72ebc13aefb93d5d363fc",
+      "sourceSha256": "b8e85cdca9f719c22094ab20245be36d37c95b5a8643e03c2e5d6031f4c7205d",
       "sourceSize": {
         "h": 384,
         "w": 288
@@ -590,10 +572,10 @@
     }
   },
   "channelSha256": {
-    "albedo": "1be3e0cfea2f237bf31b87416015ced156eed85b21951b3e47c74a3397229e47",
-    "emissive": "d0191a34b45d8383011c0ad82616fa41334bcc1488d4ff3d81154d76e3ae2a08",
-    "material": "a53ce7d8d3750edb1fedf23560fc2ec5f55cfeb30aba740450da91344364f4fd",
-    "occluder": "8313977d75b065f2a422d95800acaf1f9748f2ce294b4658d7ca65e4ec0ecd40"
+    "albedo": "9b09f79e2815b2c95e90cc2c73ecda66c61fc9af5e761cb284a4d71ba95433b9",
+    "emissive": "17f15fc9335042457025a9cd9054179842716e83a30a41f0369fbb4833a66a14",
+    "material": "87dc9900fb585cf58cdfe01e28a6eacf9db24eff9f477ebeb1b2b9222a079c7c",
+    "occluder": "ffe52430c699a31f65b5ca8fed665cc1e1990741058150d7bd50e5f8fbc217aa"
   },
   "channels": {
     "albedo": "assets/sprites/atlases/world-pilot.albedo.png",
@@ -601,7 +583,7 @@
     "material": "assets/sprites/atlases/world-pilot.material.png",
     "occluder": "assets/sprites/atlases/world-pilot.occluder.png"
   },
-  "contentHeight": 1828,
+  "contentHeight": 1056,
   "frames": {
     "atmosphere.light.fire-glow": {
       "anchor": [
@@ -628,13 +610,13 @@
         "h": 68,
         "w": 68,
         "x": 996,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 64,
         "w": 64,
         "x": 998,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -682,13 +664,13 @@
         "h": 68,
         "w": 68,
         "x": 1064,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 64,
         "w": 64,
         "x": 1066,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -736,13 +718,13 @@
         "h": 68,
         "w": 68,
         "x": 1132,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 64,
         "w": 64,
         "x": 1134,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -796,14 +778,14 @@
       "paddedRect": {
         "h": 244,
         "w": 340,
-        "x": 728,
-        "y": 948
+        "x": 996,
+        "y": 388
       },
       "rect": {
         "h": 240,
         "w": 336,
-        "x": 730,
-        "y": 950
+        "x": 998,
+        "y": 390
       },
       "sidecars": {
         "emissive": "buildings/building.archive/base.emissive.png",
@@ -842,13 +824,13 @@
         "h": 28,
         "w": 84,
         "x": 0,
-        "y": 1800
+        "y": 1028
       },
       "rect": {
         "h": 24,
         "w": 80,
         "x": 2,
-        "y": 1802
+        "y": 1030
       },
       "sidecars": {
         "emissive": null,
@@ -871,51 +853,6 @@
         "layer": "astrolabe"
       }
     },
-    "building.archive.autumn": {
-      "anchor": [
-        167,
-        182
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 130,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 244,
-        "w": 340,
-        "x": 1068,
-        "y": 948
-      },
-      "rect": {
-        "h": 240,
-        "w": 336,
-        "x": 1070,
-        "y": 950
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.archive/autumn.png",
-      "sourceRect": {
-        "h": 240,
-        "w": 336,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "73e476d5babffbc51fcb6d7fc4ab7b2248a8773aece6e9bf3a6d43e53d15d9a2",
-      "sourceSize": {
-        "h": 240,
-        "w": 336
-      },
-      "tags": {
-        "layer": "autumn"
-      }
-    },
     "building.archive.door": {
       "anchor": [
         238.5,
@@ -932,13 +869,13 @@
         "h": 97,
         "w": 109,
         "x": 1100,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 93,
         "w": 105,
         "x": 1102,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -977,13 +914,13 @@
         "h": 22,
         "w": 28,
         "x": 240,
-        "y": 1800
+        "y": 1028
       },
       "rect": {
         "h": 18,
         "w": 24,
         "x": 242,
-        "y": 1802
+        "y": 1030
       },
       "sidecars": {
         "emissive": null,
@@ -1004,51 +941,6 @@
       },
       "tags": {
         "layer": "lectern"
-      }
-    },
-    "building.archive.winter": {
-      "anchor": [
-        167,
-        182
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 130,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 244,
-        "w": 340,
-        "x": 1408,
-        "y": 948
-      },
-      "rect": {
-        "h": 240,
-        "w": 336,
-        "x": 1410,
-        "y": 950
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.archive/winter.png",
-      "sourceRect": {
-        "h": 240,
-        "w": 336,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "efe8218e6c0f4f22d62f80d8b45b990ab622d1f534aa1c8806308c5ca8a65abf",
-      "sourceSize": {
-        "h": 240,
-        "w": 336
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.command": {
@@ -1082,14 +974,14 @@
       "paddedRect": {
         "h": 244,
         "w": 364,
-        "x": 1580,
-        "y": 680
+        "x": 632,
+        "y": 388
       },
       "rect": {
         "h": 240,
         "w": 360,
-        "x": 1582,
-        "y": 682
+        "x": 634,
+        "y": 390
       },
       "sidecars": {
         "emissive": "buildings/building.command/base.emissive.png",
@@ -1103,58 +995,13 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "7289b0589deeff172a7c67a92b1034616a2fcc83d4e8079b14356acac4015f6d",
+      "sourceSha256": "d597dc252bdc4565976015f7d44453878bc34f24f4991e14f6191bb013d0345f",
       "sourceSize": {
         "h": 240,
         "w": 360
       },
       "tags": {
         "layer": "base"
-      }
-    },
-    "building.command.autumn": {
-      "anchor": [
-        199,
-        164
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 112,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 244,
-        "w": 364,
-        "x": 0,
-        "y": 948
-      },
-      "rect": {
-        "h": 240,
-        "w": 360,
-        "x": 2,
-        "y": 950
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.command/autumn.png",
-      "sourceRect": {
-        "h": 240,
-        "w": 360,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "fc920621b01482d841d31b45c0b38e5f29adfccc2a08c8fc7de7d51660366e2e",
-      "sourceSize": {
-        "h": 240,
-        "w": 360
-      },
-      "tags": {
-        "layer": "autumn"
       }
     },
     "building.command.banner": {
@@ -1173,13 +1020,13 @@
         "h": 93,
         "w": 154,
         "x": 1209,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 89,
         "w": 150,
         "x": 1211,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -1218,13 +1065,13 @@
         "h": 93,
         "w": 154,
         "x": 1363,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 89,
         "w": 150,
         "x": 1365,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -1263,13 +1110,13 @@
         "h": 93,
         "w": 154,
         "x": 1517,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 89,
         "w": 150,
         "x": 1519,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -1318,13 +1165,13 @@
         "h": 44,
         "w": 70,
         "x": 140,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 40,
         "w": 66,
         "x": 142,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -1363,13 +1210,13 @@
         "h": 44,
         "w": 70,
         "x": 210,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 40,
         "w": 66,
         "x": 212,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -1408,13 +1255,13 @@
         "h": 84,
         "w": 124,
         "x": 0,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 80,
         "w": 120,
         "x": 2,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -1453,13 +1300,13 @@
         "h": 61,
         "w": 128,
         "x": 1624,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 57,
         "w": 124,
         "x": 1626,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -1480,51 +1327,6 @@
       },
       "tags": {
         "layer": "laurels"
-      }
-    },
-    "building.command.winter": {
-      "anchor": [
-        199,
-        164
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 112,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 244,
-        "w": 364,
-        "x": 364,
-        "y": 948
-      },
-      "rect": {
-        "h": 240,
-        "w": 360,
-        "x": 366,
-        "y": 950
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.command/winter.png",
-      "sourceRect": {
-        "h": 240,
-        "w": 360,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "fa5f69d1b1777094c814e718c82124d360de26cf0b7852235b5d72853dd93500",
-      "sourceSize": {
-        "h": 240,
-        "w": 360
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.forge": {
@@ -1551,14 +1353,14 @@
       "paddedRect": {
         "h": 236,
         "w": 260,
-        "x": 1748,
-        "y": 948
+        "x": 1336,
+        "y": 388
       },
       "rect": {
         "h": 232,
         "w": 256,
-        "x": 1750,
-        "y": 950
+        "x": 1338,
+        "y": 390
       },
       "sidecars": {
         "emissive": "buildings/building.forge/base.emissive.png",
@@ -1572,57 +1374,13 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "2fec66776cdc5af3aaa6ee69e2f620ea2a8f10ec420b184da4429c128e4ba7c5",
+      "sourceSha256": "10fb9f4ede2afda83791a2a972e3d3b165bee403c4079f9ddb8bc4166f7079f9",
       "sourceSize": {
         "h": 232,
         "w": 256
       },
       "tags": {
         "layer": "base"
-      }
-    },
-    "building.forge.autumn": {
-      "anchor": [
-        128,
-        169
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 0,
-        "y": 1192
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 2,
-        "y": 1194
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.forge/autumn.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "83f54b89adf2d3a088d30fcea0e72326fe020f7f02889ba4b43e8c109c7dd52b",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "autumn"
       }
     },
     "building.forge.banked": {
@@ -1639,14 +1397,14 @@
       "paddedRect": {
         "h": 236,
         "w": 260,
-        "x": 260,
-        "y": 1192
+        "x": 1596,
+        "y": 388
       },
       "rect": {
         "h": 232,
         "w": 256,
-        "x": 262,
-        "y": 1194
+        "x": 1598,
+        "y": 390
       },
       "sidecars": {
         "emissive": null,
@@ -1684,13 +1442,13 @@
         "h": 26,
         "w": 116,
         "x": 124,
-        "y": 1800
+        "y": 1028
       },
       "rect": {
         "h": 22,
         "w": 112,
         "x": 126,
-        "y": 1802
+        "y": 1030
       },
       "sidecars": {
         "emissive": null,
@@ -1728,13 +1486,13 @@
         "h": 30,
         "w": 58,
         "x": 1900,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 26,
         "w": 54,
         "x": 1902,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -1771,14 +1529,14 @@
       "paddedRect": {
         "h": 236,
         "w": 260,
-        "x": 520,
-        "y": 1192
+        "x": 0,
+        "y": 656
       },
       "rect": {
         "h": 232,
         "w": 256,
-        "x": 522,
-        "y": 1194
+        "x": 2,
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -1799,50 +1557,6 @@
       },
       "tags": {
         "layer": "hearth"
-      }
-    },
-    "building.forge.winter": {
-      "anchor": [
-        128,
-        169
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 780,
-        "y": 1192
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 782,
-        "y": 1194
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.forge/winter.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "135f1f82a9e7fde775117c21862dc001fb30f2ef4dd1e057790a3af3d6368878",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.harbor": {
@@ -1882,14 +1596,14 @@
       "paddedRect": {
         "h": 288,
         "w": 388,
-        "x": 600,
-        "y": 388
+        "x": 1192,
+        "y": 0
       },
       "rect": {
         "h": 284,
         "w": 384,
-        "x": 602,
-        "y": 390
+        "x": 1194,
+        "y": 2
       },
       "sidecars": {
         "emissive": "buildings/building.harbor/base.emissive.png",
@@ -1912,51 +1626,6 @@
         "layer": "base"
       }
     },
-    "building.harbor.autumn": {
-      "anchor": [
-        131,
-        154
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 200,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 288,
-        "w": 388,
-        "x": 988,
-        "y": 388
-      },
-      "rect": {
-        "h": 284,
-        "w": 384,
-        "x": 990,
-        "y": 390
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.harbor/autumn.png",
-      "sourceRect": {
-        "h": 284,
-        "w": 384,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "b29cb160f23e84324227c9279b2079abc6fc3512c5a6e8438d8cf2d7354d2a6a",
-      "sourceSize": {
-        "h": 284,
-        "w": 384
-      },
-      "tags": {
-        "layer": "autumn"
-      }
-    },
     "building.harbor.bunting": {
       "anchor": [
         302,
@@ -1973,13 +1642,13 @@
         "h": 62,
         "w": 424,
         "x": 1200,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 58,
         "w": 420,
         "x": 1202,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -2018,13 +1687,13 @@
         "h": 60,
         "w": 136,
         "x": 1752,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 56,
         "w": 132,
         "x": 1754,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -2063,13 +1732,13 @@
         "h": 28,
         "w": 40,
         "x": 84,
-        "y": 1800
+        "y": 1028
       },
       "rect": {
         "h": 24,
         "w": 36,
         "x": 86,
-        "y": 1802
+        "y": 1030
       },
       "sidecars": {
         "emissive": null,
@@ -2090,51 +1759,6 @@
       },
       "tags": {
         "layer": "door"
-      }
-    },
-    "building.harbor.winter": {
-      "anchor": [
-        131,
-        154
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 200,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 288,
-        "w": 388,
-        "x": 1376,
-        "y": 388
-      },
-      "rect": {
-        "h": 284,
-        "w": 384,
-        "x": 1378,
-        "y": 390
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.harbor/winter.png",
-      "sourceRect": {
-        "h": 284,
-        "w": 384,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "dc180515bc867e9c2bc61493eea83fe1539a7be0331cb5c36ab3b210fc558a80",
-      "sourceSize": {
-        "h": 284,
-        "w": 384
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.mine": {
@@ -2167,14 +1791,14 @@
       "paddedRect": {
         "h": 236,
         "w": 260,
-        "x": 1040,
-        "y": 1192
+        "x": 260,
+        "y": 656
       },
       "rect": {
         "h": 232,
         "w": 256,
-        "x": 1042,
-        "y": 1194
+        "x": 262,
+        "y": 658
       },
       "sidecars": {
         "emissive": "buildings/building.mine/base.emissive.png",
@@ -2197,50 +1821,6 @@
         "layer": "base"
       }
     },
-    "building.mine.autumn": {
-      "anchor": [
-        128,
-        203
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 1300,
-        "y": 1192
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 1302,
-        "y": 1194
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.mine/autumn.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "d203e5c79f684f1da4e810ab22cf1707c89765f71e105420dfc87126ea9ad299",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "autumn"
-      }
-    },
     "building.mine.crystalPlinth": {
       "anchor": [
         116,
@@ -2256,13 +1836,13 @@
         "h": 38,
         "w": 60,
         "x": 280,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 34,
         "w": 56,
         "x": 282,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -2310,13 +1890,13 @@
         "h": 38,
         "w": 60,
         "x": 340,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 34,
         "w": 56,
         "x": 342,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -2354,13 +1934,13 @@
         "h": 36,
         "w": 92,
         "x": 400,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 88,
         "x": 402,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -2381,50 +1961,6 @@
       },
       "tags": {
         "layer": "sheave"
-      }
-    },
-    "building.mine.winter": {
-      "anchor": [
-        128,
-        203
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 1560,
-        "y": 1192
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 1562,
-        "y": 1194
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.mine/winter.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "df26c8360f3e0f9784b4bf4ed2113a07787938e485de80fe722f436a381af148",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.portal": {
@@ -2458,14 +1994,14 @@
       "paddedRect": {
         "h": 268,
         "w": 316,
-        "x": 0,
-        "y": 680
+        "x": 1580,
+        "y": 0
       },
       "rect": {
         "h": 264,
         "w": 312,
-        "x": 2,
-        "y": 682
+        "x": 1582,
+        "y": 2
       },
       "sidecars": {
         "emissive": "buildings/building.portal/base.emissive.png",
@@ -2488,51 +2024,6 @@
         "layer": "base"
       }
     },
-    "building.portal.autumn": {
-      "anchor": [
-        156,
-        202
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 150,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 268,
-        "w": 316,
-        "x": 316,
-        "y": 680
-      },
-      "rect": {
-        "h": 264,
-        "w": 312,
-        "x": 318,
-        "y": 682
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.portal/autumn.png",
-      "sourceRect": {
-        "h": 264,
-        "w": 312,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "ea4ab28dd9c813e7287594fe21c34c285a702db1c5bcd5ddf5aeae1bbaf709b7",
-      "sourceSize": {
-        "h": 264,
-        "w": 312
-      },
-      "tags": {
-        "layer": "autumn"
-      }
-    },
     "building.portal.obeliskBraziers": {
       "anchor": [
         156,
@@ -2549,13 +2040,13 @@
         "h": 79,
         "w": 436,
         "x": 124,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 75,
         "w": 432,
         "x": 126,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -2604,13 +2095,13 @@
         "h": 79,
         "w": 436,
         "x": 560,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 75,
         "w": 432,
         "x": 562,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -2658,13 +2149,13 @@
         "h": 125,
         "w": 60,
         "x": 780,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 121,
         "w": 56,
         "x": 782,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -2702,14 +2193,14 @@
       "paddedRect": {
         "h": 268,
         "w": 316,
-        "x": 632,
-        "y": 680
+        "x": 0,
+        "y": 388
       },
       "rect": {
         "h": 264,
         "w": 312,
-        "x": 634,
-        "y": 682
+        "x": 2,
+        "y": 390
       },
       "sidecars": {
         "emissive": null,
@@ -2747,14 +2238,14 @@
       "paddedRect": {
         "h": 268,
         "w": 316,
-        "x": 948,
-        "y": 680
+        "x": 316,
+        "y": 388
       },
       "rect": {
         "h": 264,
         "w": 312,
-        "x": 950,
-        "y": 682
+        "x": 318,
+        "y": 390
       },
       "sidecars": {
         "emissive": null,
@@ -2775,51 +2266,6 @@
       },
       "tags": {
         "layer": "slumber"
-      }
-    },
-    "building.portal.winter": {
-      "anchor": [
-        156,
-        202
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 150,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 268,
-        "w": 316,
-        "x": 1264,
-        "y": 680
-      },
-      "rect": {
-        "h": 264,
-        "w": 312,
-        "x": 1266,
-        "y": 682
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.portal/winter.png",
-      "sourceRect": {
-        "h": 264,
-        "w": 312,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "cb8bd4f57fe05f31be54eaab381d4e52628048f4cb612f983d4e4f8c8b3be475",
-      "sourceSize": {
-        "h": 264,
-        "w": 312
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.taskboard": {
@@ -2847,14 +2293,14 @@
       "paddedRect": {
         "h": 236,
         "w": 260,
-        "x": 0,
-        "y": 1428
+        "x": 520,
+        "y": 656
       },
       "rect": {
         "h": 232,
         "w": 256,
-        "x": 2,
-        "y": 1430
+        "x": 522,
+        "y": 658
       },
       "sidecars": {
         "emissive": "buildings/building.taskboard/base.emissive.png",
@@ -2868,58 +2314,13 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "e9a32e9f003b90e46664c19ca8ede1c3c9e7b1d753e5e854867110306e0767bd",
+      "sourceSha256": "356b30f97d54f3649c257a46dcaea5efc4ce797f555bce77e1e0276c7cae6d2f",
       "sourceSize": {
         "h": 232,
         "w": 256
       },
       "tags": {
         "layer": "base"
-      }
-    },
-    "building.taskboard.autumn": {
-      "anchor": [
-        128,
-        203
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 162,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 260,
-        "y": 1428
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 262,
-        "y": 1430
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.taskboard/autumn.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "8852782431f9c0530d6a60f9b933755a2b78346d9d8002edbbfd630b71531737",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "autumn"
       }
     },
     "building.taskboard.lanternEast": {
@@ -2938,13 +2339,13 @@
         "h": 34,
         "w": 84,
         "x": 1732,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 30,
         "w": 80,
         "x": 1734,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -2983,13 +2384,13 @@
         "h": 34,
         "w": 84,
         "x": 1816,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 30,
         "w": 80,
         "x": 1818,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3028,13 +2429,13 @@
         "h": 106,
         "w": 260,
         "x": 840,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 102,
         "w": 256,
         "x": 842,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -3055,51 +2456,6 @@
       },
       "tags": {
         "layer": "ribbons"
-      }
-    },
-    "building.taskboard.winter": {
-      "anchor": [
-        128,
-        203
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 162,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 236,
-        "w": 260,
-        "x": 520,
-        "y": 1428
-      },
-      "rect": {
-        "h": 232,
-        "w": 256,
-        "x": 522,
-        "y": 1430
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.taskboard/winter.png",
-      "sourceRect": {
-        "h": 232,
-        "w": 256,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "d14b53c7118c4ff87e8ba43203d23813001a01b371a940952378d99caeda451e",
-      "sourceSize": {
-        "h": 232,
-        "w": 256
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.tavern": {
@@ -3127,13 +2483,13 @@
       "paddedRect": {
         "h": 292,
         "w": 300,
-        "x": 876,
+        "x": 292,
         "y": 0
       },
       "rect": {
         "h": 288,
         "w": 296,
-        "x": 878,
+        "x": 294,
         "y": 2
       },
       "sidecars": {
@@ -3148,58 +2504,13 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "f436e9f0b36da81390f08490cd50ffdfb653885b571aac7aa9cc9487dcd59638",
+      "sourceSha256": "827200db176fa9983f7be20fed52f02e81e7cd1a180ff8c27f815104e6727545",
       "sourceSize": {
         "h": 288,
         "w": 296
       },
       "tags": {
         "layer": "base"
-      }
-    },
-    "building.tavern.autumn": {
-      "anchor": [
-        158,
-        218
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 248,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 292,
-        "w": 300,
-        "x": 1176,
-        "y": 0
-      },
-      "rect": {
-        "h": 288,
-        "w": 296,
-        "x": 1178,
-        "y": 2
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.tavern/autumn.png",
-      "sourceRect": {
-        "h": 288,
-        "w": 296,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "8660ea86199d1f80eb703e03ac752e8a400a614657a12b740c9d8f7222de65cd",
-      "sourceSize": {
-        "h": 288,
-        "w": 296
-      },
-      "tags": {
-        "layer": "autumn"
       }
     },
     "building.tavern.banked": {
@@ -3217,13 +2528,13 @@
       "paddedRect": {
         "h": 292,
         "w": 300,
-        "x": 1476,
+        "x": 592,
         "y": 0
       },
       "rect": {
         "h": 288,
         "w": 296,
-        "x": 1478,
+        "x": 594,
         "y": 2
       },
       "sidecars": {
@@ -3263,13 +2574,13 @@
         "h": 92,
         "w": 352,
         "x": 1671,
-        "y": 1428
+        "y": 656
       },
       "rect": {
         "h": 88,
         "w": 348,
         "x": 1673,
-        "y": 1430
+        "y": 658
       },
       "sidecars": {
         "emissive": null,
@@ -3307,14 +2618,14 @@
       "paddedRect": {
         "h": 292,
         "w": 300,
-        "x": 0,
-        "y": 388
+        "x": 892,
+        "y": 0
       },
       "rect": {
         "h": 288,
         "w": 296,
-        "x": 2,
-        "y": 390
+        "x": 894,
+        "y": 2
       },
       "sidecars": {
         "emissive": null,
@@ -3335,51 +2646,6 @@
       },
       "tags": {
         "layer": "hearth"
-      }
-    },
-    "building.tavern.winter": {
-      "anchor": [
-        158,
-        218
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 248,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 292,
-        "w": 300,
-        "x": 300,
-        "y": 388
-      },
-      "rect": {
-        "h": 288,
-        "w": 296,
-        "x": 302,
-        "y": 390
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.tavern/winter.png",
-      "sourceRect": {
-        "h": 288,
-        "w": 296,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "eae5f4e5f2c123ffb85730e9a302712483c2d066f81d581022afcbac5f49c8dd",
-      "sourceSize": {
-        "h": 288,
-        "w": 296
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "building.watchtower": {
@@ -3434,58 +2700,13 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "96bff9137fe998fc389d237e35e915c33acd4421e3f72ebc13aefb93d5d363fc",
+      "sourceSha256": "b8e85cdca9f719c22094ab20245be36d37c95b5a8643e03c2e5d6031f4c7205d",
       "sourceSize": {
         "h": 384,
         "w": 288
       },
       "tags": {
         "layer": "base"
-      }
-    },
-    "building.watchtower.autumn": {
-      "anchor": [
-        144,
-        320
-      ],
-      "emissive": null,
-      "materialClass": "foliage",
-      "occluder": {
-        "horizonY": 300,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 388,
-        "w": 292,
-        "x": 292,
-        "y": 0
-      },
-      "rect": {
-        "h": 384,
-        "w": 288,
-        "x": 294,
-        "y": 2
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.watchtower/autumn.png",
-      "sourceRect": {
-        "h": 384,
-        "w": 288,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "068b0b4e3ac6609f1c44c881d2e0f4c43939e411f9cc927a24dc8b99fbe97407",
-      "sourceSize": {
-        "h": 384,
-        "w": 288
-      },
-      "tags": {
-        "layer": "autumn"
       }
     },
     "building.watchtower.beacon": {
@@ -3513,13 +2734,13 @@
         "h": 29,
         "w": 22,
         "x": 1958,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 25,
         "w": 18,
         "x": 1960,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3558,13 +2779,13 @@
         "h": 36,
         "w": 52,
         "x": 492,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 48,
         "x": 494,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3603,13 +2824,13 @@
         "h": 29,
         "w": 22,
         "x": 1980,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 25,
         "w": 18,
         "x": 1982,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3648,13 +2869,13 @@
         "h": 53,
         "w": 160,
         "x": 1888,
-        "y": 1664
+        "y": 892
       },
       "rect": {
         "h": 49,
         "w": 156,
         "x": 1890,
-        "y": 1666
+        "y": 894
       },
       "sidecars": {
         "emissive": null,
@@ -3675,51 +2896,6 @@
       },
       "tags": {
         "layer": "pennants"
-      }
-    },
-    "building.watchtower.winter": {
-      "anchor": [
-        144,
-        320
-      ],
-      "emissive": null,
-      "materialClass": "stone",
-      "occluder": {
-        "horizonY": 300,
-        "mode": "alpha-silhouette",
-        "strength": 1
-      },
-      "paddedRect": {
-        "h": 388,
-        "w": 292,
-        "x": 584,
-        "y": 0
-      },
-      "rect": {
-        "h": 384,
-        "w": 288,
-        "x": 586,
-        "y": 2
-      },
-      "sidecars": {
-        "emissive": null,
-        "material": null,
-        "occluder": null
-      },
-      "sourcePath": "buildings/building.watchtower/winter.png",
-      "sourceRect": {
-        "h": 384,
-        "w": 288,
-        "x": 0,
-        "y": 0
-      },
-      "sourceSha256": "53cff2cc313f31da6667241983e09f18eacc67d0db3c649937118927aaf26153",
-      "sourceSize": {
-        "h": 384,
-        "w": 288
-      },
-      "tags": {
-        "layer": "winter"
       }
     },
     "prop.bridgeLanternPost": {
@@ -3747,13 +2923,13 @@
         "h": 36,
         "w": 36,
         "x": 544,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 546,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": "props/prop.bridgeLanternPost.emissive.png",
@@ -3801,13 +2977,13 @@
         "h": 48,
         "w": 36,
         "x": 104,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 44,
         "w": 32,
         "x": 106,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": "props/prop.lantern.emissive.png",
@@ -3845,13 +3021,13 @@
         "h": 52,
         "w": 52,
         "x": 0,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 48,
         "w": 48,
         "x": 2,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3899,13 +3075,13 @@
         "h": 52,
         "w": 52,
         "x": 52,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 48,
         "w": 48,
         "x": 54,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": "props/prop.plazaBrazier.lit.emissive.png",
@@ -3946,13 +3122,13 @@
         "h": 36,
         "w": 36,
         "x": 580,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 582,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -3994,13 +3170,13 @@
         "h": 36,
         "w": 36,
         "x": 616,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 618,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4042,13 +3218,13 @@
         "h": 36,
         "w": 36,
         "x": 652,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 654,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4090,13 +3266,13 @@
         "h": 36,
         "w": 36,
         "x": 688,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 690,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4138,13 +3314,13 @@
         "h": 36,
         "w": 36,
         "x": 724,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 726,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4186,13 +3362,13 @@
         "h": 36,
         "w": 36,
         "x": 760,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 762,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4234,13 +3410,13 @@
         "h": 36,
         "w": 36,
         "x": 796,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 798,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4282,13 +3458,13 @@
         "h": 36,
         "w": 36,
         "x": 832,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 834,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4330,13 +3506,13 @@
         "h": 36,
         "w": 36,
         "x": 868,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 870,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4378,13 +3554,13 @@
         "h": 36,
         "w": 36,
         "x": 904,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 906,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4426,13 +3602,13 @@
         "h": 36,
         "w": 36,
         "x": 940,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 942,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4474,13 +3650,13 @@
         "h": 36,
         "w": 36,
         "x": 976,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 978,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4522,13 +3698,13 @@
         "h": 36,
         "w": 36,
         "x": 1012,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1014,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4570,13 +3746,13 @@
         "h": 36,
         "w": 36,
         "x": 1048,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1050,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4618,13 +3794,13 @@
         "h": 36,
         "w": 36,
         "x": 1084,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1086,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4666,13 +3842,13 @@
         "h": 36,
         "w": 36,
         "x": 1120,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1122,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4714,13 +3890,13 @@
         "h": 36,
         "w": 36,
         "x": 1156,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1158,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4762,13 +3938,13 @@
         "h": 36,
         "w": 36,
         "x": 1192,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1194,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4810,13 +3986,13 @@
         "h": 36,
         "w": 36,
         "x": 1228,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1230,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4858,13 +4034,13 @@
         "h": 36,
         "w": 36,
         "x": 1264,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1266,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4906,13 +4082,13 @@
         "h": 36,
         "w": 36,
         "x": 1300,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1302,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -4954,13 +4130,13 @@
         "h": 36,
         "w": 36,
         "x": 1336,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1338,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5002,13 +4178,13 @@
         "h": 36,
         "w": 36,
         "x": 1372,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1374,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5050,13 +4226,13 @@
         "h": 36,
         "w": 36,
         "x": 1408,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1410,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5098,13 +4274,13 @@
         "h": 36,
         "w": 36,
         "x": 1444,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1446,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5146,13 +4322,13 @@
         "h": 36,
         "w": 36,
         "x": 1480,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1482,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5194,13 +4370,13 @@
         "h": 36,
         "w": 36,
         "x": 1516,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1518,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5242,13 +4418,13 @@
         "h": 36,
         "w": 36,
         "x": 1552,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1554,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5290,13 +4466,13 @@
         "h": 36,
         "w": 36,
         "x": 1588,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1590,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5338,13 +4514,13 @@
         "h": 36,
         "w": 36,
         "x": 1624,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1626,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5386,13 +4562,13 @@
         "h": 36,
         "w": 36,
         "x": 1660,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1662,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5434,13 +4610,13 @@
         "h": 36,
         "w": 36,
         "x": 1696,
-        "y": 1748
+        "y": 976
       },
       "rect": {
         "h": 32,
         "w": 32,
         "x": 1698,
-        "y": 1750
+        "y": 978
       },
       "sidecars": {
         "emissive": null,
@@ -5466,7 +4642,7 @@
     }
   },
   "generator": "scripts/sprites/atlas-bake.mjs",
-  "height": 1828,
+  "height": 1056,
   "id": "world-pilot",
   "ids": [
     "building.command",
@@ -5490,38 +4666,20 @@
   ],
   "packOrder": [
     "building.watchtower",
-    "building.watchtower.autumn",
-    "building.watchtower.winter",
     "building.tavern",
-    "building.tavern.autumn",
     "building.tavern.banked",
     "building.tavern.hearth",
-    "building.tavern.winter",
     "building.harbor",
-    "building.harbor.autumn",
-    "building.harbor.winter",
     "building.portal",
-    "building.portal.autumn",
     "building.portal.runes",
     "building.portal.slumber",
-    "building.portal.winter",
     "building.command",
-    "building.command.autumn",
-    "building.command.winter",
     "building.archive",
-    "building.archive.autumn",
-    "building.archive.winter",
     "building.forge",
-    "building.forge.autumn",
     "building.forge.banked",
     "building.forge.hearth",
-    "building.forge.winter",
     "building.mine",
-    "building.mine.autumn",
-    "building.mine.winter",
     "building.taskboard",
-    "building.taskboard.autumn",
-    "building.taskboard.winter",
     "building.portal.portalGlow",
     "building.taskboard.ribbons",
     "building.archive.door",

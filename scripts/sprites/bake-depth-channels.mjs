@@ -35,6 +35,9 @@ export const PHOTOMETRIC_STANDING_TARGETS = Object.freeze([
     { id: 'prop.beaconRock', relPath: 'props/prop.beaconRock.png' },
     { id: 'prop.reefWreck', relPath: 'props/prop.reefWreck.png' },
     { id: 'prop.seaStack.a', relPath: 'props/prop.seaStack.a.png' },
+    { id: 'bridge.landmark.civic.ns', relPath: 'bridges/bridge.landmark.civic.ns.png' },
+    { id: 'bridge.landmark.rustic.ns', relPath: 'bridges/bridge.landmark.rustic.ns.png' },
+    { id: 'bridge.landmark.farm.ew', relPath: 'bridges/bridge.landmark.farm.ew.png' },
 ]);
 
 export const SURFACE_V1_VERSION = 1;

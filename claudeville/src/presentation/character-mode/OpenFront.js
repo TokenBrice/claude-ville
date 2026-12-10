@@ -104,7 +104,7 @@ export const FORGE_OPEN_FRONT_PROFILE = Object.freeze({
     nativeSize: Object.freeze({ width: 256, height: 232 }),
     anchor: Object.freeze([128, 169]),
     footprint: Object.freeze({ width: 4, height: 3 }),
-    source: Object.freeze({ base: '882214614426', hearth: '904eefa91b76', banked: '5a84e9b2e366' }),
+    source: Object.freeze({ base: 'f1a3475ec403', hearth: '904eefa91b76', banked: '5a84e9b2e366' }),
     archWindow: Object.freeze({ left: 10, right: 112, top: 90, bottom: 231 }),
     postLineInset: -0.25,
     postLineSlope: TILE_HEIGHT / TILE_WIDTH,
