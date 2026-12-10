@@ -34,13 +34,14 @@ import { HARBOR_CUTAWAY_PROFILE } from '../../claudeville/src/presentation/chara
 import { getBuildingApertureProfile } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import {
     BUILDINGS_DIR,
+    CUTAWAY_SOURCES_DIR,
     OUTLINE_INK as INK,
     PixelLayer,
     R,
+    compositeCutawaySource,
     cropRoof,
     cutColumn,
     cutawayMask,
-    hash2,
     inspectAuthoredLayer,
     inspectRoofLayer,
     inspectSlots,
@@ -50,6 +51,8 @@ import {
 } from './bake-cutaway-command.mjs';
 
 export const HARBOR_DIR = join(BUILDINGS_DIR, 'building.harbor');
+export const HARBOR_APERTURE_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-harbor-aperture.png');
+export const HARBOR_INTERIOR_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-harbor-interior.png');
 // Oak studs of the counting-house wall (sprite x; vertical on the sheared wall).
 export const HARBOR_STUDS = Object.freeze([139, 150, 161]);
 
@@ -64,51 +67,8 @@ export const HARBOR_ROWS = Object.freeze({
     sill: CUT.bottom - 2,
 });
 
-function paintHarborAperture(layer, aperture, mask, base) {
-    const { width, height } = base;
-    const { minX, maxX } = maskBounds(mask, width, height);
-    const floorRow = HARBOR_ROWS.floor;
-    for (let x = minX; x <= maxX; x++) {
-        const col = cutColumn(mask, width, height, x);
-        if (!col) continue;
-        for (let y = col.top; y <= col.bottom; y++) {
-            const r = wallRow(x, y);
-            let color;
-            if (r < HARBOR_ROWS.plate + 0.5) color = R.timber[0];
-            else if (r < HARBOR_ROWS.plate + 1.5) color = R.timber[1];
-            else if (r < floorRow - 1) {
-                // Lime plaster, faintly mottled.
-                color = hash2(x, Math.floor(r), 7) % 9 === 0 ? R.ashlar[6] : R.ashlar[5];
-            } else if (r < floorRow) color = R.timber[0];
-            else {
-                // Planks run along the wall; seams every three rows, staggered butt joints.
-                const rel = Math.floor(r - floorRow);
-                const plank = Math.floor(rel / 3);
-                const seam = rel % 3 === 2;
-                const butt = ((x - minX + plank * 7) % 13) === 0;
-                color = seam || butt ? R.timber[1] : (hash2(plank, Math.floor((x - minX + plank * 7) / 13), 9) % 4 === 0 ? R.timber[3] : R.timber[2]);
-            }
-            layer.set(x, y, color);
-        }
-    }
-    // Oak studs (vertical) and one brace climbing the wall between the first two.
-    for (const sx of HARBOR_STUDS) {
-        for (let y = rowY(sx, HARBOR_ROWS.plate + 2); y < rowY(sx, floorRow - 1); y++) {
-            layer.set(sx, y, R.timber[1]);
-            layer.set(sx + 1, y, R.timber[0]);
-        }
-    }
-    for (let i = 0; i <= 8; i++) {
-        const x = HARBOR_STUDS[0] + 2 + i;
-        layer.set(x, rowY(x, floorRow - 3) - i, R.timber[1]);
-    }
-    // A small leaded window between the second and third studs, below the rack's stamp.
-    const window = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let x = 153; x <= 157; x++) {
-        for (let r = 104; r <= 108; r++) window.set(x, rowY(x, r), (x === 155 || r === 106) ? R.slate[3] : R.slate[1]);
-    }
-    layer.outline(window, INK);
-    layer.stamp(window);
+function paintHarborAperture(layer) {
+    compositeCutawaySource(layer, HARBOR_APERTURE_SOURCE);
     // Signal-rack bracket on the wall (the live beam hangs from it).
     const rack = HARBOR_CUTAWAY_PROFILE.signalRack.at;
     layer.set(rack[0] - 1, rack[1] - 2, INK);
@@ -117,32 +77,7 @@ function paintHarborAperture(layer, aperture, mask, base) {
 }
 
 function paintHarborInterior(layer) {
-    const floorRow = HARBOR_ROWS.floor;
-    const legs = new PixelLayer(layer.width, layer.height, layer.clip);
-    // Chart table trestles under the live sheared top.
-    const chart = HARBOR_CUTAWAY_PROFILE.chartTable;
-    const chartTopRow = wallRow(chart.at[0], chart.at[1]);
-    for (const lx of [chart.at[0] - Math.floor(chart.width / 2) + 1, chart.at[0] + Math.ceil(chart.width / 2) - 2]) {
-        for (let r = chartTopRow + chart.depth; r <= chartTopRow + chart.depth + 4; r++) legs.set(lx, rowY(lx, r), R.timber[0]);
-    }
-    // Ledger desk legs under the live slant top.
-    const ledger = HARBOR_CUTAWAY_PROFILE.ledgerDesk;
-    const ledgerRow = wallRow(ledger.at[0], ledger.at[1]);
-    for (const lx of [ledger.at[0] - 2, ledger.at[0] + 2]) {
-        for (let r = ledgerRow + ledger.depth; r <= floorRow + 3; r++) legs.set(lx, rowY(lx, r), R.timber[0]);
-    }
-    layer.outline(legs, INK);
-    layer.stamp(legs);
-    // Rolled charts standing in a bin against the right end of the wall.
-    const bin = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let x = 163; x <= 165; x++) {
-        for (let r = floorRow - 2; r <= floorRow + 2; r++) bin.set(x, rowY(x, r), r === floorRow - 2 ? R.timber[3] : R.timber[2]);
-    }
-    for (const [x, tall] of [[163, 4], [165, 3]]) {
-        for (let r = floorRow - 2 - tall; r < floorRow - 2; r++) bin.set(x, rowY(x, r), r === floorRow - 2 - tall ? R.sand[4] : R.sand[3]);
-    }
-    layer.outline(bin, INK);
-    layer.stamp(bin);
+    compositeCutawaySource(layer, HARBOR_INTERIOR_SOURCE);
 }
 
 function paintHarborForeground(layer, aperture, mask, base) {

@@ -30,7 +30,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hexToRgb as parseHexRgb, rgbKey } from './lib/color.mjs';
+import { hexToRgb as parseHexRgb, rgbKey, rgbToOklab } from './lib/color.mjs';
 import { encodePng, readPng as readPngFile, samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { apertureCutContains, normalizeApertureLayers } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
@@ -44,6 +44,7 @@ import {
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 export const BUILDINGS_DIR = join(REPO_ROOT, 'claudeville/assets/sprites/buildings');
+export const CUTAWAY_SOURCES_DIR = join(REPO_ROOT, 'scripts/sprites/sources');
 export const OUTLINE_INK = '#060402';
 export const R = ART_RAMPS;
 
@@ -56,9 +57,72 @@ function normHex(hex) {
 }
 
 // Every authored texel is an ART_RAMPS stop or the selective outline ink.
+const CUTAWAY_PALETTE_LIST = (() => {
+    const seen = new Set();
+    const list = [];
+    for (const hex of [...Object.values(ART_RAMPS).flat(), OUTLINE_INK]) {
+        const rgb = hexToRgb(hex);
+        const key = rgbKey(rgb[0], rgb[1], rgb[2]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({ rgb, lab: rgbToOklab(rgb[0], rgb[1], rgb[2]) });
+    }
+    return list;
+})();
+
 export const CUTAWAY_PALETTE_KEYS = new Set(
-    [...Object.values(ART_RAMPS).flat(), OUTLINE_INK].map((hex) => rgbKey(...hexToRgb(hex))),
+    CUTAWAY_PALETTE_LIST.map(({ rgb }) => rgbKey(rgb[0], rgb[1], rgb[2])),
 );
+
+function snapToCutawayPalette(r, g, b) {
+    if (CUTAWAY_PALETTE_KEYS.has(rgbKey(r, g, b))) return [r, g, b];
+    const lab = rgbToOklab(r, g, b);
+    let best = CUTAWAY_PALETTE_LIST[0];
+    let bestD = Infinity;
+    for (let i = 0; i < CUTAWAY_PALETTE_LIST.length; i++) {
+        const c = CUTAWAY_PALETTE_LIST[i];
+        const d = (lab[0] - c.lab[0]) ** 2 + (lab[1] - c.lab[1]) ** 2 + (lab[2] - c.lab[2]) ** 2;
+        if (d < bestD) {
+            bestD = d;
+            best = c;
+        }
+    }
+    return best.rgb;
+}
+
+/**
+ * Composite a finished NB3/authored source PNG strictly inside `layer.clip`
+ * (the building's cutaway mask), enforcing binary alpha and `CUTAWAY_PALETTE_KEYS`.
+ */
+export function compositeCutawaySource(layer, sourcePath) {
+    if (!existsSync(sourcePath)) {
+        throw new Error(`missing cutaway source: ${sourcePath}`);
+    }
+    const src = readPng(sourcePath);
+    if (src.width !== layer.width || src.height !== layer.height) {
+        throw new Error(`cutaway source ${sourcePath} is ${src.width}x${src.height}, expected ${layer.width}x${layer.height}`);
+    }
+    let painted = 0;
+    let snapped = 0;
+    for (let y = 0; y < layer.height; y++) {
+        for (let x = 0; x < layer.width; x++) {
+            if (!layer.inside(x, y)) continue;
+            const o = (y * layer.width + x) * 4;
+            if (src.data[o + 3] < 128) continue;
+            const sr = src.data[o];
+            const sg = src.data[o + 1];
+            const sb = src.data[o + 2];
+            const [r, g, b] = snapToCutawayPalette(sr, sg, sb);
+            if (r !== sr || g !== sg || b !== sb) snapped++;
+            layer.data[o] = r;
+            layer.data[o + 1] = g;
+            layer.data[o + 2] = b;
+            layer.data[o + 3] = 255;
+            painted++;
+        }
+    }
+    return { painted, snapped };
+}
 
 export function readPng(path) {
     const png = readPngFile(path);
@@ -400,162 +464,15 @@ export function warTableColumns(table = WAR_TABLE) {
     return cols;
 }
 
-function paintCommandAperture(layer, aperture, mask, base) {
-    const { width, height } = base;
-    const floorY = (x) => apertureFloorY(aperture, x);
-    const { minX, maxX } = maskBounds(mask, width, height);
-    const span = (x) => cutColumn(mask, width, height, x);
+export const COMMAND_APERTURE_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-command-aperture.png');
+export const COMMAND_INTERIOR_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-command-interior.png');
 
-    // Back wall: coursed ashlar, ceiling beam above, shadowed base course.
-    paintCoursedWall(layer, {
-        x0: minX,
-        x1: maxX,
-        top: (x) => span(x).top,
-        bottom: (x) => Math.ceil(floorY(x)) - 1,
-        slope: aperture.cut.slope,
-        originX: aperture.cut.x0,
-        originY: aperture.cut.top,
-        rows: 5,
-        joint: 11,
-        base: R.ashlar[2],
-        mortar: R.ashlar[1],
-        lit: R.ashlar[3],
-        seed: 11,
-    });
-    // Floor: cool flagstones, warm lit flags around the table.
-    paintFlagstones(layer, {
-        x0: minX,
-        x1: maxX,
-        top: (x) => Math.ceil(floorY(x)),
-        bottom: (x) => span(x).bottom,
-        slope: aperture.cut.slope,
-        crossSlope: 0.5,
-        originX: aperture.cut.x0,
-        originY: aperture.floor.at[1],
-        rows: 4,
-        joint: 9,
-        base: R.ashlar[4],
-        mortar: R.ashlar[3],
-        lit: R.ashlar[5],
-        seed: 5,
-    });
-    for (let x = minX; x <= maxX; x++) {
-        const col = span(x);
-        // Ceiling: the wing's roof timbers seen from below.
-        layer.set(x, col.top, R.timber[0]);
-        layer.set(x, col.top + 1, R.timber[0]);
-        layer.set(x, col.top + 2, R.timber[1]);
-        if ((x - minX) % 12 === 5) {
-            // Joist ends along the wall plate.
-            layer.set(x, col.top + 2, R.timber[2]);
-            layer.set(x + 1, col.top + 2, R.timber[2]);
-            layer.set(x, col.top + 3, R.timber[0]);
-            layer.set(x + 1, col.top + 3, R.timber[0]);
-        }
-        // Shadowed skirting where the back wall meets the floor.
-        const fy = Math.ceil(floorY(x));
-        layer.set(x, fy - 1, R.ashlar[1]);
-        layer.set(x, fy, R.ashlar[3]);
-    }
-    // Two wall sconces flanking the table and a crimson standard between.
-    for (const sx of [252, 300]) {
-        const sy = Math.ceil(floorY(sx)) - 11;
-        paintSconce(layer, sx, sy);
-    }
-    const bannerX = 282;
-    const bannerTop = span(bannerX).top + 5;
-    for (let dx = -2; dx <= 2; dx++) {
-        const x = bannerX + dx;
-        const top = bannerTop + Math.round(dx * aperture.cut.slope);
-        layer.set(x, top - 1, R.timber[1]);
-        const length = 8 - Math.abs(dx === 0 ? -1 : 0);
-        for (let r = 0; r < length; r++) {
-            const edge = dx === -2 || dx === 2;
-            layer.set(x, top + r, edge ? R.clothCrimson[0] : R.clothCrimson[1]);
-        }
-        layer.set(x, top + length, dx === 0 ? R.clothCrimson[0] : INK);
-    }
-    layer.set(bannerX, bannerTop + 3, R.trimGold[2]);
-    layer.set(bannerX, bannerTop + 2, R.trimGold[1]);
-    layer.set(bannerX - 1, bannerTop + 3, R.trimGold[1]);
-    layer.set(bannerX + 1, bannerTop + 2, R.trimGold[1]);
+function paintCommandAperture(layer) {
+    return compositeCutawaySource(layer, COMMAND_APERTURE_SOURCE);
 }
 
-// A small iso desk: top surface sheared along the wall, front face below.
-function paintDesk(layer, { cx, foot, w = 13, slope, topH = 3, faceH = 4, top = R.timber[3], face = R.timber[1], dark = R.timber[0] }) {
-    const half = Math.floor(w / 2);
-    const body = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let dx = -half; dx <= half; dx++) {
-        const x = cx + dx;
-        const shear = Math.round(dx * slope);
-        const yFaceBottom = foot - 1 + shear;
-        const yFaceTop = yFaceBottom - faceH + 1;
-        const yTopTop = yFaceTop - topH;
-        for (let y = yTopTop; y < yFaceTop; y++) body.set(x, y, y === yTopTop ? R.timber[3] : top);
-        for (let y = yFaceTop; y <= yFaceBottom; y++) {
-            const edge = dx === -half || dx === half;
-            body.set(x, y, edge ? dark : (y === yFaceTop ? R.timber[2] : face));
-        }
-    }
-    layer.outline(body, INK);
-    layer.stamp(body);
-    return { half };
-}
-
-function paintCommandInterior(layer, aperture) {
-    const slope = aperture.cut.slope;
-    // The war table body: the same sheared top drawCommandWarTable repaints
-    // every frame, then its apron and four legs down to the floor.
-    const table = new PixelLayer(layer.width, layer.height, layer.clip);
-    const cols = warTableColumns();
-    for (const { col, x, top } of cols) {
-        const edge = col === 0 || col === WAR_TABLE.width - 1;
-        for (let r = 0; r < WAR_TABLE.height; r++) {
-            const inner = !edge && r >= 1 && r <= WAR_TABLE.height - 2;
-            table.set(x, top + r, inner ? R.plaza[1] : (edge ? R.timber[1] : R.timber[2]));
-        }
-        // Apron: the table's near face.
-        const apron = top + WAR_TABLE.height;
-        table.set(x, apron, R.timber[2]);
-        table.set(x, apron + 1, R.timber[1]);
-        const leg = col === 1 || col === 2 || col === WAR_TABLE.width - 3 || col === WAR_TABLE.width - 2;
-        if (leg) {
-            table.set(x, apron + 2, R.timber[0]);
-            table.set(x, apron + 3, R.timber[0]);
-        }
-    }
-    // Carved relief on the tabletop's rim (overpainted live by the table top).
-    for (const { col, x, top } of cols) {
-        if (col % 5 === 2) table.set(x, top + 1, R.plaza[2]);
-    }
-    layer.outline(table, INK);
-    layer.stamp(table);
-
-    // Front desk (`tinker`): a writing desk with an open ledger and a candle.
-    const front = COMMAND_CUTAWAY_PROFILE.slots.find((slot) => slot.bay === 'front-desk').at;
-    paintDesk(layer, { cx: front[0], foot: front[1] + 2, slope });
-    const fx = front[0];
-    const fTop = front[1] + 2 - 1 - 4 - 3;
-    layer.set(fx - 2, fTop + 1, R.sand[4]);
-    layer.set(fx - 1, fTop + 1, R.sand[3]);
-    layer.set(fx, fTop, R.sand[4]);
-    layer.set(fx + 1, fTop, R.sand[3]);
-    layer.set(fx + 4, fTop - 1, R.sand[4]);
-    layer.set(fx + 4, fTop - 2, R.emissive[1]);
-
-    // Rear desk (`gaze`): an instrument desk with a brass astrolabe.
-    const rear = COMMAND_CUTAWAY_PROFILE.slots.find((slot) => slot.bay === 'rear-desk').at;
-    paintDesk(layer, { cx: rear[0], foot: rear[1] + 2, slope });
-    const ax = rear[0] + 1;
-    const ay = rear[1] + 2 - 1 - 4 - 3 + Math.round(1 * slope) - 3;
-    const ring = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (const [dx, dy, c] of [
-        [0, -2, R.trimGold[2]], [-1, -1, R.trimGold[1]], [1, -1, R.trimGold[2]],
-        [-1, 0, R.trimGold[1]], [1, 0, R.trimGold[2]], [0, 1, R.trimGold[0]],
-        [0, -1, R.trimGold[3]], [0, 2, R.timber[0]], [0, 0, R.trimGold[0]],
-    ]) ring.set(ax + dx, ay + dy, c);
-    layer.outline(ring, INK);
-    layer.stamp(ring);
+function paintCommandInterior(layer) {
+    return compositeCutawaySource(layer, COMMAND_INTERIOR_SOURCE);
 }
 
 function paintCommandForeground(layer, aperture, mask, base) {
@@ -590,9 +507,9 @@ export function bakeCommandCutaway({ base = readPng(join(COMMAND_DIR, 'base.png'
 
     const roof = cropRoof(base, mask);
     const ap = new PixelLayer(base.width, base.height, mask);
-    paintCommandAperture(ap, aperture, mask, base);
+    paintCommandAperture(ap);
     const interior = new PixelLayer(base.width, base.height, mask);
-    paintCommandInterior(interior, aperture);
+    paintCommandInterior(interior);
     const foreground = new PixelLayer(base.width, base.height, mask);
     paintCommandForeground(foreground, aperture, mask, base);
 

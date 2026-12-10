@@ -42,24 +42,25 @@ import {
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import {
     BUILDINGS_DIR,
+    CUTAWAY_SOURCES_DIR,
     OUTLINE_INK as INK,
     PixelLayer,
     R,
+    compositeCutawaySource,
     cropRoof,
     cutColumn,
     cutawayMask,
-    hash2,
     inspectAuthoredLayer,
     inspectRoofLayer,
     inspectSlots,
     maskBounds,
-    paintCoursedWall,
-    paintFlagstones,
     readPng,
     runCutawayBakerCli,
 } from './bake-cutaway-command.mjs';
 
 export const ARCHIVE_DIR = join(BUILDINGS_DIR, 'building.archive');
+export const ARCHIVE_APERTURE_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-archive-aperture.png');
+export const ARCHIVE_INTERIOR_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-archive-interior.png');
 
 // The wall's own base line (the plinth foot between the buttresses), measured
 // on base.png: y = 176 at x 88, rising with the wall at +0.5.
@@ -68,11 +69,6 @@ export const ARCHIVE_WALL_BASE = Object.freeze({ at: Object.freeze([88, 176]), s
 export const ARCHIVE_BOOKCASE_HEIGHTS = Object.freeze([16, 12, 12, 12, 16]);
 // Far-wall lancets (sprite x), clear of the Loom space and the bookcases.
 export const ARCHIVE_FAR_LANCETS = Object.freeze([95, 110, 182]);
-
-const SPINES = Object.freeze([
-    R.clothCrimson[0], R.clothCrimson[1], R.clothOchre[0], R.slate[2],
-    R.timber[3], R.sand[1], R.grass[1], R.roofSlate[4], R.clothOchre[1],
-]);
 
 function wallBaseY(x) {
     return ARCHIVE_WALL_BASE.at[1] + ARCHIVE_WALL_BASE.slope * (x - ARCHIVE_WALL_BASE.at[0]);
@@ -96,109 +92,9 @@ export function archiveBookcases(aperture) {
     });
 }
 
-function paintBookcase(layer, bookcase) {
-    const body = new PixelLayer(layer.width, layer.height, layer.clip);
-    const first = bookcase.columns[0].x;
-    const last = bookcase.columns[bookcase.columns.length - 1].x;
-    for (const { x, top, bottom } of bookcase.columns) {
-        const side = x === first || x === last;
-        for (let y = top; y <= bottom; y++) {
-            const rel = y - top;
-            let color;
-            if (side) color = x === first ? R.timber[2] : R.timber[1];
-            else if (rel === 0) color = R.timber[3];
-            else if (y === bottom) color = R.timber[1];
-            else if (rel % 4 === 0) color = R.timber[2];
-            else {
-                const shelf = Math.floor(rel / 4);
-                const pick = hash2(x, shelf, 40 + bookcase.index);
-                // Book tops leave a dark gap above some spines.
-                color = (rel % 4 === 1 && pick % 3 === 0) ? R.timber[0] : SPINES[pick % SPINES.length];
-            }
-            body.set(x, y, color);
-        }
-    }
-    layer.outline(body, INK);
-    layer.stamp(body);
-}
-
-function paintFarLancet(layer, x, bottom) {
-    const top = bottom - 15;
-    const glass = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let y = top; y <= bottom; y++) {
-        for (let dx = -1; dx <= 1; dx++) {
-            // Pointed head: the outer columns start two rows lower.
-            if (dx !== 0 && y < top + 2) continue;
-            const color = y < top + 4 ? R.slate[3] : (dx === 0 ? R.slate[2] : R.slate[1]);
-            glass.set(x + dx, y, color);
-        }
-    }
-    layer.outline(glass, INK);
-    layer.stamp(glass);
-    layer.hline(bottom + 2, x - 2, x + 2, R.ashlar[5]);
-}
-
-function paintArchiveAperture(layer, aperture, mask, base) {
-    const { width, height } = base;
-    const { minX, maxX } = maskBounds(mask, width, height);
-    const span = (x) => cutColumn(mask, width, height, x);
-    const floorRow = (x) => Math.ceil(apertureFloorY(aperture, x));
-
-    paintCoursedWall(layer, {
-        x0: minX,
-        x1: maxX,
-        top: (x) => span(x).top,
-        bottom: (x) => floorRow(x) - 1,
-        slope: aperture.cut.slope,
-        originX: aperture.cut.x0,
-        originY: aperture.cut.top,
-        rows: 6,
-        joint: 10,
-        base: R.ashlar[3],
-        mortar: R.ashlar[2],
-        lit: R.ashlar[4],
-        seed: 21,
-    });
-    paintFlagstones(layer, {
-        x0: minX,
-        x1: maxX,
-        top: (x) => floorRow(x),
-        bottom: (x) => span(x).bottom,
-        slope: aperture.cut.slope,
-        crossSlope: -0.5,
-        originX: aperture.cut.x0,
-        originY: aperture.floor.at[1],
-        rows: 5,
-        joint: 12,
-        base: R.plaza[1],
-        mortar: R.plaza[0],
-        lit: R.plaza[2],
-        seed: 23,
-    });
-    for (let x = minX; x <= maxX; x++) {
-        const col = span(x);
-        // The nave roof's wall plate and rafter feet seen from inside.
-        layer.set(x, col.top, R.timber[0]);
-        layer.set(x, col.top + 1, R.timber[0]);
-        layer.set(x, col.top + 2, R.timber[1]);
-        // Shadowed base course where the back wall meets the floor.
-        layer.set(x, floorRow(x) - 1, R.ashlar[1]);
-    }
-    // Pilasters between the five bays.
-    const bays = ARCHIVE_CUTAWAY_PROFILE.bays.map(bayCentre);
-    const pilasters = [];
-    for (let i = 0; i < bays.length; i++) {
-        const next = i + 1 < bays.length ? bays[i + 1][0] : bays[i][0] + 22;
-        pilasters.push(Math.round((bays[i][0] + next) / 2));
-    }
-    for (const px of pilasters) {
-        for (let x = px; x <= px + 1; x++) {
-            const col = span(x);
-            if (!col) continue;
-            for (let y = col.top + 3; y < floorRow(x) - 1; y++) layer.set(x, y, x === px ? R.ashlar[4] : R.ashlar[2]);
-        }
-    }
-    // The Loom of Days wall space: two iron hooks above its (sheared) frame.
+function paintArchiveAperture(layer, aperture) {
+    compositeCutawaySource(layer, ARCHIVE_APERTURE_SOURCE);
+    // Keep two crisp iron hooks anchored right above the live Loom of Days frame.
     const loomWall = ARCHIVE_CUTAWAY_PROFILE.loomWall;
     const loom = loomWall.destRect;
     for (const hx of [loom.x + 3, loom.x + loom.width - 4]) {
@@ -206,84 +102,36 @@ function paintArchiveAperture(layer, aperture, mask, base) {
         layer.set(hx, hy - 3, INK);
         layer.set(hx, hy - 2, R.timber[0]);
     }
-    // Five oak Repo Directory Bays against the back wall.
-    const bookcases = archiveBookcases(aperture);
-    // Far-wall lancets above the bookcases, clear of the Loom space.
-    for (const lx of ARCHIVE_FAR_LANCETS) {
-        let bottom = floorRow(lx) - 3;
-        for (const bookcase of bookcases) {
-            for (const column of bookcase.columns) {
-                if (Math.abs(column.x - lx) <= 2) bottom = Math.min(bottom, column.top - 4);
-            }
-        }
-        paintFarLancet(layer, lx, bottom);
-    }
-    for (const bookcase of bookcases) paintBookcase(layer, bookcase);
-    // The Compaction Shelf's cabinet on the floor in front of bay 0, sheared
-    // on the nave wall's +0.5 slope like the live spines it holds: a dark
-    // back panel behind the spines, the shelf board, then a drawer front.
+    // Sleek carved low oak Compaction Shelf cabinet base seated under the live
+    // shelf board (so live compaction spines rest on an anchored plinth without
+    // obscuring the cathedral bookcases behind them).
     const shelf = ARCHIVE_CUTAWAY_PROFILE.compactionShelf;
     const shelfGeometry = archiveShelfGeometry(shelf);
     const cabinet = new PixelLayer(layer.width, layer.height, layer.clip);
     for (let x = shelfGeometry.boardX0; x <= shelfGeometry.boardX1; x++) {
         const y0 = shelf.at[1] + shelfGeometry.rise(x);
-        for (let rel = -1; rel <= shelf.spineHeight + 8; rel++) {
+        const edge = x === shelfGeometry.boardX0 || x === shelfGeometry.boardX1;
+        for (let rel = shelf.spineHeight; rel <= shelf.spineHeight + 6; rel++) {
             let color;
-            if (rel < shelf.spineHeight) color = R.timber[0];
-            else if (rel < shelf.spineHeight + 3) color = R.timber[2];
-            else if (rel === shelf.spineHeight + 5) color = R.timber[1];
-            else color = (x === shelfGeometry.boardX0 ? R.timber[3] : R.timber[2]);
+            if (rel <= shelf.spineHeight + 1) color = R.timber[3];
+            else if (rel === shelf.spineHeight + 2) color = R.timber[1];
+            else if (rel === shelf.spineHeight + 6) color = R.timber[0];
+            else if (edge) color = R.timber[0];
+            else if ((x - shelfGeometry.boardX0) % 9 === 0) color = R.timber[0];
+            else color = R.timber[2];
             cabinet.set(x, y0 + rel, color);
         }
     }
-    for (let x = shelfGeometry.boardX0 + 5; x <= shelfGeometry.boardX1; x += 10) {
-        cabinet.set(x, shelf.at[1] + shelfGeometry.rise(x) + shelf.spineHeight + 7, R.trimGold[0]);
+    for (let x = shelfGeometry.boardX0 + 4; x <= shelfGeometry.boardX1 - 3; x += 9) {
+        cabinet.set(x, shelf.at[1] + shelfGeometry.rise(x) + shelf.spineHeight + 4, R.trimGold[1]);
     }
     layer.outline(cabinet, INK);
     layer.stamp(cabinet);
-    return { bookcases, pilasters };
-}
-
-// A reading lectern (W5 Fix-B, Fable P2): a cross foot, a slender oak post,
-// and a sloped book-rest (higher at the back) carrying an open parchment
-// folio with a crimson ribbon — a stand, not a stool.
-function paintLectern(layer, cx, cy) {
-    const body = new PixelLayer(layer.width, layer.height, layer.clip);
-    // Cross foot.
-    for (let x = cx - 3; x <= cx + 3; x++) body.set(x, cy, x === cx - 3 ? R.timber[2] : R.timber[1]);
-    body.set(cx - 1, cy - 1, R.timber[1]);
-    body.set(cx, cy - 1, R.timber[0]);
-    // Slender post.
-    for (let y = cy - 7; y <= cy - 2; y++) {
-        body.set(cx - 1, y, R.timber[2]);
-        body.set(cx, y, R.timber[1]);
-    }
-    // Sloped book-rest: its back edge one row higher than its front lip.
-    for (let x = cx - 4; x <= cx + 3; x++) {
-        const back = x <= cx - 1 ? cy - 10 : cy - 9;
-        body.set(x, back, R.timber[3]);
-        body.set(x, back + 1, R.timber[2]);
-        if (back + 2 <= cy - 8) body.set(x, back + 2, R.timber[1]);
-    }
-    // Open folio: two parchment pages, a dark gutter, a ribbon over the lip.
-    for (let x = cx - 3; x <= cx + 2; x++) {
-        if (x === cx) continue;
-        const top = x <= cx - 1 ? cy - 12 : cy - 11;
-        body.set(x, top, x < cx ? R.sand[4] : R.sand[3]);
-        body.set(x, top + 1, x < cx ? R.sand[3] : R.sand[2]);
-    }
-    body.set(cx, cy - 11, R.timber[0]);
-    body.set(cx, cy - 10, R.clothCrimson[1]);
-    body.set(cx, cy - 9, R.clothCrimson[0]);
-    layer.outline(body, INK);
-    layer.stamp(body);
+    return { bookcases: archiveBookcases(aperture) };
 }
 
 function paintArchiveInterior(layer) {
-    for (const bay of ARCHIVE_CUTAWAY_PROFILE.bays) {
-        const [cx, cy] = bayCentre({ at: bay.lecternAt });
-        paintLectern(layer, cx, cy);
-    }
+    compositeCutawaySource(layer, ARCHIVE_INTERIOR_SOURCE);
 }
 
 function paintArchiveForeground(layer, aperture, mask, base) {
