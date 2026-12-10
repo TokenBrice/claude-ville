@@ -9,12 +9,14 @@ import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { readPng } from './lib/png.mjs';
 import {
+    PORTRAIT_FIELDS,
     collectSpriteEntries,
     expectedPathsForEntry,
     loadSpriteManifest,
     palettesPath,
     pathForEntry,
     portraitPathForEntry,
+    portraitPathsForEntry,
     repoRoot,
     roomMaskPathForEntry,
     spritesRoot,
@@ -352,14 +354,15 @@ function validateCharacterLedger(entry) {
             }
         }
     }
-    if (entry.portrait !== undefined) {
-        if (typeof entry.portrait !== 'string' || !entry.portrait.trim()) {
-            invalid('portrait must be a non-empty relative PNG path');
+    for (const field of PORTRAIT_FIELDS) {
+        if (entry[field] === undefined) continue;
+        if (typeof entry[field] !== 'string' || !entry[field].trim()) {
+            invalid(`${field} must be a non-empty relative PNG path`);
         } else {
-            const rel = portraitPathForEntry(entry);
+            const rel = portraitPathForEntry(entry, field);
             const expectedPrefix = `characters/${entry.id}/`;
             if (!rel || !rel.startsWith(expectedPrefix) || !rel.endsWith('.png') || rel.includes('..')) {
-                invalid(`portrait must sit under ${expectedPrefix}*.png (got ${entry.portrait})`);
+                invalid(`${field} must sit under ${expectedPrefix}*.png (got ${entry[field]})`);
             }
         }
     }
@@ -629,20 +632,7 @@ function validateCharacterSheet(entry) {
 
 const PORTRAIT_BUST_SIZE = 64;
 
-function validatePortraitPng(entry) {
-    const rel = portraitPathForEntry(entry);
-    if (!rel) return 0;
-    const abs = join(spritesRoot, rel);
-    if (!existsSync(abs)) return 0;
-
-    let png;
-    try {
-        png = readPng(abs);
-    } catch (err) {
-        console.error(`INVALID PORTRAIT: ${rel} cannot be decoded (${err.message})`);
-        return 1;
-    }
-
+export function validatePortraitImageData(png, rel) {
     let errors = 0;
     if (png.width !== PORTRAIT_BUST_SIZE || png.height !== PORTRAIT_BUST_SIZE) {
         console.error(`INVALID PORTRAIT: ${rel} is ${png.width}x${png.height}, expected ${PORTRAIT_BUST_SIZE}x${PORTRAIT_BUST_SIZE}`);
@@ -662,6 +652,28 @@ function validatePortraitPng(entry) {
     if (semi > 0) {
         console.error(`INVALID PORTRAIT: ${rel} contains ${semi} semi-transparent pixels (expected binary alpha)`);
         errors++;
+    }
+    return errors;
+}
+
+function validatePortraitPng(entry) {
+    const rels = portraitPathsForEntry(entry);
+    if (!rels.length) return 0;
+
+    let errors = 0;
+    for (const rel of rels) {
+        const abs = join(spritesRoot, rel);
+        if (!existsSync(abs)) continue;
+
+        let png;
+        try {
+            png = readPng(abs);
+        } catch (err) {
+            console.error(`INVALID PORTRAIT: ${rel} cannot be decoded (${err.message})`);
+            errors++;
+            continue;
+        }
+        errors += validatePortraitImageData(png, rel);
     }
     return errors;
 }

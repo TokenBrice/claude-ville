@@ -1177,6 +1177,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.gemini.carbon/portrait.png
+    portraitAlert: characters/agent.gemini.carbon/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.carbon/portrait.celebrate.png
     portraitCrop: { x: 24, y: 14, w: 44, h: 38 }
     palette_layer: gemini
     paletteSource: { robe: ['#3a3d46', '#1e212a'], pants: '#21222a' }
