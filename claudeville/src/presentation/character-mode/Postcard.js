@@ -296,18 +296,34 @@ function drawFramedMatBase(ctx, totalW, totalH, k, theme) {
 
 function drawFramedMatOrnaments(ctx, totalW, totalH, bandY, bandH, k, theme, frameAssets) {
     const assets = resolvePostcardFrameAssets(frameAssets);
+    const mat = WOODCUT_MAT_PX * k;
     const cornerImg = assets?.[theme.cornerKey] || null;
     const cornerSize = Math.min(32 * k, Math.floor(Math.min(totalW, totalH) / 4));
     if (cornerImg && cornerSize >= 16) {
+        // Clip corner stamps strictly to the outer mat ring so decorative
+        // filigree never intrudes into the world picture or caption band.
+        const canClip = typeof ctx.beginPath === 'function'
+            && typeof ctx.rect === 'function'
+            && typeof ctx.clip === 'function'
+            && typeof ctx.save === 'function'
+            && typeof ctx.restore === 'function';
+        if (canClip) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, totalW, totalH);
+            ctx.rect(mat, mat, Math.max(0, totalW - mat * 2), Math.max(0, totalH - mat * 2));
+            ctx.clip('evenodd');
+        }
         stampPostcardCorner(ctx, cornerImg, 0, 0, cornerSize, false, false);
         stampPostcardCorner(ctx, cornerImg, totalW - cornerSize, 0, cornerSize, true, false);
         stampPostcardCorner(ctx, cornerImg, 0, totalH - cornerSize, cornerSize, false, true);
         stampPostcardCorner(ctx, cornerImg, totalW - cornerSize, totalH - cornerSize, cornerSize, true, true);
+        if (canClip) ctx.restore();
     }
     const waxSeal = assets?.waxSeal || null;
-    const mat = WOODCUT_MAT_PX * k;
-    const sealSize = Math.min(20 * k, bandH - 2 * k);
-    if (waxSeal && waxSeal.width && waxSeal.height && sealSize >= 12) {
+    // Exact 16*k (1:2 integer divisor of 32x32) inside the 22*k caption band.
+    const sealSize = 16 * k <= bandH - 2 * k ? 16 * k : 0;
+    if (waxSeal && waxSeal.width && waxSeal.height && sealSize >= 16) {
         ctx.imageSmoothingEnabled = false;
         const sx = totalW - mat - sealSize - 6 * k;
         const sy = bandY + Math.floor((bandH - sealSize) / 2);
@@ -637,6 +653,8 @@ export async function recordLivingPostcard(renderer, {
     fps = LIVING_POSTCARD_FPS,
     crop = 'full',
     border = 'clean',
+    frameAssets: providedFrameAssets = null,
+    loadFrameAssets = loadPostcardFrameAssets,
     hasActionNeeded = null,
     onStatus = null,
     save = true,
@@ -779,6 +797,13 @@ export async function recordLivingPostcard(renderer, {
 
     livingPostcardHoldDepth++;
     try {
+        const frameAssets = border !== 'clean'
+            ? (providedFrameAssets || await Promise.race([
+                Promise.resolve(loadFrameAssets()).catch(() => null),
+                loopDone.then(() => null),
+            ]))
+            : null;
+        if (aborted) return abortResult();
         const first = await Promise.race([
             capturePostcardFrameLayers(renderer, { trace, restoreLive: false, documentRef }),
             loopDone,
@@ -800,6 +825,7 @@ export async function recordLivingPostcard(renderer, {
             unit: first.unit,
             crop,
             border,
+            frameAssets,
             documentRef,
         });
 
@@ -879,6 +905,7 @@ export async function recordLivingPostcard(renderer, {
                         unit: frame.unit,
                         crop,
                         border,
+                        frameAssets,
                         targetCanvas: composeCanvas,
                         documentRef,
                     });

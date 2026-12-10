@@ -385,9 +385,9 @@ function drawWalnutBorder(ctx, frameAssets = null) {
         }
     }
 
-    // Four pixel-art corner rosettes (woodcut/brass PNG when loaded, else stepped rosette).
+    // Four pixel-art corner rosettes (woodcut/brass PNG at integer 2x = 64px when loaded, else stepped rosette).
     const cornerImg = frameAssets?.woodcutCorner || frameAssets?.brassCorner || null;
-    const cornerSize = 48;
+    const cornerSize = 64;
     const stamped = cornerImg
         && stampMirroredCorner(ctx, cornerImg, 0, 0, cornerSize, false, false)
         && stampMirroredCorner(ctx, cornerImg, W - cornerSize, 0, cornerSize, true, false)
@@ -421,9 +421,9 @@ function drawMasthead(ctx, masthead, textDrawn, frameAssets = null) {
     ctx.fillRect(band.x, band.y, band.width, 2);
     ctx.fillRect(band.x, band.y + band.height - 2, band.width, 2);
 
-    // Heraldic wax seal flanking left & brass clasp end-cap on right.
+    // Heraldic wax seal flanking left & right at integer 2x = 64px.
     const sealImg = frameAssets?.waxSeal || null;
-    const sealSize = 48;
+    const sealSize = 64;
     const sealY = Math.round(band.y + (band.height - sealSize) / 2);
     if (sealImg && sealImg.width && sealImg.height) {
         ctx.imageSmoothingEnabled = false;
@@ -436,8 +436,8 @@ function drawMasthead(ctx, masthead, textDrawn, frameAssets = null) {
 
     // Stepped ornamental brass rules inside the wax seals.
     ctx.fillStyle = PALETTE.gold;
-    ctx.fillRect(band.x + 92, band.y + 38, 28, 4);
-    ctx.fillRect(band.x + band.width - 120, band.y + 38, 28, 4);
+    ctx.fillRect(band.x + 104, band.y + 38, 24, 4);
+    ctx.fillRect(band.x + band.width - 128, band.y + 38, 24, 4);
 
     ctx.font = WORLD_DISPLAY_FONT_16;
     ctx.textAlign = 'center';

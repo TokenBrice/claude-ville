@@ -35,6 +35,7 @@ import {
     composePostcard,
     postcardBandHeight,
     postcardMatThickness,
+    recordLivingPostcard,
 } from '../../claudeville/src/presentation/character-mode/Postcard.js';
 import { installFolioGlobals } from './support/dashboard-folio-dom.mjs';
 
@@ -99,6 +100,10 @@ test('AvatarCanvas reactive expressions and centered integer face windows for ni
     assert.equal(portraitExpressionForAgent({ status: 'waiting_on_user' }), 'alert');
     assert.equal(portraitExpressionForAgent({ status: 'errored' }), 'alert');
     assert.equal(portraitExpressionForAgent({ status: 'working' }), 'default');
+    assert.equal(portraitExpressionForAgent({ status: 'completed' }), 'celebrate');
+    assert.equal(portraitExpressionForAgent({ status: 'working', action: 'celebrate' }), 'celebrate');
+    assert.equal(portraitExpressionForAgent({ status: 'working', mood: { type: 'proud', intensity: 0.7 } }), 'celebrate');
+    assert.equal(portraitExpressionForAgent({ status: 'working', mood: { type: 'proud', intensity: 0 } }), 'default');
     assert.equal(portraitExpressionForAgent({ status: 'working', celebrating: true }), 'celebrate');
     assert.equal(portraitExpressionForAgent({ status: 'idle', celebrateUntil: 5000 }, 4000), 'celebrate');
     assert.equal(portraitExpressionForAgent({ status: 'idle', celebrateUntil: 5000 }, 6000), 'default');
@@ -175,6 +180,9 @@ test('Postcard supports all 4 mat presets and stamps corner ornaments + wax seal
             textAlign: 'left',
             save: () => ops.push(['save']),
             restore: () => ops.push(['restore']),
+            beginPath: () => ops.push(['beginPath']),
+            rect: (...a) => ops.push(['rect', ...a]),
+            clip: (...a) => ops.push(['clip', ...a]),
             translate: (...a) => ops.push(['translate', ...a]),
             scale: (...a) => ops.push(['scale', ...a]),
             clearRect: (...a) => ops.push(['clearRect', ...a]),
@@ -201,7 +209,11 @@ test('Postcard supports all 4 mat presets and stamps corner ornaments + wax seal
         const draws = ops.filter(op => op[0] === 'drawImage');
         assert.equal(draws[0][1], 'surface', `${border}: scene surface draws first`);
         assert.ok(draws.some(op => op[1] === `${border}Corner`), `${border}: corner ornament stamped`);
-        assert.ok(draws.some(op => op[1] === 'waxSeal'), `${border}: wax seal stamped`);
+        assert.ok(ops.some(op => op[0] === 'clip' && op[1] === 'evenodd'), `${border}: corners clipped strictly to mat ring`);
+        const sealDraw = draws.find(op => op[1] === 'waxSeal');
+        assert.ok(sealDraw, `${border}: wax seal stamped`);
+        assert.equal(sealDraw[8], 16, `${border}: wax seal drawn at exact 16*k integer scale`);
+        assert.equal(sealDraw[9], 16, `${border}: wax seal drawn at exact 16*k integer scale`);
         assert.equal(ops.filter(op => op[0] === 'fillText').length, 1);
     }
 });
@@ -273,8 +285,121 @@ test('Tapestry resolves deterministic 64x64 busts for historical days while stay
     const castDraws = draws.filter(d => d.dy >= TAPESTRY_BANDS.cast.y);
     assert.equal(castDraws.length, 2);
     assert.ok(castDraws.every(d => d.dw === 64 && d.dh === 64));
-    assert.ok(draws.some(d => d.tag === 'corner'));
-    assert.ok(draws.some(d => d.tag === 'seal'));
+    const cornerDraws = draws.filter(d => d.tag === 'corner');
+    const sealDraws = draws.filter(d => d.tag === 'seal');
+    assert.equal(cornerDraws.length, 4);
+    assert.ok(cornerDraws.every(d => d.dw === 64 && d.dh === 64), 'Tapestry corners draw at exact 2x (64px)');
+    assert.equal(sealDraws.length, 2);
+    assert.ok(sealDraws.every(d => d.dw === 64 && d.dh === 64), 'Tapestry wax seals draw at exact 2x (64px)');
     assert.equal(textCalls.length, 13);
     assert.equal(textCalls.some(c => /Ada|Bram|claude-opus|gpt-5/i.test(c.text)), false);
+});
+
+test('frame-kit.css tiles textured 15x15 9-slice edges with repeat and only stretches uniform edges', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'claudeville', 'css', 'frame-kit.css'), 'utf8');
+    const ruleRe = /border-image:\s*url\("\.\.\/assets\/ui\/([^"]+)"\)\s+(\d+)\s+fill\s*\/\s*\d+px\s*\/\s*0\s+(stretch|repeat|round)\s*;/g;
+    const matched = [...css.matchAll(ruleRe)];
+    assert.ok(matched.length >= 6, 'expected 9-slice border-image rules in frame-kit.css');
+    for (const [, fileName, sliceStr, repeatMode] of matched) {
+        const slice = Number(sliceStr);
+        const png = PNG.sync.read(fs.readFileSync(path.join(UI_ASSETS_ROOT, fileName)));
+        const hasUniformEdges = (() => {
+            // Check top/bottom middle strips (cols slice..w-slice-1) along each edge row.
+            for (const row of [0, slice - 1, png.height - slice, png.height - 1]) {
+                const baseIdx = (row * png.width + slice) * 4;
+                for (let x = slice + 1; x < png.width - slice; x++) {
+                    const idx = (row * png.width + x) * 4;
+                    for (let c = 0; c < 4; c++) {
+                        if (png.data[idx + c] !== png.data[baseIdx + c]) return false;
+                    }
+                }
+            }
+            return true;
+        })();
+        if (repeatMode === 'stretch') {
+            assert.equal(hasUniformEdges, true, `${fileName} uses stretch but has non-uniform edge texels`);
+        }
+    }
+});
+
+test('CSS UI art slots keep integer multiples of authored PNG dimensions', () => {
+    const modalCss = fs.readFileSync(path.join(REPO_ROOT, 'claudeville', 'css', 'modal.css'), 'utf8');
+    const topbarCss = fs.readFileSync(path.join(REPO_ROOT, 'claudeville', 'css', 'topbar.css'), 'utf8');
+    const mobileCss = fs.readFileSync(path.join(REPO_ROOT, 'claudeville', 'css', 'mobile.css'), 'utf8');
+    assert.match(modalCss, /\.chronicle__milestone-seal\s*\{[^}]*width:\s*64px;[^}]*height:\s*64px;/s);
+    assert.match(topbarCss, /\.topbar__sound-emblem\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px;/s);
+    assert.match(mobileCss, /\.harbor-fleet-card__emblem\s*\{[^}]*width:\s*64px;[^}]*height:\s*64px;/s);
+});
+
+test('recordLivingPostcard awaits loadFrameAssets before frame 0 on framed borders', async () => {
+    const draws = [];
+    let loadCalls = 0;
+    const fakeAssets = {
+        woodcutCorner: { width: 32, height: 32, tag: 'woodcutCorner' },
+        waxSeal: { width: 32, height: 32, tag: 'waxSeal' },
+    };
+    const ctx = {
+        imageSmoothingEnabled: true,
+        fillStyle: '',
+        font: '',
+        textBaseline: 'alphabetic',
+        textAlign: 'left',
+        save() {},
+        restore() {},
+        beginPath() {},
+        rect() {},
+        clip() {},
+        translate() {},
+        scale() {},
+        clearRect() {},
+        fillRect() {},
+        drawImage(img) { draws.push(img?.tag || 'surface'); },
+        fillText() {},
+    };
+    const composeCanvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ctx,
+        captureStream: () => ({ getTracks: () => [{ stop() {} }] }),
+    };
+    class FakeRecorder {
+        constructor() { this._handlers = new Map(); }
+        addEventListener(type, fn) { this._handlers.set(type, fn); }
+        start() {}
+        stop() {
+            this._handlers.get('dataavailable')?.({ data: new Uint8Array([1, 2, 3]) });
+            this._handlers.get('stop')?.();
+        }
+    }
+    FakeRecorder.isTypeSupported = () => true;
+    const renderer = {
+        canvas: { width: 320, height: 180, tag: 'scene' },
+        fxCanvas: null,
+        overlayCanvas: null,
+        agentSprites: new Map([['a1', {}]]),
+        _lastAtmosphere: { effectiveDate: new Date(2026, 10, 19, 15, 25), phase: 'dusk' },
+        renderNow() { return true; },
+    };
+    let clock = 0;
+    const result = await recordLivingPostcard(renderer, {
+        durationMs: 100,
+        fps: 20,
+        border: 'woodcut',
+        save: false,
+        loadFrameAssets: async () => {
+            loadCalls += 1;
+            return fakeAssets;
+        },
+        documentRef: { createElement: () => composeCanvas },
+        MediaRecorderCtor: FakeRecorder,
+        now: () => clock,
+        scheduleFrame: (cb) => {
+            clock += 60;
+            return setTimeout(cb, 0);
+        },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(loadCalls, 1, 'awaited loadFrameAssets once before frame 0');
+    assert.ok(draws.includes('woodcutCorner'), 'frame 0+ stamped corner ornament PNG');
+    assert.ok(draws.includes('waxSeal'), 'frame 0+ stamped wax seal PNG');
 });

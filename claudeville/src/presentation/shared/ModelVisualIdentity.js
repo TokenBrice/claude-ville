@@ -96,10 +96,10 @@ export const POLICY_SPRITE_IDS = Object.freeze([
     ...Object.values(DEEPSEEK_FLASH_SPRITE_BY_EFFORT),
 ]);
 
-function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = true } = {}) {
+function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = true, weaponTier = effortTier } = {}) {
     // Astra's halberd identifies the model; rings and crests identify effort.
     const equipment = modelClass === 'gpt55'
-        ? CODEX_GPT55_EQUIPMENT_BY_EFFORT[effortTier || 'none'] || CODEX_EQUIPMENT_BY_CLASS.gpt55
+        ? CODEX_GPT55_EQUIPMENT_BY_EFFORT[weaponTier || 'none'] || CODEX_EQUIPMENT_BY_CLASS.gpt55
         : CODEX_EQUIPMENT_BY_CLASS[modelClass] || null;
     return {
         effortAccessory: EFFORT_ACCESSORIES[effortTier] || null,
@@ -284,26 +284,26 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         || row.modelClass === 'gpt56sol'
         || row.modelClass === 'gpt56terra'
         || row.modelClass === 'gpt56luna';
-    const codexEffortTier = isCelestial ? effortTier : normalizeCodexEffortTier(effortTier);
+    const codexSheetTier = isCelestial ? effortTier : normalizeCodexEffortTier(effortTier);
     const equipment = codexEquipment(
-        codexEffortTier,
+        effortTier,
         row.modelClass,
-        { suppressBakedWeapon: !isCelestial },
+        { suppressBakedWeapon: !isCelestial, weaponTier: codexSheetTier },
     );
     const identity = {
         ...baseIdentity,
-        effortTier: codexEffortTier,
+        effortTier,
         ...DEFAULT_EFFORT_RENDERING,
         // Codex models express apex effort through the burnished celestial
         // paladin solar-gear aureole (ProviderEffortRegalia) behind the helm.
         allowRuntimeEffortAccessory: false,
         ...equipment,
         spriteId: row.modelClass === 'gpt55'
-            ? codexGpt55Sprite(codexEffortTier)
+            ? codexGpt55Sprite(codexSheetTier)
             : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
     };
     if (row.modelClass === 'gpt55') {
-        identity.codexHeavyGearBaked = codexEffortTier === 'high' || codexEffortTier === 'xhigh';
+        identity.codexHeavyGearBaked = codexSheetTier === 'high' || codexSheetTier === 'xhigh';
     }
     if (row.modelClass === 'gpt6astra') identity.codexHeavyGearBaked = true;
     return identity;

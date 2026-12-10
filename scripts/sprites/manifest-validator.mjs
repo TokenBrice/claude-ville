@@ -627,7 +627,59 @@ function validateCharacterSheet(entry) {
     }
     errors += validateRequiredEquipment(entry, png, cell, rel);
     errors += validatePortraitPng(entry);
+    errors += validateActionStripPng(entry);
     return errors;
+}
+
+const ACTION_STRIP_DIRECTIONS = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
+
+export function validateActionStripDirectionCells(png, strip, rel) {
+    if (!strip?.groups || typeof strip.groups !== 'object') return 0;
+    const cell = Number(strip.cell) || CHARACTER_CELL;
+    let errors = 0;
+    for (const [groupName, group] of Object.entries(strip.groups)) {
+        if (!Array.isArray(group?.directions) || !Array.isArray(group?.rows) || group.rows.length < 2) continue;
+        const allowed = new Set(group.directions);
+        const [r0, r1] = group.rows.map(Number);
+        if (!Number.isInteger(r0) || !Number.isInteger(r1) || r0 < 0 || r1 < r0) continue;
+        for (let d = 0; d < ACTION_STRIP_DIRECTIONS.length; d++) {
+            const dir = ACTION_STRIP_DIRECTIONS[d];
+            if (allowed.has(dir)) continue;
+            let opaque = 0;
+            const x0 = d * cell;
+            const x1 = Math.min(png.width, (d + 1) * cell);
+            const y0 = r0 * cell;
+            const y1 = Math.min(png.height, (r1 + 1) * cell);
+            for (let y = y0; y < y1; y++) {
+                for (let x = x0; x < x1; x++) {
+                    if (png.data[(y * png.width + x) * 4 + 3] > 0) opaque++;
+                }
+            }
+            if (opaque > 0) {
+                console.error(
+                    `INVALID ACTION STRIP: ${rel} group ${groupName} paints ${opaque} opaque px in undeclared direction ${dir}`,
+                );
+                errors++;
+            }
+        }
+    }
+    return errors;
+}
+
+function validateActionStripPng(entry) {
+    const strip = entry?.actionStrip;
+    if (!strip || typeof strip.path !== 'string' || !strip.path.trim()) return 0;
+    const rel = strip.path.trim().replace(/^\/+/, '').replace(/^assets\/sprites\//, '');
+    const abs = join(spritesRoot, rel);
+    if (!existsSync(abs)) return 0;
+    let png;
+    try {
+        png = readPng(abs);
+    } catch (err) {
+        console.error(`INVALID ACTION STRIP: ${rel} cannot be decoded (${err.message})`);
+        return 1;
+    }
+    return validateActionStripDirectionCells(png, strip, rel);
 }
 
 const PORTRAIT_BUST_SIZE = 64;

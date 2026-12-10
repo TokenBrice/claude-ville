@@ -5,6 +5,8 @@
 // (`overlay.effort.<family>.<tier>.png` + `.emissive.png` sidecars) riding
 // Layer 1 behind the head and shoulders on Canvas 2D, WebGL2, and WebGPU.
 
+import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
+
 export const PROVIDER_REGALIA_ID_PREFIX = 'provider-regalia:';
 
 export const PROVIDER_REGALIA_FAMILIES = Object.freeze([
@@ -204,11 +206,62 @@ export function providerEffortRegaliaOverlayId(identityOrFamily, effortTier) {
     return PROVIDER_REGALIA_OVERLAY_IDS[family]?.[tier] || null;
 }
 
-export function providerEffortRegaliaHeadCenterY(spriteId, bounds = null, cellSize = 92) {
+const DIR_BY_INDEX = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
+const DIR_ALIASES = Object.freeze({
+    s: 's', south: 's',
+    se: 'se', 'south-east': 'se', southeast: 'se',
+    e: 'e', east: 'e',
+    ne: 'ne', 'north-east': 'ne', northeast: 'ne',
+    n: 'n', north: 'n',
+    nw: 'nw', 'north-west': 'nw', northwest: 'nw',
+    w: 'w', west: 'w',
+    sw: 'sw', 'south-west': 'sw', southwest: 'sw',
+});
+
+function normalizeAnchorDir(direction) {
+    if (typeof direction === 'number' && Number.isInteger(direction)) {
+        return DIR_BY_INDEX[((direction % 8) + 8) % 8] || 's';
+    }
+    const raw = String(direction || '').trim().toLowerCase();
+    return DIR_ALIASES[raw] || 's';
+}
+
+function headApexYForGroup(headApexMap, group, dirKey, frame = 0) {
+    const groupMap = headApexMap?.[group];
+    if (!groupMap || typeof groupMap !== 'object') return null;
+    const frames = groupMap[dirKey]
+        || groupMap.s
+        || Object.values(groupMap).find((arr) => Array.isArray(arr) && arr.length > 0)
+        || null;
+    if (!Array.isArray(frames) || !frames.length) return null;
+    const idx = Math.max(0, Math.min(frames.length - 1, Math.floor(Number(frame) || 0)));
+    const pt = frames[idx] || frames[0];
+    return Array.isArray(pt) && Number.isFinite(pt[1]) ? pt[1] : null;
+}
+
+export function providerEffortRegaliaHeadCenterY(
+    spriteId,
+    bounds = null,
+    cellSize = 92,
+    poseGroup = null,
+    direction = null,
+    poseFrame = 0,
+) {
     const key = String(spriteId || '');
-    const authored = Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_HEAD_Y, key)
+    let authored = Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_HEAD_Y, key)
         ? PROVIDER_REGALIA_HEAD_Y[key]
         : (bounds && Number.isFinite(bounds.minY) ? Math.round(bounds.minY + 11) : DEFAULT_HEAD_Y);
+    if (poseGroup && poseGroup !== 'idle') {
+        const headApexMap = anchors?.models?.[key]?.headApex;
+        if (headApexMap) {
+            const dirKey = normalizeAnchorDir(direction);
+            const idleY = headApexYForGroup(headApexMap, 'idle', dirKey, 0);
+            const poseY = headApexYForGroup(headApexMap, poseGroup, dirKey, poseFrame);
+            if (Number.isFinite(idleY) && Number.isFinite(poseY)) {
+                authored += Math.round(poseY - idleY);
+            }
+        }
+    }
     if (Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92) {
         return Math.round((authored * cellSize) / 92);
     }

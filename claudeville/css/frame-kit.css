@@ -26,7 +26,7 @@
 
 .cv-frame {
     border: 3px solid transparent;
-    border-image: url("../assets/ui/walnut.png") 3 fill / 3px / 0 stretch;
+    border-image: url("../assets/ui/walnut.png") 3 fill / 3px / 0 repeat;
     background: transparent;
     box-shadow: none;
     image-rendering: pixelated;
@@ -40,21 +40,21 @@
 
 .cv-frame--ornate {
     border-width: 5px;
-    border-image: url("../assets/ui/walnut-ornate.png") 5 fill / 5px / 0 stretch;
+    border-image: url("../assets/ui/walnut-ornate.png") 5 fill / 5px / 0 repeat;
 }
 
 /* Status-tinted Call Cards keep their semantic attn slice hue when marked ornate. */
 .cv-frame--attn.cv-frame--ornate {
     border-width: 3px;
-    border-image: url("../assets/ui/attn.png") 3 fill / 3px / 0 stretch;
+    border-image: url("../assets/ui/attn.png") 3 fill / 3px / 0 repeat;
 }
 .cv-frame--attn-error.cv-frame--ornate {
     border-width: 3px;
-    border-image: url("../assets/ui/attn-error.png") 3 fill / 3px / 0 stretch;
+    border-image: url("../assets/ui/attn-error.png") 3 fill / 3px / 0 repeat;
 }
 .cv-frame--attn-limit.cv-frame--ornate {
     border-width: 3px;
-    border-image: url("../assets/ui/attn-limit.png") 3 fill / 3px / 0 stretch;
+    border-image: url("../assets/ui/attn-limit.png") 3 fill / 3px / 0 repeat;
 }
 
 .cv-frame--well {

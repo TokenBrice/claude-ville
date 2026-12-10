@@ -765,13 +765,13 @@
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    min-width: 72px;
+    min-width: 80px;
 }
 
 .chronicle__milestone-seal {
     display: block;
-    width: 48px;
-    height: 48px;
+    width: 64px;
+    height: 64px;
     image-rendering: pixelated;
 }
 

@@ -24,7 +24,13 @@ export function portraitExpressionForAgent(agent, now = Date.now()) {
     if (explicit === 'alert' || explicit === 'celebrate') return explicit;
     const status = String(agent.status || '').trim().toLowerCase();
     if (status === 'waiting_on_user' || status === 'errored') return 'alert';
-    if (agent.celebrating === true || status === 'celebrating') return 'celebrate';
+    const action = String(agent.action || '').trim().toLowerCase();
+    const moodType = String(agent.mood?.type || '').trim().toLowerCase();
+    const moodIntensity = Number(agent.mood?.intensity);
+    const proud = moodType === 'proud' && (!Number.isFinite(moodIntensity) || moodIntensity > 0);
+    if (status === 'completed' || action === 'celebrate' || proud || agent.celebrating === true || status === 'celebrating') {
+        return 'celebrate';
+    }
     const celebrateUntil = Number(agent.celebrateUntil);
     if (Number.isFinite(celebrateUntil) && celebrateUntil > now) return 'celebrate';
     return 'default';

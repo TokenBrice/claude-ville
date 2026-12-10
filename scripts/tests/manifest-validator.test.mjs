@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSpriteManifest, pathForEntry } from '../sprites/manifest-utils.mjs';
-import { validateManifest, validatePortraitImageData } from '../sprites/manifest-validator.mjs';
+import {
+    validateActionStripDirectionCells,
+    validateManifest,
+    validatePortraitImageData,
+} from '../sprites/manifest-validator.mjs';
 import { MATERIAL_CHANNELS } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
     channelsForManifest,
@@ -130,5 +134,25 @@ test('portrait image validator enforces 64x64 dimensions and binary alpha', (t) 
     assert.equal(validatePortraitImageData({ width: 32, height: 32, data: wrongSize }, 'characters/test/portrait.celebrate.png'), 1);
     assert.ok(
         error.mock.calls.some(({ arguments: [msg] }) => /is 32x32, expected 64x64/.test(msg)),
+    );
+});
+
+test('action strip direction validator rejects opaque pixels in undeclared direction columns', (t) => {
+    const error = t.mock.method(console, 'error', () => {});
+    const cell = 8;
+    const width = 8 * cell;
+    const height = 2 * cell;
+    const clean = new Uint8Array(width * height * 4);
+    // Paint inside declared 'se' column (col 1) on row 0.
+    clean[(0 * width + 1 * cell + 2) * 4 + 3] = 255;
+    const strip = { cell, groups: { sit: { rows: [0, 1], directions: ['se', 'sw'] } } };
+    assert.equal(validateActionStripDirectionCells({ width, height, data: clean }, strip, 'characters/test/actions.png'), 0);
+
+    // Paint inside undeclared 'e' column (col 2) on row 0.
+    const dirty = new Uint8Array(clean);
+    dirty[(0 * width + 2 * cell + 2) * 4 + 3] = 255;
+    assert.equal(validateActionStripDirectionCells({ width, height, data: dirty }, strip, 'characters/test/actions.png'), 1);
+    assert.ok(
+        error.mock.calls.some(({ arguments: [msg] }) => /paints 1 opaque px in undeclared direction e/.test(msg)),
     );
 });

@@ -258,8 +258,8 @@
 .topbar__sound-emblem {
     flex: none;
     display: block;
-    width: 24px;
-    height: 24px;
+    width: 32px;
+    height: 32px;
     image-rendering: pixelated;
 }
 

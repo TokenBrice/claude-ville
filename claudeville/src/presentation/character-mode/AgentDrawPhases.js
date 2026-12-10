@@ -515,7 +515,17 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._poseCell.dy = dy;
     this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
     this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize);
-    this._layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize);
+    this._layoutProviderRegaliaMark(
+        identity,
+        spriteId,
+        dx,
+        dy,
+        bounds,
+        cellSize,
+        pose?.group || null,
+        this.direction,
+        pose?.frame ?? 0,
+    );
     const bodyTopY = dy + bounds.minY;
     const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;

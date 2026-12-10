@@ -302,3 +302,30 @@ test('all 4 new .b swarm bodies are reachable via model variants and calibrated 
         assert.equal(found, true, `${model} resolves ${variantId} for swarm diversity`);
     }
 });
+
+test('providerEffortRegaliaHeadCenterY tracks per-pose headApex delta for sit and drink poses', () => {
+    const idleArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'idle', 'south-east', 0);
+    const sitArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'sit', 'south-east', 0);
+    const drinkArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'drink', 'south-east', 0);
+    assert.ok(sitArgon >= idleArgon + 5, `seated Argon halo shifts down (${idleArgon} -> ${sitArgon})`);
+    assert.ok(drinkArgon >= idleArgon + 5, `drinking Argon halo shifts down (${idleArgon} -> ${drinkArgon})`);
+
+    const idleDeepseekB = providerEffortRegaliaHeadCenterY('agent.deepseek.pro.b', null, 92, 'idle', 'se', 0);
+    const sitDeepseekB = providerEffortRegaliaHeadCenterY('agent.deepseek.pro.b', null, 92, 'sit', 'se', 0);
+    assert.ok(sitDeepseekB > idleDeepseekB, `seated DeepSeek-B halo shifts down (${idleDeepseekB} -> ${sitDeepseekB})`);
+});
+
+test('non-celestial Codex models keep raw max/ultra effortTier for regalia while folding only the sheet ladder', () => {
+    const gpt55Max = getModelVisualIdentity('gpt-5.5', 'max', 'codex', 'codex-max');
+    assert.equal(gpt55Max.spriteId, 'agent.codex.gpt55.xhigh');
+    assert.equal(gpt55Max.effortTier, 'max');
+    assert.equal(providerEffortRegaliaOverlayId(gpt55Max, gpt55Max.effortTier), 'overlay.effort.codex.max');
+
+    const gpt55Ultra = getModelVisualIdentity('gpt-5.5', 'ultra', 'codex', 'codex-ultra');
+    assert.equal(gpt55Ultra.effortTier, 'ultra');
+    assert.equal(providerEffortRegaliaOverlayId(gpt55Ultra, gpt55Ultra.effortTier), 'overlay.effort.codex.ultra');
+
+    const gpt54Max = getModelVisualIdentity('gpt-5.4', 'max', 'codex', 'codex-54');
+    assert.equal(gpt54Max.effortTier, 'max');
+    assert.equal(providerEffortRegaliaOverlayId(gpt54Max, gpt54Max.effortTier), 'overlay.effort.codex.max');
+});
