@@ -341,12 +341,6 @@
       "maxTierA": 0.2176,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.duck": {
-      "maxColours": 67,
-      "maxTierA": 0.1,
-      "maxGrainRatio": 1.3152,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.farShore.a": {
       "minGrainRatio": 0,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -384,27 +378,6 @@
       "minGrainRatio": 0.5767,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.fauna.chicken": {
-      "maxTierA": 0.4299,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.fauna.cow": {
-      "maxTierA": 0.3887,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.fauna.deer": {
-      "minGrainRatio": 0.4139,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.fauna.dog": {
-      "maxTierA": 0.6169,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.fauna.sheep": {
-      "maxTierA": 0.7712,
-      "minGrainRatio": 0.3971,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.fence.gate": {
       "minGrainRatio": 0.269,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -419,10 +392,6 @@
     },
     "prop.fishRack": {
       "maxTierA": 0.0854,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.fishSchoolKoi": {
-      "maxTierA": 0.7591,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.flowerCart": {
@@ -578,20 +547,6 @@
     "prop.signpost": {
       "maxTierA": 0.0728,
       "minGrainRatio": 0.6054,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.songbird": {
-      "maxTierA": 0.2659,
-      "minGrainRatio": 0.5739,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.songbird.down": {
-      "maxTierA": 0.4966,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.songbird.up": {
-      "maxTierA": 0.7308,
-      "maxGrainRatio": 1.4924,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.torchSconce": {
