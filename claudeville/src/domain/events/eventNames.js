@@ -48,6 +48,7 @@ export const EVENTS = Object.freeze({
     DASHBOARD_FILTER_REQUESTED: 'dashboard:filter-requested',
     DASHBOARD_LOCATE_IN_WORLD: 'dashboard:locate-in-world',
     DISPLAY_HDR_HIGHLIGHTS: 'display:hdr-highlights',
+    DISPLAY_SURFACE_RELIEF: 'display:surface-relief',
     DISTRESS_WATCHTOWER: 'distress:watchtower',
     // FPS (~2/s), or null when the World loop stops.
     FPS_UPDATED: 'fps:updated',

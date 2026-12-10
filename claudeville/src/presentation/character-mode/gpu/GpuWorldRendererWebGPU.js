@@ -1,5 +1,10 @@
 import { isMobileProfile } from '../../shared/ProfileMode.js';
 import {
+    SURFACE_RELIEF_DEFAULT,
+    normalizeSurfaceRelief,
+    surfaceReliefStrengthFor,
+} from '../../shared/DisplaySettings.js';
+import {
     accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
     GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
     recordFrameTimerSample, recordPass, resizeWorldBacking,
@@ -401,6 +406,8 @@ function halfFloatsToFloat32(halves) {
     return out;
 }
 
+export const MAX_SURFACE_PAGES = 32;
+
 export class GpuWorldRendererWebGPU {
     constructor(canvas, { enabled = true, device = null, adapter = null, pipelines = null, frontierEnabled } = {}) {
         this.backend = 'webgpu';
@@ -489,6 +496,8 @@ export class GpuWorldRendererWebGPU {
         // displayVariant) or null for the shipped SDR path; `presentFormat`
         // is the canvas format actually configured.
         this.hdrMode = HDR_HIGHLIGHTS_DEFAULT;
+        this.surfaceReliefMode = SURFACE_RELIEF_DEFAULT;
+        this.surfaceReliefStrength = surfaceReliefStrengthFor(this.surfaceReliefMode);
         this.dynamicRangeHigh = false;
         this.colorGamutP3 = false;
         this.toneMappingSupported = true;
@@ -677,6 +686,12 @@ export class GpuWorldRendererWebGPU {
         this.dynamicRangeHigh = dynamicRangeHigh === true;
         this.colorGamutP3 = colorGamutP3 === true;
         this._requestDisplay();
+    }
+
+    setSurfaceRelief(mode = SURFACE_RELIEF_DEFAULT) {
+        this.surfaceReliefMode = normalizeSurfaceRelief(mode);
+        this.surfaceReliefStrength = surfaceReliefStrengthFor(this.surfaceReliefMode);
+        return this.surfaceReliefMode;
     }
 
     _requestDisplay() {
@@ -1812,6 +1827,7 @@ export class GpuWorldRendererWebGPU {
         s.hdrMarkGain = display?.hdr ? gains.mark : 1;
         s.hdrEmitterGain = display?.hdr && hdrLampsLit(atmosphere) ? gains.emitter : [1, 1, 1];
         s.hdrEmitterCap = gains.emitterCap;
+        s.surfaceReliefStrength = this.surfaceReliefStrength;
         if (display?.hdr) s.bloomStrength *= 0.5;
         this._frameBloomStrength = s.bloomStrength;
         const flash = feed.flash;
@@ -1874,7 +1890,7 @@ export class GpuWorldRendererWebGPU {
         if (!source) return this._frameBindGroup;
         const key = 'frontier:surface:' + (record.surfaceKey || record.textureKey);
         if (!this._surfacePages.has(key)) {
-            if (source.width > 512 || source.height > 512 || this._surfacePages.size >= 2) return this._surfaceViewGroup(this.emptyMaterialView);
+            if (source.width > 512 || source.height > 512 || this._surfacePages.size >= MAX_SURFACE_PAGES) return this._surfaceViewGroup(this.emptyMaterialView);
             this._surfacePages.add(key);
         }
         const surface = source.data
@@ -3069,6 +3085,8 @@ export class GpuWorldRendererWebGPU {
             // 10.2 / 10.3 — the display path (Shift-D's display row).
             hdrEnabled: Boolean(this._display?.hdr),
             hdrMode: this.hdrMode,
+            surfaceReliefMode: this.surfaceReliefMode,
+            surfaceReliefStrength: this.surfaceReliefStrength,
             hdrReason: this._displayWant.reason,
             hdrGains: this._display?.hdr ? this._displayWant.gains : null,
             dynamicRangeHigh: this.dynamicRangeHigh,

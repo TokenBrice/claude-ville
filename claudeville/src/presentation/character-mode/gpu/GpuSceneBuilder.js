@@ -145,6 +145,36 @@ function sidecarFor(assets, id, kind = 'material') {
         || null;
 }
 
+function surfaceFor(assets, id) {
+    if (!assets || !id) return null;
+    return assets.getSurface?.(id) || sidecarFor(assets, id, 'surface') || null;
+}
+
+function resolveSurfacePage(assets, id, minW = 0, minH = 0) {
+    const surface = surfaceFor(assets, id);
+    const page = surface?.source ?? surface;
+    const dx = surface?.offsetX || 0;
+    const dy = surface?.offsetY || 0;
+    if (!page || page.complete === false || dx < 0 || dy < 0) return null;
+    if (!(page.width > 0) || !(page.height > 0) || page.width > 512 || page.height > 512) return null;
+    if (minW > 0 && page.width < dx + minW) return null;
+    if (minH > 0 && page.height < dy + minH) return null;
+    return { page, dx, dy };
+}
+
+function propSurfaceAssetId(sprite, cached) {
+    if (!sprite) return null;
+    if (sprite.id === 'fantasy.tree') {
+        const key = typeof cached?.textureKey === 'string' && cached.textureKey.startsWith('tree:')
+            ? cached.textureKey.slice(5).split('|')[0]
+            : null;
+        if (key) return `veg.tree.${key}`;
+        if (sprite.tree?.species === 'ash') return 'veg.tree.ash.world';
+        if (sprite.tree?.sprite) return sprite.tree.sprite;
+    }
+    return sprite.id || null;
+}
+
 // B.2 / V9 — the packed geometry map (flag 32 `packedGeometry`) from straight
 // RGBA material and occluder pixels: R material id (255 = no material), G
 // occluder height, B occlusion strength (0 = no geometry; an authored 0
@@ -679,12 +709,11 @@ function buildingFrameContext(renderer, drawable, frameCtx) {
     const atlasFrame = assets.getAtlasFrame?.(id);
     const atlasAlbedo = atlasFrame?.atlas ? assets.getAtlas?.(atlasFrame.atlas, 'albedo') : null;
     const frontier = Boolean(frameCtx ? frameCtx.frontier : renderer.gpuWorld?.frontierEnabled);
-    const surface = frontier && sidecarFor(assets, id, 'surface');
-    const page = surface?.source ?? surface;
-    const dx = surface?.offsetX || 0;
-    const dy = surface?.offsetY || 0;
-    const surfaceDepth = Boolean(page && page.complete !== false && dx >= 0 && dy >= 0
-        && page.width >= dx + dims.w && page.height >= dy + dims.h && page.width <= 512 && page.height <= 512);
+    const resolvedSurface = frontier ? resolveSurfacePage(assets, id, dims.w, dims.h) : null;
+    const page = resolvedSurface?.page || null;
+    const dx = resolvedSurface?.dx || 0;
+    const dy = resolvedSurface?.dy || 0;
+    const surfaceDepth = Boolean(resolvedSurface);
     const useAtlas = Boolean(!(frontier && id === 'building.harbor') && !surfaceDepth && renderer._gpuAtlasDecision?.building && atlasAlbedo && atlasFrame?.rect);
     const buildingType = drawable.building?.type || id.replace(/^building\./, '');
     const materialMeta = drawable.entry?.material || drawable.entry?.gpuMaterial || {};
@@ -1498,11 +1527,15 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     if (sprite?.terraceFrame) {
         const frame = sprite.terraceFrame();
         if (!frame) return false;
-        records.push({ ...frame, id: `${sprite.id}:${sprite.tileX},${sprite.tileY}`, textureKey: sprite.id,
+        const rec = { ...frame, id: `${sprite.id}:${sprite.tileX},${sprite.tileY}`, textureKey: sprite.id,
             sourceWidth: frame.source.width, sourceHeight: frame.source.height, supportH: sprite.surfaceBaseH ?? sprite.supportH,
             sublayerRank: 1, surfaceCode: true, pageable: false,
             materialSource: sidecarFor(renderer.assets, sprite.id), occluderSource: sidecarFor(renderer.assets, sprite.id, 'occluder'),
-            material: materialClassId(sprite.materialClass), footY: sprite.y, sequence });
+            material: materialClassId(sprite.materialClass), footY: sprite.y, sequence };
+        const frontier = Boolean(frameCtx ? frameCtx.frontier : renderer.gpuWorld?.frontierEnabled);
+        const terraceSurf = frontier ? resolveSurfacePage(renderer?.assets, sprite.id, rec.sourceWidth, rec.sourceHeight) : null;
+        if (terraceSurf) registerSurface(rec, sprite.id, terraceSurf.page, terraceSurf.dx, terraceSurf.dy, 1, rec.supportH);
+        records.push(rec);
         return false;
     }
     if (!sprite?._getCachedCanvas) return false;
@@ -1556,7 +1589,7 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     if (frontier && (parentId === 'building.forge' || crop || desc.isForgeOpenFront)) {
         const assets = renderer?.assets;
         const id = parentId || 'building.forge';
-        const surface = sidecarFor(assets, id, 'surface');
+        const surface = surfaceFor(assets, id);
         const page = surface?.source ?? surface;
         const parent = frameCtx ? frameCtx.getBuildingById(id)
             : renderer.buildingRenderer?.buildings?.find(building => 'building.' + building.type === id);
@@ -1572,6 +1605,29 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
             if (Number.isFinite(x) && Number.isFinite(y)) {
                 registerSurface(record, id, page, x + (surface.offsetX || 0), y + (surface.offsetY || 0), 7, record.supportH);
             }
+        }
+    }
+    if (frontier && !record.surfacePage && record.sourceKind !== 'atlas') {
+        const assets = renderer?.assets;
+        let surfaceId = propSurfaceAssetId(sprite, cached);
+        let resolved = surfaceId ? resolveSurfacePage(assets, surfaceId) : null;
+        if (!resolved && surfaceId && surfaceId.endsWith('.snow')) {
+            surfaceId = surfaceId.slice(0, -5);
+            resolved = resolveSurfacePage(assets, surfaceId);
+        }
+        if (resolved) {
+            let offsetX = resolved.dx;
+            let offsetY = resolved.dy;
+            if (sprite.id === 'fantasy.tree' && cached.canvas.width > resolved.page.width) {
+                offsetX -= Math.round((cached.canvas.width - resolved.page.width) / 2);
+            } else if (cached.canvas.width !== resolved.page.width || cached.canvas.height !== resolved.page.height) {
+                const anchor = assets?.getAnchor?.(surfaceId);
+                if (anchor) {
+                    offsetX += cached.x - (Math.round(finite(sprite.x)) - anchor[0]);
+                    offsetY += cached.y - (Math.round(finite(sprite.y)) - anchor[1]);
+                }
+            }
+            registerSurface(record, surfaceId, resolved.page, offsetX, offsetY, 0, record.supportH || 0);
         }
     }
     records.push(record);
@@ -2478,6 +2534,38 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
             for (let index = 0; index < next.length; index++) records.push(next[index]);
         } else if (next) {
             records.push(next);
+        }
+        if (next || kind === 'offshore-prop') {
+            const assets = renderer?.assets;
+            for (let i = from; i < records.length; i++) {
+                const r = records[i];
+                if (!r || r.reflect || r.screenSpace || r.cueRun || r.actionMark || r.blend === 'add') continue;
+                const rid = r.id;
+                if (typeof rid === 'string' && rid.startsWith('ground:')) continue;
+                const isOffshoreStanding = kind === 'offshore-prop'
+                    || (typeof rid === 'string' && rid.startsWith('offshore:standing:'));
+                if (!frontier) {
+                    if (isOffshoreStanding && r.surfacePage) {
+                        r.surfacePage = false;
+                        r.surfaceSource = null;
+                    }
+                    continue;
+                }
+                if (r.surfacePage && !isOffshoreStanding) continue;
+                const surfaceId = drawable.payload?.propId
+                    || drawable.payload?.assetId
+                    || (typeof r.textureKey === 'string' && r.textureKey.startsWith('offshore:')
+                        ? r.textureKey.slice('offshore:'.length)
+                        : null);
+                if (!surfaceId) continue;
+                const resolved = resolveSurfacePage(assets, surfaceId, r.sourceWidth, r.sourceHeight);
+                if (resolved) {
+                    registerSurface(r, surfaceId, resolved.page, resolved.dx, resolved.dy, 0, r.supportH || 0);
+                } else if (isOffshoreStanding && r.surfacePage) {
+                    r.surfacePage = false;
+                    r.surfaceSource = null;
+                }
+            }
         }
         stampPainterDepth(records, from, drawable);
         if (frontier && typeof kind === 'string'

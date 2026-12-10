@@ -155,7 +155,10 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     // 10.2 — DisplayColor hdrGainTable(mode).emitterCap (linear luminance).
     // W6.11 — `grassGust` (GpuFrameState.resolveSeaWeather) takes the pad
     // before `cloudLone`, so the block's size is unchanged.
-    ['hdrEmitterCap', 'f32'], ['grassGust', 'f32'],
+    // v0.74 — `surfaceReliefStrength` (0 off, 1.0 subtle, 1.65 rich) fills the
+    // remaining pad before `cloudLone`, keeping FRAME_UNIFORM_BYTES at 960 and
+    // every existing uniform offset unchanged.
+    ['hdrEmitterCap', 'f32'], ['grassGust', 'f32'], ['surfaceReliefStrength', 'f32'],
     // W6.3 — the lone fair-weather cumulus (GpuFrameState courses.lone).
     ['cloudLone', 'vec4f'],
     // Night sea glints; appended so every existing frame offset stays fixed.

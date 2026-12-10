@@ -895,6 +895,43 @@ fn lightRecord(i: i32, row: i32) -> vec4f {
   return lightData[row * ${MAX_LIGHT_RECORDS} + i];
 }
 
+// v0.74 — shared surface-v1 oct64 normal decoder and guarded sampler used by
+// both sceneLight (dynamic local light relief) and SURFACE_DEPTH_WGSL (H16
+// depth + directional sun relief).
+fn oct64Normal(id: u32) -> vec3f {
+  let p = vec2f(f32(id & 7u), f32(id >> 3u)) * (2.0 / 7.0) - 1.0;
+  let z = 1.0 - abs(p.x) - abs(p.y);
+  let folded = (vec2f(1.0) - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+  return normalize(vec3f(select(p, folded, z < 0.0), z));
+}
+
+struct SurfaceV1Sample {
+  heightPx: f32,
+  normal: vec3f,
+  ao: f32,
+  curvature: u32,
+  protectInk: bool,
+  valid: bool,
+}
+
+fn sampleSurfaceV1(uv: vec2f) -> SurfaceV1Sample {
+  let empty = SurfaceV1Sample(0.0, vec3f(0.0, 0.0, 1.0), 0.0, 0u, false, false);
+  if ((v_flags & RECORD_FLAG_SURFACE_DEPTH) == 0u || (frame.frontier.x & 4u) == 0u) { return empty; }
+  let coord = vec2i(uv * batch.albedoSize) + batch.surfaceOffset;
+  let dims = vec2i(textureDimensions(motifs));
+  if (any(coord < vec2i(0)) || any(coord >= dims)) { return empty; }
+  let raw = vec4u(round(textureLoad(motifs, coord, 0) * 255.0));
+  if ((raw.a & 128u) == 0u || raw.b >= 64u) { return empty; }
+  return SurfaceV1Sample(
+    f32(raw.r | (raw.g << 8u)) / 16.0,
+    oct64Normal(raw.b),
+    f32(raw.a & 15u) / 15.0,
+    (raw.a >> 4u) & 3u,
+    (raw.a & 64u) != 0u,
+    true
+  );
+}
+
 // main() from the receiver classification on: the light loop, the radiance,
 // column, ramp, pool and rim landings, fog, emission and the atmosphere
 // courses. Returns the lit colour; the baked rim's night alpha is written
@@ -910,6 +947,11 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   let poolAlbedo = (*surf).poolAlbedo;
   let receiverLuma = (*surf).receiverLuma;
   var color = (*surf).color;
+  // v0.74 HD-2D — sample per-texel surface-v1 normals/AO/curvature once for
+  // local light relief coupling (strictly skipped on protectInk or when off).
+  let surfV1 = sampleSurfaceV1(uv);
+  let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
+  let surfReliefActive = surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
   // 3.2 — the wet receiver is classified lazily.
   var wetReceiver = -1.0;
   let waterReceiver = materialNear(material, 8.0);
@@ -980,6 +1022,17 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
         let across = clamp((artPoint.x - v_receiver.y) / recvHalfWidth, -0.85, 0.85);
         recvNormal = vec2f(across, sqrt(1.0 - across * across));
       }
+    }
+  }
+  // v0.74 HD-2D — upgrade receiver planar normal with surface-v1 oct64 XY.
+  if (surfReliefActive && (recvClass == 1 || recvClass == 3 || recvClass == 4)) {
+    let nxyLen = length(surfV1.normal.xy);
+    if (nxyLen > 0.05) {
+      let surfXy = surfV1.normal.xy / nxyLen;
+      let blend = clamp(0.55 * reliefStrength, 0.0, 0.85);
+      let mixedN = mix(recvNormal, surfXy, blend);
+      let mixedLen = length(mixedN);
+      if (mixedLen > 0.05) { recvNormal = mixedN / mixedLen; }
     }
   }
   // R3 — a wall or a raised face-0 landmark texel takes its courses per 2x2
@@ -1061,6 +1114,8 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var attentionTapDepth = vec4f(0.0);
   var bodyMaxLight = vec3f(0.0);
   var bodyMaxLuma = 0.0;
+  var surfRimLight = vec3f(0.0);
+  var surfRimPeak = 0.0;
   for (var n = 0; n < ${MAX_LIGHT_RECORDS}; n++) {
     if (n >= receiverLights) { break; }
     var i = n;
@@ -1214,6 +1269,27 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     }
     shape *= 1.0 - blocked * 0.92;
     tapShape *= 1.0 - blocked * 0.92;
+    // v0.74 HD-2D — stepped 3D incidence, crevice AO and convex bevel rim on local lights.
+    var surfRimWeight = 0.0;
+    if (surfReliefActive && !attention && !backlitRim && shape > 0.0) {
+      let toLight3 = -toReceiver / max(d, 1.0);
+      let ndotl = dot(surfV1.normal, toLight3);
+      let ndotlStep = floor(clamp(ndotl * 0.5 + 0.5, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
+      let incidenceGain = mix(1.0, 0.70 + 0.60 * ndotlStep, clamp(0.65 * reliefStrength, 0.0, 1.0));
+      let aoStep = floor(surfV1.ao * 4.0 + 0.5) * 0.25;
+      let aoAtten = 1.0 - clamp(0.32 * reliefStrength, 0.0, 0.50) * aoStep;
+      let curvMod = select(
+        select(1.0, 1.0 - clamp(0.14 * reliefStrength, 0.0, 0.22), surfV1.curvature == 3u),
+        1.0 + clamp(0.18 * reliefStrength, 0.0, 0.30) * step(0.35, ndotlStep),
+        surfV1.curvature == 1u
+      );
+      let reliefMod = incidenceGain * aoAtten * curvMod;
+      shape = clamp(shape * reliefMod, 0.0, 1.25);
+      if (poolTaps) { tapShape = clamp(tapShape * reliefMod, vec4f(0.0), vec4f(1.25)); }
+      if (surfV1.curvature == 1u && ndotl > 0.15) {
+        surfRimWeight = step(0.15, ndotl) * (0.5 + 0.5 * step(0.50, ndotl)) * clamp(shape, 0.0, 1.0);
+      }
+    }
     if (backlitRim) {
       rimReach = falloff;
       // One course for the whole rim (no Bayer order).
@@ -1250,6 +1326,14 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let lightHue = lightColor.rgb / max(dot(lightColor.rgb, GRADE_LUMA), 0.001);
     let rampLight = rampPixel && !(frame.firelight.y > 0.5 && ownLandmark != ${FIRELIGHT_PILOT_LANDMARK}u && clamp((lightHue.r - lightHue.b) * 1.25, 0.0, 1.0) < 0.5);
     let steps = select(ambientPoolSteps(shape, poolOrder), poolSteps(shape, poolOrder), rampLight);
+    if (surfRimWeight > 0.0 && steps > 0.5) {
+      let rimContrib = lightColor.rgb * light.w * lightColor.a * surfRimWeight;
+      let rimLuma = dot(rimContrib, GRADE_LUMA);
+      if (rimLuma > surfRimPeak) {
+        surfRimPeak = rimLuma;
+        surfRimLight = rimContrib;
+      }
+    }
     if (rampLight) {
       // 3.5 / 2.1 — a ramp pixel takes the strongest light's stepped course.
       // 2.6 — course selection reads the steady unbreathed intensity so 140 ms
@@ -1427,6 +1511,14 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   }
   // GW-2 — a lamp mirror lands over the lit ground as its own course.
   if (any(groundMirror != vec3f(0.0))) { color = applyGroundMirror(color, groundMirror); }
+  // v0.74 HD-2D — stepped 1/16 convex bevel rim highlight from the strongest local light.
+  if (surfReliefActive && surfRimPeak > 0.01) {
+    let rimStep = floor(clamp(surfRimPeak * 0.35 * reliefStrength, 0.0, 0.25) * 16.0 + 0.5) / 16.0;
+    if (rimStep > 0.0) {
+      let rimHue = surfRimLight / max(surfRimPeak, 0.001);
+      color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
+    }
+  }
   // 2.1 — a lit 1-px outer contour rim texel (opaque texels only) takes the lamp's own hue at a stepped value.
   if (rimReach > 0.0 && rimReach >= backReach - 0.001 && rimSteps > 0.5) {
     let rimCourse = rimSteps;
@@ -1605,13 +1697,6 @@ struct SurfaceOut {
   @builtin(frag_depth) depth: f32,
 }
 
-fn oct64Normal(id: u32) -> vec3f {
-  let p = vec2f(f32(id & 7u), f32(id >> 3u)) * (2.0 / 7.0) - 1.0;
-  let z = 1.0 - abs(p.x) - abs(p.y);
-  let folded = (vec2f(1.0) - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
-  return normalize(vec3f(select(p, folded, z < 0.0), z));
-}
-
 fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
   let shaded = renderScene(in, roles);
   if (shaded.color.a <= 0.0 || (batch.writesDepth != 0u && shaded.color.a < 0.5)) { discard; }
@@ -1637,19 +1722,25 @@ fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
     let pixel = textureSampleLevel(occluderMap, albedoSampler, clamp(in.uv, in.uvClamp.xy, in.uvClamp.zw), 0.0);
     if (pixel.a > 0.0) { h = batch.supportH + round(pixel.r * 255.0); }
   }
-  if ((v_flags & RECORD_FLAG_SURFACE_DEPTH) != 0u && (frame.frontier.x & 4u) != 0u) {
-    let uv = clamp(in.uv, in.uvClamp.xy, in.uvClamp.zw);
-    let coord = vec2i(uv * batch.albedoSize) + batch.surfaceOffset;
-    let raw = vec4u(round(textureLoad(motifs, coord, 0) * 255.0));
-    if ((raw.a & 128u) != 0u && raw.b < 64u) {
-      h = batch.supportH + f32(raw.r | (raw.g << 8u)) / 16.0;
-      if ((raw.a & 64u) == 0u) {
-        let normal = oct64Normal(raw.b);
-        let light = dot(normal, normalize(vec3f(frame.sun.xy, 1.0)));
-        let ao = f32(raw.a & 15u) / 15.0;
-        let course = round((0.08 * light * frame.sun.w - 0.12 * ao) * 16.0) / 16.0;
-        color = vec4f(color.rgb * (1.0 + course), color.a);
-      }
+  let surfUv = clamp(in.uv, in.uvClamp.xy, in.uvClamp.zw);
+  let surfV1 = sampleSurfaceV1(surfUv);
+  if (surfV1.valid) {
+    h = batch.supportH + surfV1.heightPx;
+    let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
+    if (!surfV1.protectInk && reliefStrength > 0.0) {
+      let sunZ = mix(0.95, 0.45, frame.sun.z);
+      let ndots = dot(surfV1.normal, normalize(vec3f(frame.sun.xy, sunZ)));
+      let sunGain = 0.16 * reliefStrength;
+      let aoGain = min(0.21, 0.14 * reliefStrength);
+      let curvTerm = select(
+        select(select(0.0, -0.02 * reliefStrength, surfV1.curvature == 2u), -0.04 * reliefStrength, surfV1.curvature == 3u),
+        0.04 * reliefStrength * max(0.0, ndots) * frame.sun.w,
+        surfV1.curvature == 1u
+      );
+      let rawCourse = sunGain * ndots * frame.sun.w - aoGain * surfV1.ao + curvTerm;
+      let course = clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
+      let warmLift = select(vec3f(1.0), mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), frame.sun.z * clamp(course * 3.0, 0.0, 1.0)), course > 0.0);
+      color = vec4f(clamp(color.rgb * (1.0 + course) * warmLift, vec3f(0.0), vec3f(color.a)), color.a);
     }
   }
   let Y = 2.0 * (depthY + h);
