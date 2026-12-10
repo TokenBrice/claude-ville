@@ -1159,6 +1159,7 @@ characters:
         celebrate: { rows: [25, 27], hold: 26, directions: [se, e, w, sw] }
         drink: { rows: [28, 32], hold: 28, seatLine: { south-east: 67, south-west: 68 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose + tankard, scripts/sprites/generate-pose-strip.mjs --groups=drink)", jobs: { se: "480ec075-fbb4-4511-aa1f-47b0f70da9ad", sw: "62176848-3ec5-4dec-9890-163ce43130f1" } }, directions: [se, sw] }
         think: { rows: [33, 35], hold: 35, directions: [se, e, w, sw] }
+        run: { rows: [36, 41], hold: 36 }
       grip: { hand: both, sheathe: true }
       provenance:
         characterId: "cc48cffa-aea3-4426-b6db-eac2e2182c90"
@@ -1218,6 +1219,7 @@ characters:
         celebrate: { rows: [25, 27], hold: 26, directions: [se, e, w, sw] }
         drink: { rows: [28, 32], hold: 28, seatLine: { south-east: 66, south-west: 67 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose + tankard, scripts/sprites/generate-pose-strip.mjs --groups=drink)", jobs: { se: "7df23f44-debe-4a3c-ac81-c03f41f69c52", sw: "a23550a8-2a01-4060-8c58-19ac57467140" } }, directions: [se, sw] }
         think: { rows: [33, 35], hold: 35, directions: [se, e, w, sw] }
+        run: { rows: [36, 41], hold: 36 }
       grip: { hand: both, sheathe: true }
       provenance:
         characterId: "57110fb3-8332-4963-aadd-e5d07adda79b"
@@ -1762,6 +1764,7 @@ characters:
         celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
         think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
         drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 69, south-west: 69 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
       grip: { hand: both, sheathe: true }
       provenance:
         characterId: "b43a2e2e-8e6e-40a0-ba6c-b9d4514ffb57"
