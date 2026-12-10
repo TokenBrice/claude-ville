@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-09-nb3-anims-complete"
+  assetVersion: "2026-12-10-v073-verdant-illuminator"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1573,7 +1573,7 @@ characters:
         read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, directions: [se, sw] }
-        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 47], w: [32, 47], se: [56, 49], sw: [34, 49] } }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 47], w: [32, 47], se: [33, 39], sw: [34, 49] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 49], w: [34, 49], se: [55, 51], sw: [36, 51] } }
         gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [52, 27], w: [38, 27], se: [50, 28], sw: [40, 28] } }
         run: { rows: [25, 30], hold: 25 }
@@ -1593,7 +1593,7 @@ characters:
     portraitCelebrate: characters/agent.gemini.hydrogen.b/portrait.celebrate.png
     portraitCrop: { x: 28, y: 14, w: 36, h: 34 }
     palette_layer: gemini
-    paletteSource: { robe: ['#2a567c', '#223152'], trim: '#4480a8' }
+    paletteSource: { robe: ['#4480a8', '#364e7a', '#8ba4bb', '#2a567c'], trim: '#93c4da' }
     headCovered: true
     anchor: [46, 80]
     materialClass: glass-rune
