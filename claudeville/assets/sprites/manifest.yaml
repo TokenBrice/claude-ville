@@ -5183,7 +5183,7 @@ props:
     width: 32
     height: 28
     anchor: [16, 26]
-    provenance: { item: '5.4', endpoint: create_1_direction_object, objectId: 429285de-9796-46b2-aa4d-4d2b34d73012, candidate: 'P-1', reviewSize: 32x32, generations: 10, styleImage: 'building.harbor crane crate crop', post: 'trimmed, hard alpha, bottom-centred on a 32x28 canvas', generatedAt: '2026-10-15', replaces: 'W8.3a create_map_object 333e4899 (48x48)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.anchorChain
     tool: create_map_object
@@ -5191,7 +5191,7 @@ props:
     width: 48
     height: 40
     anchor: [25, 23]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 3de6573c-645c-4d49-80d8-7ccf62bd3859, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.bollardPair
     tool: create_map_object
@@ -5199,7 +5199,7 @@ props:
     width: 48
     height: 40
     anchor: [24, 27]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: f6faaa64-09b1-4e3f-ba46-ba8771476a50, generations: 9, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fishRack
     tool: create_map_object
@@ -5207,7 +5207,7 @@ props:
     width: 64
     height: 64
     anchor: [31, 48]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 024f964a-e3c6-4a03-8ddf-c68d76bb5157, generations: 8, post: 'key-out-bg; 5.4 baked grass tufts at the feet keyed out (37 texels, offline)', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.saltCrates
     tool: create_map_object
@@ -5215,7 +5215,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 39]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 6cdc015b-974e-4fd7-a723-ed4b6ef5d65f, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.barrelStack
     tool: create_map_object
@@ -5223,7 +5223,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 30]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 69dee93f-756c-4c62-8e49-e7b0214fb85b, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.firewoodStack
     tool: create_map_object
@@ -5231,7 +5231,7 @@ props:
     width: 64
     height: 56
     anchor: [32, 40]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 13b61eda-b06c-4902-a33e-5233c0178f6e, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.grindstone
     tool: create_map_object
@@ -5239,7 +5239,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 35]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: e38f1006-fab3-4be4-a77c-2a99ce09554c, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.bellowsBench
     tool: create_map_object
@@ -5247,7 +5247,7 @@ props:
     width: 64
     height: 48
     anchor: [32, 34]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 16a69e5d-9adb-4c3b-981b-7b02e5c62092, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.slagHeap
     tool: create_map_object
@@ -5255,7 +5255,7 @@ props:
     width: 64
     height: 40
     anchor: [32, 26]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 8ce5671d-b1ec-46f9-8ac8-3b59602e0ddc, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.oreSacks
     tool: create_map_object
@@ -5263,7 +5263,7 @@ props:
     width: 48
     height: 40
     anchor: [25, 27]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 97b84e37-0548-46a2-b71a-1cd0a124f640, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.toolRack
     tool: create_map_object
@@ -5271,7 +5271,7 @@ props:
     width: 48
     height: 64
     anchor: [23, 52]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 49f79fca-c7d1-4096-9e2c-f1f369092c5c, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.wheelbarrow
     tool: create_map_object
@@ -5279,7 +5279,7 @@ props:
     width: 48
     height: 40
     anchor: [27, 28]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 6fee7f36-e36b-4ee7-a903-e8679dc589cf, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # ── REPO STANDING STONES (Living Isle W7.7 / W8.1) ─────────────────────────
   # One stone per repo with >= 1 lifetime commit, on the land behind its
@@ -5408,7 +5408,7 @@ props:
     width: 64
     height: 56
     anchor: [33, 45]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: a0e445f3-774f-4c46-9c74-24e8d24242a7, generations: 1, post: 'plum posts -> timber, cloth -> clothCrimson / clothOchre / linen greys (OKLab lightness order kept)', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.trellisArch
     tool: map_object
@@ -5416,7 +5416,7 @@ props:
     width: 48
     height: 64
     anchor: [24, 58]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: fc947f50-9b41-4039-9583-c4936e03d1b3, generations: 1, pilotGenerations: 1, post: 'baked stone threshold slab cut; posts -> timber, leaves -> foliageDeep + foliageSun, roses -> blossom', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.wellTrough
     tool: map_object
@@ -5424,7 +5424,7 @@ props:
     width: 48
     height: 40
     anchor: [22, 30]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 70e45253-ac09-4245-a00f-d3908ca18ffc, generations: 1, post: 'planks -> timber, neon water -> slate + shallowWater, bucket rim -> clothOchre', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # A freestanding torch post, not wall-mounted: the garden lawns have no
   # wall to carry a bracket. Cold pitch head hand-drawn over the generated
@@ -5435,7 +5435,7 @@ props:
     width: 32
     height: 48
     anchor: [16, 40]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 6e7d047d-4532-4658-9741-ae76c51f8d9f, generations: 1, pilotGenerations: 1, post: 'grass plate cut; generated flame replaced by a hand-drawn cold pitch head on an iron cup (timber + stone); pillar -> stone', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.cairn
     tool: map_object
@@ -5500,7 +5500,7 @@ props:
     height: 48
     anchor: [16, 42]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: f9dd2d2f-8886-4fe3-ac42-27a0f75039b7, generations: 1, post: 'baked snow plate keyed out by its three exact colours (fbfcfc, b0bcde, 545a85); stray fragments < 6 px cleared', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.pumpkins
     tool: create_map_object
@@ -5509,7 +5509,7 @@ props:
     height: 32
     anchor: [16, 25]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 5ffda05a-d8ca-42b9-bc55-fcbcf0a4510b, generations: 1, post: 'olive ground plate erased below each column''s lowest pumpkin texel; open columns closed with one ink texel', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.stook
     tool: create_map_object
@@ -5518,7 +5518,7 @@ props:
     height: 40
     anchor: [16, 36]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: c00928b8-3db1-4354-a1d1-4b1c40949d3e, generations: 1, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.bonfire
     tool: create_map_object
@@ -5527,7 +5527,7 @@ props:
     height: 32
     anchor: [16, 27]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: be5b0e2b-c6d6-43d2-9120-f5ac59c12237, generations: 3, rejected: ['c30c31fc-540e-4dc9-8d33-22c3188fe76b (drew a lit fire with smoke)', '57cab037-12a4-45b2-a1a5-b6e3159a6b49 (a ladder tower on a grass plate)'], post: 'pale khaki stone disc re-toned onto ART_RAMPS.stone by luma, every fourth ring texel one stop down so it reads as separate fieldstones', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.produceAwning
     tool: create_map_object
@@ -5536,7 +5536,7 @@ props:
     height: 48
     anchor: [24, 41]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 091cb37f-bba5-4fac-8b55-ccb6449ddc55, generations: 1, post: 'magenta stripes re-toned onto clothCrimson (#a4463f / #732a31, shade #521f25, ink #2a1416); apples untouched', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # W8.4b (AW-P15) — everyday dressing on the north road (the observatory
   # promenade): a parked two-wheel handcart of firewood bundles. Static
@@ -5548,7 +5548,7 @@ props:
     height: 40
     anchor: [24, 32]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 002bdf11-34b5-47a2-9d95-01ef88484e7c, generations: 2, rejected: ['f52e8ef4-a07b-4b87-a3c7-ae73e5248f54 (mauve timber, load read as round blobs)'], post: 'purple-magenta wheel and rail texels re-toned onto ART_RAMPS.timber by luma', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # ── SET DRESSING: GATE AVENUE + FARM POCKET (Living Isle W8.3b, AD-P5 D) ──
   # One bread stall, fence runs and a paddock gate, and a milestone for the
@@ -5566,7 +5566,7 @@ props:
     width: 64
     height: 64
     anchor: [31, 46]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (prompt + cutout clause: nothing underneath, posts end in transparency)', post: 'crimson awning stripes remapped onto clothOchre by luminance (/tmp finalize step)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.nwSe
     tool: create_map_object
@@ -5574,7 +5574,7 @@ props:
     width: 64
     height: 48
     anchor: [32, 34]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'none: both attempts drew a NE-SW run; this sprite is prop.fence.neSw mirrored horizontally (lit post faces flip to the right)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.neSw
     tool: create_map_object
@@ -5582,7 +5582,7 @@ props:
     width: 64
     height: 48
     anchor: [31, 34]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (cutout clause)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.gate
     tool: create_map_object
@@ -5590,7 +5590,7 @@ props:
     width: 48
     height: 48
     anchor: [23, 38]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.milestone
     tool: create_map_object
@@ -5598,7 +5598,7 @@ props:
     width: 32
     height: 40
     anchor: [16, 28]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'attempt 1 (retry 2 had a glowing glyph)', post: 'grass foot plate removed offline (green below row 24, everything below row 31)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.cropRows.long
     tool: create_map_object
@@ -5606,7 +5606,7 @@ props:
     width: 96
     height: 56
     anchor: [48, 36]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.cropRows.short
     tool: create_map_object
@@ -5614,7 +5614,7 @@ props:
     width: 64
     height: 48
     anchor: [31, 27]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (bare ridges, no border clause): raised cabbage beds' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.scarecrow
     tool: create_map_object
@@ -5622,7 +5622,7 @@ props:
     width: 40
     height: 56
     anchor: [20, 45]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (single post ends in transparency, no mound)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.hayWagon
     tool: create_map_object
@@ -5630,7 +5630,7 @@ props:
     width: 72
     height: 56
     anchor: [31, 40]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.beehives
     tool: create_map_object
@@ -5638,7 +5638,7 @@ props:
     width: 64
     height: 40
     anchor: [31, 31]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (cutout clause, bench on four short plank legs)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.dovecote
     tool: create_map_object
@@ -5646,7 +5646,7 @@ props:
     width: 40
     height: 72
     anchor: [21, 59]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'attempt 1', post: 'grass tuft at the post foot removed offline (green below row 50 + post column mask)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.trough
     tool: create_map_object
@@ -5654,7 +5654,7 @@ props:
     width: 48
     height: 32
     anchor: [24, 24]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # W4-Pre 4.1 — Carved district signage motif strip (Spec 04 §4.2).
   # 9-frame 16x16 strip in BUILDING_DEFS order, baked deterministically by
