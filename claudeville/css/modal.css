@@ -1654,6 +1654,308 @@
     color: var(--cv-status-waiting-user);
 }
 
+/* ── Chronicle Illuminator (BYOK Settings + Drawer + Postcard Source) ──── */
+
+.settings-illuminator {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-1);
+}
+
+.settings-illuminator__heading {
+    margin: 0 0 6px;
+    color: var(--gold);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+}
+
+.settings-illuminator__detail {
+    margin: 0 0 10px;
+    color: var(--ink-3);
+}
+
+.settings-illuminator__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.settings-illuminator__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 28px;
+    padding: 4px 8px;
+    color: var(--ink-1);
+    background: var(--bg-0);
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.settings-illuminator__input:focus-visible {
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 1px;
+}
+
+.settings-illuminator__status {
+    margin: 8px 0 0;
+    color: var(--ink-3);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.settings-illuminator__status--ready {
+    color: var(--gold);
+}
+
+.settings-illuminator__status--error {
+    color: var(--cv-status-errored);
+}
+
+.chronicle__illuminate-button {
+    color: var(--gold);
+    box-shadow: inset 0 0 0 1px var(--brass);
+}
+
+.chronicle__illuminate-button--active {
+    color: var(--gold-hi);
+    background: var(--bg-3);
+    box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.chronicle__illuminator {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 10px 0 14px;
+    padding: 12px 14px;
+    background: var(--bg-1);
+}
+
+.chronicle__illuminator[hidden] {
+    display: none;
+}
+
+.chronicle__illuminator-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line-1);
+}
+
+.chronicle__illuminator-title {
+    color: var(--gold);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+}
+
+.chronicle__illuminator-badge {
+    color: var(--ink-3);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+}
+
+.chronicle__illuminator-styles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.chronicle__illuminator-pill {
+    min-height: 28px;
+    padding: 4px 8px;
+    color: var(--ink-2);
+    background: var(--bg-0);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    font: var(--fs-label)/14px var(--font-display);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.chronicle__illuminator-pill:hover:not(:disabled) {
+    color: var(--ink-1);
+    background: var(--bg-2);
+}
+
+.chronicle__illuminator-pill--active {
+    color: var(--gold-hi);
+    background: var(--bg-3);
+    box-shadow: inset 0 0 0 1px var(--brass);
+}
+
+.chronicle__illuminator-fable-box {
+    padding: 10px 12px;
+    background: var(--bg-0);
+    box-shadow: inset 0 0 0 1px var(--line-1);
+}
+
+.chronicle__illuminator-fable-label {
+    margin-bottom: 4px;
+    color: var(--ink-3);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+}
+
+.chronicle__illuminator-fable {
+    margin: 0 0 6px;
+    color: var(--ink-1);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.chronicle__illuminator-privacy {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 12px;
+}
+
+.chronicle__illuminator-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.chronicle__illuminator-paint {
+    color: var(--gold-hi);
+    box-shadow: inset 0 0 0 1px var(--brass);
+}
+
+.chronicle__illuminator-hint {
+    color: var(--ink-3);
+    font-size: 12px;
+}
+
+.chronicle__illuminator-status {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 12px;
+}
+
+.chronicle__illuminator-status--ok {
+    color: var(--gold);
+}
+
+.chronicle__illuminator-status--warn {
+    color: var(--cv-status-waiting-user);
+}
+
+.chronicle__illuminator-gallery {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-1);
+}
+
+.chronicle__illuminator-cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.chronicle__illuminator-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    background: var(--bg-0);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.chronicle__illuminator-thumb {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    image-rendering: pixelated;
+    box-shadow: 0 0 0 1px var(--line-1);
+}
+
+.chronicle__illuminator-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.chronicle__illuminator-card-meta {
+    color: var(--gold);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.chronicle__illuminator-card-fable {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.chronicle__illuminator-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.chronicle__illuminator-download {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+}
+
+.chronicle__illuminator-delete:hover:not(:disabled) {
+    color: var(--cv-status-errored);
+}
+
+.postcard-studio__plate-preview {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    image-rendering: pixelated;
+}
+
+.postcard-studio__plate-preview[hidden] {
+    display: none;
+}
+
+.postcard-studio__sources {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px;
+    overflow-x: auto;
+}
+
+.postcard-studio__source-btn {
+    flex: 0 0 auto;
+    min-height: 28px;
+    padding: 2px 6px;
+    color: var(--ink-3);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.postcard-studio__source-btn:hover {
+    color: var(--ink-1);
+    background: var(--bg-2);
+}
+
+.postcard-studio__source-btn--plate {
+    padding: 2px;
+}
+
+.postcard-studio__source-thumb {
+    display: block;
+    width: 44px;
+    height: 24px;
+    object-fit: cover;
+    image-rendering: pixelated;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .retold-scrubber {
         transition: none;

@@ -361,6 +361,12 @@ export class SettingsPanel {
         this.controls = new Map();
         this._destroyed = false;
         this._providerController = null;
+        this._illuminatorController = null;
+        this._illuminatorStatusLoaded = false;
+        this._illuminatorStatusEl = null;
+        this._illuminatorInput = null;
+        this._illuminatorSaveBtn = null;
+        this._illuminatorClearBtn = null;
         this._refreshTimer = null;
         this._metricsStartedHere = false;
         this._sound = null;
@@ -396,6 +402,13 @@ export class SettingsPanel {
             this._refreshOperationalRows();
         }, HEALTH_REFRESH_MS);
         void this._loadProviders();
+        if (typeof queueMicrotask === 'function') {
+            queueMicrotask(() => {
+                if (!this._destroyed && this.root?.isConnected && !this._illuminatorStatusLoaded) {
+                    void this._loadIlluminatorStatus();
+                }
+            });
+        }
         // One sound state, many views (C-UX1): a change made in the popover,
         // by `M` or by hush expiry reaches SET through the controller's
         // change-only `audio:sound-state`.
@@ -533,7 +546,10 @@ export class SettingsPanel {
             surfaceReliefRow,
             this._checkbox('reducedMotion', 'Reduce motion', 'Override the system preference for this browser.', settings.reducedMotion, this.onReducedMotion),
         );
-        return this._section('DISPLAY & WORLD', 'settings-section--display', [grid]);
+        return this._section('DISPLAY & WORLD', 'settings-section--display', [
+            grid,
+            this._buildIlluminator(),
+        ]);
     }
 
     // The HDR row from the published display status: its detail and whether
@@ -697,6 +713,174 @@ export class SettingsPanel {
         if (output.textContent !== readout) output.textContent = readout;
         input.setAttribute('aria-valuetext', scale.valueText(step));
         syncRangeFill(input);
+    }
+
+    _buildIlluminator() {
+        const input = el('input', {
+            className: 'settings-illuminator__input',
+            ariaLabel: 'Gemini API key for Chronicle Illuminator',
+        });
+        input.type = 'password';
+        input.placeholder = 'Gemini API key (stored locally, mode 0600)';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+
+        const saveBtn = el('button', {
+            className: ['settings-button', 'settings-illuminator__save'],
+            text: 'Save',
+            ariaLabel: 'Save local Gemini API key',
+        });
+        saveBtn.type = 'button';
+
+        const clearBtn = el('button', {
+            className: ['settings-button', 'settings-illuminator__clear'],
+            text: 'Clear',
+            ariaLabel: 'Clear saved local Gemini API key',
+        });
+        clearBtn.type = 'button';
+
+        const statusEl = el('p', {
+            className: 'settings-illuminator__status',
+            text: 'Off — offline by default · Zero code or repo data sent',
+        });
+        statusEl.setAttribute('role', 'status');
+        statusEl.setAttribute('aria-live', 'polite');
+
+        this._illuminatorInput = input;
+        this._illuminatorSaveBtn = saveBtn;
+        this._illuminatorClearBtn = clearBtn;
+        this._illuminatorStatusEl = statusEl;
+
+        saveBtn.addEventListener('click', () => { void this._saveIlluminatorKey(); });
+        clearBtn.addEventListener('click', () => { void this._clearIlluminatorKey(); });
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                void this._saveIlluminatorKey();
+            }
+        });
+
+        const controls = el('div', { className: 'settings-illuminator__row' }, [
+            input,
+            el('span', { className: 'settings-control__buttons' }, [saveBtn, clearBtn]),
+        ]);
+        const block = el('div', { className: 'settings-illuminator' }, [
+            el('h4', { className: 'settings-illuminator__heading', text: 'CHRONICLE ILLUMINATOR (OPTIONAL BYOK)' }),
+            el('p', {
+                className: 'settings-illuminator__detail',
+                text: 'Paint optional 16-bit Chronicle plates locally using your own Gemini API key (Nano Banana 3). Zero code, file paths, or repo names are ever sent.',
+            }),
+            controls,
+            statusEl,
+        ]);
+        block.id = 'settingsIlluminator';
+        input.addEventListener('focus', () => {
+            if (!this._illuminatorStatusLoaded) void this._loadIlluminatorStatus();
+        });
+        return block;
+    }
+
+    _renderIlluminatorStatus(status, customMessage = null, tone = null) {
+        const elStatus = this._illuminatorStatusEl;
+        if (this._destroyed || !elStatus) return;
+        let text = customMessage;
+        let effectiveTone = tone;
+        if (!text) {
+            const count = Math.max(0, Number(status?.plateCount) || 0);
+            const countSuffix = count > 0 ? ` · ${count} ${count === 1 ? 'plate' : 'plates'} cached` : '';
+            if (status?.configured && status?.keySource === 'env') {
+                text = `Configured via environment${countSuffix}`;
+                effectiveTone = 'ready';
+            } else if (status?.configured && status?.keySource === 'local-file') {
+                text = `Configured via local key file${countSuffix}`;
+                effectiveTone = 'ready';
+            } else {
+                text = 'Off — offline by default · Zero code or repo data sent';
+                effectiveTone = 'off';
+            }
+        }
+        elStatus.textContent = text;
+        elStatus.classList.toggle('settings-illuminator__status--ready', effectiveTone === 'ready');
+        elStatus.classList.toggle('settings-illuminator__status--error', effectiveTone === 'error');
+        if (this._illuminatorClearBtn && status) {
+            this._illuminatorClearBtn.disabled = status.keySource !== 'local-file';
+        }
+    }
+
+    async _loadIlluminatorStatus() {
+        if (typeof this.fetchImpl !== 'function' || this._destroyed) return;
+        this._illuminatorStatusLoaded = true;
+        this._illuminatorController?.abort?.();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this._illuminatorController = controller;
+        try {
+            const fetchFn = this.fetchImpl;
+            const response = await fetchFn('/api/illuminator/status', {
+                ...(controller ? { signal: controller.signal } : {}),
+            });
+            if (!response?.ok || this._destroyed) return;
+            const status = await response.json();
+            if (!this._destroyed) this._renderIlluminatorStatus(status);
+        } catch {
+            // Keep default offline notice if local illuminator endpoint is unavailable.
+        }
+    }
+
+    async _saveIlluminatorKey() {
+        if (this._destroyed || !this._illuminatorInput || typeof this.fetchImpl !== 'function') return;
+        const apiKey = this._illuminatorInput.value.trim();
+        if (!apiKey) {
+            this._renderIlluminatorStatus(null, 'Enter a Gemini API key first.', 'error');
+            return;
+        }
+        if (this._illuminatorSaveBtn) this._illuminatorSaveBtn.disabled = true;
+        try {
+            const fetchFn = this.fetchImpl;
+            const response = await fetchFn('/api/illuminator/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ apiKey }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (this._destroyed) return;
+            if (!response.ok) {
+                this._renderIlluminatorStatus(null, payload?.error || 'Could not save API key.', 'error');
+                return;
+            }
+            this._illuminatorInput.value = '';
+            this._renderIlluminatorStatus(payload);
+        } catch {
+            if (!this._destroyed) this._renderIlluminatorStatus(null, 'Could not reach local server.', 'error');
+        } finally {
+            if (!this._destroyed && this._illuminatorSaveBtn) this._illuminatorSaveBtn.disabled = false;
+        }
+    }
+
+    async _clearIlluminatorKey() {
+        if (this._destroyed || typeof this.fetchImpl !== 'function') return;
+        if (this._illuminatorClearBtn) this._illuminatorClearBtn.disabled = true;
+        try {
+            const fetchFn = this.fetchImpl;
+            const response = await fetchFn('/api/illuminator/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ clear: true }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (this._destroyed) return;
+            if (!response.ok) {
+                this._renderIlluminatorStatus(null, payload?.error || 'Could not clear local key.', 'error');
+                return;
+            }
+            if (this._illuminatorInput) this._illuminatorInput.value = '';
+            this._renderIlluminatorStatus(payload);
+        } catch {
+            if (!this._destroyed) this._renderIlluminatorStatus(null, 'Could not reach local server.', 'error');
+        } finally {
+            if (!this._destroyed && this._illuminatorClearBtn && !this._illuminatorClearBtn.disabled) {
+                this._illuminatorClearBtn.disabled = false;
+            }
+        }
     }
 
     _buildWatchtowers() {
@@ -972,6 +1156,13 @@ export class SettingsPanel {
         this._sound = null;
         this._providerController?.abort?.();
         this._providerController = null;
+        this._illuminatorController?.abort?.();
+        this._illuminatorController = null;
+        this._illuminatorStatusLoaded = false;
+        this._illuminatorStatusEl = null;
+        this._illuminatorInput = null;
+        this._illuminatorSaveBtn = null;
+        this._illuminatorClearBtn = null;
         if (this._refreshTimer) globalThis.clearInterval?.(this._refreshTimer);
         this._refreshTimer = null;
         if (this._metricsStartedHere) getClientPerfMetrics()?.stop?.();

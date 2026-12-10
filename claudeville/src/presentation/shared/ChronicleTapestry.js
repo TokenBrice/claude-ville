@@ -446,14 +446,43 @@ function drawMasthead(ctx, masthead, textDrawn, frameAssets = null) {
     textDrawn.push(tapestryText(ctx, masthead, band.x + band.width / 2, band.y + band.height / 2));
 }
 
+/**
+ * Compute centered aspect-cover source rectangle (`sx, sy, sw, sh`) so an
+ * arbitrary image fills `dstW x dstH` without distortion.
+ */
+export function computeAspectCoverRect(srcW, srcH, dstW, dstH) {
+    const sw0 = Math.max(0, Math.floor(Number(srcW) || 0));
+    const sh0 = Math.max(0, Math.floor(Number(srcH) || 0));
+    const dw = Math.max(1, Math.floor(Number(dstW) || 1));
+    const dh = Math.max(1, Math.floor(Number(dstH) || 1));
+    if (!sw0 || !sh0) return { sx: 0, sy: 0, sw: 0, sh: 0 };
+
+    const lhs = sw0 * dh;
+    const rhs = sh0 * dw;
+    if (lhs === rhs) {
+        return { sx: 0, sy: 0, sw: sw0, sh: sh0 };
+    }
+    if (lhs > rhs) {
+        const cropW = Math.min(sw0, Math.max(1, Math.round((sh0 * dw) / dh)));
+        const sx = Math.floor((sw0 - cropW) / 2);
+        return { sx, sy: 0, sw: cropW, sh: sh0 };
+    }
+    const cropH = Math.min(sh0, Math.max(1, Math.round((sw0 * dh) / dw)));
+    const sy = Math.floor((sh0 - cropH) / 2);
+    return { sx: 0, sy, sw: sw0, sh: cropH };
+}
+
 function drawDioramaSlot(ctx, diorama) {
     const band = TAPESTRY_BANDS.diorama;
     ctx.fillStyle = PALETTE.outline;
     ctx.fillRect(band.x, band.y, band.width, band.height);
 
-    if (diorama && diorama.width && diorama.height) {
+    const srcW = Number(diorama?.naturalWidth || diorama?.width) || 0;
+    const srcH = Number(diorama?.naturalHeight || diorama?.height) || 0;
+    if (diorama && srcW > 0 && srcH > 0) {
+        const crop = computeAspectCoverRect(srcW, srcH, band.width, band.height);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(diorama, 0, 0, diorama.width, diorama.height, band.x, band.y, band.width, band.height);
+        ctx.drawImage(diorama, crop.sx, crop.sy, crop.sw, crop.sh, band.x, band.y, band.width, band.height);
     } else {
         // Serene label-free horizon tapestry placeholder when no live snapshot is attached.
         ctx.fillStyle = PALETTE.skyNight;
@@ -758,6 +787,7 @@ export function renderChronicleTapestry({
     events,
     roster = null,
     diorama = null,
+    dioramaImage = null,
     sunArc = null,
     loom = null,
     cast = [],
@@ -818,7 +848,7 @@ export function renderChronicleTapestry({
     targetCtx.imageSmoothingEnabled = false;
     drawWalnutBorder(targetCtx, resolvedFrameAssets);
     drawMasthead(targetCtx, masthead, textDrawn, resolvedFrameAssets);
-    drawDioramaSlot(targetCtx, diorama);
+    drawDioramaSlot(targetCtx, dioramaImage || diorama);
     drawSunArcSlot(targetCtx, sunArc, dayEvents, coverage);
     drawLedgerBand(targetCtx, stats, effectiveRepoColors, textDrawn);
     const loomDay = drawLoomBand(targetCtx, preWovenLoom ?? loom, {
