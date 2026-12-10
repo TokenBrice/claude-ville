@@ -488,12 +488,15 @@ export class PropWinter {
         this.season = 'summer';
         this.bucket = 0;
         this._images = new Map();
+        this._overlays = new Map();
         this._surfaces = new Map();
         this._surfaceArrived = false;
     }
 
     get key() {
-        return `${this.season === 'winter' ? 'w' : ''}${this.bucket}`;
+        return this.season === 'winter' ? `w${this.bucket}`
+            : this.season === 'autumn' ? `a${this.bucket}`
+            : `${this.bucket}`;
     }
 
     // True when the state changed (callers repaint their flora prop caches),
@@ -519,13 +522,39 @@ export class PropWinter {
         return true;
     }
 
+    // Authored sculpted seasonal overlay (`${id}.winter` at bucket >= 2, or
+    // `${id}.autumn` in autumn) for landmark bridges only; returns null when
+    // absent, unloaded, or not a landmark bridge.
+    _bridgeSeasonalOverlay(id) {
+        if (typeof id !== 'string' || !id.startsWith('bridge.landmark.')) return null;
+        const assets = this.host?.assets || this.assets;
+        if (!assets?.get) return null;
+        let overlayId = null;
+        if (this.season === 'winter' && this.bucket >= 2) overlayId = `${id}.winter`;
+        else if (this.season === 'autumn') overlayId = `${id}.autumn`;
+        else return null;
+        const img = assets.get(overlayId);
+        if (!img || img.complete === false || img.naturalWidth === 0) return null;
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        return (w > 0 && h > 0) ? img : null;
+    }
+
     image(id) {
         const kind = WINTER_PROPS[id];
-        if (!kind) return null;
+        const seasonalOverlay = this._bridgeSeasonalOverlay(id);
+        if (!kind && !seasonalOverlay) return null;
         const winter = this.season === 'winter';
-        if (!this.bucket && !(winter && kind.dormancy !== 'evergreen')) return null;
-        if (this._images.has(id)) return this._images.get(id);
-        const source = this.host?.assets?.get?.(id);
+        const needsWinter = Boolean(kind && (this.bucket || (winter && kind.dormancy !== 'evergreen')));
+        if (!needsWinter && !seasonalOverlay) return null;
+        if (this._images.has(id)) {
+            if (this._overlays.get(id) === (seasonalOverlay || null)) return this._images.get(id);
+            releaseCanvasBackingStore(this._images.get(id));
+            this._images.delete(id);
+            this._overlays.delete(id);
+        }
+        const assets = this.host?.assets || this.assets;
+        const source = assets?.get?.(id);
         const width = source?.naturalWidth || source?.width || 0;
         const height = source?.naturalHeight || source?.height || 0;
         if (!width || !height || typeof document === 'undefined') return null;
@@ -536,14 +565,20 @@ export class PropWinter {
         if (!ctx) return null;
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(source, 0, 0);
-        const image = ctx.getImageData(0, 0, width, height);
-        winterPropPixels(image.data, width, height, { ...kind, winter, bucket: this.bucket });
-        if (kind.roof?.flats && this.bucket) {
-            const surface = this._surfacePixels(id, width, height);
-            if (surface) flatSnowPixels(image.data, surface, width, height, this.bucket);
+        if (needsWinter) {
+            const image = ctx.getImageData(0, 0, width, height);
+            winterPropPixels(image.data, width, height, { ...kind, winter, bucket: this.bucket });
+            if (kind.roof?.flats && this.bucket) {
+                const surface = this._surfacePixels(id, width, height);
+                if (surface) flatSnowPixels(image.data, surface, width, height, this.bucket);
+            }
+            ctx.putImageData(image, 0, 0);
         }
-        ctx.putImageData(image, 0, 0);
+        if (seasonalOverlay) {
+            ctx.drawImage(seasonalOverlay, 0, 0);
+        }
         this._images.set(id, canvas);
+        this._overlays.set(id, seasonalOverlay || null);
         return canvas;
     }
 
@@ -584,5 +619,6 @@ export class PropWinter {
     release() {
         for (const canvas of this._images.values()) releaseCanvasBackingStore(canvas);
         this._images.clear();
+        this._overlays.clear();
     }
 }

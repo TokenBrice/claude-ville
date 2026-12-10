@@ -1,0 +1,583 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
+import { PropWinter } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
+import { buildCentralBridgeParapetSprite } from '../../claudeville/src/presentation/character-mode/BridgeParapet.js';
+import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
+import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
+import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
+
+function makeImage(width, height, tag = 'img', extra = {}) {
+    return { width, height, naturalWidth: width, naturalHeight: height, complete: true, tag, ...extra };
+}
+
+function makeFakeCanvasEnv(t) {
+    const prevDocument = globalThis.document;
+    const prevImageData = globalThis.ImageData;
+    const created = [];
+    class FakeImageData {
+        constructor(width, height) {
+            this.width = width;
+            this.height = height;
+            this.data = new Uint8ClampedArray(width * height * 4);
+        }
+    }
+    globalThis.ImageData = FakeImageData;
+    globalThis.document = {
+        createElement(tag) {
+            if (tag !== 'canvas') return {};
+            const draws = [];
+            let pixels = null;
+            const canvas = {
+                width: 0,
+                height: 0,
+                draws,
+                getContext() {
+                    return {
+                        imageSmoothingEnabled: true,
+                        save() {},
+                        restore() {},
+                        translate() {},
+                        clearRect() {},
+                        drawImage(img, ...args) {
+                            draws.push({ img, args });
+                            if (!pixels && canvas.width > 0 && canvas.height > 0) {
+                                pixels = new FakeImageData(canvas.width, canvas.height);
+                            }
+                            if (img?.fillRgba && pixels) {
+                                const [r, g, b, a] = img.fillRgba;
+                                for (let i = 0; i < pixels.data.length; i += 4) {
+                                    if (a === 255) {
+                                        pixels.data[i] = r;
+                                        pixels.data[i + 1] = g;
+                                        pixels.data[i + 2] = b;
+                                        pixels.data[i + 3] = 255;
+                                    }
+                                }
+                            }
+                        },
+                        getImageData(_x, _y, w, h) {
+                            const out = new FakeImageData(w, h);
+                            if (pixels && pixels.data.length === out.data.length) out.data.set(pixels.data);
+                            return out;
+                        },
+                        putImageData(imgData) {
+                            pixels = imgData;
+                        },
+                    };
+                },
+            };
+            created.push(canvas);
+            return canvas;
+        },
+    };
+    t.after(() => {
+        if (prevDocument === undefined) delete globalThis.document;
+        else globalThis.document = prevDocument;
+        if (prevImageData === undefined) delete globalThis.ImageData;
+        else globalThis.ImageData = prevImageData;
+    });
+    return created;
+}
+
+function makeBuildingFixture({ withWinter = true, withAutumn = true, minSnowBucket = undefined, materialClass = undefined } = {}) {
+    const baseImg = makeImage(256, 256, 'forge-base');
+    const winterImg = makeImage(256, 256, 'forge-winter');
+    const autumnImg = makeImage(256, 256, 'forge-autumn');
+    const fixtureImg = makeImage(32, 32, 'forge-lamp');
+
+    const layers = {
+        base: { file: 'base.png' },
+        lamp: { anchor: [128, 128], fixture: true },
+    };
+    if (withWinter) {
+        layers.winter = {
+            seasonal: 'winter',
+            ...(minSnowBucket !== undefined ? { minSnowBucket } : {}),
+            ...(materialClass?.winter ? { materialClass: materialClass.winter } : {}),
+            anchor: [128, 256], // Even with an anchor, seasonal layers must never draw in partDrawsFor.
+        };
+    }
+    if (withAutumn) {
+        layers.autumn = {
+            seasonal: 'autumn',
+            ...(materialClass?.autumn ? { materialClass: materialClass.autumn } : {}),
+            anchor: [128, 256],
+        };
+    }
+
+    const entry = {
+        id: 'building.forge',
+        width: 256,
+        height: 256,
+        anchor: [128, 200],
+        materialClass: 'stone',
+        surfaceCode: true,
+        layers,
+    };
+
+    const images = new Map([
+        ['building.forge', baseImg],
+        ['building.forge.lamp', fixtureImg],
+    ]);
+    if (withWinter) images.set('building.forge.winter', winterImg);
+    if (withAutumn) images.set('building.forge.autumn', autumnImg);
+
+    const assets = {
+        assetVersion: 'v1',
+        getEntry: (id) => (id === 'building.forge' ? entry : null),
+        get: (id) => images.get(id) || null,
+        has: (id) => images.has(id),
+        getDims: (id) => {
+            const img = images.get(id);
+            return img ? { w: img.width, h: img.height } : null;
+        },
+        getAnchor: (id) => (id === 'building.forge' ? entry.anchor : [0, 0]),
+        getAtlasFrame: () => null,
+        getSurface: () => null,
+    };
+
+    const building = {
+        type: 'forge',
+        width: 3,
+        height: 3,
+        position: { tileX: 10, tileY: 10 },
+    };
+
+    const sprite = new BuildingSprite(assets, { drawSprite: () => null }, null);
+    sprite.setBuildings([building]);
+    return { sprite, assets, entry, building, images, baseImg, winterImg, autumnImg, fixtureImg };
+}
+
+test('BuildingSprite.buildingSeasonalLayerFor enforces season, minSnowBucket, missing assets, cutaway suppression, and zero allocations', (t) => {
+    const { sprite, building, images, winterImg, autumnImg } = makeBuildingFixture();
+    t.after(() => sprite.dispose());
+
+    // Summer and spring return null even when both seasonal assets are present.
+    sprite.roofWeather.season = 'summer';
+    sprite.roofWeather.bucket = 4;
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+
+    sprite.roofWeather.season = 'spring';
+    sprite.roofWeather.bucket = 4;
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+
+    // Autumn returns cached descriptor with default foliage materialClass.
+    sprite.roofWeather.season = 'autumn';
+    sprite.roofWeather.bucket = 0;
+    const autumnDesc = sprite.buildingSeasonalLayerFor(building);
+    assert.ok(autumnDesc);
+    assert.equal(autumnDesc.canvas, autumnImg);
+    assert.equal(autumnDesc.left, 0);
+    assert.equal(autumnDesc.top, 0);
+    assert.equal(autumnDesc.w, 256);
+    assert.equal(autumnDesc.h, 256);
+    assert.equal(autumnDesc.sx, 0);
+    assert.equal(autumnDesc.revision, 'seasonal:autumn');
+    assert.equal(autumnDesc.materialClass, 'foliage');
+
+    // Zero per-frame allocation: repeated calls return the exact same object reference.
+    assert.equal(sprite.buildingSeasonalLayerFor(building), autumnDesc);
+
+    // Winter below default minSnowBucket (2) returns null.
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 0;
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+    sprite.roofWeather.bucket = 1;
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+
+    // Winter at bucket >= 2 returns cached descriptor with default stone materialClass.
+    sprite.roofWeather.bucket = 2;
+    const winterDesc = sprite.buildingSeasonalLayerFor(building);
+    assert.ok(winterDesc);
+    assert.equal(winterDesc.canvas, winterImg);
+    assert.equal(winterDesc.revision, 'seasonal:winter');
+    assert.equal(winterDesc.materialClass, 'stone');
+    assert.equal(sprite.buildingSeasonalLayerFor(building), winterDesc);
+
+    // Switching back to autumn reuses the previously cached autumn descriptor (zero reallocation).
+    sprite.roofWeather.season = 'autumn';
+    assert.equal(sprite.buildingSeasonalLayerFor(building), autumnDesc);
+
+    // Inspection cutaway open on this building suppresses the seasonal overlay.
+    sprite._apertureModel = { buildingType: 'forge' };
+    sprite._apertureProfile = { layers: { aperture: 'aperture' } };
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+
+    // Cutaway open on a DIFFERENT building does NOT suppress forge's overlay.
+    sprite._apertureModel = { buildingType: 'archive' };
+    assert.equal(sprite.buildingSeasonalLayerFor(building), autumnDesc);
+    sprite._apertureModel = null;
+    sprite._apertureProfile = null;
+
+    // Missing or unloaded seasonal PNG degrades gracefully to null.
+    images.set('building.forge.autumn', makeImage(256, 256, 'unloaded', { complete: false }));
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+    images.delete('building.forge.autumn');
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+
+    // syncRoofWeather derives season from atmosphere localDate.
+    sprite.syncRoofWeather({ clock: { localDate: '2026-01-15' } }, { snowCover: 0.7 });
+    assert.equal(sprite.roofWeather.season, 'winter');
+    assert.ok(sprite.roofWeather.bucket >= 2);
+    assert.equal(sprite.buildingSeasonalLayerFor(building), winterDesc);
+
+    sprite.syncRoofWeather({ clock: { localDate: '2026-10-15' } }, { snowCover: 0 });
+    assert.equal(sprite.roofWeather.season, 'autumn');
+});
+
+test('BuildingSprite.buildingSeasonalLayerFor respects custom minSnowBucket and materialClass', (t) => {
+    const { sprite, building } = makeBuildingFixture({
+        minSnowBucket: 3,
+        materialClass: { winter: 'slate', autumn: 'wood' },
+    });
+    t.after(() => sprite.dispose());
+
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 2;
+    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
+    sprite.roofWeather.bucket = 3;
+    const winterDesc = sprite.buildingSeasonalLayerFor(building);
+    assert.equal(winterDesc?.materialClass, 'slate');
+
+    sprite.roofWeather.season = 'autumn';
+    const autumnDesc = sprite.buildingSeasonalLayerFor(building);
+    assert.equal(autumnDesc?.materialClass, 'wood');
+});
+
+test('BuildingSprite.partDrawsFor never double-draws seasonal layers and invalidates column cache on season/bucket change', (t) => {
+    const { sprite, entry, building } = makeBuildingFixture();
+    t.after(() => sprite.dispose());
+
+    sprite._partPassSerial = 1;
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 3;
+
+    const wholeDraws = sprite.partDrawsFor(entry, building, 300, 400, 'whole', null, [], null);
+    assert.ok(wholeDraws.some((d) => d.name === 'lamp'), 'non-seasonal fixture layer still draws');
+    assert.ok(!wholeDraws.some((d) => d.name === 'winter' || d.name === 'autumn'), 'seasonal layers are skipped by partDrawsFor');
+
+    const col = { index: 0, sx: 112, sw: 32 };
+    const colDraws1 = sprite.partDrawsFor(entry, building, 300, 400, 'column', null, [], col);
+    assert.ok(!colDraws1.some((d) => d.name === 'winter' || d.name === 'autumn'));
+    const cacheEntry1 = sprite._frameColumnPartCache.get(building);
+    assert.equal(cacheEntry1.season, 'winter');
+    assert.equal(cacheEntry1.bucket, 3);
+
+    // Changing bucket or season invalidates the cached entry even within the same _partPassSerial.
+    sprite.roofWeather.bucket = 4;
+    sprite.partDrawsFor(entry, building, 300, 400, 'column', null, [], col);
+    const cacheEntry2 = sprite._frameColumnPartCache.get(building);
+    assert.notEqual(cacheEntry2, cacheEntry1);
+    assert.equal(cacheEntry2.bucket, 4);
+
+    sprite.roofWeather.season = 'autumn';
+    sprite.partDrawsFor(entry, building, 300, 400, 'column', null, [], col);
+    const cacheEntry3 = sprite._frameColumnPartCache.get(building);
+    assert.notEqual(cacheEntry3, cacheEntry2);
+    assert.equal(cacheEntry3.season, 'autumn');
+});
+
+test('BuildingSprite._drawRoofWeather draws roofPatch -> seasonal -> roofDrip and slices columns and horizons identically', (t) => {
+    const { sprite, building, winterImg } = makeBuildingFixture();
+    t.after(() => sprite.dispose());
+
+    const roofCanvas = makeImage(200, 120, 'roof-patch');
+    const dripCanvas = makeImage(200, 40, 'roof-drip');
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 3;
+    sprite.roofPatchFor = () => ({ canvas: roofCanvas, left: 20, top: 10, w: 200, h: 120, sx: 0, revision: 1 });
+    sprite.roofDripFor = () => ({ canvas: dripCanvas, left: 20, top: 100, w: 200, h: 40, sx: 0 });
+
+    const calls = [];
+    const ctx = {
+        drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh) {
+            calls.push({ img, sx, sy, sw, sh, dx, dy, dw, dh });
+        },
+    };
+
+    // Whole pass: exact draw order roof -> seasonal -> drip.
+    sprite._drawRoofWeather(ctx, { kind: 'building', building }, 100, 200);
+    assert.deepEqual(calls.map((c) => c.img), [roofCanvas, winterImg, dripCanvas]);
+    assert.deepEqual(calls[1], {
+        img: winterImg, sx: 0, sy: 0, sw: 256, sh: 256, dx: 100, dy: 200, dw: 256, dh: 256,
+    });
+
+    // Column slice pass.
+    calls.length = 0;
+    sprite._drawRoofWeather(ctx, { kind: 'building-column', building, column: { sx: 64, sw: 16 } }, 100, 200);
+    assert.deepEqual(calls.map((c) => c.img), [roofCanvas, winterImg, dripCanvas]);
+    assert.deepEqual(calls[1], {
+        img: winterImg, sx: 64, sy: 0, sw: 16, sh: 256, dx: 164, dy: 200, dw: 16, dh: 256,
+    });
+
+    // Split back & front passes.
+    calls.length = 0;
+    sprite._drawRoofWeather(ctx, { kind: 'building-back', building, horizonY: 112 }, 100, 200);
+    const backSeasonal = calls.find((c) => c.img === winterImg);
+    assert.deepEqual(backSeasonal, {
+        img: winterImg, sx: 0, sy: 0, sw: 256, sh: 112, dx: 100, dy: 200, dw: 256, dh: 112,
+    });
+
+    calls.length = 0;
+    sprite._drawRoofWeather(ctx, { kind: 'building-front', building, horizonY: 112 }, 100, 200);
+    const frontSeasonal = calls.find((c) => c.img === winterImg);
+    assert.deepEqual(frontSeasonal, {
+        img: winterImg, sx: 0, sy: 112, sw: 256, sh: 144, dx: 100, dy: 312, dw: 256, dh: 144,
+    });
+});
+
+test('GpuSceneBuilder emits seasonal building records with exact order, material, zero emissive, surface-v1 binding, and clean season switching', (t) => {
+    const { sprite, assets, entry, building, winterImg, autumnImg } = makeBuildingFixture();
+    t.after(() => sprite.dispose());
+
+    const surfacePage = makeImage(256, 256, 'forge-surface-v1');
+    assets.getSurface = (id) => (id === 'building.forge' ? { source: surfacePage, offsetX: 0, offsetY: 0 } : null);
+
+    const roofCanvas = makeImage(200, 120, 'roof-patch');
+    const dripCanvas = makeImage(200, 40, 'roof-drip');
+    let activeRoof = null;
+    let activeDrip = null;
+    sprite.roofPatchFor = () => activeRoof;
+    sprite.roofDripFor = () => activeDrip;
+
+    const renderer = {
+        assets,
+        buildingRenderer: sprite,
+        gpuWorld: { frontierEnabled: true },
+        camera: { zoom: 2 },
+        _gpuAtlasDecision: { building: false, prop: false },
+    };
+
+    const makeDrawable = (kind = 'building', extra = {}) => ({
+        kind,
+        sortY: 500,
+        wx: 300,
+        wy: 400,
+        entry,
+        building,
+        ...extra,
+    });
+
+    // Summer: zero seasonal records.
+    sprite.roofWeather.season = 'summer';
+    sprite.roofWeather.bucket = 0;
+    const summerRecords = buildGpuWorldRecords(renderer, { drawables: [makeDrawable()] });
+    assert.equal(summerRecords.filter((r) => r.id.endsWith(':seasonal')).length, 0);
+
+    // Dry Autumn (roofPatch == null, roofDrip == null): seasonal overlay STILL triggers emitRoofWeatherRecords!
+    sprite.roofWeather.season = 'autumn';
+    const autumnRecords = buildGpuWorldRecords(renderer, { drawables: [makeDrawable()] });
+    const autumnSeasonal = autumnRecords.find((r) => r.id.endsWith(':seasonal'));
+    assert.ok(autumnSeasonal, 'dry autumn emits seasonal overlay without roofPatch');
+    assert.equal(autumnSeasonal.source, autumnImg);
+    assert.equal(autumnSeasonal.emissive, 0);
+    assert.equal(autumnSeasonal.emissiveSource, null);
+    assert.equal(autumnSeasonal.material, materialClassId('foliage'));
+    assert.equal(autumnSeasonal.textureKey, 'building.forge:seasonal:autumn');
+    assert.equal(autumnSeasonal.textureRevision, 'v1:seasonal:autumn');
+    assert.equal(autumnSeasonal.surfacePage, true, 'registered onto building surface-v1 page');
+    assert.equal(autumnSeasonal.surfaceKey, 'building.forge');
+    assert.equal(autumnSeasonal.surfaceSource, surfacePage);
+    assert.deepEqual(autumnSeasonal.surfaceOffset, [0, 0]);
+
+    // Winter bucket 3 WITH roofPatch and roofDrip: exact ordering roof (1) -> seasonal (1.25) -> drip (1.5) -> parts.
+    sprite.roofWeather.season = 'winter';
+    sprite.roofWeather.bucket = 3;
+    activeRoof = { canvas: roofCanvas, left: 20, top: 10, w: 200, h: 120, sx: 0, revision: 7, channels: null };
+    activeDrip = { canvas: dripCanvas, left: 20, top: 100, w: 200, h: 40, sx: 0 };
+    const winterRecords = buildGpuWorldRecords(renderer, { drawables: [makeDrawable()] });
+    const roofIdx = winterRecords.findIndex((r) => r.id.endsWith(':roof'));
+    const seasonalIdx = winterRecords.findIndex((r) => r.id.endsWith(':seasonal'));
+    const dripIdx = winterRecords.findIndex((r) => r.id.endsWith(':roof-drip'));
+    const partIdx = winterRecords.findIndex((r) => r.id.includes(':part:'));
+    assert.ok(roofIdx >= 0 && seasonalIdx === roofIdx + 1 && dripIdx === seasonalIdx + 1, 'order is roof -> seasonal -> drip');
+    assert.ok(partIdx > dripIdx, 'parts stay above seasonal overlay and drips');
+
+    const winterSeasonal = winterRecords[seasonalIdx];
+    assert.equal(winterSeasonal.source, winterImg);
+    assert.equal(winterSeasonal.emissive, 0);
+    assert.equal(winterSeasonal.material, materialClassId('stone'));
+    assert.equal(winterSeasonal.textureKey, 'building.forge:seasonal:winter');
+    assert.equal(winterSeasonal.textureRevision, 'v1:seasonal:winter');
+    assert.notEqual(winterSeasonal.textureKey, autumnSeasonal.textureKey);
+    assert.notEqual(winterSeasonal.textureRevision, autumnSeasonal.textureRevision);
+    assert.ok(winterRecords[roofIdx].sequence < winterSeasonal.sequence);
+    assert.ok(winterSeasonal.sequence < winterRecords[dripIdx].sequence);
+    assert.equal(winterSeasonal.surfacePage, true);
+    assert.deepEqual(winterSeasonal.surfaceOffset, [0, 0]);
+
+    // Column slicing and front/back horizon slicing preserve pixel-exact rects and surfaceOffset.
+    const colRecords = buildGpuWorldRecords(renderer, { drawables: [makeDrawable('building-column', { column: { index: 2, sx: 64, sw: 16 } })] });
+    const colSeasonal = colRecords.find((r) => r.id.endsWith(':seasonal'));
+    assert.ok(colSeasonal);
+    assert.equal(colSeasonal.sx, 64);
+    assert.equal(colSeasonal.sw, 16);
+    assert.equal(colSeasonal.x, Math.round(300 - 128) + 64);
+    assert.deepEqual(colSeasonal.surfaceOffset, [0, 0]);
+
+    const frontRecords = buildGpuWorldRecords(renderer, { drawables: [makeDrawable('building-front', { horizonY: 112 })] });
+    const frontSeasonal = frontRecords.find((r) => r.id.endsWith(':seasonal'));
+    assert.ok(frontSeasonal);
+    assert.equal(frontSeasonal.sy, 112);
+    assert.equal(frontSeasonal.sh, 144);
+    assert.equal(frontSeasonal.y, Math.round(400 - 200 + 112));
+    assert.deepEqual(frontSeasonal.surfaceOffset, [0, 0]);
+});
+
+test('PropWinter distinguishes autumn in key, composites landmark bridge seasonal overlays, and degrades gracefully when absent', (t) => {
+    makeFakeCanvasEnv(t);
+
+    const bridgeBase = makeImage(32, 24, 'bridge-base', { fillRgba: [120, 100, 80, 255] });
+    const bridgeAutumn = makeImage(32, 24, 'bridge-autumn', { fillRgba: [180, 70, 40, 255] });
+    const bridgeWinter = makeImage(32, 24, 'bridge-winter', { fillRgba: [220, 230, 235, 255] });
+    const wellBase = makeImage(32, 24, 'well-base', { fillRgba: [100, 100, 110, 255] });
+    const wellWinter = makeImage(32, 24, 'well-winter');
+
+    const images = new Map([
+        ['bridge.landmark.civic.ns', bridgeBase],
+        ['prop.well', wellBase],
+        ['prop.well.winter', wellWinter], // Non-bridge prop must NEVER pick up .winter overlay.
+    ]);
+    const host = { assets: { get: (id) => images.get(id) || null } };
+    const pw = new PropWinter(host);
+
+    // Initial summer key is '0' and returns null for bridges.
+    assert.equal(pw.key, '0');
+    assert.equal(pw.image('bridge.landmark.civic.ns'), null);
+
+    // Transition Summer -> Autumn updates key to 'a0' and returns true.
+    assert.equal(pw.sync('autumn', 0), true);
+    assert.equal(pw.key, 'a0');
+    assert.equal(pw.sync('autumn', 0), false);
+
+    // Graceful no-op when bridge.landmark.civic.ns.autumn is absent.
+    assert.equal(pw.image('bridge.landmark.civic.ns'), null);
+    assert.equal(pw.image('prop.well'), null);
+
+    // Once autumn overlay is loaded, landmark bridge composites it and caches the canvas.
+    images.set('bridge.landmark.civic.ns.autumn', bridgeAutumn);
+    const autumnCanvas = pw.image('bridge.landmark.civic.ns');
+    assert.ok(autumnCanvas);
+    assert.equal(autumnCanvas.draws.length, 2);
+    assert.equal(autumnCanvas.draws[0].img, bridgeBase);
+    assert.equal(autumnCanvas.draws[1].img, bridgeAutumn);
+    assert.equal(pw.image('bridge.landmark.civic.ns'), autumnCanvas, 'cached autumn bridge canvas reused');
+    // Non-bridge props remain untouched in autumn.
+    assert.equal(pw.image('prop.well'), null);
+
+    // Transition Autumn -> Winter bucket 1: key 'w1', NO .winter overlay composited below bucket 2.
+    images.set('bridge.landmark.civic.ns.winter', bridgeWinter);
+    assert.equal(pw.sync('winter', 0.25), true);
+    assert.equal(pw.key, 'w1');
+    const winterB1 = pw.image('bridge.landmark.civic.ns');
+    assert.ok(winterB1);
+    assert.equal(winterB1.draws.length, 1, 'bucket 1 does not composite .winter overlay');
+    assert.equal(winterB1.draws[0].img, bridgeBase);
+
+    // Transition Winter bucket 1 -> bucket 2 with .winter absent first (graceful fallback), then arriving later.
+    images.delete('bridge.landmark.civic.ns.winter');
+    assert.equal(pw.sync('winter', 0.45), true);
+    assert.equal(pw.key, 'w2');
+    const winterB2NoOverlay = pw.image('bridge.landmark.civic.ns');
+    assert.ok(winterB2NoOverlay);
+    assert.equal(winterB2NoOverlay.draws.length, 1);
+
+    // When .winter arrives later, cache seamlessly upgrades to composite it on top.
+    images.set('bridge.landmark.civic.ns.winter', bridgeWinter);
+    const winterB2WithOverlay = pw.image('bridge.landmark.civic.ns');
+    assert.ok(winterB2WithOverlay);
+    assert.notEqual(winterB2WithOverlay, winterB2NoOverlay);
+    assert.equal(winterB2WithOverlay.draws.length, 2);
+    assert.equal(winterB2WithOverlay.draws[0].img, bridgeBase);
+    assert.equal(winterB2WithOverlay.draws[1].img, bridgeWinter);
+    assert.equal(pw.image('bridge.landmark.civic.ns'), winterB2WithOverlay);
+
+    // Non-bridge prop in winter bucket 2 does NOT composite .winter overlay.
+    const wellWinterCanvas = pw.image('prop.well');
+    assert.ok(wellWinterCanvas);
+    assert.equal(wellWinterCanvas.draws.length, 1);
+    assert.equal(wellWinterCanvas.draws[0].img, wellBase);
+
+    // Transition back to summer resets key to '0' and clears cache.
+    assert.equal(pw.sync('summer', 0), true);
+    assert.equal(pw.key, '0');
+    assert.equal(pw.image('bridge.landmark.civic.ns'), null);
+});
+
+test('BridgeParapet follows PropWinter across Summer/Autumn/Winter and attaches pixel-exact surface-v1 relief when present', (t) => {
+    makeFakeCanvasEnv(t);
+
+    const bridgeBase = makeImage(256, 208, 'civic-base');
+    const bridgeAutumn = makeImage(256, 208, 'civic-autumn');
+    const bridgeWinter = makeImage(256, 208, 'civic-winter');
+    const images = new Map([
+        ['bridge.landmark.civic.ns', bridgeBase],
+        ['bridge.landmark.civic.ns.autumn', bridgeAutumn],
+        ['bridge.landmark.civic.ns.winter', bridgeWinter],
+    ]);
+    let bridgeSurface = null;
+    const assets = {
+        assetVersion: 'v1',
+        get: (id) => images.get(id) || null,
+        getAnchor: () => [132, 124],
+        getEntry: () => ({ materialClass: 'timber' }),
+        getCompanion: () => null,
+        getSidecar: () => null,
+        getSurface: (id) => (id === 'bridge.landmark.civic.ns' ? bridgeSurface : null),
+    };
+    const pw = new PropWinter({ assets });
+    const span = {
+        id: 'central-river-bridge',
+        centerTile: { x: 18, y: 24 },
+        start: tileToWorld(18, 22),
+        end: tileToWorld(18, 26),
+    };
+
+    const parapet = buildCentralBridgeParapetSprite({ span, assets, propWinter: pw });
+    assert.ok(parapet);
+    assert.equal(parapet.parapetSpriteId, 'bridge.landmark.civic.ns');
+
+    // Summer draw uses base image; autumn + invalidateCache bumps revision and picks autumn canvas.
+    const summerCached = parapet._getCachedCanvas(1);
+    assert.ok(summerCached);
+    const rev0 = parapet._gpuCacheRevision;
+
+    assert.equal(pw.sync('autumn', 0), true);
+    parapet.invalidateCache();
+    assert.equal(parapet._gpuCacheRevision, rev0 + 1);
+    const autumnCached = parapet._getCachedCanvas(1);
+    assert.ok(autumnCached);
+    assert.notEqual(autumnCached.canvas, summerCached.canvas);
+
+    assert.equal(pw.sync('winter', 0.6), true);
+    parapet.invalidateCache();
+    assert.equal(parapet._gpuCacheRevision, rev0 + 2);
+    const winterCached = parapet._getCachedCanvas(1);
+    assert.ok(winterCached);
+    assert.notEqual(winterCached.canvas, autumnCached.canvas);
+
+    // GpuSceneBuilder: when bridge surface-v1 is absent, emits cleanly without surfacePage.
+    const renderer = {
+        assets,
+        gpuWorld: { frontierEnabled: true },
+        camera: { zoom: 1 },
+        _gpuAtlasDecision: { prop: false },
+    };
+    const col = parapet.occlusionColumns[0];
+    const drawable = { kind: 'prop-column', sortY: col.sortY, payload: { sprite: parapet, part: 'column', column: col } };
+    const noSurfaceRecords = buildGpuWorldRecords(renderer, { drawables: [drawable] });
+    assert.equal(noSurfaceRecords.length, 1);
+    assert.notEqual(noSurfaceRecords[0].surfacePage, true);
+
+    // When bridge surface-v1 IS present, attaches it with pixel-exact offset [dx + 58, dy + 34].
+    const surfPage = makeImage(256, 208, 'civic-surface-v1');
+    bridgeSurface = { source: surfPage, offsetX: 4, offsetY: 6 };
+    const surfaceRecords = buildGpuWorldRecords(renderer, { drawables: [drawable] });
+    assert.equal(surfaceRecords.length, 1);
+    assert.equal(surfaceRecords[0].surfacePage, true);
+    assert.equal(surfaceRecords[0].surfaceKey, 'bridge.landmark.civic.ns');
+    assert.equal(surfaceRecords[0].surfaceSource, surfPage);
+    assert.deepEqual(surfaceRecords[0].surfaceOffset, [4 + 58, 6 + 34]);
+});

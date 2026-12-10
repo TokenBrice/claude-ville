@@ -92,6 +92,7 @@ import { shadowFamilyForPose } from './RoomShadowStamps.js';
 import { tankardLift } from './RestSeats.js';
 import { ApertureLights } from './ApertureLights.js';
 import { RoofWeather } from './RoofWeather.js';
+import { seasonTokenForAtmosphere } from './SeasonalAmbience.js';
 import { drawPennant, pennantFrame, pennantWind } from './PixelPennant.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { VillagePhase } from '../../application/VillageState.js';
@@ -507,6 +508,8 @@ export class BuildingSprite {
         // 5.2 roofs / 6.6 — snow, wet slate and eave drips on the roofs
         // (RoofWeather), from the village's own weather only.
         this.roofWeather = new RoofWeather(this.assets);
+        this.roofWeather.season = 'summer';
+        this._seasonalLayerCache = new Map();
         this._onBuildingSelected = (building) => {
             const type = building?.type || null;
             if (type === this._selectedBuildingType) return;
@@ -562,6 +565,7 @@ export class BuildingSprite {
         eventBus.off('harbor:updated', this._onHarborUpdated);
         eventBus.off('chronicle:recorded', this._onChronicleRecorded);
         this._cutawayRoofCache?.clear?.();
+        this._seasonalLayerCache?.clear?.();
         this._archiveLoomPanel = null;
         this._resultShelf = [];
         this._resultShelfIds.clear();
@@ -1678,10 +1682,12 @@ export class BuildingSprite {
             let cached = cache.get(building);
             const serial = this._partPassSerial;
             const lamps = lampsLitAt(this.atmosphereState);
-            if (!cached || serial === undefined || cached.serial !== serial || cached.lamps !== lamps || cached.wx !== wx || cached.wy !== wy || cached.entry !== entry) {
+            const season = this.roofWeather?.season || '';
+            const bucket = this.roofWeather?.bucket || 0;
+            if (!cached || serial === undefined || cached.serial !== serial || cached.lamps !== lamps || cached.season !== season || cached.bucket !== bucket || cached.wx !== wx || cached.wy !== wy || cached.entry !== entry) {
                 const whole = cached?.draws || [];
                 this.partDrawsFor(entry, building, wx, wy, 'whole', null, whole, null);
-                cached = { serial, lamps, wx, wy, entry, draws: whole };
+                cached = { serial, lamps, season, bucket, wx, wy, entry, draws: whole };
                 cache.set(building, cached);
             }
             const whole = cached.draws;
@@ -1709,7 +1715,7 @@ export class BuildingSprite {
         const covers = getBuildingRestCovers(type);
         const resting = covers.length > 0 && this._restMaskShowing(building);
         for (const [name, layer] of Object.entries(entry.layers)) {
-            if (!layer || name === 'base' || (resting && covers.includes(name))) continue;
+            if (!layer || name === 'base' || layer.seasonal || (resting && covers.includes(name))) continue;
             const id = `${entry.id}.${name}`;
             let image;
             let frame;
@@ -3647,6 +3653,8 @@ export class BuildingSprite {
     // ground state and the live precipitation (WorldFrameRenderer).
     syncRoofWeather(atmosphere, ground, motionScale = this.motionScale, motionTimeMs = 0, lightningSheen = 0) {
         this.roofWeather.sync(atmosphere, ground, motionScale, motionTimeMs, lightningSheen);
+        const season = seasonTokenForAtmosphere(atmosphere);
+        this.roofWeather.season = season || (typeof atmosphere?.season === 'string' && atmosphere.season ? atmosphere.season : 'summer');
     }
 
     // The roof snow / wet-course / low-sun glint patch of `building`
@@ -3674,6 +3682,54 @@ export class BuildingSprite {
         return { ox: Math.round(center.x - anchor[0]), oy: Math.round(center.y - anchor[1]), sweep, facets: this._glintFacets };
     }
 
+    // Authored sculpted seasonal overlay (`winter` snowdrifts/icicles or `autumn`
+    // ivy/fallen leaves) on `building`, cached per (type, season) with zero
+    // per-frame allocations. Returns null in spring/summer, below minSnowBucket,
+    // when the overlay image is absent/unloaded, or while an inspection cutaway
+    // aperture is open on the building.
+    buildingSeasonalLayerFor(building) {
+        const type = building?.type;
+        if (!type) return null;
+        const season = this.roofWeather?.season;
+        if (season !== 'winter' && season !== 'autumn') return null;
+        if (this._openApertureFor(building)) return null;
+        const entry = this.assets?.getEntry?.(`building.${type}`);
+        const layer = season === 'winter' ? entry?.layers?.winter : entry?.layers?.autumn;
+        if (!layer || layer.seasonal !== season) return null;
+        if (season === 'winter') {
+            const minBucket = layer.minSnowBucket ?? 2;
+            if ((this.roofWeather?.bucket || 0) < minBucket) return null;
+        }
+        const img = this.assets?.get?.(season === 'winter' ? `building.${type}.winter` : `building.${type}.autumn`);
+        if (!img || img.complete === false || img.naturalWidth === 0) return null;
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (!(w > 0 && h > 0)) return null;
+        const cache = this._seasonalLayerCache || (this._seasonalLayerCache = new Map());
+        const cacheKey = `${type}:${season}`;
+        const materialClass = layer.materialClass || (season === 'winter' ? 'stone' : 'foliage');
+        let desc = cache.get(cacheKey);
+        if (!desc) {
+            desc = {
+                canvas: img,
+                left: 0,
+                top: 0,
+                w,
+                h,
+                sx: 0,
+                revision: `seasonal:${season}`,
+                materialClass,
+            };
+            cache.set(cacheKey, desc);
+        } else if (desc.canvas !== img || desc.w !== w || desc.h !== h || desc.materialClass !== materialClass) {
+            desc.canvas = img;
+            desc.w = w;
+            desc.h = h;
+            desc.materialClass = materialClass;
+        }
+        return desc;
+    }
+
     // The eave-drip strip of `building` at the current drip frame, while it
     // rains and motion is on (RoofWeather.drip); null otherwise.
     roofDripFor(building) {
@@ -3681,30 +3737,36 @@ export class BuildingSprite {
         return type ? this.roofWeather.drip(type) : null;
     }
 
-    // Canvas twin of the resident roof records: the patch and the drip frame
-    // on the landmark's own texels, cut to the column or split horizon like the base.
+    // Canvas twin of the resident roof records: the patch, authored seasonal
+    // overlay, and drip frame on the landmark's own texels, cut to the column
+    // or split horizon like the base.
     _drawRoofWeather(ctx, d, dx, dy) {
-        const layers = [this.roofPatchFor(d.building), this.roofDripFor(d.building)];
-        for (const layer of layers) {
-            if (!layer) continue;
-            let left = layer.left;
-            let right = layer.left + layer.w;
-            let top = layer.top;
-            let bottom = layer.top + layer.h;
-            if (d.kind === 'building-column' && d.column) {
-                left = Math.max(left, d.column.sx);
-                right = Math.min(right, d.column.sx + d.column.sw);
-            } else if (d.kind === 'building-back') {
-                bottom = Math.min(bottom, d.horizonY);
-            } else if (d.kind === 'building-front') {
-                top = Math.max(top, d.horizonY);
-            }
-            if (right <= left || bottom <= top) continue;
-            const sx = (layer.sx || 0) + (left - layer.left);
-            const sw = right - left;
-            ctx.drawImage(layer.canvas, sx, top - layer.top, sw, bottom - top,
-                dx + left, dy + top, sw, bottom - top);
+        const roof = this.roofPatchFor(d.building);
+        if (roof) this._drawRoofWeatherLayer(ctx, d, dx, dy, roof);
+        const seasonal = this.buildingSeasonalLayerFor(d.building);
+        if (seasonal) this._drawRoofWeatherLayer(ctx, d, dx, dy, seasonal);
+        const drip = this.roofDripFor(d.building);
+        if (drip) this._drawRoofWeatherLayer(ctx, d, dx, dy, drip);
+    }
+
+    _drawRoofWeatherLayer(ctx, d, dx, dy, layer) {
+        let left = layer.left;
+        let right = layer.left + layer.w;
+        let top = layer.top;
+        let bottom = layer.top + layer.h;
+        if (d.kind === 'building-column' && d.column) {
+            left = Math.max(left, d.column.sx);
+            right = Math.min(right, d.column.sx + d.column.sw);
+        } else if (d.kind === 'building-back') {
+            bottom = Math.min(bottom, d.horizonY);
+        } else if (d.kind === 'building-front') {
+            top = Math.max(top, d.horizonY);
         }
+        if (right <= left || bottom <= top) return;
+        const sx = (layer.sx || 0) + (left - layer.left);
+        const sw = right - left;
+        ctx.drawImage(layer.canvas, sx, top - layer.top, sw, bottom - top,
+            dx + left, dy + top, sw, bottom - top);
     }
 
     // 6.7 — the static frame of a `dressing: true` layer (partDrawsFor, both
