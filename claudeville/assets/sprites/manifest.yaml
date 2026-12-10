@@ -2689,6 +2689,23 @@ buildings:
         anchor: [164, 109]
         fixture: true
         cycle: { gate: lamps, art: beacon, frames: 8, bandPx: 4, riseStepPx: 2, fixedBelowRankFrac: 0.25, rampStops: 6, heightFromMask: true, hz: 4 }
+      # 6.2 — the keeper's cottage arched oak door: closed / ajar / open while
+      # the Lighthouse has a working visitor (V8), one-shot on arrival.
+      door:
+        tool: hand-authored
+        prompt: "Watchtower keeper's cottage door closed / ajar / open, hinged left, dark hall #1a1310 over a stepped warm floor on ART_RAMPS.emissive with two B3-08 Bayer-dithered #ff9d4a courses; authored, not generated"
+        width: 48
+        height: 32
+        frames: 3
+        frameW: 16
+        frameH: 32
+        anchor: [96, 331]
+        fps: 8
+        staticFrame: 0
+        gate: door.watchtower
+        oneShot: true
+        restIsBase: true
+        materialClass: timber
       # 4-layer Watchtower Keeper's Signal Room lifted-roof cutaway,
       # baked deterministically by scripts/sprites/bake-cutaway-watchtower.mjs.
       roof:
@@ -2938,6 +2955,17 @@ buildings:
         height: 288
         anchor: [158, 218]
         materialClass: stone
+      # 6.1 / V4 — the Tavern hearth cycle mask: the painted flame body inside
+      # the open-front firebox (stone jambs and floor spill left out). Runs at
+      # 8 Hz (`mode: tongues`) only while the Tavern is not banked (patrons or
+      # working visitors present); banked or reduced motion shows still art.
+      hearth:
+        tool: hand-authored
+        prompt: "cycle mask: the painted flame body inside the Tavern open-front fireplace arch (stone jambs and floor spill left out); authored, not generated"
+        width: 296
+        height: 288
+        anchor: [158, 218]
+        cycle: { gate: work.tavern, mode: tongues, lanePx: 2, keepPx: 2, hz: 8 }
 
   # ── HERO: Portal Gate ── re-authored 2026-10-01 into the Painted Isle family
   # (it was a dark charcoal rock heap with a boxy brazier overlay). REST
@@ -2995,6 +3023,26 @@ buildings:
         anchor: [156, 192]
         dressing: true
         materialClass: stone
+      # Chronicle dressing night accent: subtle lamps-gated violet rune & crystal
+      # finial glow on earned obelisks (flagship frame 0, aurora frame 1).
+      obeliskBraziersGlow:
+        tool: hand-authored
+        prompt: "Portal Chronicle rune waystones night glow strip: subtle violet rune glyph and crystal finial accents for flagship (frame 0) and aurora (frame 1) tiers, lit only when earned and village lamps burn; authored, not generated"
+        width: 432
+        height: 75
+        frames: 2
+        frameW: 216
+        frameH: 75
+        anchor: [156, 192]
+        dressing: true
+        dressingOf: obeliskBraziers
+        gate: lamps
+        fixture: true
+        materialClass: glass-rune
+        emissive:
+          strength: 0.72
+          sources:
+            - { id: emissive.portal.obeliskBraziersGlow, kind: rune, geometry: authored-albedo, strength: 0.72 }
       # The vortex texels of base.png, cut out as a static overlay that is a
       # fixture: identical to the base by day, it emits its own violet through
       # no occupancy gate. MB-4 (D4) — only while the Portal is awake (a
@@ -3217,6 +3265,26 @@ buildings:
         anchor: [116, 207]
         dressing: true
         materialClass: stone
+      # Chronicle dressing night accent: subtle lamps-gated mint-cyan crystal
+      # spire facets on earned assay plinth (flagship frame 0, aurora frame 1).
+      crystalPlinthGlow:
+        tool: hand-authored
+        prompt: "Token Mine Chronicle crystal plinth night glow strip: subtle mint-cyan crystal spire facet accents for flagship (frame 0) and aurora (frame 1) tiers, lit only when earned and village lamps burn; authored, not generated"
+        width: 56
+        height: 34
+        frames: 2
+        frameW: 28
+        frameH: 34
+        anchor: [116, 207]
+        dressing: true
+        dressingOf: crystalPlinth
+        gate: lamps
+        fixture: true
+        materialClass: glass-rune
+        emissive:
+          strength: 0.65
+          sources:
+            - { id: emissive.mine.crystalPlinthGlow, kind: rune, geometry: authored-albedo, strength: 0.65 }
       # 6.1 — the headframe sheave winds (spokes turn 11.25° per step, 8
       # spokes, one 45° period over 4 frames) at 6 fps while the Mine has a
       # working visitor (V8). Frame 0 is the base crop, so an empty Mine is
@@ -3431,6 +3499,23 @@ buildings:
         oneShot: true
         restIsBase: true
         materialClass: timber
+      # 6.1 — rooftop brass armillary astrolabe crowning the SE gable stone
+      # apex: rotates smoothly at 5 fps while the Archive has a working visitor
+      # (V8); frame 0 is byte-exact base.png (zero motion when idle).
+      astrolabe:
+        tool: hand-authored
+        prompt: "Archive rooftop brass astrolabe strip: 4-frame rotating inner armillary ring and meridian vane crowned on the SE gable apex, frame 0 byte-exact base crop; authored, not generated"
+        width: 80
+        height: 24
+        frames: 4
+        frameW: 20
+        frameH: 24
+        anchor: [241, 78]
+        fps: 5
+        staticFrame: 0
+        gate: work.archive
+        restIsBase: true
+        materialClass: metal
       # 6.7 (M16) — Chronicle dressing: a brass reading lectern beside the
       # door steps, earned by verified Chronicle records: an open book at the
       # flagship tier (100), gilt pages and a crimson marker at aurora (1000).

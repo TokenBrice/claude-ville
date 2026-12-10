@@ -130,7 +130,9 @@ export const FACADE_REGIONS = Object.freeze({
         ],
         fabric: [[102, 268, 20, 22]],
         retoneIron: false,
-        strips: [],
+        strips: [
+            { file: 'door.png', frames: 3, w: 16, h: 32, left: 88, top: 299, restIsBase: true },
+        ],
     },
     forge: {
         mode: 'upgrade',

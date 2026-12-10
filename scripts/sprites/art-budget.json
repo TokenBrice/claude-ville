@@ -263,10 +263,6 @@
       "maxTierA": 0.1385,
       "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
     },
-    "building.watchtower": {
-      "maxColours": 120,
-      "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
-    },
     "equipment.codex.dawnblade": {
       "maxTierA": 0.4086,
       "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
