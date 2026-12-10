@@ -210,8 +210,8 @@ async function withFakeDom(fn) {
     }
 }
 
-test('MAX_SURFACE_PAGES is 64 and _surfaceGroup enforces both the 64-page cap and 512px safety bound', () => {
-    assert.equal(MAX_SURFACE_PAGES, 64);
+test('MAX_SURFACE_PAGES is 96 and _surfaceGroup enforces both the 96-page cap and 512px safety bound', () => {
+    assert.equal(MAX_SURFACE_PAGES, 96);
 
     const world = new GpuWorldRendererWebGPU(null, { enabled: false });
     const emptyView = { id: 'empty' };
@@ -235,7 +235,7 @@ test('MAX_SURFACE_PAGES is 64 and _surfaceGroup enforces both the 64-page cap an
     assert.equal(tall.view, emptyView);
     assert.equal(world._surfacePages.size, 0);
 
-    // 64 distinct <= 512px surface pages bind cleanly.
+    // 96 distinct <= 512px surface pages bind cleanly.
     for (let i = 0; i < MAX_SURFACE_PAGES; i++) {
         const res = world._surfaceGroup({
             flags: GPU_RECORD_FLAGS.surfacePage,
@@ -244,7 +244,7 @@ test('MAX_SURFACE_PAGES is 64 and _surfaceGroup enforces both the 64-page cap an
         });
         assert.equal(res.view.id, `frontier:surface:landmark.${i}`);
     }
-    assert.equal(world._surfacePages.size, 64);
+    assert.equal(world._surfacePages.size, 96);
 
     // Re-binding an already-registered page still succeeds at the cap.
     const cached = world._surfaceGroup({
@@ -254,14 +254,14 @@ test('MAX_SURFACE_PAGES is 64 and _surfaceGroup enforces both the 64-page cap an
     });
     assert.equal(cached.view.id, 'frontier:surface:landmark.0');
 
-    // A 65th unique page falls back to the empty surface view.
+    // A 97th unique page falls back to the empty surface view.
     const overflow = world._surfaceGroup({
         flags: GPU_RECORD_FLAGS.surfacePage,
         surfaceKey: `landmark.${MAX_SURFACE_PAGES}`,
         surfaceSource: { width: 256, height: 256 },
     });
     assert.equal(overflow.view, emptyView);
-    assert.equal(world._surfacePages.size, 64);
+    assert.equal(world._surfacePages.size, 96);
 });
 
 test('FrameUniforms packs surfaceReliefStrength into existing pad without shifting ABI size or offsets', () => {

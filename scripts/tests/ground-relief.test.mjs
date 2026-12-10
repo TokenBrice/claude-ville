@@ -53,8 +53,8 @@ test('terrain:static sets reliefMaterial flag iff frontierEnabled is true', () =
     assert.equal((noGpuTerrain.flags & GPU_RECORD_FLAGS.reliefMaterial) !== 0, false);
 });
 
-test('MAX_SURFACE_PAGES is 64 and FRAME_UNIFORM_BYTES stays 960 with 512px safety guard intact', () => {
-    assert.equal(MAX_SURFACE_PAGES, 64);
+test('MAX_SURFACE_PAGES is 96 and FRAME_UNIFORM_BYTES stays 960 with 512px safety guard intact', () => {
+    assert.equal(MAX_SURFACE_PAGES, 96);
     assert.equal(FRAME_UNIFORM_BYTES, 960);
 
     const world = new GpuWorldRendererWebGPU(null, { enabled: false });
@@ -72,8 +72,8 @@ test('MAX_SURFACE_PAGES is 64 and FRAME_UNIFORM_BYTES stays 960 with 512px safet
     }).view, emptyView);
     assert.equal(world._surfacePages.size, 0);
 
-    // 64 distinct valid surface pages bind cleanly; 65th falls back to empty view.
-    for (let i = 0; i < 64; i++) {
+    // 96 distinct valid surface pages bind cleanly; 97th falls back to empty view.
+    for (let i = 0; i < 96; i++) {
         const res = world._surfaceGroup({
             flags: GPU_RECORD_FLAGS.surfacePage,
             surfaceKey: `page.${i}`,
@@ -81,15 +81,15 @@ test('MAX_SURFACE_PAGES is 64 and FRAME_UNIFORM_BYTES stays 960 with 512px safet
         });
         assert.equal(res.view.id, `frontier:surface:page.${i}`);
     }
-    assert.equal(world._surfacePages.size, 64);
+    assert.equal(world._surfacePages.size, 96);
 
     const overflow = world._surfaceGroup({
         flags: GPU_RECORD_FLAGS.surfacePage,
-        surfaceKey: 'page.64',
+        surfaceKey: 'page.96',
         surfaceSource: { width: 256, height: 256 },
     });
     assert.equal(overflow.view, emptyView);
-    assert.equal(world._surfacePages.size, 64);
+    assert.equal(world._surfacePages.size, 96);
 });
 
 test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV1.valid, water, dark ink, and reliefStrength == 0', () => {

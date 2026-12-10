@@ -4280,6 +4280,7 @@ props:
     emissiveSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     emissive:
       strength: 0.9
       sources:
@@ -4310,6 +4311,7 @@ props:
     emissiveSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     emissive:
       strength: 0.9
       sources:
@@ -4336,7 +4338,7 @@ props:
       sources:
         - { id: emissive.prop.windmill.doorway, kind: lantern, geometry: authored-albedo, strength: 0.8 }
         - { id: emissive.prop.windmill.windows, kind: windows, geometry: authored-albedo, strength: 0.8 }
-    provenance: { item: 'W8.5b', tool: create_map_object, objectId: 9e0d3633-5d2c-4848-b8f1-5387b7e531c2, finish: 'scripts/sprites/finish-isle-landmarks.mjs (plate strip, ashlar snap, mirrored to the upper-left key)', generatedAt: '2026-10-09', harmonize: 'cap remapped onto roofSlate (scripts/sprites/harmonize-roofs.mjs, B3-05, 2026-10-24), lifted to the family main tile stop 6 (--shift, MB-2, 2026-11-03)', outline: '1px warm ink on the external silhouette (scripts/sprites/outline-landmarks.mjs, MB-2, 2026-11-03)', emissive: 'W1-D 1.10 — scripts/sprites/emissive-sidecars.mjs masks (miller doorway fanlight + jamb gap, tower slit, drum window), 2026-11-26' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmill (4x magenta ref)', post: 'silhouette-locked (IoU 1.000), weathered ashlar courses + oak gallery + slate cone harmonized onto ART_RAMPS.roofSlate (harmonize-roofs.mjs), 100.0% #060402 edge ink (outline-landmarks.mjs), emissive sidecar (95px) verified', generatedAt: '2026-12-10' }
 
   # The sail cross, 8 frames of 112 x 112 (hub at the frame centre, seated on
   # the windmill's windshaft at base-local [50, 86]); frame k is the cross
@@ -4352,7 +4354,7 @@ props:
     frames: 8
     anchor: [56, 56]
     materialClass: timber
-    provenance: { item: 'W8.5b', source: 'scripts/sprites/finish-isle-landmarks.mjs', generations: 0, generatedAt: '2026-10-09', frames: '8 (MB-7, 2026-11-03)' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmillSails (3x3 3x magenta ref)', post: '8-frame silhouette-locked strip (avg IoU 0.968), weathered oak spars + stitched lattice + billowing linen sailcloth + brass hub boss, quantized to C1 ramps + #060402 ink', generatedAt: '2026-12-10' }
 
   # Runic Tide-Terrace (v0.69 E2) — modular N-provider weekly quota monument on
   # its own offshore Runic Tide-Island NE of the village. Drawn by
@@ -4412,25 +4414,28 @@ props:
     width: 26
     height: 46
     anchor: [12, 44]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: c9455696-0528-413d-b39d-8301719d6dd7, generations: 1, candidates: 2, post: 'baked grass plate erased below the post foot, foot closed with timber[0]; trimmed to the silhouette', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.signpost (8x magenta ref)', post: 'silhouette-locked (IoU 0.940), carved weathered oak post & planks, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.runestone
     tool: isometric_tile
     prompt: "ancient runestone monolith, weathered cool grey stone slab with glowing cyan-blue inscribed runes, mossy foot, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 48
     anchor: [24, 42]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.runestone (8x magenta ref)', post: 'silhouette-locked (IoU 0.996), chiseled ashlar slab + muted arcane teal runes + sage moss foot, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.scrollCrates
     tool: isometric_tile
     prompt: "small stack of weathered oak wooden crates with parchment scroll tubes, rope-bound, red wax seals, warm wood and gold trim, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 48
     anchor: [24, 36]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.scrollCrates (8x magenta ref)', post: 'silhouette-locked (IoU 0.967), iron-bound oak crate + parchment scrolls & crimson wax seals, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.oreCart
     tool: isometric_tile
     prompt: "small mine ore cart, worn dark iron tub on short rails, filled with glowing cyan crystal ore chunks, rusty iron wheels, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 48
     anchor: [24, 36]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.oreCart (8x magenta ref)', post: 'silhouette-locked (IoU 0.978), riveted wrought-iron mine tub + faceted rock & cyan crystal ore, C1 quantized (0% Tier A, grain 0.91) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.well
     tool: create_image_pixflux
@@ -4443,7 +4448,7 @@ props:
     occluderSidecar: true
     elevation: { base: 0, top: 46, unit: sprite-px }
     occluder: { mode: alpha-silhouette, strength: 1 }
-    provenance: { item: 'W1.4-1.7', endpoint: create-image-pixflux, seed: 8231, generationSize: 48x56, generations: 1, post: 'square slab and outer bushes stripped; roof snapped onto ART_RAMPS.roofSlate (stop 6 main tile), stone onto ashlar, posts onto timber, ivy onto muted foliage[0..2]; 1px #060402 outline', generatedAt: '2026-11-26' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.well (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, sidecar alpha exact), hand-dressed ashlar curb + oak posts/crank/bucket + ART_RAMPS.roofSlate gable roof + sage ivy, C1 quantized (0% Tier A, grain 0.98) + #060402 ink', generatedAt: '2026-12-10' }
 
   # Living Isle W2.2: re-toned offline (scripts/sprites/retone-props.mjs)
   # from magenta/plum onto clothCrimson + clothOchre stripes and a timber
@@ -4454,18 +4459,21 @@ props:
     prompt: "market stall with striped canvas awning, goods laid out on table, lantern hung at corner, isometric"
     size: 64
     anchor: [32, 40]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), crimson/cream awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.marketStall.ochre
     tool: isometric_tile
     prompt: "market stall, clothOchre and clothCrimson striped awning (derived offline from prop.marketStall by scripts/sprites/retone-props.mjs)"
     size: 64
     anchor: [32, 40]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.ochre (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), ochre/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.marketStall.canvas
     tool: isometric_tile
     prompt: "market stall, clothCrimson and undyed canvas striped awning (derived offline from prop.marketStall by scripts/sprites/retone-props.mjs)"
     size: 64
     anchor: [32, 40]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.canvas (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), weathered canvas/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.flowerCart
     tool: map_object
@@ -4473,13 +4481,14 @@ props:
     width: 49
     height: 37
     anchor: [24, 32]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: 9eb70837-bd85-4a2e-ad0c-dfc962420f4a, generations: 1, candidates: 2, post: 'trimmed to the silhouette, hard alpha', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.flowerCart (8x magenta ref)', post: 'silhouette-locked (IoU 0.995, PropWinter leaf/bloom dormancy verified), weathered oak barrow + botanical crimson/rose/gold/ivory blooms, C1 quantized (0% Tier A, grain 1.08) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.noticePillar
     tool: isometric_tile
     prompt: "carved cool grey stone notice pillar, parchment quest notices pinned all around, small iron crown top, warm gold trim, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 48
     anchor: [24, 45]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.noticePillar (6x magenta ref)', post: 'silhouette-locked (IoU 0.935), dressed ashlar pillar + parchment quest notices + wrought-iron crown, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
   # prop.harborBoat retired to output/attic (3.8): the 64 px commit-boat marker
   # lost its last code reference when commits began riding the stack hulls.
@@ -4792,7 +4801,7 @@ props:
     width: 38
     height: 35
     anchor: [19, 29]
-    provenance: { item: 'W8.2b', endpoint: 'create-image-pixflux (isometric, seed 34) then edit-image-pixen (pallet removed, seed 9)', jobId: b14fa3e2-db97-4de2-badd-a628faa987e1, sourceJobId: f793f238-2393-4f81-804b-4a96fdfd0756, generations: 2, candidates: 8, post: 'trimmed to the silhouette, hard alpha', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.harborCrates (9x magenta ref)', post: 'silhouette-locked (IoU 0.972), weathered oak cargo crates + slate tarp + coiled rope + barrel, C1 quantized (0% Tier A, grain 0.98) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.runeBrazier
     tool: isometric_tile
@@ -4807,6 +4816,7 @@ props:
       sources:
         - { id: emissive.prop.runeBrazier.flame, kind: fire, geometry: authored-albedo, strength: 1 }
     occluder: { mode: alpha-silhouette, strength: 0.72 }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.runeBrazier (8x magenta ref)', post: 'silhouette-locked (IoU 0.984), carved stone tripod bowl + bronze feet + stepped warm flame, C1 quantized (grain 0.96) + #060402 ink + emissive-sidecars.mjs (127px)', generatedAt: '2026-12-10' }
 
   - id: prop.plazaBrazier
     tool: procedural
@@ -4851,6 +4861,7 @@ props:
     materialSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     elevation: { base: 0, top: 74, unit: sprite-px }
     occluder: { mode: authored-height, strength: 1 }
     provenance: { item: 'W1.4-1.1', endpoint: create-image-pixflux, seed: 2239, generationSize: 80x88, generations: 1, post: 'hard alpha, snapped onto ART_RAMPS.ashlar + shallowWater + verdigris bronze stops + snow[3] splash glint, 1px #060402 selective outline (outline-landmarks.mjs), surfaceCode occluder sidecar', generatedAt: '2026-11-26' }
@@ -4885,7 +4896,7 @@ props:
       sources:
         - { id: emissive.prop.archiveCistern.runes, kind: rune, geometry: authored-albedo, strength: 0.65 }
     occluder: { mode: alpha-silhouette, strength: 1 }
-    provenance: { item: 'W1.4-1.2', endpoint: create-image-pixflux, seed: 4127, generationSize: 56x64, generations: 1, post: 'outer rubble stripped, inner pool painted on ART_RAMPS.shallowWater[0..2] + slate[0], stone snapped to ashlar[0..7], moss to foliage[0..2], sparse cool pale-aqua rune rim emissive sidecar (alpha 108), 1px #060402 outline', generatedAt: '2026-11-26' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.archiveCistern (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, sidecar alpha exact), carved octagonal ashlar basin + calm cool-blue arcane rainwater pool + sage moss, C1 quantized (0% Tier A, grain 0.98) + #060402 ink + cool emissive sidecar verified', generatedAt: '2026-12-10' }
 
   - id: prop.tavernTable.sw.back
     tool: procedural
@@ -5104,6 +5115,7 @@ props:
     prompt: "small ancient stone fountain basin, glowing blue rune water, mossy carved rim, heroic fantasy RPG town prop, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 48]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.runeFountain (6x magenta ref)', post: 'silhouette-locked (IoU 1.000), carved octagonal ashlar basin + recessed runes + muted teal-aqua water + sage moss, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.harborBeaconBuoy
     tool: create_1_direction_object
@@ -5111,7 +5123,7 @@ props:
     width: 16
     height: 20
     anchor: [8, 17]
-    provenance: { item: '5.4', endpoint: create_1_direction_object, objectId: 429285de-9796-46b2-aa4d-4d2b34d73012, candidate: 'P-9', reviewSize: 32x32, generations: 0, note: 'same 10-generation pack as prop.crabPots', styleImage: 'building.harbor crane crate crop', post: 'trimmed; downscaled 0.6x (box filter, snapped back onto its own colours, hard alpha) so it reads half a skiff tall; bottom-centred on a 16x20 canvas', generatedAt: '2026-10-15', replaces: 'isometric_tile thin brass stick buoy' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.harborBeaconBuoy (14x magenta ref)', post: 'silhouette-locked (IoU 0.955), weathered crimson/cream banded barrel buoy + brass lantern cage, C1 quantized (0% Tier A, grain 1.12) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.netRack
     tool: map_object
@@ -5119,7 +5131,7 @@ props:
     width: 30
     height: 45
     anchor: [15, 41]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: 146b2244-59cc-46fa-9cf4-5533997d23ca, generations: 1, candidates: 4, post: 'trimmed to the silhouette, hard alpha', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.netRack (8x magenta ref)', post: 'silhouette-locked (IoU 0.930), weathered oak poles + woven knotted fishing net & cork floats, C1 quantized (0% Tier A, grain 1.13) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.bridgeLanternPost
     tool: map_object
@@ -5138,6 +5150,7 @@ props:
       sources:
         - { id: emissive.prop.bridgeLanternPost.glass, kind: rune, geometry: authored-albedo, strength: 0.8 }
     occluder: { mode: alpha-silhouette, strength: 0.85 }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.bridgeLanternPost (10x magenta ref)', post: 'silhouette-locked (IoU 1.000), forged wrought-iron cage + carved oak post + mossy stone foot + cool cyan rune glass, C1 quantized (0% Tier A, grain 0.96) + #060402 ink + emissive-sidecars.mjs (17px)', generatedAt: '2026-12-10' }
 
   - id: prop.bridgeBannerRune
     tool: map_object
@@ -5145,13 +5158,14 @@ props:
     width: 25
     height: 55
     anchor: [6, 53]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: c01b5049-dd22-4229-b2b9-be6ebd31ad16, generations: 1, candidates: 2, post: 'grass plate and flared stand cut away, pole carried 4 rows down from its own column and closed with timber[0]; trimmed', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.bridgeBannerRune (7x magenta ref)', post: 'silhouette-locked (IoU 0.926), carved dark oak pole + brass finial + deep crimson banner with ochre trim, C1 quantized (0% Tier A, grain 0.95) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.lakeShrine
     tool: map_object
     prompt: "weathered fantasy stone shrine on a small mossy mid-lake island, a low altar with a small offering bowl, a glowing carved rune at its base, two short standing stones beside it, soft amber lantern glow, no platform, no large base, transparent background, isometric"
     size: 64
     anchor: [32, 56]
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.lakeShrine (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter evergreen moss verified), mossy carved ashlar altar niche + amber candle + standing stones, C1 quantized (0% Tier A, grain 0.95) + #060402 ink', generatedAt: '2026-12-10' }
 
   - id: prop.mangroveRoot.twisted
     tool: map_object
@@ -5183,7 +5197,7 @@ props:
     width: 32
     height: 28
     anchor: [16, 26]
-    provenance: { item: '5.4', endpoint: create_1_direction_object, objectId: 429285de-9796-46b2-aa4d-4d2b34d73012, candidate: 'P-1', reviewSize: 32x32, generations: 10, styleImage: 'building.harbor crane crate crop', post: 'trimmed, hard alpha, bottom-centred on a 32x28 canvas', generatedAt: '2026-10-15', replaces: 'W8.3a create_map_object 333e4899 (48x48)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.anchorChain
     tool: create_map_object
@@ -5191,7 +5205,7 @@ props:
     width: 48
     height: 40
     anchor: [25, 23]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 3de6573c-645c-4d49-80d8-7ccf62bd3859, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.bollardPair
     tool: create_map_object
@@ -5199,7 +5213,7 @@ props:
     width: 48
     height: 40
     anchor: [24, 27]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: f6faaa64-09b1-4e3f-ba46-ba8771476a50, generations: 9, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fishRack
     tool: create_map_object
@@ -5207,7 +5221,7 @@ props:
     width: 64
     height: 64
     anchor: [31, 48]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 024f964a-e3c6-4a03-8ddf-c68d76bb5157, generations: 8, post: 'key-out-bg; 5.4 baked grass tufts at the feet keyed out (37 texels, offline)', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.saltCrates
     tool: create_map_object
@@ -5215,7 +5229,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 39]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 6cdc015b-974e-4fd7-a723-ed4b6ef5d65f, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.barrelStack
     tool: create_map_object
@@ -5223,7 +5237,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 30]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 69dee93f-756c-4c62-8e49-e7b0214fb85b, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.firewoodStack
     tool: create_map_object
@@ -5231,7 +5245,7 @@ props:
     width: 64
     height: 56
     anchor: [32, 40]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 13b61eda-b06c-4902-a33e-5233c0178f6e, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.grindstone
     tool: create_map_object
@@ -5239,7 +5253,7 @@ props:
     width: 48
     height: 48
     anchor: [24, 35]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: e38f1006-fab3-4be4-a77c-2a99ce09554c, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.bellowsBench
     tool: create_map_object
@@ -5247,7 +5261,7 @@ props:
     width: 64
     height: 48
     anchor: [32, 34]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 16a69e5d-9adb-4c3b-981b-7b02e5c62092, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.slagHeap
     tool: create_map_object
@@ -5255,7 +5269,7 @@ props:
     width: 64
     height: 40
     anchor: [32, 26]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 8ce5671d-b1ec-46f9-8ac8-3b59602e0ddc, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.oreSacks
     tool: create_map_object
@@ -5263,7 +5277,7 @@ props:
     width: 48
     height: 40
     anchor: [25, 27]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 97b84e37-0548-46a2-b71a-1cd0a124f640, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.toolRack
     tool: create_map_object
@@ -5271,7 +5285,7 @@ props:
     width: 48
     height: 64
     anchor: [23, 52]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 49f79fca-c7d1-4096-9e2c-f1f369092c5c, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.wheelbarrow
     tool: create_map_object
@@ -5279,7 +5293,7 @@ props:
     width: 48
     height: 40
     anchor: [27, 28]
-    provenance: { item: 'W8.3a', endpoint: create_map_object, objectId: 6fee7f36-e36b-4ee7-a903-e8679dc589cf, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # ── REPO STANDING STONES (Living Isle W7.7 / W8.1) ─────────────────────────
   # One stone per repo with >= 1 lifetime commit, on the land behind its
@@ -5292,7 +5306,7 @@ props:
   - id: prop.repoStone.cairn
     tool: generated
     prompt: "small low cairn of four stacked rough weathered cool grey stones, one flat-faced stone at the front, no grass, no ground, medieval fantasy, isometric three-quarter view"
-    provenance: { item: 'W8.1', endpoint: create-image-pixflux, seed: 17, generationSize: 32x32, colorImage: 'building.archive ashlar greys + moss', generations: 1, pilotGenerations: 3, post: 'trim + OKLab snap (bake-banner-stones.mjs)', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.repoStone.cairn (8x magenta ref)', post: 'silhouette-locked (IoU 0.986, crest panel opaque), rough-dressed ashlar cairn + sage moss, C1 quantized (0% Tier A, grain 0.89) + #060402 ink', generatedAt: '2026-12-10' }
     width: 30
     height: 29
     anchor: [15, 26]
@@ -5300,7 +5314,7 @@ props:
   - id: prop.repoStone.stone
     tool: generated
     prompt: "single weathered cool grey standing stone, roughly dressed upright slab with a smooth flat face, no grass, no ground, medieval fantasy, isometric three-quarter view"
-    provenance: { item: 'W8.1', endpoint: create-image-pixflux, seed: 17, generationSize: 32x48, colorImage: 'building.archive ashlar greys + moss', generations: 1, pilotGenerations: 2, post: 'trim + OKLab snap (bake-banner-stones.mjs)', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.repoStone.stone (8x magenta ref)', post: 'silhouette-locked (IoU 0.996, crest panel opaque), chiseled standing ashlar slab + mossy foot, C1 quantized (0% Tier A, grain 0.92) + #060402 ink', generatedAt: '2026-12-10' }
     width: 30
     height: 44
     anchor: [15, 41]
@@ -5308,7 +5322,7 @@ props:
   - id: prop.repoStone.pillar
     tool: generated
     prompt: "short square dressed ashlar stone pillar with a simple carved capital and a low stepped plinth, smooth flat front face, cool grey stone, no grass, no ground, medieval fantasy, isometric three-quarter view"
-    provenance: { item: 'W8.1', endpoint: create-image-pixflux, seed: 17, generationSize: 48x64, colorImage: 'building.archive ashlar greys + moss', generations: 1, pilotGenerations: 2, post: 'trim + OKLab snap (bake-banner-stones.mjs)', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.repoStone.pillar (7x magenta ref)', post: 'silhouette-locked (IoU 0.974, crest panel opaque), dressed ashlar pillar + carved capital & stepped plinth, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
     width: 36
     height: 55
     anchor: [18, 53]
@@ -5316,7 +5330,7 @@ props:
   - id: prop.repoStone.obelisk
     tool: generated
     prompt: "tall tapering dressed ashlar obelisk with a pyramidion tip on a two-step stone plinth, smooth flat front face, cool grey stone, medieval fantasy, isometric three-quarter view"
-    provenance: { item: 'W8.1', endpoint: create-image-pixflux, seed: 11, generationSize: 64x96, colorImage: 'building.archive ashlar greys + moss', generations: 1, pilotGenerations: 2, post: 'trim + OKLab snap (bake-banner-stones.mjs)', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.repoStone.obelisk (5x magenta ref)', post: 'silhouette-locked (IoU 0.961, crest panel opaque), coursed tapering ashlar obelisk + gold pyramidion & runic bands, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
     width: 40
     height: 86
     anchor: [20, 84]
@@ -5408,7 +5422,7 @@ props:
     width: 64
     height: 56
     anchor: [33, 45]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: a0e445f3-774f-4c46-9c74-24e8d24242a7, generations: 1, post: 'plum posts -> timber, cloth -> clothCrimson / clothOchre / linen greys (OKLab lightness order kept)', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.trellisArch
     tool: map_object
@@ -5416,7 +5430,7 @@ props:
     width: 48
     height: 64
     anchor: [24, 58]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: fc947f50-9b41-4039-9583-c4936e03d1b3, generations: 1, pilotGenerations: 1, post: 'baked stone threshold slab cut; posts -> timber, leaves -> foliageDeep + foliageSun, roses -> blossom', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.wellTrough
     tool: map_object
@@ -5424,7 +5438,7 @@ props:
     width: 48
     height: 40
     anchor: [22, 30]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 70e45253-ac09-4245-a00f-d3908ca18ffc, generations: 1, post: 'planks -> timber, neon water -> slate + shallowWater, bucket rim -> clothOchre', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # A freestanding torch post, not wall-mounted: the garden lawns have no
   # wall to carry a bracket. Cold pitch head hand-drawn over the generated
@@ -5435,7 +5449,7 @@ props:
     width: 32
     height: 48
     anchor: [16, 40]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 6e7d047d-4532-4658-9741-ae76c51f8d9f, generations: 1, pilotGenerations: 1, post: 'grass plate cut; generated flame replaced by a hand-drawn cold pitch head on an iron cup (timber + stone); pillar -> stone', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.cairn
     tool: map_object
@@ -5500,7 +5514,7 @@ props:
     height: 48
     anchor: [16, 42]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: f9dd2d2f-8886-4fe3-ac42-27a0f75039b7, generations: 1, post: 'baked snow plate keyed out by its three exact colours (fbfcfc, b0bcde, 545a85); stray fragments < 6 px cleared', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.pumpkins
     tool: create_map_object
@@ -5509,7 +5523,7 @@ props:
     height: 32
     anchor: [16, 25]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 5ffda05a-d8ca-42b9-bc55-fcbcf0a4510b, generations: 1, post: 'olive ground plate erased below each column''s lowest pumpkin texel; open columns closed with one ink texel', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.stook
     tool: create_map_object
@@ -5518,7 +5532,7 @@ props:
     height: 40
     anchor: [16, 36]
     materialClass: foliage
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: c00928b8-3db1-4354-a1d1-4b1c40949d3e, generations: 1, generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.bonfire
     tool: create_map_object
@@ -5527,7 +5541,7 @@ props:
     height: 32
     anchor: [16, 27]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: be5b0e2b-c6d6-43d2-9120-f5ac59c12237, generations: 3, rejected: ['c30c31fc-540e-4dc9-8d33-22c3188fe76b (drew a lit fire with smoke)', '57cab037-12a4-45b2-a1a5-b6e3159a6b49 (a ladder tower on a grass plate)'], post: 'pale khaki stone disc re-toned onto ART_RAMPS.stone by luma, every fourth ring texel one stop down so it reads as separate fieldstones', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.festival.produceAwning
     tool: create_map_object
@@ -5536,7 +5550,7 @@ props:
     height: 48
     anchor: [24, 41]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 091cb37f-bba5-4fac-8b55-ccb6449ddc55, generations: 1, post: 'magenta stripes re-toned onto clothCrimson (#a4463f / #732a31, shade #521f25, ink #2a1416); apples untouched', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # W8.4b (AW-P15) — everyday dressing on the north road (the observatory
   # promenade): a parked two-wheel handcart of firewood bundles. Static
@@ -5548,7 +5562,7 @@ props:
     height: 40
     anchor: [24, 32]
     materialClass: timber
-    provenance: { item: 'W8.4b', endpoint: create_map_object, jobId: 002bdf11-34b5-47a2-9d95-01ef88484e7c, generations: 2, rejected: ['f52e8ef4-a07b-4b87-a3c7-ae73e5248f54 (mauve timber, load read as round blobs)'], post: 'purple-magenta wheel and rail texels re-toned onto ART_RAMPS.timber by luma', generatedAt: '2026-10-09' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # ── SET DRESSING: GATE AVENUE + FARM POCKET (Living Isle W8.3b, AD-P5 D) ──
   # One bread stall, fence runs and a paddock gate, and a milestone for the
@@ -5566,7 +5580,7 @@ props:
     width: 64
     height: 64
     anchor: [31, 46]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (prompt + cutout clause: nothing underneath, posts end in transparency)', post: 'crimson awning stripes remapped onto clothOchre by luminance (/tmp finalize step)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.nwSe
     tool: create_map_object
@@ -5574,7 +5588,7 @@ props:
     width: 64
     height: 48
     anchor: [32, 34]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'none: both attempts drew a NE-SW run; this sprite is prop.fence.neSw mirrored horizontally (lit post faces flip to the right)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.neSw
     tool: create_map_object
@@ -5582,7 +5596,7 @@ props:
     width: 64
     height: 48
     anchor: [31, 34]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (cutout clause)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.fence.gate
     tool: create_map_object
@@ -5590,7 +5604,7 @@ props:
     width: 48
     height: 48
     anchor: [23, 38]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.milestone
     tool: create_map_object
@@ -5598,7 +5612,7 @@ props:
     width: 32
     height: 40
     anchor: [16, 28]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'attempt 1 (retry 2 had a glowing glyph)', post: 'grass foot plate removed offline (green below row 24, everything below row 31)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.cropRows.long
     tool: create_map_object
@@ -5606,7 +5620,7 @@ props:
     width: 96
     height: 56
     anchor: [48, 36]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.cropRows.short
     tool: create_map_object
@@ -5614,7 +5628,7 @@ props:
     width: 64
     height: 48
     anchor: [31, 27]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (bare ridges, no border clause): raised cabbage beds' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.scarecrow
     tool: create_map_object
@@ -5622,7 +5636,7 @@ props:
     width: 40
     height: 56
     anchor: [20, 45]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (single post ends in transparency, no mound)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.hayWagon
     tool: create_map_object
@@ -5630,7 +5644,7 @@ props:
     width: 72
     height: 56
     anchor: [31, 40]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.beehives
     tool: create_map_object
@@ -5638,7 +5652,7 @@ props:
     width: 64
     height: 40
     anchor: [31, 31]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (cutout clause, bench on four short plank legs)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.dovecote
     tool: create_map_object
@@ -5646,7 +5660,7 @@ props:
     width: 40
     height: 72
     anchor: [21, 59]
-    provenance: { item: 'W8.3b', generations: 2, accepted: 'attempt 1', post: 'grass tuft at the post foot removed offline (green below row 50 + post column mask)' }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   - id: prop.farm.trough
     tool: create_map_object
@@ -5654,7 +5668,7 @@ props:
     width: 48
     height: 32
     anchor: [24, 24]
-    provenance: { item: 'W8.3b', generations: 1 }
+    provenance: { item: "P3-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "silhouette-lock", "art-ramps-palette-lock", "selective-ink", "grain-calibrated"] }
 
   # W4-Pre 4.1 — Carved district signage motif strip (Spec 04 §4.2).
   # 9-frame 16x16 strip in BUILDING_DEFS order, baked deterministically by
@@ -5790,6 +5804,7 @@ vegetation:
     prompt: "ancient oak tree, dense wide deep-green canopy, thick twisted trunk with exposed roots gripping bare ground, mossy bark, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no grass diamond, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   - id: veg.tree.oak.small
     tool: isometric_tile
@@ -5802,6 +5817,7 @@ vegetation:
     prompt: "tall pine tree, layered conical dark green needle boughs stepping down a straight brown trunk, roots on bare transparency, natural conifer silhouette, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no soil, no dirt patch, no grass fringe, no crate shape, no cube block, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   # veg.tree.pine.small retired to output/attic (Opus 5.5 dead-inventory
   # sweep): pines always draw large (FoliageRenderer/SceneryEngine never pick
@@ -5812,6 +5828,7 @@ vegetation:
     prompt: "weeping willow tree, long trailing pale-green branches hanging to the ground from a domed canopy, gnarled trunk, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no dirt diamond, no water tile, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   - id: veg.tree.willow.small
     tool: isometric_tile
@@ -5833,6 +5850,7 @@ vegetation:
     size: 112
     anchor: [56, 111]
     provenance: { item: '5.5', sources: ['create-1-direction-object f95b17f3-d9f3-425a-9872-b70fe23c7d99 (trunk, AssetsA Phase A, 20 generations)', 'edit-image-pixen d432445b-8cf4-4221-9217-8f7a830ce5a0 (bough skeleton)'], crown: 'hand-painted puff crown (output/waking-isle/Woodland/tools/crown.py, seed 3)', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.oak.tall.bare
     tool: edit_image_pixen
@@ -5848,6 +5866,7 @@ vegetation:
     height: 102
     anchor: [32, 101]
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 529b010e-722d-406b-b1bf-3ced23e4f41d, seed: 5, source: veg.tree.pine.large, canvas: 64x104, generations: 1, snap: 'foliageDeep[1-7] by luminance rank, timber, foliageDeep[0]/timber[0] outline', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.pine.tall.snow
     tool: edit_image_pixen
@@ -5864,6 +5883,7 @@ vegetation:
     height: 107
     anchor: [44, 106]
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: dc9f2f43-efba-4865-96f5-0856323fff82, seed: 47, source: veg.tree.willow.large, canvas: 88x84, generations: 1, snap: 'foliage + foliageSun[6] by rank, timber, foliageDeep[0] shadow-side outline', retouch: 'curtain lengthened by hand: 30 rows repeated among its vertical strand rows 44-65 (102 px opaque, 1.36x the tallest villager)', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.willow.tall.bare
     tool: edit_image_pixen
@@ -5937,6 +5957,7 @@ vegetation:
     size: 64
     anchor: [32, 60]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 5912c741-5c83-4ba0-aa2e-dabf5934de65, seed: 5, source: 'veg.tree.oak.large', generations: 1, snap: 'foliageSun[0-6] by luminance rank (sky-gap px filled from the crown), ashlar + timber[0-1] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.birch.large.bare
     tool: edit_image_pixen
@@ -5952,6 +5973,7 @@ vegetation:
     height: 112
     anchor: [32, 108]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: eb753a7f-5fc8-46eb-897e-8cf5bf9490ed, seed: 5, source: 'veg.tree.birch.large (padded to 64x112, after a rejected pine.tall-sourced candidate)', generations: 1, snap: 'foliageSun[0-6] by luminance rank (sky-gap px filled from the crown), ashlar + timber[0-1] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.birch.tall.bare
     tool: edit_image_pixen
@@ -5967,6 +5989,7 @@ vegetation:
     size: 64
     anchor: [32, 50]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 04007a94-adef-42c9-abbb-4aad6ffbc5fa, seed: 5, source: 'veg.tree.oak.large', generations: 1, snap: 'foliage[1-4] + foliageSun[6] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.maple.large.bare
     tool: edit_image_pixen
@@ -5981,6 +6004,7 @@ vegetation:
     size: 112
     anchor: [56, 111]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 6dc7e885-30d7-4213-b1fe-743261ba0258, seed: 5, source: 'veg.tree.oak.tall', generations: 1, snap: 'foliage[1-4] + foliageSun[6] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.maple.tall.bare
     tool: edit_image_pixen
@@ -5996,6 +6020,7 @@ vegetation:
     height: 128
     anchor: [32, 127]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 1b806b18-88fb-4b33-b966-19a1307e2b3f, seed: 5, source: 'veg.tree.pine.tall (padded to 64x128)', generations: 1, snap: 'foliageDeep[1-7] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.poplar.tall.bare
     tool: edit_image_pixen
@@ -6040,6 +6065,7 @@ vegetation:
     height: 51
     anchor: [32, 50]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.oak.large.b.bare
     tool: nano_banana_3
@@ -6056,6 +6082,7 @@ vegetation:
     height: 102
     anchor: [32, 101]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-pine --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.pine.tall.b.snow
     tool: nano_banana_3
@@ -6072,6 +6099,7 @@ vegetation:
     height: 128
     anchor: [32, 127]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.poplar.tall.b.bare
     tool: nano_banana_3
