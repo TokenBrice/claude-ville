@@ -630,7 +630,7 @@ test('W4-E Retold: RetoldScrubber toggles play with Space/button, steps 1x-8x sp
 
 test('W4-E Postcard: integer pixel-snapped aspect crops and clean vs woodcut mat composition', () => {
     assert.deepEqual([...POSTCARD_ASPECTS], ['full', '16:9', '4:3', '1:1']);
-    assert.deepEqual([...POSTCARD_BORDERS], ['clean', 'woodcut']);
+    assert.deepEqual([...POSTCARD_BORDERS], ['clean', 'woodcut', 'parchment', 'brass']);
 
     const cases = [
         [1440, 900, 'full', { x: 0, y: 0, width: 1440, height: 900, aspect: 'full' }],

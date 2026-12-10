@@ -723,8 +723,63 @@
 
 .chronicle__life-heading {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
+}
+
+.chronicle__life-crest {
+    flex: none;
+    display: block;
+    width: 16px;
+    height: 16px;
+    image-rendering: pixelated;
+}
+
+.chronicle__milestones {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 0 16px;
+    padding: 8px 10px;
+    background: var(--bg-0);
+    border: 1px solid var(--line-1);
+}
+
+.chronicle__milestones-heading {
+    color: var(--ink-3);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+}
+
+.chronicle__milestones-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.chronicle__milestone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-width: 72px;
+}
+
+.chronicle__milestone-seal {
+    display: block;
+    width: 48px;
+    height: 48px;
+    image-rendering: pixelated;
+}
+
+.chronicle__milestone-title {
+    color: var(--gold);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 0.5px;
+    text-align: center;
 }
 
 .chronicle__life-name { color: var(--ink-1); }
@@ -1389,6 +1444,20 @@
         0 0 0 1px var(--seam);
 }
 
+.postcard-studio__aperture--parchment {
+    box-shadow:
+        inset 0 0 0 8px #c5b086,
+        inset 0 0 0 9px #a4463f,
+        0 0 0 1px var(--seam);
+}
+
+.postcard-studio__aperture--brass {
+    box-shadow:
+        inset 0 0 0 8px #8a5a28,
+        inset 0 0 0 9px #ebb754,
+        0 0 0 1px var(--seam);
+}
+
 .postcard-studio__aperture-label {
     position: absolute;
     top: 8px;
@@ -1402,7 +1471,9 @@
     text-transform: uppercase;
 }
 
-.postcard-studio__aperture--woodcut .postcard-studio__aperture-label {
+.postcard-studio__aperture--woodcut .postcard-studio__aperture-label,
+.postcard-studio__aperture--parchment .postcard-studio__aperture-label,
+.postcard-studio__aperture--brass .postcard-studio__aperture-label {
     top: 14px;
     left: 14px;
 }
@@ -1482,6 +1553,11 @@
     grid-auto-columns: minmax(0, 1fr);
     gap: 2px;
     padding: 2px;
+}
+
+.postcard-studio__options--borders {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .postcard-studio__option {

@@ -614,6 +614,16 @@
     min-height: 28px;
 }
 
+:root[data-cv-profile="mobile"] .harbor-fleet-card__crest {
+    width: 48px;
+    height: 48px;
+}
+
+:root[data-cv-profile="mobile"] .harbor-fleet-card__emblem {
+    width: 48px;
+    height: 48px;
+}
+
 /* v0.69 E2 — Runic Tide-Terrace Quota Ledger card renders as a bottom sheet on /m/. */
 :root[data-cv-profile="mobile"] .quota-ledger-card {
     left: 8px;

@@ -186,6 +186,39 @@
     gap: 4px;
 }
 
+.harbor-fleet-card__head-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+}
+
+.harbor-fleet-card__crest {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    box-sizing: content-box;
+    overflow: hidden;
+}
+
+.harbor-fleet-card__emblem {
+    display: block;
+    width: 64px;
+    height: 64px;
+    image-rendering: pixelated;
+}
+
+.harbor-fleet-card__head-copy {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
 .harbor-fleet-card__title-row {
     display: flex;
     align-items: center;
@@ -642,9 +675,17 @@
 
 .quota-ledger-card__row-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 6px;
     min-width: 0;
+}
+
+.quota-ledger-card__crest {
+    flex: none;
+    display: block;
+    width: 16px;
+    height: 16px;
+    image-rendering: pixelated;
 }
 
 .quota-ledger-card__provider {

@@ -1,18 +1,20 @@
-/* ── Frame kit (plan 9.5): hand-authored 9×9 nine-slice frames ──
-   Six flat PNGs in assets/ui/, drawn pixel by pixel on the chrome palette:
-   a black seam with a 1 px notch at each corner, the walnut lit edge
-   (#6e533a) on the top/left and the shade (#2a1f16) on the bottom/right, so
-   the light comes from the upper left like the world's sun key; raised frames
-   add a 1 px cast line inside the lit edge. `border-image … fill` paints the
-   face, so a framed element has no background, border or box-shadow of its
-   own; the frame is its 3 px border (2 px for the well). Slice = width, so
-   every frame pixel is an exact 1× copy at DPR 1 and 2× at DPR 2.
-     walnut      raised, --bg-1 face: dock, modal, active mode tab, portrait
-     bg2         raised, --bg-2 face: popovers, first-run hint, tooltip
-     well        recessed, --bg-0 face, 2 px: segmented wells (28 px tall)
-     attn        the lit slot / call card, NEEDS YOU hue, 16 % face
-     attn-error  the same in the ERROR hue
-     attn-limit  the same in the LIMIT hue
+/* ── Frame kit (plan 9.5 + v0.73 Phase 6): hand-authored pixel-art nine-slice frames ──
+   Seven flat PNGs in assets/ui/, drawn pixel by pixel on the chrome palette:
+   a warm-black seam (#060402) with a 1 px notch at each corner, textured walnut
+   lit edges (#6e533a / #8a6949) on the top/left and shade (#2a1f16 / #241911)
+   on the bottom/right, matching the world's upper-left sun key.
+   `border-image … fill` paints the face, so a framed element has no background,
+   border or box-shadow of its own; standard frames keep a 3 px border / slice 3
+   (15×15 tiles; zero layout shift), ornate hero frames use 5 px / slice 5 with
+   brass corner studs, and recessed wells stay 2 px / slice 2.
+     walnut        raised, --bg-1 face, 3 px: dock, active mode tab, portrait
+     walnut-ornate ornate double-bevel + brass corner studs, 5 px: hero modals,
+                   Building Sheet crests, Fleet Card medallions
+     bg2           raised, --bg-2 face, 3 px: popovers, first-run hint, tooltip
+     well          recessed, --bg-0 face, 2 px: segmented wells (28 px tall)
+     attn          the lit slot / call card, NEEDS YOU hue, 16 % face
+     attn-error    the same in the ERROR hue
+     attn-limit    the same in the LIMIT hue
    Use: `class="cv-frame cv-frame--<name>"`. */
 :root {
     /* The attn faces: today's `color-mix(in srgb, <hue> 16%, var(--bg-1))`,
@@ -35,6 +37,25 @@
 .cv-frame--attn { border-image-source: url("../assets/ui/attn.png"); }
 .cv-frame--attn-error { border-image-source: url("../assets/ui/attn-error.png"); }
 .cv-frame--attn-limit { border-image-source: url("../assets/ui/attn-limit.png"); }
+
+.cv-frame--ornate {
+    border-width: 5px;
+    border-image: url("../assets/ui/walnut-ornate.png") 5 fill / 5px / 0 stretch;
+}
+
+/* Status-tinted Call Cards keep their semantic attn slice hue when marked ornate. */
+.cv-frame--attn.cv-frame--ornate {
+    border-width: 3px;
+    border-image: url("../assets/ui/attn.png") 3 fill / 3px / 0 stretch;
+}
+.cv-frame--attn-error.cv-frame--ornate {
+    border-width: 3px;
+    border-image: url("../assets/ui/attn-error.png") 3 fill / 3px / 0 stretch;
+}
+.cv-frame--attn-limit.cv-frame--ornate {
+    border-width: 3px;
+    border-image: url("../assets/ui/attn-limit.png") 3 fill / 3px / 0 stretch;
+}
 
 .cv-frame--well {
     border-width: 2px;

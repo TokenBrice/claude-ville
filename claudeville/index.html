@@ -267,7 +267,7 @@
                         <!-- Agent cards are added dynamically -->
                     </div>
                     <div id="dashboardEmpty" class="dashboard__empty">
-                        <span class="dashboard__empty-icon">~</span>
+                        <img class="dashboard__empty-vignette" src="assets/ui/empty-village.png" width="160" height="96" alt="" aria-hidden="true" decoding="async">
                         <span data-i18n="noActiveAgents" class="dashboard__empty-text">NO ACTIVE AGENTS</span>
                         <span data-i18n="noActiveAgentsSub" class="dashboard__empty-sub">Start a coding CLI session to see agents here</span>
                     </div>
@@ -384,7 +384,7 @@
 
     <!-- Modal container -->
     <div id="modalOverlay" class="modal-overlay" style="display: none;" aria-hidden="true">
-        <div class="modal cv-frame cv-frame--walnut" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="modal cv-frame cv-frame--walnut cv-frame--ornate" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
             <div class="modal__header">
                 <span id="modalTitle" class="modal__title"></span>
                 <button id="modalClose" class="modal__close" type="button" aria-label="Close dialog">X</button>

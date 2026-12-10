@@ -34,6 +34,52 @@ import {
 } from './ChronicleLoom.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { formatCost, formatNumber } from './Formatters.js';
+import { createProviderCrestNode, milestoneSealPath } from './UiAssets.js';
+
+const DAY_MILESTONE_DEFS = Object.freeze([
+    Object.freeze({ key: 'keel-laid', title: 'KEEL LAID', detail: 'Commits laid in the yard' }),
+    Object.freeze({ key: 'maiden-voyage', title: 'MAIDEN VOYAGE', detail: 'Cargo sailed to remote' }),
+    Object.freeze({ key: 'release-crown', title: 'RELEASE CROWN', detail: 'Release crowned in harbor' }),
+    Object.freeze({ key: 'mended', title: 'MENDED', detail: 'Failing command mended' }),
+    Object.freeze({ key: 'long-night', title: 'LONG NIGHT', detail: 'Late watch kept by lantern' }),
+]);
+
+/** Pure day-highlight milestone seal selector for the Chronicle Day Book. */
+export function buildChronicleDayMilestones(events = [], summary = null) {
+    const list = Array.isArray(events) ? events : [];
+    const activeHours = new Set();
+    let commits = Number(summary?.commits) || 0;
+    let pushes = Number(summary?.pushes) || 0;
+    let mends = Number(summary?.mends) || 0;
+    let releases = 0;
+    let hasNightWatch = false;
+
+    for (const ev of list) {
+        if (!ev || typeof ev !== 'object') continue;
+        const kind = String(ev.kind || ev.type || '').trim().toLowerCase();
+        if (kind === ChronicleEventKind.COMMIT) commits++;
+        else if (kind === ChronicleEventKind.PUSH && !ev.outcome) pushes++;
+        else if (kind === ChronicleEventKind.MENDED) mends++;
+        else if (kind === CHRONICLE_RELEASE_KIND) releases++;
+        const ts = Number(ev.ts);
+        if (Number.isFinite(ts)) {
+            const hour = new Date(ts).getHours();
+            activeHours.add(hour);
+            if (hour >= 22 || hour < 5) hasNightWatch = true;
+        }
+    }
+
+    const earned = new Set();
+    if (commits > 0) earned.add('keel-laid');
+    if (pushes > 0) earned.add('maiden-voyage');
+    if (releases > 0) earned.add('release-crown');
+    if (mends > 0) earned.add('mended');
+    if (hasNightWatch || activeHours.size >= 8) earned.add('long-night');
+
+    return DAY_MILESTONE_DEFS
+        .filter(def => earned.has(def.key))
+        .map(def => ({ ...def, src: milestoneSealPath(def.key) }));
+}
 
 // The day's recap, told the way the village would tell it. Reads the
 // ChronicleLog day book and renders a 24h Sun-Arc ribbon, a short ledger,
@@ -1622,10 +1668,15 @@ export class ChroniclePanel {
                 ])
             )))
             : el('p', { className: 'chronicle__life-empty' }, 'No chapters recorded yet.');
+        const providerCrest = createProviderCrestNode(life.provider, {
+            className: 'chronicle__life-crest',
+            size: 16,
+        });
         return el('li', { className: 'chronicle__life' }, [
             el('div', { className: 'chronicle__life-bust' }, [bustContent]),
             el('div', { className: 'chronicle__life-body' }, [
                 el('div', { className: 'chronicle__life-heading' }, [
+                    ...(providerCrest ? [providerCrest] : []),
                     el('span', { className: 'chronicle__life-name' }, life.name),
                     ...(life.nickname ? [el('span', { className: 'chronicle__life-nickname' }, life.nickname)] : []),
                 ]),
@@ -2121,6 +2172,10 @@ export class ChroniclePanel {
             ledgerRow('ERRORS', summary.errors),
             ledgerRow('RATE LIMITS', summary.rateLimits),
         ]));
+        const milestones = buildChronicleDayMilestones(events, summary);
+        if (milestones.length) {
+            nodes.push(this._milestonesNode(milestones));
+        }
         nodes.push(...projectSubtotalNodes(summary, events));
 
         nodes.push(...this._spendNodes(spend, dateKey));
@@ -2179,5 +2234,28 @@ export class ChroniclePanel {
         }
 
         return nodes;
+    }
+
+    _milestonesNode(milestones) {
+        return el('section', { className: 'chronicle__milestones', ariaLabel: 'Day milestone seals' }, [
+            el('div', { className: 'chronicle__milestones-heading' }, 'DAY SEALS'),
+            el('ul', { className: 'chronicle__milestones-list' }, milestones.map(seal => {
+                const img = el('img', { className: 'chronicle__milestone-seal' });
+                img.setAttribute('src', seal.src);
+                img.setAttribute('width', '48');
+                img.setAttribute('height', '48');
+                img.setAttribute('alt', '');
+                img.setAttribute('aria-hidden', 'true');
+                img.setAttribute('decoding', 'async');
+                img.onerror = () => img.remove?.();
+                return el('li', {
+                    className: `chronicle__milestone chronicle__milestone--${seal.key}`,
+                    title: seal.detail,
+                }, [
+                    img,
+                    el('span', { className: 'chronicle__milestone-title' }, seal.title),
+                ]);
+            })),
+        ]);
     }
 }

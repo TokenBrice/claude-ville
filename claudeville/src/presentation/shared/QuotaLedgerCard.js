@@ -10,6 +10,7 @@
 
 import { isMobileProfile } from './ProfileMode.js';
 import { node } from './DomSafe.js';
+import { createProviderCrestNode } from './UiAssets.js';
 import { QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import {
     formatCreditChange,
@@ -402,6 +403,11 @@ export class QuotaLedgerCard {
             item.style.setProperty('--quota-accent', row.accent);
 
             const top = node('div', 'quota-ledger-card__row-head');
+            const crest = createProviderCrestNode(row.provider, {
+                className: 'quota-ledger-card__crest',
+                size: 16,
+            });
+            if (crest) top.append(crest);
             top.append(node('span', 'quota-ledger-card__provider', row.weeklyTitle));
             if (row.badgeWord) {
                 top.append(node('span', 'quota-ledger-card__badge', row.badgeWord));

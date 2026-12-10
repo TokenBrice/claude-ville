@@ -1,5 +1,6 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { WORLD_BODY_FONT } from '../../config/theme.js';
+import { UI_FRAME_PATHS, getCachedUiImage, loadUiImage } from '../shared/UiAssets.js';
 
 // XP-5 — Postcards. `P` strikes one frame of the World as a PNG: the
 // village with its weather, light and marks, and no chrome, speech, villager
@@ -81,7 +82,7 @@ export function postcardFileName(date = new Date()) {
 }
 
 export const POSTCARD_ASPECTS = Object.freeze(['full', '16:9', '4:3', '1:1']);
-export const POSTCARD_BORDERS = Object.freeze(['clean', 'woodcut']);
+export const POSTCARD_BORDERS = Object.freeze(['clean', 'woodcut', 'parchment', 'brass']);
 export const WOODCUT_MAT_PX = 8;
 export const LIVING_POSTCARD_DURATION_MS = 6000;
 export const LIVING_POSTCARD_FPS = 30;
@@ -136,17 +137,89 @@ export function computePostcardCropRect(width, height, aspect = 'full') {
 // face. The band sits under the frame, so no world pixel is covered.
 const BAND = Object.freeze({ height: 22, padX: 8, baseline: 15, font: 11 });
 const BAND_INK = Object.freeze({ plate: '#1d1712', rule: '#b48a4a', text: '#eadfc8', mark: '#f6c85f' });
-const MAT_INK = Object.freeze({
-    seam: '#0b0908',
-    lit: '#6e533a',
-    rail: '#3a291c',
-    groove: '#2c1f15',
-    shade: '#241911',
-    innerLip: '#5a4330',
-    nailWell: '#15100d',
-    nailBody: '#b8893f',
-    nailGlint: '#f2c75c',
+const MAT_THEMES = Object.freeze({
+    woodcut: Object.freeze({
+        seam: '#0b0908',
+        lit: '#6e533a',
+        rail: '#3a291c',
+        groove: '#2c1f15',
+        shade: '#241911',
+        innerLip: '#5a4330',
+        nailWell: '#15100d',
+        nailBody: '#b8893f',
+        nailGlint: '#f2c75c',
+        cornerKey: 'woodcutCorner',
+        plate: '#1d1712',
+        rule: '#b48a4a',
+        text: '#eadfc8',
+        mark: '#f6c85f',
+    }),
+    parchment: Object.freeze({
+        seam: '#241911',
+        lit: '#dcc9a1',
+        rail: '#c5b086',
+        groove: '#987638',
+        shade: '#8a6337',
+        innerLip: '#a4463f',
+        nailWell: '#732a31',
+        nailBody: '#d4984e',
+        nailGlint: '#fae174',
+        cornerKey: 'parchmentCorner',
+        plate: '#281f17',
+        rule: '#c9a04a',
+        text: '#eadfc8',
+        mark: '#a4463f',
+    }),
+    brass: Object.freeze({
+        seam: '#0b0908',
+        lit: '#ebb754',
+        rail: '#8a5a28',
+        groove: '#45301f',
+        shade: '#2a1c14',
+        innerLip: '#d4984e',
+        nailWell: '#15100d',
+        nailBody: '#d4984e',
+        nailGlint: '#fae174',
+        cornerKey: 'brassCorner',
+        plate: '#1a1510',
+        rule: '#ebb754',
+        text: '#eadfc8',
+        mark: '#ebb754',
+    }),
 });
+
+async function loadPostcardFrameAssets() {
+    const [woodcutCorner, parchmentCorner, brassCorner, waxSeal] = await Promise.all([
+        loadUiImage(UI_FRAME_PATHS.woodcutCorner),
+        loadUiImage(UI_FRAME_PATHS.parchmentCorner),
+        loadUiImage(UI_FRAME_PATHS.brassCorner),
+        loadUiImage(UI_FRAME_PATHS.waxSeal),
+    ]);
+    return { woodcutCorner, parchmentCorner, brassCorner, waxSeal };
+}
+
+function resolvePostcardFrameAssets(frameAssets) {
+    if (frameAssets) return frameAssets;
+    return {
+        woodcutCorner: getCachedUiImage(UI_FRAME_PATHS.woodcutCorner),
+        parchmentCorner: getCachedUiImage(UI_FRAME_PATHS.parchmentCorner),
+        brassCorner: getCachedUiImage(UI_FRAME_PATHS.brassCorner),
+        waxSeal: getCachedUiImage(UI_FRAME_PATHS.waxSeal),
+    };
+}
+
+function stampPostcardCorner(ctx, image, x, y, size, flipX, flipY) {
+    if (!image || !image.width || !image.height || typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') {
+        return false;
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(flipX ? x + size : x, flipY ? y + size : y);
+    ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, size, size);
+    ctx.restore();
+    return true;
+}
 
 export function postcardBandHeight(unit = 1) {
     return BAND.height * Math.max(1, Math.round(unit));
@@ -156,54 +229,55 @@ export function postcardMatThickness(unit = 1) {
     return WOODCUT_MAT_PX * Math.max(1, Math.round(unit));
 }
 
-// 8 px walnut 9-slice frame with upper-left lighting and pixel corner nails.
-function drawWoodcutMat(ctx, totalW, totalH, k) {
+// 8 px carved 9-slice frame with upper-left lighting, woodgrain/rope detail,
+// and pixel corner studs for `woodcut`, `parchment`, and `brass` presets.
+function drawFramedMatBase(ctx, totalW, totalH, k, theme) {
     const mat = WOODCUT_MAT_PX * k;
-    // Outer walnut body
-    ctx.fillStyle = MAT_INK.rail;
+    // Outer mat rail body
+    ctx.fillStyle = theme.rail;
     ctx.fillRect(0, 0, totalW, mat);
     ctx.fillRect(0, totalH - mat, totalW, mat);
     ctx.fillRect(0, mat, mat, totalH - mat * 2);
     ctx.fillRect(totalW - mat, mat, mat, totalH - mat * 2);
 
-    // Outer 1px black seam
-    ctx.fillStyle = MAT_INK.seam;
+    // Outer 1px seam
+    ctx.fillStyle = theme.seam;
     ctx.fillRect(0, 0, totalW, k);
     ctx.fillRect(0, totalH - k, totalW, k);
     ctx.fillRect(0, 0, k, totalH);
     ctx.fillRect(totalW - k, 0, k, totalH);
 
     // Outer 1px lit bevel (top/left) and shade (bottom/right)
-    ctx.fillStyle = MAT_INK.lit;
+    ctx.fillStyle = theme.lit;
     ctx.fillRect(k, k, totalW - k * 2, k);
     ctx.fillRect(k, k, k, totalH - k * 2);
-    ctx.fillStyle = MAT_INK.shade;
+    ctx.fillStyle = theme.shade;
     ctx.fillRect(k, totalH - k * 2, totalW - k * 2, k);
     ctx.fillRect(totalW - k * 2, k, k, totalH - k * 2);
 
     // Recessed mid-rail groove (4 px in)
-    ctx.fillStyle = MAT_INK.groove;
+    ctx.fillStyle = theme.groove;
     ctx.fillRect(4 * k, 4 * k, totalW - 8 * k, k);
     ctx.fillRect(4 * k, totalH - 5 * k, totalW - 8 * k, k);
     ctx.fillRect(4 * k, 4 * k, k, totalH - 8 * k);
     ctx.fillRect(totalW - 5 * k, 4 * k, k, totalH - 8 * k);
 
     // Inner recessed bevel around the picture window
-    ctx.fillStyle = MAT_INK.shade;
+    ctx.fillStyle = theme.shade;
     ctx.fillRect(mat - 2 * k, mat - 2 * k, totalW - (mat - 2 * k) * 2, k);
     ctx.fillRect(mat - 2 * k, mat - 2 * k, k, totalH - (mat - 2 * k) * 2);
-    ctx.fillStyle = MAT_INK.innerLip;
+    ctx.fillStyle = theme.innerLip;
     ctx.fillRect(mat - 2 * k, totalH - mat + k, totalW - (mat - 2 * k) * 2, k);
     ctx.fillRect(totalW - mat + k, mat - 2 * k, k, totalH - (mat - 2 * k) * 2);
 
-    // Inner 1px black seam framing the picture + caption window
-    ctx.fillStyle = MAT_INK.seam;
+    // Inner 1px seam framing the picture + caption window
+    ctx.fillStyle = theme.seam;
     ctx.fillRect(mat - k, mat - k, totalW - (mat - k) * 2, k);
     ctx.fillRect(mat - k, totalH - mat, totalW - (mat - k) * 2, k);
     ctx.fillRect(mat - k, mat - k, k, totalH - (mat - k) * 2);
     ctx.fillRect(totalW - mat, mat - k, k, totalH - (mat - k) * 2);
 
-    // Four pixel corner nails centered in each 8x8 corner block
+    // Four pixel corner studs centered in each 8x8 corner block (fallback when PNG corners not loaded)
     const corners = [
         [3 * k, 3 * k],
         [totalW - 5 * k, 3 * k],
@@ -211,12 +285,33 @@ function drawWoodcutMat(ctx, totalW, totalH, k) {
         [totalW - 5 * k, totalH - 5 * k],
     ];
     for (const [nx, ny] of corners) {
-        ctx.fillStyle = MAT_INK.nailWell;
+        ctx.fillStyle = theme.nailWell;
         ctx.fillRect(nx - k, ny - k, 4 * k, 4 * k);
-        ctx.fillStyle = MAT_INK.nailBody;
+        ctx.fillStyle = theme.nailBody;
         ctx.fillRect(nx, ny, 2 * k, 2 * k);
-        ctx.fillStyle = MAT_INK.nailGlint;
+        ctx.fillStyle = theme.nailGlint;
         ctx.fillRect(nx, ny, k, k);
+    }
+}
+
+function drawFramedMatOrnaments(ctx, totalW, totalH, bandY, bandH, k, theme, frameAssets) {
+    const assets = resolvePostcardFrameAssets(frameAssets);
+    const cornerImg = assets?.[theme.cornerKey] || null;
+    const cornerSize = Math.min(32 * k, Math.floor(Math.min(totalW, totalH) / 4));
+    if (cornerImg && cornerSize >= 16) {
+        stampPostcardCorner(ctx, cornerImg, 0, 0, cornerSize, false, false);
+        stampPostcardCorner(ctx, cornerImg, totalW - cornerSize, 0, cornerSize, true, false);
+        stampPostcardCorner(ctx, cornerImg, 0, totalH - cornerSize, cornerSize, false, true);
+        stampPostcardCorner(ctx, cornerImg, totalW - cornerSize, totalH - cornerSize, cornerSize, true, true);
+    }
+    const waxSeal = assets?.waxSeal || null;
+    const mat = WOODCUT_MAT_PX * k;
+    const sealSize = Math.min(20 * k, bandH - 2 * k);
+    if (waxSeal && waxSeal.width && waxSeal.height && sealSize >= 12) {
+        ctx.imageSmoothingEnabled = false;
+        const sx = totalW - mat - sealSize - 6 * k;
+        const sy = bandY + Math.floor((bandH - sealSize) / 2);
+        ctx.drawImage(waxSeal, 0, 0, waxSeal.width, waxSeal.height, sx, sy, sealSize, sealSize);
     }
 }
 
@@ -224,7 +319,8 @@ function drawWoodcutMat(ctx, totalW, totalH, k) {
  * Composite `surfaces` (bottom first, each drawn 1:1 at the backing size) and
  * the caption band into one canvas `width` x (`height` + band), optionally
  * cropped to `crop` ('full' | '16:9' | '4:3' | '1:1') and framed with
- * `border` ('clean' | 'woodcut'). Integer scale: no surface is resampled.
+ * `border` ('clean' | 'woodcut' | 'parchment' | 'brass'). Integer scale: no
+ * surface is resampled.
  */
 export function composePostcard({
     surfaces,
@@ -234,14 +330,16 @@ export function composePostcard({
     unit = 1,
     crop = 'full',
     border = 'clean',
+    frameAssets = null,
     targetCanvas = null,
     documentRef = globalThis.document,
 }) {
     const k = Math.max(1, Math.round(unit));
     const band = postcardBandHeight(k);
     const cropRect = computePostcardCropRect(width, height, crop);
-    const isWoodcut = border === 'woodcut';
-    const mat = isWoodcut ? postcardMatThickness(k) : 0;
+    const matTheme = MAT_THEMES[border] || null;
+    const isFramed = Boolean(matTheme);
+    const mat = isFramed ? postcardMatThickness(k) : 0;
     const totalW = cropRect.width + mat * 2;
     const totalH = cropRect.height + band + mat * 2;
     const canvas = targetCanvas || documentRef.createElement('canvas');
@@ -250,8 +348,8 @@ export function composePostcard({
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect?.(0, 0, totalW, totalH);
-    if (isWoodcut) {
-        drawWoodcutMat(ctx, totalW, totalH, k);
+    if (isFramed) {
+        drawFramedMatBase(ctx, totalW, totalH, k, matTheme);
     }
     for (const surface of surfaces) {
         if (surface?.width && surface?.height) {
@@ -269,17 +367,21 @@ export function composePostcard({
         }
     }
     const bandY = mat + cropRect.height;
-    ctx.fillStyle = BAND_INK.plate;
+    const bandInk = matTheme || BAND_INK;
+    ctx.fillStyle = bandInk.plate;
     ctx.fillRect(mat, bandY, cropRect.width, band);
-    ctx.fillStyle = BAND_INK.rule;
+    ctx.fillStyle = bandInk.rule;
     ctx.fillRect(mat, bandY, cropRect.width, k);
-    ctx.fillStyle = BAND_INK.mark;
+    ctx.fillStyle = bandInk.mark;
     ctx.fillRect(mat + BAND.padX * k, bandY + 7 * k, 2 * k, 8 * k);
     ctx.font = `${BAND.font * k}px ${WORLD_BODY_FONT}`;
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    ctx.fillStyle = BAND_INK.text;
+    ctx.fillStyle = bandInk.text;
     ctx.fillText(caption, mat + (BAND.padX + 6) * k, bandY + BAND.baseline * k);
+    if (isFramed) {
+        drawFramedMatOrnaments(ctx, totalW, totalH, bandY, band, k, matTheme, frameAssets);
+    }
     return canvas;
 }
 
@@ -501,6 +603,7 @@ export async function strikePostcard(renderer, {
         return { ok: false, reason: 'not-drawn', textCalls, textSites };
     }
     const caption = layers.caption;
+    const frameAssets = border !== 'clean' ? await loadPostcardFrameAssets() : null;
     const canvas = composePostcard({
         surfaces: layers.surfaces,
         width,
@@ -509,6 +612,7 @@ export async function strikePostcard(renderer, {
         unit,
         crop,
         border,
+        frameAssets,
         documentRef,
     });
     if (textCalls > 0) console.warn(`[Postcard] ${textCalls} text call(s) reached the postcard frame and were dropped`);

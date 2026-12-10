@@ -25,6 +25,8 @@ const POSTCARD_ASPECT_LABELS = Object.freeze({
 const POSTCARD_BORDER_LABELS = Object.freeze({
     clean: 'CLEAN CAPTION',
     woodcut: 'WOODCUT MAT',
+    parchment: 'ILLUMINATED PARCHMENT',
+    brass: 'NAUTICAL BRASS',
 });
 
 export class PostcardStudio {
@@ -190,7 +192,7 @@ export class PostcardStudio {
         this._statusEl.setAttribute?.('aria-live', 'polite');
 
         this._sheet = this._make('section', {
-            className: ['postcard-studio__sheet', 'cv-frame', 'cv-frame--walnut'],
+            className: ['postcard-studio__sheet', 'cv-frame', 'cv-frame--walnut', 'cv-frame--ornate'],
             ariaLabel: 'Postcard Studio',
         }, [
             this._make('header', { className: 'postcard-studio__header' }, [
@@ -206,7 +208,7 @@ export class PostcardStudio {
             ]),
             this._make('div', { className: 'postcard-studio__group' }, [
                 this._make('span', { className: 'postcard-studio__label', text: 'BORDER' }),
-                this._make('div', { className: ['postcard-studio__options', 'cv-frame', 'cv-frame--well'] }, borderNodes),
+                this._make('div', { className: ['postcard-studio__options', 'postcard-studio__options--borders', 'cv-frame', 'cv-frame--well'] }, borderNodes),
             ]),
             this._make('div', { className: 'postcard-studio__actions' }, [
                 this._saveBtn,
@@ -287,6 +289,8 @@ export class PostcardStudio {
         }
         if (this._progressTrack) this._progressTrack.hidden = !this._recording;
         this._aperture?.classList?.toggle?.('postcard-studio__aperture--woodcut', this.border === 'woodcut');
+        this._aperture?.classList?.toggle?.('postcard-studio__aperture--parchment', this.border === 'parchment');
+        this._aperture?.classList?.toggle?.('postcard-studio__aperture--brass', this.border === 'brass');
     }
 
     updateCropOverlay() {
@@ -307,7 +311,9 @@ export class PostcardStudio {
         setBox(this._aperture, rect.x, rect.y, rect.width, rect.height);
         if (this._apertureLabel) {
             const dims = rect.width > 0 && rect.height > 0 ? ` · ${rect.width}×${rect.height}` : '';
-            const matSuffix = this.border === 'woodcut' ? ' · WOODCUT MAT' : '';
+            const matSuffix = this.border !== 'clean' && POSTCARD_BORDER_LABELS[this.border]
+                ? ` · ${POSTCARD_BORDER_LABELS[this.border]}`
+                : '';
             this._apertureLabel.textContent = `${POSTCARD_ASPECT_LABELS[this.crop]}${dims}${matSuffix}`;
         }
         return rect;
