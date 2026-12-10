@@ -399,7 +399,7 @@
       "id": "prop.bridgeLanternPost",
       "materialClass": "timber",
       "sourcePath": "props/prop.bridgeLanternPost.png",
-      "sourceSha256": "d297f59845a60c8acd74e80591c28dec45bc5cc4ec3754b8cc8d875b6c43a5fa",
+      "sourceSha256": "ca7b568ec5e5cd715d76a9e63968e296c216a6261f9f55fbc23724854be011ce",
       "sourceSize": {
         "h": 32,
         "w": 32
@@ -572,8 +572,8 @@
     }
   },
   "channelSha256": {
-    "albedo": "9b09f79e2815b2c95e90cc2c73ecda66c61fc9af5e761cb284a4d71ba95433b9",
-    "emissive": "17f15fc9335042457025a9cd9054179842716e83a30a41f0369fbb4833a66a14",
+    "albedo": "ee834ef9b9db6ebdc27d697801a1410d5780417a5dbb808a03b1cad8ff3ae300",
+    "emissive": "4a274c630a39ef5788dfe3470e738baeeb2bec4662a3285e6e66eaac371c1929",
     "material": "87dc9900fb585cf58cdfe01e28a6eacf9db24eff9f477ebeb1b2b9222a079c7c",
     "occluder": "ffe52430c699a31f65b5ca8fed665cc1e1990741058150d7bd50e5f8fbc217aa"
   },
@@ -2943,7 +2943,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "d297f59845a60c8acd74e80591c28dec45bc5cc4ec3754b8cc8d875b6c43a5fa",
+      "sourceSha256": "ca7b568ec5e5cd715d76a9e63968e296c216a6261f9f55fbc23724854be011ce",
       "sourceSize": {
         "h": 32,
         "w": 32
