@@ -78,6 +78,37 @@ export function farSeaTravelPx(station) {
 }
 export const HORIZON_LIFE_KINDS = Object.freeze(['whale-spout', 'dolphin-pod', 'far-gull-wisp', 'distant-shower']);
 const KIND_SET = new Set(HORIZON_LIFE_KINDS);
+
+// v0.74.0 — authored horizontal pixel-art sprite strips for far-sea wildlife
+// (low-contrast sea tones, zero status hues, no vessels — V3). Each event
+// draws its animated sprite frame when loaded via `renderer.assets`, falling
+// back cleanly to `horizonLifeStamps` pixel stamps before load.
+export const HORIZON_FAUNA_SPRITES = Object.freeze({
+    'whale-spout': Object.freeze({
+        id: 'fauna.horizon.whale',
+        frames: 4,
+        frameW: 48,
+        frameH: 24,
+        anchorX: 24,
+        anchorY: 21,
+    }),
+    'dolphin-pod': Object.freeze({
+        id: 'fauna.horizon.dolphins',
+        frames: 4,
+        frameW: 36,
+        frameH: 18,
+        anchorX: 18,
+        anchorY: 16,
+    }),
+    'far-gull-wisp': Object.freeze({
+        id: 'fauna.horizon.gulls',
+        frames: 3,
+        frameW: 32,
+        frameH: 16,
+        anchorX: 16,
+        anchorY: 8,
+    }),
+});
 // World px per px of travel along each coast (the iso tile axes, 2:1).
 const COAST_AXIS = Object.freeze({
     ne: Object.freeze([2 / Math.sqrt(5), 1 / Math.sqrt(5)]),
@@ -329,19 +360,101 @@ export function liveHorizonEvents(renderer) {
     return LIVE;
 }
 
+/**
+ * The animated sprite draw descriptors a live far-sea wildlife event emits at
+ * atmosphere clock `clockMs`: `[{ spriteId, frame, x, y, facing, frameW, frameH, anchorX, anchorY }]`.
+ * Follows the exact same station sweeps, blow/leap/beat schedules and facing
+ * directions as `horizonLifeStamps`. Empty for `distant-shower` or outside the event.
+ */
+export function horizonLifeSpriteDraws(event, clockMs, out = []) {
+    out.length = 0;
+    if (!event) return out;
+    const spec = HORIZON_FAUNA_SPRITES[event.kind];
+    if (!spec) return out;
+    const span = event.endMs - event.startMs;
+    const t = clockMs - event.startMs;
+    if (!(span > 0) || !(t >= 0) || t >= span) return out;
+
+    if (event.kind === 'whale-spout') {
+        const blows = 2 + Math.floor(unit(event.seed, 1) * 2);
+        const dir = unit(event.seed, 2) < 0.5 ? -1 : 1;
+        const whale = farSeaPoint(event.seed, 3, dir, Math.floor(t / 2000));
+        for (let i = 0; i < blows; i++) {
+            const blowAt = span * (0.15 + 0.7 * (i / Math.max(1, blows - 1)));
+            const local = t - blowAt;
+            if (local < -1200 || local >= 2600) continue;
+            const frame = local < 250 ? 0 : local < 700 ? 1 : local < 1500 ? 2 : 3;
+            out.push({
+                spriteId: spec.id,
+                frame,
+                x: whale.x,
+                y: whale.y,
+                facing: whale.facing,
+                frameW: spec.frameW,
+                frameH: spec.frameH,
+                anchorX: spec.anchorX,
+                anchorY: spec.anchorY,
+            });
+        }
+    } else if (event.kind === 'dolphin-pod') {
+        const along = unit(event.seed, 5) < 0.5 ? -1 : 1;
+        const pod = farSeaPoint(event.seed, 6, along, Math.floor(t / 333));
+        for (const [dx, offset] of DOLPHINS) {
+            const phase = ((t / DOLPHIN_PERIOD_MS + offset) % 1 + 1) % 1;
+            if (phase >= 0.60) continue;
+            const frame = phase < 0.14 ? 0 : phase < 0.34 ? 1 : phase < 0.46 ? 2 : 3;
+            out.push({
+                spriteId: spec.id,
+                frame,
+                x: Math.round(pod.x + dx),
+                y: pod.y,
+                facing: pod.facing,
+                frameW: spec.frameW,
+                frameH: spec.frameH,
+                anchorX: spec.anchorX,
+                anchorY: spec.anchorY,
+            });
+        }
+    } else if (event.kind === 'far-gull-wisp') {
+        const along = unit(event.seed, 9) < 0.5 ? -1 : 1;
+        const leader = farSeaPoint(event.seed, 10, along, Math.floor(t / 83) - 60);
+        const gy = leader.y - 8 - Math.floor(unit(event.seed, 11) * 5);
+        const frame = Math.floor(t / 280) % spec.frames;
+        out.push({
+            spriteId: spec.id,
+            frame,
+            x: leader.x,
+            y: gy,
+            facing: leader.facing,
+            frameW: spec.frameW,
+            frameH: spec.frameH,
+            anchorX: spec.anchorX,
+            anchorY: spec.anchorY,
+        });
+    }
+    return out;
+}
+
 const stamps = [];
+const spriteDraws = [];
 const graded = new Map();
+const gradedSprites = new Map();
 let gradedFor = null;
 /** What the last frame drew (Shift-D / perf), never agent-derived. */
 export const horizonLifeStats = { kinds: [], stamps: 0 };
 
-function toneColor(tone, grade) {
-    const color = TONES[tone] || TONES.mid;
-    if (!grade) return color;
+function syncGradeCache(grade) {
     if (gradedFor !== grade) {
         gradedFor = grade;
         graded.clear();
+        gradedSprites.clear();
     }
+}
+
+function toneColor(tone, grade) {
+    const color = TONES[tone] || TONES.mid;
+    if (!grade) return color;
+    syncGradeCache(grade);
     let out = graded.get(color);
     if (out) return out;
     const n = Number.parseInt(color.slice(1), 16);
@@ -350,6 +463,37 @@ function toneColor(tone, grade) {
     out = `rgb(${c(rgb[0])}, ${c(rgb[1])}, ${c(rgb[2])})`;
     graded.set(color, out);
     return out;
+}
+
+function gradedFaunaStrip(id, source, grade) {
+    if (!grade || typeof document === 'undefined') return source;
+    syncGradeCache(grade);
+    const hit = gradedSprites.get(id);
+    if (hit && hit.source === source) return hit.canvas;
+    const w = source.width;
+    const h = source.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const sctx = canvas.getContext?.('2d', { willReadFrequently: true });
+    if (!sctx || typeof sctx.getImageData !== 'function' || typeof sctx.putImageData !== 'function') {
+        return source;
+    }
+    sctx.imageSmoothingEnabled = false;
+    sctx.drawImage(source, 0, 0);
+    const image = sctx.getImageData(0, 0, w, h);
+    const data = image?.data;
+    if (!data) return source;
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        const rgb = applyGradeToRgb([data[i] / 255, data[i + 1] / 255, data[i + 2] / 255], grade);
+        data[i] = Math.round(Math.max(0, Math.min(1, rgb[0])) * 255);
+        data[i + 1] = Math.round(Math.max(0, Math.min(1, rgb[1])) * 255);
+        data[i + 2] = Math.round(Math.max(0, Math.min(1, rgb[2])) * 255);
+    }
+    sctx.putImageData(image, 0, 0);
+    gradedSprites.set(id, { source, canvas });
+    return canvas;
 }
 
 /**
@@ -369,6 +513,30 @@ export function drawHorizonLife(ctx, renderer) {
     const grade = ctx === renderer.overlayCtx && atmosphere?.lightGrade?.gain ? atmosphere.lightGrade : null;
     ctx.save();
     for (const event of live) {
+        const spec = HORIZON_FAUNA_SPRITES[event.kind];
+        const asset = spec ? renderer?.assets?.get?.(spec.id) : null;
+        if (spec && asset && asset.width >= spec.frameW * spec.frames && asset.height >= spec.frameH) {
+            horizonLifeSpriteDraws(event, clock, spriteDraws);
+            if (!spriteDraws.length) continue;
+            horizonLifeStats.kinds.push(event.kind);
+            horizonLifeStats.stamps += spriteDraws.length;
+            const sheet = gradedFaunaStrip(spec.id, asset, grade);
+            ctx.globalAlpha = 1;
+            ctx.imageSmoothingEnabled = false;
+            for (const d of spriteDraws) {
+                const sx = d.frame * d.frameW;
+                if (d.facing < 0) {
+                    ctx.save();
+                    ctx.translate(d.x, 0);
+                    ctx.scale(-1, 1);
+                    ctx.drawImage(sheet, sx, 0, d.frameW, d.frameH, -d.anchorX, d.y - d.anchorY, d.frameW, d.frameH);
+                    ctx.restore();
+                } else {
+                    ctx.drawImage(sheet, sx, 0, d.frameW, d.frameH, d.x - d.anchorX, d.y - d.anchorY, d.frameW, d.frameH);
+                }
+            }
+            continue;
+        }
         horizonLifeStamps(event, clock, { windX: atmosphere?.weather?.windX }, stamps);
         if (!stamps.length) continue;
         horizonLifeStats.kinds.push(event.kind);

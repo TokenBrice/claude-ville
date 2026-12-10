@@ -177,16 +177,28 @@ function meteorShowerFor(date) {
     return null;
 }
 
-// 5.7 — the horizon cloud deck: three baked strips of stepped-noise cumulus
-// silhouettes on the plate's round(zoom) cell, far to near. Sizes are shares
-// of the sky band B = horizonY − top (bucketed): `f` lifts a strip's base
-// above the sea horizon (y = horizonY − f·B), `height` is the strip's
-// height and `puff` the cloud radii range. Nearer strips are taller,
-// puffier and pan faster. Nothing is drawn below SKY_HORIZON_WORLD_Y.
+// 5.7 — the horizon cloud deck: three strips of cumulus silhouettes on the
+// plate's round(zoom) cell, far to near. When the authored 3-course NB3
+// horizon cloud strips (`HORIZON_CLOUD_IDS`) are loaded, SkyRenderer re-tones
+// them dynamically onto `_deckColors(atmosphere)`; before load it falls back
+// to `bakeDeckStrip`. Sizes are shares of the sky band B = horizonY − top
+// (bucketed): `f` lifts a strip's base above the sea horizon
+// (y = horizonY − f·B), `height` is the strip's height and `puff` the cloud
+// radii range. Nearer strips are taller, puffier and pan faster. Nothing is
+// drawn below SKY_HORIZON_WORLD_Y.
+export const HORIZON_RIDGE_LAYERS = Object.freeze([
+    Object.freeze({ id: 'atmosphere.horizon.ridge.far', parallax: 0.015, depth: 'far' }),
+    Object.freeze({ id: 'atmosphere.horizon.ridge.near', parallax: 0.035, depth: 'near' }),
+]);
+export const HORIZON_CLOUD_IDS = Object.freeze([
+    'atmosphere.horizon.clouds.far',
+    'atmosphere.horizon.clouds.mid',
+    'atmosphere.horizon.clouds.near',
+]);
 const DECK_STRIPS = Object.freeze([
-    Object.freeze({ f: 0, parallax: 0.02, height: 0.1, puff: [0.035, 0.08], salt: 11 }),
-    Object.freeze({ f: 0.12, parallax: 0.05, height: 0.15, puff: [0.05, 0.12], salt: 23 }),
-    Object.freeze({ f: 0.3, parallax: 0.09, height: 0.22, puff: [0.07, 0.17], salt: 37 }),
+    Object.freeze({ id: HORIZON_CLOUD_IDS[0], f: 0, parallax: 0.02, minCoverage: 0.04, height: 0.1, puff: [0.035, 0.08], salt: 11 }),
+    Object.freeze({ id: HORIZON_CLOUD_IDS[1], f: 0.12, parallax: 0.05, minCoverage: 0.2, height: 0.15, puff: [0.05, 0.12], salt: 23 }),
+    Object.freeze({ id: HORIZON_CLOUD_IDS[2], f: 0.3, parallax: 0.09, minCoverage: 0.45, height: 0.22, puff: [0.07, 0.17], salt: 37 }),
 ]);
 // One strip repeats every DECK_PERIOD_PX screen px (> a 2560 view, and the
 // three strips' periods drift apart under parallax).
@@ -463,9 +475,12 @@ export class SkyRenderer {
         this._frameCacheKey = '';
         this._deck = null;
         this._deckKey = '';
+        this._deckAuthored = false;
+        this._ridgeStrips = null;
         this._rainbowStamp = null;
         this._aurora = null;
         this.deckBakes = 0;
+        this.ridgeBakes = 0;
         this._fallbackAtmosphere = null;
         this._shootingStars = [];
         this._nextAmbientMeteorAt = 0;
@@ -506,8 +521,11 @@ export class SkyRenderer {
         // 5.8 then 5.7 — the rainbow sits behind the horizon deck, and the
         // deck in front of the low sun and moon.
         this._drawRainbow(ctx, canvas, snapshot, motionScale);
-        // W8.8 — the aurora sits behind the horizon deck too.
+        // W8.8 — the aurora sits behind the horizon ridges and cloud deck.
         this._drawAurora(ctx, canvas, snapshot, motionScale, motionScale > 0 ? timeMs : null);
+        // v0.74.0 — painted parallax horizon mountain/archipelago silhouettes
+        // sit flush on the sea horizon directly behind the horizon cloud deck.
+        this._drawHorizonRidges(ctx, camera, canvas, snapshot);
         this._drawHorizonDeck(ctx, camera, canvas, snapshot, motionScale > 0 ? timeMs : null);
         this._maybeTriggerAmbientMeteor(snapshot);
     }
@@ -1500,6 +1518,90 @@ export class SkyRenderer {
         return off;
     }
 
+    // v0.74.0 — painted parallax horizon ridges (far mountains & nearer
+    // coastal headlands) flush on the sea horizon, behind the cloud deck.
+    // Authored as seamless 3-course luminance strips (`64`, `154`, `255`) and
+    // re-toned cleanly to the atmospheric horizon haze & twilight shadows with
+    // exact C2 preimage fidelity; cached per `(id, cell, paletteKey)`.
+    _drawHorizonRidges(ctx, camera, canvas, atmosphere) {
+        const horizonY = this._horizonY;
+        if (!(horizonY > 0) || !this.assets) return false;
+        const zoom = camera?.zoom || 1;
+        const cell = Math.max(1, Math.round(zoom));
+        const camX = camera?.x || 0;
+        let drew = false;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, canvas.width, horizonY);
+        ctx.clip();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        for (const layer of HORIZON_RIDGE_LAYERS) {
+            if (!this.assets.has?.(layer.id)) continue;
+            const source = this.assets.get?.(layer.id);
+            if (!source || !(source.width > 0) || !(source.height > 0)) continue;
+            const colors = this._ridgeColors(atmosphere, layer.depth);
+            const paletteKey = colors.map(rgb01Css).join(',');
+            const cacheKey = `${cell}|${paletteKey}`;
+            const cache = (this._ridgeStrips ||= new Map());
+            let entry = cache.get(layer.id);
+            if (!entry || entry.key !== cacheKey) {
+                const baked = recolorThreeCourseStrip(source, colors, cell);
+                if (!baked) continue;
+                releaseCanvasBackingStore(entry?.canvas);
+                entry = { key: cacheKey, canvas: baked };
+                cache.set(layer.id, entry);
+                this.ridgeBakes = (this.ridgeBakes || 0) + 1;
+            }
+            const baked = entry.canvas;
+            const y = horizonY - baked.height;
+            const shift = Math.round((-camX * layer.parallax * zoom) / cell) * cell;
+            const period = baked.width;
+            for (let x = ((shift % period) + period) % period - period; x < canvas.width; x += period) {
+                ctx.drawImage(baked, x, y);
+            }
+            drew = true;
+        }
+        ctx.restore();
+        return drew;
+    }
+
+    // Three-course [shadow, mid, crest] ridge palette derived from the active
+    // sky plate's horizon haze and void shadow, softened under fog/heavy
+    // weather and warmed subtly at dawn/dusk. Painted as the C2 preimage when
+    // the frame is graded downstream.
+    _ridgeColors(atmosphere, depth = 'far') {
+        const grade = atmosphere.lightGrade || null;
+        const palette = skyKeyPalette(atmosphere.sky?.palette, atmosphere.skyKeys) || {};
+        const hazeRgb = hexToRgb01(palette.haze || palette.horizon || '#c8d4dc');
+        const horizonRgb = hexToRgb01(palette.horizon || '#b8c8d8');
+        const voidRgb = hexToRgb01(palette.voidNear || '#1c2430');
+        const warmth = clamp(atmosphere.lighting?.sunWarmth ?? 0);
+        const fog = clamp(atmosphere.weather?.fog ?? 0);
+        const heavy = DECK_HEAVY_WEATHER.has(atmosphere.weather?.type) ? 0.14 : 0;
+        const hazeBoost = clamp(fog * 0.35 + heavy, 0, 0.48);
+        const isFar = depth === 'far';
+        const shadowMix = (isFar ? 0.42 : 0.66) * (1 - hazeBoost * (isFar ? 1 : 0.8));
+        const midMix = (isFar ? 0.28 : 0.48) * (1 - hazeBoost * (isFar ? 1 : 0.8));
+        const crestMix = (isFar ? 0.14 : 0.30) * (1 - hazeBoost * (isFar ? 1 : 0.8));
+        const warmRim = hexToRgb01(DECK_DUSK[0]);
+        const warmShare = warmth * (isFar ? 0.14 : 0.18) * (1 - hazeBoost);
+        const baseCrest = isFar ? lerpRgb(horizonRgb, hazeRgb, 0.55) : hazeRgb;
+        let set = [
+            lerpRgb(hazeRgb, voidRgb, shadowMix),
+            lerpRgb(hazeRgb, voidRgb, midMix),
+            lerpRgb(lerpRgb(baseCrest, voidRgb, crestMix), warmRim, warmShare),
+        ];
+        const night = grade ? clamp(grade.night ?? 0) : 0;
+        const ceiling = lumaOf(horizonRgb) + (night >= 0.5 ? 0.04 : 0.08);
+        const k = Math.min(1, ceiling / Math.max(1e-3, lumaOf(set[2])));
+        if (k < 1) set = set.map(rgb => rgb.map(channel => channel * k));
+        const quantize = (rgb) => rgb.map(channel => Math.round(clamp(channel) * 255) / 255);
+        if (!this._backdropGraded && grade) set = set.map(rgb => ungradeRgb(rgb, grade));
+        return set.map(quantize);
+    }
+
     // 5.7 — the horizon cloud deck. Three strips baked once per bucket (cell,
     // cloud-cover tenth, sun side, the day's seed and the stepped colour
     // set) and drawn every frame as whole-cell offsets: parallax 0.02 /
@@ -1514,25 +1616,50 @@ export class SkyRenderer {
         if (coverage < 0.04) return false;
         const zoom = camera?.zoom || 1;
         const cell = Math.max(1, Math.round(zoom));
-        const band = Math.max(96, Math.round(horizonY / DECK_BAND_BUCKET_PX) * DECK_BAND_BUCKET_PX);
         const colors = this._deckColors(atmosphere);
-        const sun = atmosphere.sky?.sun;
-        const rimSide = sun?.visible ? (sun.xFrac < 0.4 ? -1 : sun.xFrac > 0.6 ? 1 : 0) : 0;
-        const seed = hashString(`${atmosphere.clock?.localDate || ''}|deck`);
-        const coverBucket = Math.round(coverage * 10);
-        const key = `${cell}|${band}|${coverBucket}|${rimSide}|${seed}|${colors.map(rgb01Css).join(',')}`;
-        if (!this._deck || this._deckKey !== key) {
-            for (const strip of this._deck || []) releaseCanvasBackingStore(strip);
-            this._deck = DECK_STRIPS.map(strip => bakeDeckStrip(strip, {
-                coverage: coverBucket / 10,
-                seed,
-                colors,
-                cell,
-                band,
-                rimSide,
-            }));
-            this._deckKey = key;
-            this.deckBakes += 1;
+        const paletteKey = colors.map(rgb01Css).join(',');
+        const authoredSources = this._horizonCloudSources();
+        let usingAuthored = false;
+        if (authoredSources) {
+            const authoredKey = `nb3|${cell}|${paletteKey}`;
+            if (!this._deck || this._deckKey !== authoredKey) {
+                // NB3 3-course strips encode dark->mid->lit (`64`, `154`, `255`);
+                // `_deckColors` returns `[rim, body, underside]`.
+                const courseColors = [colors[2], colors[1], colors[0]];
+                const rebaked = authoredSources.map(img => recolorThreeCourseStrip(img, courseColors, cell));
+                if (rebaked.every(Boolean)) {
+                    for (const strip of this._deck || []) releaseCanvasBackingStore(strip);
+                    this._deck = rebaked;
+                    this._deckKey = authoredKey;
+                    this._deckAuthored = true;
+                    this.deckBakes += 1;
+                    usingAuthored = true;
+                }
+            } else {
+                usingAuthored = this._deckAuthored === true;
+            }
+        }
+        if (!usingAuthored) {
+            const band = Math.max(96, Math.round(horizonY / DECK_BAND_BUCKET_PX) * DECK_BAND_BUCKET_PX);
+            const sun = atmosphere.sky?.sun;
+            const rimSide = sun?.visible ? (sun.xFrac < 0.4 ? -1 : sun.xFrac > 0.6 ? 1 : 0) : 0;
+            const seed = hashString(`${atmosphere.clock?.localDate || ''}|deck`);
+            const coverBucket = Math.round(coverage * 10);
+            const key = `${cell}|${band}|${coverBucket}|${rimSide}|${seed}|${paletteKey}`;
+            if (!this._deck || this._deckKey !== key) {
+                for (const strip of this._deck || []) releaseCanvasBackingStore(strip);
+                this._deck = DECK_STRIPS.map(strip => bakeDeckStrip(strip, {
+                    coverage: coverBucket / 10,
+                    seed,
+                    colors,
+                    cell,
+                    band,
+                    rimSide,
+                }));
+                this._deckKey = key;
+                this._deckAuthored = false;
+                this.deckBakes += 1;
+            }
         }
         const drift = cloudCourseDrift(timeMs, atmosphere.weather).x;
         const camX = camera?.x || 0;
@@ -1541,20 +1668,28 @@ export class SkyRenderer {
         ctx.rect(0, 0, canvas.width, horizonY);
         ctx.clip();
         ctx.imageSmoothingEnabled = false;
-        ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
         DECK_STRIPS.forEach((strip, index) => {
+            const alpha = usingAuthored ? authoredDeckLayerAlpha(coverage, strip.minCoverage) : 1;
+            if (!(alpha > 0)) return;
             const baked = this._deck[index];
             const lift = Math.round((strip.f * horizonY) / cell) * cell;
             const y = horizonY - lift - baked.height;
             const shift = Math.round(((drift - camX) * strip.parallax * zoom) / cell) * cell;
             const period = baked.width;
+            ctx.globalAlpha = alpha;
             for (let x = ((shift % period) + period) % period - period; x < canvas.width; x += period) {
                 ctx.drawImage(baked, x, y);
             }
         });
         ctx.restore();
         return true;
+    }
+
+    _horizonCloudSources() {
+        if (!this.assets || !HORIZON_CLOUD_IDS.every(id => this.assets.has?.(id))) return null;
+        const images = HORIZON_CLOUD_IDS.map(id => this.assets.get?.(id));
+        return images.every(img => img && img.width > 0 && img.height > 0) ? images : null;
     }
 
     // The deck's [rim, body, underside] in final colour: the dusk set while
@@ -1996,6 +2131,7 @@ export class SkyRenderer {
         yield this._seaBow?.canvas;
         yield* this._glowStamps?.values() || [];
         yield* this._deck || [];
+        for (const entry of this._ridgeStrips?.values() || []) yield entry?.canvas;
         yield* this._aurora?.stamps || [];
         for (const ribbon of this._sheen?.ribbons || []) yield* ribbon.stamps;
     }
@@ -2017,6 +2153,8 @@ export class SkyRenderer {
         this._glowStamps?.clear();
         this._deck = null;
         this._deckKey = '';
+        this._deckAuthored = false;
+        this._ridgeStrips?.clear();
         this._rainbowStamp = null;
         this._aurora = null;
         this._seaBow = null;
@@ -2089,6 +2227,77 @@ function wrap(value, min, max) {
 
 function lumaOf(rgb) {
     return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+}
+
+function lerpRgb(a, b, t) {
+    const k = clamp(t);
+    return [
+        a[0] + (b[0] - a[0]) * k,
+        a[1] + (b[1] - a[1]) * k,
+        a[2] + (b[2] - a[2]) * k,
+    ];
+}
+
+// Stepped layer visibility for authored NB3 horizon cloud strips:
+// far deck appears first (>= 0.04), mid at >= 0.20, near towering cumulus at
+// >= 0.45, each stepping cleanly through 3 crisp opacity quanta.
+export function authoredDeckLayerAlpha(coverage, minCoverage) {
+    const c = clamp(coverage);
+    if (c < minCoverage) return 0;
+    const span = c - minCoverage;
+    if (span < 0.14) return 0.55;
+    if (span < 0.30) return 0.80;
+    return 1;
+}
+
+// Re-tone a 3-course luminance strip (`64`, `154`, `255` with binary alpha)
+// onto `[darkRgb01, midRgb01, litRgb01]` and integer-scale by `cell` with
+// nearest sampling. Returns null when offscreen canvas readback is unavailable
+// (allowing tests without full 2D pixel buffers to fall back cleanly).
+function recolorThreeCourseStrip(img, colors, cell) {
+    if (typeof document === 'undefined' || !img || !(img.width > 0) || !(img.height > 0)) return null;
+    const w = img.width;
+    const h = img.height;
+    const small = document.createElement('canvas');
+    small.width = w;
+    small.height = h;
+    const sctx = small.getContext?.('2d', { willReadFrequently: true });
+    if (!sctx || typeof sctx.getImageData !== 'function' || typeof sctx.putImageData !== 'function') {
+        releaseCanvasBackingStore(small);
+        return null;
+    }
+    sctx.imageSmoothingEnabled = false;
+    sctx.drawImage(img, 0, 0);
+    const pixels = sctx.getImageData(0, 0, w, h);
+    if (!pixels?.data) {
+        releaseCanvasBackingStore(small);
+        return null;
+    }
+    const bytes = colors.map(rgb => rgb.map(channel => Math.round(clamp(channel) * 255)));
+    const data = pixels.data;
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) {
+            data[i + 3] = 0;
+            continue;
+        }
+        const lum = data[i];
+        const course = lum < 110 ? 0 : lum < 205 ? 1 : 2;
+        const c = bytes[course];
+        data[i] = c[0];
+        data[i + 1] = c[1];
+        data[i + 2] = c[2];
+        data[i + 3] = 255;
+    }
+    sctx.putImageData(pixels, 0, 0);
+    if (cell <= 1) return small;
+    const scaled = document.createElement('canvas');
+    scaled.width = w * cell;
+    scaled.height = h * cell;
+    const tctx = scaled.getContext('2d');
+    tctx.imageSmoothingEnabled = false;
+    tctx.drawImage(small, 0, 0, scaled.width, scaled.height);
+    releaseCanvasBackingStore(small);
+    return scaled;
 }
 
 // 5.7 — one deck strip: a periodic row of cumulus clouds, one texel per
