@@ -165,6 +165,7 @@ function resolveSurfacePage(assets, id, minW = 0, minH = 0) {
 
 function propSurfaceAssetId(sprite, cached) {
     if (!sprite) return null;
+    if (sprite.parapetSpriteId) return sprite.parapetSpriteId;
     if (sprite.id === 'fantasy.tree') {
         const key = typeof cached?.textureKey === 'string' && cached.textureKey.startsWith('tree:')
             ? cached.textureKey.slice(5).split('|')[0]
@@ -768,6 +769,7 @@ function buildingFrameContext(renderer, drawable, frameCtx) {
         glassMaterialRevision = glassPatch.glintMask ? `${version}:glass:${glassPatch.glintMask.key}` : null;
     }
     const roofPatch = buildings?.roofPatchFor?.(drawable.building) || null;
+    const seasonalOverlay = buildings?.buildingSeasonalLayerFor?.(drawable.building) || null;
     const roofDrip = buildings?.roofDripFor?.(drawable.building) || null;
     const forgeWorkload = buildings?.forgeWorkloadSpriteFor?.(drawable.building) || null;
     let harborUnderside = null;
@@ -830,6 +832,7 @@ function buildingFrameContext(renderer, drawable, frameCtx) {
         glassPatch,
         glassMaterialRevision,
         roofPatch,
+        seasonalOverlay,
         roofDrip,
         forgeWorkload,
     };
@@ -950,7 +953,7 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
         : null;
     if (glass) records.push(glass);
     const roofStart = records.length;
-    if (bctx.roofPatch || bctx.roofDrip) {
+    if (bctx.roofPatch || bctx.seasonalOverlay || bctx.roofDrip) {
         emitRoofWeatherRecords(bctx, record, spriteLeft, col, split ? horizon : null, front, sequence, records);
     }
     const roofEnd = records.length;
@@ -1209,8 +1212,8 @@ function glassPatchRecord(bctx, record, spriteLeft, col, horizon, front) {
 // dry weather emits nothing but the EN-6 low-sun glint run.
 function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, sequence, records) {
     const spriteTop = record.y - (horizon != null && front ? horizon : 0);
-    const { id, version, roofPatch, roofDrip } = bctx;
-    const emitLayer = (source, suffix, channels, revision, order) => {
+    const { id, version, roofPatch, seasonalOverlay, roofDrip } = bctx;
+    const emitLayer = (source, suffix, channels, revision, order, materialOverride = null, textureKeyOverride = null) => {
         let cx0 = 0;
         let cw = source.w;
         if (col) {
@@ -1231,14 +1234,14 @@ function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, s
         records.push({
             id: `${record.id}:${suffix}`,
             stableKey: `${record.stableKey}:${suffix}`,
-            textureKey: `${id}:${suffix}`,
+            textureKey: textureKeyOverride || `${id}:${suffix}`,
             sidecarKey: `${id}:${suffix}`,
             source: source.canvas,
             materialSource: channels?.material || null,
             emissiveSource: null,
             occluderSource: channels?.occluder || null,
-            sourceWidth: source.canvas.width,
-            sourceHeight: source.canvas.height,
+            sourceWidth: source.canvas.naturalWidth || source.canvas.width,
+            sourceHeight: source.canvas.naturalHeight || source.canvas.height,
             sx: (source.sx || 0) + cx0,
             sy,
             sw: cw,
@@ -1247,7 +1250,7 @@ function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, s
             y: spriteTop + source.top + sy,
             width: cw,
             height: sh,
-            material: record.material,
+            material: materialOverride ?? record.material,
             elevation: record.elevation,
             emissive: 0,
             emissiveGate: record.emissiveGate,
@@ -1270,6 +1273,17 @@ function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, s
         });
     };
     if (roofPatch) emitLayer(roofPatch, 'roof', roofPatch.channels, roofPatch.revision, 1);
+    if (seasonalOverlay) {
+        emitLayer(
+            seasonalOverlay,
+            'seasonal',
+            null,
+            seasonalOverlay.revision,
+            1.25,
+            materialClassId(seasonalOverlay.materialClass || 'stone'),
+            `${id}:${seasonalOverlay.revision}`,
+        );
+    }
     if (roofDrip) emitLayer(roofDrip, 'roof-drip', null, 'drip', 1.5);
 }
 
@@ -1624,7 +1638,10 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
         if (resolved) {
             let offsetX = resolved.dx;
             let offsetY = resolved.dy;
-            if (sprite.id === 'fantasy.tree' && cached.canvas.width > resolved.page.width) {
+            if (sprite.parapetOrigin) {
+                offsetX += cached.x - sprite.parapetOrigin.x;
+                offsetY += cached.y - (sprite.parapetOrigin.y - (sprite.supportH || 0));
+            } else if (sprite.id === 'fantasy.tree' && cached.canvas.width > resolved.page.width) {
                 offsetX -= Math.round((cached.canvas.width - resolved.page.width) / 2);
             } else if (cached.canvas.width !== resolved.page.width || cached.canvas.height !== resolved.page.height) {
                 const anchor = assets?.getAnchor?.(surfaceId);

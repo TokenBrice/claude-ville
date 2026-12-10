@@ -12,6 +12,7 @@ import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js';
 import { maskedCanvas } from './OpenFront.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 
 const SPRITE_ID = 'bridge.landmark.civic.ns';
 const DEFAULT_ANCHOR = Object.freeze([132, 124]);
@@ -137,6 +138,7 @@ export function buildCentralBridgeParapetSprite({
         if (!image) return;
         const cached = layers[channel];
         if (!cached || cached.source !== image) {
+            if (cached?.canvas) releaseCanvasBackingStore(cached.canvas);
             layers[channel] = { source: image, canvas: maskedCanvas(image, runs) };
         }
         if (layers[channel]?.canvas) {
@@ -157,6 +159,7 @@ export function buildCentralBridgeParapetSprite({
     });
     sprite.bridgeWalk = bridgeWalk;
     sprite.parapetOrigin = { x: placementX, y: placementY };
+    sprite.parapetSpriteId = SPRITE_ID;
     sprite.parapetRuns = runs;
     if (typeof bridgeLightsLit === 'function') {
         sprite.emitterGate = () => (bridgeLightsLit(span) ? 1 : 0);
