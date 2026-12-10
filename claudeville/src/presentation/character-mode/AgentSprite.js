@@ -91,6 +91,13 @@ import {
     isClaudeWizardIdentity,
 } from './ClaudeEffortHalo.js';
 import {
+    PROVIDER_REGALIA_ID_PREFIX,
+    providerEffortRegaliaFamily,
+    providerEffortRegaliaHeadCenterY,
+    providerEffortRegaliaHoverLift,
+    providerEffortRegaliaStamp,
+} from './ProviderEffortRegalia.js';
+import {
     ARTIFACT_MIN_ZOOM,
     ARTIFACT_SIZE,
     artifactSetDownRect,
@@ -1259,6 +1266,8 @@ export class AgentSprite {
         this._neonPrismGpuRecord = null;
         this._claudeHaloMark = null;
         this._claudeHaloGpuRecord = null;
+        this._providerRegaliaMark = null;
+        this._providerRegaliaGpuRecord = null;
         this._lowZoomImpostor = false;
         this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
@@ -2591,6 +2600,89 @@ export class AgentSprite {
         return record;
     }
 
+    // Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon,
+    // Grok, Codex) at apex reasoning tiers (xhigh/max/ultra): rides Layer 1
+    // behind the head/shoulders on Canvas 2D, WebGL2, and WebGPU with its
+    // authored `.emissive.png` companion.
+    _layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize) {
+        if (
+            !providerEffortRegaliaFamily(identity)
+            || departedTableau(this)
+            || this.isArrivalPending?.()
+            || !bounds
+            || !Number.isFinite(dx)
+            || !Number.isFinite(dy)
+        ) {
+            this._providerRegaliaMark = null;
+            return;
+        }
+        const resolved = providerEffortRegaliaStamp(identity, identity.effortTier, this.assets);
+        if (!resolved?.source) {
+            this._providerRegaliaMark = null;
+            return;
+        }
+        const centerX = Math.round(dx + cellSize / 2);
+        const headY = providerEffortRegaliaHeadCenterY(spriteId || identity.spriteId, bounds, cellSize);
+        const baseY = Math.round(dy + headY) - (resolved.height >> 1);
+        const hover = providerEffortRegaliaHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
+        const mark = this._providerRegaliaMarkState || (this._providerRegaliaMarkState = {
+            kind: 'provider-regalia',
+            family: null,
+            tier: null,
+            overlayId: null,
+            source: null,
+            emissive: null,
+            width: 0,
+            height: 0,
+            key: '',
+            materialName: 'glass-rune',
+            x: 0,
+            y: 0,
+            baseY: 0,
+        });
+        mark.family = resolved.family;
+        mark.tier = resolved.tier;
+        mark.overlayId = resolved.overlayId;
+        mark.source = resolved.source;
+        mark.emissive = resolved.emissive;
+        mark.width = resolved.width;
+        mark.height = resolved.height;
+        mark.key = resolved.key;
+        mark.materialName = resolved.materialName;
+        mark.x = centerX - (resolved.width >> 1);
+        mark.y = baseY + hover;
+        mark.baseY = baseY;
+        this._providerRegaliaMark = mark;
+    }
+
+    _providerRegaliaRecord() {
+        const mark = this._providerRegaliaMark;
+        const body = this._gpuFrameRecord;
+        if (!mark?.source || !body) return null;
+        const record = this._providerRegaliaGpuRecord || (this._providerRegaliaGpuRecord = {
+            sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            writesDepth: false, materialSource: null, occluderSource: null, sourceKind: 'individual',
+        });
+        record.id = `${PROVIDER_REGALIA_ID_PREFIX}${this.agent?.id}`;
+        record.stableKey = record.id;
+        record.material = materialClassId(mark.materialName || 'glass-rune');
+        record.textureKey = mark.key;
+        record.sidecarKey = `${mark.key}:channels`;
+        record.emissiveSource = mark.emissive || null;
+        record.textureRevision = mark.key;
+        record.sidecarRevision = mark.key;
+        record.source = mark.source;
+        record.sourceWidth = mark.width;
+        record.sourceHeight = mark.height;
+        record.sw = record.width = mark.width;
+        record.sh = record.height = mark.height;
+        record.x = mark.x;
+        record.y = mark.y;
+        record.alpha = body.alpha;
+        record.shadeExempt = body.shadeExempt;
+        return record;
+    }
+
     // Claude wizards' apex effort cue (xhigh/max/ultra): a crisp pixel-art
     // arcane halo framed behind the head and shoulders, riding layer 1
     // (`weaponBack` slot, painted before `body`) on both Canvas 2D and GPU
@@ -2648,6 +2740,89 @@ export class AgentSprite {
         record.sourceHeight = stamp.height;
         record.sw = record.width = stamp.width;
         record.sh = record.height = stamp.height;
+        record.x = mark.x;
+        record.y = mark.y;
+        record.alpha = body.alpha;
+        record.shadeExempt = body.shadeExempt;
+        return record;
+    }
+
+    // Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon,
+    // Grok, Codex) at apex reasoning tiers (xhigh/max/ultra): rides Layer 1
+    // behind the head/shoulders on Canvas 2D, WebGL2, and WebGPU with its
+    // authored `.emissive.png` companion.
+    _layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize) {
+        if (
+            !providerEffortRegaliaFamily(identity)
+            || departedTableau(this)
+            || this.isArrivalPending?.()
+            || !bounds
+            || !Number.isFinite(dx)
+            || !Number.isFinite(dy)
+        ) {
+            this._providerRegaliaMark = null;
+            return;
+        }
+        const resolved = providerEffortRegaliaStamp(identity, identity.effortTier, this.assets);
+        if (!resolved?.source) {
+            this._providerRegaliaMark = null;
+            return;
+        }
+        const centerX = Math.round(dx + cellSize / 2);
+        const headY = providerEffortRegaliaHeadCenterY(spriteId || identity.spriteId, bounds, cellSize);
+        const baseY = Math.round(dy + headY) - (resolved.height >> 1);
+        const hover = providerEffortRegaliaHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
+        const mark = this._providerRegaliaMarkState || (this._providerRegaliaMarkState = {
+            kind: 'provider-regalia',
+            family: null,
+            tier: null,
+            overlayId: null,
+            source: null,
+            emissive: null,
+            width: 0,
+            height: 0,
+            key: '',
+            materialName: 'glass-rune',
+            x: 0,
+            y: 0,
+            baseY: 0,
+        });
+        mark.family = resolved.family;
+        mark.tier = resolved.tier;
+        mark.overlayId = resolved.overlayId;
+        mark.source = resolved.source;
+        mark.emissive = resolved.emissive;
+        mark.width = resolved.width;
+        mark.height = resolved.height;
+        mark.key = resolved.key;
+        mark.materialName = resolved.materialName;
+        mark.x = centerX - (resolved.width >> 1);
+        mark.y = baseY + hover;
+        mark.baseY = baseY;
+        this._providerRegaliaMark = mark;
+    }
+
+    _providerRegaliaRecord() {
+        const mark = this._providerRegaliaMark;
+        const body = this._gpuFrameRecord;
+        if (!mark?.source || !body) return null;
+        const record = this._providerRegaliaGpuRecord || (this._providerRegaliaGpuRecord = {
+            sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            writesDepth: false, materialSource: null, occluderSource: null, sourceKind: 'individual',
+        });
+        record.id = `${PROVIDER_REGALIA_ID_PREFIX}${this.agent?.id}`;
+        record.stableKey = record.id;
+        record.material = materialClassId(mark.materialName || 'glass-rune');
+        record.textureKey = mark.key;
+        record.sidecarKey = `${mark.key}:channels`;
+        record.emissiveSource = mark.emissive || null;
+        record.textureRevision = mark.key;
+        record.sidecarRevision = mark.key;
+        record.source = mark.source;
+        record.sourceWidth = mark.width;
+        record.sourceHeight = mark.height;
+        record.sw = record.width = mark.width;
+        record.sh = record.height = mark.height;
         record.x = mark.x;
         record.y = mark.y;
         record.alpha = body.alpha;
@@ -3159,9 +3334,12 @@ export class AgentSprite {
         const geometry = body.frameGeometry;
         const weapon = equipmentRecordBuilder.call(this, body, layer, geometry);
         const stones = this._seatStoneStamps();
+        const backWeapon = weapon('back');
+        const backHalo = this._claudeHaloRecord() || this._providerRegaliaRecord();
         return agentLayerRecords({ body,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
-            weaponBack: weapon('back') || this._claudeHaloRecord(), frost: this._frostTintRecord(), snow: this._snowCapRecord(),
+            weaponBack: backWeapon && backHalo ? [backWeapon, backHalo] : (backWeapon || backHalo),
+            frost: this._frostTintRecord(), snow: this._snowCapRecord(),
             hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
             weaponFront: weapon('front'), artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones && this._seatStoneRecord(stones.front, 'front'),

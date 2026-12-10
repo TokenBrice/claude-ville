@@ -79,6 +79,7 @@ const PROFILES = Object.freeze({
     'agent.gemini.carbon': character('glass-rune', 0.16, ['#e7fcfc', '#cbfbfb', '#a7f9f9', '#7bf1f0']),
     'agent.gemini.carbon.b': character('glass-rune', 0.16, ['#a9f5f7', '#76d2da', '#b9e3e8', '#cef2f2']),
     'agent.gemini.argon': character('glass-rune', 0.14, ['#f6dffe', '#f0d1fe', '#ddadf8', '#b77cf2', '#b26ffc']),
+    'agent.gemini.argon.b': character('glass-rune', 0.14, ['#daa2f6', '#b276e8']),
     'agent.gemini.neon': character('glass-rune', 0.16, [
         '#c5f3f6', '#9ef1f5', '#65eff3', '#75e5ec', '#47d7dc', '#3ebfe1', '#7eced6', '#2aaecf', '#44b9c3',
     ]),
@@ -86,10 +87,12 @@ const PROFILES = Object.freeze({
         '#d3ffff', '#9cf7f8', '#53e3e3', '#50ced1', '#40a9b3',
     ]),
     'agent.gemini.hydrogen': character('glass-rune', 0.12, ['#c2feff', '#81f5f9', '#85d4f3', '#94e1f2']),
+    'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),
     'agent.gemini.flash': character('glass-rune', 0.12, ['#fbf0ad', '#fae981', '#fdea5a', '#f9de64', '#fad849']),
     'agent.kimi.base': character('fabric'),
     'agent.deepseek.reasoner': character('earth', 0.12, ['#4ea68c', '#398e7b']),
     'agent.deepseek.pro': character('earth', 0.10, ['#61ab9d', '#319893']),
+    'agent.deepseek.pro.b': character('earth', 0.12, ['#4ec6a6', '#309a86']),
     // Sampled 2026-09-10 from each regenerated sheet: the sparse bright teals
     // on the cloak's rune edging, not the leather body greens. Re-mapped
     // through the 2026-10-15 value lift (scripts/sprites/value-lift.mjs).
@@ -97,6 +100,7 @@ const PROFILES = Object.freeze({
     'agent.deepseek.flash.high': character('earth', 0.10, ['#b9eee2', '#2efad0']),
     'agent.deepseek.flash.xhigh': character('earth', 0.12, ['#bbf6e7', '#b8fae8']),
     'agent.grok.base': character('fabric', 0.14, ['#46a9d1', '#59d3e4']),
+    'agent.grok.base.b': character('fabric', 0.14, ['#f6b23e', '#ee7c24', '#4cc6d6']),
     'agent.grok.composer': character('fabric', 0.12, ['#4ab9cf', '#47dce4']),
     'agent.zai.glm': character('fabric', 0.12, ['#40865d', '#569c77', '#70ca84']),
     'agent.zai.glm.b': character('fabric', 0.12, ['#3f906e']),

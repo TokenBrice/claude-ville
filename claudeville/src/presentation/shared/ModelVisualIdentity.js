@@ -212,7 +212,11 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
 
     if (!row) {
         const paletteKey = providerPaletteKey({ model, provider });
-        const isClaudeFallback = paletteKey === 'claude';
+        const hasNativeEffortRegalia = paletteKey === 'claude'
+            || paletteKey === 'codex'
+            || paletteKey === 'deepseek'
+            || paletteKey === 'gemini'
+            || paletteKey === 'grok';
         return {
             family: null,
             modelClass: 'standard',
@@ -221,7 +225,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             shortLabel: String(model || ''),
             effortTier,
             ...DEFAULT_EFFORT_RENDERING,
-            ...(isClaudeFallback ? { allowRuntimeEffortAccessory: false } : null),
+            ...(hasNativeEffortRegalia ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
             spriteId: PROVIDER_BASE_SPRITES[paletteKey] || null,
@@ -255,17 +259,21 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             ? DEEPSEEK_FLASH_SPRITE_BY_EFFORT[normalizeCodexEffortTier(effortTier)]
             : null;
         // Neon expresses effort natively through its prism-arc/lumen-core
-        // emissive charge and floating crystal prism pip, and Claude wizard
-        // models (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex
-        // effort through a behind-head arcane halo rather than stamping the
-        // generic tall head crown over their hoods, hats, or sovereign crown.
+        // emissive charge and floating crystal prism pip; Claude wizard models
+        // (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex effort
+        // through ClaudeEffortHalo; DeepSeek, Gemini (non-Neon), and Grok
+        // express apex effort through ProviderEffortRegalia behind the head
+        // rather than stamping the generic yellow head effort crown.
         const isNeon = row.modelClass === 'neon';
         const isClaudeWizard = row.paletteKey === 'claude' && row.modelClass !== 'haiku';
+        const hasProviderRegalia = row.paletteKey === 'deepseek'
+            || row.paletteKey === 'gemini'
+            || row.paletteKey === 'grok';
         return {
             ...baseIdentity,
             effortTier,
             ...DEFAULT_EFFORT_RENDERING,
-            ...(isNeon || isClaudeWizard ? { allowRuntimeEffortAccessory: false } : null),
+            ...(isNeon || isClaudeWizard || hasProviderRegalia ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
             spriteId: ladderSprite || agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
@@ -286,6 +294,9 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         ...baseIdentity,
         effortTier: codexEffortTier,
         ...DEFAULT_EFFORT_RENDERING,
+        // Codex models express apex effort through the burnished celestial
+        // paladin solar-gear aureole (ProviderEffortRegalia) behind the helm.
+        allowRuntimeEffortAccessory: false,
         ...equipment,
         spriteId: row.modelClass === 'gpt55'
             ? codexGpt55Sprite(codexEffortTier)

@@ -141,6 +141,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._lowZoomImpostor = false;
     this._neonPrismMark = null;
     this._claudeHaloMark = null;
+    this._providerRegaliaMark = null;
     if (budgetMode && !this.gpuWorldEnabled) {
         this._setBodyBox(
             this._placeX,
@@ -514,10 +515,12 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._poseCell.dy = dy;
     this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
     this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize);
+    this._layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize);
     const bodyTopY = dy + bounds.minY;
     const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
-    const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY);
+    const regaliaTopY = this._providerRegaliaMark ? this._providerRegaliaMark.baseY : bodyTopY;
+    const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY, regaliaTopY);
     this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
     // Plan 2.3 — one contact shadow, plus a ring only when it means
     // something. Painted before the body so the body covers the back arc.
@@ -587,6 +590,9 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
         if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
         if (this._claudeHaloMark) {
             ctx.drawImage(this._claudeHaloMark.stamp, this._claudeHaloMark.x, this._claudeHaloMark.y);
+        }
+        if (this._providerRegaliaMark) {
+            ctx.drawImage(this._providerRegaliaMark.source, this._providerRegaliaMark.x, this._providerRegaliaMark.y);
         }
         // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
         // tagged half-alpha rim to match the GPU daytime opaque floor.

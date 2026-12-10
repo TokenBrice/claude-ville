@@ -523,10 +523,17 @@ export const LAYER_ORDER = Object.freeze([
 export function agentLayerRecords(sources) {
     const records = [];
     for (const [name, layer] of LAYER_ORDER) {
-        const record = sources[name];
-        if (record) {
-            record.layer = layer;
-            records.push(record);
+        const entry = sources[name];
+        if (!entry) continue;
+        if (Array.isArray(entry)) {
+            for (const record of entry) {
+                if (!record) continue;
+                record.layer = layer;
+                records.push(record);
+            }
+        } else {
+            entry.layer = layer;
+            records.push(entry);
         }
     }
     return records;

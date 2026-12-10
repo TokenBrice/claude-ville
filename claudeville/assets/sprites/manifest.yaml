@@ -1309,6 +1309,57 @@ characters:
         - { id: emissive.agent.gemini.argon.noble-cylinders, kind: rune, geometry: sidecar, strength: 0.14 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
+  - id: agent.gemini.argon.b
+    animationGroups:
+      walk:
+        rows:
+          - 0
+          - 5
+      breathingIdle:
+        rows:
+          - 6
+          - 9
+    actionStrip:
+      path: characters/agent.gemini.argon.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 66, south-west: 66 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 46], w: [32, 46], se: [56, 48], sw: [34, 48] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 48], w: [34, 48], se: [55, 50], sw: [36, 50] } }
+        gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [52, 28], w: [38, 28], se: [50, 29], sw: [40, 29] } }
+        run: { rows: [25, 30], hold: 25 }
+        celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        drink: { rows: [34, 38], hold: 34, seatLine: { south-east: 66, south-west: 66 }, directions: [se, sw] }
+        think: { rows: [39, 41], hold: 41, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+    tool: create_character
+    prompt: "Gemini Argon Crystalline Artificer-Alchemist alternate body, deep plum-violet and midnight-indigo hooded shoulder-mantle over fitted asymmetric royal-indigo artificer coat with silver filigree piping, brass-rimmed amethyst goggles on brow over pale silver-lavender hair, glowing faceted lavender-violet crystal prism core on chest clasp, empty open hands, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 80
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.gemini.argon.b/portrait.png
+    portraitAlert: characters/agent.gemini.argon.b/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.argon.b/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 18, w: 36, h: 34 }
+    palette_layer: gemini
+    paletteSource: { robe: ['#4c4276', '#2e284f'], trim: '#6f4273' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.argon.b.prism-core, kind: rune, geometry: sidecar, strength: 0.14 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
   - id: agent.gemini.neon
     animationGroups:
       walk:
@@ -1493,6 +1544,57 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.gemini.hydrogen.spark-flask, kind: rune, geometry: sidecar, strength: 0.12 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.gemini.hydrogen.b
+    animationGroups:
+      walk:
+        rows:
+          - 0
+          - 5
+      breathingIdle:
+        rows:
+          - 6
+          - 9
+    actionStrip:
+      path: characters/agent.gemini.hydrogen.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 47], w: [32, 47], se: [56, 49], sw: [34, 49] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 49], w: [34, 49], se: [55, 51], sw: [36, 51] } }
+        gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [52, 27], w: [38, 27], se: [50, 28], sw: [40, 28] } }
+        run: { rows: [25, 30], hold: 25 }
+        celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        drink: { rows: [34, 38], hold: 34, seatLine: { south-east: 65, south-west: 65 }, directions: [se, sw] }
+        think: { rows: [39, 41], hold: 41, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+    tool: create_character
+    prompt: "Gemini Hydrogen Nimble Starlight Scout-Adept alternate body, jaunty tilted slate-navy courier beret with glowing sky-cyan star-pin over cropped dark-slate hair, layered sky-blue and pale-ice shoulder capelet over white-and-navy fitted tunic, brown leather diagonal bandolier carrying glowing ice-blue starlight vials, dark navy cropped trousers and runner boots, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 64
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.gemini.hydrogen.b/portrait.png
+    portraitAlert: characters/agent.gemini.hydrogen.b/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.hydrogen.b/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 14, w: 36, h: 34 }
+    palette_layer: gemini
+    paletteSource: { robe: ['#2a567c', '#223152'], trim: '#4480a8' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.hydrogen.b.starlight-vials, kind: rune, geometry: sidecar, strength: 0.12 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   - id: agent.gemini.flash
@@ -1685,6 +1787,57 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.deepseek.pro.rune-trim, kind: rune, geometry: sidecar, strength: 0.1 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.deepseek.pro.b
+    animationGroups:
+      walk:
+        rows:
+          - 0
+          - 5
+      breathingIdle:
+        rows:
+          - 6
+          - 9
+    actionStrip:
+      path: characters/agent.deepseek.pro.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 66, south-west: 66 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 46], w: [32, 46], se: [56, 48], sw: [34, 48] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 48], w: [34, 48], se: [55, 50], sw: [36, 50] } }
+        gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [52, 27], w: [38, 27], se: [50, 28], sw: [40, 28] } }
+        run: { rows: [25, 30], hold: 25 }
+        celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        drink: { rows: [34, 38], hold: 34, seatLine: { south-east: 66, south-west: 66 }, directions: [se, sw] }
+        think: { rows: [39, 41], hold: 41, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+    tool: create_character
+    prompt: "DeepSeek V4 Pro Jade-Scroll Scholar-Mystic alternate body, wide-brimmed woven slate-green conical kasa hat with jade-teal cord knot, layered deep forest-green and slate-teal scholar coat with bronze clasps, dark bamboo-and-bronze calligraphic scroll tube with glowing jade-teal seal strapped across the back, empty open hands, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 80
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.deepseek.pro.b/portrait.png
+    portraitAlert: characters/agent.deepseek.pro.b/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.pro.b/portrait.celebrate.png
+    portraitCrop: { x: 26, y: 15, w: 40, h: 36 }
+    palette_layer: deepseek
+    paletteSource: { robe: ['#324840', '#263432'], trim: '#309a86' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: earth
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.deepseek.pro.b.scroll-seal, kind: rune, geometry: sidecar, strength: 0.12 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   # DeepSeek Flash effort ladder (mirrors agent.codex.gpt55.{high,xhigh}):
@@ -1887,6 +2040,57 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.grok.base.constellation-embroidery, kind: rune, geometry: sidecar, strength: 0.14 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.grok.base.b
+    animationGroups:
+      walk:
+        rows:
+          - 0
+          - 5
+      breathingIdle:
+        rows:
+          - 6
+          - 9
+    actionStrip:
+      path: characters/agent.grok.base.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 64, south-west: 64 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 45], w: [32, 45], se: [56, 47], sw: [34, 47] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 47], w: [34, 47], se: [55, 49], sw: [36, 49] } }
+        gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [52, 26], w: [38, 26], se: [50, 27], sw: [40, 27] } }
+        run: { rows: [25, 30], hold: 25 }
+        celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        drink: { rows: [34, 38], hold: 34, seatLine: { south-east: 64, south-west: 64 }, directions: [se, sw] }
+        think: { rows: [39, 41], hold: 41, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+    tool: create_character
+    prompt: "Grok Obsidian-Ember Technomancer-Knight alternate body, sculpted matte void-obsidian knight hood and half-helm with steel-silver brow crest and glowing ember-orange visor slit, obsidian-slate shoulder pauldrons and segmented chestplate with ember-amber and pale-cyan rune seams, split charcoal tabard with ember trim, empty open hands, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 80
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.grok.base.b/portrait.png
+    portraitAlert: characters/agent.grok.base.b/portrait.alert.png
+    portraitCelebrate: characters/agent.grok.base.b/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 17, w: 36, h: 34 }
+    palette_layer: grok
+    paletteSource: { robe: ['#26252f', '#312e39'], trim: '#ee7c24' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: fabric
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.grok.base.b.ember-visor, kind: rune, geometry: sidecar, strength: 0.14 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   - id: agent.grok.composer
@@ -2371,6 +2575,164 @@ statusOverlays:
     prompt: "flat ground decal viewed from directly above: THREE concentric ornate gold metal bands forming open elliptical rings with tiny glowing amber rune ticks on the bands, hollow transparent center, high reasoning effort marker, thin tile, rings only, no objects, no structures, no buildings, no medallion, no filled center, no floor tile, no filled disk"
     size: 64
     anchor: [32, 36]
+
+  # Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon, Grok, Codex):
+  # NB3-authored symmetric hollow halos replacing generic head effort crowns on Layer 1.
+  - id: overlay.effort.deepseek.xhigh
+    tool: map_object
+    prompt: "pixel art DeepSeek calligraphic orbital ring and scholar compass halo, deep indigo and luminous jade-teal, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.deepseek.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.deepseek.max
+    tool: map_object
+    prompt: "pixel art DeepSeek double-ring calligraphic scholar astrolabe halo, deep indigo and luminous jade-teal with compass finials, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.deepseek.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.deepseek.ultra
+    tool: map_object
+    prompt: "pixel art DeepSeek grand celestial scholar compass halo with inner dotted astrolabe ring and four corner jade motes, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.deepseek.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.effort.gemini.xhigh
+    tool: map_object
+    prompt: "pixel art Gemini prismatic glass-rune crystal shard halo, sapphire-cyan and amethyst crystal facets, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.gemini.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.gemini.max
+    tool: map_object
+    prompt: "pixel art Gemini eight-shard prismatic glass-rune crystal halo with octagonal crystal ring, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.gemini.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.gemini.ultra
+    tool: map_object
+    prompt: "pixel art Gemini sovereign prismatic crystal cathedral halo with tall diamond spires and four orbiting diamond motes, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.gemini.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.effort.grok.xhigh
+    tool: map_object
+    prompt: "pixel art Grok stark obsidian iron ring pierced by four glowing solar-ember spark spikes, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.grok.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.grok.max
+    tool: map_object
+    prompt: "pixel art Grok obsidian-and-ember eight-point solar-flare spark cross aureole, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.grok.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.grok.ultra
+    tool: map_object
+    prompt: "pixel art Grok supernova obsidian-and-ember stellar corona aureole with long solar lances and four corner ember sparks, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.grok.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.effort.codex.xhigh
+    tool: map_object
+    prompt: "pixel art Codex burnished gold precision toothed paladin solar-gear halo with cyan rivet accents, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.codex.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.codex.max
+    tool: map_object
+    prompt: "pixel art Codex ornate burnished gold and celestial-steel paladin solar-gear aureole with cardinal sunburst lance crests, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.codex.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.codex.ultra
+    tool: map_object
+    prompt: "pixel art Codex sovereign celestial paladin aureole with tall sunburst spires, cog-spurs, cyan gem nodes, and four corner star sparks, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.codex.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
 
   # W4-Pre 4.2 — The Glass 228x228 brass rim stamp (Spec 04 §4.7).
   # Baked deterministically by scripts/sprites/bake-inspection-glass.mjs:
