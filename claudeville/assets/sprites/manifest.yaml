@@ -5310,6 +5310,55 @@ vegetation:
     anchor: [120, 270]
     provenance: { item: 'W1.4-1.8', source: 'derived deterministically from veg.tree.ash.world under winter foliageDeep plan + 3x3-smoothed pillowy snow cushions on ART_RAMPS.snow[0..4] with cool shaded lower lips and #050302 outline (17 colours, grainRatio 0.701)', generations: 0, generatedAt: '2026-11-26' }
 
+  # ── v0.73 alternate species silhouette variants (Phase 1) ──
+  - id: veg.tree.oak.large.b
+    tool: nano_banana_3
+    prompt: "leaning village-green oak variant, asymmetrical wind-kissed clustered sage-green canopy overhanging right over a curving gnarled warm-brown trunk with wide counter-balancing buttress roots, selective #060402 outline, upper-left light"
+    width: 64
+    height: 51
+    anchor: [32, 50]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+
+  - id: veg.tree.oak.large.b.bare
+    tool: nano_banana_3
+    prompt: "winter bare leafless twin of veg.tree.oak.large.b, identical curving gnarled brown trunk and buttress roots with bare spreading oak boughs and twigs, no leaves, no green, selective #060402 outline"
+    width: 64
+    height: 51
+    anchor: [32, 50]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.oak.large.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-bare --outline --pair-trunk=veg.tree.oak.large.b', generatedAt: '2026-12-10' }
+
+  - id: veg.tree.pine.tall.b
+    tool: nano_banana_3
+    prompt: "wind-swept coastal pine variant, tall shaggy conifer with asymmetrical wind-bent upper tiers and slightly leaning fissured brown trunk, deep forest-green foliageDeep needle boughs, selective #060402 outline, upper-left light"
+    width: 64
+    height: 102
+    anchor: [32, 101]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-pine --outline', generatedAt: '2026-12-10' }
+
+  - id: veg.tree.pine.tall.b.snow
+    tool: nano_banana_3
+    prompt: "snow-laden winter twin of veg.tree.pine.tall.b, thick sculpted pillowy snow caps on every wind-swept bough tier with dark green needles beneath, identical trunk and roots, selective #060402 outline"
+    width: 64
+    height: 102
+    anchor: [32, 101]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.pine.tall.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-pine-snow --outline --pair-trunk=veg.tree.pine.tall.b', generatedAt: '2026-12-10' }
+
+  - id: veg.tree.poplar.tall.b
+    tool: nano_banana_3
+    prompt: "slightly fuller asymmetric Lombardy poplar variant, tall upright columnar crown of dense clustered forest-green foliage tapering gently off-center at top over a sturdy furrowed trunk with root flare, selective #060402 outline"
+    width: 64
+    height: 128
+    anchor: [32, 127]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+
+  - id: veg.tree.poplar.tall.b.bare
+    tool: nano_banana_3
+    prompt: "winter bare leafless twin of veg.tree.poplar.tall.b, identical furrowed trunk and roots with steep ascending columnar bare branches and twigs, no leaves, no green, selective #060402 outline"
+    width: 64
+    height: 128
+    anchor: [32, 127]
+    provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.poplar.tall.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-bare --outline --pair-trunk=veg.tree.poplar.tall.b', generatedAt: '2026-12-10' }
+
   - id: veg.boulder.mossy.large
     tool: isometric_tile
     prompt: "large mossy granite boulder, rounded weathered grey stone with moss patches and lichens resting on bare transparency, natural rock silhouette, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no soil, no grass fringe, no ferns at the foot, no platform, no baked shadow, empty transparent corners"

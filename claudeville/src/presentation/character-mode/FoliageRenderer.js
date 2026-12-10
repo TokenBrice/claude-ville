@@ -116,6 +116,13 @@ export const TREE_SPRITES = Object.freeze({
     // The world ash: a colossus barely moves (one texel, planted high).
     'ash.world': Object.freeze({ id: 'veg.tree.ash.world', width: 240, height: 271, lean: 1, planted: 0.5, snow: 'ash.world.snow' }),
     'ash.world.snow': Object.freeze({ id: 'veg.tree.ash.world.snow', width: 240, height: 271, lean: 1, planted: 0.5, canopy: false }),
+    // v0.73 silhouette variants: alternate species forms for avenues and groves.
+    'oak.large.b': Object.freeze({ id: 'veg.tree.oak.large.b', width: 64, height: 51, lean: 1, planted: 0.3, bare: 'oak.large.b.bare' }),
+    'oak.large.b.bare': Object.freeze({ id: 'veg.tree.oak.large.b.bare', width: 64, height: 51, lean: 1, planted: 0.3, canopy: false }),
+    'pine.tall.b': Object.freeze({ id: 'veg.tree.pine.tall.b', width: 64, height: 102, lean: 1, planted: 0.4, snow: 'pine.tall.b.snow', crown: Object.freeze({ halfWidth: 18, bottom: 31 }) }),
+    'pine.tall.b.snow': Object.freeze({ id: 'veg.tree.pine.tall.b.snow', width: 64, height: 102, lean: 1, planted: 0.4, canopy: false }),
+    'poplar.tall.b': Object.freeze({ id: 'veg.tree.poplar.tall.b', width: 64, height: 128, lean: 1, planted: 0.4, bare: 'poplar.tall.b.bare', crown: Object.freeze({ halfWidth: 16, bottom: 27 }) }),
+    'poplar.tall.b.bare': Object.freeze({ id: 'veg.tree.poplar.tall.b.bare', width: 64, height: 128, lean: 1, planted: 0.4, canopy: false }),
 });
 const TREE_SPECIES = Object.freeze(['oak', 'pine', 'willow', 'birch', 'maple', 'poplar', 'ash']);
 export const CANOPY_VARIANTS = Object.freeze([0, 1, 2]);
@@ -129,9 +136,14 @@ const LEAN_PAD = 2;
 export function treeSpriteKey(tree) {
     const species = TREE_SPECIES.includes(tree?.species) ? tree.species : 'oak';
     if (species === 'ash') return 'ash.world';
-    if (species === 'poplar') return 'poplar.tall';
-    const size = tree?.size === 'tall' ? 'tall' : tree?.size === 'small' && TREE_SPRITES[`${species}.small`] ? 'small' : 'large';
-    return `${species}.${size}`;
+    const base = species === 'poplar'
+        ? 'poplar.tall'
+        : `${species}.${tree?.size === 'tall' ? 'tall' : tree?.size === 'small' && TREE_SPRITES[`${species}.small`] ? 'small' : 'large'}`;
+    const alt = `${base}.b`;
+    if (TREE_SPRITES[alt] && Number.isFinite(tree?.tileX) && Number.isFinite(tree?.tileY)) {
+        if (pixelHash(Math.round(tree.tileX * 16), Math.round(tree.tileY * 16), 29) < 0.5) return alt;
+    }
+    return base;
 }
 
 // The sheet a leafy sprite shows now: bare once its whole crown has shed

@@ -5,7 +5,7 @@ import { PNG } from 'pngjs';
 import { TILE_HEIGHT, TILE_WIDTH } from '../../claudeville/src/config/constants.js';
 import { PHENOLOGY_STAGES, SeasonalAmbience, phenologyAt, phenologyForAtmosphere }
     from '../../claudeville/src/presentation/character-mode/SeasonalAmbience.js';
-import { MARCESCENT_FROM, MARCESCENT_RADIAL, TREE_SPRITES, canopyClumps, canopyPlan, canopyRadial, isCanopyPixel, recolorCanopy, shedCanopy, treeStateKey }
+import { MARCESCENT_FROM, MARCESCENT_RADIAL, TREE_SPRITES, canopyClumps, canopyPlan, canopyRadial, isCanopyPixel, recolorCanopy, shedCanopy, treeSpriteKey, treeStateKey }
     from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { COAST_FIELD_FLAGS, riverCurrentAt } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
@@ -152,6 +152,24 @@ test('a fallen clump never returns: shedCanopy nests on the authored sheets', ()
     assert.equal(treeStateKey('birch.large', 'autumn', 0, 0.7), 'birch.large');
     assert.equal(treeStateKey('birch.large', 'winter', 0), 'birch.large.bare');
     assert.equal(treeStateKey('pine.large', 'autumn', 0, 1), 'pine.large');
+    // Alternate species silhouette variants select deterministically by tile and resolve their winter states.
+    assert.equal(treeSpriteKey({ species: 'poplar' }), 'poplar.tall');
+    assert.equal(treeSpriteKey({ species: 'pine', size: 'tall' }), 'pine.tall');
+    assert.equal(treeSpriteKey({ species: 'oak', size: 'large' }), 'oak.large');
+    for (const [spec, base, winterKey] of [
+        [{ species: 'oak', size: 'large' }, 'oak.large', 'oak.large.b.bare'],
+        [{ species: 'pine', size: 'tall' }, 'pine.tall', 'pine.tall.b.snow'],
+        [{ species: 'poplar', size: 'tall' }, 'poplar.tall', 'poplar.tall.b.bare'],
+    ]) {
+        const seen = new Set();
+        for (let tx = 0; tx < 24; tx++) {
+            const k = treeSpriteKey({ ...spec, tileX: tx + 0.25, tileY: tx * 1.5 + 0.5 });
+            assert.equal(k, treeSpriteKey({ ...spec, tileX: tx + 0.25, tileY: tx * 1.5 + 0.5 }), 'deterministic by tile');
+            seen.add(k);
+        }
+        assert.ok(seen.has(base) && seen.has(`${base}.b`), `${base}: both base and .b variants selected`);
+        assert.equal(treeStateKey(`${base}.b`, 'winter', spec.species === 'pine' ? 4 : 0), winterKey);
+    }
 });
 
 // W2.4 (spec 02 §4.13, §5.2) — the species-aware shed: outer clumps first,
