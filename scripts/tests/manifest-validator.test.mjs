@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSpriteManifest, pathForEntry } from '../sprites/manifest-utils.mjs';
-import { validateManifest } from '../sprites/manifest-validator.mjs';
+import { validateManifest, validatePortraitImageData } from '../sprites/manifest-validator.mjs';
 import { MATERIAL_CHANNELS } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
     channelsForManifest,
@@ -85,5 +85,50 @@ test('manifest validation rejects malformed character portrait paths', (t) => {
     assert.equal(validateManifest(manifest), 1);
     assert.ok(
         error.mock.calls.some(({ arguments: [msg] }) => /INVALID MANIFEST: agent\.claude\.fable portrait must sit under/.test(msg)),
+    );
+});
+
+test('manifest validation validates optional portraitAlert and portraitCelebrate paths and dimensions', (t) => {
+    const manifest = loadSpriteManifest();
+    t.mock.method(console, 'warn', () => {});
+    const error = t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'log', () => {});
+    const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
+    assert.ok(fable);
+    // Optional reactive portrait fields remain absent on non-opted-in characters.
+    assert.equal(fable.portraitAlert, undefined);
+    assert.equal(fable.portraitCelebrate, undefined);
+
+    fable.portraitAlert = 'characters/other/portrait.alert.png';
+    fable.portraitCelebrate = 'characters/agent.claude.fable/sheet.png';
+    assert.equal(validateManifest(manifest), 1);
+    const messages = error.mock.calls.map(({ arguments: [msg] }) => msg);
+    assert.ok(
+        messages.some((msg) => /INVALID MANIFEST: agent\.claude\.fable portraitAlert must sit under/.test(msg)),
+    );
+    assert.ok(
+        messages.some((msg) => /INVALID PORTRAIT: characters\/agent\.claude\.fable\/sheet\.png is 736x920, expected 64x64/.test(msg)),
+    );
+});
+
+test('portrait image validator enforces 64x64 dimensions and binary alpha', (t) => {
+    const error = t.mock.method(console, 'error', () => {});
+    const validData = new Uint8Array(64 * 64 * 4);
+    validData[3] = 255;
+    assert.equal(validatePortraitImageData({ width: 64, height: 64, data: validData }, 'characters/test/portrait.alert.png'), 0);
+
+    const semiData = new Uint8Array(64 * 64 * 4);
+    semiData[3] = 255;
+    semiData[7] = 128;
+    assert.equal(validatePortraitImageData({ width: 64, height: 64, data: semiData }, 'characters/test/portrait.alert.png'), 1);
+    assert.ok(
+        error.mock.calls.some(({ arguments: [msg] }) => /semi-transparent pixels \(expected binary alpha\)/.test(msg)),
+    );
+
+    const wrongSize = new Uint8Array(32 * 32 * 4);
+    wrongSize[3] = 255;
+    assert.equal(validatePortraitImageData({ width: 32, height: 32, data: wrongSize }, 'characters/test/portrait.celebrate.png'), 1);
+    assert.ok(
+        error.mock.calls.some(({ arguments: [msg] }) => /is 32x32, expected 64x64/.test(msg)),
     );
 });
