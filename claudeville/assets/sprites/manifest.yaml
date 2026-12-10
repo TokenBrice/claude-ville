@@ -3447,7 +3447,7 @@ buildings:
     portrait: buildings/building.portal/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, the Portal Gate, the magical counterpart of the town's grand castle: one very tall majestic pointed archway of cool pale grey dressed ashlar stone standing in the middle of a broad low square stone dais, the arch opening faces the lower-left and is as tall as two thirds of the whole gate, filled with a swirling violet and lilac magic vortex, the thick arch ring is made of large carved voussoir stones with gold trim bands and a gold keystone, small glowing violet rune glyphs inlaid along the arch ring, a gold finial crowns the arch, two slender square cool grey stone towers with slate-blue pyramid spires and gold finials stand against both sides of the arch, one broad flight of stone steps centred directly in front of the vortex descends from the dais toward the lower-left, two small violet crystal braziers in gold-rimmed stone bowls flank the foot of the steps, the dais is two courses of cool grey coursed ashlar blocks with a pale flagstone top, warm sunlight from the upper left, cool shade on the right-facing walls, crisp dark outline, structure only with empty transparent space around it, no grass, no lawn, no ground tile, no cast shadow"
-    provenance: { item: 'perfect-4', endpoint: generate-image-v2, jobId: b2b5d895-d809-44b2-a402-aa57aa788149, seed: 5151, styleImage: building.command, referenceImage: 'v2a candidate (generate-image-v2 job f7b3e698-4bfd-4b74-9025-da50b435b4ba, style building.observatory)', generationSize: 312x272, generations: 25, pilotGenerations: 29, recolor: 'cream -> family cool grey, palette snap (script, not generated)', generatedAt: '2026-10-01' }
+    provenance: { item: 'perfect-4', endpoint: generate-image-v2, jobId: b2b5d895-d809-44b2-a402-aa57aa788149, seed: 5151, styleImage: building.command, referenceImage: 'v2a candidate (generate-image-v2 job f7b3e698-4bfd-4b74-9025-da50b435b4ba, style building.observatory)', generationSize: 312x272, generations: 25, pilotGenerations: 29, recolor: 'cream -> family cool grey, palette snap (script, not generated)', generatedAt: '2026-10-01', remaster: 'v0.75 Pass 2 NB3 silhouette-locked master remaster (rawIoU=0.9999) + fresh 4-direction photometric relief master & sculpted seasonal overlays (2026-12-10)' }
     width: 312
     height: 264
     anchor: [156, 202]
@@ -3554,6 +3554,24 @@ buildings:
         height: 264
         anchor: [156, 202]
         materialClass: glass-rune
+      # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
+      winter:
+        seasonal: winter
+        minSnowBucket: 2
+        materialClass: stone
+        width: 312
+        height: 264
+        anchor: [156, 202]
+        tool: nb3-surgical-overlay
+        prompt: "Portal Gate sculpted winter snow overlay: snow-capped twin spires, arch shoulders, dais perimeter snowdrifts, and eave icicles on ART_RAMPS.snow + #060402 ink; vortex, runes, and braziers kept clear"
+      autumn:
+        seasonal: autumn
+        materialClass: foliage
+        width: 312
+        height: 264
+        anchor: [156, 202]
+        tool: nb3-surgical-overlay
+        prompt: "Portal Gate sculpted autumn foliage overlay: clinging crimson/russet/amber autumn ivy climbing the stone towers and outer arch piers plus drifted fallen autumn leaves along dais ledges and step edges; vortex, runes, and braziers kept clear"
     # Vortex heart and the right crystal brazier.
     emitters:
       sparkle: [156, 128]
@@ -3579,7 +3597,7 @@ buildings:
     portrait: buildings/building.forge/portrait.png
     tool: create_image_pro
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a compact medieval village smithy, drawn exactly like the reference layout: pale grey limestone ashlar walls in small even courses (the style image's stone size), a half-timbered upper gable of dark oak beams over cream plaster on the left end wall, a steep roof of SMALL slate-blue tiles in thin even courses (the style image's tile size) with a dark oak ridge and eave boards, one tall square limestone chimney with a dark iron cap at the back right, a tall round-arched open forge mouth in the left end wall with an orange fire painted inside the arch only, a small stone quench trough at the left corner, a dark iron anvil on a stone block in front of the forge mouth, on the long right front wall a dark oak frame with two small leaded windows of unlit dark slate glass above a timber tool rack with hanging tongs. Warm key light from the upper left, chunky stepped cel shading, 1px warm near-black selective outline. No rim light, no glow or orange light on the outer stone, no ground tile, no plinth, no cast shadow, no people, no text. Keep the whole building inside the canvas with a small transparent margin."
-    provenance: { item: 'B3-04', endpoint: create_image_pro, jobId: ccfabb65-ecdf-4615-bff2-3684574126f7, seed: 2405, styleImage: building.tavern, referenceImage: 'Forge draft D (create_image_pro job af4e9b6f-1e9b-4a7c-86d0-f04c14bdb906, seed 2404) placed 2x at 0.95 about the anchor', generationSize: 256x232, generations: 20, pilotGenerations: 10, takes: { 'bc480314-f002-4a37-910e-c1fd0bc00f97': 'seed 2404, not chosen', 'ccfabb65-ecdf-4615-bff2-3684574126f7': 'seed 2405, chosen' }, recolor: 'near-black outline -> #060402 (hand, not generated)', harmonize: 'roof -> roofSlate bodyStop 5 (scripts/sprites/harmonize-roofs.mjs)', generatedAt: '2026-10-24' }
+    provenance: { item: 'B3-04', endpoint: create_image_pro, jobId: ccfabb65-ecdf-4615-bff2-3684574126f7, seed: 2405, styleImage: building.tavern, referenceImage: 'Forge draft D (create_image_pro job af4e9b6f-1e9b-4a7c-86d0-f04c14bdb906, seed 2404) placed 2x at 0.95 about the anchor', generationSize: 256x232, generations: 20, pilotGenerations: 10, takes: { 'bc480314-f002-4a37-910e-c1fd0bc00f97': 'seed 2404, not chosen', 'ccfabb65-ecdf-4615-bff2-3684574126f7': 'seed 2405, chosen' }, recolor: 'near-black outline -> #060402 (hand, not generated)', harmonize: 'roof -> roofSlate bodyStop 5 (scripts/sprites/harmonize-roofs.mjs)', generatedAt: '2026-10-24', remaster: 'v0.75 Pass 2 NB3 silhouette-locked master remaster (rawIoU=0.9824) + fresh 4-direction photometric relief master & sculpted seasonal overlays (2026-12-10)' }
     width: 256
     height: 232
     anchor: [128, 169]
@@ -3670,6 +3688,24 @@ buildings:
         anchor: [211, 191]
         dressing: true
         materialClass: timber
+      # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
+      winter:
+        seasonal: winter
+        minSnowBucket: 2
+        materialClass: stone
+        width: 256
+        height: 232
+        anchor: [128, 169]
+        tool: nb3-surgical-overlay
+        prompt: "Code Forge sculpted winter snow overlay: overhanging slate-roof snowdrifts, eave icicles, and snow-dusted trough rim on ART_RAMPS.snow + #060402 ink; open-front smithy arcade, hearth, leaded windows, and hot chimney flue lip kept thawed and clear"
+      autumn:
+        seasonal: autumn
+        materialClass: foliage
+        width: 256
+        height: 232
+        anchor: [128, 169]
+        tool: nb3-surgical-overlay
+        prompt: "Code Forge sculpted autumn foliage overlay: clinging crimson/russet/amber autumn ivy climbing the chimney masonry corner plus drifted fallen autumn leaves in the roof-chimney valley and plinth footings; open-front smithy interior and leaded windows kept clear"
 
   # ── STANDARD: Token Mine ──
   # 4.5 (aesthetic plan, D3) — re-authored on the Observatory grid: REST
@@ -3684,7 +3720,7 @@ buildings:
     portrait: buildings/building.mine/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a Token Mine landmark: a craggy cool grey-blue rock outcrop hill with faceted stone planes, a tall timber-framed mine tunnel entrance on its lower-left face, as tall as a third of the hill, with dark wooden posts and lintel, a tall timber headframe with a large iron pulley wheel above the tunnel, a small iron ore cart on short rails rolling out of the tunnel, crystal ore clusters of varied size and shape embedded in the rock in cyan, pale mint and a few small amber ones, two hanging iron lanterns with warm amber glow at the tunnel mouth, loose rubble at the rock footings. Warm light from the upper left. Structure only on a transparent background."
-    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: a8e6f176-34fb-4707-831b-3a5608f73a6a, styleImage: building.observatory, generationSize: 256x232, generations: 20, pilotGenerations: 40, edit: { endpoint: inpaint-v3, jobId: 816caf64-97d6-49c6-8500-6eb87a60a934, seed: 11, generations: 20, note: 'baked ore cart removed; empty track' }, generatedAt: '2026-09-25' }
+    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: a8e6f176-34fb-4707-831b-3a5608f73a6a, styleImage: building.observatory, generationSize: 256x232, generations: 20, pilotGenerations: 40, edit: { endpoint: inpaint-v3, jobId: 816caf64-97d6-49c6-8500-6eb87a60a934, seed: 11, generations: 20, note: 'baked ore cart removed; empty track' }, generatedAt: '2026-09-25', remaster: 'v0.75 Pass 2 NB3 silhouette-locked master remaster (rawIoU=0.9982) + fresh 4-direction photometric relief master & sculpted seasonal overlays (2026-12-10)' }
     width: 256
     height: 232
     anchor: [128, 203]
@@ -3799,6 +3835,24 @@ buildings:
         anchor: [128, 203]
         materialClass: stone
         atlasExclude: true
+      # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
+      winter:
+        seasonal: winter
+        minSnowBucket: 2
+        materialClass: stone
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        tool: nb3-surgical-overlay
+        prompt: "Token Mine sculpted winter snow overlay: snow-capped granite peaks, rocky cliff ledges, tunnel lintel cap, and tiny icicles on ART_RAMPS.snow + #060402 ink; cave mouth, lanterns, pulley sheave, crystals, and cutaway drift kept clear"
+      autumn:
+        seasonal: autumn
+        materialClass: foliage
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        tool: nb3-surgical-overlay
+        prompt: "Token Mine sculpted autumn foliage overlay: clinging crimson/russet/amber autumn creeper vines trailing down cliff fissures and rock outcrops plus drifted fallen autumn leaves on ledges and rubble footings; cave mouth, lanterns, crystals, sheave, and cutaway drift kept clear"
 
   # ── HERO: Task Board (Town Quest Board) ──
   # 4.5 (aesthetic plan, D3) — re-authored as a true-isometric board: REST
@@ -3816,7 +3870,7 @@ buildings:
     portrait: buildings/building.taskboard/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a grand open-air town Quest Board landmark: one wide rectangular dark green-grey slate chalkboard panel in a heavy weathered oak timber frame, the board running diagonally from the upper-left down to the lower-right so its broad slate face looks toward the lower-left, standing on two thick carved oak posts with grey stone footings, a small slate-blue tiled gable roof cap along the top of the board, one hanging iron lantern with warm amber glass at each end of the roof beam, small crimson guild banners on the posts, a narrow wooden chalk ledge under the slate. The slate is completely blank and empty: no writing, no paper, no pins. Warm key light from the upper left, the slate face in soft light. Structure only on a transparent background."
-    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: f6f270cd-6b3a-4e06-8f2c-a408359c0ef7, seed: 777, styleImage: building.observatory, referenceImage: 'taskboard t1 candidate, mirrored', generationSize: 256x232, generations: 20, pilotGenerations: 100, generatedAt: '2026-09-25', harmonize: 'roof teal -> roofSlate (scripts/sprites/harmonize-roofs.mjs, 2026-10-15)' }
+    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: f6f270cd-6b3a-4e06-8f2c-a408359c0ef7, seed: 777, styleImage: building.observatory, referenceImage: 'taskboard t1 candidate, mirrored', generationSize: 256x232, generations: 20, pilotGenerations: 100, generatedAt: '2026-09-25', harmonize: 'roof teal -> roofSlate (scripts/sprites/harmonize-roofs.mjs, 2026-10-15)', remaster: 'v0.75 Pass 2 NB3 silhouette-locked master remaster (rawIoU=0.9999) + fresh 4-direction photometric relief master & sculpted seasonal overlays (2026-12-10)' }
     width: 256
     height: 232
     anchor: [128, 203]
@@ -3896,6 +3950,24 @@ buildings:
         gate: room.taskboard.1
         restIsBase: true
         materialClass: timber
+      # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
+      winter:
+        seasonal: winter
+        minSnowBucket: 2
+        materialClass: stone
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        tool: nb3-surgical-overlay
+        prompt: "Task Board sculpted winter snow overlay: overhanging gable-roof snowdrifts, eave icicles, beam-end snow caps, and stone plinth snow pillows on ART_RAMPS.snow + #060402 ink; chalkboard slate and both hanging lanterns kept clear"
+      autumn:
+        seasonal: autumn
+        materialClass: foliage
+        width: 256
+        height: 232
+        anchor: [128, 203]
+        tool: nb3-surgical-overlay
+        prompt: "Task Board sculpted autumn foliage overlay: clinging crimson/russet/amber autumn ivy twining around the carved oak posts and stone plinth footings plus drifted fallen autumn leaves along the gable roof ridge; chalkboard slate and both hanging lanterns kept clear"
 
   # ── STANDARD: Lore Archive ──
   # 4.5 (aesthetic plan, D3) — re-authored on the Observatory grid: REST
@@ -3915,7 +3987,7 @@ buildings:
     portrait: buildings/building.archive/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a grand medieval Lore Archive library hall: one long rectangular stone library nave with a steep slate-blue tiled gable roof running along its length, a single tall square stone bell tower with a slate-blue pyramid spire rising at the left end, tall narrow pointed lancet windows with warm amber stained glass between stone buttresses along the long wall, one very large arched oak double door, one third as tall as the wall, set in a deep carved stone portal on the right gable end with three stone steps, a round amber rose window in the gable above the door, a small bronze lantern beside the portal, grey limestone ashlar walls, brass trim, small crimson banners. Warm light from the upper left. Structure only on a transparent background: no ground tile, no lawn, no platform, no plinth, no cast shadow, no text, no book emblem."
-    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: 8b5fb6f3-476b-4b7e-b670-4e863c6528d0, seed: 4242, styleImage: building.observatory, generationSize: 336x232, generations: 25, pilotGenerations: 102, generatedAt: '2026-09-25', edit: { endpoint: inpaint-v3, jobId: e973d087-17ab-4409-87c5-49a04c510945, seed: 4242, crop: 200x200, generations: 20, pilotGenerations: 40, note: 'QAWorld F10 — SE portal re-authored as a tall lancet (leaf ~52 -> ~83 px); rose window removed; palette snapped to the sprite; lantern wall-glow repainted by hand' }, harmonize: 'roof teal -> roofSlate (scripts/sprites/harmonize-roofs.mjs, 2026-10-15)' }
+    provenance: { item: '4.5', endpoint: generate-image-v2, jobId: 8b5fb6f3-476b-4b7e-b670-4e863c6528d0, seed: 4242, styleImage: building.observatory, generationSize: 336x232, generations: 25, pilotGenerations: 102, generatedAt: '2026-09-25', edit: { endpoint: inpaint-v3, jobId: e973d087-17ab-4409-87c5-49a04c510945, seed: 4242, crop: 200x200, generations: 20, pilotGenerations: 40, note: 'QAWorld F10 — SE portal re-authored as a tall lancet (leaf ~52 -> ~83 px); rose window removed; palette snapped to the sprite; lantern wall-glow repainted by hand' }, harmonize: 'roof teal -> roofSlate (scripts/sprites/harmonize-roofs.mjs, 2026-10-15)', remaster: 'v0.75 Pass 2 NB3 silhouette-locked master remaster (rawIoU=0.9997) + fresh 4-direction photometric relief master & sculpted seasonal overlays (2026-12-10)' }
     width: 336
     height: 240
     anchor: [167, 182]
@@ -4029,6 +4101,24 @@ buildings:
         anchor: [167, 182]
         materialClass: stone
         atlasExclude: true
+      # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
+      winter:
+        seasonal: winter
+        minSnowBucket: 2
+        materialClass: stone
+        width: 336
+        height: 240
+        anchor: [167, 182]
+        tool: nb3-surgical-overlay
+        prompt: "Lore Archive sculpted winter snow overlay: overhanging slate nave-roof and aisle-roof snowdrifts, bell-tower spire cap, buttress shoulder snow, gable coping snow, and eave icicles on ART_RAMPS.snow + #060402 ink; all 10 lancet windows, cathedral double door, door lanterns, and astrolabe kept clear"
+      autumn:
+        seasonal: autumn
+        materialClass: foliage
+        width: 336
+        height: 240
+        anchor: [167, 182]
+        tool: nb3-surgical-overlay
+        prompt: "Lore Archive sculpted autumn foliage overlay: clinging crimson/burgundy/russet/amber Virginia creeper ivy climbing the limestone buttresses, bell tower, and SE gable walls plus drifted fallen autumn leaves in roof valleys and entrance steps; all 10 lancet windows, cathedral double door, and astrolabe kept clear"
 
 # ─── PROPS ───────────────────────────────────────────────────────────────────
 # Prop ids match the camelCase `type` field in IsometricRenderer.js
