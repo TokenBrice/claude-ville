@@ -2,6 +2,28 @@
 
 ---
 
+## v0.74.0 — *The Living Relief* · Dec 10, 2026
+
+An HD-2D lighting, horizon atmosphere, craft ritual, and local Chronicle storytelling milestone—baking photometric stereo Nano Banana 3 normal and ambient-occlusion maps into WebGPU `surface-v1` pages for all nine village buildings and four standing hero landmarks, painting seamless parallax mountain ridges, sunlit cloud decks, tapered auroras, and far-sea wildlife across the northern horizon, adding five bespoke provider-signature craft ritual FX strips with emissive GPU parity, and introducing *The Illuminated Chronicle* opt-in local BYOK studio.
+
+- **HD-2D photometric normal/AO `surface-v1` lighting across 9/9 buildings and 4 hero landmarks.**
+  - Introduces the deterministic photometric stereo solver (`scripts/sprites/bake-photometric-surface.mjs`, `scripts/tests/photometric-surface.test.mjs`) and high-pass per-face fusion in `scripts/sprites/bake-depth-channels.mjs` and `scripts/sprites/bake-forge-openfront.mjs`, preserving upper-hemisphere wall/roof normals and strict `protectInk` keyline protection.
+  - Bakes 13 tracked `.relief.png` masters under `scripts/sprites/sources/photometric/` into `base.surface.png` / `.surface.png` pages for all nine landmarks (`archive`, `command`, `forge`, `harbor`, `mine`, `portal`, `taskboard`, `tavern`, `watchtower`) plus four standing hero landmarks (`veg.tree.ash.world`, `prop.beaconRock`, `prop.reefWreck`, `prop.seaStack.a`).
+  - Raises `MAX_SURFACE_PAGES` to `32` in `GpuWorldRendererWebGPU.js`, packs `surfaceReliefStrength` into the existing frame-uniform pad at offset `600` (`FRAME_UNIFORM_BYTES === 960`), couples sun and local-light dot-products with `protectInk` in `gpu/wgsl/scene.js`, attaches standing surfaces in `GpuSceneBuilder.js` (skipping unsheared leaning tree frames), and wires the `Surface Relief` (`Off | Subtle | Rich`) setting across `DisplaySettings.js`, `SettingsPanel.js`, `TopBar.js`, `IsometricRenderer.js`, `WorldBackendController.js`, and `scripts/tests/hd2d-surface-relief.test.mjs`.
+- **Painted parallax horizons, tapered auroras, moons, headlands, and far-sea wildlife.**
+  - Adds `--mode=horizon-band` to `scripts/sprites/finish-nb3.mjs` with wrap continuity metrics and authors seamless 3-course ridge and layered cloud-deck strips (`atmosphere.horizon.{ridge,clouds}.*.png`), re-authored tapered boreal aurora curtains (`atmosphere.aurora.{a,b,c}.png`), sculpted moons (`atmosphere.moon.*.cool.png`), distant headlands (`prop.farShore.{a,b}.png`), and animated far-sea wildlife (`fauna.horizon.{whale,dolphins,gulls}.png`).
+  - Wires memoized parallax ridge/cloud rendering and pooled far-sea wildlife draw descriptors with reduced-motion freezing into `SkyRenderer.js`, `HorizonLife.js`, and `scripts/tests/sky-parallax.test.mjs`.
+- **Five provider-signature NB3 craft ritual FX strips with emissive GPU parity.**
+  - Authors five 4-frame `128×32` ritual strips with `#060402` keylines and matching `.emissive.png` sidecars (`overlay.ritual.{claude,codex,deepseek,gemini,grok}`), wired into `WorkDownbeats.js`, `AgentSprite.js`, and `AgentGpuOverlayRenderer.js` with GPU-shed beat ownership, reduced-motion/LOD gating, and regression coverage in `scripts/tests/ritual-fx.test.mjs`.
+- **The Illuminated Chronicle — opt-in local BYOK storybook plate studio.**
+  - Adds `ChronicleStoryCompiler.js`, `services/illuminatorService.js`, `server/illuminatorRoutes.js`, and six loopback-guarded `/api/illuminator/*` routes documented in `docs/local-api.md` (offline by default; explicit opt-in via `CLAUDEVILLE_GEMINI_API_KEY` or `0600` local key file only; max-1 concurrency, `redirect: 'error'`, byte-capped magic-byte image validation, and key redaction).
+  - Supports **Personalized Day** mode (default — calendar date, top 3 real project names with worktree filtering, frequency-ranked lead villagers, sanitized commit/release themes, earned Day Seals, optional day-focus note, project heraldry, Manuscript/Woodcut border cartouches, and expandable prompt inspection while scrubbing secrets/paths/URLs) alongside **Strict Zero-PII** symbolic-only mode.
+  - Integrates the Illuminator drawer, stacked two-row Chronicle header controls, Tapestry Band 2 plate embedding, Postcard Studio **Illuminated Plate** framing, and Settings BYOK controls across `ChroniclePanel.js`, `ChronicleTapestry.js`, `PostcardStudio.js`, `SettingsPanel.js`, `modal.css`, `scripts/tests/chronicle-story-compiler.test.mjs`, and `scripts/tests/illuminator-routes.test.mjs`.
+
+Collected from commits `d18c4295` through `34637495`.
+
+---
+
 ## v0.73.0 — *The Verdant Illuminator* · Dec 10, 2026
 
 A village-wide Nano Banana 3 Round 2 visual milestone—re-authoring the forest canopy, five lifted-roof cutaway interiors, offshore landmarks, repository monuments, festival props, and village fauna, completing 9/9 living building animations, adding four alternate swarm bodies, four provider-native behind-head effort regalia families, 6-frame run gaits and reactive portrait busts for the active roster, and an illuminated suite of Harbor medallions, guild crests, milestone seals, framed Postcard mats, and repeated-edge walnut UI chrome.
