@@ -30,23 +30,25 @@ import { MINE_CUTAWAY_PROFILE } from '../../claudeville/src/presentation/charact
 import { getBuildingApertureProfile } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import {
     BUILDINGS_DIR,
+    CUTAWAY_SOURCES_DIR,
     OUTLINE_INK as INK,
     PixelLayer,
     R,
+    compositeCutawaySource,
     cropRoof,
     cutColumn,
     cutawayMask,
-    hash2,
     inspectAuthoredLayer,
     inspectRoofLayer,
     inspectSlots,
     maskBounds,
-    paintSconce,
     readPng,
     runCutawayBakerCli,
 } from './bake-cutaway-command.mjs';
 
 export const MINE_DIR = join(BUILDINGS_DIR, 'building.mine');
+export const MINE_APERTURE_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-mine-aperture.png');
+export const MINE_INTERIOR_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-mine-interior.png');
 export const MINE_PROPS = Object.freeze([132, 168]);
 
 const CUT = MINE_CUTAWAY_PROFILE.cut;
@@ -58,97 +60,12 @@ export const MINE_ROWS = Object.freeze({
     sill: CUT.bottom - 2,
 });
 
-function paintMineAperture(layer, aperture, mask, base) {
-    const { width, height } = base;
-    const { minX, maxX } = maskBounds(mask, width, height);
-    const floorRow = MINE_ROWS.floor;
-    for (let x = minX; x <= maxX; x++) {
-        const col = cutColumn(mask, width, height, x);
-        if (!col) continue;
-        for (let y = col.top; y <= col.bottom; y++) {
-            const r = wallRow(x, y);
-            let color;
-            if (r < MINE_ROWS.plate) color = R.timber[0];
-            else if (r < MINE_ROWS.plate + 1.5) color = R.timber[1];
-            else if (r < floorRow - 1) {
-                // Dark cool subterranean granite strata with carved pick courses.
-                const course = Math.floor((r - MINE_ROWS.plate) / 4);
-                const seam = Math.floor(r - MINE_ROWS.plate) % 4 === 0;
-                const block = Math.floor((x - minX + (course & 1) * 4) / 7);
-                const joint = ((x - minX + (course & 1) * 4) % 7) === 0;
-                const tone = hash2(block, course, 17) % 6;
-                if (seam || joint) color = R.slate[0];
-                else if (tone === 0) color = R.stone[2];
-                else if (tone === 1) color = R.slate[2];
-                else color = R.stone[1];
-            } else if (r < floorRow) color = R.slate[0];
-            else {
-                // Timber-planked drift floor with twin narrow-gauge iron rails.
-                const rel = Math.floor(r - floorRow);
-                const sleeper = ((x - minX) % 5) === 0;
-                if (rel === 5 || rel === 9) {
-                    color = sleeper ? R.slate[3] : R.stone[3];
-                } else if (rel === 6 || rel === 10) {
-                    color = R.slate[0];
-                } else if (sleeper && rel >= 4 && rel <= 10) {
-                    color = R.timber[1];
-                } else {
-                    const mottle = hash2(x, rel, 23) % 7;
-                    color = mottle === 0 ? R.stone[2] : (mottle === 1 ? R.timber[0] : R.stone[1]);
-                }
-            }
-            layer.set(x, y, color);
-        }
-    }
-    // Stout oak pit-props supporting the overhead drift cap-beam, with knee braces.
-    for (const px of MINE_PROPS) {
-        for (let y = rowY(px, MINE_ROWS.plate + 1); y < rowY(px, floorRow + 1); y++) {
-            layer.set(px, y, R.timber[2]);
-            layer.set(px + 1, y, R.timber[1]);
-            layer.set(px + 2, y, R.timber[0]);
-        }
-        // Short diagonal knee-braces at top of each prop.
-        for (let i = 1; i <= 3; i++) {
-            layer.set(px - i, rowY(px - i, MINE_ROWS.plate + 1 + (4 - i)), R.timber[1]);
-            layer.set(px + 2 + i, rowY(px + 2 + i, MINE_ROWS.plate + 1 + (4 - i)), R.timber[0]);
-        }
-    }
-    // Warm miner's drift sconce mounted on the first oak prop.
-    paintSconce(layer, 136, rowY(136, 144));
+function paintMineAperture(layer) {
+    compositeCutawaySource(layer, MINE_APERTURE_SOURCE);
 }
 
 function paintMineInterior(layer) {
-    const floorRow = MINE_ROWS.floor;
-    // Left crystal ore-bin standing on the drift floor beside the first prop.
-    const bin = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let x = 129; x <= 135; x++) {
-        for (let r = floorRow - 1; r <= floorRow + 4; r++) {
-            const rim = r === floorRow - 1;
-            const band = r === floorRow + 2;
-            bin.set(x, rowY(x, r), rim ? R.timber[3] : (band ? R.slate[2] : R.timber[2]));
-        }
-    }
-    // Faceted cyan crystals peeking over the bin rim.
-    for (const [x, tall] of [[130, 3], [132, 4], [134, 2]]) {
-        for (let r = floorRow - 1 - tall; r < floorRow - 1; r++) {
-            bin.set(x, rowY(x, r), r === floorRow - 1 - tall ? R.seaPath[3] : R.shallowWater[2]);
-        }
-    }
-    layer.outline(bin, INK);
-    layer.stamp(bin);
-
-    // Right oak assay workbench trestle legs under the live bench top.
-    const legs = new PixelLayer(layer.width, layer.height, layer.clip);
-    const bench = MINE_CUTAWAY_PROFILE.assayTable;
-    const benchRow = wallRow(bench.at[0], bench.at[1]);
-    for (const lx of [bench.at[0] - Math.floor(bench.width / 2) + 1, bench.at[0] + Math.ceil(bench.width / 2) - 2]) {
-        for (let r = benchRow + bench.depth; r <= floorRow + 4; r++) {
-            legs.set(lx, rowY(lx, r), R.timber[0]);
-            legs.set(lx + 1, rowY(lx + 1, r), R.timber[1]);
-        }
-    }
-    layer.outline(legs, INK);
-    layer.stamp(legs);
+    compositeCutawaySource(layer, MINE_INTERIOR_SOURCE);
 }
 
 function paintMineForeground(layer, aperture, mask, base) {

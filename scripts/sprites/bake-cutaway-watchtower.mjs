@@ -30,13 +30,14 @@ import { WATCHTOWER_CUTAWAY_PROFILE } from '../../claudeville/src/presentation/c
 import { getBuildingApertureProfile } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import {
     BUILDINGS_DIR,
+    CUTAWAY_SOURCES_DIR,
     OUTLINE_INK as INK,
     PixelLayer,
     R,
+    compositeCutawaySource,
     cropRoof,
     cutColumn,
     cutawayMask,
-    hash2,
     inspectAuthoredLayer,
     inspectRoofLayer,
     inspectSlots,
@@ -46,6 +47,8 @@ import {
 } from './bake-cutaway-command.mjs';
 
 export const WATCHTOWER_DIR = join(BUILDINGS_DIR, 'building.watchtower');
+export const WATCHTOWER_APERTURE_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-watchtower-aperture.png');
+export const WATCHTOWER_INTERIOR_SOURCE = join(CUTAWAY_SOURCES_DIR, 'cutaway-watchtower-interior.png');
 export const WATCHTOWER_STUDS = Object.freeze([122, 134, 145]);
 
 const CUT = WATCHTOWER_CUTAWAY_PROFILE.cut;
@@ -57,59 +60,8 @@ export const WATCHTOWER_ROWS = Object.freeze({
     sill: CUT.bottom - 2,
 });
 
-function paintWatchtowerAperture(layer, aperture, mask, base) {
-    const { width, height } = base;
-    const { minX, maxX } = maskBounds(mask, width, height);
-    const floorRow = WATCHTOWER_ROWS.floor;
-    for (let x = minX; x <= maxX; x++) {
-        const col = cutColumn(mask, width, height, x);
-        if (!col) continue;
-        for (let y = col.top; y <= col.bottom; y++) {
-            const r = wallRow(x, y);
-            let color;
-            if (r < WATCHTOWER_ROWS.plate + 0.5) color = R.timber[0];
-            else if (r < WATCHTOWER_ROWS.plate + 1.5) color = R.timber[1];
-            else if (r < floorRow - 1) {
-                // Warm cottage lime plaster reusing base.png's own ashlar stops.
-                const mottle = hash2(x, Math.floor(r), 11) % 7;
-                color = mottle === 0 ? R.ashlar[8] : R.ashlar[6];
-            } else if (r < floorRow) color = R.timber[0];
-            else {
-                // Planked oak floor stepping along the cottage wall slope.
-                const rel = Math.floor(r - floorRow);
-                const plank = Math.floor(rel / 3);
-                const seam = rel % 3 === 2;
-                const butt = ((x - minX + plank * 5) % 11) === 0;
-                color = seam || butt ? R.timber[0] : (plank % 2 === 0 ? R.timber[2] : R.timber[1]);
-            }
-            layer.set(x, y, color);
-        }
-    }
-    // Vertical oak studs and a diagonal brace.
-    for (const sx of WATCHTOWER_STUDS) {
-        for (let y = rowY(sx, WATCHTOWER_ROWS.plate + 2); y < rowY(sx, floorRow - 1); y++) {
-            layer.set(sx, y, R.timber[1]);
-            layer.set(sx + 1, y, R.timber[0]);
-        }
-    }
-    for (let i = 0; i <= 8; i++) {
-        const x = WATCHTOWER_STUDS[0] + 2 + i;
-        layer.set(x, rowY(x, floorRow - 3) - i, R.timber[1]);
-    }
-    // Small leaded harbour window between the second and third studs.
-    const win = new PixelLayer(layer.width, layer.height, layer.clip);
-    for (let x = 138; x <= 142; x++) {
-        for (let r = 307; r <= 313; r++) {
-            win.set(x, rowY(x, r), (x === 140 || r === 310) ? R.roofSlate[6] : R.slate[1]);
-        }
-    }
-    layer.outline(win, INK);
-    layer.stamp(win);
-    // Brass keeper's wall sconce near the signal board bracket (reuses base trimGold).
-    const sy = rowY(118, 308);
-    layer.set(118, sy + 1, INK);
-    layer.set(118, sy, R.timber[1]);
-    layer.set(118, sy - 1, R.trimGold[2]);
+function paintWatchtowerAperture(layer) {
+    compositeCutawaySource(layer, WATCHTOWER_APERTURE_SOURCE);
     // Wall bracket anchoring the live signal-lamp board.
     const board = WATCHTOWER_CUTAWAY_PROFILE.signalBoard.at;
     layer.set(board[0] - 1, board[1] - 2, INK);
@@ -118,26 +70,7 @@ function paintWatchtowerAperture(layer, aperture, mask, base) {
 }
 
 function paintWatchtowerInterior(layer) {
-    const floorRow = WATCHTOWER_ROWS.floor;
-    const furniture = new PixelLayer(layer.width, layer.height, layer.clip);
-    // Keeper's log desk trestle legs under the live desk top.
-    const desk = WATCHTOWER_CUTAWAY_PROFILE.logDesk;
-    const deskRow = wallRow(desk.at[0], desk.at[1]);
-    for (const lx of [desk.at[0] - 2, desk.at[0] + 2]) {
-        for (let r = deskRow + desk.depth; r <= floorRow + 4; r++) {
-            furniture.set(lx, rowY(lx, r), R.timber[0]);
-        }
-    }
-    // Brass compass & spyglass pedestal cabinet on the right.
-    const stand = WATCHTOWER_CUTAWAY_PROFILE.compassStand;
-    const standRow = wallRow(stand.at[0], stand.at[1]);
-    for (let x = stand.at[0] - 1; x <= stand.at[0] + 1; x++) {
-        for (let r = standRow + stand.depth; r <= floorRow + 4; r++) {
-            furniture.set(x, rowY(x, r), x === stand.at[0] ? R.timber[2] : R.timber[1]);
-        }
-    }
-    layer.outline(furniture, INK);
-    layer.stamp(furniture);
+    compositeCutawaySource(layer, WATCHTOWER_INTERIOR_SOURCE);
 }
 
 function paintWatchtowerForeground(layer, aperture, mask, base) {
