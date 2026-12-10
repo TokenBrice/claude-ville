@@ -103,12 +103,22 @@ export function actionStripPathsForEntry(entry) {
 }
 
 // Optional dedicated 64x64 RPG bust portrait (`portrait: characters/<id>/portrait.png`)
-// consumed by AvatarCanvas for 64px+ slots (`sheet`, `nicheRoomy`, `hero`).
-export function portraitPathForEntry(entry) {
-    if (!entry || typeof entry.portrait !== 'string') return null;
-    const declared = entry.portrait.trim();
+// and expression variants (`portraitAlert`, `portraitCelebrate`) consumed by
+// AvatarCanvas for 64px+ slots (`sheet`, `nicheRoomy`, `hero`).
+export function portraitPathForEntry(entry, field = 'portrait') {
+    if (!entry || typeof entry[field] !== 'string') return null;
+    const declared = entry[field].trim();
     if (!declared) return null;
     return declared.replace(/^\/+/, '').replace(/^assets\/sprites\//, '');
+}
+
+export function portraitVariantPathsForEntry(entry) {
+    const paths = [];
+    for (const field of ['portrait', 'portraitAlert', 'portraitCelebrate']) {
+        const rel = portraitPathForEntry(entry, field);
+        if (rel) paths.push(rel);
+    }
+    return paths;
 }
 
 export function expectedPathsForEntry(entry) {
@@ -134,8 +144,7 @@ export function expectedPathsForEntry(entry) {
         paths.push(`buildings/${entry.id}/${layer}.png`);
     }
     paths.push(...actionStripPathsForEntry(entry));
-    const portrait = portraitPathForEntry(entry);
-    if (portrait) paths.push(portrait);
+    paths.push(...portraitVariantPathsForEntry(entry));
     return paths;
 }
 

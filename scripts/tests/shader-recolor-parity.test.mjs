@@ -22,7 +22,7 @@ const trims = ['#e85d75', '#48b89f', '#d9a441', null];
 const manifest = JSON.parse(readFileSync(join(spritesRoot, 'characters/roster-palettes.json')));
 
 test('every sheet and strip texel matches the legacy palette swap for all variants and trims', t => {
-    assert.equal(roster.length, 40);
+    assert.equal(roster.length, 44);
     let pixels = 0, images = 0, overlap = 0;
     const lut = new AgentPaletteLutTable();
     const legacy = Object.create(Compositor.prototype);
@@ -65,7 +65,7 @@ test('every sheet and strip texel matches the legacy palette swap for all varian
             assert.deepEqual(actual, expected, [entry.id, variant, trim].join('|'));
         }
     }
-    assert.equal(images, 80);
+    assert.equal(images, 88);
     assert.ok(overlap > 0);
     const fire = read('luts/light-ramp.command.png').data;
     for (let y = 0; y < 3; y++) assert.deepEqual([...lut.data.subarray(y*256, y*256+44)], [...fire.subarray(y*44, (y+1)*44)]);

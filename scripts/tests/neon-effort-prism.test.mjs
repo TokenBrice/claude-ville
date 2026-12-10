@@ -67,13 +67,13 @@ test('Neon suppresses the generic head effort crown while keeping effortTier and
     }
 
     // Models without a bespoke effort visual retain the generic runtime effort accessory policy.
-    const astraXhigh = getModelVisualIdentity('gpt-6.2-astra', 'xhigh', 'codex', 'agent-astra-1');
-    assert.equal(astraXhigh.allowRuntimeEffortAccessory, true);
+    const glmXhigh = getModelVisualIdentity('glm-5', 'xhigh', 'zai', 'agent-glm-1');
+    assert.equal(glmXhigh.allowRuntimeEffortAccessory, true);
     assert.equal(
         resolveHeadAccessory({
-            effortAccessory: astraXhigh.effortAccessory,
-            allowEffort: astraXhigh.allowRuntimeEffortAccessory !== false,
-            agentId: 'agent-astra-1',
+            effortAccessory: glmXhigh.effortAccessory,
+            allowEffort: glmXhigh.allowRuntimeEffortAccessory !== false,
+            agentId: 'agent-glm-1',
             headCovered: true,
         }),
         'effortXhigh',

@@ -137,8 +137,8 @@ function spriteStub(fields = {}) {
 // 1. Body marks on all 40 real sheets: 0 % off-body pixels.
 // ---------------------------------------------------------------------------
 
-test('rain shoulders, hem stitches and salt cuff land 100% on opaque body pixels on all 40 real sheets', () => {
-    assert.equal(SHEET_IDS.length, 40, 'forty manifest character sheets');
+test('rain shoulders, hem stitches and salt cuff land 100% on opaque body pixels on all 44 real sheets', () => {
+    assert.equal(SHEET_IDS.length, 44, 'forty-four manifest character sheets');
     let cells = 0;
     let shoulderCells = 0;
     let stitchCells = 0;

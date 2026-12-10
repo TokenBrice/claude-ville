@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { agentLayerRecords } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+import { resolveHeadAccessory } from '../../claudeville/src/presentation/character-mode/Compositor.js';
+import {
+    PROVIDER_REGALIA_FAMILIES,
+    PROVIDER_REGALIA_HEAD_Y,
+    PROVIDER_REGALIA_ID_PREFIX,
+    PROVIDER_REGALIA_OVERLAY_IDS,
+    PROVIDER_REGALIA_TIERS,
+    buildProviderRegaliaFallbackGrid,
+    clearProviderEffortRegaliaCache,
+    providerEffortRegaliaFamily,
+    providerEffortRegaliaHeadCenterY,
+    providerEffortRegaliaHoverLift,
+    providerEffortRegaliaOverlayId,
+    providerEffortRegaliaStamp,
+} from '../../claudeville/src/presentation/character-mode/ProviderEffortRegalia.js';
+import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
+import { readPng } from '../sprites/lib/png.mjs';
+import { spritesRoot } from '../sprites/manifest-utils.mjs';
+
+function stubCanvasDocument(t) {
+    const hadDocument = 'document' in globalThis;
+    const realDocument = globalThis.document;
+    globalThis.document = {
+        createElement() {
+            const fills = [];
+            return {
+                width: 0,
+                height: 0,
+                fills,
+                getContext() {
+                    return {
+                        fillStyle: '',
+                        fillRect(x, y, w, h) {
+                            fills.push({ x, y, w, h, fillStyle: this.fillStyle });
+                        },
+                    };
+                },
+            };
+        },
+    };
+    clearProviderEffortRegaliaCache();
+    t.after(() => {
+        clearProviderEffortRegaliaCache();
+        if (hadDocument) globalThis.document = realDocument;
+        else delete globalThis.document;
+    });
+}
+
+test('DeepSeek, Gemini (non-Neon), Grok, and Codex suppress generic head effort crowns while keeping Dashboard crests', () => {
+    const cases = [
+        ['deepseek/deepseek-v4-pro', 'deepseek', 'deepseek'],
+        ['deepseek/deepseek-flash', 'deepseek', 'deepseek'],
+        ['deepseek/deepseek-reasoner', 'deepseek', 'deepseek'],
+        ['gemini-4-carbon', 'antigravity', 'gemini'],
+        ['gemini-4-argon', 'antigravity', 'gemini'],
+        ['gemini-4-hydrogen', 'antigravity', 'gemini'],
+        ['gemini-3.5-flash', 'gemini', 'gemini'],
+        ['gemini-3.1-pro', 'gemini', 'gemini'],
+        ['grok-4.7', 'grok', 'grok'],
+        ['grok-code-fast-1-composer', 'grok', 'grok'],
+        ['gpt-6.2-astra', 'codex', 'codex'],
+        ['gpt-6.2-sol', 'codex', 'codex'],
+        ['gpt-5.6-terra', 'codex', 'codex'],
+        ['gpt-6-luna', 'codex', 'codex'],
+        ['gpt-5.5', 'codex', 'codex'],
+        ['gpt-5.4', 'codex', 'codex'],
+        ['gpt-5.3-codex-spark', 'codex', 'codex'],
+    ];
+    for (const [model, provider, expectedFamily] of cases) {
+        for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+            const id = getModelVisualIdentity(model, effort, provider, 'agent-regalia-1');
+            assert.equal(providerEffortRegaliaFamily(id), expectedFamily, `${model} maps to ${expectedFamily}`);
+            assert.equal(id.allowRuntimeEffortAccessory, false, `${model} ${effort} suppresses generic crown`);
+            assert.equal(id.showDashboardEffortCrest, true, `${model} ${effort} keeps Dashboard effort crest`);
+            assert.equal(
+                resolveHeadAccessory({
+                    effortAccessory: id.effortAccessory,
+                    allowEffort: id.allowRuntimeEffortAccessory !== false,
+                    agentId: 'agent-regalia-1',
+                    headCovered: true,
+                }),
+                null,
+                `${model} ${effort} receives no generic yellow head accessory`,
+            );
+        }
+    }
+
+    // Gemini Neon keeps NeonEffortPrism; Claude wizards keep ClaudeEffortHalo; Haiku/GLM/Kimi keep generic crowns.
+    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('gemini-4-neon', 'ultra', 'antigravity')), null);
+    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('claude-mythos-5-2', 'max', 'claude')), null);
+    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('claude-haiku-4-5', 'max', 'claude')), null);
+    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('glm-5', 'max', 'zai')), null);
+    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('kimi-k3', 'max', 'kimi')), null);
+
+    assert.equal(getModelVisualIdentity('claude-haiku-4-5', 'max', 'claude').allowRuntimeEffortAccessory, true);
+    assert.equal(getModelVisualIdentity('glm-5', 'max', 'zai').allowRuntimeEffortAccessory, true);
+    assert.equal(getModelVisualIdentity('kimi-k3', 'max', 'kimi').allowRuntimeEffortAccessory, true);
+});
+
+test('all 12 NB3-authored provider regalia PNGs and emissive sidecars exist with valid dimensions, binary alpha, and bounded emission', () => {
+    for (const family of PROVIDER_REGALIA_FAMILIES) {
+        for (const [tier, spec] of Object.entries(PROVIDER_REGALIA_TIERS)) {
+            const overlayId = PROVIDER_REGALIA_OVERLAY_IDS[family][tier];
+            assert.equal(providerEffortRegaliaOverlayId(family, tier), overlayId);
+            const albedoPath = join(spritesRoot, 'overlays', `${overlayId}.png`);
+            const emissivePath = join(spritesRoot, 'overlays', `${overlayId}.emissive.png`);
+            assert.ok(existsSync(albedoPath), `missing albedo ${albedoPath}`);
+            assert.ok(existsSync(emissivePath), `missing emissive ${emissivePath}`);
+
+            const albedo = readPng(albedoPath);
+            const emissive = readPng(emissivePath);
+            assert.equal(albedo.width, spec.size, `${overlayId} width`);
+            assert.equal(albedo.height, spec.size, `${overlayId} height`);
+            assert.equal(emissive.width, spec.size, `${overlayId} emissive width`);
+            assert.equal(emissive.height, spec.size, `${overlayId} emissive height`);
+
+            let opaqueCount = 0;
+            let emissiveCount = 0;
+            let maxEmissiveAlpha = 0;
+            for (let i = 0; i < albedo.data.length; i += 4) {
+                const a = albedo.data[i + 3];
+                const ea = emissive.data[i + 3];
+                assert.ok(a === 0 || a === 255, `${overlayId} has binary alpha`);
+                assert.ok(ea <= a, `${overlayId} emissive stays strictly inside albedo alpha`);
+                if (a === 255) {
+                    opaqueCount++;
+                    const isInk = albedo.data[i] === 6 && albedo.data[i + 1] === 4 && albedo.data[i + 2] === 2;
+                    if (isInk) {
+                        assert.equal(ea, 0, `${overlayId} #060402 outer keyline never emits`);
+                    }
+                }
+                if (ea > 0) {
+                    emissiveCount++;
+                    if (ea > maxEmissiveAlpha) maxEmissiveAlpha = ea;
+                }
+            }
+            assert.ok(opaqueCount > 100, `${overlayId} has crisp pixel content`);
+            assert.ok(emissiveCount > 50, `${overlayId} has emissive pixels`);
+            assert.ok(emissiveCount < opaqueCount, `${overlayId} keeps non-emissive keyline/frame contrast`);
+            assert.ok(maxEmissiveAlpha <= 144, `${overlayId} emission stays strictly below action-needed Tier-A ceiling`);
+        }
+    }
+});
+
+test('fallback regalia grids escalate cleanly and maintain left-right symmetry across xhigh, max, and ultra', () => {
+    for (const family of PROVIDER_REGALIA_FAMILIES) {
+        const xhigh = buildProviderRegaliaFallbackGrid(family, 'xhigh');
+        const max = buildProviderRegaliaFallbackGrid(family, 'max');
+        const ultra = buildProviderRegaliaFallbackGrid(family, 'ultra');
+        assert.equal(buildProviderRegaliaFallbackGrid(family, 'high'), null);
+        assert.ok(xhigh.size < max.size && max.size < ultra.size);
+        assert.ok(xhigh.grid.size < max.grid.size && max.grid.size < ultra.grid.size);
+        for (const built of [xhigh, max, ultra]) {
+            assert.equal(built.size % 2, 1, 'exact integer center');
+            for (const packed of built.grid.keys()) {
+                const x = packed % built.size;
+                const y = (packed / built.size) | 0;
+                const mirrorX = built.size - 1 - x;
+                assert.ok(built.grid.has(y * built.size + mirrorX), `${family} (${x},${y}) mirrors to (${mirrorX},${y})`);
+            }
+        }
+    }
+});
+
+test('providerEffortRegaliaStamp prefers loaded NB3 asset + sidecar and falls back cleanly when unloaded', (t) => {
+    stubCanvasDocument(t);
+    for (const tier of [null, 'none', 'low', 'medium', 'high']) {
+        assert.equal(providerEffortRegaliaStamp('deepseek', tier), null, `${tier} has no behind-head regalia`);
+    }
+
+    const fakeImg = { width: 41, height: 41, tag: 'nb3-albedo' };
+    const fakeEmissive = { width: 41, height: 41, tag: 'nb3-emissive' };
+    const assets = {
+        assetVersion: 'v73',
+        get: (id) => (id === 'overlay.effort.codex.max' ? fakeImg : null),
+        getSidecar: (id, ch) => (id === 'overlay.effort.codex.max' && ch === 'emissive' ? fakeEmissive : null),
+    };
+
+    const fromAsset = providerEffortRegaliaStamp('codex', 'max', assets);
+    assert.ok(fromAsset);
+    assert.equal(fromAsset.fromAsset, true);
+    assert.equal(fromAsset.source, fakeImg);
+    assert.equal(fromAsset.emissive, fakeEmissive);
+    assert.equal(fromAsset.materialName, 'metal');
+
+    const fallback = providerEffortRegaliaStamp('deepseek', 'ultra', assets);
+    assert.ok(fallback);
+    assert.equal(fallback.fromAsset, false);
+    assert.equal(fallback.width, PROVIDER_REGALIA_TIERS.ultra.size);
+    assert.equal(fallback.height, PROVIDER_REGALIA_TIERS.ultra.size);
+    assert.ok(fallback.emissive);
+    assert.ok(fallback.source.fills.length > fallback.emissive.fills.length, 'non-emissive keyline preserved');
+});
+
+test('providerEffortRegaliaHoverLift is static under reduced motion and bounded in [-1, 0]', () => {
+    assert.equal(providerEffortRegaliaHoverLift('agent-ds-1', 700, false), 0);
+    const seen = new Set();
+    for (let ms = 0; ms < 3000; ms += 100) {
+        const lift = providerEffortRegaliaHoverLift('agent-ds-1', ms, true);
+        assert.ok(lift === 0 || lift === -1);
+        seen.add(lift);
+    }
+    assert.deepEqual([...seen].sort((a, b) => a - b), [-1, 0]);
+});
+
+test('AgentSprite places provider effort regalia behind head on Layer 1 alongside Codex back-carried weapons', (t) => {
+    stubCanvasDocument(t);
+    const sprite = new AgentSprite({
+        id: 'sol-paladin-1',
+        status: AgentStatus.WORKING,
+        provider: 'codex',
+        model: 'gpt-6.2-sol',
+        effort: 'ultra',
+    }, { deferInitialTarget: true });
+    sprite.motionScale = 0;
+
+    const ultraId = getModelVisualIdentity('gpt-6.2-sol', 'ultra', 'codex', sprite.agent.id);
+    const bounds = { minX: 24, maxX: 64, minY: 18, maxY: 74 };
+    sprite._layoutProviderRegaliaMark(ultraId, ultraId.spriteId, 100, 200, bounds, 92);
+
+    assert.ok(sprite._providerRegaliaMark, 'ultra Sol gets behind-head Codex paladin aureole');
+    assert.equal(sprite._providerRegaliaMark.width, PROVIDER_REGALIA_TIERS.ultra.size);
+    assert.equal(sprite._providerRegaliaMark.height, PROVIDER_REGALIA_TIERS.ultra.size);
+    assert.equal(sprite._providerRegaliaMark.x, 100 + 46 - (PROVIDER_REGALIA_TIERS.ultra.size >> 1));
+    assert.equal(
+        sprite._providerRegaliaMark.baseY,
+        200 + providerEffortRegaliaHeadCenterY(ultraId.spriteId, bounds, 92) - (PROVIDER_REGALIA_TIERS.ultra.size >> 1),
+    );
+    assert.equal(sprite._providerRegaliaMark.y, sprite._providerRegaliaMark.baseY, 'static under reduced motion');
+
+    // Emit GPU world records and verify Layer 1 ordering before body (Layer 2).
+    sprite._gpuFrameRecord = {
+        id: `agent:${sprite.agent.id}`,
+        stableKey: sprite.agent.id,
+        alpha: 0.9,
+        shadeExempt: false,
+        frameGeometry: { dx: 100, dy: 200 },
+    };
+    const records = sprite.getGpuWorldRecords();
+    const regaliaIdx = records.findIndex((r) => r.id === `${PROVIDER_REGALIA_ID_PREFIX}${sprite.agent.id}`);
+    const bodyIdx = records.findIndex((r) => r.id === `agent:${sprite.agent.id}`);
+    assert.ok(regaliaIdx >= 0, 'GPU world records include provider effort regalia');
+    assert.ok(regaliaIdx < bodyIdx, 'regalia emits before body so helm/head renders in front');
+    const rec = records[regaliaIdx];
+    assert.equal(rec.layer, 1);
+    assert.equal(rec.sourceKind, 'individual');
+    assert.equal(rec.writesDepth, false);
+    assert.equal(rec.occluder, 0);
+    assert.ok(rec.emissiveSource);
+    assert.equal(rec.alpha, 0.9);
+
+    // Verify agentLayerRecords supports simultaneous back weapon + behind-head regalia at Layer 1.
+    const combined = agentLayerRecords({
+        weaponBack: [{ id: 'weapon-back' }, rec],
+        body: { id: 'body' },
+    });
+    assert.deepEqual(
+        combined.map((r) => [r.id, r.layer]),
+        [['weapon-back', 1], [rec.id, 1], ['body', 2]],
+    );
+
+    // Lower effort clears the regalia mark.
+    const highId = getModelVisualIdentity('gpt-6.2-sol', 'high', 'codex', sprite.agent.id);
+    sprite._layoutProviderRegaliaMark(highId, highId.spriteId, 100, 200, bounds, 92);
+    assert.equal(sprite._providerRegaliaMark, null);
+    assert.equal(sprite._providerRegaliaRecord(), null);
+
+    // Departed agent clears regalia even at ultra effort.
+    sprite.agent.isDeparted = true;
+    sprite._layoutProviderRegaliaMark(ultraId, ultraId.spriteId, 100, 200, bounds, 92);
+    assert.equal(sprite._providerRegaliaMark, null);
+});
+
+test('all 4 new .b swarm bodies are reachable via model variants and calibrated for provider effort regalia', () => {
+    const variantChecks = [
+        ['deepseek/deepseek-v4-pro', 'deepseek', 'agent.deepseek.pro.b'],
+        ['gemini-4-argon', 'antigravity', 'agent.gemini.argon.b'],
+        ['gemini-4-hydrogen', 'antigravity', 'agent.gemini.hydrogen.b'],
+        ['grok-4.7', 'grok', 'agent.grok.base.b'],
+    ];
+    for (const [model, provider, variantId] of variantChecks) {
+        assert.ok(
+            Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_HEAD_Y, variantId),
+            `${variantId} has calibrated head center Y`,
+        );
+        let found = false;
+        for (let i = 0; i < 64; i++) {
+            const id = getModelVisualIdentity(model, 'max', provider, `swarm-probe-${i}`);
+            if (id.spriteId === variantId) {
+                found = true;
+                break;
+            }
+        }
+        assert.equal(found, true, `${model} resolves ${variantId} for swarm diversity`);
+    }
+});

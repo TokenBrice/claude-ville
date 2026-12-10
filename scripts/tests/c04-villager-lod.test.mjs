@@ -161,7 +161,7 @@ test('C-04: AgentGroundMarks contact shadow widens to 0.84x and strengthens core
 test('C-04: the roster retains material and occluder sidecars, and gpt6astra.b trim avoids face skin', () => {
     const manifest = loadSpriteManifest();
     const chars = collectSpriteEntries(manifest).filter((e) => e.id?.startsWith('agent.'));
-    assert.equal(chars.length, 40, '40 roster characters');
+    assert.equal(chars.length, 44, '44 roster characters');
     for (const entry of chars) {
         assert.equal(entry.materialSidecar, true, `${entry.id} declares materialSidecar: true`);
         assert.equal(entry.occluderSidecar, true, `${entry.id} declares occluderSidecar: true`);
