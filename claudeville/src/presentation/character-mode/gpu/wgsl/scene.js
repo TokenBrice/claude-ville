@@ -70,6 +70,7 @@ import { GROUND_CAST_WATER_SHARE } from '../../RakingLight.js';
 import { APERTURE_SPILL } from '../../LightSourceRegistry.js';
 import { FIRELIGHT_DARK_SHARE, FIRELIGHT_PILOT_LANDMARK } from '../Firelight.js';
 import { SUN_SHADE_WGSL } from '../SunShade.js';
+import { MATERIAL_CLASS_IDS } from '../../MaterialRegistry.js';
 
 const LIGHT_ROLE_ATTENTION = LIGHT_ROLE_CODES.attention;
 // GpuWorldRenderer glslRgb in WGSL spelling (channel / 255 at six decimals).
@@ -932,6 +933,50 @@ fn sampleSurfaceV1(uv: vec2f) -> SurfaceV1Sample {
   );
 }
 
+// v0.75 Pass 1 (P1-D) — zero-VRAM analytic 2:1 ground micro-relief normal pass
+// for terrain:static (cobblestones, plaza flagstones, medallion, 3 px kerbs,
+// ashlar dais stairs, cliff/bank ledges, and earth/meadow micro-grain).
+struct GroundReliefSample {
+  normal: vec3f,
+  weight: f32,
+  crevice: f32,
+  valid: bool,
+}
+
+fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> GroundReliefSample {
+  let empty = GroundReliefSample(vec3f(0.0, 0.0, 1.0), 0.0, 0.0, false);
+  if ((v_flags & RECORD_FLAG_RELIEF) == 0u || (frame.frontier.x & 4u) == 0u) { return empty; }
+  if (materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) { return empty; }
+  let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
+  if (reliefStrength <= 0.0 || batch.albedoPaged != 0u) { return empty; }
+  let dims = vec2i(textureDimensions(albedo));
+  if (dims.x < 3 || dims.y < 3) { return empty; }
+  var matWeight = 0.35;
+  if (materialNear(material, ${MATERIAL_CLASS_IDS.stone}.0) > 0.5 || materialNear(material, ${MATERIAL_CLASS_IDS.cobble}.0) > 0.5) {
+    matWeight = 1.0;
+  } else if (materialNear(material, ${MATERIAL_CLASS_IDS.earth}.0) > 0.5 || materialNear(material, ${MATERIAL_CLASS_IDS.timber}.0) > 0.5) {
+    matWeight = 0.55;
+  } else if (materialNear(material, ${MATERIAL_CLASS_IDS.foliage}.0) > 0.5) {
+    matWeight = 0.35;
+  }
+  let lo = vec2i(0);
+  let hi = dims - vec2i(1);
+  let p = clamp(vec2i(uv * batch.albedoSize), lo, hi);
+  let hC = dot(textureLoad(albedo, p, 0).rgb, GRADE_LUMA);
+  if (hC <= 0.05) { return empty; }
+  let hL = dot(textureLoad(albedo, clamp(p + vec2i(-1, 0), lo, hi), 0).rgb, GRADE_LUMA);
+  let hR = dot(textureLoad(albedo, clamp(p + vec2i(1, 0), lo, hi), 0).rgb, GRADE_LUMA);
+  let hU = dot(textureLoad(albedo, clamp(p + vec2i(0, -1), lo, hi), 0).rgb, GRADE_LUMA);
+  let hD = dot(textureLoad(albedo, clamp(p + vec2i(0, 1), lo, hi), 0).rgb, GRADE_LUMA);
+  let gx = hR - hL;
+  let gy = hD - hU;
+  let k = 4.5 * matWeight;
+  let n = normalize(vec3f(-gx * k, -gy * k, 1.0));
+  let avg = 0.25 * (hL + hR + hU + hD);
+  let crevice = clamp((avg - hC) * 3.5, 0.0, 1.0);
+  return GroundReliefSample(n, matWeight, crevice, true);
+}
+
 // main() from the receiver classification on: the light loop, the radiance,
 // column, ramp, pool and rim landings, fog, emission and the atmosphere
 // courses. Returns the lit colour; the baked rim's night alpha is written
@@ -952,6 +997,31 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   let surfV1 = sampleSurfaceV1(uv);
   let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
   let surfReliefActive = surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
+  // v0.75 P1-D — zero-VRAM analytic micro-relief on terrain:static (strictly
+  // skipped on surface-v1 pages, water, dark ink crevices, or reliefStrength == 0).
+  var groundRelief = GroundReliefSample(vec3f(0.0, 0.0, 1.0), 0.0, 0.0, false);
+  if (!surfV1.valid && !waterMaterial && reliefStrength > 0.0) {
+    groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma);
+  }
+  let groundReliefActive = groundRelief.valid;
+  if (groundReliefActive && frame.sun.w > 0.0) {
+    let sunZ = mix(0.95, 0.45, frame.sun.z);
+    let sunDir = normalize(vec3f(frame.sun.xy, sunZ));
+    // Relative slope response against flat ground (0, 0, 1) preserves the
+    // island's calibrated value ladder while carving cobble/kerb bevels.
+    let slopeDot = dot(groundRelief.normal, sunDir) - sunDir.z;
+    let angleBoost = mix(0.60, 1.35, frame.sun.z);
+    let sunTerm = slopeDot * 0.22 * angleBoost * groundRelief.weight * reliefStrength * frame.sun.w;
+    let creviceTerm = -groundRelief.crevice * 0.08 * mix(0.75, 1.15, frame.sun.z) * groundRelief.weight * reliefStrength * frame.sun.w;
+    let rawCourse = sunTerm + creviceTerm;
+    let course = clamp(round(rawCourse * 32.0) / 32.0, -0.22, 0.22);
+    let reliefTint = select(
+      mix(vec3f(1.0), vec3f(0.94, 0.96, 1.05), clamp(-course * 3.0, 0.0, 1.0) * mix(0.45, 0.90, frame.sun.z)),
+      mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), clamp(course * 3.5, 0.0, 1.0) * mix(0.35, 1.0, frame.sun.z)),
+      course > 0.0
+    );
+    color = clamp(color * (1.0 + course) * reliefTint, vec3f(0.0), vec3f(1.0));
+  }
   // 3.2 — the wet receiver is classified lazily.
   var wetReceiver = -1.0;
   let waterReceiver = materialNear(material, 8.0);
@@ -1116,6 +1186,8 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var bodyMaxLuma = 0.0;
   var surfRimLight = vec3f(0.0);
   var surfRimPeak = 0.0;
+  var groundRimLight = vec3f(0.0);
+  var groundRimPeak = 0.0;
   for (var n = 0; n < ${MAX_LIGHT_RECORDS}; n++) {
     if (n >= receiverLights) { break; }
     var i = n;
@@ -1288,6 +1360,29 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       if (poolTaps) { tapShape = clamp(tapShape * reliefMod, vec4f(0.0), vec4f(1.25)); }
       if (surfV1.curvature == 1u && ndotl > 0.15) {
         surfRimWeight = step(0.15, ndotl) * (0.5 + 0.5 * step(0.50, ndotl)) * clamp(shape, 0.0, 1.0);
+      }
+    } else if (groundReliefActive && !attention && !backlitRim && shape > 0.0) {
+      let lightDir2D = -toReceiver.xy;
+      let lightDirLen = length(lightDir2D);
+      var grazing = 0.0;
+      if (lightDirLen > 0.5) {
+        grazing = dot(groundRelief.normal.xy, normalize(lightDir2D));
+      }
+      let grazeStep = round(clamp(grazing, -1.0, 1.0) * 4.0) * 0.25;
+      let strengthClamped = clamp(reliefStrength, 0.0, 1.65);
+      let grazeGain = 1.0 + grazeStep * 0.36 * groundRelief.weight * strengthClamped;
+      let mortarAtten = 1.0 - groundRelief.crevice * 0.28 * groundRelief.weight * strengthClamped;
+      let groundMod = clamp(grazeGain * mortarAtten, 0.55, 1.35);
+      shape = clamp(shape * groundMod, 0.0, 1.25);
+      if (poolTaps) { tapShape = clamp(tapShape * groundMod, vec4f(0.0), vec4f(1.25)); }
+      if (grazeStep > 0.20) {
+        let localPeak = grazeStep * groundRelief.weight * clamp(shape, 0.0, 1.0);
+        let contrib = lightColor.rgb * light.w * lightColor.a * localPeak;
+        let contribLuma = dot(contrib, GRADE_LUMA);
+        if (contribLuma > groundRimPeak) {
+          groundRimPeak = contribLuma;
+          groundRimLight = contrib;
+        }
       }
     }
     if (backlitRim) {
@@ -1516,6 +1611,14 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let rimStep = floor(clamp(surfRimPeak * 0.35 * reliefStrength, 0.0, 0.25) * 16.0 + 0.5) / 16.0;
     if (rimStep > 0.0) {
       let rimHue = surfRimLight / max(surfRimPeak, 0.001);
+      color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
+    }
+  }
+  // v0.75 P1-D — stepped 1/32 raking bevel highlight on lantern-lit ground masonry.
+  if (groundReliefActive && groundRimPeak > 0.01) {
+    let rimStep = floor(clamp(groundRimPeak * 0.22 * reliefStrength, 0.0, 0.15625) * 32.0 + 0.5) / 32.0;
+    if (rimStep > 0.0) {
+      let rimHue = groundRimLight / max(groundRimPeak, 0.001);
       color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
     }
   }

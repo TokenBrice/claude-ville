@@ -406,7 +406,7 @@ function halfFloatsToFloat32(halves) {
     return out;
 }
 
-export const MAX_SURFACE_PAGES = 32;
+export const MAX_SURFACE_PAGES = 64;
 
 export class GpuWorldRendererWebGPU {
     constructor(canvas, { enabled = true, device = null, adapter = null, pipelines = null, frontierEnabled } = {}) {
