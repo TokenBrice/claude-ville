@@ -1,0 +1,552 @@
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const {
+  DATE_KEY_RE,
+  SceneValidationError,
+  compileChronicleStory,
+  validateAndSanitizeSceneInput,
+} = require('../src/application/ChronicleStoryCompiler.js');
+
+const ILLUMINATOR_MODEL = 'gemini-nano-banana-3';
+const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent';
+const SAFE_PLATE_ID_RE = /^\d{4}-\d{2}-\d{2}-[a-z]+-[a-f0-9]{8}$/;
+const API_KEY_RE = /^[\x21-\x7e]{10,256}$/;
+const REQUEST_TIMEOUT_MS = 45_000;
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+// Base64-encoded 12 MB image + JSON envelope (~4/3x + overhead).
+const MAX_RESPONSE_BYTES = 18 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES = 4096;
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+class IlluminatorError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'IlluminatorError';
+    this.statusCode = statusCode;
+  }
+}
+
+function isContainedPath(root, candidate) {
+  return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+function detectImageFormat(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return null;
+  if (buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+    return { mimeType: 'image/png', ext: '.png' };
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mimeType: 'image/jpeg', ext: '.jpg' };
+  }
+  return null;
+}
+
+function sanitizeErrorText(text, secretKey) {
+  let clean = String(text || '');
+  if (secretKey) {
+    clean = clean.split(secretKey).join('[redacted]');
+  }
+  return clean.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
+}
+
+async function readResponseBufferCapped(response, maxBytes) {
+  const contentLength = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new IlluminatorError(502, 'Upstream response exceeded maximum allowed size.');
+  }
+
+  if (response.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    let total = 0;
+    for await (const rawChunk of response.body) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      total += chunk.length;
+      if (total > maxBytes) {
+        await response.body?.cancel?.().catch(() => {});
+        throw new IlluminatorError(502, 'Upstream response exceeded maximum allowed size.');
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  if (typeof response.arrayBuffer === 'function') {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new IlluminatorError(502, 'Upstream response exceeded maximum allowed size.');
+    }
+    return buf;
+  }
+
+  if (typeof response.text === 'function') {
+    const buf = Buffer.from(await response.text(), 'utf8');
+    if (buf.length > maxBytes) {
+      throw new IlluminatorError(502, 'Upstream response exceeded maximum allowed size.');
+    }
+    return buf;
+  }
+
+  throw new IlluminatorError(502, 'Upstream response body was empty.');
+}
+
+function writeFileAtomic(filePath, data, { mode = 0o600 } = {}) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tempPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, data, { mode });
+    try { fs.chmodSync(tempPath, mode); } catch { /* best-effort on non-POSIX */ }
+    fs.renameSync(tempPath, filePath);
+    try { fs.chmodSync(filePath, mode); } catch { /* best-effort on non-POSIX */ }
+  } catch (err) {
+    try { fs.unlinkSync(tempPath); } catch { /* ignore cleanup errors */ }
+    throw err;
+  }
+}
+
+function createIlluminatorService({
+  baseDir = null,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  spritesRoot = path.join(__dirname, '..', 'assets', 'sprites'),
+} = {}) {
+  const pinnedBaseDir = baseDir ? path.resolve(baseDir) : null;
+  function getStoragePaths() {
+    const resolvedBaseDir = pinnedBaseDir || path.resolve(
+      env?.CLAUDEVILLE_ILLUMINATOR_DIR || path.join(os.homedir(), '.claudeville'),
+    );
+    return {
+      baseDir: resolvedBaseDir,
+      keyFilePath: path.join(resolvedBaseDir, 'illuminator-key.json'),
+      platesDir: path.join(resolvedBaseDir, 'plates'),
+    };
+  }
+  const resolvedSpritesRoot = path.resolve(spritesRoot);
+  const charactersRoot = path.join(resolvedSpritesRoot, 'characters');
+  const buildingsRoot = path.join(resolvedSpritesRoot, 'buildings');
+
+  let busy = false;
+
+  function readLocalKeyFile() {
+    const { keyFilePath } = getStoragePaths();
+    try {
+      const raw = fs.readFileSync(keyFilePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      const candidate = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      return API_KEY_RE.test(candidate) ? candidate : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveApiKey() {
+    const cvKey = typeof env?.CLAUDEVILLE_GEMINI_API_KEY === 'string'
+      ? env.CLAUDEVILLE_GEMINI_API_KEY.trim()
+      : '';
+    if (cvKey) return { apiKey: cvKey, keySource: 'env' };
+
+    const geminiKey = typeof env?.GEMINI_API_KEY === 'string'
+      ? env.GEMINI_API_KEY.trim()
+      : '';
+    if (geminiKey) return { apiKey: geminiKey, keySource: 'env' };
+
+    const localKey = readLocalKeyFile();
+    if (localKey) return { apiKey: localKey, keySource: 'local-file' };
+
+    return { apiKey: null, keySource: 'none' };
+  }
+
+  function listKnownCharacterDirs() {
+    const known = new Set();
+    try {
+      for (const entry of fs.readdirSync(charactersRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) known.add(entry.name);
+      }
+    } catch {
+      // Missing sprites dir fails closed in sprite validation.
+    }
+    return known;
+  }
+
+  function findPlateImagePath(platesDir, id, meta = null) {
+    const candidates = [];
+    if (meta?.ext === '.png' || meta?.ext === '.jpg') {
+      candidates.push({ filePath: path.join(platesDir, `${id}${meta.ext}`), ext: meta.ext });
+    }
+    candidates.push(
+      { filePath: path.join(platesDir, `${id}.png`), ext: '.png' },
+      { filePath: path.join(platesDir, `${id}.jpg`), ext: '.jpg' },
+    );
+    const seen = new Set();
+    for (const item of candidates) {
+      if (seen.has(item.filePath)) continue;
+      seen.add(item.filePath);
+      if (!isContainedPath(platesDir, item.filePath)) continue;
+      try {
+        if (fs.statSync(item.filePath).isFile()) return item;
+      } catch { /* continue */ }
+    }
+    return null;
+  }
+
+  function formatPublicMeta(meta) {
+    return {
+      id: meta.id,
+      url: `/api/illuminator/plate?id=${meta.id}`,
+      dateKey: meta.dateKey,
+      style: meta.style,
+      styleLabel: meta.styleLabel,
+      fable: meta.fable,
+      cast: Array.isArray(meta.cast) ? meta.cast : [],
+      createdAt: meta.createdAt,
+    };
+  }
+
+  function listPlates({ dateKey = null } = {}) {
+    if (dateKey !== null && dateKey !== undefined && dateKey !== '') {
+      if (typeof dateKey !== 'string' || !DATE_KEY_RE.test(dateKey)) {
+        throw new IlluminatorError(400, 'dateKey must match YYYY-MM-DD.');
+      }
+    }
+    const { platesDir } = getStoragePaths();
+    let entries;
+    try {
+      entries = fs.readdirSync(platesDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const plates = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const id = entry.name.slice(0, -5);
+      if (!SAFE_PLATE_ID_RE.test(id)) continue;
+      try {
+        const metaPath = path.join(platesDir, entry.name);
+        if (!isContainedPath(platesDir, metaPath)) continue;
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (!meta || meta.id !== id) continue;
+        if (dateKey && meta.dateKey !== dateKey) continue;
+        if (!findPlateImagePath(platesDir, id, meta)) continue;
+        plates.push(formatPublicMeta(meta));
+      } catch {
+        // Ignore corrupt plate metadata files.
+      }
+    }
+
+    plates.sort((a, b) => {
+      const aTime = Date.parse(a.createdAt || '') || 0;
+      const bTime = Date.parse(b.createdAt || '') || 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return String(b.id).localeCompare(String(a.id));
+    });
+    return plates;
+  }
+
+  function getStatus() {
+    const { apiKey, keySource } = resolveApiKey();
+    return {
+      configured: Boolean(apiKey),
+      keySource,
+      model: ILLUMINATOR_MODEL,
+      plateCount: listPlates().length,
+      busy,
+    };
+  }
+
+  function saveApiKey(rawKey) {
+    if (typeof rawKey !== 'string') {
+      throw new IlluminatorError(400, 'apiKey must be a string.');
+    }
+    const trimmed = rawKey.trim();
+    if (!API_KEY_RE.test(trimmed)) {
+      throw new IlluminatorError(
+        400,
+        'API key must be 10 to 256 printable ASCII characters with no whitespace.',
+      );
+    }
+    const { keyFilePath } = getStoragePaths();
+    writeFileAtomic(keyFilePath, JSON.stringify({ apiKey: trimmed }, null, 2) + '\n', { mode: 0o600 });
+    return getStatus();
+  }
+
+  function clearApiKey() {
+    const { keyFilePath } = getStoragePaths();
+    try {
+      fs.unlinkSync(keyFilePath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    return getStatus();
+  }
+
+  function getPlateFile(id) {
+    if (typeof id !== 'string' || !SAFE_PLATE_ID_RE.test(id)) {
+      throw new IlluminatorError(400, 'Invalid plate id.');
+    }
+    const { platesDir } = getStoragePaths();
+    let meta = null;
+    const metaPath = path.join(platesDir, `${id}.json`);
+    if (isContainedPath(platesDir, metaPath)) {
+      try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { meta = null; }
+    }
+    const found = findPlateImagePath(platesDir, id, meta);
+    if (!found) return null;
+
+    const realPlatesDir = fs.realpathSync(platesDir);
+    const realImagePath = fs.realpathSync(found.filePath);
+    if (!isContainedPath(realPlatesDir, realImagePath)) {
+      throw new IlluminatorError(400, 'Invalid plate path.');
+    }
+    const buffer = fs.readFileSync(realImagePath);
+    const detected = detectImageFormat(buffer);
+    const contentType = detected?.mimeType || (found.ext === '.jpg' ? 'image/jpeg' : 'image/png');
+    return { id, buffer, contentType };
+  }
+
+  function deletePlate(id) {
+    if (typeof id !== 'string' || !SAFE_PLATE_ID_RE.test(id)) {
+      throw new IlluminatorError(400, 'Invalid plate id.');
+    }
+    const { platesDir } = getStoragePaths();
+    let deleted = false;
+    for (const ext of ['.json', '.png', '.jpg']) {
+      const target = path.join(platesDir, `${id}${ext}`);
+      if (!isContainedPath(platesDir, target)) continue;
+      try {
+        fs.unlinkSync(target);
+        deleted = true;
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
+    return { ok: true, id, deleted };
+  }
+
+  function loadReferenceImageParts(sanitized) {
+    const parts = [];
+    for (const spriteId of sanitized.cast.slice(0, 4)) {
+      const portraitPath = path.resolve(charactersRoot, spriteId, 'portrait.png');
+      if (!isContainedPath(charactersRoot, portraitPath)) continue;
+      try {
+        const bytes = fs.readFileSync(portraitPath);
+        if (bytes.length > 0 && bytes.length <= 2 * 1024 * 1024) {
+          parts.push({
+            inlineData: {
+              mimeType: 'image/png',
+              data: bytes.toString('base64'),
+            },
+          });
+        }
+      } catch {
+        // Optional reference portrait missing on disk.
+      }
+    }
+
+    const landmarkDir = (sanitized.counts.releases > 0 || sanitized.arc === 'release_day')
+      ? 'building.harbor'
+      : 'building.archive';
+    const landmarkPath = path.resolve(buildingsRoot, landmarkDir, 'base.png');
+    if (isContainedPath(buildingsRoot, landmarkPath)) {
+      try {
+        const bytes = fs.readFileSync(landmarkPath);
+        if (bytes.length > 0 && bytes.length <= 2 * 1024 * 1024) {
+          parts.push({
+            inlineData: {
+              mimeType: 'image/png',
+              data: bytes.toString('base64'),
+            },
+          });
+        }
+      } catch {
+        // Optional landmark sprite missing on disk.
+      }
+    }
+
+    return parts;
+  }
+
+  function extractGeneratedImageBuffer(payload) {
+    const candidates = Array.isArray(payload?.candidates) ? payload.candidates : [];
+    for (const candidate of candidates) {
+      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      for (const part of parts) {
+        const inline = part?.inlineData || part?.inline_data || null;
+        if (inline && typeof inline.data === 'string' && inline.data.length > 0) {
+          const decoded = Buffer.from(inline.data, 'base64');
+          if (decoded.length === 0 || decoded.length > MAX_IMAGE_BYTES) {
+            throw new IlluminatorError(502, 'Generated image exceeded maximum allowed size (12 MB).');
+          }
+          const format = detectImageFormat(decoded);
+          if (!format) {
+            throw new IlluminatorError(502, 'Generated image was not a valid PNG or JPEG.');
+          }
+          return { buffer: decoded, ...format };
+        }
+      }
+    }
+    throw new IlluminatorError(502, 'Model response did not contain a valid generated image.');
+  }
+
+  async function generatePlate(rawScene) {
+    // 1. Strict server-side zero-PII validation (rejects unknown keys / PII with 400).
+    let sanitized;
+    try {
+      sanitized = validateAndSanitizeSceneInput(rawScene);
+    } catch (err) {
+      if (err instanceof SceneValidationError || err?.statusCode === 400) {
+        throw new IlluminatorError(400, err.message);
+      }
+      throw err;
+    }
+
+    // 2. Verify every cast spriteId against known local character sprite directories.
+    if (sanitized.cast.length > 0) {
+      const knownDirs = listKnownCharacterDirs();
+      for (const spriteId of sanitized.cast) {
+        if (!knownDirs.has(spriteId)) {
+          throw new IlluminatorError(400, `Unknown character sprite ID: "${spriteId}".`);
+        }
+      }
+    }
+
+    // 3. Enforce max-1 concurrent generation.
+    if (busy) {
+      throw new IlluminatorError(429, 'An illuminated plate is already being painted.');
+    }
+
+    // 4. Resolve local/env API key — zero network calls when unconfigured.
+    const { apiKey } = resolveApiKey();
+    if (!apiKey) {
+      throw new IlluminatorError(400, 'Gemini API key is not configured. Configure one in Settings.');
+    }
+    if (typeof fetchImpl !== 'function') {
+      throw new IlluminatorError(500, 'HTTP fetch client is unavailable.');
+    }
+
+    busy = true;
+    try {
+      const compiled = compileChronicleStory(sanitized);
+      const refParts = loadReferenceImageParts(sanitized);
+      const requestBody = {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              ...refParts,
+              { text: compiled.prompt },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            aspectRatio: '16:9',
+            imageSize: '1K',
+          },
+        },
+      };
+
+      let response;
+      try {
+        response = await fetchImpl(GEMINI_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(requestBody),
+          redirect: 'error',
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (err) {
+        const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+        throw new IlluminatorError(
+          isTimeout ? 504 : 502,
+          isTimeout
+            ? 'Image generation timed out.'
+            : 'Could not reach the Gemini image service.',
+        );
+      }
+
+      if (!response.ok) {
+        let upstreamDetail = '';
+        try {
+          const errBuf = await readResponseBufferCapped(response, MAX_ERROR_BODY_BYTES);
+          const parsedErr = JSON.parse(errBuf.toString('utf8'));
+          upstreamDetail = sanitizeErrorText(parsedErr?.error?.message || '', apiKey);
+        } catch {
+          await response.body?.cancel?.().catch(() => {});
+        }
+        const status = response.status === 401 || response.status === 403
+          ? 401
+          : (response.status === 429 ? 429 : 502);
+        const msg = status === 401
+          ? 'Gemini API key was rejected.'
+          : status === 429
+            ? 'Gemini API rate limit reached. Try again shortly.'
+            : (upstreamDetail
+              ? `Image generation failed (${response.status}): ${upstreamDetail}`
+              : `Image generation failed with HTTP ${response.status}.`);
+        throw new IlluminatorError(status, msg);
+      }
+
+      const rawBuffer = await readResponseBufferCapped(response, MAX_RESPONSE_BYTES);
+      let payload;
+      try {
+        payload = JSON.parse(rawBuffer.toString('utf8'));
+      } catch {
+        throw new IlluminatorError(502, 'Model returned invalid JSON.');
+      }
+
+      const { buffer: imageBuffer, mimeType, ext } = extractGeneratedImageBuffer(payload);
+      const id = `${sanitized.dateKey}-${sanitized.style}-${crypto.randomBytes(4).toString('hex')}`;
+      const createdAt = new Date().toISOString();
+      const metadata = {
+        id,
+        url: `/api/illuminator/plate?id=${id}`,
+        dateKey: sanitized.dateKey,
+        style: sanitized.style,
+        styleLabel: compiled.styleLabel,
+        fable: compiled.fable,
+        cast: [...sanitized.cast],
+        mimeType,
+        ext,
+        createdAt,
+      };
+
+      const { platesDir } = getStoragePaths();
+      fs.mkdirSync(platesDir, { recursive: true, mode: 0o700 });
+      writeFileAtomic(path.join(platesDir, `${id}${ext}`), imageBuffer, { mode: 0o600 });
+      writeFileAtomic(path.join(platesDir, `${id}.json`), JSON.stringify(metadata, null, 2) + '\n', { mode: 0o600 });
+
+      return formatPublicMeta(metadata);
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    getStatus,
+    saveApiKey,
+    clearApiKey,
+    listPlates,
+    getPlateFile,
+    deletePlate,
+    generatePlate,
+  };
+}
+
+module.exports = {
+  GEMINI_API_URL,
+  ILLUMINATOR_MODEL,
+  IlluminatorError,
+  MAX_IMAGE_BYTES,
+  SAFE_PLATE_ID_RE,
+  createIlluminatorService,
+};

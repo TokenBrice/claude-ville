@@ -19,6 +19,7 @@ const {
 const { createJsonPatch, DELTA_SNAPSHOT_INTERVAL_MS, keyedBroadcastState } = require('./server/broadcastState');
 const { createPerfRoutes, LINUX_WATCH_SAMPLE_INTERVAL_MS, PROCESS_ERROR_DETAIL_MAX_LENGTH } = require('./server/perfRoutes');
 const { createPortraitRoutes } = require('./server/portraitRoutes');
+const { createIlluminatorRoutes } = require('./server/illuminatorRoutes');
 const { createHobotnicaBridge } = require('./server/hobotnicaBridge');
 const { createWsTransport, RESYNC_FRESH_WINDOW_MS, WS_BACKPRESSURE_BYTES } = require('./server/wsTransport');
 const {
@@ -103,6 +104,7 @@ const portraits = createPortraitRoutes({
   getLiveSessionsForPortrait: watch.getLiveSessionsForPortrait,
   getCachedTeams: watch.getCachedTeams,
 });
+const illuminator = createIlluminatorRoutes();
 const bridge = createHobotnicaBridge({
   bootId: SERVER_IDENTITY.bootId,
   loopbackHost: LOOPBACK_HOST,
@@ -277,16 +279,23 @@ const API_ROUTES = {
     ['/api/changelog', staticFiles.handleGetChangelog],
     ['/api/portrait', portraits.handleGetPortrait],
     ['/api/portrait/status', portraits.handleGetPortraitStatus],
+    ['/api/illuminator/status', illuminator.handleGetStatus],
+    ['/api/illuminator/plates', illuminator.handleGetPlates],
+    ['/api/illuminator/plate', illuminator.handleGetPlate],
   ]),
   HEAD: new Map([
     ['/api/portrait', portraits.handleGetPortrait],
     ['/api/portrait/status', portraits.handleGetPortraitStatus],
+    ['/api/illuminator/plate', illuminator.handleGetPlate],
   ]),
   POST: new Map([
     ['/api/session-details', handlePostSessionDetails],
     ['/api/ingest/hook', bridge.handlePostIngestHook],
     ['/api/ingest/hobotnica', bridge.handlePostIngestHobotnica],
     ['/api/focus', bridge.handlePostFocus],
+    ['/api/illuminator/config', illuminator.handlePostConfig],
+    ['/api/illuminator/generate', illuminator.handlePostGenerate],
+    ['/api/illuminator/delete', illuminator.handlePostDelete],
   ]),
 };
 
@@ -294,11 +303,17 @@ const POST_ONLY_API_ROUTES = new Set([
   '/api/ingest/hook',
   '/api/ingest/hobotnica',
   '/api/focus',
+  '/api/illuminator/config',
+  '/api/illuminator/generate',
+  '/api/illuminator/delete',
 ]);
 
 const GET_ONLY_API_ROUTES = new Set([
   '/api/portrait',
   '/api/portrait/status',
+  '/api/illuminator/status',
+  '/api/illuminator/plates',
+  '/api/illuminator/plate',
 ]);
 
 const server = http.createServer((req, res) => {

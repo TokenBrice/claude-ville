@@ -1990,6 +1990,7 @@ export class App {
                     liveHistory: !this.simMode,
                     loomMiniatureResolver: this._getLoomMiniatureResolver(createLoomMiniatureResolver),
                     onExportTapestry: data => this._exportTapestry(data),
+                    onOpenSettings: () => this.topBar?._openSettings?.(),
                 });
                 this.chroniclePanel = panel;
                 return panel;
@@ -2015,35 +2016,52 @@ export class App {
         ]);
         if (this._destroyed || !this.modeManager) return;
         data.resolveMiniature ||= this._getLoomMiniatureResolver(createLoomMiniatureResolver);
-        const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
-        if (fromDashboard) this.modeManager.switchMode('character');
-        let diorama, cast;
-        try {
-            if (fromDashboard) {
-                await this.renderer?._worldResumePromise;
-                this._resizeWorldCanvas?.();
-            }
-            const card = await this.renderer?.strikePostcard({ save: false, crop: '16:9' });
-            if (!card?.ok) throw new Error('The World could not draw the tapestry diorama');
-            // The postcard's caption is outside the cropped scene.
-            diorama = document.createElement('canvas');
-            diorama.width = card.canvas.width;
-            diorama.height = Math.round(diorama.width * 9 / 16);
-            diorama.getContext('2d').drawImage(card.canvas, 0, 0);
+        const customDiorama = inputData?.dioramaImage || null;
+        let diorama = null;
+        let cast;
+        if (customDiorama) {
             cast = buildTapestryCast({
                 dateKey: data?.dateKey,
                 events: data?.events,
                 summary: data?.summary,
                 agentSprites: this.renderer?.agentSprites,
             });
-        } finally {
-            if (fromDashboard && !this._destroyed) this.modeManager.switchMode('dashboard');
+        } else {
+            const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
+            if (fromDashboard) this.modeManager.switchMode('character');
+            try {
+                if (fromDashboard) {
+                    await this.renderer?._worldResumePromise;
+                    this._resizeWorldCanvas?.();
+                }
+                const card = await this.renderer?.strikePostcard({ save: false, crop: '16:9' });
+                if (!card?.ok) throw new Error('The World could not draw the tapestry diorama');
+                // The postcard's caption is outside the cropped scene.
+                diorama = document.createElement('canvas');
+                diorama.width = card.canvas.width;
+                diorama.height = Math.round(diorama.width * 9 / 16);
+                diorama.getContext('2d').drawImage(card.canvas, 0, 0);
+                cast = buildTapestryCast({
+                    dateKey: data?.dateKey,
+                    events: data?.events,
+                    summary: data?.summary,
+                    agentSprites: this.renderer?.agentSprites,
+                });
+            } finally {
+                if (fromDashboard && !this._destroyed) this.modeManager.switchMode('dashboard');
+            }
         }
         const [resolvedCast, frameAssets] = await Promise.all([
             resolveTapestryCastBusts(cast),
             loadTapestryFrameAssets(),
         ]);
-        const { canvas } = renderChronicleTapestry({ ...data, diorama, cast: resolvedCast, frameAssets });
+        const { canvas } = renderChronicleTapestry({
+            ...data,
+            diorama,
+            ...(customDiorama ? { dioramaImage: customDiorama } : {}),
+            cast: resolvedCast,
+            frameAssets,
+        });
         const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
         if (!blob) throw new Error('Tapestry PNG encoding failed');
         const url = URL.createObjectURL(blob);
