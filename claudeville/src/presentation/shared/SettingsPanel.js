@@ -821,7 +821,12 @@ export class SettingsPanel {
             const response = await fetchFn('/api/illuminator/status', {
                 ...(controller ? { signal: controller.signal } : {}),
             });
-            if (!response?.ok || this._destroyed) return;
+            if (!response?.ok || this._destroyed) {
+                if (response?.status === 404 && !this._destroyed) {
+                    this._renderIlluminatorStatus(null, 'Restart the local ClaudeVille server to enable the Illuminator API.', 'error');
+                }
+                return;
+            }
             const status = await response.json();
             if (!this._destroyed) this._renderIlluminatorStatus(status);
         } catch {
@@ -847,7 +852,10 @@ export class SettingsPanel {
             const payload = await response.json().catch(() => ({}));
             if (this._destroyed) return;
             if (!response.ok) {
-                this._renderIlluminatorStatus(null, payload?.error || 'Could not save API key.', 'error');
+                const message = response.status === 404
+                    ? 'Restart the local ClaudeVille server to enable the Illuminator API.'
+                    : (payload?.error || 'Could not save API key.');
+                this._renderIlluminatorStatus(null, message, 'error');
                 return;
             }
             this._illuminatorInput.value = '';
@@ -872,7 +880,10 @@ export class SettingsPanel {
             const payload = await response.json().catch(() => ({}));
             if (this._destroyed) return;
             if (!response.ok) {
-                this._renderIlluminatorStatus(null, payload?.error || 'Could not clear local key.', 'error');
+                const message = response.status === 404
+                    ? 'Restart the local ClaudeVille server to enable the Illuminator API.'
+                    : (payload?.error || 'Could not clear local key.');
+                this._renderIlluminatorStatus(null, message, 'error');
                 return;
             }
             if (this._illuminatorInput) this._illuminatorInput.value = '';

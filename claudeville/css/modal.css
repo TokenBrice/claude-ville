@@ -819,8 +819,9 @@
 
 .chronicle__date-controls {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
     margin: 0 0 16px;
     padding-bottom: 16px;
     border-bottom: 1px solid var(--line-1);
@@ -828,6 +829,7 @@
 
 .chronicle__date-navigation {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
 }
@@ -842,9 +844,10 @@
 
 .chronicle__export-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    margin: 0 0 0 auto;
+    gap: 6px;
+    margin: 0;
 }
 
 .chronicle__ledger {
