@@ -120,6 +120,7 @@ test('all 5 NB3-authored provider ritual FX strips and emissive sidecars satisfy
         let opaqueTotal = 0;
         let emissiveTotal = 0;
         let maxEmissiveAlpha = 0;
+        let darkInkTotal = 0;
         const frameOpaque = [0, 0, 0, 0];
 
         for (let y = 0; y < albedo.height; y++) {
@@ -131,9 +132,20 @@ test('all 5 NB3-authored provider ritual FX strips and emissive sidecars satisfy
                 assert.ok(ea <= a, `${overlayId} emissive stays inside base alpha at (${x},${y})`);
                 if (a === 255) {
                     opaqueTotal++;
-                    frameOpaque[Math.floor(x / RITUAL_FX_FRAME_SIZE)]++;
+                    const frameIdx = Math.floor(x / RITUAL_FX_FRAME_SIZE);
+                    const fx0 = frameIdx * RITUAL_FX_FRAME_SIZE;
+                    frameOpaque[frameIdx]++;
                     colors.add((albedo.data[i] << 16) | (albedo.data[i + 1] << 8) | albedo.data[i + 2]);
+                    const isEdge = x === fx0 || x === fx0 + RITUAL_FX_FRAME_SIZE - 1 || y === 0 || y === albedo.height - 1
+                        || albedo.data[(y * albedo.width + x - 1) * 4 + 3] === 0
+                        || albedo.data[(y * albedo.width + x + 1) * 4 + 3] === 0
+                        || albedo.data[((y - 1) * albedo.width + x) * 4 + 3] === 0
+                        || albedo.data[((y + 1) * albedo.width + x) * 4 + 3] === 0;
+                    if (isEdge) {
+                        assert.equal(ea, 0, `${overlayId} exterior silhouette edge never emits at (${x},${y})`);
+                    }
                     if (albedo.data[i] === 6 && albedo.data[i + 1] === 4 && albedo.data[i + 2] === 2) {
+                        darkInkTotal++;
                         assert.equal(ea, 0, `${overlayId} #060402 ink never emits`);
                     }
                 }
@@ -145,7 +157,8 @@ test('all 5 NB3-authored provider ritual FX strips and emissive sidecars satisfy
         }
 
         assert.ok(colors.size <= 48, `${overlayId} respects statusOverlays 48-colour cap (${colors.size})`);
-        assert.ok(emissiveTotal > 100, `${overlayId} has rich emissive pixels (${emissiveTotal})`);
+        assert.ok(darkInkTotal >= 100, `${overlayId} has crisp #060402 keyline grounding (${darkInkTotal} px)`);
+        assert.ok(emissiveTotal > 100, `${overlayId} has rich core emissive pixels (${emissiveTotal})`);
         assert.ok(emissiveTotal < opaqueTotal, `${overlayId} keeps non-emissive dark contrast`);
         assert.ok(maxEmissiveAlpha <= 144, `${overlayId} stays below Tier-A ceiling (${maxEmissiveAlpha})`);
         for (let f = 0; f < 4; f++) {

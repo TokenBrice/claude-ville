@@ -70,6 +70,17 @@ The same request includes optional `hourly.temperature_2m` for cold breath. It c
 
 The village adapts forecast data from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The keyless endpoint is for [non-commercial use](https://open-meteo.com/en/terms).
 
+## Chronicle Illuminator (opt-in local BYOK)
+
+The Chronicle Illuminator is **offline by default** and makes zero outbound network requests unless explicitly configured with `CLAUDEVILLE_GEMINI_API_KEY` or a local `0600` key file (`~/.claudeville/illuminator-key.json`, configurable via `CLAUDEVILLE_ILLUMINATOR_DIR`; ambient `GEMINI_API_KEY` is intentionally ignored). All six routes enforce the standard loopback `Host`/`Origin` guard and strict `GET`/`POST` method checks (`405` on wrong method):
+
+- `GET /api/illuminator/status` — returns `{ configured, keySource, model, plateCount, busy }` with `Cache-Control: no-store`. Never returns the API key.
+- `POST /api/illuminator/config` — accepts `{ apiKey }` (saved atomically with `flag: 'wx'` and mode `0600` inside a `0700` directory) or `{ clear: true }` (deletes the local key file), returning the updated status.
+- `POST /api/illuminator/generate` — strictly validates a zero-PII symbolic scene object (`dateKey`, `style`, `season`, `sky`, `arc`, bounded integer `counts`, and up to 4 verified official sprite IDs in `cast`; unknown keys or freeform strings return `400`), compiles the art-direction prompt server-side via `ChronicleStoryCompiler.js`, attaches only local character portrait and landmark PNGs, and sends a single opt-in `POST` to `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` (`CLAUDEVILLE_ILLUMINATOR_MODEL`, default `gemini-nano-banana-3`) with `x-goog-api-key` header, `redirect: 'error'`, 45 s timeout, response byte cap, magic-byte validation, and max-1 concurrency (`429` if busy). Saves the finished image and sanitized metadata under `~/.claudeville/plates/`.
+- `GET /api/illuminator/plates` — lists cached plate metadata newest-first (optional `?dateKey=YYYY-MM-DD`), including `ext` and `mimeType`.
+- `GET /api/illuminator/plate?id=<id>` — streams a validated plate image (`SAFE_PLATE_ID_RE` + realpath containment) with `X-Content-Type-Options: nosniff`.
+- `POST /api/illuminator/delete` — accepts `{ id }` (`SAFE_PLATE_ID_RE`) and removes the cached image and metadata file.
+
 ## WebSocket messages
 
 `/ws` sends JSON text frames. A full frame, `init` (on connect and on resync) or `update`, carries `sessions`, the git-event tables, `collisions`, `teams`, `usage`, `seq`, `scanning`, `staleAt` and `timestamp`. A client that sent `{ type: 'hello', deltas: true, deltaVersion: 2 }` also receives `update-delta` patches between full frames ([framing and sequencing](design-decisions.md#hand-written-websocket-framing)).

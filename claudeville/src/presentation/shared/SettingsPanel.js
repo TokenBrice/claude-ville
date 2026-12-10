@@ -799,6 +799,9 @@ export class SettingsPanel {
                 effectiveTone = 'off';
             }
         }
+        if (status && typeof status === 'object') {
+            this._lastIlluminatorStatus = status;
+        }
         elStatus.textContent = text;
         elStatus.classList.toggle('settings-illuminator__status--ready', effectiveTone === 'ready');
         elStatus.classList.toggle('settings-illuminator__status--error', effectiveTone === 'error');
@@ -877,8 +880,8 @@ export class SettingsPanel {
         } catch {
             if (!this._destroyed) this._renderIlluminatorStatus(null, 'Could not reach local server.', 'error');
         } finally {
-            if (!this._destroyed && this._illuminatorClearBtn && !this._illuminatorClearBtn.disabled) {
-                this._illuminatorClearBtn.disabled = false;
+            if (!this._destroyed && this._illuminatorClearBtn) {
+                this._illuminatorClearBtn.disabled = this._lastIlluminatorStatus?.keySource !== 'local-file';
             }
         }
     }

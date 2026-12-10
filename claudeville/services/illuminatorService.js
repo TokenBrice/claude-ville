@@ -10,8 +10,8 @@ const {
   validateAndSanitizeSceneInput,
 } = require('../src/application/ChronicleStoryCompiler.js');
 
-const ILLUMINATOR_MODEL = 'gemini-nano-banana-3';
-const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent';
+const DEFAULT_ILLUMINATOR_MODEL = 'gemini-nano-banana-3';
+const SAFE_MODEL_ID_RE = /^[a-z0-9._-]{3,64}$/i;
 const SAFE_PLATE_ID_RE = /^\d{4}-\d{2}-\d{2}-[a-z]+-[a-f0-9]{8}$/;
 const API_KEY_RE = /^[\x21-\x7e]{10,256}$/;
 const REQUEST_TIMEOUT_MS = 45_000;
@@ -19,6 +19,17 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 // Base64-encoded 12 MB image + JSON envelope (~4/3x + overhead).
 const MAX_RESPONSE_BYTES = 18 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 4096;
+
+function resolveIlluminatorModel(env) {
+  const override = typeof env?.CLAUDEVILLE_ILLUMINATOR_MODEL === 'string'
+    ? env.CLAUDEVILLE_ILLUMINATOR_MODEL.trim()
+    : '';
+  return override && SAFE_MODEL_ID_RE.test(override) ? override : DEFAULT_ILLUMINATOR_MODEL;
+}
+
+function geminiApiUrlForModel(model) {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+}
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -97,9 +108,15 @@ async function readResponseBufferCapped(response, maxBytes) {
 function writeFileAtomic(filePath, data, { mode = 0o600 } = {}) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    const dirStat = fs.statSync(dir);
+    if (typeof process.getuid === 'function' && dirStat.uid === process.getuid() && (dirStat.mode & 0o077) !== 0) {
+      fs.chmodSync(dir, 0o700);
+    }
+  } catch { /* best-effort on non-POSIX */ }
   const tempPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tempPath, data, { mode });
+    fs.writeFileSync(tempPath, data, { mode, flag: 'wx' });
     try { fs.chmodSync(tempPath, mode); } catch { /* best-effort on non-POSIX */ }
     fs.renameSync(tempPath, filePath);
     try { fs.chmodSync(filePath, mode); } catch { /* best-effort on non-POSIX */ }
@@ -135,6 +152,10 @@ function createIlluminatorService({
   function readLocalKeyFile() {
     const { keyFilePath } = getStoragePaths();
     try {
+      const st = fs.lstatSync(keyFilePath);
+      if (!st.isFile() || st.isSymbolicLink()) return null;
+      // Refuse group- or world-readable key files on POSIX hosts.
+      if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) return null;
       const raw = fs.readFileSync(keyFilePath, 'utf8');
       const parsed = JSON.parse(raw);
       const candidate = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
@@ -145,15 +166,12 @@ function createIlluminatorService({
   }
 
   function resolveApiKey() {
+    // Only honor explicit ClaudeVille opt-in env var or the local 0600 key file;
+    // never silently bill an ambient GEMINI_API_KEY belonging to another CLI.
     const cvKey = typeof env?.CLAUDEVILLE_GEMINI_API_KEY === 'string'
       ? env.CLAUDEVILLE_GEMINI_API_KEY.trim()
       : '';
     if (cvKey) return { apiKey: cvKey, keySource: 'env' };
-
-    const geminiKey = typeof env?.GEMINI_API_KEY === 'string'
-      ? env.GEMINI_API_KEY.trim()
-      : '';
-    if (geminiKey) return { apiKey: geminiKey, keySource: 'env' };
 
     const localKey = readLocalKeyFile();
     if (localKey) return { apiKey: localKey, keySource: 'local-file' };
@@ -195,6 +213,7 @@ function createIlluminatorService({
   }
 
   function formatPublicMeta(meta) {
+    const isJpeg = meta.ext === '.jpg' || meta.mimeType === 'image/jpeg';
     return {
       id: meta.id,
       url: `/api/illuminator/plate?id=${meta.id}`,
@@ -203,6 +222,8 @@ function createIlluminatorService({
       styleLabel: meta.styleLabel,
       fable: meta.fable,
       cast: Array.isArray(meta.cast) ? meta.cast : [],
+      ext: isJpeg ? 'jpg' : 'png',
+      mimeType: isJpeg ? 'image/jpeg' : 'image/png',
       createdAt: meta.createdAt,
     };
   }
@@ -250,10 +271,11 @@ function createIlluminatorService({
 
   function getStatus() {
     const { apiKey, keySource } = resolveApiKey();
+    const model = resolveIlluminatorModel(env);
     return {
       configured: Boolean(apiKey),
       keySource,
-      model: ILLUMINATOR_MODEL,
+      model,
       plateCount: listPlates().length,
       busy,
     };
@@ -453,8 +475,10 @@ function createIlluminatorService({
       };
 
       let response;
+      const model = resolveIlluminatorModel(env);
+      const endpointUrl = geminiApiUrlForModel(model);
       try {
-        response = await fetchImpl(GEMINI_API_URL, {
+        response = await fetchImpl(endpointUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -543,10 +567,12 @@ function createIlluminatorService({
 }
 
 module.exports = {
-  GEMINI_API_URL,
-  ILLUMINATOR_MODEL,
+  GEMINI_API_URL: geminiApiUrlForModel(DEFAULT_ILLUMINATOR_MODEL),
+  ILLUMINATOR_MODEL: DEFAULT_ILLUMINATOR_MODEL,
   IlluminatorError,
   MAX_IMAGE_BYTES,
   SAFE_PLATE_ID_RE,
   createIlluminatorService,
+  resolveIlluminatorModel,
+  geminiApiUrlForModel,
 };

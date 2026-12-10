@@ -2018,12 +2018,13 @@ export class ChroniclePanel {
                 tapestryBtn.disabled = typeof this.onExportTapestry !== 'function';
                 tapestryBtn.addEventListener('click', () => { void this._exportPlateInTapestry(plate); });
 
+                const ext = plate.ext === 'jpg' || plate.mimeType === 'image/jpeg' ? 'jpg' : 'png';
                 const downloadLink = el('a', {
                     className: 'chronicle__export-button chronicle__illuminator-download',
-                    text: 'Download PNG',
+                    text: `Download ${ext.toUpperCase()}`,
                 });
                 downloadLink.href = plate.url;
-                downloadLink.download = `claudeville-plate-${plate.id}.png`;
+                downloadLink.download = `claudeville-plate-${plate.id}.${ext}`;
 
                 const deleteBtn = el('button', {
                     className: ['chronicle__export-button', 'chronicle__illuminator-delete'],

@@ -134,7 +134,7 @@ export function resolveWorkDownbeatStrip(
     const px = snap(x + strike.x * side * scale);
     const py = snap(y + strike.y * scale);
     const gate = admitMark ? getActiveMarkGovernor()?.admit(MarkTier.WORKING, px, py) : null;
-    if (gate && !gate.draw) return null;
+    if (gate && !gate.draw) return { shed: true };
 
     const pixelScale = Math.max(1, Math.round(scale));
     const dstSize = RITUAL_FX_FRAME_SIZE * pixelScale;

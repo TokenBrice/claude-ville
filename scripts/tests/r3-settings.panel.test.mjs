@@ -129,6 +129,7 @@ test('settings review reads every operator preference, sound levels as steps', (
         desktopAlerts: true,
         sidebarCollapsed: true,
         hdrHighlights: 'full',
+        surfaceRelief: 'subtle',
         signage: 'compact',
         speechDisplay: 'bubbles',
         glass: 'off',

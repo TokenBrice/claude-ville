@@ -3350,6 +3350,12 @@ export class AgentSprite {
             provider: this.agent?.provider,
             assets: this.assets,
         });
+        if (resolved?.shed) {
+            // MarkGovernor already evaluated and shed this beat on the GPU path;
+            // mark it GPU-owned so the Canvas overlay does not double-admit it.
+            this._ritualDownbeatGpuOwned = true;
+            return null;
+        }
         if (!resolved?.source) return null;
         const record = this._ritualDownbeatGpuRecord || (this._ritualDownbeatGpuRecord = {
             sy: 0, elevation: 0.54, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,

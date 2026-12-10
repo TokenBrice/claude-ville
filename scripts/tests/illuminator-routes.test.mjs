@@ -325,7 +325,7 @@ test('illuminator service enforces max-1 concurrency (429), magic-byte validatio
     // 2. Rejects non-PNG/JPEG payload (SVG/HTML) with 502
     const badFormatService = createIlluminatorService({
         baseDir,
-        env: { GEMINI_API_KEY: secretKey },
+        env: { CLAUDEVILLE_GEMINI_API_KEY: secretKey },
         fetchImpl: async () => makeStreamingJsonResponse({
             candidates: [{
                 content: {
@@ -349,7 +349,7 @@ test('illuminator service enforces max-1 concurrency (429), magic-byte validatio
     TINY_PNG.copy(oversizedBuf, 0, 0, 8);
     const oversizedService = createIlluminatorService({
         baseDir,
-        env: { GEMINI_API_KEY: secretKey },
+        env: { CLAUDEVILLE_GEMINI_API_KEY: secretKey },
         fetchImpl: async () => makeStreamingJsonResponse({
             candidates: [{
                 content: {
@@ -368,10 +368,29 @@ test('illuminator service enforces max-1 concurrency (429), magic-byte validatio
         (err) => err.statusCode === 502 && /12 MB|maximum allowed size/.test(err.message),
     );
 
-    // 4. Redacts secretKey if upstream error echoes it
+    // 4. Ambient GEMINI_API_KEY does NOT silently configure Illuminator (requires explicit CLAUDEVILLE_GEMINI_API_KEY or local key)
+    const ambientService = createIlluminatorService({
+        baseDir: makeTempDir('claudeville-ambient-'),
+        env: { GEMINI_API_KEY: secretKey },
+        fetchImpl: async () => { throw new Error('must not call network'); },
+    });
+    assert.equal(ambientService.getStatus().configured, false);
+    assert.equal(ambientService.getStatus().keySource, 'none');
+
+    // 5. Group/world-readable key file (0644) is rejected on POSIX hosts
+    if (process.platform !== 'win32') {
+        const looseDir = makeTempDir('claudeville-loose-');
+        fs.writeFileSync(path.join(looseDir, 'illuminator-key.json'), JSON.stringify({ apiKey: secretKey }), { mode: 0o644 });
+        fs.chmodSync(path.join(looseDir, 'illuminator-key.json'), 0o644);
+        const looseService = createIlluminatorService({ baseDir: looseDir, env: {} });
+        assert.equal(looseService.getStatus().configured, false);
+        fs.rmSync(looseDir, { recursive: true, force: true });
+    }
+
+    // 6. Redacts secretKey if upstream error echoes it (explicit CLAUDEVILLE_GEMINI_API_KEY)
     const leakyUpstream = createIlluminatorService({
         baseDir,
-        env: { GEMINI_API_KEY: secretKey },
+        env: { CLAUDEVILLE_GEMINI_API_KEY: secretKey },
         fetchImpl: async () => makeStreamingJsonResponse(
             { error: { message: `Invalid token ${secretKey} on upstream` } },
             { status: 500 },

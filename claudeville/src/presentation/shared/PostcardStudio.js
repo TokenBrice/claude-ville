@@ -317,6 +317,9 @@ export class PostcardStudio {
             if (this._selectedPlate?.url) {
                 this._platePreview.setAttribute?.('src', this._selectedPlate.url);
                 this._platePreview.hidden = false;
+                if (this._platePreview.style) {
+                    this._platePreview.style.objectFit = this.crop === 'full' ? 'contain' : 'cover';
+                }
             } else {
                 this._platePreview.hidden = true;
             }
@@ -454,12 +457,12 @@ export class PostcardStudio {
                 woodcutCorner, parchmentCorner, brassCorner, waxSeal,
             }))
             : null;
-        const caption = `ClaudeVille · ${plate.dateKey} · ${plate.styleLabel || plate.style}`;
+        // Zero-text invariant: illuminated plates carry no text caption band over the framed postcard.
         const canvas = composePostcard({
             surfaces: [img],
             width,
             height,
-            caption,
+            caption: '',
             unit: Math.max(1, Math.round(width / 640)),
             crop: this.crop,
             border: this.border,
