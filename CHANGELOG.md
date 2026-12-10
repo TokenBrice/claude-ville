@@ -2,6 +2,30 @@
 
 ---
 
+## v0.73.0 — *The Verdant Illuminator* · Dec 10, 2026
+
+A village-wide Nano Banana 3 Round 2 visual milestone—re-authoring the forest canopy, five lifted-roof cutaway interiors, offshore landmarks, repository monuments, festival props, and village fauna, completing 9/9 living building animations, adding four alternate swarm bodies, four provider-native behind-head effort regalia families, 6-frame run gaits and reactive portrait busts for the active roster, and an illuminated suite of Harbor medallions, guild crests, milestone seals, framed Postcard mats, and repeated-edge walnut UI chrome.
+
+- **Trees, foliage variants, and deterministic NB3 pipeline modes.**
+  - Extends `scripts/sprites/finish-nb3.mjs` (and `scripts/tests/finish-nb3.test.mjs`) with deterministic modes for cutaway interiors, species-locked vegetation with bare-trunk pairing, fauna sprite sheets, UI medallions, and 9-slice chrome tiles.
+  - Re-authors 28 legacy tree PNGs (`oak`, `maple`, `birch`, `willow`, `pine`, `poplar` plus `.bare`/`.snow` twins), patches `veg.tree.ash.world{,.snow}.png`, and introduces 6 silhouette variants (`veg.tree.oak.large.b`, `veg.tree.pine.tall.b`, `veg.tree.poplar.tall.b` plus winter twins) wired through `FoliageRenderer.js`, `GroundBake.js`, `SceneryEngine.js`, and `scripts/tests/turning-year.test.mjs`.
+- **Five illustrated cutaway interiors and 9/9 living building parts.**
+  - Re-authors all five lifted-roof cutaway interiors (`Command`, `Archive`, `Harbor`, `Watchtower`, `Mine`) from ten tracked Nano Banana 3 sources under `scripts/sprites/sources/` on single `-0.5` rear wall planes with zero foreground or live-fixture collisions, backed by deterministic `bake-cutaway-*.mjs` checks (`26/26` bakers passing).
+  - Completes 9/9 living building parity with Tavern `hearth.png` (gated off while banked), Watchtower `door.png`, Archive `astrolabe.png`, and `lamps`-gated Chronicle night accents (`building.portal/obeliskBraziersGlow.png`, `building.mine/crystalPlinthGlow.png`), palette-locks `building.watchtower` (`120 → 94` colors, removing its `art-budget.json` override), rebakes `world-pilot` (`2048×1056`), and adds `scripts/tests/building-part-gates.test.mjs`.
+- **Repository monuments, coastal landmarks, festival props, and village fauna.**
+  - Re-authors 22 world props (`prop.repoStone.{cairn,stone,pillar,obelisk}`, `prop.reefWreck`, `prop.beaconRock`, `prop.seaStack.{a,b,c}`, `prop.oreCart`, `prop.lakeShrine`, `prop.runeBrazier` + emissive sidecar, `prop.mangroveRoot.{arch,twisted}`, `prop.crabPots`, `prop.noticePillar`, `prop.toolRack`, and `prop.festival.*`) alongside a stepped bonfire flame cycle in `VillageCalendar.js`.
+  - Re-authors and foot-locks 12 livestock and village fauna assets (`sheep`, `goat`, `cow`, `deer`, `chicken`, `dog`, `cat`, `duck`, `songbird{,.up,.down}`, `fishSchoolKoi`), aligned with `WildlifeRenderer.js` waterline and pose crops and ratcheting `scripts/sprites/art-budget.json` down (`188 → 144` legacy entries, `0` violations).
+- **Scoped roster run gaits, 4 alternate `.b` bodies, reactive portraits, and 4 provider-native effort regalia.**
+  - Authors 6-frame, 8-direction `run` gaits for `agent.deepseek.pro`, `agent.gemini.carbon`, `agent.gemini.carbon.b`, `agent.gemini.argon`, `agent.gemini.hydrogen`, and `agent.grok.base`, and completes `agent.grok.base`'s missing `read`, `gaze`, `celebrate`, `drink`, and `think` strips (enforcing transparent undeclared direction cells in `manifest-validator.mjs`).
+  - Adds four full alternate `.b` swarm bodies (`agent.deepseek.pro.b`, `agent.gemini.argon.b`, `agent.grok.base.b`, `agent.gemini.hydrogen.b` — raising the roster to 44 characters) plus crisp 1 px-native `64×64` reactive portrait trios (`portrait{,.alert,.celebrate}.png`) across the active roster, wired in `AvatarCanvas.js` (`waiting_on_user`/`errored` → `alert`; `completed`/proud mood/`celebrate` → `celebrate`) and validated in `manifest-validator.mjs`.
+  - Ships 12 NB3-authored behind-head pixel-art effort halos + `.emissive.png` sidecars across four families (`deepseek`, `gemini` non-Neon, `grok`, `codex` × `xhigh`/`max`/`ultra`), riding Layer 1 with Canvas 2D/WebGL2/WebGPU parity, per-pose `headApex` seating offsets, and raw `max`/`ultra` tiers on non-celestial Codex models (`ProviderEffortRegalia.js`, `provider-effort-regalia.test.mjs`).
+- **The Illuminator's Press — UI medallions, guild crests, frames, tapestry busts, and chrome.**
+  - Adds 36 bespoke pixel-art UI assets under `claudeville/assets/ui/` (9 Harbor ship-class medallions, 10 provider guild crests, 5 Chronicle milestone seals, 4 carved frame ornaments/wax seal, Evensong emblem, Quiet Village Gate vignette, and repeated-edge `15×15` walnut/ornate 9-slice frames in `frame-kit.css`), wired through `UiAssets.js`, `HarborFleetCard.js`, `ChroniclePanel.js`, `ChronicleTapestry.js` (deterministic historical `64×64` cast busts, zero-PII), `Postcard.js` (4 mat presets with mat-ring clipping and preloaded living frames, `textCalls === 0`), `PostcardStudio.js`, `DashboardRenderer.js`, `QuotaLedgerCard.js`, `TopBar.js`, and `scripts/tests/v073-illuminators-press.test.mjs`.
+
+Collected from commits `8bc5b39e` through `9815128f`.
+
+---
+
 ## v0.72.1 — *The Calm Reach* · Dec 09, 2026
 
 Eliminates the blocky pale-blue diamond seam around the WebGPU Frontier Harbor basin so Harbor water blends seamlessly into the surrounding ocean across every lighting mood while preserving crisp live planar reflections and wave ripples.
