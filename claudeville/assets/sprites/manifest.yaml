@@ -2754,6 +2754,79 @@ statusOverlays:
       sources:
         - { id: emissive.overlay.effort.codex.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
 
+  # Provider-signature 4-frame craft ritual FX strips (WorkDownbeats.js):
+  # NB3-authored 128x32 (4 x 32x32) horizontal downbeat strips with matching
+  # `.emissive.png` sidecars for Canvas 2D and GPU Layer-5 emissive parity.
+  - id: overlay.ritual.claude
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Claude orbiting warm gold-amber calligraphy ribbon and arcane rune astrolabe spark ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.claude, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.codex
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Codex celestial solar blueprint lattice and golden paladin hammer flash ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.codex, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.deepseek
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of DeepSeek unfurling jade calligraphy scroll glyph and emerald ink wisps ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.deepseek, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.gemini
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Gemini crystalline diamond prism refraction and azure/violet sparkle facets ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.gemini, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.grok
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Grok crackling obsidian-and-ember forged lightning arc and iron sparks ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.grok, kind: rune, geometry: sidecar, strength: 0.54 }
+
   # W4-Pre 4.2 — The Glass 228x228 brass rim stamp (Spec 04 §4.7).
   # Baked deterministically by scripts/sprites/bake-inspection-glass.mjs:
   # exact 220 px transparent aperture + 4 px 3-course brass bezel, 0 AA.

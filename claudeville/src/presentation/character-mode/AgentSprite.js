@@ -14,7 +14,11 @@ import { agentTrimAccent } from '../shared/TeamColor.js';
 import { SpriteSheet, resolveActionFrame, WALK_FRAMES, IDLE_FRAMES, DIRECTIONS, DEFAULT_CELL } from './SpriteSheet.js';
 import { getActiveMarkGovernor, MarkTier, stillWorkState, formatComposingSliver } from './MarkGovernor.js';
 import { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE, ritualPhaseOffset } from './RitualConductor.js';
-import { drawWorkDownbeat } from './WorkDownbeats.js';
+import {
+    drawWorkDownbeat,
+    resolveWorkDownbeatStrip,
+    RITUAL_FX_ID_PREFIX,
+} from './WorkDownbeats.js';
 import { pulseAlpha, pulseBand01Frame } from './PulsePolicy.js';
 import { drawToolGlyphBadge, PLAN_MODE_GLYPH, PLAN_MODE_GLYPH_COLOR, toolGlyphKey } from './ToolGlyphBadge.js';
 import { elbowLeaderFills, isAttentionStatus } from './AttentionPlates.js';
@@ -1268,6 +1272,8 @@ export class AgentSprite {
         this._claudeHaloGpuRecord = null;
         this._providerRegaliaMark = null;
         this._providerRegaliaGpuRecord = null;
+        this._ritualDownbeatGpuOwned = false;
+        this._ritualDownbeatGpuRecord = null;
         this._lowZoomImpostor = false;
         this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
@@ -3247,10 +3253,12 @@ export class AgentSprite {
     }
 
     setGpuWorldEnabled(enabled) {
+        if (!enabled) this._ritualDownbeatGpuOwned = false;
         this.gpuOverlayRenderer.setEnabled(enabled);
     }
 
     getGpuWorldRecords() {
+        this._ritualDownbeatGpuOwned = false;
         const records = this.gpuOverlayRenderer.getRecords();
         const body = this._gpuFrameRecord;
         if (!body) return records;
@@ -3260,16 +3268,115 @@ export class AgentSprite {
         const stones = this._seatStoneStamps();
         const backWeapon = weapon('back');
         const backHalo = this._claudeHaloRecord() || this._providerRegaliaRecord();
+        const frontWeapon = weapon('front');
+        const ritualFx = !geometry?.lod ? this._ritualDownbeatRecord(body) : null;
+        if (ritualFx) this._ritualDownbeatGpuOwned = true;
         return agentLayerRecords({ body,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
             weaponBack: backWeapon && backHalo ? [backWeapon, backHalo] : (backWeapon || backHalo),
             frost: this._frostTintRecord(), snow: this._snowCapRecord(),
             hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
-            weaponFront: weapon('front'), artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
+            weaponFront: frontWeapon && ritualFx ? [frontWeapon, ritualFx] : (frontWeapon || ritualFx),
+            artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones && this._seatStoneRecord(stones.front, 'front'),
             candle: this._queueCandleRecord(), tankard: this._tankardRecord(), lantern: this._lanternRecord(),
             cairn: this._cairnRecord(),
         });
+    }
+
+    // Resolve the shared strike origin, side, scale, and clock for the active
+    // work downbeat so Canvas 2D and GPU Layer-5 emissive emission never drift.
+    _resolveToolRitualBeatSpec(frameGeometry) {
+        const ritual = this._toolRitual;
+        if (
+            this.observation?.state === 'stale'
+            || !ritual?.pose
+            || this.chatting
+            || this.moving
+            || departedTableau(this)
+        ) {
+            return null;
+        }
+        const { dx, dy, bounds, drawScale } = frameGeometry || {};
+        if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+        const animated = this.motionScale > 0 && ritual.motionEnabled !== false;
+        if (!animated) return null;
+        const contentHeight = Math.max(1, bounds.maxY - bounds.minY);
+        const centerX = dx + (bounds.minX + bounds.maxX) * drawScale / 2;
+        const handY = dy + (bounds.minY + contentHeight * 0.62) * drawScale;
+        const headY = dy + (bounds.minY + contentHeight * 0.18) * drawScale;
+        const directionKey = DIRECTIONS[this.direction] || 's';
+        const sideSign = ['sw', 'w', 'nw', 'n'].includes(directionKey) ? -1 : 1;
+        const gestureScale = Math.max(1, Number(drawScale) || 1);
+        const stripContact = this._workStripContact(frameGeometry);
+        if (stripContact) {
+            return {
+                ritual,
+                x: Math.round(stripContact.x),
+                y: Math.round(stripContact.y),
+                side: sideSign,
+                scale: gestureScale,
+                contact: this._poseCell.group,
+                now: this._poseCell.now,
+                fadingAlpha: 1,
+            };
+        }
+        const atHead = ritual.pose === 'signal' || ritual.pose === 'scan';
+        return {
+            ritual,
+            x: Math.round(centerX),
+            y: Math.round(atHead ? headY : handY),
+            side: sideSign,
+            scale: gestureScale,
+            contact: null,
+            now: Date.now(),
+            fadingAlpha: ritual.phase === 'fading' ? 0.5 : 1,
+        };
+    }
+
+    // Layer-5 GPU emissive record for provider-signature 4-frame craft ritual
+    // strips. Runs ahead of AgentGpuOverlayRenderer.draw so WebGPU/WebGL2 get
+    // native `.emissive.png` bloom while `_drawToolRitualOverlay` skips the
+    // duplicate Canvas blit (`_ritualDownbeatGpuOwned`).
+    _ritualDownbeatRecord(body = this._gpuFrameRecord) {
+        if (!body?.frameGeometry) return null;
+        const spec = this._resolveToolRitualBeatSpec(body.frameGeometry);
+        if (!spec) return null;
+        const resolved = resolveWorkDownbeatStrip(spec.ritual, spec.x, spec.y, {
+            side: spec.side,
+            scale: spec.scale,
+            now: spec.now,
+            contact: spec.contact,
+            provider: this.agent?.provider,
+            assets: this.assets,
+        });
+        if (!resolved?.source) return null;
+        const record = this._ritualDownbeatGpuRecord || (this._ritualDownbeatGpuRecord = {
+            sy: 0, elevation: 0.54, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            writesDepth: false, materialSource: null, occluderSource: null, sourceKind: 'individual',
+        });
+        record.id = `${RITUAL_FX_ID_PREFIX}${this.agent?.id}`;
+        record.stableKey = record.id;
+        record.material = materialClassId(resolved.materialName || 'glass-rune');
+        record.textureKey = resolved.key;
+        record.sidecarKey = `${resolved.key}:channels`;
+        record.emissiveSource = resolved.emissive || null;
+        record.textureRevision = resolved.key;
+        record.sidecarRevision = resolved.key;
+        record.source = resolved.source;
+        record.sourceWidth = resolved.source.width;
+        record.sourceHeight = resolved.source.height;
+        record.sx = resolved.sx;
+        record.sw = resolved.sw;
+        record.sh = resolved.sh;
+        record.x = resolved.x;
+        record.y = resolved.y;
+        record.width = resolved.width;
+        record.height = resolved.height;
+        record.flipX = resolved.flipX;
+        record.alpha = resolved.alpha * spec.fadingAlpha * (body.alpha ?? 1);
+        record.shadeExempt = true;
+        return record;
     }
 
     // VQ-9 — the rate-limited frost tint on the resident path: the cold slate
@@ -5192,13 +5299,15 @@ export class AgentSprite {
         // proportion to the villager instead of vanishing next to it. Static
         // poses (reduced motion) scale identically.
         const gestureScale = Math.max(1, Number(drawScale) || 1);
+        const gpuOwnsBeat = Boolean(this.gpuWorldEnabled && this._ritualDownbeatGpuOwned);
+        this._ritualDownbeatGpuOwned = false;
         ctx.save();
         // 7.3 — an authored work strip owns the gesture (no procedural tool
         // over its empty hands); the beat lands on the strip's contact point
         // when the contact frame is on screen.
         const stripContact = this._workStripContact(frameGeometry);
         if (stripContact) {
-            if (animated) {
+            if (animated && !gpuOwnsBeat) {
                 drawWorkDownbeat(ctx, ritual, Math.round(stripContact.x), Math.round(stripContact.y), {
                     side: sideSign,
                     scale: gestureScale,
@@ -5206,6 +5315,8 @@ export class AgentSprite {
                     // Keep the beat on the body cell's clock, even if this
                     // overlay is drawn across a gesture-cycle boundary.
                     now: this._poseCell.now,
+                    provider: this.agent?.provider,
+                    assets: this.assets,
                 });
             }
             ctx.restore();
@@ -5240,11 +5351,13 @@ export class AgentSprite {
         }
         // 6.6 — the Minor-tier work beat lands on the gesture's strike (every
         // third one); the static pose under reduced motion strikes nothing.
-        if (animated) {
+        if (animated && !gpuOwnsBeat) {
             const atHead = ritual.pose === 'signal' || ritual.pose === 'scan';
             drawWorkDownbeat(ctx, ritual, Math.round(centerX), Math.round(atHead ? headY : handY), {
                 side: sideSign,
                 scale: gestureScale,
+                provider: this.agent?.provider,
+                assets: this.assets,
             });
         }
         ctx.restore();

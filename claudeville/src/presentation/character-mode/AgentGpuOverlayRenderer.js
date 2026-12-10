@@ -39,7 +39,10 @@ export class AgentGpuOverlayRenderer {
     setEnabled(enabled) {
         const next = Boolean(enabled);
         this.host.gpuWorldEnabled = next;
-        if (!next) this.host._gpuFrameRecord = null;
+        if (!next) {
+            this.host._gpuFrameRecord = null;
+            this.host._ritualDownbeatGpuOwned = false;
+        }
     }
 
     releaseRenderResources() {
@@ -48,6 +51,7 @@ export class AgentGpuOverlayRenderer {
         this._liveWalkStripRef = null;
         this._walkStrip = null;
         this._groundRecords = null;
+        if (this.host) this.host._ritualDownbeatGpuOwned = false;
     }
 
     getRecords() {

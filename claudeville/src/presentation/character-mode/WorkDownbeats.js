@@ -13,6 +13,166 @@ import { ritualDownbeat } from './RitualConductor.js';
 
 const WORK = EFFECT_COLORS.work; // dark, mid, light ember
 
+export const RITUAL_FX_ID_PREFIX = 'ritual-fx:';
+export const RITUAL_FX_FRAME_SIZE = 32;
+export const RITUAL_FX_FRAME_COUNT = 4;
+const RITUAL_FX_STRIP_WIDTH = RITUAL_FX_FRAME_SIZE * RITUAL_FX_FRAME_COUNT;
+
+// Explicit literal overlay IDs registered in manifest.yaml (`statusOverlays`).
+// Keeping them as static literals guarantees `manifest-id-audit.mjs` and
+// `manifest-validator.mjs` verify every authored strip and emissive sidecar.
+export const PROVIDER_RITUAL_OVERLAY_IDS = Object.freeze({
+    claude: 'overlay.ritual.claude',
+    codex: 'overlay.ritual.codex',
+    deepseek: 'overlay.ritual.deepseek',
+    gemini: 'overlay.ritual.gemini',
+    grok: 'overlay.ritual.grok',
+});
+
+const PROVIDER_RITUAL_ALIASES = Object.freeze({
+    claude: 'claude',
+    codex: 'codex',
+    openai: 'codex',
+    deepseek: 'deepseek',
+    gemini: 'gemini',
+    antigravity: 'gemini',
+    grok: 'grok',
+});
+
+const PROVIDER_RITUAL_MATERIAL_NAME = Object.freeze({
+    claude: 'glass-rune',
+    codex: 'metal',
+    deepseek: 'glass-rune',
+    gemini: 'glass-rune',
+    grok: 'glass-rune',
+});
+
+const flippedStripCache = new WeakMap();
+
+export function ritualOverlayIdForProvider(provider) {
+    const family = PROVIDER_RITUAL_ALIASES[String(provider || '').trim().toLowerCase()];
+    return family ? PROVIDER_RITUAL_OVERLAY_IDS[family] : null;
+}
+
+export function ritualDownbeatFrameIndex(beat) {
+    if (!beat) return -1;
+    if (beat.phase === 'anticipation') return 0;
+    if (beat.phase === 'peak') return 1;
+    if (beat.phase === 'follow') return (Number(beat.step) || 0) >= 2 ? 3 : 2;
+    return -1;
+}
+
+function flippedHorizontalStrip(source) {
+    if (!source || typeof document === 'undefined') return null;
+    const cached = flippedStripCache.get(source);
+    if (cached) return cached;
+    const canvas = document.createElement?.('canvas');
+    if (!canvas) return null;
+    canvas.width = RITUAL_FX_STRIP_WIDTH;
+    canvas.height = RITUAL_FX_FRAME_SIZE;
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = false;
+    for (let f = 0; f < RITUAL_FX_FRAME_COUNT; f++) {
+        const fx = f * RITUAL_FX_FRAME_SIZE;
+        ctx.save();
+        ctx.translate(fx + RITUAL_FX_FRAME_SIZE, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(
+            source,
+            fx, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
+            0, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
+        );
+        ctx.restore();
+    }
+    canvas.__cvImmutable = true;
+    flippedStripCache.set(source, canvas);
+    return canvas;
+}
+
+function loadedRitualStrip(provider, assets) {
+    const family = PROVIDER_RITUAL_ALIASES[String(provider || '').trim().toLowerCase()];
+    if (!family || !assets?.get) return null;
+    const overlayId = PROVIDER_RITUAL_OVERLAY_IDS[family];
+    const image = assets.get(overlayId);
+    if (!image || !(image.width >= RITUAL_FX_STRIP_WIDTH) || !(image.height >= RITUAL_FX_FRAME_SIZE)) {
+        return null;
+    }
+    const emissive = assets.getSidecar?.(overlayId, 'emissive')
+        || assets.getMaterialSidecar?.(overlayId, 'emissive')
+        || null;
+    return {
+        family,
+        overlayId,
+        image,
+        emissive,
+        materialName: PROVIDER_RITUAL_MATERIAL_NAME[family] || 'glass-rune',
+    };
+}
+
+// Resolve a loaded provider craft ritual strip for the current beat (used by
+// both GPU Layer-5 emissive record emission and Canvas verification). Returns
+// null when reduced-motion is active, no beat is on screen, the provider uses
+// procedural fallback marks, the strip is unloaded, or MarkGovernor sheds it.
+export function resolveWorkDownbeatStrip(
+    ritual,
+    x,
+    y,
+    { side = 1, scale = 1, now = Date.now(), contact = null, provider = null, assets = null, admitMark = true } = {},
+) {
+    const beat = ritualDownbeat(ritual, now);
+    if (!beat) return null;
+    const strike = contact
+        ? { x: 0, y: 0, kind: STRIP_CONTACT_KIND[contact] || 'slash' }
+        : STRIKE_POINT[ritual.pose];
+    if (!strike) return null;
+    const loaded = loadedRitualStrip(provider, assets);
+    if (!loaded) return null;
+    const frame = ritualDownbeatFrameIndex(beat);
+    if (frame < 0) return null;
+
+    const px = snap(x + strike.x * side * scale);
+    const py = snap(y + strike.y * scale);
+    const gate = admitMark ? getActiveMarkGovernor()?.admit(MarkTier.WORKING, px, py) : null;
+    if (gate && !gate.draw) return null;
+
+    const pixelScale = Math.max(1, Math.round(scale));
+    const dstSize = RITUAL_FX_FRAME_SIZE * pixelScale;
+    const half = dstSize >> 1;
+    const mirrored = side < 0;
+    const flippedSource = mirrored ? flippedHorizontalStrip(loaded.image) : null;
+    const flippedEmissive = mirrored && flippedSource && loaded.emissive
+        ? flippedHorizontalStrip(loaded.emissive)
+        : null;
+    const source = flippedSource || loaded.image;
+    const emissive = mirrored && flippedSource ? flippedEmissive : loaded.emissive;
+
+    return {
+        family: loaded.family,
+        overlayId: loaded.overlayId,
+        materialName: loaded.materialName,
+        frame,
+        sx: frame * RITUAL_FX_FRAME_SIZE,
+        sy: 0,
+        sw: RITUAL_FX_FRAME_SIZE,
+        sh: RITUAL_FX_FRAME_SIZE,
+        x: px - half,
+        y: py - half,
+        px,
+        py,
+        width: dstSize,
+        height: dstSize,
+        scale: pixelScale,
+        side,
+        mirrored,
+        flipX: mirrored && !flippedSource,
+        alpha: beat.alpha * (gate?.alpha ?? 1),
+        source,
+        emissive,
+        key: `${RITUAL_FX_ID_PREFIX}${loaded.family}:${mirrored && flippedSource ? 'l' : 'r'}:${assets?.assetVersion || 1}`,
+    };
+}
+
 // Where each gesture meets its work, in the gesture's local units (the same
 // origin and scale AgentSprite draws the gesture with). `x` is mirrored by the
 // facing side. Head-height gestures (gaze, signal, scan) use the head origin.
@@ -48,7 +208,13 @@ const STRIP_CONTACT_KIND = Object.freeze({ strike: 'slash', tinker: 'chip', gaze
 
 // Draw the beat for `ritual` if one is on screen. (x, y) and `scale` are the
 // gesture origin and scale; `side` is +1 facing right, -1 facing left.
-export function drawWorkDownbeat(ctx, ritual, x, y, { side = 1, scale = 1, now = Date.now(), contact = null } = {}) {
+export function drawWorkDownbeat(
+    ctx,
+    ritual,
+    x,
+    y,
+    { side = 1, scale = 1, now = Date.now(), contact = null, provider = null, assets = null } = {},
+) {
     const beat = ritualDownbeat(ritual, now);
     if (!beat) return false;
     const strike = contact
@@ -62,6 +228,34 @@ export function drawWorkDownbeat(ctx, ritual, x, y, { side = 1, scale = 1, now =
     // before them, in a dense frame.
     const gate = getActiveMarkGovernor()?.admit(MarkTier.WORKING, px, py);
     if (gate && !gate.draw) return false;
+
+    const loaded = loadedRitualStrip(provider, assets);
+    const frame = loaded ? ritualDownbeatFrameIndex(beat) : -1;
+    if (loaded && frame >= 0) {
+        const pixelScale = Math.max(1, Math.round(scale));
+        const dstSize = RITUAL_FX_FRAME_SIZE * pixelScale;
+        const half = dstSize >> 1;
+        ctx.save();
+        ctx.globalAlpha *= beat.alpha * (gate?.alpha ?? 1);
+        ctx.imageSmoothingEnabled = false;
+        if (side < 0) {
+            ctx.translate(px, py);
+            ctx.scale(-1, 1);
+            ctx.drawImage(
+                loaded.image,
+                frame * RITUAL_FX_FRAME_SIZE, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
+                -half, -half, dstSize, dstSize,
+            );
+        } else {
+            ctx.drawImage(
+                loaded.image,
+                frame * RITUAL_FX_FRAME_SIZE, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
+                px - half, py - half, dstSize, dstSize,
+            );
+        }
+        ctx.restore();
+        return true;
+    }
 
     ctx.save();
     ctx.globalAlpha *= beat.alpha * (gate?.alpha ?? 1);
