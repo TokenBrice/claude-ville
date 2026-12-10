@@ -1970,11 +1970,28 @@ function quayColour(x, row, height, facing) {
 function bankColour(zone, x, row, height, facing, snow, grass) {
     const h = hash2(x, row, 911);
     if (zone === 1) {
-        if (row === 0) return snow ? SNOW[facing === 2 ? 2 : 3] : grass[facing === 2 ? 3 : 4];
-        if (row === height - 1) return TIDE[0];
-        if (row <= 2 && (x % 11) === 0) return TIMBER[1];
-        if (row === 1) return (x & 3) === 0 ? grass[2] : facing === 2 ? TIMBER[0] : DIRT[0];
-        if (row === 3 && x % 9 === 0) return SAND[0];
+        if (row === 0) {
+            if (snow) return SNOW[facing === 2 ? 2 : 3];
+            const tuft = hash2(x >> 1, 0, 913);
+            return grass[facing === 2 ? (tuft < 0.32 ? 2 : 3) : (tuft < 0.28 ? 3 : 4)];
+        }
+        if (row === height - 1) {
+            const mossCluster = hash2(x >> 2, 1, 915) < (facing === 2 ? 0.34 : 0.22);
+            return mossCluster && h < 0.65 ? TIDE[2] : TIDE[0];
+        }
+        const rootPos = ((x % 11) + 11) % 11;
+        if (row <= 2 && rootPos === 0 && hash2(x >> 2, 0, 917) < 0.65) return TIMBER[1];
+        if (row === 1) return hash2(x, 1, 913) < 0.32 ? grass[facing === 2 ? 1 : 2] : facing === 2 ? TIMBER[0] : DIRT[0];
+        const stoneCluster = Math.floor(x / 7);
+        if (row >= 2 && hash2(stoneCluster, 0, 919) < 0.24 && (x - stoneCluster * 7) < 3) {
+            const localX = x - stoneCluster * 7;
+            const lit = row === 2 && localX === 0 && facing < 2;
+            const cliffIdx = row === 2
+                ? (facing === 2 ? 2 : (lit ? 4 : 3))
+                : (facing === 2 ? 1 : 2);
+            return CLIFF[cliffIdx];
+        }
+        if (row === 3 && ((x % 9) + 9) % 9 === 0) return SAND[0];
         return row === 2 ? DIRT[2 - facing] : facing === 2 ? TIMBER[0] : DIRT[1 - facing];
     }
     if (zone === 3) {
@@ -1986,16 +2003,33 @@ function bankColour(zone, x, row, height, facing, snow, grass) {
     }
     if (zone === 4) return quayColour(x, row, height, facing);
     if (zone === 6) return headlandColour(x, row, height, facing);
-    if (row === height - 1) return TIDE[h < (facing === 2 ? 0.3 : 0.18) ? 2 : 1];
-    const course = ASHLAR_COURSES[row];
-    const unitX = x + (row >= 4 ? 7 : 0);
+    const lowerCourse = row >= 4;
+    const bandId = row === 0 ? 0 : lowerCourse ? 2 : 1;
+    const unitX = x + (lowerCourse ? 7 : row === 0 ? 3 : 0);
     const block = Math.floor(unitX / 39);
-    const span = [9, 13, 17][Math.floor(hash2(block, row >= 4, 921) * 3)];
+    const span = [9, 13, 17][Math.floor(hash2(block, bandId, 921) * 3)];
     const joint = (unitX - block * 39) % span;
+    if (row === height - 1) {
+        if (joint === 0) return TIDE[0];
+        const mossCluster = hash2(x >> 2, 0, 931) < (facing === 2 ? 0.30 : 0.20);
+        if (mossCluster && h < 0.70) return TIDE[2];
+        return TIDE[facing === 2 || h < 0.55 ? 0 : 1];
+    }
+    const course = ASHLAR_COURSES[Math.min(row, ASHLAR_COURSES.length - 1)];
+    const stoneId = Math.floor(unitX / span);
+    const weather = hash2(stoneId, bandId, 923);
     let tone = Math.max(2, course - facing);
-    if (row > 0) tone += (joint === 0 ? -1 : joint === 1 && facing < 2 ? 1 : 0)
-        - Number(hash2(Math.floor(unitX / span), row >= 4, 923) < 0.025);
-    return ASHLAR[tone];
+    if (row === 0) {
+        tone += (joint === 0 ? -2 : joint === 1 && facing < 2 ? 1 : 0)
+            - Number(weather < 0.28);
+    } else if (row === 3) {
+        tone = Math.max(1, course - facing)
+            + (joint === 0 ? -1 : (weather > 0.82 && joint > 1 ? 1 : 0));
+    } else {
+        tone += (joint === 0 ? -2 : joint === 1 && facing < 2 ? 1 : 0)
+            + (weather < 0.26 ? -1 : (weather > 0.84 && facing < 2 && !lowerCourse ? 1 : 0));
+    }
+    return ASHLAR[Math.max(1, Math.min(ASHLAR.length - 1, tone))];
 }
 
 // W1 council fix — a building whose grounding profile carries a `quay`

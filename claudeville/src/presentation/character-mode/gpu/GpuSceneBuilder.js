@@ -459,6 +459,7 @@ function recordForTerrain(renderer) {
         elevation: 0,
         emissive: 0,
         occluder: 0,
+        reliefMaterial: Boolean(renderer?.gpuWorld?.frontierEnabled),
         textureRevision: revision,
         sidecarRevision: renderer._gpuTerrainAuthoredMaterial?.revision
             || renderer._gpuTerrainMaterialSidecar?.revision
