@@ -91,7 +91,12 @@ const BLOSSOM = Object.freeze(['#f4c6d4', '#fff1f4', '#e9a3bb']);
 const LEAF = '#4f7f36';
 const PINE = Object.freeze({ light: '#3f8a52', mid: '#2e6b45', dark: '#1f4a35' });
 const BOW = Object.freeze({ light: '#e05a4a', dark: '#a32a2a' });
-const FLAME = Object.freeze({ rim: '#ff8a33', mid: '#ffbc62', core: '#ffe9b8' });
+const FLAME = Object.freeze({
+    ember: '#e8762b',
+    rim: '#ff9d4a',
+    mid: '#ffcf7a',
+    core: '#ffe9b8',
+});
 
 function px(ctx, color, x, y, w = 1, h = 1) {
     ctx.fillStyle = color;
@@ -179,20 +184,53 @@ function paintGateGarland(ctx, variant, { lit = false, emissive = false } = {}) 
 }
 
 // The midsummer bonfire's static night flame, laid over the sprite's log
-// cone (`prop.festival.bonfire`, foot at the stone ring's centre): a bed of
-// fire inside the ring and three tongues licking up the logs, stepped
-// rim → mid → core, no motion.
+// cone (`prop.festival.bonfire`, 32×32 anchored at [16, 27] in the stone
+// ring's centre): a glowing ember hearth tucked into the fieldstone ring and
+// three stepped flame tongues licking up the split-oak tipi, stepped
+// ember → rim → mid → core on ART_RAMPS.emissive / EFFECT_COLORS.work,
+// with two rising spark flecks and no motion.
+const BONFIRE_FLAME_ROWS = Object.freeze([
+    '.......r.....',
+    '......rr.....',
+    '......rm..e..',
+    '.....rrm.....',
+    '.....rmm.....',
+    '..e..rmmr....',
+    '..r.rmcmr..e.',
+    '.rr.rmcmr..r.',
+    '.rmrrmcmr.rr.',
+    '.rmmrmcmrrmr.',
+    'ermmrmccrmmr.',
+    'ermmmccccmmre',
+    'ermmmccccmmre',
+    'eermmccccmree',
+    '.eeermmmrree.',
+    '..eeeeeeeee..',
+]);
+const BONFIRE_FLAME_PALETTE = Object.freeze({
+    e: FLAME.ember,
+    r: FLAME.rim,
+    m: FLAME.mid,
+    c: FLAME.core,
+});
 function paintBonfireFlame(ctx, x, y) {
-    px(ctx, FLAME.rim, x - 5, y - 5, 11, 4);
-    px(ctx, FLAME.rim, x - 4, y - 9, 3, 4);
-    px(ctx, FLAME.rim, x - 1, y - 14, 3, 9);
-    px(ctx, FLAME.rim, x + 3, y - 10, 2, 5);
-    px(ctx, FLAME.mid, x - 4, y - 5, 9, 2);
-    px(ctx, FLAME.mid, x - 3, y - 7, 2, 2);
-    px(ctx, FLAME.mid, x, y - 11, 1, 6);
-    px(ctx, FLAME.mid, x + 3, y - 7, 1, 2);
-    px(ctx, FLAME.core, x - 2, y - 4, 5, 1);
-    px(ctx, FLAME.core, x, y - 6, 1, 2);
+    const ox = x - 6;
+    const oy = y - 19;
+    for (let row = 0; row < BONFIRE_FLAME_ROWS.length; row++) {
+        const line = BONFIRE_FLAME_ROWS[row];
+        let col = 0;
+        while (col < line.length) {
+            const ch = line[col];
+            if (ch === '.') {
+                col++;
+                continue;
+            }
+            let end = col + 1;
+            while (end < line.length && line[end] === ch) end++;
+            px(ctx, BONFIRE_FLAME_PALETTE[ch], ox + col, oy + row, end - col, 1);
+            col = end;
+        }
+    }
 }
 
 // Wreath, in a landmark's sprite-local texels centred on `at`.

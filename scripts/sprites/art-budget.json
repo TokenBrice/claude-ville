@@ -324,10 +324,6 @@
       "maxGrainRatio": 1.3607,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.beaconRock": {
-      "minGrainRatio": 0.2617,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.bellowsBench": {
       "maxGrainRatio": 1.3419,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -339,10 +335,6 @@
     "prop.bridgeBannerRune": {
       "maxTierA": 0.2368,
       "minGrainRatio": 0.4341,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.crabPots": {
-      "maxGrainRatio": 2.5572,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.driftwood.log": {
@@ -423,21 +415,6 @@
     },
     "prop.fence.nwSe": {
       "minGrainRatio": 0.3299,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.festival.produceAwning": {
-      "maxTierA": 0.3656,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.festival.pumpkins": {
-      "maxColours": 56,
-      "maxTierA": 0.5877,
-      "maxGrainRatio": 1.6683,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.festival.stook": {
-      "maxTierA": 0.31,
-      "maxGrainRatio": 1.9929,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.fishRack": {
@@ -550,17 +527,6 @@
       "minGrainRatio": 0.5049,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.mangroveRoot.arch": {
-      "maxColours": 83,
-      "maxTierA": 0.1858,
-      "maxGrainRatio": 1.5687,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.mangroveRoot.twisted": {
-      "maxColours": 55,
-      "maxGrainRatio": 1.3058,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.marketStall.bread": {
       "maxTierA": 0.1735,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -573,33 +539,16 @@
       "minGrainRatio": 0.3034,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.noticePillar": {
-      "maxColours": 62,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.oreCart": {
-      "maxColours": 87,
-      "maxTierA": 0.2344,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.reefWreck": {
-      "minGrainRatio": 0.3532,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.repoStone.cairn": {
-      "minGrainRatio": 0.6343,
+      "minGrainRatio": 0.4922,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.repoStone.obelisk": {
-      "minGrainRatio": 0.0492,
+      "minGrainRatio": 0.6035,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.repoStone.stone": {
-      "minGrainRatio": 0.2747,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.runeBrazier": {
-      "maxColours": 85,
+      "minGrainRatio": 0.5324,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.runeFountain": {
@@ -615,15 +564,15 @@
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.seaStack.a": {
-      "minGrainRatio": 0.1675,
+      "minGrainRatio": 0.2911,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.seaStack.b": {
-      "minGrainRatio": 0.0684,
+      "minGrainRatio": 0.4912,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.seaStack.c": {
-      "minGrainRatio": 0.0529,
+      "minGrainRatio": 0.3857,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.signpost": {
@@ -643,10 +592,6 @@
     "prop.songbird.up": {
       "maxTierA": 0.7308,
       "maxGrainRatio": 1.4924,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.toolRack": {
-      "maxColours": 51,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.torchSconce": {
