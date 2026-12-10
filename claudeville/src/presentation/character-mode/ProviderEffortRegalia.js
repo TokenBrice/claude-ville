@@ -86,7 +86,7 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.codex.base': 29,
 });
 
-export const PROVIDER_REGALIA_MATERIAL_NAME = Object.freeze({
+const PROVIDER_REGALIA_MATERIAL_NAME = Object.freeze({
     deepseek: 'glass-rune',
     gemini: 'glass-rune',
     grok: 'glass-rune',
@@ -96,7 +96,7 @@ export const PROVIDER_REGALIA_MATERIAL_NAME = Object.freeze({
 // Fallback pixel palettes used only before the NB3 PNGs decode or in headless
 // canvas-stub unit tests; match the exact authored NB3 palettes and emission
 // caps (strictly below action-needed Tier-A marks, dark ink never emits).
-export const PROVIDER_REGALIA_PALETTES = Object.freeze({
+const PROVIDER_REGALIA_PALETTES = Object.freeze({
     deepseek: Object.freeze({
         ink: '#060402',
         deep: '#263862',
@@ -192,7 +192,7 @@ export function providerEffortRegaliaFamily(identity) {
     return null;
 }
 
-export function providerEffortRegaliaTier(effortTier) {
+function providerEffortRegaliaTier(effortTier) {
     const tier = String(effortTier || '').toLowerCase();
     return Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_TIERS, tier) ? tier : null;
 }
