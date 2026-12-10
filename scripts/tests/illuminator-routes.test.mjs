@@ -400,6 +400,44 @@ test('illuminator service enforces max-1 concurrency (429), magic-byte validatio
         () => leakyUpstream.generatePlate(validSceneBody()),
         (err) => err.statusCode === 502 && !err.message.includes(secretKey),
     );
+
+    // 7. Personalized Day mode persists detailMode + projects and routes prompt to model
+    let capturedPrompt = '';
+    const personalizedService = createIlluminatorService({
+        baseDir: makeTempDir('claudeville-pers-'),
+        env: { CLAUDEVILLE_GEMINI_API_KEY: secretKey },
+        fetchImpl: async (_url, init) => {
+            const parsed = JSON.parse(init.body);
+            const textPart = parsed.contents[0].parts.find(p => typeof p.text === 'string');
+            capturedPrompt = textPart?.text || '';
+            return makeStreamingJsonResponse({
+                candidates: [{
+                    content: {
+                        parts: [{ inlineData: { mimeType: 'image/png', data: TINY_PNG.toString('base64') } }],
+                    },
+                }],
+            });
+        },
+    });
+    const persPlate = await personalizedService.generatePlate(validSceneBody({
+        detailMode: 'personalized',
+        style: 'manuscript',
+        projects: ['fire-sharker', 'claude-ville'],
+        highlights: ['photometric relief and painted horizons'],
+        milestones: ['keel-laid', 'maiden-voyage'],
+        villagers: ['Rowan', 'Kestrel'],
+        peakPeriod: 'afternoon',
+        dayNote: 'Shipping v0.74 Living Relief',
+    }));
+    assert.equal(persPlate.detailMode, 'personalized');
+    assert.deepEqual(persPlate.projects, ['fire-sharker', 'claude-ville']);
+    assert.match(capturedPrompt, /fire-sharker/i);
+    assert.match(capturedPrompt, /claude-ville/i);
+    assert.match(capturedPrompt, /photometric relief and painted horizons/i);
+    assert.match(capturedPrompt, /Shipping v0\.74 Living Relief/);
+    const listed = personalizedService.listPlates({ dateKey: '2026-11-19' });
+    assert.equal(listed.length, 1);
+    assert.deepEqual(listed[0].projects, ['fire-sharker', 'claude-ville']);
 });
 
 test('server.js registers all 6 illuminator routes with strict GET/POST method guards', async (t) => {

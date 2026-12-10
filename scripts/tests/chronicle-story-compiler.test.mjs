@@ -5,6 +5,9 @@ import {
     DATE_KEY_RE,
     ILLUMINATOR_ARCS,
     ILLUMINATOR_COUNT_KEYS,
+    ILLUMINATOR_DETAIL_MODES,
+    ILLUMINATOR_MILESTONES,
+    ILLUMINATOR_PEAK_PERIODS,
     ILLUMINATOR_SEASONS,
     ILLUMINATOR_SKIES,
     ILLUMINATOR_STYLES,
@@ -58,8 +61,16 @@ test('ILLUMINATOR_STYLES and symbolic vocabularies expose exact frozen allowlist
     assert.deepEqual(ILLUMINATOR_ARCS, [
         'quiet', 'dawn_shift', 'day_work', 'dusk_push', 'long_night', 'release_day',
     ]);
+    assert.deepEqual(ILLUMINATOR_DETAIL_MODES, {
+        personalized: 'Personalized Day',
+        symbolic: 'Strict Zero-PII',
+    });
+    assert.deepEqual(ILLUMINATOR_PEAK_PERIODS, ['dawn', 'morning', 'afternoon', 'dusk', 'night']);
+    assert.deepEqual(ILLUMINATOR_MILESTONES, [
+        'keel-laid', 'maiden-voyage', 'release-crown', 'mended', 'long-night',
+    ]);
     assert.deepEqual(ILLUMINATOR_COUNT_KEYS, [
-        'commits', 'pushes', 'releases', 'mends', 'errors', 'compactions', 'councils', 'hoursActive',
+        'commits', 'pushes', 'releases', 'mends', 'errors', 'compactions', 'councils', 'hoursActive', 'turns', 'agents',
     ]);
     assert.ok(DATE_KEY_RE.test('2026-11-19'));
     assert.ok(SPRITE_ID_RE.test('agent.claude.opus'));
@@ -88,6 +99,8 @@ test('validateAndSanitizeSceneInput accepts valid symbolic scenes and deduplicat
         compactions: 0,
         councils: 0,
         hoursActive: 0,
+        turns: 0,
+        agents: 0,
     });
 });
 
@@ -241,6 +254,99 @@ test('extractSymbolicSceneFromDay strips all PII and compiles strictly symbolic 
     for (const token of piiTokens) {
         assert.equal(serialized.includes(token.toLowerCase()), false, `PII token leaked: ${token}`);
     }
+});
+
+test('personalized mode personalizes day fable, heraldry, cartouche, and scrubs worktrees/secrets/paths', () => {
+    const scene = extractSymbolicSceneFromDay({
+        dateKey: '2026-12-10',
+        style: 'manuscript',
+        detailMode: 'personalized',
+        sky: [{ cloud: 1, rain: 0, snow: 0 }],
+        summary: {
+            commits: 250,
+            pushes: 27,
+            releases: 0,
+            mends: 3,
+            completed: 534,
+            hours: 18,
+            agents: 300,
+            projects: ['fire-sharker', 'claude-ville', 'child-6af54a1b9c23a8af', 'child-bf7d5ca237979112'],
+        },
+        events: [
+            {
+                kind: 'commit',
+                ts: new Date(2026, 11, 10, 15, 30).getTime(),
+                project: 'fire-sharker',
+                label: 'feat(harbor): add thermal shark sonar beacon at /Users/alice/secret.ts AIzaSyDummySecretKey123456789012345',
+            },
+            {
+                kind: 'commit',
+                ts: new Date(2026, 11, 10, 16, 10).getTime(),
+                project: 'claude-ville',
+                label: 'feat(v0.74): photometric relief and painted horizons',
+            },
+            {
+                kind: 'commit',
+                ts: new Date(2026, 11, 10, 16, 20).getTime(),
+                project: 'child-6af54a1b9c23a8af',
+                label: 'Merge branch main into feature',
+            },
+            {
+                kind: 'push',
+                ts: new Date(2026, 11, 10, 16, 45).getTime(),
+                project: 'claude-ville',
+            },
+        ],
+        castSpriteIds: ['agent.gemini.neon', 'agent.claude.opus'],
+        castVillagers: ['Rowan', 'Kestrel'],
+        dayNote: 'Shipping v0.74 Living Relief! https://private.example.com/secret',
+    });
+
+    assert.equal(scene.detailMode, 'personalized');
+    // Ephemeral worktree hashes are filtered out; real repos remain ranked cleanly.
+    assert.deepEqual(scene.projects, ['claude-ville', 'fire-sharker']);
+    assert.deepEqual(scene.villagers, ['Rowan', 'Kestrel']);
+    assert.equal(scene.peakPeriod, 'afternoon');
+    assert.deepEqual(scene.milestones, ['keel-laid', 'maiden-voyage', 'mended', 'long-night']);
+    assert.equal(scene.counts.turns, 534);
+    assert.equal(scene.counts.agents, 300);
+
+    // Secrets, absolute paths, URLs, and merge boilerplate are stripped cleanly.
+    const serialized = JSON.stringify(scene);
+    assert.equal(serialized.includes('child-6af54a1b'), false);
+    assert.equal(serialized.includes('AIzaSy'), false);
+    assert.equal(serialized.includes('/Users/alice'), false);
+    assert.equal(serialized.includes('https://private.example.com'), false);
+    assert.equal(serialized.includes('Merge branch'), false);
+
+    const compiled = compileChronicleStory(scene);
+    assert.equal(compiled.detailMode, 'personalized');
+    assert.match(compiled.fable, /Dec 10, 2026/);
+    assert.match(compiled.fable, /claude-ville and fire-sharker/);
+    assert.match(compiled.fable, /Rowan \(Neon Alchemist\)/);
+    assert.match(compiled.fable, /250 commits/);
+    assert.match(compiled.fable, /27 pushes/);
+    assert.match(compiled.fable, /photometric relief and painted horizons/i);
+    assert.match(compiled.fable, /Keel Laid/);
+    assert.match(compiled.fable, /Shipping v0\.74 Living Relief!/);
+    // Manuscript style includes a clean border ribbon cartouche with date & repos.
+    assert.match(compiled.prompt, /DEC 10, 2026 · CLAUDE-VILLE & FIRE-SHARKER/);
+    assert.match(compiled.prompt, /Realm & project heraldry/);
+
+    // Symbolic mode still rejects personalized fields with 400.
+    assert.throws(
+        () => validateAndSanitizeSceneInput(makeValidScene({ detailMode: 'symbolic', projects: ['claude-ville'] })),
+        SceneValidationError,
+    );
+    // Personalized mode still rejects arbitrary disallowed keys and path-containing projects.
+    assert.throws(
+        () => validateAndSanitizeSceneInput(makeValidScene({ detailMode: 'personalized', rawCode: 'const x = 1' })),
+        SceneValidationError,
+    );
+    assert.throws(
+        () => validateAndSanitizeSceneInput(makeValidScene({ detailMode: 'personalized', projects: ['/etc/passwd'] })),
+        SceneValidationError,
+    );
 });
 
 test('ChronicleTapestry supports optional dioramaImage with aspect-cover crop and zero text over Band 2', () => {

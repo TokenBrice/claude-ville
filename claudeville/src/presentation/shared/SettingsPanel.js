@@ -768,7 +768,7 @@ export class SettingsPanel {
             el('h4', { className: 'settings-illuminator__heading', text: 'CHRONICLE ILLUMINATOR (OPTIONAL BYOK)' }),
             el('p', {
                 className: 'settings-illuminator__detail',
-                text: 'Paint optional 16-bit Chronicle plates locally using your own Gemini API key (Nano Banana 3). Zero code, file paths, or repo names are ever sent.',
+                text: 'Paint optional 16-bit Chronicle plates locally using your own Gemini API key (Nano Banana 3). Choose Personalized Day (projects & themes) or Strict Zero-PII inside Chronicle — source code and file paths are never sent.',
             }),
             controls,
             statusEl,

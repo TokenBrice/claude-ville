@@ -1759,6 +1759,85 @@
     letter-spacing: 1px;
 }
 
+.chronicle__illuminator-mode-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.chronicle__illuminator-mode-pill {
+    min-height: 22px;
+    padding: 2px 8px;
+    color: var(--ink-3);
+    background: var(--bg-0);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    font: var(--fs-label)/14px var(--font-display);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.chronicle__illuminator-mode-pill:hover:not(:disabled) {
+    color: var(--ink-1);
+    background: var(--bg-2);
+}
+
+.chronicle__illuminator-mode-pill--active {
+    color: var(--gold-hi);
+    background: var(--bg-3);
+    box-shadow: inset 0 0 0 1px var(--brass);
+}
+
+.chronicle__illuminator-note-row {
+    display: flex;
+}
+
+.chronicle__illuminator-note-input {
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 10px;
+    color: var(--ink-1);
+    background: var(--bg-0);
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.chronicle__illuminator-note-input:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.chronicle__illuminator-prompt-details {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line-1);
+}
+
+.chronicle__illuminator-prompt-summary {
+    color: var(--ink-3);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+
+.chronicle__illuminator-prompt-summary:hover {
+    color: var(--ink-1);
+}
+
+.chronicle__illuminator-prompt-code {
+    margin: 6px 0 0;
+    padding: 8px;
+    max-height: 180px;
+    overflow: auto;
+    color: var(--ink-2);
+    background: var(--bg-1);
+    box-shadow: inset 0 0 0 1px var(--line-1);
+    font: 11px/1.4 var(--font-body);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 .chronicle__illuminator-styles {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -1,15 +1,25 @@
-// Zero-PII symbolic story compiler for The Illuminated Chronicle.
+// Story & art-prompt compiler for The Illuminated Chronicle.
 //
-// Strict structural firewall: accepts ONLY whitelisted symbolic enums,
-// bounded integer counts, a YYYY-MM-DD dateKey, and up to 4 official sprite IDs.
-// Any unknown key, freeform text field (prompt, repo, project, path, branch,
-// message, name, title, etc.), or invalid value throws SceneValidationError (400).
+// Supports two explicit modes validated through a strict structural allowlist:
+//   - 'symbolic' (Strict Zero-PII): accepts ONLY whitelisted symbolic enums,
+//     bounded integer counts, a YYYY-MM-DD dateKey, and up to 4 official sprite IDs.
+//     Any project/highlight/villager/note or unknown field throws SceneValidationError (400).
+//   - 'personalized' (Personalized Day): additionally accepts bounded, sanitized
+//     day context (top project names, distilled commit/release themes, earned
+//     day milestones, lead villager names, peak period, and an optional short
+//     user dayNote) while STILL stripping/rejecting source code, file paths,
+//     emails, URLs, credentials, and unknown fields.
 
 export const ILLUMINATOR_STYLES = Object.freeze({
     woodcut: 'Woodcut Broadsheet',
     manuscript: 'Illuminated Manuscript',
     storybook: '16-Bit Storybook Plate',
     triptych: '4-Panel Pixel Triptych',
+});
+
+export const ILLUMINATOR_DETAIL_MODES = Object.freeze({
+    personalized: 'Personalized Day',
+    symbolic: 'Strict Zero-PII',
 });
 
 export const ILLUMINATOR_SEASONS = Object.freeze([
@@ -41,6 +51,22 @@ export const ILLUMINATOR_ARCS = Object.freeze([
     'release_day',
 ]);
 
+export const ILLUMINATOR_PEAK_PERIODS = Object.freeze([
+    'dawn',
+    'morning',
+    'afternoon',
+    'dusk',
+    'night',
+]);
+
+export const ILLUMINATOR_MILESTONES = Object.freeze([
+    'keel-laid',
+    'maiden-voyage',
+    'release-crown',
+    'mended',
+    'long-night',
+]);
+
 export const ILLUMINATOR_COUNT_KEYS = Object.freeze([
     'commits',
     'pushes',
@@ -50,14 +76,17 @@ export const ILLUMINATOR_COUNT_KEYS = Object.freeze([
     'compactions',
     'councils',
     'hoursActive',
+    'turns',
+    'agents',
 ]);
 
 export const SPRITE_ID_RE = /^agent\.[a-z0-9]+\.[a-z0-9]+(\.[a-z0-9]+)?$/;
 export const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-const ALLOWED_TOP_LEVEL_KEYS = Object.freeze(new Set([
+const ALLOWED_SYMBOLIC_KEYS = Object.freeze(new Set([
     'dateKey',
     'style',
+    'detailMode',
     'season',
     'sky',
     'arc',
@@ -65,15 +94,40 @@ const ALLOWED_TOP_LEVEL_KEYS = Object.freeze(new Set([
     'cast',
 ]));
 
+const ALLOWED_PERSONALIZED_KEYS = Object.freeze(new Set([
+    ...ALLOWED_SYMBOLIC_KEYS,
+    'projects',
+    'highlights',
+    'milestones',
+    'villagers',
+    'peakPeriod',
+    'dayNote',
+]));
+
 const ALLOWED_STYLE_SET = Object.freeze(new Set(Object.keys(ILLUMINATOR_STYLES)));
+const ALLOWED_DETAIL_MODE_SET = Object.freeze(new Set(Object.keys(ILLUMINATOR_DETAIL_MODES)));
 const ALLOWED_SEASON_SET = Object.freeze(new Set(ILLUMINATOR_SEASONS));
 const ALLOWED_SKY_SET = Object.freeze(new Set(ILLUMINATOR_SKIES));
 const ALLOWED_ARC_SET = Object.freeze(new Set(ILLUMINATOR_ARCS));
+const ALLOWED_PEAK_SET = Object.freeze(new Set(ILLUMINATOR_PEAK_PERIODS));
+const ALLOWED_MILESTONE_SET = Object.freeze(new Set(ILLUMINATOR_MILESTONES));
 const ALLOWED_COUNT_SET = Object.freeze(new Set(ILLUMINATOR_COUNT_KEYS));
 
 const MAX_COUNT_VALUE = 9999;
 const MAX_CAST_SIZE = 4;
 const MAX_RAW_CAST_ENTRIES = 16;
+const MAX_PROJECTS = 3;
+const MAX_PROJECT_LEN = 36;
+const MAX_HIGHLIGHTS = 4;
+const MAX_HIGHLIGHT_LEN = 72;
+const MAX_VILLAGERS = 4;
+const MAX_VILLAGER_LEN = 24;
+const MAX_DAY_NOTE_LEN = 120;
+
+const PROJECT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,35}$/;
+const VILLAGER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.'-]{0,23}$/;
+const EPHEMERAL_WORKTREE_RE = /^(child-[0-9a-f]{6,}|worktree-[0-9a-f-]{6,}|hbt-[0-9a-f-]{6,}|tmp[-_]?[0-9a-f]*)$/i;
+const SECRET_LIKE_RE = /(AIza[0-9A-Za-z_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|Bearer\s+\S+|https?:\/\/\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|\s)(?:\/|~\/|[A-Za-z]:\\)\S+)/gi;
 
 export class SceneValidationError extends Error {
     constructor(message) {
@@ -100,18 +154,92 @@ function isValidCalendarDateKey(dateKey) {
         && d.getUTCDate() === day;
 }
 
+function stripControlChars(text) {
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        out += (code < 0x20 || code === 0x7f) ? ' ' : text[i];
+    }
+    return out;
+}
+
+function sanitizeShortText(value, maxLen) {
+    if (typeof value !== 'string') return '';
+    let cleaned = stripControlChars(value)
+        .replace(SECRET_LIKE_RE, ' ')
+        .replace(/[`{}<>|[\]\\]/g, ' ')
+        .replace(/\b[0-9a-f]{7,40}\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (cleaned.length > maxLen) {
+        cleaned = cleaned.slice(0, maxLen).replace(/\s+\S*$/, '').trim() || cleaned.slice(0, maxLen).trim();
+    }
+    return cleaned;
+}
+
+function sanitizeProjectName(value) {
+    if (typeof value !== 'string') return '';
+    let candidate = value.trim();
+    if (!candidate) return '';
+    // Keep only the final path segment if a caller accidentally handed a path.
+    if (candidate.includes('/') || candidate.includes('\\')) {
+        const segments = candidate.split(/[\\/]+/).filter(Boolean);
+        candidate = segments[segments.length - 1] || '';
+    }
+    candidate = candidate.replace(/[^A-Za-z0-9._ -]/g, '').replace(/\s+/g, ' ').trim();
+    if (!candidate || candidate.length > MAX_PROJECT_LEN) return '';
+    if (EPHEMERAL_WORKTREE_RE.test(candidate)) return '';
+    if (!PROJECT_NAME_RE.test(candidate)) return '';
+    return candidate;
+}
+
+function sanitizeHighlight(value) {
+    if (typeof value !== 'string') return '';
+    let text = stripControlChars(value).trim();
+    // Strip conventional-commit prefixes like "feat(ui): " or "fix: "
+    text = text.replace(/^(?:feat|fix|chore|refactor|docs|test|style|perf|build|ci|art)(?:\([^)]{1,28}\))?!?\s*:\s*/i, '');
+    // Strip merge boilerplate
+    if (/^merge\s+(?:branch|pull request|remote-tracking)/i.test(text)) return '';
+    text = sanitizeShortText(text, MAX_HIGHLIGHT_LEN);
+    text = text.replace(/^[-–—:.,;\s]+|[-–—:.,;\s]+$/g, '').trim();
+    if (text.length < 4) return '';
+    return text;
+}
+
+function sanitizeVillagerName(value) {
+    if (typeof value !== 'string') return '';
+    const cleaned = value.trim().replace(/\s+/g, ' ');
+    if (!cleaned || cleaned.length > MAX_VILLAGER_LEN) return '';
+    if (EPHEMERAL_WORKTREE_RE.test(cleaned)) return '';
+    if (/^(sim-|agent-|session-|thread-|[0-9a-f]{6,}$)/i.test(cleaned)) return '';
+    if (!VILLAGER_NAME_RE.test(cleaned)) return '';
+    return cleaned;
+}
+
 /**
- * Strictly validate and sanitize scene input against the zero-PII allowlist.
- * Throws SceneValidationError (statusCode 400) on any unknown key, freeform
- * text field, out-of-range integer, or malformed identifier.
+ * Validate and sanitize scene input.
+ * - Default / 'symbolic' mode enforces the strict zero-PII structural firewall
+ *   (rejects project names, highlights, villagers, notes, and unknown keys).
+ * - 'personalized' mode additionally accepts bounded, path/secret-scrubbed
+ *   day context (projects, highlights, milestones, villagers, peakPeriod, dayNote)
+ *   while still rejecting unknown fields or malformed inputs with 400.
  */
 export function validateAndSanitizeSceneInput(raw) {
     if (!isPlainObject(raw)) {
         throw new SceneValidationError('Scene input must be a plain object.');
     }
 
+    const detailMode = raw.detailMode === undefined ? 'symbolic' : raw.detailMode;
+    if (typeof detailMode !== 'string' || !ALLOWED_DETAIL_MODE_SET.has(detailMode)) {
+        throw new SceneValidationError('detailMode must be either "symbolic" or "personalized".');
+    }
+
+    const allowedKeys = detailMode === 'personalized'
+        ? ALLOWED_PERSONALIZED_KEYS
+        : ALLOWED_SYMBOLIC_KEYS;
+
     for (const key of Object.keys(raw)) {
-        if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) {
+        if (!allowedKeys.has(key)) {
             throw new SceneValidationError(`Disallowed scene field: "${key}".`);
         }
     }
@@ -181,14 +309,124 @@ export function validateAndSanitizeSceneInput(raw) {
         }
     }
 
+    if (detailMode === 'symbolic') {
+        return Object.freeze({
+            dateKey: raw.dateKey,
+            style: raw.style,
+            detailMode: 'symbolic',
+            season: raw.season,
+            sky: raw.sky,
+            arc: raw.arc,
+            counts: Object.freeze(cleanCounts),
+            cast: Object.freeze(cleanCast),
+        });
+    }
+
+    // Personalized mode fields (strictly bounded and scrubbed).
+    const cleanProjects = [];
+    if (raw.projects !== undefined) {
+        if (!Array.isArray(raw.projects) || raw.projects.length > MAX_PROJECTS * 2) {
+            throw new SceneValidationError(`projects must be an array of at most ${MAX_PROJECTS} project names.`);
+        }
+        const seenProj = new Set();
+        for (const p of raw.projects) {
+            if (typeof p !== 'string') throw new SceneValidationError('Each project name must be a string.');
+            if (p.includes('/') || p.includes('\\')) {
+                throw new SceneValidationError('Project names must not contain file paths.');
+            }
+            const clean = sanitizeProjectName(p);
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (seenProj.has(key)) continue;
+            seenProj.add(key);
+            cleanProjects.push(clean);
+            if (cleanProjects.length >= MAX_PROJECTS) break;
+        }
+    }
+
+    const cleanHighlights = [];
+    if (raw.highlights !== undefined) {
+        if (!Array.isArray(raw.highlights) || raw.highlights.length > MAX_HIGHLIGHTS * 2) {
+            throw new SceneValidationError(`highlights must be an array of at most ${MAX_HIGHLIGHTS} short themes.`);
+        }
+        const seenHl = new Set();
+        for (const h of raw.highlights) {
+            if (typeof h !== 'string') throw new SceneValidationError('Each highlight must be a string.');
+            const clean = sanitizeHighlight(h);
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (seenHl.has(key)) continue;
+            seenHl.add(key);
+            cleanHighlights.push(clean);
+            if (cleanHighlights.length >= MAX_HIGHLIGHTS) break;
+        }
+    }
+
+    const cleanMilestones = [];
+    if (raw.milestones !== undefined) {
+        if (!Array.isArray(raw.milestones)) {
+            throw new SceneValidationError('milestones must be an array of valid milestone keys.');
+        }
+        const seenMs = new Set();
+        for (const m of raw.milestones) {
+            if (typeof m !== 'string' || !ALLOWED_MILESTONE_SET.has(m)) {
+                throw new SceneValidationError(`Invalid milestone key: "${m}".`);
+            }
+            if (seenMs.has(m)) continue;
+            seenMs.add(m);
+            cleanMilestones.push(m);
+        }
+    }
+
+    const cleanVillagers = [];
+    if (raw.villagers !== undefined) {
+        if (!Array.isArray(raw.villagers) || raw.villagers.length > MAX_VILLAGERS * 2) {
+            throw new SceneValidationError(`villagers must be an array of at most ${MAX_VILLAGERS} names.`);
+        }
+        const seenVil = new Set();
+        for (const v of raw.villagers) {
+            if (typeof v !== 'string') throw new SceneValidationError('Each villager name must be a string.');
+            const clean = sanitizeVillagerName(v);
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (seenVil.has(key)) continue;
+            seenVil.add(key);
+            cleanVillagers.push(clean);
+            if (cleanVillagers.length >= MAX_VILLAGERS) break;
+        }
+    }
+
+    let peakPeriod = null;
+    if (raw.peakPeriod !== undefined && raw.peakPeriod !== null && raw.peakPeriod !== '') {
+        if (typeof raw.peakPeriod !== 'string' || !ALLOWED_PEAK_SET.has(raw.peakPeriod)) {
+            throw new SceneValidationError('peakPeriod must be one of: dawn, morning, afternoon, dusk, night.');
+        }
+        peakPeriod = raw.peakPeriod;
+    }
+
+    let dayNote = '';
+    if (raw.dayNote !== undefined && raw.dayNote !== null) {
+        if (typeof raw.dayNote !== 'string') {
+            throw new SceneValidationError('dayNote must be a string.');
+        }
+        dayNote = sanitizeShortText(raw.dayNote, MAX_DAY_NOTE_LEN);
+    }
+
     return Object.freeze({
         dateKey: raw.dateKey,
         style: raw.style,
+        detailMode: 'personalized',
         season: raw.season,
         sky: raw.sky,
         arc: raw.arc,
         counts: Object.freeze(cleanCounts),
         cast: Object.freeze(cleanCast),
+        projects: Object.freeze(cleanProjects),
+        highlights: Object.freeze(cleanHighlights),
+        milestones: Object.freeze(cleanMilestones),
+        villagers: Object.freeze(cleanVillagers),
+        peakPeriod,
+        dayNote,
     });
 }
 
@@ -229,6 +467,39 @@ const DEFAULT_ARCHETYPE = Object.freeze({
     plural: 'Village Artisans',
     article: 'a',
 });
+
+const MILESTONE_LABEL = Object.freeze({
+    'keel-laid': 'Keel Laid',
+    'maiden-voyage': 'Maiden Voyage',
+    'release-crown': 'Release Crown',
+    mended: 'Mended',
+    'long-night': 'Long Night',
+});
+
+const MILESTONE_VISUAL_EMBLEM = Object.freeze({
+    'keel-laid': 'a freshly framed ship keel with golden hammer and timber ribs',
+    'maiden-voyage': 'a swift sailing cutter unfurling its main canvas out past the breakwater',
+    'release-crown': 'a crowned guild flagship departing beneath festive harbor pennants',
+    mended: 'a rekindled forge anvil glowing gold with freshly repaired ironwork',
+    'long-night': 'a ring of warm brass watch-lanterns burning late into the starlit sky',
+});
+
+const MONTH_NAMES = Object.freeze([
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+]);
+const WEEKDAY_NAMES = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+function formatCalendarDate(dateKey) {
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const d = new Date(Date.UTC(year, month - 1, day));
+    const wd = WEEKDAY_NAMES[d.getUTCDay()];
+    const mon = MONTH_NAMES[month - 1];
+    return {
+        long: `${wd}, ${mon} ${day}, ${year}`,
+        banner: `${mon.toUpperCase()} ${day}, ${year}`,
+    };
+}
 
 function archetypeForSpriteId(spriteId) {
     if (ARCHETYPE_BY_SPRITE_BASE[spriteId]) return ARCHETYPE_BY_SPRITE_BASE[spriteId];
@@ -279,16 +550,39 @@ const ARC_VERB_PHRASE = Object.freeze({
     release_day: 'gathered for a crowned harbor launch',
 });
 
-function buildCastPhrase(cast) {
+const PEAK_PERIOD_PHRASE = Object.freeze({
+    dawn: 'a brisk dawn rush',
+    morning: 'a lively morning surge',
+    afternoon: 'a roaring afternoon surge',
+    dusk: 'an amber dusk push',
+    night: 'a lantern-lit midnight watch',
+});
+
+function buildCastPhrase(cast, villagers = [], totalAgents = 0) {
     if (!cast.length) {
+        if (villagers.length > 0) {
+            return { phrase: joinList(villagers), archetypes: [] };
+        }
         return { phrase: 'the village artisans', archetypes: [] };
     }
+    const archetypes = cast.map(id => archetypeForSpriteId(id).singular);
+    if (villagers.length > 0) {
+        const named = cast.map((spriteId, idx) => {
+            const arch = archetypeForSpriteId(spriteId);
+            const name = villagers[idx];
+            return name ? `${name} (${arch.singular})` : `${arch.article} ${arch.singular}`;
+        });
+        const extra = totalAgents > named.length ? totalAgents - named.length : 0;
+        if (extra >= 2) {
+            return { phrase: `${joinList(named)} alongside ${extra} fellow artisans`, archetypes };
+        }
+        return { phrase: joinList(named), archetypes };
+    }
+
     const grouped = [];
     const indexByKey = new Map();
-    const archetypes = [];
     for (const spriteId of cast) {
         const arch = archetypeForSpriteId(spriteId);
-        archetypes.push(arch.singular);
         const existingIdx = indexByKey.get(arch.singular);
         if (existingIdx !== undefined) {
             grouped[existingIdx].count += 1;
@@ -368,7 +662,6 @@ const STYLE_ART_DIRECTION = Object.freeze({
     ].join(' '),
     triptych: [
         'Style: 4-panel sequential 16-bit pixel-art narrative plate divided into four crisp walnut-and-brass framed panels (2x2 grid).',
-        'Progression: Panel 1 shows arrival under the seasonal sky; Panel 2 shows craft at the forge and archive; Panel 3 shows the climax of work or harbor launch; Panel 4 shows lantern-lit evening calm.',
         'Craft: cohesive medieval pixel-art palette, consistent character silhouettes across all four panels, crisp integer pixel edges.',
     ].join(' '),
 });
@@ -393,58 +686,193 @@ const SKY_VISUAL_CUES = Object.freeze({
     night: 'deep starlit indigo night sky lit by warm brass street lanterns and hearth windows',
 });
 
+function buildScaleDirection(counts) {
+    const busyScore = counts.commits + counts.pushes * 4 + counts.releases * 20 + Math.floor(counts.turns / 8);
+    if (busyScore >= 80 || counts.agents >= 25) {
+        return 'Village energy: an epic, bustling peak-day spectacle — crowded cobblestone yards, roaring forge chimneys, timber carts, and a whole flotilla of rigged cutters and sailboats filling the harbor.';
+    }
+    if (busyScore >= 15 || counts.agents >= 6) {
+        return 'Village energy: a lively, productive craft day — active smiths at the glowing anvil, scribes unrolling charts on stone tables, and dockhands rigging timber sloops.';
+    }
+    return 'Village energy: an intimate, contemplative watch — quiet lantern-lit stone terraces, calm harbor waters, and focused artisans at their worktables.';
+}
+
+function buildProjectHeraldryCue(projects) {
+    if (!projects?.length) return '';
+    const emblemList = projects.map(name => `"${name}"`).join(' and ');
+    return [
+        `Realm & project heraldry: personalize the village specifically for ${emblemList}!`,
+        `Invent playful medieval visual crests and cloth guild pennants inspired by the meaning/imagery of ${emblemList} (for example, turn words in the project names into painted heraldic banner emblems, carved workshop signboards, figureheads on the harbor ships, and colorful guild flags flying above the docks and keep).`,
+    ].join(' ');
+}
+
+function buildHighlightsVisualCue(highlights, dayNote) {
+    const lines = [];
+    if (highlights?.length) {
+        lines.push(`Specific day craft motifs: visually weave concrete story props and activities inspired by today's actual deeds — ${highlights.map(h => `"${h}"`).join('; ')} — onto the worktables, blueprints, forge pieces, and harbor cargo.`);
+    }
+    if (dayNote) {
+        lines.push(`Special day focus from the chronicler: "${dayNote}". Make this theme unmistakably visible in the central composition.`);
+    }
+    return lines.join('\n');
+}
+
+function buildTriptychProgression(s) {
+    const leadProject = s.projects?.[0] ? `for ${s.projects[0]}` : 'across the village';
+    const secondProject = s.projects?.[1] ? `and ${s.projects[1]}` : '';
+    const themeBeat = s.highlights?.[0]
+        ? `actively crafting "${s.highlights[0]}"`
+        : 'at the glowing forge anvil and archive worktables';
+    const climaxBeat = (s.counts.releases > 0 || s.arc === 'release_day')
+        ? `launching a gilded flagship ${leadProject} under festive harbor pennants`
+        : s.counts.pushes > 0
+            ? `sending ${s.counts.pushes >= 10 ? 'a proud fleet of sails' : 'fresh vessels'} out from the shipyard ${leadProject} ${secondProject}`.trim()
+            : s.highlights?.[1]
+                ? `completing "${s.highlights[1]}" at the quay`
+                : 'gathering at the harbor quay with completed work';
+    const peakCue = s.peakPeriod ? `during ${PEAK_PERIOD_PHRASE[s.peakPeriod]}` : '';
+    return [
+        `Panel 1 (Top-Left): Arrival under the ${s.season} sky carrying banners ${leadProject}.`,
+        `Panel 2 (Top-Right): Peak craft ${peakCue} — villagers ${themeBeat}.`.replace(/\s+/g, ' '),
+        `Panel 3 (Bottom-Left): The day's climax — ${climaxBeat}.`,
+        `Panel 4 (Bottom-Right): Evening lantern calm along the harbor reflecting the day's earned milestones.`,
+    ].join(' ');
+}
+
 /**
- * Compile a strictly validated symbolic scene into a deterministic English
- * village fable and Nano Banana 3 pixel-art prompt. Always re-validates input
- * through the zero-PII structural firewall.
+ * Compile a validated scene into a deterministic English village fable and
+ * Nano Banana 3 pixel-art prompt. Always re-validates input.
  */
 export function compileChronicleStory(input) {
     const s = validateAndSanitizeSceneInput(input);
+    const isPersonalized = s.detailMode === 'personalized';
+    const dateInfo = formatCalendarDate(s.dateKey);
     const skyOpener = SKY_PHRASE[s.sky](s.season);
-    const { phrase: castPhrase, archetypes: castArchetypes } = buildCastPhrase(s.cast);
+    const { phrase: castPhrase, archetypes: castArchetypes } = buildCastPhrase(
+        s.cast,
+        isPersonalized ? s.villagers : [],
+        isPersonalized ? s.counts.agents : 0,
+    );
     const deeds = buildDeedClauses(s.counts);
 
     let fable;
-    if (s.arc === 'quiet' && deeds.length === 0) {
-        fable = `${skyOpener}, ${castPhrase} kept a quiet watch across the harbor and stone terraces.`;
-    } else if (deeds.length === 0) {
-        const hoursSuffix = s.counts.hoursActive >= 2
-            ? ` across ${countWord(s.counts.hoursActive)} lantern-lit hours`
-            : '';
-        fable = `${skyOpener}, ${castPhrase} ${ARC_VERB_PHRASE[s.arc]}${hoursSuffix}.`;
+    if (!isPersonalized) {
+        if (s.arc === 'quiet' && deeds.length === 0) {
+            fable = `${skyOpener}, ${castPhrase} kept a quiet watch across the harbor and stone terraces.`;
+        } else if (deeds.length === 0) {
+            const hoursSuffix = s.counts.hoursActive >= 2
+                ? ` across ${countWord(s.counts.hoursActive)} lantern-lit hours`
+                : '';
+            fable = `${skyOpener}, ${castPhrase} ${ARC_VERB_PHRASE[s.arc]}${hoursSuffix}.`;
+        } else {
+            const actions = [ARC_VERB_PHRASE[s.arc], ...deeds];
+            fable = `${skyOpener}, ${castPhrase} ${joinList(actions)}.`;
+        }
     } else {
-        const actions = [ARC_VERB_PHRASE[s.arc], ...deeds];
-        fable = `${skyOpener}, ${castPhrase} ${joinList(actions)}.`;
+        const realmPhrase = s.projects.length > 0
+            ? ` across ${joinList(s.projects)}`
+            : '';
+        const periodPhrase = s.peakPeriod
+            ? ` through ${PEAK_PERIOD_PHRASE[s.peakPeriod]}`
+            : '';
+        const hoursPart = s.counts.hoursActive >= 2
+            ? ` (${s.counts.hoursActive}h active)`
+            : '';
+        const opening = `On ${dateInfo.long}, ${skyOpener.toLowerCase()}${realmPhrase}, ${castPhrase}`;
+        const deedParts = [];
+        if (s.counts.commits > 0) deedParts.push(`forged ${s.counts.commits} ${s.counts.commits === 1 ? 'commit' : 'commits'}`);
+        if (s.counts.pushes > 0) deedParts.push(`sailed ${s.counts.pushes} ${s.counts.pushes === 1 ? 'push' : 'pushes'}`);
+        if (s.counts.releases > 0) deedParts.push(`crowned ${s.counts.releases} ${s.counts.releases === 1 ? 'release' : 'releases'}`);
+        if (s.counts.mends > 0) deedParts.push(`mended ${s.counts.mends} ${s.counts.mends === 1 ? 'fault' : 'faults'}`);
+        if (s.counts.turns > 0 && deedParts.length < 3) deedParts.push(`completed ${s.counts.turns} turns`);
+
+        const mainBody = deedParts.length > 0
+            ? `${ARC_VERB_PHRASE[s.arc]}${periodPhrase}${hoursPart}, ${joinList(deedParts)}`
+            : `${ARC_VERB_PHRASE[s.arc]}${periodPhrase}${hoursPart}`;
+
+        const extraSentences = [];
+        if (s.highlights.length > 0) {
+            extraSentences.push(`Key works: ${joinList(s.highlights.slice(0, 3))}.`);
+        }
+        if (s.milestones.length > 0) {
+            const labels = s.milestones.map(m => MILESTONE_LABEL[m]).filter(Boolean);
+            if (labels.length > 0) {
+                extraSentences.push(`Seals earned: ${joinList(labels)}.`);
+            }
+        }
+        if (s.dayNote) {
+            extraSentences.push(`Chronicler note: ${s.dayNote}.`);
+        }
+        fable = `${opening} ${mainBody}.${extraSentences.length ? ' ' + extraSentences.join(' ') : ''}`;
     }
 
     const landmark = (s.counts.releases > 0 || s.arc === 'release_day')
         ? 'Center the composition on the medieval stone Harbor quay with a gilded Release Sloop unfurling its sails beside the lighthouse beacon.'
-        : (s.counts.mends > 0 || s.counts.commits > 0)
-            ? 'Feature the timber-and-stone Village Forge, Archive Keep, and Harbor overlook connected by lantern-lit cobblestone terraces.'
-            : 'Feature the serene medieval Archive Keep, stone terraces, and harbor lookout.';
+        : (s.counts.pushes >= 10)
+            ? 'Center the composition on the bustling Harbor shipyard and Forge terrace overlooking an armada of departing timber vessels.'
+            : (s.counts.mends > 0 || s.counts.commits > 0)
+                ? 'Feature the timber-and-stone Village Forge, Archive Keep, and Harbor overlook connected by lantern-lit cobblestone terraces.'
+                : 'Feature the serene medieval Archive Keep, stone terraces, and harbor lookout.';
 
     const castCue = s.cast.length > 0
         ? `Match the exact visual silhouettes, cloaks, hats, and color palettes of the attached reference character portraits (${castArchetypes.join(', ')}).`
         : 'Populate the scene with tiny robed medieval village artisans working peacefully around the harbor and archive.';
 
-    const prompt = [
+    const promptLines = [
         `Create a bespoke ClaudeVille Chronicle illustration plate in 16:9 widescreen composition.`,
         STYLE_ART_DIRECTION[s.style],
+    ];
+
+    if (s.style === 'triptych') {
+        promptLines.push(`4-Panel Narrative Progression: ${buildTriptychProgression(s)}`);
+    }
+
+    promptLines.push(
         `Scene fable: "${fable}"`,
         `Seasonal setting: ${SEASON_VISUAL_CUES[s.season]}.`,
         `Atmosphere and sky: ${SKY_VISUAL_CUES[s.sky]}.`,
         landmark,
         castCue,
-        'Use the attached village building sprite as architectural style reference for roof pitch, stonework, and pixel scale.',
-        'STRICT VISUAL RULE: Pure visual illustration only — ZERO text, ZERO letters, ZERO numbers, ZERO titles, ZERO speech bubbles, ZERO UI buttons, and ZERO watermarks anywhere in the image.',
-    ].join('\n');
+    );
+
+    if (isPersonalized) {
+        promptLines.push(buildScaleDirection(s.counts));
+        const heraldry = buildProjectHeraldryCue(s.projects);
+        if (heraldry) promptLines.push(heraldry);
+        const highlightsCue = buildHighlightsVisualCue(s.highlights, s.dayNote);
+        if (highlightsCue) promptLines.push(highlightsCue);
+        if (s.milestones.length > 0) {
+            const emblemCues = s.milestones.slice(0, 3).map(m => MILESTONE_VISUAL_EMBLEM[m]).filter(Boolean);
+            if (emblemCues.length > 0) {
+                promptLines.push(`Earned milestone emblems to feature in the scene: ${emblemCues.join('; ')}.`);
+            }
+        }
+    }
+
+    promptLines.push('Use the attached village building sprite as architectural style reference for roof pitch, stonework, and pixel scale.');
+
+    if (isPersonalized && (s.style === 'manuscript' || s.style === 'woodcut')) {
+        const bannerProjects = s.projects.length > 0
+            ? ` · ${s.projects.slice(0, 2).join(' & ').toUpperCase()}`
+            : '';
+        const cartoucheText = `${dateInfo.banner}${bannerProjects}`;
+        promptLines.push(
+            `INSCRIPTION RULE: Include ONE crisp, clean medieval parchment ribbon banner centered in the bottom border reading EXACTLY "${cartoucheText}" in tidy gold-and-ink serif/pixel lettering. Keep the interior village scene itself 100% free of floating text, labels, speech bubbles, UI chrome, or watermarks.`,
+        );
+    } else {
+        promptLines.push(
+            'STRICT VISUAL RULE: Pure visual illustration only — ZERO text, ZERO letters, ZERO numbers, ZERO titles, ZERO speech bubbles, ZERO UI buttons, and ZERO watermarks anywhere in the image.',
+        );
+    }
 
     return Object.freeze({
         fable,
-        prompt,
+        prompt: promptLines.join('\n'),
         styleLabel: ILLUMINATOR_STYLES[s.style],
+        detailMode: s.detailMode,
         castArchetypes: Object.freeze(castArchetypes),
         referenceSpriteIds: Object.freeze([...s.cast]),
+        projects: Object.freeze(isPersonalized ? [...s.projects] : []),
     });
 }
 
@@ -508,10 +936,73 @@ function resolveFallbackDateKey() {
     return `${y}-${m}-${d}`;
 }
 
+function extractTopProjects(summary, events) {
+    const counts = new Map();
+    const display = new Map();
+    const bump = (raw, weight = 1) => {
+        const clean = sanitizeProjectName(raw);
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!display.has(key)) display.set(key, clean);
+        counts.set(key, (counts.get(key) || 0) + weight);
+    };
+    if (Array.isArray(summary?.projects)) {
+        for (const entry of summary.projects) {
+            const rawName = typeof entry === 'string'
+                ? entry
+                : (entry?.name ?? entry?.key ?? entry?.project ?? '');
+            bump(rawName, 1);
+        }
+    }
+    for (const ev of Array.isArray(events) ? events : []) {
+        if (!ev || typeof ev !== 'object') continue;
+        const kind = String(ev.kind || ev.type || '').trim().toLowerCase();
+        const weight = (kind === 'release') ? 8 : (kind === 'push' ? 4 : (kind === 'commit' ? 3 : 1));
+        if (ev.project) bump(ev.project, weight);
+    }
+    return [...counts.entries()]
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .slice(0, MAX_PROJECTS)
+        .map(([key]) => display.get(key));
+}
+
+function extractDayHighlights(events) {
+    const scored = [];
+    const seen = new Set();
+    for (const ev of Array.isArray(events) ? events : []) {
+        if (!ev || typeof ev !== 'object') continue;
+        const kind = String(ev.kind || ev.type || '').trim().toLowerCase();
+        if (kind !== 'release' && kind !== 'commit' && kind !== 'mended') continue;
+        const rawLabel = ev.label || ev.title || ev.message || '';
+        const clean = sanitizeHighlight(rawLabel);
+        if (!clean) continue;
+        const dedupeKey = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (!dedupeKey || seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const priority = kind === 'release' ? 3 : (kind === 'commit' ? 2 : 1);
+        scored.push({ clean, priority, ts: Number(ev.ts) || 0 });
+    }
+    // Prefer releases first, then diverse recent commits spanning the day.
+    scored.sort((a, b) => (b.priority - a.priority) || (b.ts - a.ts));
+    return scored.slice(0, MAX_HIGHLIGHTS).map(entry => entry.clean);
+}
+
+function extractEarnedMilestones(counts, hasNightWatch) {
+    const earned = [];
+    if (counts.commits > 0) earned.push('keel-laid');
+    if (counts.pushes > 0) earned.push('maiden-voyage');
+    if (counts.releases > 0) earned.push('release-crown');
+    if (counts.mends > 0) earned.push('mended');
+    if (hasNightWatch || counts.hoursActive >= 8) earned.push('long-night');
+    return earned;
+}
+
 /**
- * Browser helper: extracts a strictly zero-PII symbolic scene object from a
- * Chronicle day (stripping all agent names, repos, projects, paths, branches,
- * commit messages, and prompts) and validates it through the structural firewall.
+ * Browser helper: extracts a validated scene object from a Chronicle day.
+ * - 'symbolic' (default for direct callers) strips all project names, highlights,
+ *   villager names, and free text.
+ * - 'personalized' includes sanitized top project names, distilled commit/release
+ *   themes, earned Day Seals, lead villager names, peak period, and optional dayNote.
  */
 export function extractSymbolicSceneFromDay({
     dateKey = null,
@@ -519,10 +1010,16 @@ export function extractSymbolicSceneFromDay({
     events = [],
     sky = null,
     castSpriteIds = [],
+    castVillagers = [],
     style = 'storybook',
+    detailMode = 'symbolic',
+    dayNote = '',
 } = {}) {
     const safeDateKey = isValidCalendarDateKey(dateKey) ? dateKey : resolveFallbackDateKey();
     const safeStyle = (typeof style === 'string' && ALLOWED_STYLE_SET.has(style)) ? style : 'storybook';
+    const safeDetailMode = (typeof detailMode === 'string' && ALLOWED_DETAIL_MODE_SET.has(detailMode))
+        ? detailMode
+        : 'symbolic';
     const eventList = Array.isArray(events) ? events : [];
 
     let commits = 0;
@@ -532,12 +1029,15 @@ export function extractSymbolicSceneFromDay({
     let errors = 0;
     let compactions = 0;
     let councils = 0;
+    let completed = 0;
+    const uniqueAgents = new Set();
 
     const activeHours = new Set();
     let dawnEvents = 0;
+    let morningEvents = 0;
+    let afternoonEvents = 0;
     let duskEvents = 0;
     let nightEvents = 0;
-    let dayEvents = 0;
 
     for (const ev of eventList) {
         if (!ev || typeof ev !== 'object') continue;
@@ -549,6 +1049,8 @@ export function extractSymbolicSceneFromDay({
         else if (kind === 'errored') errors += 1;
         else if (kind === 'compacted') compactions += 1;
         else if (kind === 'council') councils += 1;
+        else if (kind === 'completed') completed += 1;
+        if (ev.agentId) uniqueAgents.add(ev.agentId);
 
         const ts = Number(ev.ts);
         if (Number.isFinite(ts)) {
@@ -556,11 +1058,16 @@ export function extractSymbolicSceneFromDay({
             activeHours.add(h);
             if (h >= 22 || h < 5) nightEvents += 1;
             else if (h < 8) dawnEvents += 1;
-            else if (h >= 17) duskEvents += 1;
-            else dayEvents += 1;
+            else if (h < 12) morningEvents += 1;
+            else if (h < 17) afternoonEvents += 1;
+            else duskEvents += 1;
         }
     }
 
+    const dayEvents = morningEvents + afternoonEvents;
+    const summaryAgentCount = Array.isArray(summary?.agents)
+        ? summary.agents.length
+        : (summary?.agents != null ? summary.agents : null);
     const counts = {
         commits: summary?.commits != null ? clampInt(summary.commits) : clampInt(commits),
         pushes: summary?.pushes != null ? clampInt(summary.pushes) : clampInt(pushes),
@@ -572,6 +1079,8 @@ export function extractSymbolicSceneFromDay({
         hoursActive: summary?.hours != null
             ? Math.min(24, clampInt(summary.hours))
             : Math.min(24, clampInt(activeHours.size)),
+        turns: summary?.completed != null ? clampInt(summary.completed) : clampInt(completed),
+        agents: summaryAgentCount != null ? clampInt(summaryAgentCount) : clampInt(uniqueAgents.size),
     };
 
     const totalWork = counts.commits + counts.pushes + counts.releases + counts.mends + counts.errors + counts.compactions + counts.councils;
@@ -591,15 +1100,19 @@ export function extractSymbolicSceneFromDay({
     }
 
     let dominantHour = null;
+    let peakPeriod = null;
     if (activeHours.size > 0) {
-        if (nightEvents >= dayEvents && nightEvents >= duskEvents && nightEvents >= dawnEvents && nightEvents > 0) {
-            dominantHour = 23;
-        } else if (duskEvents >= dayEvents && duskEvents >= dawnEvents && duskEvents > 0) {
-            dominantHour = 19;
-        } else if (dawnEvents >= dayEvents && dawnEvents > 0) {
-            dominantHour = 6;
-        } else {
-            dominantHour = 12;
+        const buckets = [
+            { period: 'night', count: nightEvents, hour: 23 },
+            { period: 'dusk', count: duskEvents, hour: 19 },
+            { period: 'afternoon', count: afternoonEvents, hour: 15 },
+            { period: 'morning', count: morningEvents, hour: 10 },
+            { period: 'dawn', count: dawnEvents, hour: 6 },
+        ];
+        buckets.sort((a, b) => b.count - a.count);
+        if (buckets[0].count > 0) {
+            peakPeriod = buckets[0].period;
+            dominantHour = buckets[0].hour;
         }
     }
 
@@ -615,13 +1128,47 @@ export function extractSymbolicSceneFromDay({
         }
     }
 
+    if (safeDetailMode === 'symbolic') {
+        return validateAndSanitizeSceneInput({
+            dateKey: safeDateKey,
+            style: safeStyle,
+            detailMode: 'symbolic',
+            season: seasonFromDateKey(safeDateKey),
+            sky: resolveSymbolicSky(sky, dominantHour),
+            arc,
+            counts,
+            cast: cleanCast,
+        });
+    }
+
+    const cleanVillagers = [];
+    const seenVil = new Set();
+    if (Array.isArray(castVillagers)) {
+        for (const v of castVillagers) {
+            const clean = sanitizeVillagerName(v);
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (seenVil.has(key)) continue;
+            seenVil.add(key);
+            cleanVillagers.push(clean);
+            if (cleanVillagers.length >= MAX_VILLAGERS) break;
+        }
+    }
+
     return validateAndSanitizeSceneInput({
         dateKey: safeDateKey,
         style: safeStyle,
+        detailMode: 'personalized',
         season: seasonFromDateKey(safeDateKey),
         sky: resolveSymbolicSky(sky, dominantHour),
         arc,
         counts,
         cast: cleanCast,
+        projects: extractTopProjects(summary, eventList),
+        highlights: extractDayHighlights(eventList),
+        milestones: extractEarnedMilestones(counts, nightEvents > 0),
+        villagers: cleanVillagers,
+        peakPeriod,
+        dayNote: sanitizeShortText(dayNote, MAX_DAY_NOTE_LEN),
     });
 }

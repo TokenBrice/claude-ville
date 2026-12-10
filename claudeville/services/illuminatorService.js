@@ -220,6 +220,8 @@ function createIlluminatorService({
       dateKey: meta.dateKey,
       style: meta.style,
       styleLabel: meta.styleLabel,
+      detailMode: meta.detailMode === 'personalized' ? 'personalized' : 'symbolic',
+      projects: Array.isArray(meta.projects) ? meta.projects : [],
       fable: meta.fable,
       cast: Array.isArray(meta.cast) ? meta.cast : [],
       ext: isJpeg ? 'jpg' : 'png',
@@ -370,9 +372,13 @@ function createIlluminatorService({
       }
     }
 
-    const landmarkDir = (sanitized.counts.releases > 0 || sanitized.arc === 'release_day')
+    const landmarkDir = (sanitized.counts.releases > 0 || sanitized.arc === 'release_day' || sanitized.counts.pushes >= 10)
       ? 'building.harbor'
-      : 'building.archive';
+      : (sanitized.counts.mends > 0 || sanitized.counts.commits >= 5)
+        ? 'building.forge'
+        : (sanitized.counts.errors > 0 && sanitized.counts.commits === 0)
+          ? 'building.watchtower'
+          : 'building.archive';
     const landmarkPath = path.resolve(buildingsRoot, landmarkDir, 'base.png');
     if (isContainedPath(buildingsRoot, landmarkPath)) {
       try {
@@ -537,6 +543,8 @@ function createIlluminatorService({
         dateKey: sanitized.dateKey,
         style: sanitized.style,
         styleLabel: compiled.styleLabel,
+        detailMode: sanitized.detailMode,
+        projects: Array.isArray(compiled.projects) ? [...compiled.projects] : [],
         fable: compiled.fable,
         cast: [...sanitized.cast],
         mimeType,

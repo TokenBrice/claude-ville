@@ -12,6 +12,7 @@ import {
     resolveDiurnalBands,
 } from '../../application/ChronicleScenario.js';
 import {
+    ILLUMINATOR_DETAIL_MODES,
     ILLUMINATOR_STYLES,
     compileChronicleStory,
     extractSymbolicSceneFromDay,
@@ -1094,6 +1095,8 @@ export class ChroniclePanel {
         this._hallRenderedKeys = null;
         this._illuminatorOpen = false;
         this._illuminatorStyle = 'storybook';
+        this._illuminatorDetailMode = 'personalized';
+        this._illuminatorDayNote = '';
         this._illuminatorStatus = null;
         this._illuminatorPlates = [];
         this._illuminatorPainting = false;
@@ -1755,31 +1758,58 @@ export class ChroniclePanel {
         this._illuminatorController = null;
     }
 
-    _extractDayCastSpriteIds(events = []) {
-        const spriteIds = [];
-        const seen = new Set();
+    _extractDayCast(events = []) {
+        const countsBySprite = new Map();
+        const villagerCountsBySprite = new Map();
         for (const ev of Array.isArray(events) ? events : []) {
             if (!ev || typeof ev !== 'object') continue;
             if (!ev.model && !ev.provider) continue;
             const identity = getModelVisualIdentity(ev.model || null, ev.effort || null, ev.provider || '', ev.agentId || null);
             const spriteId = identity?.spriteId;
-            if (typeof spriteId === 'string' && !seen.has(spriteId)) {
-                seen.add(spriteId);
-                spriteIds.push(spriteId);
-                if (spriteIds.length >= 4) break;
+            if (typeof spriteId !== 'string') continue;
+            const kind = String(ev.kind || ev.type || '').trim().toLowerCase();
+            const weight = kind === 'release' ? 6 : (kind === 'push' ? 4 : (kind === 'commit' ? 3 : 1));
+            countsBySprite.set(spriteId, (countsBySprite.get(spriteId) || 0) + weight);
+            const rawName = typeof ev.agentName === 'string' ? ev.agentName.trim() : '';
+            if (rawName) {
+                let nameMap = villagerCountsBySprite.get(spriteId);
+                if (!nameMap) {
+                    nameMap = new Map();
+                    villagerCountsBySprite.set(spriteId, nameMap);
+                }
+                nameMap.set(rawName, (nameMap.get(rawName) || 0) + weight);
             }
         }
-        return spriteIds;
+        const ranked = [...countsBySprite.entries()]
+            .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+            .slice(0, 4);
+        const spriteIds = [];
+        const villagers = [];
+        for (const [spriteId] of ranked) {
+            spriteIds.push(spriteId);
+            const nameMap = villagerCountsBySprite.get(spriteId);
+            if (nameMap && nameMap.size > 0) {
+                const topName = [...nameMap.entries()].sort((a, b) => b[1] - a[1])[0][0];
+                villagers.push(topName);
+            } else {
+                villagers.push('');
+            }
+        }
+        return { spriteIds, villagers };
     }
 
     _buildIlluminatorScene({ dateKey, summary, events, sky }) {
+        const { spriteIds, villagers } = this._extractDayCast(events);
         return extractSymbolicSceneFromDay({
             dateKey,
             summary,
             events,
             sky,
-            castSpriteIds: this._extractDayCastSpriteIds(events),
+            castSpriteIds: spriteIds,
+            castVillagers: villagers,
             style: this._illuminatorStyle,
+            detailMode: this._illuminatorDetailMode,
+            dayNote: this._illuminatorDayNote,
         });
     }
 
@@ -1973,19 +2003,76 @@ export class ChroniclePanel {
             }));
         }
 
+        const modeButtons = Object.entries(ILLUMINATOR_DETAIL_MODES).map(([modeKey, modeLabel]) => {
+            const active = modeKey === this._illuminatorDetailMode;
+            const btn = el('button', {
+                className: [
+                    'chronicle__illuminator-mode-pill',
+                    ...(active ? ['chronicle__illuminator-mode-pill--active'] : []),
+                ],
+                text: modeLabel,
+                dataset: { illuminatorMode: modeKey },
+            });
+            btn.type = 'button';
+            btn.setAttribute('aria-pressed', String(active));
+            btn.disabled = this._illuminatorPainting;
+            btn.addEventListener('click', () => {
+                this._illuminatorDetailMode = modeKey;
+                this._refreshIlluminatorDrawer();
+            });
+            return btn;
+        });
+
+        const fableEl = el('p', { className: 'chronicle__illuminator-fable', text: compiled.fable });
+        const promptCodeEl = el('pre', { className: 'chronicle__illuminator-prompt-code', text: compiled.prompt });
+        const promptDetails = el('details', { className: 'chronicle__illuminator-prompt-details' }, [
+            el('summary', { className: 'chronicle__illuminator-prompt-summary', text: 'Inspect full Nano Banana 3 prompt' }),
+            promptCodeEl,
+        ]);
+
+        let noteRow = null;
+        if (this._illuminatorDetailMode === 'personalized') {
+            const noteInput = el('input', {
+                className: 'chronicle__illuminator-note-input',
+                ariaLabel: 'Optional scene focus or celebration note',
+            });
+            noteInput.type = 'text';
+            noteInput.maxLength = 120;
+            noteInput.placeholder = 'Optional day focus (e.g. celebrating v0.74 launch, boss battle at the forge)…';
+            noteInput.value = this._illuminatorDayNote;
+            noteInput.disabled = this._illuminatorPainting;
+            noteInput.addEventListener('input', () => {
+                this._illuminatorDayNote = noteInput.value;
+                const updated = compileChronicleStory(this._buildIlluminatorScene(context));
+                fableEl.textContent = updated.fable;
+                promptCodeEl.textContent = updated.prompt;
+            });
+            noteRow = el('div', { className: 'chronicle__illuminator-note-row' }, [noteInput]);
+        }
+
+        const isPersonalized = this._illuminatorDetailMode === 'personalized';
+        const privacyCopy = isPersonalized
+            ? 'Personalized Day mode: sends this day\'s date, top project names, sanitized commit themes, milestones, and character portraits — never source code, file paths, or secrets.'
+            : 'Strict Zero-PII mode: sends only symbolic counts, sky, season, and character portraits (no project names, villager names, or commit themes).';
+
         const nodes = [
             el('div', { className: 'chronicle__illuminator-header' }, [
                 el('span', { className: 'chronicle__illuminator-title', text: 'THE ILLUMINATED CHRONICLE' }),
-                el('span', { className: 'chronicle__illuminator-badge', text: 'NANO BANANA 3 · LOCAL BYOK' }),
+                el('span', { className: 'chronicle__illuminator-mode-group', ariaLabel: 'Story detail mode' }, modeButtons),
             ]),
             el('div', { className: 'chronicle__illuminator-styles', ariaLabel: 'Illustration style' }, styleButtons),
+            ...(noteRow ? [noteRow] : []),
             el('div', { className: 'chronicle__illuminator-fable-box' }, [
-                el('div', { className: 'chronicle__illuminator-fable-label', text: 'LIVE ZERO-PII FABLE PREVIEW' }),
-                el('p', { className: 'chronicle__illuminator-fable', text: compiled.fable }),
+                el('div', {
+                    className: 'chronicle__illuminator-fable-label',
+                    text: isPersonalized ? 'LIVE DAY STORY PREVIEW' : 'LIVE ZERO-PII FABLE PREVIEW',
+                }),
+                fableEl,
                 el('p', {
                     className: 'chronicle__illuminator-privacy',
-                    text: 'Zero code, file paths, or repo names are sent — only this village fable + character portraits.',
+                    text: privacyCopy,
                 }),
+                promptDetails,
             ]),
             el('div', { className: 'chronicle__illuminator-actions' }, actionChildren),
         ];
@@ -2033,10 +2120,13 @@ export class ChroniclePanel {
                 deleteBtn.type = 'button';
                 deleteBtn.addEventListener('click', () => { void this._deleteIlluminatedPlate(plate.id); });
 
+                const metaTitle = Array.isArray(plate.projects) && plate.projects.length > 0
+                    ? `${plate.styleLabel || plate.style} · ${plate.projects.join(', ')}`
+                    : (plate.styleLabel || plate.style);
                 return el('article', { className: 'chronicle__illuminator-card', dataset: { plateId: plate.id } }, [
                     thumb,
                     el('div', { className: 'chronicle__illuminator-card-body' }, [
-                        el('div', { className: 'chronicle__illuminator-card-meta', text: plate.styleLabel || plate.style }),
+                        el('div', { className: 'chronicle__illuminator-card-meta', text: metaTitle }),
                         el('p', { className: 'chronicle__illuminator-card-fable', text: plate.fable || '' }),
                         el('div', { className: 'chronicle__illuminator-card-actions' }, [
                             tapestryBtn,
