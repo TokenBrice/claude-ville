@@ -21,7 +21,7 @@ import {
     inWorldTreeIslet,
     DISTRICT_PROPS,
 } from '../../config/scenery.js';
-import { TREE_SPRITES } from './FoliageRenderer.js';
+import { TREE_SPRITES, treeSpriteKey } from './FoliageRenderer.js';
 import { inVillageMasonry, VILLAGE_WALL_ROUTES } from '../../config/townPlan.js';
 
 const CARDINAL_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -1099,7 +1099,7 @@ export class SceneryEngine {
         districtClearance = TALL_TREE_RULES.districtClearance,
     } = {}) {
         const { villager: [bodyW, bodyH], hiddenShare } = TALL_TREE_RULES;
-        const sprite = TREE_SPRITES[`${tree.species}.tall`];
+        const sprite = TREE_SPRITES[treeSpriteKey({ ...tree, size: 'tall' })] || TREE_SPRITES[`${tree.species}.tall`];
         if (!sprite?.crown || !this._crownOverIsland(tree, sprite)) return false;
         const { halfWidth, bottom } = sprite.crown;
         // Share of a body box (feet at sx, sy relative to the trunk, world px)

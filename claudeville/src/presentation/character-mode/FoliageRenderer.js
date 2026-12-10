@@ -119,9 +119,9 @@ export const TREE_SPRITES = Object.freeze({
     // v0.73 silhouette variants: alternate species forms for avenues and groves.
     'oak.large.b': Object.freeze({ id: 'veg.tree.oak.large.b', width: 64, height: 51, lean: 1, planted: 0.3, bare: 'oak.large.b.bare' }),
     'oak.large.b.bare': Object.freeze({ id: 'veg.tree.oak.large.b.bare', width: 64, height: 51, lean: 1, planted: 0.3, canopy: false }),
-    'pine.tall.b': Object.freeze({ id: 'veg.tree.pine.tall.b', width: 64, height: 102, lean: 1, planted: 0.4, snow: 'pine.tall.b.snow', crown: Object.freeze({ halfWidth: 18, bottom: 31 }) }),
+    'pine.tall.b': Object.freeze({ id: 'veg.tree.pine.tall.b', width: 64, height: 102, lean: 1, planted: 0.4, snow: 'pine.tall.b.snow', crown: Object.freeze({ halfWidth: 27, bottom: 22 }) }),
     'pine.tall.b.snow': Object.freeze({ id: 'veg.tree.pine.tall.b.snow', width: 64, height: 102, lean: 1, planted: 0.4, canopy: false }),
-    'poplar.tall.b': Object.freeze({ id: 'veg.tree.poplar.tall.b', width: 64, height: 128, lean: 1, planted: 0.4, bare: 'poplar.tall.b.bare', crown: Object.freeze({ halfWidth: 16, bottom: 27 }) }),
+    'poplar.tall.b': Object.freeze({ id: 'veg.tree.poplar.tall.b', width: 64, height: 128, lean: 1, planted: 0.4, bare: 'poplar.tall.b.bare', crown: Object.freeze({ halfWidth: 30, bottom: 27 }) }),
     'poplar.tall.b.bare': Object.freeze({ id: 'veg.tree.poplar.tall.b.bare', width: 64, height: 128, lean: 1, planted: 0.4, canopy: false }),
 });
 const TREE_SPECIES = Object.freeze(['oak', 'pine', 'willow', 'birch', 'maple', 'poplar', 'ash']);

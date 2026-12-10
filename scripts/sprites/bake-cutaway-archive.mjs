@@ -102,24 +102,35 @@ function paintArchiveAperture(layer, aperture) {
         layer.set(hx, hy - 3, INK);
         layer.set(hx, hy - 2, R.timber[0]);
     }
-    // Sleek carved low oak Compaction Shelf cabinet base seated under the live
-    // shelf board (so live compaction spines rest on an anchored plinth without
-    // obscuring the cathedral bookcases behind them).
+    // Sleek carved oak Compaction Shelf cabinet grounded onto the nave floor
+    // with corner stiles reaching the floor line (so live compaction spines
+    // rest on a solid base without floating behind lecterns 0-1).
     const shelf = ARCHIVE_CUTAWAY_PROFILE.compactionShelf;
     const shelfGeometry = archiveShelfGeometry(shelf);
     const cabinet = new PixelLayer(layer.width, layer.height, layer.clip);
+    const floorWallY = (x) => Math.round(aperture.floorY + (aperture.slope || 0) * (x - aperture.cut.x0));
     for (let x = shelfGeometry.boardX0; x <= shelfGeometry.boardX1; x++) {
         const y0 = shelf.at[1] + shelfGeometry.rise(x);
         const edge = x === shelfGeometry.boardX0 || x === shelfGeometry.boardX1;
-        for (let rel = shelf.spineHeight; rel <= shelf.spineHeight + 6; rel++) {
+        const innerStile = (x - shelfGeometry.boardX0) % 9 === 0;
+        const maxY = Math.max(y0 + shelf.spineHeight + 6, floorWallY(x));
+        for (let y = y0 + shelf.spineHeight; y <= maxY; y++) {
+            const rel = y - y0;
+            const atBottom = y === maxY;
             let color;
             if (rel <= shelf.spineHeight + 1) color = R.timber[3];
             else if (rel === shelf.spineHeight + 2) color = R.timber[1];
-            else if (rel === shelf.spineHeight + 6) color = R.timber[0];
-            else if (edge) color = R.timber[0];
-            else if ((x - shelfGeometry.boardX0) % 9 === 0) color = R.timber[0];
+            else if (atBottom) color = R.timber[0];
+            else if (rel > shelf.spineHeight + 6) {
+                // Grounded end legs & central stile reach the stone floor; recess shadow under bay.
+                if (edge || x === shelfGeometry.boardX0 + 1 || x === shelfGeometry.boardX1 - 1 || innerStile) {
+                    color = edge ? R.timber[0] : R.timber[1];
+                } else {
+                    continue;
+                }
+            } else if (edge || innerStile) color = R.timber[0];
             else color = R.timber[2];
-            cabinet.set(x, y0 + rel, color);
+            cabinet.set(x, y, color);
         }
     }
     for (let x = shelfGeometry.boardX0 + 4; x <= shelfGeometry.boardX1 - 3; x += 9) {

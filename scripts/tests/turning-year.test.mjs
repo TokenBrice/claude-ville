@@ -180,7 +180,7 @@ test('W2.4: a species-aware shed nests for oaks and maples from 0.50 to 0.95', (
     const bronze = new Set(ART_RAMPS.leafMarcescent.map(hexKey));
     const same = (a, b, i) => a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2] && a[i + 3] === b[i + 3];
     const key24 = (d, i) => d[i] << 16 | d[i + 1] << 8 | d[i + 2];
-    for (const key of ['oak.large', 'oak.small', 'oak.tall', 'maple.large', 'maple.tall']) {
+    for (const key of ['oak.large', 'oak.large.b', 'oak.small', 'oak.tall', 'maple.large', 'maple.tall']) {
         const species = key.slice(0, key.indexOf('.'));
         const sprite = TREE_SPRITES[key];
         const leafy = sheet(sprite.id, sprite.height);
@@ -238,6 +238,27 @@ test('W2.4: a species-aware shed nests for oaks and maples from 0.50 to 0.95', (
     const spring = Uint8ClampedArray.from(leafy.data);
     shedCanopy(spring, leafy.data, bare.data, leafy.width, leafy.height, 0.8, 18, { species: 'oak', leafOut: true });
     for (let i = 0; i < spring.length; i += 4) assert.ok(!bronze.has(key24(spring, i)), 'no bronze leaf-out');
+});
+
+test('v0.73: oak.tall lower trunk carries zero canopy-classified pixels and poplar.tall.b sheds cleanly', () => {
+    const oak = sheet(TREE_SPRITES['oak.tall'].id, TREE_SPRITES['oak.tall'].height);
+    for (let y = 75; y < oak.height; y++) {
+        for (let x = 0; x < oak.width; x++) {
+            const i = (y * oak.width + x) * 4;
+            if (oak.data[i + 3] < 128) continue;
+            assert.equal(
+                isCanopyPixel(oak.data, i, y, oak.height),
+                false,
+                `veg.tree.oak.tall lower trunk pixel (${x},${y}) must not pass isCanopyPixel`,
+            );
+        }
+    }
+    const popSprite = TREE_SPRITES['poplar.tall.b'];
+    const popLeafy = sheet(popSprite.id, popSprite.height);
+    const popBare = sheet(TREE_SPRITES[popSprite.bare].id, popSprite.height);
+    const out = Uint8ClampedArray.from(popLeafy.data);
+    shedCanopy(out, popLeafy.data, popBare.data, popLeafy.width, popLeafy.height, 1, 18);
+    assert.deepEqual(out, popBare.data);
 });
 
 // A coast lattice with one river current cell (and one swell cell, one

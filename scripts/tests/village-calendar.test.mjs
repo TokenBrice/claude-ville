@@ -167,3 +167,22 @@ test('the solstice garland bulbs burn on the lamps gate without a fixture light'
     assert.ok(lit.rects.every((r) => r.color !== '#3a2a1e' && r.alpha < 1), 'glass only, at the lantern emissive share');
     assert.deepEqual(calendar.lightFixtures(), []);
 });
+
+test('midsummer bonfire flame paints stepped tongues on the lamps gate within its sprite footprint', () => {
+    const calendar = new VillageCalendar();
+    const bonfire = calendar.buildPropSprites().find((s) => s.id === 'calendar.midsummer-bonfire');
+    const midsummer = at(2026, 6, 21, 22).getTime();
+    calendar.update(midsummer, { lampsLit: false });
+    const dark = recordingCtx();
+    bonfire.channels.emissive(dark, bonfire.x, bonfire.y);
+    assert.equal(dark.rects.length, 0);
+
+    calendar.update(midsummer, { lampsLit: true });
+    const lit = recordingCtx();
+    bonfire.channels.emissive(lit, bonfire.x, bonfire.y);
+    assert.ok(lit.rects.length >= 16, 'stepped bonfire flame paints rim, mid, and core tongues');
+    for (const r of lit.rects) {
+        assert.ok(r.x >= bonfire.x - 16 && r.x + r.w <= bonfire.x + 16, 'flame x stays inside 32px footprint');
+        assert.ok(r.y >= bonfire.y - 26 && r.y + r.h <= bonfire.y, 'flame y stays above ground anchor');
+    }
+});

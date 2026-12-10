@@ -243,10 +243,10 @@ test('finishVegetation seats roots flush on bottom row, enforces canopy/bark ART
     assert.ok(leafy.barkPx > 20, 'trunk classified as bark');
     assert.equal(alphaBounds(leafy.png).maxY, 63, 'roots seated flush on bottom row');
 
-    // Bare winter twin paired to leafy trunk
+    // Bare winter twin paired to leafy trunk — intentionally wider trunk must clear cleanly
     const bareSmall = blankPng(48, 64);
     paintRect(bareSmall, 16, 12, 16, 24, [72, 50, 32]);
-    paintRect(bareSmall, 22, 36, 4, 24, [72, 50, 32]);
+    paintRect(bareSmall, 14, 36, 20, 24, [72, 50, 32]);
     const bareRaw = upscaleInteger(bareSmall, 4, 0, 0, 192, 256);
     const bare = finishVegetation(bareRaw, {
         targetWidth: 64,
@@ -258,6 +258,15 @@ test('finishVegetation seats roots flush on bottom row, enforces canopy/bark ART
     });
     assert.equal(bare.canopyPx, 0);
     assert.equal(alphaBounds(bare.png).maxY, 63);
+    const trunkTop = Math.floor(64 * 0.76);
+    for (let y = trunkTop; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+            const i = (y * 64 + x) * 4;
+            if (leafy.png.data[i + 3] === 0) {
+                assert.equal(bare.png.data[i + 3], 0, `bare trunk overhang must clear at (${x},${y})`);
+            }
+        }
+    }
 });
 
 test('finishFaunaSheet slices uniform grid with locked feet, outline, and capped Tier-A', () => {
@@ -305,5 +314,6 @@ test('finishMedallion and finishNineSlice produce crisp centered emblems and 9-s
     assert.equal(nine.png.width, 15);
     assert.equal(nine.png.height, 15);
     assert.equal(nine.centerFillPct, 100);
+    assert.equal(nine.symmetricAlpha, true);
     assert.equal(nine.stats.semiAlphaPct, 0);
 });

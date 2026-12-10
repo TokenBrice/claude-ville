@@ -1277,7 +1277,26 @@ export function finishVegetation(rawPng, {
         }
         const fbb = alphaBounds(fitted);
         if (fbb) {
-            const dx = Math.floor((outW - fbb.width) / 2) - fbb.minX;
+            // Horizontally center on the lower-root band (bottom 15%) when non-empty
+            // so leaning trees stay anchored over their roots rather than canopy centroid.
+            let rootMinX = fbb.maxX;
+            let rootMaxX = fbb.minX;
+            const rootTop = Math.max(fbb.minY, fbb.maxY - Math.max(2, Math.floor(fbb.height * 0.15)));
+            for (let y = rootTop; y <= fbb.maxY; y++) {
+                for (let x = fbb.minX; x <= fbb.maxX; x++) {
+                    if (fitted.data[(y * fitted.width + x) * 4 + 3] >= 128) {
+                        if (x < rootMinX) rootMinX = x;
+                        if (x > rootMaxX) rootMaxX = x;
+                    }
+                }
+            }
+            let dx = rootMaxX >= rootMinX
+                ? Math.floor(outW / 2 - (rootMinX + rootMaxX) / 2)
+                : Math.floor((outW - fbb.width) / 2) - fbb.minX;
+            // Clamp so the full silhouette stays cleanly inside [0, outW - 1].
+            const minDx = -fbb.minX;
+            const maxDx = (outW - 1) - fbb.maxX;
+            if (minDx <= maxDx) dx = Math.max(minDx, Math.min(maxDx, dx));
             const dy = (outH - 1) - fbb.maxY;
             for (let y = fbb.minY; y <= fbb.maxY; y++) {
                 for (let x = fbb.minX; x <= fbb.maxX; x++) {
@@ -1299,24 +1318,30 @@ export function finishVegetation(rawPng, {
     const pal = palette || resolvePalette('vegetation-leafy');
     const q = quantizePng(framed, pal, { maxTierAShare });
     framed = q.png;
-    if (outline) framed = applySelectiveInk(framed);
 
-    // Optional byte-exact lower trunk pairing for `.bare` / `.snow` winter twins.
+    // Optional byte-exact lower trunk pairing for `.bare` / `.snow` winter twins:
+    // clear mismatched bare-trunk pixels in the trunk band first, stamp the leafy
+    // twin's non-canopy trunk/roots, and run selective ink AFTER pairing so no
+    // double-trunk or un-inked seam survives.
     if (pairTrunkPng && pairTrunkPng.width === outW && pairTrunkPng.height === outH) {
         const trunkTop = Math.floor(outH * (1 - pairTrunkFrac));
         for (let y = trunkTop; y < outH; y++) {
             for (let x = 0; x < outW; x++) {
                 const i = (y * outW + x) * 4;
                 const refOpaque = pairTrunkPng.data[i + 3] >= 128;
-                if (refOpaque && !isCanopyPixel(pairTrunkPng.data, i, y, outH)) {
+                const refIsCanopy = refOpaque && isCanopyPixel(pairTrunkPng.data, i, y, outH);
+                if (refOpaque && !refIsCanopy) {
                     framed.data[i] = pairTrunkPng.data[i];
                     framed.data[i + 1] = pairTrunkPng.data[i + 1];
                     framed.data[i + 2] = pairTrunkPng.data[i + 2];
                     framed.data[i + 3] = 255;
+                } else if (!refOpaque) {
+                    framed.data[i] = framed.data[i + 1] = framed.data[i + 2] = framed.data[i + 3] = 0;
                 }
             }
         }
     }
+    if (outline) framed = applySelectiveInk(framed);
 
     let canopyPx = 0;
     let barkPx = 0;
@@ -1359,15 +1384,17 @@ export function finishFaunaSheet(rawPng, {
     if (!Number.isInteger(cellWidth) || !Number.isInteger(cellHeight) || cellWidth <= 0 || cellHeight <= 0) {
         throw new RangeError('finishFaunaSheet requires positive integer cellWidth and cellHeight');
     }
-    const rawCellW = Math.floor(rawPng.width / cols);
-    const rawCellH = Math.floor(rawPng.height / rows);
     const rawCells = [];
     const widths = [];
     const heights = [];
 
     for (let r = 0; r < rows; r++) {
+        const y0 = Math.round((r * rawPng.height) / rows);
+        const y1 = Math.round(((r + 1) * rawPng.height) / rows);
         for (let c = 0; c < cols; c++) {
-            const cell = cropPng(rawPng, c * rawCellW, r * rawCellH, rawCellW, rawCellH);
+            const x0 = Math.round((c * rawPng.width) / cols);
+            const x1 = Math.round(((c + 1) * rawPng.width) / cols);
+            const cell = cropPng(rawPng, x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
             const bb = alphaBounds(cell);
             rawCells.push({ r, c, cell, bb });
             if (bb) {
@@ -1379,8 +1406,8 @@ export function finishFaunaSheet(rawPng, {
 
     const maxFitW = Math.max(1, cellWidth - (outline ? 2 : 0));
     const maxFitH = Math.max(1, cellHeight - bottomMargin - (outline ? 2 : 0));
-    const maxRawW = widths.length ? Math.max(...widths) : rawCellW;
-    const maxRawH = heights.length ? Math.max(...heights) : rawCellH;
+    const maxRawW = widths.length ? Math.max(...widths) : Math.floor(rawPng.width / cols);
+    const maxRawH = heights.length ? Math.max(...heights) : Math.floor(rawPng.height / rows);
     const sharedPitch = Math.max(maxRawW / maxFitW, maxRawH / maxFitH, 1);
 
     const out = blankPng(cols * cellWidth, rows * cellHeight);
@@ -1517,11 +1544,25 @@ export function finishNineSlice(rawPng, {
         }
     }
 
+    let symmetricAlpha = true;
+    for (let y = 0; y < targetSize && symmetricAlpha; y++) {
+        for (let x = 0; x < targetSize; x++) {
+            const a = out.data[(y * targetSize + x) * 4 + 3] === 255;
+            const ah = out.data[(y * targetSize + (targetSize - 1 - x)) * 4 + 3] === 255;
+            const av = out.data[((targetSize - 1 - y) * targetSize + x) * 4 + 3] === 255;
+            if (a !== ah || a !== av) {
+                symmetricAlpha = false;
+                break;
+            }
+        }
+    }
+
     return {
         png: out,
         grid,
         slice,
         centerFillPct: +(centerOpaque / (centerSpan * centerSpan) * 100).toFixed(1),
+        symmetricAlpha,
         meanDeltaE: q.meanDeltaE,
         offRampShare: q.offRampShare,
         stats: inspectArtGateMetrics(out),
@@ -1604,8 +1645,8 @@ function parseArgs(argv) {
         padX: null,
         padY: null,
         cellPad: 128,
-        cols: 2,
-        rows: 2,
+        cols: null,
+        rows: null,
         prePaddedCell: null,
         deltaE: 0.05,
         minComponent: 25,
@@ -1833,8 +1874,8 @@ function runCli(argv = process.argv.slice(2)) {
         const refCell = extractCharacterCell(sheet, opts.dir);
         const pal = resolvePalette(opts.palette || `character:${opts.character}`);
         const res = extractActionStripFrames(raw, refCell, {
-            cols: opts.cols,
-            rows: opts.rows,
+            cols: opts.cols ?? 2,
+            rows: opts.rows ?? 2,
             palette: pal,
             prePaddedCell: opts.prePaddedCell,
             maxTierAShare: opts.maxTierA,
@@ -1917,8 +1958,8 @@ function runCli(argv = process.argv.slice(2)) {
     if (opts.mode === 'fauna-sheet') {
         const pal = resolvePalette(opts.palette || 'fauna');
         const res = finishFaunaSheet(raw, {
-            cols: opts.cols,
-            rows: opts.rows,
+            cols: opts.cols ?? 5,
+            rows: opts.rows ?? 4,
             cellWidth: opts.cellWidth,
             cellHeight: opts.cellHeight,
             palette: pal,

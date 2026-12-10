@@ -2414,7 +2414,7 @@ const CROWN_RADIUS = Object.freeze({
     // The world ash (scenery.js WORLD_TREE): its crown shades its whole islet.
     'ash.world': 119,
     // v0.73 alternate species silhouette variants.
-    'oak.large.b': 26, 'pine.tall.b': 20, 'poplar.tall.b': 16,
+    'oak.large.b': 26, 'pine.tall.b': 27, 'poplar.tall.b': 30,
 });
 // Leaves and needles fall around the trunk and drift downwind: the prevailing
 // knot wind blows toward screen right, so the drop zone sits a fifth of a
