@@ -1743,7 +1743,9 @@ export class BuildingSprite {
                 textureKey = `cycle:${id}:${cycle.version}`;
             } else if (layer.frames !== undefined) {
                 if (layer.dressing === true) {
-                    frame = this.chronicleDressingFrame?.(type, name, layer);
+                    if (layer.gate === 'lamps' && !(lampsLitAt(this.atmosphereState) && (this.motionScale <= 0 || lampCycleCaught(this.atmosphereState, type)))) continue;
+                    const dressingKey = typeof layer.dressingOf === 'string' ? layer.dressingOf : name;
+                    frame = this.chronicleDressingFrame?.(type, dressingKey, layer);
                     if (!Number.isInteger(frame)) continue;
                 } else {
                     frame = this.partGates.frameFor(type, name, layer);
@@ -2041,7 +2043,8 @@ export class BuildingSprite {
 
     // V4 — a work-coupled cycle runs only while its gate reads real work; the
     // Forge also needs heat above the banked ember and a hearth that is not
-    // banked (the banked mask is the rest art). `lamps` cycles (the Pharos
+    // banked (the banked mask is the rest art), and the Tavern's hearth runs
+    // while patrons or workers keep it unbanked. `lamps` cycles (the Pharos
     // lens and the Command braziers, fixtures) run only while the village
     // lamps are lit and never read agent state. Reduced motion: the
     // authored frame.
@@ -2049,7 +2052,11 @@ export class BuildingSprite {
         if (!(this.motionScale > 0)) return false;
         const gate = cycle?.gate;
         if (gate === 'lamps') return lampsLitAt(this.atmosphereState) && lampCycleCaught(this.atmosphereState, type);
-        if (!this.partGates.isOpen(gate)) return false;
+        if (type === 'tavern' && gate === 'work.tavern') {
+            return !this._restMaskShowing({ type: 'tavern' })
+                && (Boolean(this.partGates?.isOpen?.(gate)) || (this._patronIdsByType?.get('tavern')?.size || 0) > 0);
+        }
+        if (!this.partGates?.isOpen?.(gate)) return false;
         if (type === 'forge') {
             return this._forgeGlow > FORGE_BANKED_GLOW
                 && !this._restMaskShowing({ type: 'forge' });
