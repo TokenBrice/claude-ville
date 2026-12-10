@@ -954,6 +954,7 @@ function isReferenced(entry, source) {
     if (/^bridge\.(ew|ns)$/.test(id) && source.includes('bridge.${')) return true;
     if (/^dock\.(ew|ns)$/.test(id) && source.includes('dock.${')) return true;
     if (/^bridge\.landmark\.[^.]+\.[^.]+$/.test(id) && source.includes('bridge.landmark.${')) return true;
+    if (/^bridge\.landmark\.[^.]+\.[^.]+\.(winter|autumn)$/.test(id) && source.includes('${id}.winter') && source.includes('${id}.autumn')) return true;
     if (id.startsWith('prop.') && source.includes('prop.${')) {
         const suffix = id.slice('prop.'.length);
         if (!suffix.includes('.') && (source.includes(`'${suffix}'`) || source.includes(`"${suffix}"`))) return true;

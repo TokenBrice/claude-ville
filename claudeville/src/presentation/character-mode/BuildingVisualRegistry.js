@@ -572,7 +572,7 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         surfaceSidecar: true,
         surfaceAoPairs: [
             { open: [139, 109], crevice: [148, 139] },
-            { open: [121, 271], crevice: [178, 286] },
+            { open: [120, 271], crevice: [178, 286] },
         ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the keeper's cottage gable over its door (the tower's own entrance tile lies outside the sprite). The
