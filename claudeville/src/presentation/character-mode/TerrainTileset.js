@@ -15,12 +15,54 @@
 
 const TILESET_GRID_COLS = 4;
 const TILESET_CELL = 32;
+const MACRO_GRAIN_SIZE = 128;
 
 const cache = new WeakMap();
+const macroCache = new WeakMap();
 
 // True once `readTerrainCellLuma(image, cell)` is cached (a free call).
 export function hasTerrainCellLuma(image, cell) {
     return cache.get(image)?.has(cell) === true;
+}
+
+// True once `readTerrainMacroLuma(image)` is cached (a free call).
+export function hasTerrainMacroLuma(image) {
+    return Boolean(image) && macroCache.has(image);
+}
+
+// Luminance of a seamless 128×128 (4×4 tile period) macro-grain plate as
+// z-scores (mean 0, unit deviation), row-major Float32Array(128 * 128).
+// Returns null gracefully if `image` is missing, unloaded, or canvas readback
+// is unavailable. Cached per image.
+export function readTerrainMacroLuma(image) {
+    if (!image || image.complete === false) return null;
+    if (macroCache.has(image)) return macroCache.get(image);
+    const sw = image.naturalWidth ?? image.width ?? MACRO_GRAIN_SIZE;
+    const sh = image.naturalHeight ?? image.height ?? MACRO_GRAIN_SIZE;
+    if (!(sw > 0) || !(sh > 0) || typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = MACRO_GRAIN_SIZE;
+    canvas.height = MACRO_GRAIN_SIZE;
+    const ctx = canvas.getContext?.('2d', { willReadFrequently: true });
+    if (!ctx?.drawImage || !ctx?.getImageData) return null;
+    ctx.drawImage(image, 0, 0, sw, sh, 0, 0, MACRO_GRAIN_SIZE, MACRO_GRAIN_SIZE);
+    const data = ctx.getImageData(0, 0, MACRO_GRAIN_SIZE, MACRO_GRAIN_SIZE)?.data;
+    const n = MACRO_GRAIN_SIZE * MACRO_GRAIN_SIZE;
+    if (!data || data.length < n * 4) return null;
+    const luma = new Float32Array(n);
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+        const l = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+        luma[i] = l;
+        sum += l;
+    }
+    const mean = sum / n;
+    let variance = 0;
+    for (let i = 0; i < n; i++) variance += (luma[i] - mean) ** 2;
+    const sd = Math.sqrt(Math.max(1, variance / n));
+    for (let i = 0; i < n; i++) luma[i] = (luma[i] - mean) / sd;
+    macroCache.set(image, luma);
+    return luma;
 }
 
 // Luminance of one cell as z-scores (mean 0, unit deviation), row-major

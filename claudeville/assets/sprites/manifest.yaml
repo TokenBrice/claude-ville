@@ -6131,6 +6131,69 @@ terrain:
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }
 
+  # Pass 1 Seat P1-A — seamless 128x128 (4x4 tile period) Nano Banana 3
+  # luminance macro-grain plates for GroundBake (`readTerrainMacroLuma`).
+  # Re-toned dynamically onto the C1 ground ramps; never packed into world-pilot.
+  - id: terrain.grain.meadow
+    tool: tileset
+    lower: "lush medieval meadow turf, interwoven grass blades, subtle clover patches, soft mossy tufts, uniform all-over grain"
+    upper: "lush painterly medieval meadow turf, fine interwoven grass blades, clover patches, mossy tufts, dappled organic clusters, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: foliage
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
+  - id: terrain.grain.dirt
+    tool: tileset
+    lower: "rich tamped medieval earth and loam path, fine soil clumps, tiny scattered pebbles, uniform all-over grain"
+    upper: "rich tamped medieval earth and loam path, fine soil clumps, tiny scattered pebbles, subtle dry-straw and worn earth texture, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: earth
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
+  - id: terrain.grain.sand
+    tool: tileset
+    lower: "coastal shoreline sand and fine shingle, gentle wind-rippled beach grain, tiny broken shells, uniform all-over grain"
+    upper: "coastal shoreline sand and fine shingle, gentle wind-rippled beach grain, tiny broken shells, scattered coastal pebbles, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: earth
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
+  - id: terrain.grain.marsh
+    tool: tileset
+    lower: "freshwater marsh and pond-bank silt, damp earth, tiny reed stubble, mossy bank roots, uniform all-over grain"
+    upper: "freshwater marsh and pond-bank silt, damp earth, tiny reed stubble, mossy bank roots, fine organic pond-edge grit, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: earth
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
+  - id: terrain.grain.cobble
+    tool: tileset
+    lower: "weathered medieval limestone and basalt rock surface grain, subtle chisel pitting, hairline fissures, mineral mottling, uniform all-over grain"
+    upper: "weathered medieval limestone and basalt rock surface grain, subtle chisel pitting, hairline fissures, mineral mottling, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: cobble
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
+  - id: terrain.grain.plaza
+    tool: tileset
+    lower: "dressed pale cathedral limestone flagstone grain, refined chiselled masonry texture, faint mineral veins, uniform all-over grain"
+    upper: "dressed pale cathedral limestone flagstone grain, refined chiselled masonry texture, faint mineral veins, subtle weathered pitting, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: cobble
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+
 # ─── ATMOSPHERE ──────────────────────────────────────────────────────────────
 atmosphere:
   # atmosphere.deep-sea retired to output/attic (visual-quality plan

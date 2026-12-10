@@ -104,7 +104,8 @@ import { TOWN_ROAD_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES, FOOTING_MAX_ROWS } from '../../config/buildingGrounding.js';
 import {
     AXIS_FRAME, MEDALLION_RAMP, STONE_LATTICES, STONE_ROLE, latticeHash, lipOffset, medallionAt,
-    hasTerrainCellLuma, readTerrainCellLuma, specularCorner, stoneAt, stoneFrame, stoneRole,
+    hasTerrainCellLuma, hasTerrainMacroLuma, readTerrainCellLuma, readTerrainMacroLuma,
+    specularCorner, stoneAt, stoneFrame, stoneRole,
 } from './TerrainTileset.js';
 import { buildingCenterToWorld, tileToWorld } from './Projection.js';
 import { wallCourseStop } from './TerraceWallPattern.js';
@@ -408,6 +409,20 @@ const TEXTURE_SOURCES = Object.freeze({
     sand: [['terrain.grass-shore', 15], ['terrain.sand-alt', 15, 'destripe']],
     marsh: [['terrain.marsh-reed', 15, 'destripe']],
 });
+// Pass 1 (P1-A) — seamless 128×128 (4×4 tile period) NB3 macro-grain plates.
+// Soft grounds prefer these at 4-tile period (falling back to TEXTURE_SOURCES
+// if unloaded); meadow grass and stone BODY texels take subtle zero-mean grain.
+const MACRO_GRAIN_SOURCES = Object.freeze({
+    meadow: 'terrain.grain.meadow',
+    dirt: 'terrain.grain.dirt',
+    sand: 'terrain.grain.sand',
+    marsh: 'terrain.grain.marsh',
+    cobble: 'terrain.grain.cobble',
+    plaza: 'terrain.grain.plaza',
+});
+const MEADOW_GRAIN_AMP = 0.26;
+const STONE_GRAIN_AMP = 0.22;
+const STONE_Z_CLIP = 2.4;
 // Marsh reed takes over sand where the bilinear freshwater share of the
 // tile's depth caps (river 2, lagoon 3) does, its silt half a ramp step
 // darker.
@@ -692,6 +707,16 @@ function* readTextures(r, due = () => false) {
         if (!list.length) list.push(proceduralTexture(name.length * 17));
         out[name] = list;
     }
+    const macro = {};
+    for (const [name, id] of Object.entries(MACRO_GRAIN_SOURCES)) {
+        const image = assets?.get?.(id, { request: false }) ?? null;
+        if (image && !hasTerrainMacroLuma(image)) yield;
+        const luma = image ? readTerrainMacroLuma(image) : null;
+        if (due()) yield;
+        const limit = name === 'cobble' || name === 'plaza' ? STONE_Z_CLIP : Z_CLIP;
+        macro[name] = luma ? clipTexture(luma, limit) : null;
+    }
+    out.macro = macro;
     return out;
 }
 
@@ -725,8 +750,8 @@ function destripeTexture(t) {
 // deviations would land two ramp stops off the surface and sparkle; clip
 // them so grain stays grain.
 const Z_CLIP = 1.8;
-function clipTexture(t) {
-    return Float32Array.from(t, (z) => (z > Z_CLIP ? Z_CLIP : z < -Z_CLIP ? -Z_CLIP : z));
+function clipTexture(t, limit = Z_CLIP) {
+    return Float32Array.from(t, (z) => (z > limit ? limit : z < -limit ? -limit : z));
 }
 
 // Horizontal mirror of a 32x32 luminance texture: a new period from the same
@@ -1273,7 +1298,7 @@ function bodyStop(h, w) {
 // Independent per-stone draws: h0 the body stop, h1 the worn lift and the
 // crack's place, h2 crack / specular corner / crown speck, g the cool
 // family and the glancing lips.
-function stoneTexel(s, t, L, frame, salt, weights, ramp, coolShare, mortarRamp, drift, worn) {
+function stoneTexel(s, t, L, frame, salt, weights, ramp, coolShare, mortarRamp, drift, worn, grainZ = 0) {
     stoneAt(s, t, L, salt, UNIT);
     const role = stoneRole(UNIT.lu, UNIT.lv, L);
     PAVE.cross = role === STONE_ROLE.CROSS;
@@ -1289,8 +1314,8 @@ function stoneTexel(s, t, L, frame, salt, weights, ramp, coolShare, mortarRamp, 
     const h2 = (id >>> 24) / 256;
     const g = latticeHash(UNIT.col, UNIT.course, salt + 7);
     const gBits = (g * 65536) | 0;
-    let b = bodyStop(h0, weights) + Math.round(drift * PAVING_DRIFT_SHARE);
-    if (worn && h1 < 0.6) b += 1;
+    const bodyBase = bodyStop(h0, weights) + drift * PAVING_DRIFT_SHARE + (worn && h1 < 0.6 ? 1 : 0);
+    let b = Math.round(bodyBase);
     b = b < 1 ? 1 : b > 3 ? 3 : b;
     PAVE.ramp = coolShare > 0 && g < coolShare ? R_COOL : ramp;
     PAVE.lip = 0;
@@ -1308,6 +1333,11 @@ function stoneTexel(s, t, L, frame, salt, weights, ramp, coolShare, mortarRamp, 
         // A worn sett's crown speck: one lit texel at its centre.
         if (worn && h2 > 0.8 && UNIT.lu >= L.su / 2 && UNIT.lu < L.su / 2 + 1 && UNIT.lv >= L.sv / 2 && UNIT.lv < L.sv / 2 + 1) {
             PAVE.stop = 4;
+            return PAVE;
+        }
+        if (grainZ !== 0) {
+            let bg = Math.round(bodyBase + grainZ * STONE_GRAIN_AMP);
+            PAVE.stop = bg < 1 ? 1 : bg > 3 ? 3 : bg;
             return PAVE;
         }
         PAVE.stop = b;
@@ -1663,6 +1693,7 @@ function* groundBands(r, withWeather = false, options = {}) {
     const drift = buildDriftGrid(r);
     yield* setupDone('drift');
     const textures = yield* run(readTextures(r, due), 'setup:textures');
+    const macroPlates = textures.macro || {};
     yield* setupDone('textures');
     const occluders = buildOccluders(r);
     yield* setupDone('occluders');
@@ -1849,10 +1880,15 @@ function* groundBands(r, withWeather = false, options = {}) {
 
             if (surface === S_GRASS) {
                 // 2.6 — calm macro sweeps: one step either side of the mean,
-                // dithered only within 0.06 of a sweep seam.
+                // dithered only within 0.06 of a sweep seam; P1-A subtly
+                // modulates the sweep with the 4x4-tile seamless meadow grain.
                 const forestW = drift.forest[i00] * w00 + drift.forest[i10] * w10 + drift.forest[i01] * w01 + drift.forest[i11] * w11;
+                const meadowPlate = macroPlates.meadow;
+                const meadowGrain = meadowPlate
+                    ? meadowPlate[((Math.floor(ty * 32) & 127) << 7) | (Math.floor(tx * 32) & 127)] * MEADOW_GRAIN_AMP
+                    : 0;
                 // The forest floor shifts the sweeps half a step darker.
-                let q = subSample(sweep, tx, ty) + macro * 0.5 - FOREST_FLOOR_STEP * forestW;
+                let q = subSample(sweep, tx, ty) + macro * 0.5 - FOREST_FLOOR_STEP * forestW + meadowGrain;
                 q = q < -1 ? -1 : q > 1 ? 1 : q;
                 const aq = q < 0 ? -q : q;
                 const qStep = Math.round(aq - 0.5 < 0.06 && aq - 0.5 > -0.06 ? q + dither * 0.16 : q);
@@ -1870,6 +1906,10 @@ function* groundBands(r, withWeather = false, options = {}) {
                 let worn = false;
                 let mossShare = 1;
                 let medallion = -1;
+                const stonePlate = surface === S_PLAZA ? macroPlates.plaza : macroPlates.cobble;
+                const stoneGrainZ = stonePlate
+                    ? stonePlate[((Math.floor(ty * 32) & 127) << 7) | (Math.floor(tx * 32) & 127)]
+                    : 0;
                 if (surface === S_PLAZA) {
                     // W2.4 — an avenue's worn centre band crossing the plaza
                     // (for the winter re-tone only; the stones stay laid).
@@ -1882,17 +1922,17 @@ function* groundBands(r, withWeather = false, options = {}) {
                     } else if (yardPlan.forecourt && chebyshevOut(yardPlan.forecourt, tx, ty) <= FORECOURT_REACH) {
                         const L = STONE_LATTICES.forecourt;
                         stoneAt(U, V, L, 2301, UNIT);
-                        stoneTexel(U, V, L, AXIS_FRAME, 2301, BODY_WEIGHTS.forecourt, R_PLAZA, 0, R_PLAZA, stoneDrift(drift.value, L, null), false);
+                        stoneTexel(U, V, L, AXIS_FRAME, 2301, BODY_WEIGHTS.forecourt, R_PLAZA, 0, R_PLAZA, stoneDrift(drift.value, L, null), false, stoneGrainZ);
                     } else {
                         const L = STONE_LATTICES.plaza;
                         stoneAt(U, V, L, 2311, UNIT);
-                        stoneTexel(U, V, L, AXIS_FRAME, 2311, BODY_WEIGHTS.plaza, R_PLAZA, PLAZA_COOL_SHARE, R_PLAZA, stoneDrift(drift.value, L, null), false);
+                        stoneTexel(U, V, L, AXIS_FRAME, 2311, BODY_WEIGHTS.plaza, R_PLAZA, PLAZA_COOL_SHARE, R_PLAZA, stoneDrift(drift.value, L, null), false, stoneGrainZ);
                     }
                 } else if (surface === S_FLAG) {
                     const L = STONE_LATTICES.flag;
                     const cool = yardBest >= 0 && yardCool[yardBest] ? R_COOL : R_PLAZA;
                     stoneAt(U, V, L, 2321, UNIT);
-                    stoneTexel(U, V, L, AXIS_FRAME, 2321, BODY_WEIGHTS.flag, cool, 0, cool, stoneDrift(drift.value, L, null), false);
+                    stoneTexel(U, V, L, AXIS_FRAME, 2321, BODY_WEIGHTS.flag, cool, 0, cool, stoneDrift(drift.value, L, null), false, stoneGrainZ);
                     mossShare = 2;
                 } else {
                     // Setts in the nearest route's own frame.
@@ -1918,10 +1958,10 @@ function* groundBands(r, withWeather = false, options = {}) {
                             t -= 0.08 * m * m / 24;
                         }
                         stoneAt(s, t, L, 2331, UNIT);
-                        stoneTexel(s, t, L, seg.frame, 2331, BODY_WEIGHTS.sett, R_ROAD, 0, R_ROAD, stoneDrift(drift.value, L, seg), worn);
+                        stoneTexel(s, t, L, seg.frame, 2331, BODY_WEIGHTS.sett, R_ROAD, 0, R_ROAD, stoneDrift(drift.value, L, seg), worn, stoneGrainZ);
                     } else {
                         stoneAt(U, V, L, 2331, UNIT);
-                        stoneTexel(U, V, L, AXIS_FRAME, 2331, BODY_WEIGHTS.sett, R_ROAD, 0, R_ROAD, stoneDrift(drift.value, L, null), false);
+                        stoneTexel(U, V, L, AXIS_FRAME, 2331, BODY_WEIGHTS.sett, R_ROAD, 0, R_ROAD, stoneDrift(drift.value, L, null), false, stoneGrainZ);
                     }
                 }
                 rampId = PAVE.ramp;
@@ -2009,27 +2049,40 @@ function* groundBands(r, withWeather = false, options = {}) {
                 k = k < 0 ? 0 : k > 4 ? 4 : k;
                 rampId = R_CINDER;
             } else {
-                // The soft grounds: dirt, yard earth and sand read their
-                // drawing, switched between variants on noise contours;
-                // marsh reed replaces sand by fresh water.
+                // The soft grounds: dirt, yard earth, sand and marsh prefer the
+                // 128×128 (4×4 tile period) NB3 macro-grain plates when loaded,
+                // falling back gracefully to legacy 32×32 Wang cell 15 drawings.
                 const S = SURFACES[surface];
-                let texList = textures[S.tex];
+                let texName = S.tex;
                 let contextStep = 0;
                 if (surface === S_SAND) {
                     const fresh = freshwater[i00] * w00 + freshwater[i10] * w10 + freshwater[i01] * w01 + freshwater[i11] * w11;
                     if (fresh > 0.5 + (vnoise(tx / 1.4, ty / 1.4, 53) - 0.5) * 0.4 + dither * 0.1) {
-                        texList = textures.marsh;
+                        texName = 'marsh';
                         contextStep = MARSH_OFFSET;
                     }
                 }
-                const variantField = vnoise(tx / SURFACE_VARIANT_SCALE, ty / SURFACE_VARIANT_SCALE, 41 + surface);
-                const vi = Math.min(texList.length * 4 - 1, Math.floor(variantField * texList.length * 4));
-                const tex = texList[vi >> 2];
-                const shift = vi & 2 ? 16 : 0;
-                let u = (Math.floor((tx + 0.5) * 32) + shift) & 31;
-                const v = (Math.floor((ty + 0.5) * 32) + shift) & 31;
-                if (vi & 1) u = 31 - u;
-                const z = tex[v * 32 + u];
+                const macroPlate = texName === 'earth' ? macroPlates.dirt : macroPlates[texName];
+                let z;
+                if (macroPlate) {
+                    let u = Math.floor(tx * 32) & 127;
+                    let v = Math.floor(ty * 32) & 127;
+                    if (texName === 'earth') {
+                        u = (191 - u) & 127;
+                        v = (v + 64) & 127;
+                    }
+                    z = macroPlate[(v << 7) | u];
+                } else {
+                    const texList = textures[texName];
+                    const variantField = vnoise(tx / SURFACE_VARIANT_SCALE, ty / SURFACE_VARIANT_SCALE, 41 + surface);
+                    const vi = Math.min(texList.length * 4 - 1, Math.floor(variantField * texList.length * 4));
+                    const tex = texList[vi >> 2];
+                    const shift = vi & 2 ? 16 : 0;
+                    let u = (Math.floor((tx + 0.5) * 32) + shift) & 31;
+                    const v = (Math.floor((ty + 0.5) * 32) + shift) & 31;
+                    if (vi & 1) u = 31 - u;
+                    z = tex[v * 32 + u];
+                }
                 let rut = 0;
                 if (surface === S_EARTH && rutSegs.length) {
                     let dmin = 9;
@@ -3693,7 +3746,10 @@ function* winterGroundBands(r, base, snowBucket, frost, frostPatches = 0, rising
 // their own entries. The cached
 // image is re-keyed on all of them at bake time only. Weather and time of day
 // never reach the base bake; the grade owns them.
-const SHEET_IDS = [...new Set(Object.values(TEXTURE_SOURCES).flat().map(([id]) => id))];
+const SHEET_IDS = [...new Set([
+    ...Object.values(TEXTURE_SOURCES).flat().map(([id]) => id),
+    ...Object.values(MACRO_GRAIN_SOURCES),
+])];
 
 function winterKeyOf(renderer) {
     const ground = renderer._groundState;
