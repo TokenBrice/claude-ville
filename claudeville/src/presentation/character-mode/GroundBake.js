@@ -2065,8 +2065,12 @@ function* groundBands(r, withWeather = false, options = {}) {
                 const macroPlate = texName === 'earth' ? macroPlates.dirt : macroPlates[texName];
                 let z;
                 if (macroPlate) {
-                    let u = Math.floor(tx * 32) & 127;
-                    let v = Math.floor(ty * 32) & 127;
+                    const variantField = vnoise(tx / SURFACE_VARIANT_SCALE, ty / SURFACE_VARIANT_SCALE, 41 + surface);
+                    const vi = Math.min(3, Math.floor(variantField * 4));
+                    const shift = (vi & 2) ? 64 : 0;
+                    let u = (Math.floor((tx + 0.5) * 32) + shift) & 127;
+                    let v = (Math.floor((ty + 0.5) * 32) + shift) & 127;
+                    if (vi & 1) u = 127 - u;
                     if (texName === 'earth') {
                         u = (191 - u) & 127;
                         v = (v + 64) & 127;

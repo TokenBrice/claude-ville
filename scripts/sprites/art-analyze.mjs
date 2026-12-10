@@ -365,6 +365,78 @@ export function measureWangEdgeContinuity(png, maxDeltaE = THRESHOLDS.terrainEdg
 }
 
 /**
+ * Measure outer toroidal wrap continuity for seamless macro-grain plates
+ * (`terrain.grain.*`), comparing right-to-left (x=w-1 -> x=0) and
+ * bottom-to-top (y=h-1 -> y=0) border texels in OKLab against the plate's
+ * own interior texture contrast (p95 adjacent-pixel ΔE).
+ */
+export function measureToroidalEdgeContinuity(png, maxDeltaE = THRESHOLDS.terrainEdgeDeltaE) {
+    const { width, height, data } = png;
+    if (width < 16 || height < 16) {
+        return { pairsChecked: 0, borderTexels: 0, continuousTexels: 0, continuity: null, maxEdgeDeltaE: 0 };
+    }
+    const labCache = new Map();
+    const labAt = (x, y) => {
+        const i = (y * width + x) * 4;
+        if (data[i + 3] === 0) return null;
+        const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        let hit = labCache.get(key);
+        if (!hit) {
+            hit = oklab(data[i], data[i + 1], data[i + 2]);
+            labCache.set(key, hit);
+        }
+        return hit;
+    };
+    const interior = [];
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width - 1; x++) {
+            const l1 = labAt(x, y);
+            const l2 = labAt(x + 1, y);
+            if (l1 && l2) interior.push(Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]));
+        }
+    }
+    for (let y = 0; y < height - 1; y++) {
+        for (let x = 0; x < width; x++) {
+            const l1 = labAt(x, y);
+            const l2 = labAt(x, y + 1);
+            if (l1 && l2) interior.push(Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]));
+        }
+    }
+    interior.sort((a, b) => a - b);
+    const p99 = interior.length ? interior[Math.floor(interior.length * 0.99)] : 0;
+    const limit = Math.max(maxDeltaE, p99 * 1.15);
+
+    let borderTexels = 0;
+    let continuousTexels = 0;
+    let maxObserved = 0;
+    for (let y = 0; y < height; y++) {
+        const l1 = labAt(width - 1, y);
+        const l2 = labAt(0, y);
+        if (!l1 || !l2) continue;
+        borderTexels++;
+        const d = Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]);
+        if (d > maxObserved) maxObserved = d;
+        if (d <= limit) continuousTexels++;
+    }
+    for (let x = 0; x < width; x++) {
+        const l1 = labAt(x, height - 1);
+        const l2 = labAt(x, 0);
+        if (!l1 || !l2) continue;
+        borderTexels++;
+        const d = Math.hypot(l1[0] - l2[0], l1[1] - l2[1], l1[2] - l2[2]);
+        if (d > maxObserved) maxObserved = d;
+        if (d <= limit) continuousTexels++;
+    }
+    return {
+        pairsChecked: 2,
+        borderTexels,
+        continuousTexels,
+        continuity: borderTexels > 0 ? continuousTexels / borderTexels : null,
+        maxEdgeDeltaE: maxObserved,
+    };
+}
+
+/**
  * Validate a Wave 5 `.surface.png` sidecar against an albedo PNG.
  * Contract (Spec 01 §1 & Spec 03 §3.3):
  *   - Identical dimensions to albedo PNG
@@ -528,10 +600,11 @@ function analyzeFile(stats, absPath, { exemptWholeFile, terrainRamps, measureGra
     }
 
     if (terrainRamps && stats.terrain && stats.terrain.edgeContinuity === null) {
-        const wang = measureWangEdgeContinuity(png);
-        if (wang.continuity !== null) {
-            stats.terrain.edgeContinuity = wang.continuity;
-            stats.terrain.maxEdgeDeltaE = wang.maxEdgeDeltaE;
+        const isMacroGrain = typeof absPath === 'string' && absPath.includes('terrain.grain.');
+        const edge = isMacroGrain ? measureToroidalEdgeContinuity(png) : measureWangEdgeContinuity(png);
+        if (edge.continuity !== null) {
+            stats.terrain.edgeContinuity = edge.continuity;
+            stats.terrain.maxEdgeDeltaE = edge.maxEdgeDeltaE;
         }
     }
 

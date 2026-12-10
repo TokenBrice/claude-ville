@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-10-v074-living-relief"
+  assetVersion: "2026-12-10-v075-pass1-living-ground"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -5010,6 +5010,7 @@ props:
   # shading, high detail), keyed with scripts/sprites/key-out-bg.mjs. Props
   # only: no ground plate, no shadow slab, and no hull of any kind (hulls are
   # the git channel). Placed as yard groupings in scenery.js DISTRICT_PROPS.
+    provenance: { item: "P1-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: prop.crabPots
     tool: create_1_direction_object
     prompt: "two small slatted timber crab pots stacked, rope bindings, one cork float, low and squat, true 2:1 isometric three-quarter view, dark oak timber and hemp rope, 1px warm near-black selective outline, chunky stepped cel shading lit from the upper-left, transparent background, no water, no ground tile, no shadow, no text"
@@ -5276,7 +5277,7 @@ props:
     width: 32
     height: 48
     anchor: [15, 37]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 7bd540fc-7944-4df7-982f-17a8e8253a20, generations: 1, post: 'grass plate cut; stones -> stone + plaza lights', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   # W8.3d (AD-P12) — curtain-wall dressing. The ivy curtain is hung by
   # VillageWall.paintWallRun at its layout's `ivySprites` slots (sheared onto
@@ -5292,7 +5293,7 @@ props:
     height: 48
     anchor: [16, 0]
     materialClass: foliage
-    provenance: { item: 'W8.3d', endpoint: create_map_object, objectId: be0df248-2fc3-4bde-b478-880733d4088d, generations: 1, post: 'snapped to the foliage and timber ramps', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-C", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: prop.wallBrazier
     tool: create_map_object
@@ -5610,12 +5611,14 @@ vegetation:
     size: 64
     anchor: [32, 58]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.standingStone.mossy
     tool: isometric_tile
     prompt: "mossy standing stone menhir, carved faint blue runes, small ferns at base, ancient elderwood fantasy prop, transparent background only, isolated sprite, no ground tile, no square base, no baked shadow, empty transparent corners"
     size: 48
     anchor: [24, 40]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.tree.oak.large
     tool: isometric_tile
     prompt: "ancient oak tree, dense wide deep-green canopy, thick twisted trunk with exposed roots gripping bare ground, mossy bark, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no grass diamond, no platform, no baked shadow, empty transparent corners"
@@ -5918,18 +5921,21 @@ vegetation:
     size: 64
     anchor: [32, 40]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.boulder.mossy.small
     tool: isometric_tile
     prompt: "small mossy stone, rounded grey pebble-rock with patches of green lichen, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
     size: 32
     anchor: [16, 20]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.boulder.granite.large
     tool: isometric_tile
     prompt: "large bare granite boulder, angular cracked grey rock faces with warm highlights, natural asymmetrical boulder silhouette, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no cube block, no dice shape, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 40]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.boulder.granite.small
     tool: isometric_tile
     prompt: "small bare granite rock, angular grey facets with warm highlight, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no cube block, no platform, no baked shadow, empty transparent corners"
@@ -5940,6 +5946,7 @@ vegetation:
   # (Opus 5.5 dead-inventory sweep): zero code references — shrubs, tufts and
   # reeds are painted procedurally into the 3.2 splat ground bake (GroundBake).
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.lilypad
     tool: map_object
     prompt: "small floating lily pad cluster, three round flat dark green pads on calm water, one with a tiny pink lotus bud, transparent background, no water tile, no square base, soft pixel art shadow on the underside"
@@ -5947,13 +5954,14 @@ vegetation:
     anchor: [16, 18]
 
   # Birdsong & Bloom (v0.16): living-ground flower scatter + cultivated plants.
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.flower.a
     tool: map_object
     prompt: "small loose clump of wild meadow flowers, a tuft of slender green stems and narrow leaves with red poppies and golden buttercups at different heights, isolated single plant, low top-down isometric fantasy RPG scenery, sage green leaves, crisp stepped pixel shading, warm key light from the upper left, the object floats on pure transparency like an inventory icon, nothing under it, no floor tile, no ground plane, no dirt, no grass, no soil, no pot, no box, no shadow slab, empty transparent corners"
     width: 22
     height: 26
     anchor: [11, 23]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: 44c0c39e-a6a9-48f4-8227-ac1ee4671a76, generations: 1, candidates: 2, post: 'trimmed to the silhouette', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.flower.b
     tool: map_object
@@ -5961,7 +5969,7 @@ vegetation:
     width: 24
     height: 26
     anchor: [12, 23]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: 38bfa2c5-f4dd-4332-8006-3e4b564a05ad, generations: 1, post: 'trimmed to the silhouette', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.flower.c
     tool: map_object
@@ -5969,7 +5977,7 @@ vegetation:
     width: 25
     height: 25
     anchor: [12, 22]
-    provenance: { item: 'W8.2b', endpoint: create_map_object, jobId: b0d4ec6e-29be-46b1-849e-2951d1571278, generations: 1, post: 'trimmed to the silhouette', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.flowerBed
     tool: map_object
@@ -5978,12 +5986,14 @@ vegetation:
     height: 40
     anchor: [24, 30]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.planter
     tool: isometric_tile
     prompt: "wooden planter box overflowing with colorful flowers and trailing green vines, isometric"
     size: 32
     anchor: [16, 24]
 
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.hedge
     tool: isometric_tile
     prompt: "neatly trimmed dense green garden hedge, flat top, tiny berries, isometric"
@@ -5997,13 +6007,14 @@ vegetation:
   # WINTER_PROPS), never authored. create_map_object, keyed off grey.
   # A hedge clump of four bushes; a hedgerow run is two or three clumps laid
   # along a line in scenery.js.
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
   - id: veg.hedgerow
     tool: map_object
     prompt: "low wild hedgerow, a row of three dense rounded bushes merged into one continuous hedge, rich deep forest green and moss green leaves, darker green undersides, sparse tiny red berries, hedge row oriented diagonally like an isometric fence, isolated single object, no floor tile, no ground plane, no grass, no soil, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
     width: 64
     height: 48
     anchor: [32, 28]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: d678432a-e39d-40ab-a8d9-a85def3bc9cd, generations: 1, pilotGenerations: 1, post: 'baked dirt-and-grass slab cut (bush palette flood + column gap); leaves -> foliageDeep 0-5 + foliageSun 5-6', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.reedClump
     tool: map_object
@@ -6011,7 +6022,7 @@ vegetation:
     width: 32
     height: 48
     anchor: [17, 42]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: 840a5064-ad6d-488c-a6e7-70c06314d0cc, generations: 1, post: 'pale grass tuft at the foot cut; blades -> foliageDeep + willowGold, plumes -> timber + clothOchre', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.cattailClump
     tool: map_object
@@ -6019,7 +6030,7 @@ vegetation:
     width: 32
     height: 48
     anchor: [15, 43]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: e8b8652b-72bf-44f8-aeb7-593a2b82e66c, generations: 1, post: 'navy ink and leaves -> foliageDeep 0-6, maroon heads -> timber', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.fernCluster
     tool: map_object
@@ -6027,7 +6038,7 @@ vegetation:
     width: 52
     height: 40
     anchor: [26, 34]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: bc56faa7-36f7-4e08-bf54-fd35a088c5e2, generations: 1, pilotGenerations: 1, post: 'fronds -> foliageDeep + foliageSun by OKLab lightness; 48x35 frond mass re-seated on a 52x40 canvas with clear margins (edge-touching fronds would be eaten by key-out-bg)', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
   - id: veg.bramblePatch
     tool: map_object
@@ -6035,7 +6046,7 @@ vegetation:
     width: 48
     height: 40
     anchor: [23, 30]
-    provenance: { item: 'W8.3c', endpoint: create_map_object, objectId: d0e3d74c-21aa-4937-8a44-680d9597044c, generations: 1, pilotGenerations: 2, post: 'teal leaves -> foliageDeep 0-6, berries -> timber + clothCrimson, flowers -> sand', generatedAt: '2026-10-09' }
+    provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
 
 # ─── TERRAIN ─────────────────────────────────────────────────────────────────
 # Wang 4-bit tilesets — each produces 16 adjacency variants.

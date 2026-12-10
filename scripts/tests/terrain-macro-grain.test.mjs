@@ -151,12 +151,61 @@ test('P1-A manifest & assets: all 6 terrain.grain.* plates are 128x128, binary-o
         const wrapMean = wrapSum / 256;
         assert.ok(wrapMean <= p95 * 1.25, `${id} wrap edge gradient ${wrapMean.toFixed(2)} exceeds 1.25x interior p95 (${p95.toFixed(2)})`);
 
+        // Anti-tile-grid invariants: no duplicated 32-px internal cell borders and low lag-32/64 autocorrelation.
+        let intPairs = 0, intEq = 0, bndPairs = 0, bndEq = 0, bndGradSum = 0, intGradSum = 0;
+        for (let y = 0; y < 128; y++) {
+            for (let x = 0; x < 128; x++) {
+                const nx = (x + 1) & 127;
+                const d = Math.abs(lum[y * 128 + x] - lum[y * 128 + nx]);
+                const eq = d === 0 ? 1 : 0;
+                if ((x & 31) === 31) { bndPairs++; bndEq += eq; bndGradSum += d; }
+                else { intPairs++; intEq += eq; intGradSum += d; }
+            }
+        }
+        for (let x = 0; x < 128; x++) {
+            for (let y = 0; y < 128; y++) {
+                const ny = (y + 1) & 127;
+                const d = Math.abs(lum[y * 128 + x] - lum[ny * 128 + x]);
+                const eq = d === 0 ? 1 : 0;
+                if ((y & 31) === 31) { bndPairs++; bndEq += eq; bndGradSum += d; }
+                else { intPairs++; intEq += eq; intGradSum += d; }
+            }
+        }
+        const intEqRate = intEq / intPairs;
+        const bndEqRate = bndEq / bndPairs;
+        const intGradMean = intGradSum / intPairs;
+        const bndGradMean = bndGradSum / bndPairs;
+        assert.ok(
+            bndEqRate <= Math.max(0.45, intEqRate + 0.18),
+            `${id} 32px boundary equality ${(bndEqRate * 100).toFixed(1)}% far exceeds interior ${(intEqRate * 100).toFixed(1)}% (stitched grid artifact)`,
+        );
+        assert.ok(
+            bndGradMean >= intGradMean * 0.55,
+            `${id} 32px boundary gradient ${bndGradMean.toFixed(2)} collapsed below 0.55x interior (${intGradMean.toFixed(2)})`,
+        );
+
         // Zero row/col striping: row/col mean deviation bounded well below luminance sd
         const mean = sum / (128 * 128);
         let varSum = 0;
         for (let i = 0; i < lum.length; i++) varSum += (lum[i] - mean) ** 2;
         const sd = Math.sqrt(varSum / lum.length);
         assert.ok(sd > 12, `${id} luminance sd ${sd.toFixed(2)} must be > 12`);
+
+        // Lag-32 and lag-64 toroidal autocorrelation must remain low (no 32px or 64px tile repeat).
+        for (const lag of [32, 64]) {
+            let covH = 0, covV = 0;
+            for (let y = 0; y < 128; y++) {
+                for (let x = 0; x < 128; x++) {
+                    const c = lum[y * 128 + x] - mean;
+                    covH += c * (lum[y * 128 + ((x + lag) & 127)] - mean);
+                    covV += c * (lum[((y + lag) & 127) * 128 + x] - mean);
+                }
+            }
+            const corrH = covH / varSum;
+            const corrV = covV / varSum;
+            assert.ok(Math.abs(corrH) < 0.12, `${id} horizontal lag-${lag} autocorrelation ${corrH.toFixed(3)} too periodic`);
+            assert.ok(Math.abs(corrV) < 0.12, `${id} vertical lag-${lag} autocorrelation ${corrV.toFixed(3)} too periodic`);
+        }
         for (let k = 0; k < 128; k++) {
             let rSum = 0, cSum = 0;
             for (let j = 0; j < 128; j++) {
