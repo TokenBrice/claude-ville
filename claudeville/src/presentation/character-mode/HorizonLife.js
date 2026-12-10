@@ -366,6 +366,25 @@ export function liveHorizonEvents(renderer) {
  * Follows the exact same station sweeps, blow/leap/beat schedules and facing
  * directions as `horizonLifeStamps`. Empty for `distant-shower` or outside the event.
  */
+const drawPool = [];
+function writePooledDraw(out, index, spec, frame, x, y, facing) {
+    let slot = drawPool[index];
+    if (!slot) {
+        slot = { spriteId: '', frame: 0, x: 0, y: 0, facing: 1, frameW: 0, frameH: 0, anchorX: 0, anchorY: 0 };
+        drawPool[index] = slot;
+    }
+    slot.spriteId = spec.id;
+    slot.frame = frame;
+    slot.x = x;
+    slot.y = y;
+    slot.facing = facing;
+    slot.frameW = spec.frameW;
+    slot.frameH = spec.frameH;
+    slot.anchorX = spec.anchorX;
+    slot.anchorY = spec.anchorY;
+    out.push(slot);
+}
+
 export function horizonLifeSpriteDraws(event, clockMs, out = []) {
     out.length = 0;
     if (!event) return out;
@@ -375,6 +394,7 @@ export function horizonLifeSpriteDraws(event, clockMs, out = []) {
     const t = clockMs - event.startMs;
     if (!(span > 0) || !(t >= 0) || t >= span) return out;
 
+    let count = 0;
     if (event.kind === 'whale-spout') {
         const blows = 2 + Math.floor(unit(event.seed, 1) * 2);
         const dir = unit(event.seed, 2) < 0.5 ? -1 : 1;
@@ -384,17 +404,7 @@ export function horizonLifeSpriteDraws(event, clockMs, out = []) {
             const local = t - blowAt;
             if (local < -1200 || local >= 2600) continue;
             const frame = local < 250 ? 0 : local < 700 ? 1 : local < 1500 ? 2 : 3;
-            out.push({
-                spriteId: spec.id,
-                frame,
-                x: whale.x,
-                y: whale.y,
-                facing: whale.facing,
-                frameW: spec.frameW,
-                frameH: spec.frameH,
-                anchorX: spec.anchorX,
-                anchorY: spec.anchorY,
-            });
+            writePooledDraw(out, count++, spec, frame, whale.x, whale.y, whale.facing);
         }
     } else if (event.kind === 'dolphin-pod') {
         const along = unit(event.seed, 5) < 0.5 ? -1 : 1;
@@ -403,34 +413,14 @@ export function horizonLifeSpriteDraws(event, clockMs, out = []) {
             const phase = ((t / DOLPHIN_PERIOD_MS + offset) % 1 + 1) % 1;
             if (phase >= 0.60) continue;
             const frame = phase < 0.14 ? 0 : phase < 0.34 ? 1 : phase < 0.46 ? 2 : 3;
-            out.push({
-                spriteId: spec.id,
-                frame,
-                x: Math.round(pod.x + dx),
-                y: pod.y,
-                facing: pod.facing,
-                frameW: spec.frameW,
-                frameH: spec.frameH,
-                anchorX: spec.anchorX,
-                anchorY: spec.anchorY,
-            });
+            writePooledDraw(out, count++, spec, frame, Math.round(pod.x + dx), pod.y, pod.facing);
         }
     } else if (event.kind === 'far-gull-wisp') {
         const along = unit(event.seed, 9) < 0.5 ? -1 : 1;
         const leader = farSeaPoint(event.seed, 10, along, Math.floor(t / 83) - 60);
         const gy = leader.y - 8 - Math.floor(unit(event.seed, 11) * 5);
         const frame = Math.floor(t / 280) % spec.frames;
-        out.push({
-            spriteId: spec.id,
-            frame,
-            x: leader.x,
-            y: gy,
-            facing: leader.facing,
-            frameW: spec.frameW,
-            frameH: spec.frameH,
-            anchorX: spec.anchorX,
-            anchorY: spec.anchorY,
-        });
+        writePooledDraw(out, count++, spec, frame, leader.x, gy, leader.facing);
     }
     return out;
 }

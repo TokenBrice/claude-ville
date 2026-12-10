@@ -534,8 +534,13 @@ test('DisplaySettings Surface Relief constants, storage round-trip, SettingsPane
             const detail = select.closest('.settings-control').querySelector('.settings-control__detail');
             assert.match(detail.textContent, /WebGPU/i);
 
-            // Switch live to WebGPU: control enables and emits event on change.
-            publishDisplayStatus({ backend: 'webgpu', hdrMode: 'subtle' });
+            // WebGPU with surfaceDepth disabled (e.g., mobile, ?frontier=0, reduced quality): disabled cleanly.
+            publishDisplayStatus({ backend: 'webgpu', hdrMode: 'subtle', surfaceDepthSupported: false });
+            assert.equal(select.getAttribute('aria-disabled'), 'true');
+            assert.match(detail.textContent, /surface depth/i);
+
+            // Switch live to WebGPU with surfaceDepth enabled: control enables and emits event on change.
+            publishDisplayStatus({ backend: 'webgpu', hdrMode: 'subtle', surfaceDepthSupported: true });
             assert.equal(select.getAttribute('aria-disabled'), null);
             select.value = 'rich';
             select.dispatch('change');
@@ -563,4 +568,9 @@ test('DisplaySettings Surface Relief constants, storage round-trip, SettingsPane
     };
     worldBackendController._beginWorldSwap.call(host);
     assert.equal(appliedOnSwap, 'rich');
+
+    // TopBar persisted defaults & reader include Surface Relief.
+    const { PERSISTED_SETTING_DEFAULTS, readPersistedSettings } = await import('../../claudeville/src/presentation/shared/TopBar.js');
+    assert.equal(PERSISTED_SETTING_DEFAULTS[SURFACE_RELIEF_STORAGE_KEY], SURFACE_RELIEF_DEFAULT);
+    assert.equal(readPersistedSettings(storage).surfaceRelief, 'rich');
 });

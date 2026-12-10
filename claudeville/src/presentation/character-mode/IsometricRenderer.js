@@ -1551,6 +1551,8 @@ export class IsometricRenderer {
             surfaceReliefMode,
             ...media,
             toneMappingSupported: this.gpuWorld?.toneMappingSupported !== false,
+            surfaceDepthSupported: this.worldRendererMode === 'webgpu'
+                && Boolean(this.gpuWorld?.frontierEnabled && this.gpuWorld?.frontierConfig?.surfaceDepth),
         });
     }
 

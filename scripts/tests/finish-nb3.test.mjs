@@ -333,7 +333,7 @@ test('finishHorizonBand produces seamless binary-alpha luminance-course horizon 
     const res = finishHorizonBand(raw, { targetWidth: 128, targetHeight: 32, courses: 3, seamless: true });
     assert.equal(res.png.width, 128);
     assert.equal(res.png.height, 32);
-    assert.equal(res.seamDiffPx, 0, 'seamless wrap enforces exact x=0 == x=w-1 continuity');
+    assert.equal(res.seamSmooth, true, `seamless wrap continuity exceeded interior p95 (${res.seamDiffPx} vs p95 ${res.interiorP95})`);
     assert.equal(res.stats.semiAlphaPct, 0);
     assert.ok(res.stats.uniqueColors <= 3, `expected <=3 luminance courses, got ${res.stats.uniqueColors}`);
     assert.ok(res.opaquePixels > 500);

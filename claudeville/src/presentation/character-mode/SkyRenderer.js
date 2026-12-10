@@ -1541,13 +1541,12 @@ export class SkyRenderer {
             if (!this.assets.has?.(layer.id)) continue;
             const source = this.assets.get?.(layer.id);
             if (!source || !(source.width > 0) || !(source.height > 0)) continue;
-            const colors = this._ridgeColors(atmosphere, layer.depth);
-            const paletteKey = colors.map(rgb01Css).join(',');
-            const cacheKey = `${cell}|${paletteKey}`;
+            const memo = this._ridgeColorMemo(atmosphere, layer.depth);
+            const cacheKey = `${cell}|${memo.paletteKey}`;
             const cache = (this._ridgeStrips ||= new Map());
             let entry = cache.get(layer.id);
             if (!entry || entry.key !== cacheKey) {
-                const baked = recolorThreeCourseStrip(source, colors, cell);
+                const baked = recolorThreeCourseStrip(source, memo.colors, cell);
                 if (!baked) continue;
                 releaseCanvasBackingStore(entry?.canvas);
                 entry = { key: cacheKey, canvas: baked };
@@ -1565,6 +1564,21 @@ export class SkyRenderer {
         }
         ctx.restore();
         return drew;
+    }
+
+    _ridgeColorMemo(atmosphere, depth = 'far') {
+        const palette = atmosphere.sky?.palette || null;
+        const grade = atmosphere.lightGrade || null;
+        const gradeKey = grade?.cacheKey || `${grade?.night ?? 0}|${grade?.saturation ?? 1}|${grade?.contrast ?? 1}`;
+        const inputKey = `${depth}|${palette?.haze || ''}|${palette?.horizon || ''}|${palette?.voidNear || ''}|${Math.round(clamp(atmosphere.lighting?.sunWarmth ?? 0) * 20)}|${Math.round(clamp(atmosphere.weather?.fog ?? 0) * 20)}|${atmosphere.weather?.type || ''}|${this._backdropGraded ? 1 : 0}|${gradeKey}`;
+        const cache = (this._ridgeColorCache ||= new Map());
+        let entry = cache.get(depth);
+        if (!entry || entry.inputKey !== inputKey) {
+            const colors = this._ridgeColors(atmosphere, depth);
+            entry = { inputKey, colors, paletteKey: colors.map(rgb01Css).join(',') };
+            cache.set(depth, entry);
+        }
+        return entry;
     }
 
     // Three-course [shadow, mid, crest] ridge palette derived from the active

@@ -1610,7 +1610,11 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     }
     if (frontier && !record.surfacePage && record.sourceKind !== 'atlas') {
         const assets = renderer?.assets;
-        let surfaceId = propSurfaceAssetId(sprite, cached);
+        // Skip attaching an unsheared static surface page to a wind-leaning tree frame
+        // (`tree:...|±1`/`±2`) so protectInk/normals stay pixel-locked on steady (`|0`) frames.
+        const treeKey = sprite.id === 'fantasy.tree' && typeof cached?.textureKey === 'string' ? cached.textureKey : null;
+        const treeLeaning = treeKey && treeKey.startsWith('tree:') && !treeKey.endsWith('|0');
+        let surfaceId = treeLeaning ? null : propSurfaceAssetId(sprite, cached);
         let resolved = surfaceId ? resolveSurfacePage(assets, surfaceId) : null;
         if (!resolved && surfaceId && surfaceId.endsWith('.snow')) {
             surfaceId = surfaceId.slice(0, -5);

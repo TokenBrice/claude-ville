@@ -1654,7 +1654,9 @@ export function finishHorizonBand(rawPng, {
         for (let y = 0; y < targetHeight; y++) {
             const row = y * targetWidth;
             for (let k = 0; k < blendW; k++) {
-                const t = 0.5 + 0.5 * Math.sin(((k / blendW) * Math.PI) / 2);
+                // Smoothly cross-fade left edge [0..blendW-1] with wrapped tail [w-blendW..w-1]
+                // without duplicating columns: u goes 0.5 -> 1.0 across blendW.
+                const t = 0.5 + 0.5 * Math.sin((((k + 0.5) / blendW) * Math.PI) / 2);
                 const leftIdx = row + k;
                 const rightIdx = row + (targetWidth - 1 - k);
                 const partnerLeft = row + (targetWidth - blendW + k);
@@ -1676,12 +1678,6 @@ export function finishHorizonBand(rawPng, {
                     luma[rightIdx] = (w1 + w2) > 0 ? (origL[rightIdx] * w1 + origL[partnerRight] * w2) / (w1 + w2) : 0;
                 }
             }
-            const aSeam = (alpha[row] + alpha[row + targetWidth - 1]) * 0.5;
-            const lSeam = (luma[row] + luma[row + targetWidth - 1]) * 0.5;
-            alpha[row] = aSeam;
-            alpha[row + targetWidth - 1] = aSeam;
-            luma[row] = lSeam;
-            luma[row + targetWidth - 1] = lSeam;
         }
     }
 
@@ -1713,20 +1709,29 @@ export function finishHorizonBand(rawPng, {
         }
     }
 
-    let seamDiffPx = 0;
-    for (let y = 0; y < targetHeight; y++) {
-        const lo = (y * targetWidth) * 4;
-        const ro = (y * targetWidth + targetWidth - 1) * 4;
-        if (out.data[lo + 3] !== out.data[ro + 3] || out.data[lo] !== out.data[ro]) {
-            seamDiffPx++;
+    // Measure genuine wrap continuity (col w-1 -> col 0) vs interior adjacent columns.
+    const colDiff = (xA, xB) => {
+        let diff = 0;
+        for (let y = 0; y < targetHeight; y++) {
+            const aO = (y * targetWidth + xA) * 4;
+            const bO = (y * targetWidth + xB) * 4;
+            if (out.data[aO + 3] !== out.data[bO + 3] || out.data[aO] !== out.data[bO]) diff++;
         }
-    }
+        return diff;
+    };
+    const seamDiffPx = colDiff(targetWidth - 1, 0);
+    const interiorDiffs = [];
+    for (let x = 0; x < targetWidth - 1; x++) interiorDiffs.push(colDiff(x, x + 1));
+    interiorDiffs.sort((a, b) => a - b);
+    const interiorP95 = interiorDiffs.length ? interiorDiffs[Math.floor(0.95 * (interiorDiffs.length - 1))] : 0;
 
     return {
         png: out,
         courses,
         seamless,
         seamDiffPx,
+        interiorP95,
+        seamSmooth: seamDiffPx <= Math.max(interiorP95 + 2, Math.ceil(targetHeight * 0.15)),
         opaquePixels,
         stats: inspectArtGateMetrics(out),
     };

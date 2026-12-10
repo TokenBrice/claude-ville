@@ -50,6 +50,10 @@ import {
     HDR_HIGHLIGHTS_STORAGE_KEY,
     readHdrHighlights,
     writeHdrHighlights,
+    SURFACE_RELIEF_DEFAULT,
+    SURFACE_RELIEF_EVENT,
+    SURFACE_RELIEF_STORAGE_KEY,
+    readSurfaceRelief,
 } from './DisplaySettings.js';
 import { GLASS_STORAGE_KEY, GLASS_DEFAULT_MODE, GLASS_EVENT, readGlassSetting } from '../character-mode/InspectionGlass.js';
 import { EVENSONG_EMBLEM_PATH } from './UiAssets.js';
@@ -119,6 +123,7 @@ export const PERSISTED_SETTING_DEFAULTS = Object.freeze({
     'claudeville.alerts.desktop': '0',
     'claudeville.sidebarCollapsed': 'false',
     [HDR_HIGHLIGHTS_STORAGE_KEY]: HDR_HIGHLIGHTS_DEFAULT,
+    [SURFACE_RELIEF_STORAGE_KEY]: SURFACE_RELIEF_DEFAULT,
     [SIGNAGE_STORAGE_KEY]: SIGNAGE_DEFAULT_MODE,
     [SPEECH_DISPLAY_STORAGE_KEY]: DEFAULT_SPEECH_DISPLAY,
     [GLASS_STORAGE_KEY]: GLASS_DEFAULT_MODE,
@@ -141,6 +146,7 @@ export function readPersistedSettings(storage = globalThis.window?.localStorage)
         desktopAlerts: storageValue(storage, 'claudeville.alerts.desktop') === '1',
         sidebarCollapsed: storageValue(storage, 'claudeville.sidebarCollapsed') === 'true',
         hdrHighlights: readHdrHighlights(storage),
+        surfaceRelief: readSurfaceRelief(storage),
         signage: readSignageMode(storage),
         speechDisplay: readSpeechDisplay(storage),
         glass: readGlassSetting(storage),
@@ -779,6 +785,7 @@ export class TopBar {
         }
         eventBus.emit(EVENTS.CAMERA_AUTO_CAMERA, { enabled: true });
         eventBus.emit(HDR_HIGHLIGHTS_EVENT, { mode: HDR_HIGHLIGHTS_DEFAULT });
+        eventBus.emit(SURFACE_RELIEF_EVENT, { mode: SURFACE_RELIEF_DEFAULT });
         eventBus.emit(SIGNAGE_EVENT, { mode: SIGNAGE_DEFAULT_MODE });
         eventBus.emit(SPEECH_DISPLAY_EVENT, { mode: DEFAULT_SPEECH_DISPLAY });
         eventBus.emit(GLASS_EVENT, { mode: GLASS_DEFAULT_MODE });

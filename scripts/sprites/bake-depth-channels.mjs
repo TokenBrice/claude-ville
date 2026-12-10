@@ -438,19 +438,32 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null, relie
     const inkMask = new Uint8Array(total);
     const gxBuf = relData ? new Float32Array(total) : null;
     const gyBuf = relData ? new Float32Array(total) : null;
+    const faceGxSum = new Float64Array(4);
+    const faceGySum = new Float64Array(4);
+    const faceRelCount = new Int32Array(4);
 
     for (let p = 0; p < total; p++) {
         const o = p * 4;
         if (albedoData[o + 3] === 0) continue;
         heights[p] = occData[o]; // True height in sprite px (0..255)
-        faces[p] = (occData[o + 2] >> 6) & 3;
+        const face = (occData[o + 2] >> 6) & 3;
+        faces[p] = face;
         const maxCh = Math.max(albedoData[o], albedoData[o + 1], albedoData[o + 2]) / 255;
         inkMask[p] = maxCh < INK_LUMA_THRESHOLD ? 1 : 0;
         if (relData && relData[o + 3] >= 128) {
-            gxBuf[p] = (relData[o] / 255) * 2 - 1;
-            gyBuf[p] = (relData[o + 1] / 255) * 2 - 1;
+            const gx = (relData[o] / 255) * 2 - 1;
+            const gy = (relData[o + 1] / 255) * 2 - 1;
+            gxBuf[p] = gx;
+            gyBuf[p] = gy;
+            if (face >= 0 && face < 4) {
+                faceGxSum[face] += gx;
+                faceGySum[face] += gy;
+                faceRelCount[face]++;
+            }
         }
     }
+    const faceMeanGx = [0, 1, 2, 3].map((f) => (faceRelCount[f] > 0 ? faceGxSum[f] / faceRelCount[f] : 0));
+    const faceMeanGy = [0, 1, 2, 3].map((f) => (faceRelCount[f] > 0 ? faceGySum[f] / faceRelCount[f] : 0));
 
     const surfaceData = new Uint8ClampedArray(total * 4);
     const reliefMaterialData = new Uint8ClampedArray(total * 4);
@@ -512,21 +525,28 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null, relie
             let photoDiv = 0;
             let photoAo = null;
             if (relData && relData[o + 3] >= 128) {
-                const pgx = gxBuf[p];
-                const pgy = gyBuf[p];
-                const strength = face === 0 ? 0.50 : 0.90;
-                let [fx, fy, fz] = normalize3(
-                    macroN[0] + pgx * strength,
-                    macroN[1] + pgy * strength * 0.55,
-                    macroN[2] - pgy * strength * 0.75,
-                );
+                // High-pass micro-relief: subtract per-face mean photometric gradient so
+                // macro wall/roof orientation in `macroN` is never double-counted or tipped
+                // across the oct64 nz=0 equator.
+                const pgx = gxBuf[p] - (face >= 0 && face < 4 ? faceMeanGx[face] : 0);
+                const pgy = gyBuf[p] - (face >= 0 && face < 4 ? faceMeanGy[face] : 0);
+                const strength = face === 0 ? 0.45 : (face === 3 ? 0.62 : 0.78);
+                // Give vertical walls a slight upward bias so oct64 ties stay in the upper hemisphere,
+                // allowing genuine downward soffits only when high-pass pgy strongly tilts downward.
+                const baseZ = (face === 1 || face === 2) ? 0.14 : macroN[2];
+                let fx = macroN[0] + pgx * strength;
+                let fy = macroN[1] + pgy * strength * 0.42;
+                let fz = baseZ - pgy * strength * 0.65;
+                if ((face === 1 || face === 2) && pgy < 0.35 && fz < 0.04) fz = 0.04;
+                if (face === 3 && fz < 0.45) fz = 0.45;
+                [fx, fy, fz] = normalize3(fx, fy, fz);
                 // Keep macro architectural planes coherent (never invert a wall face).
                 const align = fx * macroN[0] + fy * macroN[1] + fz * macroN[2];
-                if (align < 0.35) {
+                if (align < 0.50) {
                     [fx, fy, fz] = normalize3(
-                        fx * 0.65 + macroN[0] * 0.35,
-                        fy * 0.65 + macroN[1] * 0.35,
-                        fz * 0.65 + macroN[2] * 0.35,
+                        fx * 0.55 + macroN[0] * 0.45,
+                        fy * 0.55 + macroN[1] * 0.45,
+                        Math.max(face === 3 ? 0.45 : 0.04, fz * 0.55 + baseZ * 0.45),
                     );
                 }
                 nx = fx;
@@ -537,8 +557,8 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null, relie
                     const q = qy * width + qx;
                     return faces[q] === face && relData[q * 4 + 3] >= 128 ? buf[q] : fallback;
                 };
-                const dgx = (sampleG(gxBuf, x + 1, y, pgx) - sampleG(gxBuf, x - 1, y, pgx)) * 0.5;
-                const dgy = (sampleG(gyBuf, x, y + 1, pgy) - sampleG(gyBuf, x, y - 1, pgy)) * 0.5;
+                const dgx = (sampleG(gxBuf, x + 1, y, gxBuf[p]) - sampleG(gxBuf, x - 1, y, gxBuf[p])) * 0.5;
+                const dgy = (sampleG(gyBuf, x, y + 1, gyBuf[p]) - sampleG(gyBuf, x, y - 1, gyBuf[p])) * 0.5;
                 photoDiv = dgx + dgy;
                 photoAo = relData[o + 2] / 255;
             }

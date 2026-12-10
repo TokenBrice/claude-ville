@@ -434,7 +434,12 @@ export function bakeStandingSurfaceV1({ albedo, relief, footY = null }) {
             if (albedoData[o + 3] === 0) continue;
 
             const maxCh = Math.max(albedoData[o], albedoData[o + 1], albedoData[o + 2]) / 255;
-            const protectInk = maxCh < INK_LUMA_THRESHOLD;
+            const isSilhouetteEdge = x === 0 || y === 0 || x + 1 === width || y + 1 === height
+                || albedoData[(p - 1) * 4 + 3] === 0 || albedoData[(p + 1) * 4 + 3] === 0
+                || albedoData[(p - width) * 4 + 3] === 0 || albedoData[(p + width) * 4 + 3] === 0;
+            // True ink outlines (#060402 / #050302) or dark silhouette borders only — never mask
+            // interior dark foliage (#121e19) or shadowed rock planes from normal relief.
+            const protectInk = maxCh < 0.075 || (isSilhouetteEdge && maxCh < INK_LUMA_THRESHOLD);
             const heightPx = Math.max(0, resolvedFootY - y);
 
             const gx = gxBuf[p];
@@ -447,15 +452,15 @@ export function bakeStandingSurfaceV1({ albedo, relief, footY = null }) {
             );
             const normalId = encodeOctNormalId(nx, ny, nz);
 
-            // Photometric divergence for curvature.
+            // Photometric divergence for curvature (tuned for foliage clusters & rock ridges).
             const gxL = x > 0 && albedoData[(p - 1) * 4 + 3] > 0 ? gxBuf[p - 1] : gx;
             const gxR = x + 1 < width && albedoData[(p + 1) * 4 + 3] > 0 ? gxBuf[p + 1] : gx;
             const gyU = y > 0 && albedoData[(p - width) * 4 + 3] > 0 ? gyBuf[p - width] : gy;
             const gyD = y + 1 < height && albedoData[(p + width) * 4 + 3] > 0 ? gyBuf[p + width] : gy;
             const div = (gxR - gxL) * 0.5 + (gyD - gyU) * 0.5;
             let curvature = CURVATURE_CLASS.flat;
-            if (div > 0.35) curvature = CURVATURE_CLASS.convex;
-            else if (div < -0.35) curvature = protectInk ? CURVATURE_CLASS.crease : CURVATURE_CLASS.concave;
+            if (div > 0.18) curvature = CURVATURE_CLASS.convex;
+            else if (div < -0.18) curvature = protectInk ? CURVATURE_CLASS.crease : CURVATURE_CLASS.concave;
 
             const photoAo = relData[o + 2] / 255;
             const groundContact = heightPx <= 3 ? 0.18 : 0;

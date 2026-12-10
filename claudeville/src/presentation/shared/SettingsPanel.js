@@ -105,6 +105,9 @@ function surfaceReliefAvailability(status) {
     if (status && status.backend !== 'webgpu') {
         return { disabled: true, detail: 'Needs the WebGPU renderer. Surface relief stays off on WebGL2 and Canvas.' };
     }
+    if (status && status.surfaceDepthSupported === false) {
+        return { disabled: true, detail: 'Needs WebGPU Frontier surface depth (disabled on mobile, ?frontier=0, or reduced quality).' };
+    }
     return { disabled: false, detail: 'Directional sun raking light and dynamic lantern relief on stone, timber, and landmark surfaces.' };
 }
 
