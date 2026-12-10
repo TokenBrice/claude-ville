@@ -52,6 +52,7 @@ import {
     writeHdrHighlights,
 } from './DisplaySettings.js';
 import { GLASS_STORAGE_KEY, GLASS_DEFAULT_MODE, GLASS_EVENT, readGlassSetting } from '../character-mode/InspectionGlass.js';
+import { EVENSONG_EMBLEM_PATH } from './UiAssets.js';
 
 const SETTINGS_MODAL_OWNER = 'topbar-settings';
 const UNKNOWN_MODEL_DATE_KEY = 'claudeville.pricing.unknownModelDate';
@@ -1061,8 +1062,18 @@ export class TopBar {
         panel.tabIndex = -1;
         panel.hidden = true;
 
-        const heading = el('div', { className: 'topbar__sound-heading', text: 'SOUND' });
-        heading.id = 'soundPanelHeading';
+        const emblem = el('img', { className: 'topbar__sound-emblem' });
+        emblem.setAttribute('src', EVENSONG_EMBLEM_PATH);
+        emblem.setAttribute('width', '24');
+        emblem.setAttribute('height', '24');
+        emblem.setAttribute('alt', '');
+        emblem.setAttribute('aria-hidden', 'true');
+        emblem.setAttribute('decoding', 'async');
+        emblem.onerror = () => emblem.remove?.();
+
+        const headingText = el('span', { className: 'topbar__sound-heading-text', text: 'SOUND' });
+        headingText.id = 'soundPanelHeading';
+        const heading = el('div', { className: 'topbar__sound-heading' }, [emblem, headingText]);
 
         const presets = el('div', { className: 'topbar__sound-presets' });
         presets.id = 'soundPresets';

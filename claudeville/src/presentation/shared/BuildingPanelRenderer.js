@@ -281,7 +281,7 @@ export class BuildingPanelRenderer {
         img.setAttribute('alt', '');
         img.setAttribute('decoding', 'async');
         const crest = el('div', {
-            className: ['activity-panel__hero-portrait', 'activity-panel__crest', 'cv-frame', 'cv-frame--walnut'],
+            className: ['activity-panel__hero-portrait', 'activity-panel__crest', 'cv-frame', 'cv-frame--walnut', 'cv-frame--ornate'],
             title: model.district ? `${titleCase(model.district)} district` : null,
         }, [fallback, img]);
         img.onload = () => crest.classList.add('activity-panel__crest--portrait');

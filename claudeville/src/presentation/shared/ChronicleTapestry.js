@@ -34,6 +34,55 @@ import {
     renderLoomTapestryGrid,
     weaveDay,
 } from './ChronicleLoom.js';
+import { UI_FRAME_PATHS, getCachedUiImage, loadUiImage } from './UiAssets.js';
+
+/** Load the pixel-art corner rosettes, brass clasps, and wax seal for Tapestry export. */
+export async function loadTapestryFrameAssets() {
+    const [woodcutCorner, brassCorner, waxSeal] = await Promise.all([
+        loadUiImage(UI_FRAME_PATHS.woodcutCorner),
+        loadUiImage(UI_FRAME_PATHS.brassCorner),
+        loadUiImage(UI_FRAME_PATHS.waxSeal),
+    ]);
+    return { woodcutCorner, brassCorner, waxSeal };
+}
+
+function resolveTapestryFrameAssets(frameAssets) {
+    if (frameAssets) return frameAssets;
+    return {
+        woodcutCorner: getCachedUiImage(UI_FRAME_PATHS.woodcutCorner),
+        brassCorner: getCachedUiImage(UI_FRAME_PATHS.brassCorner),
+        waxSeal: getCachedUiImage(UI_FRAME_PATHS.waxSeal),
+    };
+}
+
+function stampMirroredCorner(ctx, image, x, y, size, flipX, flipY) {
+    if (!image || !image.width || !image.height || typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') {
+        return false;
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(flipX ? x + size : x, flipY ? y + size : y);
+    ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, size, size);
+    ctx.restore();
+    return true;
+}
+
+function drawPixelWaxSealFallback(ctx, cx, cy) {
+    ctx.fillStyle = PALETTE.outline;
+    ctx.fillRect(cx - 10, cy - 10, 20, 20);
+    ctx.fillStyle = '#732a31';
+    ctx.fillRect(cx - 8, cy - 8, 16, 16);
+    ctx.fillStyle = '#a4463f';
+    ctx.fillRect(cx - 6, cy - 6, 12, 12);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(cx - 4, cy - 2, 8, 6);
+    ctx.fillRect(cx - 4, cy - 4, 2, 2);
+    ctx.fillRect(cx - 1, cy - 5, 2, 3);
+    ctx.fillRect(cx + 2, cy - 4, 2, 2);
+    ctx.fillStyle = '#732a31';
+    ctx.fillRect(cx - 1, cy + 1, 2, 3);
+}
 
 export const TAPESTRY_WIDTH = 1200;
 export const TAPESTRY_HEIGHT = 1600;
@@ -264,7 +313,7 @@ export function extractTapestryStats({ summary = null, events, roster = null, ca
     });
 }
 
-function drawWalnutBorder(ctx) {
+function drawWalnutBorder(ctx, frameAssets = null) {
     const W = TAPESTRY_WIDTH;
     const H = TAPESTRY_HEIGHT;
     const B = TAPESTRY_BORDER_PX;
@@ -310,26 +359,61 @@ function drawWalnutBorder(ctx) {
     ctx.fillRect(B - 2, B - 2, 2, H - (B - 2) * 2);
     ctx.fillRect(W - B, B - 2, 2, H - (B - 2) * 2);
 
-    // Four stepped brass corner medallions (pixel ornaments).
-    const corners = [
-        [4, 4],
-        [W - 20, 4],
-        [4, H - 20],
-        [W - 20, H - 20],
-    ];
-    for (const [cx, cy] of corners) {
-        ctx.fillStyle = PALETTE.outline;
-        ctx.fillRect(cx, cy, 16, 16);
-        ctx.fillStyle = PALETTE.brass;
-        ctx.fillRect(cx + 2, cy + 2, 12, 12);
-        ctx.fillStyle = PALETTE.walnutDark;
-        ctx.fillRect(cx + 4, cy + 4, 8, 8);
-        ctx.fillStyle = PALETTE.gold;
-        ctx.fillRect(cx + 6, cy + 6, 4, 4);
+    // Brass mid-rail clasps flanking the outer walnut border.
+    for (const mx of [Math.round(W * 0.25), Math.round(W * 0.5), Math.round(W * 0.75)]) {
+        for (const my of [4, H - 20]) {
+            ctx.fillStyle = PALETTE.outline;
+            ctx.fillRect(mx - 10, my, 20, 16);
+            ctx.fillStyle = PALETTE.brass;
+            ctx.fillRect(mx - 8, my + 2, 16, 12);
+            ctx.fillStyle = PALETTE.walnutDark;
+            ctx.fillRect(mx - 6, my + 4, 12, 8);
+            ctx.fillStyle = PALETTE.gold;
+            ctx.fillRect(mx - 2, my + 6, 4, 4);
+        }
+    }
+    for (const my of [Math.round(H * 0.25), Math.round(H * 0.5), Math.round(H * 0.75)]) {
+        for (const mx of [4, W - 20]) {
+            ctx.fillStyle = PALETTE.outline;
+            ctx.fillRect(mx, my - 10, 16, 20);
+            ctx.fillStyle = PALETTE.brass;
+            ctx.fillRect(mx + 2, my - 8, 12, 16);
+            ctx.fillStyle = PALETTE.walnutDark;
+            ctx.fillRect(mx + 4, my - 6, 8, 12);
+            ctx.fillStyle = PALETTE.gold;
+            ctx.fillRect(mx + 6, my - 2, 4, 4);
+        }
+    }
+
+    // Four pixel-art corner rosettes (woodcut/brass PNG when loaded, else stepped rosette).
+    const cornerImg = frameAssets?.woodcutCorner || frameAssets?.brassCorner || null;
+    const cornerSize = 48;
+    const stamped = cornerImg
+        && stampMirroredCorner(ctx, cornerImg, 0, 0, cornerSize, false, false)
+        && stampMirroredCorner(ctx, cornerImg, W - cornerSize, 0, cornerSize, true, false)
+        && stampMirroredCorner(ctx, cornerImg, 0, H - cornerSize, cornerSize, false, true)
+        && stampMirroredCorner(ctx, cornerImg, W - cornerSize, H - cornerSize, cornerSize, true, true);
+    if (!stamped) {
+        const corners = [
+            [4, 4],
+            [W - 20, 4],
+            [4, H - 20],
+            [W - 20, H - 20],
+        ];
+        for (const [cx, cy] of corners) {
+            ctx.fillStyle = PALETTE.outline;
+            ctx.fillRect(cx, cy, 16, 16);
+            ctx.fillStyle = PALETTE.brass;
+            ctx.fillRect(cx + 2, cy + 2, 12, 12);
+            ctx.fillStyle = PALETTE.walnutDark;
+            ctx.fillRect(cx + 4, cy + 4, 8, 8);
+            ctx.fillStyle = PALETTE.gold;
+            ctx.fillRect(cx + 6, cy + 6, 4, 4);
+        }
     }
 }
 
-function drawMasthead(ctx, masthead, textDrawn) {
+function drawMasthead(ctx, masthead, textDrawn, frameAssets = null) {
     const band = TAPESTRY_BANDS.masthead;
     ctx.fillStyle = PALETTE.walnutDark;
     ctx.fillRect(band.x, band.y, band.width, band.height);
@@ -337,10 +421,23 @@ function drawMasthead(ctx, masthead, textDrawn) {
     ctx.fillRect(band.x, band.y, band.width, 2);
     ctx.fillRect(band.x, band.y + band.height - 2, band.width, 2);
 
-    // Stepped ornamental end-caps flanking the masthead title.
+    // Heraldic wax seal flanking left & brass clasp end-cap on right.
+    const sealImg = frameAssets?.waxSeal || null;
+    const sealSize = 48;
+    const sealY = Math.round(band.y + (band.height - sealSize) / 2);
+    if (sealImg && sealImg.width && sealImg.height) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sealImg, 0, 0, sealImg.width, sealImg.height, band.x + 28, sealY, sealSize, sealSize);
+        ctx.drawImage(sealImg, 0, 0, sealImg.width, sealImg.height, band.x + band.width - 28 - sealSize, sealY, sealSize, sealSize);
+    } else {
+        drawPixelWaxSealFallback(ctx, band.x + 52, Math.round(band.y + band.height / 2));
+        drawPixelWaxSealFallback(ctx, band.x + band.width - 52, Math.round(band.y + band.height / 2));
+    }
+
+    // Stepped ornamental brass rules inside the wax seals.
     ctx.fillStyle = PALETTE.gold;
-    ctx.fillRect(band.x + 24, band.y + 38, 28, 4);
-    ctx.fillRect(band.x + band.width - 52, band.y + 38, 28, 4);
+    ctx.fillRect(band.x + 92, band.y + 38, 28, 4);
+    ctx.fillRect(band.x + band.width - 120, band.y + 38, 28, 4);
 
     ctx.font = WORLD_DISPLAY_FONT_16;
     ctx.textAlign = 'center';
@@ -580,7 +677,7 @@ function drawLoomBand(ctx, loom, {
     return wovenDay;
 }
 
-function drawCastBand(ctx, cast) {
+function drawCastBand(ctx, cast, resolveBust = null) {
     const band = TAPESTRY_BANDS.cast;
     ctx.fillStyle = PALETTE.walnutDark;
     ctx.fillRect(band.x, band.y, band.width, band.height);
@@ -610,16 +707,31 @@ function drawCastBand(ctx, cast) {
         ctx.fillRect(cx + 2, topY + 2, cellW - 4, cellW - 4);
         ctx.fillStyle = PALETTE.brass;
         ctx.fillRect(cx + 2, topY + 2, cellW - 4, 2);
+        // Brass corner studs on each cast portrait niche.
+        ctx.fillStyle = PALETTE.gold;
+        ctx.fillRect(cx + 2, topY + 2, 2, 2);
+        ctx.fillRect(cx + cellW - 4, topY + 2, 2, 2);
+        ctx.fillRect(cx + 2, topY + cellW - 4, 2, 2);
+        ctx.fillRect(cx + cellW - 4, topY + cellW - 4, 2, 2);
 
-        const img = entry.canvas || entry.image || entry.bust || null;
+        const resolved = entry.bust || (typeof resolveBust === 'function' ? resolveBust(entry) : null);
+        const img = resolved || entry.image || entry.canvas || null;
         const bx = cx + framePad;
         const by = topY + framePad;
         if (img && img.width && img.height) {
-            const sx = Number.isFinite(entry.sx) ? entry.sx : 0;
-            const sy = Number.isFinite(entry.sy) ? entry.sy : 0;
-            const sw = Number.isFinite(entry.sw) ? entry.sw : img.width;
-            const sh = Number.isFinite(entry.sh) ? entry.sh : img.height;
-            ctx.drawImage(img, sx, sy, sw, sh, bx, by, bustSize, bustSize);
+            const isDedicatedBust = Boolean(resolved) || (img.width === 64 && img.height === 64 && !Number.isFinite(entry.sx));
+            const sx = !isDedicatedBust && Number.isFinite(entry.sx) ? entry.sx : 0;
+            const sy = !isDedicatedBust && Number.isFinite(entry.sy) ? entry.sy : 0;
+            const sw = !isDedicatedBust && Number.isFinite(entry.sw) ? entry.sw : img.width;
+            const sh = !isDedicatedBust && Number.isFinite(entry.sh) ? entry.sh : img.height;
+            if (isDedicatedBust && img.width <= bustSize && img.height <= bustSize) {
+                // Crisp 1:1 64x64 NB3 bust anchored cleanly to the niche floor.
+                const drawX = bx + Math.floor((bustSize - img.width) / 2);
+                const drawY = by + (bustSize - img.height);
+                ctx.drawImage(img, 0, 0, img.width, img.height, drawX, drawY, img.width, img.height);
+            } else {
+                ctx.drawImage(img, sx, sy, sw, sh, bx, by, bustSize, bustSize);
+            }
         } else {
             // Silent pawn silhouette when no sprite bust surface is supplied.
             const trim = (typeof entry.trimColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(entry.trimColor))
@@ -653,6 +765,8 @@ export function renderChronicleTapestry({
     sky = null,
     repoColors = [],
     resolveMiniature = null,
+    resolveBust = null,
+    frameAssets = null,
     loomOptions = null,
     canvas = null,
     ctx = null,
@@ -699,10 +813,11 @@ export function renderChronicleTapestry({
         ? repoColors
         : (preWovenLoom?.stats?.repos?.map((r) => r.color) || []);
 
+    const resolvedFrameAssets = resolveTapestryFrameAssets(frameAssets);
     targetCtx.save();
     targetCtx.imageSmoothingEnabled = false;
-    drawWalnutBorder(targetCtx);
-    drawMasthead(targetCtx, masthead, textDrawn);
+    drawWalnutBorder(targetCtx, resolvedFrameAssets);
+    drawMasthead(targetCtx, masthead, textDrawn, resolvedFrameAssets);
     drawDioramaSlot(targetCtx, diorama);
     drawSunArcSlot(targetCtx, sunArc, dayEvents, coverage);
     drawLedgerBand(targetCtx, stats, effectiveRepoColors, textDrawn);
@@ -714,7 +829,7 @@ export function renderChronicleTapestry({
         resolveMiniature,
         loomOptions,
     });
-    drawCastBand(targetCtx, effectiveCast);
+    drawCastBand(targetCtx, effectiveCast, resolveBust);
     targetCtx.restore();
 
     return {

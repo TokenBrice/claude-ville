@@ -249,6 +249,24 @@
     letter-spacing: 1px;
 }
 
+.topbar__sound-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.topbar__sound-emblem {
+    flex: none;
+    display: block;
+    width: 24px;
+    height: 24px;
+    image-rendering: pixelated;
+}
+
+.topbar__sound-heading-text {
+    min-width: 0;
+}
+
 .topbar__spend-note {
     margin-bottom: 8px;
     color: var(--ink-3);

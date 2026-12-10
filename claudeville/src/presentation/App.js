@@ -44,6 +44,7 @@ import { installVerifiedOutcomeMemory, uninstallVerifiedOutcomeMemory } from './
 import { HARBOR_FOCUS_FLEET_EVENT } from './shared/HarborLedger.js';
 import { sessionDetailsService } from './shared/SessionDetailsService.js';
 import { ClientPerfMetrics } from './shared/ClientPerfMetrics.js';
+import { resolvePortraitBustCanvas } from './shared/AvatarCanvas.js';
 import { getModelVisualIdentity } from './shared/ModelVisualIdentity.js';
 import { installChromeTooltip } from './shared/ChromeTooltip.js';
 import { publishReservedBox, publishReservedRect } from './shared/ReservedRects.js';
@@ -57,6 +58,60 @@ import { setRestSeatVisualBeat } from './character-mode/RestSeats.js';
 import { createLiveAtmosphereSnapshot } from './character-mode/AtmosphereState.js';
 import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
 import { paintRevealBands } from './character-mode/RevealBands.js';
+
+function tapestryCastIdentity(entry, agent = null) {
+    const model = entry?.model || agent?.model || null;
+    const effort = entry?.effort || agent?.effort || null;
+    const provider = entry?.provider || agent?.provider || '';
+    const id = entry?.id || (agent?.id != null ? String(agent.id).trim() : '');
+    const visual = (model || provider)
+        ? getModelVisualIdentity(model, effort, provider, id || null)
+        : null;
+    const trim = Array.isArray(visual?.trim) ? visual.trim[0] : visual?.trim;
+    const accent = Array.isArray(visual?.accent) ? visual.accent[0] : visual?.accent;
+    const trimColor = trim || accent || visual?.minimapColor || null;
+    return {
+        ...(id ? { id } : {}),
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        ...(agent?.agentColor ? { agentColor: agent.agentColor } : {}),
+        ...(agent?.teamName ? { teamName: agent.teamName } : {}),
+        ...(visual?.spriteId ? { spriteId: visual.spriteId } : {}),
+        ...(visual?.paletteKey ? { paletteKey: visual.paletteKey } : {}),
+        ...(trimColor ? { trimColor } : {}),
+    };
+}
+
+/**
+ * Resolve deterministic PaletteSwap-recolored 64x64 NB3 `portrait.png` busts
+ * for every Tapestry cast entry (today and historical days alike).
+ */
+export async function resolveTapestryCastBusts(cast = [], {
+    resolveBust = resolvePortraitBustCanvas,
+} = {}) {
+    if (!Array.isArray(cast) || cast.length === 0 || typeof resolveBust !== 'function') {
+        return Array.isArray(cast) ? cast : [];
+    }
+    return Promise.all(cast.slice(0, 12).map(async (entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        if (entry.bust) return entry;
+        if (!entry.model && !entry.provider && !entry.spriteId) return entry;
+        try {
+            const bust = await resolveBust({
+                model: entry.model || null,
+                effort: entry.effort || null,
+                provider: entry.provider || '',
+                id: entry.id || null,
+                agentColor: entry.agentColor || null,
+                teamName: entry.teamName || null,
+            });
+            return bust ? { ...entry, bust } : entry;
+        } catch {
+            return entry;
+        }
+    }));
+}
 
 /**
  * Build the Tapestry cast list strictly from the selected Chronicle day's
@@ -80,8 +135,9 @@ export function buildTapestryCast({
         if (!cell?.canvas) continue;
         const id = sprite?.agent?.id != null ? String(sprite.agent.id).trim() : '';
         const name = sprite?.agent?.name != null ? String(sprite.agent.name).trim() : '';
-        if (id && !spriteById.has(id)) spriteById.set(id, cell);
-        if (name && !spriteByName.has(name)) spriteByName.set(name, cell);
+        const record = { cell, agent: sprite?.agent || null };
+        if (id && !spriteById.has(id)) spriteById.set(id, record);
+        if (name && !spriteByName.has(name)) spriteByName.set(name, record);
     }
 
     const recorded = [];
@@ -115,21 +171,25 @@ export function buildTapestryCast({
 
     if (recorded.length > 0) {
         return recorded.map((entry) => {
-            const matchedCell = (entry.id && spriteById.get(entry.id))
+            const matched = (entry.id && spriteById.get(entry.id))
                 || ((isToday || !entry.id) && entry.name ? spriteByName.get(entry.name) : null)
                 || null;
-            if (matchedCell) return matchedCell;
-            const visual = (entry.model || entry.provider)
-                ? getModelVisualIdentity(entry.model, entry.effort, entry.provider, entry.id || null)
-                : null;
-            const trimColor = visual?.trim || visual?.accent || visual?.minimapColor || null;
-            return trimColor ? { trimColor } : {};
+            const identityMeta = tapestryCastIdentity(entry, matched?.agent || null);
+            if (matched?.cell) {
+                return { ...matched.cell, ...identityMeta };
+            }
+            return identityMeta;
         });
     }
 
     if (!isToday) return [];
     if (summary?.villagers === 0 || summary?.agentCount === 0) return [];
-    return spriteList.map(sprite => sprite?._poseCell).filter(cell => cell?.canvas);
+    return spriteList
+        .filter(sprite => sprite?._poseCell?.canvas)
+        .map(sprite => ({
+            ...sprite._poseCell,
+            ...tapestryCastIdentity(null, sprite?.agent || null),
+        }));
 }
 
 export function chronicleSkyCode(snap) {
@@ -1949,7 +2009,7 @@ export class App {
             resolveMiniature: inputData?.resolveMiniature,
             ...(isToday ? { loomOptions: { ...(inputData?.loomOptions || {}), endTs: Date.now() } } : {}),
         };
-        const [{ renderChronicleTapestry, tapestryFileName }, { createLoomMiniatureResolver }] = await Promise.all([
+        const [{ loadTapestryFrameAssets, renderChronicleTapestry, tapestryFileName }, { createLoomMiniatureResolver }] = await Promise.all([
             import('./shared/ChronicleTapestry.js'),
             import('./character-mode/ChronicleMiniatures.js'),
         ]);
@@ -1979,7 +2039,11 @@ export class App {
         } finally {
             if (fromDashboard && !this._destroyed) this.modeManager.switchMode('dashboard');
         }
-        const { canvas } = renderChronicleTapestry({ ...data, diorama, cast });
+        const [resolvedCast, frameAssets] = await Promise.all([
+            resolveTapestryCastBusts(cast),
+            loadTapestryFrameAssets(),
+        ]);
+        const { canvas } = renderChronicleTapestry({ ...data, diorama, cast: resolvedCast, frameAssets });
         const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
         if (!blob) throw new Error('Tapestry PNG encoding failed');
         const url = URL.createObjectURL(blob);

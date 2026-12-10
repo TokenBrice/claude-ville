@@ -6,6 +6,7 @@ import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
 import { annotateMendBrackets, deriveChildProgress, executionChildId, toolExitChip } from '../shared/ToolHistoryView.js';
 import { AvatarCanvas } from '../shared/AvatarCanvas.js';
+import { EMPTY_VILLAGE_VIGNETTE_PATH, createProviderCrestNode } from '../shared/UiAssets.js';
 import {
     ghostTicksForTape,
     HOURS_STRIP_HEIGHT,
@@ -2432,10 +2433,11 @@ export class DashboardRenderer {
     //   - Optional non-weekly window tag (e.g. `5H` fallback only; rail eyebrow carries `WEEKLY LIMITS`)
     //   - Priority status badge (`LIMIT`, `WARNING`, or HTTP error code) placed prominently
     //   - Crisp 12-segment `% left` gauge + explicit `<N>% left` reading
-    _quotaCardHead(part, { label, color, windowLabel, lit, leftText, limitWord = '', errorStatus = null, muted = false }) {
+    _quotaCardHead(part, { providerKey = null, label, color, windowLabel, lit, leftText, limitWord = '', errorStatus = null, muted = false }) {
         const provider = part('dashboard-quota__provider', label);
         provider.style.color = color;
-        const head = [provider];
+        const crest = providerKey ? createProviderCrestNode(providerKey, { className: 'dashboard-quota__crest', size: 16 }) : null;
+        const head = crest ? [crest, provider] : [provider];
         if (windowLabel && windowLabel !== 'weekly') {
             head.push(part('dashboard-quota__window', windowLabel.toUpperCase()));
         }
@@ -2477,6 +2479,7 @@ export class DashboardRenderer {
 
         const label = providerPresentation('codex').badge.label.toUpperCase();
         const head = this._quotaCardHead(part, {
+            providerKey: 'codex',
             label,
             color: providerPresentation('codex').badge.color,
             windowLabel: facts.windowLabel,
@@ -2520,6 +2523,7 @@ export class DashboardRenderer {
 
         const label = providerPresentation('claude').badge.label.toUpperCase();
         const head = this._quotaCardHead(part, {
+            providerKey: 'claude',
             label,
             color: providerPresentation('claude').badge.color,
             windowLabel: facts.windowLabel,
@@ -2563,6 +2567,7 @@ export class DashboardRenderer {
         card.title = tipParts.join(' · ');
 
         const head = this._quotaCardHead(part, {
+            providerKey: 'zai',
             label: 'GLM',
             color: providerPresentation('zai').badge.color,
             windowLabel: facts.windowLabel,
@@ -2612,6 +2617,7 @@ export class DashboardRenderer {
 
         const label = providerPresentation('antigravity').badge.label.toUpperCase();
         const head = this._quotaCardHead(part, {
+            providerKey: 'antigravity',
             label,
             color: providerPresentation('antigravity').badge.color,
             windowLabel: facts.windowLabel,
@@ -2700,7 +2706,7 @@ export class DashboardRenderer {
             const selected = this.selection.isSelected(agent.id);
             // 9.5 / one ask, one frame: a lane card wears the call card's attn
             // slice in its status hue instead of the row's status spine.
-            const frame = inLane ? ` cv-frame ${CALL_FRAME_BY_STATUS[status] || 'cv-frame--attn'}` : '';
+            const frame = inLane ? ` cv-frame ${CALL_FRAME_BY_STATUS[status] || 'cv-frame--attn'} cv-frame--ornate` : '';
             const departed = agent.isDeparted ? ' dash-card--departed' : '';
             const nextClass = `dash-card dash-card--${status}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}`;
             if (cardEl.className !== nextClass) cardEl.className = nextClass;
@@ -3495,7 +3501,21 @@ export class DashboardRenderer {
 
     // Actionable hints appended below the static empty-state copy in index.html.
     _appendEmptyHints() {
-        if (!this.emptyEl || this.emptyEl.querySelector('.dashboard__empty-hints')) return;
+        if (!this.emptyEl) return;
+        if (!this.emptyEl.querySelector?.('.dashboard__empty-vignette') && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const vignette = document.createElement('img');
+            vignette.className = 'dashboard__empty-vignette';
+            vignette.setAttribute?.('src', EMPTY_VILLAGE_VIGNETTE_PATH);
+            vignette.setAttribute?.('width', '160');
+            vignette.setAttribute?.('height', '96');
+            vignette.setAttribute?.('alt', '');
+            vignette.setAttribute?.('aria-hidden', 'true');
+            vignette.setAttribute?.('decoding', 'async');
+            vignette.onerror = () => vignette.remove?.();
+            if (typeof this.emptyEl.prepend === 'function') this.emptyEl.prepend(vignette);
+            else if (typeof this.emptyEl.insertBefore === 'function') this.emptyEl.insertBefore(vignette, this.emptyEl.firstChild || null);
+        }
+        if (this.emptyEl.querySelector?.('.dashboard__empty-hints')) return;
         const hints = document.createElement('div');
         hints.className = 'dashboard__empty-hints';
         const lines = [

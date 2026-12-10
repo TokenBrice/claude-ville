@@ -449,6 +449,12 @@
     color: var(--ink-4);
     font: 24px/24px var(--font-display);
 }
+.dashboard__empty-vignette {
+    display: block;
+    width: 160px;
+    height: 96px;
+    image-rendering: pixelated;
+}
 .dashboard__empty-text {
     color: var(--ink-2);
     font: var(--fs-display)/var(--lh-display) var(--font-display);
@@ -1341,6 +1347,13 @@
     gap: 5px;
     min-width: 0;
     height: 16px;
+}
+.dashboard-quota__crest {
+    flex: none;
+    display: block;
+    width: 16px;
+    height: 16px;
+    image-rendering: pixelated;
 }
 .dashboard-quota__facts {
     display: block;

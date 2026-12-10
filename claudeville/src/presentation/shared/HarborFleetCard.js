@@ -22,6 +22,60 @@ import {
     isForcePush,
     pullRequestIdentity,
 } from '../character-mode/HarborState.js';
+import { HARBOR_EMBLEM_CLASSES, harborEmblemPath } from './UiAssets.js';
+
+const FLEET_SHIP_TIERS = Object.freeze([
+    Object.freeze({ key: 'flagship', minCommits: 10 }),
+    Object.freeze({ key: 'dreadnought', minCommits: 8 }),
+    Object.freeze({ key: 'galleon', minCommits: 6 }),
+    Object.freeze({ key: 'brigantine', minCommits: 4 }),
+    Object.freeze({ key: 'sloop', minCommits: 3 }),
+    Object.freeze({ key: 'cutter', minCommits: 2 }),
+    Object.freeze({ key: 'skiff', minCommits: 1 }),
+]);
+const ALL_EMBLEM_CLASSES = new Set(HARBOR_EMBLEM_CLASSES);
+
+function shipClassFromCommitCount(count) {
+    const n = Math.max(1, Math.floor(Number(count) || 1));
+    const tier = FLEET_SHIP_TIERS.find(item => n >= item.minCommits)
+        || FLEET_SHIP_TIERS[FLEET_SHIP_TIERS.length - 1];
+    return tier.key;
+}
+
+/**
+ * Resolve one of the 9 Harbor Ship-Class Medallions from a ship, batch, and
+ * fleet commit count (`skiff`, `cutter`, `sloop`, `brigantine`, `galleon`,
+ * `dreadnought`, `flagship`, `pr-cutter`, `release-sloop`).
+ */
+export function resolveFleetShipClass(ship = null, { total = 0, batch = null } = {}) {
+    if (isPullRequestShip(ship)) return 'pr-cutter';
+    if (
+        ship?.releaseSail
+        || ship?.releaseSloop
+        || ship?.isRelease
+        || batch?.convoy?.isRelease
+        || batch?.isRelease
+    ) {
+        return 'release-sloop';
+    }
+    const explicitKey = String(ship?.departTierKey || ship?.tierKey || batch?.tierKey || '').trim().toLowerCase();
+    if (ALL_EMBLEM_CLASSES.has(explicitKey)) return explicitKey;
+    if (explicitKey.startsWith('stack')) {
+        const stackN = Number(explicitKey.slice(5)) || 0;
+        return stackN >= 10 ? 'flagship' : 'brigantine';
+    }
+    if (ship) {
+        if (ship.isInbound) return 'cutter';
+        const packCount = Math.max(
+            Number(ship.departCargoCount) || 0,
+            Number(ship.visualPackSize) || 0,
+            Number(ship.packSize) || 0,
+        );
+        if (packCount > 1) return shipClassFromCommitCount(packCount);
+    }
+    if (total > 0) return shipClassFromCommitCount(total);
+    return 'skiff';
+}
 
 const FLEET_CARD_COMMIT_LIMIT = 12;
 const FLEET_CARD_SELECTOR = '.harbor-fleet-card';
@@ -207,10 +261,12 @@ function buildUnderWayModel(ship, list, { batches }, { now, agentName, limit, na
     const statusLabel = UNDER_WAY_LABEL[ship.status];
     const header = laneHeader(project, branch, { nameFor, profileFor });
     const kind = branchPennonKind(branch, ship.worktree?.isMain === false ? ship.worktree : null);
+    const shipClass = resolveFleetShipClass(ship, { total: cargo.length, batch });
     return {
         mode: 'under-way',
         key: `under-way\x1f${ship.batchId || ship.id}`,
         ...header,
+        shipClass,
         kind,
         kindLabel: 'Under Way',
         worktree: null,
@@ -309,6 +365,7 @@ function buildPullRequestModel(ship, { now, checks, nameFor, profileFor }) {
         mode: 'pr-cutter',
         key: `pr-cutter\x1f${ship.id}`,
         ...header,
+        shipClass: 'pr-cutter',
         title: `${label} · ${middleTruncate(header.repoName, 22)}`,
         kind: branchPennonKind(branch, null),
         kindLabel: branch ? `from ${middleTruncate(branch, 26)}` : 'pull request',
@@ -425,12 +482,14 @@ export function buildFleetCardModel({ ships = [], pushEvents = [], overflow = []
     const worktree = laneInfo?.worktree || (wholeRepo ? null : docked.find(ship => ship.worktree?.isMain === false)?.worktree) || null;
     const kind = wholeRepo ? 'default' : branchPennonKind(branch, worktree);
     const name = nameFor(project) || 'repo';
+    const shipClass = resolveFleetShipClass(target || docked[0] || null, { total });
     return {
         mode: 'lane',
         key: `${project}\x1f${wholeRepo ? '*' : branch}`,
         project,
         repoName: name,
         accent: profileFor(project)?.accent || '',
+        shipClass,
         branch,
         kind,
         kindLabel: wholeRepo ? `${lanes.size} ${lanes.size === 1 ? 'branch' : 'branches'}` : KIND_LABEL[kind],
@@ -602,7 +661,21 @@ export class HarborFleetCard {
             ? `Pull request ${model.title}`
             : model.mode === 'under-way' ? `Under way ${model.title}` : `Fleet ${model.title}`);
         el.dataset.mode = model.mode || 'lane';
+        const shipClass = model.shipClass || 'skiff';
+        el.dataset.shipClass = shipClass;
         const head = node('header', 'harbor-fleet-card__head');
+        const headRow = node('div', 'harbor-fleet-card__head-row');
+        const crest = node('div', 'harbor-fleet-card__crest cv-frame cv-frame--walnut cv-frame--ornate');
+        crest.setAttribute('aria-hidden', 'true');
+        const emblem = node('img', 'harbor-fleet-card__emblem');
+        emblem.setAttribute('src', harborEmblemPath(shipClass));
+        emblem.setAttribute('width', '64');
+        emblem.setAttribute('height', '64');
+        emblem.setAttribute('alt', '');
+        emblem.setAttribute('decoding', 'async');
+        emblem.onerror = () => emblem.remove?.();
+        crest.append(emblem);
+        const headCopy = node('div', 'harbor-fleet-card__head-copy');
         const titleRow = node('div', 'harbor-fleet-card__title-row');
         titleRow.append(node('span', `harbor-fleet-card__pennon harbor-fleet-card__pennon--${model.kind}`));
         const title = node('h2', 'harbor-fleet-card__title', model.title);
@@ -614,17 +687,19 @@ export class HarborFleetCard {
         close.setAttribute('aria-label', model.mode === 'pr-cutter' ? 'Close pull request card' : 'Close fleet card');
         close.addEventListener('click', () => this.close({ restoreFocus: true }));
         titleRow.append(close);
-        head.append(titleRow);
+        headCopy.append(titleRow);
         const meta = [model.kindLabel, model.worktree ? `worktree ${middleTruncate(model.worktree.name, 24)}` : '']
             .filter(Boolean).join(' · ');
         const metaEl = node('div', 'harbor-fleet-card__meta', meta);
         if (model.worktree?.path) metaEl.title = model.worktree.path;
-        head.append(metaEl);
+        headCopy.append(metaEl);
 
         const push = node('div', `harbor-fleet-card__push harbor-fleet-card__push--${model.push.status}`);
         push.append(node('span', 'harbor-fleet-card__push-text', model.push.text));
         if (model.push.agentLabel) push.append(this._agentChip(model.push.agentId, `by ${model.push.agentLabel}`, 'push-agent'));
-        head.append(push);
+        headCopy.append(push);
+        headRow.append(crest, headCopy);
+        head.append(headRow);
         if (model.push.reason) head.append(node('div', 'harbor-fleet-card__reason', model.push.reason));
 
         if (model.mode === 'pr-cutter') {
