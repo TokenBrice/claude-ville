@@ -6424,8 +6424,29 @@ bridges:
       - { at: [94, 116], height: 38 }
     materialClass: timber
     emissiveSidecar: true
+    surfaceSidecar: true
     anchor: [132, 124]
-    provenance: { item: 'bridge', source: 'REST pixflux on a grey card, keyed (b23cb5dd); no job id or seed recorded', generatedAt: '2026-09-02', edit: { item: 'BR-2b', route: 'scripted pixel edit, sprite palette only (the south stairs colours)', generations: 0, note: 'two timber steps (three risers) down from the deck north end to tile 18,22, between the first near rail post and the NE end post; canvas, anchor and candle flames unchanged; nothing drawn west of the walk column (pond plank 16..17,22)', editedAt: '2026-11-04' } }
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'bridge.landmark.civic.ns (pre-cleaned 4x magenta ref, 242px far-rail cutout residue removed)', post: 'silhouette-locked onto clean mask (IoU 0.9876 vs orig, 100.00% PARAPET_ROWS opaque lock, 0px far-rail residue, 0 neon flowers), quantized to 52 OKLab stops + #060402 100% edge ink + ART_RAMPS.emissive 4-flame sidecar (125px), fresh 4-direction photometric surface-v1 relief master', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.civic.ns.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art winter snow cushions along handrails, baluster caps, deck edges, stair corners, and mossy stone abutments plus tiny crisp icicles under timber fascia and stone arch voussoirs, lamp flames transparent"
+    width: 256
+    height: 208
+    anchor: [132, 124]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'remastered bridge.landmark.civic.ns', post: 'surgical snow & icicle diff snapped to ART_RAMPS.snow + cool slate shadow + #060402 ink (0% Tier A, binary alpha, 4 flame boxes 100% masked transparent)', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.civic.ns.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen oak and maple autumn leaves drifted against handrail bases, stair corners, deck edges, and mossy stone abutments plus delicate clinging autumn ivy tendrils on the stone arch and posts, lamp flames transparent"
+    width: 256
+    height: 208
+    anchor: [132, 124]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'remastered bridge.landmark.civic.ns', post: 'surgical autumn leaf & ivy diff snapped to muted medieval autumn stops + #060402 ink (0% Tier A, binary alpha, 4 flame boxes 100% masked transparent)', generatedAt: '2026-12-10' }
 
   # The Miner's trestle (BRIDGE_HINTS west-river-plank, bridges BR-7): the
   # west crossing beside the Mine, (7, 23..26). Native 1x, `anchor` on the
@@ -6447,8 +6468,29 @@ bridges:
       - { at: [62, 87], height: 25 }
     materialClass: timber
     emissiveSidecar: true
+    surfaceSidecar: true
     anchor: [112, 88]
-    provenance: { item: 'BR-7', endpoint: create_image_pixflux, jobId: e7c610ee-7d24-4e6a-9028-7dc154f2dad3, seed: 7104, generationSize: 224x160, initImage: 'authored geometry sketch from the west-crossing span (4 deck tiles plus half-tile ramps, deck 16 px over the water, posts at every bent, X-braced bents, end-post lanterns)', initImageStrength: 220, colorImage: 'bridge.landmark.civic.ns wood palette (62 colours)', options: 'no_background, isometric, low top-down, single color black outline, detailed shading, highly detailed', generations: 1, candidates: 'D of 5 on the BR-7a board (5 generations, 1-generation routes only)', post: 'hard alpha; wood lightness mapped (L <= 0.16 kept, x0.785 above) to a deck-top L50 of 0.576 (D5), its own south-bridge hue and chroma kept; the four lantern housings repainted on ART_RAMPS.slate, the amber glass and the outline kept', generatedAt: '2026-11-04' }
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'bridge.landmark.rustic.ns (4x magenta ref)', post: 'silhouette-locked (IoU 1.0000), weathered oak planks + forged wrought-iron joint straps + X-braced pilings + 4 slate iron lanterns, quantized to 48 OKLab stops + #060402 100% edge ink + ART_RAMPS.emissive 4-lantern sidecar (81px), fresh 4-direction photometric surface-v1 relief master', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.rustic.ns.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art winter snow cushions along double handrails, post caps, drifted oak deck and ramp edges plus tiny crisp icicles under timber fascia and rails, lantern glass transparent"
+    width: 224
+    height: 160
+    anchor: [112, 88]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'remastered bridge.landmark.rustic.ns', post: 'surgical snow & icicle diff snapped to ART_RAMPS.snow + cool slate shadow + #060402 ink (0% Tier A, binary alpha, 4 lantern boxes 100% masked transparent)', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.rustic.ns.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen oak and maple autumn leaves drifted along deck edges, post bases, and end ramps plus small clinging autumn ivy tendrils creeping up the X-braced timber pilings, lantern glass transparent"
+    width: 224
+    height: 160
+    anchor: [112, 88]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'remastered bridge.landmark.rustic.ns', post: 'surgical autumn leaf & ivy diff snapped to muted medieval autumn stops + #060402 ink (0% Tier A, binary alpha, 4 lantern boxes 100% masked transparent)', generatedAt: '2026-12-10' }
 
   - id: bridge.landmark.farm.ew
     tool: create_image_pixflux
@@ -6465,6 +6507,7 @@ bridges:
     materialSidecar: true
     emissiveSidecar: true
     occluderSidecar: true
+    surfaceSidecar: true
     surfaceCode: true
     elevation: { base: 0, top: 44, unit: sprite-px }
     emissive:
@@ -6472,7 +6515,27 @@ bridges:
       sources:
         - { id: emissive.bridge.farm.lanterns, kind: lantern, geometry: authored-albedo, strength: 0.9 }
     occluder: { mode: authored-height, strength: 1 }
-    provenance: { item: 'W1.4-1.5', endpoint: create-image-pixflux, seed: 2503, generationSize: 192x112, initImage: 'orthographic 4-tile EW timber footbridge sketch', initImageStrength: 105, colorImage: 'bridge.landmark.civic.ns', generations: 1, post: 'hard alpha, mossy specks re-toned to warm oak on ART_RAMPS.timber, crosswise 2:1 plank seams sharpened, ashlar dry-stone bank abutments + X-braced trestle struts added, 4 wrought-iron lantern cages snapped to slate + emissive[0..2] (alpha 144 sidecar), 1px #060402 outline (outline-landmarks.mjs), surfaceCode occluder sidecar', generatedAt: '2026-11-26' }
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1344x756, initImage: 'bridge.landmark.farm.ew (4x magenta ref)', post: 'silhouette-locked (IoU 1.0000), weathered golden-oak crosswise planks + mortised double handrails + X-braced struts + limestone abutments + 4 wrought-iron lanterns, quantized to 44 OKLab stops + #060402 100% edge ink, pixel-exact material/occluder/emissive (49px) sidecars, fresh 4-direction photometric surface-v1 relief master', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.farm.ew.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art winter snow cushions along double handrails, post caps, outer plank deck edges, and dry-stone bank abutments plus tiny crisp icicles under the curved timber fascia, lantern glass transparent"
+    width: 192
+    height: 112
+    anchor: [96, 62]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1344x756, initImage: 'remastered bridge.landmark.farm.ew', post: 'surgical snow & icicle diff snapped to ART_RAMPS.snow + cool slate shadow + #060402 ink (0% Tier A, binary alpha, 4 lantern boxes 100% masked transparent)', generatedAt: '2026-12-10' }
+
+  - id: bridge.landmark.farm.ew.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen oak and maple autumn leaves drifted against handrail posts, plank deck edges, and dry-stone bank abutments plus delicate clinging autumn ivy tendrils along the X-braced struts, lantern glass transparent"
+    width: 192
+    height: 112
+    anchor: [96, 62]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1344x756, initImage: 'remastered bridge.landmark.farm.ew', post: 'surgical autumn leaf & ivy diff snapped to muted medieval autumn stops + #060402 ink (0% Tier A, binary alpha, 4 lantern boxes 100% masked transparent)', generatedAt: '2026-12-10' }
 
   # QAWorld F18 — the plank tiles re-toned offline from plum onto the C1
   # timber ramp (artPalette.js ART_RAMPS.timber): OKLab lightness kept per
@@ -6490,7 +6553,7 @@ bridges:
     prompt: "weathered wooden bridge, plank deck, rope rails, east-west orientation, isometric"
     size: 64
     anchor: [32, 32]
-    provenance: { item: 'BR-1', source: 'scripts/sprites/retone-props.mjs', original: 'git 006e50a2 (plum, sha256 b61ff19a)', post: 'lightness lift x1.89 above L 0.16 onto timber + oak light #d1874e, HSV S <= 0.62; back-rail posts and rope erased', generations: 0, generatedAt: '2026-11-04' }
+    provenance: { item: 'v0.75-P2-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'bridge.ew (8x magenta ref, BR-1 silhouette without back-rail posts)', post: 'silhouette-locked (IoU 1.0000), crisp weathered oak crosswise planks with 2:1 seams and pegged stringers matching remastered landmark bridges, quantized to 36 OKLab stops, binary alpha', generatedAt: '2026-12-10' }
 
   # dock.ew / dock.ns retired to output/attic (visual-quality plan dead-inventory
   # sweep): HARBOR_DOCK_TILES are all style 'causeway', which draws the procedural
