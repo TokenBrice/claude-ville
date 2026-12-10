@@ -573,6 +573,4 @@ module.exports = {
   MAX_IMAGE_BYTES,
   SAFE_PLATE_ID_RE,
   createIlluminatorService,
-  resolveIlluminatorModel,
-  geminiApiUrlForModel,
 };
