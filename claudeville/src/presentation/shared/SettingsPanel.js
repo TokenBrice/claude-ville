@@ -28,10 +28,16 @@ import {
     SPEECH_DISPLAY_LABELS, SPEECH_DISPLAY_EVENT, normalizeSpeechDisplay, writeSpeechDisplay,
     HDR_HIGHLIGHT_LABELS,
     HDR_HIGHLIGHT_MODES,
+    SURFACE_RELIEF_EVENT,
+    SURFACE_RELIEF_LABELS,
+    SURFACE_RELIEF_MODES,
     normalizeHdrHighlights,
+    normalizeSurfaceRelief,
     onDisplayStatus,
     readDisplayStatus,
+    readSurfaceRelief,
     writeHdrHighlights,
+    writeSurfaceRelief,
 } from './DisplaySettings.js';
 import { GLASS_EVENT, normalizeGlassSetting, writeGlassSetting } from '../character-mode/InspectionGlass.js';
 
@@ -87,11 +93,20 @@ const SOUND_CALL_PREVIEWS = Object.freeze([
 // but still focusable, so keyboard and screen-reader users reach the reason.
 const HDR_HIGHLIGHT_CHOICES = Object.freeze(HDR_HIGHLIGHT_MODES.map(mode => [mode, HDR_HIGHLIGHT_LABELS[mode]]));
 const HDR_DETAIL_ID = 'settingsHdrHighlightsDetail';
+const SURFACE_RELIEF_CHOICES = Object.freeze(SURFACE_RELIEF_MODES.map(mode => [mode, SURFACE_RELIEF_LABELS[mode]]));
+const SURFACE_RELIEF_DETAIL_ID = 'settingsSurfaceReliefDetail';
 const WEATHER_CHOICES = Object.freeze([
     ['modeled', 'Modeled'],
     ['real-sky', 'Real sky'],
     ['idyllic', 'Idyllic'],
 ]);
+
+function surfaceReliefAvailability(status) {
+    if (status && status.backend !== 'webgpu') {
+        return { disabled: true, detail: 'Needs the WebGPU renderer. Surface relief stays off on WebGL2 and Canvas.' };
+    }
+    return { disabled: false, detail: 'Directional sun raking light and dynamic lantern relief on stone, timber, and landmark surfaces.' };
+}
 
 function hdrHighlightsAvailability(status) {
     if (status && status.backend !== 'webgpu') {
@@ -286,6 +301,7 @@ export class SettingsPanel {
         onDesktopAlerts,
         onReducedMotion,
         onHdrHighlights,
+        onSurfaceRelief,
         onVillageWeather,
         onReset,
         getVillageState,
@@ -321,6 +337,11 @@ export class SettingsPanel {
         this.onDesktopAlerts = onDesktopAlerts;
         this.onReducedMotion = onReducedMotion;
         this.onHdrHighlights = onHdrHighlights || (value => writeHdrHighlights(value, storage));
+        this.onSurfaceRelief = onSurfaceRelief || ((value) => {
+            const mode = writeSurfaceRelief(value, storage);
+            eventBus.emit(SURFACE_RELIEF_EVENT, { mode });
+            return mode;
+        });
         this.onVillageWeather = onVillageWeather;
         this.onReset = onReset;
         this.getVillageState = getVillageState;
@@ -343,6 +364,7 @@ export class SettingsPanel {
         this._offSoundState = null;
         this._offDisplayStatus = null;
         this._hdrDisabled = false;
+        this._surfaceReliefDisabled = false;
     }
 
     build() {
@@ -447,7 +469,26 @@ export class SettingsPanel {
             if (this._hdrDisabled && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
         });
         this._renderHdr(readDisplayStatus());
-        this._offDisplayStatus = onDisplayStatus(status => this._renderHdr(status));
+        const surfaceReliefInitial = normalizeSurfaceRelief(
+            settings.surfaceRelief ?? readSurfaceRelief(this._storage),
+        );
+        const surfaceReliefRow = this._select('surfaceRelief', 'Surface Relief',
+            surfaceReliefAvailability(readDisplayStatus()).detail, SURFACE_RELIEF_CHOICES,
+            surfaceReliefInitial, value => this._chooseSurfaceRelief(value));
+        const surfaceReliefSelect = this.controls.get('surfaceRelief');
+        surfaceReliefRow.querySelector('.settings-control__detail').id = SURFACE_RELIEF_DETAIL_ID;
+        surfaceReliefSelect.setAttribute('aria-describedby', SURFACE_RELIEF_DETAIL_ID);
+        surfaceReliefSelect.addEventListener('mousedown', (event) => {
+            if (this._surfaceReliefDisabled) event.preventDefault();
+        });
+        surfaceReliefSelect.addEventListener('keydown', (event) => {
+            if (this._surfaceReliefDisabled && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
+        });
+        this._renderSurfaceRelief(readDisplayStatus());
+        this._offDisplayStatus = onDisplayStatus((status) => {
+            this._renderHdr(status);
+            this._renderSurfaceRelief(status);
+        });
         const weatherRow = this._select('villageWeather', 'Village sky',
             'Idyllic keeps clear weather with the real day/night cycle. Real sky shares your timezone city’s coordinates with ',
             WEATHER_CHOICES, weatherMode(settings.villageWeather), this.onVillageWeather);
@@ -486,6 +527,7 @@ export class SettingsPanel {
                     return mode;
                 }),
             hdrRow,
+            surfaceReliefRow,
             this._checkbox('reducedMotion', 'Reduce motion', 'Override the system preference for this browser.', settings.reducedMotion, this.onReducedMotion),
         );
         return this._section('DISPLAY & WORLD', 'settings-section--display', [grid]);
@@ -508,6 +550,24 @@ export class SettingsPanel {
     _chooseHdr(value) {
         if (this._hdrDisabled) return normalizeHdrHighlights(this.readSettings?.()?.hdrHighlights);
         return this.onHdrHighlights?.(value);
+    }
+
+    _renderSurfaceRelief(status) {
+        const select = this.controls.get('surfaceRelief');
+        if (this._destroyed || !select) return;
+        const { disabled, detail } = surfaceReliefAvailability(status);
+        this._surfaceReliefDisabled = disabled;
+        if (disabled) select.setAttribute('aria-disabled', 'true');
+        else select.removeAttribute('aria-disabled');
+        const copy = select.closest('.settings-control')?.querySelector('.settings-control__detail');
+        if (copy && copy.textContent !== detail) copy.textContent = detail;
+    }
+
+    _chooseSurfaceRelief(value) {
+        if (this._surfaceReliefDisabled) {
+            return normalizeSurfaceRelief(this.readSettings?.()?.surfaceRelief ?? readSurfaceRelief(this._storage));
+        }
+        return this.onSurfaceRelief?.(value);
     }
 
     async _choosePreset(value) {
@@ -864,6 +924,9 @@ export class SettingsPanel {
         }
         const hdrMode = normalizeHdrHighlights(settings.hdrHighlights);
         if (hdrSelect && hdrSelect.value !== hdrMode) hdrSelect.value = hdrMode;
+        const surfaceReliefSelect = this.controls.get('surfaceRelief');
+        const surfaceReliefMode = normalizeSurfaceRelief(settings.surfaceRelief ?? readSurfaceRelief(this._storage));
+        if (surfaceReliefSelect && surfaceReliefSelect.value !== surfaceReliefMode) surfaceReliefSelect.value = surfaceReliefMode;
         const weatherSelect = this.controls.get('villageWeather');
         const mode = weatherMode(settings.villageWeather);
         if (weatherSelect && weatherSelect.value !== mode) weatherSelect.value = mode;

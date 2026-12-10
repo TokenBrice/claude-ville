@@ -32,6 +32,37 @@ export function writeHdrHighlights(value, storage = globalThis.window?.localStor
     return mode;
 }
 
+// v0.74 — WebGPU surface-v1 HD-2D relief lighting ("Surface Relief").
+export const SURFACE_RELIEF_STORAGE_KEY = 'claudeville.display.surfaceRelief';
+export const SURFACE_RELIEF_MODES = Object.freeze(['off', 'subtle', 'rich']);
+export const SURFACE_RELIEF_DEFAULT = 'subtle';
+export const SURFACE_RELIEF_EVENT = EVENTS.DISPLAY_SURFACE_RELIEF;
+export const SURFACE_RELIEF_LABELS = Object.freeze({ off: 'Off', subtle: 'Subtle', rich: 'Rich' });
+export const SURFACE_RELIEF_STRENGTH = Object.freeze({ off: 0.0, subtle: 1.0, rich: 1.65 });
+
+export function normalizeSurfaceRelief(value) {
+    return SURFACE_RELIEF_MODES.includes(value) ? value : SURFACE_RELIEF_DEFAULT;
+}
+
+export function surfaceReliefStrengthFor(mode) {
+    return SURFACE_RELIEF_STRENGTH[normalizeSurfaceRelief(mode)];
+}
+
+export function readSurfaceRelief(storage = globalThis.window?.localStorage) {
+    try {
+        return normalizeSurfaceRelief(storage?.getItem(SURFACE_RELIEF_STORAGE_KEY) ?? null);
+    } catch {
+        return SURFACE_RELIEF_DEFAULT;
+    }
+}
+
+/** Persists `value` (an unknown value falls back to the default) and returns what was kept. */
+export function writeSurfaceRelief(value, storage = globalThis.window?.localStorage) {
+    const mode = normalizeSurfaceRelief(value);
+    try { storage?.setItem(SURFACE_RELIEF_STORAGE_KEY, mode); } catch { /* persistence is optional */ }
+    return mode;
+}
+
 export const SIGNAGE_STORAGE_KEY = 'claudeville.world.signage';
 const SIGNAGE_MODES = Object.freeze(['compact', 'motifs']);
 export const SIGNAGE_DEFAULT_MODE = 'compact';

@@ -27,11 +27,13 @@ import {
     HDR_HIGHLIGHTS_EVENT,
     SIGNAGE_EVENT,
     SPEECH_DISPLAY_EVENT,
+    SURFACE_RELIEF_EVENT,
     normalizeSpeechDisplay,
     publishDisplayStatus,
     readHdrHighlights,
     readSignageMode,
     readSpeechDisplay,
+    readSurfaceRelief,
 } from '../shared/DisplaySettings.js';
 import { readDisplayMedia, setOverlayInksP3, watchDisplayMedia } from './DisplayColor.js';
 import { CameraDirector } from './CameraDirector.js';
@@ -1300,6 +1302,7 @@ export class IsometricRenderer {
             eventBus.on('world:read-unlock', () => this.setReadLock(false)),
             eventBus.on('world:glass-arm', () => eventBus.emit('world:glass-armed', this.inspectionGlass.toggleArmed())),
             eventBus.on(HDR_HIGHLIGHTS_EVENT, () => this._applyDisplayColor()),
+            eventBus.on(SURFACE_RELIEF_EVENT, () => this._applyDisplayColor()),
             watchDisplayMedia(() => this._applyDisplayColor()),
             // 4.8 — earned nicknames & W3-D earned patina garnish agent sprites/benches.
             eventBus.on('biography:updated', (payload) => {
@@ -1529,20 +1532,23 @@ export class IsometricRenderer {
     _applyDisplayColor() {
         const media = readDisplayMedia();
         const hdrMode = readHdrHighlights();
+        const surfaceReliefMode = readSurfaceRelief();
         setOverlayInksP3(media.colorGamutP3);
         const world = this.gpuWorld;
         // A WebGPU backend learns on its first HDR configure whether the
         // canvas tone-maps (Safari's opt-in does not) and reports it here.
-        if (world) world.onDisplayChange = () => this._publishDisplayStatus(hdrMode, media);
+        if (world) world.onDisplayChange = () => this._publishDisplayStatus(hdrMode, media, surfaceReliefMode);
         world?.setDisplayColor?.({ hdrMode, ...media });
-        this._publishDisplayStatus(hdrMode, media);
+        world?.setSurfaceRelief?.(surfaceReliefMode);
+        this._publishDisplayStatus(hdrMode, media, surfaceReliefMode);
         this._invalidateIdleFrame();
     }
 
-    _publishDisplayStatus(hdrMode, media) {
+    _publishDisplayStatus(hdrMode, media, surfaceReliefMode = readSurfaceRelief()) {
         publishDisplayStatus({
             backend: this.worldRendererMode,
             hdrMode,
+            surfaceReliefMode,
             ...media,
             toneMappingSupported: this.gpuWorld?.toneMappingSupported !== false,
         });

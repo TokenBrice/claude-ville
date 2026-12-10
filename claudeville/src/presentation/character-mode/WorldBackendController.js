@@ -327,6 +327,9 @@ export const worldBackendController = {
             swap.gpuWorld.qualityLadder.reset(ladder.level);
             if (ladder.override != null) swap.gpuWorld.qualityLadder.setOverride(ladder.override);
         }
+        if (swap.previous.surfaceReliefMode != null) {
+            swap.gpuWorld.setSurfaceRelief?.(swap.previous.surfaceReliefMode);
+        }
         this.gpuWorld = swap.gpuWorld;
         this.worldRendererMode = swap.gpuWorld.backend || 'webgl';
         this._applyDisplayColor();
