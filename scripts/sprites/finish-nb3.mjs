@@ -1569,6 +1569,186 @@ export function finishNineSlice(rawPng, {
     };
 }
 
+/**
+ * Finish a Nano Banana 3 panoramic horizon ridge or cloud-bank strip for
+ * `SkyRenderer.js`: chroma-keys magenta/sky backdrop, resamples cleanly to
+ * `targetWidth x targetHeight`, enforces seamless horizontal tiling across the
+ * x=0 / x=w-1 seam, and quantizes opaque pixels to `courses` stepped neutral
+ * luminance bands so `SkyRenderer` can re-tone dynamically across all 24h &
+ * weather palettes with exact C2 preimage fidelity.
+ */
+export function finishHorizonBand(rawPng, {
+    targetWidth = 512,
+    targetHeight = 64,
+    courses = 3,
+    seamless = true,
+    anchorBottom = true,
+    wrapCols = null,
+    chromaKey = true,
+} = {}) {
+    if (!Number.isInteger(targetWidth) || targetWidth < 16 || !Number.isInteger(targetHeight) || targetHeight < 8) {
+        throw new RangeError(`Invalid horizon-band dimensions: ${targetWidth}x${targetHeight}`);
+    }
+    if (!Number.isInteger(courses) || courses < 2 || courses > 4) {
+        throw new RangeError(`horizon-band courses must be 2, 3, or 4 (got ${courses})`);
+    }
+    const COURSE_LEVELS = {
+        2: [112, 232],
+        3: [64, 154, 255],
+        4: [48, 112, 184, 255],
+    }[courses];
+
+    const keyed = chromaKey ? chromaKeyMagentaHorizon(rawPng) : rawPng;
+    const bb = alphaBounds(keyed);
+    const out = blankPng(targetWidth, targetHeight);
+    if (!bb) {
+        return {
+            png: out,
+            courses,
+            seamless,
+            seamDiffPx: 0,
+            opaquePixels: 0,
+            stats: inspectArtGateMetrics(out),
+        };
+    }
+
+    const srcMinY = anchorBottom ? bb.minY : 0;
+    const srcSpanY = anchorBottom ? Math.max(1, bb.maxY - bb.minY + 1) : keyed.height;
+    const srcSpanX = keyed.width;
+    const luma = new Float32Array(targetWidth * targetHeight);
+    const alpha = new Float32Array(targetWidth * targetHeight);
+
+    const sx = srcSpanX / targetWidth;
+    const sy = srcSpanY / targetHeight;
+    for (let y = 0; y < targetHeight; y++) {
+        const y0 = Math.max(0, Math.floor(srcMinY + y * sy));
+        const y1 = Math.min(keyed.height - 1, Math.max(y0, Math.ceil(srcMinY + (y + 1) * sy) - 1));
+        for (let x = 0; x < targetWidth; x++) {
+            const x0 = Math.max(0, Math.floor(x * sx));
+            const x1 = Math.min(keyed.width - 1, Math.max(x0, Math.ceil((x + 1) * sx) - 1));
+            let sumL = 0;
+            let fg = 0;
+            let tot = 0;
+            for (let ry = y0; ry <= y1; ry++) {
+                for (let rx = x0; rx <= x1; rx++) {
+                    tot++;
+                    const si = (ry * keyed.width + rx) * 4;
+                    if (keyed.data[si + 3] < 128) continue;
+                    fg++;
+                    sumL += (0.2126 * keyed.data[si] + 0.7152 * keyed.data[si + 1] + 0.0722 * keyed.data[si + 2]) / 255;
+                }
+            }
+            const idx = y * targetWidth + x;
+            alpha[idx] = tot > 0 ? fg / tot : 0;
+            luma[idx] = fg > 0 ? sumL / fg : 0;
+        }
+    }
+
+    if (seamless) {
+        const blendW = Math.min(
+            Math.floor(targetWidth / 4),
+            Math.max(4, Number.isInteger(wrapCols) ? wrapCols : Math.round(targetWidth / 12)),
+        );
+        const origA = Float32Array.from(alpha);
+        const origL = Float32Array.from(luma);
+        for (let y = 0; y < targetHeight; y++) {
+            const row = y * targetWidth;
+            for (let k = 0; k < blendW; k++) {
+                const t = 0.5 + 0.5 * Math.sin(((k / blendW) * Math.PI) / 2);
+                const leftIdx = row + k;
+                const rightIdx = row + (targetWidth - 1 - k);
+                const partnerLeft = row + (targetWidth - blendW + k);
+                const partnerRight = row + (blendW - 1 - k);
+
+                const aL = origA[leftIdx] * t + origA[partnerLeft] * (1 - t);
+                const aR = origA[rightIdx] * t + origA[partnerRight] * (1 - t);
+                alpha[leftIdx] = aL;
+                alpha[rightIdx] = aR;
+
+                if (aL > 0) {
+                    const w1 = origA[leftIdx] * t;
+                    const w2 = origA[partnerLeft] * (1 - t);
+                    luma[leftIdx] = (w1 + w2) > 0 ? (origL[leftIdx] * w1 + origL[partnerLeft] * w2) / (w1 + w2) : 0;
+                }
+                if (aR > 0) {
+                    const w1 = origA[rightIdx] * t;
+                    const w2 = origA[partnerRight] * (1 - t);
+                    luma[rightIdx] = (w1 + w2) > 0 ? (origL[rightIdx] * w1 + origL[partnerRight] * w2) / (w1 + w2) : 0;
+                }
+            }
+            const aSeam = (alpha[row] + alpha[row + targetWidth - 1]) * 0.5;
+            const lSeam = (luma[row] + luma[row + targetWidth - 1]) * 0.5;
+            alpha[row] = aSeam;
+            alpha[row + targetWidth - 1] = aSeam;
+            luma[row] = lSeam;
+            luma[row + targetWidth - 1] = lSeam;
+        }
+    }
+
+    const fgLumas = [];
+    for (let i = 0; i < alpha.length; i++) {
+        if (alpha[i] >= 0.5) fgLumas.push(luma[i]);
+    }
+    fgLumas.sort((a, b) => a - b);
+    const thresholds = [];
+    for (let c = 1; c < courses; c++) {
+        const q = Math.min(fgLumas.length - 1, Math.floor((c / courses) * fgLumas.length));
+        thresholds.push(fgLumas.length ? fgLumas[q] : c / courses);
+    }
+
+    let opaquePixels = 0;
+    for (let y = 0; y < targetHeight; y++) {
+        for (let x = 0; x < targetWidth; x++) {
+            const idx = y * targetWidth + x;
+            if (alpha[idx] < 0.5) continue;
+            opaquePixels++;
+            let band = 0;
+            while (band < thresholds.length && luma[idx] > thresholds[band]) band++;
+            const v = COURSE_LEVELS[band];
+            const o = idx * 4;
+            out.data[o] = v;
+            out.data[o + 1] = v;
+            out.data[o + 2] = v;
+            out.data[o + 3] = 255;
+        }
+    }
+
+    let seamDiffPx = 0;
+    for (let y = 0; y < targetHeight; y++) {
+        const lo = (y * targetWidth) * 4;
+        const ro = (y * targetWidth + targetWidth - 1) * 4;
+        if (out.data[lo + 3] !== out.data[ro + 3] || out.data[lo] !== out.data[ro]) {
+            seamDiffPx++;
+        }
+    }
+
+    return {
+        png: out,
+        courses,
+        seamless,
+        seamDiffPx,
+        opaquePixels,
+        stats: inspectArtGateMetrics(out),
+    };
+}
+
+function chromaKeyMagentaHorizon(png) {
+    const out = blankPng(png.width, png.height);
+    const d = png.data;
+    for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (a < 128) continue;
+        const rbMin = Math.min(r, b);
+        if (rbMin >= 145 && rbMin - g >= 58 && Math.abs(r - b) <= 80) continue;
+        if (rbMin >= 90 && rbMin - g >= 42 && g <= 115 && Math.abs(r - b) <= 55) continue;
+        out.data[i] = r;
+        out.data[i + 1] = g;
+        out.data[i + 2] = b;
+        out.data[i + 3] = 255;
+    }
+    return out;
+}
+
 export function inspectArtGateMetrics(png) {
     const { width: w, height: h, data } = png;
     const cols = new Set();
@@ -1695,6 +1875,8 @@ function parseArgs(argv) {
         else if (arg === '--delta-e' || arg.startsWith('--delta-e=')) opts.deltaE = Number(nextVal());
         else if (arg === '--min-component' || arg.startsWith('--min-component=')) opts.minComponent = Number(nextVal());
         else if (arg === '--max-tier-a' || arg.startsWith('--max-tier-a=')) opts.maxTierA = Number(nextVal());
+        else if (arg === '--courses' || arg.startsWith('--courses=')) opts.courses = Number(nextVal());
+        else if (arg === '--no-seamless') opts.seamless = false;
         else throw new Error(`Unknown option: ${arg}`);
     }
     return opts;
@@ -1734,6 +1916,9 @@ Usage:
 
   node scripts/sprites/finish-nb3.mjs --mode=nine-slice --in=<raw.png> --size=15 --slice=5
       [--palette=ui-chrome] [--out=<out.png>]
+
+  node scripts/sprites/finish-nb3.mjs --mode=horizon-band --in=<raw.png> --width=512 --height=64
+      [--courses=3] [--no-seamless] [--out=<out.png>]
 
   node scripts/sprites/finish-nb3.mjs --prepare-canvas=edit|quad-sheet|cutaway --in=<src.png>
       [--character=<id> --dir=<facing>] [--building=<name>|--cut=<spec>] [--clear-interior]
@@ -2017,8 +2202,28 @@ function runCli(argv = process.argv.slice(2)) {
         return 0;
     }
 
+    if (opts.mode === 'horizon-band') {
+        const res = finishHorizonBand(raw, {
+            targetWidth: opts.width || 512,
+            targetHeight: opts.height || 64,
+            courses: opts.courses || 3,
+            seamless: opts.seamless !== false,
+        });
+        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, res.png);
+        console.log('[finish-nb3] horizon-band:', {
+            size: `${res.png.width}x${res.png.height}`,
+            courses: res.courses,
+            seamless: res.seamless,
+            seamDiffPx: res.seamDiffPx,
+            opaquePixels: res.opaquePixels,
+            metrics: res.stats,
+            out: opts.dryRun ? '(dry-run)' : opts.outPath,
+        });
+        return 0;
+    }
+
     throw new Error(
-        `Unknown --mode="${opts.mode}" (use sprite, overlay, portrait, action-strip, cutaway, vegetation, fauna-sheet, medallion, or nine-slice)`,
+        `Unknown --mode="${opts.mode}" (use sprite, overlay, portrait, action-strip, cutaway, vegetation, fauna-sheet, medallion, nine-slice, or horizon-band)`,
     );
 }
 

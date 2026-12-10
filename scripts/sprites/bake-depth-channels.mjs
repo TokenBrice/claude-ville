@@ -24,9 +24,18 @@
 //   node scripts/sprites/bake-depth-channels.mjs --id=building.forge --out=/tmp/preview
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { encodePng, readPng, samePixels } from './lib/png.mjs';
+
+export const DEFAULT_PHOTOMETRIC_DIR = join(dirname(fileURLToPath(import.meta.url)), 'sources', 'photometric');
+
+export const PHOTOMETRIC_STANDING_TARGETS = Object.freeze([
+    { id: 'veg.tree.ash.world', relPath: 'vegetation/veg.tree.ash.world.png' },
+    { id: 'prop.beaconRock', relPath: 'props/prop.beaconRock.png' },
+    { id: 'prop.reefWreck', relPath: 'props/prop.reefWreck.png' },
+    { id: 'prop.seaStack.a', relPath: 'props/prop.seaStack.a.png' },
+]);
 
 export const SURFACE_V1_VERSION = 1;
 export const OCT_64_TABLE_VERSION = 1;
@@ -412,19 +421,23 @@ const FACE_BASE_NORMALS = Object.freeze([
 /**
  * Deterministically bake `surface-v1` RGBA8 + relief-material RGBA8 buffers
  * from existing building `base.png` (`albedo`), `base.occluder.png` (`occluder`),
- * and optional `base.material.png` (`material`).
+ * optional `base.material.png` (`material`), and optional tracked photometric
+ * stereo relief master (`relief`: `R=gx, G=gy, B=photoAo, A=mask`).
  */
-export function bakeBuildingSurfaceV1({ albedo, occluder, material = null }) {
+export function bakeBuildingSurfaceV1({ albedo, occluder, material = null, relief = null }) {
     const width = albedo.width;
     const height = albedo.height;
     const albedoData = albedo.data;
     const occData = occluder.data;
     const matData = material?.data || null;
+    const relData = relief && relief.width === width && relief.height === height ? relief.data : null;
     const total = width * height;
 
     const heights = new Float32Array(total);
     const faces = new Int8Array(total).fill(-1);
     const inkMask = new Uint8Array(total);
+    const gxBuf = relData ? new Float32Array(total) : null;
+    const gyBuf = relData ? new Float32Array(total) : null;
 
     for (let p = 0; p < total; p++) {
         const o = p * 4;
@@ -433,6 +446,10 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null }) {
         faces[p] = (occData[o + 2] >> 6) & 3;
         const maxCh = Math.max(albedoData[o], albedoData[o + 1], albedoData[o + 2]) / 255;
         inkMask[p] = maxCh < INK_LUMA_THRESHOLD ? 1 : 0;
+        if (relData && relData[o + 3] >= 128) {
+            gxBuf[p] = (relData[o] / 255) * 2 - 1;
+            gyBuf[p] = (relData[o + 1] / 255) * 2 - 1;
+        }
     }
 
     const surfaceData = new Uint8ClampedArray(total * 4);
@@ -476,7 +493,8 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null }) {
                 sampleFace(x, y + 1) !== face
             );
 
-            // Surface normal derived from authored face class + bounded roof/deck slope.
+            // Surface normal derived from authored face class + bounded roof/deck slope,
+            // optionally fused with tracked NB3 photometric stereo micro-relief.
             const baseN = FACE_BASE_NORMALS[face] || FACE_BASE_NORMALS[0];
             let nx = baseN[0];
             let ny = baseN[1];
@@ -490,15 +508,50 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null }) {
                 const gy = Math.max(-0.5, Math.min(0.5, dhdy * 0.2));
                 [nx, ny, nz] = normalize3(-gx, -gy, 1);
             }
+            const macroN = [nx, ny, nz];
+            let photoDiv = 0;
+            let photoAo = null;
+            if (relData && relData[o + 3] >= 128) {
+                const pgx = gxBuf[p];
+                const pgy = gyBuf[p];
+                const strength = face === 0 ? 0.50 : 0.90;
+                let [fx, fy, fz] = normalize3(
+                    macroN[0] + pgx * strength,
+                    macroN[1] + pgy * strength * 0.55,
+                    macroN[2] - pgy * strength * 0.75,
+                );
+                // Keep macro architectural planes coherent (never invert a wall face).
+                const align = fx * macroN[0] + fy * macroN[1] + fz * macroN[2];
+                if (align < 0.35) {
+                    [fx, fy, fz] = normalize3(
+                        fx * 0.65 + macroN[0] * 0.35,
+                        fy * 0.65 + macroN[1] * 0.35,
+                        fz * 0.65 + macroN[2] * 0.35,
+                    );
+                }
+                nx = fx;
+                ny = fy;
+                nz = fz;
+                const sampleG = (buf, qx, qy, fallback) => {
+                    if (qx < 0 || qy < 0 || qx >= width || qy >= height) return fallback;
+                    const q = qy * width + qx;
+                    return faces[q] === face && relData[q * 4 + 3] >= 128 ? buf[q] : fallback;
+                };
+                const dgx = (sampleG(gxBuf, x + 1, y, pgx) - sampleG(gxBuf, x - 1, y, pgx)) * 0.5;
+                const dgy = (sampleG(gyBuf, x, y + 1, pgy) - sampleG(gyBuf, x, y - 1, pgy)) * 0.5;
+                photoDiv = dgx + dgy;
+                photoAo = relData[o + 2] / 255;
+            }
             const normalId = encodeOctNormalId(nx, ny, nz);
 
             // Curvature class: 0 flat, 1 convex, 2 concave, 3 crease.
             let curvature = CURVATURE_CLASS.flat;
-            if (seamNeighbor && (lap > 1.5 || protectInk)) curvature = CURVATURE_CLASS.crease;
-            else if (lap > 1.5) curvature = CURVATURE_CLASS.concave;
-            else if (lap < -1.5) curvature = CURVATURE_CLASS.convex;
+            if (seamNeighbor && (lap > 1.5 || protectInk || photoDiv < -0.35)) curvature = CURVATURE_CLASS.crease;
+            else if (lap > 1.5 || photoDiv < -0.4) curvature = CURVATURE_CLASS.concave;
+            else if (lap < -1.5 || photoDiv > 0.4) curvature = CURVATURE_CLASS.convex;
 
-            // Deterministic local horizon AO (0 unoccluded .. 15 darkest).
+            // Deterministic local horizon AO (0 unoccluded .. 15 darkest), fused with
+            // photometric multi-light crevice AO when a relief master is present.
             let occluders = 0;
             let samples = 0;
             for (let dy = -2; dy <= 2; dy++) {
@@ -514,11 +567,15 @@ export function bakeBuildingSurfaceV1({ albedo, occluder, material = null }) {
                     if (delta > 1.5) occluders += Math.min(1, delta / 12);
                 }
             }
-            let aoNorm = samples > 0 ? occluders / samples : 0;
-            if (seamNeighbor) aoNorm += 0.2;
-            if (hC <= 4) aoNorm += 0.18;
-            if (protectInk) aoNorm += 0.12;
-            const ao = Math.max(0, Math.min(15, Math.round(Math.min(1, aoNorm) * 15)));
+            let geomAo = samples > 0 ? occluders / samples : 0;
+            if (seamNeighbor) geomAo += 0.2;
+            if (hC <= 4) geomAo += 0.18;
+            if (protectInk) geomAo += 0.12;
+            geomAo = Math.min(1, geomAo);
+            const aoNorm = photoAo !== null
+                ? Math.min(1, 0.58 * photoAo + 0.42 * geomAo + (seamNeighbor ? 0.08 : 0) + (hC <= 4 ? 0.10 : 0))
+                : geomAo;
+            const ao = Math.max(0, Math.min(15, Math.round(aoNorm * 15)));
 
             const packed = packSurfaceV1Texel({
                 heightPx: hC,
@@ -589,6 +646,9 @@ async function runCli(argv = process.argv.slice(2)) {
 
     const manifest = loadSpriteManifest();
     const buildings = collectSpriteEntries(manifest, ['buildings']);
+    const standingTargets = requestedId
+        ? PHOTOMETRIC_STANDING_TARGETS.filter((t) => t.id === requestedId)
+        : PHOTOMETRIC_STANDING_TARGETS.filter((t) => existsSync(join(DEFAULT_PHOTOMETRIC_DIR, `${t.id}.relief.png`)));
     const normalizedFilter = requestedId
         ? (requestedId.startsWith('building.') ? requestedId : `building.${requestedId}`)
         : null;
@@ -596,8 +656,8 @@ async function runCli(argv = process.argv.slice(2)) {
         ? buildings.filter((entry) => entry.id === normalizedFilter)
         : buildings;
 
-    if (!targets.length) {
-        console.error(`[depth] no building matched --id=${requestedId}`);
+    if (!targets.length && !standingTargets.length) {
+        console.error(`[depth] no building or standing target matched --id=${requestedId}`);
         return 1;
     }
 
@@ -615,8 +675,10 @@ async function runCli(argv = process.argv.slice(2)) {
         const albedo = readPng(albedoPath);
         const occluder = readPng(occPath);
         const material = existsSync(matPath) ? readPng(matPath) : null;
+        const reliefPath = join(DEFAULT_PHOTOMETRIC_DIR, `${entry.id}.relief.png`);
+        const relief = existsSync(reliefPath) ? readPng(reliefPath) : null;
 
-        const baked = bakeBuildingSurfaceV1({ albedo, occluder, material });
+        const baked = bakeBuildingSurfaceV1({ albedo, occluder, material, relief });
         if (!baked.validation.ok) {
             console.error(`[depth] INVALID ${entry.id}: ${baked.validation.errors.join('; ')}`);
             failures++;
@@ -646,6 +708,48 @@ async function runCli(argv = process.argv.slice(2)) {
         const bytes = encodePng(raster, { colorType: 6 });
         writeFileSync(targetPath, bytes);
         console.log(`[depth] WROTE ${targetPath} (${bytes.length} bytes)`);
+    }
+
+    if (standingTargets.length) {
+        const { bakeStandingSurfaceV1 } = await import('./bake-photometric-surface.mjs');
+        for (const item of standingTargets) {
+            const albedoPath = join(spritesRoot, item.relPath);
+            const reliefPath = join(DEFAULT_PHOTOMETRIC_DIR, `${item.id}.relief.png`);
+            if (!existsSync(albedoPath) || !existsSync(reliefPath)) {
+                console.error(`[depth] MISSING standing inputs for ${item.id}`);
+                failures++;
+                continue;
+            }
+            const albedo = readPng(albedoPath);
+            const relief = readPng(reliefPath);
+            const baked = bakeStandingSurfaceV1({ albedo, relief });
+            if (!baked.validation.ok) {
+                console.error(`[depth] INVALID standing ${item.id}: ${baked.validation.errors.join('; ')}`);
+                failures++;
+                continue;
+            }
+            const raster = { width: baked.width, height: baked.height, data: baked.surfaceData };
+            const diskSurfacePath = albedoPath.replace(/\.png$/, '.surface.png');
+            if (checkOnly) {
+                if (existsSync(diskSurfacePath)) {
+                    const previous = readPng(diskSurfacePath);
+                    if (!samePixels(previous, raster)) {
+                        console.error(`[depth] STALE ${item.id}: .surface.png differs from deterministic bake`);
+                        failures++;
+                        continue;
+                    }
+                    console.log(`[depth] OK ${item.id}: matches on-disk .surface.png (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels})`);
+                } else {
+                    console.log(`[depth] OK ${item.id}: validated in memory (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels}, on-disk=absent)`);
+                }
+                continue;
+            }
+            const targetPath = outDir ? join(outDir, `${item.id}.surface.png`) : diskSurfacePath;
+            if (outDir) mkdirSync(outDir, { recursive: true });
+            const bytes = encodePng(raster, { colorType: 6 });
+            writeFileSync(targetPath, bytes);
+            console.log(`[depth] WROTE ${targetPath} (${bytes.length} bytes)`);
+        }
     }
 
     return failures ? 1 : 0;

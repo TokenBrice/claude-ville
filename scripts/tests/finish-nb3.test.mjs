@@ -10,6 +10,7 @@ import {
     extractSurgicalOverlay,
     finishCutaway,
     finishFaunaSheet,
+    finishHorizonBand,
     finishMedallion,
     finishNineSlice,
     finishPortrait,
@@ -316,4 +317,24 @@ test('finishMedallion and finishNineSlice produce crisp centered emblems and 9-s
     assert.equal(nine.centerFillPct, 100);
     assert.equal(nine.symmetricAlpha, true);
     assert.equal(nine.stats.semiAlphaPct, 0);
+});
+
+test('finishHorizonBand produces seamless binary-alpha luminance-course horizon strips', () => {
+    const raw = blankPng(256, 64);
+    // Solid magenta sky backdrop with an asymmetric stepped mountain silhouette across x.
+    paintRect(raw, 0, 0, 256, 64, [255, 0, 255]);
+    for (let x = 0; x < 256; x++) {
+        const peakY = Math.round(14 + 18 * Math.sin((x / 256) * Math.PI * 1.5) + (x < 128 ? 0 : 12));
+        for (let y = peakY; y < 64; y++) {
+            const shade = Math.max(40, Math.min(245, Math.round(240 - (y - peakY) * 3.5)));
+            setPx(raw, x, y, [shade, shade, shade], 255);
+        }
+    }
+    const res = finishHorizonBand(raw, { targetWidth: 128, targetHeight: 32, courses: 3, seamless: true });
+    assert.equal(res.png.width, 128);
+    assert.equal(res.png.height, 32);
+    assert.equal(res.seamDiffPx, 0, 'seamless wrap enforces exact x=0 == x=w-1 continuity');
+    assert.equal(res.stats.semiAlphaPct, 0);
+    assert.ok(res.stats.uniqueColors <= 3, `expected <=3 luminance courses, got ${res.stats.uniqueColors}`);
+    assert.ok(res.opaquePixels > 500);
 });

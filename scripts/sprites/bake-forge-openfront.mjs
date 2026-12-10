@@ -69,7 +69,7 @@ import {
     signBoxFor,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import { OPEN_FRONT_PROFILES, splitOpenFrontMask } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
-import { bakeBuildingSurfaceV1, checkAoMonotonicity, validateSurfaceV1Buffer } from './bake-depth-channels.mjs';
+import { DEFAULT_PHOTOMETRIC_DIR, bakeBuildingSurfaceV1, checkAoMonotonicity, validateSurfaceV1Buffer } from './bake-depth-channels.mjs';
 import { BUILDINGS_DIR, CUTAWAY_PALETTE_KEYS, REPO_ROOT, encodePng, hexToRgb, hash2, readPng } from './bake-cutaway-command.mjs';
 import { nearestRampStop } from './emissive-sidecars.mjs';
 import { loadSpriteManifest } from './manifest-utils.mjs';
@@ -817,7 +817,9 @@ export function deriveOccluder(painted, currentOccluder) {
 }
 
 export function deriveSurface(base, occluder, material) {
-    const baked = bakeBuildingSurfaceV1({ albedo: base, occluder, material });
+    const reliefPath = join(DEFAULT_PHOTOMETRIC_DIR, 'building.forge.relief.png');
+    const relief = existsSync(reliefPath) ? readPng(reliefPath) : null;
+    const baked = bakeBuildingSurfaceV1({ albedo: base, occluder, material, relief });
     return { width: baked.width, height: baked.height, data: new Uint8Array(baked.surfaceData), validation: baked.validation };
 }
 
