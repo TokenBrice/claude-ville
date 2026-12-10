@@ -689,14 +689,16 @@ function shadeFieldRecord(renderer) {
 
 const SURFACE_PART_RANK = Object.freeze({ banked: 3, hearth: 3, bellows: 4, gate: 4, door: 4, banner: 5 });
 
-function registerSurface(record, id, page, x, y, rank, supportH = 0) {
+function registerSurface(record, id, page, x, y, rank, supportH = 0, allowPageable = false) {
     record.surfacePage = true;
     record.surfaceKey = id;
     record.surfaceSource = page;
     record.supportH = finite(supportH);
     record.surfaceOffset = [x, y];
     record.sublayerRank = rank;
-    record.pageable = false;
+    const wholeSource = allowPageable && !record.sx && !record.sy
+        && record.sw === record.sourceWidth && record.sh === record.sourceHeight;
+    if (!wholeSource) record.pageable = false;
 }
 
 function buildingFrameContext(renderer, drawable, frameCtx) {
@@ -1629,11 +1631,10 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     }
     if (frontier && !record.surfacePage && record.sourceKind !== 'atlas') {
         const assets = renderer?.assets;
-        // Skip attaching an unsheared static surface page to a wind-leaning tree frame
-        // (`tree:...|±1`/`±2`) so protectInk/normals stay pixel-locked on steady (`|0`) frames.
-        const treeKey = sprite.id === 'fantasy.tree' && typeof cached?.textureKey === 'string' ? cached.textureKey : null;
-        const treeLeaning = treeKey && treeKey.startsWith('tree:') && !treeKey.endsWith('|0');
-        let surfaceId = treeLeaning ? null : propSurfaceAssetId(sprite, cached);
+        // Attach the leafy surface-v1 page across both steady (`|0`) and wind-sway
+        // (`|±1`/`±2`) tree frames so gusts never flicker sun/AO relief on and off;
+        // winter `.bare` variants lack a leafy surface page and stay unattached.
+        let surfaceId = propSurfaceAssetId(sprite, cached);
         let resolved = surfaceId ? resolveSurfacePage(assets, surfaceId) : null;
         if (!resolved && surfaceId && surfaceId.endsWith('.snow')) {
             surfaceId = surfaceId.slice(0, -5);
@@ -1658,7 +1659,10 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
                     offsetY += cached.y - Math.round(Math.round(finite(sprite.y) - anchor[1]) - fracY);
                 }
             }
-            registerSurface(record, surfaceId, resolved.page, offsetX, offsetY, 0, record.supportH || 0);
+            // Keep whole-source trees on the albedo page so hundreds of standing
+            // canopies never evict the individual GPU texture cache (sampleSurfaceV1
+            // subtracts v_texelRect.xy when batch.albedoPaged != 0).
+            registerSurface(record, surfaceId, resolved.page, offsetX, offsetY, 0, record.supportH || 0, sprite.id === 'fantasy.tree');
         }
     }
     records.push(record);

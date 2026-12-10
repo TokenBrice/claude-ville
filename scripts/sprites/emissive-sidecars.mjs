@@ -106,30 +106,50 @@ export const PROP_SIDECAR_RULES = Object.freeze({
         alpha: 144,
         accept: ({ h, s, v }) => h >= 25 && h <= 45 && s >= 0.2 && s <= 0.7 && v >= 0.8,
     },
-    // W1-D 1.10 — the windmill keeps a light in: the miller's doorway (the
-    // fanlight pocket under the door's arch head and the 1-px gap down the
-    // latch-side jamb), the tower's slit window and the cap drum's east
-    // window, rim stop 0, body 1, a 2 core low in each pane. Reviewed exact
-    // masks (`masks`), so the stone, timber and the sails' hub stay albedo.
+    // W1-D 1.10 / v0.75 P3 — the windmill keeps a light in: the miller's
+    // doorway (the fanlight pocket under the remastered door's arch head and
+    // the 1-px gap down the latch-side jamb), the tower's leaded slit window,
+    // and both cap drum gallery windows, rim stop 0, body 1, a 2 core low in
+    // each pane. Reviewed exact masks (`masks`), so stone ashlar, timber and
+    // the sails' hub stay strictly albedo.
     'prop.windmill': {
         masks: [
-            { at: [34, 149], rows: [
-                '.....00',
-                '...0010',
-                '.01121.',
-                '01110..',
-                '0000...',
+            { at: [39, 154], rows: [
+                '.01210..',
+                '011110..',
+                '00..000.',
             ] },
-            maskColumn(34, 154, 163, () => '0'),
-            { at: [44, 111], rows: [
-                '.00.',
-                ...Array(6).fill('0110'),
-                ...Array(3).fill('0220'),
+            maskColumn(48, 157, 168, () => '0'),
+            { at: [46, 111], rows: [
+                '0.',
+                '00',
+                '01',
+                '10',
+                '11',
+                '12',
+                '12',
+                '21',
+                '01',
             ] },
-            { at: [77, 80], rows: [
+            { at: [49, 81], rows: [
+                '0.0',
                 '000',
-                ...Array(5).fill('010'),
-                ...Array(3).fill('020'),
+                '101',
+                '102',
+                '102',
+                '201',
+                '202',
+                '101',
+            ] },
+            { at: [77, 81], rows: [
+                '0.0',
+                '000',
+                '101',
+                '102',
+                '201',
+                '102',
+                '201',
+                '100',
             ] },
         ],
     },

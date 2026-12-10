@@ -22,6 +22,7 @@ import {
     MAX_SURFACE_PAGES,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
+import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 import { TREE_SPRITES } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { VILLAGE_GATE_BOUNDS } from '../../claudeville/src/config/townPlan.js';
 
@@ -223,30 +224,33 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
         });
     }
 
-    // 2. Wind-leaning tree frame (|1) MUST skip static surface page attachment.
-    drawables.push({
-        kind: 'prop',
-        sortY: 201,
-        stableKey: 'leaning-oak',
-        payload: {
-            part: 'whole',
-            sprite: {
-                id: 'fantasy.tree',
-                tileX: 11,
-                tileY: 10,
-                x: 240,
-                y: 220,
-                tree: { species: 'oak', size: 'tall', tileX: 11, tileY: 10 },
-                bounds: { left: -56, right: 56, top: -112, bottom: 0 },
-                _getCachedCanvas: () => ({
-                    canvas: { width: 116, height: 112 },
-                    x: 182,
-                    y: 109,
-                    textureKey: 'tree:oak.tall|0|summer||1',
-                }),
+    // 2. Wind-leaning tree frames (|+1, |-1) MUST agree with steady |0 on surfacePage
+    // attachment so wind gusts never flicker sun/AO relief across the forest.
+    for (const sway of [1, -1]) {
+        drawables.push({
+            kind: 'prop',
+            sortY: 201,
+            stableKey: `leaning-oak-${sway}`,
+            payload: {
+                part: 'whole',
+                sprite: {
+                    id: 'fantasy.tree',
+                    tileX: 11,
+                    tileY: 10,
+                    x: 240,
+                    y: 220,
+                    tree: { species: 'oak', size: 'tall', tileX: 11, tileY: 10 },
+                    bounds: { left: -56, right: 56, top: -112, bottom: 0 },
+                    _getCachedCanvas: () => ({
+                        canvas: { width: 116, height: 112 },
+                        x: 182,
+                        y: 109,
+                        textureKey: `tree:oak.tall|0|summer||${sway}`,
+                    }),
+                },
             },
-        },
-    });
+        });
+    }
 
     // 3. Winter .snow pine variants MUST fall back to their leafy base .surface.png.
     for (const snowKey of ['pine.large.snow', 'pine.tall.snow', 'pine.tall.b.snow']) {
@@ -386,7 +390,7 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
 
     const records = buildGpuWorldRecords(renderer, { drawables });
 
-    // Verify all 14 steady standing trees attached with LEAN_PAD=-2 offset.
+    // Verify all 14 steady standing trees attached with LEAN_PAD=-2 offset AND stay pageable on albedoPage.
     for (const id of HERO_TREE_IDS) {
         const key = id.replace(/^veg\.tree\./, '');
         const rec = records.find((r) => r.textureKey === `tree:${key}|0|summer||0`);
@@ -395,12 +399,21 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
         assert.equal(rec.surfaceKey, id, `${id} surfaceKey`);
         assert.equal(rec.surfaceSource, surfaces.get(id), `${id} surfaceSource`);
         assert.deepEqual(rec.surfaceOffset, [-2, 0], `${id} exact LEAN_PAD=-2 offset`);
+        assert.equal(rec.pageable, true, `${id} remains pageable on albedoPage`);
+        assert.equal(rec.pageableNormalized, true, `${id} marked pageableNormalized`);
     }
 
-    // Verify wind-leaning tree skipped surface attachment.
-    const leaningRec = records.find((r) => r.stableKey === 'leaning-oak' && r.id.startsWith('prop:'));
-    assert.ok(leaningRec, 'leaning oak record emitted');
-    assert.notEqual(leaningRec.surfacePage, true, 'leaning tree frame skips static surface page');
+    // Verify wind-leaning tree frames (|1, |-1) agree with steady |0 on surfacePage attachment.
+    const steadyOak = records.find((r) => r.textureKey === 'tree:oak.tall|0|summer||0');
+    for (const sway of [1, -1]) {
+        const leaningRec = records.find((r) => r.stableKey === `leaning-oak-${sway}` && r.id.startsWith('prop:'));
+        assert.ok(leaningRec, `leaning oak (${sway}) record emitted`);
+        assert.equal(leaningRec.surfacePage, steadyOak.surfacePage, `frame ${sway} agrees on surfacePage`);
+        assert.equal(leaningRec.surfaceKey, steadyOak.surfaceKey, `frame ${sway} agrees on surfaceKey`);
+        assert.equal(leaningRec.surfaceSource, steadyOak.surfaceSource, `frame ${sway} agrees on surfaceSource`);
+        assert.deepEqual(leaningRec.surfaceOffset, steadyOak.surfaceOffset, `frame ${sway} agrees on surfaceOffset`);
+        assert.equal(leaningRec.pageable, true, `frame ${sway} remains pageable`);
+    }
 
     // Verify winter .snow pine variants fell back cleanly to leafy base surface pages.
     for (const snowKey of ['pine.large.snow', 'pine.tall.snow', 'pine.tall.b.snow']) {
@@ -425,6 +438,7 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
     assert.equal(fountainRec.surfaceKey, 'prop.plazaFountain');
     assert.equal(fountainRec.surfaceSource, surfaces.get('prop.plazaFountain'));
     assert.deepEqual(fountainRec.surfaceOffset, [-8, -8], 'plazaFountain compensates for CACHE_PAD=8');
+    assert.equal(fountainRec.pageable, false, 'standing civic landmark stays unpaged');
 
     const gateRec = records.find((r) => r.stableKey === 'landmark-gate-col');
     assert.ok(gateRec, 'villageGate column record emitted');
@@ -432,6 +446,7 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
     assert.equal(gateRec.surfaceKey, 'prop.villageGate');
     assert.equal(gateRec.surfaceSource, surfaces.get('prop.villageGate'));
     assert.deepEqual(gateRec.surfaceOffset, [-134, -18], 'villageGate fractional world origin stays pixel-exact');
+    assert.equal(gateRec.pageable, false, 'column-sliced landmark stays unpaged');
 
     const towerRec = records.find((r) => r.stableKey === 'landmark-sea-tower');
     assert.ok(towerRec, 'villageWallSeaTower record emitted');
@@ -439,6 +454,15 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
     assert.equal(towerRec.surfaceKey, 'prop.villageWallSeaTower');
     assert.equal(towerRec.surfaceSource, surfaces.get('prop.villageWallSeaTower'));
     assert.deepEqual(towerRec.surfaceOffset, [-8, -8], 'villageWallSeaTower compensates for CACHE_PAD=8');
+    assert.equal(towerRec.pageable, false, 'standing tower landmark stays unpaged');
+
+    // Verify WGSL sampleSurfaceV1 subtracts v_texelRect.xy when batch.albedoPaged != 0u so
+    // paged tree records read their local surface-v1 texel instead of page coordinates.
+    assert.match(
+        SCENE_WGSL,
+        /fn sampleSurfaceV1[\s\S]*?select\(vec2i\(0\),\s*v_texelRect\.xy,\s*batch\.albedoPaged\s*!=\s*0u\)[\s\S]*?vec2i\(uv \* batch\.albedoSize\) - origin \+ batch\.surfaceOffset/,
+        'sampleSurfaceV1 must subtract v_texelRect.xy when batch.albedoPaged != 0u',
+    );
 });
 
 test('bake-depth-channels.mjs --check confirms bit-exact determinism across all buildings and standing targets', () => {

@@ -918,7 +918,8 @@ struct SurfaceV1Sample {
 fn sampleSurfaceV1(uv: vec2f) -> SurfaceV1Sample {
   let empty = SurfaceV1Sample(0.0, vec3f(0.0, 0.0, 1.0), 0.0, 0u, false, false);
   if ((v_flags & RECORD_FLAG_SURFACE_DEPTH) == 0u || (frame.frontier.x & 4u) == 0u) { return empty; }
-  let coord = vec2i(uv * batch.albedoSize) + batch.surfaceOffset;
+  let origin = select(vec2i(0), v_texelRect.xy, batch.albedoPaged != 0u);
+  let coord = vec2i(uv * batch.albedoSize) - origin + batch.surfaceOffset;
   let dims = vec2i(textureDimensions(motifs));
   if (any(coord < vec2i(0)) || any(coord >= dims)) { return empty; }
   let raw = vec4u(round(textureLoad(motifs, coord, 0) * 255.0));
