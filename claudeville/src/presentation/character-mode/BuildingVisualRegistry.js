@@ -184,6 +184,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#8bd7ff', alpha: 0.24 },
         reducedMotionFallback: { pulse: 0.52, alpha: 0.86 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.84 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [109, 46], crevice: [127, 70] },
+            { open: [151, 127], crevice: [172, 208] },
+        ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the right post under its pennant, clear of the east lantern and the code-drawn slate. The
         // compact chit column and the Carved Motif bracket hang here;
@@ -298,6 +303,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         districtTint: 'rgba(255, 171, 71, 0.22)',
         pulseBand: { color: '#ffab47', alpha: 0.26 },
         reducedMotionFallback: { pulse: 0.54, alpha: 0.86 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [169, 58], crevice: [150, 208] },
+            { open: [115, 136], crevice: [150, 178] },
+        ],
         occupancyThresholds: { occupiedMax: 0.55, busyMax: 0.9 },
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the timber lintel over the tunnel mouth, above the lantern-lit opening. The
@@ -373,6 +383,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#b3d68c', alpha: 0.24 },
         reducedMotionFallback: { pulse: 0.5, alpha: 0.84 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.82 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [103, 73], crevice: [121, 88] },
+            { open: [73, 142], crevice: [157, 139] },
+        ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the SE gable stone over the lancet portal's arch. The
         // compact chit column and the Carved Motif bracket hang here;
@@ -456,6 +471,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#e8b86a', alpha: 0.26 },
         reducedMotionFallback: { pulse: 0.56, alpha: 0.86 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.86 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [262, 109], crevice: [154, 136] },
+            { open: [91, 181], crevice: [85, 190] },
+        ],
         labelPriority: 'landmark',
         // W5-B (D6) — the Tavern is already open: `OpenFront.js`'s `tavern`
         // profile, whose arch split drawables OpenFront builds.
@@ -497,6 +517,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#8feaff', alpha: 0.3 },
         reducedMotionFallback: { pulse: 0.58, alpha: 0.9 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.86 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [187, 76], crevice: [97, 178] },
+            { open: [217, 136], crevice: [178, 241] },
+        ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the gilt keystone over the vortex arch, above the rune voussoirs. The
         // compact chit column and the Carved Motif bracket hang here;
@@ -544,6 +569,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#ffe59a', alpha: 0.28 },
         reducedMotionFallback: { pulse: 0.62, alpha: 0.92 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.9 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [139, 109], crevice: [148, 139] },
+            { open: [121, 271], crevice: [178, 286] },
+        ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the keeper's cottage gable over its door (the tower's own entrance tile lies outside the sprite). The
         // compact chit column and the Carved Motif bracket hang here;
@@ -596,6 +626,11 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         pulseBand: { color: '#ffd37a', alpha: 0.24 },
         reducedMotionFallback: { pulse: 0.54, alpha: 0.86 },
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.84 },
+        surfaceSidecar: true,
+        surfaceAoPairs: [
+            { open: [82, 40], crevice: [133, 97] },
+            { open: [160, 88], crevice: [91, 154] },
+        ],
         labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the timber wall over the counting-house door, left of the lit bay. The
         // compact chit column and the Carved Motif bracket hang here;

@@ -29,6 +29,7 @@ import { castLightingFor, frameShadeLayer, stampCastFor, structureCast, treeCast
 import { shadeSelfProp } from '../ShadeField.js';
 import { cacheEmitterRecords } from '../EmitterCuts.js';
 import { roomGlintMask } from '../RoomGlass.js';
+import { TREE_SPRITES } from '../FoliageRenderer.js';
 import { IDLE_FRAMES, WALK_FRAMES } from '../SpriteSheet.js';
 
 const PILOT_PROP_IDS = Object.freeze(['prop.lantern', 'prop.plazaBrazier', 'prop.plazaBrazier.lit', 'prop.bridgeLanternPost']);
@@ -168,7 +169,7 @@ function propSurfaceAssetId(sprite, cached) {
         const key = typeof cached?.textureKey === 'string' && cached.textureKey.startsWith('tree:')
             ? cached.textureKey.slice(5).split('|')[0]
             : null;
-        if (key) return `veg.tree.${key}`;
+        if (key && TREE_SPRITES[key]?.id) return TREE_SPRITES[key].id;
         if (sprite.tree?.species === 'ash') return 'veg.tree.ash.world';
         if (sprite.tree?.sprite) return sprite.tree.sprite;
     }

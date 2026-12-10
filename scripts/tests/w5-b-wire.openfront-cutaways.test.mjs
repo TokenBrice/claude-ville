@@ -199,9 +199,10 @@ test('D6 scope: Command, Archive, Harbor, Watchtower and Mine carry 4-layer lift
     assert.equal(getBuildingOpenFront('forge').drawables, 'BuildingSprite');
     assert.equal(getBuildingOpenFront('portal'), null);
     assert.equal(getBuildingOpenFront('taskboard'), null);
-    assert.equal(hasBuildingSurfaceSidecar('forge'), true);
-    assert.equal(hasBuildingSurfaceSidecar('command'), true);
-    assert.equal(hasBuildingSurfaceSidecar('archive'), false);
+    for (const type of ['forge', 'command', 'archive', 'harbor', 'mine', 'portal', 'taskboard', 'tavern', 'watchtower']) {
+        assert.equal(hasBuildingSurfaceSidecar(type), true, `${type} declares surfaceSidecar`);
+    }
+    assert.equal(hasBuildingSurfaceSidecar('nonexistent'), false);
 
     // Registry data is the BuildingCutaways profile data.
     const command = getBuildingApertureProfile('command');
@@ -412,16 +413,20 @@ test('the Forge open front is a two-arch arcade: the bake reproduces every file,
     assert.ok(broken.some((error) => /not on the building's openFloor/.test(error)));
 });
 
-test('surface-v1 pages: H16 = 0 outside alpha, B <= 63, valid bit, AO monotonic pairs (Forge and Command)', () => {
-    for (const type of ['forge', 'command']) {
+test('surface-v1 pages: H16 = 0 outside alpha, B <= 63, valid bit, AO monotonic pairs (all 9 buildings)', () => {
+    for (const type of ['forge', 'command', 'archive', 'harbor', 'mine', 'portal', 'taskboard', 'tavern', 'watchtower']) {
         const report = surfaceSidecarReport(type, BUILDING_VISUAL_REGISTRY[type]);
         assert.deepEqual(report.errors, [], `${type} surface page`);
-        assert.ok(report.stats.opaquePixels > 30000);
-        assert.ok(getBuildingSurfaceAoPairs(type).length >= 2);
+        assert.ok(report.stats.opaquePixels > 20000, `${type} opaque count ${report.stats.opaquePixels}`);
+        assert.ok(getBuildingSurfaceAoPairs(type).length >= 2, `${type} AO pairs`);
         const surface = spritePng(type, 'base.surface.png');
         for (let i = 0; i < surface.data.length; i += 4) assert.ok(surface.data[i + 2] <= 63);
     }
-    assert.equal(surfaceSidecarReport('archive', BUILDING_VISUAL_REGISTRY.archive), null, 'absent and undeclared: nothing to check');
+    assert.equal(
+        surfaceSidecarReport('archive', { ...BUILDING_VISUAL_REGISTRY.archive, surfaceSidecar: false }, () => null),
+        null,
+        'absent and undeclared: nothing to check',
+    );
     const corrupt = (name) => {
         const png = spritePng('forge', name);
         if (name === 'base.surface.png') png.data[0] = 7; // H16 on a transparent corner texel

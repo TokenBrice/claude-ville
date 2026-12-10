@@ -3012,6 +3012,7 @@ buildings:
     materialClass: stone
     materialSidecar: true
     emissiveSidecar: true
+    surfaceSidecar: true
     occluderSidecar: true
     surfaceCode: true
     alpenglowRow: 102
@@ -3158,6 +3159,7 @@ buildings:
     materialClass: stone
     materialSidecar: true
     emissiveSidecar: true
+    surfaceSidecar: true
     occluderSidecar: true
     surfaceCode: true
     roomsSidecar: true
@@ -3295,6 +3297,7 @@ buildings:
     # are timber (scripts/sprites/paint-facade-materials.mjs).
     materialSidecar: true
     emissiveSidecar: true
+    surfaceSidecar: true
     occluderSidecar: true
     surfaceCode: true
     roomsSidecar: true
@@ -3380,6 +3383,7 @@ buildings:
     emissiveSidecar: true
     emissiveFamily: cool
     occluderSidecar: true
+    surfaceSidecar: true
     # 2.3 — occluder R = true height, B = surface code (face x 64 + h/4),
     # baked by scripts/sprites/bake-surface-channel.mjs; the slate spires are
     # roof (snow, wet course).
@@ -3614,6 +3618,7 @@ buildings:
     materialClass: stone
     materialSidecar: true
     emissiveSidecar: true
+    surfaceSidecar: true
     # 1.3 — the teal crystals are a cool emitter family; only the warm
     # lanterns and tunnel glow take the reserved light ramp.
     emissiveFamily: cool
@@ -3747,6 +3752,7 @@ buildings:
     emissiveSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     roomsSidecar: true
     atlasFrame: { atlas: world-pilot, key: building.taskboard }
     elevation: { base: 0, top: 232, unit: sprite-px }
@@ -3843,6 +3849,7 @@ buildings:
     materialClass: stone
     materialSidecar: true
     emissiveSidecar: true
+    surfaceSidecar: true
     occluderSidecar: true
     surfaceCode: true
     alpenglowRow: 50
@@ -5092,6 +5099,7 @@ props:
     anchor: [32, 124]
     provenance: { item: 'W8.5a', objectId: 8027e591-8bb3-411f-b3d8-4856362e95c2, generationSize: 96x160, generations: 1, pilotGenerations: 2, rejected: 'ab437876 (blocky chimney, lit from the right)', post: 'water ring keyed out, cut at row 128; warm rock hue -> cool grey (hue 216, sat x0.4); haze 0.22; foam lip', generatedAt: '2026-10-09' }
     materialClass: stone
+    surfaceSidecar: true
 
   - id: prop.seaStack.b
     tool: create_map_object
@@ -5119,6 +5127,7 @@ props:
     anchor: [54, 88]
     provenance: { item: 'W8.5a', objectId: c87770c1-8296-4787-b093-7e033d181ac3, generationSize: 220x120, generations: 1, pilotGenerations: 2, rejected: '82e133d4 (rocks and baked sea, no wreck)', post: 'the intact hull broken by hand: stern cut away on a stepped jag at x 112, three bare ribs drawn up from the break, water and splash foam keyed out (cut at row 94), plum planking re-toned by luminance rank onto a weathered timber ramp (#2a1c14 #45301f #5e4732 #7a6550 #958571); haze 0.30; then sunk (hull below a wavy waterline y 70..64 removed, foam along it) and holed (ragged breach through the side planking, sea showing through, three curved ribs across it, dark rim)', generatedAt: '2026-10-09' }
     materialClass: timber
+    surfaceSidecar: true
 
   - id: prop.farShore.a
     tool: nano_banana_3
@@ -5146,6 +5155,7 @@ props:
     anchor: [44, 113]
     provenance: { item: 'W8.5a', objectId: 37972d1a-6bf6-4d56-bfe6-7f09ee4cfed3, generationSize: 120x160, generations: 1, post: 'flame painted out to a cold basket; water ring keyed out and the rock base filled; mirrored (key light to the upper left); haze 0.30; foam lip', generatedAt: '2026-10-09' }
     materialClass: stone
+    surfaceSidecar: true
 
   # ── SET DRESSING: CIVIC / GARDEN (Living Isle W8.3c, AD-P5 group D) ────────
   # Garden furniture for the Archive and Observatory lawns and the south-bank
@@ -5770,6 +5780,7 @@ vegetation:
     height: 271
     anchor: [120, 270]
     provenance: { item: 'W1.4-1.8', endpoint: create-image-pixflux, seed: 4703, canvas: 240x272, colorImage: 'veg.tree.oak.tall', generations: 1, post: 'cropped to 240x271 with roots gripping y=270, ground grass diamond flood-stripped, snapped onto 7-stop foliageDeep/foliage/foliageSun canopy cluster ladder + timber/#43332d bark + #050302 crevice ink; organic 3x2 leaf-tuft grain parity pass (grainRatio 0.767, 12 colours, 0 offRamp across all 4 seasons)', generatedAt: '2026-11-26' }
+    surfaceSidecar: true
 
   - id: veg.tree.ash.world.snow
     tool: procedural
