@@ -8,11 +8,19 @@ import {
     detectPixelGrid,
     extractActionStripFrames,
     extractSurgicalOverlay,
+    finishCutaway,
+    finishFaunaSheet,
+    finishMedallion,
+    finishNineSlice,
     finishPortrait,
+    finishVegetation,
     inspectArtGateMetrics,
     paletteFromHexList,
     prepareCanvas,
+    prepareCutawayCanvas,
     quantizePng,
+    resolveCutawaySpec,
+    resolvePalette,
     unzoomPng,
 } from '../sprites/finish-nb3.mjs';
 
@@ -184,4 +192,118 @@ test('extractActionStripFrames recovers 4 foot-locked 92x92 cells from a pre-pad
         assert.equal(m.dx, 0);
         assert.equal(m.lowerSilhouetteIoU, 1);
     }
+});
+
+test('prepareCutawayCanvas and finishCutaway clip strictly to parallelogram mask and ART_RAMPS', () => {
+    const base = blankPng(256, 232);
+    // Paint opaque wall region covering the Mine cutaway bounds (x 126..184, top 126..170, slope -0.5).
+    paintRect(base, 110, 80, 90, 110, [104, 106, 114]);
+    const spec = resolveCutawaySpec('mine');
+    assert.equal(spec.x0, 126);
+
+    const prep = prepareCutawayCanvas(base, 'mine', { clearInterior: true });
+    assert.equal(prep.png.width, 1024);
+    assert.equal(prep.scale, 4);
+    assert.ok(prep.maskCount > 500);
+
+    // Paint bright off-ramp color inside the prepared canvas (both inside & outside cut)
+    const edited = blankPng(1024, 1024);
+    prep.png.data.copy(edited.data);
+    paintRect(edited, (120 + prep.padX) * 4, (90 + prep.padY) * 4, 70 * 4, 90 * 4, [110, 74, 44]);
+
+    const res = finishCutaway(edited, base, 'mine');
+    assert.equal(res.png.width, 256);
+    assert.equal(res.png.height, 232);
+    assert.equal(res.stats.semiAlphaPct, 0);
+    assert.equal(res.coveragePct, 100);
+    assert.equal(res.stats.visiblePx, res.maskCount);
+    // Pixels outside the cut parallelogram must remain transparent.
+    assert.equal(res.png.data[(90 * 256 + 120) * 4 + 3], 0);
+});
+
+test('finishVegetation seats roots flush on bottom row, enforces canopy/bark ART_RAMPS, and pairs trunks', () => {
+    const small = blankPng(48, 64);
+    // Leafy crown (green) + trunk (brown)
+    paintRect(small, 10, 6, 28, 30, [92, 130, 68]);
+    paintRect(small, 21, 36, 6, 24, [102, 70, 40]);
+    const raw = upscaleInteger(small, 4, 0, 0, 192, 256);
+
+    const leafy = finishVegetation(raw, {
+        targetWidth: 64,
+        targetHeight: 64,
+        scale: 4,
+        palette: resolvePalette('vegetation-leafy'),
+        outline: true,
+    });
+    assert.equal(leafy.png.width, 64);
+    assert.equal(leafy.png.height, 64);
+    assert.equal(leafy.stats.semiAlphaPct, 0);
+    assert.ok(leafy.stats.tierAPct <= 5.0);
+    assert.ok(leafy.canopyPx > 100, 'leafy crown classified as canopy');
+    assert.ok(leafy.barkPx > 20, 'trunk classified as bark');
+    assert.equal(alphaBounds(leafy.png).maxY, 63, 'roots seated flush on bottom row');
+
+    // Bare winter twin paired to leafy trunk
+    const bareSmall = blankPng(48, 64);
+    paintRect(bareSmall, 16, 12, 16, 24, [72, 50, 32]);
+    paintRect(bareSmall, 22, 36, 4, 24, [72, 50, 32]);
+    const bareRaw = upscaleInteger(bareSmall, 4, 0, 0, 192, 256);
+    const bare = finishVegetation(bareRaw, {
+        targetWidth: 64,
+        targetHeight: 64,
+        scale: 4,
+        palette: resolvePalette('vegetation-bare'),
+        outline: true,
+        pairTrunkPng: leafy.png,
+    });
+    assert.equal(bare.canopyPx, 0);
+    assert.equal(alphaBounds(bare.png).maxY, 63);
+});
+
+test('finishFaunaSheet slices uniform grid with locked feet, outline, and capped Tier-A', () => {
+    const raw = blankPng(200, 160);
+    // 5 cols x 4 rows of 40x40 raw cells; paint bright wool body in each cell.
+    for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 5; c++) {
+            paintRect(raw, c * 40 + 8, r * 40 + 10, 24, 20, [245, 240, 230]);
+        }
+    }
+    const res = finishFaunaSheet(raw, {
+        cols: 5,
+        rows: 4,
+        cellWidth: 50,
+        cellHeight: 40,
+        palette: resolvePalette('fauna'),
+        outline: true,
+        maxTierAShare: 0.05,
+    });
+    assert.equal(res.png.width, 250);
+    assert.equal(res.png.height, 160);
+    assert.equal(res.cellMetrics.length, 20);
+    assert.equal(res.stats.semiAlphaPct, 0);
+    assert.ok(res.stats.tierAPct <= 5.0, `expected Tier-A <= 5%, got ${res.stats.tierAPct}%`);
+    assert.ok(res.stats.inkCoveragePct >= 95, `expected selective outline >= 95%, got ${res.stats.inkCoveragePct}%`);
+    for (const m of res.cellMetrics) {
+        assert.equal(m.footY, 38, 'feet locked uniformly on bottom row - margin');
+    }
+});
+
+test('finishMedallion and finishNineSlice produce crisp centered emblems and 9-slice UI tiles', () => {
+    const raw64 = blankPng(64, 64);
+    paintRect(raw64, 14, 14, 36, 36, [83, 111, 147]);
+    const med = finishMedallion(upscaleInteger(raw64, 8, 0, 0, 512, 512), { targetSize: 64, scale: 8 });
+    assert.equal(med.png.width, 64);
+    assert.equal(med.png.height, 64);
+    assert.equal(med.stats.semiAlphaPct, 0);
+    const mbb = alphaBounds(med.png);
+    assert.ok(mbb.minY > 0 && mbb.maxY < 63, 'medallion stays centered rather than bottom-aligned');
+
+    const tile15 = blankPng(15, 15);
+    paintRect(tile15, 0, 0, 15, 15, [58, 41, 28]);
+    paintRect(tile15, 5, 5, 5, 5, [36, 25, 17]);
+    const nine = finishNineSlice(upscaleInteger(tile15, 4, 0, 0, 60, 60), { targetSize: 15, slice: 5, scale: 4 });
+    assert.equal(nine.png.width, 15);
+    assert.equal(nine.png.height, 15);
+    assert.equal(nine.centerFillPct, 100);
+    assert.equal(nine.stats.semiAlphaPct, 0);
 });
