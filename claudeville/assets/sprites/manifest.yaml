@@ -5121,21 +5121,21 @@ props:
     materialClass: timber
 
   - id: prop.farShore.a
-    tool: create_map_object
-    prompt: "a distant mainland headland seen far across the sea, one long low silhouette of a rising cliff cape with a gentle rounded hill and a few tiny tree bumps on the ridge, simple flat shapes, very low contrast, only three flat tones of hazy dark blue grey, transparent background, no water, no sky, no buildings, no glow, no text"
+    tool: nano_banana_3
+    prompt: "distant coastal headland island silhouette seen far across the sea, steep rocky cliff cape on the left-center topped with dark pine trees and a tiny weathered medieval stone watchtower ruin, sloping gently right into low coastal shoals, cool misty coastal slate-blue-grey palette, transparent background"
     width: 248
     height: 44
     anchor: [124, 43]
-    provenance: { item: 'W8.5a', objectId: b2e6fbe4-e12a-4f01-9e3f-92fc471d343a, generationSize: 400x96, generations: 1, post: 'trimmed; luminance terciles -> three tones #1f2830 #2c3844 #3e5060', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, post: 'chroma-keyed magenta; quantized to 4 cool farShore slate tones; strictly masked inside HARBOR_OFFSHORE_SPRITE_BANDS; binary alpha', generatedAt: '2026-12-10' }
     materialClass: stone
 
   - id: prop.farShore.b
-    tool: create_map_object
-    prompt: "a distant low far cape seen across the sea, one long thin flat silhouette of low hills tapering into the water at both ends with a small notch of a cove, simple flat shapes, very low contrast, only three flat tones of hazy dark blue grey, transparent background, no water, no sky, no buildings, no glow, no text"
+    tool: nano_banana_3
+    prompt: "distant misty coastal cape silhouette seen far across the sea, rocky headland peaking left of center with wind-swept pines and a weathered stone watchtower ruin spire sloping into low shoreline and outer skerry, cool misty coastal slate-blue-grey palette, transparent background"
     width: 126
     height: 31
     anchor: [63, 30]
-    provenance: { item: 'W8.5a', objectId: 25760806-0e33-463f-9a11-a8e97c2c84d2, generationSize: 400x96, generations: 1, post: 'trimmed; luminance -> the farShore tones (two of three present)', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, post: 'chroma-keyed magenta; quantized to 4 cool farShore slate tones; strictly masked inside HARBOR_OFFSHORE_SPRITE_BANDS; binary alpha', generatedAt: '2026-12-10' }
     materialClass: stone
 
   - id: prop.beaconRock
@@ -6100,19 +6100,22 @@ atmosphere:
     size: 64
 
   - id: atmosphere.moon.crescent.cool
-    tool: map_object
-    prompt: "cool silver crescent moon, pale blue rim light, dark navy inner shadow, no face, transparent background, pixel art"
+    tool: nano_banana_3
+    prompt: "crisp 16-bit pixel-art cool silver waxing crescent moon with crater detail, pale ice-blue rim highlight, dark navy shadow limb, no face, transparent background"
     size: 64
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', post: 'chroma-keyed magenta; fitted 50px disc centered in 64x64; 10-colour cool lunar silver/navy palette; binary alpha', generatedAt: '2026-12-10' }
 
   - id: atmosphere.moon.half.cool
-    tool: map_object
-    prompt: "cool silver half moon, pale blue rim light, dark navy shadow side, no face, transparent background, pixel art"
+    tool: nano_banana_3
+    prompt: "crisp 16-bit pixel-art cool silver first-quarter half moon with hand-pixeled craters and lunar maria, stepped vertical terminator, dark navy earthshine shadow side, no face, transparent background"
     size: 64
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', post: 'chroma-keyed magenta; fitted 52px disc centered in 64x64; 11-colour cool lunar silver/navy palette; binary alpha', generatedAt: '2026-12-10' }
 
   - id: atmosphere.moon.gibbous.cool
-    tool: map_object
-    prompt: "cool silver gibbous moon, mostly illuminated disk with dark navy crescent shadow, pale blue rim light, no face, transparent background, pixel art"
+    tool: nano_banana_3
+    prompt: "crisp 16-bit pixel-art cool silver waxing gibbous moon with rich lunar craters and slate-blue maria, narrow dark navy left crescent shadow, stepped terminator, no face, transparent background"
     size: 64
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', post: 'chroma-keyed magenta; fitted 52px disc centered in 64x64; 12-colour cool lunar silver/navy palette; binary alpha', generatedAt: '2026-12-10' }
 
   # atmosphere.sun retired to output/attic (Waking Isle 0.10 dead-inventory
   # sweep): zero code references — SkyRenderer draws the sun as its own
@@ -6130,32 +6133,108 @@ atmosphere:
     width: 48
     height: 32
 
-  # Living Isle W8.8 (AD-P14) — three aurora ribbon phases, A → B → C, drawn by
-  # SkyRenderer (`_drawAurora`) above the sea horizon on clear Nov–Feb nights
-  # (the meteor gate; clock only, V3). Each is pixflux img2img over an
-  # authored ray-curtain sketch (strength 260) on one forced 5-colour palette;
-  # the per-course alpha (edge 0.85, body 0.70, teal 0.55, violet 0.45,
-  # fringe 0.35) is baked offline. Unlit sky art, no glow, no HDR role.
+  # Living Isle W8.8 (AD-P14) / v0.74.0 W1-D — three aurora ribbon phases,
+  # A → B → C, drawn by SkyRenderer (`_drawAurora`) above the sea horizon on
+  # clear Nov–Feb nights (the meteor gate; clock only, V3). Re-authored via
+  # Nano Banana 3 and quantized onto the exact 5-colour AURORA_SOURCE palette
+  # with per-course alpha (edge 217, body 178, teal 140, violet 115, fringe 89).
+  # Unlit sky art, no glow, no HDR role.
   - id: atmosphere.aurora.a
-    tool: create_image_pixflux
-    prompt: "pixel art aurora borealis curtain in a night sky, thin vertical light rays rising from a crisp bright green lower edge, fading upward through teal into violet streaks, one gentle fold, flat stepped colour bands, transparent background"
+    tool: nano_banana_3
+    prompt: "pixel art aurora borealis curtain in a night sky, sweeping folded light rays rising from a bright mint-green lower edge through sea-green and teal into indigo-violet and plum-violet upper wisps, flat stepped colour bands, lineless, transparent background"
     width: 320
     height: 96
-    provenance: { item: 'W8.8', endpoint: create-image-pixflux, jobId: 0ca39680-9293-4327-b7de-f1a0becfdb4a, seed: 31, generationSize: 320x96, initImage: 'authored ray-curtain sketch, phase A', initImageStrength: 260, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', options: 'no_background, side, lineless, flat shading, medium detail', generations: 1, post: 'per-course alpha 0.85/0.70/0.55/0.45/0.35', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', post: 'keyed black; fitted 312x88 in 320x96 with tapered edges; quantized to exact 5 AURORA_SOURCE courses with baked per-course alpha 217/178/140/115/89', generatedAt: '2026-12-10' }
 
   - id: atmosphere.aurora.b
-    tool: create_image_pixflux
-    prompt: "pixel art aurora borealis curtain in a night sky, thin vertical light rays rising from a crisp bright green lower edge, fading upward through teal into violet streaks, one gentle fold, flat stepped colour bands, transparent background"
+    tool: nano_banana_3
+    prompt: "pixel art aurora borealis curtain in a night sky, two overlapping diagonal wave ripples peaking near center with bright mint-green lower edge rising through teal into violet upper wisps, flat stepped colour bands, lineless, transparent background"
     width: 320
     height: 96
-    provenance: { item: 'W8.8', endpoint: create-image-pixflux, jobId: b1066086-da73-4faa-b8d6-bf6735d405d1, seed: 37, generationSize: 320x96, initImage: 'authored ray-curtain sketch, phase B', initImageStrength: 260, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', options: 'no_background, side, lineless, flat shading, medium detail', generations: 1, post: 'per-course alpha 0.85/0.70/0.55/0.45/0.35', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', post: 'keyed black; fitted 312x88 in 320x96; quantized to exact 5 AURORA_SOURCE courses with baked per-course alpha 217/178/140/115/89', generatedAt: '2026-12-10' }
 
   - id: atmosphere.aurora.c
-    tool: create_image_pixflux
-    prompt: "pixel art aurora borealis curtain in a night sky, thin vertical light rays rising from a crisp bright green lower edge, fading upward through teal into violet streaks, one gentle fold, flat stepped colour bands, transparent background"
+    tool: nano_banana_3
+    prompt: "pixel art aurora borealis curtain in a night sky, broad sweeping arch rising left into a curled ribbon fold on the right, bright mint-green lower edge rising through teal into violet upper wisps, flat stepped colour bands, lineless, transparent background"
     width: 320
     height: 96
-    provenance: { item: 'W8.8', endpoint: create-image-pixflux, jobId: 85f19d3a-ba3d-4d1b-9e95-284f1c673426, seed: 43, generationSize: 320x96, initImage: 'authored ray-curtain sketch, phase C', initImageStrength: 260, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', options: 'no_background, side, lineless, flat shading, medium detail', generations: 1, post: 'per-course alpha 0.85/0.70/0.55/0.45/0.35', generatedAt: '2026-10-09' }
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, colorImage: '#86d8a2 #4fb08a #2f8280 #455c96 #4c3d7c', post: 'keyed black; fitted 312x88 in 320x96; quantized to exact 5 AURORA_SOURCE courses with baked per-course alpha 217/178/140/115/89', generatedAt: '2026-12-10' }
+
+  # v0.74.0 W1-D — seamless 3-course stepped luminance strips (`64`, `154`,
+  # `255`, binary alpha, `seamDiffPx === 0`) for parallax sky horizon ridges
+  # and sculpted cumulus cloud decks, dynamically re-toned by SkyRenderer
+  # across all 24h & weather states with C2 preimage fidelity.
+  - id: atmosphere.horizon.ridge.far
+    tool: nano_banana_3
+    prompt: "wide 16-bit pixel-art panoramic distant coastal mountain range and island archipelago silhouette in 3-course stepped monochrome greyscale for seamless horizontal horizon tiling"
+    width: 512
+    height: 64
+    materialClass: unlit
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, post: 'finish-nb3.mjs --mode=horizon-band --width=512 --height=64 --courses=3; seamDiffPx=0; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: atmosphere.horizon.ridge.near
+    tool: nano_banana_3
+    prompt: "wide 16-bit pixel-art panoramic nearer coastal headlands, pine-crested ridges, and distant stone watchtowers in 3-course stepped monochrome greyscale for seamless horizontal horizon tiling"
+    width: 512
+    height: 48
+    materialClass: unlit
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, post: 'finish-nb3.mjs --mode=horizon-band --width=512 --height=48 --courses=3; seamDiffPx=0; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: atmosphere.horizon.clouds.far
+    tool: nano_banana_3
+    prompt: "wide 16-bit pixel-art panoramic distant flat-bottomed stratus and low cumulus cloud deck in 3-course stepped monochrome greyscale for seamless horizontal tiling"
+    width: 512
+    height: 48
+    materialClass: unlit
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, post: 'finish-nb3.mjs --mode=horizon-band --width=512 --height=48 --courses=3; seamDiffPx=0; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: atmosphere.horizon.clouds.mid
+    tool: nano_banana_3
+    prompt: "wide 16-bit pixel-art panoramic mid-distance sculpted cumulus cloud deck with billowing domes and flat shaded bases in 3-course stepped monochrome greyscale for seamless horizontal tiling"
+    width: 512
+    height: 64
+    materialClass: unlit
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, post: 'finish-nb3.mjs --mode=horizon-band --width=512 --height=64 --courses=3; seamDiffPx=0; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: atmosphere.horizon.clouds.near
+    tool: nano_banana_3
+    prompt: "wide 16-bit pixel-art panoramic near-horizon towering cumulus cloud deck with dramatic billowing crowns in 3-course stepped monochrome greyscale for seamless horizontal tiling"
+    width: 512
+    height: 72
+    materialClass: unlit
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3-builtin', generationSize: 1344x756, post: 'finish-nb3.mjs --mode=horizon-band --width=512 --height=72 --courses=3; seamDiffPx=0; binary alpha', generatedAt: '2026-12-10' }
+
+  # v0.74.0 W1-D — animated horizontal far-sea wildlife strips drawn by
+  # HorizonLife.js at FAR_SEA_STATIONS in flat low-contrast sea tones (V3).
+  - id: fauna.horizon.whale
+    tool: nano_banana_3
+    assetPath: assets/sprites/props/fauna.horizon.whale.png
+    prompt: "4-frame horizontal pixel-art strip of a distant surfacing ocean whale back, stepped seafoam spout plume, and diving tail fluke in flat low-contrast sea tones"
+    width: 192
+    height: 24
+    frames: 4
+    anchor: [24, 21]
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, post: '4 frames 48x24 aligned to waterline, facing right; quantized to 5 low-contrast ART_RAMPS sea tones; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: fauna.horizon.dolphins
+    tool: nano_banana_3
+    assetPath: assets/sprites/props/fauna.horizon.dolphins.png
+    prompt: "4-frame horizontal pixel-art strip of a distant leaping ocean dolphin rising, arching, diving, and raising a seafoam splash crown in flat low-contrast sea tones"
+    width: 144
+    height: 18
+    frames: 4
+    anchor: [18, 16]
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, post: '4 frames 36x18 aligned to waterline, facing right; quantized to 5 low-contrast ART_RAMPS sea tones; binary alpha', generatedAt: '2026-12-10' }
+
+  - id: fauna.horizon.gulls
+    tool: nano_banana_3
+    assetPath: assets/sprites/props/fauna.horizon.gulls.png
+    prompt: "3-frame horizontal pixel-art strip of a distant banking V-flock of 3 coastal sea gulls across upstroke, glide, and downstroke in flat low-contrast sea tones"
+    width: 96
+    height: 16
+    frames: 3
+    anchor: [16, 8]
+    provenance: { item: 'v0.74.0-W1-D', generator: 'nano-banana-3', generationSize: 1344x756, post: '3 frames 32x16 centered, flying right; quantized to 5 low-contrast ART_RAMPS sea tones; binary alpha', generatedAt: '2026-12-10' }
 
 # ─── BRIDGES ─────────────────────────────────────────────────────────────────
 bridges:
