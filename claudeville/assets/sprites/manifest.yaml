@@ -2862,7 +2862,7 @@ buildings:
     portrait: buildings/building.command/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, the Command Center, the grandest building in town: a heroic castle keep with a tall central hall crowned by a large slate-blue tiled dome with a gold ring and gold finial, a tall square stone tower with a slate-blue spire and a small gold flag on the left, a round crenellated stone tower on the right, two lower side wings with slate-blue roofs, the right wing has a long plain right-facing wall with three small windows, one huge arched main gate with heavy oak double doors in the front wall facing the lower-left, as tall as a third of the keep, reached by two broad stone steps and flanked by two lit iron braziers, crimson banners with gold emblems on the walls, cream limestone ashlar walls with a darker stone base course, small arched windows with warm amber glass. Warm light from the upper left. Structure only on a transparent background: no ground tile, no paved floor, no cobble plaza, no lawn, no platform, no plinth, no cast shadow, no text."
-    provenance: { item: '4.2', endpoint: generate-image-v2, jobId: 42f7aab2-6e0a-45c8-b335-1afcd25448a0, styleImage: building.observatory, referenceImage: 'building.command (pre-4.2)', generationSize: 360x240, generations: 25, pilotGenerations: 145, recolor: 'cream -> family cool grey (hand, not generated)', edit: { endpoint: inpaint-v3, jobId: 1c219d8c-5bce-48be-88f8-7dea9c1690a9, seed: 1234, crop: 200x200, generations: 20, note: 'gate leaf ~45 -> ~71 px; seam patches beside the steps hand-recoloured to the stone ramp' }, generatedAt: '2026-09-25', harmonize: 'spire and wing roofs domeSlate -> roofSlate, gilt dome kept (scripts/sprites/harmonize-roofs.mjs, 2026-10-15)', roofCourses: 'B3-06 — tile courses on the flat wing, porch and back roofs, mirrored into the restIsBase banner frames (scripts/sprites/paint-roof-courses.mjs, 2026-10-24)', emissiveEdit: 'B3-01 — the left-tower middle, right-turret and keep panes glazed in base.emissive.png with the lit left-tower pane recipe (hand, 2026-10-24)' }
+    provenance: { item: 'v0.75-pass2-a', endpoint: nb3-silhouette-remaster, base: 'building.command (pre-Pass2)', rawIoU: 0.9991, shift: [0, 0], palette: 'curated ART_RAMPS (0% Tier A on base)', photometricRelief: '4-dir NB3 clay relight (minIoU 0.9879, shift [0,0])', seasonal: 'winter + autumn NB3 surgical overlays (0% Tier A)', bakers: 'harmonize-roofs, paint-roof-courses, paint-facade-materials, bake-cutaway-command, bake-room-masks, emissive-sidecars, bake-depth-channels', generatedAt: '2026-12-10' }
     width: 360
     height: 240
     anchor: [199, 164]
@@ -3046,6 +3046,25 @@ buildings:
         anchor: [123, 211]
         fixture: true
         cycle: { gate: lamps, art: brazierFlames, mode: tongues, lanePx: 2, keepPx: 1, hz: 6 }
+      # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
+      # and masked clear of windows, emissive glass/braziers, gate, sign, and east-wing cutaway.
+      winter:
+        tool: nb3-surgical-overlay
+        prompt: "sculpted overhanging roof snowdrifts, dome crown snow, snow-capped battlements and cornice ledges, and crystal eave icicles for Command Keep on ART_RAMPS.snow + #060402 ink (0% Tier A)"
+        seasonal: winter
+        minSnowBucket: 2
+        width: 360
+        height: 240
+        anchor: [199, 164]
+        materialClass: stone
+      autumn:
+        tool: nb3-surgical-overlay
+        prompt: "clinging crimson, burgundy, russet, and amber autumn ivy climbing Command Keep towers and buttresses with drifted fallen leaves at roof valleys, steps, and plinth corners (0% Tier A)"
+        seasonal: autumn
+        width: 360
+        height: 240
+        anchor: [199, 164]
+        materialClass: foliage
     # The two gate braziers (architectural fires) and the gold finial/crest.
     emitters:
       torch: [94, 180]
@@ -3078,7 +3097,7 @@ buildings:
     portrait: buildings/building.watchtower/portrait.png
     tool: create_image_pro
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, ONE single isolated landmark: a medieval harbour lighthouse with its keeper's cottage. The tower: one tall slender ROUND tapering tower of pale grey limestone ashlar in clearly visible stone block courses, three stages separated by projecting stone string courses, a few small arched windows with unlit dark slate glass, at the top a stone gallery on corbels with a dark iron railing around a glazed lantern room whose glass is dark and empty, crowned by a steep conical slate-blue tiled roof with a small gilt finial. The cottage: a small low keeper's cottage against the foot of the tower on the lower-left, dark oak half-timbering over cream plaster on a grey limestone base, a steep slate-blue tiled gable roof, a small stone chimney, small leaded windows with unlit dark glass, an arched oak door facing the lower-left with two stone steps. Warm light from the upper left, chunky stepped cel shading, 1px warm near-black selective outline. Nothing else on the canvas: no water, no ground tile, no cast shadow, no light beam, no flame, no people, no text."
-    provenance: { item: 'pharos', endpoint: create_image_pro, jobId: 66a2a4a6-2339-4c8f-b1bb-be4e9e9d0cbe, seed: 5304, styleImage: building.command, referenceImage: 'B-0 draft (create_image_pro job 46cf1505-5e04-4413-a5ee-1ba21af13768, style building.harbor) placed 2x + building.tavern', generationSize: 288x384, offset: [20, 24], generations: 15, pilotGenerations: 45, recolor: 'ink -> #060402; roofs -> roofSlate (scripts/sprites/harmonize-roofs.mjs)', generatedAt: '2026-10-15' }
+    provenance: { item: 'v0.75-pass2-a', endpoint: nb3-silhouette-remaster, base: 'building.watchtower (pre-Pass2)', rawIoU: 0.9850, shift: [0, 0], palette: 'curated ART_RAMPS (0% Tier A on base)', photometricRelief: '4-dir NB3 clay relight (minIoU 0.9672, shift [0,0])', seasonal: 'winter + autumn NB3 surgical overlays (0% Tier A)', bakers: 'harmonize-roofs, paint-facade-materials, bake-cutaway-watchtower, bake-room-masks, emissive-sidecars, bake-depth-channels', generatedAt: '2026-12-10' }
     width: 288
     height: 384
     anchor: [144, 320]
@@ -3198,6 +3217,25 @@ buildings:
         anchor: [144, 320]
         materialClass: timber
         atlasExclude: true
+      # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
+      # and masked clear of windows, lantern glass, cottage doorway, sign, and cutaway.
+      winter:
+        tool: nb3-surgical-overlay
+        prompt: "sculpted conical roof snow cap, gallery rim snowdrifts with icicles, string-course snow ledges, and keeper cottage snowdrifts with eave icicles on ART_RAMPS.snow + #060402 ink (0% Tier A)"
+        seasonal: winter
+        minSnowBucket: 2
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: stone
+      autumn:
+        tool: nb3-surgical-overlay
+        prompt: "clinging crimson, burgundy, russet, and amber autumn ivy climbing the coastal granite lighthouse shaft and cottage corners with drifted fallen leaves at steps and plinth (0% Tier A)"
+        seasonal: autumn
+        width: 288
+        height: 384
+        anchor: [144, 320]
+        materialClass: foliage
     emitters:
       torch: [164, 97]
     # Phase 2.5.5: light-reflection compositing reads these to additively
@@ -3225,7 +3263,7 @@ buildings:
     portrait: buildings/building.harbor/portrait.png
     tool: create_image_pro
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a medieval Harbour Master's house on a stone quay with three long timber piers. The house: a large two-storey half-timbered hall of dark oak beams over cream plaster on a grey limestone ashlar ground floor, steep slate-blue tiled roofs with gables and a dormer, a stone chimney, a counting-house bay window, a tall arched oak door facing the lower-left, small leaded windows with unlit dark slate glass, a slate-roofed lean-to store at the left end. Whimsical signature: a slim square clock turret with a slate spire holding a large round glowing tide clock, a brass ring around a pale blue-green moon-and-wave dial. The quay: a broad raised grey limestone quay laid in visible ashlar courses with a darker base course at the waterline and a pale dressed coping-stone edge along its top rim, iron mooring rings. A plain timber jib crane with a rope hoist and a hanging cargo crate at the quay's front corner, an iron lantern on a post. Three long plank timber piers on oak pilings reach from the quay toward the lower-right into open water, parallel and evenly spaced with wide empty water channels between them as ship berths, bollards along each pier. Two tall slim timber masts on the far right pier for bunting. Warm light from the upper left, chunky stepped cel shading, 1px warm near-black selective outline. The structure fills the canvas with a small transparent margin. Structure only on a transparent background: no water, no ground tile, no lawn, no cast shadow, no ships, no people, no text. No steam pipes, no smokestacks, no gauges."
-    provenance: { item: '5.A', endpoint: create_image_pro, jobId: 0bf2b62f-89a8-45d5-9dd1-7e6d659a6163, seed: 4245, styleImage: building.command, referenceImage: 'B-clock-3 draft (create_image_pro job 0aabf50d-9f1b-4f72-9c21-b68a576bdb13, painted over with longer piers) + building.tavern', generationSize: 416x304, crop: [30, 8, 384, 284], generations: 25, pilotGenerations: 45, recolor: 'pure-black outline -> #060402 (hand, not generated)', generatedAt: '2026-10-15' }
+    provenance: { item: 'v0.75-pass2-a', endpoint: nb3-silhouette-remaster, base: 'building.harbor (pre-Pass2)', rawIoU: 0.9996, shift: [0, 0], palette: 'curated ART_RAMPS (0% Tier A on base)', photometricRelief: '4-dir NB3 clay relight (minIoU 0.9733, shift [0,0])', seasonal: 'winter + autumn NB3 surgical overlays (0% Tier A)', bakers: 'paint-facade-materials, bake-cutaway-harbor, bake-harbor-underside, bake-room-masks, emissive-sidecars, bake-depth-channels', generatedAt: '2026-12-10' }
     width: 384
     height: 284
     anchor: [131, 154]
@@ -3345,6 +3383,25 @@ buildings:
         anchor: [131, 154]
         materialClass: timber
         atlasExclude: true
+      # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
+      # and masked clear of windows, tide-clock dial, quay lantern, door, crane, sign, and chart-loft cutaway.
+      winter:
+        tool: nb3-surgical-overlay
+        prompt: "sculpted overhanging roof snowdrifts on the Harbor Master hall, turret spire, lean-to, eave icicles, snow-dusted quay coping, and frosted pier edges and bollard caps on ART_RAMPS.snow + #060402 ink (0% Tier A)"
+        seasonal: winter
+        minSnowBucket: 2
+        width: 384
+        height: 284
+        anchor: [131, 154]
+        materialClass: stone
+      autumn:
+        tool: nb3-surgical-overlay
+        prompt: "clinging crimson, burgundy, russet, and amber autumn ivy on Harbor Master stone walls and turret corners with drifted fallen autumn leaves along quay coping and roof valleys (0% Tier A)"
+        seasonal: autumn
+        width: 384
+        height: 284
+        anchor: [131, 154]
+        materialClass: foliage
 
   # ── HERO: The Tavern ── (2026-10-14; replaces the retired Clock Observatory
   # on its 4x4 footprint). Pro model (create_image_pro, 400x368 canvas, seed
@@ -3361,7 +3418,7 @@ buildings:
     portrait: buildings/building.tavern/portrait.png
     tool: generate-image-v2
     prompt: "isometric pixel art building sprite, true 2:1 dimetric isometric view from the south-east, a cosy medieval village tavern with an OPEN FRONT: the whole ground floor of the front wall facing the lower-left has no wall, only three wide round timber arches on stout oak posts, so you see straight inside: a long wooden bar counter, stacked ale kegs and barrels on racks, shelves of tankards, hanging lanterns and a stone hearth fireplace on the back wall, a plank floor at ground level. Above it a half-timbered upper storey of dark oak beams over cream plaster with small leaded windows and red flower boxes, a steep slate-blue tiled gable roof with one dormer, a stone chimney, a wooden hanging sign with a golden ale tankard on an iron bracket at the corner. The right side wall is grey limestone ashlar. Warm light from the upper left. The building fills most of the canvas width, fully visible with a small transparent margin. Structure only on a transparent background: no ground tile, no lawn, no cobbles outside, no cast shadow, no text, no people."
-    provenance: { item: 'tavern', endpoint: create_image_pro, jobId: dec52550-328a-4975-a7e7-d4769aabe2e6, seed: 4242, styleImage: building.command, referenceImage: 'closed-inn draft (create_image_pro job 14da2be4-dd33-4899-84e6-898ceba6a1d6)', generationSize: 400x368, crop: [52, 32, 296, 288], generations: 25, pilotGenerations: 110, generatedAt: '2026-10-14' }
+    provenance: { item: 'v0.75-pass2-a', endpoint: nb3-silhouette-remaster, base: 'building.tavern (pre-Pass2)', rawIoU: 0.9994, shift: [0, 0], grainBenchmark: 392.1, palette: 'curated ART_RAMPS (0% Tier A on base)', photometricRelief: '4-dir NB3 clay relight (minIoU 0.9915, shift [0,0])', seasonal: 'winter + autumn NB3 surgical overlays (0% Tier A)', bakers: 'paint-facade-materials, bake-room-masks, emissive-sidecars, bake-depth-channels', generatedAt: '2026-12-10' }
     width: 296
     height: 288
     anchor: [158, 218]
@@ -3426,6 +3483,25 @@ buildings:
         height: 288
         anchor: [158, 218]
         cycle: { gate: work.tavern, mode: tongues, lanePx: 2, keepPx: 2, hz: 8 }
+      # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
+      # and masked clear of windows, hanging sign, hearth fire, and the open-front interior.
+      winter:
+        tool: nb3-surgical-overlay
+        prompt: "sculpted overhanging roof snowdrifts blanketing the Tavern gable roof, dormer, chimney cap, and arcade lintel top with crisp crystal eave icicles on ART_RAMPS.snow + #060402 ink (0% Tier A)"
+        seasonal: winter
+        minSnowBucket: 2
+        width: 296
+        height: 288
+        anchor: [158, 218]
+        materialClass: stone
+      autumn:
+        tool: nb3-surgical-overlay
+        prompt: "clinging crimson, burgundy, russet, and amber autumn ivy climbing the Tavern limestone east wall and chimney with drifted fallen leaves pooled in dormer roof valleys and plinth corners (0% Tier A)"
+        seasonal: autumn
+        width: 296
+        height: 288
+        anchor: [158, 218]
+        materialClass: foliage
 
   # ── HERO: Portal Gate ── re-authored 2026-10-01 into the Painted Isle family
   # (it was a dark charcoal rock heap with a boxy brazier overlay). REST
