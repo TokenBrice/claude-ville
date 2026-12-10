@@ -29,7 +29,7 @@ import { castLightingFor, frameShadeLayer, stampCastFor, structureCast, treeCast
 import { shadeSelfProp } from '../ShadeField.js';
 import { cacheEmitterRecords } from '../EmitterCuts.js';
 import { roomGlintMask } from '../RoomGlass.js';
-import { TREE_SPRITES } from '../FoliageRenderer.js';
+import { TREE_SPRITES, treeSpriteKey } from '../FoliageRenderer.js';
 import { IDLE_FRAMES, WALK_FRAMES } from '../SpriteSheet.js';
 
 const PILOT_PROP_IDS = Object.freeze(['prop.lantern', 'prop.plazaBrazier', 'prop.plazaBrazier.lit', 'prop.bridgeLanternPost']);
@@ -173,6 +173,10 @@ function propSurfaceAssetId(sprite, cached) {
         if (key && TREE_SPRITES[key]?.id) return TREE_SPRITES[key].id;
         if (sprite.tree?.species === 'ash') return 'veg.tree.ash.world';
         if (sprite.tree?.sprite) return sprite.tree.sprite;
+        if (sprite.tree) {
+            const resolvedKey = treeSpriteKey(sprite.tree);
+            if (resolvedKey && TREE_SPRITES[resolvedKey]?.id) return TREE_SPRITES[resolvedKey].id;
+        }
     }
     return sprite.id || null;
 }
@@ -1646,8 +1650,12 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
             } else if (cached.canvas.width !== resolved.page.width || cached.canvas.height !== resolved.page.height) {
                 const anchor = assets?.getAnchor?.(surfaceId);
                 if (anchor) {
-                    offsetX += cached.x - (Math.round(finite(sprite.x)) - anchor[0]);
-                    offsetY += cached.y - (Math.round(finite(sprite.y)) - anchor[1]);
+                    const bx = Number.isFinite(sprite.bounds?.left) ? finite(sprite.x) + sprite.bounds.left : null;
+                    const by = Number.isFinite(sprite.bounds?.top) ? finite(sprite.y) + sprite.bounds.top : null;
+                    const fracX = bx !== null ? bx - Math.floor(bx) : 0;
+                    const fracY = by !== null ? by - Math.floor(by) : 0;
+                    offsetX += cached.x - Math.round(Math.round(finite(sprite.x) - anchor[0]) - fracX);
+                    offsetY += cached.y - Math.round(Math.round(finite(sprite.y) - anchor[1]) - fracY);
                 }
             }
             registerSurface(record, surfaceId, resolved.page, offsetX, offsetY, 0, record.supportH || 0);

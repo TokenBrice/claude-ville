@@ -4280,6 +4280,7 @@ props:
     emissiveSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     emissive:
       strength: 0.9
       sources:
@@ -4310,6 +4311,7 @@ props:
     emissiveSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     emissive:
       strength: 0.9
       sources:
@@ -4851,6 +4853,7 @@ props:
     materialSidecar: true
     occluderSidecar: true
     surfaceCode: true
+    surfaceSidecar: true
     elevation: { base: 0, top: 74, unit: sprite-px }
     occluder: { mode: authored-height, strength: 1 }
     provenance: { item: 'W1.4-1.1', endpoint: create-image-pixflux, seed: 2239, generationSize: 80x88, generations: 1, post: 'hard alpha, snapped onto ART_RAMPS.ashlar + shallowWater + verdigris bronze stops + snow[3] splash glint, 1px #060402 selective outline (outline-landmarks.mjs), surfaceCode occluder sidecar', generatedAt: '2026-11-26' }
@@ -5790,6 +5793,7 @@ vegetation:
     prompt: "ancient oak tree, dense wide deep-green canopy, thick twisted trunk with exposed roots gripping bare ground, mossy bark, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no grass diamond, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   - id: veg.tree.oak.small
     tool: isometric_tile
@@ -5802,6 +5806,7 @@ vegetation:
     prompt: "tall pine tree, layered conical dark green needle boughs stepping down a straight brown trunk, roots on bare transparency, natural conifer silhouette, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no soil, no dirt patch, no grass fringe, no crate shape, no cube block, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   # veg.tree.pine.small retired to output/attic (Opus 5.5 dead-inventory
   # sweep): pines always draw large (FoliageRenderer/SceneryEngine never pick
@@ -5812,6 +5817,7 @@ vegetation:
     prompt: "weeping willow tree, long trailing pale-green branches hanging to the ground from a domed canopy, gnarled trunk, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no dirt diamond, no water tile, no platform, no baked shadow, empty transparent corners"
     size: 64
     anchor: [32, 80]
+    surfaceSidecar: true
 
   - id: veg.tree.willow.small
     tool: isometric_tile
@@ -5833,6 +5839,7 @@ vegetation:
     size: 112
     anchor: [56, 111]
     provenance: { item: '5.5', sources: ['create-1-direction-object f95b17f3-d9f3-425a-9872-b70fe23c7d99 (trunk, AssetsA Phase A, 20 generations)', 'edit-image-pixen d432445b-8cf4-4221-9217-8f7a830ce5a0 (bough skeleton)'], crown: 'hand-painted puff crown (output/waking-isle/Woodland/tools/crown.py, seed 3)', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.oak.tall.bare
     tool: edit_image_pixen
@@ -5848,6 +5855,7 @@ vegetation:
     height: 102
     anchor: [32, 101]
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 529b010e-722d-406b-b1bf-3ced23e4f41d, seed: 5, source: veg.tree.pine.large, canvas: 64x104, generations: 1, snap: 'foliageDeep[1-7] by luminance rank, timber, foliageDeep[0]/timber[0] outline', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.pine.tall.snow
     tool: edit_image_pixen
@@ -5864,6 +5872,7 @@ vegetation:
     height: 107
     anchor: [44, 106]
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: dc9f2f43-efba-4865-96f5-0856323fff82, seed: 47, source: veg.tree.willow.large, canvas: 88x84, generations: 1, snap: 'foliage + foliageSun[6] by rank, timber, foliageDeep[0] shadow-side outline', retouch: 'curtain lengthened by hand: 30 rows repeated among its vertical strand rows 44-65 (102 px opaque, 1.36x the tallest villager)', generatedAt: '2026-09-28' }
+    surfaceSidecar: true
 
   - id: veg.tree.willow.tall.bare
     tool: edit_image_pixen
@@ -5937,6 +5946,7 @@ vegetation:
     size: 64
     anchor: [32, 60]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 5912c741-5c83-4ba0-aa2e-dabf5934de65, seed: 5, source: 'veg.tree.oak.large', generations: 1, snap: 'foliageSun[0-6] by luminance rank (sky-gap px filled from the crown), ashlar + timber[0-1] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.birch.large.bare
     tool: edit_image_pixen
@@ -5952,6 +5962,7 @@ vegetation:
     height: 112
     anchor: [32, 108]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: eb753a7f-5fc8-46eb-897e-8cf5bf9490ed, seed: 5, source: 'veg.tree.birch.large (padded to 64x112, after a rejected pine.tall-sourced candidate)', generations: 1, snap: 'foliageSun[0-6] by luminance rank (sky-gap px filled from the crown), ashlar + timber[0-1] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.birch.tall.bare
     tool: edit_image_pixen
@@ -5967,6 +5978,7 @@ vegetation:
     size: 64
     anchor: [32, 50]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 04007a94-adef-42c9-abbb-4aad6ffbc5fa, seed: 5, source: 'veg.tree.oak.large', generations: 1, snap: 'foliage[1-4] + foliageSun[6] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.maple.large.bare
     tool: edit_image_pixen
@@ -5981,6 +5993,7 @@ vegetation:
     size: 112
     anchor: [56, 111]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 6dc7e885-30d7-4213-b1fe-743261ba0258, seed: 5, source: 'veg.tree.oak.tall', generations: 1, snap: 'foliage[1-4] + foliageSun[6] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.maple.tall.bare
     tool: edit_image_pixen
@@ -5996,6 +6009,7 @@ vegetation:
     height: 128
     anchor: [32, 127]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 1b806b18-88fb-4b33-b966-19a1307e2b3f, seed: 5, source: 'veg.tree.pine.tall (padded to 64x128)', generations: 1, snap: 'foliageDeep[1-7] by rank, ashlar[0] + timber + stone[1-3] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.poplar.tall.bare
     tool: edit_image_pixen
@@ -6040,6 +6054,7 @@ vegetation:
     height: 51
     anchor: [32, 50]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.oak.large.b.bare
     tool: nano_banana_3
@@ -6056,6 +6071,7 @@ vegetation:
     height: 102
     anchor: [32, 101]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-pine --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.pine.tall.b.snow
     tool: nano_banana_3
@@ -6072,6 +6088,7 @@ vegetation:
     height: 128
     anchor: [32, 127]
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-leafy --outline', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: veg.tree.poplar.tall.b.bare
     tool: nano_banana_3
