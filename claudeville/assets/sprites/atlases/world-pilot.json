@@ -427,7 +427,7 @@
       "id": "prop.lantern",
       "materialClass": "metal",
       "sourcePath": "props/prop.lantern.png",
-      "sourceSha256": "7e5691f7faf86d0e2073dc5f864e294a19777bcd68f33832c5d37d0be03515c2",
+      "sourceSha256": "37e07ee6faf9119779d26d380f254e7a346b30ca759b848901293fe75f7fe4a6",
       "sourceSize": {
         "h": 44,
         "w": 32
@@ -453,7 +453,7 @@
       "id": "prop.plazaBrazier",
       "materialClass": "stone",
       "sourcePath": "props/prop.plazaBrazier.png",
-      "sourceSha256": "ee563484036511c208e077e6ae907c5b67f81492551583560200f6748213fd92",
+      "sourceSha256": "3ec084053a845a1e1ad5a5d8ea9292830fc301b9fbf8ae14faa97f9f5ac2cfec",
       "sourceSize": {
         "h": 48,
         "w": 48
@@ -481,7 +481,7 @@
       "id": "prop.plazaBrazier.lit",
       "materialClass": "fire",
       "sourcePath": "props/prop.plazaBrazier.lit.png",
-      "sourceSha256": "265f26ec7c394a5e7d9d6117ed1eb0d9bc22699bf720a9aa3fd9c6a63b8dfd43",
+      "sourceSha256": "82542edf77eb6637a21227ff7700b2563a06989e0ff3260ead7b7a83fd0092f4",
       "sourceSize": {
         "h": 48,
         "w": 48
@@ -572,7 +572,7 @@
     }
   },
   "channelSha256": {
-    "albedo": "52694577e7698cba2c97c7150f49238c38efbf04b533d2c8187ebda0106d6f40",
+    "albedo": "03b6741c273211e7446d4a133886aeef0e4d00efad8b2d0715ac68fd0dc94b82",
     "emissive": "a2c48fdc7050df968d3c47dcdb917aac83543a8515dffb5ad30ce1fcf6b82b6d",
     "material": "3cd5ef2d4b83ec8daa34bacc5b441fce9bf76dba7536dba97e52bf96812366cb",
     "occluder": "1020487266f9f77ded4b0d2956f121becf511b561ab5963704894923db80fbdd"
@@ -2997,7 +2997,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "7e5691f7faf86d0e2073dc5f864e294a19777bcd68f33832c5d37d0be03515c2",
+      "sourceSha256": "37e07ee6faf9119779d26d380f254e7a346b30ca759b848901293fe75f7fe4a6",
       "sourceSize": {
         "h": 44,
         "w": 32
@@ -3041,7 +3041,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "ee563484036511c208e077e6ae907c5b67f81492551583560200f6748213fd92",
+      "sourceSha256": "3ec084053a845a1e1ad5a5d8ea9292830fc301b9fbf8ae14faa97f9f5ac2cfec",
       "sourceSize": {
         "h": 48,
         "w": 48
@@ -3095,7 +3095,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "265f26ec7c394a5e7d9d6117ed1eb0d9bc22699bf720a9aa3fd9c6a63b8dfd43",
+      "sourceSha256": "82542edf77eb6637a21227ff7700b2563a06989e0ff3260ead7b7a83fd0092f4",
       "sourceSize": {
         "h": 48,
         "w": 48

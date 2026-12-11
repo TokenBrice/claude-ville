@@ -238,14 +238,6 @@
       "maxColours": 105,
       "reason": "pre-Wave-0 atmosphere baseline; ratchet down on touch"
     },
-    "atmosphere.moon.crescent": {
-      "maxColours": 73,
-      "reason": "pre-Wave-0 atmosphere baseline; ratchet down on touch"
-    },
-    "atmosphere.rain.splash": {
-      "maxTierA": 0.1541,
-      "reason": "pre-Wave-0 atmosphere baseline; ratchet down on touch"
-    },
     "bridge.landmark.civic.ns": {
       "maxColours": 96,
       "maxTierA": 0.0984,
@@ -363,35 +355,6 @@
       "minGrainRatio": 0.6003,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.gullFlight": {
-      "maxTierA": 0.2303,
-      "maxGrainRatio": 1.6726,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.gullFlight.bank": {
-      "maxTierA": 0.1921,
-      "maxGrainRatio": 1.5046,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.gullFlight.down": {
-      "maxTierA": 0.2174,
-      "maxGrainRatio": 1.6992,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.gullFlight.level": {
-      "maxTierA": 0.2303,
-      "maxGrainRatio": 1.6726,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.gullFlight.up": {
-      "maxTierA": 0.1949,
-      "maxGrainRatio": 1.5329,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.gullPerch": {
-      "maxTierA": 0.3438,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.handcart": {
       "maxGrainRatio": 1.3893,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
@@ -419,10 +382,6 @@
     },
     "prop.harborShip.stack30": {
       "minGrainRatio": 0.6991,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.heron": {
-      "minGrainRatio": 0.6657,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.interior.anvilBench": {
@@ -512,16 +471,8 @@
       "minGrainRatio": 0.5512,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.villageGate": {
-      "minGrainRatio": 0.4457,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.villageGateDoors": {
       "minGrainRatio": 0.0907,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.villageWallSeaTower": {
-      "minGrainRatio": 0.3633,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "prop.wallIvyCurtain": {
