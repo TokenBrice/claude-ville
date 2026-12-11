@@ -83,15 +83,17 @@ test('Claude wizard models suppress the generic head effort crown while keeping 
         assert.equal(haikuMax.allowRuntimeEffortAccessory, true);
     }
 
-    // Non-Claude, non-Neon models keep the generic runtime effort accessory.
+    // Haiku (no bespoke effort visual) keeps the generic runtime effort accessory;
+    // Z.ai GLM now wears ProviderEffortRegalia instead.
     const glmMax = getModelVisualIdentity('glm-5', 'max', 'zai', 'agent-glm-1');
     assert.equal(isClaudeWizardIdentity(glmMax), false);
-    assert.equal(glmMax.allowRuntimeEffortAccessory, true);
+    assert.equal(glmMax.allowRuntimeEffortAccessory, false);
+    const haikuGenericMax = getModelVisualIdentity('claude-haiku-4-5', 'max', 'claude', 'agent-haiku-2');
     assert.equal(
         resolveHeadAccessory({
-            effortAccessory: glmMax.effortAccessory,
-            allowEffort: glmMax.allowRuntimeEffortAccessory !== false,
-            agentId: 'agent-glm-1',
+            effortAccessory: haikuGenericMax.effortAccessory,
+            allowEffort: haikuGenericMax.allowRuntimeEffortAccessory !== false,
+            agentId: 'agent-haiku-2',
             headCovered: true,
         }),
         'effortMax',

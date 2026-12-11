@@ -216,7 +216,9 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             || paletteKey === 'codex'
             || paletteKey === 'deepseek'
             || paletteKey === 'gemini'
-            || paletteKey === 'grok';
+            || paletteKey === 'grok'
+            || paletteKey === 'zai'
+            || paletteKey === 'kimi';
         return {
             family: null,
             modelClass: 'standard',
@@ -262,13 +264,15 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         // emissive charge and floating crystal prism pip; Claude wizard models
         // (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex effort
         // through ClaudeEffortHalo; DeepSeek, Gemini (non-Neon), and Grok
-        // express apex effort through ProviderEffortRegalia behind the head
-        // rather than stamping the generic yellow head effort crown.
+        // (plus Z.ai and Kimi) express apex effort through ProviderEffortRegalia
+        // behind the head rather than stamping the generic yellow head effort crown.
         const isNeon = row.modelClass === 'neon';
         const isClaudeWizard = row.paletteKey === 'claude' && row.modelClass !== 'haiku';
         const hasProviderRegalia = row.paletteKey === 'deepseek'
             || row.paletteKey === 'gemini'
-            || row.paletteKey === 'grok';
+            || row.paletteKey === 'grok'
+            || row.paletteKey === 'zai'
+            || row.paletteKey === 'kimi';
         return {
             ...baseIdentity,
             effortTier,

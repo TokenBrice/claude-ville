@@ -67,13 +67,13 @@ test('Neon suppresses the generic head effort crown while keeping effortTier and
     }
 
     // Models without a bespoke effort visual retain the generic runtime effort accessory policy.
-    const glmXhigh = getModelVisualIdentity('glm-5', 'xhigh', 'zai', 'agent-glm-1');
-    assert.equal(glmXhigh.allowRuntimeEffortAccessory, true);
+    const haikuXhigh = getModelVisualIdentity('claude-haiku-4-5', 'xhigh', 'claude', 'agent-haiku-1');
+    assert.equal(haikuXhigh.allowRuntimeEffortAccessory, true);
     assert.equal(
         resolveHeadAccessory({
-            effortAccessory: glmXhigh.effortAccessory,
-            allowEffort: glmXhigh.allowRuntimeEffortAccessory !== false,
-            agentId: 'agent-glm-1',
+            effortAccessory: haikuXhigh.effortAccessory,
+            allowEffort: haikuXhigh.allowRuntimeEffortAccessory !== false,
+            agentId: 'agent-haiku-1',
             headCovered: true,
         }),
         'effortXhigh',

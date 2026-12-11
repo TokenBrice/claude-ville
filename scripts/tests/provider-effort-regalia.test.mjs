@@ -22,6 +22,7 @@ import {
     providerEffortRegaliaStamp,
 } from '../../claudeville/src/presentation/character-mode/ProviderEffortRegalia.js';
 import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
+import anchors from '../../claudeville/assets/sprites/characters/anchors.json' with { type: 'json' };
 import { readPng } from '../sprites/lib/png.mjs';
 import { spritesRoot } from '../sprites/manifest-utils.mjs';
 
@@ -54,7 +55,7 @@ function stubCanvasDocument(t) {
     });
 }
 
-test('DeepSeek, Gemini (non-Neon), Grok, and Codex suppress generic head effort crowns while keeping Dashboard crests', () => {
+test('DeepSeek, Gemini (non-Neon), Grok, Codex, Z.ai, and Kimi suppress generic head effort crowns while keeping Dashboard crests', () => {
     const cases = [
         ['deepseek/deepseek-v4-pro', 'deepseek', 'deepseek'],
         ['deepseek/deepseek-flash', 'deepseek', 'deepseek'],
@@ -73,6 +74,11 @@ test('DeepSeek, Gemini (non-Neon), Grok, and Codex suppress generic head effort 
         ['gpt-5.5', 'codex', 'codex'],
         ['gpt-5.4', 'codex', 'codex'],
         ['gpt-5.3-codex-spark', 'codex', 'codex'],
+        ['glm-5', 'zai', 'zai'],
+        ['glm-5.1', 'zai', 'zai'],
+        ['glm-4.7-flash', 'zai', 'zai'],
+        ['kimi-k3', 'kimi', 'kimi'],
+        ['kimi-k2', 'kimi', 'kimi'],
     ];
     for (const [model, provider, expectedFamily] of cases) {
         for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
@@ -93,19 +99,17 @@ test('DeepSeek, Gemini (non-Neon), Grok, and Codex suppress generic head effort 
         }
     }
 
-    // Gemini Neon keeps NeonEffortPrism; Claude wizards keep ClaudeEffortHalo; Haiku/GLM/Kimi keep generic crowns.
+    // Gemini Neon keeps NeonEffortPrism; Claude wizards keep ClaudeEffortHalo; Haiku keeps the generic crown.
     assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('gemini-4-neon', 'ultra', 'antigravity')), null);
     assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('claude-mythos-5-2', 'max', 'claude')), null);
     assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('claude-haiku-4-5', 'max', 'claude')), null);
-    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('glm-5', 'max', 'zai')), null);
-    assert.equal(providerEffortRegaliaFamily(getModelVisualIdentity('kimi-k3', 'max', 'kimi')), null);
+    assert.equal(providerEffortRegaliaFamily('zai'), 'zai');
+    assert.equal(providerEffortRegaliaFamily('kimi'), 'kimi');
 
     assert.equal(getModelVisualIdentity('claude-haiku-4-5', 'max', 'claude').allowRuntimeEffortAccessory, true);
-    assert.equal(getModelVisualIdentity('glm-5', 'max', 'zai').allowRuntimeEffortAccessory, true);
-    assert.equal(getModelVisualIdentity('kimi-k3', 'max', 'kimi').allowRuntimeEffortAccessory, true);
 });
 
-test('all 12 NB3-authored provider regalia PNGs and emissive sidecars exist with valid dimensions, binary alpha, and bounded emission', () => {
+test('all 18 NB3-authored provider regalia PNGs and emissive sidecars exist with valid dimensions, binary alpha, and bounded emission', () => {
     for (const family of PROVIDER_REGALIA_FAMILIES) {
         for (const [tier, spec] of Object.entries(PROVIDER_REGALIA_TIERS)) {
             const overlayId = PROVIDER_REGALIA_OVERLAY_IDS[family][tier];
@@ -277,6 +281,20 @@ test('AgentSprite places provider effort regalia behind head on Layer 1 alongsid
     sprite.agent.isDeparted = true;
     sprite._layoutProviderRegaliaMark(ultraId, ultraId.spriteId, 100, 200, bounds, 92);
     assert.equal(sprite._providerRegaliaMark, null);
+});
+
+test('every Z.ai and Kimi body has a calibrated regalia head center inside its crown', () => {
+    for (const spriteId of ['agent.zai.glm', 'agent.zai.glm.b', 'agent.zai.flash', 'agent.kimi.base']) {
+        assert.ok(Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_HEAD_Y, spriteId), `${spriteId} calibrated`);
+        const apexY = anchors.models[spriteId].headApex.idle.s[0][1];
+        const headY = PROVIDER_REGALIA_HEAD_Y[spriteId];
+        assert.ok(headY >= apexY + 6 && headY <= apexY + 12, `${spriteId} halo center ${headY} frames head apex ${apexY}`);
+    }
+    for (const [model, provider, family] of [['glm-5', 'zai', 'zai'], ['kimi-k3', 'kimi', 'kimi']]) {
+        const id = getModelVisualIdentity(model, 'ultra', provider, 'agent-zk-1');
+        assert.equal(providerEffortRegaliaOverlayId(id, id.effortTier), `overlay.effort.${family}.ultra`);
+        assert.equal(providerEffortRegaliaOverlayId(id, 'high'), null);
+    }
 });
 
 test('all 4 new .b swarm bodies are reachable via model variants and calibrated for provider effort regalia', () => {

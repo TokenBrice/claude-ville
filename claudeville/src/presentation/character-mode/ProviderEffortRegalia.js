@@ -1,5 +1,5 @@
 // Provider-native behind-head effort regalia for DeepSeek, Gemini (non-Neon),
-// Grok, and Codex models. Replaces the generic yellow head crown
+// Grok, Codex, Z.ai (GLM), and Kimi (Moonshot) models. Replaces the generic yellow head crown
 // (`overlay.accessory.effort{Xhigh,Max,Ultra}`) at apex reasoning tiers
 // (`xhigh`, `max`, `ultra`) with NB3-authored pixel-art behind-head halos
 // (`overlay.effort.<family>.<tier>.png` + `.emissive.png` sidecars) riding
@@ -14,6 +14,8 @@ export const PROVIDER_REGALIA_FAMILIES = Object.freeze([
     'gemini',
     'grok',
     'codex',
+    'zai',
+    'kimi',
 ]);
 
 export const PROVIDER_REGALIA_TIERS = Object.freeze({
@@ -45,6 +47,16 @@ export const PROVIDER_REGALIA_OVERLAY_IDS = Object.freeze({
         xhigh: 'overlay.effort.codex.xhigh',
         max: 'overlay.effort.codex.max',
         ultra: 'overlay.effort.codex.ultra',
+    }),
+    zai: Object.freeze({
+        xhigh: 'overlay.effort.zai.xhigh',
+        max: 'overlay.effort.zai.max',
+        ultra: 'overlay.effort.zai.ultra',
+    }),
+    kimi: Object.freeze({
+        xhigh: 'overlay.effort.kimi.xhigh',
+        max: 'overlay.effort.kimi.max',
+        ultra: 'overlay.effort.kimi.ultra',
     }),
 });
 
@@ -86,6 +98,12 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.codex.gpt54': 28,
     'agent.codex.gpt53spark': 29,
     'agent.codex.base': 29,
+    // Z.ai (GLM): bald sage, kasa-hat wanderer, cropped-hair flash runner
+    'agent.zai.glm': 28,
+    'agent.zai.glm.b': 27,
+    'agent.zai.flash': 28,
+    // Kimi (Moonshot)
+    'agent.kimi.base': 29,
 });
 
 const PROVIDER_REGALIA_MATERIAL_NAME = Object.freeze({
@@ -93,6 +111,8 @@ const PROVIDER_REGALIA_MATERIAL_NAME = Object.freeze({
     gemini: 'glass-rune',
     grok: 'glass-rune',
     codex: 'metal',
+    zai: 'metal',
+    kimi: 'glass-rune',
 });
 
 // Fallback pixel palettes used only before the NB3 PNGs decode or in headless
@@ -130,6 +150,22 @@ const PROVIDER_REGALIA_PALETTES = Object.freeze({
         bright: '#f2cc68',
         core: '#fef4d4',
         rune: '#6ae0da',
+    }),
+    zai: Object.freeze({
+        ink: '#060402',
+        deep: '#92301c',
+        mid: '#c84a26',
+        bright: '#dca040',
+        core: '#f6dc98',
+        rune: '#ee7a32',
+    }),
+    kimi: Object.freeze({
+        ink: '#060402',
+        deep: '#6c5a84',
+        mid: '#8eb2c8',
+        bright: '#c4dcea',
+        core: '#f0f4fa',
+        rune: '#e48eae',
     }),
 });
 
@@ -190,6 +226,8 @@ export function providerEffortRegaliaFamily(identity) {
     if (paletteKey === 'deepseek') return 'deepseek';
     if (paletteKey === 'grok') return 'grok';
     if (paletteKey === 'codex') return 'codex';
+    if (paletteKey === 'zai') return 'zai';
+    if (paletteKey === 'kimi') return 'kimi';
     if (paletteKey === 'gemini' && modelClass !== 'neon') return 'gemini';
     return null;
 }
@@ -320,7 +358,7 @@ export function buildProviderRegaliaFallbackGrid(family, tier) {
                 setCode(x, y, code);
             } else if (innerRadius > 0 && Math.abs(d - innerRadius) <= 0.48) {
                 const ang = Math.atan2(dy, dx);
-                const spokes = fam === 'codex' ? 12 : fam === 'gemini' ? 8 : 16;
+                const spokes = fam === 'codex' || fam === 'zai' ? 12 : fam === 'gemini' || fam === 'kimi' ? 8 : 16;
                 const sector = ((ang + Math.PI) / (Math.PI * 2)) * spokes;
                 const nearest = Math.round(sector);
                 if (Math.abs(sector - nearest) < (t === 'ultra' ? 0.30 : 0.22)) {
