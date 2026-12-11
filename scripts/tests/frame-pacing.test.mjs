@@ -55,12 +55,15 @@ test('a 60 Hz display never drops a frame, with vsync jitter or a slightly fast 
     }
 });
 
-test('every panel faster than 60 Hz renders at most 61 fps and not much less than 60', () => {
-    for (const hz of [75, 90, 100, 120, 144, 165, 240, 360]) {
-        const { rendered } = run(ticks(hz, 20, { jitterMs: 0.3 }));
-        const fps = rendered / 20;
-        assert.ok(fps <= 61, `${hz} Hz rendered ${fps} fps`);
-        assert.ok(fps >= 59, `${hz} Hz rendered only ${fps} fps`);
+test('paced skips keep their phase at integer refresh rates up to 360 Hz', () => {
+    for (const [target, simulate] of [[60, run], [30, runAmbient]]) {
+        for (let hz = target; hz <= 360; hz++) {
+            for (const jitterMs of [0, 0.3]) {
+                const { rendered } = simulate(ticks(hz, 10, { jitterMs }));
+                assert.ok(Math.abs(rendered - target * 10) <= 2,
+                    `${hz} Hz ±${jitterMs} ms rendered ${rendered / 10} fps at ${target} fps target`);
+            }
+        }
     }
 });
 

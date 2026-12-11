@@ -5,13 +5,9 @@
 //
 // A tick renders once the time since the last rendered tick reaches the
 // pacing interval, less a small tolerance so a 60 Hz display's slightly early
-// ticks never drop. The difference from the interval carries to the next
-// frame: lateness up to half an interval, so a 75-165 Hz panel averages
-// 60 fps instead of falling to every second or third vsync; earliness only
-// after skipped ticks (a panel faster than 60 Hz), so the tolerance never
-// lifts the average above 60. Earliness straight after a rendered tick is a
-// 60 Hz display's jitter, and is forgiven.
-
+// ticks never drop. Keep both early and late phase across consecutive
+// renders. A faster display can render several ticks in a row before the
+// next skip (e.g. eight of nine at 67.5 Hz).
 //
 // FP-1b: an ambient-only frame renders at 30 fps. Every stepped ambient
 // cadence is 12 Hz or slower (docs/motion-budget.md), so each of its steps
@@ -21,7 +17,9 @@
 
 export const FRAME_PACING_FPS = 60;
 export const FRAME_PACING_INTERVAL_MS = 1000 / FRAME_PACING_FPS;
-export const FRAME_PACING_TOLERANCE_MS = 2;
+// Opposite ends of ±1.5 ms timestamp jitter can be 3 ms apart.
+export const FRAME_PACING_TOLERANCE_MS = 3.1;
+const CLOCK_DRIFT_MS = 0.02; // A nominal 60 Hz panel can report 60.05 Hz.
 export const AMBIENT_FRAME_PACING = true;
 export const AMBIENT_FRAME_PACING_FPS = 30;
 export const AMBIENT_FRAME_PACING_INTERVAL_MS = 1000 / AMBIENT_FRAME_PACING_FPS;
@@ -97,11 +95,16 @@ export function admitFrame(pacing, tickMs, ambient = false) {
         return true;
     }
     const targetMs = pacing.ambient ? AMBIENT_FRAME_PACING_INTERVAL_MS : FRAME_PACING_INTERVAL_MS;
-    // Lateness carried from the 30 fps cadence never exceeds the 60 fps one's.
-    const owedMs = tickMs - lastRender + Math.min(pacing.carryMs, targetMs / 2);
+    const elapsed = tickMs - lastRender;
+    const owedMs = elapsed + Math.min(pacing.carryMs, targetMs);
     if (owedMs < targetMs - FRAME_PACING_TOLERANCE_MS) return false;
     const carryMs = owedMs - targetMs;
-    pacing.carryMs = Math.min(targetMs / 2, lastTick > lastRender ? carryMs : Math.max(0, carryMs));
+    // After a paced skip, the next vsync may land almost a full period
+    // late. Truncating that remainder to half loses frames around 72 Hz.
+    // A real stall (no intervening tick) still gets at most half a period.
+    const limit = tickMs - lastTick > 1.5 * targetMs ? targetMs / 2 : targetMs;
+    const drift = lastTick === lastRender ? CLOCK_DRIFT_MS : 0;
+    pacing.carryMs = carryMs < 0 ? Math.min(0, carryMs + drift) : Math.min(limit, carryMs);
     pacing.lastRenderMs = tickMs;
     pacing.intervalMs = Math.max(FRAME_PACING_INTERVAL_MS, tickMs - lastTick);
     return true;
