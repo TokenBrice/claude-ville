@@ -198,7 +198,11 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                     if (hasPriority) {
                         const pCrossStep = (proposedX - desc.x) * perpX + (proposedY - desc.y) * perpY;
                         const crossErr = desiredCross - desc.bridgeCrossOffset;
-                        const blendedCross = pCrossStep * 0.65 + crossErr * 0.35;
+                        // A waiting walker at the mouth can push the exit
+                        // stride off the deck and trigger repeated reroutes.
+                        // Follow our lane until the landing is clear.
+                        const blendedCross = onTwoWayDeck && blocker.other.bridgeZone === 'landing'
+                            ? crossErr : pCrossStep * 0.65 + crossErr * 0.35;
                         const crossDelta = Math.max(-stepLen * 0.65, Math.min(stepLen * 0.65, blendedCross));
                         const alongDelta = Math.sqrt(Math.max(0.09, stepLen * stepLen - crossDelta * crossDelta));
                         const gx = desc.x + travelX * alongDelta + perpX * crossDelta;

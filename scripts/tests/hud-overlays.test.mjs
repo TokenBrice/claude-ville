@@ -252,16 +252,16 @@ test('AttentionPlates applies 14px hysteresis and 500ms dwell to offscreenSide a
     const state = {};
 
     // 1. offscreenSide hysteresis (14 px) + dwell (500 ms)
-    const walker = { x: 4, y: 400, agent: { id: 'edge-1', name: 'Moss', status: AgentStatus.WAITING_ON_USER, statusSince: 100 } };
-    // First frame: beacon left = 4 - 9 = -5 < 0 -> docked left
+    const walker = { x: 7, y: 400, agent: { id: 'edge-1', name: 'Moss', status: AgentStatus.WAITING_ON_USER, statusSince: 100 } };
+    // The 24 px mount begins five pixels beyond the left edge.
     const f0 = layoutAttentionPlates(ctx, { sprites: [walker], camera, viewport, state, dwellNow: 1000, now: 1000 });
     assert.equal(f0.plates[0].side, 'left');
     // Step 10 px inward (beacon left = +5, inside 14 px hysteresis band): stays left even past 500 ms.
-    walker.x = 14;
+    walker.x = 17;
     const f1 = layoutAttentionPlates(ctx, { sprites: [walker], camera, viewport, state, dwellNow: 2000, now: 2000 });
     assert.equal(f1.plates[0].side, 'left', 'within 14 px hysteresis band stays docked');
     // Step 20 px past edge (beacon left = +15 > 14): holds for 500 ms dwell, then undocks.
-    walker.x = 24;
+    walker.x = 27;
     const f2 = layoutAttentionPlates(ctx, { sprites: [walker], camera, viewport, state, dwellNow: 2200, now: 2200 });
     assert.equal(f2.plates[0].side, 'left', 'starts dwell timer');
     const f3 = layoutAttentionPlates(ctx, { sprites: [walker], camera, viewport, state, dwellNow: 2600, now: 2600 });

@@ -1155,6 +1155,9 @@ export async function captureVisualRun(options) {
                     if (options.disablePostFx) url.searchParams.set('postfx', '0');
                     if (options.frontier || item.frontier) url.searchParams.set('frontier', '1');
                     url.searchParams.set('scenario', item.scenario);
+                    // The dense timeline changes a tool every 220 ms. Compare
+                    // the same 80 workers and 20 resting agents on every GPU.
+                    if (item.scenario === 'dense-100-agents') url.searchParams.set('simInitial', '1');
                     url.searchParams.set('renderer', options.backend);
                     await page.goto(url.href, { waitUntil: 'load', timeout: 60_000 });
                     await page.waitForFunction(

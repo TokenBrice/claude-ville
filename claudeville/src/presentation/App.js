@@ -468,7 +468,9 @@ export class App {
                 this.retoldDay = recordedDay;
                 this.agentSimulator = new mod.default({
                     world: this.world, agentManager: this.agentManager, eventBus,
-                    recordedDay, scenario, timelapse: params.get('timelapse') === '1',
+                    recordedDay, timelapse: params.get('timelapse') === '1',
+                    // A frozen cast must be seeded before any real-time tool changes.
+                    scenario: scenario && params.get('simInitial') === '1' ? { ...scenario, timeline: [] } : scenario,
                 });
                 this.agentSimulator.start();
             }
