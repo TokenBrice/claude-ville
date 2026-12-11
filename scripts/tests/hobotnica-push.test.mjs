@@ -559,6 +559,112 @@ test('supersedes stamps sessionEndedAt on old session, sets successor supersedes
   }
 });
 
+test('v1 ignores old and repeated frames without extending freshness or resurrecting removals', () => {
+  let now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const worker = makeAgent({ provider: 'zai' });
+  const send = overrides => store.ingest(makeSnapshot([worker], overrides));
+  send({ seq: 1 });
+  send({ type: 'delta', seq: 3, removes: [worker.key] });
+  const expiry = store.nextExpiryAt();
+  now += 5_000;
+  for (const frame of [
+    { type: 'delta', seq: 2, upserts: [worker] },
+    { type: 'delta', seq: 3, upserts: [worker] },
+    { seq: 1 },
+    { type: 'heartbeat', seq: 2 },
+  ]) {
+    assert.equal(send(frame).changed, false);
+    assert.deepEqual(store.fold([]), []);
+    assert.equal(store.nextExpiryAt(), expiry);
+  }
+
+  // Legacy frames apply in arrival order without rewinding the numbered stream.
+  send({ type: 'delta', seq: undefined, upserts: [worker] });
+  assert.equal(send({ type: 'clear', seq: 2 }).changed, false);
+  assert.equal(store.fold([]).length, 1);
+  send({ type: 'clear', seq: 4 });
+  assert.equal(send({ seq: 3 }).changed, false);
+  assert.deepEqual(store.fold([]), []);
+});
+
+test('v1 starts at zero, resets once per boot and ignores late traffic from retired boots', () => {
+  let now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const worker = makeAgent({ provider: 'zai' });
+  store.ingest(makeSnapshot([], { seq: 100 }));
+  store.ingest(makeSnapshot([worker], { bootId: 'boot-2', seq: 0 }));
+  const expiry = store.nextExpiryAt();
+  now += 500;
+  for (const type of ['snapshot', 'delta', 'heartbeat', 'clear']) {
+    const frame = makeSnapshot([], { type, seq: 101, removes: [worker.key] });
+    assert.equal(store.ingest(frame).changed, false);
+  }
+  assert.equal(store.ingest(makeSnapshot([worker], { bootId: 'boot-2', seq: 0 })).changed, false);
+  assert.equal(store.nextExpiryAt(), expiry);
+  assert.equal(store.fold([]).length, 1);
+  store.ingest(makeSnapshot([], { type: 'clear', bootId: 'boot-2', seq: 1 }));
+  assert.deepEqual(store.fold([]), []);
+});
+
+test('rejected v1 envelopes cannot evict, reset, refresh or advance an instance', () => {
+  let now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const worker = makeAgent({ provider: 'zai', recentMessages: [{ content: 'Still here' }] });
+  store.ingest(makeSnapshot([worker]));
+  const before = store.fold([]);
+  const expiry = store.nextExpiryAt();
+  now += 500;
+  for (const invalid of [
+    { agents: null, bootId: 'new' },
+    { totalChunks: 0, bootId: 'new' },
+    { type: 'delta', removes: {}, bootId: 'new' },
+    { type: 'delta', upserts: null },
+    { type: 'delta', instanceId: 'another' },
+  ]) {
+    assert.throws(() => store.ingest(makeSnapshot([], { seq: 99, ...invalid })), { code: /^INVALID_/ });
+    assert.equal(store.instanceCount, 1);
+    assert.equal(store.nextExpiryAt(), expiry);
+    assert.equal(store.getDetail('zai', before[0].sessionId).messages[0].content, 'Still here');
+  }
+  assert.equal(store.fold([])[0].sessionId, before[0].sessionId);
+  assert.equal(store.ingest(makeSnapshot([], { seq: 2 })).committed, true);
+  assert.deepEqual(store.fold([]), []);
+});
+
+test('v1 assembles each chunk once and a newer delta invalidates incomplete snapshots', () => {
+  let now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const first = makeAgent({ provider: 'zai' });
+  const second = makeAgent({ provider: 'zai', key: 'second', owningThreadId: 'two' });
+  const chunk = (seq, chunkIndex, agent) => store.ingest(makeSnapshot([agent], {
+    seq, snapshotId: 'parts', chunkIndex, totalChunks: 2,
+  }));
+  assert.equal(chunk(1, 1, second).committed, false);
+  const expiry = store.nextExpiryAt();
+  now += 100;
+  assert.equal(chunk(1, 1, first).committed, false);
+  assert.equal(store.ingest(makeSnapshot([], { snapshotId: 'other', totalChunks: 2 })).committed, false);
+  assert.equal(store.ingest(makeSnapshot([], { snapshotId: 'parts', totalChunks: 3 })).committed, false);
+  assert.equal(store.nextExpiryAt(), expiry);
+  assert.equal(chunk(1, 0, first).committed, true);
+  assert.equal(store.fold([]).length, 2);
+  assert.equal(chunk(1, 0, first).committed, false);
+  assert.equal(chunk(1, 1, second).committed, false);
+
+  assert.equal(chunk(2, 0, first).committed, false);
+  store.ingest(makeSnapshot([], { type: 'delta', seq: 3, removes: [first.key] }));
+  assert.equal(chunk(2, 1, second).committed, false);
+  assert.deepEqual(store.fold([]).map(s => s.sessionId), ['zai-hbt-two']);
+  assert.equal(chunk(4, 1, second).committed, false, 'no mixing with old partial snapshots');
+  assert.equal(chunk(4, 0, first).committed, true);
+
+  assert.equal(chunk(undefined, 0, first).committed, false);
+  store.ingest(makeSnapshot([], { type: 'delta', seq: undefined, removes: [first.key] }));
+  assert.equal(chunk(undefined, 1, second).committed, false);
+  assert.deepEqual(store.fold([]).map(s => s.sessionId), ['zai-hbt-two']);
+});
+
 test('instance isolation, bootId reset, chunked snapshot atomic commit, and 30s/60s TTL + SessionResidency', () => {
   let clock = 1_750_000_000_000;
   const store = new HobotnicaPushStore({ now: () => clock });
@@ -609,7 +715,7 @@ test('instance isolation, bootId reset, chunked snapshot atomic commit, and 30s/
   store.ingest(makeSnapshot([
     makeAgent({ key: 'prod-glm', owningThreadId: 'th-prod-1', providerDriver: 'zai', model: 'glm-5.4', phase: 'tool_running', activeToolName: 'Bash', updatedAtMs: clock }),
     makeAgent({ key: 'prod-claude', owningThreadId: 'th-prod-c', providerDriver: 'claudeAgent', nativeSessionId: 'claude-ttl-1', phase: 'tool_running', activeToolName: 'Edit', updatedAtMs: clock }),
-  ], { instanceId: 'prod', bootId: 'b-prod', mode: 'prod', serverTimeMs: clock }), clock);
+  ], { instanceId: 'prod', bootId: 'b-prod', mode: 'prod', seq: 2, serverTimeMs: clock }), clock);
 
   const residency = new SessionResidency();
   const freshFold = store.fold([diskClaude], clock, { normalizeSession });
@@ -1169,6 +1275,45 @@ test('a Hobotnica root stays in the village between runs while its GLM delegate 
   } finally {
     manager.stop();
   }
+});
+
+test('only a newer active pushed turn reopens an ended disk worker through AgentManager', t => {
+  const now = 1_750_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const end = now - 2_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const world = new World();
+  const manager = new AgentManager(world, { clock: () => now });
+  t.after(() => manager.stop());
+  const disk = ['claude', 'zai'].map(provider => normalizeSession({
+    sessionId: provider === 'claude' ? 'claude-id' : 'zai-id',
+    provider, sessionEndedAt: end, turnState: 'awaiting_input', lastActivity: end,
+  }));
+  let seq = 0;
+  const check = (overrides, expectedEnd) => {
+    const agents = disk.map(({ provider, sessionId }) => makeAgent({
+      key: provider, provider, nativeSessionId: sessionId, origin: 'app_owned',
+      childThreadId: provider, parentThreadId: 'parent', phase: 'working',
+      updatedAtMs: now, ...overrides,
+    }));
+    store.ingest(makeSnapshot(agents, { seq: ++seq }));
+    store.ingest(makeSnapshot([], { type: 'heartbeat', seq: ++seq }));
+    const sessions = store.fold(disk, now, { normalizeSession });
+    manager.handleWebSocketMessage({ sessions });
+    assert.equal(sessions.length, disk.length);
+    for (const session of sessions) {
+      assert.equal(session.sessionEndedAt, expectedEnd, session.provider);
+      if (expectedEnd) assert.equal(world.agents.has(session.sessionId), false);
+      else assert.equal(world.agents.get(session.sessionId)?.status, AgentStatus.WORKING);
+    }
+  };
+  check({ startedAtMs: undefined }, end);
+  check({ lastTurnActivityAtMs: end }, end);
+  check({ lastTurnActivityAtMs: end + 1 }, null);
+  check({ lastTurnActivityAtMs: end + 1, sessionEndedAt: now }, now);
+  check({ phase: 'tool_running', startedAtMs: end + 1 }, null);
+  check({ phase: 'completed', completedAtMs: now, lastTurnActivityAtMs: end + 1 }, now);
+  check({ phase: 'idle', lastTurnActivityAtMs: end + 1 }, end);
 });
 
 test('completedAtMs ends Hobotnica delegates in terminal phases', () => {

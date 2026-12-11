@@ -18,6 +18,7 @@ const PUSH_DROP_TTL_MS = 60_000;
 const DEFAULT_ACTIVE_THRESHOLD_MS = 2 * 60 * 1000;
 
 const MAX_INSTANCES = 8;
+const MAX_RETIRED_BOOTS_PER_INSTANCE = 32;
 const MAX_ENTRIES_PER_INSTANCE = 256;
 const MAX_TOMBSTONES = 256;
 const TOMBSTONE_TTL_MS = 5 * 60_000;
@@ -497,7 +498,7 @@ function sanitizeAgentEntry(raw, instanceId, now) {
       ? Math.min(raw.lastTurnActivityAtMs, maxAllowedTs)
       : null;
   const turnActivityAtMs = lastTurnActivityAtMs ?? updatedAtMs;
-  const startedAtMs = clampTs(raw.startedAtMs ?? raw.startedAt, now, updatedAtMs);
+  const startedAtMs = clampTs(raw.startedAtMs ?? raw.startedAt, now, null);
   const completedAtMs = clampTs(raw.completedAtMs, now, null);
   const pendingActions = normalizePendingActions(raw.pendingActions, now);
   const lifecycle = derivePushLifecycle(raw, origin, pendingActions, { updatedAtMs, turnActivityAtMs, completedAtMs, now });
@@ -589,9 +590,9 @@ class HobotnicaPushStore {
         instanceId,
         bootId,
         mode,
-        lastSeq: 0,
+        lastSeq: null,
+        retiredBootIds: new Set(),
         lastSeenAt: now,
-        wasStale: false,
         entries: new Map(),
         details: new Map(),
         pendingChunks: new Map(),
@@ -599,15 +600,19 @@ class HobotnicaPushStore {
         lastFoldCanonicals: new Map(),
       };
       this._instances.set(instanceId, instance);
-      return { instance, reset: false };
+      return { instance, reset: false, revived: false };
     }
 
-    const wasStale = now - instance.lastSeenAt >= PUSH_STALE_TTL_MS;
+    const revived = now - instance.lastSeenAt >= PUSH_STALE_TTL_MS;
     let reset = false;
     if (instance.bootId !== bootId) {
       reset = instance.entries.size > 0;
+      instance.retiredBootIds.add(instance.bootId);
+      if (instance.retiredBootIds.size > MAX_RETIRED_BOOTS_PER_INSTANCE) {
+        instance.retiredBootIds.delete(instance.retiredBootIds.values().next().value);
+      }
       instance.bootId = bootId;
-      instance.lastSeq = 0;
+      instance.lastSeq = null;
       instance.entries.clear();
       instance.details.clear();
       instance.pendingChunks.clear();
@@ -616,8 +621,7 @@ class HobotnicaPushStore {
     }
     if (mode) instance.mode = mode;
     instance.lastSeenAt = now;
-    instance.wasStale = wasStale;
-    return { instance, reset };
+    return { instance, reset, revived };
   }
 
   _pruneTombstones(instance, now) {
@@ -745,7 +749,6 @@ class HobotnicaPushStore {
 
   ingest(envelope, nowOverride = null) {
     const now = nowOverride !== null ? nowOverride : this._now();
-    this.prune(now);
 
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
       throw makeValidationError('INVALID_ENVELOPE', 'invalid hobotnica telemetry envelope');
@@ -765,41 +768,18 @@ class HobotnicaPushStore {
     if (!bootId) {
       throw makeValidationError('INVALID_BOOT_ID', 'invalid bootId');
     }
-    if (envelope.seq !== undefined) {
-      if (typeof envelope.seq !== 'number' || !Number.isInteger(envelope.seq) || envelope.seq < 0) {
-        throw makeValidationError('INVALID_SEQ', 'invalid seq');
-      }
+    const { seq, chunkIndex = 0, totalChunks = 1 } = envelope;
+    if (seq !== undefined && (!Number.isSafeInteger(seq) || seq < 0)) {
+      throw makeValidationError('INVALID_SEQ', 'invalid seq');
     }
     const mode = envelope.mode === 'dev' || envelope.mode === 'prod' ? envelope.mode : 'dev';
 
-    const { instance, reset } = this._getOrCreateInstance(instanceId, bootId, mode, now);
-    if (typeof envelope.seq === 'number' && envelope.seq > instance.lastSeq) {
-      instance.lastSeq = envelope.seq;
-    }
-
-    if (type === 'heartbeat') {
-      const revived = instance.wasStale;
-      instance.wasStale = false;
-      return { accepted: true, changed: reset || revived };
-    }
-
-    if (type === 'clear') {
-      const hadEntries = instance.entries.size > 0;
-      instance.entries.clear();
-      instance.details.clear();
-      instance.pendingChunks.clear();
-      instance.supersededTombstones.clear();
-      instance.lastFoldCanonicals.clear();
-      instance.wasStale = false;
-      return { accepted: true, changed: reset || hadEntries };
-    }
-
+    // Validate before pruning, allocating or switching boots. Even a rejected
+    // frame from a new instance must not evict a live roster.
     if (type === 'snapshot') {
       if (!Array.isArray(envelope.agents)) {
         throw makeValidationError('INVALID_SNAPSHOT', 'snapshot agents must be an array');
       }
-      const chunkIndex = envelope.chunkIndex === undefined ? 0 : envelope.chunkIndex;
-      const totalChunks = envelope.totalChunks === undefined ? 1 : envelope.totalChunks;
       if (
         !Number.isInteger(totalChunks)
         || totalChunks < 1
@@ -810,7 +790,55 @@ class HobotnicaPushStore {
       ) {
         throw makeValidationError('INVALID_SNAPSHOT_CHUNK', 'invalid snapshot chunk metadata');
       }
-      const snapshotId = boundStr(envelope.snapshotId, 128) || `snap-${now}`;
+    } else if (type === 'delta') {
+      const hasUpserts = envelope.upserts !== undefined;
+      const hasRemoves = envelope.removes !== undefined;
+      if (!hasUpserts && !hasRemoves) {
+        throw makeValidationError('INVALID_DELTA', 'delta must include upserts or removes');
+      }
+      if (hasUpserts && !Array.isArray(envelope.upserts)) {
+        throw makeValidationError('INVALID_DELTA', 'delta upserts must be an array');
+      }
+      if (hasRemoves && !Array.isArray(envelope.removes)) {
+        throw makeValidationError('INVALID_DELTA', 'delta removes must be an array');
+      }
+    }
+
+    this.prune(now);
+    const current = this._instances.get(instanceId);
+    const snapshotId = boundStr(envelope.snapshotId, 128);
+    const sameBoot = current?.bootId === bootId;
+    const isChunk = type === 'snapshot' && totalChunks > 1;
+    let pending = isChunk && sameBoot ? current.pendingChunks.get(snapshotId) : null;
+    if (pending && pending.seq !== seq) pending = null;
+
+    // A numbered frame owns its sequence. Only unseen parts of that same
+    // snapshot may share it. Legacy unnumbered frames retain arrival order.
+    const outOfOrder = sameBoot && seq !== undefined && current.lastSeq !== null
+      && (seq < current.lastSeq || (seq === current.lastSeq && !pending));
+    const invalidPart = pending && (pending.totalChunks !== totalChunks || pending.chunks.has(chunkIndex));
+    if (current?.retiredBootIds.has(bootId) || outOfOrder || invalidPart) {
+      return { accepted: true, changed: false, committed: false };
+    }
+
+    const { instance, reset, revived } = this._getOrCreateInstance(instanceId, bootId, mode, now);
+    if (seq !== undefined) instance.lastSeq = seq;
+
+    if (type === 'heartbeat') {
+      return { accepted: true, changed: reset || revived };
+    }
+
+    if (type === 'clear') {
+      const hadEntries = instance.entries.size > 0;
+      instance.entries.clear();
+      instance.details.clear();
+      instance.pendingChunks.clear();
+      instance.supersededTombstones.clear();
+      instance.lastFoldCanonicals.clear();
+      return { accepted: true, changed: reset || hadEntries };
+    }
+
+    if (type === 'snapshot') {
       const sanitized = [];
       for (const rawAgent of envelope.agents) {
         let parsed = null;
@@ -824,24 +852,22 @@ class HobotnicaPushStore {
 
       if (totalChunks === 1) {
         this._commitSnapshot(instance, sanitized, now);
-        instance.wasStale = false;
         return { accepted: true, changed: true, committed: true };
       }
 
-      let pending = instance.pendingChunks.get(snapshotId);
-      if (!pending || pending.totalChunks !== totalChunks) {
+      if (!pending) {
         while (instance.pendingChunks.size >= MAX_PENDING_SNAPSHOTS_PER_INSTANCE) {
           const oldestSnap = instance.pendingChunks.keys().next().value;
           if (oldestSnap === undefined) break;
           instance.pendingChunks.delete(oldestSnap);
         }
-        pending = { totalChunks, chunks: new Map(), createdAt: now };
+        pending = { seq, totalChunks, chunks: new Map() };
         instance.pendingChunks.set(snapshotId, pending);
       }
       pending.chunks.set(chunkIndex, sanitized);
 
       if (pending.chunks.size < totalChunks) {
-        return { accepted: true, changed: reset, committed: false };
+        return { accepted: true, changed: reset || revived, committed: false };
       }
 
       const assembled = [];
@@ -850,25 +876,13 @@ class HobotnicaPushStore {
         if (part) assembled.push(...part);
       }
       this._commitSnapshot(instance, assembled, now);
-      instance.wasStale = false;
       return { accepted: true, changed: true, committed: true };
     }
 
-    // type === 'delta'
-    const hasUpserts = envelope.upserts !== undefined;
-    const hasRemoves = envelope.removes !== undefined;
-    if (!hasUpserts && !hasRemoves) {
-      throw makeValidationError('INVALID_DELTA', 'delta must include upserts or removes');
-    }
-    if (hasUpserts && !Array.isArray(envelope.upserts)) {
-      throw makeValidationError('INVALID_DELTA', 'delta upserts must be an array');
-    }
-    if (hasRemoves && !Array.isArray(envelope.removes)) {
-      throw makeValidationError('INVALID_DELTA', 'delta removes must be an array');
-    }
-
-    let changed = reset || instance.wasStale;
-    instance.wasStale = false;
+    // A partially assembled snapshot predates this delta. Its remaining
+    // parts must never undo an upsert or removal, even without a sequence.
+    instance.pendingChunks.clear();
+    let changed = reset || revived;
 
     const recordRemovalTombstone = (entryKey, entry, aliasTarget = null) => {
       const canonicalId = this._resolveEntryRemovalCanonical(instance, entryKey, entry, now);
@@ -1134,87 +1148,9 @@ class HobotnicaPushStore {
       for (const entry of instance.entries.values()) {
         const isDelegate = Boolean(entry.parentThreadId) || entry.origin === 'app_owned';
 
-        if (DISK_BACKED_PROVIDERS.has(entry.provider)) {
-          // Pre-native hold: never spawn phantom villagers before native ID arrives.
-          if (!entry.nativeSessionId && !(entry.provider === 'codex' && entry.rolloutPath)) {
-            continue;
-          }
-          const matchedIdx = this._matchDiskSessionIndex(entry, diskIndex);
-          if (matchedIdx >= 0) {
-            const disk = out[matchedIdx];
-            const canonicalId = disk.sessionId;
-            diskMatchedCanonicals.add(canonicalId);
-            registerLookup(instanceId, entry, canonicalId);
-            // After 30s without push/heartbeat, disk-backed villagers drop the
-            // push overlay and fall back to their disk state.
-            if (stale) continue;
-
-            const resolvedProject = disk.project || entry.cwd || null;
-            const pushRenamedTitle = entry.titleRenamed && entry.title ? entry.title : null;
-            const resolvedAgentName = disk.userNamed
-              ? (pushRenamedTitle || disk.agentName)
-              : (pushRenamedTitle || disk.agentName || entry.title || entry.role || null);
-            const resolvedName = disk.userNamed
-              ? (pushRenamedTitle || disk.name || disk.agentName)
-              : (pushRenamedTitle || disk.name || disk.agentName || entry.title || entry.role || null);
-            const overlaid = {
-              ...disk,
-              // Preserve disk gitEvents, dialogue, lastResults, todos, compactions,
-              // repoRoot, worktree, sendMessages, permissionMode, script, openQuestion.
-              project: resolvedProject,
-              turnState: entry.turnState !== 'unknown' ? entry.turnState : disk.turnState,
-              pendingTool: entry.pendingTool ?? (entry.turnState === 'tool_pending' ? disk.pendingTool : null),
-              pendingSince: entry.pendingSince ?? (entry.turnState === 'tool_pending' ? disk.pendingSince : null),
-              awaitingSince: entry.awaitingSince ?? (entry.turnState === 'awaiting_input' ? disk.awaitingSince : null),
-              waitReason: entry.waitReason,
-              waitAudience: entry.waitAudience,
-              promptDetail: entry.promptDetail ?? undefined,
-              apiError: entry.apiError || disk.apiError || null,
-              sessionEndedAt: entry.sessionEndedAt || disk.sessionEndedAt || null,
-              workingSet: entry.workingSet.length > 0
-                ? mergeWorkingSets(disk.workingSet, entry.workingSet, resolvedProject)
-                : (Array.isArray(disk.workingSet) ? disk.workingSet : []),
-              tokenUsage: hasObservedTokens(disk.tokenUsage)
-                ? disk.tokenUsage
-                : (entry.tokenUsage || disk.tokenUsage || null),
-              taskProgress: disk.taskProgress || entry.planProgress || null,
-              lastActivity: entry.lastTurnActivityAtMs ?? Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs),
-              lastTool: entry.pendingTool || entry.activeToolName || disk.lastTool || null,
-              lastToolInput: (entry.waitReason && entry.promptDetail)
-                ? entry.promptDetail
-                : (disk.lastToolInput || entry.currentActivityLabel || null),
-              lastMessage: disk.lastMessage || entry.latestSnippet || null,
-              agentName: resolvedAgentName,
-              name: resolvedName,
-              userNamed: disk.userNamed === true || Boolean(pushRenamedTitle),
-              agentType: isDelegate ? 'sub-agent' : (disk.agentType || 'main'),
-              subagentKind: isDelegate ? 'delegate' : (disk.subagentKind || null),
-              teamName: entry.teamName,
-              mood: entry.mood,
-              waveId: entry.waveId || null,
-              hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false }),
-              signalSource: 'push',
-              signalCertainty: 'observed',
-              signalObservedAt: entry.updatedAtMs,
-              signalStale: false,
-            };
-            out[matchedIdx] = overlaid;
-            touchedRecords.push({ instanceId, entry, canonicalId, outIndex: matchedIdx, isSynthetic: false });
-          } else {
-            // Disk session not present yet — record expected canonical ID for
-            // parent/focus resolution without spawning a phantom villager.
-            const expectedId = this._expectedDiskCanonicalId(entry);
-            if (expectedId) registerLookup(instanceId, entry, expectedId);
-          }
-          continue;
-        }
-
-        // Diskless-capable providers ('zai', 'deepseek'): overlay disk match if present,
-        // otherwise synthesize `<provider>-hbt-<id>` without colliding root and child IDs.
-        if (!isSyntheticPushProvider(entry.provider)) continue;
-        const matchedIdx = entry.nativeSessionId
-          ? this._matchDiskSessionIndex(entry, diskIndex)
-          : -1;
+        const diskBacked = DISK_BACKED_PROVIDERS.has(entry.provider);
+        if (!diskBacked && !isSyntheticPushProvider(entry.provider)) continue;
+        const matchedIdx = this._matchDiskSessionIndex(entry, diskIndex);
         if (matchedIdx >= 0) {
           const disk = out[matchedIdx];
           const canonicalId = disk.sessionId;
@@ -1222,6 +1158,12 @@ class HobotnicaPushStore {
           registerLookup(instanceId, entry, canonicalId);
           if (stale) continue;
 
+          // A fresh heartbeat or thread metadata update alone says nothing
+          // about resumption. Only an active turn newer than the disk end does.
+          const turnAt = entry.lastTurnActivityAtMs ?? entry.startedAtMs;
+          const diskEnd = disk.sessionEndedAt || null;
+          const resumed = diskEnd && turnAt > diskEnd
+            && (entry.turnState === 'working' || entry.turnState === 'tool_pending');
           const resolvedProject = disk.project || entry.cwd || null;
           const pushRenamedTitle = entry.titleRenamed && entry.title ? entry.title : null;
           const resolvedAgentName = disk.userNamed
@@ -1241,7 +1183,7 @@ class HobotnicaPushStore {
             waitAudience: entry.waitAudience,
             promptDetail: entry.promptDetail ?? undefined,
             apiError: entry.apiError || disk.apiError || null,
-            sessionEndedAt: entry.sessionEndedAt || disk.sessionEndedAt || null,
+            sessionEndedAt: entry.sessionEndedAt ?? (resumed ? null : diskEnd),
             workingSet: entry.workingSet.length > 0
               ? mergeWorkingSets(disk.workingSet, entry.workingSet, resolvedProject)
               : (Array.isArray(disk.workingSet) ? disk.workingSet : []),
@@ -1271,6 +1213,14 @@ class HobotnicaPushStore {
           };
           out[matchedIdx] = overlaid;
           touchedRecords.push({ instanceId, entry, canonicalId, outIndex: matchedIdx, isSynthetic: false });
+          continue;
+        }
+
+        if (diskBacked) {
+          // Hold unmatched disk providers for lineage and focus without
+          // spawning a phantom villager before their transcript appears.
+          const expectedId = this._expectedDiskCanonicalId(entry);
+          if (expectedId) registerLookup(instanceId, entry, expectedId);
           continue;
         }
 
@@ -1309,7 +1259,7 @@ class HobotnicaPushStore {
           pendingTool: entry.pendingTool,
           pendingSince: entry.pendingSince,
           awaitingSince: entry.awaitingSince,
-          turnStartedAt: entry.startedAtMs,
+          turnStartedAt: entry.startedAtMs ?? entry.updatedAtMs,
           sessionEndedAt: entry.sessionEndedAt,
           waitReason: entry.waitReason,
           waitAudience: entry.waitAudience,
