@@ -480,7 +480,9 @@ export class App {
             // profiles are actually resident; parser/module/network discovery
             // does not need to wait for that data dependency.
             if (!this.assets) this.assets = new AssetManager();
-            const assetMetadataPromise = this._prepareAssetMetadata({ signal });
+            const assetMetadataPromise = this.assets.prepareMetadata({ signal, parser: this._loadYamlParser() });
+            // Observe failures immediately while the snapshot is still pending.
+            assetMetadataPromise.catch(() => {});
             const rendererModulePromise = this._getRendererModule();
             // Fetch the most-recent terrain candidate while sprite assets load;
             // the first frame validates its key against settled season/snow.
@@ -515,14 +517,12 @@ export class App {
                     const characterIds = snapshotKnown
                         ? this._residentCharacterIds()
                         : null;
-                    const albedo = this.assets.load({ signal, characterIds });
+                    if (this._destroyed || signal?.aborted) return false;
+                    const ready = this.assets.load({ signal, characterIds, materialAssets: materialWorldRequested });
                     // From this point onward the manager has either a known
                     // narrowed set or the legacy all-character policy.
                     this._bindCharacterAssetRequests();
-                    const materials = materialWorldRequested
-                        ? this.assets.loadMaterialAssets({ signal, characterIds })
-                        : Promise.resolve(true);
-                    return Promise.all([albedo, materials]);
+                    return ready;
                 });
                 // Boot may still be waiting for the source that started this load.
                 assetsReady.catch(() => {});
@@ -1686,21 +1686,6 @@ export class App {
             });
         state.promise = prunePromise;
         return prunePromise;
-    }
-
-    _prepareAssetMetadata({ signal = null } = {}) {
-        const warm = (url) => fetch(url, { signal }).then((response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-            return response.text();
-        });
-        const warmMetadata = Promise.allSettled([
-            warm('assets/sprites/manifest.yaml'),
-            warm('assets/sprites/palettes.yaml'),
-        ]);
-        return Promise.all([
-            this._loadYamlParser(),
-            warmMetadata,
-        ]);
     }
 
     _loadYamlParser() {

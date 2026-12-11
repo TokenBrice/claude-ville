@@ -933,6 +933,9 @@ test('AssetManager retains exact sources and resumes warm Worlds with sprite rou
         const material = manager.getCompanion(baseId, 'material');
         const strip = manager.getActionStrip(baseId);
         assert.ok(strip, 'optional action strip stays ready for first-action parity');
+        await manager._actionStripLoads.get(baseId);
+        const stripMaterial = strip.channels.material;
+        assert.ok(stripMaterial, 'first demand loads the cold strip companion');
         const atlas = manager.getAtlas('test');
         const atlasMaterial = manager.getAtlas('test', 'material');
         const atlasMetadata = manager.getAtlasMetadata('test');
@@ -966,6 +969,7 @@ test('AssetManager retains exact sources and resumes warm Worlds with sprite rou
         assert.equal(manager.get('prop.test'), prop);
         assert.equal(manager.getCompanion(baseId, 'material'), material);
         assert.equal(manager.getActionStrip(baseId), strip);
+        assert.equal(strip.channels.material, stripMaterial);
         assert.equal(manager.getAtlas('test'), atlas);
         assert.equal(manager.getAtlas('test', 'material'), atlasMaterial);
         assert.equal(manager.getAtlasMetadata('test'), atlasMetadata);

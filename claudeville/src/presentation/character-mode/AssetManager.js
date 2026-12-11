@@ -358,6 +358,7 @@ export class AssetManager {
         this._activeProfilePins = new Map();
         this._evictedOptionalEntries = new Map();
         this._optionalReloads = new Map();
+        this._optionalReloadController = null;
         this._resourceEstimateId = ++assetManagerResourceSequence;
         this._unregisterResourceEstimates = registerRendererResourceEstimateProvider(
             () => this._resourceEstimateLeaves(),
@@ -367,7 +368,9 @@ export class AssetManager {
         this._materialChannelRevision = 0;
     }
 
-    load({ signal = null, characterIds = null } = {}) {
+    load({ signal = null, characterIds = null, materialAssets = false } = {}) {
+        if (this._disposed || this._suspended || signal?.aborted) return Promise.resolve(false);
+        if (materialAssets) this._materialAssetsEnabled = true;
         this._rememberCharacterIds(characterIds);
         return this._ensureDecoded({ signal, loadManifest: !this.manifest }).then((loaded) => (
             loaded ? this._ensureRequestedCharacters({ signal }) : false
@@ -412,7 +415,7 @@ export class AssetManager {
         this._loadGeneration++;
         this._loadController?.abort?.();
         this._materialLoadController?.abort?.();
-        this._abortCharacterLoads();
+        this._abortDemandLoads();
         // Rendering pins are rebuilt by the resumed World. The exact source
         // set remains owned here until disposal, independently of those pins.
         this._activeProfilePins.clear();
@@ -455,6 +458,9 @@ export class AssetManager {
                 || this._suspended
                 || err?.name === 'AbortError'
             ) return false;
+            // The atlas and base loads share this generation. Stop outstanding
+            // siblings before handing the failure to a potential retry.
+            controller.abort();
             throw err;
         });
         const wrapped = operation.finally(() => {
@@ -468,24 +474,37 @@ export class AssetManager {
         return wrapped;
     }
 
-    async _decodeAssets({ signal, generation, loadManifest }) {
-        if (loadManifest) {
-            const [manifestText, palettesText] = await Promise.all([
-                this._fetchText(this.manifestPath, { signal }),
-                this._fetchText('assets/sprites/palettes.yaml', { signal }),
-            ]);
-            if (!this._canCommitLoad(signal, generation)) return false;
-            try {
-                this.manifest = jsyaml.load(manifestText);
-                this.palettes = jsyaml.load(palettesText);
-            } catch (err) {
-                throw new Error(`[AssetManager] failed to parse YAML: ${err.message}`);
-            }
-            this.assetVersion = this.manifest?.style?.assetVersion || null;
-            const entries = this._flattenManifest(this.manifest);
-            this._entriesCache = entries;
-            this._entryById = this._indexManifestEntries(entries);
+    // Metadata can settle before the initial roster. Only image selection
+    // needs the snapshot, and a later load() reuses the parsed manifest.
+    async prepareMetadata({ signal = null, parser = globalThis.jsyaml } = {}) {
+        const generation = this._loadGeneration;
+        if (!this._canCommitLoad(signal, generation)) return false;
+        if (this.manifest) return true;
+        const [yaml, manifestText, palettesText] = await Promise.all([
+            parser,
+            this._fetchText(this.manifestPath, { signal }),
+            this._fetchText('assets/sprites/palettes.yaml', { signal }),
+        ]);
+        if (!this._canCommitLoad(signal, generation)) return false;
+        let manifest, palettes;
+        try {
+            manifest = yaml.load(manifestText);
+            palettes = yaml.load(palettesText);
+        } catch (err) {
+            throw new Error(`[AssetManager] failed to parse YAML: ${err.message}`);
         }
+        const entries = this._flattenManifest(manifest);
+        this._entryById = this._indexManifestEntries(entries);
+        this._entriesCache = entries;
+        this.manifest = manifest;
+        this.palettes = palettes;
+        this.assetVersion = manifest?.style?.assetVersion || null;
+        return true;
+    }
+
+    async _decodeAssets({ signal, generation, loadManifest }) {
+        if (loadManifest && !(await this.prepareMetadata({ signal }))) return false;
+        if (!this._canCommitLoad(signal, generation)) return false;
 
         const entries = this._entriesCache || [];
         this._loadMisses = [];
@@ -498,13 +517,16 @@ export class AssetManager {
                 || this._requestedCharacterIds.has(entry.id)
             )
         ));
-        await Promise.all(criticalEntries.map(entry => this._loadEntry(entry, { signal, generation })));
-        if (!this._canCommitLoad(signal, generation)) return false;
-
-        if (this._materialAssetsEnabled) {
-            await this._decodeMaterialAssets({ signal, generation });
+        const albedoReady = Promise.all(criticalEntries.map(entry => this._loadEntry(entry, { signal, generation })));
+        // A concurrent loadMaterialAssets() can opt in during albedo decode.
+        if (!this._materialAssetsEnabled) {
+            await albedoReady;
             if (!this._canCommitLoad(signal, generation)) return false;
         }
+        if (this._materialAssetsEnabled) {
+            await this._decodeMaterialAssets({ signal, generation, albedoReady });
+        }
+        if (!this._canCommitLoad(signal, generation)) return false;
 
         this._decodedLoaded = true;
         this._decodePasses++;
@@ -758,56 +780,54 @@ export class AssetManager {
                 misses: [{ id: entry.id, channel: 'actionStrip', path, reason: invalid }],
             };
         }
-        const channels = { albedo: img, material: null, emissive: null, occluder: null };
+        const strip = {
+            image: img, meta, path,
+            channels: { albedo: img, material: null, emissive: null, occluder: null },
+            companionsPending: true,
+        };
         const misses = [];
         if (this._materialDecodedLoaded) {
-            const companions = await Promise.allSettled(MATERIAL_CHANNELS
-                .filter((channel) => channel !== 'albedo')
-                .map(async (channel) => {
-                    // Strip companions follow the existing sidecar declaration
-                    // of their character entry, keyed off the strip path.
-                    const companionPath = companionPathFor(entry, channel, path);
-                    if (!companionPath) return;
-                    const loaded = await this._loadOptionalImage(companionPath, { signal });
-                    if (!this._canCommitLoad(signal, generation) || !loaded.ok || !loaded.img) {
-                        if (loaded.img) this._releaseImage(loaded.img);
-                        if (!loaded.ok) {
-                            misses.push({
-                                id: entry.id,
-                                channel: `actionStrip:${channel}`,
-                                path: companionPath,
-                                reason: loaded.reason || 'load failed',
-                            });
-                        }
-                        return;
-                    }
-                    if (loaded.img.width !== img.width || loaded.img.height !== img.height) {
-                        this._releaseImage(loaded.img);
-                        misses.push({
-                            id: entry.id,
-                            channel: `actionStrip:${channel}`,
-                            path: companionPath,
-                            reason: `dimension ${loaded.img.width}x${loaded.img.height} != ${img.width}x${img.height}`,
-                        });
-                        return;
-                    }
-                    channels[channel] = loaded.img;
-                }));
-            const failed = companions.find(result => result.status === 'rejected');
-            if (failed) {
-                for (const image of Object.values(channels)) if (image) this._releaseImage(image);
-                throw failed.reason;
+            try {
+                await this._loadStripCompanions(entry, strip, { signal, generation, misses });
+            } catch (error) {
+                this._discardFetchedActionStrip({ strip });
+                throw error;
             }
         }
         if (!this._canCommitLoad(signal, generation)) {
-            for (const image of Object.values(channels)) if (image) this._releaseImage(image);
+            this._discardFetchedActionStrip({ strip });
             return null;
         }
-        return {
-            id: entry.id,
-            strip: { image: img, meta, path, channels },
-            misses,
-        };
+        return { id: entry.id, strip, misses };
+    }
+
+    async _loadStripCompanions(entry, strip, { signal, generation, misses = this._optionalLoadMisses }) {
+        const { image, path, channels } = strip;
+        const companions = await Promise.allSettled(MATERIAL_CHANNELS.map(async channel => {
+            if (channel === 'albedo' || channels[channel]) return;
+            const companionPath = companionPathFor(entry, channel, path);
+            if (!companionPath) return;
+            const { img, ok, reason } = await this._loadOptionalImage(companionPath, { signal });
+            if (!this._canCommitLoad(signal, generation)) {
+                this._releaseImage(img);
+                return;
+            }
+            if (!ok || !img || img.width !== image.width || img.height !== image.height) {
+                misses.push({
+                    id: entry.id,
+                    channel: `actionStrip:${channel}`,
+                    path: companionPath,
+                    reason: reason || (!img ? 'load failed'
+                        : `dimension ${img.width}x${img.height} != ${image.width}x${image.height}`),
+                });
+                this._releaseImage(img);
+                return;
+            }
+            channels[channel] = img;
+        }));
+        const failed = companions.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+        if (this._canCommitLoad(signal, generation)) strip.companionsPending = false;
     }
 
     _discardFetchedActionStrip(fetched) {
@@ -868,7 +888,10 @@ export class AssetManager {
         console.warn(`[AssetManager] character ${id} unavailable; retrying on demand: ${reason}`, path);
     }
 
-    _abortCharacterLoads() {
+    _abortDemandLoads() {
+        this._optionalReloadController?.abort();
+        this._optionalReloadController = null;
+        this._optionalReloads.clear();
         for (const controller of this._characterLoadControllers.values()) controller.abort();
         this._characterLoadControllers.clear();
         this._characterLoads.clear();
@@ -1098,8 +1121,8 @@ export class AssetManager {
         });
     }
 
-    async _decodeMaterialAssets({ signal, generation }) {
-        this._optionalLoadMisses = [];
+    async _decodeCompanions({ signal, generation }) {
+        if (!this._canCommitLoad(signal, generation)) return;
         const sidecarLoads = [];
         for (const entry of this._entryById.values()) {
             if (entry?.sourceOnly === true || (this._isCharacterEntry(entry) && !this.bitmaps.has(entry.id))) continue;
@@ -1116,10 +1139,20 @@ export class AssetManager {
                 sidecarLoads.push(this._loadCompanion(entry, channel, path, { signal, generation }));
             }
         }
+        await Promise.all(sidecarLoads);
+    }
+
+    async _decodeMaterialAssets({ signal, generation, albedoReady = null }) {
+        this._optionalLoadMisses = [];
+        // Atlas dimensions come from their own metadata. Loose companions
+        // depend on the normalized base dimensions and resident character set.
         const atlasLoads = (this.manifest?.atlases || []).map((atlas) => (
             this._loadAtlas(atlas, { signal, generation })
         ));
-        await Promise.all([...sidecarLoads, ...atlasLoads]);
+        const companions = albedoReady
+            ? albedoReady.then(() => this._decodeCompanions({ signal, generation }))
+            : this._decodeCompanions({ signal, generation });
+        await Promise.all([companions, ...atlasLoads]);
         if (!this._canCommitLoad(signal, generation)) return false;
         const harbor = this.bitmaps.get('building.harbor');
         const pierHeights = this.companions.get('occluder')?.get('building.harbor');
@@ -1195,32 +1228,9 @@ export class AssetManager {
         }
         if (!this._canCommitLoad(signal, generation)) return;
         this.atlasMetadata.set(atlas.id, metadata);
-        await Promise.all(Object.entries(atlas.channels).map(async ([channel, path]) => {
-            if (!MATERIAL_CHANNELS.includes(channel) || !path) return;
-            if (this.atlasImages.has(`${atlas.id}:${channel}`)) return;
-            const { img, ok, reason } = await this._loadOptionalImage(path, { signal });
-            if (!this._canCommitLoad(signal, generation)) {
-                this._releaseImage(img);
-                return;
-            }
-            if (!ok || !img) {
-                this._optionalLoadMisses.push({ id: atlas.id, channel, path, reason });
-                return;
-            }
-            if (
-                Number(metadata.width) !== img.width
-                || Number(metadata.height) !== img.height
-            ) {
-                this._releaseImage(img);
-                this._optionalLoadMisses.push({
-                    id: atlas.id,
-                    channel,
-                    path,
-                    reason: `dimension ${img.width}x${img.height} != metadata ${metadata.width}x${metadata.height}`,
-                });
-                return;
-            }
-            this.atlasImages.set(`${atlas.id}:${channel}`, img);
+        await Promise.all(Object.keys(atlas.channels).map(channel => {
+            if (!MATERIAL_CHANNELS.includes(channel) || this.atlasImages.has(`${atlas.id}:${channel}`)) return;
+            return this._reloadAtlasChannel(atlas, channel, { signal, generation });
         }));
     }
 
@@ -1595,6 +1605,11 @@ export class AssetManager {
     // procedural overlay. Demanding a strip demands its character.
     getActionStrip(id, { request = true } = {}) {
         const strip = this.actionStrips.get(id) || null;
+        // Cold strips arrive before material decode. Demand their large
+        // companions only when a pose actually needs them.
+        if (strip?.companionsPending && request && this._materialDecodedLoaded) {
+            this._ensureActionStrip(id);
+        }
         if (!strip && request && typeof id === 'string' && id.startsWith('agent.')
             && this.getEntry(id)?.actionStrip) {
             // A character whose sheet is already resident never re-enters the
@@ -1611,9 +1626,11 @@ export class AssetManager {
         if (!entry?.actionStrip || this._disposed || this._suspended) return Promise.resolve();
         const controller = new AbortController();
         this._actionStripLoadControllers.set(id, controller);
-        const operation = this._loadActionStrip(entry, {
-            signal: controller.signal, generation: this._loadGeneration,
-        })
+        const strip = this.actionStrips.get(id);
+        const options = { signal: controller.signal, generation: this._loadGeneration };
+        const operation = (strip
+            ? this._loadStripCompanions(entry, strip, options)
+            : this._loadActionStrip(entry, options))
             .catch(() => {})
             .finally(() => {
                 if (this._actionStripLoads.get(id) === operation) this._actionStripLoads.delete(id);
@@ -1638,14 +1655,9 @@ export class AssetManager {
         return this.getCompanion(id, channel);
     }
     getMaterialChannels(id) {
-        const atlasFrame = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame);
-        return Object.fromEntries(MATERIAL_CHANNELS.map((channel) => [
-            channel,
-            channel === 'albedo'
-                ? this.get(id) || null
-                : this.getCompanion(id, channel)
-                    || (atlasFrame?.atlas ? this.getAtlas(atlasFrame.atlas, channel) : null),
-        ]));
+        // Loose albedo uses local UVs, including when an atlas page is available.
+        const resolved = this.resolveMaterialChannels(id, null, { crop: true });
+        return Object.fromEntries(MATERIAL_CHANNELS.map(channel => [channel, resolved[channel]]));
     }
     getMaterialMetadata(id) {
         const entry = this.getEntry(id) || { id };
@@ -1698,7 +1710,7 @@ export class AssetManager {
             this.assetVersion, atlasKey, `${id}::${resolvedFrameKey}`,
         );
         const cached = this._materialChannelCache.get(cacheKey);
-        if (cached && cached.generation === this._loadGeneration) return cached;
+        if (cached?.ready && cached.generation === this._loadGeneration) return cached;
 
         const sidecar = {
             material: this.getCompanion(id, 'material'),
@@ -1707,76 +1719,38 @@ export class AssetManager {
         };
         const frame = this.getAtlasFrame(id, frameKey);
         const atlasId = frame?.atlas || atlasKey || null;
-        const atlas = atlasId ? {
-            material: this.getAtlas(atlasId, 'material'),
-            emissive: this.getAtlas(atlasId, 'emissive'),
-            occluder: this.getAtlas(atlasId, 'occluder'),
+        // A loose channel and an atlas page cannot share UVs. A missing frame
+        // leaves the loose channels usable, but cannot supply any atlas pixels.
+        const atlas = frame?.rect ? {
+            material: !sidecar.material && this.getAtlas(atlasId, 'material'),
+            emissive: !sidecar.emissive && this.getAtlas(atlasId, 'emissive'),
+            occluder: !sidecar.occluder && this.getAtlas(atlasId, 'occluder'),
         } : {};
         const picked = resolveMaterialChannelSources({ sidecar, atlas });
-        if (cropRequested && picked.origin === 'atlas' && !frame?.rect) {
-            return {
-                id,
-                frameKey: resolvedFrameKey,
-                origin: 'fallback',
-                layout: 'fallback',
-                albedo: this.get(id),
-                material: null,
-                emissive: null,
-                occluder: null,
-                frame: null,
-                atlas: atlasId,
-                revision: cacheKey,
-                ready: false,
-                generation: this._loadGeneration,
-                pixels: picked.pixels,
-            };
-        }
-        const crop = Boolean(cropRequested && frame?.rect && picked.origin === 'atlas');
-        if (picked.origin !== 'atlas' || !crop) {
-            const result = {
-                id,
-                frameKey: resolvedFrameKey,
-                origin: picked.origin,
-                layout: picked.origin === 'atlas' ? 'atlas-rect' : picked.origin === 'sidecar' ? 'sidecar' : 'fallback',
-                albedo: picked.origin === 'atlas' && atlasId ? this.getAtlas(atlasId, 'albedo') : this.get(id),
-                material: picked.material,
-                emissive: picked.emissive,
-                occluder: picked.occluder,
-                frame: frame || null,
-                atlas: atlasId,
-                revision: cacheKey,
-                ready: true,
-                generation: this._loadGeneration,
-                pixels: picked.pixels,
-            };
-            this._materialChannelCache.set(cacheKey, result);
-            return result;
-        }
-
-        const pending = {
+        const usesAtlas = Object.values(picked.channels).some(channel => channel.origin === 'atlas');
+        const page = picked.origin === 'atlas' && !cropRequested && this.getAtlas(atlasId, 'albedo');
+        const crop = usesAtlas && !page;
+        const localOrigin = picked.origin === 'sidecar' ? 'sidecar' : 'fallback';
+        const result = {
             id,
             frameKey: resolvedFrameKey,
-            origin: 'fallback',
-            layout: 'fallback',
-            albedo: this.get(id),
-            material: null,
-            emissive: null,
-            occluder: null,
+            origin: page ? 'atlas' : localOrigin,
+            layout: page ? 'atlas-rect' : localOrigin,
+            albedo: page || this.get(id),
+            material: page ? picked.material : sidecar.material,
+            emissive: page ? picked.emissive : sidecar.emissive,
+            occluder: page ? picked.occluder : sidecar.occluder,
             frame,
             atlas: atlasId,
-            revision: cacheKey,
-            ready: false,
+            revision: `${cacheKey}::${this._materialChannelRevision}`,
+            ready: !crop,
             generation: this._loadGeneration,
             pixels: picked.pixels,
         };
-        this._enqueueAtlasFrameCrop({
-            id,
-            frameKey,
-            cacheKey,
-            frame,
-            hint,
-        });
-        return pending;
+        // A lazy character can publish its base and companions after this lookup.
+        if (crop || result.albedo) this._materialChannelCache.set(cacheKey, result);
+        if (crop) this._enqueueAtlasFrameCrop({ cacheKey, result, picked, hint });
+        return result;
     }
 
     enqueueDerivedArt(job) {
@@ -1784,11 +1758,11 @@ export class AssetManager {
     }
 
     get derivedArtGeneration() {
-        return this._loadGeneration;
+        return this._materialChannelRevision;
     }
 
-    _enqueueAtlasFrameCrop({ id, frameKey, cacheKey, frame, hint = {} }) {
-        const generation = this._loadGeneration;
+    _enqueueAtlasFrameCrop({ cacheKey, result, picked, hint = {} }) {
+        const { generation, frame } = result;
         this._derivedArtQueue.enqueue({
             key: cacheKey,
             kind: hint.kind || 'agent',
@@ -1796,41 +1770,31 @@ export class AssetManager {
             selected: hint.selected,
             onScreen: hint.onScreen !== false,
             build: () => {
-                if (generation !== this._loadGeneration) return;
-                const composed = this._composeAtlasFrameCrop(frame);
-                if (!composed || generation !== this._loadGeneration) {
-                    if (composed) this._releaseCroppedChannels(composed);
+                if (!this._canCommitLoad(null, generation) || this._materialChannelCache.get(cacheKey) !== result) return;
+                const crops = this._composeAtlasFrameCrop(frame, picked, result.albedo);
+                if (!crops || !this._canCommitLoad(null, generation)) {
+                    if (crops) this._releaseCroppedChannels(crops);
                     return;
                 }
-                const revision = cacheKey;
-                const result = {
-                    id,
-                    frameKey,
-                    origin: 'atlas',
+                this._materialChannelCache.set(cacheKey, {
+                    ...result, ...crops, crops,
+                    origin: picked.origin,
                     layout: 'frame-local',
-                    albedo: composed.albedo,
-                    material: composed.material,
-                    emissive: composed.emissive,
-                    occluder: composed.occluder,
-                    frame,
-                    atlas: frame.atlas,
-                    revision,
                     ready: true,
-                    generation,
-                    pixels: resolveMaterialChannelSources({}).pixels,
-                };
-                this._materialChannelCache.set(cacheKey, result);
-                this._materialChannelRevision += 1;
+                });
             },
         });
     }
 
-    _composeAtlasFrameCrop(frame) {
+    _composeAtlasFrameCrop(frame, picked, albedo) {
         if (!frame?.rect || typeof document === 'undefined') return null;
-        const { x, y, w, h } = frame.rect;
+        const { w, h } = frame.rect;
         if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
-        const crop = (source) => {
-            if (!source) return null;
+        const crop = (source, rect) => {
+            if (!source || !rect) return null;
+            const { x, y } = rect;
+            if (![x, y].every(Number.isFinite) || x < 0 || y < 0
+                || x + w > source.width || y + h > source.height) return null;
             const canvas = document.createElement('canvas');
             canvas.width = w;
             canvas.height = h;
@@ -1840,29 +1804,49 @@ export class AssetManager {
             ctx.drawImage(source, x, y, w, h, 0, 0, w, h);
             return canvas;
         };
-        return {
-            albedo: crop(this.getAtlas(frame.atlas, 'albedo')),
-            material: crop(this.getAtlas(frame.atlas, 'material')),
-            emissive: crop(this.getAtlas(frame.atlas, 'emissive')),
-            occluder: crop(this.getAtlas(frame.atlas, 'occluder')),
-        };
+        // Only these canvases belong to the derived cache. A matching loose
+        // bitmap is borrowed from the source cache and must survive suspension.
+        const crops = {};
+        if (picked.origin === 'atlas' || !albedo) {
+            const page = this.getAtlas(frame.atlas, 'albedo');
+            if (page) crops.albedo = crop(page, frame.rect);
+        }
+        if (!('albedo' in crops) && albedo && (albedo.width !== w || albedo.height !== h)) {
+            crops.albedo = crop(albedo, frame.sourceRect);
+        }
+        for (const [name, { origin, source }] of Object.entries(picked.channels)) {
+            if (origin === 'atlas') crops[name] = crop(source, frame.rect);
+            else if (source && (source.width !== w || source.height !== h)) {
+                crops[name] = crop(source, frame.sourceRect);
+            }
+        }
+        return crops;
     }
 
     _releaseCroppedChannels(channels = {}) {
         for (const image of Object.values(channels)) this._releaseImage(image);
     }
 
+    _invalidateOptionalChannels(keys) {
+        const ids = new Set(), atlases = new Set();
+        for (const key of keys) {
+            const parts = key.split(':');
+            if (parts[0] === 'companion') ids.add(parts.slice(2).join(':'));
+            if (parts[0] === 'atlas') atlases.add(parts.slice(1, -1).join(':'));
+        }
+        for (const [key, entry] of this._materialChannelCache) {
+            if (!ids.has(entry.id) && !atlases.has(entry.atlas)) continue;
+            this._derivedArtQueue.cancel(key);
+            if (entry.crops) this._releaseCroppedChannels(entry.crops);
+            this._materialChannelCache.delete(key);
+        }
+        this._materialChannelRevision++;
+    }
+
     _invalidateDerivedArt() {
         this._derivedArtQueue?.bumpGeneration();
         for (const entry of this._materialChannelCache.values()) {
-            if (entry?.layout === 'frame-local') {
-                this._releaseCroppedChannels({
-                    albedo: entry.albedo,
-                    material: entry.material,
-                    emissive: entry.emissive,
-                    occluder: entry.occluder,
-                });
-            }
+            if (entry.crops) this._releaseCroppedChannels(entry.crops);
         }
         this._materialChannelCache.clear();
         this._materialChannelRevision += 1;
@@ -1875,8 +1859,8 @@ export class AssetManager {
             const available = Object.fromEntries(MATERIAL_CHANNELS
                 .filter((channel) => channel !== 'albedo')
                 .map((channel) => [channel, Boolean(
-                    this.getCompanion(entry.id, channel)
-                    || (atlasFrame?.atlas && this.getAtlas(atlasFrame.atlas, channel)),
+                    this.companions.get(channel)?.has(entry.id)
+                    || (atlasFrame?.atlas && this.atlasImages.has(`${atlasFrame.atlas}:${channel}`)),
                 )]));
             assets.push(materialDebugDescriptor(entry, available));
         }
@@ -1915,6 +1899,13 @@ export class AssetManager {
         for (const image of this.atlasImages.values()) {
             atlasPixels += Math.max(0, Number(image?.width) || 0) * Math.max(0, Number(image?.height) || 0);
         }
+        let cropPixels = 0;
+        for (const entry of this._materialChannelCache.values()) {
+            if (!entry.crops) continue;
+            for (const image of Object.values(entry.crops)) {
+                if (image) cropPixels += image.width * image.height;
+            }
+        }
         let actionStripPixels = 0;
         let actionStripCompanionPixels = 0;
         for (const strip of this.actionStrips.values()) {
@@ -1930,7 +1921,7 @@ export class AssetManager {
         const baseDecodedImageEstimateBytes = (decodedBitmapPixels + actionStripPixels) * 4;
         const optionalMaterialImageEstimateBytes = (companionPixels + atlasPixels + actionStripCompanionPixels) * 4;
         const decodedImageEstimateBytes = baseDecodedImageEstimateBytes + optionalMaterialImageEstimateBytes;
-        const derivedCanvasEstimateBytes = (derivedBitmapPixels + outlinePixels) * 4 + maskBytes;
+        const derivedCanvasEstimateBytes = (derivedBitmapPixels + outlinePixels + cropPixels) * 4 + maskBytes;
         const stats = {
             bitmaps: this.bitmaps.size,
             bitmapPixels,
@@ -1968,6 +1959,10 @@ export class AssetManager {
                     ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
                     estimateBytes: (derivedBitmapPixels + outlinePixels) * 4,
                 },
+                materialCrops: {
+                    ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
+                    estimateBytes: cropPixels * 4,
+                },
                 alphaMasks: {
                     ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
                     estimateBytes: maskBytes,
@@ -1985,6 +1980,12 @@ export class AssetManager {
                 + actionStripPixels + actionStripCompanionPixels
             ) * 4 },
             optionalSidecarHighWaterEstimateBytes: { value: OPTIONAL_SIDECAR_HIGH_WATER_ESTIMATE_BYTES },
+            companionEstimateBytes: { value: companionPixels * 4 },
+            atlasEstimateBytes: { value: atlasPixels * 4 },
+            materialCropEstimateBytes: { value: cropPixels * 4 },
+            actionStripAlbedoEstimateBytes: { value: actionStripPixels * 4 },
+            actionStripCompanionEstimateBytes: { value: actionStripCompanionPixels * 4 },
+            actionStripEstimateBytes: { value: (actionStripPixels + actionStripCompanionPixels) * 4 },
             actionStrips: { value: this.actionStrips.size },
             actionStripPixels: { value: actionStripPixels + actionStripCompanionPixels },
             activeProfileKeys: { value: [...this._activeProfilePins.keys()].sort() },
@@ -2045,12 +2046,19 @@ export class AssetManager {
                 });
             }
         }
+        for (const [id, strip] of this.actionStrips) {
+            for (const [channel, image] of Object.entries(strip.channels)) {
+                if (channel === 'albedo' || !image) continue;
+                candidates.push({
+                    key: `strip:${channel}:${id}`,
+                    estimateBytes: image.width * image.height * 4,
+                    image,
+                });
+            }
+        }
         for (const [atlasKey, image] of this.atlasImages) {
-            const separator = atlasKey.lastIndexOf(':');
-            const atlasId = atlasKey.slice(0, separator);
-            const channel = atlasKey.slice(separator + 1);
             candidates.push({
-                key: `atlas:${atlasId}:${channel}`,
+                key: `atlas:${atlasKey}`,
                 estimateBytes: (image?.width || 0) * (image?.height || 0) * 4,
                 image,
             });
@@ -2058,7 +2066,8 @@ export class AssetManager {
         let residentEstimateBytes = candidates.reduce((sum, entry) => sum + entry.estimateBytes, 0);
         // Suspension temporarily has no rendering pins, but its committed
         // source generation is the only network-independent return path.
-        if (this._suspended || !shouldEvictAtHighWater(residentEstimateBytes, highWaterEstimateBytes)) {
+        if (this._suspended || this._loadPromise || this._materialLoadPromise
+            || !shouldEvictAtHighWater(residentEstimateBytes, highWaterEstimateBytes)) {
             return { evicted: [], residentEstimateBytes };
         }
         const pinnedKeys = this._optionalSidecarPins();
@@ -2067,14 +2076,32 @@ export class AssetManager {
         for (const entry of candidates) {
             if (!evictable.has(entry.key)) continue;
             const parts = entry.key.split(':');
-            if (parts[0] === 'companion') this.companions.get(parts[1])?.delete(parts.slice(2).join(':'));
-            else this.atlasImages.delete(`${parts[1]}:${parts.slice(2).join(':')}`);
+            if (parts[0] === 'atlas') {
+                const atlasId = parts.slice(1, -1).join(':');
+                const atlas = this.manifest?.atlases?.find(item => item.id === atlasId);
+                if (!atlas?.channels?.[parts.at(-1)] || !this.atlasMetadata.has(atlasId)) continue;
+                this.atlasImages.delete(entry.key.slice('atlas:'.length));
+            } else {
+                const id = parts.slice(2).join(':');
+                const source = this.getEntry(id);
+                if (!source || this._characterLoads.has(id) || this._actionStripLoads.has(id)) continue;
+                if (parts[0] === 'strip') {
+                    const strip = this.actionStrips.get(id);
+                    if (!companionPathFor(source, parts[1], strip.path)) continue;
+                    strip.channels[parts[1]] = null;
+                    strip.companionsPending = true;
+                } else {
+                    if (!sidecarPathForEntry(source, parts[1], this._pathFor(source))) continue;
+                    this.companions.get(parts[1]).delete(id);
+                }
+            }
             this._releaseImage(entry.image);
-            this._evictedOptionalEntries.set(entry.key, true);
+            if (parts[0] !== 'strip') this._evictedOptionalEntries.set(entry.key, true);
             evicted.push(entry.key);
             residentEstimateBytes -= entry.estimateBytes;
             if (!shouldEvictAtHighWater(residentEstimateBytes, highWaterEstimateBytes)) break;
         }
+        if (evicted.length) this._invalidateOptionalChannels(evicted);
         return { evicted, residentEstimateBytes: Math.max(0, residentEstimateBytes) };
     }
 
@@ -2083,7 +2110,9 @@ export class AssetManager {
         for (const pin of this._activeProfilePins.values()) {
             for (const id of pin.assetIds) {
                 for (const channel of MATERIAL_CHANNELS) {
-                    if (channel !== 'albedo') pins.add(`companion:${channel}:${id}`);
+                    if (channel === 'albedo') continue;
+                    pins.add(`companion:${channel}:${id}`);
+                    pins.add(`strip:${channel}:${id}`);
                 }
                 for (const channel of AUXILIARY_SIDECAR_CHANNELS) {
                     pins.add(`companion:${channel}:${id}`);
@@ -2101,23 +2130,31 @@ export class AssetManager {
         if (!this._evictedOptionalEntries.has(key) || this._optionalReloads.has(key)) return;
         const parts = key.split(':');
         const generation = this._loadGeneration;
+        this._optionalReloadController ||= new AbortController();
+        const { signal } = this._optionalReloadController;
         let operation = null;
         if (parts[0] === 'companion') {
             const channel = parts[1];
             const id = parts.slice(2).join(':');
             const entry = this.getEntry(id);
             const path = entry && sidecarPathForEntry(entry, channel, this._pathFor(entry));
-            if (entry && path) operation = this._loadCompanion(entry, channel, path, { generation });
+            if (entry && path) operation = this._loadCompanion(entry, channel, path, { signal, generation });
         } else {
-            const atlasId = parts[1];
-            const channel = parts.slice(2).join(':');
+            const atlasId = parts.slice(1, -1).join(':');
+            const channel = parts.at(-1);
             const atlas = (this.manifest?.atlases || []).find((item) => item.id === atlasId);
-            if (atlas) operation = this._reloadAtlasChannel(atlas, channel, { generation });
+            if (atlas) operation = this._reloadAtlasChannel(atlas, channel, { signal, generation });
         }
         if (!operation) return;
-        const tracked = Promise.resolve(operation).finally(() => {
-            if (this._optionalReloads.get(key) === tracked) this._optionalReloads.delete(key);
-            if (this._optionalEntryResident(key)) this._evictedOptionalEntries.delete(key);
+        const tracked = operation.catch(error => {
+            if (!signal.aborted) console.warn('[AssetManager] optional reload failed:', key, error);
+        }).finally(() => {
+            if (this._optionalReloads.get(key) !== tracked) return;
+            this._optionalReloads.delete(key);
+            if (this._optionalEntryResident(key)) {
+                this._evictedOptionalEntries.delete(key);
+                this._invalidateOptionalChannels([key]);
+            }
         });
         this._optionalReloads.set(key, tracked);
     }
@@ -2127,15 +2164,15 @@ export class AssetManager {
         if (parts[0] === 'companion') {
             return this.companions.get(parts[1])?.has(parts.slice(2).join(':')) || false;
         }
-        return this.atlasImages.has(`${parts[1]}:${parts.slice(2).join(':')}`);
+        return this.atlasImages.has(key.slice('atlas:'.length));
     }
 
-    async _reloadAtlasChannel(atlas, channel, { generation }) {
+    async _reloadAtlasChannel(atlas, channel, { signal, generation }) {
         const path = atlas?.channels?.[channel];
         const metadata = this.atlasMetadata.get(atlas?.id);
         if (!path || !metadata) return;
-        const { img, ok, reason } = await this._loadOptionalImage(path);
-        if (!this._canCommitLoad(null, generation)) {
+        const { img, ok, reason } = await this._loadOptionalImage(path, { signal });
+        if (!this._canCommitLoad(signal, generation)) {
             this._releaseImage(img);
             return;
         }
@@ -2232,7 +2269,7 @@ export class AssetManager {
         this._loadGeneration++;
         this._loadController?.abort?.();
         this._materialLoadController?.abort?.();
-        this._abortCharacterLoads();
+        this._abortDemandLoads();
         this._invalidateDerivedArt();
         this._releaseDecodedEntries();
         this._entryById.clear();
