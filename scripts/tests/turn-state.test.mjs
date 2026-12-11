@@ -298,6 +298,11 @@ test('Codex transcript fixtures preserve turn truth and project item_completed f
     assert.equal(astra.model, 'gpt-6-astra');
     assert.equal(astra.reasoningEffort, 'max');
 
+    const astra63 = byId.get('codex-astra-6-3');
+    assert.ok(astra63);
+    assert.equal(astra63.model, 'gpt-6.3-astra');
+    assert.equal(astra63.reasoningEffort, 'high');
+
     const aborted = byId.get('codex-abort-after-pending');
     assert.ok(aborted);
     assert.equal(aborted.turnState, TurnState.AWAITING_INPUT);

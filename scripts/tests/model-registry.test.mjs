@@ -97,10 +97,15 @@ test('Codex decimal aliases match alternate spellings without claiming longer ve
 });
 
 test('Astra identity resolves canonical and provider-qualified IDs without claiming other models', () => {
-    for (const raw of ['gpt-6-astra', 'GPT-6-Astra', 'gpt_6_astra', 'openai/gpt-6-astra']) {
-        for (const registry of [browserRegistry, serverRegistry]) {
-            assert.equal(registry.findModelRow(raw, 'codex').row.id, 'codex.gpt-6-astra');
-            assert.equal(registry.contextWindowForModel(raw, 'codex'), 1050000);
+    for (const [raws, expectedRowId] of [
+        [['gpt-6.3-astra', 'GPT-6.3-Astra', 'gpt_6_3_astra', 'openai/gpt-6.3-astra', 'openai-codex/gpt-6.3-astra'], 'codex.gpt-6-3-astra'],
+        [['gpt-6-astra', 'GPT-6-Astra', 'gpt_6_astra', 'openai/gpt-6-astra'], 'codex.gpt-6-astra'],
+    ]) {
+        for (const raw of raws) {
+            for (const registry of [browserRegistry, serverRegistry]) {
+                assert.equal(registry.findModelRow(raw, 'codex').row.id, expectedRowId);
+                assert.equal(registry.contextWindowForModel(raw, 'codex'), 1050000);
+            }
         }
     }
     for (const raw of ['gpt-6', 'astra', 'gpt-6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna']) {
@@ -223,7 +228,7 @@ test('body variants: base body without an agent id, one stable body per agent, e
 test('Fable and Astra bodies: two per model, stable per agent, base body without an id (FK-6)', () => {
     for (const [model, provider, base] of [
         ['claude-fable-5-2', 'claude', 'agent.claude.fable'], ['claude-fable-5', 'claude', 'agent.claude.fable'],
-        ['gpt-6.2-astra', 'codex', 'agent.codex.gpt6astra'], ['gpt-6-astra', 'codex', 'agent.codex.gpt6astra'],
+        ['gpt-6.3-astra', 'codex', 'agent.codex.gpt6astra'], ['gpt-6.2-astra', 'codex', 'agent.codex.gpt6astra'], ['gpt-6-astra', 'codex', 'agent.codex.gpt6astra'],
     ]) {
         assert.equal(getModelVisualIdentity(model, 'high', provider).spriteId, base);
         const bodies = new Set();
@@ -353,6 +358,7 @@ test('audited context windows resolve accurately across every provider and cross
         ['glm-5v-turbo', 'zai', 200_000],
         ['glm-4.7', 'zai', 200_000],
         // Codex / OpenAI
+        ['gpt-6.3-astra', 'codex', 1_050_000],
         ['gpt-6.2-astra', 'codex', 1_050_000],
         ['gpt-6.2-sol', 'codex', 1_050_000],
         ['gpt-6.1-sol', 'codex', 1_050_000],
