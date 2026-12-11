@@ -88,7 +88,31 @@ export const WINTER_PROPS = Object.freeze({
     'bridge.landmark.rustic.ns': { dormancy: 'evergreen', surface: 'round', roof: { caps: true } },
     'bridge.landmark.farm.ew': { dormancy: 'evergreen', surface: 'round', roof: { caps: true } },
     'prop.archiveCistern': { dormancy: 'evergreen', surface: 'round' },
+    // v0.76 P3-B: no procedural state, listed so the renderer repaints its
+    // cache when the sculpted overlay below steps in or out.
+    'prop.plazaFountain': { overlayOnly: true },
 });
+
+// v0.76 P3-B — hero landmarks with authored sculpted seasonal overlays
+// (manifest `seasonalOverlay: true`, lazy-loaded per season by
+// AssetManager.requestSeasonalAssets). The loaded `.winter` sheet owns the
+// prop's snow: the procedural roof, flats, terrace and cap snow stand down,
+// only the dormancy remap stays (the fallback below bucket 2 or while loading).
+export const SCULPTED_PROP_OVERLAYS = Object.freeze(Object.fromEntries([
+    ['prop.villageGate', 'prop.villageGate.winter', 'prop.villageGate.autumn'],
+    ['prop.villageWallSeaTower', 'prop.villageWallSeaTower.winter', 'prop.villageWallSeaTower.autumn'],
+    ['prop.windmill', 'prop.windmill.winter', 'prop.windmill.autumn'],
+    ['prop.quotaTerraceApron', 'prop.quotaTerraceApron.winter', 'prop.quotaTerraceApron.autumn'],
+    ['prop.quotaPillar', 'prop.quotaPillar.winter', 'prop.quotaPillar.autumn'],
+    ['prop.plazaFountain', 'prop.plazaFountain.winter', 'prop.plazaFountain.autumn'],
+    ['prop.marketStall', 'prop.marketStall.winter', 'prop.marketStall.autumn'],
+    ['prop.marketStall.ochre', 'prop.marketStall.ochre.winter', 'prop.marketStall.ochre.autumn'],
+    ['prop.marketStall.canvas', 'prop.marketStall.canvas.winter', 'prop.marketStall.canvas.autumn'],
+    ['prop.marketStall.bread', 'prop.marketStall.bread.winter', 'prop.marketStall.bread.autumn'],
+    ['prop.well', 'prop.well.winter', 'prop.well.autumn'],
+    ['prop.lakeShrine', 'prop.lakeShrine.winter', 'prop.lakeShrine.autumn'],
+].map(([id, winter, autumn]) => [id, Object.freeze({ winter, autumn })])));
+const DORMANT_REMAP = new Set(['plant', 'bloom', 'turf']);
 
 // The village wall's walk (VillageWall `paintWallRun`, the stone curtain's
 // top): the snow bucket's quarter share of the walk's depth from its front
@@ -493,9 +517,12 @@ export class PropWinter {
         this._surfaceArrived = false;
     }
 
+    // `s` once the season's sculpted overlays have loaded, so keyed caches
+    // (IsleLandmarks, EmitterCuts) repaint when they arrive.
     get key() {
-        return this.season === 'winter' ? `w${this.bucket}`
-            : this.season === 'autumn' ? `a${this.bucket}`
+        const sculpted = this._overlaySeasons?.has(this.season) ? 's' : '';
+        return this.season === 'winter' ? `w${this.bucket}${sculpted}`
+            : this.season === 'autumn' ? `a${this.bucket}${sculpted}`
             : `${this.bucket}`;
     }
 
@@ -510,7 +537,9 @@ export class PropWinter {
             if (!this._requestedSeasonal.has(next)) {
                 this._requestedSeasonal.add(next);
                 assets.requestSeasonalAssets(next).then((loaded) => {
-                    if (loaded) this._seasonalOverlayArrived = true;
+                    if (!loaded) return;
+                    (this._overlaySeasons ||= new Set()).add(next);
+                    this._seasonalOverlayArrived = true;
                 });
             }
         }
@@ -541,16 +570,19 @@ export class PropWinter {
         return true;
     }
 
-    // Authored sculpted seasonal overlay (`${id}.winter` at bucket >= 2, or
-    // `${id}.autumn` in autumn) for landmark bridges only; returns null when
-    // absent, unloaded, or not a landmark bridge.
-    _bridgeSeasonalOverlay(id) {
-        if (typeof id !== 'string' || !id.startsWith('bridge.landmark.')) return null;
+    // Authored sculpted seasonal overlay (`.winter` at bucket >= 2, `.autumn`
+    // in autumn) for the landmark bridges and SCULPTED_PROP_OVERLAYS; null
+    // when absent, unloaded, out of season, or another prop.
+    _seasonalOverlay(id) {
+        if (typeof id !== 'string') return null;
+        const sculpted = SCULPTED_PROP_OVERLAYS[id];
+        const bridge = id.startsWith('bridge.landmark.');
+        if (!sculpted && !bridge) return null;
         const assets = this.host?.assets || this.assets;
         if (!assets?.get) return null;
         let overlayId = null;
-        if (this.season === 'winter' && this.bucket >= 2) overlayId = `${id}.winter`;
-        else if (this.season === 'autumn') overlayId = `${id}.autumn`;
+        if (this.season === 'winter' && this.bucket >= 2) overlayId = sculpted ? sculpted.winter : `${id}.winter`;
+        else if (this.season === 'autumn') overlayId = sculpted ? sculpted.autumn : `${id}.autumn`;
         else return null;
         const img = assets.get(overlayId);
         if (!img || img.complete === false || img.naturalWidth === 0) return null;
@@ -561,10 +593,14 @@ export class PropWinter {
 
     image(id) {
         const kind = WINTER_PROPS[id];
-        const seasonalOverlay = this._bridgeSeasonalOverlay(id);
+        const seasonalOverlay = this._seasonalOverlay(id);
         if (!kind && !seasonalOverlay) return null;
         const winter = this.season === 'winter';
-        const needsWinter = Boolean(kind && (this.bucket || (winter && kind.dormancy !== 'evergreen')));
+        // A loaded sculpted winter sheet owns a hero prop's snow (no double
+        // paint): only its dormancy remap still runs underneath.
+        const sculptedSnow = Boolean(winter && seasonalOverlay && SCULPTED_PROP_OVERLAYS[id]);
+        const needsWinter = Boolean(kind && !kind.overlayOnly
+            && (sculptedSnow ? DORMANT_REMAP.has(kind.dormancy) : (this.bucket || (winter && kind.dormancy !== 'evergreen'))));
         if (!needsWinter && !seasonalOverlay) return null;
         if (this._images.has(id)) {
             if (this._overlays.get(id) === (seasonalOverlay || null)) return this._images.get(id);
@@ -586,8 +622,10 @@ export class PropWinter {
         ctx.drawImage(source, 0, 0);
         if (needsWinter) {
             const image = ctx.getImageData(0, 0, width, height);
-            winterPropPixels(image.data, width, height, { ...kind, winter, bucket: this.bucket });
-            if (kind.roof?.flats && this.bucket) {
+            winterPropPixels(image.data, width, height, sculptedSnow
+                ? { ...kind, winter, bucket: 0, roof: false, terraceSnow: false }
+                : { ...kind, winter, bucket: this.bucket });
+            if (!sculptedSnow && kind.roof?.flats && this.bucket) {
                 const surface = this._surfacePixels(id, width, height);
                 if (surface) flatSnowPixels(image.data, surface, width, height, this.bucket);
             }
