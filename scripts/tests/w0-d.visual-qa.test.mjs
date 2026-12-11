@@ -822,7 +822,36 @@ test('v2 integrity and candidate gates require observations and reject schema do
     assert.deepEqual(hidden.failures, ['structural.hiddenHeads 1 > 0']);
 });
 
-test('golden-integrity fails on missing or empty golden directories and requires both tracked cases', (t) => {
+test('every default capture has a tracked WebGPU reference with the requested Frontier settings', () => {
+    const options = captureArgs([]);
+    for (const item of options.scenarios) {
+        const id = captureCaseId(item, options.sizes[0], options);
+        const meta = JSON.parse(readFileSync(path.join(options.goldenDir, id, 'meta.json'), 'utf8'));
+        assert.equal(meta.caseId, id);
+        assert.equal(meta.backend, 'webgpu');
+        assert.equal(meta.schemaVersion, 2);
+        assert.equal(meta.frontier.featureMask, item.frontier ? 31 : 0, id);
+    }
+});
+
+test('identical pixels cannot conceal a disabled Frontier pass or the wrong backend', (t) => {
+    const root = makeTempDir('cv-frontier-mask-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const id = NIGHT_GOLDEN + '-frontier';
+    const base = makePng(16, 12, () => [80, 120, 90]);
+    const frontier = { featureMask: 31 };
+    writeVisualCase(goldenDir, id, base, { frontier });
+    for (const metadata of [{}, { frontier: { featureMask: 30 } }, { frontier, backend: 'webgl' }]) {
+        writeVisualCase(candidateDir, id, base, metadata);
+        assert.equal(runVisualGate({ goldenDir, candidateDir }).pass, false);
+    }
+    writeVisualCase(candidateDir, id, base, { frontier });
+    assert.equal(runVisualGate({ goldenDir, candidateDir }).pass, true);
+});
+
+test('golden-integrity fails on missing or empty golden directories and requires both controls', (t) => {
     const goldenDir = makeTempDir('cv-w0d-empty-golden-');
     t.after(() => rmSync(goldenDir, { recursive: true, force: true }));
     for (const dir of [goldenDir, path.join(goldenDir, 'absent')]) {

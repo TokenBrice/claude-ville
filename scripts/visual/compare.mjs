@@ -724,6 +724,10 @@ export function runVisualGate({
                 structural: candMeta.structural || {},
                 extraFailures: [
                     ...structuralFailures(refMeta, thresholds).map(f => 'golden ' + f),
+                    ...(candMeta.caseId !== caseId || candMeta.backend !== refMeta.backend
+                        ? ['candidate must identify the same case and backend'] : []),
+                    ...(refMeta.frontier?.featureMask != null && refMeta.frontier.featureMask !== candMeta.frontier?.featureMask
+                        ? ['candidate Frontier feature mask differs from the reference'] : []),
                     ...(refMeta.schemaVersion === 2 && candMeta.schemaVersion === 1
                         ? ['candidate schemaVersion 1 lacks required schema 2 structural observations'] : []),
                 ],

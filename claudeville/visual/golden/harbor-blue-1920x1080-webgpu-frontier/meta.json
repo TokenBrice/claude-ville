@@ -1,0 +1,5880 @@
+{
+  "schemaVersion": 2,
+  "structural": {
+    "labels": 1,
+    "bodies": 1,
+    "criticalBodies": 0,
+    "labelCollisionPairs": 0,
+    "bodyOverlapPairs": 0,
+    "hiddenHeads": 0,
+    "intentional": {
+      "depthOverlapPairs": 0,
+      "xrayHeads": 0
+    },
+    "examples": {
+      "labels": [],
+      "bodies": [],
+      "heads": []
+    }
+  },
+  "caseId": "harbor-blue-1920x1080-webgpu-frontier",
+  "capturedAt": "2026-12-11T21:49:31.077Z",
+  "scenario": "git-harbor",
+  "hour": 19.75,
+  "weather": "clear",
+  "zoom": 1,
+  "date": "2026-07-15",
+  "timezone": "Europe/Belgrade",
+  "season": "summer",
+  "backend": "webgpu",
+  "worldBackendReason": "?renderer=webgpu · webgpu ready · webgl2 not probed",
+  "gradeKey": "noon>golden-hour",
+  "afterglow": 0,
+  "rimStrength": 0.8165768019812614,
+  "solar": {
+    "authored": false,
+    "zone": "Europe/Belgrade",
+    "sunriseShift": -53.787837766607595,
+    "sunsetShift": 71.9335532718485,
+    "goldenShift": 121.29685390351779
+  },
+  "weatherProfile": {
+    "type": "clear",
+    "intensity": 0,
+    "precipitation": 0,
+    "fog": 0,
+    "cloudCover": 0.08,
+    "windX": 0
+  },
+  "snow": null,
+  "backing": [
+    1680,
+    1032
+  ],
+  "dpr": 1,
+  "adapter": {
+    "vendor": "nvidia",
+    "architecture": "blackwell",
+    "fallback": false
+  },
+  "cameraPose": {
+    "x": 448,
+    "y": 864,
+    "zoom": 1
+  },
+  "frontier": {
+    "featureMask": 31
+  },
+  "substrateRevision": 1,
+  "determinism": {
+    "selfStableBytes": true,
+    "ladderLevel": 0,
+    "nondeterministicMasks": [],
+    "canvasSea": null
+  },
+  "fence": {
+    "elapsedMs": 2792,
+    "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-e2-3w,coast-field:e0:0:723:9:136:24:314|s0|bed1,coast-reflections:1:9:9:5:11,|retry:0|props:0",
+    "presentGeneration": 2,
+    "centerRgb": [
+      52,
+      53,
+      75
+    ],
+    "greenFillShare": 0,
+    "distinctInteriorColors": 83
+  },
+  "attributionFormat": "r32uint",
+  "recordsCount": 525,
+  "marksCount": 0,
+  "records": [
+    {
+      "index": 0,
+      "id": "terrain:static",
+      "layer": 0,
+      "flags": 131072
+    },
+    {
+      "index": 1,
+      "id": "ground:terrain-surface:plank:16,22",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 2,
+      "id": "ground:terrain-surface:plank:17,22",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 3,
+      "id": "ground:terrain-surface:span:central-river-bridge",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 4,
+      "id": "ground:terrain-surface:prop:prop.lakeShrine:6.9,27.3",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 5,
+      "id": "ground:terrain-surface:prop:veg.planter:17.5,20.1",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 6,
+      "id": "ground:terrain-surface:prop:veg.flower.a:16.1,20.35",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 7,
+      "id": "ground:terrain-surface:prop:veg.lilypad:16.15,20.95",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 8,
+      "id": "ground:terrain-surface:prop:veg.lilypad:16.6,20.8",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 9,
+      "id": "ground:terrain-surface:prop:veg.flower.b:19.8,22.5",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 10,
+      "id": "ground:terrain-surface:prop:prop.well:12.5,27.5",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 11,
+      "id": "ground:terrain-surface:prop:prop.fence.neSw:8,28",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 12,
+      "id": "ground:terrain-surface:prop:prop.marketStall:17,30",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 13,
+      "id": "ground:terrain-surface:prop:prop.marketStall.ochre:16,37",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 14,
+      "id": "ground:terrain-surface:prop:prop.marketStall.canvas:21,38",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 15,
+      "id": "ground:terrain-surface:prop:prop.milestone:17,38",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 16,
+      "id": "ground:terrain-surface:prop:prop.wellTrough:11.3,27.8",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 17,
+      "id": "ground:terrain-surface:prop:prop.marketStall.bread:17,33",
+      "layer": 0,
+      "flags": 262144
+    },
+    {
+      "index": 18,
+      "id": "ground:terrain-surface:prop:prop.lantern:19,29",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 19,
+      "id": "ground:terrain-surface:prop:prop.lantern:18,35",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 20,
+      "id": "ground:terrain-surface:prop:prop.lantern:16.5,26.4",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 21,
+      "id": "ground:terrain-surface:prop:prop.lantern:19.6,21.6",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 22,
+      "id": "ground:terrain-surface:prop:prop.wheelbarrow:15.4,36.5",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 23,
+      "id": "ground:offshore:prop.farShore.b",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 24,
+      "id": "ground:offshore:west.farShore.b",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 25,
+      "id": "ground:offshore:prop.farShore.a",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 26,
+      "id": "ground:offshore:west.seaStack.a",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 27,
+      "id": "ground:offshore:west.farShore.a",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 28,
+      "id": "ground:offshore:west.seaStack.c",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 29,
+      "id": "ground:semantics",
+      "layer": 0,
+      "flags": 4
+    },
+    {
+      "index": 30,
+      "id": "ground:tree:15.319979329916857,0.5604075891594791",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 31,
+      "id": "ground:tree:14.5,1.5",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 32,
+      "id": "ground:building:archive",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 33,
+      "id": "ground:tree:21.16,7.69",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 34,
+      "id": "ground:building:command",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 35,
+      "id": "ground:building:portal",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 36,
+      "id": "ground:building:tavern",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 37,
+      "id": "ground:building:watchtower",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 38,
+      "id": "ground:building:mine",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 39,
+      "id": "ground:tree:15.95,28.7",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 40,
+      "id": "ground:tree:16.7,28",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 41,
+      "id": "ground:tree:17.6,27.4",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 42,
+      "id": "ground:sim-git-captain:shadow",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 43,
+      "id": "ground:sim-git-captain:working",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 44,
+      "id": "ground:tree:22.854085365335923,27.079082055532762",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 45,
+      "id": "ground:tree:21.773645968240494,28.89492773863286",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 46,
+      "id": "ground:reflect:hull:inbound:git-fetch-1",
+      "layer": 0,
+      "flags": 2
+    },
+    {
+      "index": 47,
+      "id": "ground:collar:inbound:git-fetch-1",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 48,
+      "id": "ground:tree:23.315023307251163,28.384508402467517",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 49,
+      "id": "ground:building:forge",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 50,
+      "id": "ground:reflect:hull:inbound:git-pull-1",
+      "layer": 0,
+      "flags": 2
+    },
+    {
+      "index": 51,
+      "id": "ground:collar:inbound:git-pull-1",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 52,
+      "id": "ground:tree:20.775193776607594,36.94274888185559",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 53,
+      "id": "ground:building:taskboard",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 54,
+      "id": "ground:tree:29.8,31",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 55,
+      "id": "ground:tree:29.79960291672329,32.01823368748283",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 56,
+      "id": "ground:tree:23.5,38.5",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 57,
+      "id": "ground:tree:24.39559614391898,38.03926504544447",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 58,
+      "id": "ground:tree:30.419107861952973,32.73822349260691",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 59,
+      "id": "ground:tree:29.47655833693041,33.78742217106245",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 60,
+      "id": "ground:tree:25.404906447070566,38.488535798807305",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 61,
+      "id": "ground:tree:30.5,34.5",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 62,
+      "id": "ground:tree:29.468076473357367,35.73577256611459",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 63,
+      "id": "ground:tree:30.723160455624054,35.4934784401514",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 64,
+      "id": "ground:tree:29.27054032333483,37.79715793847736",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 65,
+      "id": "ground:tree:30.35371274528404,37.36950208771721",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 66,
+      "id": "ground:tree:31.752625863216213,36.4792624679998",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 67,
+      "id": "ground:tree:30.287475396886222,38.42266364532769",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 68,
+      "id": "ground:tree:32.294700774276414,37.53893253131507",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 69,
+      "id": "ground:tree:31.5,38.5",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 70,
+      "id": "ground:tree:33.26243635652725,38.56494681817405",
+      "layer": 0,
+      "flags": 256
+    },
+    {
+      "index": 71,
+      "id": "ground:reflect:agent:sim-git-captain",
+      "layer": 2,
+      "flags": 540706
+    },
+    {
+      "index": 72,
+      "id": "cache-water:prop.well:12.5,27.5",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 73,
+      "id": "cache-water:prop.archiveCistern:1.15,19",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 74,
+      "id": "cache-emitter:prop.lantern:12.5,35.4",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 75,
+      "id": "cache-emitter:prop.lantern:11.2,17.3",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 76,
+      "id": "cache-emitter:prop.lantern:22.5,19.75",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 77,
+      "id": "cache-emitter:prop.lantern:6,22",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 78,
+      "id": "cache-emitter:prop.lantern:14,30",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 79,
+      "id": "cache-emitter:prop.lantern:19,29",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 80,
+      "id": "cache-emitter:prop.lantern:20,32",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 81,
+      "id": "cache-emitter:prop.lantern:18,35",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 82,
+      "id": "cache-emitter:prop.lantern:18,37",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 83,
+      "id": "cache-emitter:prop.lantern:6,35",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 84,
+      "id": "cache-emitter:prop.lantern:9,36",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 85,
+      "id": "cache-emitter:prop.lantern:25,21",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 86,
+      "id": "cache-emitter:prop.lantern:10,12",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 87,
+      "id": "cache-emitter:prop.lantern:15,7",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 88,
+      "id": "cache-emitter:prop.lantern:23,13",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 89,
+      "id": "cache-emitter:prop.lantern:27,17",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 90,
+      "id": "cache-emitter:prop.lantern:30,30",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 91,
+      "id": "cache-emitter:prop.lantern:21,35",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 92,
+      "id": "cache-emitter:prop.lantern:16.5,26.4",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 93,
+      "id": "cache-emitter:prop.lantern:19.6,21.6",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 94,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 95,
+      "id": "prop:veg.reedClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 96,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 97,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 98,
+      "id": "prop:prop.quotaTerraceApron:whole",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 99,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 100,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 101,
+      "id": "prop.terraceStair.nw:14,2",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 102,
+      "id": "prop:veg.boulder.mossy.small:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 103,
+      "id": "building.archive:column:0",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 104,
+      "id": "building.archive:column:1",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 105,
+      "id": "building.archive:column:1:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 106,
+      "id": "building.archive:column:1:part:bellLouvre",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 107,
+      "id": "prop:veg.boulder.mossy.small:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 108,
+      "id": "building.archive:column:2",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 109,
+      "id": "building.archive:column:2:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 110,
+      "id": "building.archive:column:2:part:bellLouvre",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 111,
+      "id": "building.archive:column:3",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 112,
+      "id": "building.archive:column:3:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 113,
+      "id": "building.archive:column:16",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 114,
+      "id": "building.archive:column:4",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 115,
+      "id": "building.archive:column:4:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 116,
+      "id": "building.archive:column:15",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 117,
+      "id": "building.archive:column:5",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 118,
+      "id": "building.archive:column:5:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 119,
+      "id": "building.archive:column:14",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 120,
+      "id": "building.archive:column:6",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 121,
+      "id": "building.archive:column:6:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 122,
+      "id": "building.archive:column:13",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 123,
+      "id": "building.archive:column:7",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 124,
+      "id": "building.archive:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 125,
+      "id": "building.archive:column:12",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 126,
+      "id": "building.archive:column:8",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 127,
+      "id": "building.archive:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 128,
+      "id": "building.archive:column:11",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 129,
+      "id": "building.archive:column:9",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 130,
+      "id": "building.archive:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 131,
+      "id": "building.archive:column:10",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 132,
+      "id": "building.archive:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 133,
+      "id": "prop.terraceCorner.inner:8.5,17.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 134,
+      "id": "prop.terraceCorner.outer:9.5,17.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 135,
+      "id": "prop.terraceCorner.outer:8.5,18.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 136,
+      "id": "prop.terraceStair.ne:9,18",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 137,
+      "id": "prop.terraceStair.ne:9,19",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 138,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 139,
+      "id": "building.command:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 140,
+      "id": "building.command:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 141,
+      "id": "building.command:column:1:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 142,
+      "id": "building.command:column:1:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 143,
+      "id": "prop:bridge.rail.west-river-plank.0:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 144,
+      "id": "building.command:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 145,
+      "id": "building.command:column:2:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 146,
+      "id": "building.command:column:17",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 147,
+      "id": "building.command:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 148,
+      "id": "building.command:column:3:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 149,
+      "id": "building.command:column:16",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 150,
+      "id": "building.command:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 151,
+      "id": "building.command:column:4:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 152,
+      "id": "building.command:column:15",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 153,
+      "id": "building.command:column:15:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 154,
+      "id": "building.command:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 155,
+      "id": "building.command:column:5:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 156,
+      "id": "building.command:column:14",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 157,
+      "id": "building.command:column:14:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 158,
+      "id": "building.command:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 159,
+      "id": "building.command:column:6:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 160,
+      "id": "building.command:column:13",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 161,
+      "id": "building.command:column:13:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 162,
+      "id": "building.command:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 163,
+      "id": "building.command:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 164,
+      "id": "prop:calendar.harvest-pumpkins-civic:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 165,
+      "id": "building.command:column:12",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 166,
+      "id": "building.command:column:12:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 167,
+      "id": "building.command:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 168,
+      "id": "building.command:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 169,
+      "id": "building.portal:column:15",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 170,
+      "id": "building.portal:column:15:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 171,
+      "id": "building.portal:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 172,
+      "id": "building.portal:column:0:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 173,
+      "id": "building.command:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 174,
+      "id": "building.command:column:11:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 175,
+      "id": "building.command:column:9",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 176,
+      "id": "building.command:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 177,
+      "id": "building.portal:column:14",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 178,
+      "id": "building.portal:column:14:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 179,
+      "id": "building.portal:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 180,
+      "id": "building.portal:column:1:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 181,
+      "id": "building.command:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 182,
+      "id": "building.command:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 183,
+      "id": "building.portal:column:13",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 184,
+      "id": "building.portal:column:13:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 185,
+      "id": "building.portal:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 186,
+      "id": "building.portal:column:2:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 187,
+      "id": "offshore:standing:prop.seaStack.a",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 188,
+      "id": "building.portal:column:12",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 189,
+      "id": "building.portal:column:12:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 190,
+      "id": "building.portal:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 191,
+      "id": "building.portal:column:3:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 192,
+      "id": "building.portal:column:3:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 193,
+      "id": "building.tavern:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 194,
+      "id": "building.tavern:column:0:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 195,
+      "id": "building.tavern:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 196,
+      "id": "building.tavern:column:1:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 197,
+      "id": "building.tavern:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 198,
+      "id": "building.tavern:column:2:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 199,
+      "id": "building.tavern:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 200,
+      "id": "building.tavern:column:3:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 201,
+      "id": "building.tavern:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 202,
+      "id": "building.tavern:column:4:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 203,
+      "id": "building.tavern:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 204,
+      "id": "building.tavern:column:5:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 205,
+      "id": "prop:prop.plazaFountain:whole",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 206,
+      "id": "prop:prop.plazaFountainWater:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 207,
+      "id": "building.portal:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 208,
+      "id": "building.portal:column:11:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 209,
+      "id": "building.tavern:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 210,
+      "id": "building.tavern:column:6:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 211,
+      "id": "building.tavern:column:6:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 212,
+      "id": "building.portal:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 213,
+      "id": "building.portal:column:4:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 214,
+      "id": "building.portal:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 215,
+      "id": "building.portal:column:10:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 216,
+      "id": "building.tavern:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 217,
+      "id": "building.tavern:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 218,
+      "id": "building.tavern:column:7:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 219,
+      "id": "building.portal:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 220,
+      "id": "building.portal:column:5:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 221,
+      "id": "prop:rest-seat.stool.tavern-bar-w.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 222,
+      "id": "building.portal:column:9",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 223,
+      "id": "building.portal:column:9:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 224,
+      "id": "prop:rest-seat.stool.tavern-bar-w.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 225,
+      "id": "building.tavern:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 226,
+      "id": "building.tavern:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 227,
+      "id": "building.tavern:column:8:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 228,
+      "id": "building.portal:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 229,
+      "id": "building.portal:column:6:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 230,
+      "id": "building.portal:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 231,
+      "id": "building.portal:column:8:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 232,
+      "id": "building.tavern:column:9",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 233,
+      "id": "building.tavern:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 234,
+      "id": "building.tavern:column:9:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 235,
+      "id": "building.portal:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 236,
+      "id": "building.portal:column:7:part:slumber",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 237,
+      "id": "prop:rest-seat.stool.tavern-bar-mid.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 238,
+      "id": "prop:prop.harborBeaconBuoy:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 239,
+      "id": "prop.terraceCorner.outer:18.5,19.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 240,
+      "id": "prop.terraceStair.nw:19,19",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 241,
+      "id": "prop.terraceStair.se:25,13",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 242,
+      "id": "prop:rest-seat.stool.tavern-bar-mid.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 243,
+      "id": "building.tavern:column:17",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 244,
+      "id": "building.tavern:column:17:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 245,
+      "id": "prop:tavern-arcade:column:0",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 246,
+      "id": "building.tavern:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 247,
+      "id": "building.tavern:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 248,
+      "id": "building.tavern:column:10:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 249,
+      "id": "prop:tavern-arcade:column:1",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 250,
+      "id": "offshore:standing:prop.seaStack.c",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 251,
+      "id": "building.tavern:column:16",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 252,
+      "id": "building.tavern:column:16:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 253,
+      "id": "building.tavern:column:16:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 254,
+      "id": "prop:tavern-arcade:column:2",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 255,
+      "id": "prop:rest-seat.stool.tavern-bar-e.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 256,
+      "id": "prop:tavern-arcade:column:3",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 257,
+      "id": "prop:rest-seat.stool.tavern-bar-e.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 258,
+      "id": "building.tavern:column:15",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 259,
+      "id": "building.tavern:column:15:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 260,
+      "id": "building.tavern:column:15:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 261,
+      "id": "prop:tavern-arcade:column:4",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 262,
+      "id": "building.watchtower:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 263,
+      "id": "prop:tavern-arcade:column:5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 264,
+      "id": "building.tavern:column:14",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 265,
+      "id": "building.tavern:column:14:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 266,
+      "id": "building.tavern:column:14:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 267,
+      "id": "prop:tavern-arcade:column:6",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 268,
+      "id": "building.watchtower:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 269,
+      "id": "building.watchtower:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 270,
+      "id": "prop:tavern-arcade:column:7",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 271,
+      "id": "building.tavern:column:13",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 272,
+      "id": "building.tavern:column:13:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 273,
+      "id": "building.tavern:column:13:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 274,
+      "id": "prop:tavern-arcade:column:8",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 275,
+      "id": "building.watchtower:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 276,
+      "id": "building.watchtower:column:6:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 277,
+      "id": "prop:tavern-arcade:column:9",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 278,
+      "id": "building.tavern:column:12",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 279,
+      "id": "building.tavern:column:12:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 280,
+      "id": "building.tavern:column:12:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 281,
+      "id": "prop:tavern-arcade:column:10",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 282,
+      "id": "building.watchtower:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 283,
+      "id": "building.watchtower:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 284,
+      "id": "building.watchtower:column:5:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 285,
+      "id": "building.watchtower:column:5:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 286,
+      "id": "prop:tavern-arcade:column:11",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 287,
+      "id": "prop:prop.harborBeaconBuoy:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 288,
+      "id": "prop:bridge.rail.central-river-bridge:column:19",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 289,
+      "id": "prop:bridge.rail.central-river-bridge:column:20",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 290,
+      "id": "prop:bridge.rail.central-river-bridge:column:21",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 291,
+      "id": "prop:bridge.rail.central-river-bridge:column:22",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 292,
+      "id": "prop:bridge.rail.central-river-bridge:column:18",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 293,
+      "id": "building.tavern:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 294,
+      "id": "building.tavern:column:11:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 295,
+      "id": "building.tavern:column:11:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 296,
+      "id": "prop:tavern-arcade:column:12",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 297,
+      "id": "building.watchtower:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 298,
+      "id": "building.watchtower:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 299,
+      "id": "building.watchtower:column:4:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 300,
+      "id": "prop:calendar.plaza-pine:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 301,
+      "id": "prop:bridge.rail.central-river-bridge:column:17",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 302,
+      "id": "prop:tavern-arcade:column:13",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 303,
+      "id": "prop:bridge.rail.central-river-bridge:column:16",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 304,
+      "id": "prop:tavern-arcade:column:14",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 305,
+      "id": "building.watchtower:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 306,
+      "id": "building.watchtower:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 307,
+      "id": "prop:bridge.rail.central-river-bridge:column:15",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 308,
+      "id": "prop:rest-seat.tavern.tavern-wall-w.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 309,
+      "id": "prop:tavern-arcade:column:15",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 310,
+      "id": "offshore:standing:prop.seaStack.b",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 311,
+      "id": "prop.terraceCorner.outer:29.5,12.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 312,
+      "id": "prop.terraceCorner.outer:28.5,13.5",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 313,
+      "id": "prop:rest-seat.tavern.tavern-wall-w.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 314,
+      "id": "prop:bridge.rail.central-river-bridge:column:14",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 315,
+      "id": "prop:tavern-arcade:column:16",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 316,
+      "id": "prop:bridge.rail.central-river-bridge:column:13",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 317,
+      "id": "prop:tavern-arcade:column:17",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 318,
+      "id": "prop:bridge.rail.central-river-bridge:column:12",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 319,
+      "id": "prop:tavern-arcade:column:18",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 320,
+      "id": "prop:bridge.rail.central-river-bridge:column:11",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 321,
+      "id": "prop:tavern-arcade:column:19",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 322,
+      "id": "prop:rest-seat.tavern.tavern-wall-e.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 323,
+      "id": "prop:rest-seat.tavern.tavern-yard-w.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 324,
+      "id": "prop:prop.mangroveRoot.twisted:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 325,
+      "id": "prop:rest-seat.tavern.tavern-wall-e.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 326,
+      "id": "prop:rest-seat.tavern.tavern-yard-w.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 327,
+      "id": "prop:bridge.rail.central-river-bridge:column:10",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 328,
+      "id": "prop:bridge.rail.central-river-bridge:column:9",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 329,
+      "id": "prop:bridge.rail.central-river-bridge:column:8",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 330,
+      "id": "prop:bridge.rail.central-river-bridge:column:7",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 331,
+      "id": "prop:rest-seat.tavern.tavern-yard-mid.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 332,
+      "id": "prop:rest-seat.tavern.tavern-yard-mid.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 333,
+      "id": "prop:bridge.rail.central-river-bridge:column:6",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 334,
+      "id": "building.mine:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 335,
+      "id": "prop:bridge.rail.central-river-bridge:column:5",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 336,
+      "id": "prop:bridge.rail.central-river-bridge:column:4",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 337,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 338,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 339,
+      "id": "building.mine:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 340,
+      "id": "prop:bridge.rail.central-river-bridge:column:0",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 341,
+      "id": "prop:bridge.rail.central-river-bridge:column:1",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 342,
+      "id": "prop:bridge.rail.central-river-bridge:column:2",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 343,
+      "id": "prop:bridge.rail.central-river-bridge:column:3",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 344,
+      "id": "prop:rest-seat.tavern.tavern-yard-e.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 345,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 346,
+      "id": "prop:rest-seat.tavern.tavern-yard-e.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 347,
+      "id": "building.mine:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 348,
+      "id": "building.mine:column:2:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 349,
+      "id": "building.mine:column:13",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 350,
+      "id": "building.mine:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 351,
+      "id": "building.mine:column:3:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 352,
+      "id": "building.mine:column:12",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 353,
+      "id": "prop:prop.bridgeBannerRune:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 354,
+      "id": "building.mine:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 355,
+      "id": "building.mine:column:4:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 356,
+      "id": "building.mine:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 357,
+      "id": "building.mine:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 358,
+      "id": "building.mine:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 359,
+      "id": "prop:rest-seat.pier.harbor-pier.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 360,
+      "id": "prop:calendar.weekend-awning:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 361,
+      "id": "prop:rest-seat.pier.harbor-pier.front:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 362,
+      "id": "building.mine:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 363,
+      "id": "building.mine:column:9",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 364,
+      "id": "prop:calendar.harvest-pumpkins-avenue:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 365,
+      "id": "building.mine:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 366,
+      "id": "building.mine:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 367,
+      "id": "building.harbor:column:0",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 368,
+      "id": "building.harbor:column:1",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 369,
+      "id": "building.harbor:column:14",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 370,
+      "id": "building.harbor:column:15",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 371,
+      "id": "building.harbor:column:16",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 372,
+      "id": "building.harbor:column:17",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 373,
+      "id": "building.harbor:column:18",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 374,
+      "id": "building.harbor:column:19",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 375,
+      "id": "building.harbor:column:20",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 376,
+      "id": "building.harbor:column:21",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 377,
+      "id": "building.harbor:column:22",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 378,
+      "id": "building.harbor:column:23",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 379,
+      "id": "building.harbor:column:2",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 380,
+      "id": "building.harbor:column:13",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 381,
+      "id": "building.harbor:column:3",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 382,
+      "id": "building.harbor:column:12",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 383,
+      "id": "agent:sim-git-captain",
+      "layer": 2,
+      "flags": 540705
+    },
+    {
+      "index": 384,
+      "id": "building.harbor:column:4",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 385,
+      "id": "building.harbor:column:11",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 386,
+      "id": "building.harbor:column:11:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 387,
+      "id": "building.harbor:column:5",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 388,
+      "id": "building.harbor:column:5:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 389,
+      "id": "building.harbor:column:5:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 390,
+      "id": "building.harbor:column:10",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 391,
+      "id": "building.harbor:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 392,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 393,
+      "id": "building.harbor:column:6",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 394,
+      "id": "building.harbor:column:6:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 395,
+      "id": "building.harbor:column:9",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 396,
+      "id": "building.harbor:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 397,
+      "id": "building.harbor:column:7",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 398,
+      "id": "building.harbor:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 399,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 400,
+      "id": "building.harbor:column:8",
+      "layer": 0,
+      "flags": 884753
+    },
+    {
+      "index": 401,
+      "id": "building.harbor:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 402,
+      "id": "building.harbor:column:8:part:door",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 403,
+      "id": "prop:prop.villageGate:column:0",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 404,
+      "id": "harbor:hull:inbound:git-fetch-1",
+      "layer": 0,
+      "flags": 524353
+    },
+    {
+      "index": 405,
+      "id": "prop:prop.villageGate:column:1",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 406,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 407,
+      "id": "prop:prop.villageGate:column:2",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 408,
+      "id": "prop:prop.villageGate:column:3",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 409,
+      "id": "prop:prop.villageGate:column:4",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 410,
+      "id": "prop:prop.villageGate:column:5",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 411,
+      "id": "building.forge:column:0",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 412,
+      "id": "building.forge:column:0:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 413,
+      "id": "prop:prop.villageGate:column:6",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 414,
+      "id": "building.forge:column:1",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 415,
+      "id": "building.forge:column:1:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 416,
+      "id": "prop:prop.villageGate:column:7",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 417,
+      "id": "offshore:standing:prop.reefWreck",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 418,
+      "id": "building.forge:column:2",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 419,
+      "id": "building.forge:column:2:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 420,
+      "id": "building.forge:column:2:part:bellows",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 421,
+      "id": "harbor:hull:inbound:git-pull-1",
+      "layer": 0,
+      "flags": 524353
+    },
+    {
+      "index": 422,
+      "id": "prop:prop.villageGate:column:8",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 423,
+      "id": "building.forge:column:3",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 424,
+      "id": "building.forge:column:3:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 425,
+      "id": "building.forge:column:3:part:bellows",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 426,
+      "id": "building.forge:column:14",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 427,
+      "id": "building.forge:column:14:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 428,
+      "id": "prop:prop.villageGate:column:9",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 429,
+      "id": "building.forge:column:4",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 430,
+      "id": "building.forge:column:4:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 431,
+      "id": "building.forge:column:4:part:bellows",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 432,
+      "id": "building.forge:column:13",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 433,
+      "id": "building.forge:column:13:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 434,
+      "id": "prop:prop.villageGate:column:10",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 435,
+      "id": "building.forge:column:5",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 436,
+      "id": "building.forge:column:5:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 437,
+      "id": "building.forge:column:12",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 438,
+      "id": "building.forge:column:12:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 439,
+      "id": "prop:prop.villageGate:column:11",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 440,
+      "id": "building.forge:column:6",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 441,
+      "id": "building.forge:column:6:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 442,
+      "id": "building.forge:column:11",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 443,
+      "id": "building.forge:column:11:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 444,
+      "id": "prop:prop.villageGate:column:12",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 445,
+      "id": "building.forge:column:7",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 446,
+      "id": "building.forge:column:7:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 447,
+      "id": "building.forge:column:10",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 448,
+      "id": "building.forge:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 449,
+      "id": "building.forge:column:10:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 450,
+      "id": "prop:prop.villageGate:column:13",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 451,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 452,
+      "id": "building.forge:column:8",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 453,
+      "id": "building.forge:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 454,
+      "id": "building.forge:column:8:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 455,
+      "id": "building.forge:column:9",
+      "layer": 0,
+      "flags": 1409041
+    },
+    {
+      "index": 456,
+      "id": "building.forge:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 457,
+      "id": "building.forge:column:9:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 458,
+      "id": "building.forge:column:9:part:banked",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 459,
+      "id": "prop:prop.villageGate:column:14",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 460,
+      "id": "prop:prop.villageGate:column:15",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 461,
+      "id": "building.taskboard:column:0",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 462,
+      "id": "building.taskboard:column:0:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 463,
+      "id": "prop:prop.villageGate:column:16",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 464,
+      "id": "building.taskboard:column:1",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 465,
+      "id": "building.taskboard:column:1:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 466,
+      "id": "building.taskboard:column:1:roof",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 467,
+      "id": "prop:prop.villageGate:column:17",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 468,
+      "id": "building.taskboard:column:2",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 469,
+      "id": "building.taskboard:column:2:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 470,
+      "id": "building.taskboard:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 471,
+      "id": "building.taskboard:column:11:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 472,
+      "id": "prop:prop.villageGate:column:18",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 473,
+      "id": "building.taskboard:column:3",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 474,
+      "id": "building.taskboard:column:3:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 475,
+      "id": "building.taskboard:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 476,
+      "id": "building.taskboard:column:10:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 477,
+      "id": "prop:prop.villageGate:column:19",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 478,
+      "id": "building.taskboard:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 479,
+      "id": "building.taskboard:column:4:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 480,
+      "id": "building.taskboard:column:9",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 481,
+      "id": "building.taskboard:column:9:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 482,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 483,
+      "id": "prop:prop.villageGate:column:20",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 484,
+      "id": "building.taskboard:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 485,
+      "id": "building.taskboard:column:5:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 486,
+      "id": "building.taskboard:column:8",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 487,
+      "id": "building.taskboard:column:8:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 488,
+      "id": "prop:prop.villageGate:column:21",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 489,
+      "id": "building.taskboard:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 490,
+      "id": "building.taskboard:column:6:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 491,
+      "id": "building.taskboard:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 492,
+      "id": "building.taskboard:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 493,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 494,
+      "id": "prop:prop.villageGate:column:22",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 495,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 496,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 497,
+      "id": "prop:prop.villageGate:column:23",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 498,
+      "id": "prop:veg.boulder.granite.large:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 499,
+      "id": "prop:prop.villageGate:column:24",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 500,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 501,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 502,
+      "id": "prop:prop.villageGate:column:25",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 503,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 504,
+      "id": "prop:prop.villageGate:column:26",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 505,
+      "id": "prop:prop.villageGate:column:27",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 506,
+      "id": "offshore:standing:prop.beaconRock",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 507,
+      "id": "prop:prop.villageGate:column:28",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 508,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 509,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 510,
+      "id": "prop:prop.villageGate:column:29",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 511,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 512,
+      "id": "prop:veg.boulder.granite.large:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 513,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 514,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 515,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 516,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 517,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 518,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 519,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 520,
+      "id": "prop:village.wall.east.0:whole",
+      "layer": 0,
+      "flags": 17
+    },
+    {
+      "index": 521,
+      "id": "prop:village.wallStore.east.0:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 522,
+      "id": "prop:village.wallLantern.east.0.0:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 523,
+      "id": "prop:village.wallBrazier.east.0.1:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 524,
+      "id": "prop:prop.villageWallSeaTower:whole",
+      "layer": 0,
+      "flags": 262161
+    }
+  ],
+  "telemetry": {
+    "canvasBudget": {
+      "budgets": {
+        "maxRendererCanvasPixels": 61000000,
+        "maxMainCanvasPixels": 7500000,
+        "maxScreenCachePixels": 7500000,
+        "maxWorldCachePixels": 7000000,
+        "maxLightCachePixels": 1250000,
+        "maxGpuResourceBytes": 134217728,
+        "maxUnifiedRendererBytes": 378217728
+      },
+      "dpr": 1,
+      "running": true,
+      "worldModeActive": true,
+      "worldResourcesSuspended": false,
+      "worldResumeInFlight": false,
+      "worldResumeFailures": 0,
+      "rafPending": false,
+      "visibleCanvasPixels": 1733760,
+      "volatile": {
+        "terrain": 0,
+        "sky": 1924656,
+        "trail": 0,
+        "postFxMask": 0,
+        "atmosphere": 0,
+        "lightGradients": 0,
+        "activeWaterLayers": 0,
+        "idleWaterChunks": 0,
+        "outerOcean": 0,
+        "poolReceiverMask": 0,
+        "emitterCuts": 0,
+        "gpuAgentAtlas": 0,
+        "gpuAgentMaterialAtlas": 0,
+        "gpuAgentEmissiveAtlas": 0,
+        "semanticGround": 433440,
+        "groundCueAtlas": 0,
+        "shadeField": 0
+      },
+      "volatilePixels": 2358096,
+      "shadeFieldBufferBytes": 15138816,
+      "retainedAssetPixels": 183384,
+      "domCanvasPixels": 3467520,
+      "resources": {
+        "canvas": {
+          "visible": 13870080,
+          "volatile": 9432384,
+          "retained": 733536
+        },
+        "canvasBytes": 53280416,
+        "gpu": {
+          "textures": {
+            "gpuWorld.pinnedSources": 89469498,
+            "gpuWorld.evictableSources": 8125440,
+            "gpuWorld.albedoPage": 4194304,
+            "gpuWorld.frontier": 6877160,
+            "gpuWorld.radiance": 0
+          },
+          "attachments": {
+            "gpuWorld.presentation": 6935040,
+            "gpuWorld.sceneColor": 6935040,
+            "gpuWorld.sceneEmission": 6935040,
+            "gpuWorld.sceneDepth": 6935040,
+            "gpuWorld.bloomA": 975240,
+            "gpuWorld.bloomB": 975240
+          },
+          "buffers": {
+            "gpuWorld.vertices": 65536,
+            "gpuWorld.marks": 0,
+            "gpuWorld.particles": 6720,
+            "gpuWorld.lights": 16384,
+            "gpuWorld.uniforms": 132608
+          },
+          "groupTotals": {
+            "textures": 108666402,
+            "attachments": 29690640,
+            "buffers": 221248
+          },
+          "totalBytes": 138578290,
+          "pinnedBytes": 130452850,
+          "evictableBytes": 8125440
+        },
+        "gpuBytes": 138578290,
+        "ownershipLeaves": {
+          "cpuDecodedEstimateBytes": 106510004,
+          "cpuDerivedEstimateBytes": 39410336,
+          "canvasVisibleEstimateBytes": 13870080,
+          "gpuOwnedBytes": 138578290
+        },
+        "totalBytes": 298368710,
+        "budgetBytes": 378217728
+      },
+      "cacheCounts": {
+        "lightGradients": 0,
+        "lightFadeColors": 0,
+        "lightColorRgb": 0,
+        "fantasyForestTrees": 26
+      },
+      "cacheStats": {
+        "assets": {
+          "bitmaps": 343,
+          "bitmapPixels": 7298038,
+          "masks": 9,
+          "maskBytes": 732480,
+          "outlines": 0,
+          "outlinePixels": 0,
+          "companions": 205,
+          "companionPixels": 7834807,
+          "atlasImages": 4,
+          "atlasPixels": 8650752,
+          "atlasMetadata": 1,
+          "materialTextureBytes": 65942236,
+          "missing": 0,
+          "optionalMissing": 0,
+          "decodedLoaded": true,
+          "materialAssetsEnabled": true,
+          "materialDecodedLoaded": true,
+          "suspended": false,
+          "loadInFlight": false,
+          "decodePasses": 1
+        },
+        "compositor": {
+          "entries": 0,
+          "pixels": 0,
+          "entryLimit": 24,
+          "pixelLimit": 12500000
+        },
+        "agentSprites": {
+          "processedSpriteSheets": 0,
+          "processedSpritePixels": 0,
+          "processedSpriteEntryLimit": 24,
+          "processedSpritePixelLimit": 12500000,
+          "codexEquipmentAssets": 0,
+          "codexEquipmentPixels": 0,
+          "codexEquipmentEstimateBytes": 0,
+          "canvasCellBytes": 372416,
+          "canvasCells": 11,
+          "modelSheetBytes": 8125440,
+          "modelBaseBytes": 0,
+          "layerCacheBytes": 8497856,
+          "activeCellModels": 0,
+          "sheetPressureActive": false,
+          "gpuEquippedSheetPixelLimit": 0,
+          "gpuEquippedSheets": 0,
+          "gpuEquippedSheetEstimateBytes": 0,
+          "gpuEquippedMaxComposeMs": 0,
+          "packedGeometrySheets": 0,
+          "packedGeometryEstimateBytes": 0,
+          "processedSpriteEstimateBytes": 0,
+          "compositorEstimateBytes": 0,
+          "privateDerivedEstimateBytes": 0,
+          "gpuAgentMaterialAtlasEstimateBytes": 0,
+          "gpuAgentEmissiveAtlasEstimateBytes": 0,
+          "cpuDerivedEstimateBytes": 8497856,
+          "ownership": {
+            "compositorSpriteSheets": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "processedSpriteSheets": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "codexEquipmentCanvases": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "agentLayerSheets": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 8497856
+            },
+            "packedGeometrySheets": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "perSpriteEffectCells": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "gpuAgentMaterialAtlas": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
+            "gpuAgentEmissiveAtlas": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            }
+          },
+          "activeProfileKeys": [
+            "agent.claude.sonnet|claude|6|_|_|raw|_"
+          ],
+          "selectedProfilePins": [],
+          "primaryProfilePins": [],
+          "sharedDerivedHighWaterEstimateBytes": 201326592,
+          "toolClassifications": 1
+        }
+      },
+      "gpu": {
+        "frontier": {
+          "enabled": true,
+          "featureMask": 31,
+          "passes": {
+            "mirror": {
+              "ready": true,
+              "width": 1024,
+              "height": 512,
+              "colorFormat": "rgba8unorm",
+              "depthFormat": "depth32float",
+              "colorBytes": 2097152,
+              "depthBytes": 2097152,
+              "totalBytes": 4194304,
+              "allocatedBytes": 4194304,
+              "mirrorClearCount": 6,
+              "mirrorStale": false,
+              "admittedRecords": 27,
+              "rejectedRecords": 498,
+              "lastRect": [
+                150,
+                702,
+                820,
+                404
+              ],
+              "activeBasin": 1,
+              "revision": 0,
+              "error": null
+            },
+            "ripples": {
+              "ready": true,
+              "width": 256,
+              "height": 256,
+              "stateFormat": "rgba16float",
+              "boundaryFormat": "rgba8unorm",
+              "pingPongBytes": 1048576,
+              "boundaryBytes": 262144,
+              "totalTextureBytes": 1310720,
+              "allocatedBytes": 1310720,
+              "hz": 30,
+              "fixedDt": 0.03333333333333333,
+              "maxCourant": 0.5,
+              "courant": 0.42,
+              "damping": 0.985,
+              "maxStepsPerFrame": 2,
+              "stepsExecuted": 0,
+              "accumulatorSec": 0,
+              "visibilityResets": 0,
+              "clampedFrames": 0,
+              "queuedImpulses": 0,
+              "readIndex": 0,
+              "writeIndex": 1,
+              "revision": 0,
+              "frozen": true,
+              "error": null
+            },
+            "surfaceDepth": {
+              "ready": true,
+              "error": null
+            },
+            "wind": {
+              "ready": true,
+              "gridSize": 128,
+              "format": "rgba16float",
+              "stepHz": 20,
+              "fixedDt": 0.05,
+              "maxCatchupSteps": 2,
+              "frontierMaskBit": 8,
+              "stepCount": 0,
+              "revision": 0,
+              "readIndex": 0,
+              "accumulator": 0,
+              "lastDispatchedSteps": 0,
+              "reducedMotion": true,
+              "frozen": true,
+              "emberCapacity": 4096,
+              "emberCooldownDispatches": 0,
+              "hasLiveEmbers": false,
+              "activeEmitters": 0,
+              "forcing": {
+                "baseWindX": 0,
+                "baseWindY": 0,
+                "gustiness": 0,
+                "mistAmbient": 0
+              },
+              "memoryBytes": {
+                "fieldPingPong": 262144,
+                "obstacle": 65536,
+                "embers": 131072,
+                "emitters": 512,
+                "uniforms": 80,
+                "total": 459344
+              },
+              "error": null
+            },
+            "shafts": {
+              "ready": true,
+              "terminalSlices": 8,
+              "depthRange": [
+                -2048,
+                6144,
+                0.0001220703125,
+                8
+              ],
+              "frontierMaskBit": 16,
+              "depthFormat": "depth32float",
+              "colorFormat": "rgba8unorm",
+              "emissionFormat": "rgba8unorm",
+              "role": 0,
+              "receiverLimits": {
+                "maxLinearLuma": 0.7,
+                "maxEncodedLuma": 0.74,
+                "maxHsvSat": 0.65
+              },
+              "lastShaftCount": 5,
+              "lastArchiveCount": 5,
+              "lastForgeCount": 0,
+              "drawCalls": 8,
+              "memoryBytes": {
+                "uniforms": 64,
+                "instances": 2560,
+                "fallbackTextures": 8,
+                "total": 2632
+              },
+              "error": null
+            },
+            "gi": {
+              "ready": false,
+              "error": null
+            }
+          },
+          "waterBedBytes": 841728,
+          "passOwnedBytes": 6877160,
+          "logicalBytes": 17031592,
+          "gpuMsP95": 1.44112,
+          "policy": {
+            "frontierFlags": {
+              "enabled": true,
+              "mirror": true,
+              "ripples": true,
+              "surfaceDepth": true,
+              "wind": true,
+              "shafts": true,
+              "gi": false,
+              "giPilot": false,
+              "mirrorCadence": false,
+              "windRippleDensity": false
+            },
+            "shed": null,
+            "frameCeilingMs": 8.5,
+            "depthCorrectness": true,
+            "waterlineContact": true
+          }
+        },
+        "backend": "webgpu",
+        "adapter": {
+          "vendor": "nvidia",
+          "architecture": "blackwell",
+          "device": "",
+          "description": "",
+          "isFallbackAdapter": false
+        },
+        "recordStride": 72,
+        "deviceLost": null,
+        "failure": null,
+        "deviceRebuilds": 0,
+        "deviceRebuildError": null,
+        "initError": null,
+        "radianceBounce": false,
+        "timestamps": {
+          "supported": true,
+          "pending": 0,
+          "errors": 0,
+          "dropped": 0,
+          "samples": 2,
+          "gpuMs": 1.4050048,
+          "gpuMsP25": 1.079968
+        },
+        "supported": true,
+        "active": true,
+        "contextHealthy": true,
+        "suspended": false,
+        "width": 1680,
+        "height": 1032,
+        "frames": 11,
+        "skippedFrames": 15,
+        "records": 525,
+        "batches": 396,
+        "markRecords": 0,
+        "markRoleRecords": 0,
+        "lateMarkRecords": 0,
+        "lateMarkRoleRecords": 0,
+        "lights": 10,
+        "localLightPhase": 0.4389222835758264,
+        "exposureBucket": "daylight",
+        "wetReflections": 0,
+        "gradeKey": "noon>golden-hour",
+        "gradeExposure": 0.9511879933372711,
+        "cloudCourses": 3,
+        "aerialHaze": 0.06,
+        "uploads": 461,
+        "uploadBytes": 117188974,
+        "skippedOccluderUploads": 0,
+        "uploadMs": 33.58984896,
+        "cpuMs": 61.324843169999994,
+        "shaderCpuMs": 27.73499421,
+        "gpuMs": 1.4050048,
+        "gpuMsP25": 1.079968,
+        "gpuTimerSamples": 2,
+        "gpuTimerEvery": 4,
+        "gpuDisjointDiscards": 0,
+        "passSamplingEnabled": false,
+        "passes": {
+          "upload": {
+            "gpuMs": null,
+            "cpuMs": null,
+            "draws": null,
+            "bytes": null,
+            "samples": 0
+          },
+          "scene": {
+            "gpuMs": null,
+            "cpuMs": null,
+            "draws": null,
+            "bytes": null,
+            "samples": 0
+          },
+          "bloom": {
+            "gpuMs": null,
+            "cpuMs": null,
+            "draws": null,
+            "bytes": null,
+            "samples": 0
+          },
+          "present": {
+            "gpuMs": null,
+            "cpuMs": null,
+            "draws": null,
+            "bytes": null,
+            "samples": 0
+          }
+        },
+        "qualityTimingSource": "gpu-timer",
+        "frameGapMs": 81.53989800000001,
+        "textureBytes": 124544842,
+        "residentTextureBytes": 124544842,
+        "cachedTextureBytes": 97594938,
+        "cachedTextureCapBytes": 167411712,
+        "cachedTextureCapExceeded": false,
+        "cachedTextures": 231,
+        "albedoPage": {
+          "layers": 1,
+          "bytes": 4194304,
+          "entries": 68,
+          "liveEntries": 68,
+          "staleEntries": 0,
+          "pagedRecords": 106,
+          "overflowRecords": 0,
+          "overflowUniqueKeys": 0,
+          "overflowArea": 0,
+          "usedArea": 331937,
+          "liveArea": 331937,
+          "staleArea": 0,
+          "capacityArea": 1048576,
+          "fill": 0.317,
+          "occupancy": 0.317,
+          "staleShare": 0,
+          "recycledSlots": 0,
+          "sameFrameReuploads": 0,
+          "repacks": 1,
+          "uploads": 130,
+          "uploadBytes": 2385972,
+          "uploadMs": 3
+        },
+        "textureCache": {
+          "cachedKeys": 231,
+          "uniqueBackings": 230,
+          "aliasedKeys": 1,
+          "cachedBytes": 97594938,
+          "savedAliasBytes": 82320,
+          "sourceReuses": 1,
+          "sameFrameReuploads": 0,
+          "repeatEvictions": 0,
+          "liveEvictions": 0,
+          "topEvictedFamilies": [],
+          "families": {
+            "albedo-page": {
+              "uploads": 130,
+              "uploadBytes": 2385972,
+              "uploadMs": 3,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 0,
+              "residentBytes": 0
+            },
+            "terrain": {
+              "uploads": 7,
+              "uploadBytes": 34633920,
+              "uploadMs": 16,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 4,
+              "residentBytes": 29620160
+            },
+            "other": {
+              "uploads": 43,
+              "uploadBytes": 3314240,
+              "uploadMs": 3,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 1,
+              "residentCount": 34,
+              "residentBytes": 2345664
+            },
+            "agent-model-sheet": {
+              "uploads": 8,
+              "uploadBytes": 13000704,
+              "uploadMs": 2,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 5,
+              "residentBytes": 8125440
+            },
+            "world-pilot": {
+              "uploads": 3,
+              "uploadBytes": 25952256,
+              "uploadMs": 29,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 3,
+              "residentBytes": 25952256
+            },
+            "prop": {
+              "uploads": 88,
+              "uploadBytes": 10877300,
+              "uploadMs": 6,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 54,
+              "residentBytes": 5580324
+            },
+            "building": {
+              "uploads": 135,
+              "uploadBytes": 14226912,
+              "uploadMs": 18,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 86,
+              "residentBytes": 13191408
+            },
+            "field": {
+              "uploads": 5,
+              "uploadBytes": 6442112,
+              "uploadMs": 4,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 4,
+              "residentBytes": 6440512
+            },
+            "lut": {
+              "uploads": 1,
+              "uploadBytes": 65536,
+              "uploadMs": 0,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 1,
+              "residentBytes": 65536
+            },
+            "light": {
+              "uploads": 1,
+              "uploadBytes": 22950,
+              "uploadMs": 0,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 1,
+              "residentBytes": 22950
+            },
+            "frontier": {
+              "uploads": 39,
+              "uploadBytes": 6250688,
+              "uploadMs": 8,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 39,
+              "residentBytes": 6250688
+            }
+          },
+          "pageOccupancy": {
+            "layers": 1,
+            "bytes": 4194304,
+            "entries": 68,
+            "liveEntries": 68,
+            "staleEntries": 0,
+            "fill": 0.317,
+            "occupancy": 0.317,
+            "staleShare": 0,
+            "usedArea": 331937,
+            "liveArea": 331937,
+            "staleArea": 0,
+            "capacityArea": 1048576,
+            "overflowRecords": 0,
+            "overflowUniqueKeys": 0,
+            "overflowArea": 0,
+            "recycledSlots": 0,
+            "repacks": 1,
+            "sameFrameReuploads": 0,
+            "uploads": 130,
+            "uploadBytes": 2385972,
+            "uploadMs": 3
+          }
+        },
+        "textureEvictions": 0,
+        "maxCachedTextureBytes": 167411712,
+        "maxCachedTextures": 512,
+        "particleInstances": 0,
+        "footprintMarchSteps": 8,
+        "bloomScale": 0.375,
+        "qualityLevel": 0,
+        "qualityReason": "override",
+        "shedEffects": [],
+        "shedReason": "override",
+        "qualityDegradationReason": null,
+        "qualityTransitionReason": null,
+        "qualityTransitionAtMs": null,
+        "qualityTransitionMetrics": null,
+        "qualityTransitions": 0,
+        "pacing": {
+          "refreshHz": null,
+          "periodMs": null,
+          "budgetMs": 8.333333333333334,
+          "timerVeto": "under-budget",
+          "missShare": 0,
+          "intervals": 0,
+          "window": 60,
+          "pending": null,
+          "pacedLevel": 2,
+          "coolDownUntilMs": null,
+          "nextProbeAtMs": null,
+          "sampledAtMs": 9704
+        },
+        "lightAdmission": {
+          "cap": 128,
+          "admitted": 10,
+          "offered": 10,
+          "culled": 1,
+          "overCap": 0,
+          "tileFull": 0,
+          "maxPerTile": 5,
+          "clusters": true,
+          "tiles": 459,
+          "daylight": false
+        },
+        "debugLoad": null,
+        "atlasRecords": 20,
+        "individualRecords": 505,
+        "sourceBatchCount": 396,
+        "sourceUploadBytes": 117188974,
+        "hdrEnabled": false,
+        "hdrMode": "subtle",
+        "surfaceReliefMode": "subtle",
+        "surfaceReliefStrength": 1,
+        "hdrReason": "SDR screen",
+        "hdrGains": null,
+        "dynamicRangeHigh": false,
+        "colorGamutP3": false,
+        "p3Enabled": false,
+        "canvasFormat": "rgba8unorm",
+        "canvasColorSpace": "srgb",
+        "canvasToneMapping": "standard",
+        "emissionFormat": "rgba8unorm",
+        "displayError": null,
+        "uncapturedErrors": 0,
+        "lastUncapturedError": null,
+        "gpuTimerSupported": true,
+        "gpuTimerExtension": "timestamp-query",
+        "gpuTimerPendingQueries": 0,
+        "gpuTimerErrors": 0,
+        "uploadBytesByKind": {
+          "wholeImages": 106344760,
+          "imagePatches": 0,
+          "albedoPage": 2385972,
+          "typedFields": 8441858,
+          "lightRecords": 16384
+        },
+        "sceneTextureBindings": {
+          "groupsBound": 396,
+          "records": {
+            "albedoPage": 106,
+            "pilotAtlas": 20,
+            "agentAtlas": 0,
+            "cueAtlas": 0,
+            "other": 399
+          }
+        },
+        "radiance": {
+          "supported": false,
+          "override": null,
+          "reason": "not ported to WebGPU (Stage A declared exclusion)"
+        },
+        "materialAttachments": 2,
+        "resources": {
+          "frontierBytes": 6877160,
+          "textures": {
+            "pinnedSources": 89469498,
+            "evictableSources": 8125440,
+            "albedoPage": 4194304,
+            "frontier": 6877160,
+            "radiance": 0
+          },
+          "pinnedBytes": 130452850,
+          "evictableBytes": 8125440,
+          "totalBytes": 138578290,
+          "atlasPages": [
+            {
+              "name": "world-pilot",
+              "width": 2048,
+              "height": 1056,
+              "bytes": 8650752,
+              "pinned": true
+            },
+            {
+              "name": "material:world-pilot:channels",
+              "width": 2048,
+              "height": 1056,
+              "bytes": 8650752,
+              "pinned": true
+            },
+            {
+              "name": "emissive:world-pilot:channels",
+              "width": 2048,
+              "height": 1056,
+              "bytes": 8650752,
+              "pinned": true
+            }
+          ],
+          "liveBodyAtlas": null,
+          "cachedSourceOverageBytes": 0,
+          "attachments": {
+            "presentation": 6935040,
+            "sceneColor": 6935040,
+            "sceneEmission": 6935040,
+            "sceneDepth": 6935040,
+            "bloomA": 975240,
+            "bloomB": 975240
+          },
+          "buffers": {
+            "vertices": 65536,
+            "marks": 0,
+            "particles": 6720,
+            "lights": 16384,
+            "uniforms": 132608
+          }
+        }
+      },
+      "terrainCache": {
+        "strategy": "single-surface",
+        "mapSize": 40,
+        "chunkSize": 16,
+        "chunksX": 3,
+        "chunksY": 3,
+        "chunkCount": 9,
+        "singleSurfacePixels": 6560000,
+        "maxSingleSurfacePixels": 7000000,
+        "singleSurfaceWithinBudget": true,
+        "retainedPixels": 0,
+        "artifact": {
+          "reads": 0,
+          "hits": 0,
+          "misses": 1,
+          "bakes": 1,
+          "writes": 0,
+          "state": "baked",
+          "pendingWritePixels": 0,
+          "readyPixels": 0
+        }
+      },
+      "runtime": {
+        "frameFailures": {
+          "total": 0,
+          "consecutive": 0,
+          "lastStage": null,
+          "lastMessage": null,
+          "lastAt": 0,
+          "lastReportedAt": null,
+          "byStage": {},
+          "paused": false,
+          "reportIntervalMs": 5000,
+          "maxConsecutive": 3
+        },
+        "boundedState": {
+          "lightFadeColors": 0,
+          "lightFadeColorLimit": 1024,
+          "lightFadeColorEvictions": 0,
+          "lightColorRgbEntries": 0,
+          "lightColorRgbLimit": 256,
+          "lightColorRgbEvictions": 0,
+          "nicknames": 1,
+          "nicknameLimit": 256,
+          "liveSpriteCanvases": 1,
+          "liveSpriteCanvasPixels": 677120
+        },
+        "waterDescriptors": {
+          "total": 701,
+          "canvasWater": null
+        },
+        "harbor": {
+          "stateVersion": 5,
+          "stateReductions": 5,
+          "unchangedReconciliations": 22,
+          "nextTransitionAt": 1784109620001,
+          "sourceNormalizations": 5,
+          "sourceCacheHits": 22,
+          "animationAdvances": 206,
+          "semanticReconciliations": 27,
+          "rawEventCount": 4,
+          "normalizedEventCount": 4,
+          "seenEventIds": 3,
+          "maxSeenEventIds": 2048,
+          "pushEvents": 1,
+          "maxPushEvents": 1024,
+          "ships": 2,
+          "maxShips": 2048,
+          "batches": 1,
+          "maxBatches": 512,
+          "repoQuays": 1,
+          "maxRepoQuays": 512,
+          "eventTombstones": 1,
+          "maxEventTombstones": 4096,
+          "commitReplayFloors": 1,
+          "maxCommitReplayFloors": 1024,
+          "overflowDockCounts": 0,
+          "maxOverflowDockCounts": 512,
+          "overflowDockedCommits": 0,
+          "harborCrates": 0,
+          "storageTransfers": 0,
+          "activeRepoAnchorages": 1,
+          "repoFirstSeen": 1,
+          "maxRepoFirstSeen": 512,
+          "cleanLabelCache": 3,
+          "cleanLabelCacheLimit": 512
+        },
+        "trails": {
+          "capturedSamples": 1,
+          "hydratedSamples": 0,
+          "duplicateDrops": 0,
+          "malformedDrops": 0,
+          "pendingDrops": 0,
+          "compactedSamples": 0,
+          "prunedSamples": 0,
+          "pruneRuns": 1,
+          "repaintCount": 0,
+          "repaintTimeMs": 0,
+          "directDrawCount": 0,
+          "directDrawTimeMs": 0,
+          "cacheDrawCount": 0,
+          "cacheDrawTimeMs": 0,
+          "selectedOverlayDraws": 0,
+          "actionOverlayDraws": 0,
+          "highWaterSamples": 1,
+          "highWaterCachePixels": 0,
+          "oversizedCacheFallbacks": 0,
+          "cameraMotion": {
+            "stationary": {
+              "frames": 22,
+              "drawTimeMs": 0,
+              "repaintCount": 0,
+              "repaintTimeMs": 0
+            },
+            "manual-pan": {
+              "frames": 0,
+              "drawTimeMs": 0,
+              "repaintCount": 0,
+              "repaintTimeMs": 0
+            },
+            "follow": {
+              "frames": 0,
+              "drawTimeMs": 0,
+              "repaintCount": 0,
+              "repaintTimeMs": 0
+            },
+            "director-glide": {
+              "frames": 0,
+              "drawTimeMs": 0,
+              "repaintCount": 0,
+              "repaintTimeMs": 0
+            }
+          },
+          "totalSamples": 1,
+          "agentsWithSamples": 1,
+          "pendingSamples": 0,
+          "paused": false,
+          "loaded": true,
+          "perAgentLimit": 720,
+          "globalLimit": 12000,
+          "pendingLimit": 4000,
+          "renderPerAgentLimit": 240,
+          "renderGlobalLimit": 4000,
+          "directRenderLimit": 512,
+          "actionRenderLimit": 12,
+          "minimumDistanceTiles": 0.2,
+          "cacheSpace": "none",
+          "cacheBounds": null,
+          "cameraMotionMode": "stationary",
+          "renderPolicy": {
+            "historicalMode": "none",
+            "cacheSpace": "none",
+            "repaintOnCameraMotion": false,
+            "historicalVisibility": "hidden",
+            "selectedMode": "none",
+            "actionNeededMode": "recent-direct-overlay"
+          }
+        },
+        "events": {
+          "snapshots": 1,
+          "chatPairs": 0,
+          "emittedToolKeys": 5,
+          "emittedToolAgents": 1,
+          "maxEmittedToolKeysPerAgent": 32,
+          "maxEmittedToolKeysTotal": 2048,
+          "observedResultAgents": 0,
+          "openMends": 0,
+          "maxObservedResultIdsPerAgent": 16
+        },
+        "landmarks": {
+          "items": 0,
+          "seenSnapshots": 0,
+          "previousTokenTotals": 1,
+          "previousTokenClassTotals": 1,
+          "lastForgeAgents": 0,
+          "archiveReadKeys": 0,
+          "assaySessions": 1,
+          "forgeEditKeys": 0,
+          "retainedAgentSprites": 1,
+          "disposed": false
+        },
+        "monuments": {
+          "records": 0,
+          "seenCommitIds": 0,
+          "planterSeen": 0,
+          "christenedRepos": 1,
+          "releaseCrown": null,
+          "activeBanners": 1,
+          "disposed": false
+        },
+        "visits": {
+          "agents": 1,
+          "intents": 9,
+          "tokenSnapshots": 1,
+          "seenGitEvents": 4,
+          "seenGitEventLimit": 600,
+          "lastForgeAgents": 0,
+          "lastToolAgents": 1,
+          "throttleAgents": 0,
+          "pendingGathers": 0,
+          "pendingGatherLimit": 64,
+          "disposed": false,
+          "gitReplayCacheHits": 22,
+          "gitReplayCacheMisses": 5,
+          "gitReplayNormalized": 10,
+          "gitReplayRawDuplicates": 0
+        },
+        "allocator": {
+          "buildings": 9,
+          "retainedAgentSprites": 1,
+          "reservations": 1,
+          "reservationAgents": 1,
+          "agentMeta": 1,
+          "relatedCache": 0,
+          "occupancyEntries": 1,
+          "occupancyBuckets": 1,
+          "auction": {
+            "batchSolves": 4,
+            "hungarianSolves": 4,
+            "auctionSolves": 0,
+            "hysteresisHolds": 3,
+            "hungarianThreshold": 12,
+            "flowWeight": 4,
+            "overflowPenalty": 35,
+            "hysteresisFactor": 0.15
+          },
+          "disposed": false
+        },
+        "orca": {
+          "frames": 206,
+          "agents": 1,
+          "moving": 0,
+          "planted": 1,
+          "obstacles": 6,
+          "lines": 0,
+          "totalLines": 0,
+          "maxAgents": 1,
+          "strideAdjustments": 0,
+          "walkClamps": 0,
+          "waypointAdvances": 0,
+          "swingArcs": 0,
+          "poolCapacity": 1,
+          "tau": 0.8,
+          "tauObst": 0.45,
+          "yScale": 0.64
+        },
+        "labelAuction": {
+          "frames": 22,
+          "plaques": 1,
+          "attention": 0,
+          "speakers": 0,
+          "placed": 0,
+          "filtered": 0,
+          "iterations": 0,
+          "totalPlaced": 0,
+          "totalFiltered": 0,
+          "gridCellSize": 96
+        },
+        "behavior": {
+          "windowMs": 300000,
+          "sampleMs": 250,
+          "maxAgents": 256,
+          "maxDestinations": 64,
+          "sampledAt": 1784109600000,
+          "observedWindowMs": 250,
+          "windowSamples": 1,
+          "agentSamples": 1,
+          "agentSeconds": 0.25,
+          "activeAgents": 1,
+          "trackedAgents": 1,
+          "movingSamplePercent": 0,
+          "meanDistinctDestinations": 1,
+          "distinctDestinationsByAgent": {
+            "sim-git-captain": 1
+          },
+          "allocations": 0,
+          "overCapacityAllocations": 0,
+          "overCapacityAllocationRatio": 0,
+          "suppressedBubbleCount": 0,
+          "bubbleSlotChanges": 0,
+          "bubbleSlotChangesPerMinute": 0,
+          "droppedAgentSamples": 0,
+          "droppedDestinationSamples": 0,
+          "buildings": {
+            "command": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "taskboard": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "forge": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "mine": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "archive": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "tavern": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "portal": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "watchtower": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            },
+            "harbor": {
+              "agentSeconds": 0.25,
+              "occupancyShare": 1,
+              "dwellVisits": 1,
+              "meanDwellSeconds": 0.25
+            },
+            "outside": {
+              "agentSeconds": 0,
+              "occupancyShare": 0,
+              "dwellVisits": 0,
+              "meanDwellSeconds": 0
+            }
+          }
+        },
+        "ambient": {
+          "dateKey": "2026-07-15",
+          "actors": {
+            "gulls": {
+              "live": 4,
+              "cap": 8,
+              "reason": "reduced-motion"
+            },
+            "songbirds": {
+              "live": 1,
+              "cap": 1,
+              "reason": "reduced-motion"
+            },
+            "fireflies": {
+              "live": 0,
+              "cap": 0,
+              "reason": "reduced-motion"
+            },
+            "ash motes": {
+              "live": 0,
+              "cap": 0,
+              "reason": "phase"
+            },
+            "seasonal drift": {
+              "live": 0,
+              "cap": 0,
+              "reason": "reduced-motion"
+            },
+            "ducks/herons": {
+              "live": 6,
+              "cap": 6,
+              "reason": "reduced-motion"
+            },
+            "dragonflies": {
+              "live": 0,
+              "cap": 0,
+              "reason": "phase"
+            },
+            "livestock": {
+              "live": 6,
+              "cap": 6,
+              "reason": "reduced-motion"
+            },
+            "deer": {
+              "live": 0,
+              "cap": 0,
+              "reason": "reduced-motion"
+            },
+            "lone cloud": {
+              "live": 0,
+              "cap": 0,
+              "reason": "reduced-motion"
+            },
+            "horizon life": {
+              "live": 0,
+              "cap": 0,
+              "reason": "reduced-motion"
+            }
+          },
+          "tiers": {
+            "frequent": {
+              "kind": null,
+              "reason": "reduced-motion",
+              "next": {
+                "kind": "gull-fishing-run",
+                "startMs": 1784137683170
+              }
+            },
+            "occasional": {
+              "kind": null,
+              "reason": "reduced-motion",
+              "next": {
+                "kind": "heron-relocation",
+                "startMs": 1784139707205
+              }
+            },
+            "rare": {
+              "kind": null,
+              "reason": "reduced-motion",
+              "next": null
+            }
+          },
+          "weatherKnots": [
+            {
+              "minute": 0,
+              "type": "clear"
+            },
+            {
+              "minute": 242,
+              "type": "clear"
+            },
+            {
+              "minute": 464,
+              "type": "partly-cloudy"
+            },
+            {
+              "minute": 680,
+              "type": "clear"
+            },
+            {
+              "minute": 935,
+              "type": "clear"
+            },
+            {
+              "minute": 1236,
+              "type": "fog"
+            }
+          ]
+        },
+        "relationships": {
+          "parents": 0,
+          "squads": 0,
+          "children": 0,
+          "teams": 0,
+          "recentArrivals": 0,
+          "recentDepartures": 0,
+          "chatPairs": 0,
+          "advisorPairs": 0,
+          "overlapFiles": 0,
+          "overlapPeers": 0,
+          "rememberedSpriteTiles": 1,
+          "rememberedMemberships": 1,
+          "disposed": false
+        },
+        "council": {
+          "teamGatherCooldowns": 0,
+          "cooldownMs": 300000,
+          "ceremonyTeam": null,
+          "ceremonyMembers": 0
+        },
+        "pathfinder": {
+          "cacheEntries": 0,
+          "cacheLimit": 384,
+          "cacheHits": 0,
+          "cacheMisses": 0,
+          "sinkCount": 16,
+          "memoryBytes": 143296,
+          "flow": {
+            "lookups": 0,
+            "avgLookupMs": 0,
+            "maxLookupMs": 0,
+            "avgTraceLookupMs": 0,
+            "avgGuidedLookupMs": 0,
+            "avgAdhocLookupMs": 0,
+            "sinkLookups": 0,
+            "traceHits": 0,
+            "guidedSearches": 0,
+            "adhocSearches": 0,
+            "unweightedSearches": 0,
+            "staleFieldFallbacks": 0,
+            "sinkHitRate": 0,
+            "traceHitRate": 0,
+            "rebuilds": 2,
+            "rebuildMs": 1,
+            "avgRebuildMs": 0.5,
+            "lastRebuildMs": 0,
+            "maxRebuildMs": 1,
+            "deferredRebuilds": 0,
+            "crowdIngests": 0,
+            "crowdChanges": 0,
+            "staticLoads": 0,
+            "crowdFingerprint": 0
+          }
+        },
+        "gpuWorld": {
+          "frontier": {
+            "enabled": true,
+            "featureMask": 31,
+            "passes": {
+              "mirror": {
+                "ready": true,
+                "width": 1024,
+                "height": 512,
+                "colorFormat": "rgba8unorm",
+                "depthFormat": "depth32float",
+                "colorBytes": 2097152,
+                "depthBytes": 2097152,
+                "totalBytes": 4194304,
+                "allocatedBytes": 4194304,
+                "mirrorClearCount": 6,
+                "mirrorStale": false,
+                "admittedRecords": 27,
+                "rejectedRecords": 498,
+                "lastRect": [
+                  150,
+                  702,
+                  820,
+                  404
+                ],
+                "activeBasin": 1,
+                "revision": 0,
+                "error": null
+              },
+              "ripples": {
+                "ready": true,
+                "width": 256,
+                "height": 256,
+                "stateFormat": "rgba16float",
+                "boundaryFormat": "rgba8unorm",
+                "pingPongBytes": 1048576,
+                "boundaryBytes": 262144,
+                "totalTextureBytes": 1310720,
+                "allocatedBytes": 1310720,
+                "hz": 30,
+                "fixedDt": 0.03333333333333333,
+                "maxCourant": 0.5,
+                "courant": 0.42,
+                "damping": 0.985,
+                "maxStepsPerFrame": 2,
+                "stepsExecuted": 0,
+                "accumulatorSec": 0,
+                "visibilityResets": 0,
+                "clampedFrames": 0,
+                "queuedImpulses": 0,
+                "readIndex": 0,
+                "writeIndex": 1,
+                "revision": 0,
+                "frozen": true,
+                "error": null
+              },
+              "surfaceDepth": {
+                "ready": true,
+                "error": null
+              },
+              "wind": {
+                "ready": true,
+                "gridSize": 128,
+                "format": "rgba16float",
+                "stepHz": 20,
+                "fixedDt": 0.05,
+                "maxCatchupSteps": 2,
+                "frontierMaskBit": 8,
+                "stepCount": 0,
+                "revision": 0,
+                "readIndex": 0,
+                "accumulator": 0,
+                "lastDispatchedSteps": 0,
+                "reducedMotion": true,
+                "frozen": true,
+                "emberCapacity": 4096,
+                "emberCooldownDispatches": 0,
+                "hasLiveEmbers": false,
+                "activeEmitters": 0,
+                "forcing": {
+                  "baseWindX": 0,
+                  "baseWindY": 0,
+                  "gustiness": 0,
+                  "mistAmbient": 0
+                },
+                "memoryBytes": {
+                  "fieldPingPong": 262144,
+                  "obstacle": 65536,
+                  "embers": 131072,
+                  "emitters": 512,
+                  "uniforms": 80,
+                  "total": 459344
+                },
+                "error": null
+              },
+              "shafts": {
+                "ready": true,
+                "terminalSlices": 8,
+                "depthRange": [
+                  -2048,
+                  6144,
+                  0.0001220703125,
+                  8
+                ],
+                "frontierMaskBit": 16,
+                "depthFormat": "depth32float",
+                "colorFormat": "rgba8unorm",
+                "emissionFormat": "rgba8unorm",
+                "role": 0,
+                "receiverLimits": {
+                  "maxLinearLuma": 0.7,
+                  "maxEncodedLuma": 0.74,
+                  "maxHsvSat": 0.65
+                },
+                "lastShaftCount": 5,
+                "lastArchiveCount": 5,
+                "lastForgeCount": 0,
+                "drawCalls": 8,
+                "memoryBytes": {
+                  "uniforms": 64,
+                  "instances": 2560,
+                  "fallbackTextures": 8,
+                  "total": 2632
+                },
+                "error": null
+              },
+              "gi": {
+                "ready": false,
+                "error": null
+              }
+            },
+            "waterBedBytes": 841728,
+            "passOwnedBytes": 6877160,
+            "logicalBytes": 17031592,
+            "gpuMsP95": 1.44112,
+            "policy": {
+              "frontierFlags": {
+                "enabled": true,
+                "mirror": true,
+                "ripples": true,
+                "surfaceDepth": true,
+                "wind": true,
+                "shafts": true,
+                "gi": false,
+                "giPilot": false,
+                "mirrorCadence": false,
+                "windRippleDensity": false
+              },
+              "shed": null,
+              "frameCeilingMs": 8.5,
+              "depthCorrectness": true,
+              "waterlineContact": true
+            }
+          },
+          "backend": "webgpu",
+          "adapter": {
+            "vendor": "nvidia",
+            "architecture": "blackwell",
+            "device": "",
+            "description": "",
+            "isFallbackAdapter": false
+          },
+          "recordStride": 72,
+          "deviceLost": null,
+          "failure": null,
+          "deviceRebuilds": 0,
+          "deviceRebuildError": null,
+          "initError": null,
+          "radianceBounce": false,
+          "timestamps": {
+            "supported": true,
+            "pending": 0,
+            "errors": 0,
+            "dropped": 0,
+            "samples": 2,
+            "gpuMs": 1.4050048,
+            "gpuMsP25": 1.079968
+          },
+          "supported": true,
+          "active": true,
+          "contextHealthy": true,
+          "suspended": false,
+          "width": 1680,
+          "height": 1032,
+          "frames": 11,
+          "skippedFrames": 15,
+          "records": 525,
+          "batches": 396,
+          "markRecords": 0,
+          "markRoleRecords": 0,
+          "lateMarkRecords": 0,
+          "lateMarkRoleRecords": 0,
+          "lights": 10,
+          "localLightPhase": 0.4389222835758264,
+          "exposureBucket": "daylight",
+          "wetReflections": 0,
+          "gradeKey": "noon>golden-hour",
+          "gradeExposure": 0.9511879933372711,
+          "cloudCourses": 3,
+          "aerialHaze": 0.06,
+          "uploads": 461,
+          "uploadBytes": 117188974,
+          "skippedOccluderUploads": 0,
+          "uploadMs": 33.58984896,
+          "cpuMs": 61.324843169999994,
+          "shaderCpuMs": 27.73499421,
+          "gpuMs": 1.4050048,
+          "gpuMsP25": 1.079968,
+          "gpuTimerSamples": 2,
+          "gpuTimerEvery": 4,
+          "gpuDisjointDiscards": 0,
+          "passSamplingEnabled": false,
+          "passes": {
+            "upload": {
+              "gpuMs": null,
+              "cpuMs": null,
+              "draws": null,
+              "bytes": null,
+              "samples": 0
+            },
+            "scene": {
+              "gpuMs": null,
+              "cpuMs": null,
+              "draws": null,
+              "bytes": null,
+              "samples": 0
+            },
+            "bloom": {
+              "gpuMs": null,
+              "cpuMs": null,
+              "draws": null,
+              "bytes": null,
+              "samples": 0
+            },
+            "present": {
+              "gpuMs": null,
+              "cpuMs": null,
+              "draws": null,
+              "bytes": null,
+              "samples": 0
+            }
+          },
+          "qualityTimingSource": "gpu-timer",
+          "frameGapMs": 81.53989800000001,
+          "textureBytes": 124544842,
+          "residentTextureBytes": 124544842,
+          "cachedTextureBytes": 97594938,
+          "cachedTextureCapBytes": 167411712,
+          "cachedTextureCapExceeded": false,
+          "cachedTextures": 231,
+          "albedoPage": {
+            "layers": 1,
+            "bytes": 4194304,
+            "entries": 68,
+            "liveEntries": 68,
+            "staleEntries": 0,
+            "pagedRecords": 106,
+            "overflowRecords": 0,
+            "overflowUniqueKeys": 0,
+            "overflowArea": 0,
+            "usedArea": 331937,
+            "liveArea": 331937,
+            "staleArea": 0,
+            "capacityArea": 1048576,
+            "fill": 0.317,
+            "occupancy": 0.317,
+            "staleShare": 0,
+            "recycledSlots": 0,
+            "sameFrameReuploads": 0,
+            "repacks": 1,
+            "uploads": 130,
+            "uploadBytes": 2385972,
+            "uploadMs": 3
+          },
+          "textureCache": {
+            "cachedKeys": 231,
+            "uniqueBackings": 230,
+            "aliasedKeys": 1,
+            "cachedBytes": 97594938,
+            "savedAliasBytes": 82320,
+            "sourceReuses": 1,
+            "sameFrameReuploads": 0,
+            "repeatEvictions": 0,
+            "liveEvictions": 0,
+            "topEvictedFamilies": [],
+            "families": {
+              "albedo-page": {
+                "uploads": 130,
+                "uploadBytes": 2385972,
+                "uploadMs": 3,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 0,
+                "residentBytes": 0
+              },
+              "terrain": {
+                "uploads": 7,
+                "uploadBytes": 34633920,
+                "uploadMs": 16,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 4,
+                "residentBytes": 29620160
+              },
+              "other": {
+                "uploads": 43,
+                "uploadBytes": 3314240,
+                "uploadMs": 3,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 1,
+                "residentCount": 34,
+                "residentBytes": 2345664
+              },
+              "agent-model-sheet": {
+                "uploads": 8,
+                "uploadBytes": 13000704,
+                "uploadMs": 2,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 5,
+                "residentBytes": 8125440
+              },
+              "world-pilot": {
+                "uploads": 3,
+                "uploadBytes": 25952256,
+                "uploadMs": 29,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 3,
+                "residentBytes": 25952256
+              },
+              "prop": {
+                "uploads": 88,
+                "uploadBytes": 10877300,
+                "uploadMs": 6,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 54,
+                "residentBytes": 5580324
+              },
+              "building": {
+                "uploads": 135,
+                "uploadBytes": 14226912,
+                "uploadMs": 18,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 86,
+                "residentBytes": 13191408
+              },
+              "field": {
+                "uploads": 5,
+                "uploadBytes": 6442112,
+                "uploadMs": 4,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 4,
+                "residentBytes": 6440512
+              },
+              "lut": {
+                "uploads": 1,
+                "uploadBytes": 65536,
+                "uploadMs": 0,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 1,
+                "residentBytes": 65536
+              },
+              "light": {
+                "uploads": 1,
+                "uploadBytes": 22950,
+                "uploadMs": 0,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 1,
+                "residentBytes": 22950
+              },
+              "frontier": {
+                "uploads": 39,
+                "uploadBytes": 6250688,
+                "uploadMs": 8,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 39,
+                "residentBytes": 6250688
+              }
+            },
+            "pageOccupancy": {
+              "layers": 1,
+              "bytes": 4194304,
+              "entries": 68,
+              "liveEntries": 68,
+              "staleEntries": 0,
+              "fill": 0.317,
+              "occupancy": 0.317,
+              "staleShare": 0,
+              "usedArea": 331937,
+              "liveArea": 331937,
+              "staleArea": 0,
+              "capacityArea": 1048576,
+              "overflowRecords": 0,
+              "overflowUniqueKeys": 0,
+              "overflowArea": 0,
+              "recycledSlots": 0,
+              "repacks": 1,
+              "sameFrameReuploads": 0,
+              "uploads": 130,
+              "uploadBytes": 2385972,
+              "uploadMs": 3
+            }
+          },
+          "textureEvictions": 0,
+          "maxCachedTextureBytes": 167411712,
+          "maxCachedTextures": 512,
+          "particleInstances": 0,
+          "footprintMarchSteps": 8,
+          "bloomScale": 0.375,
+          "qualityLevel": 0,
+          "qualityReason": "override",
+          "shedEffects": [],
+          "shedReason": "override",
+          "qualityDegradationReason": null,
+          "qualityTransitionReason": null,
+          "qualityTransitionAtMs": null,
+          "qualityTransitionMetrics": null,
+          "qualityTransitions": 0,
+          "pacing": {
+            "refreshHz": null,
+            "periodMs": null,
+            "budgetMs": 8.333333333333334,
+            "timerVeto": "under-budget",
+            "missShare": 0,
+            "intervals": 0,
+            "window": 60,
+            "pending": null,
+            "pacedLevel": 2,
+            "coolDownUntilMs": null,
+            "nextProbeAtMs": null,
+            "sampledAtMs": 9704
+          },
+          "lightAdmission": {
+            "cap": 128,
+            "admitted": 10,
+            "offered": 10,
+            "culled": 1,
+            "overCap": 0,
+            "tileFull": 0,
+            "maxPerTile": 5,
+            "clusters": true,
+            "tiles": 459,
+            "daylight": false
+          },
+          "debugLoad": null,
+          "atlasRecords": 20,
+          "individualRecords": 505,
+          "sourceBatchCount": 396,
+          "sourceUploadBytes": 117188974,
+          "hdrEnabled": false,
+          "hdrMode": "subtle",
+          "surfaceReliefMode": "subtle",
+          "surfaceReliefStrength": 1,
+          "hdrReason": "SDR screen",
+          "hdrGains": null,
+          "dynamicRangeHigh": false,
+          "colorGamutP3": false,
+          "p3Enabled": false,
+          "canvasFormat": "rgba8unorm",
+          "canvasColorSpace": "srgb",
+          "canvasToneMapping": "standard",
+          "emissionFormat": "rgba8unorm",
+          "displayError": null,
+          "uncapturedErrors": 0,
+          "lastUncapturedError": null,
+          "gpuTimerSupported": true,
+          "gpuTimerExtension": "timestamp-query",
+          "gpuTimerPendingQueries": 0,
+          "gpuTimerErrors": 0,
+          "uploadBytesByKind": {
+            "wholeImages": 106344760,
+            "imagePatches": 0,
+            "albedoPage": 2385972,
+            "typedFields": 8441858,
+            "lightRecords": 16384
+          },
+          "sceneTextureBindings": {
+            "groupsBound": 396,
+            "records": {
+              "albedoPage": 106,
+              "pilotAtlas": 20,
+              "agentAtlas": 0,
+              "cueAtlas": 0,
+              "other": 399
+            }
+          },
+          "radiance": {
+            "supported": false,
+            "override": null,
+            "reason": "not ported to WebGPU (Stage A declared exclusion)"
+          },
+          "materialAttachments": 2,
+          "resources": {
+            "frontierBytes": 6877160,
+            "textures": {
+              "pinnedSources": 89469498,
+              "evictableSources": 8125440,
+              "albedoPage": 4194304,
+              "frontier": 6877160,
+              "radiance": 0
+            },
+            "pinnedBytes": 130452850,
+            "evictableBytes": 8125440,
+            "totalBytes": 138578290,
+            "atlasPages": [
+              {
+                "name": "world-pilot",
+                "width": 2048,
+                "height": 1056,
+                "bytes": 8650752,
+                "pinned": true
+              },
+              {
+                "name": "material:world-pilot:channels",
+                "width": 2048,
+                "height": 1056,
+                "bytes": 8650752,
+                "pinned": true
+              },
+              {
+                "name": "emissive:world-pilot:channels",
+                "width": 2048,
+                "height": 1056,
+                "bytes": 8650752,
+                "pinned": true
+              }
+            ],
+            "liveBodyAtlas": null,
+            "cachedSourceOverageBytes": 0,
+            "attachments": {
+              "presentation": 6935040,
+              "sceneColor": 6935040,
+              "sceneEmission": 6935040,
+              "sceneDepth": 6935040,
+              "bloomA": 975240,
+              "bloomB": 975240
+            },
+            "buffers": {
+              "vertices": 65536,
+              "marks": 0,
+              "particles": 6720,
+              "lights": 16384,
+              "uniforms": 132608
+            }
+          }
+        },
+        "worldRendererMode": "webgpu",
+        "worldBackendReason": "?renderer=webgpu · webgpu ready · webgl2 not probed"
+      }
+    },
+    "cacheStats": {
+      "assets": {
+        "bitmaps": 343,
+        "bitmapPixels": 7298038,
+        "masks": 9,
+        "maskBytes": 732480,
+        "outlines": 0,
+        "outlinePixels": 0,
+        "companions": 205,
+        "companionPixels": 7834807,
+        "atlasImages": 4,
+        "atlasPixels": 8650752,
+        "atlasMetadata": 1,
+        "materialTextureBytes": 65942236,
+        "missing": 0,
+        "optionalMissing": 0,
+        "decodedLoaded": true,
+        "materialAssetsEnabled": true,
+        "materialDecodedLoaded": true,
+        "suspended": false,
+        "loadInFlight": false,
+        "decodePasses": 1
+      },
+      "compositor": {
+        "entries": 0,
+        "pixels": 0,
+        "entryLimit": 24,
+        "pixelLimit": 12500000
+      },
+      "agentSprites": {
+        "processedSpriteSheets": 0,
+        "processedSpritePixels": 0,
+        "processedSpriteEntryLimit": 24,
+        "processedSpritePixelLimit": 12500000,
+        "codexEquipmentAssets": 0,
+        "codexEquipmentPixels": 0,
+        "codexEquipmentEstimateBytes": 0,
+        "canvasCellBytes": 372416,
+        "canvasCells": 11,
+        "modelSheetBytes": 8125440,
+        "modelBaseBytes": 0,
+        "layerCacheBytes": 8497856,
+        "activeCellModels": 0,
+        "sheetPressureActive": false,
+        "gpuEquippedSheetPixelLimit": 0,
+        "gpuEquippedSheets": 0,
+        "gpuEquippedSheetEstimateBytes": 0,
+        "gpuEquippedMaxComposeMs": 0,
+        "packedGeometrySheets": 0,
+        "packedGeometryEstimateBytes": 0,
+        "processedSpriteEstimateBytes": 0,
+        "compositorEstimateBytes": 0,
+        "privateDerivedEstimateBytes": 0,
+        "gpuAgentMaterialAtlasEstimateBytes": 0,
+        "gpuAgentEmissiveAtlasEstimateBytes": 0,
+        "cpuDerivedEstimateBytes": 8497856,
+        "ownership": {
+          "compositorSpriteSheets": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "processedSpriteSheets": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "codexEquipmentCanvases": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "agentLayerSheets": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 8497856
+          },
+          "packedGeometrySheets": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "perSpriteEffectCells": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "gpuAgentMaterialAtlas": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
+          "gpuAgentEmissiveAtlas": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          }
+        },
+        "activeProfileKeys": [
+          "agent.claude.sonnet|claude|6|_|_|raw|_"
+        ],
+        "selectedProfilePins": [],
+        "primaryProfilePins": [],
+        "sharedDerivedHighWaterEstimateBytes": 201326592,
+        "toolClassifications": 1
+      }
+    },
+    "gpuDiag": {
+      "frontier": {
+        "enabled": true,
+        "featureMask": 31,
+        "passes": {
+          "mirror": {
+            "ready": true,
+            "width": 1024,
+            "height": 512,
+            "colorFormat": "rgba8unorm",
+            "depthFormat": "depth32float",
+            "colorBytes": 2097152,
+            "depthBytes": 2097152,
+            "totalBytes": 4194304,
+            "allocatedBytes": 4194304,
+            "mirrorClearCount": 6,
+            "mirrorStale": false,
+            "admittedRecords": 27,
+            "rejectedRecords": 498,
+            "lastRect": [
+              150,
+              702,
+              820,
+              404
+            ],
+            "activeBasin": 1,
+            "revision": 0,
+            "error": null
+          },
+          "ripples": {
+            "ready": true,
+            "width": 256,
+            "height": 256,
+            "stateFormat": "rgba16float",
+            "boundaryFormat": "rgba8unorm",
+            "pingPongBytes": 1048576,
+            "boundaryBytes": 262144,
+            "totalTextureBytes": 1310720,
+            "allocatedBytes": 1310720,
+            "hz": 30,
+            "fixedDt": 0.03333333333333333,
+            "maxCourant": 0.5,
+            "courant": 0.42,
+            "damping": 0.985,
+            "maxStepsPerFrame": 2,
+            "stepsExecuted": 0,
+            "accumulatorSec": 0,
+            "visibilityResets": 0,
+            "clampedFrames": 0,
+            "queuedImpulses": 0,
+            "readIndex": 0,
+            "writeIndex": 1,
+            "revision": 0,
+            "frozen": true,
+            "error": null
+          },
+          "surfaceDepth": {
+            "ready": true,
+            "error": null
+          },
+          "wind": {
+            "ready": true,
+            "gridSize": 128,
+            "format": "rgba16float",
+            "stepHz": 20,
+            "fixedDt": 0.05,
+            "maxCatchupSteps": 2,
+            "frontierMaskBit": 8,
+            "stepCount": 0,
+            "revision": 0,
+            "readIndex": 0,
+            "accumulator": 0,
+            "lastDispatchedSteps": 0,
+            "reducedMotion": true,
+            "frozen": true,
+            "emberCapacity": 4096,
+            "emberCooldownDispatches": 0,
+            "hasLiveEmbers": false,
+            "activeEmitters": 0,
+            "forcing": {
+              "baseWindX": 0,
+              "baseWindY": 0,
+              "gustiness": 0,
+              "mistAmbient": 0
+            },
+            "memoryBytes": {
+              "fieldPingPong": 262144,
+              "obstacle": 65536,
+              "embers": 131072,
+              "emitters": 512,
+              "uniforms": 80,
+              "total": 459344
+            },
+            "error": null
+          },
+          "shafts": {
+            "ready": true,
+            "terminalSlices": 8,
+            "depthRange": [
+              -2048,
+              6144,
+              0.0001220703125,
+              8
+            ],
+            "frontierMaskBit": 16,
+            "depthFormat": "depth32float",
+            "colorFormat": "rgba8unorm",
+            "emissionFormat": "rgba8unorm",
+            "role": 0,
+            "receiverLimits": {
+              "maxLinearLuma": 0.7,
+              "maxEncodedLuma": 0.74,
+              "maxHsvSat": 0.65
+            },
+            "lastShaftCount": 5,
+            "lastArchiveCount": 5,
+            "lastForgeCount": 0,
+            "drawCalls": 8,
+            "memoryBytes": {
+              "uniforms": 64,
+              "instances": 2560,
+              "fallbackTextures": 8,
+              "total": 2632
+            },
+            "error": null
+          },
+          "gi": {
+            "ready": false,
+            "error": null
+          }
+        },
+        "waterBedBytes": 841728,
+        "passOwnedBytes": 6877160,
+        "logicalBytes": 17031592,
+        "gpuMsP95": 1.44112,
+        "policy": {
+          "frontierFlags": {
+            "enabled": true,
+            "mirror": true,
+            "ripples": true,
+            "surfaceDepth": true,
+            "wind": true,
+            "shafts": true,
+            "gi": false,
+            "giPilot": false,
+            "mirrorCadence": false,
+            "windRippleDensity": false
+          },
+          "shed": null,
+          "frameCeilingMs": 8.5,
+          "depthCorrectness": true,
+          "waterlineContact": true
+        }
+      },
+      "backend": "webgpu",
+      "adapter": {
+        "vendor": "nvidia",
+        "architecture": "blackwell",
+        "device": "",
+        "description": "",
+        "isFallbackAdapter": false
+      },
+      "recordStride": 72,
+      "deviceLost": null,
+      "failure": null,
+      "deviceRebuilds": 0,
+      "deviceRebuildError": null,
+      "initError": null,
+      "radianceBounce": false,
+      "timestamps": {
+        "supported": true,
+        "pending": 0,
+        "errors": 0,
+        "dropped": 0,
+        "samples": 2,
+        "gpuMs": 1.4050048,
+        "gpuMsP25": 1.079968
+      },
+      "supported": true,
+      "active": true,
+      "contextHealthy": true,
+      "suspended": false,
+      "width": 1680,
+      "height": 1032,
+      "frames": 11,
+      "skippedFrames": 15,
+      "records": 525,
+      "batches": 396,
+      "markRecords": 0,
+      "markRoleRecords": 0,
+      "lateMarkRecords": 0,
+      "lateMarkRoleRecords": 0,
+      "lights": 10,
+      "localLightPhase": 0.4389222835758264,
+      "exposureBucket": "daylight",
+      "wetReflections": 0,
+      "gradeKey": "noon>golden-hour",
+      "gradeExposure": 0.9511879933372711,
+      "cloudCourses": 3,
+      "aerialHaze": 0.06,
+      "uploads": 461,
+      "uploadBytes": 117188974,
+      "skippedOccluderUploads": 0,
+      "uploadMs": 33.58984896,
+      "cpuMs": 61.324843169999994,
+      "shaderCpuMs": 27.73499421,
+      "gpuMs": 1.4050048,
+      "gpuMsP25": 1.079968,
+      "gpuTimerSamples": 2,
+      "gpuTimerEvery": 4,
+      "gpuDisjointDiscards": 0,
+      "passSamplingEnabled": false,
+      "passes": {
+        "upload": {
+          "gpuMs": null,
+          "cpuMs": null,
+          "draws": null,
+          "bytes": null,
+          "samples": 0
+        },
+        "scene": {
+          "gpuMs": null,
+          "cpuMs": null,
+          "draws": null,
+          "bytes": null,
+          "samples": 0
+        },
+        "bloom": {
+          "gpuMs": null,
+          "cpuMs": null,
+          "draws": null,
+          "bytes": null,
+          "samples": 0
+        },
+        "present": {
+          "gpuMs": null,
+          "cpuMs": null,
+          "draws": null,
+          "bytes": null,
+          "samples": 0
+        }
+      },
+      "qualityTimingSource": "gpu-timer",
+      "frameGapMs": 81.53989800000001,
+      "textureBytes": 124544842,
+      "residentTextureBytes": 124544842,
+      "cachedTextureBytes": 97594938,
+      "cachedTextureCapBytes": 167411712,
+      "cachedTextureCapExceeded": false,
+      "cachedTextures": 231,
+      "albedoPage": {
+        "layers": 1,
+        "bytes": 4194304,
+        "entries": 68,
+        "liveEntries": 68,
+        "staleEntries": 0,
+        "pagedRecords": 106,
+        "overflowRecords": 0,
+        "overflowUniqueKeys": 0,
+        "overflowArea": 0,
+        "usedArea": 331937,
+        "liveArea": 331937,
+        "staleArea": 0,
+        "capacityArea": 1048576,
+        "fill": 0.317,
+        "occupancy": 0.317,
+        "staleShare": 0,
+        "recycledSlots": 0,
+        "sameFrameReuploads": 0,
+        "repacks": 1,
+        "uploads": 130,
+        "uploadBytes": 2385972,
+        "uploadMs": 3
+      },
+      "textureCache": {
+        "cachedKeys": 231,
+        "uniqueBackings": 230,
+        "aliasedKeys": 1,
+        "cachedBytes": 97594938,
+        "savedAliasBytes": 82320,
+        "sourceReuses": 1,
+        "sameFrameReuploads": 0,
+        "repeatEvictions": 0,
+        "liveEvictions": 0,
+        "topEvictedFamilies": [],
+        "families": {
+          "albedo-page": {
+            "uploads": 130,
+            "uploadBytes": 2385972,
+            "uploadMs": 3,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 0,
+            "residentBytes": 0
+          },
+          "terrain": {
+            "uploads": 7,
+            "uploadBytes": 34633920,
+            "uploadMs": 16,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 4,
+            "residentBytes": 29620160
+          },
+          "other": {
+            "uploads": 43,
+            "uploadBytes": 3314240,
+            "uploadMs": 3,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 1,
+            "residentCount": 34,
+            "residentBytes": 2345664
+          },
+          "agent-model-sheet": {
+            "uploads": 8,
+            "uploadBytes": 13000704,
+            "uploadMs": 2,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 5,
+            "residentBytes": 8125440
+          },
+          "world-pilot": {
+            "uploads": 3,
+            "uploadBytes": 25952256,
+            "uploadMs": 29,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 3,
+            "residentBytes": 25952256
+          },
+          "prop": {
+            "uploads": 88,
+            "uploadBytes": 10877300,
+            "uploadMs": 6,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 54,
+            "residentBytes": 5580324
+          },
+          "building": {
+            "uploads": 135,
+            "uploadBytes": 14226912,
+            "uploadMs": 18,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 86,
+            "residentBytes": 13191408
+          },
+          "field": {
+            "uploads": 5,
+            "uploadBytes": 6442112,
+            "uploadMs": 4,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 4,
+            "residentBytes": 6440512
+          },
+          "lut": {
+            "uploads": 1,
+            "uploadBytes": 65536,
+            "uploadMs": 0,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 1,
+            "residentBytes": 65536
+          },
+          "light": {
+            "uploads": 1,
+            "uploadBytes": 22950,
+            "uploadMs": 0,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 1,
+            "residentBytes": 22950
+          },
+          "frontier": {
+            "uploads": 39,
+            "uploadBytes": 6250688,
+            "uploadMs": 8,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 39,
+            "residentBytes": 6250688
+          }
+        },
+        "pageOccupancy": {
+          "layers": 1,
+          "bytes": 4194304,
+          "entries": 68,
+          "liveEntries": 68,
+          "staleEntries": 0,
+          "fill": 0.317,
+          "occupancy": 0.317,
+          "staleShare": 0,
+          "usedArea": 331937,
+          "liveArea": 331937,
+          "staleArea": 0,
+          "capacityArea": 1048576,
+          "overflowRecords": 0,
+          "overflowUniqueKeys": 0,
+          "overflowArea": 0,
+          "recycledSlots": 0,
+          "repacks": 1,
+          "sameFrameReuploads": 0,
+          "uploads": 130,
+          "uploadBytes": 2385972,
+          "uploadMs": 3
+        }
+      },
+      "textureEvictions": 0,
+      "maxCachedTextureBytes": 167411712,
+      "maxCachedTextures": 512,
+      "particleInstances": 0,
+      "footprintMarchSteps": 8,
+      "bloomScale": 0.375,
+      "qualityLevel": 0,
+      "qualityReason": "override",
+      "shedEffects": [],
+      "shedReason": "override",
+      "qualityDegradationReason": null,
+      "qualityTransitionReason": null,
+      "qualityTransitionAtMs": null,
+      "qualityTransitionMetrics": null,
+      "qualityTransitions": 0,
+      "pacing": {
+        "refreshHz": null,
+        "periodMs": null,
+        "budgetMs": 8.333333333333334,
+        "timerVeto": "under-budget",
+        "missShare": 0,
+        "intervals": 0,
+        "window": 60,
+        "pending": null,
+        "pacedLevel": 2,
+        "coolDownUntilMs": null,
+        "nextProbeAtMs": null,
+        "sampledAtMs": 9704
+      },
+      "lightAdmission": {
+        "cap": 128,
+        "admitted": 10,
+        "offered": 10,
+        "culled": 1,
+        "overCap": 0,
+        "tileFull": 0,
+        "maxPerTile": 5,
+        "clusters": true,
+        "tiles": 459,
+        "daylight": false
+      },
+      "debugLoad": null,
+      "atlasRecords": 20,
+      "individualRecords": 505,
+      "sourceBatchCount": 396,
+      "sourceUploadBytes": 117188974,
+      "hdrEnabled": false,
+      "hdrMode": "subtle",
+      "surfaceReliefMode": "subtle",
+      "surfaceReliefStrength": 1,
+      "hdrReason": "SDR screen",
+      "hdrGains": null,
+      "dynamicRangeHigh": false,
+      "colorGamutP3": false,
+      "p3Enabled": false,
+      "canvasFormat": "rgba8unorm",
+      "canvasColorSpace": "srgb",
+      "canvasToneMapping": "standard",
+      "emissionFormat": "rgba8unorm",
+      "displayError": null,
+      "uncapturedErrors": 0,
+      "lastUncapturedError": null,
+      "gpuTimerSupported": true,
+      "gpuTimerExtension": "timestamp-query",
+      "gpuTimerPendingQueries": 0,
+      "gpuTimerErrors": 0,
+      "uploadBytesByKind": {
+        "wholeImages": 106344760,
+        "imagePatches": 0,
+        "albedoPage": 2385972,
+        "typedFields": 8441858,
+        "lightRecords": 16384
+      },
+      "sceneTextureBindings": {
+        "groupsBound": 396,
+        "records": {
+          "albedoPage": 106,
+          "pilotAtlas": 20,
+          "agentAtlas": 0,
+          "cueAtlas": 0,
+          "other": 399
+        }
+      },
+      "radiance": {
+        "supported": false,
+        "override": null,
+        "reason": "not ported to WebGPU (Stage A declared exclusion)"
+      },
+      "materialAttachments": 2,
+      "resources": {
+        "frontierBytes": 6877160,
+        "textures": {
+          "pinnedSources": 89469498,
+          "evictableSources": 8125440,
+          "albedoPage": 4194304,
+          "frontier": 6877160,
+          "radiance": 0
+        },
+        "pinnedBytes": 130452850,
+        "evictableBytes": 8125440,
+        "totalBytes": 138578290,
+        "atlasPages": [
+          {
+            "name": "world-pilot",
+            "width": 2048,
+            "height": 1056,
+            "bytes": 8650752,
+            "pinned": true
+          },
+          {
+            "name": "material:world-pilot:channels",
+            "width": 2048,
+            "height": 1056,
+            "bytes": 8650752,
+            "pinned": true
+          },
+          {
+            "name": "emissive:world-pilot:channels",
+            "width": 2048,
+            "height": 1056,
+            "bytes": 8650752,
+            "pinned": true
+          }
+        ],
+        "liveBodyAtlas": null,
+        "cachedSourceOverageBytes": 0,
+        "attachments": {
+          "presentation": 6935040,
+          "sceneColor": 6935040,
+          "sceneEmission": 6935040,
+          "sceneDepth": 6935040,
+          "bloomA": 975240,
+          "bloomB": 975240
+        },
+        "buffers": {
+          "vertices": 65536,
+          "marks": 0,
+          "particles": 6720,
+          "lights": 16384,
+          "uniforms": 132608
+        }
+      }
+    },
+    "pathDiag": {
+      "cacheEntries": 0,
+      "cacheLimit": 384,
+      "cacheHits": 0,
+      "cacheMisses": 0,
+      "sinkCount": 16,
+      "memoryBytes": 143296,
+      "flow": {
+        "lookups": 0,
+        "avgLookupMs": 0,
+        "maxLookupMs": 0,
+        "avgTraceLookupMs": 0,
+        "avgGuidedLookupMs": 0,
+        "avgAdhocLookupMs": 0,
+        "sinkLookups": 0,
+        "traceHits": 0,
+        "guidedSearches": 0,
+        "adhocSearches": 0,
+        "unweightedSearches": 0,
+        "staleFieldFallbacks": 0,
+        "sinkHitRate": 0,
+        "traceHitRate": 0,
+        "rebuilds": 2,
+        "rebuildMs": 1,
+        "avgRebuildMs": 0.5,
+        "lastRebuildMs": 0,
+        "maxRebuildMs": 1,
+        "deferredRebuilds": 0,
+        "crowdIngests": 0,
+        "crowdChanges": 0,
+        "staticLoads": 0,
+        "crowdFingerprint": 0
+      }
+    },
+    "gpuTimerSupported": true,
+    "gpuPassTimestampsMs": null
+  },
+  "pageErrors": []
+}
