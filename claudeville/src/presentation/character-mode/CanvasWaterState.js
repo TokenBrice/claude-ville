@@ -655,12 +655,13 @@ function smoothStep(lo, hi, value) {
 }
 
 export function swellRun(x, y, along, band) {
-    const run = along / SWELL_CHOP_RUN + band * 0.375;
-    const gap = 0.22 + 0.56 * latticeHash12(Math.floor(run) + 83, band);
+    const run = along / SWELL_CHOP_RUN + band * 0.375
+        + 0.24 * (seaNoise(x / 113, y / 49) - 0.5);
+    const gap = 0.29 + 0.42 * latticeHash12(Math.floor(run) + 83, band);
     const dx = (x - SWELL_LEE[0]) / 108;
     const dy = (y - SWELL_LEE[1]) / 112;
-    const width = 0.03 + 0.05 * fract(gap * 7.0);
-    return smoothStep(width, width + 0.12, Math.abs(fract(run) - gap)) * smoothStep(0.06, 1, dx * dx + dy * dy);
+    const width = 0.01 + 0.04 * fract(gap * 7.0);
+    return smoothStep(width, width + 0.185, Math.abs(fract(run) - gap)) * smoothStep(0.06, 1, dx * dx + dy * dy);
 }
 
 export function goldRoad(x, y) {
@@ -743,7 +744,8 @@ function seaField(drift = 0) {
             const farCalm = clamp01((excess - SWELL_FAR_CALM_TILES[0]) / (SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]));
             const troughCalm = calm * (1 - 0.35 * farCalm);
             const along = x - normal * y;
-            const h = swellHeight(height, packet, along, Math.floor(s)) * swellRun(x, y, along, Math.floor(s));
+            const h = swellHeight(height, packet, along, Math.floor(s)) * swellRun(x, y, along, Math.floor(s))
+                * (0.24 + 0.62 * seaNoise(along / 82, Math.floor(s) + 5));
             let form = swellForm(fract(s) * SWELL_SET_PERIOD, SWELL_SET_PERIOD, SWELL_CREST_ROWS,
                 (SWELL_LIT_ROWS[0] + (SWELL_LIT_ROWS[1] - SWELL_LIT_ROWS[0]) * key) * h,
                 (SWELL_TROUGH_ROWS[0] + (SWELL_TROUGH_ROWS[1] - SWELL_TROUGH_ROWS[0]) * key) * h * troughCalm, order);

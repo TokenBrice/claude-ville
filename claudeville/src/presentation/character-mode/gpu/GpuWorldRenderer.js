@@ -889,11 +889,12 @@ float seaContourRows(vec2 cell) {
 // One soft gap per run, staggered by wave and displaced inside the run.
 // The lee damps the long forms only. Contact foam and wakes keep their own masks.
 float swellRun(vec2 p, float along, float band) {
-    float run = along / ${SWELL_CHOP_RUN.toFixed(1)} + band * 0.375;
-    float gap = 0.22 + 0.56 * waterLatticeHash(vec2(floor(run) + 83.0, band));
+    float run = along / ${SWELL_CHOP_RUN.toFixed(1)} + band * 0.375
+        + 0.24 * (seaNoise(p / vec2(113.0, 49.0)) - 0.5);
+    float gap = 0.29 + 0.42 * waterLatticeHash(vec2(floor(run) + 83.0, band));
     vec2 d = (p - vec2(${SWELL_LEE.map(v => v.toFixed(1)).join(', ')})) / vec2(108.0, 112.0);
-    float width = 0.03 + 0.05 * fract(gap * 7.0);
-    return smoothstep(width, width + 0.12, abs(fract(run) - gap)) * smoothstep(0.06, 1.0, dot(d, d));
+    float width = 0.01 + 0.04 * fract(gap * 7.0);
+    return smoothstep(width, width + 0.185, abs(fract(run) - gap)) * smoothstep(0.06, 1.0, dot(d, d));
 }
 float chopPhase(vec2 p) {
     return dot(p, vec2(${SWELL_SET_NORMAL[0].toFixed(2)}, 1.0)) / ${SWELL_CHOP_PERIOD.toFixed(1)}
@@ -1170,7 +1171,8 @@ float seaBodyStop(vec2 p, float s, float stop, float excess, float order) {
     float farCalm = clamp((excess - ${SWELL_FAR_CALM_TILES[0].toFixed(1)}) / ${(SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]).toFixed(1)}, 0.0, 1.0);
     float troughCalm = calm * (1.0 - 0.35 * farCalm);
     float along = dot(p, vec2(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
-    float h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s));
+    float h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s))
+        * (0.24 + 0.62 * seaNoise(vec2(along / 82.0, floor(s) + 5.0)));
     float form = h > 0.0 ? swellForm(fract(s) * ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_CREST_ROWS.toFixed(1)},
         mix(${SWELL_LIT_ROWS[0].toFixed(1)}, ${SWELL_LIT_ROWS[1].toFixed(1)}, key) * h,
         mix(${SWELL_TROUGH_ROWS[0].toFixed(1)}, ${SWELL_TROUGH_ROWS[1].toFixed(1)}, key) * h * troughCalm, order) : 0.0;

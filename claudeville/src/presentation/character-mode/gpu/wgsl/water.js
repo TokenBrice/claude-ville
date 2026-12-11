@@ -169,11 +169,12 @@ fn starlightAt(p: vec2f, cap: f32, strength: f32, tick: f32) -> bool {
 // One soft gap per run, staggered by wave and displaced inside the run.
 // The lee damps the long forms only. Contact foam and wakes keep their own masks.
 fn swellRun(p: vec2f, along: f32, band: f32) -> f32 {
-    let run = along / ${SWELL_CHOP_RUN.toFixed(1)} + band * 0.375;
-    let gap = 0.22 + 0.56 * waterLatticeHash(vec2f(floor(run) + 83.0, band));
+    let run = along / ${SWELL_CHOP_RUN.toFixed(1)} + band * 0.375
+        + 0.24 * (seaNoise(p / vec2f(113.0, 49.0)) - 0.5);
+    let gap = 0.29 + 0.42 * waterLatticeHash(vec2f(floor(run) + 83.0, band));
     let d = (p - vec2f(${SWELL_LEE.map(v => v.toFixed(1)).join(', ')})) / vec2f(108.0, 112.0);
-    let width = 0.03 + 0.05 * fract(gap * 7.0);
-    return smoothstep(width, width + 0.12, abs(fract(run) - gap)) * smoothstep(0.06, 1.0, dot(d, d));
+    let width = 0.01 + 0.04 * fract(gap * 7.0);
+    return smoothstep(width, width + 0.185, abs(fract(run) - gap)) * smoothstep(0.06, 1.0, dot(d, d));
 }
 fn chopPhase(p: vec2f) -> f32 {
     return dot(p, vec2f(${SWELL_SET_NORMAL[0].toFixed(2)}, 1.0)) / ${SWELL_CHOP_PERIOD.toFixed(1)}
@@ -362,7 +363,8 @@ fn seaBodyStop(p: vec2f, s: f32, stop: f32, excess: f32, order: f32) -> f32 {
     let farCalm = clamp((excess - ${SWELL_FAR_CALM_TILES[0].toFixed(1)}) / ${(SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]).toFixed(1)}, 0.0, 1.0);
     let troughCalm = calm * (1.0 - 0.35 * farCalm);
     let along = dot(p, vec2f(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
-    let h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s));
+    let h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s))
+        * (0.24 + 0.62 * seaNoise(vec2f(along / 82.0, floor(s) + 5.0)));
     var form = 0.0;
     if (h > 0.0) {
         form = swellForm(fract(s) * ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_CREST_ROWS.toFixed(1)},
