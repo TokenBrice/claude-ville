@@ -445,8 +445,8 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
 
     const images = new Map([
         ['bridge.landmark.civic.ns', bridgeBase],
-        ['prop.firewoodStack', wellBase],
-        ['prop.firewoodStack.winter', wellWinter], // Props outside SCULPTED_PROP_OVERLAYS never pick up a .winter overlay.
+        ['veg.hedge', wellBase],
+        ['veg.hedge.winter', wellWinter], // Props outside SCULPTED_PROP_OVERLAYS never pick up a .winter overlay.
     ]);
     const host = { assets: { get: (id) => images.get(id) || null } };
     const pw = new PropWinter(host);
@@ -462,7 +462,7 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
 
     // Graceful no-op when bridge.landmark.civic.ns.autumn is absent.
     assert.equal(pw.image('bridge.landmark.civic.ns'), null);
-    assert.equal(pw.image('prop.firewoodStack'), null);
+    assert.equal(pw.image('veg.hedge'), null);
 
     // Once autumn overlay is loaded, landmark bridge composites it and caches the canvas.
     images.set('bridge.landmark.civic.ns.autumn', bridgeAutumn);
@@ -473,7 +473,7 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
     assert.equal(autumnCanvas.draws[1].img, bridgeAutumn);
     assert.equal(pw.image('bridge.landmark.civic.ns'), autumnCanvas, 'cached autumn bridge canvas reused');
     // Non-bridge props remain untouched in autumn.
-    assert.equal(pw.image('prop.firewoodStack'), null);
+    assert.equal(pw.image('veg.hedge'), null);
 
     // Transition Autumn -> Winter bucket 1: key 'w1', NO .winter overlay composited below bucket 2.
     images.set('bridge.landmark.civic.ns.winter', bridgeWinter);
@@ -503,7 +503,7 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
     assert.equal(pw.image('bridge.landmark.civic.ns'), winterB2WithOverlay);
 
     // Non-sculpted prop in winter bucket 2 does NOT composite .winter overlay.
-    const wellWinterCanvas = pw.image('prop.firewoodStack');
+    const wellWinterCanvas = pw.image('veg.hedge');
     assert.ok(wellWinterCanvas);
     assert.equal(wellWinterCanvas.draws.length, 1);
     assert.equal(wellWinterCanvas.draws[0].img, wellBase);
@@ -689,6 +689,9 @@ test('AssetManager excludes seasonal overlays from critical boot and atlasFrame,
     assert.deepEqual(loadedEntries, ['bridge.landmark.civic.ns.autumn', 'bridge.landmark.civic.ns.winter']);
 });
 
+// v0.76 B4: sculpted winter-only roof sheets (`autumn: null`).
+const WINTER_ONLY_SCULPTED = ['prop.farm.dovecote', 'prop.firewoodStack', 'prop.toolRack'];
+
 function canvasPixels(canvas) {
     return canvas.getContext().getImageData(0, 0, canvas.width, canvas.height).data;
 }
@@ -696,15 +699,21 @@ function canvasPixels(canvas) {
 test('v0.76 P3-B: every sculpted hero prop overlay is a pixel-exact seasonalOverlay manifest entry', () => {
     const entries = new Map(collectSpriteEntries(loadSpriteManifest(manifestPath)).map((entry) => [entry.id, entry]));
     const ids = Object.keys(SCULPTED_PROP_OVERLAYS);
-    assert.equal(ids.length, 12);
+    assert.equal(ids.length, 15);
     for (const id of ids) {
         const baseEntry = entries.get(id);
         assert.ok(baseEntry, `${id} base entry`);
         const base = readPng(join(spritesRoot, 'props', `${id}.png`));
         for (const season of ['winter', 'autumn']) {
             const overlayId = SCULPTED_PROP_OVERLAYS[id][season];
+            // v0.76 B4 winter-only sheets carry no autumn overlay.
+            if (overlayId === null && season === 'autumn' && WINTER_ONLY_SCULPTED.includes(id)) continue;
             assert.equal(overlayId, `${id}.${season}`);
             const entry = entries.get(overlayId);
+            // B4's winter-only sheets land in manifest.yaml at wave integration
+            // (manifest-validator fails any PNG without an entry); their pixels
+            // are checked by the B4 test below either way.
+            if (!entry && WINTER_ONLY_SCULPTED.includes(id)) continue;
             assert.ok(entry, `${overlayId} manifest entry`);
             assert.equal(entry.seasonalOverlay, true, `${overlayId} seasonalOverlay`);
             assert.deepEqual([entry.width, entry.height], [base.width, base.height], `${overlayId} manifest dims`);
@@ -724,6 +733,118 @@ test('v0.76 P3-B: every sculpted hero prop overlay is a pixel-exact seasonalOver
         for (let y = 12; y < 60; y++) for (let x = 8; x < 24; x++) {
             assert.equal(png.data[(y * png.width + x) * 4 + 3], 0, `quotaPillar.${season} recess (${x},${y}) clear`);
         }
+    }
+});
+
+test('v0.76 B4: dovecote, firewood store and tool rack winter sheets are sculpted snow only, clear of openings and tools', () => {
+    const allowed = new Set([...ART_RAMPS.snow, '#8797a3', '#617380', '#060402']);
+    const hex = (d, i) => `#${[d[i], d[i + 1], d[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+    // Rows below which the base's openings, tools, logs and post stay bare.
+    const clearFrom = { 'prop.farm.dovecote': 26, 'prop.firewoodStack': 28, 'prop.toolRack': 34 };
+    for (const id of WINTER_ONLY_SCULPTED) {
+        assert.deepEqual(SCULPTED_PROP_OVERLAYS[id], { winter: `${id}.winter`, autumn: null });
+        assert.ok(WINTER_PROPS[id]?.roof, `${id} keeps its procedural roof snow as the fallback`);
+        const base = readPng(join(spritesRoot, 'props', `${id}.png`));
+        const png = readPng(join(spritesRoot, 'props', `${id}.winter.png`));
+        assert.deepEqual([png.width, png.height], [base.width, base.height], `${id}.winter dims`);
+        const colours = new Set();
+        let opaque = 0;
+        let overBase = 0;
+        for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) {
+            const i = (y * png.width + x) * 4;
+            const a = png.data[i + 3];
+            assert.ok(a === 0 || a === 255, `${id}.winter (${x},${y}) binary alpha`);
+            if (!a) continue;
+            opaque++;
+            const c = hex(png.data, i);
+            colours.add(c);
+            assert.ok(allowed.has(c), `${id}.winter (${x},${y}) ${c} on the snow ramp, slate shadows or ink`);
+            assert.ok(y < clearFrom[id], `${id}.winter (${x},${y}) stays on the roof`);
+            if (base.data[i + 3] >= 128) {
+                overBase++;
+                assert.ok(!['#2e2d34', '#25262d'].includes(hex(base.data, i)), `${id}.winter (${x},${y}) never over tool iron`);
+            }
+        }
+        assert.ok(colours.size <= 16, `${id}.winter <= 16 colours`);
+        for (const c of ['#8797a3', '#617380', '#060402']) assert.ok(colours.has(c), `${id}.winter uses ${c}`);
+        assert.ok(opaque >= 300, `${id}.winter carries a real snow mass`);
+        assert.ok(overBase / opaque > 0.85, `${id}.winter lies on the roof, not beside it`);
+    }
+});
+
+test('v0.76 B4: winter-only sculpted sheets own the roof snow at bucket >= 2 and never ask for an autumn sheet', async (t) => {
+    makeFakeCanvasEnv(t);
+    const createElement = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+        const canvas = createElement(tag);
+        if (tag !== 'canvas') return canvas;
+        canvas.puts = 0;
+        const getContext = canvas.getContext;
+        canvas.getContext = (...args) => {
+            const ctx = getContext(...args);
+            const put = ctx.putImageData;
+            ctx.putImageData = (data, ...rest) => { canvas.puts++; return put(data, ...rest); };
+            return ctx;
+        };
+        return canvas;
+    };
+    const slate = [83, 111, 147, 255];
+    const images = new Map();
+    const sheets = new Map();
+    for (const id of WINTER_ONLY_SCULPTED) {
+        images.set(id, makeImage(48, 64, `${id}-base`, { fillRgba: slate }));
+        sheets.set(id, makeImage(48, 64, `${id}-winter`));
+    }
+    const asked = [];
+    const known = new Set([...images.keys(), ...[...sheets.keys()].map((id) => `${id}.winter`)]);
+    const host = {
+        assets: {
+            get: (id) => { asked.push(id); return images.get(id) || null; },
+            getEntry: (id) => (known.has(id) ? { id } : undefined),
+            requestSeasonalAssets: () => Promise.resolve(true),
+        },
+    };
+    const pw = new PropWinter(host);
+
+    // Autumn: the season settles with no sheet to wait for, and the props stay authored.
+    pw.sync('autumn', 0);
+    await Promise.resolve();
+    await Promise.resolve();
+    pw.sync('autumn', 0);
+    assert.equal(pw.key, 'a0s');
+    for (const id of WINTER_ONLY_SCULPTED) assert.equal(pw.image(id), null, `${id} autumn: authored`);
+    assert.equal(pw.overlaysSettled, true, 'no autumn sheet is pending');
+    assert.ok(asked.every((id) => typeof id === 'string' && !id.endsWith('.autumn') && id !== 'null'),
+        `no autumn or null lookup (${asked.join(', ')})`);
+
+    // Winter bucket 2 before the sheets decode: procedural roof snow is the fallback.
+    pw.sync('winter', 0.45);
+    await Promise.resolve();
+    await Promise.resolve();
+    pw.sync('winter', 0.45);
+    for (const id of WINTER_ONLY_SCULPTED) {
+        const fallback = pw.image(id);
+        assert.equal(fallback.draws.length, 1, `${id} fallback draws the base only`);
+        assert.equal(fallback.puts, 1, `${id} procedural roof snow while the sheet decodes`);
+    }
+    assert.equal(pw.overlaysSettled, false, 'the winter sheets are awaited');
+
+    // The sheets decode: they composite over the base and own the snow.
+    for (const [id, sheet] of sheets) images.set(`${id}.winter`, sheet);
+    assert.equal(pw.sync('winter', 0.45), true, 'late sheets repaint');
+    for (const id of WINTER_ONLY_SCULPTED) {
+        const sculpted = pw.image(id);
+        assert.deepEqual(sculpted.draws.map((d) => d.img), [images.get(id), sheets.get(id)]);
+        assert.equal(sculpted.puts, 0, `${id}: no procedural snow pass under the sculpted sheet`);
+    }
+    assert.equal(pw.overlaysSettled, true);
+
+    // Bucket 1: no sheet; the procedural light dusting returns.
+    pw.sync('winter', 0.25);
+    for (const id of WINTER_ONLY_SCULPTED) {
+        const light = pw.image(id);
+        assert.equal(light.draws.length, 1);
+        assert.equal(light.puts, 1);
     }
 });
 

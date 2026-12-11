@@ -518,3 +518,97 @@ test('Phase 2-B VillageWall: paintWallRun takes the ashlar plate on SW face ston
 test('TerrainArtifactStore: algorithm version bumped to visual-terrain-v3.3', () => {
     assert.equal(TERRAIN_BAKE_ALGORITHM_VERSION, 'visual-terrain-v3.3');
 });
+
+// v0.76 B4 — the ashlar plate inside the coast bake's dressed quay faces.
+// The painters' joint layout, re-derived here from the same hash.
+function coastHash2(i, j, salt = 0) {
+    let h = Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(j | 0, 0x165667b1) ^ Math.imul(salt | 0, 0x9e3779b1);
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function quayJoint(zone, x, row) {
+    const lower = zone === 4 ? row >= 5 : row >= 4;
+    const band = zone === 4 ? lower : (row === 0 ? 0 : lower ? 2 : 1);
+    const unitX = x + (lower ? 7 : zone === 2 && row === 0 ? 3 : 0);
+    const block = Math.floor(unitX / 39);
+    const span = [9, 13, 17][Math.floor(coastHash2(block, band, 921) * 3)];
+    return (unitX - block * 39) % span;
+}
+// Which texels may take the grain: dressed stone faces only (zone 4: the
+// QUAY_FACE joint rows above its tide band; zone 2: every course but the
+// coping, the bed course and the two waterline rows), never a vertical joint
+// (mortar) or its lit arris.
+function quayDressed(zone, x, row, height, facing) {
+    if (zone === 4 && ![2, 3, 5].includes(Math.min(row, 6) === 6 ? 5 : row)) return false;
+    if (zone === 4 && row >= height - 3) return false;
+    if (zone === 2 && (row === 0 || row === 3 || row >= height - 2)) return false;
+    const joint = quayJoint(zone, x, row);
+    return joint !== 0 && !(joint === 1 && facing < 2);
+}
+
+test('v0.76 B4 CoastBake: dressed quay stones take bounded +-1 ashlar grain; mortar joints, coping and waterline stay bit-exact', async () => {
+    const { quayFaceRgb, quayDryStoneRgb } = await import('../../claudeville/src/presentation/character-mode/CoastBake.js');
+    const ramp = ART_RAMPS.ashlar.map((hex) => parseInt(hex.slice(1), 16));
+    const stopOf = ([r, g, b]) => ramp.indexOf((r << 16) | (g << 8) | b);
+    const plate = (fn) => {
+        const out = new Float32Array(128 * 128);
+        for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) out[(y << 7) | x] = fn(x, y);
+        return out;
+    };
+    const plates = {
+        up: plate(() => ASHLAR_GRAIN_Z + 1),
+        down: plate(() => -ASHLAR_GRAIN_Z - 1),
+        mixed: plate((x, y) => [ASHLAR_GRAIN_Z + 0.4, 0, -ASHLAR_GRAIN_Z - 0.4][(x * 7 + y * 3) % 3]),
+        quiet: plate((x, y) => ((x ^ y) & 1 ? 1 : -1) * ASHLAR_GRAIN_Z * 0.99),
+    };
+    const moved = { 2: { up: 0, down: 0, mixedUp: 0, mixedDown: 0 }, 4: { up: 0, down: 0, mixedUp: 0, mixedDown: 0 } };
+    let dressed = 0;
+    let fixed = 0;
+    for (const zone of [2, 4]) {
+        for (const height of zone === 2 ? [4, 5, 6] : [6, 7, 8, 10]) {
+            for (let facing = 0; facing < 3; facing++) {
+                for (let x = -45; x < 260; x++) {
+                    for (let row = 0; row < height; row++) {
+                        const y = 900 + 3 * x + row;
+                        const base = quayFaceRgb(zone, x, row, height, facing);
+                        assert.deepEqual(quayFaceRgb(zone, x, row, height, facing, { y, grain: null }), base, 'no plate: unchanged');
+                        assert.deepEqual(quayFaceRgb(zone, x, row, height, facing, { y, grain: plates.quiet }), base,
+                            'a plate inside +-Z: unchanged');
+                        const isDressed = quayDressed(zone, x, row, height, facing);
+                        if (isDressed) dressed++; else fixed++;
+                        for (const [name, grain] of Object.entries({ up: plates.up, down: plates.down, mixed: plates.mixed })) {
+                            const rgb = quayFaceRgb(zone, x, row, height, facing, { y, grain });
+                            if (!isDressed) {
+                                assert.deepEqual(rgb, base, `zone ${zone} ${name} (${x}, row ${row}/${height}, f${facing}): mortar / coping / waterline bit-exact`);
+                                continue;
+                            }
+                            const from = stopOf(base);
+                            const to = stopOf(rgb);
+                            assert.ok(from >= 1 && to >= 1, 'dressed faces stay on the ashlar ramp, never the ink stop');
+                            const delta = to - from;
+                            assert.ok(Math.abs(delta) <= 1, `zone ${zone} (${x}, row ${row}): +-1 stop at most (${delta})`);
+                            if (name === 'up') { assert.ok(delta >= 0); moved[zone].up += delta; }
+                            if (name === 'down') { assert.ok(delta <= 0); moved[zone].down -= delta; }
+                            if (name === 'mixed') { if (delta > 0) moved[zone].mixedUp++; if (delta < 0) moved[zone].mixedDown++; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert.ok(dressed > 5000 && fixed > 5000, `both classes exercised (${dressed} dressed, ${fixed} fixed)`);
+    for (const zone of [2, 4]) {
+        const m = moved[zone];
+        assert.ok(m.up > 500 && m.down > 500, `zone ${zone}: dressed stones answer the plate both ways (${JSON.stringify(m)})`);
+        assert.ok(m.mixedUp > 100 && m.mixedDown > 100, `zone ${zone}: a mixed plate lifts and sinks stones (${JSON.stringify(m)})`);
+    }
+    // The tide's high-water dry course reads the bake's colour without a plate,
+    // and the bake never grains that row: the two stay identical.
+    for (const zone of [2, 3, 4]) for (let x = 0; x < 64; x++) {
+        const foot = { zone, x, y: 1200 };
+        const rows = zone === 4 ? null : zone + 4;
+        const dry = quayDryStoneRgb(foot);
+        if (rows) assert.deepEqual(quayFaceRgb(zone, x, rows - 2, rows, 1, { y: 1198, grain: plates.up }), dry, `zone ${zone} dry course bit-exact`);
+    }
+});
