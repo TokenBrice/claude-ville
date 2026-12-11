@@ -31,7 +31,13 @@
 // shields, window glass and frames, gold finials, the portcullis iron, any
 // emissive texel, and every surface-v1 protectInk texel (ink outline and
 // inset cuts, the rule of bake-photometric-surface.mjs), so the photometric
-// .surface.png sidecars stay bit-exact.
+// .surface.png sidecars stay bit-exact. On the gatehouse and sea tower
+// masonry the master is further harmonized to the curtain wall's value
+// ladder (MASTER_HARMONY, wave A4): procedural joints keep their place, faces
+// stay within a stop of the ray cast, the master's grain survives as tooling.
+// The gate-door master (wave A4) is an NB3 oak-plank refinement quantized
+// to timber / leafMarcescent / dirt / iron, its light anchored to the ray
+// cast's own texel.
 //
 // Outputs (claudeville/assets/sprites/props/):
 //   prop.villageGate.png            gatehouse: two round towers, the arch
@@ -393,6 +399,9 @@ function blockAt(u, z, z0, courseH, seed) {
     return { course, block: k, u0, u1, row, joint: row < 1 || u - u0 < 1 };
 }
 
+// Set by the ashlar/band painters on a procedural mortar texel (a block or
+// flag joint, a band's shadowed underside): `applyMaster` keeps it.
+let paintJoint = false;
 function paintAshlar(solid, hit, n, sx, ctx) {
     const { Z } = hit;
     let u;
@@ -413,7 +422,7 @@ function paintAshlar(solid, hit, n, sx, ctx) {
         if (solid.plinth) return ASHLAR[8];
         const f = blockAt(sx + 2 * (hit.X + hit.Y) * 16, hit.Y * 64, 0, 9, 5);
         let stop = 8 - (hash(f.course, f.block, 3) < 0.4 ? 1 : 0);
-        if (f.joint) stop = 6;
+        if (f.joint) { stop = 6; paintJoint = true; }
         return mossy(ASHLAR[stop], hit, sx, 0.2);
     }
     const b = blockAt(u, Z, solid.z0, solid.course, solid.id.length * 7 + (solid.cyl?.cx > 0 ? 3 : 0));
@@ -423,6 +432,7 @@ function paintAshlar(solid, hit, n, sx, ctx) {
     if (j < 0.15) stop -= 1; else if (j > 0.85) stop += 1;
     stop = solid.plinth ? clampIdx(base - 1, 3, 4) : clampIdx(stop, 2, 6);
     let px;
+    if (b.joint) paintJoint = true;
     if (b.joint) px = ASHLAR[solid.plinth ? 2 : clampIdx(stop >= 4 ? stop - 2 : stop - 1, 1, 4)];
     else if (b.row >= solid.course - 1 && hash(b.course, b.block, 37) < 0.5) px = ASHLAR[stop + 1];
     else px = ASHLAR[stop];
@@ -455,7 +465,7 @@ function paintBand(solid, hit, n) {
     const stop = wallStop(n);
     const [z0, z1] = solid.band;
     if (hit.Z >= z1 - 1) return ASHLAR[stop >= 4 ? 8 : stop + 2];
-    if (hit.Z < z0 + 1) return ASHLAR[clampIdx(stop - 2, 1, 5)];
+    if (hit.Z < z0 + 1) { paintJoint = true; return ASHLAR[clampIdx(stop - 2, 1, 5)]; }
     return ASHLAR[clampIdx(stop + 1, 3, 8)];
 }
 
@@ -664,6 +674,8 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
     // 1 where the procedural texel is kept over the NB3 master: the carved
     // panel and shields, window glass and frames, gold, the portcullis iron.
     const keep = new Uint8Array(n);
+    // 1 on a procedural mortar line or crevice: the master never moves it.
+    const joint = new Uint8Array(n);
     for (let py = 0; py < height; py++) {
         for (let px = 0; px < width; px++) {
             const sx = px - ax + 0.5;
@@ -682,6 +694,7 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             if (onlyDoors && !solid.door) continue;
             if (!onlyDoors && solid.door) continue;
             const nrm = normalAt(solid, hit.p);
+            paintJoint = false;
             let rgb;
             let emitRgb = null;
             let kept = solid.kind === 'gold' || solid.kind === 'iron';
@@ -709,6 +722,7 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             const p = py * width + px;
             const i = p * 4;
             if (kept) keep[p] = 1;
+            if (paintJoint) joint[p] = 1;
             albedo.set(rgb, i); albedo[i + 3] = 255;
             if (emitRgb) { emit.set(emitRgb, i); emit[i + 3] = EMIT_ALPHA; }
             depth[p] = hit.s;
@@ -745,10 +759,10 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             }
             const i = p * 4;
             if (edge) { out.set(INK, i); emit[i + 3] = 0; }
-            else if (behind && !emit[i + 3]) out.set(CREVICE, i);
+            else if (behind && !emit[i + 3]) { out.set(CREVICE, i); joint[p] = 2; }
         }
     }
-    return { albedo: out, emit, occ, keep, width, height };
+    return { albedo: out, emit, occ, keep, joint, width, height };
 }
 
 function shadowOf(rgb, kind) {
@@ -794,9 +808,12 @@ function crop(result, ax, ay, pad = 1) {
         for (let y = 0; y < h; y++) d.set(src.subarray(((y + y0) * width + x0) * 4, ((y + y0) * width + x0 + w) * 4), y * w * 4);
         return d;
     };
-    const keep = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) keep.set(result.keep.subarray((y + y0) * width + x0, (y + y0) * width + x0 + w), y * w);
-    return { albedo: cut(result.albedo), emit: cut(result.emit), occ: cut(result.occ), keep, width: w, height: h, anchor: [ax - x0, ay - y0] };
+    const cutMask = (src) => {
+        const d = new Uint8Array(w * h);
+        for (let y = 0; y < h; y++) d.set(src.subarray((y + y0) * width + x0, (y + y0) * width + x0 + w), y * w);
+        return d;
+    };
+    return { albedo: cut(result.albedo), emit: cut(result.emit), occ: cut(result.occ), keep: cutMask(result.keep), joint: cutMask(result.joint), width: w, height: h, anchor: [ax - x0, ay - y0] };
 }
 
 // Press Start 2P capitals (the chrome's display face, rasterised at its
@@ -865,21 +882,155 @@ function protectInk(data, width, height, p) {
         || clear(p - 1) || clear(p + 1) || clear(p - width) || clear(p + width);
 }
 
-function applyMaster(result, file) {
+// Index of an exact ART_RAMPS.ashlar stop, or -1.
+function ashlarIndex(data, i) {
+    for (let k = 0; k < ASHLAR.length; k++) {
+        if (ASHLAR[k][0] === data[i] && ASHLAR[k][1] === data[i + 1] && ASHLAR[k][2] === data[i + 2]) return k;
+    }
+    return -1;
+}
+
+// v0.76 wave A4 — curtain-wall harmony. On masonry the master is a grain
+// layer, not a value authority: the raw NB3 strokes (dark mortar a full
+// course off the ray cast's, two to four stops under the face) read as
+// dark-mortar brick bolted to the pale curtain wall (VillageWall: faces 4-6,
+// joints SHADE 3, its NB3 grain +-1 stop, the weathered/carvePillar ladder).
+// So, wherever the procedural texel is an ashlar stop:
+//   - the procedural joints, band undersides and crevices keep their place;
+//     a joint may sink one stop (`joints`: 'master' where the master's own
+//     mortar runs along it, 'all' on every joint), never a crevice or ink;
+//   - a block face takes the master's stop clamped to one stop under the
+//     procedural block (never below stop 3, the joint band) and at most
+//     `lift` stops over it (the lit tooling, never darker mortar);
+//   - the master's misaligned mortar is settled back into its block, and
+//     its carved grain is kept as sparse chisel pits and glints.
+const FACE_FLOOR = 3;
+const SHADE_MAX = 2;
+const SETTLE_PASSES = 2;
+const MASTER_HARMONY = Object.freeze({
+    gate: Object.freeze({ joints: 'master', lift: 4, toolRadius: 2 }),
+    seaTower: Object.freeze({ joints: 'all', lift: 3, toolRadius: 3 }),
+});
+
+function harmonizeAshlar(procStop, masterStop, lift) {
+    const lo = Math.max(1, procStop - 1, Math.min(procStop, FACE_FLOOR));
+    const hi = Math.min(ASHLAR.length - 1, procStop + lift);
+    return clampIdx(masterStop, lo, hi);
+}
+
+// The harmonized grain, settled toward the curtain wall's even horizontal
+// tone: a texel under its block whose neighbours across that line are not
+// is the master's own mortar, misaligned with the procedural courses, and
+// takes the block's stop; then a lone texel along a row (a run of one
+// between two other stops) joins a neighbour, so the tooling reads as broad
+// strokes across a block, not per-texel noise. Shade (stops 1-2: the SE
+// faces and cast shadows) keeps the master's grain as painted: its stops sit
+// far apart, so the texture reads, and no lit face is cut by it.
+function settleGrain(stops, procStops, width, height, lift) {
+    const n = width * height;
+    const lifted = (q) => stops[q] < 0 || stops[q] >= procStops[q];
+    let cur = Int8Array.from(stops);
+    for (let p = 0; p < n; p++) {
+        const s = stops[p];
+        if (s < 0 || s >= procStops[p] || procStops[p] <= SHADE_MAX) continue;
+        const x = p % width;
+        const inRow = x > 0 && x < width - 1;
+        const inCol = p >= width && p < n - width;
+        if ((inCol && lifted(p - width) && lifted(p + width)) || (inRow && lifted(p - 1) && lifted(p + 1))) cur[p] = procStops[p];
+    }
+    for (let k = 0; k < SETTLE_PASSES; k++) {
+        const next = Int8Array.from(cur);
+        for (let p = 0; p < n; p++) {
+            const s = cur[p];
+            const x = p % width;
+            if (s < 0 || x === 0 || x === width - 1 || procStops[p] <= SHADE_MAX) continue;
+            const l = cur[p - 1];
+            const r = cur[p + 1];
+            if (l < 0 || r < 0 || l === s || r === s) continue;
+            const ok = (t) => harmonizeAshlar(procStops[p], t, lift) === t;
+            next[p] = ok(l) ? l : ok(r) ? r : s;
+        }
+        cur = next;
+    }
+    return cur;
+}
+
+// Chisel tooling: the master's carved grain kept as sparse texels rather
+// than as mortar. Where the master reads darker than its block, the darkest
+// texel of its neighbourhood (`radius`) becomes a pit two stops down (the
+// procedural weathering speck's depth, never into the joint band); where it
+// reads lighter, the lightest becomes a glint two or three stops up. Only
+// steps whose OKLab distance reads as a mark are used.
+const PIT = [-1, -1, 1, -1, -1, 3, -1, 5, 6];
+const GLINT = [-1, -1, 4, 5, 7, 8, -1, -1, -1];
+function toolGrain(settled, masterStops, procStops, width, height, radius) {
+    const n = width * height;
+    const score = (p) => masterStops[p] - procStops[p] + hash(p % width, Math.floor(p / width), 53) * 0.9;
+    for (let p = 0; p < n; p++) {
+        const m = masterStops[p];
+        if (m < 0) continue;
+        const proc = procStops[p];
+        const dev = m - proc;
+        const target = dev <= -1 ? PIT[proc] : dev >= 1 ? GLINT[proc] : -1;
+        if (target < 0) continue;
+        const x = p % width;
+        const y = Math.floor(p / width);
+        const sp = score(p);
+        let extreme = true;
+        for (let dy = -radius; dy <= radius && extreme; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+                if (!dx && !dy) continue;
+                const qx = x + dx; const qy = y + dy;
+                if (qx < 0 || qy < 0 || qx >= width || qy >= height) continue;
+                const q = qy * width + qx;
+                if (masterStops[q] < 0) continue;
+                const sq = score(q);
+                if (dev < 0 ? sq <= sp : sq >= sp) { extreme = false; break; }
+            }
+        }
+        if (extreme) settled[p] = target;
+    }
+}
+
+function applyMaster(result, file, harmony = null) {
     const master = readPng(join(SOURCES, file));
-    const { albedo, emit, keep, width, height } = result;
+    const { albedo, emit, keep, joint, width, height } = result;
     if (master.width !== width || master.height !== height) {
         throw new Error(`${file}: ${master.width}x${master.height}, the render is ${width}x${height}`);
     }
     const out = Uint8ClampedArray.from(albedo);
-    for (let p = 0; p < width * height; p++) {
+    // Per masonry texel: the harmonized master stop, the procedural stop and
+    // the master's own (-1 off the masonry).
+    const n = width * height;
+    const stops = new Int8Array(n).fill(-1);
+    const procStops = new Int8Array(n).fill(-1);
+    const masterStops = new Int8Array(n).fill(-1);
+    for (let p = 0; p < n; p++) {
         const i = p * 4;
         if ((albedo[i + 3] > 0) !== (master.data[i + 3] > 0)) throw new Error(`${file}: silhouette differs at ${p % width},${Math.floor(p / width)}`);
         if (!albedo[i + 3] || keep?.[p] || emit?.[i + 3] || protectInk(albedo, width, height, p)) continue;
+        const procStop = harmony ? ashlarIndex(albedo, i) : -1;
+        const masterStop = procStop >= 0 ? ashlarIndex(master.data, i) : -1;
+        if (procStop >= 0 && joint[p]) {
+            const sink = joint[p] === 1 && (harmony.joints === 'all' || (masterStop >= 0 && masterStop < procStop));
+            if (sink) out.set(ASHLAR[Math.max(1, procStop - 1)], i);
+            continue;
+        }
+        if (masterStop >= 0) {
+            stops[p] = harmonizeAshlar(procStop, masterStop, harmony.lift);
+            procStops[p] = procStop;
+            masterStops[p] = masterStop;
+            continue;
+        }
         out[i] = master.data[i];
         out[i + 1] = master.data[i + 1];
         out[i + 2] = master.data[i + 2];
         if (protectInk(out, width, height, p)) throw new Error(`${file}: master texel at ${p % width},${Math.floor(p / width)} would read as ink`);
+    }
+    if (harmony) {
+        const settled = settleGrain(stops, procStops, width, height, harmony.lift);
+        toolGrain(settled, masterStops, procStops, width, height, harmony.toolRadius);
+        for (let p = 0; p < n; p++) if (settled[p] >= 0) out.set(ASHLAR[settled[p]], p * 4);
     }
     return { ...result, albedo: out };
 }
@@ -931,9 +1082,9 @@ const noMaster = args.includes('--no-master');
 let { gate, doors } = bakeGate();
 let tower = bakeSeaTower();
 if (!noMaster) {
-    gate = applyMaster(gate, 'nb3-civic-gate.png');
+    gate = applyMaster(gate, 'nb3-civic-gate.png', MASTER_HARMONY.gate);
     doors = applyMaster(doors, 'nb3-civic-gate-doors.png');
-    tower = applyMaster(tower, 'nb3-civic-sea-tower.png');
+    tower = applyMaster(tower, 'nb3-civic-sea-tower.png', MASTER_HARMONY.seaTower);
 }
 const files = [
     ['prop.villageGate.png', png(gate.albedo, gate.width, gate.height)],
