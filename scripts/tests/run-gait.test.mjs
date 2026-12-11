@@ -202,6 +202,14 @@ const RUN_MODELS = {
     'agent.codex.gpt56terra': 'gpt-5.6-terra',
     'agent.codex.gpt6astra': 'gpt-6-astra',
     'agent.codex.gpt6astra.b': 'gpt-6-astra',
+    // [model, effort]: the three GPT-5.5 bodies are keyed by reasoning effort.
+    'agent.codex.gpt55': ['gpt-5.5', 'medium'],
+    'agent.codex.gpt55.high': 'gpt-5.5',
+    'agent.codex.gpt55.xhigh': ['gpt-5.5', 'xhigh'],
+    'agent.codex.gpt54': 'gpt-5.4',
+    'agent.codex.gpt53spark': 'gpt-5.3-codex-spark',
+    // The provider fallback body: drawn for a Codex identity that names no sprite.
+    'agent.codex.base': 'gpt-5.4',
 };
 // Run profiles with no runtime weapon (empty-handed or baked-prop bodies): nothing to grip.
 const UNARMED_RUN_MODELS = {
@@ -212,12 +220,18 @@ const UNARMED_RUN_MODELS = {
     'agent.claude.opus.b': ['claude-opus-5-5', 'claude'],
     'agent.claude.sonnet': ['claude-sonnet-4-5', 'claude'],
     'agent.claude.haiku': ['claude-haiku-3-5', 'claude'],
+    'agent.claude.base': ['claude', 'claude'],
     'agent.zai.flash': ['glm-5.3-flash', 'zai'],
     'agent.zai.glm': ['glm-5.3', 'zai'],
     'agent.zai.glm.b': ['glm-5.3', 'zai'],
+    'agent.deepseek.flash': ['deepseek-flash', 'deepseek'],
     'agent.deepseek.flash.high': ['deepseek-flash', 'deepseek'],
+    'agent.deepseek.flash.xhigh': ['deepseek-flash', 'deepseek'],
+    'agent.deepseek.reasoner': ['deepseek-reasoner', 'deepseek'],
     'agent.deepseek.pro': ['deepseek/deepseek-v4-pro', 'deepseek'],
     'agent.deepseek.pro.b': ['deepseek/deepseek-v4-pro', 'deepseek'],
+    'agent.gemini.base': ['gemini-3-pro', 'gemini'],
+    'agent.gemini.flash': ['gemini-3-flash', 'gemini'],
     'agent.gemini.carbon': ['gemini-4-carbon', 'antigravity'],
     'agent.gemini.carbon.b': ['gemini-4-carbon', 'antigravity'],
     'agent.gemini.argon': ['gemini-4-argon', 'antigravity'],
@@ -228,6 +242,9 @@ const UNARMED_RUN_MODELS = {
     'agent.gemini.neon.b': ['gemini-4-neon', 'antigravity'],
     'agent.grok.base': ['grok-4.7', 'grok'],
     'agent.grok.base.b': ['grok-4.7', 'grok'],
+    'agent.grok.composer': ['grok-composer', 'grok'],
+    'agent.kimi.base': ['kimi-k2', 'kimi'],
+    'agent.kimi.base': ['kimi-k3.1-pro', 'kimi'],
 };
 
 function identityForSprite(model, effort, provider, spriteId) {
@@ -237,6 +254,8 @@ function identityForSprite(model, effort, provider, spriteId) {
         const candidate = getModelVisualIdentity(model, effort, provider, `variant-probe-${i}`);
         if (candidate.spriteId === spriteId) return candidate;
     }
+    // `agent.<provider>.base` draws when an identity names no sprite; it keeps that identity's equipment.
+    if (spriteId === `agent.${provider}.base`) return { ...base, spriteId };
     return base;
 }
 
@@ -259,7 +278,8 @@ test('a run strip whose other poses sheathe the weapon authors the weapon hand f
         // frame and it pops back on the first idle frame.
         assert.ok(codexPoseGripped(entry.id, 'run'), `${entry.id} run rows need poseWrists.run`);
         const [first, last] = entry.actionStrip.groups.run.rows;
-        const identity = identityForSprite(RUN_MODELS[entry.id], 'high', 'codex', entry.id);
+        const [model, effort = 'high'] = [].concat(RUN_MODELS[entry.id]);
+        const identity = identityForSprite(model, effort, 'codex', entry.id);
         assert.equal(identity.spriteId, entry.id);
         for (let direction = 0; direction < DIRECTIONS.length; direction++) {
             for (let frame = 0; frame <= last - first; frame++) {

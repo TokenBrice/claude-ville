@@ -174,7 +174,8 @@ test('art:gate fails on synthetic over-budget asset and CLI fails when budget ca
     const tmpDir = makeTempDir('cv-w0d-budget-');
     try {
         const tightBudget = JSON.parse(JSON.stringify(budget));
-        tightBudget.legacyAllowlist['agent.claude.opus'].maxColours = 100;
+        tightBudget.globalRules.maxColoursNewAsset.characters = 10;
+        delete tightBudget.legacyAllowlist['agent.claude.opus'];
         const tightPath = path.join(tmpDir, 'tight-budget.json');
         writeFileSync(tightPath, JSON.stringify(tightBudget, null, 2));
 
