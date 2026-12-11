@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-11-v076-p2-foreground-masonry-fauna"
+  assetVersion: "2026-12-11-v076-p3-photometric-and-seasons"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -4553,6 +4553,7 @@ props:
         - { id: emissive.prop.windmill.doorway, kind: lantern, geometry: authored-albedo, strength: 0.8 }
         - { id: emissive.prop.windmill.windows, kind: windows, geometry: authored-albedo, strength: 0.8 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmill (4x magenta ref)', post: 'silhouette-locked (IoU 1.000), weathered ashlar courses + oak gallery + slate cone harmonized onto ART_RAMPS.roofSlate (harmonize-roofs.mjs), 100.0% #060402 edge ink (outline-landmarks.mjs), emissive sidecar (91px doorway arch + latch jamb + slit + both cap gallery windows) re-authored via emissive-sidecars.mjs', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.windmill.winter
     tool: nb3-surgical-overlay
@@ -4608,6 +4609,7 @@ props:
     surfaceCode: true
     elevation: { base: 0, top: 58, unit: sprite-px }
     provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', islandSource: 'scripts/sprites/sources/quota-terrace-island.png', pixellabJobId: '7dc6bd64-1dac-4f06-99ae-6f5632709ee2', generations: 1, generatedAt: '2026-12-01' }
+    surfaceSidecar: true
 
   - id: prop.quotaTerraceApron.winter
     tool: nb3-surgical-overlay
@@ -4645,6 +4647,7 @@ props:
       sources:
         - { id: emissive.prop.quotaPillar.crown, kind: lantern, geometry: authored-albedo, strength: 0.75 }
     provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', generations: 0, generatedAt: '2026-11-26' }
+    surfaceSidecar: true
 
   - id: prop.quotaPillar.winter
     tool: nb3-surgical-overlay
@@ -4723,6 +4726,7 @@ props:
     elevation: { base: 0, top: 46, unit: sprite-px }
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.well (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, sidecar alpha exact), hand-dressed ashlar curb + oak posts/crank/bucket + ART_RAMPS.roofSlate gable roof + sage ivy, C1 quantized (0% Tier A, grain 0.98) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.well.winter
     tool: nb3-surgical-overlay
@@ -4754,6 +4758,7 @@ props:
     size: 64
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), crimson/cream awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.marketStall.winter
     tool: nb3-surgical-overlay
@@ -4781,6 +4786,7 @@ props:
     size: 64
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.ochre (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), ochre/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.marketStall.ochre.winter
     tool: nb3-surgical-overlay
@@ -4808,6 +4814,7 @@ props:
     size: 64
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.canvas (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), weathered canvas/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.marketStall.canvas.winter
     tool: nb3-surgical-overlay
@@ -5171,6 +5178,7 @@ props:
         - { id: emissive.prop.runeBrazier.flame, kind: fire, geometry: authored-albedo, strength: 1 }
     occluder: { mode: alpha-silhouette, strength: 0.72 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.runeBrazier (8x magenta ref)', post: 'silhouette-locked (IoU 0.984), carved stone tripod bowl + bronze feet + stepped warm flame, C1 quantized (grain 0.96) + #060402 ink + emissive-sidecars.mjs (127px)', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.plazaBrazier
     tool: procedural
@@ -5185,6 +5193,7 @@ props:
     elevation: { base: 0, top: 28, unit: sprite-px }
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'W1.4-1.3', source: 'scripts/sprites/bake-plaza-props.mjs', generations: 0, generatedAt: '2026-11-26' }
+    surfaceSidecar: true
 
   - id: prop.plazaBrazier.lit
     tool: procedural
@@ -5204,6 +5213,7 @@ props:
         - { id: emissive.prop.plazaBrazier.flame, kind: fire, geometry: authored-albedo, strength: 1 }
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'W1.4-1.3', source: 'scripts/sprites/bake-plaza-props.mjs', generations: 0, generatedAt: '2026-11-26' }
+    surfaceSidecar: true
 
   - id: prop.plazaFountain
     tool: create_image_pixflux
@@ -5271,6 +5281,7 @@ props:
         - { id: emissive.prop.archiveCistern.runes, kind: rune, geometry: authored-albedo, strength: 0.65 }
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.archiveCistern (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, sidecar alpha exact), carved octagonal ashlar basin + calm cool-blue arcane rainwater pool + sage moss, C1 quantized (0% Tier A, grain 0.98) + #060402 ink + cool emissive sidecar verified', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.tavernTable.sw.back
     tool: procedural
@@ -5490,6 +5501,7 @@ props:
     size: 64
     anchor: [32, 48]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.runeFountain (6x magenta ref)', post: 'silhouette-locked (IoU 1.000), carved octagonal ashlar basin + recessed runes + muted teal-aqua water + sage moss, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.harborBeaconBuoy
     tool: create_1_direction_object
@@ -5540,6 +5552,7 @@ props:
     size: 64
     anchor: [32, 56]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.lakeShrine (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter evergreen moss verified), mossy carved ashlar altar niche + amber candle + standing stones, C1 quantized (0% Tier A, grain 0.95) + #060402 ink', generatedAt: '2026-12-10' }
+    surfaceSidecar: true
 
   - id: prop.lakeShrine.winter
     tool: nb3-surgical-overlay
@@ -5704,6 +5717,7 @@ props:
     width: 30
     height: 29
     anchor: [15, 26]
+    surfaceSidecar: true
 
   - id: prop.repoStone.stone
     tool: generated
@@ -5712,6 +5726,7 @@ props:
     width: 30
     height: 44
     anchor: [15, 41]
+    surfaceSidecar: true
 
   - id: prop.repoStone.pillar
     tool: generated
@@ -5720,6 +5735,7 @@ props:
     width: 36
     height: 55
     anchor: [18, 53]
+    surfaceSidecar: true
 
   - id: prop.repoStone.obelisk
     tool: generated
@@ -5739,6 +5755,7 @@ props:
   # 1-texel shallowWater foam lip under the base. Static, never animated,
   # never walkable. No boats: the reef wreck is a broken-off bow on rocks with
   # bare ribs, no mast or sail (user-approved).
+    surfaceSidecar: true
   - id: prop.seaStack.a
     tool: create_map_object
     prompt: "tall natural sea stack, an irregular jagged tapering pillar of layered weathered grey basalt rock with uneven eroded sides, cracked ledges and deep fissures, a rough grassy flat summit for perching gulls, a little dark moss in the cracks, the base cut off flat at the waterline, lit from the upper left with cool blue shadow on the right, transparent background, no water, no foam, no birds, no glow, no text"
@@ -5757,6 +5774,7 @@ props:
     anchor: [28, 100]
     provenance: { item: 'W8.5a', objectId: 8562af52-6b0d-4c51-a661-fbf7c54f786f, generationSize: 80x120, generations: 1, post: 'baked water strip cut at row 107; haze 0.26; foam lip', generatedAt: '2026-10-09' }
     materialClass: stone
+    surfaceSidecar: true
 
   - id: prop.seaStack.c
     tool: create_map_object
@@ -5766,6 +5784,7 @@ props:
     anchor: [25, 61]
     provenance: { item: 'W8.5a', objectId: 29fc5423-1ae7-41f8-90cd-18c59b087c7d, generationSize: 64x96, generations: 1, post: 'mirrored (key light to the upper left); haze 0.30; foam lip', generatedAt: '2026-10-09' }
     materialClass: stone
+    surfaceSidecar: true
 
   - id: prop.reefWreck
     tool: create_map_object
@@ -5975,6 +5994,7 @@ props:
     height: 64
     anchor: [31, 46]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.bread (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (prompt + cutout clause: nothing underneath, posts end in transparency)', post: 'crimson awning stripes remapped onto clothOchre by luminance (/tmp finalize step)' } }
+    surfaceSidecar: true
 
   - id: prop.marketStall.bread.winter
     tool: nb3-surgical-overlay
@@ -6059,6 +6079,7 @@ props:
     height: 56
     anchor: [31, 40]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.farm.hayWagon (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3b', generations: 1 } }
+    surfaceSidecar: true
 
   - id: prop.farm.beehives
     tool: create_map_object
@@ -6075,6 +6096,7 @@ props:
     height: 72
     anchor: [21, 59]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.farm.dovecote (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3b', generations: 2, accepted: 'attempt 1', post: 'grass tuft at the post foot removed offline (green below row 50 + post column mask)' } }
+    surfaceSidecar: true
 
   - id: prop.farm.trough
     tool: create_map_object
@@ -6206,6 +6228,7 @@ vegetation:
     anchor: [32, 58]
 
     provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
+    surfaceSidecar: true
   - id: veg.standingStone.mossy
     tool: isometric_tile
     prompt: "mossy standing stone menhir, carved faint blue runes, small ferns at base, ancient elderwood fantasy prop, transparent background only, isolated sprite, no ground tile, no square base, no baked shadow, empty transparent corners"
@@ -6213,6 +6236,7 @@ vegetation:
     anchor: [24, 40]
 
     provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
+    surfaceSidecar: true
   - id: veg.tree.oak.large
     tool: isometric_tile
     prompt: "ancient oak tree, dense wide deep-green canopy, thick twisted trunk with exposed roots gripping bare ground, mossy bark, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no grass diamond, no platform, no baked shadow, empty transparent corners"
@@ -6225,6 +6249,7 @@ vegetation:
     prompt: "young oak tree, modest deep-green canopy over a slender smooth-bark trunk, natural tree silhouette, isolated tree sprite, thin tile, transparent background only, no ground tile, no square base, no grass diamond, no platform, no baked shadow, empty transparent corners"
     size: 32
     anchor: [16, 40]
+    surfaceSidecar: true
 
   - id: veg.tree.pine.large
     tool: isometric_tile
@@ -6258,6 +6283,7 @@ vegetation:
   # snow) with a 1-px selective outline; PixelLab outputs were REST
   # edit-image-pixen re-renders of the family sheets (native 1x, 1 generation
   # each), snapped by hand-run scripts (output/waking-isle/Woodland/tools).
+    surfaceSidecar: true
   - id: veg.tree.oak.tall
     tool: hand-authored
     prompt: "towering woodland oak: AssetsA's Phase A tall-oak trunk and roots, the pixen bare-oak bough skeleton, and a hand-painted crown of oak.large-sized (8-10 px) leaf puffs in ten lobes, three sky holes, an under-crown shadow band; foliage + foliageSun[6] leaf, foliageDeep[0] outline, timber wood"
@@ -6357,6 +6383,7 @@ vegetation:
     size: 32
     anchor: [16, 27]
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 5ee9f320-663e-44b6-a672-7da8f902b993, seed: 5, source: 'veg.tree.oak.small', generations: 1, snap: 'foliageSun[0-6] by luminance rank (sky-gap px filled from the crown), ashlar + timber[0-1] bark', generatedAt: '2026-10-09' }
+    surfaceSidecar: true
 
   - id: veg.tree.birch.small.bare
     tool: edit_image_pixen
@@ -6530,6 +6557,7 @@ vegetation:
     anchor: [32, 40]
 
     provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
+    surfaceSidecar: true
   - id: veg.boulder.mossy.small
     tool: isometric_tile
     prompt: "small mossy stone, rounded grey pebble-rock with patches of green lichen, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no platform, no baked shadow, empty transparent corners"
@@ -6544,6 +6572,7 @@ vegetation:
     anchor: [32, 40]
 
     provenance: { item: "P1-B", endpoint: "nano-banana-3", generatedAt: "2026-12-10", post: ["chroma-key", "art-ramps-palette-lock", "selective-ink"] }
+    surfaceSidecar: true
   - id: veg.boulder.granite.small
     tool: isometric_tile
     prompt: "small bare granite rock, angular grey facets with warm highlight, thin tile, transparent background only, isolated sprite, no ground tile, no square base, no cube block, no platform, no baked shadow, empty transparent corners"
@@ -7188,6 +7217,7 @@ bridges:
 # Hand-authored, nearest-sampled palette tables. Not generated art: a LUT is a
 # data image and carries no silhouette, anchor meaning, or material response.
 # `lut.<name>` maps to `luts/<name>.png`.
+    surfaceSidecar: true
 luts:
   # 3.5 — Command light ramp. X = material class id in MATERIAL_CLASS_NAMES
   # order (0..10), Y = light course (0 barely lit, 1 mid, 2 light). RGB is a
