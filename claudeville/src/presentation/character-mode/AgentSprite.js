@@ -1004,6 +1004,7 @@ export class AgentSprite {
         onArrive = null,
         onCelebrationArrived = null,
         isPointWalkable = null,
+        chatPositionCost = null,
         // VB-15 — the renderer places a new body itself (the gate or Portal
         // arrival), which drops any route picked here; it picks from there.
         deferInitialTarget = false,
@@ -1181,6 +1182,7 @@ export class AgentSprite {
         this._petitionerBaseFacing = null;
         // Continuous clearance check shared with IsometricRenderer (footprint pad,
         // walk exclusions, village masonry and coast signed-distance curve).
+        this.chatPositionCost = chatPositionCost;
         this.isPointWalkable = typeof isPointWalkable === 'function' ? isPointWalkable : null;
         this._stillSince = null;
         this._risenFacing = false;
@@ -3948,7 +3950,7 @@ export class AgentSprite {
         if (this.chatting || departedTableau(this) || this.animState !== 'idle') return null;
         let group = this.actionStripGroup();
         if (!group) return null;
-        const strip = this.assets?.getActionStrip?.(spriteId);
+        const strip = this.assets?.getActionStrip?.(spriteId, { companions: this.gpuWorldEnabled && !this._layerProfile });
         if (!strip?.image || !strip.meta) return null;
         const now = Date.now();
         // A Tavern patron whose strip authors the drink drinks instead of

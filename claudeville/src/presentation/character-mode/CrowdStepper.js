@@ -1067,6 +1067,19 @@ export const crowdStepper = {
         return this._isSpritePositionWalkable(sprite, x, y) && !standsOnFixture(x, y, sprite?._restSeat?.id || null);
     },
 
+    // Only evaluated on a new conversation or when its recipient changes
+    // tile. A messenger must leave the faces in the petitioners' line clear.
+    _chatPositionCost(sender, target, x, y) {
+        if (standsOnFixture(x, y, null)) return Infinity;
+        let cost = 0;
+        for (const other of this.agentSprites.values()) {
+            if (other === sender || other === target || other.moving || other.isArrivalPending?.()) continue;
+            if (Math.abs(other.x - x) >= POSE_CLEARANCE_PX) continue;
+            cost += fanOverlapCost({ x, y }, other, this.surfaceRegistry);
+        }
+        return cost;
+    },
+
     _buildLaneTileIndex() {
         const lanes = new Map();
         if (!this.pathTiles?.size) return lanes;

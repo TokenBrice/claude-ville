@@ -261,3 +261,43 @@ test('an interrupted first strip demand retries only missing channels after resu
     assert.ok(strip.channels.occluder);
     assert.deepEqual(calls, ['actions.material.png', 'actions.occluder.png', 'actions.occluder.png']);
 });
+
+test('layered pose demand keeps only active lighting rows and releases them on disposal', async t => {
+    captureCrops(t);
+    const manager = managerFor(t);
+    manager._decodedLoaded = manager._materialDecodedLoaded = true;
+    const id = 'agent.test';
+    const entry = { id, actionStrip: { path: 'actions.png' }, materialSidecar: true, occluderSidecar: true };
+    const image = { width: 80, height: 200 };
+    const strip = {
+        image, path: 'actions.png', meta: { groups: { read: { rows: [4, 6] } } },
+        companionsPending: true, channels: { albedo: image },
+    };
+    manager._entryById.set(id, entry);
+    manager.actionStrips.set(id, strip);
+    const images = [];
+    manager._loadOptionalImage = async () => {
+        const img = { ...image, close: t.mock.fn() };
+        images.push(img);
+        return { ok: true, img };
+    };
+    assert.equal(manager.getActionStrip(id, { companions: false }), strip);
+    assert.equal(manager.cacheStats().pending, 0);
+    assert.equal(manager.actionGroupChannels(id, strip, 'read'), null);
+    assert.equal(manager.actionGroupChannels(id, strip, 'read'), null);
+    assert.equal(manager.cacheStats().pending, 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.cacheStats().pending, 0);
+    const group = manager.actionGroupChannels(id, strip, 'read');
+    assert.equal(group.y, 40);
+    assert.equal(images.length, 2);
+    assert.equal(manager.cacheStats().actionStripGroupBytes, 2 * 80 * 30 * 4);
+    for (const source of images) assert.equal(source.close.mock.callCount(), 1);
+    for (const crop of Object.values(group.channels)) {
+        assert.deepEqual(crop.rect, [0, 40, 80, 30, 0, 0, 80, 30]);
+    }
+    assert.equal(manager.actionGroupChannels(id, strip, 'read'), group);
+    manager.dispose();
+    assert.equal(group.channels.material.width, 0);
+    assert.equal(manager.cacheStats().actionStripGroupBytes, 0);
+});

@@ -21,6 +21,7 @@ export const PLACEHOLDER_PATH = 'assets/sprites/_placeholder/checker-64.png';
 const OUTLINE_COLOR = '#f2d36b';
 const ALPHA_THRESHOLD = 16;
 const OPTIONAL_SIDECAR_HIGH_WATER_ESTIMATE_BYTES = 192 * 1024 * 1024;
+const STRIP_GROUP_BUDGET = 128 * 1024 * 1024;
 const DERIVED_ART_SLICE_MS = 2;
 const AGENT_CELL_DIRECTIONS = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
 const WALK_ROWS = 6;
@@ -320,6 +321,11 @@ export class AssetManager {
         this.atlasMetadata = new Map();// atlas id → deterministic metadata JSON
         this.actionStrips = new Map(); // agent id → { image, meta, path, channels }
         this._actionStripLoads = new Map();
+        this._useStripGroups = options.useStripGroups === true;
+        this._stripGroups = new Map();
+        this._stripGroupBytes = 0;
+        this._stripGroupQueue = new Map();
+        this._stripGroupLoads = new Map();
         this._actionStripLoadControllers = new Map();
         this._entriesCache = null;
         this._entryById = new Map();
@@ -786,7 +792,7 @@ export class AssetManager {
             companionsPending: true,
         };
         const misses = [];
-        if (this._materialDecodedLoaded) {
+        if (this._materialDecodedLoaded && !this._useStripGroups) {
             try {
                 await this._loadStripCompanions(entry, strip, { signal, generation, misses });
             } catch (error) {
@@ -889,6 +895,9 @@ export class AssetManager {
     }
 
     _abortDemandLoads() {
+        this._stripGroupQueue.clear();
+        for (const controller of this._stripGroupLoads.values()) controller.abort();
+        this._stripGroupLoads.clear();
         this._optionalReloadController?.abort();
         this._optionalReloadController = null;
         this._optionalReloads.clear();
@@ -1603,11 +1612,11 @@ export class AssetManager {
     // C2: `{ image, meta, path, channels }` for a resident action strip, or null.
     // Null is the byte-identical fallback contract — callers keep the existing
     // procedural overlay. Demanding a strip demands its character.
-    getActionStrip(id, { request = true } = {}) {
+    getActionStrip(id, { request = true, companions = true } = {}) {
         const strip = this.actionStrips.get(id) || null;
         // Cold strips arrive before material decode. Demand their large
         // companions only when a pose actually needs them.
-        if (strip?.companionsPending && request && this._materialDecodedLoaded) {
+        if (strip?.companionsPending && request && companions && this._materialDecodedLoaded) {
             this._ensureActionStrip(id);
         }
         if (!strip && request && typeof id === 'string' && id.startsWith('agent.')
@@ -1619,6 +1628,101 @@ export class AssetManager {
         }
         return strip;
     }
+    // The layered renderer asks for one pose at a time. A 37-agent village
+    // would otherwise retain over 600 MiB of full action lighting maps, even
+    // when a character only checks whether it can run. Keep just the rows
+    // the renderer will sample. A late group changes the model sheet key.
+    actionGroupChannels(id, strip, group) {
+        const rows = strip.meta?.groups?.[group]?.rows;
+        if (!strip.companionsPending || !rows || !this._materialDecodedLoaded
+            || this._suspended || this._disposed || typeof document === 'undefined') return null;
+        const key = id + ':' + group;
+        const cached = this._stripGroups.get(key);
+        if (cached) {
+            cached.lastUse = performance.now();
+            this._stripGroups.delete(key);
+            this._stripGroups.set(key, cached);
+            return cached;
+        }
+        if (!this._stripGroupLoads.has(key) && !this._stripGroupQueue.has(key)) {
+            const cell = strip.image.width / AGENT_CELL_DIRECTIONS.length;
+            const h = (rows[1] - rows[0] + 1) * cell;
+            // If the entire working set is hot, use the palette fallback
+            // until a group ages out. Do not chase a full LRU every frame.
+            if (this._stripGroupBytes + strip.image.width * h * 12 > STRIP_GROUP_BUDGET) {
+                const oldest = this._stripGroups.values().next().value;
+                if (oldest && performance.now() - oldest.lastUse < 1000) return null;
+            }
+            this._stripGroupQueue.set(key, { id, strip, y: rows[0] * cell, h });
+            this._pumpStripGroups();
+        }
+        return null;
+    }
+
+    _pumpStripGroups() {
+        // Limit full-size temporary decodes during a simultaneous arrival.
+        while (this._stripGroupLoads.size < 3 && this._stripGroupQueue.size) {
+            const [key, job] = this._stripGroupQueue.entries().next().value;
+            this._stripGroupQueue.delete(key);
+            const controller = new AbortController();
+            this._stripGroupLoads.set(key, controller);
+            this._cropStripGroup(job, controller.signal).then(result => {
+                if (!result) return;
+                if (controller.signal.aborted || this.actionStrips.get(job.id) !== job.strip) {
+                    this._releaseGroup(result);
+                    return;
+                }
+                while (this._stripGroupBytes + result.bytes > STRIP_GROUP_BUDGET && this._stripGroups.size) {
+                    const [oldKey, old] = this._stripGroups.entries().next().value;
+                    this._stripGroupBytes -= old.bytes;
+                    this._stripGroups.delete(oldKey);
+                    this._releaseGroup(old);
+                }
+                result.lastUse = performance.now();
+                this._stripGroups.set(key, result);
+                this._stripGroupBytes += result.bytes;
+            }).catch(error => {
+                if (!controller.signal.aborted) {
+                    this._optionalLoadMisses.push({ id: job.id, channel: key, reason: String(error) });
+                    this._stripGroups.set(key, { channels: {}, bytes: 0, y: 0 });
+                }
+            }).finally(() => {
+                if (this._stripGroupLoads.get(key) !== controller) return;
+                this._stripGroupLoads.delete(key);
+                this._pumpStripGroups();
+            });
+        }
+    }
+
+    async _cropStripGroup({ id, strip, y, h }, signal) {
+        const entry = this.getEntry(id);
+        const temp = { ...strip, channels: {} };
+        const result = { y, channels: {}, bytes: 0 };
+        try {
+            await this._loadStripCompanions(entry, temp, { signal, generation: this._loadGeneration });
+            if (signal.aborted) return null;
+            for (const [channel, image] of Object.entries(temp.channels)) {
+                const canvas = document.createElement('canvas');
+                canvas.width = image.width;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                ctx.drawImage(image, 0, y, image.width, h, 0, 0, image.width, h);
+                result.channels[channel] = canvas;
+                result.bytes += image.width * h * 4;
+            }
+            return result;
+        } catch (error) {
+            this._releaseGroup(result);
+            throw error;
+        } finally {
+            this._releaseGroup(temp);
+        }
+    }
+
+    _releaseGroup(group) {
+        for (const image of Object.values(group.channels)) this._releaseImage(image);
+    }
+
     _ensureActionStrip(id) {
         const inFlight = this._actionStripLoads.get(id);
         if (inFlight) return inFlight;
@@ -1921,7 +2025,7 @@ export class AssetManager {
         const baseDecodedImageEstimateBytes = (decodedBitmapPixels + actionStripPixels) * 4;
         const optionalMaterialImageEstimateBytes = (companionPixels + atlasPixels + actionStripCompanionPixels) * 4;
         const decodedImageEstimateBytes = baseDecodedImageEstimateBytes + optionalMaterialImageEstimateBytes;
-        const derivedCanvasEstimateBytes = (derivedBitmapPixels + outlinePixels + cropPixels) * 4 + maskBytes;
+        const derivedCanvasEstimateBytes = (derivedBitmapPixels + outlinePixels + cropPixels) * 4 + maskBytes + this._stripGroupBytes;
         const stats = {
             bitmaps: this.bitmaps.size,
             bitmapPixels,
@@ -1986,6 +2090,8 @@ export class AssetManager {
             actionStripAlbedoEstimateBytes: { value: actionStripPixels * 4 },
             actionStripCompanionEstimateBytes: { value: actionStripCompanionPixels * 4 },
             actionStripEstimateBytes: { value: (actionStripPixels + actionStripCompanionPixels) * 4 },
+            actionStripGroupBytes: { value: this._stripGroupBytes },
+            pending: { value: this._stripGroupLoads.size + this._stripGroupQueue.size + this._actionStripLoads.size },
             actionStrips: { value: this.actionStrips.size },
             actionStripPixels: { value: actionStripPixels + actionStripCompanionPixels },
             activeProfileKeys: { value: [...this._activeProfilePins.keys()].sort() },
@@ -2219,6 +2325,9 @@ export class AssetManager {
                 bitmap.height = 0;
             }
         }
+        for (const group of this._stripGroups.values()) this._releaseGroup(group);
+        this._stripGroups.clear();
+        this._stripGroupBytes = 0;
         for (const id of [...this.actionStrips.keys()]) this._releaseActionStrip(id);
         this._actionStripLoads.clear();
         this.bitmaps.clear();

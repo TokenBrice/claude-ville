@@ -390,9 +390,24 @@ export const AgentMotionController = {
         const partnerTile = worldToTile(partner.x, partner.y);
         this._chatPartnerTileX = Math.round(partnerTile.tileX);
         this._chatPartnerTileY = Math.round(partnerTile.tileY);
-        const offsetX = this.x < partner.x ? -25 : 25;
-        const chatTargetX = partner.x + offsetX;
-        const chatTargetY = partner.y;
+        // A lateral 25 px offset can snap to the partner's own tile beside
+        // a wall. Try both shoulders, including the two cobbles along the
+        // isometric axes, within the conversation radius.
+        const side = this.x < partner.x ? -1 : 1;
+        let chatTargetX = partner.x + side * 25;
+        let chatTargetY = partner.y;
+        let best = Infinity;
+        for (const [dx, dy] of [[33, 0], [30, 15], [30, -15], [-33, 0], [-30, 15], [-30, -15]]) {
+            const x = partner.x + side * dx;
+            const y = partner.y + dy;
+            if (!this._isScreenPointWalkable(x, y)) continue;
+            const cost = this.chatPositionCost?.(this, partner, x, y) ?? 0;
+            if (cost >= best) continue;
+            best = cost;
+            chatTargetX = x;
+            chatTargetY = y;
+            if (!cost) break;
+        }
         const targetTile = this._screenToTile(chatTargetX, chatTargetY);
         this._assignTarget(chatTargetX, chatTargetY, targetTile.tileX, targetTile.tileY);
         this._chatApproachRoute = true;
@@ -1717,7 +1732,10 @@ export const AgentMotionController = {
         this._pathAgeFrames = 0;
         this._lastPathTileKey = tileKey;
         const finalTarget = { tileX: targetTileX, tileY: targetTileY };
-        let tilePath = this._findStitchedPath(fromTile, finalTarget, viaWaypoints);
+        // Cuts never play intermediate waypoints. The reachability check
+        // uses the same directed surface graph as a fully animated walk.
+        const instant = this.motionScale <= 0 && this.pathfinder.instantTarget?.(fromTile, finalTarget);
+        const tilePath = instant ? [instant] : this._findStitchedPath(fromTile, finalTarget, viaWaypoints);
         const finalTile = tilePath[tilePath.length - 1];
         const targetTile = {
             tileX: Math.round(targetTileX),
@@ -2399,7 +2417,10 @@ export const AgentMotionController = {
             // no chat starts while either body stands on a bridge deck or
             // landing: a pair heading across meets on the first tile past it.
             const fanPlace = this._chatApproachRoute ? this._routeEndFanPlace() : null;
-            if ((fanPlace ? !this.moving && cpDist < CHAT_FAN_REACH_PX : cpDist < CHAT_START_PX)
+            // Two senders may already occupy the same tile when a message
+            // arrives. Finish the approach before locking both bodies there.
+            const clearingPartner = this._chatApproachRoute && this.moving && Math.abs(cpDx) < 25 && cpDist < CHAT_START_PX;
+            if (!clearingPartner && (fanPlace ? !this.moving && cpDist < CHAT_FAN_REACH_PX : cpDist < CHAT_START_PX)
                 && !this.standsOnCrossing() && !partner.standsOnCrossing?.()
                 && !this.standsOnGateApron() && !partner.standsOnGateApron?.()) {
                 // AP-2 — the partner is already in (or promised to) another
@@ -3036,7 +3057,7 @@ export const AgentMotionController = {
         }
         if (!group) return null;
         const spriteId = this._spriteIdentity?.spriteId;
-        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId) : null;
+        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId, { companions: false }) : null;
         const groupMeta = strip?.meta?.groups?.[group];
         if (groupMeta) {
             if (!Array.isArray(groupMeta.directions) || groupMeta.directions.length === 0) return null;
@@ -3323,7 +3344,7 @@ export const AgentMotionController = {
     // The loaded strip when this profile ships a `run` group, else null: a
     // profile without one walks byte-identically at every rung.
     _runStrip(spriteId = this._spriteIdentity?.spriteId) {
-        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId) : null;
+        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId, { companions: false }) : null;
         return strip?.image && strip.meta?.groups?.[RUN_STRIP_GROUP] ? strip : null;
     },
 

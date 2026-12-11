@@ -216,7 +216,9 @@ function colorCode(model, r, g, b) {
 export function modelLayerSheet(assets, model, strip, group, scrub, pack, activeCell = null, lod = false) {
     const image = strip?.image || assets.get(model);
     if (!image?.width) return null;
-    const channel = name => strip ? strip.channels?.[name] : assets.getSidecar?.(model, name);
+    const croppedGroup = strip && assets.actionGroupChannels?.(model, strip, group);
+    const channelY = croppedGroup?.y || 0;
+    const channel = name => strip ? (croppedGroup?.channels || strip.channels)?.[name] : assets.getSidecar?.(model, name);
     const material = channel('material'), occluder = channel('occluder'), emission = channel('emissive');
     const cell = image.width / DIRECTIONS.length;
     const [first, last] = strip?.meta.groups[group].rows || [0, image.height / cell - 1];
@@ -248,7 +250,7 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
         }
         if (scrub) scrub(ctx, width, height, x, y, cell);
         const body = ctx.getImageData(0, 0, width, height).data;
-        const read = source => source && slice(source, y, width, height, x).getImageData(0, 0, width, height).data;
+        const read = source => source && slice(source, y - channelY, width, height, x).getImageData(0, 0, width, height).data;
         const packed = pack(read(material), read(occluder), width * height, true);
         for (let i = 0; i < body.length; i += 4) {
             if (body[i + 3] < 16) {
@@ -272,7 +274,7 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
         geo.putImageData(new ImageData(packed, width, height), 0, 0);
         bakeSpriteOutline(ctx, width, height, cell);
         return { source: markImmutable(ctx.canvas), geometry: markImmutable(geo.canvas), key, x, y,
-            emission: emission && cropped ? markImmutable(slice(emission, y, width, height, x).canvas) : emission || null };
+            emission: emission && cropped ? markImmutable(slice(emission, y - channelY, width, height, x).canvas) : emission || null };
     });
 }
 

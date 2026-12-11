@@ -3042,6 +3042,7 @@ export class IsometricRenderer {
                 onArrive: (arrived) => this._enqueueArrivalRitual(arrived),
                 onCelebrationArrived: (celebrant, _pending, until) => notifySquadWatchers(celebrant, this.agentSprites.values(), until),
                 isPointWalkable: (x, y) => this._isWorldPointWalkable(x, y),
+                chatPositionCost: (sender, target, x, y) => crowdStepper._chatPositionCost.call(this, sender, target, x, y),
                 // VB-15 — _beginAgentGateArrival places it below.
                 deferInitialTarget: true,
             });

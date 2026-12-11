@@ -547,6 +547,7 @@ export class Pathfinder {
                 }
             }
         }
+        this._instantRegion = null;
         this._topologyVersion = (this._topologyVersion + 1) >>> 0;
     }
 
@@ -640,7 +641,7 @@ export class Pathfinder {
 
     // Bytes held by the routing grid's typed arrays.
     getMemoryFootprint() {
-        let bytes = 0;
+        let bytes = this._instantRegion?.byteLength || 0;
         for (const array of [
             this.staticFlags, this.bridgeIdGrid, this.baseCostLayer, this.tierGrid, this.stepMask,
             this.standingGrid, this.congestionRaw, this.congestionBlur,
@@ -794,6 +795,40 @@ export class Pathfinder {
         }
         if (closed) this.setGrid(this.grid);
         return closed;
+    }
+
+    // A reduced-motion arrival only needs a legal endpoint. The first
+    // origin is a hub. Flood both directions once, since a one-way surface
+    // link can be reachable from the hub without providing a return path.
+    // Unproven cases still take the full path (including nearest footholds).
+    instantTarget(from, to) {
+        this._syncGrid();
+        const fx = Math.round(from.tileX), fy = Math.round(from.tileY);
+        const tx = Math.round(to.tileX), ty = Math.round(to.tileY);
+        if (!this.isWalkable(fx, fy) || !this.isWalkable(tx, ty)) return null;
+        const start = this._nodeFor(fy * MAP_N + fx, from.surfaceId, from);
+        const end = this._nodeFor(ty * MAP_N + tx, to.surfaceId, to);
+        if (start < 0 || end < 0) return null;
+        if (!this._instantRegion) {
+            const flags = this._instantRegion = new Uint8Array(this._nodeCount);
+            const queue = this.heapIdx;
+            for (const bit of [1, 2]) {
+                let tail = 1;
+                queue[0] = start;
+                flags[start] |= bit;
+                for (let i = 0; i < tail; i++) {
+                    const node = queue[i];
+                    for (const edge of this._edges(node, bit === 2)) {
+                        const next = this._neighbor(node, edge);
+                        if (flags[next] & bit) continue;
+                        flags[next] |= bit;
+                        queue[tail++] = next;
+                    }
+                }
+            }
+        }
+        return (this._instantRegion[start] & 2) && (this._instantRegion[end] & 1)
+            ? this._waypoint(end) : null;
     }
 
     // Returns an array of {tileX, tileY} waypoints from `from` exclusive to `to` inclusive.

@@ -479,7 +479,7 @@ export class App {
             // loading joins only after the initial snapshot tells us which
             // profiles are actually resident; parser/module/network discovery
             // does not need to wait for that data dependency.
-            if (!this.assets) this.assets = new AssetManager();
+            if (!this.assets) this.assets = new AssetManager({ useStripGroups: true });
             const assetMetadataPromise = this.assets.prepareMetadata({ signal, parser: this._loadYamlParser() });
             // Observe failures immediately while the snapshot is still pending.
             assetMetadataPromise.catch(() => {});

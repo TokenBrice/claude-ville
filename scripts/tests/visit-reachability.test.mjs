@@ -368,3 +368,32 @@ test('a gate lane walk starts on its entry and finishes before the body reroutes
         assert.ok(Math.hypot(sprite.targetX - inside.x, sprite.targetY - inside.y) > 1, `${laneX}: toward its work`);
     }
 });
+
+test('instant arrivals prove both ends reachable and invalidate on a blocked path', () => {
+    const grid = new Uint8Array(MAP_SIZE * MAP_SIZE);
+    const start = { tileX: 3, tileY: 4 };
+    const end = { tileX: 5, tileY: 4 };
+    const middle = 4 * MAP_SIZE + 4;
+    grid.fill(1, middle - 1, middle + 2);
+    const paths = new Pathfinder(grid);
+    assert.deepEqual(paths.instantTarget(start, end), end);
+    assert.deepEqual(paths.instantTarget(end, start), start);
+    grid[middle] = 0;
+    assert.equal(paths.instantTarget(start, end), null);
+    grid[middle] = 1;
+    assert.deepEqual(paths.instantTarget(start, end), end);
+    assert.equal(paths.instantTarget(start, { ...end, surfaceId: 'missing' }), null);
+});
+
+test('a messenger starting on a partner walks to an unoccupied shoulder before talking', () => {
+    const person = id => new AgentSprite({ id, name: id, status: 'working', position: { tileX: 14, tileY: 19 } },
+        { deferInitialTarget: true, isPointWalkable: () => true, chatPositionCost: (_, partner, x) => x > partner.x ? 70 : 0 });
+    const sender = person('sender'), partner = person('recipient');
+    sender.motionScale = 0;
+    sender.startChat(partner);
+    sender.update(null, 16);
+    assert.ok(partner.x - sender.x >= 30);
+    sender.update(null, 16);
+    assert.equal(sender.chatting, true);
+    assert.equal(partner.chatting, true);
+});
