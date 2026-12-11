@@ -19,6 +19,20 @@
 // inside corner, which has no depth step to outline). No ground is baked:
 // the ground bake owns yards and contact.
 //
+// v0.76 Phase 2 (2A) — NB3 master: the ray cast above is the geometry and
+// light authority (silhouette, occluder, emissive, ink, crevices); the
+// masonry, slate, oak and moss texels then come from a tracked Nano Banana 3
+// master painted over that very render (scripts/sprites/sources/
+// nb3-civic-{gate,gate-doors,sea-tower}.png: same size, same alpha, every
+// texel an ART_RAMPS stop of the procedural texel's own family, its low-
+// frequency light matched to the ray cast). `applyMaster` refuses a master
+// whose silhouette differs by one texel, and keeps the baker's own texel
+// wherever the render is authoritative: the carved CLAUDEVILLE panel and its
+// shields, window glass and frames, gold finials, the portcullis iron, any
+// emissive texel, and every surface-v1 protectInk texel (ink outline and
+// inset cuts, the rule of bake-photometric-surface.mjs), so the photometric
+// .surface.png sidecars stay bit-exact.
+//
 // Outputs (claudeville/assets/sprites/props/):
 //   prop.villageGate.png            gatehouse: two round towers, the arch
 //                                   block, its parapet and the carved
@@ -34,6 +48,7 @@
 //   node scripts/sprites/bake-village-gate.mjs            write the PNGs
 //   node scripts/sprites/bake-village-gate.mjs --check    verify on-disk bytes
 //   node scripts/sprites/bake-village-gate.mjs --preview <dir>   4x previews
+//   --no-master   skip the NB3 master (the procedural base it was painted on)
 // The printed geometry (width, height, anchor, frame size) is what
 // manifest.yaml declares for each id.
 
@@ -41,12 +56,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { encodePng, resizeNearest } from './lib/png.mjs';
+import { encodePng, readPng, resizeNearest } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { VILLAGE_GATE_GEOMETRY, SEA_TOWER_GEOMETRY } from '../../claudeville/src/config/townPlan.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const PROPS = join(repoRoot, 'claudeville/assets/sprites/props');
+const SOURCES = join(repoRoot, 'scripts/sprites/sources');
 
 // ---------------------------------------------------------------- palette
 const ASHLAR = ART_RAMPS.ashlar.map(hex);
@@ -514,7 +530,11 @@ function paintDoor(solid, hit, n, sx) {
 
 // Arch dressing on the block's face: voussoirs round the head, quoined
 // jambs, the sign plaque. Returns a colour or null (plain ashlar).
+// The carved panel and the shields set `archKeep`: their texels stay the
+// baker's own (the NB3 master never repaints the lettering).
+let archKeep = false;
 function paintArchFace(G, hit, n, sx, sy, glyphs) {
+    archKeep = false;
     if (n[1] < 0.9) return null;
     const x = hit.X * TU;
     const z = hit.Z * ZU;
@@ -562,6 +582,7 @@ function paintArchFace(G, hit, n, sx, sy, glyphs) {
     // A cell's top row (screen y) for a cell centred at face column `centre`.
     const cellTop = (centre) => Math.floor((centre - Yp) / 2 + Yp - P.z1);
     if (faceX >= -halfW && faceX <= halfW && hit.Z >= P.z0 && hit.Z < P.z1) {
+        archKeep = true;
         const gx = faceX + halfW;
         const gz = Math.floor(P.z1 - hit.Z); // rows from the panel top
         const W = halfW * 2;
@@ -596,6 +617,7 @@ function paintArchFace(G, hit, n, sx, sy, glyphs) {
         if (row < 0 || row >= SHIELD_ROWS.length) continue;
         const code = SHIELD_ROWS[row][col];
         if (code === '.') continue;
+        archKeep = true;
         return SHIELD_COLOURS[code];
     }
     return null;
@@ -639,6 +661,9 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
     const ids = new Int16Array(n).fill(-1);
     const heights = new Float32Array(n);
     const covered = new Uint8Array(n);
+    // 1 where the procedural texel is kept over the NB3 master: the carved
+    // panel and shields, window glass and frames, gold, the portcullis iron.
+    const keep = new Uint8Array(n);
     for (let py = 0; py < height; py++) {
         for (let px = 0; px < width; px++) {
             const sx = px - ax + 0.5;
@@ -659,11 +684,13 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             const nrm = normalAt(solid, hit.p);
             let rgb;
             let emitRgb = null;
+            let kept = solid.kind === 'gold' || solid.kind === 'iron';
             switch (solid.kind) {
                 case 'ashlar': {
                     const win = paintWindow(solid, hit, nrm);
                     const arch = gate && solid.id === 'block' ? paintArchFace(gate, hit, nrm, sx, sy, glyphs) : null;
-                    if (win) { rgb = win.albedo; emitRgb = win.emit; } else rgb = arch || paintAshlar(solid, hit, nrm, sx);
+                    if (win) { rgb = win.albedo; emitRgb = win.emit; kept = true; } else rgb = arch || paintAshlar(solid, hit, nrm, sx);
+                    if (!win && arch && archKeep) kept = true;
                     break;
                 }
                 case 'plinth': rgb = paintAshlar(solid, hit, nrm, sx); break;
@@ -681,6 +708,7 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             if (!emitRgb && solid.kind !== 'gold' && inShadow(solids, hit.p, nrm)) rgb = shadowOf(rgb, solid.kind);
             const p = py * width + px;
             const i = p * 4;
+            if (kept) keep[p] = 1;
             albedo.set(rgb, i); albedo[i + 3] = 255;
             if (emitRgb) { emit.set(emitRgb, i); emit[i + 3] = EMIT_ALPHA; }
             depth[p] = hit.s;
@@ -720,7 +748,7 @@ function render(solids, { width, height, ax, ay, zTop, glyphs, gate, onlyDoors =
             else if (behind && !emit[i + 3]) out.set(CREVICE, i);
         }
     }
-    return { albedo: out, emit, occ, width, height };
+    return { albedo: out, emit, occ, keep, width, height };
 }
 
 function shadowOf(rgb, kind) {
@@ -766,7 +794,9 @@ function crop(result, ax, ay, pad = 1) {
         for (let y = 0; y < h; y++) d.set(src.subarray(((y + y0) * width + x0) * 4, ((y + y0) * width + x0 + w) * 4), y * w * 4);
         return d;
     };
-    return { albedo: cut(result.albedo), emit: cut(result.emit), occ: cut(result.occ), width: w, height: h, anchor: [ax - x0, ay - y0] };
+    const keep = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) keep.set(result.keep.subarray((y + y0) * width + x0, (y + y0) * width + x0 + w), y * w);
+    return { albedo: cut(result.albedo), emit: cut(result.emit), occ: cut(result.occ), keep, width: w, height: h, anchor: [ax - x0, ay - y0] };
 }
 
 // Press Start 2P capitals (the chrome's display face, rasterised at its
@@ -820,6 +850,40 @@ const SHIELD_COLOURS = Object.freeze({
     L: SLATE[4], M: SLATE[3], S: SLATE[2], k: INK,
 });
 
+// ------------------------------------------------------------- NB3 master
+// surface-v1 protectInk (bake-photometric-surface.mjs): max channel under
+// 0.075, or under 0.13 on the silhouette edge.
+function protectInk(data, width, height, p) {
+    const i = p * 4;
+    const max = Math.max(data[i], data[i + 1], data[i + 2]);
+    if (max < 0.075 * 255) return true;
+    if (max >= 0.13 * 255) return false;
+    const x = p % width;
+    const y = (p - x) / width;
+    const clear = (q) => data[q * 4 + 3] === 0;
+    return x === 0 || y === 0 || x === width - 1 || y === height - 1
+        || clear(p - 1) || clear(p + 1) || clear(p - width) || clear(p + width);
+}
+
+function applyMaster(result, file) {
+    const master = readPng(join(SOURCES, file));
+    const { albedo, emit, keep, width, height } = result;
+    if (master.width !== width || master.height !== height) {
+        throw new Error(`${file}: ${master.width}x${master.height}, the render is ${width}x${height}`);
+    }
+    const out = Uint8ClampedArray.from(albedo);
+    for (let p = 0; p < width * height; p++) {
+        const i = p * 4;
+        if ((albedo[i + 3] > 0) !== (master.data[i + 3] > 0)) throw new Error(`${file}: silhouette differs at ${p % width},${Math.floor(p / width)}`);
+        if (!albedo[i + 3] || keep?.[p] || emit?.[i + 3] || protectInk(albedo, width, height, p)) continue;
+        out[i] = master.data[i];
+        out[i + 1] = master.data[i + 1];
+        out[i + 2] = master.data[i + 2];
+        if (protectInk(out, width, height, p)) throw new Error(`${file}: master texel at ${p % width},${Math.floor(p / width)} would read as ink`);
+    }
+    return { ...result, albedo: out };
+}
+
 // ---------------------------------------------------------------- output
 function png(data, w, h) {
     return encodePng({ data, width: w, height: h }, { colorType: 6 });
@@ -863,8 +927,14 @@ const args = process.argv.slice(2);
 const check = args.includes('--check');
 const previewAt = args.indexOf('--preview');
 const previewDir = previewAt >= 0 ? args[previewAt + 1] : null;
-const { gate, doors } = bakeGate();
-const tower = bakeSeaTower();
+const noMaster = args.includes('--no-master');
+let { gate, doors } = bakeGate();
+let tower = bakeSeaTower();
+if (!noMaster) {
+    gate = applyMaster(gate, 'nb3-civic-gate.png');
+    doors = applyMaster(doors, 'nb3-civic-gate-doors.png');
+    tower = applyMaster(tower, 'nb3-civic-sea-tower.png');
+}
 const files = [
     ['prop.villageGate.png', png(gate.albedo, gate.width, gate.height)],
     ['prop.villageGate.emissive.png', png(gate.emit, gate.width, gate.height)],
@@ -896,6 +966,7 @@ if (previewDir) {
         writeFileSync(join(previewDir, `${name}-4x.png`), encodePng(resizeNearest({ data, width: w, height: h }, w * 4, h * 4)));
     }
 } else if (check) {
+    if (noMaster) throw new Error('--check always composites the NB3 masters');
     let stale = 0;
     for (const [name, bytes] of files) {
         const path = join(PROPS, name);
@@ -903,6 +974,7 @@ if (previewDir) {
     }
     process.exit(stale ? 1 : 0);
 } else {
+    if (noMaster) throw new Error('--no-master only previews (pass --preview <dir>)');
     for (const [name, bytes] of files) writeFileSync(join(PROPS, name), bytes);
     console.log(`wrote ${files.length} files to ${PROPS}`);
 }

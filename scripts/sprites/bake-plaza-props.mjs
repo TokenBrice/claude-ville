@@ -4,9 +4,28 @@
 //   - prop.plazaBrazier.lit  (48x48, anchor [24, 38], stepped 3-course pixel flame + emissive)
 //   - prop.lantern           (32x44, anchor [16, 40], ashlar plinth + 3px iron post + gallows hex hood + 6x8 emissive)
 //   - prop.plazaFountainWater (320x88, 4 frames of 80x88, anchor [40, 68], optional animated spout/ripple strip)
+//   - prop.plazaFountain     (80x88, anchor [40, 68], from its NB3 master)
+//   - prop.wallBrazier{,.lit} (32x32, anchor [16, 27], from their NB3 masters)
 //
 // Strictly 1x1 world-pixel orthographic art on ART_RAMPS & EFFECT_COLORS,
 // zero semi-transparent anti-aliasing, crisp 1px #060402 selective outline.
+//
+// v0.76 Phase 2 (2A) — NB3 masters (scripts/sprites/sources/nb3-civic-*.png):
+// Nano Banana 3 repaints of these very sprites, registered back onto the 1x
+// lattice, every texel snapped to an ART_RAMPS stop of the original texel's
+// own family (ashlar stays ashlar, iron stays slate, water stays water) and
+// the procedural light kept underneath. The procedural pass stays the
+// authority for silhouette, material classes, occluders and every emitter:
+//   - plazaBrazier: the master's ashlar, iron and charcoal replace each
+//     non-fire texel; the lit sheet takes the master only where its own
+//     texel equals the cold sheet's, so flame, ember bed and warm bounce stay
+//     the baker's own and the day/night pair never shifts.
+//   - lantern: every texel but the 6x8 emissive glass pane.
+//   - plazaFountain / wallBrazier{,.lit}: the master is the sprite (their
+//     material, occluder and emissive sidecars are unchanged: same
+//     silhouette, same families, the lit brazier's flame texels untouched).
+// A master whose silhouette differs from the procedural one by one texel is
+// refused.
 //
 // Usage:
 //   node scripts/sprites/bake-plaza-props.mjs            write all PNGs + sidecars
@@ -16,11 +35,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { alphaAt, blankPng, encodePng, setPx } from './lib/png.mjs';
+import { alphaAt, blankPng, clonePng, encodePng, readPng, setPx } from './lib/png.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const PROPS_DIR = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
+const SOURCES = join(repoRoot, 'scripts', 'sprites', 'sources');
 
 const CHECK = process.argv.includes('--check');
 
@@ -122,6 +142,57 @@ function buildOccluderFromAlbedo(albedo, anchorY, strength = 255) {
         }
     }
     return occ;
+}
+
+// ------------------------------------------------------------------ NB3 masters
+
+function readMaster(file, width, height) {
+    const master = readPng(join(SOURCES, file));
+    if (master.width !== width || master.height !== height) {
+        throw new Error(`${file}: ${master.width}x${master.height}, expected ${width}x${height}`);
+    }
+    for (let i = 0; i < master.data.length; i += 4) {
+        if (master.data[i + 3] !== 0 && master.data[i + 3] !== 255) throw new Error(`${file}: semi-alpha texel`);
+    }
+    return master;
+}
+
+// Lay the master's RGB over `albedo` wherever `take(i)` allows; the two
+// silhouettes must agree texel for texel.
+function overlayMaster(albedo, master, file, take = () => true) {
+    const out = clonePng(albedo);
+    for (let i = 0; i < out.data.length; i += 4) {
+        if ((albedo.data[i + 3] > 0) !== (master.data[i + 3] > 0)) {
+            const p = i / 4;
+            throw new Error(`${file}: silhouette differs at ${p % albedo.width},${Math.floor(p / albedo.width)}`);
+        }
+        if (!albedo.data[i + 3] || !take(i)) continue;
+        out.data[i] = master.data[i];
+        out.data[i + 1] = master.data[i + 1];
+        out.data[i + 2] = master.data[i + 2];
+    }
+    return out;
+}
+
+function sameTexel(a, b, i) {
+    return a.data[i] === b.data[i] && a.data[i + 1] === b.data[i + 1]
+        && a.data[i + 2] === b.data[i + 2] && a.data[i + 3] === b.data[i + 3];
+}
+
+function bakePlazaBrazierPair() {
+    const cold = bakePlazaBrazier({ lit: false });
+    const lit = bakePlazaBrazier({ lit: true });
+    const file = 'nb3-civic-plaza-brazier.png';
+    const master = readMaster(file, cold.albedo.width, cold.albedo.height);
+    const coldAlbedo = overlayMaster(cold.albedo, master, file, (i) => cold.material.data[i] !== MAT.fire);
+    // The lit sheet: the master where the lit texel is the cold one.
+    const litAlbedo = clonePng(lit.albedo);
+    for (let i = 0; i < litAlbedo.data.length; i += 4) {
+        if (!lit.albedo.data[i + 3] || !sameTexel(lit.albedo, cold.albedo, i) || lit.emissive.data[i + 3]) continue;
+        if (lit.material.data[i] === MAT.fire) continue;
+        litAlbedo.data.set(coldAlbedo.data.subarray(i, i + 3), i);
+    }
+    return { cold: { ...cold, albedo: coldAlbedo }, lit: { ...lit, albedo: litAlbedo } };
 }
 
 // ------------------------------------------------------------------ 1. prop.plazaBrazier & .lit (48x48, anchor [24, 38])
@@ -598,7 +669,9 @@ function bakeLantern() {
     applySelectiveOutline(albedo, matMap);
 
     const occluder = buildOccluderFromAlbedo(albedo, ANCHOR_Y, 217);
-    return { albedo, material: matMap, occluder, emissive };
+    const file = 'nb3-civic-lantern.png';
+    const remastered = overlayMaster(albedo, readMaster(file, W, H), file, (i) => !emissive.data[i + 3]);
+    return { albedo: remastered, material: matMap, occluder, emissive };
 }
 
 // ------------------------------------------------------------------ 3. prop.plazaFountainWater (320x88, 4 frames of 80x88)
@@ -606,7 +679,7 @@ function bakeLantern() {
 // cleanly to prop.plazaFountain.png (80x88, anchor [40, 68]).
 // Strictly on ART_RAMPS.shallowWater[0..2] + crisp snow[3] foam glint (ZERO #1be7ff!).
 
-export function bakePlazaFountainWater(fountainPath = join(PROPS_DIR, 'prop.plazaFountain.png')) {
+export function bakePlazaFountainWater(fountain = readPng(join(PROPS_DIR, 'prop.plazaFountain.png'))) {
     const FW = 80;
     const FH = 88;
     const FRAMES = 4;
@@ -622,6 +695,18 @@ export function bakePlazaFountainWater(fountainPath = join(PROPS_DIR, 'prop.plaz
     ];
     const basinCx = 40;
     const basinCy = 55;
+
+    // Open water in the basin sprite: a shallowWater / deepWater texel
+    // whose four neighbours are water too (never the rim or the column).
+    const WATER = new Set([...ART_RAMPS.shallowWater, ...ART_RAMPS.deepWater].map((h) => h.toLowerCase()));
+    const waterAt = (x, y) => {
+        if (x < 0 || y < 0 || x >= fountain.width || y >= fountain.height) return false;
+        const i = (y * fountain.width + x) * 4;
+        if (!fountain.data[i + 3]) return false;
+        const h = `#${[0, 1, 2].map((c) => fountain.data[i + c].toString(16).padStart(2, '0')).join('')}`;
+        return WATER.has(h);
+    };
+    const openWater = (x, y) => waterAt(x, y) && waterAt(x - 1, y) && waterAt(x + 1, y) && waterAt(x, y - 1) && waterAt(x, y + 1);
 
     const putFramePx = (frame, x, y, rgb) => {
         if (x < 0 || y < 0 || x >= FW || y >= FH) return;
@@ -664,6 +749,21 @@ export function bakePlazaFountainWater(fountainPath = join(PROPS_DIR, 'prop.plaz
         // Subtle 2px ripple around central column base
         putFramePx(f, basinCx - 5 + (f % 2), basinCy + 4, SHALLOW[2]);
         putFramePx(f, basinCx + 4 - (f % 2), basinCy + 3, SHALLOW[2]);
+
+        // v0.76 2A — concentric ripples: a 2:1 ring expanding from each
+        // splash point (radius 3 -> 9 over the loop), its arcs drawn only
+        // over the basin's open water so no texel lands on stone or bronze.
+        for (const [k, sp] of spouts.entries()) {
+            const r = 3 + ((f + k * 2) % FRAMES) * 2;
+            for (let a = 0; a < 48; a++) {
+                if ((a + f) % 3 === 0) continue; // broken arcs read as moving water
+                const t = (a / 48) * Math.PI * 2;
+                const x = Math.round(sp.x + Math.cos(t) * r);
+                const y = Math.round(sp.y1 + Math.sin(t) * r * 0.5);
+                if (!openWater(x, y)) continue;
+                putFramePx(f, x, y, r <= 5 ? SHALLOW[2] : SHALLOW[1]);
+            }
+        }
     }
 
     return strip;
@@ -702,9 +802,15 @@ function writeOrCheck(outputs) {
 }
 
 function main() {
-    const coldBrazier = bakePlazaBrazier({ lit: false });
-    const litBrazier = bakePlazaBrazier({ lit: true });
+    const { cold: coldBrazier, lit: litBrazier } = bakePlazaBrazierPair();
     const lantern = bakeLantern();
+    // The fountain's material sidecar (stone / water / bronze metal) is the
+    // silhouette its master must keep.
+    const fountain = overlayMaster(readPng(join(PROPS_DIR, 'prop.plazaFountain.material.png')),
+        readMaster('nb3-civic-fountain.png', 80, 88), 'nb3-civic-fountain.png');
+    fountain.data.forEach((v, i) => { if (i % 4 === 3 && v) fountain.data[i] = 255; });
+    const wallBrazier = readMaster('nb3-civic-wall-brazier.png', 32, 32);
+    const wallBrazierLit = readMaster('nb3-civic-wall-brazier-lit.png', 32, 32);
 
     const outputs = [
         { rel: 'prop.plazaBrazier.png', png: coldBrazier.albedo },
@@ -720,14 +826,13 @@ function main() {
         { rel: 'prop.lantern.material.png', png: lantern.material },
         { rel: 'prop.lantern.occluder.png', png: lantern.occluder },
         { rel: 'prop.lantern.emissive.png', png: lantern.emissive },
-    ];
 
-    if (existsSync(join(PROPS_DIR, 'prop.plazaFountain.png'))) {
-        outputs.push({
-            rel: 'prop.plazaFountainWater.png',
-            png: bakePlazaFountainWater(),
-        });
-    }
+        { rel: 'prop.plazaFountain.png', png: fountain },
+        { rel: 'prop.plazaFountainWater.png', png: bakePlazaFountainWater(fountain) },
+
+        { rel: 'prop.wallBrazier.png', png: wallBrazier },
+        { rel: 'prop.wallBrazier.lit.png', png: wallBrazierLit },
+    ];
 
     writeOrCheck(outputs);
 }

@@ -14,6 +14,18 @@
 //                                                (ART_RAMPS.emissive, alpha 160,
 //                                                lit on the village lamp clock)
 //
+// v0.76 Phase 2 (2A) — NB3 master: scripts/sprites/sources/nb3-civic-
+// tavern-table-{sw,se}.png hold a Nano Banana 3 repaint of the composed back
+// + front cell (64x48, the union of the two slices' alpha), registered back
+// onto the art grid with the procedural plank seams, shaded oak and leg
+// shadow kept and the grain detail laid only on lit boards, every texel an
+// ART_RAMPS stop of the procedural texel's family. The slices still split
+// on `tavernTableArt`'s own masks (the leg-occlusion split never moves),
+// and the candle (wax and wick, every texel with emissive light or a
+// trimGold / emissive ramp colour) stays the procedural texel, so the
+// 2-px emissive registration holds. The runtime fallback keeps drawing
+// `tavernTableArt` until the sheet loads.
+//
 // The seeded table dressing (foam tankard, folded parchment, trencher) is a
 // per-seat stamp drawn over the front slice at runtime (`tableDressingFor`),
 // so it is not part of these sheets.
@@ -26,7 +38,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { encodePng, resizeNearest } from './lib/png.mjs';
+import { encodePng, readPng, resizeNearest } from './lib/png.mjs';
+import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import {
     TAVERN_DRESSINGS,
     TAVERN_TABLE,
@@ -36,16 +49,52 @@ import {
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const PROPS = join(repoRoot, 'claudeville/assets/sprites/props');
+const SOURCES = join(repoRoot, 'scripts/sprites/sources');
+const CANDLE = new Set([...ART_RAMPS.trimGold, ...ART_RAMPS.emissive, ...EFFECT_COLORS.work].map((h) => h.toLowerCase()));
 const { width: W, height: H } = TAVERN_TABLE;
 
 function png(data, width = W, height = H) {
     return encodePng({ data, width, height }, { colorType: 6 });
 }
 
+const hexAt = (data, i) => `#${[0, 1, 2].map((c) => data[i + c].toString(16).padStart(2, '0')).join('')}`;
+
+// One slice under the master: the slice's own alpha, the master's RGB on
+// every texel but the candle's.
+function remaster(slice, emissive, master, file) {
+    const out = Uint8ClampedArray.from(slice);
+    for (let i = 0; i < out.length; i += 4) {
+        if (!slice[i + 3]) continue;
+        if (!master.data[i + 3]) throw new Error(`${file}: no master texel under the slice at ${(i / 4) % W},${Math.floor(i / 4 / W)}`);
+        if (emissive[i + 3] || CANDLE.has(hexAt(slice, i))) continue;
+        out[i] = master.data[i];
+        out[i + 1] = master.data[i + 1];
+        out[i + 2] = master.data[i + 2];
+    }
+    return out;
+}
+
+// The baked slices for a facing: `tavernTableArt` under its NB3 master.
+function bakedArt(facing) {
+    const key = facing === 'south-east' ? 'se' : 'sw';
+    const art = tavernTableArt(facing);
+    const file = `nb3-civic-tavern-table-${key}.png`;
+    const master = readPng(join(SOURCES, file));
+    if (master.width !== W || master.height !== H) throw new Error(`${file}: ${master.width}x${master.height}, expected ${W}x${H}`);
+    for (let i = 0; i < master.data.length; i += 4) {
+        if ((master.data[i + 3] > 0) !== (art.back[i + 3] > 0 || art.front[i + 3] > 0)) throw new Error(`${file}: silhouette differs at ${(i / 4) % W},${Math.floor(i / 4 / W)}`);
+    }
+    return {
+        back: remaster(art.back, art.emissive, master, file),
+        front: remaster(art.front, art.emissive, master, file),
+        emissive: art.emissive,
+    };
+}
+
 function files() {
     const out = [];
     for (const [facing, key] of [['south-west', 'sw'], ['south-east', 'se']]) {
-        const art = tavernTableArt(facing);
+        const art = bakedArt(facing);
         out.push([`prop.tavernTable.${key}.back.png`, png(art.back)]);
         out.push([`prop.tavernTable.${key}.front.png`, png(art.front)]);
         out.push([`prop.tavernTable.${key}.front.emissive.png`, png(art.emissive)]);
@@ -70,7 +119,7 @@ function preview(scale = 8) {
         }
     };
     [['south-west', 0], ['south-east', 1]].forEach(([facing, row]) => {
-        const art = tavernTableArt(facing);
+        const art = bakedArt(facing);
         TAVERN_DRESSINGS.forEach((kind, col) => {
             const ox = col * (W + pad);
             const oy = row * (H + pad);
