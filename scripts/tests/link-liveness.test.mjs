@@ -358,16 +358,19 @@ test('EN-2: a quiet but healthy link stays LIVE; staleness keys on the last mess
     assert.equal(linkStatusText(state, 610_000), 'LIVE');
 
     const silent = reduceVillageState(state, { type: 'link', stale: true, lastErrorCode: 'link-silent' });
-    assert.equal(isStale(silent, 615_000), true);
-    assert.equal(linkStatusText(silent, 615_000), 'STALE / last seen 15s ago', 'the age counts from the last message');
+    assert.equal(linkStatusText(silent, 618_000), 'LIVE', 'one delayed ping does not flash the badge');
+    assert.equal(isStale(silent, 630_000), false);
+    assert.equal(linkStatusText(silent, 630_001), 'STALE / last seen 30s ago', 'the age counts from the last message');
 
     // A dropped socket ages from the last message it heard.
     const down = reduceVillageState(silent, { type: 'link', state: LinkState.RECONNECTING, attempts: 1, stale: false });
     assert.equal(linkStatusText(down, 605_000), 'RECONNECTING 1');
-    assert.equal(isStale(down, 615_001), true);
+    assert.equal(linkStatusText(down, 618_000), 'RECONNECTING 1');
+    assert.equal(isStale(down, 630_001), true);
 
     // REST polling has no liveness: its snapshots age as before.
     const polled = reduceVillageState(initialVillageState(), { type: 'snapshot', source: 'polling', agentCount: 1, at: 1_000 });
-    assert.equal(isStale(polled, 16_001), true);
-    assert.equal(linkStatusText(polled, 21_000), 'STALE / last seen 20s ago');
+    assert.equal(isStale(polled, 19_000), false);
+    assert.equal(isStale(polled, 31_001), true);
+    assert.equal(linkStatusText(polled, 36_000), 'STALE / last seen 35s ago');
 });

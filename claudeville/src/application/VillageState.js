@@ -38,12 +38,10 @@ export const ProviderHealth = Object.freeze({
     DEGRADED: 'degraded',
 });
 
-/**
- * A snapshot older than this is presented as stale. Deliberately longer than
- * one poll interval so a single slow response does not flash the whole town.
- */
-export const DEFAULT_STALE_AFTER_MS = 15000;
-export const SCAN_STALE_GRACE_MS = 2000;
+// A busy local scan can span several polls or a missed ping. This grace
+// period only affects the warning. Collection and reconnects keep running.
+export const DEFAULT_STALE_AFTER_MS = 30_000;
+export const SCAN_STALE_GRACE_MS = DEFAULT_STALE_AFTER_MS;
 
 export function initialVillageState() {
     return {
@@ -226,26 +224,27 @@ function lastHeardAt(state) {
     return Math.max(Number(link.lastMessageAt) || 0, Number(link.lastSnapshotAt) || 0) || null;
 }
 
-/**
- * True when the operator should discount the scene. Returns false while still
- * syncing: unknown is not stale.
- *
- * EN-2 — a live WebSocket link is judged by liveness, not by snapshot age: a
- * quiet, healthy village gets no broadcasts, yet its pings are answered. The
- * client flags `link.stale` when one goes unanswered, and a socket that is
- * down ages from the last message it heard. Any other source (REST polling)
- * still ages its last good snapshot.
- */
+// First millisecond that an unresolved delay warrants a warning. A quiet
+// socket stays live indefinitely while pongs arrive. A pong can clear a
+// missed heartbeat, but only a completed scan clears the scan deadline.
+export function staleDeadline(state, staleAfterMs = DEFAULT_STALE_AFTER_MS) {
+    if (!state?.link?.lastSnapshotAt || state.source === 'simulator' || state.retold) return null;
+    const link = state.link;
+    const scanDue = state.scanning && state.staleAt != null
+        ? state.staleAt + SCAN_STALE_GRACE_MS : Infinity;
+    const healthySocket = state.source === 'websocket' && link.state === LinkState.LIVE && !link.stale;
+    const sourceDue = healthySocket ? Infinity : lastHeardAt(state) + staleAfterMs;
+    const due = Math.min(scanDue, sourceDue);
+    return Number.isFinite(due) ? due + 1 : null;
+}
+
+/** Explicit failures remain immediate. A single missed ping is a delay. */
 export function isStale(state, now = Date.now(), staleAfterMs = DEFAULT_STALE_AFTER_MS) {
-    if (state?.source === 'simulator') return false;
-    const link = state?.link || {};
-    if (!link.lastSnapshotAt) return false;
-    if (link.stale === true || link.state === LinkState.STALE) return true;
-    if (state.scanning && state.staleAt != null && now - state.staleAt > SCAN_STALE_GRACE_MS) return true;
-    if (state.source === 'websocket') {
-        if (link.state === LinkState.LIVE) return false;
-    }
-    return (now - lastHeardAt(state)) > staleAfterMs;
+    if (!state?.link?.lastSnapshotAt || state.source === 'simulator' || state.retold) return false;
+    const link = state.link;
+    if (link.state === LinkState.STALE || (link.stale && link.lastErrorCode !== 'link-silent')) return true;
+    const deadline = staleDeadline(state, staleAfterMs);
+    return deadline !== null && now >= deadline;
 }
 
 /** Age of the last good snapshot in ms, or null when none has arrived. */
@@ -291,7 +290,8 @@ export function linkStatusText(state, now = Date.now()) {
     const link = state?.link || {};
     if (!link.lastSnapshotAt) return 'SYNCING';
     if (isStale(state, now)) {
-        const age = Math.round(Math.max(0, now - (state.staleAt || lastHeardAt(state) || now)) / 1000);
+        const scanLate = state.scanning && state.staleAt != null && now - state.staleAt > SCAN_STALE_GRACE_MS;
+        const age = Math.round(Math.max(0, now - (scanLate ? state.staleAt : lastHeardAt(state))) / 1000);
         return `STALE / last seen ${age}s ago`;
     }
     switch (link.state) {

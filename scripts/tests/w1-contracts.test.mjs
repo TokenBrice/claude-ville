@@ -327,9 +327,10 @@ test('C1: freshness is measured from the last good snapshot only', () => {
     assert.equal(isStale(state, 10_000_000), false, 'unknown is not stale');
     state = reduceVillageState(state, { type: 'snapshot', agentCount: 1, at: 1000 });
     assert.equal(isStale(state, 1000 + 5000), false, 'one slow poll must not flash the town');
-    assert.equal(isStale(state, 1000 + 20000), true);
+    assert.equal(isStale(state, 1000 + 20000), false);
     assert.equal(snapshotAgeMs(state, 1000 + 20000), 20000);
-    assert.match(linkStatusText(state, 1000 + 20000), /^STALE \/ last seen 20s ago$/);
+    assert.equal(isStale(state, 1000 + 30001), true);
+    assert.equal(linkStatusText(state, 1000 + 31000), 'STALE / last seen 31s ago');
 });
 
 test('C1: reconnect attempts surface a count without inventing freshness', () => {

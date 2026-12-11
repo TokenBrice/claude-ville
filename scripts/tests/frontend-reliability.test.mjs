@@ -195,7 +195,9 @@ test('REST and WebSocket snapshots drive the same scan freshness state', async (
     const scan = () => [app.villageState.source, app.villageState.scanning, app.villageState.staleAt, isStale(app.villageState)];
     assert.deepEqual(await app._readInitialSessions(), { ok: true, failed: false });
     assert.deepEqual(reads, ['/api/sessions', '/api/teams']);
-    assert.deepEqual(scan(), ['rest', true, now - 5_000, true]);
+    assert.deepEqual(scan(), ['rest', true, now - 5_000, false]);
+    assert.equal(isStale(app.villageState, now + 25_000), false);
+    assert.equal(isStale(app.villageState, now + 25_001), true, 'REST keeps the server scan start time');
 
     const watcher = new SessionWatcher(app.agentManager, ws, app.dataSource);
     watcher.running = true;
@@ -212,12 +214,13 @@ test('REST and WebSocket snapshots drive the same scan freshness state', async (
     ws._handleMessage({ type: 'update-delta', deltaVersion: 2, baseSeq: 1, seq: 2, patch: [] });
     ws._handleMessage({ type: 'pong' });
     assert.deepEqual(scan(), ['websocket', true, now, false]);
-    assert.equal(isStale(app.villageState, now + 2_000), false);
-    assert.equal(isStale(app.villageState, now + 2_001), true);
-    assert.equal(connectionChip(app.villageState, now + 2_001).state, 'stale');
+    for (const delay of [2_001, 10_000, 15_000, 18_000, 30_000]) {
+        assert.equal(connectionChip(app.villageState, now + delay).label, 'LIVE');
+    }
+    assert.equal(connectionChip(app.villageState, now + 30_001).state, 'stale');
     ws._handleMessage({ type: 'update', seq: 3, sessions: [], scanning: false, staleAt: null });
     assert.deepEqual(scan(), ['websocket', false, null, false]);
-    assert.equal(isStale(app.villageState, now + 2_001), false);
+    assert.equal(isStale(app.villageState, now + 30_001), false);
 
     const controller = new AbortController();
     controller.abort();
@@ -1554,10 +1557,17 @@ test('TopBar schedules a refresh at the scan grace deadline and cancels it when 
     assert.equal(scheduled.length, 1);
     assert.equal(scheduled[0].delay, SCAN_STALE_GRACE_MS + 1);
 
-    // Advance past the grace deadline and fire the scheduled timer without new messages.
-    now += SCAN_STALE_GRACE_MS + 50;
+    // A heartbeat during a slow scan neither flashes the warning nor pushes
+    // the original deadline into the future.
+    now += 18_000;
+    bar._villageState = reduceVillageState(bar._villageState, { type: 'link', lastMessageAt: now });
+    bar._renderConnection(now);
+    assert.equal(chip.textContent, 'LIVE');
+    assert.equal(liveEl.textContent, 'Connection LIVE');
+    assert.equal(scheduled.length, 1);
+    now += SCAN_STALE_GRACE_MS - 18_000 + 50;
     scheduled[0].fn();
-    assert.match(chip.textContent, /^STALE/);
+    assert.equal(chip.textContent, 'STALE / last seen 30s ago');
     assert.equal(classes.has('topbar__conn--stale'), true);
     assert.equal(scheduled.length, 2);
     assert.equal(scheduled[1].delay, 1000);
@@ -1576,4 +1586,20 @@ test('TopBar schedules a refresh at the scan grace deadline and cancels it when 
     assert.equal(classes.has('topbar__conn--stale'), false);
     assert.equal(cleared.includes(scheduled[1].id), true);
     assert.equal(bar._staleTimer, null);
+
+    // A delayed ping can resolve without any new session snapshot.
+    bar._villageState = reduceVillageState(bar._villageState, {
+        type: 'link', stale: true, lastErrorCode: 'link-silent', lastMessageAt: now,
+    });
+    now += 18_000;
+    bar._renderConnection(now);
+    assert.equal(chip.textContent, 'LIVE');
+    assert.equal(scheduled[2].delay, 12_001);
+    bar._villageState = reduceVillageState(bar._villageState, {
+        type: 'link', stale: false, lastErrorCode: null, lastMessageAt: now,
+    });
+    bar._renderConnection(now);
+    assert.equal(cleared.includes(scheduled[2].id), true);
+    assert.equal(bar._staleTimer, null);
+    assert.equal(liveEl.textContent, 'Connection LIVE');
 });

@@ -87,8 +87,9 @@ test('a silent link reads STALE with its age before DEGRADED (EN-1)', () => {
         { type: 'source-failed', code: 'session-poll-failed' },
     ]);
     assert.equal(state.phase, VillagePhase.DEGRADED);
-    const chip = connectionChip(state, 21_000);
-    assert.equal(chip.label, 'STALE / last seen 20s ago');
+    assert.equal(connectionChip(state, 19_000).label, 'DEGRADED');
+    const chip = connectionChip(state, 36_000);
+    assert.equal(chip.label, 'STALE / last seen 35s ago');
     assert.equal(chip.state, LinkState.STALE);
     assert.equal(chip.stale, true);
 });

@@ -16,8 +16,8 @@ import {
     LinkState,
     linkDown,
     linkStatusText,
-    SCAN_STALE_GRACE_MS,
     snapshotAgeMs,
+    staleDeadline,
     VillagePhase,
 } from '../../application/VillageState.js';
 import { TokenUsage } from '../../domain/value-objects/TokenUsage.js';
@@ -1834,11 +1834,10 @@ export class TopBar {
         this._renderConnectionDetails(now);
         if (stale) {
             this._scheduleStaleTick(1000, now);
-        } else if (this._villageState?.scanning && this._villageState?.staleAt != null && this._villageState?.link?.lastSnapshotAt) {
-            const delay = Math.max(1, (this._villageState.staleAt + SCAN_STALE_GRACE_MS + 1) - now);
-            this._scheduleStaleTick(delay, now);
         } else {
-            this._stopStaleTick();
+            const deadline = staleDeadline(this._villageState);
+            if (deadline > now) this._scheduleStaleTick(deadline - now, now);
+            else this._stopStaleTick();
         }
     }
 
