@@ -2,6 +2,20 @@
 
 ---
 
+## v0.77.0 — *The Lamplighters* · Dec 11, 2026
+
+Watch an agent open a book on the Archive steps. When they need an answer, a brass bell stands out against the firelight at Command. Press **A** to find them, even with a filtered Dashboard. When work resumes, the bell disappears.
+
+- **Room on the steps.** Visitors consider how much of a neighbor's face and hands they would cover. The Archive line breaks into pairs, Command keeps its ranked queue clear of the briefing spots, and messengers look for a free shoulder beside the recipient.
+- **A glimpse indoors.** Opening the Archive reveals bookshelves, a candle and a ribboned folio. Beyond Command's gate, a stone stair turns under a red hanging. The original shutters, hinges and glowing sills frame both scenes.
+- **Work by lamplight.** Readers turn a single page. Taps, lookups and strikes have distinct timing, with a short warm accent at the Forge on contact. Quieter paving and more localized pools of light leave space around the cast. Uneven swells break the copper reflection near the Harbor.
+- **Find the right villager.** Bells, errors and quota marks have a dark backing from the first moment. Garment trim carries through to portraits. Dashboard focus follows reordering and keeps the selected exception visible through filters. Dense rows keep their numbers at 1280px. Long approvals scroll under the tabs on mobile.
+- **A trustworthy roster.** Late or invalid Hobotnica messages cannot undo a newer removal. A verified new turn can reopen a completed session. REST readers refresh old snapshots on demand and see roster changes independently of usage polling. Gemini distinguishes zero, partial and unavailable usage.
+- **A quieter renderer.** Frozen WebGPU scenes can reuse their last frame with Frontier enabled. Reduced motion checks reachable destinations directly. The display clock keeps its phase across uneven refresh rates. Lighting maps use the correct atlas rectangle, and the layered renderer retains only the action rows it needs.
+- **Six scenes under watch.** Hardware captures now distinguish Frontier from the standard controls and check for hidden critical faces and overlapping labels. A separate interaction check follows a reader through a wait, selection and resumption with motion on and off.
+
+---
+
 ## v0.76.1 — *The Third Star-Knight* · Dec 11, 2026
 
 OpenAI released GPT-6.3 Astra (`gpt-6.3-astra`), and its ID did not match any registry row—so active Astra 6.3 agents walked into the village as the generic Codex battle-engineer (`agent.codex.gpt54`), labelled `Codex` and priced at the default OpenAI rate. GPT-6.3 Astra now arrives under its own name and in Astra armor.
