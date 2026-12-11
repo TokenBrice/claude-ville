@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-11-v076-wave-a-committee-fixes"
+  assetVersion: "2026-12-11-v076-wave-b-astra-nb3-complete"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -5676,6 +5676,15 @@ props:
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.firewoodStack (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3a', endpoint: create_map_object, objectId: 13b61eda-b06c-4902-a33e-5233c0178f6e, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' } }
 
+  - id: prop.firewoodStack.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow blanket on the lean-to slate roof hugging the lip and ridge, a rounded overhanging eave lip, and a small snow cap on the uppermost logs"
+    width: 64
+    height: 56
+    anchor: [32, 40]
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-B4', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.firewoodStack (16x integer-upscaled magenta ref)', post: 'grid-registered snow diff snapped to ART_RAMPS.snow, sculpted crest/body + drift-lip underside shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour outside the base silhouette (0% Tier A outside snow stops, binary alpha, log end faces and dark interior untouched)', generatedAt: '2026-12-11' }
+
   - id: prop.grindstone
     tool: create_map_object
     prompt: "round sandstone grinding wheel mounted upright in a sturdy timber frame with an iron crank handle and a small wooden water trough beneath it, blacksmith's sharpening stone, isolated single object on fully transparent background, low top-down isometric fantasy RPG scenery, cool grey stone wheel, dark walnut timber frame, crisp stepped pixel shading, warm key light from the upper left, no floor tile, no ground plane, no grass, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
@@ -5715,6 +5724,15 @@ props:
     height: 64
     anchor: [23, 52]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.toolRack (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3a', endpoint: create_map_object, objectId: 49f79fca-c7d1-4096-9e2c-f1f369092c5c, generations: 8, post: key-out-bg, generatedAt: '2026-10-09' } }
+
+  - id: prop.toolRack.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow blanket on the pent roof canopy hugging the lip and ridge beam, a rounded low-eave lip, and thin snow caps on the top crossbeams"
+    width: 48
+    height: 64
+    anchor: [23, 52]
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-B4', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.toolRack (16x integer-upscaled magenta ref)', post: 'grid-registered snow diff snapped to ART_RAMPS.snow, sculpted crest/body + drift-lip underside shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour outside the base silhouette (0% Tier A outside snow stops, binary alpha, tool-iron texels masked transparent)', generatedAt: '2026-12-11' }
 
   - id: prop.wheelbarrow
     tool: create_map_object
@@ -6120,6 +6138,15 @@ props:
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.farm.dovecote (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3b', generations: 2, accepted: 'attempt 1', post: 'grass tuft at the post foot removed offline (green below row 50 + post column mask)' } }
     surfaceSidecar: true
 
+  - id: prop.farm.dovecote.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art pillow of snow on all four pyramid roof slopes following the roof lip, a rounded overhanging eave lip and two tiny icicles at the front corner"
+    width: 40
+    height: 72
+    anchor: [21, 59]
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-B4', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.farm.dovecote (14x integer-upscaled magenta ref)', post: 'grid-registered snow diff snapped to ART_RAMPS.snow, sculpted crest/body + drift-lip underside shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour outside the base silhouette (0% Tier A outside snow stops, binary alpha, nesting holes, doves and post untouched)', generatedAt: '2026-12-11' }
+
   - id: prop.farm.trough
     tool: create_map_object
     prompt: "long rectangular wooden livestock water trough made of dark oak planks bound with two iron bands, filled to the brim with still dark water, isolated single object on fully transparent background, low top-down isometric fantasy RPG scenery, dark oak timber, dark iron bands, deep blue-grey water surface, crisp stepped pixel shading, warm key light from the upper left, no floor tile, no ground plane, no grass, no square base, no platform, no shadow slab, no boat, no animals, no characters, no text, empty transparent corners"
@@ -6319,6 +6346,7 @@ vegetation:
     prompt: "The same tree in winter with every leaf fallen: a bare leafless oak, the same trunk and roots, thick boughs splitting into many thinner branches and fine twigs spreading to the same crown silhouette, brown bark, upper-left light, dark outline, no leaves, no green"
     size: 112
     anchor: [56, 111]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: d432445b-8cf4-4221-9217-8f7a830ce5a0, seed: 5, source: veg.tree.oak.tall (Phase A staged), generations: 1, snap: 'timber (OKLab nearest); summer trunk restored below the crown', generatedAt: '2026-09-28' }
 
   - id: veg.tree.pine.tall
@@ -6336,6 +6364,7 @@ vegetation:
     width: 64
     height: 102
     anchor: [32, 101]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 47359e9a-2920-41a4-be80-aeedcefed3c4, seed: 5, source: veg.tree.pine.tall, generations: 1, snap: 'snow ramp by rank (M9), foliageDeep needles, timber', generatedAt: '2026-09-28' }
 
   - id: veg.tree.willow.tall
@@ -6353,6 +6382,7 @@ vegetation:
     width: 88
     height: 107
     anchor: [44, 106]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: e94b8c4e-cc83-4049-8472-9c2eb8fd4466, seed: 17, source: veg.tree.willow.tall, generations: 1, snap: timber, retouch: 'curtain lengthened by hand to match the leafy sheet: 30 rows repeated among its vertical twig rows 48-63', generatedAt: '2026-09-28' }
 
   - id: veg.tree.oak.large.bare
@@ -6360,6 +6390,7 @@ vegetation:
     prompt: "The same tree in winter with every leaf fallen: a bare leafless oak, the same trunk and roots, boughs splitting into thinner branches and fine twigs spreading to the same crown silhouette, brown bark, upper-left light, dark outline, no leaves, no green"
     size: 64
     anchor: [32, 50]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: bac7cfc2-5af8-4237-8156-9ab76f737117, seed: 5, source: veg.tree.oak.large, generations: 1, snap: timber, generatedAt: '2026-09-28' }
 
   - id: veg.tree.oak.small.bare
@@ -6367,6 +6398,7 @@ vegetation:
     prompt: "The same young tree in winter with every leaf fallen: bare leafless branches and thin twigs spreading to the same crown shape, the same trunk, brown bark, dark outline, no leaves, no green"
     size: 32
     anchor: [16, 27]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: b3554e70-e8ab-4b1e-8f49-2bad299e813c, seed: 5, source: veg.tree.oak.small, generations: 1, snap: timber, generatedAt: '2026-09-28' }
 
   - id: veg.tree.willow.large.bare
@@ -6374,6 +6406,7 @@ vegetation:
     prompt: "The same willow in winter with every leaf fallen: a bare leafless weeping willow, the same trunk, long thin bare drooping twigs hanging down from the branches like a curtain, brown bark, upper-left light, dark outline, no leaves, no green"
     size: 64
     anchor: [32, 52]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 654c6225-e940-4fb2-9b7b-0f4718eab354, seed: 5, source: veg.tree.willow.large, generations: 1, snap: timber, generatedAt: '2026-09-28' }
 
   - id: veg.tree.willow.small.bare
@@ -6381,6 +6414,7 @@ vegetation:
     prompt: "The same young willow in winter with every leaf fallen: bare leafless drooping thin twigs hanging from the branches, the same slim trunk, brown bark, dark outline, no leaves, no green"
     size: 32
     anchor: [16, 26]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 861e438a-c76a-4a58-b1cc-41caf4fc1300, seed: 5, source: veg.tree.willow.small, generations: 1, snap: timber, generatedAt: '2026-09-28' }
 
   - id: veg.tree.pine.large.snow
@@ -6388,6 +6422,7 @@ vegetation:
     prompt: "The same pine tree after a snowfall: white snow resting on top of every bough tier, snow caps on the upper side of each layer, green needles still showing underneath, same trunk and outline"
     size: 64
     anchor: [32, 51]
+    surfaceSidecar: true
     provenance: { item: '5.5', endpoint: edit-image-pixen, jobId: 4092a15a-99a6-4e9a-bb1a-599e88f9c957, seed: 5, source: veg.tree.pine.large, generations: 1, snap: 'snow ramp by rank (M9), foliageDeep needles, timber', generatedAt: '2026-09-28' }
 
   # ── Tree species (Living Isle W8.3d, AD-P8 / Group G) ──
@@ -6412,6 +6447,7 @@ vegetation:
     prompt: "The same birch tree in winter with every leaf fallen: a bare leafless birch, the same white trunk with black scars and the same roots, thin pale branches splitting into many fine dark twigs spreading to the same crown silhouette, upper-left light, dark outline, no leaves, no green"
     size: 32
     anchor: [16, 27]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 08d282ae-ab40-4e92-8ae9-9f1234068c2e, seed: 5, source: veg.tree.birch.small, generations: 1, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', generatedAt: '2026-10-09' }
 
   - id: veg.tree.birch.large
@@ -6427,6 +6463,7 @@ vegetation:
     prompt: "The same birch tree in winter with every leaf fallen: a bare leafless birch, the same white trunk with black scars and the same roots, thin pale branches splitting into many fine dark twigs spreading to the same crown silhouette, upper-left light, dark outline, no leaves, no green"
     size: 64
     anchor: [32, 60]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 2907de98-6290-4011-8621-fd20546d49e6, seed: 5, source: veg.tree.birch.large, generations: 1, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', generatedAt: '2026-10-09' }
 
   - id: veg.tree.birch.tall
@@ -6444,6 +6481,7 @@ vegetation:
     width: 64
     height: 112
     anchor: [32, 108]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 234d84c4-c1be-4f74-bef7-82aab0a9064a, seed: 5, source: veg.tree.birch.tall, generations: 1, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', generatedAt: '2026-10-09' }
 
   - id: veg.tree.maple.large
@@ -6459,6 +6497,7 @@ vegetation:
     prompt: "The same tree in winter with every leaf fallen: a bare leafless maple, the same trunk and roots, thick boughs splitting into many thinner branches and fine twigs spreading to the same broad rounded crown silhouette, grey-brown bark, upper-left light, dark outline, no leaves, no green"
     size: 64
     anchor: [32, 50]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: ff458d04-e15f-413c-a112-0cbc719dc3d9, seed: 5, source: veg.tree.maple.large, generations: 1, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', generatedAt: '2026-10-09' }
 
   - id: veg.tree.maple.tall
@@ -6474,6 +6513,7 @@ vegetation:
     prompt: "The same tree in winter with every leaf fallen: a bare leafless maple, the same trunk and roots, thick boughs splitting into many thinner branches and fine twigs spreading to the same broad rounded crown silhouette, grey-brown bark, upper-left light, dark outline, no leaves, no green"
     size: 112
     anchor: [56, 111]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: 3e51aeec-362f-40d9-a839-b1f86ea8e854, seed: 5, source: veg.tree.maple.tall, generations: 1, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', generatedAt: '2026-10-09' }
 
   - id: veg.tree.poplar.tall
@@ -6491,6 +6531,7 @@ vegetation:
     width: 64
     height: 128
     anchor: [32, 127]
+    surfaceSidecar: true
     provenance: { item: 'W8.3d', endpoint: edit-image-pixen, jobId: e9f0a81e-b0f4-496c-a922-ee85918f4a8b, seed: 17, source: veg.tree.poplar.tall, generations: 2, snap: 'nearest of the leafy sheet bark set (OKLab); leafy trunk restored below the crown; specks under 12 px dropped', rejected: 1 (seed 5 kept the leaves), generatedAt: '2026-10-09' }
 
   # ── The world ash (user item 5) ──
@@ -6518,6 +6559,7 @@ vegetation:
     width: 240
     height: 271
     anchor: [120, 270]
+    surfaceSidecar: true
     provenance: { item: 'W1.4-1.8', source: 'derived deterministically from veg.tree.ash.world under winter foliageDeep plan + 3x3-smoothed pillowy snow cushions on ART_RAMPS.snow[0..4] with cool shaded lower lips and #050302 outline (17 colours, grainRatio 0.701)', generations: 0, generatedAt: '2026-11-26' }
 
   # ── v0.73 alternate species silhouette variants (Phase 1) ──
@@ -6536,6 +6578,7 @@ vegetation:
     width: 64
     height: 51
     anchor: [32, 50]
+    surfaceSidecar: true
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.oak.large.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-bare --outline --pair-trunk=veg.tree.oak.large.b', generatedAt: '2026-12-10' }
 
   - id: veg.tree.pine.tall.b
@@ -6553,6 +6596,7 @@ vegetation:
     width: 64
     height: 102
     anchor: [32, 101]
+    surfaceSidecar: true
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.pine.tall.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-pine-snow --outline --pair-trunk=veg.tree.pine.tall.b', generatedAt: '2026-12-10' }
 
   - id: veg.tree.poplar.tall.b
@@ -6570,6 +6614,7 @@ vegetation:
     width: 64
     height: 128
     anchor: [32, 127]
+    surfaceSidecar: true
     provenance: { item: 'v0.73-P1', endpoint: nano-banana-3, source: veg.tree.poplar.tall.b, post: 'finish-nb3.mjs --mode=vegetation --palette=vegetation-bare --outline --pair-trunk=veg.tree.poplar.tall.b', generatedAt: '2026-12-10' }
 
   - id: veg.boulder.mossy.large

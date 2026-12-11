@@ -57,14 +57,6 @@
       "maxColours": 105,
       "reason": "pre-Wave-0 atmosphere baseline; ratchet down on touch"
     },
-    "equipment.codex.dawnblade": {
-      "maxTierA": 0.4086,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "equipment.codex.greatsword": {
-      "maxTierA": 0.279,
-      "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
     "overlay.accessory.effortMax": {
       "maxTierA": 0.2049,
       "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
@@ -113,22 +105,6 @@
     },
     "prop.interior.readingDesk": {
       "minGrainRatio": 0.5823,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.reefWreck": {
-      "minGrainRatio": 0.4922,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.seaStack.a": {
-      "minGrainRatio": 0.2911,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.seaStack.b": {
-      "minGrainRatio": 0.4912,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.seaStack.c": {
-      "minGrainRatio": 0.3857,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "terrain.cobble-square": {
