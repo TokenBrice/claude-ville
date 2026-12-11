@@ -6,6 +6,25 @@ World scenarios are deterministic fixtures for `?sim=1&scenario=<id>` (ids in `c
 - **Renderer.** With no flag, Chromium on a hardware GPU runs the WebGPU world; add `&renderer=webgl` or `&renderer=canvas` for the other two backends (`&renderer=webgpu` forces WebGPU, e.g. in Safari; `&postfx=0` is Canvas with no GPU layer). Shift-D's first row and `window.__claudeVilleApp.renderer.worldRendererMode` name the live backend. Plain headless Chromium has no WebGPU adapter and a software WebGL2, so it captures the Canvas world. Every check below is WebGPU unless it names a flag; a visual change is checked on all three.
 - **Pinning.** Hour: `__claudeVilleAtmosphere.setHour(h)`. Weather: `setTimelineKnots([{ minute, type }, …])` (types `clear`, `partly-cloudy`, `overcast`, `rain`, `fog`, `storm`; in December–February precipitation falls as snow) pins the timeline itself, so the ground state (wet streets, puddles, snow cover, roofs) integrates it; `setWeather` is a live override only, so use knots for anything the ground should remember. `clear()` resets. Dates (seasons, winter, meteor showers) come from the page clock: Playwright `page.clock.install({ time: new Date('2026-12-15T12:00:00') })` before navigation. Camera: press FREE in the World dock, then `window.cameraSet({ x, y, zoom })` (world px). Reduced motion: emulate `prefers-reduced-motion: reduce`.
 
+## The Lamplighters
+
+Run these isolated checks from the repository root. The capture command needs hardware WebGPU. Use two fresh directories when reviewing a change to the reference images.
+
+```sh
+node scripts/smoke/lamplighters.mjs
+npm run verify:render
+run_dir=$(mktemp -d)
+npm run visual:capture -- --out="$run_dir"
+npm run visual:gate -- --candidate-dir "$run_dir"
+```
+
+The default run records six 1920 × 1080 cases. It keeps noon and night without Frontier as controls. The four Frontier cases show the Command bells after dark, winter snow, 100 agents at noon and the Harbor at dusk. Explicit selectors such as `--scenarios=readme-night --frontier` restrict a run to that configuration. A selected subset cannot replace the full candidate directory.
+
+- Look at the whole shell for names, requests and keyboard focus. The frozen WebGPU composite omits the text overlay. In the interaction smoke, watch for a reader who keeps the bell through selection, resumes with one book and drops the bell. Run both motion settings.
+- Check the Command queue against the firelight. A person sending a message should stand beside the recipient. At the Archive, the open folio on the lectern stays put as the leaves swing. Rebuild both strips with `node scripts/sprites/bake-thresholds.mjs` followed by `npm run sprites:atlas-bake`.
+- Schema 2 counts intersecting visible labels and checks a central head and chest point on selected or action-needed actors against nearer bodies and labels. The head also checks occluding scenery. Inspect hands, hat silhouettes and the remaining actors by eye. An overlapping pair of coats can be intentional.
+- Compare independent captures before accepting a reference. Inspect timing and memory alongside pixel differences. A motionless village can validate reachable endpoints without performing weighted route searches. Use `node --test scripts/tests/w0-b.flow-fields.test.mjs` for the animated routing budget.
+
 ## Frozen Renderer Baselines
 
 - Read [`rendering-baselines.md`](rendering-baselines.md) before renderer, trail, PostFX, atmosphere, or material changes.

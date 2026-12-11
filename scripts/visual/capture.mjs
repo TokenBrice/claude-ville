@@ -14,7 +14,7 @@
 // Usage:
 //   node scripts/visual/capture.mjs [options]
 //   Options:
-//     --scenarios=<list|all>  Scenario ids (default: readme-noon,readme-night)
+//     --scenarios=<list|all>  Explicit ids override the default six WebGPU references
 //     --case=<spec>           Ad-hoc scenario:hour:weather:zoom[:date]
 //     --sizes=<list>          WIDTHxHEIGHT[@DPR] (default: 1920x1080)
 //     --backend=<mode>        webgpu | webgl | canvas (default: webgpu)
@@ -344,7 +344,7 @@ function usage() {
     console.log(`Usage: node scripts/visual/capture.mjs [options]
 
 Options:
-  --scenarios=<list|all>  Scenario ids (default: readme-noon,readme-night)
+  --scenarios=<list|all>  Explicit ids override the default six WebGPU references
   --case=<spec>           Ad-hoc scenario:hour:weather:zoom[:date], comma-separated
   --sizes=<list>          WIDTHxHEIGHT[@DPR] (default: 1920x1080)
   --backend=<mode>        webgpu | webgl | canvas (default: webgpu)
@@ -462,15 +462,29 @@ export function parseArgs(argv) {
                 throw new Error(`Unknown argument: ${arg}`);
         }
     }
+    // A bare checkout comparison must produce every tracked reference.
+    // Explicit scenes, renderer overrides and experiments stay independent.
+    const references = argv.every(arg => /^(--(out|golden-dir|url)=|--(headed|accept)$)/.test(arg));
     const baseList = opts.scenarios || (opts.cases.length ? [] : DEFAULT_SCENARIOS.slice(0, 2));
     opts.scenarios = [...baseList, ...opts.cases];
+    if (references) {
+        for (const item of DEFAULT_SCENARIOS) {
+            if (['readme-night', 'harbor-blue', 'dense-100-noon'].includes(item.id)) {
+                opts.scenarios.push({ ...item, frontier: true });
+            }
+        }
+        opts.scenarios.push({
+            id: 'readme-showcase-h15-snow-z1', scenario: 'readme-showcase', hour: 15,
+            weather: 'snow', zoom: 1, date: DEFAULT_SNOW_CAPTURE_DATE, frontier: true,
+        });
+    }
     if (opts.disablePostFx && opts.backend !== 'canvas') throw new Error('--postfx=0 requires --backend=canvas');
     if (opts.frontier && opts.backend !== 'webgpu') throw new Error('--frontier requires --backend=webgpu');
     return opts;
 }
 
 export function captureCaseId(item, size, options) {
-    const suffix = options.frontier ? '-frontier' : options.disablePostFx ? '-no-postfx' : '';
+    const suffix = (options.frontier || item.frontier) ? '-frontier' : options.disablePostFx ? '-no-postfx' : '';
     return `${item.id}-${size.label.replace('@', 'dpr')}-${options.backend}${suffix}`;
 }
 
@@ -1139,7 +1153,7 @@ export async function captureVisualRun(options) {
                     const url = new URL(`${server.baseUrl}/`);
                     url.searchParams.set('sim', '1');
                     if (options.disablePostFx) url.searchParams.set('postfx', '0');
-                    if (options.frontier) url.searchParams.set('frontier', '1');
+                    if (options.frontier || item.frontier) url.searchParams.set('frontier', '1');
                     url.searchParams.set('scenario', item.scenario);
                     url.searchParams.set('renderer', options.backend);
                     await page.goto(url.href, { waitUntil: 'load', timeout: 60_000 });
@@ -1185,7 +1199,7 @@ export async function captureVisualRun(options) {
                         }
                     }
 
-                    if (options.frontier) {
+                    if (options.frontier || item.frontier) {
                         await page.waitForFunction(() => {
                             const d = window.__claudeVilleApp.renderer.gpuWorld?.getDiagnostics().frontier;
                             return d?.enabled && ['surfaceDepth', 'mirror', 'ripples', 'shafts', 'wind'].every(name => {

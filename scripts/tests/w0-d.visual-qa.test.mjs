@@ -475,6 +475,13 @@ test('Frontier and standard captures coexist in one manifest, including ad-hoc c
         const options = captureArgs(args);
         return captureCaseId(options.scenarios[0], options.sizes[0], options);
     }
+    const check = captureArgs(['--out=output/check']);
+    assert.deepEqual(check.scenarios.map(item => captureCaseId(item, check.sizes[0], check)), [
+        NOON_GOLDEN, NIGHT_GOLDEN, NIGHT_GOLDEN + '-frontier',
+        'harbor-blue-1920x1080-webgpu-frontier', 'dense-100-noon-1920x1080-webgpu-frontier',
+        'readme-showcase-h15-snow-z1-1920x1080-webgpu-frontier',
+    ]);
+    assert.equal(captureArgs(['--scenarios=readme-night']).scenarios.length, 1);
     const regular = id();
     const frontier = id('--frontier');
     assert.equal(regular, NOON_GOLDEN);
