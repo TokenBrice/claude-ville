@@ -47,3 +47,21 @@ Use authored modular architecture and character sprites with procedural terrain,
 2. Exercise empty, 6, 24 and 100-agent cases. Check existing attention cases, wait order, recovery, occlusion, pointer selection, accessible reduced motion, walkability, bridge traffic and crowded approaches.
 3. Check terrain and building validators, art budgets, the normal render smoke, frozen visual comparisons and focused tests. Inspect any intentional frame differences. Compare performance under the same conditions and check memory, caching and fallback behavior.
 4. Preserve a clear boundary between milestones. Publish further releases only when requested. Record implemented scope, remaining risks and evidence alongside the work.
+
+## Milestone 1 record · December 12, 2026
+
+The preserved starting point is [The Lamplighters, v0.77.0](https://github.com/TokenBrice/claude-ville/releases/tag/v0.77.0), commit `5d15c9ba`. The Masterwork is the next local development step. The version stays at 0.77 until a release is requested.
+
+### Built district
+
+- The Archive has 48 pixels of relief, two parallel flights of stairs, vaulted book bays and sloped lecterns. Command has 24 pixels of relief, three adjacent flights facing the plaza, a dispatch chest and the original east stair. Both sites keep their entrance and work coordinates. The queue and overflow positions are covered by the real surface pathfinder test.
+- The spring above the west bank falls from +50 through +33 and +16 to the canal at −1. The shared ripple field includes all three landings. The planar reflection texture stays centered on Harbor. The water test checks the ends and center of each spill and compares the Harbor mask with and without the spring.
+- The stone bridge keeps the authored crossing profile, abutments, flame positions and foreground occlusion. The quay lamps use the existing dusk schedule. The masonry follows the world pixel grid and existing palette. Its temporary 830 × 540 RGBA buffer occupies 1.71 MiB, and the completed terrain goes into the existing cache. Furniture uses the depth-sorted prop layer. There is no new rendering pass, world clock or runtime dependency.
+
+### Evidence and limits
+
+The reference set covers noon, night, snow, a 100-agent workload and Harbor at blue hour. Each scene changed visibly against v0.77 and was reviewed before acceptance. The six WebGPU references and separate WebGL and Canvas daylight checks all reported stable frames, no page errors, no label collisions and no hidden critical heads. The hardware test checks the Archive face against both drawing orders and fractional zooms. Movement tests cover 6, 12 and 24 simultaneous visitors. The empty court has a deterministic, palette-locked raster test.
+
+A local paired CPU probe alternated six runs of the flat-coast ground fixture from the terrace tests on the release and the new code. After discarding the first run of each, median main-thread CPU time was 350.49 ms on the release and 357.90 ms including the new masonry on this checkout. The probe excluded GPU upload, presentation, runtime assets and browser compositing. In the 100-agent capture the texture cache rose from 96,945,590 to 97,283,782 bytes against a 167,411,712-byte cap. Local contention makes the wall-clock numbers unsuitable for a frame-rate claim.
+
+Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, furnished interiors and climate-specific details in their later milestones.
