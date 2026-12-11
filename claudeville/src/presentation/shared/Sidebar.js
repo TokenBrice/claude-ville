@@ -309,7 +309,10 @@ export class Sidebar {
                 this.renderHarbor();
             }
         };
-        this._onSharedFilterRequest = () => this._publishSharedFilter(null, true);
+        this._onSharedFilterRequest = request => {
+            if (request?.clear && this.clearFilter()) return;
+            this._publishSharedFilter(null, true);
+        };
         this._villagePhase = null;
         this._onVillageState = (state) => {
             const phase = state?.phase === VillagePhase.DEGRADED && linkDown(state)

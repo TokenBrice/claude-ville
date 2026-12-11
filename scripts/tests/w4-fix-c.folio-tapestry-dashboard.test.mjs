@@ -153,6 +153,26 @@ function buildActivityPanelShell() {
 
 // ── Finding 1 & 2: ActivityPanel remount + freshness placement ───────────────
 
+test('mobile activity sheet scrolls expanded approvals and session metadata below the tabs', (t) => {
+    const { doc, panelEl, meta } = buildActivityPanelShell();
+    doc.documentElement = { dataset: { cvProfile: 'mobile' } };
+    const original = [...panelEl.children];
+    installFolioGlobals(t, { Node: MiniElement, window: new EventTarget(), document: doc });
+    const panel = new ActivityPanel();
+    const full = new MiniElement('details');
+    full.open = true;
+    full.textContent = 'Long approval request '.repeat(50);
+    panel._callFullEl.appendChild(full);
+    panel._callCardEl.hidden = false;
+    assert.ok(panel._bodyEl.contains(full));
+    assert.ok(panel._bodyEl.contains(meta));
+    assert.equal(panel._tabsEl.nextSibling, panel._bodyEl);
+    panel.setActiveTab('work');
+    assert.equal(panel._tabPanels.work.hidden, false);
+    panel.destroy();
+    assert.deepEqual(panelEl.children, original);
+});
+
 test('W4-Fix-C (P1): ActivityPanel.destroy() restores original shell sections and token grid so remounting succeeds cleanly', (t) => {
     const { doc, panelEl, header, meta, costSec, curSec, histSec, msgSec, tokenUsage, tokenGrid } = buildActivityPanelShell();
     installFolioGlobals(t, {

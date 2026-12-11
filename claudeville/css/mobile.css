@@ -449,8 +449,19 @@
     flex: 1 0 100%;
 }
 
+:root[data-cv-profile="mobile"] .dashboard-attention__search {
+    max-width: 100%;
+    margin-left: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+:root[data-cv-profile="mobile"] .dashboard-attention__item[data-filter-key="clear-search"] {
+    min-height: 44px;
+}
+
 :root[data-cv-profile="mobile"] .dashboard__section-header {
-    top: 45px;
+    top: calc(var(--dash-attention-height, 57px) - 12px);
 }
 
 :root[data-cv-profile="mobile"] .dashboard__cols {

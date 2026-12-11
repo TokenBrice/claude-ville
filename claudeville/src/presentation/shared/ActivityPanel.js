@@ -4,6 +4,7 @@ import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeCostSource, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
+import { isMobileProfile } from './ProfileMode.js';
 import { SESSION_DETAIL_PANEL_REFRESH_INTERVAL } from '../../config/constants.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
 import { dialogueShape, dialogueSourceLabel } from '../../config/dialogue.js';
@@ -1117,6 +1118,13 @@ export class ActivityPanel {
         const meta = this.panelEl.querySelector('.activity-panel__meta');
         if (meta?.after) {
             meta.after(tabsWrap, body);
+            // Keep the tabs reachable in the 55dvh sheet, even when the
+            // full request is expanded. Restore the shell meta on teardown.
+            if (isMobileProfile()) {
+                this._originalShellSections.unshift({ node: meta, parent: this.panelEl });
+                body.insertBefore(meta, body.firstChild);
+                body.insertBefore(this._callCardEl, meta);
+            }
         } else {
             this.panelEl.appendChild(tabsWrap);
             this.panelEl.appendChild(body);

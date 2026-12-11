@@ -24,7 +24,7 @@
 .dashboard__grid--has-tape { --dash-cols-tape: 160px; }
 .dashboard__grid--has-tape.dashboard__grid--tape-5m { --dash-cols-tape: 80px; }
 .dashboard__grid--has-work { --dash-cols-work: minmax(120px, 200px); }
-.dashboard__grid--has-kids { --dash-cols-kids: 160px; }
+.dashboard__grid--has-kids { --dash-cols-kids: 140px; }
 
 /* 0.9 — on an ultrawide window the project panels flow into ~1100 px
    columns in reading order (the exception-first project sort stays
@@ -541,9 +541,12 @@
 }
 .dash-card__row > * { min-width: 0; }
 .dash-card__row:hover { background: var(--bg-2); }
+.dash-card__select {
+    scroll-margin-top: calc(var(--dash-attention-height, 40px) + 36px);
+}
 .dash-card__select:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
+    outline: 2px solid var(--gold-hi);
+    outline-offset: -3px;
 }
 
 /* 7.11 — idle rows recede through the portrait and the name, never through
@@ -831,6 +834,10 @@
     min-width: 0;
     margin-bottom: 2px;
 }
+.dash-card__call-exception {
+    color: var(--gold-hi);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
 .dash-card__call-name {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -984,6 +991,12 @@
 }
 .dash-card--call .dash-card__hero-slot { display: none; }
 .dash-card--call .dash-card__detail { border-top-color: var(--line-2); }
+/* The fixed 480px session strip can exceed a bell lane cell by itself.
+   Give it its own scrollable line so the card actions stay in view. */
+.dash-card--call .dash-card__header { flex-wrap: wrap; }
+.dash-card--call .dash-card__strip { order: 1; width: 100%; overflow-x: auto; }
+.dash-card--call .dash-card__strip-key,
+.dash-card--call .dash-card__strip-axis { width: 480px; }
 
 /* ═══ Selected detail (the one diagnostic expansion) ═══ */
 .dash-card__detail {

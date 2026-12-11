@@ -1,6 +1,4 @@
-import { normalizeStatus } from '../shared/Formatters.js';
-
-const ATTENTION_STATUSES = new Set(['waiting_on_user', 'errored', 'rate_limited']);
+import { actionableAgents } from '../../domain/services/SignalLedger.js';
 
 export function nextCardId(ids, currentId, direction = 1) {
     if (!ids?.length) return null;
@@ -20,14 +18,7 @@ export function recoveryCardId(idsBeforeRemoval, removedId) {
 }
 
 export function attentionAgentIds(agents) {
-    return [...(agents || [])]
-        .filter(agent => ATTENTION_STATUSES.has(normalizeStatus(agent?.status)))
-        .sort((a, b) => {
-            const aSince = Number(a.awaitingSince || a.lastSessionActivity || 0);
-            const bSince = Number(b.awaitingSince || b.lastSessionActivity || 0);
-            return aSince - bSince || String(a.id).localeCompare(String(b.id));
-        })
-        .map(agent => agent.id);
+    return actionableAgents(agents).map(agent => agent.id);
 }
 
 export function isKeyboardEditTarget(element) {

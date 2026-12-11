@@ -1,6 +1,6 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
-import { bucketAgents, bucketCounts, bucketForStatus, compareByWaitAge } from '../../domain/services/SignalLedger.js';
+import { bucketAgents, bucketCounts, bucketForStatus, isActionableStatus } from '../../domain/services/SignalLedger.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
@@ -52,6 +52,8 @@ import {
     workingSetForAgent,
 } from '../shared/Formatters.js';
 import { AgentSelectionMirror, emitAgentDeselected, emitAgentSelected } from '../shared/AgentSelection.js';
+import { isMobileProfile } from '../shared/ProfileMode.js';
+import { shortcutBlocked } from '../shared/ShortcutGuard.js';
 import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, middleTruncate } from '../shared/HarborLedger.js';
 import { normalizeRepoBranch } from '../shared/GitEventIdentity.js';
 import { getTeamColor, shortTeamName } from '../shared/TeamColor.js';
@@ -611,6 +613,7 @@ export class DashboardRenderer {
         this._selectionDirty = false;
         this._focusedAgentId = null;
         this._attentionCursor = 0;
+        this._attentionRevealId = null;
         this._dirtyHoursProjects = new Set();
         this._quotaRailPaused = false;
         this._statusFilters = new Set();
@@ -635,6 +638,7 @@ export class DashboardRenderer {
         this._flipTimers = new Set();
         this._gridHasWork = false;
         this._gridHasKids = false;
+        this._kidsColumnEligible = false;
         // 7.12 + W4.4 — observation starts when the Dashboard module loads;
         // every earlier bucket stays blank (or shows cached ghost ticks) left
         // of the 1 px brass openedAt rule. Fed in every mode, O(1) per update.
@@ -658,6 +662,10 @@ export class DashboardRenderer {
             notifyOnRepeat: true,
             onChange: (nextId, previousId) => {
                 this._selectedAgentId = nextId;
+                if (this._attentionRevealId && this._attentionRevealId !== nextId) {
+                    this._attentionRevealId = null;
+                    if (this.active) this._queueFlush({ render: true });
+                }
                 if (!this.active) {
                     this._selectionDirty = true;
                     return;
@@ -692,6 +700,7 @@ export class DashboardRenderer {
             }
         };
         this._onAgentRemoved = (agent) => {
+            if (agent.id === this._attentionRevealId) this._attentionRevealId = null;
             this._executionChildIdsByParent.delete(String(agent.id));
             this._tapes?.forget(agent.id);
             this._hours?.forget(agent.id);
@@ -826,6 +835,16 @@ export class DashboardRenderer {
         this.gridEl.style.display = '';
         this.emptyEl.classList.remove('dashboard__empty--visible');
         const visibleAgents = this._filteredAgents(agents);
+        // A traverses the fleet. Admit just its selected, still-actionable
+        // exception until it matches normally or the selection changes.
+        if (this._attentionRevealId) {
+            const revealed = this.world.agents.get(this._attentionRevealId);
+            if (isActionableStatus(revealed?.status) && !visibleAgents.includes(revealed)) {
+                visibleAgents.push(revealed);
+            } else {
+                this._attentionRevealId = null;
+            }
+        }
         this._setFilteredEmpty(visibleAgents.length === 0);
 
         // 7.9 — needs-you, error and quota agents leave their project list
@@ -849,6 +868,9 @@ export class DashboardRenderer {
         this._sortProjectGroups(groups);
         // 9.7a — measured before any card or section moves.
         const flip = this._beginLaneFlip(laneIds);
+        // Moving a card or its entire section with appendChild drops native
+        // focus, even when the very same button survives the move.
+        const focused = this.gridEl.contains(document.activeElement) ? document.activeElement : null;
 
         const existingIds = new Set();
         const existingSections = new Set();
@@ -930,6 +952,10 @@ export class DashboardRenderer {
         this._syncAnswerFirst();
         sessionDetailsService.sweep(agents);
         this._syncCardTabStops();
+        if (focused && focused !== document.activeElement && this.gridEl.contains(focused)) {
+            focused.focus({ preventScroll: true });
+            focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
     }
 
     // Group folded subagents with their live lead's project so Dashboard header
@@ -960,12 +986,18 @@ export class DashboardRenderer {
         const workRows = list.filter(rowHasWork).length;
         const kidRows = list.filter(agent => this._hasChildProgress(agent)).length;
         const hasWork = shouldAllocateOptionalColumn(workRows, list.length);
-        const hasKids = shouldAllocateOptionalColumn(kidRows, list.length);
-        const hasTape = Boolean(this._tapes?.hasObservedActivity(list.map(agent => agent.id), now));
-        const span = this._tapes ? this._tapes.span(now) : tapeSpanForAge(0);
+        this._kidsColumnEligible = shouldAllocateOptionalColumn(kidRows, list.length);
         this._gridHasWork = hasWork;
-        this._gridHasKids = hasKids;
         this.gridEl.classList.toggle('dashboard__grid--has-work', hasWork);
+        this._syncTapeColumns(Boolean(this._tapes?.hasObservedActivity(list.map(agent => agent.id), now)), now);
+    }
+
+    _syncTapeColumns(hasTape, now) {
+        const span = this._tapes ? this._tapes.span(now) : tapeSpanForAge(0);
+        // At 1280 with the sidebar, two optional tracks fit. Keep the
+        // numeric tracks fixed and use the inline child count for the third.
+        const hasKids = this._kidsColumnEligible && !(this._gridHasWork && hasTape);
+        this._gridHasKids = hasKids;
         this.gridEl.classList.toggle('dashboard__grid--has-kids', hasKids);
         this.gridEl.classList.toggle('dashboard__grid--has-tape', hasTape);
         this.gridEl.classList.toggle('dashboard__grid--tape-5m', span.tier === '5m');
@@ -1044,7 +1076,6 @@ export class DashboardRenderer {
             const now = Date.now();
             this._tapeTimer = setTimeout(tick, TAPE_BUCKET_MS - (now % TAPE_BUCKET_MS) + 20);
             this._hours?.cover(now);
-            const span = this._tapes ? this._tapes.span(now) : tapeSpanForAge(0);
             const rowIds = [];
             for (const card of this.cards.values()) {
                 this._paintCardTape(card, now);
@@ -1052,11 +1083,7 @@ export class DashboardRenderer {
                     rowIds.push(card.dataset.agentId);
                 }
             }
-            if (this.gridEl && this._tapes) {
-                this.gridEl.classList.toggle('dashboard__grid--has-tape', this._tapes.hasObservedActivity(rowIds, now));
-                this.gridEl.classList.toggle('dashboard__grid--tape-5m', span.tier === '5m');
-                this._syncTapeHeaders(span, now);
-            }
+            if (this.gridEl && this._tapes) this._syncTapeColumns(this._tapes.hasObservedActivity(rowIds, now), now);
             for (const [projectPath, sectionEl] of this._sectionEls) {
                 this._paintSectionHours(sectionEl, projectPath, now);
             }
@@ -1090,9 +1117,7 @@ export class DashboardRenderer {
             && !this.gridEl.classList.contains('dashboard__grid--has-tape')
             && cardEl.parentElement !== this._bellEl
             && this._tapes.hasObservedActivity([id], now)) {
-            this.gridEl.classList.add('dashboard__grid--has-tape');
-            this.gridEl.classList.toggle('dashboard__grid--tape-5m', span.tier === '5m');
-            this._syncTapeHeaders(span, now);
+            this._syncTapeColumns(true, now);
         }
         if (this.selection?.isSelected(id)) this._paintStrip(cardEl, id, now);
     }
@@ -1214,6 +1239,11 @@ export class DashboardRenderer {
             el._flipTimer = null;
             el.style.transition = '';
             el.classList.remove('dash-card--flying');
+            // During FLIP the focused button's initial rectangle still
+            // describes its old slot. Check the final slot once it settles.
+            if (this.active && el.contains(document.activeElement)) {
+                document.activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
         }, FLIP_MS + 40);
         el._flipTimer = timer;
         this._flipTimers.add(timer);
@@ -1224,11 +1254,8 @@ export class DashboardRenderer {
     // while the lane holds more than one card.
     _syncAnswerFirst() {
         const cards = this._bellEl ? [...this._bellEl.children] : [];
-        let firstId = null;
-        if (cards.length > 1) {
-            const agents = cards.map(card => this.world.agents.get(card.dataset.agentId)).filter(Boolean);
-            firstId = agents.sort(compareByWaitAge)[0]?.id ?? null;
-        }
+        // A filtered lane may have no visible fleet leader.
+        const firstId = cards.length > 1 ? attentionAgentIds(this.world.agents)[0] : null;
         for (const card of cards) {
             const caption = card._elements?.call?.first;
             if (caption) caption.hidden = firstId === null || String(card.dataset.agentId) !== String(firstId);
@@ -1964,6 +1991,7 @@ export class DashboardRenderer {
             <span class="dash-card__call-hero"></span>
             <span class="dash-card__call-body">
                 <span class="dash-card__call-head">
+                    <span class="dash-card__call-exception" hidden>Selected outside filters</span>
                     <span class="dash-card__call-name"></span>
                     <span class="dash-card__call-meta"></span>
                 </span>
@@ -2050,6 +2078,7 @@ export class DashboardRenderer {
             elapsed: call.querySelector('.dash-card__call-elapsed'),
             prov: call.querySelector('.dash-card__call-prov'),
             first: call.querySelector('.dash-card__call-first'),
+            exception: call.querySelector('.dash-card__call-exception'),
         };
         cardEl._elements.call = refs;
         this._bindCallElapsedSubscription(cardEl);
@@ -2058,6 +2087,7 @@ export class DashboardRenderer {
 
     _updateCallBlock(cardEl, agent) {
         const refs = this._ensureCallBlock(cardEl);
+        refs.exception.hidden = agent.id !== this._attentionRevealId;
         this._mountHero(cardEl, agent, refs.hero);
         const model = modelPresentation(agent);
         const provider = providerPresentation(agent.provider, model.identity);
@@ -2249,6 +2279,13 @@ export class DashboardRenderer {
                 search.className = 'dashboard-attention__search';
                 search.textContent = `Search "${truncateText(this._searchQuery, 32)}" · ${this._searchMatches?.size || 0} matches`;
                 providerGroup.appendChild(search);
+                if (isMobileProfile()) {
+                    providerGroup.appendChild(this._filterButton({
+                        key: 'clear-search',
+                        label: 'Clear search',
+                        onClick: () => eventBus.emit(EVENTS.DASHBOARD_FILTER_REQUESTED, { clear: true }),
+                    }));
+                }
             }
             list.appendChild(providerGroup);
         }
@@ -2642,7 +2679,7 @@ export class DashboardRenderer {
         button.type = 'button';
         button.className = 'dashboard-attention__item';
         button.dataset.filterKey = key;
-        button.setAttribute('aria-pressed', String(pressed));
+        if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
         button.textContent = label;
         button.addEventListener('click', onClick);
         return button;
@@ -2656,10 +2693,12 @@ export class DashboardRenderer {
         const statusInfo = statusPresentation(status);
         const building = buildingClassForAgent(agent);
         const inLane = Boolean(this._bellEl) && cardEl.parentElement === this._bellEl;
+        const outsideFilters = agent.id === this._attentionRevealId;
         const signature = [
             building || '',
             districtKeyForAgent(agent) || '',
             inLane,
+            outsideFilters,
             agent.name || '',
             agent.model || '',
             agent.effort || '',
@@ -2711,7 +2750,8 @@ export class DashboardRenderer {
             const nextClass = `dash-card dash-card--${status}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}`;
             if (cardEl.className !== nextClass) cardEl.className = nextClass;
             const now = rowNow(agent);
-            refs.select.setAttribute('aria-label', `Select agent ${agent.name || agent.id}, ${statusInfo.label}: ${now.lead} ${now.detail}`.trim());
+            const exception = outsideFilters ? 'Selected outside filters. ' : '';
+            refs.select.setAttribute('aria-label', `${exception}Select agent ${agent.name || agent.id}, ${statusInfo.label}: ${now.lead} ${now.detail}`.trim());
             refs.select.setAttribute('aria-pressed', String(selected));
             refs.select.setAttribute('aria-expanded', String(selected));
             refs.select.title = signalProvenance(agent);
@@ -3148,15 +3188,22 @@ export class DashboardRenderer {
         return targetId;
     }
 
-    _focusCard(agentId, { select = false } = {}) {
+    _focusCard(agentId) {
         const card = this.cards.get(agentId);
         const control = card?._elements?.select;
         if (!card || !control) return false;
         this._syncCardTabStops(agentId);
         control.focus({ preventScroll: true });
-        card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        if (select) emitAgentSelected(this.world.agents.get(agentId));
+        control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         return true;
+    }
+
+    _focusAttentionCard(id) {
+        if (!this.cards.has(id)) {
+            this._attentionRevealId = id;
+            this.render();
+        }
+        return this._focusCard(id);
     }
 
     _handleDashboardKeyboardCommand(event) {
@@ -3165,12 +3212,13 @@ export class DashboardRenderer {
         if (isKeyboardEditTarget(document.activeElement)) return;
         if (document.getElementById('modalOverlay')?.getAttribute('aria-hidden') === 'false') return;
 
-        if (event.code === 'KeyA') {
+        if (event.key ? event.key.toLowerCase() === 'a' : event.code === 'KeyA') {
+            if (shortcutBlocked(event)) return;
             // TopBar owns the app-wide A command. It runs on document before
             // this window handler; when it handled A, selection is already
             // mirrored here and Dashboard only has to bring that card to focus.
             if (event.defaultPrevented && this._selectedAgentId) {
-                this._focusCard(this._selectedAgentId);
+                this._focusAttentionCard(this._selectedAgentId);
                 return;
             }
             // Standalone Dashboard instances (including embeds/tests) retain
@@ -3179,7 +3227,8 @@ export class DashboardRenderer {
             if (!ids.length) return;
             const id = ids[this._attentionCursor % ids.length];
             this._attentionCursor = (this._attentionCursor + 1) % ids.length;
-            if (this._focusCard(id, { select: true })) event.preventDefault();
+            emitAgentSelected(this.world.agents.get(id));
+            if (this._focusAttentionCard(id)) event.preventDefault();
             return;
         }
 

@@ -131,6 +131,18 @@ test('W4-D: >= 30% grid-level column allocation hides tracks at 2/10 (20%) with 
     assert.equal(grid.classList.contains('dashboard__grid--has-kids'), true);
     assert.equal(dash.cards.get('lead-0')._elements.nowWorkChip.hidden, true);
     assert.equal(dash.cards.get('lead-0')._elements.nowKidsChip.hidden, true);
+
+    // Tape activity can arrive or expire between renders. Never allocate
+    // all three optional columns in the 1280px desktop layout.
+    dash._tapes.hasObservedActivity = () => true;
+    dash._syncGridColumns(agents, now);
+    assert.ok(grid.classList.contains('dashboard__grid--has-tape'));
+    assert.ok(grid.classList.contains('dashboard__grid--has-work'));
+    assert.ok(!grid.classList.contains('dashboard__grid--has-kids'));
+    assert.equal(dash.cards.get('lead-0')._elements.nowKidsChip.hidden, false);
+    dash._syncTapeColumns(false, now);
+    assert.ok(grid.classList.contains('dashboard__grid--has-kids'));
+    assert.equal(dash.cards.get('lead-0')._elements.nowKidsChip.hidden, true);
 });
 
 // ─── 2. ObservedCallTape: 80px/160px, brass rule, blank unobserved, cached ghost ticks ─
