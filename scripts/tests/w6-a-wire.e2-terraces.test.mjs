@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
-import { APPROACH_FILES, VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
+import { APPROACH_FILES, COURTYARD_STANDS, COMMAND_QUEUE, VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
 import { AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { createSurfaceRegistry, createVillageTerrain, projectSurface,
@@ -37,19 +37,24 @@ test('plan coordinates stay exact and projected picks resolve the visible plane 
     pick(pilot, 10.25, 10, 3, 6);
     pick(pilot, 11, 10, 2, 8);
     pick(pilot, 9, 11, 2, 8);
-    for (const [x, y, h, site] of [[15, 16, 8, 'commandKeepRise'], [10, 1, 8, 'windmillKnoll'],
-        [28, 10, 8, 'lighthouseHeadland'], [6, 17, 16, 'archiveTerrace'], [0, 16, 24, 'westSeaCliffs']]) {
+    for (const [x, y, h, site] of [[15, 16, 24, 'commandKeepRise'], [10, 1, 8, 'windmillKnoll'],
+        [28, 10, 8, 'lighthouseHeadland'], [6, 17, 48, 'archiveTerrace'], [0, 16, 24, 'westSeaCliffs']]) {
         assert.equal(supportHeight(x, y, village), h);
         const hit = pick(village, x, y, 2, h);
         assert.equal(hit.surface.route, site);
-        assert.equal(hit.surface.walk, h !== 24);
+        assert.equal(hit.surface.walk, site !== 'westSeaCliffs');
     }
-    const wall = projectSurface(1.5, 14, 12);
+    const wall = projectSurface(1.5, 13, 12);
     const face = pickSurfaceAtWorld(wall.x, wall.y);
     assert.deepEqual([face.face, face.h, face.surface.route], ['se', 12, 'westSeaCliffs']);
-    pick(village, 9, 17.75, 3, 14);
+    pick(village, 9, 17.75, 3, 42);
     pick(pilot, 11, 12, 1, -1);
-    assert.equal(village.spills.length, 0);
+    assert.equal(village.spills.length, 3);
+    for (const [i, spill] of village.spills.entries()) {
+        const { lip, pool, upperH, lowerH } = spillContact(spill, village);
+        assert.deepEqual([upperH, lowerH, pool.y - lip.y], [50 - i * 17, 33 - i * 17, 17]);
+        assert.equal(lip.x, pool.x);
+    }
     assert.equal(pickSurfaceAtWorld(-10000, 2), null);
 });
 
@@ -63,7 +68,10 @@ test('only the declared stair ends admit climbs and the cliff never becomes a sp
     const full = new Pathfinder(blocked, { surfaceRegistry: village });
     assert.equal(full.isWalkable(0, 14), false);
     assert.ok(!full.walkableTiles.some(t => t.tileX === 0 && t.tileY === 14));
-    assert.equal(full._lineWalkable(15, 19, 15, 20), false);
+    assert.equal(full._lineWalkable(16, 19, 16, 20), false);
+    assert.ok(full._lineWalkable(15, 19, 15, 21));
+    assert.ok(full._lineWalkable(10, 20, 10, 17));
+    for (let y = 19; y <= 22; y++) assert.equal(full.isWalkable(1, y), false);
     assert.ok(full._lineWalkable(20, 19, 18, 19));
     assert.ok(full._lineWalkable(9, 20, 9, 17));
     for (const link of village.links) {
@@ -87,9 +95,9 @@ test('the sculpted live walk grid reaches all nine entrances, visit, overflow, a
     const gate = VILLAGE_GATE.inside;
     paths.keepReachableFrom(gate);
     const destinations = BUILDING_DEFS.flatMap(b => [b.entrance, ...b.visitTiles, ...(VISIT_OVERFLOW_TILES[b.type] || []),
-        ...(APPROACH_FILES[b.type] || [])]);
+        ...(APPROACH_FILES[b.type] || []), ...(COURTYARD_STANDS[b.type] || [])]);
     assert.equal(buildings.size, 9);
-    for (const point of [...destinations, ...AMBIENT_SCENIC_POINTS]) {
+    for (const point of [...destinations, ...COMMAND_QUEUE.slots, ...COMMAND_QUEUE.overflow, ...AMBIENT_SCENIC_POINTS]) {
         const tile = { tileX: Math.round(point.tileX), tileY: Math.round(point.tileY) };
         assert.ok(paths.isWalkable(tile.tileX, tile.tileY), JSON.stringify(tile));
         assert.deepEqual(paths.findPath(gate, tile, scenery.getBridgeTiles()).at(-1), { ...tile, surfaceId: village.resolveLegacySurface(tile.tileX, tile.tileY).surfaceId });
@@ -120,7 +128,7 @@ test('both draw paths use four 64px spillway frames at 6 Hz, and missing images 
     const villageHost = { surfaceRegistry: village, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
     const villageProps = IsometricRenderer.prototype._buildTerraceProps.call(villageHost);
     assert.deepEqual(new Set(villageProps.map(p => p.id)), new Set([
-        'prop.terraceCorner.outer', 'prop.terraceCorner.inner', 'prop.terraceStair.se', 'prop.terraceStair.nw', 'prop.terraceStair.ne']));
+        'prop.terraceCorner.outer', 'prop.lagoonSpillway', 'prop.terraceStair.se', 'prop.terraceStair.nw']));
     const host = { surfaceRegistry: pilot, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
     const props = IsometricRenderer.prototype._buildTerraceProps.call(host);
     assert.ok(props.some(p => p.id === 'prop.lagoonSpillway'));
@@ -166,7 +174,7 @@ test('lifted props, building geometry and agent records carry their support once
     const archive = BUILDING_DEFS.find(b => b.type === 'archive');
     const plan = buildingCenterToWorld(archive, null), foot = buildingCenterToWorld(archive);
     const h = plan.y - foot.y;
-    assert.equal(h, 16);
+    assert.equal(h, 48);
     const assets = { get: () => ({ width: 32, height: 48 }), getAnchor: () => [16, 40] };
     const prop = { id: 'shrub', x: 0, y: 80, supportH: 8, _getCachedCanvas: () => ({ canvas: { width: 8, height: 8 }, x: 0, y: 72 }) };
     const actor = { x: 0, y: 96, _placeY: 80, _currentBridgeLift: () => h,
@@ -180,7 +188,7 @@ test('lifted props, building geometry and agent records carry their support once
     assert.equal(records.find(r => r.id === 'actor').supportH, h);
     assert.equal(records.find(r => r.id.startsWith('prop:shrub')).supportH, 8);
     const [facet] = massingFacets({ solids: [{ kind: 'box', at: [0, 0, 1, 1], top: 32 }] }, archive, plan, h);
-    assert.equal(facet.base, 16); assert.equal(facet.top, 48);
+    assert.equal(facet.base, 48); assert.equal(facet.top, 80);
 });
 
 test('Evensong changes only a present standing idle villager’s facing goal', () => {
@@ -208,10 +216,10 @@ test('ground bake retains opaque ashlar courses at the raised Archive front', t 
         townSquareTiles: new Set(), world: { buildings: new Map() }, scenery: { getTreeProps: () => [] } };
     bakeGround(r);
     const stops = new Set();
-    for (const [tx, ty, dx] of [[8, 18, -12], [9, 16, 12]]) {
+    for (const [tx, ty, dx] of [[6, 18, -12], [10, 16, 12]]) {
         const center = tileToWorld(tx, ty);
         const edge = Math.ceil(center.y + 16 - Math.abs(dx + 0.5) / 2 - 0.5);
-        for (let y = edge - 16; y < edge; y++) {
+        for (let y = edge - 48; y < edge; y++) {
             const i = 4 * ((y + 16) * 2560 + center.x + dx + 1280);
             assert.equal(pixels[i + 3], 255);
             stops.add('#' + Buffer.from(pixels.subarray(i, i + 3)).toString('hex'));
@@ -298,19 +306,21 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
                 const { projectSurface, VILLAGE_SURFACES } = await import('/src/presentation/character-mode/SurfaceProjection.js');
                 const { RIPPLE_GRID_WIDTH } = await import('/src/presentation/character-mode/gpu/wgpu/WaterRippleCompute.js');
                 const water = window.__claudeVilleApp.renderer.gpuWorld._waterInputs;
-                const impact = water.spillwaySplashes[0] || null;
-                const [ox, oy, width] = water.planarRect;
-                const wet = impact ? water.mask[(impact.y - oy) * width + impact.x - ox] : 1;
-                const rx = impact ? Math.floor((impact.x - water.rippleOrigin[0]) * water.rippleScale) : 0;
-                const ry = impact ? Math.floor((impact.y - water.rippleOrigin[1]) * water.rippleScale) : 0;
-                const boundary = impact ? water.boundary[4 * (ry * RIPPLE_GRID_WIDTH + rx)] : 1;
+                const impacts = water.spillwaySplashes.map(impact => {
+                    const cells = [-8, 0, 8].map(dx => {
+                        const rx = Math.floor((impact.x + dx - water.rippleOrigin[0]) * water.rippleScale);
+                        const ry = Math.floor((impact.y + dx / 2 - water.rippleOrigin[1]) * water.rippleScale);
+                        return water.boundary[4 * (ry * RIPPLE_GRID_WIDTH + rx)];
+                    });
+                    return { x: impact.x, y: impact.y, cells };
+                });
                 const prepared = await prepareGpuWorldWebGPU();
                 const canvas = document.createElement('canvas');
                 canvas.width = canvas.height = 8;
                 const w = createGpuWorldRendererWebGPU({ ...prepared, canvas, frontierEnabled: true });
                 try {
                     w.setFrontierConfig({ ripples: false, mirror: false, wind: false, shafts: false });
-                    const probe = projectSurface(8, 18.5, 8);
+                    const probe = projectSurface(8, 18.5, 24);
                     const x = probe.x - 4, y = probe.y - 4;
                     const record = (id, color) => {
                         const source = new OffscreenCanvas(8, 8);
@@ -323,7 +333,7 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
                     const face = { ...record('terrain:static', '#0066ff'), terrainPlanes: terrainPlaneTexture(VILLAGE_SURFACES),
                         surfaceOffset: VILLAGE_SURFACES.heightRange };
                     const groundWalker = { ...record('walker', '#ff2200'), writesDepth: true, supportH: 0, sublayerRank: 7 };
-                    const raisedWalker = { ...groundWalker, supportH: 16 };
+                    const raisedWalker = { ...groundWalker, supportH: 48 };
                     const draw = (records, level = 0) => w.render({ records, camera: { x: -x, y: -y, zoom: 1 },
                         feed: { reducedMotion: true, timeMs: 0, atmosphere: { lunarTide: { level } } }, forceFreshOutput: true });
                     for (let i = 0; i < 300; i++) {
@@ -381,10 +391,11 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
                         const occludedBehindShadedTerrace = await sampleZoom([face, shadeQuad(probe.x, probe.y), groundWalker], probe.x, probe.y, zoom);
                         zoomChecks.push({ zoom, litFlat, shadedFlat, propFlat, litTerrace, shadedTerrace, occludedBehindShadedTerrace });
                     }
-                    return { colors, tides, wet, boundary, face: await pixel([face]), walker: await pixel([raisedWalker]), zoomChecks };
+                    return { colors, tides, impacts, face: await pixel([face]), walker: await pixel([raisedWalker]), zoomChecks };
                 } finally { w.dispose(); }
             });
-            assert.ok(result.wet && result.boundary, JSON.stringify(result));
+            assert.equal(result.impacts.length, 3);
+            for (const impact of result.impacts) assert.deepEqual(impact.cells, [255, 255, 255], JSON.stringify(impact));
             assert.deepEqual(result.tides, [-2, 0, 2]);
             assert.notDeepEqual(result.face, result.walker);
             assert.deepEqual(result.colors, [result.face, result.face, result.walker, result.walker]);

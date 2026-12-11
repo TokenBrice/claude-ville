@@ -24,6 +24,7 @@ import { tileToWorld, worldToTile, tileToWorldElevated } from './Projection.js';
 import { StaticPropSprite, buildStaticPropDrawables, lineOcclusionColumns } from './StaticPropDrawables.js';
 import { buildRestSeatPropSprites } from './RestSeats.js';
 import { buildOpenFrontSprites } from './OpenFront.js';
+import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
 import { createDepthDrawable, propPartSortY } from './DrawablePass.js';
 import { groundStateForAtmosphere } from './WorldFrameRenderer.js';
@@ -1349,6 +1350,7 @@ export const terrainSceneBuild = {
             () => this._runTerrainBakePasses(ctx, 'coast'),
             () => drawRaisedCoast(ctx, this.surfaceRegistry),
             () => this._drawTerrainOverlayTiles(ctx),
+            ...civicMasonrySteps(this.surfaceRegistry, layer => layer.draw(ctx)),
             () => this._drawLandmarkBridgeSpans(ctx),
             () => this.buildingRenderer?.drawGroundFoundations?.(ctx),
             () => this._drawAmbientGroundProps(ctx),
@@ -1453,8 +1455,11 @@ export const terrainSceneBuild = {
         };
         for (const surface of this.surfaceRegistry.surfaces) {
             const { tx, ty } = tileCoords(surface.tile);
+            // The high stairs and coping are part of the continuous civic masonry.
+            if (surface.route === 'archiveTerrace' || surface.route === 'commandKeepRise') continue;
             if (surface.kind === 'stair') {
                 const [, a, b] = surface.plane16;
+                if (Math.max(Math.abs(a), Math.abs(b)) > 128) continue;
                 const dir = a > 0 ? 'se' : a < 0 ? 'nw' : b > 0 ? 'sw' : 'ne';
                 const h = planeHeight(surface.plane16);
                 const stair = add(stairIds[dir], tx, ty, 64, 48, TERRACE_ANCHORS.stair, h);
@@ -1481,6 +1486,16 @@ export const terrainSceneBuild = {
         if (!this.sprites) return [];
         const sprites = this._buildVillageWallSprites();
         sprites.push(...this._buildBridgeNearRailSprites());
+        if (hasCivicMasonry(this.surfaceRegistry)) {
+            for (const [kind, tileX, tileY] of CIVIC_FURNITURE) {
+                sprites.push(new StaticPropSprite({
+                    tileX, tileY, id: 'civic.' + kind + '.' + tileX,
+                    bounds: { left: -18, top: kind === 'cypress' ? -56 : -32, right: 19, bottom: 4 },
+                    materialClass: kind === 'cypress' ? 'foliage' : 'timber',
+                    drawFn: (ctx, x, y) => drawCivicFurniture(ctx, x, y, kind),
+                }));
+            }
+        }
         const gateOrigin = this._tileToWorld(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
         const gateSprite = new StaticPropSprite({
             tileX: VILLAGE_GATE.tileX,
@@ -2622,7 +2637,7 @@ export const terrainSceneBuild = {
         const midX = (span.start.x + span.end.x) / 2;
         const midY = (span.start.y + span.end.y) / 2;
         return {
-            img,
+            img: span.id === 'central-river-bridge' ? civicSpanImage(img, this.propWinter.season === 'winter') : img,
             dims,
             x: Math.round(midX - anchorX),
             y: Math.round(midY - anchorY),

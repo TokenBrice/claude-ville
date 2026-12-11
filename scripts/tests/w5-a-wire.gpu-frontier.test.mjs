@@ -138,6 +138,13 @@ test('Harbor planar water keeps unified sea sky continuity and smooths coarse ti
         harborTiles,
         spillwaySplashes: [],
     });
+    const withSpring = waterInputs({
+        frontierCoast: { coast, contacts: new Uint8Array(0), exposure, key: 'test-archive-basin' },
+        waterMeta, harborTiles,
+        spillwaySplashes: [{ x: -592, y: 295, slope: 1 }, { x: -624, y: 328, slope: 1 }, { x: -656, y: 361, slope: 1 }],
+    });
+    assert.deepEqual(withSpring.planarRect, inputs.planarRect, 'the west spring cannot displace the Harbor mirror');
+    assert.deepEqual(withSpring.mask, inputs.mask, 'the Harbor keeps every previously reflective cell');
     const [rx, ry, rw, rh] = inputs.planarRect;
     assert.ok(rw > 0 && rw <= 1024 && rw % 2 === 0, `planarRect width ${rw} must be even and <= 1024`);
     assert.ok(rh > 0 && rh <= 512 && rh % 2 === 0, `planarRect height ${rh} must be even and <= 512`);

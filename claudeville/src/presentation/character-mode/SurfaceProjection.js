@@ -80,7 +80,7 @@ const SITE_ROWS = {
     commandKeepRise: [[14, 19, 13, 18]],
     windmillKnoll: [[0, 0, 9, 11], [1, 1, 9, 13], [2, 2, 11, 13]],
     lighthouseHeadland: [[8, 10, 27, 29], [11, 12, 26, 29], [13, 13, 26, 28]],
-    archiveTerrace: [[15, 18, 3, 9]],
+    archiveTerrace: [[15, 18, 3, 10]],
     westSeaCliffs: [[12, 16, 0, 1], [17, 21, 0, 0]],
 };
 
@@ -95,8 +95,8 @@ export const E2_SCULPTED_SITES = Object.freeze({
         id: 'commandKeepRise',
         name: 'Command Keep Rise',
         landmark: 'command',
-        elevationPx: 8,
-        elevation16: 128,
+        elevationPx: 24,
+        elevation16: 384,
         walkable: true,
         stairFlights: 1,
         bounds: siteBounds('commandKeepRise'),
@@ -125,8 +125,8 @@ export const E2_SCULPTED_SITES = Object.freeze({
         id: 'archiveTerrace',
         name: 'Archive Terrace',
         landmark: 'archive',
-        elevationPx: 16,
-        elevation16: 256,
+        elevationPx: 48,
+        elevation16: 768,
         walkable: true,
         stairFlights: 2,
         bounds: siteBounds('archiveTerrace'),
@@ -1582,14 +1582,20 @@ const ZERO_PLANE16 = Object.freeze([0, 0, 0]);
 
 // The shoulders follow the dry shoreline and the public approaches around each
 // landmark. Each row is [first y, last y, first x, last x], inclusive.
-// Low approach, ascending unit vector, number of eight-pixel flights.
+// Low approach, ascending unit vector, flight count. The high landing sets the rise.
 const ASCENTS = [
     [20, 19, -1, 0, 1],
+    [13, 21, 0, -1, 1],
+    [14, 21, 0, -1, 1],
+    [15, 21, 0, -1, 1],
     [9, 2, 1, 0, 1],
     [15, 2, -1, 0, 1],
     [24, 13, 1, 0, 1],
     [9, 20, 0, -1, 2],
+    [10, 20, 0, -1, 2],
 ];
+
+export const VILLAGE_TERRAIN_REVISION = 'village-three-waters-1';
 
 export function createVillageTerrain() {
     const tiles = new Map();
@@ -1611,20 +1617,32 @@ export function createVillageTerrain() {
     }
     for (const [x, y, dx, dy, flights] of ASCENTS) {
         const edge = dx > 0 ? 1 : dx < 0 ? 3 : dy > 0 ? 2 : 0;
+        const top = tileIndex(x + dx * (flights + 1), y + dy * (flights + 1));
+        const rise = tiles.get(top).surfaces[0].plane16[0] / flights;
         let from = put(x, y, 0, 'floor', [0, 0, 0], { walk: true, material: 'road' });
         for (let i = 1; i <= flights + 1; i++) {
             const tx = x + i * dx, ty = y + i * dy;
-            const low = 128 * (i - 1);
+            const low = rise * (i - 1);
             const to = i > flights ? [tileIndex(tx, ty), 2]
-                : put(tx, ty, 3, 'stair', [low + (dx < 0 || dy < 0 ? 128 : 0), dx * 128, dy * 128],
+                : put(tx, ty, 3, 'stair', [low + (dx < 0 || dy < 0 ? rise : 0), dx * rise, dy * rise],
                     { walk: true, material: 'ashlar' });
             links.push({ from, to, fromEdge: edge, toEdge: (edge + 2) % 4, bidirectional: true });
             from = to;
         }
     }
-    // Keep the river channel between Harbor and Forge open and unobstructed
-    // (no floating raised masonry millpond sitting mid-channel).
-    return { version: 1, revision: 'village-e2-3', tiles: [...tiles.values()], links, pools: [], spills: [] };
+    // The spring descends the west bank. Its fourth basin is the existing
+    // canal at -1 px. No raised tile projects into the shipping channel.
+    put(1, 18, 2, 'floor', [50 * 16, 0, 0], { material: 'ashlar', walk: false });
+    const pools = [], spills = [];
+    let upper;
+    for (const [index, height] of [50, 33, 16, -1].entries()) {
+        const basin = index + 1, h16 = height * 16;
+        pools.push({ id: basin, h16, flow: [0, 1] });
+        const lower = put(1, 19 + index, 1, 'water', [h16, 0, 0], { basin, material: 'shallowWater', walk: false });
+        if (upper) spills.push({ id: 'archive-' + index, frames: 4, upper, lower, edge: [[0, 256], [256, 256]] });
+        upper = lower;
+    }
+    return { version: 1, revision: VILLAGE_TERRAIN_REVISION, tiles: [...tiles.values()], links, pools, spills };
 }
 
 export const VILLAGE_SURFACES = createSurfaceRegistry(createVillageTerrain());

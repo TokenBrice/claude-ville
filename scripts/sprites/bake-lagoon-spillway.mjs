@@ -39,7 +39,8 @@ function spillway() {
     for (let f = 0; f < 4; f++) for (let dx = -16; dx < 16; dx++) {
         const x = f * 64 + cx + dx;
         const mx = cx + dx;
-        const foot = cy - Math.floor((dx + 1) / 2);
+        // The Archive spring falls toward +tileY, across the sunlit SW face.
+        const foot = cy + Math.floor(dx / 2);
         const cheek = dx < -9 || dx >= 9;
         for (let h = 0; h <= head; h++) {
             const row = head - h;
@@ -48,9 +49,9 @@ function spillway() {
             const arris = cheek && (dx === -16 || dx === 15 || h === 0);
             // (ashlar[0], the ramp's own warm ink: the spillway stays strictly on ART_RAMPS.)
             const color = arris ? ramps.ashlar[0] : cheek
-                ? weathered(nb3, x, y, wallCourseStop(dx + pool.x, row, head + 1, true), { mx, my: y })
+                ? weathered(nb3, x, y, wallCourseStop(dx + pool.x, row, head + 1, false), { mx, my: y })
                 : waterColor(dx, row, h, f);
-            art.pixel(x, y, color, cheek ? 'stone' : 'water', SURFACE_FACE.right, h);
+            art.pixel(x, y, color, cheek ? 'stone' : 'water', SURFACE_FACE.left, h);
         }
         if (cheek) {
             const y = foot - head - 1;
@@ -60,7 +61,7 @@ function spillway() {
                 if (y === 3 && ((dx + f) & 3) === 0) continue;
                 const spray = (dx + f + y + 18) % 4;
                 const color = y === 1 ? (spray === 0 ? ramps.snow[3] : ramps.snow[2]) : spray === 0 ? ramps.snow[2] : ramps.shallowWater[y === 2 ? 2 : 1];
-                art.pixel(x + y, foot + y, color, 'water', SURFACE_FACE.up, 0);
+                art.pixel(x - y, foot + y, color, 'water', SURFACE_FACE.up, 0);
             }
         }
     }

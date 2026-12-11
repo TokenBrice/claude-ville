@@ -304,7 +304,8 @@ export class IsometricRenderer {
         this.surfaceRegistry = VILLAGE_SURFACES;
         this._spillwaySplashes = this.surfaceRegistry.spills.map(spill => {
             const { pool } = spillContact(spill, this.surfaceRegistry);
-            return { ...pool, receivingTile: spill.lower[0] };
+            const [a, b] = spill.edge;
+            return { ...pool, slope: a[1] === b[1] ? 1 : -1 };
         });
         this.replay = options.replay || null;
         this.assets = options.assets || null;

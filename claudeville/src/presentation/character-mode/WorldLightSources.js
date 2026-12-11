@@ -1,3 +1,4 @@
+import { CIVIC_LAMPS, hasCivicMasonry } from './CivicMasonry.js';
 import { TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { INCIDENT_COLORS_RGB, THEME } from '../../config/theme.js';
 import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../config/scenery.js';
@@ -210,8 +211,8 @@ export const worldLightSources = {
         // walls and the bodies around it light by their height and facing.
         return this._litLanternGlowSources().map((source) => {
             const isBrazier = source.fixture === 'brazier';
-            const foot = { x: source.x, y: source.y + 10 };
-            const height = isBrazier ? 16 : 24;
+            const foot = { x: source.x, y: source.y + (source.height ?? 10) };
+            const height = source.height ?? (isBrazier ? 16 : 24);
             return normalizeLightSource({
                 id: `village.${source.fixture}.${source.tileX}.${source.tileY}`,
                 kind: 'point',
@@ -675,6 +676,18 @@ export const worldLightSources = {
         for (const prop of SCENIC_POINT_PROPS) {
             if (prop.id === 'prop.lantern') push(prop.tileX, prop.tileY);
             if (prop.id === 'prop.runeBrazier' || prop.id === 'prop.plazaBrazier') push(prop.tileX, prop.tileY, 'brazier');
+        }
+        // The spring's vaults and quay fixtures are already projected.
+        // Recover the foot tile for the existing dusk round, and use the
+        // actual mounting height for the pool and water reflection.
+        if (hasCivicMasonry(this.surfaceRegistry)) {
+            for (const lamp of CIVIC_LAMPS) {
+                const { x, height = 17 } = lamp;
+                const y = lamp.y + 3;
+                const tileX = (y + height) / TILE_HEIGHT + x / TILE_WIDTH;
+                const tileY = (y + height) / TILE_HEIGHT - x / TILE_WIDTH;
+                out.push({ x, y, height, tileX, tileY, fixture: 'sconce' });
+            }
         }
         this._lanternGlowSourcesCache = out;
         return out;

@@ -217,8 +217,7 @@ export function waterInputs(terrain) {
     for (let ty = 0; ty < MAP_SIZE; ty++) for (let tx = 0; tx < MAP_SIZE; tx++) {
         const key = tx + ',' + ty;
         const meta = terrain.waterMeta?.get(key);
-        const harbor = terrain.harborTiles?.has(key) || meta?.region === 'harbor'
-            || terrain.spillwaySplashes?.some(p => p.receivingTile === ty * MAP_SIZE + tx);
+        const harbor = terrain.harborTiles?.has(key) || meta?.region === 'harbor';
         if (!meta && !harbor) continue;
         const cx = (tx - ty) * TILE_WIDTH / 2, cy = (tx + ty) * TILE_HEIGHT / 2;
         wetLeft = Math.min(wetLeft, cx - TILE_WIDTH / 2); wetRight = Math.max(wetRight, cx + TILE_WIDTH / 2);
@@ -301,6 +300,12 @@ export function waterInputs(terrain) {
     const rectH = right < left ? 0 : Math.min(512, Math.min(coastMaxY - rectY, Math.ceil((bottom + 10 - rectY) / 2) * 2));
     const rect = right < left ? [0, 0, 0, 0] : [rectX, rectY, rectW, rectH];
     // A single field covers the duck ponds and Harbor. Only the Harbor owns planar color.
+    // A spring can be higher and farther west than any sea tile. Give it
+    // ripple cells without expanding (and clipping) Harbor's fixed mirror.
+    for (const { x, y } of terrain.spillwaySplashes || []) {
+        wetLeft = Math.min(wetLeft, x - 10); wetRight = Math.max(wetRight, x + 10);
+        wetTop = Math.min(wetTop, y - 6); wetBottom = Math.max(wetBottom, y + 14);
+    }
     const rippleScale = Math.min(RIPPLE_GRID_WIDTH / Math.max(1, wetRight - wetLeft), RIPPLE_GRID_HEIGHT / Math.max(1, wetBottom - wetTop));
     const rippleOrigin = Number.isFinite(wetLeft) ? [wetLeft, wetTop] : [0, 0];
     const boundary = new Uint8Array(RIPPLE_GRID_WIDTH * RIPPLE_GRID_HEIGHT * 4);
@@ -352,18 +357,13 @@ export function waterInputs(terrain) {
             if (contactStarts || !wetAbove) { mask[i] = d + 1; break; }
         }
     }
-    // The sluice cuts a real opening in the receiving bank. Preserve that
-    // opening when the coarse coast grid or the dithered planar collar misses it.
+    // Wet the footprint of each falling sheet on the shared ripple grid.
+    // The receiving basins are drawn by the terrain and the spill sprites.
     for (const p of terrain.spillwaySplashes || []) {
         for (let dx = -9; dx < 9; dx++) for (let depth = 0; depth < 8; depth++) {
-            const x = p.x + dx - ox, y = p.y - Math.floor((dx + 1) / 2) + depth - oy;
-            if (x < 0 || y < 0 || x >= w || y >= h) continue;
-            const cell = (y >> 1) * (w / 2) + (x >> 1);
-            localBasin[cell] = 1;
-            exposure[cell] |= 1 << ((x & 1) + 2 * (y & 1));
-            mask[y * w + x] = 4;
-            const rx = Math.floor((x + ox - rippleOrigin[0]) * rippleScale);
-            const ry = Math.floor((y + oy - rippleOrigin[1]) * rippleScale);
+            const y = p.y + Math.floor((p.slope ?? -1) * dx / 2) + depth;
+            const rx = Math.floor((p.x + dx - rippleOrigin[0]) * rippleScale);
+            const ry = Math.floor((y - rippleOrigin[1]) * rippleScale);
             if (rx >= 0 && ry >= 0 && rx < RIPPLE_GRID_WIDTH && ry < RIPPLE_GRID_HEIGHT)
                 boundary.set([255, 128, 128, 255], 4 * (ry * RIPPLE_GRID_WIDTH + rx));
         }

@@ -11,6 +11,7 @@
 import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js';
+import { civicSpanImage } from './CivicMasonry.js';
 import { maskedCanvas } from './OpenFront.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 
@@ -133,7 +134,7 @@ export function buildCentralBridgeParapetSprite({
     const layers = {};
     const paint = (channel) => (ctx, x, y) => {
         const image = channel === 'albedo'
-            ? (propWinter?.image?.(SPRITE_ID) || assets?.get?.(SPRITE_ID))
+            ? civicSpanImage(propWinter?.image?.(SPRITE_ID) || assets?.get?.(SPRITE_ID), propWinter?.season === 'winter')
             : (assets?.getCompanion?.(SPRITE_ID, channel) || assets?.getSidecar?.(SPRITE_ID, channel));
         if (!image) return;
         const cached = layers[channel];

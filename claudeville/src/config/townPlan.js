@@ -492,7 +492,7 @@ const approachFile = (...points) => Object.freeze(points.map(([tileX, tileY]) =>
 // off the petitioners' path and both bridge mouths. These are never
 // destinations for an ordinary visit or seeds for the route field.
 export const COURTYARD_STANDS = Object.freeze({
-    archive: approachFile([5, 19], [4, 19], [3, 19], [3, 20], [2, 20], [1, 20], [4, 21], [5, 21]),
+    archive: approachFile([5, 19], [4, 19], [3, 19], [3, 20], [2, 20], [2, 21], [4, 21], [5, 21]),
     command: approachFile([20, 17], [20, 16], [19, 16], [20, 15], [19, 15], [20, 14], [19, 14], [20, 13], [19, 13]),
 });
 export const APPROACH_FILES = Object.freeze({

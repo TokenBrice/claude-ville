@@ -635,10 +635,10 @@ test('strict D5 landmark guard permits 9 landmarks + Runic Tide-Terrace + Windmi
 });
 
 test('E2_SCULPTED_SITES elevation table, face-value ladder, and createE2PilotTerrain preset', () => {
-    assert.equal(E2_SCULPTED_SITES.commandKeepRise.elevationPx, 8);
+    assert.equal(E2_SCULPTED_SITES.commandKeepRise.elevationPx, 24);
     assert.equal(E2_SCULPTED_SITES.windmillKnoll.elevationPx, 8);
     assert.equal(E2_SCULPTED_SITES.lighthouseHeadland.elevationPx, 8);
-    assert.equal(E2_SCULPTED_SITES.archiveTerrace.elevationPx, 16);
+    assert.equal(E2_SCULPTED_SITES.archiveTerrace.elevationPx, 48);
     assert.equal(E2_SCULPTED_SITES.westSeaCliffs.elevationPx, 24);
     assert.equal(E2_SCULPTED_SITES.westSeaCliffs.walkable, false);
 

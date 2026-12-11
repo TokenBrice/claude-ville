@@ -49,7 +49,8 @@ import { captureCoastArtifact, restoreCoastArtifact, validCoastArtifact, coastAr
 // visual-terrain-v3.3 (Pass 1 P1-A): seamless 128×128 (4×4 tile period) NB3
 // macro-grain plates for soft grounds, meadow turf sweeps, and stone bodies.
 // visual-terrain-v3.4: quieter paving and turf at the three civic frontages.
-export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.4';
+// v3.5: the Archive bluff, spring, court and stone crossing.
+export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.5';
 const TERRAIN_ARTIFACT_DB = 'claudeville-terrain-artifacts';
 // The ceiling of one entry, and (schema 3) of all stored entries together:
 // at most ENTRY_LIMIT entries whose bytes sum to TERRAIN_ARTIFACT_AGGREGATE_BYTES.

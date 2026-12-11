@@ -709,7 +709,7 @@ export const DISTRICT_PROPS = [
     // rainwater cistern (W1-C; sparse cool rune rim gated strictly to night).
     { tileX: 1.0, tileY: 15.0, id: 'veg.boulder.mossy.large', layer: 'cache', district: 'knowledge', walkBlock: true },
     { tileX: 2.0, tileY: 17.0, id: 'veg.standingStone.mossy', layer: 'cache', district: 'knowledge', walkBlock: true },
-    { tileX: 1.15, tileY: 19.0, id: 'prop.archiveCistern', layer: 'cache', district: 'knowledge', walkBlock: true },
+    { tileX: 1.0, tileY: 18.0, id: 'prop.archiveCistern', layer: 'cache', district: 'knowledge', walkBlock: true },
     // Previously unused authored props populating foreground dead zones
     // (Tavern–Lighthouse headland, Mine–Gate–Tasks lawn, Archive & Tavern
     // greens), all clear of standing places.
@@ -778,12 +778,12 @@ export const DISTRICT_PROPS = [
     // on lawns no lane, visit slot, queue place or scenic point reaches;
     // standing places keep off it through VisitTileAllocator FIXTURE_PARTS,
     // and `walkBlock` takes the solid pieces out of the walk grid. The
-    // Archive's south-west lawn takes a hedgerow on the lake shore, clear of
+    // Archive's north-west lawn takes a hedgerow by the cliff, clear of
     // its door file, the west lawn a rose arbor beside the fountain (the
     // tower hides its east side); the well green a trough. (The laundry line
     // that stood on its lake lawn went north with the farm.)
     { tileX: 0.9, tileY: 16.9, id: 'prop.trellisArch', layer: 'cache', district: 'knowledge', walkBlock: true },
-    { tileX: 1.5, tileY: 21.0, id: 'veg.hedgerow', layer: 'cache', district: 'knowledge' },
+    { tileX: 2.15, tileY: 14.25, id: 'veg.hedgerow', layer: 'cache', district: 'knowledge' },
     { tileX: 11.3, tileY: 27.8, id: 'prop.wellTrough', layer: 'cache', district: 'civic', walkBlock: true },
     // Reeds and cattails on dry bank tiles of the lagoon's south shore and
     // the west river's south bank: never on water, a heron shallow or a duck
