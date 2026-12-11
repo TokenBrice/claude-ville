@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { readPng } from '../sprites/lib/png.mjs';
 import { loadSpriteManifest, spritesRoot } from '../sprites/manifest-utils.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
+import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
+import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { TILE_WIDTH, TILE_HEIGHT } from '../../claudeville/src/config/constants.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import {
@@ -515,8 +517,51 @@ test('Phase 2-B VillageWall: paintWallRun takes the ashlar plate on SW face ston
     }
 });
 
-test('TerrainArtifactStore: algorithm version bumped to visual-terrain-v3.3', () => {
-    assert.equal(TERRAIN_BAKE_ALGORITHM_VERSION, 'visual-terrain-v3.3');
+test('civic frontages ease joints, glints and turf grain locally, preserving the shore and kerbs', t => {
+    const { assets } = makeCanvasFixture(t, loadRealGrainPngs());
+    const buildings = new Map(BUILDING_DEFS.filter(b => ['archive', 'command', 'tavern'].includes(b.type))
+        .map(def => [def.type, new Building(def)]));
+    // The same dry street at the edge of the protected shore band and inland.
+    const bake = sd => bakeGround({
+        assets, world: { buildings }, scenery: { getTreeProps: () => [] },
+        _coastField: { key: '0:0:0:0:0:0', signedDistance: () => sd },
+        townSquareTiles: tileSet(12, 19, 18, 20),
+        mainAvenueTiles: tileSet(7, 24, 20, 20),
+        yardTiles: new Map([...tileSet(8, 10, 16, 18)].map(key => [key, 'archive'])
+            .concat([...tileSet(21, 24, 18, 19)].map(key => [key, 'tavern']))),
+    }, false, { debug: true });
+    const shore = bake(-1);
+    const inland = bake(-9);
+    assert.deepEqual(inland.color.surfaces, shore.color.surfaces);
+    assert.deepEqual(inland.color.aoBuf, shore.color.aoBuf);
+    const { surfaces, stepBuf, cols } = inland.color;
+    const joints = [0, 0, 0];
+    let glints = 0, grassChanges = 0, grassEdges = 0, shoreEdges = 0;
+    for (let i = 0; i < stepBuf.length; i++) {
+        const from = shore.color.stepBuf[i], to = stepBuf[i];
+        if (surfaces[i] === 0 && surfaces[i - 1] === 0) {
+            grassEdges += Number(to !== stepBuf[i - 1]);
+            shoreEdges += Number(from !== shore.color.stepBuf[i - 1]);
+        }
+        if (from === to) continue;
+        const sx = inland.x0 + i % cols + 0.5, sy = inland.y0 + Math.floor(i / cols) + 0.5;
+        const tx = sx / TILE_WIDTH + sy / TILE_HEIGHT, ty = sy / TILE_HEIGHT - sx / TILE_WIDTH;
+        assert.ok(tx > 6 && tx < 26 && ty > 13 && ty < 24, 'changes stay on the street');
+        assert.equal(to & GROUND_STOP_FLAGS.KERB_MASK, 0);
+        assert.equal(Math.abs(from - to), 1, 'only a single ramp stop moves');
+        if (surfaces[i] === 0) grassChanges++;
+        else if ((inland.stats.unitMap[i] & 255) === 3) {
+            assert.ok(to > from);
+            joints[tx < 11 ? 0 : tx < 20 ? 1 : 2]++;
+        } else if ((from & GROUND_STOP_FLAGS.STOP_MASK) === 4) glints++;
+    }
+    assert.ok(joints.every(n => n > 100), `softer Archive, Command and Tavern joints: ${joints}`);
+    assert.ok(glints > 100);
+    assert.ok(grassChanges > 100 && grassEdges < shoreEdges, 'fewer isolated turf transitions');
+});
+
+test('TerrainArtifactStore: cached terrain predating the civic frontages expires', () => {
+    assert.equal(TERRAIN_BAKE_ALGORITHM_VERSION, 'visual-terrain-v3.4');
 });
 
 // v0.76 B4 — the ashlar plate inside the coast bake's dressed quay faces.

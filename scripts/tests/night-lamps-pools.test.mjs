@@ -7,6 +7,11 @@ import { VILLAGE_NIGHT_LAMPS, AMBIENT_SCENIC_POINTS } from '../../claudeville/sr
 import { APPROACH_FILES, REST_SEATS, REST_STANDS, COMMAND_QUEUE } from '../../claudeville/src/config/townPlan.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
+import { getBuildingEffectAnchor } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
+import { buildingCenterToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
+import { Building } from '../../claudeville/src/domain/entities/Building.js';
+import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 import { SOURCE_ENERGY_BUCKETS } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { DEEP_NIGHT_FIXTURE_REACH } from '../../claudeville/src/presentation/character-mode/LightSourceRegistry.js';
 
@@ -46,6 +51,46 @@ test('street fixture pools use only the lamps clock gate, not weather or occupan
     assert.deepEqual(light.ground, { x: 100, y: 100 });
     assert.equal(light.height, 24);
     assert.equal(light.ownerId, null);
+});
+
+test('Archive spill faces out from the raised step while the gate and hearth leave cool pavement', () => {
+    const entries = new Map(loadSpriteManifest().buildings.map(entry => [entry.id, entry]));
+    const buildings = BUILDING_DEFS.filter(b => ['archive', 'command', 'tavern'].includes(b.type)).map(def => new Building(def));
+    const renderer = Object.assign(Object.create(BuildingSprite.prototype), {
+        buildings, motionScale: 0,
+        assets: { getEntry: id => entries.get(id), getAnchor: id => entries.get(id).anchor },
+        atmosphereState: { clock: { minuteOfDay: 23 * 60 } },
+        lightingState: { sourceEnergy: SOURCE_ENERGY_BUCKETS['deep-night'] },
+        _archiveReadIntensity: 1, _litGateByType: new Map(),
+        _buildingScreenCenter: b => buildingCenterToWorld(b),
+        _workTierFor: () => 'occupied', _workingVisitorCountFor: () => 1,
+        _surfaceCodeAt: () => null, _restMaskShowing: () => false,
+        _apertureSources: () => [], _ritualLightSources: () => [], _forgeSpillLightSources: () => [],
+    });
+    const fires = renderer.getLightSources();
+    assert.equal(fires.length, 2, 'reads elsewhere cannot light an empty Archive');
+    for (const b of buildings) renderer._litGateByType.set(b.type, { value: 1 });
+    const lights = renderer.getLightSources();
+    assert.deepEqual(lights.filter(light => light.fire), fires, 'watchfires stay on their own clock');
+    const archive = buildings.find(b => b.type === 'archive');
+    const { x, y } = buildingCenterToWorld(archive);
+    const [ax, ay] = entries.get('building.archive').anchor;
+    const [sx, sy] = getBuildingEffectAnchor('archive', 'step');
+    const door = lights.find(light => light.building === archive && light.kind === 'point');
+    const read = lights.find(light => light.building === archive && light.kind === 'spark');
+    for (const light of [door, read]) {
+        assert.deepEqual(light.ground, { x: x + sx - ax, y: y + sy - ay });
+        assert.equal(light.role, 'aperture');
+        assert.ok(light.normal[0] > 0 && light.normal[0] === light.normal[1]);
+        assert.ok(light.landmarkId > 0 && !light.fire && !light.ownerId);
+    }
+    assert.ok(read.radius < door.radius && read.intensity < door.intensity);
+    for (const type of ['command', 'tavern']) {
+        const primary = lights.find(light => !light.fire && light.buildingType === type);
+        assert.ok(primary.radius > 0 && primary.radius < door.radius * 0.8);
+    }
+    renderer._archiveReadIntensity = 0;
+    assert.deepEqual(renderer.getLightSources().filter(light => light.building === archive), [door]);
 });
 
 test('L1-5: deep night alone lets the lamp and brazier pools reach 15 % further', () => {

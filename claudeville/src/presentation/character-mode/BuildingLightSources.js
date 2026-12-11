@@ -104,6 +104,17 @@ export const PRESENCE_TIER_TABLE = Object.freeze({
 // emissive core and near-receiver spill keep their full energy (D4).
 export const SOURCE_HALO_RADIUS_CAP = 76;
 
+// Keep the Command gate between its watchfires and the Tavern hearth
+// inside the arcade. Only their primary pools contract, never room light.
+const FRONTAGE_RADIUS = Object.freeze({ command: 46, tavern: 42 });
+
+// The Archive stands on a raised terrace. Projecting to the flat footprint
+// drops its spill below the stairs. Both the lamp and the reading accent
+// face SE from the painted bottom step, even before the sidecar loads.
+const ARCHIVE_STEP = getBuildingEffectAnchor('archive', 'step');
+const ARCHIVE_FACING = Object.freeze([Math.SQRT1_2, Math.SQRT1_2]);
+const ARCHIVE_DOOR = Object.freeze({ foot: ARCHIVE_STEP, role: 'aperture', normal: ARCHIVE_FACING });
+
 function lerp(a, b, t) {
     return a + (b - a) * t;
 }
@@ -372,7 +383,7 @@ export function getLightSources(lightingState = this.lightingState) {
     }
     for (const source of this._ritualLightSources(energy.core)) out.push(this._withLightFoot(source, 'point'));
     for (const source of this._forgeSpillLightSources(energy.core)) out.push(this._withLightFoot(source, 'aperture'));
-    for (const source of this._archiveSpillLightSources(energy.core)) out.push(this._withLightFoot(source, 'aperture'));
+    for (const source of this._archiveSpillLightSources(energy.core)) out.push(source);
     // 2.4 / NE P3.1 — the lit panes and openings of each landmark's
     // emissive art: a room's glass emits its aperture pool only when its
     // roomGate exceeds ROOM_APERTURE_GATE_MIN (0.5), so a keeper pane at
@@ -400,13 +411,8 @@ export function getLightSources(lightingState = this.lightingState) {
     return out;
 }
 
-// Ground-spill light from the archive doorway: when reading is busy the warm
-// lamplight bleeds out the door and across the entrance steps via the
-// screen-composite light path (overlay sprite). Brightness tracks the read
-// counter (_archiveReadIntensity). Lamplight, not fire: it never flickers
-// (2.6). V8 — the read counter is village-wide; the spill stands on the
-// Archive's own night shift (a real worker inside), so a dark Archive
-// lights no step whatever is read elsewhere.
+// Heavy reading warms just the inner steps of the occupied door's pool.
+// The counter is village-wide, so only an arrived reader can raise it.
 export function archiveSpillLightSources(coreEnergy = 1) {
     const readIntensity = this._archiveReadIntensity || 0;
     if (readIntensity <= 0.4) return [];
@@ -414,26 +420,26 @@ export function archiveSpillLightSources(coreEnergy = 1) {
     const sources = [];
     for (const building of this.buildings) {
         if (building.type !== 'archive') continue;
-        const gate = this._emissiveGateFor(building);
+        const gate = this._nightShiftLit(building.type) * this._nightWindowGate();
         if (!(gate > 0)) continue;
         const entry = this.assets.getEntry(`building.${building.type}`);
         const center = this._buildingScreenCenter(building);
         const baseAnchor = this.assets.getAnchor(entry?.id || `building.${building.type}`);
-        const [stepX, stepY] = getBuildingEffectAnchor('archive', 'step', [168, 142]);
+        const [stepX, stepY] = ARCHIVE_STEP;
         sources.push(normalizeLightSource({
             id: `archive:${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}:spill`,
             kind: 'spark',
+            role: 'aperture',
+            normal: ARCHIVE_FACING,
+            landmarkId: GPU_LANDMARK_IDS.archive,
             origin: {
                 x: center.x - baseAnchor[0] + stepX,
                 y: center.y - baseAnchor[1] + stepY,
             },
             color: '#ffd98a',
-            radius: 40 + strength * 16,
-            // WorldFrameRenderer's reflection pass scales overlay alpha by
-            // `intensity`; drive it from the read counter so the spill
-            // brightens with reading. `alpha` is kept for any alpha-aware path.
-            intensity: (0.6 + strength * 0.9) * gate,
-            alpha: (0.18 + strength * 0.30) * 0.9 * coreEnergy * gate,
+            radius: 32 + strength * 8,
+            intensity: (0.32 + strength * 0.36) * coreEnergy * gate,
+            alpha: (0.12 + strength * 0.16) * coreEnergy * gate,
             overlay: 'atmosphere.light.lantern-glow',
             buildingType: building.type,
             building,
@@ -499,7 +505,7 @@ export function lightFootFor(building, origin, source = null, toWorld = null) {
     const landmarkId = GPU_LANDMARK_IDS[building?.type] || 0;
     if (Array.isArray(source?.foot) && toWorld) {
         const ground = toWorld(source.foot);
-        return { ground, height: Math.max(0, ground.y - origin.y), normal: null, role: source.role || 'fixture', landmarkId };
+        return { ground, height: Math.max(0, ground.y - origin.y), normal: source.normal || null, role: source.role || 'fixture', landmarkId };
     }
     const surface = Array.isArray(source?.at) ? this._surfaceCodeAt(building?.type, source.at) : null;
     if (surface) {
@@ -696,8 +702,9 @@ export function staticLightSources() {
             pushSource({
                 at: watchtower ? WATCHTOWER_LANTERN_FIRE.light : entry.lightSource,
                 foot: watchtower ? WATCHTOWER_LANTERN_FIRE.foot : undefined,
+                ...(b.type === 'archive' ? ARCHIVE_DOOR : {}),
                 color: entry.lightColor || 'rgba(255,210,140,0.4)',
-                radius: entry.lightRadius || 64,
+                radius: Math.min(entry.lightRadius || 64, FRONTAGE_RADIUS[b.type] ?? Infinity),
                 overlay: entry.lightOverlay || 'atmosphere.light.lantern-glow',
                 // 2.6 — the Forge hearth light shares its fallback's point
                 // and wins the dedupe, so it carries the fallback's flag.
@@ -723,7 +730,7 @@ export function staticLightSources() {
         }
         const fallback = BUILDING_LIGHT_FALLBACKS[b.type];
         if (fallback) {
-            pushSource(fallback);
+            pushSource(b.type === 'archive' ? { ...fallback, ...ARCHIVE_DOOR } : fallback);
         }
     }
     // A landmark whose surface code has not loaded yet keeps its analytic

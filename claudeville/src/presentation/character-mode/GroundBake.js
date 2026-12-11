@@ -100,7 +100,7 @@
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { DISTRICT_PROPS, FOREST_FLOOR_REGIONS, WORLD_TREE } from '../../config/scenery.js';
-import { TOWN_ROAD_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
+import { COMMAND_QUEUE, REST_SEATS, TOWN_ROAD_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES, FOOTING_MAX_ROWS } from '../../config/buildingGrounding.js';
 import {
     AXIS_FRAME, MEDALLION_RAMP, STONE_LATTICES, STONE_ROLE, latticeHash, lipOffset, medallionAt,
@@ -629,6 +629,19 @@ function buildTileGrid(r) {
     return { code, yardSurface, yardCool };
 }
 
+// Quiet ground behind the reading desks, petitioners and beer garden. Use
+// standing places from the plan, never live bodies. One ring of neighbours
+// feathers the change into the road, with no hard edge around a tile.
+function markFrontage(grid, { tileX, tileY }) {
+    for (let y = Math.ceil(tileY - 1); y <= tileY + 1; y++) {
+        for (let x = Math.ceil(tileX - 1); x <= tileX + 1; x++) {
+            if (x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE) continue;
+            const i = y * MAP_SIZE + x;
+            grid[i] = Math.max(grid[i], 1 - 0.4 * ((x - tileX) ** 2 + (y - tileY) ** 2));
+        }
+    }
+}
+
 // Macro value and warmth drift sampled at tile centres (bilinear per texel),
 // plus the forest-floor weight (0 outside FOREST_FLOOR_REGIONS, 1 a third of
 // the way in) that darkens the woods' grass by FOREST_FLOOR_STEP (5.4).
@@ -637,11 +650,19 @@ function buildDriftGrid(r) {
     const value = new Float32Array(N * N);
     const warm = new Float32Array(N * N);
     const forest = new Float32Array(N * N);
+    const frontage = new Float32Array(N * N);
     const anchors = [];
     for (const b of r.world?.buildings?.values?.() || []) {
         const drift = DISTRICT_DRIFT[b.type];
         if (!drift) continue;
         anchors.push({ x: b.position.tileX + b.width / 2 - 0.5, y: b.position.tileY + b.height / 2 - 0.5, ...drift });
+        if (b.type !== 'archive' && b.type !== 'command' && b.type !== 'tavern') continue;
+        for (const tile of b.visitTiles || []) markFrontage(frontage, tile);
+        if (b.type === 'command') {
+            for (const tile of COMMAND_QUEUE.slots) markFrontage(frontage, tile);
+        } else if (b.type === 'tavern') {
+            for (const seat of REST_SEATS) if (seat.building === 'tavern') markFrontage(frontage, seat);
+        }
     }
     for (let y = 0; y < N; y++) {
         for (let x = 0; x < N; x++) {
@@ -670,7 +691,7 @@ function buildDriftGrid(r) {
             forest[y * N + x] = f;
         }
     }
-    return { value, warm, forest };
+    return { value, warm, forest, frontage };
 }
 
 // Bilinear read of a tile-centre grid at fractional tile (tx, ty).
@@ -1879,6 +1900,9 @@ function* groundBands(r, withWeather = false, options = {}) {
             aoBuf[ti] = Math.round(ao * 255);
 
             const macro = drift.value[i00] * w00 + drift.value[i10] * w10 + drift.value[i01] * w01 + drift.value[i11] * w11;
+            // Leave the entire shore band, including dressed banks, alone.
+            const quiet = sd < -1 ? drift.frontage[i00] * w00 + drift.frontage[i10] * w10
+                + drift.frontage[i01] * w01 + drift.frontage[i11] * w11 : 0;
             const dither = BAYER[(row & 1) * 2 + (col & 1)];
             let rampId;
             let k;
@@ -1895,10 +1919,11 @@ function* groundBands(r, withWeather = false, options = {}) {
                     ? meadowPlate[((Math.floor(ty * 32) & 127) << 7) | (Math.floor(tx * 32) & 127)] * MEADOW_GRAIN_AMP
                     : 0;
                 // The forest floor shifts the sweeps half a step darker.
-                let q = subSample(sweep, tx, ty) + macro * 0.5 - FOREST_FLOOR_STEP * forestW + meadowGrain;
+                const detail = 1 - 0.7 * quiet;
+                let q = subSample(sweep, tx, ty) + macro * 0.5 - FOREST_FLOOR_STEP * forestW + meadowGrain * detail;
                 q = q < -1 ? -1 : q > 1 ? 1 : q;
                 const aq = q < 0 ? -q : q;
-                const qStep = Math.round(aq - 0.5 < 0.06 && aq - 0.5 > -0.06 ? q + dither * 0.16 : q);
+                const qStep = Math.round(aq - 0.5 < 0.06 && aq - 0.5 > -0.06 ? q + dither * 0.16 * detail : q);
                 const aoSteps = ao * 3.2;
                 const kRaw = 2 + qStep + wearStep - tuck * 0.8;
                 k = Math.round(kRaw + (tuck ? dither : 0)) - aoStepRound(aoSteps, dither);
@@ -1915,7 +1940,7 @@ function* groundBands(r, withWeather = false, options = {}) {
                 let medallion = -1;
                 const stonePlate = surface === S_PLAZA ? macroPlates.plaza : macroPlates.cobble;
                 const stoneGrainZ = stonePlate
-                    ? stonePlate[((Math.floor(ty * 32) & 127) << 7) | (Math.floor(tx * 32) & 127)]
+                    ? stonePlate[((Math.floor(ty * 32) & 127) << 7) | (Math.floor(tx * 32) & 127)] * (1 - 0.6 * quiet)
                     : 0;
                 if (surface === S_PLAZA) {
                     // W2.4 — an avenue's worn centre band crossing the plaza
@@ -1973,6 +1998,13 @@ function* groundBands(r, withWeather = false, options = {}) {
                 }
                 rampId = PAVE.ramp;
                 k = PAVE.stop;
+                // The body draw selects the palest stones first. Pull their
+                // black joints and hottest glints in one stop before wear
+                // and contact shade. The kerb and compass own their edges.
+                if (medallion < 0 && (UNIT.id & 0xffff) / 65536 + quiet > 1.15) {
+                    if (k === 0 && PAVE.lip === 3) k = 1;
+                    else if (k === 4) k = 3;
+                }
                 const cross = PAVE.cross;
                 if (unitMap && medallion < 0) unitMap[ti] = (((UNIT.id >>> 8) || 1) << 8 | PAVE.lip) >>> 0;
 
