@@ -99,9 +99,13 @@ test('manifest validation validates optional portraitAlert and portraitCelebrate
     t.mock.method(console, 'log', () => {});
     const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
     assert.ok(fable);
-    // Optional reactive portrait fields remain absent on non-opted-in characters.
-    assert.equal(fable.portraitAlert, undefined);
-    assert.equal(fable.portraitCelebrate, undefined);
+    // All 44 roster characters now ship reactive alert and celebrate portraits.
+    assert.equal(fable.portraitAlert, 'characters/agent.claude.fable/portrait.alert.png');
+    assert.equal(fable.portraitCelebrate, 'characters/agent.claude.fable/portrait.celebrate.png');
+    assert.equal(
+        manifest.characters.filter((entry) => entry.portraitAlert && entry.portraitCelebrate).length,
+        manifest.characters.length,
+    );
 
     fable.portraitAlert = 'characters/other/portrait.alert.png';
     fable.portraitCelebrate = 'characters/agent.claude.fable/sheet.png';

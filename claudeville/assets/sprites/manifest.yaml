@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-10-v075-pass3-full-mastery-r2"
+  assetVersion: "2026-12-11-v076-p1-portraits-medallions-parity"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -91,6 +91,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "3ea95fc1-4bbd-47f4-aaa5-a3ed9f22afd8", w: "d24c9c05-8061-4829-8429-34fef1260b15", se: "3e946315-6463-4151-87b2-f8f8676434cf", sw: "6edd6e38-2523-45be-9f79-1b6944c40271" }, gaze: { e: "fe975891-8a2a-42c4-b599-13949db6d53e", w: "22993b0d-1c62-4a2a-85b9-b00864891373", se: "9edfa7b2-1f45-477d-8fab-a6aced696e83", sw: "a1b9882f-f10c-4982-9d48-c14e4f8116c4" }, drink: { se: "69658de1-531d-4af5-a521-ae2d6c521561", sw: "d08fe413-0341-4e08-b653-f677a4c6106b" } } }
         animationStrips: { groups: { read: { s: "977ba596-a922-4f43-8a5d-6e5624535275", se: "46d9f912-e5ef-4163-9d33-f54cf271d710", e: "46d9f912-e5ef-4163-9d33-f54cf271d710", ne: "46d9f912-e5ef-4163-9d33-f54cf271d710", nw: "46d9f912-e5ef-4163-9d33-f54cf271d710", w: "46d9f912-e5ef-4163-9d33-f54cf271d710", sw: "46d9f912-e5ef-4163-9d33-f54cf271d710" }, celebrate: { se: "da9d3b83-0677-4c24-a013-0edd6213cb8b", e: "da9d3b83-0677-4c24-a013-0edd6213cb8b", w: "da9d3b83-0677-4c24-a013-0edd6213cb8b", sw: "da9d3b83-0677-4c24-a013-0edd6213cb8b" }, think: { se: "959cb1fa-b5be-4b2c-9934-163608e8888d", e: "959cb1fa-b5be-4b2c-9934-163608e8888d", w: "959cb1fa-b5be-4b2c-9934-163608e8888d", sw: "959cb1fa-b5be-4b2c-9934-163608e8888d" } } }
     portrait: characters/agent.claude.fable/portrait.png
+    portraitAlert: characters/agent.claude.fable/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.fable/portrait.celebrate.png
     portraitCrop: { x: 28, y: 9, w: 34, h: 30 }
     provenance: { characterId: 3cef2064-b3dd-4f17-ab8a-ff35ed2ee379 }
     palette_layer: claude
@@ -148,6 +150,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "f42f6575-8524-486d-a011-8bdb71536d4d", w: "e340c7cc-180a-4bfb-9a44-2f922db7107d", se: "ea0de5f5-0530-40d5-b003-5a89426d270a", sw: "10479326-5503-4764-915c-3c587bedbcf1" }, gaze: { e: "f1b5080a-7caf-485b-8ad6-0793154dc395", w: "b53bd140-cf3f-4966-9154-667e08dfb6d3", se: "a1000e23-418e-4ec7-a499-fcfbcfbde661", sw: "98efbf2f-86ea-4b92-bc78-3d5b18f17674" }, drink: { se: "ae032f0f-ea27-49c9-a852-71eaf885be71", sw: "0c70f1d2-3bc4-4dc8-a99a-bfe1a9d560cd" } } }
         animationStrips: { groups: { celebrate: { se: "5dbfea15-f9f0-4cb9-a5b3-7ff57e449a1e", e: "b6797699-c6c9-4735-a6a7-108c9359713e", w: "ad62faae-407d-4fe4-8456-8415173710bf", sw: "73ce5478-4e00-4b6b-9b07-3ec271d1cd83" }, think: { se: "0895530d-2bd8-4bdb-90a2-9182a088f13f", e: "4043ca4a-07ee-496a-b4d5-5cda39e455dc", w: "6257c59f-86f9-4af5-8e38-625873ddfedd", sw: "74e2b757-f638-46de-982a-1d00471d0029" } } }
     portrait: characters/agent.claude.fable.b/portrait.png
+    portraitAlert: characters/agent.claude.fable.b/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.fable.b/portrait.celebrate.png
     portraitCrop: { x: 29, y: 15, w: 34, h: 30 }
     # Sampled from sheet.png: crimson gown and violet capelet as robe; the gold
     # circlet and filigree as trim (3.1 % of opaque sheet pixels within the
@@ -210,6 +214,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "8dc48034-cc01-409c-8e08-7499dceb7076", w: "65904eff-3b6d-4669-abcb-0c51a7e9d4ae", se: "e660d5d7-6d85-4779-a798-be1c69427024", sw: "6a2a7f6a-5d47-4ee5-bd40-e48310c3041e" }, gaze: { e: "c9f7c53d-5dd1-4b2d-acd9-d460ec743ee7", w: "7c73170f-e827-4072-bbb7-21d48f09c82b", se: "818df9f2-7368-4494-9c3d-aa0192b84a9b", sw: "35a563a4-6c8e-4e27-b6d9-c1849f1c7713" }, drink: { se: "f22d70a6-b8e0-42ec-9c5e-4e9cf7096351", sw: "798da86e-6de1-4e15-b938-e92b260e94b1" } } }
         animationStrips: { groups: { read: { s: "3bf107c6-92c2-499c-8575-0f68dba182b1", se: "aa5ebade-2e50-4cb8-a3d6-a617b184cde2", e: "81f378a4-ef83-40b2-82c4-445664fd3851", ne: "1719c56c-9f71-41fd-aa8d-5263a973aaf1", nw: "bff633d2-91b9-4dbe-91bb-ac87657b0988", w: "e5495c02-a8aa-4856-8740-d940a2c98403", sw: "89ccb05a-c375-4263-884b-6473691bdf70" }, think: { se: "2773e90d-c28b-48fe-a334-0c2741d652c7", e: "485d3324-a890-4972-822a-3052196e3903", w: "dba7a1ec-3fbd-4ae5-87c0-ae1d4d27f656", sw: "cb892fa3-2b48-448e-ba2e-9017d2234c9b" }, celebrate: { se: "4f795552-93d5-4bf2-8d8a-3f06b7aae759", e: "0e8aff22-5442-4bcc-969a-3941bf125b7e", w: "f263c693-cc0f-41a8-bb7d-19d726d41d4b", sw: "eb44e92d-b07e-4b3b-9150-6fa6b45c2232" } } }
     portrait: characters/agent.claude.mythos/portrait.png
+    portraitAlert: characters/agent.claude.mythos/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.mythos/portrait.celebrate.png
     portraitCrop: { x: 31, y: 17, w: 34, h: 30 }
     provenance: { characterId: 315e38ff-ffc8-49a2-81c2-1062e34351eb, generationSize: 76, generationMode: pro }
     palette_layer: claude
@@ -255,6 +261,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "4aa926e2-fc13-4afc-8489-9818de80d0c8", w: "26f39a00-7b38-4a44-adb8-1750f6210cda", se: "54abff10-40a8-43b3-94e5-2a7097440530", sw: "6c209e9f-922d-4d7f-8b2f-aadb9d61eb59" }, gaze: { e: "3073784b-15a2-47e9-b226-a90a87d49a4a", w: "1822ad0e-d318-41ae-a803-14a3e3c44979", se: "382911cc-977a-478b-acf4-5adfe21f166c", sw: "e007fc4d-28ed-4fcc-8d20-fd1c0aa4e515" }, drink: { se: "31c6cadd-17c1-44d0-95a9-1fb4c6f9d708", sw: "155aad8e-27de-463e-b37a-ec394b7e3bea" } } }
         animationStrips: { groups: { read: { s: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", se: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", e: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", ne: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", nw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", w: "b3c39c0e-297b-410b-99dc-77e5a2363f0b", sw: "b3c39c0e-297b-410b-99dc-77e5a2363f0b" }, wait: { se: "caaa99b9-5eab-475d-a280-b4c9b2615650", e: "caaa99b9-5eab-475d-a280-b4c9b2615650", w: "caaa99b9-5eab-475d-a280-b4c9b2615650", sw: "caaa99b9-5eab-475d-a280-b4c9b2615650" }, think: { se: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", e: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", w: "1a5022f7-3fea-4579-aeee-a3f140b8a49c", sw: "1a5022f7-3fea-4579-aeee-a3f140b8a49c" }, celebrate: { se: "916c4129-59fd-4e3b-a6d7-520502af2835", e: "nano-banana-3-finish-nb3-2026-12-09", w: "916c4129-59fd-4e3b-a6d7-520502af2835", sw: "916c4129-59fd-4e3b-a6d7-520502af2835" } } }
     portrait: characters/agent.claude.opus/portrait.png
+    portraitAlert: characters/agent.claude.opus/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.opus/portrait.celebrate.png
     portraitCrop: { x: 29, y: 8, w: 34, h: 32 }
     provenance: { characterId: f8a273d6-1b74-4192-ba60-c9854d8e2683 }
     palette_layer: claude
@@ -303,6 +311,8 @@ characters:
         animationStrips: { groups: { read: { s: "36920ca0-87e9-48e4-9306-d5631cf4b322", se: "6b8f81d8-f6b5-430d-a7ac-5ba5aa99c67b", e: "b1bd2a98-5225-4f24-9323-aff3b287cdbc", n: "abef05e2-aa61-4c5a-b47a-e5dad0c025a1", nw: "a1c0d1ca-0ea9-4e88-8747-b8732ebfe694", w: "ae5af482-5452-4c9f-b261-bb16f49ba4db", sw: "8623d143-524b-4524-a0d4-fd560e9c1ec3" }, wait: { se: "91601c94-6d47-45af-8596-ce0fdc392f17", e: "5b0dedae-a7ba-4867-b690-5103e61f5cc1", w: "65b14557-3eba-4027-b9b2-7909af4fdaac", sw: "cb4062be-031b-4dd2-8a86-39cb5458a883" }, think: { se: "d123edfd-676c-4f71-afdb-6c13520fb7f7", e: "98425c20-986d-4179-9e33-28c8c6ca2514", w: "69654b6b-d59c-480b-8065-808cff3e5403", sw: "8bc160fb-ad5c-4d88-8f51-57d42101ed65" }, celebrate: { se: "1391546f-3966-4443-9d63-fe7ee99d983c", e: "40a1ee64-6b8d-479c-902c-d27fb5497a55", w: "6b317400-1fd1-4164-8052-0db70978fdcb", sw: "8bae2372-e65a-44ad-af6e-fb8e3567f404" } } }
     provenance: { characterId: 1622d08f-4388-44b1-b60c-8b6c583b3f92, generationSize: 76, generationMode: pro }
     portrait: characters/agent.claude.opus.b/portrait.png
+    portraitAlert: characters/agent.claude.opus.b/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.opus.b/portrait.celebrate.png
     portraitCrop: { x: 29, y: 15, w: 34, h: 32 }
     palette_layer: claude
     # Sampled from sheet.png: midnight hood and mantle, ivory robe, dusty trim.
@@ -346,6 +356,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker": { e: "12f095a5-563d-47cb-80f9-2b95dc42f011", w: "b04793f3-7af8-4217-ae2c-a4c47ced1e0f", se: "cb84a9c6-114d-41e4-91d9-1b01aa7b6b12", sw: "cd567f36-5ac1-455d-aa0e-cd686c1efc35" }, gaze: { w: "f6aa32af-6694-4294-b940-9d95e9efca7f", se: "16d60573-7c27-488f-bc13-aa75e8d14f4d", sw: "a7c06966-254a-475b-aef8-980c8fb37c4f" }, drink: { se: "11aefe18-444e-40fe-be47-caad162f1347", sw: "ccdce499-f533-4373-8c35-0f42bbc7a52b" } } }
         animationStrips: { groups: { read: { s: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", se: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", e: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", ne: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", nw: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", w: "5415fb2f-47c6-42a5-888e-439bf5fc14d6", sw: "5415fb2f-47c6-42a5-888e-439bf5fc14d6" }, wait: { se: "3250ab63-aa8c-45eb-a5d2-163455d38f79", e: "3250ab63-aa8c-45eb-a5d2-163455d38f79", w: "3250ab63-aa8c-45eb-a5d2-163455d38f79", sw: "3250ab63-aa8c-45eb-a5d2-163455d38f79" }, think: { se: "6952fac4-00b2-458d-91b2-8addf5a53b0c", e: "6952fac4-00b2-458d-91b2-8addf5a53b0c", w: "6952fac4-00b2-458d-91b2-8addf5a53b0c", sw: "6952fac4-00b2-458d-91b2-8addf5a53b0c" }, celebrate: { e: "38560c0e-b909-4f3e-8a64-495ea6f7fe96", w: "38560c0e-b909-4f3e-8a64-495ea6f7fe96", sw: "38560c0e-b909-4f3e-8a64-495ea6f7fe96" } } }
     portrait: characters/agent.claude.sonnet/portrait.png
+    portraitAlert: characters/agent.claude.sonnet/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.sonnet/portrait.celebrate.png
     portraitCrop: { x: 28, y: 14, w: 34, h: 32 }
     provenance: { characterId: 7044aaa0-6c61-4de2-896b-274eb15274b7, generationSize: 76, generationMode: pro }
     palette_layer: claude
@@ -395,6 +407,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { se: "ef2e01fd-8396-42cd-89a6-6f14cb2235d7", e: "305fc424-cb9a-4b5f-80e0-1bee41ae8019", w: "99f53c1c-a8e0-4b90-a5b6-e4a8847affbf", sw: "f475441a-2ad0-457d-a1c6-2163eef87f2c" }, gaze: { se: "18d7d539-b6ee-4335-a242-095ed6672e7a", e: "e22b8bed-c8f9-4486-a3b6-f6e0dae4368d", w: "4a5e09d8-fc9d-4d95-8d72-c55f739ab4ec", sw: "bee6a063-a290-4d6c-a7cc-0d23a7994c8d" }, drink: { se: "e4b22d43-bff6-4224-a560-d72cba1e6bef", sw: "c4b1ebff-d261-4c37-ab07-d79efb638d81" } } }
         animationStrips: { groups: { read: { s: "766734e5-3250-4149-b0e9-e05ad3e5e468", se: "766734e5-3250-4149-b0e9-e05ad3e5e468", e: "766734e5-3250-4149-b0e9-e05ad3e5e468", ne: "766734e5-3250-4149-b0e9-e05ad3e5e468", nw: "766734e5-3250-4149-b0e9-e05ad3e5e468", w: "766734e5-3250-4149-b0e9-e05ad3e5e468", sw: "766734e5-3250-4149-b0e9-e05ad3e5e468" }, wait: { se: "1794a05c-b4a7-46f2-96d6-15de7997b6ea", e: "1794a05c-b4a7-46f2-96d6-15de7997b6ea", w: "1794a05c-b4a7-46f2-96d6-15de7997b6ea", sw: "1794a05c-b4a7-46f2-96d6-15de7997b6ea" }, celebrate: { se: "eb03fb16-960b-4b3c-85ae-860495267edd", e: "eb03fb16-960b-4b3c-85ae-860495267edd", w: "eb03fb16-960b-4b3c-85ae-860495267edd", sw: "eb03fb16-960b-4b3c-85ae-860495267edd" }, think: { se: "cbffb98a-5183-416e-aa85-ff3e5490b195", e: "cbffb98a-5183-416e-aa85-ff3e5490b195", w: "cbffb98a-5183-416e-aa85-ff3e5490b195", sw: "cbffb98a-5183-416e-aa85-ff3e5490b195" } } }
     portrait: characters/agent.claude.haiku/portrait.png
+    portraitAlert: characters/agent.claude.haiku/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.haiku/portrait.celebrate.png
     portraitCrop: { x: 27, y: 18, w: 32, h: 30 }
     provenance: { characterId: 869837ef-4caf-4272-a11f-a20828a6b24e, generationSize: 76, generationMode: pro }
     palette_layer: claude
@@ -437,6 +451,8 @@ characters:
         generationSize: 116
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "c15e8f13-368f-4711-9cd4-f9aeb3e1396e", w: "46911ba6-2da4-42c7-861b-2a8ed96cc26f", se: "cd6b05a4-6683-43c8-9c00-a9fdba205171", sw: "32eb1b24-1063-4990-a443-27d6e7a6ea35" }, gaze: { e: "b46d2a71-8d25-4667-91dc-42016a99859b", w: "72615e37-6f04-4a3f-877d-5700a3a05f6d", se: "7d145e4e-2c4f-4d8b-a26c-0a9ba192a8a5", sw: "b268b9d3-b727-4cbf-bce0-20b31e7a17bc" } } }
     portrait: characters/agent.codex.gpt55/portrait.png
+    portraitAlert: characters/agent.codex.gpt55/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt55/portrait.celebrate.png
     portraitCrop: { x: 28, y: 15, w: 36, h: 30 }
     provenance: { characterId: 2d64b6cc-f4e4-4f71-ac1a-dc025a5e8650 }
     palette_layer: codex
@@ -481,6 +497,8 @@ characters:
         generationSize: 128
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "52bd7a6f-cbd9-4b40-abf3-9e6204056a9e", w: "1b8aac29-63c5-4150-82c1-ae9cc10e7499", se: "4c38c7f9-f070-4998-bdcc-23f53469e880", sw: "fd480aca-ee54-429b-ad14-5503b58a8e1b" }, gaze: { e: "dddbbde1-5a62-4ebf-abb8-e19b2309b2b2", w: "1cfb3973-d329-43f9-abf2-30adfae72fe1", se: "08e92fe8-12df-4dec-8144-8bd44be0c118", sw: "b711b5ed-71cf-4006-b6d2-87cb80dcfa8c" } } }
     portrait: characters/agent.codex.gpt55.high/portrait.png
+    portraitAlert: characters/agent.codex.gpt55.high/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt55.high/portrait.celebrate.png
     portraitCrop: { x: 27, y: 9, w: 38, h: 32 }
     provenance: { characterId: c005d237-9365-4544-8c85-54bb9d29ba1a }
     palette_layer: codex
@@ -526,6 +544,8 @@ characters:
         generationSize: 140
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "285f78c7-59af-4eda-9445-072b9cf02d31", w: "f9467bd4-f4ec-4bd6-bcf6-38c300175086", se: "791675da-79c9-4e42-9ba6-c3d50a6b9ae2", sw: "42a72fff-708c-43b7-8545-e5fc28acf617" }, gaze: { e: "c5a889b8-b706-4112-8f27-a88b04f13245", w: "f56e3ec2-e331-47c8-ad1d-7b3e7be3df46", se: "2aa407ee-6cb5-4a49-81ac-6847bc571991", sw: "8cd32d0b-83b8-4a76-a292-9add4454fa9f" } } }
     portrait: characters/agent.codex.gpt55.xhigh/portrait.png
+    portraitAlert: characters/agent.codex.gpt55.xhigh/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt55.xhigh/portrait.celebrate.png
     portraitCrop: { x: 28, y: 13, w: 38, h: 32 }
     provenance: { characterId: c591af5b-a4e7-494b-a289-e5f9f7f6caf6 }
     palette_layer: codex
@@ -589,6 +609,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.codex.gpt6astra/portrait.png
+    portraitAlert: characters/agent.codex.gpt6astra/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt6astra/portrait.celebrate.png
     portraitCrop: { x: 23, y: 12, w: 46, h: 42 }
     portraitFace: { x: 45, y: 24 }
     palette_layer: codex
@@ -645,6 +667,8 @@ characters:
         # Deterministic 2px horizontal seat on sw#2 (+2px).
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "8e56f3b7-d11a-4958-b171-cd50e036b00a", se: "247470b1-214a-44b2-a29f-e4a58befc1ce", e: "b1e60aa7-864e-47e7-b3f4-2765436e1716", ne: "055ec842-7f1a-4d79-a22d-b0c46c67a060", n: "3ec7889d-c395-44b2-b48b-aaa46d1f1ba3", nw: "7a4d2292-3c1c-45f5-9a5c-5332c217de89", w: "17d079aa-a805-4078-a5ff-31b6e1e780a8", sw: "b273d715-89b4-4a82-ba7b-d7835cbe3e82" } } }
     portrait: characters/agent.codex.gpt6astra.b/portrait.png
+    portraitAlert: characters/agent.codex.gpt6astra.b/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt6astra.b/portrait.celebrate.png
     portraitCrop: { x: 23, y: 12, w: 46, h: 42 }
     portraitFace: { x: 44, y: 30 }
     # Sampled from sheet.png: imperial violet cape/plume for crowd variants and
@@ -717,6 +741,8 @@ characters:
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "0ef145f0-7a88-42e6-8b55-92d99d07a67d", se: "3dcfd3e0-5eff-4c52-909a-ff9465236efa", e: "d8ded118-5a79-4254-a323-978a7c56d695", ne: "bc7c8700-06d5-4073-93fd-3ef16a370356", n: "88ef54ec-8090-474f-842e-a8daa6cd4d8c", nw: "272a0259-0287-46d4-92ba-bf213086061b", w: "97e04757-c702-4a3a-a820-8e6362d46845", sw: "fa29f881-d019-4d70-ade8-5c07a7be5696" } } }
         animationStrips: { groups: { think: { se: "ed65bfbc-09c8-4777-b7a0-43934c3c87f4", e: "4b3cbf29-dc1b-40b7-91a4-bc9a93cab38a", w: "20f9b297-7cd8-4ecb-85d5-dc227d04b7fb", sw: "c1e5e288-be0c-46e6-8ad9-cb1c656c2286" }, celebrate: { se: "943976b5-836e-4749-b642-f0025d97d426", e: "aae6f47c-c20b-46e3-82f1-247fdcf7e542", sw: "85f43c5c-bb56-4825-9d99-4d75898466ad", w: "c74b3892-d179-4ba7-b69d-3fbf4e23d643" } } }
     portrait: characters/agent.codex.gpt56sol/portrait.png
+    portraitAlert: characters/agent.codex.gpt56sol/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56sol/portrait.celebrate.png
     portraitCrop: { x: 26, y: 13, w: 40, h: 34 }
     provenance: { characterId: c3424b1d-2a37-47db-bc9a-dfb88bf53885 }
     palette_layer: codex
@@ -769,6 +795,8 @@ characters:
         animationStrips: { groups: { read: { s: "0667f1ad-519e-4302-8270-5788d72cf713", se: "26e0629c-5a95-4229-be55-1cae6f340a94", e: "a74a2215-72d8-4e55-b34e-519724302704", ne: "25482aad-7bff-4c47-b8f3-e666a4dcd1d0", n: "4c173cef-796a-4304-9cfe-ae4f12ed830e", nw: "8986477f-fd3e-4d60-9d0c-8e79a1b1079f", w: "9f8c7f5b-3ef5-469a-8652-09e42d2e5de3", sw: "f2ce0272-1972-475d-b91a-9bfe1b31cc4e" }, think: { se: "d439881a-713e-4bd6-9e1b-8cf7e171aad1", e: "1ea17a4d-92e7-44f5-8354-9ab25dfaaefd", w: "5d583c5a-e96c-40ab-a848-20135ca6e3c1", sw: "8bf0ddc3-ed7e-4a4f-9a8e-b3e0dcfd58c4" }, celebrate: { se: "83610acb-da5b-4654-a652-1bbc7ea12cf5", e: "31957868-870e-4708-86bb-06101e1b03a3", w: "1070fe22-5a3f-42c6-9582-40e5c891617c", sw: "acf507cb-8919-4b76-a0c0-0dce6e6012d4" } } }
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "0f8df773-1d51-4219-85eb-47a02ba2668c", se: "3882711a-687d-4fdf-a602-f60e7a7abcd2", e: "2d1cc331-7843-40af-a391-bab31fca285c", ne: "62a7ab0f-a8a3-48cd-942e-1128bf08e8ba", n: "20efbd09-4314-453a-a614-d7d25dc6de0f", nw: "65e2d8e3-4c6f-41e9-a19e-a68f700050de", w: "e7fe9c6f-1747-4477-98a9-5d337ab339d5", sw: "2736dcc0-0592-4a4d-9bf7-32377daedff1" } } }
     portrait: characters/agent.codex.gpt56sol.b/portrait.png
+    portraitAlert: characters/agent.codex.gpt56sol.b/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56sol.b/portrait.celebrate.png
     portraitCrop: { x: 28, y: 11, w: 36, h: 34 }
     provenance: { characterId: bafdea82-e961-40f3-9c4e-a321ccab3005, generationSize: 76, generationMode: pro }
     palette_layer: codex
@@ -808,6 +836,8 @@ characters:
         generationSize: 116
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "ba55f352-b063-4c74-974c-0433b2abf41b", w: "55767b98-a90d-458f-bb75-9792f21c17d4", se: "3e512c16-9d07-4219-b305-33888093bf29", sw: "4409cf6d-52e2-49e8-bdec-5752e6f78e24" } } }
     portrait: characters/agent.codex.gpt56terra/portrait.png
+    portraitAlert: characters/agent.codex.gpt56terra/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56terra/portrait.celebrate.png
     portraitCrop: { x: 28, y: 14, w: 36, h: 32 }
     provenance: { characterId: c4799a67-269a-42e3-bd30-030d5c01bc3f }
     palette_layer: codex
@@ -859,6 +889,8 @@ characters:
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "6ea3f408-7060-45cc-99ff-c494884d7bd2", se: "ae4bec2e-c773-4b9a-bc6b-5c47c9f09236", e: "e1a089e5-d525-4ac6-a9b9-18fbaaef5821", ne: "5871aee4-0853-4b96-8dfc-17847664b2e5", n: "a48733bc-fc46-46f4-bd5d-6122a64d3ce6", nw: "8fd816d3-a836-4109-bdf7-1c1f490b7e3a", w: "dca1f636-97b5-48ed-9cda-53b4bd7bf618", sw: "bf0cace3-4b6b-46de-bdc0-c7b41e7d9fb1" } } }
         animationStrips: { groups: { read: { s: "273e9224-684f-4ae5-9ebb-2d4a045d871b", se: "273e9224-684f-4ae5-9ebb-2d4a045d871b", e: "273e9224-684f-4ae5-9ebb-2d4a045d871b", ne: "273e9224-684f-4ae5-9ebb-2d4a045d871b", n: "273e9224-684f-4ae5-9ebb-2d4a045d871b", nw: "273e9224-684f-4ae5-9ebb-2d4a045d871b", w: "273e9224-684f-4ae5-9ebb-2d4a045d871b", sw: "273e9224-684f-4ae5-9ebb-2d4a045d871b" }, think: { se: "1fbe8805-870c-4078-8a6d-8554e4c750b3", e: "e9ab2738-25b6-4f9d-b7e3-a6dd41ef7edf", w: "62b2ee9d-f1e9-47fd-a926-c55ad7162cf6", sw: "976e9f69-9b33-4f84-8101-d842c13e8edb" }, celebrate: { se: "ae48d4f0-e535-453e-b791-fd4de5e91106", e: "7375273f-29c7-4d89-a424-d4d0f9f86021", w: "20eab189-03f3-4ca2-b3df-96f0d5739b29", sw: "36f56d40-5a02-4bce-8d17-6a3ebb7e4088" } } }
     portrait: characters/agent.codex.gpt56luna/portrait.png
+    portraitAlert: characters/agent.codex.gpt56luna/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56luna/portrait.celebrate.png
     portraitCrop: { x: 29, y: 14, w: 34, h: 36 }
     provenance: { characterId: a84176da-b4a8-4e2e-a98a-c80d16d36c43, generationSize: 76, generationMode: pro }
     palette_layer: codex
@@ -908,6 +940,8 @@ characters:
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "8010bba5-af7e-4029-abb3-5b85d956ae87", se: "4e1c1b1c-024f-4103-bb25-e5d6cf8cfb5b", e: "b5aef48a-6f66-469f-9671-9da36fb69ad2", ne: "dc9fe3f5-5fac-4c40-9505-9860acd13d66", n: "ba20f772-9298-4c9b-8234-38a5ddb0ad61", nw: "587bb963-bc3c-4505-9d87-1c16698e2285", w: "f132cc90-9b75-4943-bcac-f69df605047e", sw: "51c3b095-c170-4105-bc51-385030803d29" } } }
     # N/NW walk repaired with skeleton-v3 (the template walk dropped the cape).
     portrait: characters/agent.codex.gpt56luna.b/portrait.png
+    portraitAlert: characters/agent.codex.gpt56luna.b/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56luna.b/portrait.celebrate.png
     portraitCrop: { x: 29, y: 14, w: 34, h: 34 }
     provenance: { characterId: 8881d235-be6f-4bd3-b3b9-99e3098f2a91, animationGroupId: walk-skel-repair, repairedDirections: [north, north-west], animationSourceSize: 96, generationSize: 76, generationMode: pro }
     palette_layer: codex
@@ -948,6 +982,8 @@ characters:
         generationSize: 116
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "745347fc-310a-475e-afe1-24d68003eda3", w: "4d93f3a8-8c50-4ff0-abb3-2ef58d63856c", se: "e4dee400-ad5c-4194-85ab-9427389011c9", sw: "af5111ab-47ef-44a2-bb08-45e45d00b793" }, gaze: { e: "7f135c39-f42f-4e55-b835-b7c8c44d1f06", w: "002982ec-8f3c-4d7e-9f99-5f00d996651f", se: "61cf165c-2533-4c2d-afb2-06e05d29bd05", sw: "afb94189-626b-4302-ba4c-39a75a107626" } } }
     portrait: characters/agent.codex.gpt54/portrait.png
+    portraitAlert: characters/agent.codex.gpt54/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt54/portrait.celebrate.png
     portraitCrop: { x: 30, y: 16, w: 34, h: 30 }
     provenance: { characterId: a3960653-9e68-42f3-9569-82b7974477b3 }
     palette_layer: codex
@@ -988,6 +1024,8 @@ characters:
         generationSize: 108
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "5ea91d42-8b7c-4395-a589-15bc694c640b", w: "f78a48d0-f489-47d0-9ad0-bf676aafb82b", se: "2f0b48ea-eb62-41b0-91ee-8dad271852bb", sw: "6049f241-186a-4b59-8eb8-21b50511cf63" } } }
     portrait: characters/agent.codex.gpt53spark/portrait.png
+    portraitAlert: characters/agent.codex.gpt53spark/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt53spark/portrait.celebrate.png
     portraitCrop: { x: 31, y: 16, w: 32, h: 32 }
     provenance: { characterId: fbc5f021-cf8a-45de-8fc0-bf2b3497c134 }
     palette_layer: codex
@@ -1029,6 +1067,8 @@ characters:
         generationSize: 112
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "55ea47dd-164c-4dfe-8a37-3d58b1807e83", w: "4a48d198-c5d5-4b0b-9b08-8abf42bfc528", se: "7d3fdbb2-d91d-4d1d-beb0-e44e2ea492ea", sw: "92a745ea-b18a-4552-a7f2-92a9c0704b7b" }, gaze: { e: "1faab677-9eb6-4e4d-9cd4-a458e4012160", w: "748f2fff-8e94-48dc-9208-3b2dc5ac5d05", se: "35a764a3-921b-4e97-a1ad-62477728710d", sw: "837f8f8a-2edf-4487-bd63-6203d063bbea" } } }
     portrait: characters/agent.claude.base/portrait.png
+    portraitAlert: characters/agent.claude.base/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.base/portrait.celebrate.png
     portraitCrop: { x: 30, y: 13, w: 34, h: 34 }
     provenance: { characterId: f38d99a1-4cf7-4cca-aaaf-120737e6fdee }
     palette_layer: claude
@@ -1067,6 +1107,8 @@ characters:
         generationSize: 104
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "1b6e825e-14d9-444f-8ed0-557c77967a7e", w: "39186903-a4d4-4214-9052-62b352bb72b0", se: "60985fbe-89e7-4c00-a0d6-208fb8a2dfbf", sw: "c7d3b90d-1a7a-4709-9b38-61d8a5a82e45" }, gaze: { e: "ee84290d-9c67-4182-9d30-f1cf0d67594e", w: "a0915436-37e4-48de-bdf3-797b60721f59", se: "195cb6e8-0f96-4c8d-b6c4-44390682ee29", sw: "0ee20648-264b-4e90-b3bb-3869c2c89428" } } }
     portrait: characters/agent.codex.base/portrait.png
+    portraitAlert: characters/agent.codex.base/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.base/portrait.celebrate.png
     portraitCrop: { x: 30, y: 19, w: 32, h: 32 }
     provenance: { characterId: 5791ece8-3708-4431-86a4-31c5d5314777 }
     palette_layer: codex
@@ -1114,6 +1156,8 @@ characters:
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "871ddcd9-3b43-4e2a-bac2-5318ddf7c00b", w: "b152c9c2-1302-4298-a085-296ac192db92", se: "1a735acd-b0e2-4d72-8f0a-af89204ea097", sw: "b6d99ea2-c882-4293-b5cf-a5bd41fce087" }, "gaze+celebrate+think": { e: "615a6eb2-ff4d-40bf-bd92-9e80a1b31eb9", w: "3aa9bcb7-d8ee-4005-9704-cfb89f070f14", se: "38506b10-136f-409e-a4fa-ba8cd1c87865", sw: "d5904fc9-f95b-4406-9bb0-78bb0e9e4a59" }, drink: { se: "9144f4f6-ab24-4f4c-8930-ece0d52e8b73", sw: "813ae695-6268-4f02-8d7d-95d3bd17c0da" } } }
         animationStrips: { groups: { read: { s: "97027469-0ef8-4b6d-9985-e729a2f725e6", se: "97027469-0ef8-4b6d-9985-e729a2f725e6", e: "97027469-0ef8-4b6d-9985-e729a2f725e6", ne: "97027469-0ef8-4b6d-9985-e729a2f725e6", n: "97027469-0ef8-4b6d-9985-e729a2f725e6", nw: "d29b269f-81bd-4aa5-b355-eb34198ee8a2", w: "97027469-0ef8-4b6d-9985-e729a2f725e6", sw: "97027469-0ef8-4b6d-9985-e729a2f725e6" } } }
     portrait: characters/agent.gemini.base/portrait.png
+    portraitAlert: characters/agent.gemini.base/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.base/portrait.celebrate.png
     portraitCrop: { x: 30, y: 15, w: 32, h: 32 }
     provenance: { characterId: 33e0d69e-2f4f-411e-91cc-163c216017c8 }
     palette_layer: gemini
@@ -1410,6 +1454,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.gemini.neon/portrait.png
+    portraitAlert: characters/agent.gemini.neon/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon/portrait.celebrate.png
     portraitCrop: { x: 29, y: 15, w: 34, h: 32 }
     palette_layer: gemini
     # Sampled from sheet.png: charcoal-obsidian coat & cape take the crowd hue;
@@ -1478,6 +1524,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.gemini.neon.b/portrait.png
+    portraitAlert: characters/agent.gemini.neon.b/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.b/portrait.celebrate.png
     portraitCrop: { x: 29, y: 15, w: 34, h: 32 }
     palette_layer: gemini
     # Sampled from sheet.png: charcoal-obsidian hood & cloak take the crowd hue;
@@ -1648,6 +1696,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.gemini.flash/portrait.png
+    portraitAlert: characters/agent.gemini.flash/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.flash/portrait.celebrate.png
     portraitCrop: { x: 29, y: 17, w: 35, h: 32 }
     palette_layer: gemini
     paletteSource: { robe: ['#373554', '#1c1c32'], trim: ['#a75220', '#7f3619'] }
@@ -1689,6 +1739,8 @@ characters:
         generationSize: 108
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "ae2d635f-6ba7-4ad2-9203-4ff3b099e81a", w: "feba7e8e-afea-4ae5-b273-e95723099da9", se: "d5992f22-36ca-4929-8777-cac2c45290d9", sw: "ce66eebe-40a2-4e8f-a395-94cf45d7c729" } } }
     portrait: characters/agent.kimi.base/portrait.png
+    portraitAlert: characters/agent.kimi.base/portrait.alert.png
+    portraitCelebrate: characters/agent.kimi.base/portrait.celebrate.png
     portraitCrop: { x: 31, y: 17, w: 32, h: 32 }
     provenance: { characterId: d52fcc0a-ff5d-4435-9b53-271fb3d72ff1 }
     palette_layer: kimi
@@ -1730,6 +1782,8 @@ characters:
         generationSize: 140
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "989b9787-6c4a-44cd-bbf3-ba2511347fe1", w: "ce26c64a-2413-4eb5-b9c5-1b0fdafa934f", se: "155a0df6-8b02-4d12-b809-ffd771405b1a", sw: "7bf6a566-90a2-4135-98d5-3b1a63c2ac47" } } }
     portrait: characters/agent.deepseek.reasoner/portrait.png
+    portraitAlert: characters/agent.deepseek.reasoner/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.reasoner/portrait.celebrate.png
     portraitCrop: { x: 30, y: 12, w: 34, h: 30 }
     portraitFace: { x: 47, y: 22 }
     provenance: { characterId: 52c6aee3-fdf6-42a4-b5f5-8851b0145094 }
@@ -1886,6 +1940,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.deepseek.flash/portrait.png
+    portraitAlert: characters/agent.deepseek.flash/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash/portrait.celebrate.png
     portraitCrop: { x: 31, y: 15, w: 32, h: 32 }
     portraitFace: { x: 47, y: 23 }
     palette_layer: deepseek
@@ -1939,6 +1995,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.deepseek.flash.high/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.high/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.high/portrait.celebrate.png
     portraitCrop: { x: 31, y: 15, w: 32, h: 32 }
     portraitFace: { x: 46, y: 24 }
     palette_layer: deepseek
@@ -1989,6 +2047,8 @@ characters:
     generationMode: pro
     animations: [walk, breathing-idle]
     portrait: characters/agent.deepseek.flash.xhigh/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.xhigh/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.xhigh/portrait.celebrate.png
     portraitCrop: { x: 30, y: 12, w: 34, h: 30 }
     portraitFace: { x: 47, y: 23 }
     palette_layer: deepseek
@@ -2138,6 +2198,8 @@ characters:
         generationSize: 116
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "16bd8139-4428-4a73-9544-07789b6edfc0", w: "14b6a6b0-5aea-4067-b072-137ee3b88a9e", se: "deca868e-8d33-4574-a56a-4b5ec1cbe93b", sw: "b7876dd9-5818-4c75-9800-2736cf22612e" } } }
     portrait: characters/agent.grok.composer/portrait.png
+    portraitAlert: characters/agent.grok.composer/portrait.alert.png
+    portraitCelebrate: characters/agent.grok.composer/portrait.celebrate.png
     portraitCrop: { x: 30, y: 15, w: 32, h: 30 }
     provenance: { characterId: f70b6f4c-b250-40bd-b1ad-fcb1a16a17a2, generationSize: 76, generationMode: pro }
     palette_layer: grok
@@ -2194,6 +2256,8 @@ characters:
         animationStrips: { groups: { read: { s: "76e4d402-f7fa-4152-aae1-4cdd87785a92", se: "76e4d402-f7fa-4152-aae1-4cdd87785a92", e: "76e4d402-f7fa-4152-aae1-4cdd87785a92", ne: "76e4d402-f7fa-4152-aae1-4cdd87785a92", nw: "76e4d402-f7fa-4152-aae1-4cdd87785a92", w: "76e4d402-f7fa-4152-aae1-4cdd87785a92", sw: "76e4d402-f7fa-4152-aae1-4cdd87785a92" }, celebrate: { se: "4e57e930-efda-45d8-b7f7-a22104f1506d", e: "4e57e930-efda-45d8-b7f7-a22104f1506d", w: "4e57e930-efda-45d8-b7f7-a22104f1506d", sw: "4e57e930-efda-45d8-b7f7-a22104f1506d" }, think: { se: "cf63c80c-8ced-4dd5-be08-567defa99da9", e: "cf63c80c-8ced-4dd5-be08-567defa99da9", w: "cf63c80c-8ced-4dd5-be08-567defa99da9", sw: "cf63c80c-8ced-4dd5-be08-567defa99da9" } } }
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "dd962b01-ba98-4c43-8425-dfad1ee14ff4", se: "3ceef2f8-8a2b-4c5f-9c88-7f6509431fdf", e: "ccd42e36-ceff-47cd-afc1-71d70a65185c", ne: "ad826b68-b83f-475d-bb41-9e17351a6359", n: "5b5cf464-49a7-4443-8cad-efe6950746f6", nw: "271fd144-885a-450c-80a5-a61e0cc913bc", w: "ad16fe46-e492-4781-971a-d03664ecda96", sw: "2e944a59-c143-4720-a160-3c6ff08db6bc" } } }
     portrait: characters/agent.zai.glm/portrait.png
+    portraitAlert: characters/agent.zai.glm/portrait.alert.png
+    portraitCelebrate: characters/agent.zai.glm/portrait.celebrate.png
     portraitCrop: { x: 29, y: 17, w: 34, h: 32 }
     provenance: { characterId: 6714016d-77c0-4aea-92e7-316c69f5bd3e, generationSize: 76, generationMode: pro }
     palette_layer: zai
@@ -2253,6 +2317,8 @@ characters:
         # Deterministic 1-2px outline cord bridges on s#1,2,3,5 and e#1 keep hat tassels attached.
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "4e5872fe-e2b2-4231-9190-bb31d5966357", se: "f2dd1e36-862a-47ec-a79b-9795a8689849", e: "5c06ce2b-a0ca-47dd-bd5d-fcd1b0028945", ne: "7a41464a-23d9-41bf-b568-aefd6b0b02a9", n: "e7db05ad-ee64-4fa5-be2e-827ba9c1037f", nw: "c85c60c4-70ef-4044-a2f9-388340cb04d9", w: "ffa24797-223e-4c08-adc2-75d57e53bc45", sw: "74227f55-f176-47ed-8b37-3f77a6225834" } } }
     portrait: characters/agent.zai.glm.b/portrait.png
+    portraitAlert: characters/agent.zai.glm.b/portrait.alert.png
+    portraitCelebrate: characters/agent.zai.glm.b/portrait.celebrate.png
     portraitCrop: { x: 26, y: 15, w: 40, h: 36 }
     provenance: { characterId: b7f7dc6d-691b-45da-b5bc-9499071d5aef, generationSize: 76, generationMode: pro }
     palette_layer: zai
@@ -2306,6 +2372,8 @@ characters:
         animationStrips: { groups: { read: { s: "3197b151-2e1f-451f-af54-f0ed34e47bd1", se: "3197b151-2e1f-451f-af54-f0ed34e47bd1", e: "3197b151-2e1f-451f-af54-f0ed34e47bd1", ne: "3197b151-2e1f-451f-af54-f0ed34e47bd1", n: "3197b151-2e1f-451f-af54-f0ed34e47bd1", nw: "3197b151-2e1f-451f-af54-f0ed34e47bd1", w: "3197b151-2e1f-451f-af54-f0ed34e47bd1", sw: "3197b151-2e1f-451f-af54-f0ed34e47bd1" }, celebrate: { se: "a20bcc90-322f-453a-8325-64f85a560593", e: "a20bcc90-322f-453a-8325-64f85a560593", w: "a20bcc90-322f-453a-8325-64f85a560593", sw: "a20bcc90-322f-453a-8325-64f85a560593" }, think: { se: "571d2e78-d851-4a43-87e8-3afe205e5a48", e: "571d2e78-d851-4a43-87e8-3afe205e5a48", w: "571d2e78-d851-4a43-87e8-3afe205e5a48", sw: "571d2e78-d851-4a43-87e8-3afe205e5a48" }, drink: { se: "b5bc6991-f33e-4017-b7bb-ae09b36a54b3", sw: "b5bc6991-f33e-4017-b7bb-ae09b36a54b3" } } }
         templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "8c8d736e-74ae-4955-a53b-91b94a5ae10b", se: "570a7251-ecf6-4860-aa99-abbc8e34c847", e: "60ea3d71-6e57-42ae-980e-7d7f77e0ba7f", ne: "bd1368a5-cb89-4375-9092-407aa43053e6", n: "a1f97a3b-6f80-481d-b94d-0c27f56bc9a2", nw: "0feeb7de-40a0-40a0-a1b8-850846dbf295", w: "1fb5feb1-98d8-4cbd-b280-35aafefb1370", sw: "1c1c125b-32d8-4990-9fb7-b3a149c7715d" } } }
     portrait: characters/agent.zai.flash/portrait.png
+    portraitAlert: characters/agent.zai.flash/portrait.alert.png
+    portraitCelebrate: characters/agent.zai.flash/portrait.celebrate.png
     portraitCrop: { x: 30, y: 17, w: 32, h: 30 }
     provenance: { characterId: 218909b8-74db-4297-96d2-7b013cf5fdff, generationSize: 66, generationMode: pro }
     palette_layer: zai

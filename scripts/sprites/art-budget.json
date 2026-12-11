@@ -259,10 +259,6 @@
       "maxTierA": 0.0857,
       "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
     },
-    "building.portal": {
-      "maxTierA": 0.1385,
-      "reason": "pre-Wave-0 buildings baseline; ratchet down on touch"
-    },
     "equipment.codex.dawnblade": {
       "maxTierA": 0.4086,
       "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
@@ -270,10 +266,6 @@
     "equipment.codex.greatsword": {
       "maxTierA": 0.279,
       "reason": "pre-Wave-0 equipment baseline; ratchet down on touch"
-    },
-    "overlay.accessory.circlet": {
-      "maxTierA": 0.5577,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
     },
     "overlay.accessory.effortMax": {
       "maxTierA": 0.2049,
@@ -285,35 +277,6 @@
     },
     "overlay.accessory.effortXhigh": {
       "maxTierA": 0.1528,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.featherCap": {
-      "maxTierA": 0.3195,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.hairTuftLight": {
-      "maxTierA": 0.72,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.hornedHelm": {
-      "maxTierA": 0.1793,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.laurelCrown": {
-      "maxTierA": 0.1006,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.strawHat": {
-      "maxColours": 51,
-      "maxTierA": 0.3129,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.turban": {
-      "maxTierA": 0.6223,
-      "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
-    },
-    "overlay.accessory.wingedHelm": {
-      "maxTierA": 0.5366,
       "reason": "pre-Wave-0 accessories baseline; ratchet down on touch"
     },
     "prop.anchorChain": {

@@ -276,7 +276,7 @@
       "id": "building.portal",
       "materialClass": "stone",
       "sourcePath": "buildings/building.portal/base.png",
-      "sourceSha256": "c8482ec05fbb0e70f5d6ad419d20afa1250f9f002e8776ebf85c60f245c98497",
+      "sourceSha256": "a5fd6de2ec493843ef7557004208c1799a2d41bc5e4852feac3081547c717b0d",
       "sourceSize": {
         "h": 264,
         "w": 312
@@ -572,10 +572,10 @@
     }
   },
   "channelSha256": {
-    "albedo": "ee834ef9b9db6ebdc27d697801a1410d5780417a5dbb808a03b1cad8ff3ae300",
-    "emissive": "4a274c630a39ef5788dfe3470e738baeeb2bec4662a3285e6e66eaac371c1929",
-    "material": "87dc9900fb585cf58cdfe01e28a6eacf9db24eff9f477ebeb1b2b9222a079c7c",
-    "occluder": "ffe52430c699a31f65b5ca8fed665cc1e1990741058150d7bd50e5f8fbc217aa"
+    "albedo": "52694577e7698cba2c97c7150f49238c38efbf04b533d2c8187ebda0106d6f40",
+    "emissive": "a2c48fdc7050df968d3c47dcdb917aac83543a8515dffb5ad30ce1fcf6b82b6d",
+    "material": "3cd5ef2d4b83ec8daa34bacc5b441fce9bf76dba7536dba97e52bf96812366cb",
+    "occluder": "1020487266f9f77ded4b0d2956f121becf511b561ab5963704894923db80fbdd"
   },
   "channels": {
     "albedo": "assets/sprites/atlases/world-pilot.albedo.png",
@@ -889,7 +889,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "67e92c0cb19fb5f95d2c7c7b0fc3972fae6342c175a60490ea0cfab689942ae4",
+      "sourceSha256": "56f8341060b0bfb65dfd1cfcbb058a60a0bc326c02e4f1feef2617d7a4d1c5d6",
       "sourceSize": {
         "h": 93,
         "w": 105
@@ -1230,7 +1230,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "f7a9dd2b01667880dfe79b2b8c7e81f695e7f9c427ed95b722ff99bab27ec9ec",
+      "sourceSha256": "630bd42af30ce88e2c77ad0b866ad69d8a4f69b5ac27001eca3d2e2c49e3ddfd",
       "sourceSize": {
         "h": 40,
         "w": 66
@@ -1275,7 +1275,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "db979df11da2dec740d78b70838c5fa32741732e30a41bf64c172dff18451f9d",
+      "sourceSha256": "58a6d429f0deb64202c475e5c551b5d788b4a6c7801dc83034528347cdb4647e",
       "sourceSize": {
         "h": 80,
         "w": 120
@@ -1662,7 +1662,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "fd0b5fe0ae737d56abab4314d673e1d7bbc03f33b098ef741a04aebe8f2d2c8e",
+      "sourceSha256": "43f7cbc69b1655c62c0c4d60b54569766ac51667bcb856591e15159cc6fc86ac",
       "sourceSize": {
         "h": 58,
         "w": 420
@@ -2015,7 +2015,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "c8482ec05fbb0e70f5d6ad419d20afa1250f9f002e8776ebf85c60f245c98497",
+      "sourceSha256": "a5fd6de2ec493843ef7557004208c1799a2d41bc5e4852feac3081547c717b0d",
       "sourceSize": {
         "h": 264,
         "w": 312
@@ -2169,7 +2169,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "bf98bae702349a850d5c6a1d56b14c42e1ee9f4d0357a37fe83c1f3f482c1aee",
+      "sourceSha256": "6ecbd9599e8b059c0aca5400f81ae56ce1f2ad39d63b41c743044c9220111363",
       "sourceSize": {
         "h": 121,
         "w": 56
@@ -2214,7 +2214,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "f7eefe128366c1b5411dd4ea5cb8217218ed96fdaf47887e798263154ad63f2a",
+      "sourceSha256": "de02d2df0d61414eadb30d38db509de845615408841c538ad0aa730ae7e5125a",
       "sourceSize": {
         "h": 264,
         "w": 312
@@ -2259,7 +2259,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "aaf3064af12cc71eec14e8372f049aeb731577de473622ec093806a25872ba37",
+      "sourceSha256": "8046cdc65aa2b97e6ed697a1f1ca5c3a343a5df02dce474baae1207f5fa526fc",
       "sourceSize": {
         "h": 264,
         "w": 312
@@ -2549,7 +2549,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "f2c8bac0fdca49fd4211320b097d9ac273ea1a0defc1eb4b76e81149a64ab9ec",
+      "sourceSha256": "178d808e49d6597de51e0d94a433429e0c76716b1e6faeeb70f225ddeb209c36",
       "sourceSize": {
         "h": 288,
         "w": 296
@@ -2844,7 +2844,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "de2778a8c19037cb8f86185e790c5918e8ae23fc8ca2fa21108141245880b6ed",
+      "sourceSha256": "49816a2d07db4e17a7fbe60f8be96e2caf3aa603703b1400e1c8b2b0aede2042",
       "sourceSize": {
         "h": 25,
         "w": 18
