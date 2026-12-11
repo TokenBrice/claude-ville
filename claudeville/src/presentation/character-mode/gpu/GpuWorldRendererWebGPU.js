@@ -124,7 +124,8 @@ import {
     collectRainRippleImpulses,
     computeWetRippleBounds,
 } from './wgpu/WaterRippleCompute.js';
-import { WindFieldCompute, WIND_EMBER_MAX_CAPACITY, WIND_WORLD_BOUNDS } from './wgpu/WindFieldCompute.js';
+import { WindFieldCompute, normalizeEmitters, WIND_EMBER_MAX_CAPACITY, WIND_WORLD_BOUNDS } from './wgpu/WindFieldCompute.js';
+import { baseWindX } from '../Wind.js';
 import { VolumetricShaftsPass } from './wgpu/VolumetricShaftsPass.js';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../../config/constants.js';
 import { GpuWgpuTimer } from './wgpu/GpuWgpuTimestamps.js';
@@ -436,6 +437,7 @@ export class GpuWorldRendererWebGPU {
         this._uploadByteKinds = { wholeImages: 0, imagePatches: 0, albedoPage: 0, typedFields: 0, lightRecords: 0 };
         this._onVisibilityChange = () => {
             this._frontierVisibilityReset = true;
+            this.lastFrameReused = false;
             this._pendingPresentIntervalMs = null;
             this.qualityLadder.clearPacing();
         };
@@ -738,6 +740,7 @@ export class GpuWorldRendererWebGPU {
     // not echo `extended` tone mapping ends HDR here for good; the host
     // (`onDisplayChange`) re-publishes the display status so SET says so.
     _applyDisplay(variant) {
+        this.lastFrameReused = false;
         this._display = variant;
         this._compositeRolesBindGroup = null;
         if (!this._configureCanvas()) {
@@ -1070,6 +1073,7 @@ export class GpuWorldRendererWebGPU {
     }
 
     resize(width, height) {
+        this.lastFrameReused = false;
         resizeWorldBacking(this, width, height);
         if (this.canvas) {
             if (this.canvas.style) {
@@ -1116,10 +1120,11 @@ export class GpuWorldRendererWebGPU {
         }
         if (!changed) return;
         this._releaseFrontier();
-        this._frameReuse?.invalidate();
     }
 
     _releaseFrontier() {
+        this.lastFrameReused = false;
+        this._frameReuse?.invalidate();
         for (const entry of this._frontierPasses.values()) entry.pass?.release();
         this._frontierPasses.clear();
         this._frontierPreparedBytes = 0;
@@ -1197,6 +1202,8 @@ export class GpuWorldRendererWebGPU {
                 if (name === 'mirror') this._frontierPreparedBytes += pass.mirrorUniformBuffer.size + pass.resolveUniformBuffer.size;
                 if (name === 'ripples') this._frontierPreparedBytes += pass.paramsBuffer.size + pass.impulseBuffer.size;
                 entry.ready = true;
+                // Preparation can finish after the idle loop stopped staging frames.
+                this.lastFrameReused = false;
             }).catch(error => {
                 entry.error = String(error?.message || error);
                 pass?.release();
@@ -2204,19 +2211,9 @@ export class GpuWorldRendererWebGPU {
         return ripple.encode(encoder, { ...motion, dtSec });
     }
 
-    _encodeFrontierWater(encoder, records, target, emission, feed, basinRect = null) {
-        const { bake, exposure, contact, basin, planarRect, maskView } = this._waterInputs;
+    _stageMirror(records, feed) {
         const pass = this._frontierPasses.get('mirror').pass;
-        const state = this._frameState;
-        const waterZ = state.basinParams[0];
-        const [left, top, width, height] = planarRect;
-        const scale = state.cameraScale;
-        const projected = basinRect || projectPlanarBasinRect(planarRect, state.cameraXy, scale, this.width, this.height);
-        if (!projected.visible) {
-            pass.markMirrorStale();
-            return;
-        }
-        const { x, y, w, h } = projected;
+        const waterZ = this._frameState.basinParams[0];
         const mirrorBatches = this._mirrorBatches;
         let count = 0, batchCount = 0;
         let admittedCount = null;
@@ -2281,10 +2278,27 @@ export class GpuWorldRendererWebGPU {
             }
             mirrorBatches.length = batchCount;
         }
-        if (count) {
+        return { byteLength: count * 48, admittedCount, captureMirror, mirrorBatches };
+    }
+
+    _encodeFrontierWater(encoder, records, target, emission, feed, basinRect = null, stagedMirror = null) {
+        const { bake, exposure, contact, basin, planarRect, maskView } = this._waterInputs;
+        const pass = this._frontierPasses.get('mirror').pass;
+        const state = this._frameState;
+        const waterZ = state.basinParams[0];
+        const [left, top, width, height] = planarRect;
+        const scale = state.cameraScale;
+        const projected = basinRect || projectPlanarBasinRect(planarRect, state.cameraXy, scale, this.width, this.height);
+        if (!projected.visible) {
+            pass.markMirrorStale();
+            return;
+        }
+        const { x, y, w, h } = projected;
+        const { byteLength, admittedCount, captureMirror, mirrorBatches } = stagedMirror || this._stageMirror(records, feed);
+        if (byteLength) {
             const usage = globalThis.GPUBufferUsage;
-            this._ensureBuffer('_mirrorBuffer', '_mirrorBufferBytes', count * 48, usage.VERTEX | usage.COPY_DST, 'harbor-mirror-quads');
-            this.device.queue.writeBuffer(this._mirrorBuffer, 0, this._mirrorStaging.buffer, 0, count * 48);
+            this._ensureBuffer('_mirrorBuffer', '_mirrorBufferBytes', byteLength, usage.VERTEX | usage.COPY_DST, 'harbor-mirror-quads');
+            this.device.queue.writeBuffer(this._mirrorBuffer, 0, this._mirrorStaging.buffer, 0, byteLength);
             for (const batch of mirrorBatches) batch.instanceBuffer = this._mirrorBuffer;
         }
         // Horizontal refraction never crosses strip boundaries. Reuse this bounded
@@ -2319,6 +2333,60 @@ export class GpuWorldRendererWebGPU {
             skyNear: linearSky(state.skyNear), coastOrigin: [left, top, ...this._waterInputs.rippleOrigin],
             rippleSize: [RIPPLE_GRID_WIDTH, RIPPLE_GRID_HEIGHT, this._waterInputs.rippleScale, planarRect[1]],
             revision: state.frontier[2] });
+    }
+
+    // Under reduced motion neither compute pass steps. The frame uniforms already
+    // cover the mask, camera, tide and lighting. Compare the remaining pass inputs
+    // by value, including reflected geometry that has no scene record (pier proxies).
+    _stageFrontierReuse(reuse, batches, feed, windEmitters, shaftScene, mirror) {
+        const mask = this._frontierMask;
+        if (mask & FRONTIER_BITS.wind) {
+            const wind = this._frontierPasses.get('wind').pass;
+            const weather = feed.weather || feed.atmosphere?.weather;
+            reuse.scalar(weather && baseWindX(weather));
+            reuse.scalar(wind._revision);
+            reuse.scalar(wind.getCurrentFieldView());
+            const emitters = normalizeEmitters(windEmitters, wind.worldBounds, wind.gridSize);
+            reuse.scalar(emitters.length);
+            for (const emitter of emitters) for (const value of Object.values(emitter)) reuse.scalar(value);
+        }
+        if (mask & FRONTIER_BITS.ripples) {
+            const ripple = this._frontierPasses.get('ripples').pass;
+            reuse.scalar(ripple._revision);
+            reuse.scalar(ripple.getReadView());
+        }
+        if (mask & (FRONTIER_BITS.mirror | FRONTIER_BITS.ripples)) {
+            reuse.scalar(this._waterInputs);
+            reuse.scalar(this._waterInputs?.bake.key);
+        }
+        if (mirror) {
+            if (mirror.byteLength) reuse.bytes(this._mirrorStaging, mirror.byteLength);
+            reuse.scalar(mirror.mirrorBatches.length);
+            for (const batch of mirror.mirrorBatches) {
+                reuse.scalar(batch.bindGroup);
+                reuse.scalar(batch.instanceCount);
+            }
+        }
+        if (mask & FRONTIER_BITS.surfaceDepth) {
+            for (const batch of batches) {
+                const first = batch.records[0];
+                if (!(first.flags & GPU_RECORD_FLAGS.surfacePage)) continue;
+                const source = first.surfaceSource;
+                reuse.scalar(first.surfaceKey || first.textureKey);
+                reuse.scalar(source);
+                reuse.scalar(source?.width);
+                reuse.scalar(source?.height);
+                reuse.scalar(source?.data || immutableSourceSignature(source));
+            }
+        }
+        if (shaftScene) {
+            reuse.scalar(feed.timeMs);
+            reuse.scalar(shaftScene.hour);
+            reuse.scalar(shaftScene.weather?.cloudCover);
+            reuse.scalar(shaftScene.forgeActive);
+            reuse.scalar(shaftScene.forgeEnabled);
+            reuse.scalar(shaftScene.archiveEnabled);
+        }
     }
 
     render(input = {}, repeatOutput = false) {
@@ -2420,11 +2488,26 @@ export class GpuWorldRendererWebGPU {
                 this._writeBatchSlot(batches.length + index, markBatches[index], { mark: true });
             }
             const batchByteLength = (batches.length + markBatches.length) * BATCH_UNIFORM_STRIDE;
+            const mask = this._frontierMask;
+            const basinRect = (mask & FRONTIER_BITS.mirror) && this._waterInputs
+                ? projectPlanarBasinRect(this._waterInputs.planarRect, this._frameState.cameraXy, this._frameState.cameraScale, this.width, this.height)
+                : null;
+            const basinVisible = Boolean(basinRect?.visible);
+            let shaftScene = null;
+            if (mask & FRONTIER_BITS.shafts) {
+                const forge = records.find(r => r.shaftReceiver && r.id?.startsWith('building.forge'));
+                shaftScene = { atmosphere: feed.atmosphere, hour: feed.atmosphere?.clock?.minuteOfDay / 60,
+                    weather: feed.weather, forgeActive: forge?.daytimeEmitter, forgeEnabled: Boolean(forge),
+                    archiveEnabled: records.some(r => r.shaftReceiver && r.id?.startsWith('building.archive')) };
+            }
             const shaderTimeMs = this._frameState.timeMs;
             const clockMoved = this._stagedShaderTimeMs !== undefined && !Object.is(shaderTimeMs, this._stagedShaderTimeMs);
-            const fresh = this._frontierMask !== 0 || forceFreshOutput || clockMoved || timerWasPending
+            const frontierNeedsSubmit = mask && (!feed.reducedMotion || this._frontierVisibilityReset
+                || (feed.waterImpulses && feed.waterImpulses.length !== 0));
+            const fresh = frontierNeedsSubmit || forceFreshOutput || clockMoved || timerWasPending
                 || this.hasPendingGpuQueries() || this._readbackPending || this._debugLoad || this.passSamplingEnabled;
             let reuse = null;
+            let stagedMirror = null;
             if (fresh) {
                 // Skip byte/binding reuse bookkeeping when a fresh submission is
                 // already required; the saved baseline is invalidated upon
@@ -2445,9 +2528,14 @@ export class GpuWorldRendererWebGPU {
                 reuse.scalar(this._rainMaskView);
                 reuse.bytes(this._markStaging.f32, this._markByteLength);
                 reuse.bytes(this._bloomParams.buffer);
+                if (mask) {
+                    if (basinVisible) stagedMirror = this._stageMirror(records, feed);
+                    this._stageFrontierReuse(reuse, batches, feed, windEmitters, shaftScene, stagedMirror);
+                }
                 stageGpuFrameBindings(reuse, this, batches, markBatches);
                 this._reuseStagedBytes = byteLength + this._frameViews.buffer.byteLength + batchByteLength
-                    + particleBytes + rainBytes + this._markByteLength + this._bloomParams.buffer.byteLength;
+                    + particleBytes + rainBytes + this._markByteLength + this._bloomParams.buffer.byteLength
+                    + (stagedMirror?.byteLength || 0);
                 if (reuse.unchanged()) {
                     this.skippedFrames = (this.skippedFrames || 0) + 1;
                     this.lastFrameReused = true;
@@ -2476,7 +2564,6 @@ export class GpuWorldRendererWebGPU {
             // [scene] — MRT colour + emission, painter depth, then particles.
             mark = performance.now();
             const target = this.sceneTarget;
-            const mask = this._frontierMask;
             const surface = mask & 4 ? this._frontierPasses.get('surfaceDepth').pipelines : null;
             const motion = { reducedMotion: feed.reducedMotion, visibilityReturned: Boolean(this._frontierVisibilityReset) };
             const computeTime = timer && slot >= 0 && (mask & 10) ? timer.writes(slot, 'compute') : null;
@@ -2496,10 +2583,6 @@ export class GpuWorldRendererWebGPU {
                 this._frameViews.u32[offset / 4] = revision;
                 device.queue.writeBuffer(this._frameBuffer, offset, this._frameViews.buffer, offset, 4);
             }
-            const basinRect = (mask & 1) && this._waterInputs
-                ? projectPlanarBasinRect(this._waterInputs.planarRect, this._frameState.cameraXy, this._frameState.cameraScale, this.width, this.height)
-                : null;
-            const basinVisible = Boolean(basinRect?.visible);
             if ((mask & 1) && !basinVisible) this._frontierPasses.get('mirror')?.pass?.markMirrorStale?.();
             const sceneDescriptor = {
                 label: 'world-scene',
@@ -2567,7 +2650,7 @@ export class GpuWorldRendererWebGPU {
                 draws++;
                 if (cleanBed) {
                     scene.end();
-                    this._encodeFrontierWater(encoder, records, target, writeEmission, feed, basinRect);
+                    this._encodeFrontierWater(encoder, records, target, writeEmission, feed, basinRect, stagedMirror);
                     scene = encoder.beginRenderPass({ label: 'world-over-water',
                         colorAttachments: sceneDescriptor.colorAttachments.map(a => ({ ...a, loadOp: 'load' })),
                         depthStencilAttachment: { ...sceneDescriptor.depthStencilAttachment, depthLoadOp: 'load', depthStoreOp: mask & 16 ? 'store' : 'discard' } });
@@ -2608,12 +2691,9 @@ export class GpuWorldRendererWebGPU {
                 scene.draw(12, this.rainInstances, 0, 0);
             }
             scene.end();
-            if (mask & 16) {
-                const forge = records.find(r => r.shaftReceiver && r.id?.startsWith('building.forge'));
+            if (shaftScene) {
                 this._frontierPasses.get('shafts').pass.encode(encoder, { ...this._frameState,
-                    sceneState: { atmosphere: feed.atmosphere, hour: feed.atmosphere?.clock?.minuteOfDay / 60,
-                        weather: feed.weather, forgeActive: forge?.daytimeEmitter, forgeEnabled: Boolean(forge),
-                        archiveEnabled: records.some(r => r.shaftReceiver && r.id?.startsWith('building.archive')) },
+                    sceneState: shaftScene,
                     reducedMotion: feed.reducedMotion, timeSec: feed.timeMs / 1000, windFieldView: wind?.fieldView,
                     depthView: target.depth.view, sceneDepthView: target.depth.view, colorView: target.color.view,
                     emissionView: writeEmission && target.emission.view, hasEmissionAttachment: writeEmission });

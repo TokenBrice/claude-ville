@@ -19,6 +19,8 @@ function fixture(t, { timers = false } = {}) {
     for (const [name, value] of Object.entries({
         GPUBufferUsage: { UNIFORM: 1, COPY_DST: 2, STORAGE: 4, VERTEX: 8, MAP_READ: 16, QUERY_RESOLVE: 32, COPY_SRC: 64 },
         GPUTextureUsage: { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4, COPY_SRC: 8 },
+        GPUColorWrite: { ALL: 15 },
+        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
         GPUMapMode: { READ: 1 },
     })) {
         const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -34,10 +36,13 @@ function fixture(t, { timers = false } = {}) {
             writeTexture() {}, copyExternalImageToTexture() {},
             writeBuffer() { work.writes++; }, submit() { work.submits++; },
         },
-        createTexture: resource, createQuerySet: resource,
+        createTexture: ({ size }) => ({ ...resource(), width: size[0], height: size[1] }),
+        createQuerySet: resource,
+        createShaderModule: resource, createBindGroupLayout: resource, createPipelineLayout: resource,
+        createRenderPipelineAsync: async () => ({}), createComputePipelineAsync: async () => ({}),
         createBuffer({ size }) {
             return {
-                ...resource(),
+                ...resource(), size,
                 mapAsync: () => new Promise(resolve => pendingMaps.push(resolve)),
                 getMappedRange: () => new ArrayBuffer(size),
                 unmap() {},
@@ -48,10 +53,14 @@ function fixture(t, { timers = false } = {}) {
         createCommandEncoder() {
             return {
                 finish: () => ({}),
-                resolveQuerySet() {}, copyBufferToBuffer() {},
+                resolveQuerySet() {}, copyBufferToBuffer() {}, copyTextureToTexture() {},
+                beginComputePass() {
+                    work.passes++;
+                    return { setBindGroup() {}, setPipeline() {}, dispatchWorkgroups() {}, end() {} };
+                },
                 beginRenderPass() {
                     work.passes++;
-                    return { setBindGroup() {}, setPipeline() {}, setVertexBuffer() {}, setBlendConstant() {}, draw() {}, end() {} };
+                    return { setBindGroup() {}, setPipeline() {}, setVertexBuffer() {}, setBlendConstant() {}, setScissorRect() {}, draw() {}, end() {} };
                 },
             };
         },
@@ -83,6 +92,115 @@ function baseline(f) {
     assert.equal(f.renderer.getDiagnostics().skippedFrames, 1, 'diagnostics report output reuse');
     assert.equal(f.renderer.lastFrameReused, true, 'FP-2: the reuse confirms a static scene');
 }
+
+async function frontierFixture(t, options) {
+    const f = fixture(t, options);
+    const { renderer, input } = f;
+    renderer.qualityLadder.setOverride(0);
+    renderer.setFrontierConfig({ enabled: true });
+    const sprite = input.records[0];
+    input.records.unshift({ ...sprite, id: 'terrain:static', textureKey: 'terrain', harborTiles: new Set(['0,0']),
+        frontierCoast: { key: 1, coast: { x: -64, y: -64, cols: 64, rows: 64 },
+            contacts: new Uint8Array(), exposure: new Uint8Array(64 * 64).fill(15) } });
+    Object.assign(sprite, { id: 'building.forge', shaftReceiver: true, daytimeEmitter: true,
+        surfacePage: true, surfaceSource: { width: 8, height: 8 }, windEmitters: [{ hearth: true, strength: 0.65 }],
+        mirrorSource: true, sourceWidth: 8, sourceHeight: 8, mirrorFootY: 8 });
+    input.feed.weather = { windX: 0.3, cloudCover: 0.1 };
+    input.feed.atmosphere = { clock: { minuteOfDay: 600 } };
+    renderer._prepareFrontier(input.records[0], input.feed);
+    await new Promise(resolve => setImmediate(resolve));
+    for (const [name, entry] of renderer._frontierPasses) assert.equal(entry.ready, true, name + ' ' + entry.error);
+    const render = () => assert.equal(renderer.render(input), true, renderer.failure?.message);
+    function settle() {
+        for (let i = 0; i < 4 && !renderer.lastFrameReused; i++) render();
+        assert.equal(renderer.lastFrameReused, true);
+    }
+    return { ...f, render, settle };
+}
+
+test('frozen Frontier reuses all five passes and repaints on changes outside scene bytes', async t => {
+    const { renderer, input, work, render, settle } = await frontierFixture(t);
+    const [terrain, sprite] = input.records;
+    settle();
+    assert.equal(renderer._frontierMask, 31);
+    assert.ok(renderer._mirrorBuffer && renderer._waterBed, 'the harbor is visible');
+    const before = { ...work };
+    for (let i = 0; i < 30; i++) {
+        sprite.windEmitters = [{ ...sprite.windEmitters[0] }];
+        render();
+    }
+    assert.deepEqual(work, before, 'no additional passes, submits, or buffer writes');
+    const changes = {
+        camera: () => input.camera.x++,
+        clock: () => input.feed.timeMs++,
+        lighting: () => { input.feed.flash = [0.1, 0, 0]; },
+        wind: () => { input.feed.weather.windX = -0.3; },
+        emitter: () => { sprite.windEmitters[0].strength = 0.5; },
+        windField: () => renderer._frontierPasses.get('wind').pass._revision++,
+        rippleField: () => renderer._frontierPasses.get('ripples').pass._revision++,
+        tide: () => { input.feed.waterH = 1; },
+        mirror: () => sprite.mirrorFootY++,
+        coast: () => { terrain.frontierCoast = { ...terrain.frontierCoast }; },
+        surface: () => { sprite.surfaceSource = { width: 8, height: 8 }; },
+        shafts: () => input.feed.atmosphere.clock.minuteOfDay++,
+        visibility: () => renderer._onVisibilityChange(),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+        const submits = work.submits;
+        change();
+        render();
+        assert.equal(work.submits, submits + 1, name);
+        settle();
+    }
+    input.feed.waterImpulses = [{ x: 10, y: 10, strength: 1 }];
+    render();
+    assert.equal(renderer.lastFrameReused, false);
+    input.feed.waterImpulses = [];
+    settle();
+    input.feed.reducedMotion = false;
+    const submits = work.submits;
+    render();
+    render();
+    assert.equal(work.submits, submits + 2, 'live simulation advances even at a fixed shader clock');
+});
+
+test('Frontier changes and device rebuilds wake a confirmed idle frame', async t => {
+    const { renderer, work, render, settle } = await frontierFixture(t);
+    settle();
+    renderer.setFrontierConfig({ wind: false });
+    assert.equal(renderer.lastFrameReused, false, 'reconfiguration wakes the idle loop');
+    render();
+    render();
+    assert.equal(renderer.lastFrameReused, true, 'fallback output can settle while passes prepare');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(renderer.lastFrameReused, false, 'newly ready passes wake the idle loop');
+    settle();
+    assert.equal(renderer._frontierMask, 23);
+    renderer._abandonGpuResources();
+    assert.equal(renderer.lastFrameReused, false);
+    renderer._initResources();
+    renderer._albedoPage = null;
+    const submits = work.submits;
+    render();
+    assert.equal(work.submits, submits + 1, 'a rebuilt device presents before reuse');
+    await new Promise(resolve => setImmediate(resolve));
+    settle();
+    assert.equal(renderer._frontierMask, 23);
+});
+
+test('frozen Frontier waits for pending queries before reusing output', async t => {
+    const { renderer, work, render, settle, completeQueries } = await frontierFixture(t, { timers: true });
+    render();
+    assert.equal(renderer.hasPendingGpuQueries(), true);
+    render();
+    assert.equal(renderer._reuseStagedBytes, 0);
+    assert.equal(work.submits, 2);
+    completeQueries();
+    await Promise.resolve();
+    assert.equal(renderer.hasPendingGpuQueries(), false);
+    settle();
+    assert.equal(work.submits, 3);
+});
 
 const poisons = {
     record: f => { f.input.records[0].x++; },
