@@ -43,6 +43,12 @@ export const DISTRESS_LIMITED = 'limited';
 // gesture period so the contact frame lands on the WorkDownbeat strike.
 export const WORK_STRIP_GROUPS = new Set(['strike', 'tinker', 'gaze']);
 
+// A read cell owns the book and the body's movement, but has no contact
+// joint. Keep its page-turn cadence separate from the three contact strips.
+export function holdsWorkPose(group) {
+    return group === 'read' || WORK_STRIP_GROUPS.has(group);
+}
+
 // Explicit per-frame idle breathing bob (replaces sine rounding that evaluated
 // to 0 on every IDLE frame and scenic posture).
 const IDLE_BOB_BY_FRAME = Object.freeze([0, 0, -1, 0]);
@@ -438,10 +444,11 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     // offset (reduced motion). Walking keeps the drop so the gait reads
     // hunched all the way to the watchtower.
     const distressDrop = this._distressPostureDrop();
-    const recoilDrop = this._pushRecoilDrop(Date.now());
+    const now = Date.now();
+    const recoilDrop = this._pushRecoilDrop(now);
     // 7.3 — an authored wait or work pose holds its own frame: no idle bob.
     // W3-D — a settled still worker holds its frame too (no breathing bob).
-    const heldStrip = Boolean(seat) || settledThink || (pose && (pose.group === 'wait' || WORK_STRIP_GROUPS.has(pose.group)));
+    const heldStrip = Boolean(seat) || settledThink || (pose && (pose.group === 'wait' || holdsWorkPose(pose.group)));
     const idleBob = posture.bobScale > 0 && recoilDrop === 0
         ? (IDLE_BOB_BY_FRAME[((this.frame % IDLE_FRAMES) + IDLE_FRAMES) % IDLE_FRAMES] || 0)
         : 0;
@@ -551,6 +558,9 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     frameGeometry.poseFrame = poseGripFrame;
     frameGeometry.markCell = markCell;
     frameGeometry.markPose = markPose;
+    // A procedural gesture has no strip timestamp. Sample once for both the
+    // resident FX record and the later overlay, even across a strike boundary.
+    frameGeometry.ritualNow = pose?.now ?? now;
     // Seated bodies omit hem and cuff marks where furniture can hide them.
     frameGeometry.seated = Boolean(seat) || distress === DISTRESS_LIMITED;
     frameGeometry.lod = false;

@@ -5,7 +5,7 @@
 // Drawn by AgentSprite._drawToolRitualOverlay on the same context as the
 // gesture it punctuates, in world texels (camera transform applied): the Canvas
 // world pass, or the ungraded resident overlay, so the beat is visible on both
-// backends. Only fillRect on integer texels; every tone comes from the C4 kit.
+// backends. Procedural marks use integer texels in the C4 palette.
 import { EFFECT_COLORS } from '../../config/artPalette.js';
 import { PEAK, chips, snap } from './EffectStamps.js';
 import { getActiveMarkGovernor, MarkTier } from './MarkGovernor.js';
@@ -119,37 +119,44 @@ function loadedRitualStrip(provider, assets) {
     };
 }
 
-// Resolve a loaded provider craft ritual strip for the current beat (used by
-// both GPU Layer-5 emissive record emission and Canvas verification). Returns
-// null when reduced-motion is active, no beat is on screen, the provider uses
-// procedural fallback marks, the strip is unloaded, or MarkGovernor sheds it.
-export function resolveWorkDownbeatStrip(
-    ritual,
-    x,
-    y,
-    { side = 1, scale = 1, now = Date.now(), contact = null, provider = null, assets = null, admitMark = true } = {},
-) {
+// Keep provider art through the decay, moving the same frame and emissive
+// sidecar together. The three visible 70 ms holds read as an outward ricochet,
+// a short tap that settles, or a rising glint. The peak never leaves the joint.
+const FOLLOW = Object.freeze({
+    slash: [[1, -1], [3, -2], [5, -2]],
+    chip: [[0, -1], [1, -2], [2, 0]],
+    glint: [[0, -1], [0, -3], [0, -5]],
+});
+
+function resolveDownbeat(ritual, x, y, {
+    side = 1, scale = 1, now = Date.now(), contact = null, provider = null, assets = null, admitMark = true,
+} = {}, resident = false) {
+    // A procedural page already has a single moving edge. An authored read
+    // never takes a work flash, even on a provider with a loaded FX strip.
+    if (contact === 'read' || (!contact && ritual?.pose === 'page')) return null;
     const beat = ritualDownbeat(ritual, now);
     if (!beat) return null;
-    const strike = contact
-        ? { x: 0, y: 0, kind: STRIP_CONTACT_KIND[contact] || 'slash' }
-        : STRIKE_POINT[ritual.pose];
-    if (!strike) return null;
+    const strike = contact ? null : STRIKE_POINT[ritual.pose];
+    const kind = STRIP_CONTACT_KIND[contact || ritual.stripGroup] || strike?.kind;
+    if (!kind) return null;
     const loaded = loadedRitualStrip(provider, assets);
-    if (!loaded) return null;
-    const frame = ritualDownbeatFrameIndex(beat);
-    if (frame < 0) return null;
-
-    const px = snap(x + strike.x * side * scale);
-    const py = snap(y + strike.y * scale);
+    // Missing GPU art leaves admission to the procedural overlay.
+    if (resident && !loaded) return null;
+    const px = snap(x + (strike?.x || 0) * side * scale);
+    const py = snap(y + (strike?.y || 0) * scale);
     const gate = admitMark ? getActiveMarkGovernor()?.admit(MarkTier.WORKING, px, py) : null;
     if (gate && !gate.draw) return { shed: true };
 
+    const alpha = beat.alpha * (gate?.alpha ?? 1);
+    const forgeContact = ritual.pose === 'hammer' && kind === 'slash' && beat.phase === 'peak';
+    if (!loaded) return { beat, kind, px, py, side, alpha, forgeContact };
+    const frame = ritualDownbeatFrameIndex(beat);
     const pixelScale = Math.max(1, Math.round(scale));
     const dstSize = RITUAL_FX_FRAME_SIZE * pixelScale;
     const half = dstSize >> 1;
     const mirrored = side < 0;
-    const flippedSource = mirrored ? flippedHorizontalStrip(loaded.image) : null;
+    const drift = beat.phase === 'follow' ? FOLLOW[kind][beat.step] : null;
+    const flippedSource = resident && mirrored ? flippedHorizontalStrip(loaded.image) : null;
     const flippedEmissive = mirrored && flippedSource && loaded.emissive
         ? flippedHorizontalStrip(loaded.emissive)
         : null;
@@ -165,8 +172,8 @@ export function resolveWorkDownbeatStrip(
         sy: 0,
         sw: RITUAL_FX_FRAME_SIZE,
         sh: RITUAL_FX_FRAME_SIZE,
-        x: px - half,
-        y: py - half,
+        x: px - half + (drift ? side * drift[0] * pixelScale : 0),
+        y: py - half + (drift ? drift[1] * pixelScale : 0),
         px,
         py,
         width: dstSize,
@@ -175,11 +182,29 @@ export function resolveWorkDownbeatStrip(
         side,
         mirrored,
         flipX: mirrored && !flippedSource,
-        alpha: beat.alpha * (gate?.alpha ?? 1),
+        alpha,
+        forgeContact,
         source,
         emissive,
         key: `${RITUAL_FX_ID_PREFIX}${loaded.family}:${mirrored && flippedSource ? 'l' : 'r'}:${assets?.assetVersion || 1}`,
     };
+}
+
+// A shed record consumes GPU ownership so the overlay cannot retry the gate.
+export function resolveWorkDownbeatStrip(ritual, x, y, options) {
+    return resolveDownbeat(ritual, x, y, options, true);
+}
+
+// Warm lip just below the point of contact. This borrows the strike's
+// admission, opacity and lifetime, and never emits a separate light.
+export function drawForgeContact(ctx, x, y, alpha) {
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    ctx.fillStyle = WORK[1];
+    ctx.fillRect(x - 3, y + 2, 6, 1);
+    ctx.fillStyle = WORK[2];
+    ctx.fillRect(x - 1, y + 1, 2, 1);
+    ctx.restore();
 }
 
 // Where each gesture meets its work, in the gesture's local units (the same
@@ -190,7 +215,6 @@ export function resolveWorkDownbeatStrip(
 const STRIKE_POINT = Object.freeze({
     hammer: { x: 4, y: -4, kind: 'slash' },
     pick: { x: 2, y: -1, kind: 'chip' },
-    page: { x: 0, y: -4, kind: 'page' },
     scroll: { x: 0, y: -3, kind: 'slash' },
     gaze: { x: 8, y: 2, kind: 'glint' },
     conjure: { x: 0, y: -3, kind: 'slash' },
@@ -217,58 +241,21 @@ const STRIP_CONTACT_KIND = Object.freeze({ strike: 'slash', tinker: 'chip', gaze
 
 // Draw the beat for `ritual` if one is on screen. (x, y) and `scale` are the
 // gesture origin and scale; `side` is +1 facing right, -1 facing left.
-export function drawWorkDownbeat(
-    ctx,
-    ritual,
-    x,
-    y,
-    { side = 1, scale = 1, now = Date.now(), contact = null, provider = null, assets = null } = {},
-) {
-    const beat = ritualDownbeat(ritual, now);
-    if (!beat) return false;
-    const strike = contact
-        ? { x: 0, y: 0, kind: STRIP_CONTACT_KIND[contact] || 'slash' }
-        : STRIKE_POINT[ritual.pose];
-    if (!strike) return false;
-    const px = snap(x + strike.x * side * scale);
-    const py = snap(y + strike.y * scale);
-    // Work evidence from a real tool event: the WORKING tier, so the beat
-    // reads beside the villager's status marks and is shed with them, not
-    // before them, in a dense frame.
-    const gate = getActiveMarkGovernor()?.admit(MarkTier.WORKING, px, py);
-    if (gate && !gate.draw) return false;
-
-    const loaded = loadedRitualStrip(provider, assets);
-    const frame = loaded ? ritualDownbeatFrameIndex(beat) : -1;
-    if (loaded && frame >= 0) {
-        const pixelScale = Math.max(1, Math.round(scale));
-        const dstSize = RITUAL_FX_FRAME_SIZE * pixelScale;
-        const half = dstSize >> 1;
-        ctx.save();
-        ctx.globalAlpha *= beat.alpha * (gate?.alpha ?? 1);
-        ctx.imageSmoothingEnabled = false;
-        if (side < 0) {
-            ctx.translate(px, py);
-            ctx.scale(-1, 1);
-            ctx.drawImage(
-                loaded.image,
-                frame * RITUAL_FX_FRAME_SIZE, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
-                -half, -half, dstSize, dstSize,
-            );
-        } else {
-            ctx.drawImage(
-                loaded.image,
-                frame * RITUAL_FX_FRAME_SIZE, 0, RITUAL_FX_FRAME_SIZE, RITUAL_FX_FRAME_SIZE,
-                px - half, py - half, dstSize, dstSize,
-            );
-        }
-        ctx.restore();
-        return true;
-    }
-
+export function drawWorkDownbeat(ctx, ritual, x, y, options) {
+    const mark = resolveDownbeat(ritual, x, y, options);
+    if (!mark || mark.shed) return false;
+    const { beat, kind, px, py, side, alpha, source } = mark;
     ctx.save();
-    ctx.globalAlpha *= beat.alpha * (gate?.alpha ?? 1);
-    if (beat.phase === 'anticipation') {
+    ctx.globalAlpha *= alpha;
+    if (source) {
+        ctx.imageSmoothingEnabled = false;
+        if (mark.flipX) {
+            ctx.translate(mark.x + mark.width / 2, mark.y + mark.height / 2);
+            ctx.scale(-1, 1);
+        }
+        ctx.drawImage(source, mark.sx, mark.sy, mark.sw, mark.sh,
+            mark.flipX ? -mark.width / 2 : mark.x, mark.flipX ? -mark.height / 2 : mark.y, mark.width, mark.height);
+    } else if (beat.phase === 'anticipation') {
         // Wind-up: two 2×2 ember specks gather toward the strike point.
         const reach = 4 - beat.step;
         ctx.fillStyle = WORK[1];
@@ -283,19 +270,10 @@ export function drawWorkDownbeat(
         // Stepped follow-through: the mark travels one texel per quantum
         // while ALPHA_QUANTA steps it down (alpha applied above).
         const push = 3 + beat.step;
-        switch (strike.kind) {
+        switch (kind) {
             case 'chip':
                 chips(ctx, px, py, beat.t, { count: 4, seed: beat.index + 7, spread: 7, lift: 5, tones: WORK });
                 break;
-            case 'page': {
-                // A leaf flicked up off the book: 3×2 / 2×3 tumbling frames.
-                ctx.fillStyle = beat.step === 1 ? WORK[2] : PEAK;
-                const flat = beat.step % 2 === 0;
-                ctx.fillRect(px + side * beat.step, py - push, flat ? 3 : 2, flat ? 2 : 3);
-                ctx.fillStyle = WORK[1];
-                ctx.fillRect(px - side * (push - 1), py - 1, 2, 2);
-                break;
-            }
             case 'glint':
                 ctx.fillStyle = WORK[2];
                 ctx.fillRect(px - 1, py - push, 2, 2);
@@ -308,6 +286,7 @@ export function drawWorkDownbeat(
         }
     }
     ctx.restore();
+    if (mark.forgeContact) drawForgeContact(ctx, px, py, alpha);
     return true;
 }
 

@@ -15,6 +15,7 @@ import { SpriteSheet, resolveActionFrame, WALK_FRAMES, IDLE_FRAMES, DIRECTIONS, 
 import { getActiveMarkGovernor, MarkTier, stillWorkState, formatComposingSliver } from './MarkGovernor.js';
 import { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE, ritualPhaseOffset } from './RitualConductor.js';
 import {
+    drawForgeContact,
     drawWorkDownbeat,
     resolveWorkDownbeatStrip,
     ritualOverlayIdForProvider,
@@ -65,7 +66,7 @@ import {
     routineStatusGate,
     selectionChevronClearance,
 } from './AgentGroundMarks.js';
-import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, bodyPlacementMoving, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
+import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
@@ -121,6 +122,17 @@ import { AgentMotionController, GROUND_SIT_SEAT_DY, DISTRESS_ERRORED, IDLE_FRAME
 
 export { QUAY_PLACES } from './AgentMotionController.js';
 export { CODEX_WEAPON_ASSETS };
+
+// A resolved action owns its hands. Only the three contact strips invite a
+// ritual beat. In particular a read cell already contains the turning book.
+function visibleToolRitual(sprite, geometry) {
+    const ritual = sprite._toolRitual;
+    if (!ritual?.pose || geometry?.lod || sprite.moving || sprite.chatting || departedTableau(sprite)
+        || sprite.observation?.state === 'stale' || (ritual.agentId && ritual.agentId !== sprite.agent?.id)) return null;
+    const cell = sprite._poseCell;
+    if (cell?.source === 'strip' && !WORK_STRIP_GROUPS.has(cell.group)) return null;
+    return ritual;
+}
 
 // 7.1 — a stone seat drawn under its sitter lights as masonry, not as cloth.
 const SEAT_STONE_MATERIAL = materialClassId('stone');
@@ -1309,6 +1321,7 @@ export class AgentSprite {
         this._providerRegaliaGpuRecord = null;
         this._ritualDownbeatGpuOwned = false;
         this._ritualDownbeatGpuRecord = null;
+        this._forgeContact = null;
         this._lowZoomImpostor = false;
         this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
@@ -3297,6 +3310,7 @@ export class AgentSprite {
 
     getGpuWorldRecords() {
         this._ritualDownbeatGpuOwned = false;
+        this._forgeContact = null;
         const records = this.gpuOverlayRenderer.getRecords();
         const body = this._gpuFrameRecord;
         if (!body) return records;
@@ -3325,49 +3339,25 @@ export class AgentSprite {
     // Resolve the shared strike origin, side, scale, and clock for the active
     // work downbeat so Canvas 2D and GPU Layer-5 emissive emission never drift.
     _resolveToolRitualBeatSpec(frameGeometry) {
-        const ritual = this._toolRitual;
-        if (
-            this.observation?.state === 'stale'
-            || !ritual?.pose
-            || this.chatting
-            || this.moving
-            || departedTableau(this)
-        ) {
-            return null;
-        }
+        const ritual = visibleToolRitual(this, frameGeometry);
+        if (!ritual) return null;
         const { dx, dy, bounds, drawScale } = frameGeometry || {};
         if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return null;
         const animated = this.motionScale > 0 && ritual.motionEnabled !== false;
-        if (!animated) return null;
-        const contentHeight = Math.max(1, bounds.maxY - bounds.minY);
-        const centerX = dx + (bounds.minX + bounds.maxX) * drawScale / 2;
-        const handY = dy + (bounds.minY + contentHeight * 0.62) * drawScale;
-        const headY = dy + (bounds.minY + contentHeight * 0.18) * drawScale;
-        const directionKey = DIRECTIONS[this.direction] || 's';
-        const sideSign = ['sw', 'w', 'nw', 'n'].includes(directionKey) ? -1 : 1;
-        const gestureScale = Math.max(1, Number(drawScale) || 1);
+        if (!animated && this._poseCell?.source === 'strip') return null;
         const stripContact = this._workStripContact(frameGeometry);
-        if (stripContact) {
-            return {
-                ritual,
-                x: Math.round(stripContact.x),
-                y: Math.round(stripContact.y),
-                side: sideSign,
-                scale: gestureScale,
-                contact: this._poseCell.group,
-                now: this._poseCell.now,
-                fadingAlpha: 1,
-            };
-        }
         const atHead = ritual.pose === 'signal' || ritual.pose === 'scan';
+        const height = Math.max(1, bounds.maxY - bounds.minY);
+        const direction = DIRECTIONS[this.direction];
         return {
             ritual,
-            x: Math.round(centerX),
-            y: Math.round(atHead ? headY : handY),
-            side: sideSign,
-            scale: gestureScale,
-            contact: null,
-            now: Date.now(),
+            animated,
+            x: Math.round(stripContact?.x ?? dx + (bounds.minX + bounds.maxX) * drawScale / 2),
+            y: Math.round(stripContact?.y ?? dy + (bounds.minY + height * (atHead ? 0.18 : 0.62)) * drawScale),
+            side: ['sw', 'w', 'nw', 'n'].includes(direction) ? -1 : 1,
+            scale: Math.max(1, Number(drawScale) || 1),
+            contact: stripContact ? this._poseCell.group : null,
+            now: this._poseCell?.now ?? frameGeometry.ritualNow ?? Date.now(),
             fadingAlpha: ritual.phase === 'fading' ? 0.5 : 1,
         };
     }
@@ -3377,9 +3367,9 @@ export class AgentSprite {
     // native `.emissive.png` bloom while `_drawToolRitualOverlay` skips the
     // duplicate Canvas blit (`_ritualDownbeatGpuOwned`).
     _ritualDownbeatRecord(body = this._gpuFrameRecord) {
-        if (!body?.frameGeometry) return null;
+        if (!body?.frameGeometry || this.motionScale <= 0) return null;
         const spec = this._resolveToolRitualBeatSpec(body.frameGeometry);
-        if (!spec) return null;
+        if (!spec?.animated) return null;
         const resolved = resolveWorkDownbeatStrip(spec.ritual, spec.x, spec.y, {
             side: spec.side,
             scale: spec.scale,
@@ -3419,6 +3409,9 @@ export class AgentSprite {
         record.height = resolved.height;
         record.flipX = resolved.flipX;
         record.alpha = resolved.alpha * spec.fadingAlpha * (body.alpha ?? 1);
+        // The small ember reflection lives on the shared overlay. Reuse this
+        // admission and alpha, including a shed or fading strike.
+        if (resolved.forgeContact) this._forgeContact = { x: resolved.px, y: resolved.py, alpha: record.alpha };
         record.shadeExempt = true;
         return record;
     }
@@ -5335,92 +5328,61 @@ export class AgentSprite {
     // and scan (watchtower). No new image assets; reduced motion renders each
     // gesture as a single static frame (no swing offset, no work beat).
     _drawToolRitualOverlay(ctx, frameGeometry) {
-        const ritual = this._toolRitual;
-        if (this.observation?.state === 'stale' || !ritual?.pose || this.chatting || this.moving) return;
-        const { dx, dy, bounds, drawScale } = frameGeometry || {};
-        if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
-        const contentWidth = Math.max(1, bounds.maxX - bounds.minX);
-        const contentHeight = Math.max(1, bounds.maxY - bounds.minY);
-        const centerX = dx + (bounds.minX + bounds.maxX) * drawScale / 2;
-        const handY = dy + (bounds.minY + contentHeight * 0.62) * drawScale;
-        const headY = dy + (bounds.minY + contentHeight * 0.18) * drawScale;
-        const directionKey = DIRECTIONS[this.direction] || 's';
-        const sideSign = ['sw', 'w', 'nw', 'n'].includes(directionKey) ? -1 : 1;
-        const animated = this.motionScale > 0 && ritual.motionEnabled !== false;
-        const period = RITUAL_GESTURE_PERIOD_MS[ritual.pose] || 700;
-        // Triangle 0..1..0 over the gesture cycle drives the swing/lift amount;
-        // static variant pins the gesture at its rest (0). Seeded per agent to
-        // stay locked to `ritualDownbeat` without global lockstep.
-        const offset = ritualPhaseOffset(ritual.agentId ?? this.agent?.id, period);
-        const phase = animated ? ((((Date.now() + offset) % period) + period) % period) / period : 0;
-        const swing = animated ? (phase < 0.5 ? phase * 2 : (1 - phase) * 2) : 0;
-        // 3.3 — the gesture marks are procedural 2-6px props; scale the whole
-        // gesture group by the body's drawScale so the mark keeps its
-        // proportion to the villager instead of vanishing next to it. Static
-        // poses (reduced motion) scale identically.
-        const gestureScale = Math.max(1, Number(drawScale) || 1);
-        const gpuOwnsBeat = Boolean(this.gpuWorldEnabled && this._ritualDownbeatGpuOwned);
+        const gpuOwnsBeat = this.gpuWorldEnabled && this._ritualDownbeatGpuOwned;
         this._ritualDownbeatGpuOwned = false;
+        const spec = this._resolveToolRitualBeatSpec(frameGeometry);
+        if (!spec) return;
+        const { ritual, animated, x, y, side, scale, now, contact } = spec;
+        if (gpuOwnsBeat && this._forgeContact) {
+            const ember = this._forgeContact;
+            drawForgeContact(ctx, ember.x, ember.y, ember.alpha);
+        }
+        if (contact && gpuOwnsBeat) return;
         ctx.save();
-        // 7.3 — an authored work strip owns the gesture (no procedural tool
-        // over its empty hands); the beat lands on the strip's contact point
-        // when the contact frame is on screen.
-        const stripContact = this._workStripContact(frameGeometry);
-        if (stripContact) {
-            if (animated && !gpuOwnsBeat) {
-                drawWorkDownbeat(ctx, ritual, Math.round(stripContact.x), Math.round(stripContact.y), {
-                    side: sideSign,
-                    scale: gestureScale,
-                    contact: this._poseCell.group,
-                    // Keep the beat on the body cell's clock, even if this
-                    // overlay is drawn across a gesture-cycle boundary.
-                    now: this._poseCell.now,
-                    provider: this._ritualProvider(),
-                    assets: this.assets,
-                });
-            }
-            ctx.restore();
-            return;
+        ctx.globalAlpha *= spec.fadingAlpha;
+        if (!contact) {
+            this._drawGestureScaled(ctx, x, y, scale, () => this._drawRitualGesture(ctx, ritual, side, animated, now));
         }
-        if (ritual.phase === 'fading') ctx.globalAlpha *= 0.5;
-        switch (ritual.pose) {
-            case 'hammer':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawHammerGesture(ctx, 0, 0, sideSign, swing));
-                break;
-            case 'page':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawPageGesture(ctx, 0, 0, animated, phase));
-                break;
-            case 'pick':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawPickGesture(ctx, 0, 0, sideSign, swing));
-                break;
-            case 'scroll':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawScrollGesture(ctx, 0, 0, swing));
-                break;
-            case 'conjure':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawConjureGesture(ctx, 0, 0, swing));
-                break;
-            case 'signal':
-                this._drawGestureScaled(ctx, centerX, headY, gestureScale, () => this._drawSignalGesture(ctx, 0, 0, sideSign, swing));
-                break;
-            case 'haul':
-                this._drawGestureScaled(ctx, centerX, handY, gestureScale, () => this._drawHaulGesture(ctx, 0, 0, swing));
-                break;
-            case 'scan':
-                this._drawGestureScaled(ctx, centerX, headY, gestureScale, () => this._drawScanGesture(ctx, 0, 0, sideSign, swing));
-                break;
-        }
-        // 6.6 — the Minor-tier work beat lands on the gesture's strike (every
-        // third one); the static pose under reduced motion strikes nothing.
         if (animated && !gpuOwnsBeat) {
-            const atHead = ritual.pose === 'signal' || ritual.pose === 'scan';
-            drawWorkDownbeat(ctx, ritual, Math.round(centerX), Math.round(atHead ? headY : handY), {
-                side: sideSign,
-                scale: gestureScale,
-                provider: this._ritualProvider(),
-                assets: this.assets,
-            });
+            drawWorkDownbeat(ctx, ritual, x, y, { side, scale, now, contact, provider: this._ritualProvider(), assets: this.assets });
         }
         ctx.restore();
+    }
+
+    _drawRitualGesture(ctx, ritual, side, animated, now) {
+        const period = RITUAL_GESTURE_PERIOD_MS[ritual.pose] || 700;
+        const offset = animated ? ritualPhaseOffset(ritual.agentId, period, now) : 0;
+        const phase = animated ? ((((now + offset) % period) + period) % period) / period : 0;
+        // Like the six-frame strike strip, keep the hammer down for one
+        // frame (77 ms) so the entire warm peak touches the head.
+        const travel = ritual.pose === 'hammer' ? Math.max(0, (phase * 6 - 1) / 5) : phase;
+        const swing = travel < 0.5 ? travel * 2 : (1 - travel) * 2;
+        switch (ritual.pose) {
+            case 'hammer':
+                this._drawHammerGesture(ctx, 0, 0, side, swing);
+                break;
+            case 'page':
+                this._drawPageGesture(ctx, 0, 0, animated, phase);
+                break;
+            case 'pick':
+                this._drawPickGesture(ctx, 0, 0, side, swing);
+                break;
+            case 'scroll':
+                this._drawScrollGesture(ctx, 0, 0, swing);
+                break;
+            case 'conjure':
+                this._drawConjureGesture(ctx, 0, 0, swing);
+                break;
+            case 'signal':
+                this._drawSignalGesture(ctx, 0, 0, side, swing);
+                break;
+            case 'haul':
+                this._drawHaulGesture(ctx, 0, 0, swing);
+                break;
+            case 'scan':
+                this._drawScanGesture(ctx, 0, 0, side, swing);
+                break;
+        }
     }
 
     // Static secondary evidence; execution status and primary marks are untouched.
@@ -5530,12 +5492,12 @@ export class AgentSprite {
             if (partner?.chatting && !partner.decisionFocusMuted) return;
             if (partner?.chatting && String(partner.agent?.id) < String(this.agent?.id)) return;
         }
-        // 2.2 / 7.3 — one instrument per fact: suppress the procedural chip
-        // whenever an authored action/work/celebrate strip already carries it.
-        if (poseGroup === 'read' && action === AgentAction.READ) return;
+        // A work strip or visible building gesture owns the hands. LOD
+        // and stale frames still keep their generic fallback.
+        if ((action === AgentAction.READ || action === AgentAction.WORK)
+            && (holdsWorkPose(poseGroup) || visibleToolRitual(this, frameGeometry))) return;
         if (poseGroup === 'think' && action === AgentAction.THINK) return;
         if (poseGroup === 'celebrate' && action === AgentAction.CELEBRATE) return;
-        if (WORK_STRIP_GROUPS.has(poseGroup) && (action === AgentAction.WORK || action === AgentAction.READ)) return;
         const { dx, dy, bounds, drawScale } = frameGeometry || {};
         if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
         const width = Math.max(1, bounds.maxX - bounds.minX);
@@ -5635,10 +5597,6 @@ export class AgentSprite {
         ctx.fillRect(bx - 1, y - 6 - lift, 2, 6);
         ctx.fillStyle = '#9aa3ad';
         ctx.fillRect(bx + sideSign * 1 - 2, y - 8 - lift, 4, 3);
-        if (swing > 0.9) {
-            ctx.fillStyle = '#fff3a3';
-            ctx.fillRect(bx + sideSign * 1 - 1, y - 5, 2, 2);
-        }
     }
 
     // Archive: two pages with a turning leaf sweeping across the open book.

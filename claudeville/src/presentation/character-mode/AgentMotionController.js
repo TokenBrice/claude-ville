@@ -3498,7 +3498,7 @@ export const AgentMotionController = {
         if (admitted) {
             const period = RITUAL_GESTURE_PERIOD_MS[ritual.pose];
             if (!period || ritual.motionEnabled === false) return 'hold';
-            const offset = ritualPhaseOffset(ritual.agentId, period);
+            const offset = ritualPhaseOffset(ritual.agentId, period, now);
             const clock = (((now + offset) % period) + period) % period;
             const step = Math.floor((clock / period) * span);
             return (contact + step) % span;
