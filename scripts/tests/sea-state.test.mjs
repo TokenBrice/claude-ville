@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { assertShaderUses, shaderTokens } from './support/shader-probe.mjs';
+import { goldRoad, swellRun } from '../../claudeville/src/presentation/character-mode/CanvasWaterState.js';
+import { SEA_SWELL_GLSL, SWELL_LEE, SWELL_SET_NORMAL } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { WATER_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js';
 import { SEA_SKY_WEIGHT, SEA_STATE } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { createSeaState, resolveSeaState, seaStateFor } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { FRAME_UNIFORM_LAYOUT } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
@@ -29,8 +33,8 @@ test('SEA-2 / SEA-3: the GLSL and WGSL twins take the sky and set the sea state 
     // Only lit slopes, static caps and calm lanes take it; never foam.
     assert.ok(glsl.includes('float take = !whitecap && (litSlope || cap > 0.0) ? u_seaState.x : 0.0;'));
     assert.ok(openSea.includes('if (!whitecap && (litSlope || cap > 0.0)) { take = frame.seaState.x; }'));
-    assert.ok(glsl.includes('vec3 sky = inSunRoad(texelPx, u_glint, u_camera.z) ? u_seaSky : u_waterSky.rgb;'));
-    assert.ok(openSea.includes('if (inSunRoad(texelPx, frame.glint, frame.cameraScale)) { sky = frame.seaSky; }'));
+    assert.ok(glsl.includes('vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_seaSky : u_waterSky.rgb;'));
+    assert.ok(openSea.includes('if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale)) { sky = frame.seaSky; }'));
     // In-map open water: the cool sky only, laid after the grade under the dynamic V6 cap.
     assert.ok(glsl.includes('color = capSaturation(seaSkyHue(color, u_waterSky.rgb, seaSkyTake), waterMaxSat());'));
     assert.ok(scene.includes('color = capSaturation(seaSkyHue(color, frame.waterSky.rgb, seaSkyTake), waterMaxSat());'));
@@ -40,6 +44,47 @@ test('SEA-2 / SEA-3: the GLSL and WGSL twins take the sky and set the sea state 
     assert.ok(glsl.includes('} else if (stop >= 2 && !(openWater && seaCalm())) {'));
     assert.ok(water.includes('} else if (stop >= 2 && !(openWater && seaCalm())) {'));
     assert.ok(FRAME_UNIFORM_LAYOUT.fields.some(field => field.name === 'seaState'));
+});
+
+test('long sea strokes and the low sun leave irregular gaps in world space', () => {
+    const samples = Array.from({ length: 1600 }, (_, i) => i);
+    const along = x => x - 680 * SWELL_SET_NORMAL[0];
+    const row = samples.map(x => swellRun(x, 680, along(x), 5));
+    const road = samples.slice(0, 850).map(y => goldRoad(1450, 180 + y));
+    for (const [values, maxRun] of [[row, 290], [road, 75]]) {
+        assert.ok(values.every(v => v >= 0 && v <= 1), 'the envelope can only remove energy');
+        assert.ok(values.filter(v => v === 1).length > values.length / 4, 'keep full-strength faces');
+        const marks = values.map(v => v > 0.5 ? 'x' : '-').join('');
+        const runs = marks.match(/x+/g).slice(1, -1);
+        assert.ok(runs.every(r => r.length < maxRun));
+        assert.ok(new Set(runs.map(r => r.length)).size >= 4, 'unequal packets');
+        assert.ok(new Set(marks.match(/-+/g).map(g => g.length)).size >= 3, 'unequal gaps');
+        assert.ok(marks.includes('-----'), 'quiet water spans several texels');
+    }
+    const [x, y] = SWELL_LEE;
+    const a = x - y * SWELL_SET_NORMAL[0];
+    for (let band = 0; band < 12; band++) assert.equal(swellRun(x, y, a, band), 0);
+    assert.ok(row.some((v, i) => v === 0 && swellRun(i, 680, along(i), 6) === 1), 'gaps stagger across bands');
+});
+
+test('the two GPU paths share the packet, chop and low-sun math', () => {
+    // Normalize declarations only, leaving operators, constants and argument order intact.
+    function body(src, name) {
+        const start = src.indexOf(' ' + name + '(');
+        assert.ok(start >= 0);
+        const open = src.indexOf('{', start);
+        return shaderTokens(src.slice(open, src.indexOf('}', open))
+            .replace(/(float|vec2) (\w+) =/g, 'let $2 =').replaceAll('vec2f', 'vec2'));
+    }
+    for (const fn of ['swellRun', 'chopPhase', 'goldRoad']) {
+        assert.deepEqual(body(SEA_SWELL_GLSL, fn), body(WATER_WGSL, fn), fn);
+    }
+    for (const src of [SEA_SWELL_GLSL, WATER_WGSL]) {
+        assertShaderUses(src, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
+        assertShaderUses(src, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
+        assertShaderUses(src, 'dx >= halfLen || swellRun(p, along, floor(s)) < 0.5');
+        assertShaderUses(src, 'glint.z > 1.5 || goldRoad(p) > 0.5');
+    }
 });
 
 test('SEA-3: the knot wind sets calm, breeze, fresh and storm, with hysteresis', () => {

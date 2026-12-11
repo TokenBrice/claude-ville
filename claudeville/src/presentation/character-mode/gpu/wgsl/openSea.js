@@ -95,7 +95,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
         if (calm && seaCalmLane(cell)) { take = max(take, ${SEA_STATE.laneWeight.toFixed(2)}); }
         if (take > 0.0 && skyCourse == 3) {
             var sky = frame.waterSky.rgb;
-            if (inSunRoad(texelPx, frame.glint, frame.cameraScale)) { sky = frame.seaSky; }
+            if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale)) { sky = frame.seaSky; }
             c = capSaturation(seaSkyHue(c, sky, take), waterMaxSat());
         }
     }

@@ -174,8 +174,10 @@ test('NE P2.4 (relaxes L1-4): the night sea drops 18 % at full night and keeps b
 test('moon glint branches share the road width, density, and two silver stops', () => {
     let densityHash = 0;
     let stopHash = 0;
+    let face = 1;
     const probes = [SEA_SWELL_GLSL, WATER_WGSL].map(source => waterLatticeProbe(source, 'glintDash',
         ['p', 'fragPx', 'glint', 'texelPx', 'tick'], {
+            goldRoad: () => face,
             waterHash12: ({ x }) => x === 37 ? 0 : x === 5 ? stopHash : densityHash,
         }));
     for (const dash of probes) {
@@ -200,7 +202,11 @@ test('moon glint branches share the road width, density, and two silver stops', 
         }
         densityHash = 0;
         stopHash = 0.99;
-        assert.equal(at(0, 1), 2, 'the golden sun branch keeps its full weight');
+        assert.equal(at(0, 1), 2, 'the golden sun branch keeps its full weight on a lit face');
+        face = 0;
+        assert.equal(at(0, 1), 0, 'a sheltered gap rejects even the lowest roll');
+        assert.equal(at(0, 2), 2, 'noon ignores the sunset gaps');
+        face = 1;
         stopHash = 0;
     }
     const canvas = canvasSource();

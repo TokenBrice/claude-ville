@@ -134,6 +134,7 @@ import {
     SWELL_CREST_RUN,
     SWELL_FAR_CALM_TILES,
     SWELL_GAP_GAIN,
+    SWELL_LEE,
     SWELL_LIT_FLOOR,
     SWELL_LIT_ROWS,
     SWELL_LIT_STEPS,
@@ -646,6 +647,32 @@ function latticeNoise() {
     };
 }
 
+// Same staggered gaps and sheltered water as SEA_SWELL_GLSL. The first
+// bake and subsequent drift slices use the same world coordinates.
+function smoothStep(lo, hi, value) {
+    const t = clamp01f((value - lo) / (hi - lo));
+    return t * t * (3 - 2 * t);
+}
+
+export function swellRun(x, y, along, band) {
+    const run = along / SWELL_CHOP_RUN + band * 0.375;
+    const gap = 0.22 + 0.56 * latticeHash12(Math.floor(run) + 83, band);
+    const dx = (x - SWELL_LEE[0]) / 108;
+    const dy = (y - SWELL_LEE[1]) / 112;
+    const width = 0.03 + 0.05 * fract(gap * 7.0);
+    return smoothStep(width, width + 0.12, Math.abs(fract(run) - gap)) * smoothStep(0.06, 1, dx * dx + dy * dy);
+}
+
+export function goldRoad(x, y) {
+    const c = (x * SWELL_SET_NORMAL[0] + y) / SWELL_CHOP_PERIOD
+        + SWELL_CHOP_WARP * seaNoise(x / SWELL_CHOP_WARP_CELL[0] + 41, y / SWELL_CHOP_WARP_CELL[1] + 23);
+    const hollow = 0.25 + 0.50 * latticeHash12(Math.floor(c), 97);
+    const along = x - SWELL_SET_NORMAL[0] * y;
+    const run = swellRun(x, y, along * 1.4, Math.floor(c));
+    const quiet = 0.02 + 0.06 * fract(hollow * 7.0);
+    return smoothStep(quiet, quiet + 0.14, Math.abs(fract(c) - hollow)) * (0.30 + 0.70 * run);
+}
+
 // SEA_SWELL_GLSL swellForm: +1 in the trough, -1 on the lit slope, else 0.
 function swellForm(rowsIn, period, crestRows, lit, trough, order) {
     const tin = rowsIn - crestRows;
@@ -696,9 +723,9 @@ function seaField(drift = 0) {
             const k = Math.floor(along / SWELL_CREST_RUN + jit);
             if (hash12(k + 13, set * 7 + 3) < SWELL_CREST_GAPS) return 0;
             const centre = (k - jit + 0.5) * SWELL_CREST_RUN;
-            const halfLen = SWELL_CREST_RUN * 0.5 * (0.55 + 0.45 * hash12(k + 5, set + 1));
+            const halfLen = SWELL_CREST_RUN * 0.5 * (0.34 + 0.46 * hash12(k + 5, set + 1));
             const dx = Math.abs(along - centre);
-            if (dx >= halfLen || swellHeight(crestHeight, crestPacket, centre, set) <= SWELL_CREST_HEIGHT) return 0;
+            if (dx >= halfLen || swellRun(x, y, along, set) < 0.5 || swellHeight(crestHeight, crestPacket, centre, set) <= SWELL_CREST_HEIGHT) return 0;
             const r = rowsIn - Math.floor(Math.max(0, dx - halfLen + 4) * 0.5);
             return r < 0 ? 0 : (r < 1 ? SWELL_CREST_RISE[0] : (r < SWELL_CREST_ROWS ? SWELL_CREST_RISE[1] : 0));
         },
@@ -716,14 +743,15 @@ function seaField(drift = 0) {
             const farCalm = clamp01((excess - SWELL_FAR_CALM_TILES[0]) / (SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]));
             const troughCalm = calm * (1 - 0.35 * farCalm);
             const along = x - normal * y;
-            const h = swellHeight(height, packet, along, Math.floor(s));
+            const h = swellHeight(height, packet, along, Math.floor(s)) * swellRun(x, y, along, Math.floor(s));
             let form = swellForm(fract(s) * SWELL_SET_PERIOD, SWELL_SET_PERIOD, SWELL_CREST_ROWS,
                 (SWELL_LIT_ROWS[0] + (SWELL_LIT_ROWS[1] - SWELL_LIT_ROWS[0]) * key) * h,
                 (SWELL_TROUGH_ROWS[0] + (SWELL_TROUGH_ROWS[1] - SWELL_TROUGH_ROWS[0]) * key) * h * troughCalm, order);
             if (form === 0) {
                 const c = (x * normal + y) / SWELL_CHOP_PERIOD
                     + SWELL_CHOP_WARP * chopWarp(x / SWELL_CHOP_WARP_CELL[0] + 41, y / SWELL_CHOP_WARP_CELL[1] + 23);
-                const ch = clamp01((chopHeight(along / SWELL_CHOP_RUN + 7, Math.floor(c) * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN) * (1 - 0.30 * farCalm);
+                const ch = clamp01((chopHeight(along / SWELL_CHOP_RUN + 7, Math.floor(c) * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
+                    * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, Math.floor(c));
                 form = swellForm(fract(c) * SWELL_CHOP_PERIOD, SWELL_CHOP_PERIOD, 0,
                     (SWELL_CHOP_LIT_ROWS[0] + (SWELL_CHOP_LIT_ROWS[1] - SWELL_CHOP_LIT_ROWS[0]) * key) * ch,
                     (SWELL_CHOP_TROUGH_ROWS[0] + (SWELL_CHOP_TROUGH_ROWS[1] - SWELL_CHOP_TROUGH_ROWS[0]) * key) * ch * troughCalm, order);
@@ -1462,7 +1490,8 @@ function stepCapColdRows(b, lyStart, lyEnd) {
                     let chopForm = 0;
                     if (cRowsIn < MAX_CHOP_TROUGH || SWELL_CHOP_PERIOD - cRowsIn < MAX_CHOP_LIT) {
                         const along = x - normalY;
-                        const ch = clamp01f((sampleNoise2(chopHeight, along / SWELL_CHOP_RUN + 7, cFloor * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN) * (1 - 0.30 * farCalm);
+                        const ch = clamp01f((sampleNoise2(chopHeight, along / SWELL_CHOP_RUN + 7, cFloor * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
+                            * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, cFloor);
                         chopForm = swellForm(cRowsIn, SWELL_CHOP_PERIOD, 0,
                             (SWELL_CHOP_LIT_ROWS[0] + chopLitDelta * keyVal) * ch,
                             (SWELL_CHOP_TROUGH_ROWS[0] + chopTroughDelta * keyVal) * ch * tCalm, order);
@@ -1518,7 +1547,8 @@ function stepCapColdRows(b, lyStart, lyEnd) {
                 if (inTroughBand || inLitBand) {
                     const along = x - normalY;
                     const h = clamp01f((sampleNoise2(height, along / SWELL_AMP_RUN + 17, sFloor * 7.3) - SWELL_AMP_FLOOR) / SWELL_AMP_SPAN)
-                        * clamp01f((sampleNoise2(packet, along / SWELL_PACKET_RUN + sFloor * 3.7 + 53, sFloor * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN);
+                        * clamp01f((sampleNoise2(packet, along / SWELL_PACKET_RUN + sFloor * 3.7 + 53, sFloor * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN)
+                        * swellRun(x, y, along, sFloor);
                     form = swellForm(rowsIn, SWELL_SET_PERIOD, SWELL_CREST_ROWS,
                         (SWELL_LIT_ROWS[0] + litDelta * keyVal) * h,
                         inTroughBand ? (SWELL_TROUGH_ROWS[0] + troughDelta * keyVal) * h * tCalm : 0, order);
@@ -1543,9 +1573,9 @@ function stepCapColdRows(b, lyStart, lyEnd) {
                 const ck = Math.floor(along / SWELL_CREST_RUN + jit);
                 if (hash12(ck + 13, sFloor * 7 + 3) >= SWELL_CREST_GAPS) {
                     const centre = (ck - jit + 0.5) * SWELL_CREST_RUN;
-                    const halfLen = SWELL_CREST_RUN * 0.5 * (0.55 + 0.45 * hash12(ck + 5, sFloor + 1));
+                    const halfLen = SWELL_CREST_RUN * 0.5 * (0.34 + 0.46 * hash12(ck + 5, sFloor + 1));
                     const dx = Math.abs(along - centre);
-                    if (dx < halfLen) {
+                    if (dx < halfLen && swellRun(x, y, along, sFloor) >= 0.5) {
                         const ch = clamp01f((sampleNoise2(crestHeight, centre / SWELL_AMP_RUN + 17, sFloor * 7.3) - SWELL_AMP_FLOOR) / SWELL_AMP_SPAN)
                             * clamp01f((sampleNoise2(crestPacket, centre / SWELL_PACKET_RUN + sFloor * 3.7 + 53, sFloor * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN);
                         if (ch > SWELL_CREST_HEIGHT) {
@@ -1702,7 +1732,8 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                             pIx0 = packet.ix0; pIy0 = packet.iy0; pA0 = packet.a0; pB0 = packet.b0; pC0 = packet.c0; pD0 = packet.d0;
                             pIx1 = packet.ix1; pIy1 = packet.iy1; pA1 = packet.a1; pB1 = packet.b1; pC1 = packet.c1; pD1 = packet.d1;
                         }
-                        const h = h1 * clamp01f((np - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN);
+                        const h = h1 * clamp01f((np - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN)
+                            * swellRun(X0 + lx, y, along, sFloor);
                         if (h > 0) {
                             if (inTroughBand) {
                                 if (tin < MAX_SWELL_TROUGH * h) {
@@ -1815,7 +1846,7 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                     cPass = hash12(ck + 13, sFloor * 7 + 3) >= SWELL_CREST_GAPS;
                     if (cPass) {
                         cCentre = (ck - cJit + 0.5) * SWELL_CREST_RUN;
-                        cHalfLen = SWELL_CREST_RUN * 0.5 * (0.55 + 0.45 * hash12(ck + 5, sFloor + 1));
+                        cHalfLen = SWELL_CREST_RUN * 0.5 * (0.34 + 0.46 * hash12(ck + 5, sFloor + 1));
                         const ch = clamp01f((sampleNoise2(crestHeight, cCentre / SWELL_AMP_RUN + 17, sFloor * 7.3) - SWELL_AMP_FLOOR) / SWELL_AMP_SPAN)
                             * clamp01f((sampleNoise2(crestPacket, cCentre / SWELL_PACKET_RUN + sFloor * 3.7 + 53, sFloor * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN);
                         cHeightOk = ch > SWELL_CREST_HEIGHT;
@@ -1825,7 +1856,7 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                 }
                 if (cHeightOk) {
                     const dx = Math.abs(along - cCentre);
-                    if (dx < cHalfLen) {
+                    if (dx < cHalfLen && swellRun(X0 + lx, y, along, sFloor) >= 0.5) {
                         const cr = rowsIn - Math.floor(Math.max(0, dx - cHalfLen + 4) * 0.5);
                         const crest = cr < 0 ? 0 : (cr < 1 ? SWELL_CREST_RISE[0] : (cr < SWELL_CREST_ROWS ? SWELL_CREST_RISE[1] : 0));
                         if (crest) v |= SEA_CREST_LINE | (crest << SEA_RISE_SHIFT);
@@ -3884,6 +3915,7 @@ function rebuildPath(state, base, fx, palette, view, glint) {
             let life = 0;
             let glintTick = tick;
             let rollSun = 0;
+            let sunThreshold = thresh;
             let rollMoon = 0;
             if (moon) {
                 life = Math.floor((tick + Math.floor(hash12(cx + 37, y + 5) * MOON_DASH_HOLD)) / MOON_DASH_HOLD);
@@ -3895,6 +3927,8 @@ function rebuildPath(state, base, fx, palette, view, glint) {
                     : tick;
                 rollSun = hash12(cx + glintTick * 7, y + glintTick * 3);
                 if (rollSun >= thresh * maxW) continue;
+                // The packet is shared across the whole three-texel dash.
+                if (!pale) sunThreshold *= goldRoad(xStart + 1, y);
             }
             const tone = moon ? hash12(cx + 5, y + life * 11) : hash12(cx + 5, y + glintTick * 11);
             for (let x = xStart; x < xStart + width; x++) {
@@ -3905,7 +3939,7 @@ function rebuildPath(state, base, fx, palette, view, glint) {
                     if (rollMoon >= density * glint.strength * Math.pow(weight, 1.25)) continue;
                     colour = tone < weight * 0.85 ? hi : lo;
                 } else {
-                    if (rollSun >= density * glint.strength * weight) continue;
+                    if (rollSun >= sunThreshold * weight) continue;
                     colour = tone < weight ? hi : lo;
                 }
                 if (inTerrainY) {

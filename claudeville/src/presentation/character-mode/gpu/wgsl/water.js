@@ -68,6 +68,7 @@ import {
     SWELL_CREST_RUN,
     SWELL_FAR_CALM_TILES,
     SWELL_GAP_GAIN,
+    SWELL_LEE,
     SWELL_LIT_FLOOR,
     SWELL_LIT_ROWS,
     SWELL_LIT_STEPS,
@@ -165,6 +166,30 @@ fn starlightAt(p: vec2f, cap: f32, strength: f32, tick: f32) -> bool {
     return p.x - cell.x * 3.0 < 2.0
         && waterHash12(cell + vec2f(311.0 + life * 7.0, 47.0 + life * 3.0)) < ${STARLIGHT_DENSITY.toFixed(2)} * strength;
 }
+// One soft gap per run, staggered by wave and displaced inside the run.
+// The lee damps the long forms only. Contact foam and wakes keep their own masks.
+fn swellRun(p: vec2f, along: f32, band: f32) -> f32 {
+    let run = along / ${SWELL_CHOP_RUN.toFixed(1)} + band * 0.375;
+    let gap = 0.22 + 0.56 * waterLatticeHash(vec2f(floor(run) + 83.0, band));
+    let d = (p - vec2f(${SWELL_LEE.map(v => v.toFixed(1)).join(', ')})) / vec2f(108.0, 112.0);
+    let width = 0.03 + 0.05 * fract(gap * 7.0);
+    return smoothstep(width, width + 0.12, abs(fract(run) - gap)) * smoothstep(0.06, 1.0, dot(d, d));
+}
+fn chopPhase(p: vec2f) -> f32 {
+    return dot(p, vec2f(${SWELL_SET_NORMAL[0].toFixed(2)}, 1.0)) / ${SWELL_CHOP_PERIOD.toFixed(1)}
+        + ${SWELL_CHOP_WARP.toFixed(2)} * seaNoise(p / vec2f(${SWELL_CHOP_WARP_CELL[0].toFixed(1)}, ${SWELL_CHOP_WARP_CELL[1].toFixed(1)}) + vec2f(41.0, 23.0));
+}
+// Low sunlight catches the faces of the existing chop. Leave a different
+// quiet interval behind each crest, shared by the warm sky and its dashes.
+fn goldRoad(cell: vec2f) -> f32 {
+    let p = vec2f(floor(cell.x / 3.0) * 3.0 + 1.0, cell.y);
+    let c = chopPhase(p);
+    let hollow = 0.25 + 0.50 * waterLatticeHash(vec2f(floor(c), 97.0));
+    let along = dot(p, vec2f(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
+    let run = swellRun(p, along * 1.4, floor(c));
+    let quiet = 0.02 + 0.06 * fract(hollow * 7.0);
+    return smoothstep(quiet, quiet + 0.14, abs(fract(c) - hollow)) * (0.30 + 0.70 * run);
+}
 fn glintDash(p: vec2f, fragPx: vec2f, glint: vec4f, texelPx: f32, tick: f32) -> f32 {
     if (glint.z < 0.5 || glint.y <= 0.0) { return 0.0; }
     let moon = glint.z > 2.5;
@@ -187,14 +212,17 @@ fn glintDash(p: vec2f, fragPx: vec2f, glint: vec4f, texelPx: f32, tick: f32) -> 
         floor((tick + floor(waterHash12(cell + vec2f(37.0, 5.0)) * ${NOON_DASH_HOLD.toFixed(1)})) / ${NOON_DASH_HOLD.toFixed(1)}),
         pale,
     );
-    if (waterHash12(cell + vec2f(glintTick * 7.0, glintTick * 3.0)) >= density * glint.y * weight) { return 0.0; }
+    let roll = waterHash12(cell + vec2f(glintTick * 7.0, glintTick * 3.0));
+    let threshold = density * glint.y * weight;
+    if (roll >= threshold || (!pale && roll >= threshold * goldRoad(p))) { return 0.0; }
     return select(1.0, 2.0, waterHash12(cell + vec2f(5.0, glintTick * 11.0)) < weight);
 }
 // SEA-2 — inside the sun's road (GLSL inSunRoad).
-fn inSunRoad(fragPx: vec2f, glint: vec4f, texelPx: f32) -> bool {
+fn inSunRoad(p: vec2f, fragPx: vec2f, glint: vec4f, texelPx: f32) -> bool {
     if (glint.z < 0.5 || glint.z > 2.5 || glint.y <= 0.0) { return false; }
     let base = select(5.0, ${GLINT_NOON_BASE.toFixed(1)}, glint.z > 1.5);
-    return abs(fragPx.x - glint.x) / max(texelPx, 1e-3) < base + fragPx.y * glint.w;
+    return abs(fragPx.x - glint.x) / max(texelPx, 1e-3) < base + fragPx.y * glint.w
+        && (glint.z > 1.5 || goldRoad(p) > 0.5);
 }
 fn seaPathCap(c: vec3f) -> vec3f {
     let l = 0.5 * (max(c.r, max(c.g, c.b)) + min(c.r, min(c.g, c.b)));
@@ -231,9 +259,9 @@ fn swellCrest(p: vec2f, s: f32) -> f32 {
     let k = floor(along / ${SWELL_CREST_RUN.toFixed(1)} + jit);
     if (waterHash12(vec2f(k + 13.0, setId * 7.0 + 3.0)) < ${SWELL_CREST_GAPS.toFixed(2)}) { return 0.0; }
     let centre = (k - jit + 0.5) * ${SWELL_CREST_RUN.toFixed(1)};
-    let halfLen = ${(SWELL_CREST_RUN * 0.5).toFixed(1)} * (0.55 + 0.45 * waterHash12(vec2f(k + 5.0, setId + 1.0)));
+    let halfLen = ${(SWELL_CREST_RUN * 0.5).toFixed(1)} * (0.34 + 0.46 * waterHash12(vec2f(k + 5.0, setId + 1.0)));
     let dx = abs(along - centre);
-    if (dx >= halfLen || swellHeight(centre, setId) <= ${SWELL_CREST_HEIGHT.toFixed(2)}) { return 0.0; }
+    if (dx >= halfLen || swellRun(p, along, floor(s)) < 0.5 || swellHeight(centre, setId) <= ${SWELL_CREST_HEIGHT.toFixed(2)}) { return 0.0; }
     let r = rowsIn - floor(max(0.0, dx - halfLen + 4.0) * 0.5);
     if (r < 0.0) { return 0.0; }
     if (r < 1.0) { return ${SWELL_CREST_RISE[0].toFixed(1)}; }
@@ -334,7 +362,7 @@ fn seaBodyStop(p: vec2f, s: f32, stop: f32, excess: f32, order: f32) -> f32 {
     let farCalm = clamp((excess - ${SWELL_FAR_CALM_TILES[0].toFixed(1)}) / ${(SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]).toFixed(1)}, 0.0, 1.0);
     let troughCalm = calm * (1.0 - 0.35 * farCalm);
     let along = dot(p, vec2f(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
-    let h = swellHeight(along, floor(s));
+    let h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s));
     var form = 0.0;
     if (h > 0.0) {
         form = swellForm(fract(s) * ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_CREST_ROWS.toFixed(1)},
@@ -342,9 +370,9 @@ fn seaBodyStop(p: vec2f, s: f32, stop: f32, excess: f32, order: f32) -> f32 {
             mix(${SWELL_TROUGH_ROWS[0].toFixed(1)}, ${SWELL_TROUGH_ROWS[1].toFixed(1)}, key) * h * troughCalm, order);
     }
     if (form == 0.0) {
-        let c = dot(p, vec2f(${SWELL_SET_NORMAL[0].toFixed(2)}, 1.0)) / ${SWELL_CHOP_PERIOD.toFixed(1)}
-            + ${SWELL_CHOP_WARP.toFixed(2)} * seaNoise(p / vec2f(${SWELL_CHOP_WARP_CELL[0].toFixed(1)}, ${SWELL_CHOP_WARP_CELL[1].toFixed(1)}) + vec2f(41.0, 23.0));
-        let ch = clamp((seaNoise(vec2f(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, floor(c) * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0) * (1.0 - 0.30 * farCalm);
+        let c = chopPhase(p);
+        let ch = clamp((seaNoise(vec2f(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, floor(c) * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0)
+            * (1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c));
         if (ch > 0.0) {
             form = swellForm(fract(c) * ${SWELL_CHOP_PERIOD.toFixed(1)}, ${SWELL_CHOP_PERIOD.toFixed(1)}, 0.0,
                 mix(${SWELL_CHOP_LIT_ROWS[0].toFixed(1)}, ${SWELL_CHOP_LIT_ROWS[1].toFixed(1)}, key) * ch,
@@ -784,7 +812,7 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
                 var take = 0.0;
                 if (litSlope || cap > 0.0) { take = frame.seaState.x; }
                 if (seaCalm() && seaCalmLane(p)) { take = max(take, ${SEA_STATE.laneWeight.toFixed(2)}); }
-                if (take > 0.0 && !inSunRoad((p + 0.5 + frame.cameraXy) * frame.cameraScale, frame.glint, frame.cameraScale)) { seaSkyTake = take; }
+                if (take > 0.0 && !inSunRoad(p, (p + 0.5 + frame.cameraXy) * frame.cameraScale, frame.glint, frame.cameraScale)) { seaSkyTake = take; }
             }
             if (starlightAt(p, cap, frame.starlight, deepTick)) {
                 return applyWaterMood(WATER_FOAM_CREST) * WATER_CAST;
