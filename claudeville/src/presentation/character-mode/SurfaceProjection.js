@@ -1622,15 +1622,9 @@ export function createVillageTerrain() {
             from = to;
         }
     }
-    // A millpond along the north bank of the lower river, just upstream of
-    // Harbor. All four basin tiles and its receiving channel are river water.
-    const pool = (x, y, basin, h) => put(x, y, 1, 'water', [h * 16, 0, 0],
-        { basin, walk: false, selectable: false, material: 'shallowWater' });
-    pool(27, 22, 2, 16); pool(28, 22, 2, 16); pool(27, 23, 2, 16);
-    const upper = pool(28, 23, 2, 16), lower = pool(29, 23, 1, -1);
-    return { version: 1, revision: 'village-e2-2', tiles: [...tiles.values()], links,
-        pools: [{ id: 2, h16: 256 }, { id: 1, h16: -16 }],
-        spills: [{ id: 'lagoon-canal-spillway', upper, lower, edge: [FULL_TILE_POLY[1], FULL_TILE_POLY[2]], frames: 4 }] };
+    // Keep the river channel between Harbor and Forge open and unobstructed
+    // (no floating raised masonry millpond sitting mid-channel).
+    return { version: 1, revision: 'village-e2-3', tiles: [...tiles.values()], links, pools: [], spills: [] };
 }
 
 export const VILLAGE_SURFACES = createSurfaceRegistry(createVillageTerrain());

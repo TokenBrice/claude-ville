@@ -117,13 +117,47 @@ test('all 17 new hero standing tree & landmark surface-v1 sidecars exist, valida
         );
 
         // Deterministic in-memory rebake matches on-disk .surface.png bit-for-bit.
-        const rebaked = bakeStandingSurfaceV1({ albedo, relief });
+        const occPath = albedoPath.replace(/\.png$/, '.occluder.png');
+        const occluder = entry.surfaceCode && existsSync(occPath) ? readPng(occPath) : null;
+        const anchorY = Array.isArray(entry.anchor) && Number.isFinite(entry.anchor[1]) ? entry.anchor[1] : null;
+        let footY = null;
+        if (!occluder && anchorY !== null) {
+            let botY = albedo.height - 1;
+            for (let y = albedo.height - 1; y >= 0; y--) {
+                let hit = false;
+                for (let x = 0; x < albedo.width; x++) {
+                    if (albedo.data[(y * albedo.width + x) * 4 + 3] >= 128) { hit = true; break; }
+                }
+                if (hit) { botY = y; break; }
+            }
+            footY = Math.min(botY, anchorY);
+        }
+        const rebaked = bakeStandingSurfaceV1({ albedo, relief, occluder, footY });
         assert.equal(rebaked.validation.ok, true, `${id} deterministic rebake valid`);
         assert.equal(
             samePixels(surface, { width: rebaked.width, height: rebaked.height, data: rebaked.surfaceData }),
             true,
             `${id} on-disk .surface.png matches deterministic bakeStandingSurfaceV1`,
         );
+    }
+
+    // Runic Tide-Terrace depth regression guard: prop.quotaTerraceApron's
+    // surface-v1 height MUST match its authored occluder (58px on the terrace
+    // deck), and prop.quotaPillar's surface-v1 height MUST stay >= 1px so
+    // supportH (58) + pillarH strictly beats the apron depth at every socket.
+    const apronSurf = readPng(join(spritesRoot, 'props/prop.quotaTerraceApron.surface.png'));
+    const apronOcc = readPng(join(spritesRoot, 'props/prop.quotaTerraceApron.occluder.png'));
+    for (const [sx, sy] of [[138, 46], [94, 48], [122, 34], [154, 34], [182, 48]]) {
+        const o = (sy * apronSurf.width + sx) * 4;
+        const h16 = apronSurf.data[o] | (apronSurf.data[o + 1] << 8);
+        assert.equal(h16 / 16, apronOcc.data[o], `quotaTerraceApron surface height matches occluder at (${sx},${sy})`);
+        assert.equal(h16 / 16, 58, `quotaTerraceApron deck stays at 58px at (${sx},${sy})`);
+    }
+    const pillarSurf = readPng(join(spritesRoot, 'props/prop.quotaPillar.surface.png'));
+    for (let i = 0; i < pillarSurf.data.length; i += 4) {
+        if ((pillarSurf.data[i + 3] & 128) === 0) continue;
+        const h = (pillarSurf.data[i] | (pillarSurf.data[i + 1] << 8)) / 16;
+        assert.ok(h >= 1, `quotaPillar surface height >= 1px so supportH+h > 58 (got ${h})`);
     }
 });
 

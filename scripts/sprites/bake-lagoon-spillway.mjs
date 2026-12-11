@@ -31,7 +31,9 @@ function waterColor(dx, row, h, f) {
 function spillway() {
     const art = spriteChannels(SPILLWAY_SPEC.width, SPILLWAY_SPEC.height);
     const nb3 = nb3Detail('nb3-terrace-spillway.png');
-    const { lip, pool } = spillContact(VILLAGE_SURFACES.spills[0], VILLAGE_SURFACES);
+    const { lip, pool } = VILLAGE_SURFACES.spills[0]
+        ? spillContact(VILLAGE_SURFACES.spills[0], VILLAGE_SURFACES)
+        : { lip: { x: 176, y: 808 }, pool: { x: 176, y: 825 } };
     const head = pool.y - lip.y;
     const [cx, cy] = TERRACE_ANCHORS.spill;
     for (let f = 0; f < 4; f++) for (let dx = -16; dx < 16; dx++) {

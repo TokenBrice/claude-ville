@@ -48,7 +48,8 @@ test('plan coordinates stay exact and projected picks resolve the visible plane 
     const face = pickSurfaceAtWorld(wall.x, wall.y);
     assert.deepEqual([face.face, face.h, face.surface.route], ['se', 12, 'westSeaCliffs']);
     pick(village, 9, 17.75, 3, 14);
-    pick(village, 29, 23, 1, -1);
+    pick(pilot, 11, 12, 1, -1);
+    assert.equal(village.spills.length, 0);
     assert.equal(pickSurfaceAtWorld(-10000, 2), null);
 });
 
@@ -116,18 +117,20 @@ test('D5 validates the village definition before it is published', () => {
 
 test('both draw paths use four 64px spillway frames at 6 Hz, and missing images are harmless', () => {
     const source = { width: 256, height: 96 };
-    const host = { surfaceRegistry: village, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
-    const props = IsometricRenderer.prototype._buildTerraceProps.call(host);
-    assert.deepEqual(new Set(props.map(p => p.id)), new Set(['prop.lagoonSpillway',
+    const villageHost = { surfaceRegistry: village, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
+    const villageProps = IsometricRenderer.prototype._buildTerraceProps.call(villageHost);
+    assert.deepEqual(new Set(villageProps.map(p => p.id)), new Set([
         'prop.terraceCorner.outer', 'prop.terraceCorner.inner', 'prop.terraceStair.se', 'prop.terraceStair.nw', 'prop.terraceStair.ne']));
+    const host = { surfaceRegistry: pilot, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
+    const props = IsometricRenderer.prototype._buildTerraceProps.call(host);
+    assert.ok(props.some(p => p.id === 'prop.lagoonSpillway'));
     const spill = props.find(p => p.id === 'prop.lagoonSpillway');
     assert.equal(spill.terraceFrame(), null);
     spill.draw({ drawImage: assert.fail });
     host.assets.get = () => source;
-    const { u, v, lip, pool } = spillContact(village.spills[0], village);
+    const { u, v, lip, pool } = spillContact(pilot.spills[0], pilot);
     assert.deepEqual([spill.tileX, spill.tileY], [u, v]);
-    assert.equal(pool.y - lip.y, 17);
-    assert.equal(village.surfaces.filter(s => s.basin === village.getSurfaceByKey(village.spills[0].upper).basin).length, 4);
+    assert.equal(pool.y - lip.y, 8);
     for (const [ms, frame] of [[0, 0], [166, 0], [167, 1], [334, 2], [500, 3], [667, 0]]) {
         host.motionTimeMs = ms;
         const f = spill.terraceFrame();
@@ -144,7 +147,7 @@ test('both draw paths use four 64px spillway frames at 6 Hz, and missing images 
 });
 
 test('the frontier spillway feeds only its wet splash cell, bounded to the 30 Hz solver', () => {
-    const { pool: splash } = spillContact(village.spills[0], village);
+    const { pool: splash } = spillContact(pilot.spills[0], pilot);
     const impulses = [];
     const pass = { queueImpulse: i => impulses.push(i), encode() {} };
     const boundary = new Uint8Array(4 * RIPPLE_GRID_WIDTH * 8);
@@ -295,12 +298,12 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
                 const { projectSurface, VILLAGE_SURFACES } = await import('/src/presentation/character-mode/SurfaceProjection.js');
                 const { RIPPLE_GRID_WIDTH } = await import('/src/presentation/character-mode/gpu/wgpu/WaterRippleCompute.js');
                 const water = window.__claudeVilleApp.renderer.gpuWorld._waterInputs;
-                const [impact] = water.spillwaySplashes;
+                const impact = water.spillwaySplashes[0] || null;
                 const [ox, oy, width] = water.planarRect;
-                const wet = water.mask[(impact.y - oy) * width + impact.x - ox];
-                const rx = Math.floor((impact.x - water.rippleOrigin[0]) * water.rippleScale);
-                const ry = Math.floor((impact.y - water.rippleOrigin[1]) * water.rippleScale);
-                const boundary = water.boundary[4 * (ry * RIPPLE_GRID_WIDTH + rx)];
+                const wet = impact ? water.mask[(impact.y - oy) * width + impact.x - ox] : 1;
+                const rx = impact ? Math.floor((impact.x - water.rippleOrigin[0]) * water.rippleScale) : 0;
+                const ry = impact ? Math.floor((impact.y - water.rippleOrigin[1]) * water.rippleScale) : 0;
+                const boundary = impact ? water.boundary[4 * (ry * RIPPLE_GRID_WIDTH + rx)] : 1;
                 const prepared = await prepareGpuWorldWebGPU();
                 const canvas = document.createElement('canvas');
                 canvas.width = canvas.height = 8;

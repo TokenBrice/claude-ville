@@ -391,15 +391,22 @@ export function solvePhotometricRelief({ basePng, leftPng, rightPng, topPng, bot
 }
 
 /**
- * Bake `surface-v1` RGBA8 directly for standing organic/rock scenery sprites
- * without a building `base.occluder.png` (e.g. `veg.tree.ash.world`,
- * `prop.beaconRock`, `prop.reefWreck`, `prop.seaStack.a`).
+ * Bake `surface-v1` RGBA8 directly for standing scenery/landmark sprites.
+ *
+ * When a sprite ships an authored `surfaceCode: true` `.occluder.png` (e.g.
+ * `prop.quotaTerraceApron`, `prop.quotaPillar`, `prop.villageGate`,
+ * `prop.villageWallSeaTower`, `prop.plazaFountain`, `bridge.landmark.farm.ew`),
+ * pass `occluder` so `heightPx` reads the exact authored per-pixel height in
+ * `occluder.R` (preventing terrace decks / road aprons from inflating depth and
+ * occluding actors or pillars standing on them). Otherwise `heightPx` descends
+ * to `footY` (defaulting to the lowest opaque row).
  */
-export function bakeStandingSurfaceV1({ albedo, relief, footY = null }) {
+export function bakeStandingSurfaceV1({ albedo, relief, footY = null, occluder = null }) {
     const { width, height, data: albedoData } = albedo;
     if (!relief || relief.width !== width || relief.height !== height) {
         throw new Error(`Relief master dimensions mismatch albedo (${width}x${height})`);
     }
+    const occData = occluder && occluder.width === width && occluder.height === height ? occluder.data : null;
     const relData = relief.data;
     const total = width * height;
     let resolvedFootY = Number.isFinite(footY) ? footY : 0;
@@ -440,7 +447,9 @@ export function bakeStandingSurfaceV1({ albedo, relief, footY = null }) {
             // True ink outlines (#060402 / #050302) or dark silhouette borders only — never mask
             // interior dark foliage (#121e19) or shadowed rock planes from normal relief.
             const protectInk = maxCh < 0.075 || (isSilhouetteEdge && maxCh < INK_LUMA_THRESHOLD);
-            const heightPx = Math.max(0, resolvedFootY - y);
+            const heightPx = occData && occData[o + 3] > 0
+                ? occData[o]
+                : Math.max(0, resolvedFootY - y);
 
             const gx = gxBuf[p];
             const gy = gyBuf[p];

@@ -32,38 +32,41 @@ export function mineCargoMix(cargo) {
 
 export function drawMineCargoHeap(ctx, x, y, cargo, alpha = 1) {
     const mix = this._mineCargoMix(cargo);
-    for (let i = 0; i < 6; i++) {
-        const row = i < 3 ? 0 : 1;
-        const col = i % 3;
-        const px = x + (col - 1) * 7 + row * 3;
-        const py = y - 13 - row * 6;
+    const lightGrade = this._overlayLightGrade?.();
+    const tone = (hex) => (lightGrade ? gradeTone(hex, lightGrade) : hex);
+    const ink = tone('#060402');
+    // Nested on the upper ore bed of prop.oreCart (anchor [24, 36]; top ore
+    // pile spans dy = -30..-20, keeping the wrought-iron body intact).
+    const slots = [
+        [-7, -22], [0, -21], [7, -22],
+        [-4, -26], [3, -26], [0, -29],
+    ];
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = alpha;
+    for (let i = 0; i < slots.length; i++) {
+        const px = Math.round(x + slots[i][0]);
+        const py = Math.round(y + slots[i][1]);
         const crystal = i < mix.crystalSlots;
         const palette = crystal ? MINE_CARGO_CRYSTAL_COLORS : MINE_CARGO_ORE_COLORS;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = palette[i % palette.length];
-        ctx.strokeStyle = crystal ? '#e6f8ff' : '#7e6a50';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
         if (crystal) {
-            ctx.moveTo(px, py - 4);
-            ctx.lineTo(px + 4, py);
-            ctx.lineTo(px, py + 4);
-            ctx.lineTo(px - 4, py);
+            ctx.fillStyle = ink;
+            ctx.fillRect(px - 1, py - 3, 3, 6);
+            ctx.fillRect(px - 2, py - 2, 5, 4);
+            ctx.fillStyle = tone('#487f9c');
+            ctx.fillRect(px - 1, py - 1, 3, 3);
+            ctx.fillStyle = tone(palette[i % palette.length]);
+            ctx.fillRect(px - 1, py - 2, 2, 3);
+            ctx.fillStyle = tone('#e6f8ff');
+            ctx.fillRect(px, py - 2, 1, 1);
         } else {
-            ctx.moveTo(px - 4, py + 2);
-            ctx.lineTo(px - 2, py - 3);
-            ctx.lineTo(px + 3, py - 4);
-            ctx.lineTo(px + 5, py + 2);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        if (crystal) {
-            ctx.globalCompositeOperation = 'screen';
-            ctx.globalAlpha = alpha * 0.72;
-            ctx.fillStyle = '#e6f8ff';
-            ctx.fillRect(Math.round(px - 1), Math.round(py - 3), 1, 2);
+            ctx.fillStyle = ink;
+            ctx.fillRect(px - 3, py - 2, 6, 4);
+            ctx.fillStyle = tone('#2d2924');
+            ctx.fillRect(px - 2, py - 1, 4, 2);
+            ctx.fillStyle = tone(palette[i % palette.length]);
+            ctx.fillRect(px - 2, py - 1, 3, 1);
+            ctx.fillStyle = tone('#7e6a50');
+            ctx.fillRect(px - 1, py - 1, 1, 1);
         }
     }
     ctx.globalCompositeOperation = 'source-over';
@@ -88,15 +91,15 @@ export function drawMineRitual(ctx, mouth, rail, ritual) {
             ctx.fillStyle = tone('#5a3927');
             ctx.fillRect(cartX - 14, cartY - 9, 28, 12);
         }
-        // Stepped pixel ore and crystal chunks heaped in the cart bed.
+        // Stepped pixel ore and crystal chunks nested atop the cart's ore bed.
         const chunks = [
-            [-7, -13, 6, 4, MINE_CARGO_ORE_COLORS[0]],
-            [-1, -15, 6, 5, MINE_CARGO_CRYSTAL_COLORS[1]],
-            [5, -13, 5, 4, MINE_CARGO_ORE_COLORS[2]],
-            [-3, -18, 5, 3, MINE_CARGO_CRYSTAL_COLORS[0]],
+            [-6, -24, 4, 2, MINE_CARGO_ORE_COLORS[0]],
+            [-1, -26, 3, 3, MINE_CARGO_CRYSTAL_COLORS[1]],
+            [4, -24, 4, 2, MINE_CARGO_ORE_COLORS[2]],
+            [0, -29, 3, 2, MINE_CARGO_CRYSTAL_COLORS[0]],
         ];
         for (const [dx, dy, w, h, color] of chunks) {
-            ctx.fillStyle = tone('#221c18');
+            ctx.fillStyle = tone('#060402');
             ctx.fillRect(cartX + dx - 1, cartY + dy - 1, w + 2, h + 2);
             ctx.fillStyle = tone(color);
             ctx.fillRect(cartX + dx, cartY + dy, w, h);

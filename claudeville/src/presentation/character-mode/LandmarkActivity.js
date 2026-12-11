@@ -1612,44 +1612,93 @@ export class LandmarkActivity {
         const fill = Math.max(0.18, Math.min(1, item.delta / 40000));
         const x = snap(item.x);
         const y = snap(item.y);
+        const hasSprite = Boolean(this.sprites?.assets?.get('prop.oreCart'));
         ctx.save();
         ctx.globalAlpha = item.alpha;
-        if (this.sprites?.assets?.get('prop.oreCart')) {
+        if (hasSprite) {
             this.sprites.drawSprite(ctx, 'prop.oreCart', x, y);
+            // Crown the cart's upper ore bed (dy = -27..-21, strictly above the
+            // iron tub rim) with dark-outlined pixel crystal/ore chunks rather
+            // than smearing an untextured ellipse over the wrought-iron body.
+            if (cargo) this._drawTokenCargoHeap(ctx, x, y, ratio, fill);
+            else this._drawTokenGoldNuggets(ctx, x, y, fill);
         } else {
             ctx.fillStyle = this._tone('#5a3927');
             ctx.fillRect(x - 15, y - 10, 30, 14);
+            const mound = cargo
+                ? mixHex(CACHE_CARGO_ORE, CACHE_CARGO_CRYSTAL, Math.round(ratio * 8) / 8)
+                : '#f2d36b';
+            fillPixelEllipse(ctx, x, y - 15, Math.round(8 + fill * 8), Math.round(3 + fill * 3), this._tone(mound));
+            if (cargo) this._drawTokenCargoHeap(ctx, x, y, ratio, fill);
         }
-        // The load: a pixel mound whose size steps with the delta.
-        const mound = cargo
-            ? mixHex(CACHE_CARGO_ORE, CACHE_CARGO_CRYSTAL, Math.round(ratio * 8) / 8)
-            : '#f2d36b';
-        fillPixelEllipse(ctx, x, y - 15, Math.round(8 + fill * 8), Math.round(3 + fill * 3), this._tone(mound));
-        if (cargo) this._drawTokenCargoHeap(ctx, x, y, ratio);
         // No percentage on the Mine: the crystal/ore mix carries the class
         // split, and the exact counts live on the selected bench (4.3).
         ctx.restore();
     }
 
-    _drawTokenCargoHeap(ctx, x, y, ratio) {
+    _drawTokenGoldNuggets(ctx, x, y, fill = 0.5) {
+        const slots = [
+            [-6, -22], [1, -22], [7, -23],
+            [-3, -26], [4, -26],
+        ];
+        const count = Math.max(2, Math.min(slots.length, Math.round(2 + fill * 3)));
+        const ink = this._tone('#060402');
+        const dark = this._tone('#8f6729');
+        const mid = this._tone('#c99b44');
+        const lit = this._tone('#f2d36b');
+        for (let i = 0; i < count; i++) {
+            const [dx, dy] = slots[i];
+            const px = x + dx;
+            const py = y + dy;
+            ctx.fillStyle = ink;
+            ctx.fillRect(px - 2, py - 2, 5, 4);
+            ctx.fillStyle = dark;
+            ctx.fillRect(px - 1, py - 1, 3, 2);
+            ctx.fillStyle = mid;
+            ctx.fillRect(px - 1, py - 1, 2, 1);
+            ctx.fillStyle = lit;
+            ctx.fillRect(px, py - 1, 1, 1);
+        }
+    }
+
+    _drawTokenCargoHeap(ctx, x, y, ratio, fill = 1) {
         const bucket = Math.round(Math.max(0, Math.min(1, ratio)) * 8) / 8;
-        const crystalSlots = Math.round(6 * bucket);
-        for (let i = 0; i < 6; i++) {
-            const row = i < 3 ? 0 : 1;
-            const col = i % 3;
-            const px = x + (col - 1) * 7 + row * 3;
-            const py = y - (12 + row * 6);
+        // Nested across the upper ore bed of prop.oreCart (anchor [24, 36];
+        // top ore crest sits at dy = -30..-20, iron rim below dy = -19).
+        const slots = [
+            [-7, -22], [0, -21], [7, -22],
+            [-4, -26], [3, -26], [0, -29],
+        ];
+        const count = Math.max(3, Math.min(slots.length, Math.round(2 + fill * 4)));
+        const crystalSlots = Math.round(count * bucket);
+        const ink = this._tone('#060402');
+        for (let i = 0; i < count; i++) {
+            const [dx, dy] = slots[i];
+            const px = x + dx;
+            const py = y + dy;
             const crystal = i < crystalSlots;
             const palette = crystal ? CACHE_CARGO_CRYSTAL_COLORS : CACHE_CARGO_ORE_COLORS;
             if (crystal) {
-                diamond(ctx, px, py, 3, { color: this._tone('#e6f8ff'), fill: this._tone(palette[i % palette.length]) });
-                ctx.fillStyle = '#e6f8ff';
-                ctx.fillRect(px - 1, py - 2, 1, 2);
-            } else {
-                ctx.fillStyle = this._tone('#7e6a50');
-                ctx.fillRect(px - 3, py - 2, 7, 4);
+                // Crisp #060402-outlined faceted cyan crystal spire.
+                ctx.fillStyle = ink;
+                ctx.fillRect(px - 1, py - 3, 3, 6);
+                ctx.fillRect(px - 2, py - 2, 5, 4);
+                ctx.fillStyle = this._tone('#487f9c');
+                ctx.fillRect(px - 1, py - 1, 3, 3);
                 ctx.fillStyle = this._tone(palette[i % palette.length]);
-                ctx.fillRect(px - 2, py - 1, 5, 3);
+                ctx.fillRect(px - 1, py - 2, 2, 3);
+                ctx.fillStyle = this._tone('#e6f8ff');
+                ctx.fillRect(px, py - 2, 1, 1);
+            } else {
+                // Dark faceted raw iron-ore lump with warm mineral glint.
+                ctx.fillStyle = ink;
+                ctx.fillRect(px - 3, py - 2, 6, 4);
+                ctx.fillStyle = this._tone('#2d2924');
+                ctx.fillRect(px - 2, py - 1, 4, 2);
+                ctx.fillStyle = this._tone(palette[i % palette.length]);
+                ctx.fillRect(px - 2, py - 1, 3, 1);
+                ctx.fillStyle = this._tone('#7e6a50');
+                ctx.fillRect(px - 1, py - 1, 1, 1);
             }
         }
     }

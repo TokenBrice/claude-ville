@@ -782,6 +782,7 @@ async function runCli(argv = process.argv.slice(2)) {
 
     if (standingTargets.length) {
         const { bakeStandingSurfaceV1 } = await import('./bake-photometric-surface.mjs');
+        const entriesById = new Map(collectSpriteEntries(manifest).map((entry) => [entry.id, entry]));
         for (const item of standingTargets) {
             const albedoPath = join(spritesRoot, item.relPath);
             const reliefPath = join(DEFAULT_PHOTOMETRIC_DIR, `${item.id}.relief.png`);
@@ -790,9 +791,25 @@ async function runCli(argv = process.argv.slice(2)) {
                 failures++;
                 continue;
             }
+            const entry = entriesById.get(item.id) || null;
             const albedo = readPng(albedoPath);
             const relief = readPng(reliefPath);
-            const baked = bakeStandingSurfaceV1({ albedo, relief });
+            const occPath = albedoPath.replace(/\.png$/, '.occluder.png');
+            const occluder = entry?.surfaceCode && existsSync(occPath) ? readPng(occPath) : null;
+            const anchorY = Array.isArray(entry?.anchor) && Number.isFinite(entry.anchor[1]) ? entry.anchor[1] : null;
+            let footY = null;
+            if (!occluder && anchorY !== null) {
+                let botY = albedo.height - 1;
+                for (let y = albedo.height - 1; y >= 0; y--) {
+                    let hit = false;
+                    for (let x = 0; x < albedo.width; x++) {
+                        if (albedo.data[(y * albedo.width + x) * 4 + 3] >= 128) { hit = true; break; }
+                    }
+                    if (hit) { botY = y; break; }
+                }
+                footY = Math.min(botY, anchorY);
+            }
+            const baked = bakeStandingSurfaceV1({ albedo, relief, occluder, footY });
             if (!baked.validation.ok) {
                 console.error(`[depth] INVALID standing ${item.id}: ${baked.validation.errors.join('; ')}`);
                 failures++;
