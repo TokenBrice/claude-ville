@@ -3146,12 +3146,12 @@ buildings:
       # base.png, its sidecars and this strip; the porch
       # front, crest and arch were raised 10 px by a row remap in base.png
       # and its sidecars, the drum window kept) as a closed / ajar / open
-      # strip: leaves swing in, the dark hall #1a1310 over a stepped warm
+      # strip: leaves swing in, a stair beneath a hanging over a stepped warm
       # floor on the C1 emissive ramp. Frame 0 is the base crop. Open while
       # Command has a working visitor (V8); one-shot on arrival.
       gate:
         tool: hand-authored
-        prompt: "Command gate closed / ajar / open: the base oak leaves swung inward, dark hall #1a1310 with a stepped warm floor on the C1 emissive ramp; B3-08: the open frames' hall rises from that floor in two Bayer-dithered courses of #ff9d4a (1/2, 1/4), so an occupied hall reads lit at night, not void; authored, not generated"
+        prompt: "Command gate closed / ajar / open. Stationary returning stone stairs, a folded hanging and a newel candle behind the moving leaves. Original stepped emissive floor preserved. Interior baked by scripts/sprites/bake-thresholds.mjs."
         width: 120
         height: 80
         frames: 3
@@ -4294,7 +4294,7 @@ buildings:
       # has a working visitor (V8), one-shot on arrival.
       door:
         tool: hand-authored
-        prompt: "Archive lancet door closed / ajar / open, dark hall #1a1310 over a stepped warm floor; B3-08: two Bayer-dithered #ff9d4a courses (1/2, 1/4) rise from it in the open frames; authored, not generated"
+        prompt: "Archive lancet door closed / ajar / open. Stationary oak bookcases, an ivory folio and a single taper behind the moving leaves. Original stepped emissive floor preserved. Interior baked by scripts/sprites/bake-thresholds.mjs."
         width: 105
         height: 93
         frames: 3

@@ -572,7 +572,7 @@
     }
   },
   "channelSha256": {
-    "albedo": "03b6741c273211e7446d4a133886aeef0e4d00efad8b2d0715ac68fd0dc94b82",
+    "albedo": "b1db6fe2d653a1b74c99dfb19219801fdb600e6a36aa3600694851084c23adcb",
     "emissive": "a2c48fdc7050df968d3c47dcdb917aac83543a8515dffb5ad30ce1fcf6b82b6d",
     "material": "3cd5ef2d4b83ec8daa34bacc5b441fce9bf76dba7536dba97e52bf96812366cb",
     "occluder": "1020487266f9f77ded4b0d2956f121becf511b561ab5963704894923db80fbdd"
@@ -889,7 +889,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "56f8341060b0bfb65dfd1cfcbb058a60a0bc326c02e4f1feef2617d7a4d1c5d6",
+      "sourceSha256": "60134f8fdfa2987b504f464805a29587f62aba24327b644c60226508b25f9505",
       "sourceSize": {
         "h": 93,
         "w": 105
@@ -1275,7 +1275,7 @@
         "x": 0,
         "y": 0
       },
-      "sourceSha256": "58a6d429f0deb64202c475e5c551b5d788b4a6c7801dc83034528347cdb4647e",
+      "sourceSha256": "a75083b67df03f40e8ec15324ccb1709312ca37d0d3b5c39276d5eb2fef5e74e",
       "sourceSize": {
         "h": 80,
         "w": 120

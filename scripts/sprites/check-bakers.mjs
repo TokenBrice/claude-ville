@@ -22,6 +22,7 @@ const bakers = [
     'bake-room-masks.mjs',
     'bake-surface-channel.mjs',
     'bake-terrace-kit.mjs',
+    'bake-thresholds.mjs',
     'bake-village-gate.mjs',
     'emissive-sidecars.mjs',
     'harmonize-roofs.mjs',
