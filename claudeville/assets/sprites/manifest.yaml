@@ -4462,6 +4462,26 @@ props:
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'GateTowerArt', source: 'scripts/sprites/bake-village-gate.mjs', generations: 0, generatedAt: '2026-09-29' }
 
+  - id: prop.villageGate.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow drifts on both slate cones, merlon and parapet-walk caps, sill ledges and tower-foot drifts plus crisp icicles under both cone eaves"
+    width: 223
+    height: 280
+    anchor: [110, 226]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.villageGate (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.villageGate.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art climbing crimson/russet ivy on the lower tower walls and arch corners plus fallen leaf drifts at the tower feet and parapet ledge"
+    width: 223
+    height: 280
+    anchor: [110, 226]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.villageGate (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   # Door leaves under the gatehouse arch: frame 0 shut, frame 1 open (the
   # leaves folded against the passage walls).
   - id: prop.villageGateDoors
@@ -4493,6 +4513,26 @@ props:
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'GateTowerArt', source: 'scripts/sprites/bake-village-gate.mjs', generations: 0, generatedAt: '2026-09-29' }
 
+  - id: prop.villageWallSeaTower.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow drifts on the slate cone, crenellation caps, window ledges and foot-rock drifts plus icicles under the cone eave and corbels"
+    width: 94
+    height: 226
+    anchor: [47, 201]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.villageWallSeaTower (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.villageWallSeaTower.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art climbing crimson/russet ivy on the lower tower wall plus fallen leaves caught among the foot rocks and battlement ledge"
+    width: 94
+    height: 226
+    anchor: [47, 201]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.villageWallSeaTower (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   # Living Isle W8.5b (AD-P10) — four non-semantic landmarks: no occupancy,
   # label, gate or semantics; sorted props with `walkBlock` placements
   # (config/scenery.js `ISLE_LANDMARKS`), drawn by IsleLandmarks.js. The
@@ -4513,6 +4553,26 @@ props:
         - { id: emissive.prop.windmill.doorway, kind: lantern, geometry: authored-albedo, strength: 0.8 }
         - { id: emissive.prop.windmill.windows, kind: windows, geometry: authored-albedo, strength: 0.8 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmill (4x magenta ref)', post: 'silhouette-locked (IoU 1.000), weathered ashlar courses + oak gallery + slate cone harmonized onto ART_RAMPS.roofSlate (harmonize-roofs.mjs), 100.0% #060402 edge ink (outline-landmarks.mjs), emissive sidecar (91px doorway arch + latch jamb + slit + both cap gallery windows) re-authored via emissive-sidecars.mjs', generatedAt: '2026-12-10' }
+
+  - id: prop.windmill.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow drifts along the slate cone lip, gallery band and sills, door canopy cushion and doorstep plus icicles under the cone eave and canopy"
+    width: 128
+    height: 208
+    anchor: [64, 168]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmill (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.windmill.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art climbing crimson/russet ivy up the whitewashed tower plus fallen leaf drifts at the door step and tower foot"
+    width: 128
+    height: 208
+    anchor: [64, 168]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.windmill (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
 
   # The sail cross, 8 frames of 112 x 112 (hub at the frame centre, seated on
   # the windmill's windshaft at base-local [50, 86]); frame k is the cross
@@ -4549,6 +4609,26 @@ props:
     elevation: { base: 0, top: 58, unit: sprite-px }
     provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', islandSource: 'scripts/sprites/sources/quota-terrace-island.png', pixellabJobId: '7dc6bd64-1dac-4f06-99ae-6f5632709ee2', generations: 1, generatedAt: '2026-12-01' }
 
+  - id: prop.quotaTerraceApron.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow over the grass pads, terrace-rim and cliff-ledge drifts, stair treads and jetty; pillar sockets and compass rose clear"
+    width: 276
+    height: 164
+    anchor: [138, 46]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.quotaTerraceApron (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.quotaTerraceApron.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen russet/ochre leaves over the grass pads, stairs and terrace rim plus crimson ivy trailing down the cliffs; sockets and compass rose clear"
+    width: 276
+    height: 164
+    anchor: [138, 46]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.quotaTerraceApron (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   - id: prop.quotaPillar
     tool: procedural
     width: 32
@@ -4565,6 +4645,26 @@ props:
       sources:
         - { id: emissive.prop.quotaPillar.crown, kind: lantern, geometry: authored-albedo, strength: 0.75 }
     provenance: { item: 'Runic Tide-Terrace', source: 'scripts/sprites/bake-quota-terrace.mjs', generations: 0, generatedAt: '2026-11-26' }
+
+  - id: prop.quotaPillar.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow cap on the crown, cornice and plinth cushions plus tiny icicles; five-course recess and lantern 100% clear"
+    width: 32
+    height: 68
+    anchor: [16, 60]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.quotaPillar (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.quotaPillar.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art thin crimson ivy on the pillar edges plus a few leaves on plinth and cornice; five-course recess and lantern 100% clear"
+    width: 32
+    height: 68
+    anchor: [16, 60]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.quotaPillar (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
 
   - id: prop.quotaPillarStrip
     tool: procedural
@@ -4624,6 +4724,26 @@ props:
     occluder: { mode: alpha-silhouette, strength: 1 }
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.well (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, sidecar alpha exact), hand-dressed ashlar curb + oak posts/crank/bucket + ART_RAMPS.roofSlate gable roof + sage ivy, C1 quantized (0% Tier A, grain 0.98) + #060402 ink', generatedAt: '2026-12-10' }
 
+  - id: prop.well.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art curved snow drifts on the slate roof ridge and eaves, rim and crossbeam caps plus short icicles under the eaves"
+    width: 48
+    height: 56
+    anchor: [24, 46]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.well (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.well.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art crimson/russet ivy on the posts and well wall plus fallen leaves on the roof and rim"
+    width: 48
+    height: 56
+    anchor: [24, 46]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.well (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   # Living Isle W2.2: re-toned offline (scripts/sprites/retone-props.mjs)
   # from magenta/plum onto clothCrimson + clothOchre stripes and a timber
   # frame, quantised to 40 colours. The .ochre and .canvas colourways swap
@@ -4635,6 +4755,26 @@ props:
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), crimson/cream awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
 
+  - id: prop.marketStall.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art curved snow drift along the awning top, frame-beam ridges, counter edge and barrel lid plus icicles under the awning front; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.marketStall.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen leaves on the awning and against the counter base plus a thin crimson ivy on one post; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   - id: prop.marketStall.ochre
     tool: isometric_tile
     prompt: "market stall, clothOchre and clothCrimson striped awning (derived offline from prop.marketStall by scripts/sprites/retone-props.mjs)"
@@ -4642,12 +4782,52 @@ props:
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.ochre (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), ochre/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.94) + #060402 ink', generatedAt: '2026-12-10' }
 
+  - id: prop.marketStall.ochre.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art curved snow drift along the awning top, frame-beam ridges, counter edge and barrel lid plus icicles under the awning front; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.ochre (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.marketStall.ochre.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen leaves on the awning and against the counter base plus a thin crimson ivy on one post; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.ochre (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   - id: prop.marketStall.canvas
     tool: isometric_tile
     prompt: "market stall, clothCrimson and undyed canvas striped awning (derived offline from prop.marketStall by scripts/sprites/retone-props.mjs)"
     size: 64
     anchor: [32, 40]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.canvas (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter awning poly exact), weathered canvas/crimson awning + oak stall & wares, C1 quantized (0% Tier A, grain 0.96) + #060402 ink', generatedAt: '2026-12-10' }
+
+  - id: prop.marketStall.canvas.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art curved snow drift along the awning top, frame-beam ridges, counter edge and barrel lid plus icicles under the awning front; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.canvas (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.marketStall.canvas.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art fallen leaves on the awning and against the counter base plus a thin crimson ivy on one post; lantern clear"
+    width: 64
+    height: 64
+    anchor: [32, 40]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.canvas (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
 
   - id: prop.flowerCart
     tool: map_object
@@ -5040,6 +5220,26 @@ props:
     occluder: { mode: authored-height, strength: 1 }
     provenance: { item: 'W1.4-1.1', endpoint: create-image-pixflux, seed: 2239, generationSize: 80x88, generations: 1, post: 'hard alpha, snapped onto ART_RAMPS.ashlar + shallowWater + verdigris bronze stops + snow[3] splash glint, 1px #060402 selective outline (outline-landmarks.mjs), surfaceCode occluder sidecar', generatedAt: '2026-11-26' }
 
+  - id: prop.plazaFountain.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art icicles hanging from both bronze spouts and the basin rim, snow caps on the basin rim, column and finial, frozen slush and base-step snow"
+    width: 80
+    height: 88
+    anchor: [40, 68]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.plazaFountain (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.plazaFountain.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art warm fallen russet/crimson/gold leaves on the basin rim, floating on the water and drifted against the base steps"
+    width: 80
+    height: 88
+    anchor: [40, 68]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.plazaFountain (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
   - id: prop.plazaFountainWater
     tool: procedural
     prompt: "4-frame animated water stream droplets and basin ripple overlay strip for prop.plazaFountain"
@@ -5340,6 +5540,26 @@ props:
     size: 64
     anchor: [32, 56]
     provenance: { item: 'v0.75-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.lakeShrine (6x magenta ref)', post: 'silhouette-locked (IoU 1.000, PropWinter evergreen moss verified), mossy carved ashlar altar niche + amber candle + standing stones, C1 quantized (0% Tier A, grain 0.95) + #060402 ink', generatedAt: '2026-12-10' }
+
+  - id: prop.lakeShrine.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow cap on the gabled roof, platform, steps and standing post plus icicles under the eaves; relic flame niche clear"
+    width: 64
+    height: 64
+    anchor: [32, 56]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.lakeShrine (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.lakeShrine.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art crimson/russet ivy on the shrine walls and pillar corners plus leaf drifts on the platform, steps and roof ridge; relic flame niche clear"
+    width: 64
+    height: 64
+    anchor: [32, 56]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.lakeShrine (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
 
   - id: prop.mangroveRoot.twisted
     tool: map_object
@@ -5755,6 +5975,26 @@ props:
     height: 64
     anchor: [31, 46]
     provenance: { item: 'v0.75-P3-C', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.bread (magenta ref)', post: 'chroma-key, silhouette-locked, ART_RAMPS C1 palette-locked (0% Tier A), #060402 selective ink, grain-calibrated', generatedAt: '2026-12-10', previous: { item: 'W8.3b', generations: 2, accepted: 'retry 2 (prompt + cutout clause: nothing underneath, posts end in transparency)', post: 'crimson awning stripes remapped onto clothOchre by luminance (/tmp finalize step)' } }
+
+  - id: prop.marketStall.bread.winter
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art snow cushion on the small awning, beam-top ridges and icicles under the awning front; loaves clear"
+    width: 64
+    height: 64
+    anchor: [31, 46]
+    materialClass: stone
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.bread (integer-upscaled magenta ref)', post: 'snow diff snapped to ART_RAMPS.snow, sculpted crest/body/drift-crease shading with the v0.75 cool slate snow shadows (#8797a3, #617380) + #060402 ink contour (0% Tier A outside snow stops, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
+
+  - id: prop.marketStall.bread.autumn
+    tool: nb3-surgical-overlay
+    prompt: "sculpted 16-bit pixel-art a few fallen leaves on the awning and at the stall legs plus a thin crimson ivy on one leg; loaves clear"
+    width: 64
+    height: 64
+    anchor: [31, 46]
+    materialClass: foliage
+    seasonalOverlay: true
+    provenance: { item: 'v0.76-P3-B', generator: 'nano-banana-3', generationSize: 1024x1024, initImage: 'prop.marketStall.bread (integer-upscaled magenta ref)', post: 'leaf & ivy diff snapped to ART_RAMPS.leafAutumn/canopyRusset/canopyOchre/canopyScarlet + #060402 ink (0% Tier A, binary alpha, emissive & protected regions masked transparent)', generatedAt: '2026-12-11' }
 
   - id: prop.fence.nwSe
     tool: create_map_object

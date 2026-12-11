@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
-import { PropWinter } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { PropWinter, SCULPTED_PROP_OVERLAYS, WINTER_PROPS } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
+import { collectSpriteEntries, loadSpriteManifest, manifestPath, spritesRoot } from '../sprites/manifest-utils.mjs';
+import { readPng } from '../sprites/lib/png.mjs';
 import { buildCentralBridgeParapetSprite } from '../../claudeville/src/presentation/character-mode/BridgeParapet.js';
 import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
@@ -438,8 +443,8 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
 
     const images = new Map([
         ['bridge.landmark.civic.ns', bridgeBase],
-        ['prop.well', wellBase],
-        ['prop.well.winter', wellWinter], // Non-bridge prop must NEVER pick up .winter overlay.
+        ['prop.firewoodStack', wellBase],
+        ['prop.firewoodStack.winter', wellWinter], // Props outside SCULPTED_PROP_OVERLAYS never pick up a .winter overlay.
     ]);
     const host = { assets: { get: (id) => images.get(id) || null } };
     const pw = new PropWinter(host);
@@ -455,7 +460,7 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
 
     // Graceful no-op when bridge.landmark.civic.ns.autumn is absent.
     assert.equal(pw.image('bridge.landmark.civic.ns'), null);
-    assert.equal(pw.image('prop.well'), null);
+    assert.equal(pw.image('prop.firewoodStack'), null);
 
     // Once autumn overlay is loaded, landmark bridge composites it and caches the canvas.
     images.set('bridge.landmark.civic.ns.autumn', bridgeAutumn);
@@ -466,7 +471,7 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
     assert.equal(autumnCanvas.draws[1].img, bridgeAutumn);
     assert.equal(pw.image('bridge.landmark.civic.ns'), autumnCanvas, 'cached autumn bridge canvas reused');
     // Non-bridge props remain untouched in autumn.
-    assert.equal(pw.image('prop.well'), null);
+    assert.equal(pw.image('prop.firewoodStack'), null);
 
     // Transition Autumn -> Winter bucket 1: key 'w1', NO .winter overlay composited below bucket 2.
     images.set('bridge.landmark.civic.ns.winter', bridgeWinter);
@@ -495,8 +500,8 @@ test('PropWinter distinguishes autumn in key, composites landmark bridge seasona
     assert.equal(winterB2WithOverlay.draws[1].img, bridgeWinter);
     assert.equal(pw.image('bridge.landmark.civic.ns'), winterB2WithOverlay);
 
-    // Non-bridge prop in winter bucket 2 does NOT composite .winter overlay.
-    const wellWinterCanvas = pw.image('prop.well');
+    // Non-sculpted prop in winter bucket 2 does NOT composite .winter overlay.
+    const wellWinterCanvas = pw.image('prop.firewoodStack');
     assert.ok(wellWinterCanvas);
     assert.equal(wellWinterCanvas.draws.length, 1);
     assert.equal(wellWinterCanvas.draws[0].img, wellBase);
@@ -680,4 +685,141 @@ test('AssetManager excludes seasonal overlays from critical boot and atlasFrame,
     await am.requestSeasonalAssets('winter');
     assert.deepEqual(loadedLayers, ['building.command.autumn', 'building.command.winter']);
     assert.deepEqual(loadedEntries, ['bridge.landmark.civic.ns.autumn', 'bridge.landmark.civic.ns.winter']);
+});
+
+function canvasPixels(canvas) {
+    return canvas.getContext().getImageData(0, 0, canvas.width, canvas.height).data;
+}
+
+test('v0.76 P3-B: every sculpted hero prop overlay is a pixel-exact seasonalOverlay manifest entry', () => {
+    const entries = new Map(collectSpriteEntries(loadSpriteManifest(manifestPath)).map((entry) => [entry.id, entry]));
+    const ids = Object.keys(SCULPTED_PROP_OVERLAYS);
+    assert.equal(ids.length, 12);
+    for (const id of ids) {
+        const baseEntry = entries.get(id);
+        assert.ok(baseEntry, `${id} base entry`);
+        const base = readPng(join(spritesRoot, 'props', `${id}.png`));
+        for (const season of ['winter', 'autumn']) {
+            const overlayId = SCULPTED_PROP_OVERLAYS[id][season];
+            assert.equal(overlayId, `${id}.${season}`);
+            const entry = entries.get(overlayId);
+            assert.ok(entry, `${overlayId} manifest entry`);
+            assert.equal(entry.seasonalOverlay, true, `${overlayId} seasonalOverlay`);
+            assert.deepEqual([entry.width, entry.height], [base.width, base.height], `${overlayId} manifest dims`);
+            assert.deepEqual(entry.anchor, baseEntry.anchor, `${overlayId} anchor matches base`);
+            const file = join(spritesRoot, 'props', `${overlayId}.png`);
+            assert.ok(existsSync(file), `${overlayId} PNG`);
+            const png = readPng(file);
+            assert.deepEqual([png.width, png.height], [base.width, base.height], `${overlayId} PNG dims`);
+            let semi = 0;
+            for (let i = 3; i < png.data.length; i += 4) if (png.data[i] > 0 && png.data[i] < 255) semi++;
+            assert.equal(semi, 0, `${overlayId} binary alpha`);
+        }
+    }
+    // The quota pillar's five-course strip recess stays 100% clear in both seasons.
+    for (const season of ['winter', 'autumn']) {
+        const png = readPng(join(spritesRoot, 'props', `prop.quotaPillar.${season}.png`));
+        for (let y = 12; y < 60; y++) for (let x = 8; x < 24; x++) {
+            assert.equal(png.data[(y * png.width + x) * 4 + 3], 0, `quotaPillar.${season} recess (${x},${y}) clear`);
+        }
+    }
+});
+
+test('v0.76 P3-B: sculpted hero prop overlays composite by season, own the snow, and keep dormancy remaps', async (t) => {
+    makeFakeCanvasEnv(t);
+    // Count procedural pixel passes per canvas (putImageData).
+    const createElement = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+        const canvas = createElement(tag);
+        if (tag !== 'canvas') return canvas;
+        canvas.puts = 0;
+        const getContext = canvas.getContext;
+        canvas.getContext = (...args) => {
+            const ctx = getContext(...args);
+            const put = ctx.putImageData;
+            ctx.putImageData = (data, ...rest) => { canvas.puts++; return put(data, ...rest); };
+            return ctx;
+        };
+        return canvas;
+    };
+    const slate = [83, 111, 147, 255];
+    const wellBase = makeImage(48, 56, 'well-base', { fillRgba: slate });
+    const wellWinter = makeImage(48, 56, 'well-winter');
+    const wellAutumn = makeImage(48, 56, 'well-autumn');
+    const apronBase = makeImage(40, 24, 'apron-base', { fillRgba: [70, 140, 60, 255] });
+    const apronWinter = makeImage(40, 24, 'apron-winter');
+    const fountainBase = makeImage(80, 88, 'fountain-base', { fillRgba: [120, 120, 125, 255] });
+    const fountainWinter = makeImage(80, 88, 'fountain-winter');
+    const fountainAutumn = makeImage(80, 88, 'fountain-autumn');
+    const images = new Map([
+        ['prop.well', wellBase],
+        ['prop.quotaTerraceApron', apronBase],
+        ['prop.plazaFountain', fountainBase],
+    ]);
+    let resolveSeason = null;
+    const host = {
+        assets: {
+            get: (id) => images.get(id) || null,
+            requestSeasonalAssets: () => new Promise((resolve) => { resolveSeason = resolve; }),
+        },
+    };
+    const pw = new PropWinter(host);
+
+    // The fountain carries no procedural state: nothing until an overlay applies.
+    assert.ok(WINTER_PROPS['prop.plazaFountain']?.overlayOnly);
+    assert.equal(pw.image('prop.plazaFountain'), null);
+
+    // Winter bucket 2, overlays still loading: procedural roof snow is the fallback.
+    assert.equal(pw.sync('winter', 0.45), true);
+    assert.equal(pw.key, 'w2');
+    assert.equal(pw.image('prop.plazaFountain'), null);
+    const fallback = pw.image('prop.well');
+    assert.ok(fallback);
+    assert.equal(fallback.draws.length, 1);
+    assert.equal(fallback.puts, 1, 'procedural roof snow runs while the sculpted sheet is absent');
+
+    // The season's overlays arrive: the key steps (keyed caches repaint) and
+    // the sculpted sheet replaces the procedural snow.
+    images.set('prop.well.winter', wellWinter);
+    images.set('prop.quotaTerraceApron.winter', apronWinter);
+    images.set('prop.plazaFountain.winter', fountainWinter);
+    resolveSeason(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(pw.sync('winter', 0.45), true);
+    assert.equal(pw.key, 'w2s');
+    const sculpted = pw.image('prop.well');
+    assert.notEqual(sculpted, fallback);
+    assert.deepEqual(sculpted.draws.map((d) => d.img), [wellBase, wellWinter]);
+    assert.equal(sculpted.puts, 0, 'no procedural snow pass under a sculpted sheet');
+
+    // Turf dormancy still remaps under the apron's sculpted sheet.
+    const apron = pw.image('prop.quotaTerraceApron');
+    assert.deepEqual(apron.draws.map((d) => d.img), [apronBase, apronWinter]);
+    assert.equal(apron.puts, 1, 'apron turf dormancy pass still runs');
+    assert.notDeepEqual([...canvasPixels(apron).subarray(0, 3)], [70, 140, 60], 'apron grass goes dormant');
+
+    const fountain = pw.image('prop.plazaFountain');
+    assert.deepEqual(fountain.draws.map((d) => d.img), [fountainBase, fountainWinter]);
+
+    // Bucket 1: no sculpted winter sheet; the well falls back to procedural snow.
+    assert.equal(pw.sync('winter', 0.25), true);
+    assert.equal(pw.key, 'w1s');
+    const bucket1 = pw.image('prop.well');
+    assert.equal(bucket1.draws.length, 1);
+    assert.equal(bucket1.puts, 1);
+    assert.equal(pw.image('prop.plazaFountain'), null);
+
+    // Autumn composites the autumn sheets.
+    images.set('prop.well.autumn', wellAutumn);
+    images.set('prop.plazaFountain.autumn', fountainAutumn);
+    assert.equal(pw.sync('autumn', 0), true);
+    assert.equal(pw.key, 'a0');
+    assert.deepEqual(pw.image('prop.well').draws.map((d) => d.img), [wellBase, wellAutumn]);
+    assert.deepEqual(pw.image('prop.plazaFountain').draws.map((d) => d.img), [fountainBase, fountainAutumn]);
+
+    // Summer: authored sprites.
+    assert.equal(pw.sync('summer', 0), true);
+    assert.equal(pw.image('prop.well'), null);
+    assert.equal(pw.image('prop.plazaFountain'), null);
 });
