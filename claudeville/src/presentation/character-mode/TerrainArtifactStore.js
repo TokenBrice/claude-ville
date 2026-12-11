@@ -168,8 +168,15 @@ export function terrainArtifactInputsSettled(renderer) {
         || (assets._materialAssetsEnabled && !assets._materialDecodedLoaded)) return false;
     // Decode commits happen only after eager non-character sheets/layers settle.
     // A missing/evicted required source is not a different persistent key.
-    for (const [id] of assets._entryById || []) {
-        if (TERRAIN_ID.test(id) && !assets.has(id, { request: false })) return false;
+    // The manifest also indexes source art and both seasons' overlays.
+    // Only the active set is decoded. Waiting for the others disables
+    // persistent terrain on every boot, including a warm reload.
+    const season = renderer._currentSeasonToken?.();
+    for (const [id, entry] of assets._entryById || []) {
+        if (!TERRAIN_ID.test(id) || entry?.sourceOnly === true) continue;
+        if (entry?.seasonalOverlay && !id.endsWith(`.${season}`)) continue;
+        if (entry?.seasonal && entry.seasonal !== season) continue;
+        if (!assets.has(id, { request: false })) return false;
     }
     for (const key of assets._evictedOptionalEntries?.keys?.() || []) {
         if (!key.startsWith('companion:') || TERRAIN_ID.test(key.split(':').slice(2).join(':'))) return false;

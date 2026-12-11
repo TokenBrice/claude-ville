@@ -114,6 +114,36 @@ test('only settled real terrain sources may consume a persistent artifact', () =
     assert.equal(terrainArtifactInputsSettled(renderer), false);
 });
 
+test('source art and inactive seasons never block terrain, active props and building layers still do', () => {
+    const loaded = new Set(['prop.well']);
+    let season = 'summer';
+    const renderer = {
+        _currentSeasonToken: () => season,
+        _terrainBakePasses: [{ id: 'ground-splat' }, { id: 'coast-field' }, { id: 'coast-reflections' }],
+        assets: {
+            assetVersion: 'v1', manifest: {}, _decodedLoaded: true, has: id => loaded.has(id),
+            _entryById: new Map([
+                ['prop.well', {}],
+                ['prop.interior.readingDesk', { sourceOnly: true }],
+                ['prop.well.winter', { seasonalOverlay: true }],
+                ['building.forge.winter', { seasonal: 'winter' }],
+                ['building.forge.autumn', { seasonal: 'autumn' }],
+            ]),
+        },
+    };
+    assert.equal(terrainArtifactInputsSettled(renderer), true);
+    season = 'winter';
+    assert.equal(terrainArtifactInputsSettled(renderer), false);
+    loaded.add('prop.well.winter');
+    assert.equal(terrainArtifactInputsSettled(renderer), false);
+    loaded.add('building.forge.winter');
+    assert.equal(terrainArtifactInputsSettled(renderer), true);
+    season = 'autumn';
+    assert.equal(terrainArtifactInputsSettled(renderer), false);
+    loaded.add('building.forge.autumn');
+    assert.equal(terrainArtifactInputsSettled(renderer), true);
+});
+
 test('configuration digest covers each terrain manifest section and resolved atlas frame metadata', async () => {
     const renderer = { assets: { manifest: {}, atlasMetadata: new Map() }, world: { buildings: new Map() } };
     const original = await terrainContentHash(terrainArtifactConfiguration(renderer), true);
