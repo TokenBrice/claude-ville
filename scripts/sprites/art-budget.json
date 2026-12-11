@@ -50,39 +50,6 @@
       "maxTierA": 0.4737,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.claude.fable": {
-      "maxColours": 871,
-      "maxTierA": 0.2376,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.fable.b": {
-      "maxColours": 405,
-      "maxTierA": 0.2638,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.haiku": {
-      "maxColours": 248,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.mythos": {
-      "maxColours": 296,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.opus": {
-      "maxColours": 632,
-      "maxTierA": 0.0902,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.opus.b": {
-      "maxColours": 219,
-      "maxTierA": 0.0783,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.claude.sonnet": {
-      "maxColours": 375,
-      "maxTierA": 0.2396,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.codex.base": {
       "maxColours": 769,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
@@ -109,38 +76,6 @@
       "maxTierA": 0.0796,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.codex.gpt56luna": {
-      "maxColours": 285,
-      "maxTierA": 0.1087,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt56luna.b": {
-      "maxColours": 257,
-      "maxTierA": 0.1236,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt56sol": {
-      "maxColours": 325,
-      "maxTierA": 0.1023,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt56sol.b": {
-      "maxColours": 248,
-      "maxTierA": 0.3663,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt56terra": {
-      "maxColours": 401,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt6astra": {
-      "maxColours": 437,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.codex.gpt6astra.b": {
-      "maxColours": 353,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.deepseek.flash": {
       "maxColours": 460,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
@@ -153,29 +88,12 @@
       "maxColours": 239,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.deepseek.pro": {
-      "maxColours": 531,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.deepseek.reasoner": {
       "maxColours": 635,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.gemini.argon": {
-      "maxColours": 589,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.gemini.base": {
       "maxColours": 908,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.gemini.carbon": {
-      "maxColours": 506,
-      "maxTierA": 0.0576,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.gemini.carbon.b": {
-      "maxColours": 341,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
     "agent.gemini.flash": {
@@ -183,47 +101,14 @@
       "maxTierA": 0.1091,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.gemini.hydrogen": {
-      "maxColours": 411,
-      "maxTierA": 0.0646,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.gemini.neon": {
-      "maxColours": 419,
-      "maxTierA": 0.0668,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.gemini.neon.b": {
-      "maxColours": 252,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.grok.base": {
-      "maxColours": 106,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.grok.composer": {
       "maxColours": 356,
       "maxTierA": 0.0564,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
-    "agent.kimi.base": {
-      "maxColours": 472,
-      "maxTierA": 0.3142,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
     "agent.zai.flash": {
       "maxColours": 214,
       "maxTierA": 0.1266,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.zai.glm": {
-      "maxColours": 436,
-      "maxTierA": 0.1897,
-      "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
-    },
-    "agent.zai.glm.b": {
-      "maxColours": 316,
-      "maxTierA": 0.0993,
       "reason": "pre-Wave-0 characters baseline; ratchet down on touch"
     },
     "atmosphere.light.fire-glow": {

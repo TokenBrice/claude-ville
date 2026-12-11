@@ -199,6 +199,7 @@ const RUN_MODELS = {
     'agent.codex.gpt56sol.b': 'gpt-5.6-sol',
     'agent.codex.gpt56luna': 'gpt-5.6-luna',
     'agent.codex.gpt56luna.b': 'gpt-5.6-luna',
+    'agent.codex.gpt56terra': 'gpt-5.6-terra',
     'agent.codex.gpt6astra': 'gpt-6-astra',
     'agent.codex.gpt6astra.b': 'gpt-6-astra',
 };

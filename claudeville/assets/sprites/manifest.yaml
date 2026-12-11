@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-11-v076-p3-photometric-and-seasons"
+  assetVersion: "2026-12-11-v076-p4-flagship-roster-25"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -829,12 +829,14 @@ characters:
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "7875318d-cf4d-4173-8801-e10669de3dfa", sw: "7a62500d-7125-4a42-a95f-e5e38a204155" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 48], w: [28, 46], se: [50, 52], sw: [25, 47] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [56, 50], w: [37, 50], se: [48, 54], sw: [45, 51] } }
+        run: { rows: [21, 26], hold: 21 }
       grip: { hand: both, sheathe: true }
       provenance:
         characterId: "c4799a67-269a-42e3-bd30-030d5c01bc3f"
         animationGroupId: "c693a6b6-9f16-47a8-8378-a33c14585b63"
         generationSize: 116
         poseStrips: { generationMode: skeleton-v3, jobs: { "strike+tinker+wait": { e: "ba55f352-b063-4c74-974c-0433b2abf41b", w: "55767b98-a90d-458f-bb75-9792f21c17d4", se: "3e512c16-9d07-4219-b305-33888093bf29", sw: "4409cf6d-52e2-49e8-bdec-5752e6f78e24" } } }
+        templateStrips: { generationMode: template, groups: { run: { s: "d5a24898-713e-456d-98d8-40d230701a38", se: "29411891-7ec3-4f5d-a488-00a7bddc5ddd", e: "0cd05de0-c8eb-489a-9975-cc892a78343c", ne: "3f6ec674-ced5-4c1a-af9c-809913e8441e", n: "1a8225ae-87fe-4062-8105-263a2e53be5e", nw: "8d86c993-c955-4f32-86f2-d0f0b9dbf675", w: "431cc1dd-c0f5-478d-b700-a2e582e30df5", sw: "aa866755-a501-4604-8991-6dbb4bea976a" } } }
     portrait: characters/agent.codex.gpt56terra/portrait.png
     portraitAlert: characters/agent.codex.gpt56terra/portrait.alert.png
     portraitCelebrate: characters/agent.codex.gpt56terra/portrait.celebrate.png
@@ -1732,6 +1734,7 @@ characters:
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "ea151ec1-01e0-4611-a777-483d5a1d7e02", sw: "800f486d-e9e5-4645-bfca-92a551551f22" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [56, 50], w: [32, 48], se: [51, 54], sw: [32, 51] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [59, 49], w: [38, 50], se: [58, 51], sw: [43, 52] } }
+        run: { rows: [21, 26], hold: 21 }
       grip: { hand: both, sheathe: true }
       provenance:
         characterId: "d52fcc0a-ff5d-4435-9b53-271fb3d72ff1"
