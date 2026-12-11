@@ -85,6 +85,26 @@ export const PHOTOMETRIC_STANDING_TARGETS = Object.freeze([
     { id: 'prop.marketStall.bread', relPath: 'props/prop.marketStall.bread.png' },
     { id: 'prop.farm.hayWagon', relPath: 'props/prop.farm.hayWagon.png' },
     { id: 'prop.farm.dovecote', relPath: 'props/prop.farm.dovecote.png' },
+    // Winter tree sheets (FoliageRenderer treeStateKey): 14 deciduous `.bare`
+    // and 4 snow-laden conifer / world-ash `.snow` pages.
+    { id: 'veg.tree.oak.large.bare', relPath: 'vegetation/veg.tree.oak.large.bare.png' },
+    { id: 'veg.tree.oak.tall.bare', relPath: 'vegetation/veg.tree.oak.tall.bare.png' },
+    { id: 'veg.tree.oak.large.b.bare', relPath: 'vegetation/veg.tree.oak.large.b.bare.png' },
+    { id: 'veg.tree.oak.small.bare', relPath: 'vegetation/veg.tree.oak.small.bare.png' },
+    { id: 'veg.tree.maple.large.bare', relPath: 'vegetation/veg.tree.maple.large.bare.png' },
+    { id: 'veg.tree.maple.tall.bare', relPath: 'vegetation/veg.tree.maple.tall.bare.png' },
+    { id: 'veg.tree.birch.large.bare', relPath: 'vegetation/veg.tree.birch.large.bare.png' },
+    { id: 'veg.tree.birch.tall.bare', relPath: 'vegetation/veg.tree.birch.tall.bare.png' },
+    { id: 'veg.tree.birch.small.bare', relPath: 'vegetation/veg.tree.birch.small.bare.png' },
+    { id: 'veg.tree.willow.large.bare', relPath: 'vegetation/veg.tree.willow.large.bare.png' },
+    { id: 'veg.tree.willow.tall.bare', relPath: 'vegetation/veg.tree.willow.tall.bare.png' },
+    { id: 'veg.tree.willow.small.bare', relPath: 'vegetation/veg.tree.willow.small.bare.png' },
+    { id: 'veg.tree.poplar.tall.bare', relPath: 'vegetation/veg.tree.poplar.tall.bare.png' },
+    { id: 'veg.tree.poplar.tall.b.bare', relPath: 'vegetation/veg.tree.poplar.tall.b.bare.png' },
+    { id: 'veg.tree.ash.world.snow', relPath: 'vegetation/veg.tree.ash.world.snow.png' },
+    { id: 'veg.tree.pine.large.snow', relPath: 'vegetation/veg.tree.pine.large.snow.png' },
+    { id: 'veg.tree.pine.tall.snow', relPath: 'vegetation/veg.tree.pine.tall.snow.png' },
+    { id: 'veg.tree.pine.tall.b.snow', relPath: 'vegetation/veg.tree.pine.tall.b.snow.png' },
 ]);
 
 export const SURFACE_V1_VERSION = 1;

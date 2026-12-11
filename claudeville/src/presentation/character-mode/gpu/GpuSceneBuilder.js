@@ -1631,9 +1631,14 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     }
     if (frontier && !record.surfacePage && record.sourceKind !== 'atlas') {
         const assets = renderer?.assets;
-        // Attach the leafy surface-v1 page across both steady (`|0`) and wind-sway
-        // (`|±1`/`±2`) tree frames so gusts never flicker sun/AO relief on and off;
-        // winter `.bare` variants lack a leafy surface page and stay unattached.
+        // Attach a tree's own surface-v1 page across both steady (`|0`) and
+        // wind-sway (`|±1`/`±2`) frames so gusts never flicker sun/AO relief on
+        // and off. Winter sheets resolve their dedicated pages first: a `.bare`
+        // deciduous sheet only ever takes its own `.bare.surface.png` (a leafy
+        // crown page would paint canopy normals over open twig gaps), while a
+        // `.snow` conifer or world ash falls back to its leafy page (the same
+        // silhouette under the snow caps) only while its `.snow` page is absent
+        // or still loading.
         let surfaceId = propSurfaceAssetId(sprite, cached);
         let resolved = surfaceId ? resolveSurfacePage(assets, surfaceId) : null;
         if (!resolved && surfaceId && surfaceId.endsWith('.snow')) {
