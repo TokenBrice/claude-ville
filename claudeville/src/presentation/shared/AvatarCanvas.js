@@ -168,6 +168,43 @@ function selectBustPath(portrait, expression) {
     return portrait.bust || null;
 }
 
+// A few busts use a different swatch for the sheet's trim, or only retain
+// isolated flecks of it. Match one exact shade of existing piping per bust
+// inside [x, y, width, height, RGB]. Keep the highlights, shadows and face
+// outside the swap, even where the artist reused that shade elsewhere.
+const BUST_TRIM_PATCHES = {
+    'agent.claude.fable':        [23, 41, 10, 12, 0xedb85a],
+    'agent.claude.fable.b':      [20, 42, 16, 11, 0xebae60],
+    'agent.claude.haiku':        [20, 44, 14,  6, 0x6e8550],
+    'agent.claude.mythos':       [17, 44, 24,  8, 0xd68d70],
+    'agent.claude.opus.b':       [23, 42, 29, 11, 0xd5946d],
+    'agent.codex.base':          [12, 35, 30, 16, 0x7eebd6],
+    'agent.codex.gpt55':         [10, 42, 24, 10, 0xd89952],
+    'agent.codex.gpt55.high':    [39, 35,  8, 18, 0xd2a066],
+    'agent.deepseek.flash.high': [20, 41, 19, 12, 0x89b29a],
+    'agent.deepseek.pro':        [20, 44, 14,  3, 0x3f6f59],
+    'agent.gemini.flash':        [14, 43, 27,  9, 0xa55640],
+    'agent.gemini.hydrogen.b':   [21, 43, 13, 12, 0xa4d4e4],
+    'agent.grok.base':           [13, 35, 27, 18, 0x77d9f0],
+    'agent.grok.composer':       [16, 37, 26, 17, 0x4ab9cf],
+    'agent.kimi.base':           [22, 42, 13,  8, 0xdfaf68],
+    'agent.zai.glm.b':           [22, 40, 23, 13, 0x246a52],
+};
+
+function restoreBustTrimSource(data, spriteId, trimSource) {
+    const patch = BUST_TRIM_PATCHES[spriteId];
+    if (!patch || !trimSource) return;
+    const [x, y, width, height, swatch] = patch;
+    for (let row = y; row < y + height; row++) {
+        for (let col = x; col < x + width; col++) {
+            const i = (row * 64 + col) * 4;
+            if (data[i + 3] !== 255) continue;
+            const rgb = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+            if (rgb === swatch) data.set(trimSource, i);
+        }
+    }
+}
+
 function recolorPortraitBustImage(bustImage, bustPath, {
     agent = null,
     identity = null,
@@ -212,6 +249,9 @@ function recolorPortraitBustImage(bustImage, bustPath, {
     octx.drawImage(bustImage, 0, 0);
     try {
         const img = octx.getImageData(0, 0, w, h);
+        // Restore the source only on a cache miss. PaletteSwap still owns
+        // provider ramp selection and the harness/team override.
+        if (w === 64 && h === 64) restoreBustTrimSource(img.data, spriteId, colors.trim[0]);
         applyPaletteSwap(img.data, index, colors);
         octx.putImageData(img, 0, 0);
     } catch {
@@ -711,8 +751,7 @@ export class AvatarCanvas {
     }
 
     // Apply the exact PaletteSwap robe variant + team/harness trim shift that
-    // Compositor applies to the world sheet. Portraits are quantized strictly
-    // onto their character's own sheet palette, so robe/trim anchors match 1:1.
+    // Compositor applies to the world sheet.
     _recoloredBust(bustImage, bustPath, identity, spriteId, manifestSource) {
         return recolorPortraitBustImage(bustImage, bustPath, {
             agent: this.agent,
