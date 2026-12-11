@@ -19,6 +19,9 @@ import {
 import {
     TERRAIN_BAKE_ALGORITHM_VERSION,
 } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
+import { VILLAGE_SURFACES } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
+import { ASHLAR_GRAIN_Z, ashlarGrainStop } from '../../claudeville/src/presentation/character-mode/TerraceWallPattern.js';
+import { paintWallRun } from '../../claudeville/src/presentation/character-mode/VillageWall.js';
 
 const GRAIN_IDS = [
     'terrain.grain.meadow',
@@ -27,6 +30,7 @@ const GRAIN_IDS = [
     'terrain.grain.marsh',
     'terrain.grain.cobble',
     'terrain.grain.plaza',
+    'terrain.grain.ashlar',
 ];
 
 const luma255 = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -108,7 +112,7 @@ function tileSet(x0, x1, y0, y1) {
     return out;
 }
 
-test('P1-A manifest & assets: all 6 terrain.grain.* plates are 128x128, binary-opaque, <=24 colors, seamless, and outside world-pilot atlas', () => {
+test('P1-A manifest & assets: all 7 terrain.grain.* plates are 128x128, binary-opaque, <=24 colors, seamless, and outside world-pilot atlas', () => {
     const manifest = loadSpriteManifest();
     const terrainIds = new Set((manifest.terrain || []).map(e => e.id));
     const atlasIds = new Set((manifest.atlases || []).flatMap(a => a.ids || []));
@@ -394,6 +398,110 @@ test('GroundBake: soft grounds (dirt, sand, marsh) prefer 4-tile macro-grain pla
     }
     assert.ok(dirtDiff > 500, `dirt soft ground should use 128x128 macro-grain plate (${dirtDiff} texels differ from fallback)`);
     assert.ok(sandDiff > 500, `sand soft ground should use 128x128 macro-grain plate (${sandDiff} texels differ from fallback)`);
+});
+
+test('Phase 2-B ashlarGrainStop: zero-mean +-1 on dressed stops 3..5 only, identity without a plate', () => {
+    const grain = new Float32Array(128 * 128);
+    grain[(5 << 7) | 7] = ASHLAR_GRAIN_Z + 0.5;
+    grain[(6 << 7) | 7] = -ASHLAR_GRAIN_Z - 0.5;
+    for (let stop = 0; stop <= 8; stop++) {
+        assert.equal(ashlarGrainStop(stop, null, 7, 5), stop, 'no plate: identity');
+        const up = ashlarGrainStop(stop, grain, 7 + 128, 5 - 128);
+        const down = ashlarGrainStop(stop, grain, 7, 6);
+        const still = ashlarGrainStop(stop, grain, 8, 5);
+        assert.equal(still, stop);
+        if (stop >= 3 && stop <= 5) {
+            assert.equal(up, stop + 1, 'toroidal wrap and +1 past +Z');
+            assert.equal(down, stop - 1);
+        } else {
+            assert.equal(up, stop, `joint / lip / ink stop ${stop} never moves`);
+            assert.equal(down, stop);
+        }
+    }
+});
+
+test('Phase 2-B GroundBake: terrace retaining walls take the ashlar plate as +-1 nudges on dressed courses only', t => {
+    const pngs = loadRealGrainPngs();
+    const { assets, getImage } = makeCanvasFixture(t, pngs);
+    const makeRenderer = (withAssets) => ({
+        surfaceRegistry: VILLAGE_SURFACES,
+        _coastField: { key: '0:0:0:0:0:0', signedDistance: () => -9 },
+        townSquareTiles: new Set(),
+        world: { buildings: new Map() },
+        scenery: { getTreeProps: () => [] },
+        assets: withAssets ? assets : null,
+    });
+    const hexes = ART_RAMPS.ashlar.map((h) => parseInt(h.slice(1), 16));
+    const stopOf = (d, o) => hexes.indexOf((d[o] << 16) | (d[o + 1] << 8) | d[o + 2]);
+    bakeGround(makeRenderer(false));
+    const off = new Uint8ClampedArray(getImage().data);
+    const partial = { get: (id, opts) => (id === 'terrain.grain.ashlar' ? null : assets.get(id, opts)) };
+    bakeGround({ ...makeRenderer(false), assets: partial });
+    const offPartial = new Uint8ClampedArray(getImage().data);
+    bakeGround(makeRenderer(true));
+    const on = getImage().data;
+    let nudged = 0, wallTexels = 0;
+    for (let o = 0; o < on.length; o += 4) {
+        const a = stopOf(offPartial, o);
+        const b = stopOf(on, o);
+        if (a < 0 || b < 0) continue;
+        wallTexels++;
+        if (a === b) continue;
+        nudged++;
+        assert.ok(a >= 3 && a <= 5, `only dressed stops move (was ${a})`);
+        assert.equal(Math.abs(a - b), 1, 'a nudge is exactly one stop');
+    }
+    assert.ok(off.length === on.length);
+    assert.ok(wallTexels > 1000, `terrace wall texels found (${wallTexels})`);
+    assert.ok(nudged > 50 && nudged < wallTexels * 0.2, `subtle ashlar grain on terrace walls (${nudged} of ${wallTexels})`);
+});
+
+test('Phase 2-B VillageWall: paintWallRun takes the ashlar plate on SW face stones only; surface channel, ink and snow walk unchanged', t => {
+    globalThis.document = {
+        createElement: () => {
+            const canvas = {
+                width: 0,
+                height: 0,
+                data: null,
+                getContext: () => ({
+                    createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+                    putImageData(img) { canvas.data = img.data; },
+                    drawImage(src) {
+                        if (src?._png) canvas.data = new Uint8ClampedArray(src._png.data.subarray(0, canvas.width * canvas.height * 4));
+                    },
+                    getImageData: () => ({ data: canvas.data }),
+                }),
+            };
+            return canvas;
+        },
+    };
+    t.after(() => { delete globalThis.document; });
+    const png = readPng(join(spritesRoot, 'terrain', 'terrain.grain.ashlar', 'sheet.png'));
+    const plate = { width: 128, height: 128, naturalWidth: 128, naturalHeight: 128, complete: true, _png: png };
+    const unloaded = { width: 0, height: 0, naturalWidth: 0, naturalHeight: 0, complete: false };
+    for (const snowBucket of [0, 3]) {
+        const opts = { x1: 0, y1: 0, x2: 480, y2: 240, seed: 977, piers: true, snowBucket };
+        const off = paintWallRun(opts);
+        const on = paintWallRun({ ...opts, ashlarGrainImage: plate });
+        const fallback = paintWallRun({ ...opts, ashlarGrainImage: unloaded });
+        assert.deepEqual(fallback.albedo.data, off.albedo.data, 'unloaded plate keeps the procedural wall');
+        assert.deepEqual(on.surface.data, off.surface.data, '2.3 surface channel never depends on the plate');
+        assert.equal(on.left, off.left);
+        assert.equal(on.top, off.top);
+        const hexes = ART_RAMPS.ashlar.map((h) => parseInt(h.slice(1), 16));
+        let opaque = 0, changed = 0;
+        for (let o = 0; o < on.albedo.data.length; o += 4) {
+            const a = off.albedo.data, b = on.albedo.data;
+            if (a[o + 3]) opaque++;
+            if (a[o] === b[o] && a[o + 1] === b[o + 1] && a[o + 2] === b[o + 2] && a[o + 3] === b[o + 3]) continue;
+            changed++;
+            const sa = hexes.indexOf((a[o] << 16) | (a[o + 1] << 8) | a[o + 2]);
+            const sb = hexes.indexOf((b[o] << 16) | (b[o + 1] << 8) | b[o + 2]);
+            assert.ok(sa > 0 && sb > 0, 'only ashlar stones change; ink, snow, moss and contact never do');
+            assert.equal(Math.abs(sa - sb), 1, 'a grain nudge is one stop');
+        }
+        assert.ok(changed > 100 && changed < opaque * 0.08, `subtle ashlar grain on the curtain (${changed} of ${opaque})`);
+    }
 });
 
 test('TerrainArtifactStore: algorithm version bumped to visual-terrain-v3.3', () => {
