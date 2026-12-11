@@ -312,6 +312,23 @@ test('Harbor unavailable reads — and never a reassuring zero; an empty ledger 
     assert.equal(section(empty, 'harbor-quay').emptyText, 'Harbor clear — no unpushed commits.');
 });
 
+test('standalone Git records fill Recent Shipments and checks without adding workers', () => {
+    const project = '/w/demo';
+    const source = { sessionId: 'git-repo-1', provider: 'git', projectPath: project, gitEvents: [
+        { id: 'c', type: 'commit', sha: 'abcdef1234', project, ts: NOW - 4000, message: 'Tend the lantern' },
+        { id: 'f', type: 'checks', outcome: 'fail', project, runId: '1', ts: NOW - 1000 },
+    ] };
+    const input = { repositorySources: new Map([[source.sessionId, source]]) };
+    const harbor = model('harbor', input);
+    const tower = model('watchtower', input);
+    const shipments = section(harbor, 'harbor-events').entries;
+    assert.deepEqual(shipments.map(item => item.id), ['f', 'c']);
+    assert.ok(shipments.every(item => !item.agentId && !item.agentName));
+    assert.deepEqual(section(tower, 'beacon').failedChecks.map(check => check.id), ['f']);
+    assert.deepEqual(rosterIds(harbor), []);
+    assert.deepEqual(rosterIds(tower), []);
+});
+
 test('Harbor recent shipments deduplicate the same commit seen by two sessions', () => {
     const commit = { id: 'c-1', type: 'commit', sha: 'abcdef1234', project: '/home/u/repo', branch: 'main', ts: NOW - 5000, message: 'Fix it' };
     const agents = [

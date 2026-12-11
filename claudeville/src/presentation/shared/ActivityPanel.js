@@ -4351,6 +4351,7 @@ export class ActivityPanel {
             building,
             now,
             agents: world?.agents || [],
+            repositorySources: readsHarbor ? world?.repositoryGitSources : null,
             occupants: snapshot ? snapshot.occupants : this._buildingOccupants(building),
             routeAgents: snapshot?.routeAgents || [],
             reservations: snapshot?.reservations || [],

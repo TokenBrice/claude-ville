@@ -5,6 +5,8 @@ import { bucketAgents, bucketCounts } from '../services/SignalLedger.js';
 export class World {
     constructor() {
         this.agents = new Map();
+        // Git activity for repositories with no session of their own.
+        this.repositoryGitSources = new Map();
         this.buildings = new Map();
         this.startTime = Date.now();
     }

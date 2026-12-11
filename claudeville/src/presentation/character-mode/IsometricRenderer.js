@@ -1,5 +1,6 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
+import { gitEventSources } from '../shared/GitEventIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { REST_SEATS, VILLAGE_GATE } from '../../config/townPlan.js';
 import { AMBIENT_SCENIC_POINTS, DISTRICT_PROPS } from '../../config/scenery.js';
@@ -4540,7 +4541,8 @@ export class IsometricRenderer {
         if (slowSystemsTick || pendingGit?.length) {
             const harborSources = pendingGit?.length
                 ? [...this.world.agents.values(), { gitEvents: pendingGit.splice(0) }] : agents;
-            this.harborTraffic?.reconcile?.(harborSources, chronicleNow, this.replay?.recorded ? { incremental: true } : undefined);
+            this.harborTraffic?.reconcile?.(harborSources, chronicleNow, this.replay?.recorded
+                ? { incremental: true } : { repositorySources: this.world?.repositoryGitSources });
             this._harborFailedPushState = this.harborTraffic?.getFailedPushState?.(chronicleNow) || null;
             let activeWorkingCount = 0;
             for (const agent of agents) {
@@ -4618,7 +4620,7 @@ export class IsometricRenderer {
             revealLive: this.chronicleMonuments?.releaseRevealLive?.() === true,
         });
         const pending = Promise.allSettled([
-            this.chronicleMonuments?.update?.(agents, context, now),
+            this.chronicleMonuments?.update?.(gitEventSources(agents, this.world?.repositoryGitSources), context, now),
             this.trailRenderer?.update?.(agents, now, this._lastAtmosphere),
         ]);
         this._chronicleUpdatePromise = pending;
@@ -4968,7 +4970,7 @@ export class IsometricRenderer {
         if (this.frameId != null) return false;
         if (typeof document !== 'undefined' && document.hidden) return false;
         const agents = Array.from(this.world?.agents?.values?.() || []);
-        this.harborTraffic.reconcile(agents, now);
+        this.harborTraffic.reconcile(agents, now, { repositorySources: this.world?.repositoryGitSources });
         this._harborFailedPushState = this.harborTraffic.getFailedPushState?.(now) || null;
         const repos = this.harborTraffic.getPendingRepoSummaries?.() ?? [];
         const signature = this._harborPendingReposSignature(repos);

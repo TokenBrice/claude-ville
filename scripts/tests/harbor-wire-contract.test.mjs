@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeGitEvent } from '../../claudeville/src/presentation/shared/GitEventIdentity.js';
 import { HarborTraffic, snapshotHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
-import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
+import { AgentManager, countAgentSessions } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import gitEvents from '../../claudeville/adapters/gitEvents.js';
 
@@ -131,6 +131,48 @@ test('the harbor keys ships on repoRoot through the reconcile path', () => {
     harbor.reconcile([agent], T + 1500, { force: true });
     assert.equal(snapshotHarborTrafficState(harbor.state).ships[0].status, 'departing', 'landedShas departs it');
     harbor.dispose();
+});
+
+test('a standalone Git scan supplies Harbor without counting as an agent, even across a handoff', async (t) => {
+    const { IsometricRenderer } = await import('../../claudeville/src/presentation/character-mode/IsometricRenderer.js');
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T + 500 });
+    const harbor = new HarborTraffic();
+    t.after(() => { manager.stop(); harbor.dispose(); });
+    const renderer = {
+        world, harborTraffic: harbor, frameId: null,
+        _harborPendingReposSignature: IsometricRenderer.prototype._harborPendingReposSignature,
+    };
+    const reconcile = () => IsometricRenderer.prototype._reconcileHarborWhileWorldStopped.call(renderer, T + 500);
+    const scan = {
+        sessionId: 'git-repo-1', provider: 'git', agentType: 'repository', name: 'Repo Watch',
+        model: 'git', status: 'active', lastActivity: T, lastTool: 'git status',
+        project: ROOT, repoRoot: ROOT, worktree: WORKTREE, gitEvents: [COMMIT],
+    };
+    const compact = gitEvents.compactGitEventsForWire([scan]);
+    manager.handleWebSocketMessage({ ...compact, changes: { sessionIds: [], shared: true } });
+    assert.equal(countAgentSessions(compact.sessions), 0);
+    assert.equal(world.agents.size, 0);
+    assert.equal(world.getStats().working, 0);
+    const source = world.repositoryGitSources.get(scan.sessionId);
+    assert.equal(source.gitEvents[0].sha, COMMIT.sha);
+    reconcile();
+    assert.equal(harbor.getPendingRepoSummaries()[0].pendingCommits, 1);
+    assert.equal(harbor._activeRepoAnchorages.size, 0);
+
+    manager.handleWebSocketMessage({ ...compact, changes: { sessionIds: [], shared: false } });
+    assert.equal(world.repositoryGitSources.get(scan.sessionId), source);
+
+    // A real session can share the display name. The next REST snapshot
+    // carries the same commit on that session instead of a separate scan.
+    const real = { ...scan, sessionId: 'real', provider: 'claude', agentType: 'main', model: 'opus', lastTool: 'Read' };
+    assert.equal(countAgentSessions([real, scan]), 1);
+    manager.handleWebSocketMessage({ sessions: [real] });
+    assert.deepEqual([...world.agents.keys()], [real.sessionId]);
+    assert.equal(world.repositoryGitSources.size, 0);
+    reconcile();
+    assert.equal(harbor.getPendingRepoSummaries().length, 1);
+    assert.equal(harbor.getPendingRepoSummaries()[0].pendingCommits, 1);
 });
 
 test('URL-less PR selectors and same-ID metadata reach live cutters through the compact wire', (t) => {

@@ -5,6 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ChronicleLog, commitSubject, summarizeDay, ChronicleEventKind } from '../../claudeville/src/application/ChronicleLog.js';
+import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
 
 test('a plain subject line passes through', () => {
     assert.equal(commitSubject({ label: 'feat: harbor lights' }), 'feat: harbor lights');
@@ -138,6 +140,30 @@ test('repository watchers never arrive or depart', async () => {
     log._onRemoved(repo);
     await log.flush();
     assert.deepEqual(store.rows.filter((r) => ['arrived', 'departed'].includes(r.kind)), []);
+});
+
+test('repository-only snapshots record a commit once without inventing a visitor', async (t) => {
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    const world = new World();
+    const manager = new AgentManager(world, null);
+    t.after(async () => { manager.stop(); await log.stop(); });
+    await log.flush();
+    const repo = {
+        sessionId: 'git-repo-1', provider: 'git', agentType: 'repository', name: 'Repo Watch',
+        project: '/home/u/git/demo', status: 'active',
+        gitEvents: [{ id: 'scan', type: 'commit', sha: 'abc123', label: 'harbor lights', ts: Date.now(), observed: true }],
+    };
+    manager.handleWebSocketMessage({ sessions: [repo] });
+    manager.handleWebSocketMessage({ sessions: [repo] });
+    manager.handleWebSocketMessage({ sessions: [] });
+    await log.flush();
+    assert.equal(world.agents.size, 0);
+    assert.equal(world.repositoryGitSources.size, 0);
+    assert.deepEqual(store.rows.map(r => r.kind), ['commit']);
+    assert.equal(store.rows[0].project, 'demo');
+    assert.equal(store.rows[0].agentId, null);
+    assert.equal(store.rows[0].agentName, null);
 });
 
 test('one commit reported in two shapes is logged once', async () => {

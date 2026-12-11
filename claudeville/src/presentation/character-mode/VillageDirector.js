@@ -5,6 +5,7 @@ import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { buildingCenterToWorld } from './Projection.js';
 import { parseResetTimestamp, shortProjectName } from '../shared/Formatters.js';
+import { gitEventSources } from '../shared/GitEventIdentity.js';
 import { noteMoment } from './MomentTally.js';
 
 const SCENE_LIMIT = 8;
@@ -507,7 +508,7 @@ export class VillageDirector {
     _recentPushFailures(now) {
         const source = this.world?.agents?.values ? this.world.agents.values() : [];
         const failures = new Map();
-        for (const agent of source) {
+        for (const agent of gitEventSources(source, this.world?.repositoryGitSources)) {
             for (const event of agent?.gitEvents || []) {
                 if (String(event?.type || '') !== 'push') continue;
                 const status = String(

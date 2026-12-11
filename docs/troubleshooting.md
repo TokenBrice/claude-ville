@@ -41,7 +41,9 @@ Provider scan windows also matter:
 - GLM MCP (`glm-cc-mcp`) reads thread state under `~/.local/state/glm-cc-mcp/` (or `GLM_CC_STATE_DIR`).
 - Some detail lookups can search a wider window than the active-session list, so a detail URL may work for a session that no longer appears as active.
 
-Repository-only `git` sessions can also appear when git enrichment detects unpushed or pushed GitHub repository activity outside a live provider session. That scan defaults to `~/Documents/git`, can be narrowed with `CLAUDEVILLE_REPOSITORY_SCAN_ROOT`, capped with `CLAUDEVILLE_REPOSITORY_SCAN_MAX`, and disabled with `CLAUDEVILLE_DISABLE_GIT_ENRICHMENT=1`. Synthetic git session detail returns a reason string rather than a provider transcript.
+Harbor can show commits even when the village is empty. If no live session covers a repository, ClaudeVille reports its Git activity through a synthetic `Repo Watch` record in `/api/sessions`. This record feeds Harbor and Chronicle without adding a villager, an agent row or a working count. Its detail endpoint explains why there is no transcript.
+
+The Git scan defaults to `~/Documents/git`. Use `CLAUDEVILLE_REPOSITORY_SCAN_ROOT` to narrow it, `CLAUDEVILLE_REPOSITORY_SCAN_MAX` to cap it or `CLAUDEVILLE_DISABLE_GIT_ENRICHMENT=1` to turn off Git enrichment.
 
 ## Permission prompts are inferred or arrive late
 

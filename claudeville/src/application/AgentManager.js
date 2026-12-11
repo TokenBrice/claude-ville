@@ -16,6 +16,18 @@ import {
 import { GeneratedNameStore } from './GeneratedNameStore.js';
 import { gitEventDictionariesFrom, gitEventWireFrom, rehydrateGitEvents } from './GitWireCodec.js';
 
+// gitWorker sends these through the session wire only when no real
+// session covers the repository. Display names are user-controlled.
+function isRepositorySession(session) {
+    return session?.provider === 'git' && session.agentType === 'repository';
+}
+
+export function countAgentSessions(sessions) {
+    let count = 0;
+    for (const session of sessions) if (!isRepositorySession(session)) count++;
+    return count;
+}
+
 // Sessions leave the server's live roster after two quiet minutes. Keep their
 // villagers present just long enough for a short parallel fan-out to still be
 // readable once it finishes, then send them out through the village gate.
@@ -416,6 +428,7 @@ export class AgentManager {
         }
 
         const currentIds = new Set();
+        const repositorySources = new Map();
         const supersessions = [];
         const gitEventWire = this._gitEventWireFrom(data, sessions);
         const collisionsByAgent = this._collisionsByAgent(data.collisions || sessions.collisions);
@@ -442,6 +455,25 @@ export class AgentManager {
             // A malformed session skips only itself, including during the identity and handoff reads.
             try {
                 const id = session.sessionId;
+                if (isRepositorySession(session)) {
+                    // Even delta messages carry the reconstructed roster. Drop
+                    // missing sources immediately, without a villager's grace period.
+                    let source = this.world.repositoryGitSources?.get(id);
+                    if (!source || !changedIds || changedIds.has(String(id))) {
+                        source = {
+                            sessionId: id,
+                            provider: 'git',
+                            projectPath: session.project,
+                            repoRoot: session.repoRoot,
+                            worktree: session.worktree,
+                            gitEvents: this._rehydrateGitEvents(session.gitEvents, gitEventWire),
+                        };
+                        eventBus.emit(EVENTS.REPOSITORY_GIT_UPDATED, source);
+                    }
+                    repositorySources.set(id, source);
+                    this._noteVerifiedGitOutcomes(session, source.gitEvents);
+                    continue;
+                }
                 currentIds.add(id);
                 const fromId = typeof session.supersedes === 'string' ? session.supersedes.trim() : '';
                 const toId = typeof id === 'string' ? id.trim() : '';
@@ -461,6 +493,7 @@ export class AgentManager {
             }
         }
         generatedNames.rosterBatchIdentities = null;
+        this.world.repositoryGitSources = repositorySources;
         if (failures) this._noteIngestFailures(failures, firstError);
 
         this._emittedSupersedes ??= new Set();

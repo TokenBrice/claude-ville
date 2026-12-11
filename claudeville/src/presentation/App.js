@@ -19,7 +19,7 @@ import {
     bootStatusText,
     isRetryable,
 } from '../application/VillageState.js';
-import { AgentManager } from '../application/AgentManager.js';
+import { AgentManager, countAgentSessions } from '../application/AgentManager.js';
 import { ModeManager } from '../application/ModeManager.js';
 import { SessionWatcher } from '../application/SessionWatcher.js';
 import { NotificationService } from '../application/NotificationService.js';
@@ -845,7 +845,7 @@ export class App {
             this._dispatchVillage({
                 type: 'snapshot',
                 source: 'websocket',
-                agentCount: data.sessions.length,
+                agentCount: countAgentSessions(data.sessions),
                 at: Date.now(),
                 scanning: data.scanning,
                 staleAt: data.staleAt,
@@ -940,7 +940,7 @@ export class App {
                     ok: true,
                     failed: false,
                     source: 'websocket',
-                    count: data.sessions.length,
+                    count: countAgentSessions(data.sessions),
                 });
             };
             const onDisconnected = () => finish({
@@ -1010,7 +1010,7 @@ export class App {
             this._dispatchVillage({
                 type: 'snapshot',
                 source: 'rest',
-                agentCount: this.world?.agents?.size || sessions.length,
+                agentCount: this.world?.agents?.size ?? countAgentSessions(sessions),
                 at: Date.now(),
                 scanning: sessions.scanning,
                 staleAt: sessions.staleAt,

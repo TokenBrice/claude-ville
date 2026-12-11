@@ -11,6 +11,7 @@ import { BUILDING_DEFS } from '../../config/buildings.js';
 import { buildingCenterToWorld } from './Projection.js';
 import {
     gitEventKind,
+    gitEventSources,
     normalizeGitEvent,
     parseEventTime,
     shortGitLabel,
@@ -2096,16 +2097,19 @@ export class HarborTraffic {
         }
     }
 
-    reconcile(agents, now = Date.now(), { force = false, incremental = false } = {}) {
+    reconcile(agents, now = Date.now(), { force = false, incremental = false, repositorySources } = {}) {
         if (this._disposed) return this;
         this._reconcileCalls++;
-        const sourceSnapshot = harborEventSourceSnapshot(agents);
+        // Standalone scans supply cargo and checks. Only live agents claim
+        // a home anchorage or handle a crate on the quay.
+        const sources = gitEventSources(agents, repositorySources);
+        const sourceSnapshot = harborEventSourceSnapshot(sources);
         const sourceChanged = !harborEventSourcesEqual(this._eventSourceSnapshot, sourceSnapshot);
         let events = [];
         let eventsVersion = this._lastEventsVersion;
         if (sourceChanged || force) {
             const stats = {};
-            events = collectHarborGitEvents(agents, {
+            events = collectHarborGitEvents(sources, {
                 maxLabelChars: MAX_LABEL_CHARS,
                 ellipsis: '…',
             }, stats);
@@ -2177,7 +2181,7 @@ export class HarborTraffic {
         }
         this._observeHarborCrates(agents, sourceChanged || force ? events : [], now);
         if (sourceChanged || force) {
-            this._observeChecksEvents(agents, now);
+            this._observeChecksEvents(sources, now);
         } else if (this._checksByShipId.size > 0 || this._jettyChecks.size > 0) {
             this._pruneChecksState(now);
         }

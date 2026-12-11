@@ -205,6 +205,7 @@ export class ChronicleLog {
             this._noteGitEvents(agent);
             this._noteCompactions(agent);
         };
+        this._onRepositoryGit = source => this._noteGitEvents(source);
         this._onRemoved = (agent) => {
             if (!this._replayed && this._pendingArrivals.has(agent.id)) {
                 this._pendingRemovals.set(agent.id, agent);
@@ -235,6 +236,7 @@ export class ChronicleLog {
         eventBus.on(EVENTS.AGENT_ADDED, this._onAdded);
         eventBus.on(EVENTS.AGENT_UPDATED, this._onUpdated);
         eventBus.on(EVENTS.AGENT_REMOVED, this._onRemoved);
+        eventBus.on(EVENTS.REPOSITORY_GIT_UPDATED, this._onRepositoryGit);
         eventBus.on(EVENTS.OUTCOME_MENDED, this._onMended);
         eventBus.on(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
         return this;
@@ -248,6 +250,7 @@ export class ChronicleLog {
             eventBus.off(EVENTS.AGENT_ADDED, this._onAdded);
             eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdated);
             eventBus.off(EVENTS.AGENT_REMOVED, this._onRemoved);
+            eventBus.off(EVENTS.REPOSITORY_GIT_UPDATED, this._onRepositoryGit);
             eventBus.off(EVENTS.OUTCOME_MENDED, this._onMended);
             eventBus.off(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
             if (activeChronicleLog === this) {

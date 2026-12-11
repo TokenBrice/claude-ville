@@ -322,6 +322,12 @@ function optionalWireFields(event) {
     return fields;
 }
 
+// Only Git readers should combine the two lists. Roster, movement and
+// workload readers must only see agents that actually exist.
+export function gitEventSources(agents, repositorySources) {
+    return repositorySources?.size ? [...agents, ...repositorySources.values()] : agents;
+}
+
 function collectGitEventsFromAgents(agents, options = {}) {
     const events = [];
     for (const agent of agents || []) {

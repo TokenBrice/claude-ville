@@ -43,7 +43,7 @@ import { BUILDING_ACCENTS } from '../../config/theme.js';
 import { buildBuildingInstrumentModel } from './BuildingInstrumentModel.js';
 import { harborLedger, ledgerFailureText, ledgerLaneLabel, middleTruncate } from './HarborLedger.js';
 import { harborCommitCargo, normalizeHarborPanelEvent } from './HarborPanelEvents.js';
-import { normalizeRepoBranch } from './GitEventIdentity.js';
+import { gitEventSources, normalizeRepoBranch } from './GitEventIdentity.js';
 import { harborRepoKey, normalizeSha } from '../character-mode/HarborState.js';
 import { groupTodosByPhase, taskboardFleetRollup } from '../character-mode/TaskboardBoardModel.js';
 import {
@@ -524,6 +524,7 @@ function makeContext(input) {
     return {
         now,
         live,
+        gitSources: gitEventSources(live, input.repositorySources),
         liveById,
         resolve,
         behaviorFor: lookupOf(input.behaviorByAgentId),
@@ -1015,7 +1016,7 @@ function harborEvents(input, ctx) {
     const byId = new Map();
     const cargo = input.harborCargo instanceof Map ? input.harborCargo : new Map();
     const state = input.harborState || null;
-    for (const agent of ctx.live) {
+    for (const agent of ctx.gitSources) {
         const events = Array.isArray(agent.gitEvents) ? agent.gitEvents : [];
         events.forEach((raw, index) => {
             let event = null;
@@ -1052,7 +1053,7 @@ function harborEvents(input, ctx) {
                 sha: event.sha ? String(event.sha).slice(0, 7) : '',
                 timestamp: event.timestamp || 0,
                 agentId: agentIdOf(agent),
-                agentName: agentName(agent),
+                agentName: agentIdOf(agent) ? agentName(agent) : '',
                 cargo: cargoStatus,
                 accent: repoProfile(event.project)?.accent || null,
             });
@@ -1692,7 +1693,7 @@ function checksCorrelationKey(event) {
  */
 function failedChecks(ctx) {
     const byKey = new Map();
-    for (const agent of ctx.live) {
+    for (const agent of ctx.gitSources) {
         const events = Array.isArray(agent.gitEvents) ? agent.gitEvents : [];
         events.forEach((raw, index) => {
             if (String(raw?.type || '').toLowerCase() !== 'checks') return;
@@ -1731,7 +1732,7 @@ function failedChecks(ctx) {
             label: event.label,
             timestamp: event.timestamp,
             agentId: agentIdOf(event.agent),
-            agentName: agentName(event.agent),
+            agentName: agentIdOf(event.agent) ? agentName(event.agent) : '',
         }));
 }
 
