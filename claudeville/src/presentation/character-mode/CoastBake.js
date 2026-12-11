@@ -55,6 +55,7 @@ import { cloudCourseDrift } from './Wind.js';
 import { moonRoadFor, seaSunLift, sunRoadFor } from './gpu/GpuFrameState.js';
 import { SEA_SUN_LIFT_FLOOR } from './gpu/GpuWorldPolicy.js';
 import { lookStrength } from './LookStrengths.js';
+import { ashlarGrainStop } from './TerraceWallPattern.js';
 import { liquidPrecipitation, snowBucketOf } from './GroundState.js';
 import {
     SEA_FRESNEL_Y,
@@ -1951,7 +1952,19 @@ function headlandColour(x, row, height, facing) {
     return CLIFF[HEADLAND_STRATA[Math.max(0, Math.min(HEADLAND_STRATA.length - 1, row + shift))][facing]];
 }
 
-function quayColour(x, row, height, facing) {
+// v0.76 B4 — the NB3 dressed-ashlar face grain (`terrain.grain.ashlar`, the
+// ground bake's `macroPlates.ashlar`) inside a quay's dressed stone faces:
+// TerraceWallPattern's zero-mean +-1 stop nudge, sampled in world px. Only a
+// face texel moves; the coping and drip line, the bed joints, the vertical
+// joints and their lit arris, and the two waterline rows (the tide's dry and
+// wet courses, `quayDryStoneRgb` / `tideCourse`) never do, and the stop range
+// keeps the nudge inside the ramp. Without a plate the face is unchanged.
+const QUAY_GRAIN_STOPS = Object.freeze([2, ASHLAR.length - 2]);
+function quayStoneGrain(tone, grain, x, y) {
+    return ashlarGrainStop(tone, grain, x, y, QUAY_GRAIN_STOPS);
+}
+
+function quayColour(x, row, height, facing, y = 0, grain = null) {
     const h = hash2(x, row, 911);
     if (row === height - 1) return TIDE[h < 0.7 ? 0 : 1];
     if (row === height - 2) return TIDE[h < 0.5 ? 2 : 3];
@@ -1964,10 +1977,11 @@ function quayColour(x, row, height, facing) {
         const span = [9, 13, 17][Math.floor(hash2(block, row >= 5, 921) * 3)];
         const joint = (unitX - block * 39) % span;
         tone += joint === 0 ? -2 : joint === 1 && facing < 2 ? 1 : 0;
+        if (grain && joint !== 0 && !(joint === 1 && facing < 2) && row < height - 3) tone = quayStoneGrain(tone, grain, x, y);
     }
     return ASHLAR[Math.max(1, Math.min(ASHLAR.length - 1, tone))];
 }
-function bankColour(zone, x, row, height, facing, snow, grass) {
+function bankColour(zone, x, row, height, facing, snow, grass, y = 0, grain = null) {
     const h = hash2(x, row, 911);
     if (zone === 1) {
         if (row === 0) {
@@ -2001,7 +2015,7 @@ function bankColour(zone, x, row, height, facing, snow, grass) {
         if (pile === 1) return TIMBER[1];
         return (x & 3) === 3 ? (row === 5 ? TIDE[2] : TIMBER[0]) : TIMBER[row <= 2 ? 2 : 1];
     }
-    if (zone === 4) return quayColour(x, row, height, facing);
+    if (zone === 4) return quayColour(x, row, height, facing, y, grain);
     if (zone === 6) return headlandColour(x, row, height, facing);
     const lowerCourse = row >= 4;
     const bandId = row === 0 ? 0 : lowerCourse ? 2 : 1;
@@ -2028,6 +2042,9 @@ function bankColour(zone, x, row, height, facing, snow, grass) {
     } else {
         tone += (joint === 0 ? -2 : joint === 1 && facing < 2 ? 1 : 0)
             + (weather < 0.26 ? -1 : (weather > 0.84 && facing < 2 && !lowerCourse ? 1 : 0));
+        // Dressed stone faces only: not the coping (row 0), the bed course
+        // (row 3), a joint or its arris, or the dry course over the waterline.
+        if (grain && joint !== 0 && !(joint === 1 && facing < 2) && row < height - 2) tone = quayStoneGrain(tone, grain, x, y);
     }
     return ASHLAR[Math.max(1, Math.min(ASHLAR.length - 1, tone))];
 }
@@ -2084,6 +2101,8 @@ function paintBanks(buf, coast, field, renderer) {
     const guard = backShoreGuard(renderer, buildingFootprintKeys(renderer));
     const snow = snowBucketOf(renderer._groundState?.snowCover) > 0;
     const quay = quayFoot(renderer);
+    // v0.76 B4 — the ground bake's ashlar macro plate (null until it loads).
+    const ashlarGrain = renderer?._terrainMacroPlates?.ashlar || null;
     const blocked = (x, y) => {
         const u = y / TILE_HEIGHT + x / TILE_WIDTH, v = y / TILE_HEIGHT - x / TILE_WIDTH;
         if (HARBOR_PIER_DECKS.some(deck => u >= deck.x0 && u <= deck.x1 && v >= deck.y0 && v <= deck.y1)) return true;
@@ -2147,7 +2166,7 @@ function paintBanks(buf, coast, field, renderer) {
         const height = Math.min(lead + courses, Math.max(0, run - 3));
         const facing = bankFaceFacing(field, x, y);
         for (let row = 0; row < height; row++) {
-            land(x, y + row, row < lead ? quayLedge(x, y + row) : bankColour(zone, x, row - lead, height - lead, facing, snow, grass));
+            land(x, y + row, row < lead ? quayLedge(x, y + row) : bankColour(zone, x, row - lead, height - lead, facing, snow, grass, y + row, ashlarGrain));
         }
         if (zone === 3 && x % 12 === 0 && !blocked(x, y - 1)) land(x, y - 1, TIMBER[3]);
         if (zone === 4 && height - lead === courses) forge.push({ x, y: y + lead, run: run - lead, rows: courses });
@@ -4971,6 +4990,16 @@ export function quayDryStoneRgb(foot, field = null) {
         ? bankFaceFacing(field, foot.x, foot.y - rows)
         : 1;
     return bankColour(TIDE_FACE_ROWS[foot.zone] ? foot.zone : 2, foot.x, rows - 2, rows, facing, false, GRASS);
+}
+
+/**
+ * One bank face texel exactly as the bake paints it (`paintBanks` below any
+ * quay ledge): zone, column x, face row of `height`, facing (0 lit, 1 mid,
+ * 2 shade), the texel's world y and the ashlar macro plate (`grain`, null
+ * unloaded). Summer, no snow. Pure.
+ */
+export function quayFaceRgb(zone, x, row, height, facing, { y = 0, grain = null } = {}) {
+    return bankColour(zone, x, row, height, facing, false, GRASS, y, grain);
 }
 
 // The bake's own sample of every quay foot's two face rows (`tideCourse`):

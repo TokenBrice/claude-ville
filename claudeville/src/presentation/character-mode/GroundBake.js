@@ -1698,6 +1698,9 @@ function* groundBands(r, withWeather = false, options = {}) {
     yield* setupDone('drift');
     const textures = yield* run(readTextures(r, due), 'setup:textures');
     const macroPlates = textures.macro || {};
+    // v0.76 B4 — the coast pass (stage 'coast', after this one) grains its
+    // dressed quay faces with the same ashlar plate.
+    r._terrainMacroPlates = macroPlates;
     yield* setupDone('textures');
     const occluders = buildOccluders(r);
     yield* setupDone('occluders');

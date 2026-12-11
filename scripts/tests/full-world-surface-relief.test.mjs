@@ -67,6 +67,55 @@ const NEW_SURFACE_TARGETS = Object.freeze([
     ...HERO_LANDMARK_IDS.map((id) => ({ id, relPath: `props/${id}.png` })),
 ]);
 
+// Wave B2: the 18 winter tree sheets FoliageRenderer swaps in (treeStateKey):
+// 14 deciduous `.bare` sheets and the 4 snow-laden conifer / world-ash sheets.
+const WINTER_BARE_TREE_IDS = Object.freeze([
+    'veg.tree.oak.large.bare',
+    'veg.tree.oak.tall.bare',
+    'veg.tree.oak.large.b.bare',
+    'veg.tree.oak.small.bare',
+    'veg.tree.maple.large.bare',
+    'veg.tree.maple.tall.bare',
+    'veg.tree.birch.large.bare',
+    'veg.tree.birch.tall.bare',
+    'veg.tree.birch.small.bare',
+    'veg.tree.willow.large.bare',
+    'veg.tree.willow.tall.bare',
+    'veg.tree.willow.small.bare',
+    'veg.tree.poplar.tall.bare',
+    'veg.tree.poplar.tall.b.bare',
+]);
+
+const WINTER_SNOW_TREE_IDS = Object.freeze([
+    'veg.tree.ash.world.snow',
+    'veg.tree.pine.large.snow',
+    'veg.tree.pine.tall.snow',
+    'veg.tree.pine.tall.b.snow',
+]);
+
+const WINTER_SURFACE_TARGETS = Object.freeze(
+    [...WINTER_BARE_TREE_IDS, ...WINTER_SNOW_TREE_IDS].map((id) => ({ id, relPath: `vegetation/${id}.png` })),
+);
+
+// Surface-v1 pages on disk once the winter trees ship (63 before Wave B2).
+const WINTER_WAVE_SURFACE_PAGES = 81;
+
+// The standing-target footY rule from bake-depth-channels.mjs: the lowest
+// opaque row, clamped to the manifest anchor row (no occluder companion).
+function standingFootY(entry, albedo, occluder) {
+    const anchorY = Array.isArray(entry?.anchor) && Number.isFinite(entry.anchor[1]) ? entry.anchor[1] : null;
+    if (occluder || anchorY === null) return null;
+    let botY = albedo.height - 1;
+    for (let y = albedo.height - 1; y >= 0; y--) {
+        let hit = false;
+        for (let x = 0; x < albedo.width; x++) {
+            if (albedo.data[(y * albedo.width + x) * 4 + 3] >= 128) { hit = true; break; }
+        }
+        if (hit) { botY = y; break; }
+    }
+    return Math.min(botY, anchorY);
+}
+
 function walkSurfacePngs(dir, out = []) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
@@ -174,11 +223,129 @@ test('all 17 new hero standing tree & landmark surface-v1 sidecars exist, valida
     }
 });
 
+test('all 18 winter tree surface-v1 pages (14 .bare + 4 .snow) exist, validate cleanly, keep rich relief and rebake bit-exact', () => {
+    const manifest = loadSpriteManifest();
+    const byId = new Map(collectSpriteEntries(manifest).map((e) => [e.id, e]));
+    const registeredIds = new Set(PHOTOMETRIC_STANDING_TARGETS.map((t) => t.id));
+    assert.equal(WINTER_SURFACE_TARGETS.length, 18);
+
+    for (const { id, relPath } of WINTER_SURFACE_TARGETS) {
+        const key = id.replace(/^veg\.tree\./, '');
+        assert.ok(TREE_SPRITES[key], `FoliageRenderer TREE_SPRITES draws ${key}`);
+        assert.equal(TREE_SPRITES[key].id, id, `${key} sprite id`);
+        assert.equal(registeredIds.has(id), true, `${id} registered in PHOTOMETRIC_STANDING_TARGETS`);
+        assert.equal(
+            PHOTOMETRIC_STANDING_TARGETS.find((t) => t.id === id).relPath,
+            relPath,
+            `${id} standing target relPath`,
+        );
+
+        const entry = byId.get(id);
+        assert.ok(entry, `${id} exists in manifest.yaml`);
+        // The `surfaceSidecar: true` flag lands with the coordinator's
+        // manifest integration; until then the entry carries no flag at all.
+        assert.ok(entry.surfaceSidecar === true || entry.surfaceSidecar === undefined, `${id} surfaceSidecar is true or pending`);
+        assert.equal(
+            surfaceSidecarPathForEntry({ ...entry, surfaceSidecar: true }),
+            relPath.replace(/\.png$/, '.surface.png'),
+            `${id} surfaceSidecarPathForEntry matches .surface.png path`,
+        );
+
+        const albedoPath = join(spritesRoot, relPath);
+        const surfacePath = albedoPath.replace(/\.png$/, '.surface.png');
+        const reliefPath = join(DEFAULT_PHOTOMETRIC_DIR, `${id}.relief.png`);
+        assert.equal(existsSync(surfacePath), true, `${id} .surface.png exists`);
+        assert.equal(existsSync(reliefPath), true, `${id} .relief.png exists`);
+
+        const albedo = readPng(albedoPath);
+        const surface = readPng(surfacePath);
+        const relief = readPng(reliefPath);
+        for (const png of [surface, relief]) {
+            assert.equal(png.width, albedo.width, `${id} page width matches albedo`);
+            assert.equal(png.height, albedo.height, `${id} page height matches albedo`);
+        }
+
+        // The relief master covers exactly the albedo silhouette, so every
+        // open gap between winter twigs stays transparent.
+        for (let i = 0; i < albedo.data.length; i += 4) {
+            const opaque = albedo.data[i + 3] >= 128;
+            if (opaque !== (relief.data[i + 3] === 255)) {
+                assert.fail(`${id} relief alpha diverges from albedo silhouette at texel ${i / 4}`);
+            }
+        }
+
+        const report = validateSurfaceV1Buffer(surface.data, albedo.data, surface.width, surface.height);
+        assert.equal(report.ok, true, `${id} surface-v1 contract valid: ${report.errors.join('; ')}`);
+        assert.ok(report.stats.opaquePixels > 0, `${id} has opaque surface coverage`);
+
+        const normalIds = new Set();
+        for (let i = 0; i < surface.data.length; i += 4) {
+            if (surface.data[i + 3] & 128) normalIds.add(surface.data[i + 2] & 63);
+        }
+        // 32 px sheets carry too few relief texels for the full fan (their
+        // leafy twins sit at 7-9 normals too).
+        const minNormals = albedo.width <= 32 ? 5 : 9;
+        assert.ok(normalIds.size >= minNormals, `${id} uses >= ${minNormals} distinct oct64 normals (got ${normalIds.size})`);
+        assert.ok(report.stats.maxAo - report.stats.minAo >= 8, `${id} spans >= 8 AO levels`);
+
+        // Directional relief: west-facing texels (left third of the silhouette)
+        // lean west and east-facing texels lean east; crowns face up, roots down.
+        let x0 = relief.width, x1 = -1, y0 = relief.height, y1 = -1;
+        for (let y = 0; y < relief.height; y++) {
+            for (let x = 0; x < relief.width; x++) {
+                if (!relief.data[(y * relief.width + x) * 4 + 3]) continue;
+                x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+            }
+        }
+        const acc = { L: [0, 0], R: [0, 0], T: [0, 0], B: [0, 0] };
+        for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+                const o = (y * relief.width + x) * 4;
+                if (!relief.data[o + 3]) continue;
+                const gx = relief.data[o] / 127.5 - 1;
+                const gy = relief.data[o + 1] / 127.5 - 1;
+                const fx = (x - x0) / (x1 - x0 + 1);
+                const fy = (y - y0) / (y1 - y0 + 1);
+                if (fx < 1 / 3) { acc.L[0] += gx; acc.L[1]++; }
+                if (fx > 2 / 3) { acc.R[0] += gx; acc.R[1]++; }
+                if (fy < 1 / 3) { acc.T[0] += gy; acc.T[1]++; }
+                if (fy > 2 / 3) { acc.B[0] += gy; acc.B[1]++; }
+            }
+        }
+        const mean = (k) => acc[k][0] / Math.max(1, acc[k][1]);
+        assert.ok(mean('R') - mean('L') > 0.04, `${id} east/west relief gradient (gxR ${mean('R').toFixed(3)} > gxL ${mean('L').toFixed(3)})`);
+        assert.ok(mean('B') - mean('T') > 0.04, `${id} up/down relief gradient (gyB ${mean('B').toFixed(3)} > gyT ${mean('T').toFixed(3)})`);
+
+        // protectInk follows the albedo's near-black ink; bare sheets draw most
+        // fine twigs in that ink, so only the snow sheets keep the tight bound.
+        const inkShare = report.stats.inkProtectedPixels / report.stats.opaquePixels;
+        const maxInk = id.endsWith('.snow') ? 0.30 : 0.75;
+        assert.ok(inkShare < maxInk, `${id} protectInk stays confined to dark ink (${(inkShare * 100).toFixed(1)}% < ${maxInk * 100}%)`);
+
+        const occPath = albedoPath.replace(/\.png$/, '.occluder.png');
+        const occluder = entry.surfaceCode && existsSync(occPath) ? readPng(occPath) : null;
+        const rebaked = bakeStandingSurfaceV1({ albedo, relief, occluder, footY: standingFootY(entry, albedo, occluder) });
+        assert.equal(rebaked.validation.ok, true, `${id} deterministic rebake valid`);
+        assert.equal(
+            samePixels(surface, { width: rebaked.width, height: rebaked.height, data: rebaked.surfaceData }),
+            true,
+            `${id} on-disk .surface.png matches deterministic bakeStandingSurfaceV1`,
+        );
+    }
+});
+
 test('MAX_SURFACE_PAGES = 96 fits all world surface-v1 pages well inside the 160 MiB WebGPU VRAM budget', () => {
     assert.equal(MAX_SURFACE_PAGES, 96);
 
     const allSurfaceFiles = walkSurfacePngs(spritesRoot);
-    assert.ok(allSurfaceFiles.length >= 33, `expected >= 33 surface-v1 pages on disk, got ${allSurfaceFiles.length}`);
+    assert.ok(
+        allSurfaceFiles.length >= WINTER_WAVE_SURFACE_PAGES,
+        `expected >= ${WINTER_WAVE_SURFACE_PAGES} surface-v1 pages on disk, got ${allSurfaceFiles.length}`,
+    );
+    for (const { relPath } of WINTER_SURFACE_TARGETS) {
+        const page = join(spritesRoot, relPath).replace(/\.png$/, '.surface.png');
+        assert.ok(allSurfaceFiles.includes(page), `${relPath} winter surface page counted`);
+    }
     assert.ok(
         allSurfaceFiles.length <= MAX_SURFACE_PAGES,
         `on-disk surface pages (${allSurfaceFiles.length}) fit within MAX_SURFACE_PAGES (${MAX_SURFACE_PAGES})`,
@@ -191,7 +358,7 @@ test('MAX_SURFACE_PAGES = 96 fits all world surface-v1 pages well inside the 160
         totalVramBytes += png.width * png.height * 4;
     }
 
-    // All 33+ surface pages combined stay well under 8 MiB (< 5% of the 160 MiB WebGPU cap).
+    // All 81+ surface pages combined stay well under 8 MiB (< 5% of the 160 MiB WebGPU cap).
     const maxAllowedBytes = 8 * 1024 * 1024;
     assert.ok(
         totalVramBytes < maxAllowedBytes,
@@ -207,7 +374,7 @@ test('MAX_SURFACE_PAGES = 96 fits all world surface-v1 pages well inside the 160
     world._surfaceViewGroup = (view) => ({ view });
     world._textureFor = (key) => ({ id: key });
 
-    for (const { id, relPath } of NEW_SURFACE_TARGETS) {
+    for (const { id, relPath } of [...NEW_SURFACE_TARGETS, ...WINTER_SURFACE_TARGETS]) {
         const png = readPng(join(spritesRoot, relPath).replace(/\.png$/, '.surface.png'));
         const res = world._surfaceGroup({
             flags: 262144,
@@ -216,10 +383,41 @@ test('MAX_SURFACE_PAGES = 96 fits all world surface-v1 pages well inside the 160
         });
         assert.equal(res.view.id, `frontier:surface:${id}`);
     }
-    assert.equal(world._surfacePages.size, NEW_SURFACE_TARGETS.length);
+    assert.equal(world._surfacePages.size, NEW_SURFACE_TARGETS.length + WINTER_SURFACE_TARGETS.length);
 });
 
-test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .snow fallbacks, and all 3 hero landmarks with exact pixel offsets', () => {
+// One winter tree drawable per sway frame, laid out like FoliageRenderer's
+// lean frames (LEAN_PAD = 2 on both sides, trunk base on the anchor row).
+const WINTER_SWAY_FRAMES = Object.freeze([0, 1, -1, 2, -2]);
+
+function winterTreeDrawables(key, frames = WINTER_SWAY_FRAMES) {
+    const spec = TREE_SPRITES[key];
+    return frames.map((sway, n) => ({
+        kind: 'prop',
+        sortY: 300 + n,
+        stableKey: `winter-${key}-${sway}`,
+        payload: {
+            part: 'whole',
+            sprite: {
+                id: 'fantasy.tree',
+                tileX: 14,
+                tileY: 10,
+                x: 360,
+                y: 220,
+                tree: { species: key.split('.')[0], size: key.includes('.tall') ? 'tall' : key.includes('.small') ? 'small' : 'large', tileX: 14, tileY: 10 },
+                bounds: { left: -spec.width / 2, right: spec.width / 2, top: -spec.height, bottom: 0 },
+                _getCachedCanvas: () => ({
+                    canvas: { width: spec.width + 4, height: spec.height },
+                    x: 360 - (spec.width / 2 + 2),
+                    y: 220 - (spec.height - 1),
+                    textureKey: `tree:${key}|0|winter||${sway}`,
+                }),
+            },
+        },
+    }));
+}
+
+test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, all 18 winter .bare/.snow sheets, and all 3 hero landmarks with exact pixel offsets', () => {
     const surfaces = new Map();
     const anchors = new Map([
         ['prop.plazaFountain', [40, 68]],
@@ -227,7 +425,7 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
         ['prop.villageWallSeaTower', [47, 201]],
     ]);
 
-    for (const { id, relPath } of NEW_SURFACE_TARGETS) {
+    for (const { id, relPath } of [...NEW_SURFACE_TARGETS, ...WINTER_SURFACE_TARGETS]) {
         const surfPng = readPng(join(spritesRoot, relPath).replace(/\.png$/, '.surface.png'));
         surfaces.set(id, { width: surfPng.width, height: surfPng.height, complete: true, id: `${id}:surf` });
     }
@@ -299,58 +497,11 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
         });
     }
 
-    // 3. Winter .snow pine variants MUST fall back to their leafy base .surface.png.
-    for (const snowKey of ['pine.large.snow', 'pine.tall.snow', 'pine.tall.b.snow']) {
-        const spec = TREE_SPRITES[snowKey];
-        drawables.push({
-            kind: 'prop',
-            sortY: 202,
-            stableKey: `winter-${snowKey}`,
-            payload: {
-                part: 'whole',
-                sprite: {
-                    id: 'fantasy.tree',
-                    tileX: 12,
-                    tileY: 10,
-                    x: 280,
-                    y: 220,
-                    tree: { species: 'pine', size: snowKey.includes('.tall') ? 'tall' : 'large', tileX: 12, tileY: 10 },
-                    bounds: { left: -spec.width / 2, right: spec.width / 2, top: -spec.height, bottom: 0 },
-                    _getCachedCanvas: () => ({
-                        canvas: { width: spec.width + 4, height: spec.height },
-                        x: 280 - (spec.width / 2 + 2),
-                        y: 220 - (spec.height - 1),
-                        textureKey: `tree:${snowKey}|0|winter||0`,
-                    }),
-                },
-            },
-        });
+    // 3. All 18 winter sheets (.bare deciduous and .snow conifer / world ash)
+    // on steady (|0) and wind-sway (|±1, |±2) frames resolve their own page.
+    for (const { id } of WINTER_SURFACE_TARGETS) {
+        drawables.push(...winterTreeDrawables(id.replace(/^veg\.tree\./, '')));
     }
-
-    // 4. Winter .bare deciduous tree MUST NOT attach leafy crown surface page.
-    drawables.push({
-        kind: 'prop',
-        sortY: 203,
-        stableKey: 'winter-oak-bare',
-        payload: {
-            part: 'whole',
-            sprite: {
-                id: 'fantasy.tree',
-                tileX: 13,
-                tileY: 10,
-                x: 320,
-                y: 220,
-                tree: { species: 'oak', size: 'tall', tileX: 13, tileY: 10 },
-                bounds: { left: -56, right: 56, top: -112, bottom: 0 },
-                _getCachedCanvas: () => ({
-                    canvas: { width: 116, height: 112 },
-                    x: 262,
-                    y: 109,
-                    textureKey: 'tree:oak.tall.bare|0|winter||0',
-                }),
-            },
-        },
-    });
 
     // 5. Baker-locked prop.plazaFountain with CACHE_PAD = 8 padded StaticPropSprite canvas.
     drawables.push({
@@ -462,21 +613,21 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
         assert.equal(leaningRec.pageable, true, `frame ${sway} remains pageable`);
     }
 
-    // Verify winter .snow pine variants fell back cleanly to leafy base surface pages.
-    for (const snowKey of ['pine.large.snow', 'pine.tall.snow', 'pine.tall.b.snow']) {
-        const baseId = `veg.tree.${snowKey.slice(0, -5)}`;
-        const rec = records.find((r) => r.stableKey === `winter-${snowKey}` && r.id.startsWith('prop:'));
-        assert.ok(rec, `record emitted for ${snowKey}`);
-        assert.equal(rec.surfacePage, true, `${snowKey} attaches base surface page`);
-        assert.equal(rec.surfaceKey, baseId, `${snowKey} falls back to ${baseId}`);
-        assert.equal(rec.surfaceSource, surfaces.get(baseId));
-        assert.deepEqual(rec.surfaceOffset, [-2, 0]);
+    // Verify every winter sheet attached its dedicated page, identically on
+    // every sway frame, so gusts never flicker winter relief on and off.
+    for (const { id } of WINTER_SURFACE_TARGETS) {
+        const key = id.replace(/^veg\.tree\./, '');
+        const frames = WINTER_SWAY_FRAMES.map((sway) => records.find((r) => r.stableKey === `winter-${key}-${sway}` && r.id.startsWith('prop:')));
+        for (const [n, rec] of frames.entries()) {
+            const sway = WINTER_SWAY_FRAMES[n];
+            assert.ok(rec, `record emitted for ${key} frame ${sway}`);
+            assert.equal(rec.surfacePage, true, `${key} frame ${sway} attaches its winter surface page`);
+            assert.equal(rec.surfaceKey, id, `${key} frame ${sway} resolves ${id}`);
+            assert.equal(rec.surfaceSource, surfaces.get(id), `${key} frame ${sway} samples ${id}.surface.png`);
+            assert.deepEqual(rec.surfaceOffset, [-2, 0], `${key} frame ${sway} exact LEAN_PAD=-2 offset`);
+            assert.equal(rec.pageable, true, `${key} frame ${sway} remains pageable on albedoPage`);
+        }
     }
-
-    // Verify bare deciduous winter tree stays unattached.
-    const bareRec = records.find((r) => r.stableKey === 'winter-oak-bare' && r.id.startsWith('prop:'));
-    assert.ok(bareRec, 'bare oak record emitted');
-    assert.notEqual(bareRec.surfacePage, true, 'bare winter tree does not attach leafy surface page');
 
     // Verify all 3 baker-locked landmarks attach with exact pixel offsets.
     const fountainRec = records.find((r) => r.stableKey === 'landmark-fountain');
@@ -512,11 +663,51 @@ test('GpuSceneBuilder attaches surface-v1 pages to all 14 standing trees, pine .
     );
 });
 
+test('winter tree pages fall back only while unloaded: .snow borrows its leafy page, .bare never takes a leafy crown page', () => {
+    const leafy = new Map();
+    for (const { id, relPath } of [...NEW_SURFACE_TARGETS, { id: 'veg.tree.ash.world', relPath: 'vegetation/veg.tree.ash.world.png' }]) {
+        const png = readPng(join(spritesRoot, relPath).replace(/\.png$/, '.surface.png'));
+        leafy.set(id, { width: png.width, height: png.height, complete: true, id: `${id}:surf` });
+    }
+    // Winter pages still decoding (complete === false) count as not loaded.
+    const loading = new Map();
+    for (const { id, relPath } of WINTER_SURFACE_TARGETS) {
+        const png = readPng(join(spritesRoot, relPath).replace(/\.png$/, '.surface.png'));
+        loading.set(id, { width: png.width, height: png.height, complete: false, id: `${id}:surf` });
+    }
+    const assets = {
+        assetVersion: 'v076',
+        get: () => null,
+        getAnchor: () => null,
+        getEntry: (id) => ({ id, surfaceSidecar: leafy.has(id) || loading.has(id), materialClass: 'foliage' }),
+        getSurface: (id) => leafy.get(id) || loading.get(id) || null,
+    };
+    const drawables = WINTER_SURFACE_TARGETS.flatMap(({ id }) => winterTreeDrawables(id.replace(/^veg\.tree\./, '')));
+    const records = buildGpuWorldRecords({ assets, gpuWorld: { frontierEnabled: true }, camera: { zoom: 1 } }, { drawables });
+
+    for (const { id } of WINTER_SURFACE_TARGETS) {
+        const key = id.replace(/^veg\.tree\./, '');
+        for (const sway of WINTER_SWAY_FRAMES) {
+            const rec = records.find((r) => r.stableKey === `winter-${key}-${sway}` && r.id.startsWith('prop:'));
+            assert.ok(rec, `record emitted for ${key} frame ${sway}`);
+            if (id.endsWith('.snow')) {
+                const leafyId = id.slice(0, -5);
+                assert.equal(rec.surfacePage, true, `${key} frame ${sway} borrows the leafy page while its own loads`);
+                assert.equal(rec.surfaceKey, leafyId, `${key} frame ${sway} falls back to ${leafyId}`);
+                assert.equal(rec.surfaceSource, leafy.get(leafyId));
+                assert.deepEqual(rec.surfaceOffset, [-2, 0]);
+            } else {
+                assert.notEqual(rec.surfacePage, true, `${key} frame ${sway} never attaches a leafy crown page`);
+            }
+        }
+    }
+});
+
 test('bake-depth-channels.mjs --check confirms bit-exact determinism across all buildings and standing targets', () => {
     const out = execFileSync('node', ['scripts/sprites/bake-depth-channels.mjs', '--check'], {
         encoding: 'utf8',
     });
-    for (const { id } of NEW_SURFACE_TARGETS) {
+    for (const { id } of [...NEW_SURFACE_TARGETS, ...WINTER_SURFACE_TARGETS]) {
         assert.match(out, new RegExp(`\\[depth\\] OK ${id.replace(/\./g, '\\.')}: matches on-disk \\.surface\\.png`), `${id} --check OK`);
     }
 });

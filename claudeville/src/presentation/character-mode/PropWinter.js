@@ -98,6 +98,9 @@ export const WINTER_PROPS = Object.freeze({
 // AssetManager.requestSeasonalAssets). The loaded `.winter` sheet owns the
 // prop's snow: the procedural roof, flats, terrace and cap snow stand down,
 // only the dormancy remap stays (the fallback below bucket 2 or while loading).
+// v0.76 B4: the farm dovecote, the smithy's firewood store and the mine's tool
+// rack carry winter-only sheets (`autumn: null`): out of winter they keep the
+// plain base, and in autumn no sheet is asked for.
 export const SCULPTED_PROP_OVERLAYS = Object.freeze(Object.fromEntries([
     ['prop.villageGate', 'prop.villageGate.winter', 'prop.villageGate.autumn'],
     ['prop.villageWallSeaTower', 'prop.villageWallSeaTower.winter', 'prop.villageWallSeaTower.autumn'],
@@ -111,6 +114,9 @@ export const SCULPTED_PROP_OVERLAYS = Object.freeze(Object.fromEntries([
     ['prop.marketStall.bread', 'prop.marketStall.bread.winter', 'prop.marketStall.bread.autumn'],
     ['prop.well', 'prop.well.winter', 'prop.well.autumn'],
     ['prop.lakeShrine', 'prop.lakeShrine.winter', 'prop.lakeShrine.autumn'],
+    ['prop.farm.dovecote', 'prop.farm.dovecote.winter', null],
+    ['prop.firewoodStack', 'prop.firewoodStack.winter', null],
+    ['prop.toolRack', 'prop.toolRack.winter', null],
 ].map(([id, winter, autumn]) => [id, Object.freeze({ winter, autumn })])));
 const DORMANT_REMAP = new Set(['plant', 'bloom', 'turf']);
 
@@ -657,7 +663,8 @@ export class PropWinter {
 
     // Authored sculpted seasonal overlay (`.winter` at bucket >= 2, `.autumn`
     // in autumn) for the landmark bridges and SCULPTED_PROP_OVERLAYS; null
-    // when absent, unloaded, out of season, or another prop.
+    // when absent, unloaded, out of season, a season the prop has no sheet
+    // for (a winter-only entry's `autumn: null`), or another prop.
     _seasonalOverlay(id) {
         if (typeof id !== 'string') return null;
         const sculpted = SCULPTED_PROP_OVERLAYS[id];
@@ -669,6 +676,7 @@ export class PropWinter {
         if (this.season === 'winter' && this.bucket >= 2) overlayId = sculpted ? sculpted.winter : `${id}.winter`;
         else if (this.season === 'autumn') overlayId = sculpted ? sculpted.autumn : `${id}.autumn`;
         else return null;
+        if (typeof overlayId !== 'string') return null;
         const img = decodedImage(assets.get(overlayId));
         // Only a sheet the manifest names can still arrive.
         if (!img && (typeof assets.getEntry !== 'function' || assets.getEntry(overlayId))) this._pendingOverlays.add(overlayId);
