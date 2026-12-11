@@ -2,6 +2,27 @@
 
 ---
 
+## v0.75.0 — *The Masterwork Isle* · Dec 11, 2026
+
+A whole-island visual craft milestone built with zero new UI bloat or runtime dependencies—elevating the ground, shore, every landmark building, every bridge, the entire 13-class Harbor fleet, 60 village props, and the full island forest with Nano Banana 3 master remasters, sculpted Winter and Autumn architectural overlays, zero-VRAM WebGPU ground micro-relief, and paged full-world HD-2D photometric `surface-v1` lighting.
+
+- **The Living Ground & Shore — toroidal macro-grain terrain plates, ground cover, and analytic micro-relief.**
+  - Authors six true toroidal `128×128` NB3 ground-grain plates (`terrain.grain.{meadow,dirt,sand,marsh,cobble,plaza}/sheet.png`) calibrated on C1 terrain ramps with wrap-continuity and anti-periodicity checks (`scripts/sprites/art-analyze.mjs`, `scripts/tests/terrain-macro-grain.test.mjs`), wired into `GroundBake.js` alongside `SURFACE_VARIANT_SCALE` variant switching and `CoastBake.js` bank stonework polish.
+  - Re-authors 18 ground-cover botanical and mineral `veg.*` sprites plus 3 shoreline/wall props (`prop.cairn`, `prop.driftwood.log`, `prop.wallIvyCurtain`) while preserving baker-locked silhouettes.
+  - Adds a zero-VRAM 4-tap analytic 2:1 ground micro-relief pass for `terrain:static` in `gpu/wgsl/scene.js` (strictly skipped on water, dark ink crevices, `surface-v1` pages, and `reliefStrength === 0`).
+- **The Architectural Masterwork — 9 buildings, 4 bridges, fresh photometric relief, and sculpted Winter & Autumn overlays.**
+  - Remasters all nine hero buildings (`command`, `watchtower`, `harbor`, `tavern`, `portal`, `forge`, `mine`, `taskboard`, `archive`) and all four bridges (`bridge.landmark.{civic.ns,rustic.ns,farm.ew}`, `bridge.ew`) under strict silhouette locks (`IoU 1.000`, `26/26` bakers passing), with hardened Harbor 3-pier underside and facade-material stone-drift guards (`bake-surface-channel.mjs`, `bake-harbor-underside.mjs`, `paint-facade-materials.mjs`).
+  - Re-bakes 4-direction photometric `.relief.png` and `base.surface.png` maps across all nine buildings and three landmark bridges (`PHOTOMETRIC_STANDING_TARGETS`), keeping `world-pilot` compact at `2048×1056`.
+  - Ships 24 sculpted **Winter** (`winter.png`, snow drifts & icicles on `ART_RAMPS.snow`) and **Autumn** (`autumn.png`, crimson/russet ivy & fallen leaves) overlays across all nine buildings and three landmark bridges—lazy-loaded off the boot path via `AssetManager.requestSeasonalAssets(season)`, cutaway-masked in `BuildingSprite.js`, and wired with `surface-v1` parity across Canvas 2D, WebGL2, WebGPU, `PropWinter.js`, and `BridgeParapet.js`.
+- **Harbor Fleet, Village Dressing & Full-World Paged HD-2D Relief.**
+  - Remasters all **13 Harbor ship classes** (`skiff`, `cutter`, `sloop`, `brigantine`, `galleon`, `dreadnought`, `flagship`, `stack5..50`) across SW and NW authored views with 10-frame CleanEdge roll strips, `#91b2a8` waterline keel lips, verified masthead coordinates, and pixel-locked `.emissive.png` lantern sidecars.
+  - Remasters **60 village props** across civic, market, arcane, farm, dockyard, workshop, and festival groups (ratcheting `art:gate` advisory flags down from `94` to `68`), and re-authors `prop.windmill.emissive.png` (`91 px`, zero stone bleed) in `scripts/sprites/emissive-sidecars.mjs`.
+  - Bakes 17 new 4-direction photometric `.relief.png` and `.surface.png` maps for **14 standing canopy tree species** (`oak`, `maple`, `birch`, `willow`, `pine`, `poplar` large/tall + `.b`) and **3 baker-locked civic landmarks** (`prop.plazaFountain`, `prop.villageGate`, `prop.villageWallSeaTower`), raises `MAX_SURFACE_PAGES` to `96` in `GpuWorldRendererWebGPU.js`, attaches leafy tree relief consistently across steady and wind-sway frames in `GpuSceneBuilder.js` (eliminating gust flicker), and keeps whole-source trees paged on `albedoPage` by subtracting `v_texelRect.xy` in `gpu/wgsl/scene.js` `sampleSurfaceV1` (`scripts/tests/full-world-surface-relief.test.mjs`).
+
+Collected from commits `ba186579` through `b2fb4b3e`.
+
+---
+
 ## v0.74.0 — *The Living Relief* · Dec 10, 2026
 
 An HD-2D lighting, horizon atmosphere, craft ritual, and local Chronicle storytelling milestone—baking photometric stereo Nano Banana 3 normal and ambient-occlusion maps into WebGPU `surface-v1` pages for all nine village buildings and four standing hero landmarks, painting seamless parallax mountain ridges, sunlit cloud decks, tapered auroras, and far-sea wildlife across the northern horizon, adding five bespoke provider-signature craft ritual FX strips with emissive GPU parity, and introducing *The Illuminated Chronicle* opt-in local BYOK studio.
