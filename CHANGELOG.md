@@ -2,6 +2,22 @@
 
 ---
 
+## v0.76.1 — *The Third Star-Knight* · Dec 11, 2026
+
+OpenAI released GPT-6.3 Astra (`gpt-6.3-astra`), and its ID did not match any registry row—so active Astra 6.3 agents walked into the village as the generic Codex battle-engineer (`agent.codex.gpt54`), labelled `Codex` and priced at the default OpenAI rate. GPT-6.3 Astra now arrives under its own name and in Astra armor.
+
+- **GPT-6.3 Astra identity and sprites.**
+  - Adds `codex.gpt-6-3-astra` matching the normalized alias `gpt-6-3-astra` (covering bare `gpt-6.3-astra`, `GPT-6.3-Astra`, `gpt_6_3_astra`, `openai/gpt-6.3-astra`, and OMP's `openai-codex/gpt-6.3-astra`).
+  - Reuses the `gpt6astra` class, `mythic` tier, both silver-and-violet star-knight body variants (`agent.codex.gpt6astra` and `agent.codex.gpt6astra.b`), halberd (`worldsplitter`), and Astra effort ladder, labelled `6.3 Astra`. No sprite PNGs changed.
+- **Verified pricing, context window, and fallback.**
+  - Priced at $8 input, $40 output, $0.40 cache read, and $10 cache write per MTok (30-minute retention; static estimates omit >272K long-context multipliers) with a 1,050,000-token API context window (live Codex CLI rollouts still override with their observed `model_context_window`).
+  - Verified against [OpenAI's GPT-6.3 Astra model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra) on Dec 11, 2026 (registry revision `2026-12-11`).
+  - Before this row, `gpt-6.3-astra` fell through to `default:codex` / `default:openai` ($1.25 / $10, 258,400-token fallback context, `agent.codex.gpt54`). Bare `gpt-6` and `astra` remain unmatched.
+- **Fixture & parity coverage.**
+  - Adds a minimal Codex rollout fixture (`scripts/adapters/fixtures/codex/astra-6-3.jsonl`), extends model-registry and turn-state tests, and records the `codex.gpt-6-3-astra` digest in `identity-palette-parity.json`.
+
+---
+
 ## v0.76.0 — *The Guild's Mastery* · Dec 11, 2026
 
 A whole-cast and whole-world refinement milestone with zero new features—completing 44/44 unified villager palettes, 44/44 reactive portrait trios, 44/44 genuine 8-direction 6-frame run gaits, 9/9 brass-rimmed Building Sheet guild medallions, 14 remastered wearable accessories, forged Codex weapons, rippling heraldic pennants, 81/96 WebGPU photometric `surface-v1` relief pages (including all 18 winter trees), 15 sculpted seasonal prop overlays, dressed ashlar grain across walls and quays, and cutting the `art-budget.json` legacy allowlist from `144` down to `23` (`-121` entries).
