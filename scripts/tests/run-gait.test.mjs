@@ -243,7 +243,6 @@ const UNARMED_RUN_MODELS = {
     'agent.grok.base': ['grok-4.7', 'grok'],
     'agent.grok.base.b': ['grok-4.7', 'grok'],
     'agent.grok.composer': ['grok-composer', 'grok'],
-    'agent.kimi.base': ['kimi-k2', 'kimi'],
     'agent.kimi.base': ['kimi-k3.1-pro', 'kimi'],
 };
 

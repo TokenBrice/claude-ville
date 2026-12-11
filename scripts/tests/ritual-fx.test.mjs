@@ -391,3 +391,57 @@ test('AgentSprite wires Canvas 2D and GPU Layer-5 emissive ritual FX with zero d
         null,
     );
 });
+
+test('hosted GLM on OpenCode and Kimi on OMP strike their authored rituals on Canvas and GPU (visual-identity palette, not CLI provider)', (t) => {
+    const prevGov = getActiveMarkGovernor();
+    const realDateNow = Date.now;
+    t.after(() => {
+        setActiveMarkGovernor(prevGov);
+        Date.now = realDateNow;
+    });
+    setActiveMarkGovernor(null);
+    Date.now = () => 930;
+
+    const cases = [
+        { family: 'zai', provider: 'opencode', model: 'zai/glm-5.4' },
+        { family: 'kimi', provider: 'omp', model: 'kimi-k3.1-pro' },
+    ];
+    for (const { family, provider, model } of cases) {
+        // The CLI provider alone names no ritual family: the regression.
+        assert.equal(ritualOverlayIdForProvider(provider), null, `${provider} is a host, not a ritual family`);
+        const { strip, emissive, assets } = makeFakeAssets(family);
+        const sprite = new AgentSprite({
+            id: `${family}-hosted-ritual`,
+            status: AgentStatus.WORKING,
+            provider,
+            model,
+        }, { deferInitialTarget: true, assets });
+        sprite.direction = 2;
+        sprite.motionScale = 1;
+        sprite._toolRitual = { pose: 'hammer', phase: 'playing', beatOrigin: 0, motionEnabled: true };
+        const frameGeometry = { dx: 100, dy: 200, drawScale: 1, bounds: { minX: 20, maxX: 72, minY: 16, maxY: 80 } };
+        assert.equal(sprite._ritualProvider(), family, `${model} on ${provider} resolves the ${family} ritual`);
+
+        // Canvas 2D: the authored strip, not the procedural fallback.
+        sprite.setGpuWorldEnabled(false);
+        const canvasCtx = makeRecordingCtx();
+        sprite._drawToolRitualOverlay(canvasCtx, frameGeometry);
+        assert.equal(canvasCtx.calls.draws.length, 1, `${family}: Canvas blits the authored ritual strip`);
+        assert.equal(canvasCtx.calls.draws[0].img, strip);
+        assert.equal(canvasCtx.calls.draws[0].sx, 32, `${family}: peak frame 1`);
+
+        // GPU Layer 5: the same strip with its emissive sidecar.
+        sprite.setGpuWorldEnabled(true);
+        sprite._gpuFrameRecord = { id: `agent:${sprite.agent.id}`, stableKey: sprite.agent.id, alpha: 1, shadeExempt: false, frameGeometry };
+        const rec = sprite.getGpuWorldRecords().find((r) => r.id === `${RITUAL_FX_ID_PREFIX}${sprite.agent.id}`);
+        assert.ok(rec, `${family}: GPU ritual record emitted`);
+        assert.equal(rec.source, strip);
+        assert.equal(rec.emissiveSource, emissive);
+        assert.equal(rec.sx, 32);
+    }
+
+    // A model with no ritual family keeps its CLI provider's (codex on openai).
+    const codex = new AgentSprite({ id: 'codex-keep', status: AgentStatus.WORKING, provider: 'openai', model: 'gpt-6.2-sol' },
+        { deferInitialTarget: true, assets: makeFakeAssets('codex').assets });
+    assert.equal(codex._ritualProvider(), 'codex');
+});

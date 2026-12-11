@@ -17,6 +17,7 @@ import { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE, ritualPhaseOffset } fro
 import {
     drawWorkDownbeat,
     resolveWorkDownbeatStrip,
+    ritualOverlayIdForProvider,
     RITUAL_FX_ID_PREFIX,
 } from './WorkDownbeats.js';
 import { pulseAlpha, pulseBand01Frame } from './PulsePolicy.js';
@@ -101,6 +102,7 @@ import {
     providerEffortRegaliaHoverLift,
     providerEffortRegaliaStamp,
 } from './ProviderEffortRegalia.js';
+import characterAnchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
 import {
     ARTIFACT_MIN_ZOOM,
     ARTIFACT_SIZE,
@@ -178,6 +180,39 @@ export const ONE_SIDED_CHAT_GRACE_MS = 8000;
 // Cap on mutual chats driven by an unchanged static messaging tool call so a
 // lingering SendMessage snapshot cannot pin two villagers indefinitely.
 export const MUTUAL_CHAT_MAX_MS = 12000;
+// The authored head apex x of `group`/`dir`/`frame` in a body's anchors.json
+// `headApex` map (a direction missing falls back as the vertical lookup does).
+const REGALIA_DIRS = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
+function headApexX(headApex, group, dirKey, frame = 0) {
+    const groupMap = headApex?.[group];
+    if (!groupMap || typeof groupMap !== 'object') return null;
+    const frames = groupMap[dirKey] || groupMap.s
+        || Object.values(groupMap).find((arr) => Array.isArray(arr) && arr.length > 0) || null;
+    if (!Array.isArray(frames) || !frames.length) return null;
+    const pt = frames[Math.max(0, Math.min(frames.length - 1, Math.floor(Number(frame) || 0)))] || frames[0];
+    return Array.isArray(pt) && Number.isFinite(pt[0]) ? pt[0] : null;
+}
+
+/**
+ * The behind-head regalia's horizontal head tracking: the pose frame's
+ * authored head apex x minus the idle frame-0 apex x in the same direction
+ * (anchors.json `headApex`), in cell px scaled from the 92 px authoring cell.
+ * 0 at idle or without an authored map. A westbound run leans the head ~9 px
+ * off the cell axis; the halo follows it, as it follows the head's bob.
+ */
+export function providerRegaliaHeadOffsetX(spriteId, poseGroup = null, direction = null, poseFrame = 0, cellSize = 92) {
+    if (!poseGroup || poseGroup === 'idle') return 0;
+    const headApex = characterAnchors?.models?.[String(spriteId || '')]?.headApex;
+    if (!headApex) return 0;
+    const dirKey = Number.isInteger(direction) ? REGALIA_DIRS[((direction % 8) + 8) % 8]
+        : REGALIA_DIRS.includes(String(direction || '').toLowerCase()) ? String(direction).toLowerCase() : 's';
+    const idleX = headApexX(headApex, 'idle', dirKey, 0);
+    const poseX = headApexX(headApex, poseGroup, dirKey, poseFrame);
+    if (!Number.isFinite(idleX) || !Number.isFinite(poseX)) return 0;
+    const delta = poseX - idleX;
+    return Math.round(Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92 ? (delta * cellSize) / 92 : delta);
+}
+
 // V7 — per-direction foot anchors share the bounds cache under these keys.
 const FOOT_ANCHOR_KEYS = Object.freeze(DIRECTIONS.map((_, direction) => `anchor:${direction}`));
 // The Tavern patron's tankard at rest: its near edge `x` texels out from the
@@ -2627,7 +2662,10 @@ export class AgentSprite {
             this._providerRegaliaMark = null;
             return;
         }
-        const centerX = Math.round(dx + cellSize / 2);
+        // The head's per-frame lean (anchors.json headApex x) moves the halo
+        // with it, as headY below carries the head's bob.
+        const centerX = Math.round(dx + cellSize / 2)
+            + providerRegaliaHeadOffsetX(spriteId || identity.spriteId, poseGroup, direction, poseFrame, cellSize);
         const headY = providerEffortRegaliaHeadCenterY(
             spriteId || identity.spriteId,
             bounds,
@@ -3347,7 +3385,7 @@ export class AgentSprite {
             scale: spec.scale,
             now: spec.now,
             contact: spec.contact,
-            provider: this.agent?.provider,
+            provider: this._ritualProvider(),
             assets: this.assets,
         });
         if (resolved?.shed) {
@@ -4176,6 +4214,22 @@ export class AgentSprite {
 
     _providerKey(agent = this.agent) {
         return providerPaletteKey(agent);
+    }
+
+    // The craft ritual family a villager's work downbeats draw: its resolved
+    // visual identity's palette (so a hosted model — `zai/glm-5.4` on
+    // OpenCode, `kimi-k3.1-pro` on OMP — strikes its own authored ritual),
+    // else its CLI provider. Both the Canvas overlay and the GPU Layer-5
+    // record read this one key.
+    _ritualProvider() {
+        const agent = this.agent;
+        if (!agent) return null;
+        const cached = this._drawProfile;
+        const paletteKey = cached && cached.id === agent.id && cached.model === agent.model
+            && cached.effort === agent.effort && cached.provider === agent.provider
+            ? cached.paletteKey
+            : (getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id)?.paletteKey || this._providerKey());
+        return paletteKey && ritualOverlayIdForProvider(paletteKey) ? paletteKey : agent.provider;
     }
 
     // --- Utility helpers ---
@@ -5321,7 +5375,7 @@ export class AgentSprite {
                     // Keep the beat on the body cell's clock, even if this
                     // overlay is drawn across a gesture-cycle boundary.
                     now: this._poseCell.now,
-                    provider: this.agent?.provider,
+                    provider: this._ritualProvider(),
                     assets: this.assets,
                 });
             }
@@ -5362,7 +5416,7 @@ export class AgentSprite {
             drawWorkDownbeat(ctx, ritual, Math.round(centerX), Math.round(atHead ? headY : handY), {
                 side: sideSign,
                 scale: gestureScale,
-                provider: this.agent?.provider,
+                provider: this._ritualProvider(),
                 assets: this.assets,
             });
         }

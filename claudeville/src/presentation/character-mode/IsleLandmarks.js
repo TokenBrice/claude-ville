@@ -140,6 +140,10 @@ class WindmillSprite extends StaticPropSprite {
         this._wind = { x: 0, gust: 0 };
         this._frames = new Array(SAIL_FRAMES).fill(null);
         this._snowKey = '';
+        // Surface-v1: the tower's relief page with each sail frame's texels
+        // cleared (`surfacePageFor`), per (page, frame).
+        this._sailSurfacePages = new Array(SAIL_FRAMES).fill(null);
+        this._sailSurfaceSource = null;
     }
 
     /** The sail frame now: steady-breeze + gust-accelerated, calm-held, frame 0 under reduced motion. */
@@ -189,6 +193,7 @@ class WindmillSprite extends StaticPropSprite {
         this._cacheCanvas = null;
         if (!cached) return null;
         cached.textureKey = `prop.windmill:${this.tileX},${this.tileY}:sails${f}`;
+        cached.sailFrame = f;
         this._frames[f] = cached;
         return cached;
     }
@@ -204,6 +209,68 @@ class WindmillSprite extends StaticPropSprite {
         const ox = Math.round(x) - ax + WINDMILL_SAIL_HUB[0] - SAIL_FRAME_PX / 2;
         const oy = Math.round(y) - ay + WINDMILL_SAIL_HUB[1] - SAIL_FRAME_PX / 2;
         ctx.drawImage(sails, frame * SAIL_FRAME_PX, 0, SAIL_FRAME_PX, SAIL_FRAME_PX, ox, oy, SAIL_FRAME_PX, SAIL_FRAME_PX);
+    }
+
+    /**
+     * Surface-v1 — the tower's static `prop.windmill.surface.png` describes
+     * the masonry only; the sails turn over it. The resident pass reads, for
+     * the cached frame `cached.sailFrame`, a copy of that page whose texels
+     * under the frame's opaque sail texels are cleared (no relief, no AO), so
+     * the sails keep their own flat light while the tower keeps its normals.
+     * `dx`, `dy`: the sprite origin inside the page. Returns `{ page, key }`
+     * (a distinct key per frame, so each uploads its own texture) or null.
+     */
+    surfacePageFor(page, dx = 0, dy = 0, cached = null) {
+        const frame = cached?.sailFrame;
+        const sails = this.host.assets?.get?.('prop.windmillSails');
+        if (!Number.isInteger(frame) || !sails || !page || typeof document === 'undefined') return null;
+        if (this._sailSurfaceSource !== page) {
+            this._sailSurfaceSource = page;
+            this._sailSurfacePages = new Array(SAIL_FRAMES).fill(null);
+        }
+        if (this._sailSurfacePages[frame]) return this._sailSurfacePages[frame];
+        const w = page.naturalWidth || page.width || 0;
+        const h = page.naturalHeight || page.height || 0;
+        if (!(w > 0) || !(h > 0)) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(page, 0, 0);
+        // The sail frame alone, at its sprite-local placement (`_paint`).
+        const mask = document.createElement('canvas');
+        mask.width = SAIL_FRAME_PX;
+        mask.height = SAIL_FRAME_PX;
+        const mctx = mask.getContext('2d', { willReadFrequently: true });
+        if (!mctx) return null;
+        mctx.imageSmoothingEnabled = false;
+        mctx.drawImage(sails, frame * SAIL_FRAME_PX, 0, SAIL_FRAME_PX, SAIL_FRAME_PX, 0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX);
+        const sail = mctx.getImageData(0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX).data;
+        const image = ctx.getImageData(0, 0, w, h);
+        const data = image.data;
+        const ox = WINDMILL_SAIL_HUB[0] - SAIL_FRAME_PX / 2 + dx;
+        const oy = WINDMILL_SAIL_HUB[1] - SAIL_FRAME_PX / 2 + dy;
+        for (let v = 0; v < SAIL_FRAME_PX; v++) {
+            const py = oy + v;
+            if (py < 0 || py >= h) continue;
+            for (let u = 0; u < SAIL_FRAME_PX; u++) {
+                const px = ox + u;
+                if (px < 0 || px >= w || sail[(v * SAIL_FRAME_PX + u) * 4 + 3] === 0) continue;
+                const at = (py * w + px) * 4;
+                data[at] = 0;
+                data[at + 1] = 0;
+                data[at + 2] = 0;
+                data[at + 3] = 0;
+            }
+        }
+        ctx.putImageData(image, 0, 0);
+        mask.width = 0;
+        mask.height = 0;
+        const out = { page: canvas, key: `prop.windmill#sails${frame}` };
+        this._sailSurfacePages[frame] = out;
+        return out;
     }
 
     _paintGlow(ctx, x, y, frame) {

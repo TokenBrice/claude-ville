@@ -20,8 +20,8 @@ import {
     TERRAIN_BAKE_ALGORITHM_VERSION,
 } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
 import { VILLAGE_SURFACES } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
-import { ASHLAR_GRAIN_Z, ashlarGrainStop } from '../../claudeville/src/presentation/character-mode/TerraceWallPattern.js';
-import { paintWallRun } from '../../claudeville/src/presentation/character-mode/VillageWall.js';
+import { ASHLAR_GRAIN_STOPS, ASHLAR_GRAIN_Z, ashlarGrainStop } from '../../claudeville/src/presentation/character-mode/TerraceWallPattern.js';
+import { WALL_ASHLAR_GRAIN_STOPS, paintWallRun } from '../../claudeville/src/presentation/character-mode/VillageWall.js';
 
 const GRAIN_IDS = [
     'terrain.grain.meadow',
@@ -417,7 +417,14 @@ test('Phase 2-B ashlarGrainStop: zero-mean +-1 on dressed stops 3..5 only, ident
             assert.equal(up, stop, `joint / lip / ink stop ${stop} never moves`);
             assert.equal(down, stop);
         }
+        // VillageWall's sunlit blocks: the range reaches stop 6 there only.
+        const wallUp = ashlarGrainStop(stop, grain, 7, 5, WALL_ASHLAR_GRAIN_STOPS);
+        if (stop >= 3 && stop <= 6) assert.equal(wallUp, stop + 1, `wall stop ${stop} takes the grain`);
+        else assert.equal(wallUp, stop, `wall joint / lip stop ${stop} never moves`);
     }
+    assert.deepEqual([...ASHLAR_GRAIN_STOPS], [3, 5], 'GroundBake keeps the terrace lit lip (6) out of the grain');
+    assert.deepEqual([...WALL_ASHLAR_GRAIN_STOPS], [3, 6], 'the curtain grains its sunlit blocks (6)');
+    assert.equal(ashlarGrainStop(6, grain, 7, 5), 6, 'default range: stop 6 stays');
 });
 
 test('Phase 2-B GroundBake: terrace retaining walls take the ashlar plate as +-1 nudges on dressed courses only', t => {
@@ -489,8 +496,9 @@ test('Phase 2-B VillageWall: paintWallRun takes the ashlar plate on SW face ston
         assert.equal(on.left, off.left);
         assert.equal(on.top, off.top);
         const hexes = ART_RAMPS.ashlar.map((h) => parseInt(h.slice(1), 16));
-        let opaque = 0, changed = 0;
+        let opaque = 0, changed = 0, litChanged = 0, litOpaque = 0;
         for (let o = 0; o < on.albedo.data.length; o += 4) {
+            if (hexes.indexOf((off.albedo.data[o] << 16) | (off.albedo.data[o + 1] << 8) | off.albedo.data[o + 2]) === 6) litOpaque++;
             const a = off.albedo.data, b = on.albedo.data;
             if (a[o + 3]) opaque++;
             if (a[o] === b[o] && a[o + 1] === b[o + 1] && a[o + 2] === b[o + 2] && a[o + 3] === b[o + 3]) continue;
@@ -499,8 +507,11 @@ test('Phase 2-B VillageWall: paintWallRun takes the ashlar plate on SW face ston
             const sb = hexes.indexOf((b[o] << 16) | (b[o + 1] << 8) | b[o + 2]);
             assert.ok(sa > 0 && sb > 0, 'only ashlar stones change; ink, snow, moss and contact never do');
             assert.equal(Math.abs(sa - sb), 1, 'a grain nudge is one stop');
+            if (sa === 6) litChanged++;
         }
         assert.ok(changed > 100 && changed < opaque * 0.08, `subtle ashlar grain on the curtain (${changed} of ${opaque})`);
+        // Sunlit blocks (stop 6) take the grain too, still subtly.
+        assert.ok(litChanged > 10 && litChanged < litOpaque * 0.12, `sunlit curtain blocks take subtle grain (${litChanged} of ${litOpaque})`);
     }
 });
 

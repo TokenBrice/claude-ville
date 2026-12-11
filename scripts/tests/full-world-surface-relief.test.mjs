@@ -25,6 +25,19 @@ import { buildGpuWorldRecords } from '../../claudeville/src/presentation/charact
 import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 import { TREE_SPRITES } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { VILLAGE_GATE_BOUNDS } from '../../claudeville/src/config/townPlan.js';
+import { buildGpuWorldRecords as buildRecords, terrainSurfaceRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
+import { ChronicleMonuments } from '../../claudeville/src/presentation/character-mode/ChronicleMonuments.js';
+import { createDepthDrawable } from '../../claudeville/src/presentation/character-mode/DrawablePass.js';
+import { IsleLandmarks } from '../../claudeville/src/presentation/character-mode/IsleLandmarks.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
+import { tileToWorldElevated } from '../../claudeville/src/presentation/character-mode/Projection.js';
+import { TERRAIN_SURFACE_PROP_IDS } from '../../claudeville/src/presentation/character-mode/TerrainSceneBuild.js';
+import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
+import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../claudeville/src/config/constants.js';
+import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../claudeville/src/config/scenery.js';
+import { Building } from '../../claudeville/src/domain/entities/Building.js';
+import { pathForEntry } from '../sprites/manifest-utils.mjs';
 
 const HERO_TREE_IDS = Object.freeze([
     'veg.tree.oak.large',
@@ -506,4 +519,328 @@ test('bake-depth-channels.mjs --check confirms bit-exact determinism across all 
     for (const { id } of NEW_SURFACE_TARGETS) {
         assert.match(out, new RegExp(`\\[depth\\] OK ${id.replace(/\./g, '\\.')}: matches on-disk \\.surface\\.png`), `${id} --check OK`);
     }
+});
+
+// --- Surface-v1 wiring for sprites outside the prop/building emitters ------
+
+// A software 2D canvas over real RGBA pixels: drawImage (whole or a source
+// rect, unscaled, under translate), getImageData / putImageData and
+// destination-out, enough for the repo-stone bake and the windmill's masked
+// page. Sources are readPng results or other soft canvases.
+function installSoftCanvas(t) {
+    const prev = globalThis.document;
+    const pixelsOf = (src) => src?._pixels?.() || src?.data || null;
+    globalThis.document = {
+        createElement(tag) {
+            if (tag !== 'canvas') return {};
+            let data = null;
+            const canvas = {
+                width: 0,
+                height: 0,
+                _pixels() {
+                    if (!data || data.length !== canvas.width * canvas.height * 4) data = new Uint8ClampedArray(canvas.width * canvas.height * 4);
+                    return data;
+                },
+                getContext() {
+                    let tx = 0;
+                    let ty = 0;
+                    const stack = [];
+                    return {
+                        imageSmoothingEnabled: true,
+                        fillStyle: '',
+                        globalAlpha: 1,
+                        globalCompositeOperation: 'source-over',
+                        save() { stack.push([tx, ty, this.globalCompositeOperation]); },
+                        restore() { const top = stack.pop(); if (top) [tx, ty, this.globalCompositeOperation] = top; },
+                        translate(x, y) { tx += x; ty += y; },
+                        setTransform() {},
+                        scale() {},
+                        beginPath() {},
+                        rect() {},
+                        clip() {},
+                        fill() {},
+                        ellipse() {},
+                        fillRect() {},
+                        drawImage(src, ...args) {
+                            const from = pixelsOf(src);
+                            const sw0 = src?.width || 0;
+                            if (!from || !sw0) return;
+                            const [sx, sy, sw, sh, dx, dy] = args.length >= 8 ? args
+                                : [0, 0, sw0, src.height, args[0], args[1]];
+                            const to = canvas._pixels();
+                            const erase = this.globalCompositeOperation === 'destination-out';
+                            for (let v = 0; v < sh; v++) for (let u = 0; u < sw; u++) {
+                                const x = Math.round(dx + tx) + u;
+                                const y = Math.round(dy + ty) + v;
+                                if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) continue;
+                                const i = ((sy + v) * sw0 + (sx + u)) * 4;
+                                if (!from[i + 3]) continue;
+                                const o = (y * canvas.width + x) * 4;
+                                if (erase) to.fill(0, o, o + 4);
+                                else to.set(from.subarray(i, i + 4), o);
+                            }
+                        },
+                        getImageData(x, y, w, h) {
+                            const src = canvas._pixels();
+                            const out = new Uint8ClampedArray(w * h * 4);
+                            for (let v = 0; v < h; v++) out.set(src.subarray(((y + v) * canvas.width + x) * 4, ((y + v) * canvas.width + x + w) * 4), v * w * 4);
+                            return { width: w, height: h, data: out };
+                        },
+                        putImageData(image, x = 0, y = 0) {
+                            const to = canvas._pixels();
+                            for (let v = 0; v < image.height; v++) to.set(image.data.subarray(v * image.width * 4, (v + 1) * image.width * 4), ((y + v) * canvas.width + x) * 4);
+                        },
+                    };
+                },
+            };
+            return canvas;
+        },
+    };
+    t.after(() => {
+        if (prev === undefined) delete globalThis.document;
+        else globalThis.document = prev;
+    });
+}
+
+// Manifest-backed assets over the real PNGs (albedo + surface page),
+// loaded lazily. `extraSurfaces` stands in for manifest flags a coordinator
+// integration adds (the page ships; the flag lands with the manifest).
+function manifestPngAssets({ extraSurfaces = [] } = {}) {
+    const manifest = loadSpriteManifest();
+    const entries = new Map(collectSpriteEntries(manifest).map((entry) => [entry.id, entry]));
+    for (const id of extraSurfaces) entries.set(id, { ...entries.get(id), surfaceSidecar: true });
+    const albedo = new Map();
+    const surfaces = new Map();
+    const image = (id) => {
+        if (albedo.has(id)) return albedo.get(id);
+        const entry = entries.get(id);
+        const rel = entry ? pathForEntry(entry) : null;
+        const file = rel ? join(spritesRoot, rel) : null;
+        const png = file && existsSync(file) ? readPng(file) : null;
+        const img = png ? { ...png, naturalWidth: png.width, naturalHeight: png.height, complete: true, id } : null;
+        albedo.set(id, img);
+        return img;
+    };
+    const surface = (id) => {
+        if (surfaces.has(id)) return surfaces.get(id);
+        const entry = entries.get(id);
+        const rel = entry?.surfaceSidecar === true ? surfaceSidecarPathForEntry(entry) : null;
+        const file = rel ? join(spritesRoot, rel) : null;
+        const png = file && existsSync(file) ? readPng(file) : null;
+        const page = png ? { ...png, complete: true, id: `${id}:surf` } : null;
+        surfaces.set(id, page);
+        return page;
+    };
+    return {
+        entries,
+        assetVersion: 'v076',
+        has: (id) => entries.has(id) && Boolean(image(id)),
+        get: (id) => image(id),
+        getEntry: (id) => entries.get(id),
+        getAnchor: (id) => entries.get(id)?.anchor || null,
+        getDims: (id) => { const img = image(id); return img ? { w: img.width, h: img.height } : null; },
+        getSurface: (id) => surface(id),
+    };
+}
+
+test('ChronicleMonuments repo stones attach their prop.repoStone.* surface-v1 pages in WebGPU through the bake\'s 4 px shadow inset', async (t) => {
+    installSoftCanvas(t);
+    const assets = manifestPngAssets();
+    const monuments = new ChronicleMonuments({ assets });
+    t.after(() => monuments.dispose());
+    // One repo per lifetime tier, on real Harbor slots (townPlan REPO_STONE_ANCHORS).
+    const counts = new Map([['repos/cairn', 1], ['repos/stone', 10], ['repos/pillar', 100], ['repos/obelisk', 1000]]);
+    const harbor = { state: { repoAnchorages: new Map([['repos/cairn', 0], ['repos/stone', 2], ['repos/pillar', 3], ['repos/obelisk', 7]]) } };
+    await monuments.repoStones.refresh(harbor, { getLifetimeCommitCount: async (project) => counts.get(project) }, 1e9);
+    const stones = monuments.repoStones.stones;
+    assert.deepEqual(stones.map((stone) => stone.spriteId).sort(),
+        ['prop.repoStone.cairn', 'prop.repoStone.obelisk', 'prop.repoStone.pillar', 'prop.repoStone.stone']);
+    const drawables = monuments.enumerateDrawables().map((d) => createDepthDrawable('chronicle-monument', d.sortY, d, null));
+    const renderer = { assets, gpuWorld: { frontierEnabled: true }, camera: { zoom: 1 } };
+    const records = buildRecords(renderer, { drawables });
+    for (const stone of stones) {
+        const rec = records.find((r) => r.id === `chronicle:repo:${stone.slot}`);
+        assert.ok(rec, `${stone.spriteId} record emitted`);
+        const sprite = assets.get(stone.spriteId);
+        const anchor = assets.getAnchor(stone.spriteId);
+        const page = assets.getSurface(stone.spriteId);
+        assert.equal(rec.sourceWidth, sprite.width + 8, 'the baked face pads 4 px each side');
+        assert.equal(rec.sourceHeight, sprite.height + 4, 'and 4 px under the foot, none above');
+        // The sprite's own top-left sits 4 px into the baked face.
+        assert.equal(rec.x + 4, Math.round(stone.worldX - anchor[0]), `${stone.spriteId} sprite origin x`);
+        assert.equal(rec.y, Math.round(stone.worldY - anchor[1]), `${stone.spriteId} sprite origin y`);
+        assert.equal(rec.surfacePage, true, `${stone.spriteId} attaches surfacePage`);
+        assert.equal(rec.surfaceKey, stone.spriteId);
+        assert.equal(rec.surfaceSource, page);
+        assert.deepEqual(rec.surfaceOffset, [-4, 0], `${stone.spriteId} reads its page through the 4 px inset`);
+        assert.equal(rec.pageable, false);
+        assert.equal(rec.writesDepth, true, 'opaque stones keep painter depth');
+    }
+    // The flat path never carries a page.
+    const flat = buildRecords({ ...renderer, gpuWorld: { frontierEnabled: false } }, { drawables });
+    for (const stone of stones) {
+        assert.notEqual(flat.find((r) => r.id === `chronicle:repo:${stone.slot}`).surfacePage, true);
+    }
+});
+
+test('terrain-baked well, market stalls, lake shrine and the pond plank redraw over the terrain with their surface-v1 pages at their exact baked placements', (t) => {
+    const assets = manifestPngAssets({ extraSurfaces: ['bridge.ew'] });
+    const noise = Object.create(IsometricRenderer.prototype);
+    const terrainSeed = [];
+    for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) terrainSeed.push(noise._tileNoise(x, y));
+    const scenery = new SceneryEngine({
+        world: { buildings: new Map(BUILDING_DEFS.map((def) => [def.type, new Building(def)])) },
+        terrainSeed,
+        tileNoise: (x, y) => noise._tileNoise(x, y),
+        smoothNoise: (x, y, scale) => noise._smoothNoise(x, y, scale),
+    });
+    scenery.generateBridges();
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer.bridgeTiles = scenery.bridgeTiles;
+    renderer.assets = assets;
+    renderer.propWinter = { image: () => null, key: '0' };
+    renderer.motionScale = 1;
+    renderer.bridgeSpans = renderer._buildBridgeSpans();
+    renderer.terrainCacheKey = 'terrain-key';
+
+    const overlays = renderer._terrainSurfaceOverlays();
+    const records = terrainSurfaceRecords(renderer, []);
+    const TARGETS = ['prop.well', 'prop.marketStall', 'prop.marketStall.ochre', 'prop.marketStall.canvas',
+        'prop.marketStall.bread', 'prop.lakeShrine'];
+    const cache = [
+        ...AMBIENT_GROUND_PROPS.map((p) => ({ id: `prop.${p.type}`, tileX: p.tileX, tileY: p.tileY })),
+        ...DISTRICT_PROPS.filter((p) => p.layer === 'cache'),
+        ...SCENIC_POINT_PROPS.filter((p) => p.layer === 'cache'),
+    ];
+    for (const id of TARGETS) {
+        const placements = cache.filter((p) => p.id === id);
+        assert.ok(placements.length >= 1, `${id} is a cache-layer (terrain-baked) prop`);
+        for (const prop of placements) {
+            const key = `prop:${id}:${prop.tileX},${prop.tileY}`;
+            const rec = records.find((r) => r.id === `ground:terrain-surface:${key}`);
+            assert.ok(rec, `${id} at ${prop.tileX},${prop.tileY} redraws over the terrain`);
+            const { x, y } = tileToWorldElevated(prop.tileX, prop.tileY);
+            const anchor = assets.getAnchor(id);
+            assert.equal(rec.x, Math.round(x - anchor[0]), `${id} x matches the bake's drawSprite`);
+            assert.equal(rec.y, Math.round(y - anchor[1]), `${id} y matches the bake's drawSprite`);
+            assert.equal(rec.source, assets.get(id), `${id} draws the very image the bake drew`);
+            assert.equal(rec.footY, Math.round(y), `${id} lit at its ground line`);
+            assert.equal(rec.surfacePage, true, `${id} attaches surfacePage`);
+            assert.equal(rec.surfaceKey, id);
+            assert.equal(rec.surfaceSource, assets.getSurface(id));
+            assert.deepEqual(rec.surfaceOffset, [0, 0], `${id} page aligns texel for texel`);
+            assert.equal(rec.writesDepth, false, 'ground band: no painter depth, the bake\'s ground contact');
+            assert.equal(rec.pageable, false);
+        }
+    }
+    // The command pond plank (EW `bridge.ew` per tile, unmirrored).
+    const planks = [...scenery.bridgeTiles].filter(([, info]) => info.kind === 'plank' && info.bridgeId === 'command-pond-plank');
+    assert.ok(planks.length >= 1, 'the pond plank has tiles');
+    for (const [key] of planks) {
+        const [tileX, tileY] = key.split(',').map(Number);
+        const rec = records.find((r) => r.id === `ground:terrain-surface:plank:${tileX},${tileY}`);
+        assert.ok(rec, `plank tile ${key} redraws`);
+        const anchor = assets.getAnchor('bridge.ew');
+        assert.equal(rec.x, Math.round((tileX - tileY) * TILE_WIDTH / 2 - anchor[0]));
+        assert.equal(rec.y, Math.round((tileX + tileY) * TILE_HEIGHT / 2 - anchor[1]));
+        assert.equal(rec.surfaceKey, 'bridge.ew');
+        assert.deepEqual(rec.surfaceOffset, [0, 0]);
+    }
+    // The mirrored farm footbridge never takes an unmirrored page.
+    assert.equal(records.some((r) => r.surfaceKey === 'bridge.landmark.farm.ew'), false);
+    // Every unpaged redraw overlaps an earlier listed sprite (painter order).
+    for (let index = 0; index < overlays.length; index++) {
+        const o = overlays[index];
+        if (o.surface) continue;
+        assert.ok(overlays.slice(0, index).some((p) => o.x < p.x + p.w && p.x < o.x + o.w && o.y < p.y + p.h && p.y < o.y + o.h),
+            `${o.key} redraws only to keep its overlap's bake order`);
+    }
+    assert.ok(records.every((r) => r.id.startsWith('ground:terrain-surface:')));
+    assert.deepEqual([...new Set(records.filter((r) => r.surfacePage).map((r) => r.surfaceKey))].sort(),
+        [...TARGETS, 'bridge.ew'].sort(), 'exactly the Phase 3 terrain-baked pages attach');
+    assert.deepEqual([...TERRAIN_SURFACE_PROP_IDS].sort(), [...TARGETS, 'bridge.ew'].sort());
+
+    // In the frame: right after the terrain, before every other ground record;
+    // the flat path emits none.
+    const frame = (frontierEnabled) => buildRecords({
+        assets,
+        camera: { zoom: 1 },
+        gpuWorld: { frontierEnabled, hasResidentTexture: () => false },
+        terrainCacheKey: 'terrain-key',
+        _getTerrainCache: () => ({ canvas: { width: 8, height: 8 }, bounds: { x: 0, y: 0, w: 8, h: 8 } }),
+        _terrainSurfaceOverlays: () => overlays,
+    }, { drawables: [] });
+    const ordered = frame(true);
+    assert.equal(ordered[0].id, 'terrain:static');
+    const ids = ordered.map((r) => r.id);
+    const first = ids.findIndex((id) => id.startsWith('ground:terrain-surface:'));
+    assert.equal(first, 1, 'the redraws follow the terrain directly');
+    assert.equal(ids.filter((id) => id.startsWith('ground:terrain-surface:')).length, records.length);
+    assert.ok(ids.slice(1, 1 + records.length).every((id) => id.startsWith('ground:terrain-surface:')));
+    assert.equal(frame(false).some((r) => String(r.id).startsWith('ground:terrain-surface:')), false);
+});
+
+test('the windmill sails never inherit the tower masonry normals: each sail frame reads a masked tower page', (t) => {
+    installSoftCanvas(t);
+    const assets = manifestPngAssets();
+    const host = {
+        assets,
+        motionScale: 1,
+        propWinter: { image: () => null, key: '0' },
+        sprites: {
+            drawSprite(ctx, id, x, y, opts = {}) {
+                const img = opts.image || assets.get(id);
+                const [ax, ay] = assets.getAnchor(id);
+                ctx.drawImage(img, Math.round(x - ax), Math.round(y - ay));
+            },
+            drawCompanion: () => false,
+        },
+        villageLampsLit: () => false,
+    };
+    const windmill = new IsleLandmarks(host).buildSprites().find((sprite) => sprite.id === 'prop.windmill');
+    assert.ok(windmill, 'the windmill landmark sprite');
+    const page = assets.getSurface('prop.windmill');
+    const sails = assets.get('prop.windmillSails');
+    const renderer = { assets, gpuWorld: { frontierEnabled: true }, camera: { zoom: 1 } };
+    const drawables = [{ kind: 'prop', sortY: windmill.y, payload: { part: 'whole', sprite: windmill } }];
+    const keys = new Set();
+    for (const frame of [0, 3]) {
+        // Hold the sails on this frame (the wind clock steps them otherwise).
+        windmill.sailFrame = () => frame;
+        const rec = buildRecords(renderer, { drawables }).find((r) => r.id?.startsWith?.('prop') && r.surfacePage);
+        assert.ok(rec, `sail frame ${frame}: the windmill record carries a page`);
+        assert.equal(rec.surfaceKey, `prop.windmill#sails${frame}`, 'a distinct page per sail frame');
+        keys.add(rec.surfaceKey);
+        const masked = rec.surfaceSource;
+        assert.notEqual(masked, page, 'not the static tower page');
+        assert.deepEqual([masked.width, masked.height], [page.width, page.height]);
+        const data = masked._pixels();
+        const ox = 50 - 56;
+        const oy = 86 - 56;
+        let cleared = 0;
+        let kept = 0;
+        for (let y = 0; y < page.height; y++) for (let x = 0; x < page.width; x++) {
+            const i = (y * page.width + x) * 4;
+            const u = x - ox;
+            const v = y - oy;
+            const sail = u >= 0 && v >= 0 && u < 112 && v < 112 && sails.data[(v * sails.width + frame * 112 + u) * 4 + 3] > 0;
+            if (sail) {
+                assert.equal(data[i + 3], 0, `sail texel (${x},${y}) carries no tower relief`);
+                if (page.data[i + 3]) cleared++;
+            } else {
+                assert.deepEqual([...data.subarray(i, i + 4)], [...page.data.subarray(i, i + 4)], `tower texel (${x},${y}) keeps its page`);
+                if (page.data[i + 3]) kept++;
+            }
+        }
+        assert.ok(cleared > 50, `frame ${frame}: the sails clear the tower relief under them (${cleared})`);
+        assert.ok(kept > 1000, `frame ${frame}: the masonry keeps its relief (${kept})`);
+        // The offsets are the tower page's own: only the page and key change.
+        const hook = windmill.surfacePageFor;
+        windmill.surfacePageFor = undefined;
+        const plain = buildRecords(renderer, { drawables }).find((r) => r.id?.startsWith?.('prop') && r.surfacePage);
+        windmill.surfacePageFor = hook;
+        assert.equal(plain.surfaceSource, page);
+        assert.deepEqual(rec.surfaceOffset, plain.surfaceOffset);
+    }
+    assert.equal(keys.size, 2);
 });

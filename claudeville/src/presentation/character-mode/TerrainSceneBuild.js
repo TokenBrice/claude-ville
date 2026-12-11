@@ -220,6 +220,20 @@ class TerraceProp extends StaticPropSprite {
     drawCached(ctx) { this.draw(ctx); }
 }
 
+// Surface-v1 — the terrain-baked sprites whose relief pages the resident
+// WebGPU pass redraws over the terrain (`_terrainSurfaceOverlays`): the v0.75
+// Phase 3 market stalls, well, lake shrine and the pond plank. Each needs its
+// manifest `surfaceSidecar` flag for its page to load.
+export const TERRAIN_SURFACE_PROP_IDS = Object.freeze(new Set([
+    'prop.well',
+    'prop.marketStall',
+    'prop.marketStall.ochre',
+    'prop.marketStall.canvas',
+    'prop.marketStall.bread',
+    'prop.lakeShrine',
+    'bridge.ew',
+]));
+
 export const terrainSceneBuild = {
     _generatePaths() {
         const buildingDefs = Array.from(this.world.buildings.values());
@@ -1155,6 +1169,9 @@ export const terrainSceneBuild = {
 
     _queueTerrainArtifactWrite(canvas, bounds, dpr, season) {
         if (!this._terrainArtifactStore || !terrainArtifactInputsSettled(this)) return;
+        // A bake made while a seasonal overlay sheet still decodes is not the
+        // season's terrain: the late sheet restages it, and that bake persists.
+        if (this.propWinter?.overlaysSettled === false) return;
         // The arrays are immutable once this bake completes. Keep references to
         // this bake, so a later season/revision cannot change the idle snapshot.
         const host = { world: this.world, groundField: this.groundField, groundPuddleMask: this.groundPuddleMask,
@@ -1270,7 +1287,12 @@ export const terrainSceneBuild = {
             const revision = !staged && pass.baseRevision ? pass.baseRevision(this) : pass.revision?.(this) ?? 0;
             passes += `${pass.id}:${revision},`;
         }
-        return `${bounds.x},${bounds.y},${bounds.w},${bounds.h}@${dpr}|${this.assets ? 'assets' : 'fallback'}|season:${season}|stage:${this._currentPhenology().id}|scenery:${this._terrainSceneryRevision || 0}|passes:${passes}|retry:${this._terrainBakeRetry || 0}`;
+        // The cache-layer props and the landmark bridges bake their seasonal
+        // sheets (PropWinter): its key steps when a season's sculpted
+        // overlays decode, even after this season's first bake, and that
+        // late arrival restages the terrain like a snow-bucket step.
+        const props = staged ? `|props:${this.propWinter?.key ?? ''}` : '';
+        return `${bounds.x},${bounds.y},${bounds.w},${bounds.h}@${dpr}|${this.assets ? 'assets' : 'fallback'}|season:${season}|stage:${this._currentPhenology().id}|scenery:${this._terrainSceneryRevision || 0}|passes:${passes}|retry:${this._terrainBakeRetry || 0}${props}`;
     },
 
     // The plug-in point for later terrain bakes (splat ground, coast field).
@@ -2114,11 +2136,14 @@ export const terrainSceneBuild = {
         const x2 = Math.round(bx);
         const y2 = Math.round(by);
         const runSeed = seed ?? (phase + 1) * 977;
-        const ivyImage = ivy ? this.assets?.get?.(WALL_IVY_SPRITE.id) || null : null;
+        const baseIvy = ivy ? this.assets?.get?.(WALL_IVY_SPRITE.id) || null : null;
+        // The ivy's seasonal turn (PropWinter AUTUMN_PROPS: crimson in autumn).
+        const seasonalIvy = baseIvy ? this.propWinter?.image?.(WALL_IVY_SPRITE.id) || null : null;
+        const ivyImage = seasonalIvy || baseIvy;
         // Phase 2-B — the NB3 ashlar face grain; until it loads the run
         // paints procedural faces and re-keys once it arrives.
         const ashlarGrainImage = this.assets?.get?.(ASHLAR_GRAIN_SPRITE_ID) || null;
-        const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${ashlarGrainImage ? 1 : 0}`;
+        const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${seasonalIvy ? `:${this.propWinter?.key ?? ''}` : ''}${ashlarGrainImage ? 1 : 0}`;
         const cache = this._wallPaintCache || (this._wallPaintCache = new Map());
         if (cache.has(key)) return cache.get(key);
         if (cache.size > 24) cache.clear();
@@ -2652,6 +2677,81 @@ export const terrainSceneBuild = {
             }
         }
         ctx.restore();
+    },
+
+    // Surface-v1 — the terrain-baked sprites whose `.surface.png` relief page
+    // the resident WebGPU pass can read. The terrain bake holds them as flat
+    // texels, so GpuSceneBuilder redraws each in the ground band right after
+    // the terrain (`ground:terrain-surface:*`): the same image the bake drew
+    // (its seasonal sheet), at the same rounded placement, with its page.
+    // Listed in bake order (plank tiles, landmark spans, then the cache-layer
+    // props); a later-baked sprite overlapping a listed one is listed too,
+    // without a page, so their overlap keeps the bake's painter order. Pure
+    // over the scene config and the loaded assets; memoized per terrain key.
+    _terrainSurfaceOverlays() {
+        const assets = this.assets;
+        if (!assets?.get) return [];
+        const memoKey = `${this.terrainCacheKey || ''}|${this.propWinter?.key ?? ''}|${assets.assetVersion || 0}`;
+        // A released seasonal canvas (PropWinter `release`, which can run
+        // without a key step) invalidates the memo.
+        const memo = this._terrainSurfaceOverlayMemo;
+        if (memo?.key === memoKey && memo.list.every(o => (o.image?.naturalWidth || o.image?.width || 0) === o.w)) return memo.list;
+        const surfaced = (id) => TERRAIN_SURFACE_PROP_IDS.has(id) && Boolean(assets.getEntry?.(id)?.surfaceSidecar);
+        const baked = [];
+        const push = (key, id, image, x, y, footY, surface) => {
+            const w = image?.naturalWidth || image?.width || 0;
+            const h = image?.naturalHeight || image?.height || 0;
+            if (!(w > 0) || !(h > 0)) return;
+            baked.push({ key, id, image, x, y, w, h, footY: Math.round(footY), surface });
+        };
+        // 1. Plank tiles, row-major as `_drawTerrainOverlayTiles` draws them
+        // (unmirrored sprites only: a mirrored plank's page would need its
+        // normals mirrored too).
+        const tiles = [];
+        for (const [key, bInfo] of this.bridgeTiles || []) {
+            if (bInfo?.kind !== 'plank' || bInfo.bridgeId === 'north-farm-bridge') continue;
+            const tile = this._parseTileKey(key);
+            if (tile) tiles.push({ ...tile, bInfo });
+        }
+        tiles.sort((a, b) => a.tileY - b.tileY || a.tileX - b.tileX);
+        for (const { tileX, tileY, bInfo } of tiles) {
+            const id = `bridge.${(bInfo.orientation || 'EW').toLowerCase()}`;
+            if (!assets.has?.(id) && !assets.get(id)) continue;
+            const image = assets.get(id);
+            const anchor = assets.getAnchor?.(id);
+            if (!image || !anchor) continue;
+            const screenX = (tileX - tileY) * TILE_WIDTH / 2;
+            const screenY = (tileX + tileY) * TILE_HEIGHT / 2;
+            push(`plank:${tileX},${tileY}`, id, image, Math.round(screenX - anchor[0]), Math.round(screenY - anchor[1]), screenY, surfaced(id));
+        }
+        // 2. Landmark bridge spans (never paged here; listed for overlap).
+        for (const span of this.bridgeSpans || []) {
+            const placement = this._bridgeSpritePlacement?.(span);
+            if (!placement) continue;
+            push(`span:${span.id ?? `${span.start?.x},${span.start?.y}`}`, this._bridgeSpriteId(span), placement.img,
+                placement.x, placement.y, (span.start.y + span.end.y) / 2, false);
+        }
+        // 3. The cache-layer props, in `_drawAmbientGroundProps` order.
+        const props = [];
+        for (const prop of AMBIENT_GROUND_PROPS) props.push({ id: `prop.${prop.type}`, tileX: prop.tileX, tileY: prop.tileY });
+        for (const prop of DISTRICT_PROPS) if (prop.layer === 'cache') props.push(prop);
+        for (const prop of SCENIC_POINT_PROPS) if (prop.layer === 'cache') props.push(prop);
+        for (const prop of props) {
+            const image = this.propWinter?.image?.(prop.id) || assets.get(prop.id);
+            const anchor = assets.getAnchor?.(prop.id);
+            if (!image || !anchor) continue;
+            const { x, y } = tileToWorldElevated(prop.tileX, prop.tileY);
+            push(`prop:${prop.id}:${prop.tileX},${prop.tileY}`, prop.id, image,
+                Math.round(x - anchor[0]), Math.round(y - anchor[1]), y, surfaced(prop.id));
+        }
+        const list = [];
+        for (const item of baked) {
+            const overlaps = !item.surface && list.some(o => item.x < o.x + o.w && o.x < item.x + item.w
+                && item.y < o.y + o.h && o.y < item.y + item.h);
+            if (item.surface || overlaps) list.push(item);
+        }
+        this._terrainSurfaceOverlayMemo = { key: memoKey, list };
+        return list;
     },
 
     // 2.9 — prop contact shadow: a small soft ellipse at the prop's anchor so

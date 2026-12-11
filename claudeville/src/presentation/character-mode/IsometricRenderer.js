@@ -3343,15 +3343,22 @@ export class IsometricRenderer {
     // 5.2 — steps the flora props' winter state from the season and the C-W2
     // snow bucket (called once a frame after the ground state). A step drops
     // the derived images and repaints the sorted flora props; the `cache`
-    // layer ones and the bridge rebake with the terrain, whose key already
-    // carries the season and the snow bucket.
+    // layer ones and the bridges rebake with the terrain, whose staged key
+    // carries the season, the snow bucket and `propWinter.key` (so a
+    // seasonal overlay sheet decoding after this season's first bake still
+    // restages it). The idle frame is invalidated so that restage runs.
     _syncPropWinter() {
         if (!this.propWinter.sync(this._currentSeasonToken(), this._groundState?.snowCover)) return;
         for (const sprite of this._winterPropSprites || []) sprite.invalidateCache();
+        this._invalidateIdleFrame?.();
     }
 
     _winterPropOpts(id) {
         return terrainSceneBuild._winterPropOpts.call(this, id);
+    }
+
+    _terrainSurfaceOverlays() {
+        return terrainSceneBuild._terrainSurfaceOverlays.call(this);
     }
 
     _hasAgentNearGate() {

@@ -355,11 +355,38 @@ export class ChronicleMonuments {
         if (record?.kind !== 'repo-stone' || !this.repoStones) return null;
         this.repoStones.assets = this.assets;
         const image = this.repoStones.image(record);
-        return image
-            ? this._stoneRecord(`chronicle:repo:${record.slot}`, image,
-                Math.round(record.worldX - image.ax), Math.round(record.worldY - image.ay),
-                record.worldY, 1, context?.sequence ?? 0)
-            : null;
+        if (!image) return null;
+        const gpu = this._stoneRecord(`chronicle:repo:${record.slot}`, image,
+            Math.round(record.worldX - image.ax), Math.round(record.worldY - image.ay),
+            record.worldY, 1, context?.sequence ?? 0);
+        this._stoneSurface(gpu, record.spriteId, image);
+        return gpu;
+    }
+
+    // Surface-v1 — the stone's `prop.repoStone.*` sprite names its relief page;
+    // GpuSceneBuilder attaches it. The baked face pads the sprite left and
+    // right (the contact shadow) and never above, so the page is read through
+    // that inset: record texel (u, v) is sprite texel (u - insetX, v - insetY).
+    _stoneSurface(gpu, spriteId, image) {
+        const sprite = spriteId ? this.assets?.get?.(spriteId) : null;
+        const spriteW = Number(sprite?.width) || 0;
+        const spriteH = Number(sprite?.height) || 0;
+        if (!spriteId || !(spriteW > 0) || !(spriteH > 0)) {
+            gpu.surfaceAssetId = null;
+            gpu.surfaceInset = null;
+            gpu.surfaceMinSize = null;
+            return gpu;
+        }
+        const insetX = Math.max(0, Math.round((image.canvas.width - spriteW) / 2));
+        if (gpu.surfaceAssetId !== spriteId || gpu.surfaceInset?.[0] !== insetX) {
+            // A new sprite (a tier step) re-resolves its own page.
+            gpu.surfacePage = false;
+            gpu.surfaceSource = null;
+        }
+        gpu.surfaceAssetId = spriteId;
+        gpu.surfaceInset = [insetX, 0];
+        gpu.surfaceMinSize = [spriteW, spriteH];
+        return gpu;
     }
 
     _stoneRecord(id, image, x, y, groundY, alpha, sequence) {

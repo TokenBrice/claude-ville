@@ -11,14 +11,18 @@ export function wallCourseStop(x, row, height, east) {
 
 // Phase 2-B — the NB3 dressed-ashlar face grain (`terrain.grain.ashlar`, a
 // z-scored 128x128 toroidal luma plate from `readTerrainMacroLuma`) nudges a
-// dressed course texel (ashlar stops 3..5) one stop up or down where the
-// plate stands past +-ASHLAR_GRAIN_Z deviations: zero-mean, so a run's
-// overall value holds. Joints (1, 2), the lit lip (6) and the coping row
-// never move; without a plate (unloaded, Node) the stop is returned as is.
+// dressed course texel one stop up or down where the plate stands past
+// +-ASHLAR_GRAIN_Z deviations: zero-mean, so a run's overall value holds.
+// `stops` is the inclusive [lo, hi] range of dressed stops that take it:
+// GroundBake's terrace courses keep [3, 5] (their stop 6 is the lit lip);
+// the village curtain's sunlit blocks are stop 6 (VillageWall
+// WALL_ASHLAR_GRAIN_STOPS). Joints (1, 2), lips and the coping row never
+// move; without a plate (unloaded, Node) the stop is returned as is.
 export const ASHLAR_GRAIN_Z = 1.2;
+export const ASHLAR_GRAIN_STOPS = Object.freeze([3, 5]);
 
-export function ashlarGrainStop(stop, grain, x, y) {
-    if (!grain || stop < 3 || stop > 5) return stop;
+export function ashlarGrainStop(stop, grain, x, y, stops = ASHLAR_GRAIN_STOPS) {
+    if (!grain || stop < stops[0] || stop > stops[1]) return stop;
     const z = grain[((y & 127) << 7) | (x & 127)];
     return z > ASHLAR_GRAIN_Z ? stop + 1 : z < -ASHLAR_GRAIN_Z ? stop - 1 : stop;
 }

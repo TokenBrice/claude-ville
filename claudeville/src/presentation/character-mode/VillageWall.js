@@ -23,7 +23,7 @@ import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { wallWalkSnow } from './PropWinter.js';
-import { ashlarGrainStop } from './TerraceWallPattern.js';
+import { ASHLAR_GRAIN_STOPS, ashlarGrainStop } from './TerraceWallPattern.js';
 import { readTerrainMacroLuma } from './TerrainTileset.js';
 
 // World px (= texels). Heights above the base line; `d` depths in iso px
@@ -70,6 +70,10 @@ export const WALL_SPEC = Object.freeze({
 
 const A = ART_RAMPS.ashlar;
 const INK = 0, CREV = 1, DEEP = 2, SHADE = 3, SLIT = 4, MID = 5, LIT = 6, LITP = 7, HI = 8;
+// The curtain's dressed face stones take the ashlar grain from the shade
+// stop through the sunlit block (LIT, stop 6); joints, quoins, bevel lips
+// (LITP) and the walk never do.
+export const WALL_ASHLAR_GRAIN_STOPS = Object.freeze([SHADE, LIT]);
 const GR = 9;              // grass ramp, 5 stops
 const FO = GR + 5;         // foliage ramp, 5 stops
 const SN = FO + 5;         // snow ramp, 5 stops
@@ -553,7 +557,7 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
             const r = hash(seed * 3 + k, block, 5);
             if (hash(u >> 1, h >> 1, seed + 15) < 0.05) return [FO + 1, P_BODY];
             t = r < 0.55 ? SLIT : r < 0.92 ? MID : SHADE;
-            grain = ashlarGrainStop(t, ashlarGrain, u, y) - t;
+            grain = ashlarGrainStop(t, ashlarGrain, u, y, WALL_ASHLAR_GRAIN_STOPS) - t;
             if (k === 0) t -= 1;
             if (hash(u, h, seed + 14) < 0.04) t -= 1;
         } else {
@@ -569,8 +573,11 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
             const light = age < 0.3 ? 0.62 : 0.78;
             t = r < dark ? SLIT : r > light ? LIT : MID;
             // Upper-left bevel: half the blocks catch light on their top row.
-            if (row === courseRows - 1 && blockAt(table, u + 1) >= 0 && hash(block, k, seed + 6) < 0.55) t += 1;
-            grain = ashlarGrainStop(t, ashlarGrain, u, y) - t;
+            const bevel = row === courseRows - 1 && blockAt(table, u + 1) >= 0 && hash(block, k, seed + 6) < 0.55;
+            if (bevel) t += 1;
+            // A sunlit block (LIT) takes the grain like the rest of the face;
+            // a bevel's lit lip keeps its stop.
+            grain = ashlarGrainStop(t, ashlarGrain, u, y, bevel ? ASHLAR_GRAIN_STOPS : WALL_ASHLAR_GRAIN_STOPS) - t;
             // Damp foot: the lowest course a stop down.
             if (k === 0) t -= 1;
             // Weather: stains under the crenels, rare pits.

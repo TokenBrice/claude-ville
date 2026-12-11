@@ -1659,10 +1659,21 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
                     offsetY += cached.y - Math.round(Math.round(finite(sprite.y) - anchor[1]) - fracY);
                 }
             }
+            // A sprite whose cached frame lays moving parts over its static
+            // page (the windmill's sails) answers a masked page of its own.
+            let surfacePage = resolved.page;
+            let surfaceKey = surfaceId;
+            if (typeof sprite.surfacePageFor === 'function') {
+                const masked = sprite.surfacePageFor(resolved.page, resolved.dx, resolved.dy, cached);
+                if (masked?.page) {
+                    surfacePage = masked.page;
+                    surfaceKey = masked.key || surfaceId;
+                }
+            }
             // Keep whole-source trees on the albedo page so hundreds of standing
             // canopies never evict the individual GPU texture cache (sampleSurfaceV1
             // subtracts v_texelRect.xy when batch.albedoPaged != 0).
-            registerSurface(record, surfaceId, resolved.page, offsetX, offsetY, 0, record.supportH || 0, sprite.id === 'fantasy.tree');
+            registerSurface(record, surfaceKey, surfacePage, offsetX, offsetY, 0, record.supportH || 0, sprite.id === 'fantasy.tree');
         }
     }
     records.push(record);
@@ -2454,6 +2465,79 @@ function insertLampSilhouetteRecords(renderer, records, at) {
     if (shadows.length) records.splice(at, 0, ...shadows);
 }
 
+// A stable serial per image object: a seasonal sheet re-derived by
+// PropWinter is a new canvas, so its overlay record re-uploads.
+const imageSerials = new WeakMap();
+let imageSerialNext = 1;
+function imageSerial(image) {
+    if (!image || (typeof image !== 'object' && typeof image !== 'function')) return 0;
+    let serial = imageSerials.get(image);
+    if (!serial) {
+        serial = imageSerialNext++;
+        imageSerials.set(image, serial);
+    }
+    return serial;
+}
+
+// Surface-v1 — terrain-baked sprites (`_terrainSurfaceOverlays`: the
+// cache-layer market stalls, well, lake shrine, the plank's `bridge.ew`) are
+// flat texels of the terrain record, which reads no sprite relief page. Each
+// redraws here as a `ground:terrain-surface:*` record right after the
+// terrain: the very image and rounded placement the bake drew, so its
+// albedo is the texels it covers, now carrying its `.surface.png` normals
+// and AO. Ground band: no painter depth, the bake's ground contact; listed
+// overlap partners redraw without a page to keep the bake's painter order.
+export function terrainSurfaceRecords(renderer, records = []) {
+    const overlays = renderer?._terrainSurfaceOverlays?.();
+    if (!overlays?.length) return records;
+    const assets = renderer.assets;
+    for (let index = 0; index < overlays.length; index++) {
+        const overlay = overlays[index];
+        const resolved = overlay.surface ? resolveSurfacePage(assets, overlay.id, overlay.w, overlay.h) : null;
+        if (overlay.surface && !resolved) continue;
+        const id = `ground:terrain-surface:${overlay.key}`;
+        const serial = imageSerial(overlay.image);
+        const record = {
+            id,
+            stableKey: id,
+            // One texture per image, shared by its placements (the lanterns).
+            textureKey: `terrain-surface:${overlay.id}#${serial}`,
+            sidecarKey: '',
+            source: overlay.image,
+            materialSource: null,
+            emissiveSource: null,
+            occluderSource: null,
+            sourceWidth: overlay.w,
+            sourceHeight: overlay.h,
+            sx: 0,
+            sy: 0,
+            sw: overlay.w,
+            sh: overlay.h,
+            x: overlay.x,
+            y: overlay.y,
+            width: overlay.w,
+            height: overlay.h,
+            footY: overlay.footY,
+            alpha: 1,
+            material: materialClassId(assets?.getMaterialMetadata?.(overlay.id)?.materialClass
+                || assets?.getEntry?.(overlay.id)?.materialClass || materialForProp({ id: overlay.id })),
+            elevation: 0,
+            emissive: 0,
+            emissiveGate: 1,
+            occluder: 0,
+            writesDepth: false,
+            pageable: false,
+            textureRevision: `${overlay.id}#${serial}`,
+            sidecarRevision: null,
+            sequence: -0.9,
+            sourceKind: 'individual',
+        };
+        if (resolved) registerSurface(record, overlay.id, resolved.page, resolved.dx, resolved.dy, 0, 0);
+        records.push(record);
+    }
+    return records;
+}
+
 export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     const decision = decideAtlasCategories(renderer, drawables);
     if (renderer) renderer._gpuAtlasDecision = decision;
@@ -2486,6 +2570,9 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     };
     const terrain = recordForTerrain(renderer);
     if (terrain) records.push(terrain);
+    // Surface-v1 — the terrain-baked props and plank tiles that carry a
+    // relief page redraw in the ground band right over their own baked texels.
+    if (terrain && frontier) terrainSurfaceRecords(renderer, records);
     // 1.3 — terrain-baked emitter props (plaza braziers, street lanterns)
     // redraw over the terrain with their emissive sidecars.
     const emitters = cacheEmitterRecords(renderer, atlasChannelRevision);
@@ -2579,8 +2666,12 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
                 if (typeof rid === 'string' && rid.startsWith('ground:')) continue;
                 const isOffshoreStanding = kind === 'offshore-prop'
                     || (typeof rid === 'string' && rid.startsWith('offshore:standing:'));
+                // A record may name its own relief page (`surfaceAssetId`) and
+                // the inset of its sprite inside a padded bake (`surfaceInset`,
+                // e.g. a repo stone's contact-shadow margin).
+                const ownSurface = typeof r.surfaceAssetId === 'string' && r.surfaceAssetId ? r.surfaceAssetId : null;
                 if (!frontier) {
-                    if (isOffshoreStanding && r.surfacePage) {
+                    if ((isOffshoreStanding || ownSurface) && r.surfacePage) {
                         r.surfacePage = false;
                         r.surfaceSource = null;
                     }
@@ -2589,13 +2680,17 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
                 if (r.surfacePage && !isOffshoreStanding) continue;
                 const surfaceId = drawable.payload?.propId
                     || drawable.payload?.assetId
+                    || ownSurface
                     || (typeof r.textureKey === 'string' && r.textureKey.startsWith('offshore:')
                         ? r.textureKey.slice('offshore:'.length)
                         : null);
                 if (!surfaceId) continue;
-                const resolved = resolveSurfacePage(assets, surfaceId, r.sourceWidth, r.sourceHeight);
+                const inset = surfaceId === ownSurface ? r.surfaceInset : null;
+                const minSize = surfaceId === ownSurface ? r.surfaceMinSize : null;
+                const resolved = resolveSurfacePage(assets, surfaceId, minSize?.[0] ?? r.sourceWidth, minSize?.[1] ?? r.sourceHeight);
                 if (resolved) {
-                    registerSurface(r, surfaceId, resolved.page, resolved.dx, resolved.dy, 0, r.supportH || 0);
+                    registerSurface(r, surfaceId, resolved.page,
+                        resolved.dx - (finite(inset?.[0]) || 0), resolved.dy - (finite(inset?.[1]) || 0), 0, r.supportH || 0);
                 } else if (isOffshoreStanding && r.surfacePage) {
                     r.surfacePage = false;
                     r.surfaceSource = null;

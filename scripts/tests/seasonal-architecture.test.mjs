@@ -6,7 +6,9 @@ import { AssetManager } from '../../claudeville/src/presentation/character-mode/
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { PropWinter, SCULPTED_PROP_OVERLAYS, WINTER_PROPS } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
+import { AUTUMN_PROPS, PropWinter, autumnPropPixels, SCULPTED_PROP_OVERLAYS, WINTER_PROPS } from '../../claudeville/src/presentation/character-mode/PropWinter.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { collectSpriteEntries, loadSpriteManifest, manifestPath, spritesRoot } from '../sprites/manifest-utils.mjs';
 import { readPng } from '../sprites/lib/png.mjs';
 import { buildCentralBridgeParapetSprite } from '../../claudeville/src/presentation/character-mode/BridgeParapet.js';
@@ -822,4 +824,108 @@ test('v0.76 P3-B: sculpted hero prop overlays composite by season, own the snow,
     assert.equal(pw.sync('summer', 0), true);
     assert.equal(pw.image('prop.well'), null);
     assert.equal(pw.image('prop.plazaFountain'), null);
+});
+
+test('a seasonal overlay decoding after the first seasonal terrain bake steps PropWinter.key, restages the terrain and repaints the cache props', async (t) => {
+    makeFakeCanvasEnv(t);
+    const stallBase = makeImage(64, 64, 'stall-base', { fillRgba: [120, 80, 60, 255] });
+    const wellBase = makeImage(48, 56, 'well-base', { fillRgba: [83, 111, 147, 255] });
+    // The stall's autumn sheet is still decoding when the season's load settles.
+    const stallAutumn = makeImage(64, 64, 'stall-autumn', { complete: false, naturalWidth: 0, naturalHeight: 0 });
+    const wellAutumn = makeImage(48, 56, 'well-autumn');
+    const images = new Map([
+        ['prop.marketStall', stallBase],
+        ['prop.marketStall.autumn', stallAutumn],
+        ['prop.well', wellBase],
+        ['prop.well.autumn', wellAutumn],
+    ]);
+    const known = new Set([...images.keys()]);
+    const assets = {
+        get: (id) => images.get(id) || null,
+        getEntry: (id) => (known.has(id) ? { id } : undefined),
+        requestSeasonalAssets: () => Promise.resolve(true),
+    };
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer.assets = assets;
+    renderer.propWinter = new PropWinter(renderer);
+    renderer._terrainBakePasses = [];
+    renderer._currentPhenology = () => ({ id: 'autumn-turn' });
+    renderer._currentSeasonToken = () => 'autumn';
+    renderer._groundState = { snowCover: 0 };
+    let invalidated = 0;
+    renderer._winterPropSprites = [{ invalidateCache: () => { invalidated++; } }];
+    const pw = renderer.propWinter;
+    const bounds = { x: 0, y: 0, w: 64, h: 64 };
+
+    renderer._syncPropWinter();
+    await Promise.resolve();
+    await Promise.resolve();
+    renderer._syncPropWinter();
+    assert.equal(pw.key, 'a0s', 'the season load settled');
+    const firstKey = renderer._terrainBakeKey(bounds, 1, 'autumn');
+    const firstBase = renderer._terrainBakeKey(bounds, 1, 'autumn', false);
+    assert.match(firstKey, /\|props:a0s$/, 'the staged terrain key carries the prop overlay state');
+
+    // The first seasonal bake: the well composites its sheet, the stall cannot yet.
+    assert.equal(pw.image('prop.marketStall'), null, 'the bake draws the authored stall');
+    assert.deepEqual(pw.image('prop.well').draws.map((d) => d.img), [wellBase, wellAutumn]);
+    assert.equal(pw.overlaysSettled, false, 'a wanted sheet is still decoding');
+    renderer._idleFrameDirty = false;
+    invalidated = 0;
+    renderer._syncPropWinter();
+    assert.equal(invalidated, 0, 'nothing arrived: no repaint');
+    assert.equal(renderer._terrainBakeKey(bounds, 1, 'autumn'), firstKey, 'nothing arrived: no rebake');
+
+    // The stall's sheet finishes decoding.
+    Object.assign(stallAutumn, { complete: true, naturalWidth: 64, naturalHeight: 64 });
+    renderer._syncPropWinter();
+    assert.equal(invalidated, 1, 'the sorted winter props repaint');
+    assert.equal(renderer._idleFrameDirty, true, 'the idle frame is invalidated so the restage runs');
+    assert.equal(pw.key, 'a0s+1');
+    const nextKey = renderer._terrainBakeKey(bounds, 1, 'autumn');
+    assert.notEqual(nextKey, firstKey, 'the terrain bake key steps: the cache-layer stall rebakes');
+    assert.equal(renderer._terrainBakeKey(bounds, 1, 'autumn', false), firstBase,
+        'the base key holds, so the late sheet restages off frame (EY-5) instead of a synchronous bake');
+    assert.deepEqual(pw.image('prop.marketStall').draws.map((d) => d.img), [stallBase, stallAutumn]);
+    assert.equal(pw.overlaysSettled, true);
+
+    // Settled: later frames neither repaint nor rebake.
+    renderer._syncPropWinter();
+    assert.equal(invalidated, 1);
+    assert.equal(renderer._terrainBakeKey(bounds, 1, 'autumn'), nextKey);
+
+    // A sheet the manifest never names is never waited on.
+    images.delete('prop.lakeShrine.autumn');
+    images.set('prop.lakeShrine', makeImage(64, 64, 'shrine'));
+    pw.image('prop.lakeShrine');
+    assert.equal(pw.overlaysSettled, true);
+});
+
+test('the village wall ivy turns autumn crimson (canopyScarlet) beside the gate and sea tower autumn sheets, and only in autumn', (t) => {
+    makeFakeCanvasEnv(t);
+    assert.ok(AUTUMN_PROPS['prop.wallIvyCurtain'], 'wall ivy has an autumn turn');
+    const ivy = makeImage(32, 48, 'ivy', { fillRgba: [60, 110, 50, 255] });
+    const pw = new PropWinter({ assets: { get: (id) => (id === 'prop.wallIvyCurtain' ? ivy : null) } });
+    pw.sync('summer', 0);
+    assert.equal(pw.image('prop.wallIvyCurtain'), null, 'summer: the authored green ivy');
+    pw.sync('autumn', 0);
+    const turned = pw.image('prop.wallIvyCurtain');
+    assert.ok(turned, 'autumn: a derived crimson sheet');
+    const px = canvasPixels(turned);
+    const scarlet = ART_RAMPS.canopyScarlet.map((hex) => parseInt(hex.slice(1), 16));
+    let crimson = 0;
+    for (let i = 0; i < px.length; i += 4) {
+        if (!px[i + 3]) continue;
+        assert.ok(scarlet.includes((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]), 'every leaf texel lands on a canopyScarlet stop');
+        assert.ok(px[i] > px[i + 1], 'red over green');
+        crimson++;
+    }
+    assert.equal(crimson, 32 * 48);
+    // The pure pass leaves wood, stone and ink alone.
+    const stone = new Uint8ClampedArray([128, 128, 128, 255, 6, 4, 2, 255]);
+    assert.equal(autumnPropPixels(stone, 2, 1, AUTUMN_PROPS['prop.wallIvyCurtain']), 0);
+    assert.deepEqual([...stone], [128, 128, 128, 255, 6, 4, 2, 255]);
+    assert.equal(pw.image('prop.wallIvyCurtain'), turned, 'cached until the state steps');
+    pw.sync('winter', 0);
+    assert.equal(pw.image('prop.wallIvyCurtain'), null, 'winter: the evergreen ivy keeps its leaves');
 });

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
-import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { AgentSprite, providerRegaliaHeadOffsetX } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { agentLayerRecords } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
 import { resolveHeadAccessory } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import {
@@ -346,4 +346,46 @@ test('non-celestial Codex models keep raw max/ultra effortTier for regalia while
     const gpt54Max = getModelVisualIdentity('gpt-5.4', 'max', 'codex', 'codex-54');
     assert.equal(gpt54Max.effortTier, 'max');
     assert.equal(providerEffortRegaliaOverlayId(gpt54Max, gpt54Max.effortTier), 'overlay.effort.codex.max');
+});
+
+test('Z.ai behind-head halos track the head apex horizontally on run frames (westbound and eastbound)', (t) => {
+    stubCanvasDocument(t);
+    const sprite = new AgentSprite({
+        id: 'zai-halo-run',
+        status: AgentStatus.WORKING,
+        provider: 'opencode',
+        model: 'zai/glm-5.4',
+        effort: 'max',
+    }, { deferInitialTarget: true });
+    sprite.motionScale = 0;
+    const identity = getModelVisualIdentity('zai/glm-5.4', 'max', 'opencode', sprite.agent.id);
+    const bounds = { minX: 24, maxX: 64, minY: 18, maxY: 74 };
+    const apexX = (spriteId, group, dir, frame) => anchors.models[spriteId].headApex[group][dir][frame][0];
+    for (const spriteId of ['agent.zai.glm', 'agent.zai.flash']) {
+        for (const [direction, dir] of [[6, 'w'], [2, 'e']]) {
+            const idleApex = apexX(spriteId, 'idle', dir, 0);
+            sprite._layoutProviderRegaliaMark(identity, spriteId, 100, 200, bounds, 92, 'idle', direction, 0);
+            const idleMark = sprite._providerRegaliaMark;
+            assert.ok(idleMark, `${spriteId} max halo laid out`);
+            const idleCenter = idleMark.x + (idleMark.width >> 1);
+            assert.equal(idleCenter, 100 + 46, `${spriteId} ${dir}: idle halo stays on the cell axis`);
+            // The halo's offset from the head apex at idle is the reference.
+            const idleOffset = idleCenter - (100 + idleApex);
+            const frames = anchors.models[spriteId].headApex.run[dir];
+            for (let frame = 0; frame < frames.length; frame++) {
+                sprite._layoutProviderRegaliaMark(identity, spriteId, 100, 200, bounds, 92, 'run', direction, frame);
+                const mark = sprite._providerRegaliaMark;
+                const center = mark.x + (mark.width >> 1);
+                const runApex = apexX(spriteId, 'run', dir, frame);
+                assert.equal(center - (100 + runApex), idleOffset,
+                    `${spriteId} run ${dir} frame ${frame}: halo stays centered on the leaning head (apex x ${runApex})`);
+                assert.equal(providerRegaliaHeadOffsetX(spriteId, 'run', direction, frame, 92), runApex - idleApex);
+            }
+        }
+        // Westbound runs lean the head well off the cell axis: the regression.
+        assert.ok(providerRegaliaHeadOffsetX(spriteId, 'run', 6, 0, 92) <= -6, `${spriteId} westbound run shifts the halo west`);
+        // Scaled cells scale the lean; idle never shifts.
+        assert.equal(providerRegaliaHeadOffsetX(spriteId, 'idle', 6, 0, 92), 0);
+        assert.equal(providerRegaliaHeadOffsetX(spriteId, 'run', 6, 0, 184), 2 * providerRegaliaHeadOffsetX(spriteId, 'run', 6, 0, 92));
+    }
 });

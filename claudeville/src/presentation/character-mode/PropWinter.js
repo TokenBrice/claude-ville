@@ -114,6 +114,15 @@ export const SCULPTED_PROP_OVERLAYS = Object.freeze(Object.fromEntries([
 ].map(([id, winter, autumn]) => [id, Object.freeze({ winter, autumn })])));
 const DORMANT_REMAP = new Set(['plant', 'bloom', 'turf']);
 
+// Autumn turns for props whose leaves colour before they fall: the village
+// wall's hanging ivy (`prop.wallIvyCurtain`, VillageWall) turns crimson
+// beside the gatehouse's and sea tower's autumn sheets. Its leaf mass remaps
+// by luminance rank onto the `canopyScarlet` stops, as the autumn maples do;
+// wood, stone and the outline keep their colour.
+export const AUTUMN_PROPS = Object.freeze({
+    'prop.wallIvyCurtain': Object.freeze({ turn: 'crimson' }),
+});
+
 // The village wall's walk (VillageWall `paintWallRun`, the stone curtain's
 // top): the snow bucket's quarter share of the walk's depth from its front
 // lip lies under the `snow` ramp's lit-plane stop; null on a bare walk.
@@ -134,6 +143,9 @@ const SNOW = ART_RAMPS.snow.map(hexRgb);
 const DORMANT = ART_RAMPS.willowGold.slice(0, 6).map(hexRgb);
 const TURF = ART_RAMPS.grassDormant.map(hexRgb);
 const STEM = ART_RAMPS.willowGold.slice(1, 4).map(hexRgb);
+// Shadow wine to lit coral, the darkest and palest stops left out so the
+// turned leaves keep the authored mass's value range.
+const CRIMSON = ART_RAMPS.canopyScarlet.slice(1, 7).map(hexRgb);
 
 const LEAF = 1;
 const BLOOM = 2;
@@ -456,6 +468,39 @@ export function terraceApronSnowPixels(data, width, height, bucket) {
     return changed;
 }
 
+/**
+ * The autumn turn of one RGBA prop image, in place (pure; Node-safe): its
+ * leaf mass (plantMask LEAF and BLOOM pixels) remaps by luminance rank onto
+ * the turn's ramp; the shade between leaves drops onto the ramp's foot.
+ * Returns the pixels changed.
+ */
+export function autumnPropPixels(data, width, height, { turn = 'crimson' } = {}) {
+    if (turn !== 'crimson') return 0;
+    const mask = plantMask(data, width, height);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let p = 0; p < mask.length; p++) {
+        if (mask[p] !== LEAF && mask[p] !== BLOOM) continue;
+        const l = lumOf(data, p * 4);
+        if (l < lo) lo = l;
+        if (l > hi) hi = l;
+    }
+    if (lo === Infinity) return 0;
+    const span = Math.max(1, hi - lo);
+    let changed = 0;
+    for (let p = 0; p < mask.length; p++) {
+        if (!mask[p]) continue;
+        const i = p * 4;
+        const c = mask[p] === SHADE ? CRIMSON[0]
+            : CRIMSON[Math.min(CRIMSON.length - 1, Math.floor(((lumOf(data, i) - lo) / span) * CRIMSON.length))];
+        data[i] = c[0];
+        data[i + 1] = c[1];
+        data[i + 2] = c[2];
+        changed++;
+    }
+    return changed;
+}
+
 // Snow on a baked prop's sky-facing flats (`roof.flats`): texels its 2.3
 // surface channel (`surface`, the `.occluder.png` RGBA: B >> 6 = face) marks
 // face 0 (up) above the ground — a walk, a merlon top, a string course, a
@@ -501,6 +546,14 @@ function flatSnowPixels(data, surface, width, height, bucket) {
     return changed;
 }
 
+// A decoded image with a size, else null.
+function decodedImage(img) {
+    if (!img || img.complete === false || img.naturalWidth === 0) return null;
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    return (w > 0 && h > 0) ? img : null;
+}
+
 // The per-renderer cache: `sync` once per frame after the ground state;
 // `image(id)` answers the derived canvas for the current state, or null to
 // draw the authored sprite (summer, not a flora prop, or its sheet loading).
@@ -515,15 +568,29 @@ export class PropWinter {
         this._overlays = new Map();
         this._surfaces = new Map();
         this._surfaceArrived = false;
+        // Seasonal overlay sheets an image asked for before they decoded
+        // (overlay id -> true); `sync` watches them so a late decode repaints
+        // (and steps `key`, which the terrain bake carries).
+        this._pendingOverlays = new Set();
+        this._overlayEpoch = 0;
     }
 
     // `s` once the season's sculpted overlays have loaded, so keyed caches
-    // (IsleLandmarks, EmitterCuts) repaint when they arrive.
+    // (IsleLandmarks, EmitterCuts, the terrain bake) repaint when they
+    // arrive; `+n` counts overlay sheets that decoded later than that (or
+    // after a season load that reported a failure).
     get key() {
         const sculpted = this._overlaySeasons?.has(this.season) ? 's' : '';
-        return this.season === 'winter' ? `w${this.bucket}${sculpted}`
-            : this.season === 'autumn' ? `a${this.bucket}${sculpted}`
+        const late = this._overlayEpoch ? `+${this._overlayEpoch}` : '';
+        return this.season === 'winter' ? `w${this.bucket}${sculpted}${late}`
+            : this.season === 'autumn' ? `a${this.bucket}${sculpted}${late}`
             : `${this.bucket}`;
+    }
+
+    /** Whether no seasonal overlay sheet a derived image wanted is still decoding. */
+    get overlaysSettled() {
+        if (this.season !== 'winter' && this.season !== 'autumn') return true;
+        return Boolean(this._overlaySeasons?.has(this.season)) && this._pendingOverlays.size === 0;
     }
 
     // True when the state changed (callers repaint their flora prop caches),
@@ -547,6 +614,24 @@ export class PropWinter {
             this._seasonalOverlayArrived = false;
             if (next === 'winter' || next === 'autumn') {
                 this.season = next;
+                this.bucket = bucket;
+                this.release();
+                return true;
+            }
+        }
+        // A sheet an image wanted decoded after the season's load settled (or
+        // the load reported a failure): repaint, and step the key so the
+        // terrain bake (which holds the cache-layer props and the landmark
+        // bridges) rebakes with it.
+        if (this._pendingOverlays.size && next === this.season && (next === 'winter' || next === 'autumn')) {
+            let arrived = false;
+            for (const overlayId of this._pendingOverlays) {
+                if (!decodedImage(assets?.get?.(overlayId))) continue;
+                this._pendingOverlays.delete(overlayId);
+                arrived = true;
+            }
+            if (arrived) {
+                this._overlayEpoch++;
                 this.bucket = bucket;
                 this.release();
                 return true;
@@ -584,24 +669,24 @@ export class PropWinter {
         if (this.season === 'winter' && this.bucket >= 2) overlayId = sculpted ? sculpted.winter : `${id}.winter`;
         else if (this.season === 'autumn') overlayId = sculpted ? sculpted.autumn : `${id}.autumn`;
         else return null;
-        const img = assets.get(overlayId);
-        if (!img || img.complete === false || img.naturalWidth === 0) return null;
-        const w = img.naturalWidth || img.width || 0;
-        const h = img.naturalHeight || img.height || 0;
-        return (w > 0 && h > 0) ? img : null;
+        const img = decodedImage(assets.get(overlayId));
+        // Only a sheet the manifest names can still arrive.
+        if (!img && (typeof assets.getEntry !== 'function' || assets.getEntry(overlayId))) this._pendingOverlays.add(overlayId);
+        return img;
     }
 
     image(id) {
         const kind = WINTER_PROPS[id];
         const seasonalOverlay = this._seasonalOverlay(id);
-        if (!kind && !seasonalOverlay) return null;
+        const autumnTurn = this.season === 'autumn' ? AUTUMN_PROPS[id] || null : null;
+        if (!kind && !seasonalOverlay && !autumnTurn) return null;
         const winter = this.season === 'winter';
         // A loaded sculpted winter sheet owns a hero prop's snow (no double
         // paint): only its dormancy remap still runs underneath.
         const sculptedSnow = Boolean(winter && seasonalOverlay && SCULPTED_PROP_OVERLAYS[id]);
         const needsWinter = Boolean(kind && !kind.overlayOnly
             && (sculptedSnow ? DORMANT_REMAP.has(kind.dormancy) : (this.bucket || (winter && kind.dormancy !== 'evergreen'))));
-        if (!needsWinter && !seasonalOverlay) return null;
+        if (!needsWinter && !seasonalOverlay && !autumnTurn) return null;
         if (this._images.has(id)) {
             if (this._overlays.get(id) === (seasonalOverlay || null)) return this._images.get(id);
             releaseCanvasBackingStore(this._images.get(id));
@@ -629,6 +714,11 @@ export class PropWinter {
                 const surface = this._surfacePixels(id, width, height);
                 if (surface) flatSnowPixels(image.data, surface, width, height, this.bucket);
             }
+            ctx.putImageData(image, 0, 0);
+        }
+        if (autumnTurn) {
+            const image = ctx.getImageData(0, 0, width, height);
+            autumnPropPixels(image.data, width, height, autumnTurn);
             ctx.putImageData(image, 0, 0);
         }
         if (seasonalOverlay) {
@@ -677,5 +767,7 @@ export class PropWinter {
         for (const canvas of this._images.values()) releaseCanvasBackingStore(canvas);
         this._images.clear();
         this._overlays.clear();
+        // The next derivations ask again for whatever is still decoding.
+        this._pendingOverlays.clear();
     }
 }
