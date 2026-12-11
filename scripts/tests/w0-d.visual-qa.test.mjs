@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { makeTempDir } from './support/tmp.mjs';
+import { isAttentionStatus, resolveAgentStatus, TurnState } from '../../claudeville/src/domain/services/StatusResolver.js';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { overlaySlotPlanner } from '../../claudeville/src/presentation/character-mode/OverlaySlotPlanner.js';
 import {
     DEFAULT_BUDGET_PATH,
     GROUND_SATURATION_BY_SEASON,
@@ -35,6 +39,10 @@ import {
     GREEN_SWATCH_RGB,
     acceptVisualCase,
     analyzeFrameReadback,
+    captureCaseId,
+    mergeManifestCases,
+    observeVisualStructure,
+    parseArgs as captureArgs,
     evaluateCaptureFenceState,
     resolveRecordFlags,
     writeCaseAttribution,
@@ -462,6 +470,121 @@ test('attribution.mjs and webgpu-parity.mjs bucket explained vs unclassified >1 
 // 4. Astra's green first-frame guard & strict capture fence
 // ---------------------------------------------------------------------------
 
+test('Frontier and standard captures coexist in one manifest, including ad-hoc cases', () => {
+    function id(...args) {
+        const options = captureArgs(args);
+        return captureCaseId(options.scenarios[0], options.sizes[0], options);
+    }
+    const regular = id();
+    const frontier = id('--frontier');
+    assert.equal(regular, NOON_GOLDEN);
+    assert.equal(frontier, regular + '-frontier');
+    assert.equal(mergeManifestCases([{ caseId: regular }], [{ caseId: frontier }]).length, 2);
+    assert.equal(id('--frontier', '--case=git-harbor:12:clear:2', '--sizes=1280x720@2'),
+        'git-harbor-h12-clear-z2-1280x720dpr2-webgpu-frontier');
+    assert.equal(id('--backend=canvas', '--postfx=0'), 'readme-noon-1920x1080-canvas-no-postfx');
+});
+
+test('a busy panel cannot qualify a screenshot with an empty world', () => {
+    const shot = makePng(100, 100, (x, y) => y < 40 ? [45, 53, 62] : [x, y, 82]);
+    assert.ok(analyzeFrameReadback(shot.data, 100, 100).ok);
+    const world = { x: 5.5, y: 7, width: 70, height: 33 };
+    assert.match(analyzeFrameReadback(shot.data, 100, 100, world).reason, /degenerate/);
+    assert.ok(analyzeFrameReadback(shot.data, 100, 100, { ...world, y: 60 }).ok);
+});
+
+function visualRenderer(sprites = []) {
+    return {
+        ...overlaySlotPlanner,
+        camera: { zoom: 1, screenToWorld: (x, y) => ({ x, y }), worldToScreen: (x, y) => ({ x, y }) },
+        _screenViewport: () => ({ width: 800, height: 600 }),
+        _sortedSprites: sprites,
+        _attentionLayout: { plates: [], tallies: [] },
+        buildingRenderer: { plaqueWorldRects: [] },
+    };
+}
+
+test('structural observation distinguishes depth overlap, obscured critical actors and label collisions', () => {
+    const sprite = (id, x, y) => ({ x, y, agent: { id }, _bodyBox: { left: -10, top: -50, right: 10, bottom: 0 } });
+    const subject = sprite('reader', 100, 200);
+    const nearer = sprite('nearer', 101, 202);
+    const r = visualRenderer([nearer, subject, sprite('outside', -30, 100), { isArrivalPending: () => true }]);
+    const observe = () => observeVisualStructure(r, isAttentionStatus);
+    const idle = observe();
+    assert.equal(idle.bodies, 2);
+    assert.equal(idle.intentional.depthOverlapPairs, 1);
+    assert.equal(idle.bodyOverlapPairs, 0);
+    subject.agent.status = 'waiting_on_user';
+    assert.equal(observe().hiddenHeads, 1);
+    assert.deepEqual(observe().examples.bodies, [['reader', 'nearer']]);
+    nearer._placeY = 215;
+    assert.equal(observe().hiddenHeads, 0, 'only the chest is obscured at this placement');
+    assert.equal(observe().bodyOverlapPairs, 1);
+    nearer._placeY = 250;
+    assert.equal(observe().bodyOverlapPairs, 0, 'touching edges do not collide');
+    const box = { left: 92, right: 110, top: 150, bottom: 165 };
+    r._attentionLayout.plates.push({ ids: ['a', 'b'], rect: box });
+    r.buildingRenderer.plaqueWorldRects.push({ type: 'forge', ...box });
+    const collision = observe();
+    assert.equal(collision.labels, 2, 'one grouped plate and one plaque');
+    assert.equal(collision.labelCollisionPairs, 1);
+    assert.equal(collision.bodyOverlapPairs, 2);
+    assert.equal(collision.hiddenHeads, 1, 'a hidden head counts once across occluders');
+    assert.equal(evaluateVerdict({ schemaVersion: 2, structural: collision }).verdict, 'fail');
+    r._attentionLayout = null;
+    assert.throws(observe, /Missing rendered/);
+});
+
+test('head probes respect transparent pixels, depth clips and selected x-ray treatment', () => {
+    const roof = { dx: 70, dy: 100, w: 60, h: 100, rowStart: 40, image: {}, clipRanges: [[80, 100]] };
+    const actor = {
+        x: 100, y: 200, agent: { id: 'actor', status: 'errored' }, _bodyBox: { left: -10, right: 10, top: -50, bottom: 0 },
+        _worldOccluders: [roof], spriteCanvas: {}, _poseCell: { canvas: {} },
+    };
+    const r = visualRenderer([actor]);
+    const observe = () => observeVisualStructure(r, isAttentionStatus, null,
+        (source, x, y) => source === roof.image && x === 30 && y === 60);
+    assert.equal(observe().hiddenHeads, 0, 'depth clip excludes the head column');
+    roof.clipRanges = [[80, 101]];
+    assert.equal(observe().hiddenHeads, 1);
+    roof.dy++;
+    assert.equal(observe().hiddenHeads, 0, 'transparent texel');
+    roof.dy--;
+    actor.selected = true;
+    actor.labelPlate = true;
+    assert.equal(observe().hiddenHeads, 0);
+    assert.equal(observe().intentional.xrayHeads, 1);
+});
+
+test('read → wait → selected → resume updates the same actor, pose, plate and structural observation', t => {
+    const now = 1_800_000_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const sprite = new AgentSprite({ id: 'reader', name: 'Reader', currentTool: 'Read', provider: 'claude', model: 'claude-opus-5-5' }, {});
+    Object.assign(sprite, {
+        x: 400, y: 310, _placeX: 400, _placeY: 310, moving: false, motionScale: 0, _lastBuildingType: 'archive',
+        _bodyBox: { left: -12, top: -54, right: 12, bottom: 0 },
+        observation: { state: 'fresh', observedAt: now, ageMs: 0 },
+    });
+    const r = visualRenderer([sprite]);
+    const ctx = { save() {}, restore() {}, measureText: text => ({ width: text.length * 7 }) };
+    const state = {};
+    function frame(waitReason, selected) {
+        sprite.selected = sprite.labelPlate = selected;
+        sprite.agent.status = resolveAgentStatus({ turnState: TurnState.TOOL_PENDING, pendingTool: 'Read', waitReason }, { now });
+        sprite.agent.statusSince = now;
+        r._attentionLayout = layoutAttentionPlates(ctx, {
+            sprites: [sprite], camera: r.camera, viewport: r._screenViewport(), now, dwellNow: now, state,
+        });
+        const structural = observeVisualStructure(r, isAttentionStatus);
+        assert.equal(evaluateVerdict({ schemaVersion: 2, structural }).verdict, 'pass');
+        return [sprite.actionStripGroup(), r._attentionLayout.plates[0]?.compact, structural.labels, structural.criticalBodies];
+    }
+    assert.deepEqual(frame(null, false), ['read', undefined, 0, 0]);
+    assert.deepEqual(frame('approval', false), ['wait', true, 1, 1]);
+    assert.deepEqual(frame('approval', true), ['wait', false, 2, 1]);
+    assert.deepEqual(frame(null, false), ['read', undefined, 0, 0]);
+});
+
 test('capture.mjs catches #416139 green first frames and enforces all capture fence predicates', () => {
     const greenPng = makePng(64, 64, () => [...GREEN_SWATCH_RGB, 255]);
     const greenCheck = analyzeFrameReadback(greenPng.data, 64, 64);
@@ -660,6 +783,37 @@ function runGateCli(...args) {
         cwd: ROOT, encoding: 'utf8', timeout: 10_000,
     });
 }
+
+test('v2 integrity and candidate gates require observations and reject schema downgrade', t => {
+    const root = makeTempDir('cv-structure-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const png = makePng(16, 12, () => [80, 120, 90]);
+    const structural = observeVisualStructure(visualRenderer(), isAttentionStatus);
+    const metadata = { schemaVersion: 2, structural };
+    writeVisualCase(goldenDir, NIGHT_GOLDEN, png);
+    writeVisualCase(goldenDir, NOON_GOLDEN, png, metadata);
+    assert.equal(runVisualGate({ goldenDir }).pass, true);
+    writeVisualCase(candidateDir, NIGHT_GOLDEN, png, metadata);
+    writeVisualCase(candidateDir, NOON_GOLDEN, png);
+    const compare = () => runVisualGate({ goldenDir, candidateDir });
+    assert.equal(compare().pass, false);
+    writeVisualCase(candidateDir, NOON_GOLDEN, png, metadata);
+    assert.equal(compare().pass, true);
+    for (const invalid of [undefined, null, -1, 0.5, '0']) {
+        writeVisualCase(candidateDir, NOON_GOLDEN, png, {
+            ...metadata, structural: { ...structural, hiddenHeads: invalid },
+        });
+        assert.match(compare().verdicts.flatMap(v => v.failures).join(), /structural.hiddenHeads/);
+    }
+    writeVisualCase(goldenDir, NOON_GOLDEN, png, { schemaVersion: 2 });
+    const invalid = runVisualGate({ goldenDir });
+    assert.equal(invalid.pass, false);
+    assert.match(invalid.verdicts.flatMap(v => v.failures).join(), /structural.intentional.depthOverlapPairs/);
+    const hidden = evaluateVerdict({ schemaVersion: 2, structural: { ...structural, bodies: 1, criticalBodies: 1, hiddenHeads: 1 } });
+    assert.deepEqual(hidden.failures, ['structural.hiddenHeads 1 > 0']);
+});
 
 test('golden-integrity fails on missing or empty golden directories and requires both tracked cases', (t) => {
     const goldenDir = makeTempDir('cv-w0d-empty-golden-');

@@ -42,6 +42,7 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
     maxUnclassifiedNonRimOver1: 10,
     maxLabelCollisionPairs: 0,
     maxBodyOverlapPairs: 0,
+    maxHiddenHeads: 0,
     maxGreenFillShare: 0.50,
 });
 
@@ -364,11 +365,40 @@ export function comparePngBuffers(refPng, candPng, {
     };
 }
 
+// Schema 1 predates geometry observation. Its optional counters still gate
+// when present. Schema 2 requires the sample sizes and the intentional counts
+// as well, so a lost observer cannot turn a missing measurement into a pass.
+export function structuralFailures({ schemaVersion, structural }, thresholds = DEFAULT_THRESHOLDS) {
+    const failures = [];
+    if (![1, 2].includes(schemaVersion)) failures.push('meta.schemaVersion must be 1 or 2');
+    if (schemaVersion === 2) {
+        for (const key of ['labels', 'bodies', 'criticalBodies', 'labelCollisionPairs', 'bodyOverlapPairs',
+            'hiddenHeads', 'intentional.depthOverlapPairs', 'intentional.xrayHeads']) {
+            const value = key.split('.').reduce((obj, field) => obj?.[field], structural);
+            if (!Number.isSafeInteger(value) || value < 0) {
+                failures.push(`structural.${key} missing or invalid (expected a non-negative integer)`);
+            }
+        }
+        if (structural?.criticalBodies > structural?.bodies || structural?.hiddenHeads > structural?.criticalBodies) {
+            failures.push('structural counts must satisfy hiddenHeads <= criticalBodies <= bodies');
+        }
+    }
+    for (const [key, limit] of [['labelCollisionPairs', 'maxLabelCollisionPairs'],
+        ['bodyOverlapPairs', 'maxBodyOverlapPairs'], ['hiddenHeads', 'maxHiddenHeads']]) {
+        const cap = thresholds[limit] ?? DEFAULT_THRESHOLDS[limit];
+        if (Number.isFinite(structural?.[key]) && structural[key] > cap) {
+            failures.push(`structural.${key} ${structural[key]} > ${cap}`);
+        }
+    }
+    return failures;
+}
+
 /**
  * Build a Spec 03 §3.3 `verdict.json` object and evaluate every CI gate rule.
  */
 export function evaluateVerdict({
     caseId = 'unknown',
+    schemaVersion = 1,
     backend = 'webgpu',
     adapter = { vendor: null, architecture: null, fallback: false },
     determinism = { selfStableBytes: true, ladderLevel: 0, nondeterministicMasks: [] },
@@ -429,12 +459,7 @@ export function evaluateVerdict({
         failures.push(`parityAttribution.unclassifiedNonRimOver1 ${parityAttribution.unclassifiedNonRimOver1} > ${thresholds.maxUnclassifiedNonRimOver1}`);
     }
 
-    if (Number.isFinite(structural?.labelCollisionPairs) && structural.labelCollisionPairs > thresholds.maxLabelCollisionPairs) {
-        failures.push(`structural.labelCollisionPairs ${structural.labelCollisionPairs} > ${thresholds.maxLabelCollisionPairs}`);
-    }
-    if (Number.isFinite(structural?.bodyOverlapPairs) && structural.bodyOverlapPairs > thresholds.maxBodyOverlapPairs) {
-        failures.push(`structural.bodyOverlapPairs ${structural.bodyOverlapPairs} > ${thresholds.maxBodyOverlapPairs}`);
-    }
+    failures.push(...structuralFailures({ schemaVersion, structural }, thresholds));
 
     // Enforce derived CPU, GPU-owned bytes, equipped compose latency, and path
     // lookup latency strictly; `unifiedBytes` is recorded honestly and enforced
@@ -570,10 +595,10 @@ function checkGoldenCase(goldenDir, caseId, thresholds) {
     } catch (error) {
         extraFailures.push(`meta.json: ${error.message}`);
     }
-    if (meta?.schemaVersion !== 1 || meta?.caseId !== caseId
+    if (meta?.caseId !== caseId
         || !['webgpu', 'webgl', 'canvas'].includes(meta?.backend)
         || (REQUIRED_GOLDEN_CASES.includes(caseId) && meta.backend !== 'webgpu')) {
-        extraFailures.push('meta.json must identify the case, backend and schema version 1');
+        extraFailures.push('meta.json must identify the case and backend');
     }
     if (meta?.determinism?.ladderLevel !== 0 || !Array.isArray(meta?.determinism?.nondeterministicMasks)) {
         extraFailures.push('determinism must report ladder level 0 and a nondeterministicMasks array');
@@ -624,6 +649,7 @@ function checkGoldenCase(goldenDir, caseId, thresholds) {
         determinism: meta?.determinism ?? null,
         fence,
         requireFenceMetadata: true,
+        schemaVersion: meta?.schemaVersion ?? null,
         structural: meta?.structural,
         telemetryBudgets: extractTelemetryBudgets(meta),
         thresholds,
@@ -672,7 +698,7 @@ export function runVisualGate({
             return { caseId, verdict: 'fail', failures: missing.map((file) => `${file} missing`) };
         }
         try {
-            JSON.parse(readFileSync(path.join(refDir, 'meta.json'), 'utf8'));
+            const refMeta = JSON.parse(readFileSync(path.join(refDir, 'meta.json'), 'utf8'));
             const refPng = readPngFile(path.join(refDir, 'composite.png'));
             const candPng = readPngFile(path.join(candDir, 'composite.png'));
             const candMeta = JSON.parse(readFileSync(path.join(candDir, 'meta.json'), 'utf8'));
@@ -694,7 +720,13 @@ export function runVisualGate({
                 requireFenceMetadata: true,
                 perceptualByRegion: cmp.perceptualByRegion,
                 parityAttribution: cmp.parityAttribution,
+                schemaVersion: candMeta.schemaVersion ?? null,
                 structural: candMeta.structural || {},
+                extraFailures: [
+                    ...structuralFailures(refMeta, thresholds).map(f => 'golden ' + f),
+                    ...(refMeta.schemaVersion === 2 && candMeta.schemaVersion === 1
+                        ? ['candidate schemaVersion 1 lacks required schema 2 structural observations'] : []),
+                ],
                 telemetryBudgets: extractTelemetryBudgets(candMeta),
                 thresholds,
             });
@@ -784,6 +816,7 @@ function main() {
             requireFenceMetadata: Boolean(meta),
             perceptualByRegion: cmp.perceptualByRegion,
             parityAttribution: cmp.parityAttribution,
+            schemaVersion: meta ? (meta.schemaVersion ?? null) : 1,
             structural: meta?.structural || {},
             telemetryBudgets: meta ? extractTelemetryBudgets(meta) : {},
         });

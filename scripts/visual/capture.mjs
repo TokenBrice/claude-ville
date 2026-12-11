@@ -36,6 +36,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
+import { structuralFailures } from './compare.mjs';
 import { launchChromium } from '../smoke/support/chromium.mjs';
 import { BENCH_WEATHER, benchLaunchArgs, resolveServer } from '../smoke/support/world-bench.mjs';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
@@ -200,10 +201,15 @@ export const DEFAULT_SCENARIOS = Object.freeze([
  * @param {Uint8Array|Uint8ClampedArray} rgba - top-left RGBA8 buffer
  * @param {number} width
  * @param {number} height
+ * @param {{x:number, y:number, width:number, height:number}} [bounds] - world area of a full screenshot
  * @returns {{ ok: boolean, reason: string|null, centerRgb: number[], greenFillShare: number, distinctInteriorColors: number, sampledPixels: number }}
  */
-export function analyzeFrameReadback(rgba, width, height) {
-    if (!rgba || width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+export function analyzeFrameReadback(rgba, width, height, bounds = { x: 0, y: 0, width, height }) {
+    const left = Math.max(0, Math.ceil(bounds.x));
+    const top = Math.max(0, Math.ceil(bounds.y));
+    const w = Math.min(width, Math.floor(bounds.x + bounds.width)) - left;
+    const h = Math.min(height, Math.floor(bounds.y + bounds.height)) - top;
+    if (!rgba || !(w > 0 && h > 0) || rgba.length < width * height * 4) {
         return {
             ok: false,
             reason: 'invalid or empty RGBA readback buffer',
@@ -213,15 +219,15 @@ export function analyzeFrameReadback(rgba, width, height) {
             sampledPixels: 0,
         };
     }
-    const cx = Math.floor(width / 2);
-    const cy = Math.floor(height / 2);
+    const cx = left + Math.floor(w / 2);
+    const cy = top + Math.floor(h / 2);
     const ci = (cy * width + cx) * 4;
     const centerRgb = [rgba[ci], rgba[ci + 1], rgba[ci + 2]];
 
-    const x0 = Math.floor(width * 0.15);
-    const x1 = Math.max(x0 + 1, Math.floor(width * 0.85));
-    const y0 = Math.floor(height * 0.15);
-    const y1 = Math.max(y0 + 1, Math.floor(height * 0.85));
+    const x0 = left + Math.floor(w * 0.15);
+    const x1 = Math.max(x0 + 1, left + Math.floor(w * 0.85));
+    const y0 = top + Math.floor(h * 0.15);
+    const y1 = Math.max(y0 + 1, top + Math.floor(h * 0.85));
     const cols = Math.min(16, x1 - x0);
     const rows = Math.min(12, y1 - y0);
 
@@ -463,9 +469,153 @@ export function parseArgs(argv) {
     return opts;
 }
 
+export function captureCaseId(item, size, options) {
+    const suffix = options.frontier ? '-frontier' : options.disablePostFx ? '-no-postfx' : '';
+    return `${item.id}-${size.label.replace('@', 'dpr')}-${options.backend}${suffix}`;
+}
+
+// Serialized into the page. Use the final layout and snapped body placements,
+// never the requested fixture positions. All intersections are in world units.
+export function observeVisualStructure(r, isAttentionStatus, impostor, sampleOpaque) {
+    const { camera, _sortedSprites: sprites, _attentionLayout: layout } = r;
+    const plaques = r.buildingRenderer?.plaqueWorldRects;
+    if (!Array.isArray(sprites) || !Array.isArray(plaques) || !Array.isArray(layout?.plates)) {
+        throw new Error('Missing rendered sprites, plaques or attention layout for structural capture');
+    }
+    const fromScreen = ({ left, top, right, bottom }) => {
+        const a = camera.screenToWorld(left, top);
+        const b = camera.screenToWorld(right, bottom);
+        return { left: a.x, top: a.y, right: b.x, bottom: b.y };
+    };
+    const { width, height } = r._screenViewport();
+    const view = fromScreen({ left: 0, top: 0, right: width, bottom: height });
+    const overlaps = (a, b) => Math.max(a.left, b.left, view.left) < Math.min(a.right, b.right, view.right)
+        && Math.max(a.top, b.top, view.top) < Math.min(a.bottom, b.bottom, view.bottom);
+    const inside = (box, x, y) => x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    const labels = [];
+    const bodies = [];
+    const addLabel = (id, box) => {
+        if (overlaps(box, view)) labels.push({ ...box, id });
+    };
+    for (const box of plaques) addLabel('plaque:' + box.type, box);
+    if (!layout.theatre) {
+        // A collapsed group paints a single plate, regardless of member count.
+        for (const plate of layout.plates) addLabel('attention:' + plate.ids.join(','), fromScreen(plate.rect));
+        for (const tab of layout.tallies) addLabel('tally:' + tab.side, fromScreen(tab.rect));
+    }
+    for (const sprite of sprites) {
+        if (sprite.isArrivalPending?.() || sprite._archiveFadeProgress?.() >= 1) continue;
+        const { id, status } = sprite.agent;
+        const attention = isAttentionStatus(status);
+        const x = sprite._placeX ?? sprite.x;
+        const y = sprite._placeY ?? sprite._visualAnchorY?.() ?? sprite.y;
+        const plate = sprite.selected || sprite.labelPlate;
+        const named = plate ? !sprite.plateOffFrame : !attention && sprite.overlaySlot != null
+            && (sprite.labelAlpha ?? 1) > 0 && (!sprite.decisionFocusRoutine || sprite.agent.userNamed);
+        const hidden = !sprite.selected && (sprite._occludedByWorld || sprite._behindBuilding)
+            && (sprite.gpuWorldEnabled || !sprite._onOpenFloor);
+        if (named && !sprite._lowZoomImpostor && !hidden) {
+            // Remove the planner's 2 CSS px reservation on each side and
+            // apply the same snapped, bridge-lifted anchor as the paint pass.
+            const rect = r._agentIdentityRect(sprite, plate ? 0 : sprite.overlaySlot);
+            const pad = 2 / camera.zoom;
+            const left = rect.x + x - sprite.x + pad;
+            const top = rect.y + y - sprite.y + pad;
+            addLabel('identity:' + id, { left, top, right: left + rect.w - pad * 2, bottom: top + rect.h - pad * 2 });
+        }
+        if (r._speechDisplayPlan?.drawBubbles && sprite.bubbleSlot != null && !sprite.bubbleMergedInto
+            && !attention && !sprite.chatting && !sprite.agent.isDeparted && !sprite.decisionFocusMuted) {
+            const box = sprite._thoughtRects?.body;
+            if (box) addLabel('thought:' + id, { left: box.x, top: box.y, right: box.x + box.w, bottom: box.y + box.h });
+        }
+
+        // Canvas overview stamps are screen-fixed and do not set _bodyBox.
+        const box = sprite._lowZoomImpostor ? {
+            left: impostor.left / camera.zoom, top: impostor.top / camera.zoom,
+            right: (impostor.left + impostor.width) / camera.zoom,
+            bottom: (impostor.top + impostor.height) / camera.zoom,
+        } : sprite._bodyBox;
+        if (!box) {
+            if (inside(view, x, y)) throw new Error('Missing drawn body bounds for ' + id);
+            continue;
+        }
+        const body = {
+            id, sprite, critical: Boolean(sprite.selected || attention), depth: sprite._depthSortY ?? sprite.y,
+            left: x + box.left, top: y + box.top, right: x + box.right, bottom: y + box.bottom,
+        };
+        if (overlaps(body, view)) bodies.push(body);
+    }
+    bodies.sort((a, b) => a.depth - b.depth);
+
+    // Only read a source texel for a depth-ordered hit. Transparent corners
+    // of a nearer pose or a cut-out arch must not hide a head.
+    let pixel;
+    const opaque = sampleOpaque ?? ((image, x, y) => {
+        if (!pixel) {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 1;
+            pixel = canvas.getContext('2d', { willReadFrequently: true });
+        }
+        pixel.clearRect(0, 0, 1, 1);
+        pixel.drawImage(image, Math.floor(x), Math.floor(y), 1, 1, 0, 0, 1, 1);
+        return pixel.getImageData(0, 0, 1, 1).data[3] > 0;
+    });
+    const covers = (other, x, y) => {
+        if (!inside(view, x, y) || !inside(other, x, y)) return false;
+        const pose = other.sprite?._poseCell;
+        if (!pose?.canvas || other.sprite._lowZoomImpostor || other.sprite._budgetImpostorXray) return true;
+        const u = (x - pose.dx) / pose.drawScale;
+        const v = (y - pose.dy) / pose.drawScale;
+        return u >= 0 && u < pose.sw && v >= 0 && v < pose.sh && opaque(pose.canvas, pose.sx + u, pose.sy + v);
+    };
+    const labelCollisions = [];
+    for (let i = 0; i < labels.length; i++) {
+        for (const other of labels.slice(i + 1)) {
+            if (overlaps(labels[i], other)) labelCollisions.push([labels[i].id, other.id]);
+        }
+    }
+
+    const bodyOverlaps = [];
+    const hiddenHeads = new Set();
+    const intentional = { depthOverlapPairs: 0, xrayHeads: 0 };
+    for (let i = 0; i < bodies.length; i++) {
+        const body = bodies[i];
+        // Same central head and chest probes as DrawablePass. Only a nearer
+        // body or an overlaid label can obscure the protected actor.
+        const x = (body.left + body.right) / 2;
+        const head = body.top + 0.2 * (body.bottom - body.top);
+        const chest = (body.top + body.bottom) / 2;
+        for (const other of [...bodies.slice(i + 1), ...labels]) {
+            if (!overlaps(body, other)) continue;
+            const hitHead = body.critical && covers(other, x, head);
+            if (hitHead) hiddenHeads.add(body.id);
+            if (hitHead || (body.critical && covers(other, x, chest))) bodyOverlaps.push([body.id, other.id]);
+            else if (other.sprite) intentional.depthOverlapPairs++;
+        }
+        if (!body.critical || !inside(view, x, head)) continue;
+        const blocked = body.sprite._worldOccluders?.some(occ => {
+            const u = x - occ.dx;
+            const v = head - occ.dy;
+            return u >= 0 && u < occ.w && v >= occ.rowStart && v < occ.h
+                && (!occ.clipRanges || occ.clipRanges.some(([left, right]) => x >= left && x < right))
+                && opaque(occ.image, u, v);
+        });
+        if (blocked) {
+            if (body.sprite.selected && body.sprite._poseCell?.canvas && body.sprite.spriteCanvas) intentional.xrayHeads++;
+            else hiddenHeads.add(body.id);
+        }
+    }
+    return {
+        labels: labels.length, bodies: bodies.length, criticalBodies: bodies.filter(b => b.critical).length,
+        labelCollisionPairs: labelCollisions.length, bodyOverlapPairs: bodyOverlaps.length,
+        hiddenHeads: hiddenHeads.size, intentional,
+        examples: { labels: labelCollisions.slice(0, 10), bodies: bodyOverlaps.slice(0, 10), heads: [...hiddenHeads].slice(0, 10) },
+    };
+}
+
 // ---------------------------------------------------------------------------
 // In-page capture helpers (serialized into Playwright page context)
-function installVisualCaptureHelpers() {
+function installVisualCaptureHelpers(observeStructure) {
     const C = (window.__cvVisualCapture = {});
 
     const toBase64 = (bytes) => {
@@ -753,12 +903,16 @@ function installVisualCaptureHelpers() {
             return bits >>> 0;
         };
 
+        const { isAttentionStatus } = await import('/src/domain/services/StatusResolver.js');
+        const { IMPOSTOR_BOX } = await import('/src/presentation/character-mode/AgentDrawPhases.js');
         r._stopLoop?.();
         const gpu = r.gpuWorld;
         const isGpu = gpu?.isActive?.() === true;
         const ctx = r._gpuRenderContext;
         let frozenFrame = null;
+        let structural;
         if (isGpu && ctx?.records?.length) {
+            structural = observeStructure(r, isAttentionStatus, IMPOSTOR_BOX);
             const sunShade = ctx.feed?.sunShade;
             const shadeTex = sunShade?.texture;
             frozenFrame = {
@@ -841,6 +995,7 @@ function installVisualCaptureHelpers() {
             prevComposite = finalCap.composite.slice();
         }
 
+        structural ??= observeStructure(r, isAttentionStatus, IMPOSTOR_BOX);
         const gpuDiag = gpu?.getDiagnostics?.() || null;
         const canvasBudget = r.getCanvasBudget?.() || null;
         const pathDiag = r.pathfinder?.getDiagnostics?.() || null;
@@ -848,6 +1003,7 @@ function installVisualCaptureHelpers() {
         const ladderLevel = gpu?.qualityLadder?.getLevel?.() ?? (isGpu ? null : 0);
 
         return {
+            structural,
             backend: r.worldRendererMode || 'canvas',
             width: finalCap?.width ?? 0,
             height: finalCap?.height ?? 0,
@@ -951,7 +1107,7 @@ export async function captureVisualRun(options) {
         });
         for (const size of options.sizes) {
             for (const item of options.scenarios) {
-                const caseId = `${item.id}-${size.label.replace('@', 'dpr')}-${options.backend}${options.disablePostFx ? '-no-postfx' : ''}`;
+                const caseId = captureCaseId(item, size, options);
                 const caseDir = path.join(outDir, caseId);
                 mkdirSync(caseDir, { recursive: true });
 
@@ -992,7 +1148,7 @@ export async function captureVisualRun(options) {
                         null,
                         { timeout: 60_000 },
                     );
-                    await page.evaluate(`(${installVisualCaptureHelpers.toString()})()`);
+                    await page.evaluate(`(${installVisualCaptureHelpers.toString()})(${observeVisualStructure.toString()})`);
                     await page.keyboard.press('Escape');
                     // This fixture delivers its two inbound ships on real timers.
                     // Backend startup time must not choose which harbor gets captured.
@@ -1083,7 +1239,8 @@ export async function captureVisualRun(options) {
                     writeCaseAttribution(caseDir, captured.attributionBase64);
 
                     const meta = {
-                        schemaVersion: 1,
+                        schemaVersion: 2,
+                        structural: captured.structural,
                         caseId,
                         capturedAt: new Date().toISOString(),
                         scenario: item.scenario,
@@ -1133,6 +1290,8 @@ export async function captureVisualRun(options) {
                         if (!captured.selfStableBytes) {
                             throw new Error(`Refusing --accept for ${caseId}: readback was not byte-identical across settle passes (selfStableBytes=false)`);
                         }
+                        const failures = structuralFailures(meta);
+                        if (failures.length) throw new Error(`Refusing --accept for ${caseId}: ${failures.join('; ')}`);
                         acceptVisualCase(caseDir, path.join(options.goldenDir, caseId));
                     }
 

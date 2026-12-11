@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PNG } from 'pngjs';
+import { analyzeFrameReadback } from '../visual/capture.mjs';
 import { launchChromium } from './support/chromium.mjs';
 import { runDprChecks } from './support/dpr-checks.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
@@ -161,9 +163,36 @@ async function waitSoundState(page, state, timeout = STEP_TIMEOUT_MS) {
   await page.waitForFunction(want => document.getElementById('topbarSoundToggle')?.getAttribute('data-sound-state') === want, state, { timeout });
 }
 
+// Boot and audio can be ready while the world still shows the opening fill.
+// Check the world portion of the exact screenshot we save. On mobile the
+// bottom sheet shrinks that portion, and its text must not count as scenery.
+async function worldShot(page, file) {
+  await page.waitForFunction(() => {
+    const r = window.__claudeVilleApp?.renderer;
+    const stack = document.querySelector('#characterMode[data-world-ready] > #worldStack');
+    return stack && getComputedStyle(stack).opacity === '1' && r?.presentGeneration > 0
+      && !r._firstFrameReason && !r._revealSnapshotPending;
+  }, null, { timeout: 60_000 });
+  const deadline = performance.now() + 15_000;
+  let guard;
+  do {
+    const bounds = await page.locator('#worldStack').boundingBox();
+    assert.ok(bounds?.width > 0 && bounds.height > 0, `${file}: missing world viewport`);
+    const bytes = await page.screenshot({ scale: 'css' });
+    const png = PNG.sync.read(bytes);
+    guard = analyzeFrameReadback(png.data, png.width, png.height, bounds);
+    if (guard.ok) {
+      fs.writeFileSync(path.join(artifactDir, file), bytes);
+      return;
+    }
+    await page.waitForTimeout(100);
+  } while (performance.now() < deadline);
+  throw new Error(`${file}: world did not present usable pixels: ${guard.reason}`);
+}
+
 async function soundShot(page, name) {
   const file = `sound-${name}.png`;
-  await page.screenshot({ path: path.join(artifactDir, file) });
+  await worldShot(page, file);
   if (SOUND_SHOTS_DIR) {
     fs.mkdirSync(SOUND_SHOTS_DIR, { recursive: true });
     fs.copyFileSync(path.join(artifactDir, file), path.join(SOUND_SHOTS_DIR, file));
@@ -406,7 +435,7 @@ async function mobileTouch(browser, baseUrl) {
     await page.locator('#sidebar[data-cv-drawer="open"] .sidebar__agent-select[aria-pressed="false"]:visible').first().tap();
     await panel.waitFor({ state: 'visible' });
     await page.locator('#sidebar[data-cv-drawer="closed"]').waitFor();
-    await page.screenshot({ path: path.join(artifactDir, 'mobile-panel.png') });
+    await worldShot(page, 'mobile-panel.png');
     await page.locator('#panelClose').tap();
     await panel.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => !document.body.hasAttribute('data-cv-selected'));
