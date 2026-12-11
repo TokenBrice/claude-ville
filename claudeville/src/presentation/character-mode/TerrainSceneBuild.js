@@ -122,6 +122,8 @@ const VILLAGE_GATE_STUB_INSET = 0.3;
 const VILLAGE_GATE_OCCLUSION_COLUMN_PX = 16;
 
 const VILLAGE_WALL_SEA_TOWER_SPRITE_ID = 'prop.villageWallSeaTower';
+// Phase 2-B — the curtain's dressed-ashlar face grain (VillageWall.paintWallRun).
+const ASHLAR_GRAIN_SPRITE_ID = 'terrain.grain.ashlar';
 
 // The curtain runs' layout seeds (VillageWall.wallRunLayout): the same run
 // always lays the same piers, lanterns, loops and ivy.
@@ -2113,11 +2115,14 @@ export const terrainSceneBuild = {
         const y2 = Math.round(by);
         const runSeed = seed ?? (phase + 1) * 977;
         const ivyImage = ivy ? this.assets?.get?.(WALL_IVY_SPRITE.id) || null : null;
-        const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}`;
+        // Phase 2-B — the NB3 ashlar face grain; until it loads the run
+        // paints procedural faces and re-keys once it arrives.
+        const ashlarGrainImage = this.assets?.get?.(ASHLAR_GRAIN_SPRITE_ID) || null;
+        const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${ashlarGrainImage ? 1 : 0}`;
         const cache = this._wallPaintCache || (this._wallPaintCache = new Map());
         if (cache.has(key)) return cache.get(key);
         if (cache.size > 24) cache.clear();
-        const out = paintWallRun({ x1, y1, x2, y2, seed: runSeed, piers, ivy, endFace, snowBucket, openStart, openEnd, startTurret, ivyImage });
+        const out = paintWallRun({ x1, y1, x2, y2, seed: runSeed, piers, ivy, endFace, snowBucket, openStart, openEnd, startTurret, ivyImage, ashlarGrainImage });
         cache.set(key, out);
         return out;
     },

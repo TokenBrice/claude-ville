@@ -42,9 +42,13 @@ import {
     quotaPillarStripCellCount,
 } from '../../claudeville/src/presentation/character-mode/QuotaTerrace.js';
 import { encodeSurface, SURFACE_FACE } from './bake-surface-channel.mjs';
+import { mossColor } from './bake-terrace-kit.mjs';
 
 const PROPS_DIR = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
 const ISLAND_SOURCE_PATH = join(repoRoot, 'scripts', 'sprites', 'sources', 'quota-terrace-island.png');
+// v0.76 Phase 2-B — Nano Banana 3 remaster of the pillar, silhouette-locked
+// on this baker's exact 32x68 grid (12x canvas, unzoomed by macro-block core).
+const PILLAR_NB3_PATH = join(repoRoot, 'scripts', 'sprites', 'sources', 'nb3-terrace-quota-pillar.png');
 
 
 const INK = Object.freeze([0x06, 0x04, 0x02]);
@@ -706,6 +710,13 @@ export function bakePillar() {
     art.set(16, 2, TRIM_GOLD[0], 'metal', SURFACE_FACE.right, 63);
     art.set(15, 1, CLOTH_OCHRE[1], 'metal', SURFACE_FACE.up, 64);
 
+    // 2e'. NB3 carving: every dressed-stone texel outside the rune recess
+    // (strip window, overdrawn at runtime) takes the NB3 master's ashlar stop
+    // by luminance, held within two stops of the procedural tone so the
+    // sunlit SW cheek / shaded SE return key survives; ink joints, bronze,
+    // glass and the recess stay procedural.
+    carvePillar(art, W, H);
+
     // 2f. Crisp 1px warm-ink outer silhouette (100% ink share for outline-landmarks.mjs).
     art.outline(
         (x) => (x < cx ? SURFACE_FACE.left : SURFACE_FACE.right),
@@ -713,6 +724,34 @@ export function bakePillar() {
     );
 
     return { ...art, emissive };
+}
+
+const ASHLAR_LUMA = ASHLAR.map(([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b);
+const [STRIP_X0, STRIP_Y0] = QUOTA_PILLAR_STRIP_ORIGIN;
+
+function carvePillar(art, W, H) {
+    const master = readPng(PILLAR_NB3_PATH);
+    const stoneId = materialClassId('stone');
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            const i = (y * W + x) * 4;
+            if (art.png.data[i + 3] === 0 || art.material.data[i] !== stoneId) continue;
+            // The rune recess the provider strip covers (lx 3..12, ly 7..36).
+            if (x >= STRIP_X0 + 3 && x <= STRIP_X0 + 12 && y >= STRIP_Y0 + 7 && y <= STRIP_Y0 + 36) continue;
+            const stop = ASHLAR.findIndex((c) => c[0] === art.png.data[i] && c[1] === art.png.data[i + 1] && c[2] === art.png.data[i + 2]);
+            if (stop <= 0) continue;
+            const m = master.data;
+            const l = 0.299 * m[i] + 0.587 * m[i + 1] + 0.114 * m[i + 2];
+            let best = 1;
+            for (let s = 2; s < ASHLAR.length; s++) if (Math.abs(ASHLAR_LUMA[s] - l) < Math.abs(ASHLAR_LUMA[best] - l)) best = s;
+            const carved = Math.max(stop - 2, Math.min(stop + 2, best));
+            const mossy = carved <= 2 && m[i + 1] - (m[i] + m[i + 2]) / 2 > 6;
+            const rgb = mossy ? hex(mossColor(x, y)) : ASHLAR[Math.max(1, carved)];
+            art.png.data[i] = rgb[0];
+            art.png.data[i + 1] = rgb[1];
+            art.png.data[i + 2] = rgb[2];
+        }
+    }
 }
 
 // ─── 3. prop.quotaPillarStrip (96 cells of 16x48 = 1536x48) ─────────────────

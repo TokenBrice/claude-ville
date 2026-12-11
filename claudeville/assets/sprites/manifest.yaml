@@ -6573,6 +6573,23 @@ terrain:
     emissive: { strength: 0, sources: [] }
     occluder: { mode: none, strength: 0 }
 
+  # Phase 2 Seat 2B — weathered dressed-ashlar face grain for the vertical
+  # masonry: the curtain wall's SW face (VillageWall `ashlarGrain`) and the
+  # GroundBake terrace retaining walls. Zero-mean luminance only (+-1 ashlar
+  # stop on dressed faces; joints, ink, walk snow and the 2.3 surface channel
+  # untouched). Stops ART_RAMPS.ashlar[2..7]; Moisan periodic component, so
+  # the wrap is exact.
+  - id: terrain.grain.ashlar
+    tool: tileset
+    lower: "weathered medieval dressed ashlar limestone face, fine diagonal chisel tooling striations, scattered pitting, hairline fissures, uniform all-over grain"
+    upper: "weathered medieval dressed ashlar limestone face, fine diagonal chisel tooling and drafted margins, pitting, hairline fissures, faint lichen mottling, seamless 128x128 macro-grain"
+    size: 32
+    materialClass: stone
+    elevation: { base: 0, top: 0, unit: sprite-px }
+    emissive: { strength: 0, sources: [] }
+    occluder: { mode: none, strength: 0 }
+    provenance: { item: 'v0.76-phase2-2b', generator: 'nano-banana-3', generationSize: 1024x1024, post: 'center 512 crop, 4x luma (box + 0.6 x texel-core high-pass), Moisan periodic+smooth (exact toroidal wrap), 0.7 destripe, z-quantized onto ART_RAMPS.ashlar[2..7]', generatedAt: '2026-12-11' }
+
 # ─── ATMOSPHERE ──────────────────────────────────────────────────────────────
 atmosphere:
   # atmosphere.deep-sea retired to output/attic (visual-quality plan

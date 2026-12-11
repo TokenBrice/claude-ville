@@ -23,6 +23,8 @@ import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { wallWalkSnow } from './PropWinter.js';
+import { ashlarGrainStop } from './TerraceWallPattern.js';
+import { readTerrainMacroLuma } from './TerrainTileset.js';
 
 // World px (= texels). Heights above the base line; `d` depths in iso px
 // along the wall's normal (12 = 0.375 tile).
@@ -405,7 +407,7 @@ export function wallRunLayout({ x1, x2, seed = 0, piers = false, ivy = false, st
  * bytes of the albedo and the 2.3 surface channel, in world px at
  * (left, top). Pure (runs in Node).
  */
-function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, endFace = true, snowBucket = 0, openStart = false, openEnd = false, startTurret = false }) {
+function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, endFace = true, snowBucket = 0, openStart = false, openEnd = false, startTurret = false, ashlarGrain = null }) {
     if (x2 < x1) [x1, y1, x2, y2] = [x2, y2, x1, y1];
     x1 = Math.round(x1); y1 = Math.round(y1); x2 = Math.round(x2); y2 = Math.round(y2);
     const S = WALL_SPEC;
@@ -526,6 +528,11 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
         const shadowOff = pierShadow(u);
         const inPierShadow = shadowOff >= 0 && h < S.pier.top + 2 - (shadowOff >> 1);
         let t;
+        // Phase 2-B — the NB3 dressed-ashlar face grain (world px, so
+        // neighbouring runs carry on): a stone's dressed stop moves +-1 past
+        // the plate's extremes, zero mean, never into ink; joints, quoins,
+        // the string course and the walk never take it.
+        let grain = 0;
         if (h >= S.stringBottom - 4 && h <= S.stringBottom - 3) {
             // The 2-px proud string course throws a 2-row band.
             t = h === S.stringBottom - 3 ? DEEP : SHADE;
@@ -546,6 +553,7 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
             const r = hash(seed * 3 + k, block, 5);
             if (hash(u >> 1, h >> 1, seed + 15) < 0.05) return [FO + 1, P_BODY];
             t = r < 0.55 ? SLIT : r < 0.92 ? MID : SHADE;
+            grain = ashlarGrainStop(t, ashlarGrain, u, y) - t;
             if (k === 0) t -= 1;
             if (hash(u, h, seed + 14) < 0.04) t -= 1;
         } else {
@@ -562,6 +570,7 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
             t = r < dark ? SLIT : r > light ? LIT : MID;
             // Upper-left bevel: half the blocks catch light on their top row.
             if (row === courseRows - 1 && blockAt(table, u + 1) >= 0 && hash(block, k, seed + 6) < 0.55) t += 1;
+            grain = ashlarGrainStop(t, ashlarGrain, u, y) - t;
             // Damp foot: the lowest course a stop down.
             if (k === 0) t -= 1;
             // Weather: stains under the crenels, rare pits.
@@ -579,6 +588,7 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
         }
         // A pier's cast shadow on the face to its right, hard-edged.
         if (inPierShadow) t -= 2;
+        if (grain) t = Math.max(CREV, t + grain);
         return [tone(t, 0), P_BODY];
     });
 
@@ -1124,11 +1134,14 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
 
 /**
  * `rasterWallRun` into two canvases: `{ albedo, surface, left, top, layout }`
- * (world px at (left, top)), or null outside a DOM.
+ * (world px at (left, top)), or null outside a DOM. `ashlarGrainImage` (the
+ * `terrain.grain.ashlar` plate) is optional: unloaded, the faces keep their
+ * procedural stones; the surface channel never depends on it.
  */
-export function paintWallRun({ ivyImage = null, ...options }) {
+export function paintWallRun({ ivyImage = null, ashlarGrainImage = null, ...options }) {
     if (typeof document === 'undefined') return null;
-    const raster = rasterWallRun(options);
+    const ashlarGrain = ashlarGrainImage ? readTerrainMacroLuma(ashlarGrainImage) : null;
+    const raster = rasterWallRun({ ...options, ashlarGrain });
     const toCanvas = (data) => {
         const canvas = document.createElement('canvas');
         canvas.width = raster.width;

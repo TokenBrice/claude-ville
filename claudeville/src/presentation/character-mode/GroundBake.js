@@ -108,7 +108,7 @@ import {
     specularCorner, stoneAt, stoneFrame, stoneRole,
 } from './TerrainTileset.js';
 import { buildingCenterToWorld, tileToWorld } from './Projection.js';
-import { wallCourseStop } from './TerraceWallPattern.js';
+import { ashlarGrainStop, wallCourseStop } from './TerraceWallPattern.js';
 import { planeHeight, tileCoords } from './SurfaceProjection.js';
 import { getCoastField } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
@@ -419,6 +419,8 @@ const MACRO_GRAIN_SOURCES = Object.freeze({
     marsh: 'terrain.grain.marsh',
     cobble: 'terrain.grain.cobble',
     plaza: 'terrain.grain.plaza',
+    // Phase 2-B — dressed-ashlar face grain for the terrace retaining walls.
+    ashlar: 'terrain.grain.ashlar',
 });
 const MEADOW_GRAIN_AMP = 0.26;
 const STONE_GRAIN_AMP = 0.22;
@@ -713,7 +715,7 @@ function* readTextures(r, due = () => false) {
         if (image && !hasTerrainMacroLuma(image)) yield;
         const luma = image ? readTerrainMacroLuma(image) : null;
         if (due()) yield;
-        const limit = name === 'cobble' || name === 'plaza' ? STONE_Z_CLIP : Z_CLIP;
+        const limit = name === 'cobble' || name === 'plaza' || name === 'ashlar' ? STONE_Z_CLIP : Z_CLIP;
         macro[name] = luma ? clipTexture(luma, limit) : null;
     }
     out.macro = macro;
@@ -1531,7 +1533,7 @@ export function bakeGround(r, withWeather = false, options = {}) {
 // original ground and its semantic fields upwards together, back to front.
 // Positive rises let each column read ahead of its writes, without a second bake.
 function* terraceBands(registry, pixels, pass) {
-    const { cols, rows, x0, y0, surfaces, stepBuf, aoBuf, sdBuf, due } = pass;
+    const { cols, rows, x0, y0, surfaces, stepBuf, aoBuf, sdBuf, due, ashlarGrain = null } = pass;
     const tops = registry.surfaces.filter(s => s.kind !== 'water' && s.id !== 0)
         .map(surface => ({ surface, ...tileCoords(surface.tile) }))
         .sort((a, b) => a.tx + a.ty - b.tx - b.ty);
@@ -1575,7 +1577,9 @@ function* terraceBands(registry, pixels, pass) {
             const last = Math.min(rows, Math.ceil(end - adjacent - 0.5));
             for (let row = Math.max(0, lip); row < last; row++) {
                 const course = row - lip;
-                const stop = wallCourseStop(x + dx, course, last - lip, east);
+                // Dressed courses take the NB3 ashlar face grain (world px, so
+                // neighbouring tiles' faces carry on); joints and lips never move.
+                const stop = ashlarGrainStop(wallCourseStop(x + dx, course, last - lip, east), ashlarGrain, x + dx, row + y0);
                 const i = row * cols + col, color = ASHLAR[stop];
                 pixels[4*i] = color[0]; pixels[4*i+1] = color[1]; pixels[4*i+2] = color[2]; pixels[4*i+3] = 255;
                 surfaces[i] = S_FLAG; stepBuf[i] = FOOTING_FLAG; sdBuf[i] = -1; aoBuf[i] = 255;
@@ -2117,7 +2121,7 @@ function* groundBands(r, withWeather = false, options = {}) {
     };
 
     pause(); yield 'base'; resume();
-    const pass = { cols, rows, x0, y0, surfaces, sdBuf, aoBuf, stepBuf, put, season, due, drift, bankZone, moss, turf, phenology: r._terrainPhenology || null };
+    const pass = { cols, rows, x0, y0, surfaces, sdBuf, aoBuf, stepBuf, put, season, due, drift, bankZone, moss, turf, phenology: r._terrainPhenology || null, ashlarGrain: macroPlates.ashlar || null };
     yield* run(drawPavingDetails(pass), 'details');
     pause(); yield 'details'; resume();
     const crowns = yield* run(crownFieldSlices(r, { cols, rows, x0, y0, due }), 'crowns');
