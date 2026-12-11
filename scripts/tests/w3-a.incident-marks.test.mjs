@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { EVENT_SHAPES } from '../../claudeville/src/presentation/shared/EventShapes.js';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import {
     attentionMarkRecords,
@@ -55,6 +56,15 @@ test('three or more colliding plates collapse to one exact group plate; each bod
     assert.equal(layout.plates[0].members, 9);
     assert.equal(layout.plates[0].text, '9 · oldest Wait 1');
     assert.equal(layout.plates[0].age, '20s');
+});
+
+test('a clipped mount docks with its group while one flush with the edge stays on screen', () => {
+    const sprites = [10, 11, 12].map(x => sprite(String(x), AgentStatus.WAITING_ON_USER, x));
+    const layout = layoutAttentionPlates(ctx, { sprites, camera, viewport });
+    assert.deepEqual(layout.beacons.map(b => b.id), ['12']);
+    assert.equal(layout.beacons[0].left, 0);
+    assert.equal(layout.offscreen, 2);
+    assert.deepEqual(layout.plates.find(p => p.side === 'left').ids, ['10', '11']);
 });
 
 test('stacked plates never overlap, and an arriving agent has no plate yet', () => {
@@ -150,6 +160,44 @@ function rasterRecords(records, width, height) {
     }
     return out;
 }
+
+test('the three action motifs have a solid mount immediately and a status ring only from five to fifteen minutes', () => {
+    const previousDocument = globalThis.document;
+    globalThis.document = { createElement: () => new RasterCanvas() };
+    try {
+        const now = 2_000_000;
+        const dark = LABEL_INK.plateOutline;
+        for (const status of [AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED]) {
+            for (const age of [0, 300_000, 900_000, 299_999]) {
+                const layout = layoutAttentionPlates(ctx, {
+                    sprites: [sprite('a', status, 40, now - age)], camera, viewport, now, theatreMode: true,
+                });
+                const [b] = layout.beacons;
+                const canvas = new RasterCanvas(80, 240);
+                drawAttentionPlates(canvas.getContext(), layout);
+                const records = attentionMarkRecords(layout);
+                assert.deepEqual(records.map(r => r.role), [0, 2]);
+                assert.deepEqual(rasterRecords(records, 80, 240).px, canvas.px);
+                const glyphPixels = EVENT_SHAPES[b.kind.motif].join('').match(/1/g).length;
+                const ringPixels = age === 300_000 ? 4 * 20 + 4 : 0;
+                assert.equal(canvas.px.filter(ink => ink === b.kind.color).length, glyphPixels * b.step ** 2 + ringPixels);
+                assert.equal(canvas.at(40, b.bottom), '', 'clear of the head');
+                if (age >= 300_000) continue;
+                assert.equal(canvas.at(b.left, b.top), '', 'cut corner');
+                assert.equal(canvas.at(40, b.top + 1), dark, 'no ring');
+                assert.equal(canvas.at(40, b.bottom - 1), dark, 'pointing foot');
+                assert.equal(canvas.at(38, b.bottom - 1), '', 'foot narrows at the tip');
+                for (let y = b.top + 3; y < b.bottom - 5; y++) {
+                    for (let x = b.left; x < b.right; x++) {
+                        assert.ok([dark, b.kind.color].includes(canvas.at(x, y)), 'no background through the mount');
+                    }
+                }
+            }
+        }
+    } finally {
+        globalThis.document = previousDocument;
+    }
+});
 
 test('resident mark records paint exactly the overlay plate pixels, and the ink-only overlay clears exactly them', () => {
     const previousDocument = globalThis.document;

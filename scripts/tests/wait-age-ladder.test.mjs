@@ -9,7 +9,7 @@ import {
 } from '../../claudeville/src/domain/services/SignalLedger.js';
 import { formatWaitAge } from '../../claudeville/src/presentation/shared/Formatters.js';
 import { candleWaxTexels } from '../../claudeville/src/presentation/character-mode/RestSeats.js';
-import { layoutAttentionPlates, offFrameTallyText } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { attentionKeyAt, attentionScreenRects, layoutAttentionPlates, offFrameTallyText } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
 // Living Isle W5.4–W5.6: one wait-age ladder, the Command plaque's attention
@@ -46,14 +46,14 @@ test('petitioner candles step their wax on the same ladder', () => {
     assert.equal(candleWaxTexels(null), 3);
 });
 
-test('T1 beacons grow by rung: 2×, then a ringed 2× medallion from 5 min, then 3× from 15 min', () => {
+test('T1 beacons grow by rung: mounted 2×, then a ringed 2× medallion from 5 min, then 3× from 15 min', () => {
     const now = 10_000_000;
     const layout = layoutAttentionPlates(ctx, {
         sprites: [
-            sprite('fresh', AgentStatus.WAITING_ON_USER, 100, now - 30_000),
-            sprite('one', AgentStatus.WAITING_ON_USER, 400, now - 2 * MIN),
-            sprite('five', AgentStatus.ERRORED, 700, now - 6 * MIN),
-            sprite('fifteen', AgentStatus.RATE_LIMITED, 1000, now - 16 * MIN),
+            sprite('fresh', AgentStatus.WAITING_ON_USER, 100, now),
+            sprite('one', AgentStatus.WAITING_ON_USER, 400, now - (5 * MIN - 1)),
+            sprite('five', AgentStatus.ERRORED, 700, now - 5 * MIN),
+            sprite('fifteen', AgentStatus.RATE_LIMITED, 1000, now - 15 * MIN),
             sprite('unknown', AgentStatus.ERRORED, 1300),
         ],
         camera, viewport, now,
@@ -65,8 +65,21 @@ test('T1 beacons grow by rung: 2×, then a ringed 2× medallion from 5 min, then
         ring: beacon.ring,
     })).sort((a, b) => a.x - b.x);
     assert.deepEqual(beacons.map(({ size, step, ring }) => [size, step, ring]), [
-        [18, 2, false], [18, 2, false], [26, 2, true], [26, 3, false], [18, 2, false],
+        [24, 2, false], [24, 2, false], [26, 2, true], [26, 3, false], [24, 2, false],
     ]);
+    // The mount, including its foot, is the hit and reservation box. The
+    // plate points at its top and both pixels above the head stay clear.
+    const reserved = attentionScreenRects(layout);
+    for (const b of layout.beacons) {
+        assert.ok(reserved.includes(b));
+        assert.equal(b.bottom, 300 - 64 - 2);
+        assert.equal(b.bottom - b.top, b.right - b.left);
+        assert.equal(layout.plates.find(p => p.ids.includes(b.id)).tip, b.top - 1);
+        assert.equal(attentionKeyAt(layout, b.left, b.top + 4), b.id);
+        assert.equal(attentionKeyAt(layout, b.left - 1, b.top + 4), null);
+        assert.equal(attentionKeyAt(layout, (b.left + b.right) / 2, b.bottom - 1), b.id);
+        assert.equal(attentionKeyAt(layout, (b.left + b.right) / 2, b.bottom), null);
+    }
     // Notch rows: none below a minute or for an unknown age, one per rung above
     // the first; each notched status cell is exactly one notch column wider.
     const plates = Object.fromEntries(layout.plates.map(plate => [plate.ids[0], plate]));

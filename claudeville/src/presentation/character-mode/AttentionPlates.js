@@ -3,7 +3,7 @@
 //
 // An agent that is waiting on the operator, errored, or rate-limited gets:
 //   - a beacon: the authored 8×8 EventShapes motif at 2× over its head, in the
-//     status colour with a one-pixel dark outline (T1b);
+//     status colour on a dark, cut-corner mount (T1b);
 //   - a square plate above the beacon: the status word in 8 px Press Start 2P
 //     on the status colour, then name and time-in-state in 11 px Departure
 //     Mono on dark walnut, with a three-row notch pointing at the beacon.
@@ -27,9 +27,9 @@
 //
 // Wait age as size (Living Isle W5.4). Every mark steps on the one ladder
 // `SignalLedger.waitAgeTier` (< 1 / 1–5 / 5–15 / >= 15 min), aged from the
-// same instant the plate prints: the beacon is the 2× motif below 5 minutes,
-// the 2× motif on a ringed dark medallion (a one-pixel status-colour ring) from
-// 5 minutes, and the 3× motif from 15 minutes; the status cell carries one
+// same instant the plate prints: the 2× motif sits on a 24 px mount,
+// gains a 26 px medallion with a one-pixel status-colour ring at 5 minutes,
+// and grows to 3× in the same box at 15 minutes. The status cell carries one
 // carved notch row per rung above the first. An unknown age claims no rung.
 // State changes only — nothing blinks, so reduced motion is identical.
 //
@@ -69,8 +69,8 @@
 // drawn earlier on the overlay covers a mark, then prints the word, name and
 // time. Same geometry, same inks, same order: the page is byte-identical.
 // Role 2 (§7.1, action-needed) rides the status-colour pixels — the status
-// cell, the notch's status rows and the beacon's colour stamp (flag
-// `actionMark`); rim, text cell, leader, the beacon's outline stamp and the
+// cell, the notch's status rows and the beacon's motif and age ring (flag
+// `actionMark`); rim, text cell, leader, the beacon's dark mount and the
 // edge arrow (plate ink) are role 0. Canvas and non-integer DPR keep the
 // overlay plates.
 
@@ -98,12 +98,13 @@ const KIND = Object.freeze({
 });
 
 const BEACON_STEP = 2;
-const BEACON_SIZE = 8 * BEACON_STEP + 2;
+// The two-row foot is inside the hit and reservation box, above BEACON_GAP.
+const BEACON_SIZE = 24;
+const BEACON_FOOT = 2;
 // W5.4 — the beacon from 5 minutes: the 2× motif centred on a dark medallion
 // whose one-pixel status ring keeps a one-pixel dark rim, filling the same
 // 26 px box the 3× motif fills from 15 minutes.
 const BEACON_RING_BOX = 26;
-const BEACON_RING_INSET = (BEACON_RING_BOX - BEACON_SIZE) / 2;
 const BEACON_BIG_STEP = 3;
 // The status cell's age notches: one 3×2 row per rung above the first,
 // stacked up from the word's baseline, 3 px clear of the word.
@@ -227,8 +228,7 @@ function ageTier(since, now) {
     return since ? waitAgeTier(Math.max(0, now - since)) : null;
 }
 
-// Beacon geometry for a rung: the drawn box, the motif step, and whether the
-// motif sits on the ringed medallion (inset by BEACON_RING_INSET).
+// The drawn box also drives hit testing, docking and the plate's leader.
 function beaconForm(tier) {
     if (tier >= 3) return { size: 8 * BEACON_BIG_STEP + 2, step: BEACON_BIG_STEP, ring: false };
     if (tier === 2) return { size: BEACON_RING_BOX, step: BEACON_STEP, ring: true };
@@ -1193,19 +1193,25 @@ export function drawAttentionPlates(ctx, layout, {
         };
     if (!beaconsOnly) for (const plate of layout.plates) leaderFills(plate, fill);
     // A beacon stamp's opaque pixels erase exactly what they would cover.
-    if (inkOnly) ctx.globalCompositeOperation = 'destination-out';
-    for (const beacon of layout.beacons) {
-        // The medallion's clears ignore the composite mode, so the ink-only
-        // pass erases it before the stamp, in the GPU records' order.
-        if (beacon.ring) beaconRingFills(beacon, fill);
-        const inset = beacon.ring ? BEACON_RING_INSET : 0;
-        drawOutlinedMotif(ctx, beacon.kind.motif, beacon.left + inset + 1, beacon.top + inset + 1, {
-            step: beacon.step || BEACON_STEP,
-            color: beacon.kind.color,
-            outline: LABEL_INK.plateOutline,
-        });
+    if (layout.beacons.length) {
+        const transform = ctx.getTransform();
+        const scale = Math.abs(transform.a) || 1;
+        if (inkOnly) ctx.globalCompositeOperation = 'destination-out';
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        for (const beacon of layout.beacons) {
+            const stamp = beaconStamp(beacon, scale);
+            if (!stamp) continue;
+            const x = Math.round(beacon.left * transform.a + transform.e);
+            const y = Math.round(beacon.top * transform.d + transform.f);
+            const right = Math.round(beacon.right * transform.a + transform.e);
+            const bottom = Math.round(beacon.bottom * transform.d + transform.f);
+            ctx.drawImage(stamp.canvas, x, y, right - x, bottom - y);
+        }
+        ctx.restore();
+        if (inkOnly) ctx.globalCompositeOperation = 'source-over';
     }
-    if (inkOnly) ctx.globalCompositeOperation = 'source-over';
     if (beaconsOnly) {
         ctx.restore();
         return;
@@ -1376,27 +1382,17 @@ export function attentionMarkRecords(layout, { scale = 1, out = [], beaconsOnly:
     };
     if (!beaconsOnly) for (const plate of layout.plates) leaderFills(plate, fill);
     for (const beacon of layout.beacons) {
-        if (beacon.ring) beaconRingFills(beacon, fill);
-        const step = beacon.step || BEACON_STEP;
-        const inset = beacon.ring ? BEACON_RING_INSET : 0;
-        // Two stamps, outline under colour: the silhouette in the outline
-        // ink (role 0), then only the motif's colour pixels (role 2). Both
-        // are opaque-or-empty, so together they are drawOutlinedMotif's
-        // pixels exactly.
-        const stamps = [
-            [outlinedMotifStamp(beacon.kind.motif, { step, color: LABEL_INK.plateOutline, outline: LABEL_INK.plateOutline, scale }), ROLE_RIM],
-            [outlinedMotifStamp(beacon.kind.motif, { step, color: beacon.kind.color, outline: 'transparent', scale }), ROLE_MARK],
-        ];
-        for (const [stamp, role] of stamps) {
+        // Only the motif and the five-minute ring receive the status gain.
+        for (const role of [ROLE_RIM, ROLE_MARK]) {
+            const stamp = beaconStamp(beacon, scale, role);
             if (!stamp) return null;
             const record = markRecord(out.length, stamp.canvas, `mark:beacon:${stamp.key}`);
             record.sx = 0;
             record.sy = 0;
             record.sw = stamp.canvas.width;
             record.sh = stamp.canvas.height;
-            // drawOutlinedMotif's device origin: one pixel up-left of the motif.
-            record.x = Math.round((beacon.left + inset) * scale);
-            record.y = Math.round((beacon.top + inset) * scale);
+            record.x = Math.round(beacon.left * scale);
+            record.y = Math.round(beacon.top * scale);
             record.width = stamp.canvas.width;
             record.height = stamp.canvas.height;
             record.role = role;
@@ -1562,30 +1558,60 @@ function drawPlateText(ctx, plate) {
     }
 }
 
-// W5.4 — the 5–15 min beacon's medallion, in the beacon's 26 px box: a dark
-// chamfered disc (role 0) carrying a one-pixel status-colour ring (role 2)
-// one pixel inside its rim; the 2× motif then stamps on its centre.
-function beaconRingFills(beacon, fill) {
-    const x = beacon.left;
-    const y = beacon.top;
-    const n = BEACON_RING_BOX;
+// Cache the mounted variants with their underlying WorldLabelKit stamp so
+// they expire with it. Canvas uses both inks in one blit. The resident pass
+// gets the same geometry split into dark and status-colour stamps.
+const PLAIN_BEACONS = new WeakMap();
+const RINGED_BEACONS = new WeakMap();
+
+function beaconStamp(beacon, scale, role = null) {
+    const { kind, step, ring } = beacon;
     const dark = LABEL_INK.plateOutline;
-    fill(dark, x + 3, y, n - 6, 1, ROLE_RIM);
-    fill(dark, x + 2, y + 1, n - 4, 1, ROLE_RIM);
-    fill(dark, x + 1, y + 2, n - 2, 1, ROLE_RIM);
-    fill(dark, x, y + 3, n, n - 6, ROLE_RIM);
-    fill(dark, x + 1, y + n - 3, n - 2, 1, ROLE_RIM);
-    fill(dark, x + 2, y + n - 2, n - 4, 1, ROLE_RIM);
-    fill(dark, x + 3, y + n - 1, n - 6, 1, ROLE_RIM);
-    const hue = beacon.kind.color;
-    fill(hue, x + 3, y + 1, n - 6, 1, ROLE_MARK);
-    fill(hue, x + 2, y + 2, 1, 1, ROLE_MARK);
-    fill(hue, x + n - 3, y + 2, 1, 1, ROLE_MARK);
-    fill(hue, x + 1, y + 3, 1, n - 6, ROLE_MARK);
-    fill(hue, x + n - 2, y + 3, 1, n - 6, ROLE_MARK);
-    fill(hue, x + 2, y + n - 3, 1, 1, ROLE_MARK);
-    fill(hue, x + n - 3, y + n - 3, 1, 1, ROLE_MARK);
-    fill(hue, x + 3, y + n - 2, n - 6, 1, ROLE_MARK);
+    const motif = outlinedMotifStamp(kind.motif, {
+        step, scale,
+        color: role === ROLE_RIM ? dark : kind.color,
+        outline: role === ROLE_MARK ? 'transparent' : dark,
+    });
+    if (!motif) return null;
+    const cache = ring ? RINGED_BEACONS : PLAIN_BEACONS;
+    const cached = cache.get(motif);
+    if (cached) return cached;
+
+    const size = beacon.right - beacon.left;
+    const height = size === BEACON_SIZE ? size - BEACON_FOOT : size;
+    const { unit } = motif;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size * unit;
+    const ctx = canvas.getContext('2d');
+    const fill = (x, y, w, h) => ctx.fillRect(x * unit, y * unit, w * unit, h * unit);
+    if (role !== ROLE_MARK) {
+        ctx.fillStyle = dark;
+        fill(0, 3, size, height - 6);
+        for (let row = 0; row < 3; row++) {
+            const cut = 3 - row;
+            fill(cut, row, size - 2 * cut, 1);
+            fill(cut, height - 1 - row, size - 2 * cut, 1);
+        }
+        if (height < size) {
+            fill(size / 2 - 3, height, 6, 1);
+            fill(size / 2 - 1, height + 1, 2, 1);
+        }
+    }
+    if (ring && role !== ROLE_RIM) {
+        ctx.fillStyle = kind.color;
+        for (const edge of [1, size - 2]) {
+            fill(3, edge, size - 6, 1);
+            fill(edge, 3, 1, size - 6);
+        }
+        for (const x of [2, size - 3]) {
+            fill(x, 2, 1, 1);
+            fill(x, size - 3, 1, 1);
+        }
+    }
+    ctx.drawImage(motif.canvas, (size - motif.size) / 2 * unit, (height - motif.size) / 2 * unit);
+    const stamp = { canvas, key: `${motif.key}|${ring ? 'ring' : 'mount'}` };
+    cache.set(motif, stamp);
+    return stamp;
 }
 
 // W5.6 — one off-frame tally tab: the T5 walnut board at plate height, the
