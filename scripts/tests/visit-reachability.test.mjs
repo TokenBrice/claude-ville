@@ -17,7 +17,9 @@ import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { AgentSprite, QUAY_PLACES } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { GATE_ENTRY_LANES, IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { Pathfinder } from '../../claudeville/src/presentation/character-mode/Pathfinder.js';
+import { tileToWorld, tileToWorldElevated } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
+import { VILLAGE_SURFACES } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
 import VisitTileAllocator, { standsOnFixture } from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
 
 // VB-5 / VB-15 — every standing place a body is sent to is reachable on foot
@@ -109,6 +111,138 @@ test('every standing place is reachable on foot from the village gate (VB-5)', (
         if (why) failures.push(`${place.label} ${keyOf(place)} is ${why}`);
     }
     assert.deepEqual(failures, []);
+});
+
+test('a burst of readers and petitioners keeps faces clear and advances in wait order', () => {
+    const paths = new Pathfinder(ground.slice(), { surfaceRegistry: VILLAGE_SURFACES });
+    paths.keepReachableFrom(gate);
+    const allocator = new VisitTileAllocator();
+    const petitioners = Array.from({ length: 4 }, (_, i) => ({
+        agent: { id: `wait-${i}`, status: 'waiting_on_user', awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ buildings, pathfinder: paths, agentSprites: petitioners.toReversed() });
+    const queue = petitioners.map(({ agent }, rank) => {
+        const place = allocator.allocate({ agent, building: { commandQueue: true } });
+        assert.equal(place.queueIndex, rank);
+        assert.equal(keyOf(place), keyOf(COMMAND_QUEUE.slots[rank]));
+        assert.equal(keyOf(paths.findPath(gate, place, bridgeTiles).at(-1)), keyOf(place));
+        return place;
+    });
+    for (const [type, capacity] of [['archive', 6], ['command', 5]]) {
+        const requests = Array.from({ length: capacity + 4 }, (_, i) => ({
+            agent: { id: `${type}-${i}`, status: 'working', position: gate },
+            intent: { source: 'tool', building: type, id: `intent-${i}` },
+            building: buildings.get(type),
+        }));
+        const batch = items => allocator.allocateBatch(items, { now: 5000 });
+        const places = batch(requests);
+        const inside = places.slice(0, capacity);
+        assert.ok(inside.every(place => !place.line && place.walkable));
+        const projected = [...inside, ...queue].map(p => tileToWorldElevated(p.tileX, p.tileY));
+        for (let i = 0; i < projected.length; i++) {
+            const a = projected[i];
+            for (const b of projected.slice(i + 1)) {
+                assert.ok(Math.abs(a.x - b.x) >= 28 || Math.abs(a.y - b.y) >= 44,
+                    `${type} hides a face at ${a.x},${a.y} behind ${b.x},${b.y}`);
+            }
+        }
+        const line = requests.slice(capacity);
+        assert.deepEqual(places.slice(capacity).map(keyOf), APPROACH_FILES[type].map(keyOf));
+        const enRoute = requests.slice(0, capacity).map((request, i) => ({
+            ...request, sprite: { moving: true, _lastVisitSlotId: inside[i].slotId, tile: gate },
+        }));
+        assert.deepEqual(batch(enRoute).map(keyOf), inside.map(keyOf), 'a slow tick keeps adopted routes');
+        assert.deepEqual(batch(line.toReversed()).map(p => p.queueIndex), [3, 2, 1, 0]);
+        allocator.release(requests[0].agent.id);
+        const [late, head] = batch([line.at(-1), line[0]]);
+        assert.ok(late.line && !head.line, 'the tail cannot bid past the head on a free slot');
+    }
+});
+
+test('noon Tavern arrivals leave room for tankards and keep their assigned seats', () => {
+    const allocator = new VisitTileAllocator();
+    allocator.updateContext({ buildings, pathfinder });
+    const sit = id => allocator.allocate({
+        agent: { id, status: 'idle', position: gate }, building: { restSeats: true }, dayHour: 12,
+    });
+    const patrons = ['a', 'b', 'c'].map(sit);
+    for (const [i, place] of patrons.entries()) {
+        assert.equal(place.seat.building, 'tavern');
+        for (const other of patrons.slice(i + 1)) {
+            assert.ok(Math.abs(tileToWorld(place).x - tileToWorld(other).x) >= 44);
+        }
+    }
+    assert.equal(sit('b').slotId, patrons[1].slotId);
+});
+
+test('Archive visitors walk or cut to the same reserved places and stay there', () => {
+    const arrive = motionScale => {
+        const allocator = new VisitTileAllocator();
+        allocator.updateContext({ buildings, pathfinder });
+        return Array.from({ length: 4 }, (_, i) => {
+            const id = `reader-${i}`;
+            const intent = { id, building: 'archive', source: 'tool', priority: 80 };
+            const sprite = new AgentSprite({ id, status: 'working', currentTool: 'Read', position: { ...gate } }, {
+                pathfinder, bridgeTiles, deferInitialTarget: true,
+                getBuilding: type => buildings.get(type),
+                getIntentForAgent: () => intent,
+                allocateVisitTile: req => allocator.allocate(req),
+            });
+            sprite.motionScale = motionScale;
+            sprite.setTilePosition(gate.tileX, gate.tileY);
+            sprite._pickTarget();
+            assert.ok(sprite.moving);
+            const stop = tileToWorld(sprite._lastTargetTile);
+            let frames = 0;
+            while (sprite.moving && frames++ < 1800) sprite.update(null, 1000 / 60);
+            assert.equal(sprite.moving, false);
+            assert.equal(frames === 1, motionScale === 0);
+            for (let frame = 0; frame < 10; frame++) sprite.update(null, 1000 / 60);
+            assert.deepEqual({ x: sprite.x, y: sprite.y }, stop);
+            return stop.x;
+        });
+    };
+    const walking = arrive(1);
+    assert.equal(new Set(walking).size, 4);
+    assert.deepEqual(arrive(0), walking);
+});
+
+test('a final sidestep keeps its claim across frames and respects the last walk segment', () => {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer.gateTransits = new Map();
+    renderer._localAvoidanceMetrics = {};
+    const stop = tileToWorld(20, 20);
+    const walker = (id, target) => ({
+        agent: { id }, moving: true, _stepStartX: target.x - 8,
+        x: target.x - 6, y: target.y, targetX: target.x, targetY: target.y,
+        waypoints: [{ ...target }], _lastBuildingType: 'tavern',
+    });
+    const sitter = { ...tileToWorld(21, 21), visitRole: 'rest', moving: false };
+    const first = walker('first', stop);
+    // Only one side of this same-column collision can be reached.
+    first._isScreenSegmentWalkable = (x0, y0, x1) => x1 < stop.x;
+    renderer.agentSprites = new Map([['sitter', sitter], ['first', first]]);
+    renderer._fanArrivals([first]);
+    assert.ok(first.targetX <= stop.x - 28, 'moves clear of the sitter along the legal side');
+    assert.deepEqual(first.waypoints.at(-1), first._fanTarget);
+    const held = first._fanTarget;
+    const next = walker('next', held);
+    renderer.agentSprites.set('next', next);
+    renderer._fanArrivals([next, first]);
+    assert.equal(first._fanTarget, held);
+    assert.notDeepEqual(next.waypoints.at(-1), held, 'a longer sidestep remains claimed beyond the approach radius');
+    const count = renderer._localAvoidanceMetrics.fannedArrivals;
+    renderer._fanArrivals([first, next]);
+    assert.equal(renderer._localAvoidanceMetrics.fannedArrivals, count);
+    for (const role of ['rest', 'queue']) {
+        const fixed = { ...walker(role, stop), visitRole: role };
+        renderer._fanArrivals([fixed]);
+        assert.deepEqual(fixed.waypoints.at(-1), stop);
+    }
+    renderer.motionScale = 0;
+    const still = walker('still', stop);
+    renderer._fanArrivals([still]);
+    assert.deepEqual(still.waypoints.at(-1), stop);
 });
 
 // VB-6 — the quay a finished session waits on (and a quay errand's stop) is

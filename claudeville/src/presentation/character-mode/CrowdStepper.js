@@ -5,7 +5,9 @@ import { createWalkClearance } from './WalkClearance.js';
 import { bridgeCrossingTiles, bridgeLaneOffsetFor, laneAxisForBridgeOrientation } from './MovementSteering.js';
 import { BridgeTrafficController } from './BridgeTrafficController.js';
 import { DIRECTIONS } from './SpriteSheet.js';
-import { REST_SEAT_BUILDING_TYPE, standsOnFixture } from './VisitTileAllocator.js';
+import {
+    POSE_CLEARANCE_PX, POSE_OCCLUSION_COST, poseOverlapCost, REST_SEAT_BUILDING_TYPE, standsOnFixture,
+} from './VisitTileAllocator.js';
 import {
     ORCA_AGENT_RADIUS,
     ORCA_BRIDGE_PASS_RADIUS,
@@ -58,6 +60,18 @@ const FAN_RING_PLACES = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1],
 // A seated (7.1 'rest') or queued (7.2 'queue') villager holds an exact
 // authored point; the fan never moves or re-aims it.
 const FAN_EXEMPT_ROLES = new Set(['rest', 'queue']);
+
+function fanOverlapCost(a, b, surfaces) {
+    const dx = a.x - b.x;
+    if (Math.abs(dx) >= POSE_CLEARANCE_PX) return 0;
+    let dy = a.y - b.y;
+    if (surfaces) {
+        dy -= supportHeight(worldTileX(a.x, a.y), worldTileY(a.x, a.y), surfaces, a.surfaceId) ?? 0;
+        dy += supportHeight(worldTileX(b.x, b.y), worldTileY(b.x, b.y), surfaces, b.surfaceId) ?? 0;
+    }
+    return poseOverlapCost(dx, dy);
+}
+
 // 7.4 — sessions that arrive together enter the village gate in two
 // parallel files: each waits hidden until a lane's entry point has no body
 // within GATE_ENTRY_GAP_PX, so a restart that lands dozens of sessions in one
@@ -2383,28 +2397,34 @@ export const crowdStepper = {
         return occupant;
     },
 
-    // The first walkable ring place around `anchor` for `sprite` whose body
-    // box is clear of every other standing body and claimed place; offsets
-    // that land inside a building footprint, wall, or water are rejected by
-    // `_isSpriteStandable` and fall back to outer clear neighbours before
-    // relaxing to `stackClear`.
+    // Rank both rings once at arrival. A clear hand or face beats a shorter
+    // sidestep. Keep the physical box test separate from visual spacing so
+    // narrow yards still have a fallback and ORCA's walking radius is unchanged.
     _freeFanPlace(sprite, anchor, startIndex, taken, hashKey) {
-        const boxClear = (place) => !taken.some(other => other !== sprite
-            && Math.abs(other.x - place.x) < PERFORMING_FAN.overlapXPx
-            && Math.abs(other.y - place.y) < PERFORMING_FAN.overlapYPx);
-        const stackClear = (place) => !taken.some(other => other !== sprite
-            && Math.hypot(other.x - place.x, other.y - place.y) < PERFORMING_FAN.stackPx);
-        const standable = (place, scale) => this._isSpriteStandable(sprite, place.x, place.y)
-            && (scale <= 1 || this._isSpritePositionWalkable(sprite, (anchor.x + place.x) * 0.5, (anchor.y + place.y) * 0.5));
-        for (const clear of [boxClear, stackClear]) {
-            for (const scale of [1, 2]) {
-                for (let index = startIndex; index <= FAN_RING_PLACES.length; index++) {
-                    const place = this._fanRingPlace(anchor, index, hashKey, scale);
-                    if (clear(place) && standable(place, scale)) return place;
+        const from = sprite.waypoints?.at(-2) || sprite;
+        let best = null, bestCost = Infinity;
+        for (let scale = 1; scale <= 2; scale++) {
+            for (let index = startIndex; index <= FAN_RING_PLACES.length; index++) {
+                const place = this._fanRingPlace(anchor, index, hashKey, scale);
+                let cost = 0;
+                for (const other of taken) {
+                    if (other === sprite) continue;
+                    const dx = other.x - place.x, dy = other.y - place.y;
+                    if (Math.abs(dx) < PERFORMING_FAN.overlapXPx && Math.abs(dy) < PERFORMING_FAN.overlapYPx) {
+                        cost = Math.hypot(dx, dy) < PERFORMING_FAN.stackPx ? Infinity : 1000;
+                    }
+                    cost = Math.max(cost, fanOverlapCost(place, other, this.surfaceRegistry));
+                    if (cost >= bestCost) break;
                 }
+                if (cost >= bestCost || !this._isSpriteStandable(sprite, place.x, place.y)) continue;
+                if (scale > 1 && !this._isSpritePositionWalkable(sprite, (anchor.x + place.x) / 2, (anchor.y + place.y) / 2)) continue;
+                if (sprite._isScreenSegmentWalkable?.(from.x, from.y, place.x, place.y) === false) continue;
+                best = place;
+                bestCost = cost;
+                if (!cost) return best;
             }
         }
-        return null;
+        return best;
     },
 
     // 7.4 — a walker on its last leg (a visit, or a chat approach) whose stop
@@ -2413,50 +2433,66 @@ export const crowdStepper = {
     // next place on that body's fan ring, so it walks into the fan instead of
     // onto a body.
     _fanArrivals(movingSprites) {
+        if (this.motionScale <= 0) return;
         const standing = this._fanStanding ||= [];
         standing.length = 0;
         for (const sprite of this.agentSprites.values()) {
-            if (sprite && this._isPlanted(sprite)) standing.push(sprite);
+            if (sprite && this._isPlanted(sprite) && !sprite.isArrivalPending?.() && !sprite._archiveAnim) standing.push(sprite);
         }
         const arrivals = this._fanArrivalOrder ||= [];
         arrivals.length = 0;
+        const landing = this._fanLanding ||= [];
+        landing.length = 0;
         const stopScratch = this._fanStopScratch ||= { x: 0, y: 0, reach: 0 };
         for (const sprite of movingSprites) {
             if (this._isGateChannelTransit(sprite)) continue;
-            // A seat (7.1) or petitioner place (7.2) is an exact point: never re-aimed.
-            if (FAN_EXEMPT_ROLES.has(sprite.visitRole)) continue;
-            const stop = this._fanStopOf(sprite, stopScratch);
-            if (stop.reach <= PERFORMING_FAN.approachPx) {
-                sprite._fanReach = stop.reach;
-                arrivals.push(sprite);
+            // A sidestep can take the walker back outside the 10 px approach.
+            // Keep its destination claimed until it lands or changes route.
+            if (sprite._fanTarget) {
+                const end = sprite.waypoints?.at(-1);
+                if (sprite._fanTarget.x === (end?.x ?? sprite.targetX) && sprite._fanTarget.y === (end?.y ?? sprite.targetY)) {
+                    landing.push(sprite._fanTarget);
+                    continue;
+                }
             }
+            const stop = this._fanStopOf(sprite, stopScratch);
+            if (!(stop.reach <= PERFORMING_FAN.approachPx)) continue;
+            // A seat (7.1) or petitioner place (7.2) is an exact point: never re-aimed.
+            if (FAN_EXEMPT_ROLES.has(sprite.visitRole)) {
+                landing.push({ x: stop.x, y: stop.y });
+                continue;
+            }
+            sprite._fanReach = stop.reach;
+            arrivals.push(sprite);
         }
         if (!arrivals.length) return;
         // The nearer stop lands first and keeps its place.
-        arrivals.sort((a, b) => a._fanReach - b._fanReach);
-        const landing = this._fanLanding ||= [];
-        landing.length = 0;
+        arrivals.sort((a, b) => a._fanReach - b._fanReach || this._spriteStableId(a).localeCompare(this._spriteStableId(b)));
         for (const sprite of arrivals) {
             const stop = this._fanStopOf(sprite, stopScratch);
             const building = sprite._lastBuildingType;
-            const fanned = sprite._fanTarget && sprite._fanTarget.x === stop.x && sprite._fanTarget.y === stop.y;
-            if (fanned || !(stop.reach > PERFORMING_FAN.minApproachPx)) {
+            if (!(stop.reach > PERFORMING_FAN.minApproachPx)) {
                 landing.push({ x: stop.x, y: stop.y, building });
                 continue;
             }
-            const occupant = standing.find(other => other !== sprite
+            const atStop = other => other !== sprite
                 && Math.abs(other.x - stop.x) < PERFORMING_FAN.overlapXPx
-                && Math.abs(other.y - stop.y) < PERFORMING_FAN.overlapYPx)
-                || landing.find(other => Math.abs(other.x - stop.x) < PERFORMING_FAN.overlapXPx
-                    && Math.abs(other.y - stop.y) < PERFORMING_FAN.overlapYPx);
+                && Math.abs(other.y - stop.y) < PERFORMING_FAN.overlapYPx;
+            const stacked = standing.find(atStop) || landing.find(atStop);
+            const overlaps = other => other !== sprite && fanOverlapCost(stop, other, this.surfaceRegistry) >= POSE_OCCLUSION_COST;
+            const canStay = !stacked && this._isSpriteStandable(sprite, stop.x, stop.y);
             // A stop on a fixture or failing continuous clearance fans onto a clear neighbour.
-            if (!occupant && this._isSpriteStandable(sprite, stop.x, stop.y)) {
+            if (canStay && !standing.some(overlaps) && !landing.some(overlaps)) {
                 landing.push({ x: stop.x, y: stop.y, building });
                 continue;
             }
-            const anchor = occupant ? this._fanAnchorOf(occupant) : { x: stop.x, y: stop.y };
-            const place = this._freeFanPlace(sprite, anchor, 1, [...standing, ...landing], `${building}|${anchor.x | 0},${anchor.y | 0}`);
-            if (!place) {
+            // A screen-column conflict may be a whole tile away. Fan from
+            // the actual stop in that case, never across the intervening tile.
+            const anchor = stacked ? this._fanAnchorOf(stacked) : { x: stop.x, y: stop.y };
+            const taken = [...standing, ...landing];
+            const place = this._freeFanPlace(sprite, anchor, 1, taken, `${building}|${anchor.x | 0},${anchor.y | 0}`);
+            if (!place || (canStay
+                && taken.some(other => other !== sprite && fanOverlapCost(place, other, this.surfaceRegistry) >= POSE_OCCLUSION_COST))) {
                 landing.push({ x: stop.x, y: stop.y, building });
                 continue;
             }

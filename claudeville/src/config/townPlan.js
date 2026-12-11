@@ -416,10 +416,10 @@ export const REST_STANDS = Object.freeze({
 // `slots` by SignalLedger wait rank (slot 0, nearest Command's door, holds the
 // longest wait); ranks change only when the waiting set changes. AG-7 (Q7) —
 // the line stays on Command's forecourt, off the plank and the central
-// bridge (the island's main north-south crossing). CM-1 — it is laid on the
-// forecourt's west half, away from the bridge's north landing (16-18, 22):
-// continuously from the foot of the steps (row y = 19) west along the civic
-// west arm (row y = 20), then folding two full tiles south to row y = 22 along
+// bridge (the island's main north-south crossing). The first pair stands
+// beside the steps, leaving both briefing tiles and the doorway free.
+// The line bends around the fountain to the civic west arm (row y = 20),
+// then folds two full tiles south to row y = 22 along
 // the north bank so every 60 px silhouette and floor candle stays clear of the
 // row behind it. The 13th petitioner onward stands at the arm's mouth and on the
 // bank beside the line (`overflow`). No slot stands on a bridge, a fixture's
@@ -429,9 +429,9 @@ export const REST_STANDS = Object.freeze({
 export const COMMAND_QUEUE = Object.freeze({
     door: Object.freeze({ tileX: 14.5, tileY: 17.5 }),
     slots: Object.freeze([
-        { tileX: 15, tileY: 19 },
-        { tileX: 14, tileY: 19 },
-        { tileX: 13, tileY: 20 },
+        { tileX: 16, tileY: 19 },
+        { tileX: 16, tileY: 20 },
+        { tileX: 14, tileY: 21 },
         { tileX: 12, tileY: 20 },
         { tileX: 11, tileY: 20 },
         { tileX: 10, tileY: 20 },
@@ -450,7 +450,7 @@ export const COMMAND_QUEUE = Object.freeze({
         { tileX: 7, tileY: 20 },
         { tileX: 6, tileY: 20 },
         { tileX: 10, tileY: 19 },
-        { tileX: 14, tileY: 21 },
+        { tileX: 13, tileY: 20 },
     ].map(Object.freeze)),
 });
 
@@ -489,8 +489,8 @@ export const REPO_STONE_ANCHORS = Object.freeze([
 // for Command's visitors.
 const approachFile = (...points) => Object.freeze(points.map(([tileX, tileY]) => Object.freeze({ tileX, tileY })));
 export const APPROACH_FILES = Object.freeze({
-    // Along the Archive's front steps, west from its south-east corner.
-    archive: approachFile([7, 19], [6, 19], [5, 19], [4, 19]),
+    // Two pairs along the Archive steps with a book's width between them.
+    archive: approachFile([7, 19], [6, 19], [5, 20], [4, 20]),
     // Across Command's west forecourt, routed around the plaza fountain.
     command: approachFile([13, 21], [12, 21], [11, 21], [10, 21]),
     // Up the Forge's open cinder yard, clear of the Task Board's slate roof.

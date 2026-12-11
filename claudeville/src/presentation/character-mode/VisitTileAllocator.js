@@ -9,6 +9,7 @@ import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
 import { projectKeyFor, updateHomeDistrictContext } from './HomeDistrict.js';
 import { errandCap, ROUTINE_ROLES, STROLL_CAP } from './CrowdRoutine.js';
 import { restSeatStepBias } from './DayRoutine.js';
+import { supportHeight } from './SurfaceProjection.js';
 import { bridgeCrossingTiles } from './MovementSteering.js';
 import { BUILDING_SINK_TYPES, buildingSinkTiles, fnv1a32, fnv1aString, SINK_IDS, tileKeyIndex } from './Pathfinder.js';
 import {
@@ -79,6 +80,39 @@ const FACING_TILE_STEP = Object.freeze({ 'south-east': [1, 0], 'south-west': [0,
 // checked. Step, rim and pier seats draw only under a sitter, so they are no
 // fixture.
 const FIXTURE_BODY = Object.freeze({ halfPx: 16, heightPx: 60, backPx: 8 });
+
+// Compare projected feet in world pixels. The nearer head can mask a book
+// or tankard a full tile behind it. Give the 32 px body another 6 px on
+// either side for gestures, with a smaller cost than hiding a face.
+export const POSE_CLEARANCE_PX = 44;
+export const POSE_OCCLUSION_COST = 68;
+export function poseOverlapCost(dx, dy) {
+    const x = Math.abs(dx), y = Math.abs(dy);
+    if (x >= POSE_CLEARANCE_PX || y >= FIXTURE_BODY.heightPx) return 0;
+    if (x < 14 && y < 12) return RESERVED_PENALTY;
+    if (x < 28 && y < 44) return POSE_OCCLUSION_COST + (28 - x) * 0.5;
+    if (x < 28) return 52;
+    return y < 28 ? (POSE_CLEARANCE_PX - x) * 2 : 0;
+}
+
+function tilePoseCost(a, b, surfaces) {
+    const dx = a.tileX - b.tileX, dy = a.tileY - b.tileY;
+    const x = (dx - dy) * TILE_WIDTH / 2;
+    if (Math.abs(x) >= POSE_CLEARANCE_PX) return 0;
+    let y = (dx + dy) * TILE_HEIGHT / 2;
+    if (surfaces) {
+        y -= supportHeight(a.tileX, a.tileY, surfaces) ?? 0;
+        y += supportHeight(b.tileX, b.tileY, surfaces) ?? 0;
+    }
+    return poseOverlapCost(x, y);
+}
+
+// Break up long diagonals and leave a through lane at the door whenever
+// the wings offer an equally good stop. Explicit gathering targets win.
+function doorCost(slot, entrance) {
+    return slot.tileX === entrance?.tileX && slot.tileY === entrance?.tileY ? 14 : 0;
+}
+
 const FIXTURE_PARTS = Object.freeze({
     'prop.runeBrazier': [14, 0], 'prop.plazaBrazier': [14, 0], 'prop.lantern': [7, 16], 'prop.bridgeLanternPost': [6, 0],
     'prop.well': [22, 0], 'prop.oreCart': [19, 0], 'prop.flowerCart': [24, 0],
@@ -378,9 +412,8 @@ export class VisitTileAllocator {
         routineCap = null,
         dayHour = null,
         restAt = null,
-    } = {}) {
+    } = {}, now = Date.now()) {
         if (this._disposed) return null;
-        const now = Date.now();
         this.cleanup(now);
 
         const agentId = this._agentId(agent, sprite, intent);
@@ -430,6 +463,7 @@ export class VisitTileAllocator {
                 buildingCapacity,
                 buildingOccupancy,
                 existingReservation,
+                entrance: resolvedBuilding?.entrance,
                 intent,
                 now,
                 walkDistance: walkDistances ? walkDistances[slotIndex] : null,
@@ -642,7 +676,7 @@ export class VisitTileAllocator {
                 continue;
             }
             if (req.building?.restSeats || req.building?.commandQueue || ROUTINE_ROLES.includes(req.role)) {
-                results[index] = this.allocate(req);
+                results[index] = this.allocate(req, now);
                 continue;
             }
 
@@ -684,6 +718,30 @@ export class VisitTileAllocator {
         }
 
         for (const group of groups.values()) {
+            // Reserve the vacancies in arrival order before the auction.
+            // Otherwise a large burst bids for every column (including the
+            // wings) even though its tail will be sent to the line. Existing
+            // lines advance through _lineSlot, including on a reversed batch.
+            const waiting = [];
+            if (APPROACH_FILES[group.buildingType] && !group.candidates) {
+                let vacancies = this._buildingCapacity(group.building, group.buildingType,
+                    group.building?.visitTiles?.length || 1, group.items[0].intent);
+                for (const other of this.reservations.values()) {
+                    if (other.buildingType !== group.buildingType || other.expiresAt <= now) continue;
+                    if (other.line) {
+                        vacancies = 0;
+                        break;
+                    }
+                    vacancies--;
+                }
+                group.items = group.items.filter(item => {
+                    const own = this._reservationForAgent(item.agentId);
+                    if (own?.buildingType === group.buildingType && !own.line) return true;
+                    if (vacancies-- > 0 || !item.intent || String(item.intent.source).toLowerCase() === 'ambient') return true;
+                    waiting.push(item);
+                    return false;
+                });
+            }
             const batchResults = this._solveBuildingBatch(
                 group.buildingType,
                 group.building,
@@ -695,6 +753,7 @@ export class VisitTileAllocator {
             for (let i = 0; i < group.items.length; i++) {
                 results[group.items[i].requestIndex] = batchResults[i] || null;
             }
+            for (const item of waiting) results[item.requestIndex] = this.allocate(item.request, now);
         }
         return results;
     }
@@ -915,7 +974,13 @@ export class VisitTileAllocator {
                 }
 
                 const facingMatchBonus = this._facingMatchBonus(it, slot, src);
-                let tieOffset = 0;
+                let tieOffset = this._posePressure(slot, it.agentId, now) + doorCost(slot, building?.entrance);
+                // A route already adopted by the sprite keeps its stop
+                // across slow ticks. A new intent can still choose afresh.
+                if (j === curIdx && it.sprite?._lastVisitSlotId === slot.slotId
+                    && existingReservations[i].intentId === (it.intent?.id || null)) {
+                    tieOffset -= SAME_AGENT_SLOT_BONUS;
+                }
                 const intentBonus = this._intentSlotBonus(it.intent, slot);
                 if (intentBonus > 0) tieOffset -= intentBonus;
                 const targetSlotIndex = Number(it.intent?.targetSlotIndex ?? it.intent?.payload?.targetSlotIndex);
@@ -977,25 +1042,42 @@ export class VisitTileAllocator {
 
         const buildingCapacity = this._buildingCapacity(building, buildingType, slots.length, items[0].intent);
         const buildingOccupancy = this._buildingOccupancy(building, buildingType, null);
-        const hasApproachFile = Boolean(APPROACH_FILES[buildingType]) && !sharedCandidates;
         let committedInside = outsideInsideCount;
         const overflowIndices = [];
 
+        // The solver sees outside reservations, but cannot express a cost
+        // between two *new* assignments in one matrix cell. Give each new
+        // arrival one chance to take a vacant, clearer place. Keep the
+        // solver's travel, intent and squad costs, and never displace a peer.
+        const claimed = new Set(assign.subarray(0, m));
+        claimed.delete(-1);
         for (let i = 0; i < m; i++) {
-            const slotIdx = assign[i];
+            let slotIdx = assign[i];
             if (slotIdx < 0 || slotIdx >= n) {
                 overflowIndices.push(i);
                 continue;
             }
             const it = items[i];
-            const workingIntent = Boolean(it.intent) && String(it.intent.source || '').toLowerCase() !== 'ambient';
             const existing = existingReservations[i];
             const alreadyInside = existing?.buildingType === buildingType && existing.expiresAt > now && !existing.line;
-            if (hasApproachFile && workingIntent && !alreadyInside && committedInside >= buildingCapacity) {
-                overflowIndices.push(i);
-                continue;
-            }
 
+            if (!alreadyInside && claimed.size > 1 && claimed.size < n) {
+                claimed.delete(slotIdx);
+                let best = Infinity;
+                for (let j = 0; j < n; j++) {
+                    if (claimed.has(j) || heldByOutside.has(eligibleSlots[j].slotId)) continue;
+                    let pressure = 0;
+                    for (const other of claimed) {
+                        pressure = Math.max(pressure, tilePoseCost(eligibleSlots[j], eligibleSlots[other], this.pathfinder?.surfaceRegistry));
+                    }
+                    const cost = costMatrix[i * n + j] + pressure;
+                    if (cost < best || (cost === best && j === assign[i])) {
+                        best = cost;
+                        slotIdx = j;
+                    }
+                }
+                claimed.add(slotIdx);
+            }
             const slot = eligibleSlots[slotIdx];
             const score = costMatrix[i * n + slotIdx];
             const hysteresisHeld = slotIdx === currentSlotIndices[i] && currentSlotIndices[i] >= 0;
@@ -1119,7 +1201,7 @@ export class VisitTileAllocator {
         // line/overflow allocation so door-queue and outer-ring rules hold.
         for (let k = 0; k < overflowIndices.length; k++) {
             const idx = overflowIndices[k];
-            out[idx] = this.allocate(items[idx].request);
+            out[idx] = this.allocate(items[idx].request, now);
         }
 
         return out;
@@ -1285,7 +1367,11 @@ export class VisitTileAllocator {
             .map((seat) => {
                 const direct = source ? this._distance(source, seat) : 0;
                 const walked = steps ? steps.get(`${seat.tileX},${seat.tileY}`) ?? SEAT_UNREACHED_STEPS + direct : direct;
-                return { seat, distance: walked + restSeatStepBias(dayHour, seat) };
+                // A little extra walking buys a clear sip. Never move a
+                // sitter or send an idle villager past the Tavern for it.
+                const spacing = seat.building === 'tavern' && (!source || direct > 0)
+                    ? Math.min(8, this._posePressure(seat, agentId, now) / 6) : 0;
+                return { seat, distance: walked + restSeatStepBias(dayHour, seat) + spacing };
             })
             .sort((a, b) => (a.distance - b.distance) || a.seat.id.localeCompare(b.seat.id));
         for (const { seat } of bySource) {
@@ -1791,6 +1877,23 @@ export class VisitTileAllocator {
         this._sinkSync.clear();
     }
 
+    // A reservation counts while its owner walks in. A planted body also
+    // counts at its actual foot (including fan offsets or an expired seat).
+    // Take the worst overlap so a settled reservation never counts twice.
+    _posePressure(slot, agentId, now) {
+        const surfaces = this.pathfinder?.surfaceRegistry;
+        let pressure = 0;
+        for (const other of this.reservations.values()) {
+            if (other.expiresAt <= now || other.agentId === agentId) continue;
+            pressure = Math.max(pressure, tilePoseCost(slot, other, surfaces));
+        }
+        for (const other of this._occupancyEntries) {
+            if (other.moving || other.pending || other.agentId === agentId) continue;
+            pressure = Math.max(pressure, tilePoseCost(slot, other, surfaces));
+        }
+        return pressure;
+    }
+
     _scoreSlot({
         slot,
         agentId,
@@ -1799,6 +1902,7 @@ export class VisitTileAllocator {
         buildingCapacity,
         buildingOccupancy,
         existingReservation,
+        entrance,
         intent,
         now,
         walkDistance = null,
@@ -1840,6 +1944,7 @@ export class VisitTileAllocator {
         let score = 0;
         if (!walkable) score += WALKABILITY_PENALTY;
         if (reservedByOther) score += RESERVED_PENALTY;
+        score += this._posePressure(slot, agentId, now) + doorCost(slot, entrance);
         score += tileOccupancy * TILE_CROWD_PENALTY;
         score += clusterPressure * LOCAL_CLUSTER_PENALTY;
         score += Math.max(0, buildingOccupancy - 1) * BUILDING_CROWD_PENALTY;
