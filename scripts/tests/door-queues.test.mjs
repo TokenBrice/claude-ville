@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
-import { APPROACH_FILES, COMMAND_QUEUE, REST_SEATS, REST_STANDS } from '../../claudeville/src/config/townPlan.js';
+import { APPROACH_FILES, COMMAND_QUEUE, COURTYARD_STANDS, REST_SEATS, REST_STANDS } from '../../claudeville/src/config/townPlan.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../claudeville/src/config/constants.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
@@ -86,6 +86,7 @@ test('no approach or ring place stands on a fixture, off the walk grid, in a foo
         const places = [
             ...APPROACH_FILES[def.type].map((place) => ({ place, kind: 'file' })),
             ...VISIT_OVERFLOW_TILES[def.type].map((place) => ({ place, kind: 'ring' })),
+            ...(COURTYARD_STANDS[def.type] || []).map((place) => ({ place, kind: 'court' })),
         ];
         for (const { place, kind } of places) {
             const label = `${def.type} ${kind} ${keyOf(place)}`;

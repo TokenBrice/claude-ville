@@ -7,6 +7,7 @@ import { AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
 import {
     APPROACH_FILES,
     COMMAND_QUEUE,
+    COURTYARD_STANDS,
     PORTAL_SPAWN_TILE,
     REST_SEATS,
     REST_STANDS,
@@ -63,6 +64,7 @@ function standingPlaces() {
         for (const tile of def.visitTiles || []) add(tile, `${def.type} visit slot`);
         for (const tile of VISIT_OVERFLOW_TILES[def.type] || []) add(tile, `${def.type} overflow slot`);
         for (const tile of APPROACH_FILES[def.type] || []) add(tile, `${def.type} approach file`);
+        for (const tile of COURTYARD_STANDS[def.type] || []) add(tile, `${def.type} standing room`);
     }
     for (const seat of REST_SEATS) add(seat, `rest seat ${seat.id}`);
     for (const [room, stand] of Object.entries(REST_STANDS)) for (const tile of stand.tiles) add(tile, `${room} rest stand`);
@@ -156,6 +158,32 @@ test('a burst of readers and petitioners keeps faces clear and advances in wait 
         allocator.release(requests[0].agent.id);
         const [late, head] = batch([line.at(-1), line[0]]);
         assert.ok(late.line && !head.line, 'the tail cannot bid past the head on a free slot');
+    }
+});
+
+test('6, 12 and 24 simultaneous visitors keep distinct reachable destinations across a slow tick', () => {
+    for (const type of ['archive', 'command']) for (const count of [6, 12, 24]) {
+        const allocator = new VisitTileAllocator();
+        const paths = new Pathfinder(ground.slice(), { surfaceRegistry: VILLAGE_SURFACES });
+        paths.keepReachableFrom(gate);
+        allocator.updateContext({ buildings, pathfinder: paths });
+        const requests = Array.from({ length: count }, (_, i) => ({
+            agent: { id: `${type}-${i}`, status: 'working', position: gate },
+            intent: { source: 'tool', building: type, id: `intent-${i}` },
+            building: buildings.get(type),
+        }));
+        const places = allocator.allocateBatch(requests, { now: 5000 });
+        assert.equal(new Set(places.map(keyOf)).size, count, `${type}, ${count} visitors`);
+        for (const place of places) {
+            assert.equal(unreachable(place), null);
+            assert.equal(bridgeTiles.has(keyOf(place)), false);
+            if (count <= 12) assert.doesNotMatch(place.slotId, /:court:/);
+        }
+        const walking = requests.map((req, i) => ({
+            ...req, sprite: { moving: true, _lastVisitSlotId: places[i].slotId, tile: gate },
+        }));
+        const after = allocator.allocateBatch(walking, { now: 5100 });
+        assert.deepEqual(after.map(keyOf), places.map(keyOf));
     }
 });
 

@@ -4,7 +4,7 @@ import { GRADE_CONSTANTS, GRADE_GLSL } from '../../claudeville/src/presentation/
 import { GRADE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/grade.js';
 import { buildPoolDodgeStamp } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
 import { VILLAGE_NIGHT_LAMPS, AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
-import { APPROACH_FILES, REST_SEATS, REST_STANDS, COMMAND_QUEUE } from '../../claudeville/src/config/townPlan.js';
+import { APPROACH_FILES, COURTYARD_STANDS, REST_SEATS, REST_STANDS, COMMAND_QUEUE } from '../../claudeville/src/config/townPlan.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
@@ -19,7 +19,7 @@ test('fifteen low lamp feet keep every standing place and approach file clear', 
     // NE P3.2 — 9 original posts + 6 dark-district posts (north, east, south).
     assert.equal(VILLAGE_NIGHT_LAMPS.length, 15);
     const places = [...REST_SEATS, ...Object.values(REST_STANDS).flatMap(room => room.tiles), ...COMMAND_QUEUE.slots, ...COMMAND_QUEUE.overflow,
-        ...AMBIENT_SCENIC_POINTS, ...Object.values(APPROACH_FILES).flat(),
+        ...AMBIENT_SCENIC_POINTS, ...Object.values(APPROACH_FILES).flat(), ...Object.values(COURTYARD_STANDS).flat(),
         ...Object.values(VISIT_OVERFLOW_TILES).flat(),
         ...BUILDING_DEFS.flatMap(def => [def.entrance, ...def.visitTiles])];
     for (const lamp of VILLAGE_NIGHT_LAMPS) {

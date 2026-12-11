@@ -2,7 +2,7 @@ import { tileKey } from './TileKey.js';
 import { normalizeBuildingType, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../config/scenery.js';
-import { APPROACH_FILES, COMMAND_QUEUE, inVillageMasonry, REST_SEATS, REST_STANDS } from '../../config/townPlan.js';
+import { APPROACH_FILES, COMMAND_QUEUE, COURTYARD_STANDS, inVillageMasonry, REST_SEATS, REST_STANDS } from '../../config/townPlan.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { compareByWaitAge, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
@@ -1260,6 +1260,23 @@ export class VisitTileAllocator {
             place = ring[index - file.length];
             slotId = placeId(index);
             facingPoint = { x: door.tileX, y: door.tileY };
+        } else if (best.projectedTileUse > 0 && COURTYARD_STANDS[buildingType]) {
+            // Only spill into the adjacent court when even the best ordinary
+            // stop is occupied. Avoid the walking fan's need to split a stack
+            // so instant arrivals and walkers have the same reservation.
+            let pressure = RESERVED_PENALTY;
+            for (const tile of COURTYARD_STANDS[buildingType]) {
+                if (!this._isStandable(tile.tileX, tile.tileY)) continue;
+                const cost = this._posePressure(tile, agentId, now);
+                if (cost >= RESERVED_PENALTY) continue;
+                const id = `${buildingType}:court:${tileKey(tile.tileX, tile.tileY)}`;
+                if (own?.slotId !== id && cost >= pressure) continue;
+                place = tile;
+                slotId = id;
+                pressure = cost;
+                facingPoint = { x: door.tileX, y: door.tileY };
+                if (own?.slotId === id) break;
+            }
         }
         return {
             ...best,
