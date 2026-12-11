@@ -26,7 +26,6 @@ const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 const {
   createDetailResponse,
-  normalizeCacheTokens,
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
@@ -264,18 +263,16 @@ const GEMINI_TOKEN_ALIASES = Object.freeze({
   reasoning: ['reasoning_output_tokens', 'reasoningOutputTokens', 'reasoning_tokens', 'thoughtsTokenCount', 'thoughts'],
   total: ['totalTokenCount', 'total_tokens', 'totalTokens', 'total'],
 });
-const GEMINI_CACHE_FIELD_MAP = Object.freeze({
-  cacheRead: GEMINI_TOKEN_ALIASES.cacheRead,
-  cacheCreate: GEMINI_TOKEN_ALIASES.cacheCreate,
-});
 
 function readTokenNumber(obj, keys) {
-  if (!obj || typeof obj !== 'object') return 0;
+  if (!obj || typeof obj !== 'object') return null;
   for (const key of keys) {
     const value = obj[key];
-    if (Number.isFinite(Number(value))) return Number(value);
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) continue;
+    const count = Number(value);
+    if (Number.isFinite(count) && count >= 0) return count;
   }
-  return 0;
+  return null;
 }
 
 function geminiContextWindowMax(model) {
@@ -311,28 +308,33 @@ function getTokenUsage(filePath, parsedSession) {
     if (!Array.isArray(messages)) return tokenUsage;
 
     let model = null;
+    let incomplete = false;
     for (const msg of messages) {
-      if (!model && msg?.type === 'gemini' && msg.model) model = msg.model;
+      if (msg?.type !== 'gemini') continue;
+      if (!model && msg.model) model = msg.model;
 
-      const tokens = msg?.tokens;
-      if (!tokens || typeof tokens !== 'object') continue;
-
-      tokenUsage.availability = 'observed';
+      const tokens = msg.tokens;
       const input = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.input);
       const output = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.output);
-      const { cacheRead, cacheCreate } = normalizeCacheTokens(tokens, GEMINI_CACHE_FIELD_MAP);
+      const cacheRead = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.cacheRead);
+      const cacheCreate = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.cacheCreate);
+      const reasoning = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.reasoning);
+      const total = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.total)
+        ?? ((input ?? 0) + (output ?? 0) + (cacheRead ?? 0));
+      tokenUsage.contextWindow = Math.max(tokenUsage.contextWindow, total);
 
-      tokenUsage.totalInput += input;
-      tokenUsage.totalOutput += output;
-      tokenUsage.cacheRead += cacheRead;
-      tokenUsage.cacheCreate += cacheCreate;
-      tokenUsage.reasoningTokens += readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.reasoning);
+      // An unsplit context total cannot be priced. Keep missing coverage across turns.
+      if (input === null || output === null) incomplete = true;
+      if ([input, output, cacheRead, cacheCreate, reasoning].every(value => value === null)) continue;
+      tokenUsage.totalInput += input ?? 0;
+      tokenUsage.totalOutput += output ?? 0;
+      tokenUsage.cacheRead += cacheRead ?? 0;
+      tokenUsage.cacheCreate += cacheCreate ?? 0;
+      tokenUsage.reasoningTokens += reasoning ?? 0;
       tokenUsage.turnCount++;
-
-      const total = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.total) || (input + output + cacheRead);
-      if (total > tokenUsage.contextWindow) tokenUsage.contextWindow = total;
     }
 
+    if (tokenUsage.turnCount) tokenUsage.availability = incomplete ? 'partial' : 'observed';
     tokenUsage.contextWindowMax = geminiContextWindowMax(model);
   } catch { /* ignore */ }
 

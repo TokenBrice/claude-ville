@@ -12,8 +12,7 @@ export class SessionWatcher {
         this._publishUsage = publishUsage;
         this.pollTimer = null;
         this.running = false;
-        this._pollController = null;
-        this._pollPromise = null;
+        this._pendingPolls = new Map();
         this._pollGeneration = 0;
 
         this._onWsInit = (data) => this.agentManager.handleWebSocketMessage(data);
@@ -70,64 +69,68 @@ export class SessionWatcher {
             console.log('[SessionWatcher] Stopped polling (WebSocket active)');
             eventBus.emit(EVENTS.WATCHER_STATE, { state: 'idle', reason });
         }
-        this._pollController?.abort?.('poll-stopped');
-        this._pollController = null;
-        this._pollPromise = null;
+        for (const { controller } of this._pendingPolls.values()) controller.abort('poll-stopped');
+        this._pendingPolls.clear();
     }
 
+    get _pollPromise() { return this._pendingPolls.get('sessions')?.promise ?? null; }
+    get _pollController() { return this._pendingPolls.get('sessions')?.controller ?? null; }
+
     _poll() {
-        if (!this.running || this._pollPromise) return this._pollPromise;
+        if (!this.running) return;
+        // Each endpoint has its own deadline and can retry on the next free tick.
+        const sessions = this._pollEndpoint('sessions');
+        void this._pollEndpoint('usage');
+        return sessions;
+    }
+
+    _pollEndpoint(kind) {
+        const pending = this._pendingPolls.get(kind);
+        if (pending) return pending.promise;
         const generation = this._pollGeneration;
         const controller = new AbortController();
-        this._pollController = controller;
         const { signal } = controller;
         const aborted = new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
         const timeout = setTimeout(() => {
+            if (signal.aborted || generation !== this._pollGeneration || !this.running) return;
             controller.abort('poll-timeout');
-            eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'poll-timeout' });
+            if (kind === 'sessions') eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'poll-timeout' });
         }, POLL_TIMEOUT_MS);
-        const pollPromise = Promise.race([this._runPoll(generation, signal), aborted])
+        const promise = Promise.race([this._runPoll(generation, signal, kind), aborted])
             .finally(() => {
                 clearTimeout(timeout);
-                if (this._pollController === controller) this._pollController = null;
-                if (this._pollPromise === pollPromise) this._pollPromise = null;
+                if (this._pendingPolls.get(kind)?.controller === controller) this._pendingPolls.delete(kind);
             });
-        this._pollPromise = pollPromise;
-        return pollPromise;
+        this._pendingPolls.set(kind, { controller, promise });
+        return promise;
     }
 
-    async _runPoll(generation, signal) {
+    async _runPoll(generation, signal, kind = 'sessions') {
+        const current = () => this.running && generation === this._pollGeneration && !signal.aborted;
+        let code = 'session-poll-failed';
         try {
-            const [sessionsResult, usageResult] = await Promise.allSettled([
-                Promise.resolve().then(() => this.dataSource.getSessions({ signal })),
-                Promise.resolve().then(() => this.dataSource.getUsage({ signal })),
-            ]);
-            if (!this.running || generation !== this._pollGeneration || signal.aborted) return;
-            if (sessionsResult.status === 'fulfilled') {
-                const sessions = sessionsResult.value;
-                if (sessions) {
-                    this.agentManager.handleWebSocketMessage({ sessions });
-                }
-                eventBus.emit(EVENTS.WATCHER_STATE, {
-                    ok: true,
-                    at: Date.now(),
-                    ...(sessions?.scanning !== undefined && { scanning: sessions.scanning, staleAt: sessions.staleAt }),
-                });
-            } else if (sessionsResult.reason?.name !== 'AbortError') {
-                console.error('[SessionWatcher] Polling sessions failed:', sessionsResult.reason?.message || sessionsResult.reason);
-                eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'session-poll-failed' });
+            await Promise.resolve();
+            if (!current()) return;
+            const result = await (kind === 'sessions'
+                ? this.dataSource.getSessions({ signal })
+                : this.dataSource.getUsage({ signal }));
+            if (!current()) return;
+            if (kind === 'usage') {
+                if (result) this._publishUsage(result);
+                return;
             }
-
-            if (usageResult.status === 'fulfilled') {
-                const usage = usageResult.value;
-                if (usage) this._publishUsage(usage);
-            } else if (usageResult.reason?.name !== 'AbortError') {
-                console.error('[SessionWatcher] Polling usage failed:', usageResult.reason?.message || usageResult.reason);
-            }
+            code = 'poll-failed';
+            if (result) this.agentManager.handleWebSocketMessage({ sessions: result });
+            if (!current()) return;
+            eventBus.emit(EVENTS.WATCHER_STATE, {
+                ok: true,
+                at: Date.now(),
+                ...(result?.scanning !== undefined && { scanning: result.scanning, staleAt: result.staleAt }),
+            });
         } catch (err) {
-            if (signal.aborted || generation !== this._pollGeneration || !this.running) return;
-            console.error('[SessionWatcher] Polling failed:', err.message);
-            eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code: 'poll-failed' });
+            if (!current() || err?.name === 'AbortError') return;
+            console.error(`[SessionWatcher] Polling ${kind} failed:`, err?.message || err);
+            if (kind === 'sessions') eventBus.emit(EVENTS.WATCHER_STATE, { ok: false, code });
         }
     }
 }

@@ -276,6 +276,8 @@ function createWatchManager({
     if (isShuttingDown()) return;
     if (refresh) pendingWatchPathRefresh = true;
     if (broadcastReason) pendingBroadcastReason = broadcastReason;
+    // A REST-only reader will retry on demand if its scan was superseded.
+    if (!pendingWatchPathRefresh && !pendingBroadcastReason) return;
     if (sessionScanTimer || sessionScanSchedulerRunning) return;
     const delay = providerSessionsDirty ? Math.max(0, nextSessionScanAt - Date.now()) : 0;
     sessionScanTimer = setTimeout(runCoordinatedSessionWork, delay);
@@ -337,7 +339,8 @@ function createWatchManager({
         live,
         sessions,
         collisions,
-        collectedAt: Date.now(),
+        // Folding a hook does not renew the underlying provider observations.
+        collectedAt: overlayOnly ? sessionCollectionSnapshot.collectedAt : Date.now(),
         elapsed,
         reason,
       };
@@ -362,6 +365,12 @@ function createWatchManager({
   // gets residents folded in, so holding an unresolved tool visible never widens
   // the watcher footprint.
   function collectSessionsForClients({ force = false, allowStale = false, reason = 'client' } = {}) {
+    // Without sockets the scheduler skips active probes and provider reconciliation.
+    // Let the first reader after expiry invalidate once, respecting scan backoff.
+    if (!providerSessionsDirty && getClientCount() === 0
+      && Date.now() - sessionCollectionSnapshot.collectedAt >= WATCH_RECONCILIATION_INTERVAL_MS) {
+      markProviderDataDirty({ kind: 'reconcile', reason: 'client-max-age' });
+    }
     const snapshot = collectSessionSnapshot({ force, reason });
     if (snapshot) return { sessions: snapshot.sessions, collisions: snapshot.collisions };
     if (allowStale && sessionCollectionSnapshot) {

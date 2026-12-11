@@ -244,6 +244,72 @@ test('fallback polling publishes lifecycle events with exact shapes', () => {
     }
 });
 
+test('a hung usage request does not block session refreshes or mark the roster offline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const states = [];
+    const snapshots = [];
+    const usage = [];
+    const slow = Promise.withResolvers();
+    let usageSignal;
+    let calls = 0;
+    t.after(eventBus.on('watcher:state', state => states.push(state)));
+    const watcher = new SessionWatcher(
+        { handleWebSocketMessage: ({ sessions }) => snapshots.push(sessions) },
+        { disconnect() {} },
+        {
+            getSessions: async () => Object.assign([snapshots.length], { scanning: false, staleAt: null }),
+            getUsage({ signal }) {
+                if (++calls > 1) return { quota: 'fresh' };
+                usageSignal = signal;
+                return slow.promise;
+            },
+        },
+        { publishUsage: value => usage.push(value) },
+    );
+    watcher.running = true;
+    t.after(() => watcher.stop());
+    await watcher._poll();
+    await watcher._poll();
+    assert.deepEqual(snapshots.map(sessions => sessions[0]), [0, 1]);
+    assert.equal(calls, 1);
+    t.mock.timers.tick(5_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(usageSignal.aborted, true);
+    assert.deepEqual(states.map(state => [state.ok, state.scanning]), [[true, false], [true, false]]);
+    await watcher._poll();
+    slow.resolve({ quota: 'late' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(usage, [{ quota: 'fresh' }]);
+});
+
+test('usage keeps refreshing during a stalled session poll and late sessions cannot replace the roster', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const slow = Promise.withResolvers();
+    const states = [];
+    const snapshots = [];
+    const usage = [];
+    t.after(eventBus.on('watcher:state', state => states.push(state)));
+    const watcher = new SessionWatcher(
+        { handleWebSocketMessage: snapshot => snapshots.push(snapshot) },
+        { disconnect() {} },
+        { getSessions: () => slow.promise, getUsage: async () => usage.length + 1 },
+        { publishUsage: value => usage.push(value) },
+    );
+    watcher.running = true;
+    t.after(() => watcher.stop());
+    const pending = watcher._poll();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(watcher._poll(), pending);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(usage, [1, 2]);
+    t.mock.timers.tick(5_000);
+    await pending;
+    slow.resolve([{ sessionId: 'late' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(snapshots, []);
+    assert.deepEqual(states, [{ ok: false, code: 'poll-timeout' }]);
+});
+
 test('aborting a pending poll releases it immediately and discards late fetch results', async (t) => {
     let rejectOldSessions;
     let resolveOldUsage;
