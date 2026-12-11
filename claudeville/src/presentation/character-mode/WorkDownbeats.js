@@ -27,6 +27,8 @@ export const PROVIDER_RITUAL_OVERLAY_IDS = Object.freeze({
     deepseek: 'overlay.ritual.deepseek',
     gemini: 'overlay.ritual.gemini',
     grok: 'overlay.ritual.grok',
+    zai: 'overlay.ritual.zai',
+    kimi: 'overlay.ritual.kimi',
 });
 
 const PROVIDER_RITUAL_ALIASES = Object.freeze({
@@ -37,6 +39,11 @@ const PROVIDER_RITUAL_ALIASES = Object.freeze({
     gemini: 'gemini',
     antigravity: 'gemini',
     grok: 'grok',
+    zai: 'zai',
+    glm: 'zai',
+    zhipu: 'zai',
+    kimi: 'kimi',
+    moonshot: 'kimi',
 });
 
 const PROVIDER_RITUAL_MATERIAL_NAME = Object.freeze({
@@ -45,6 +52,8 @@ const PROVIDER_RITUAL_MATERIAL_NAME = Object.freeze({
     deepseek: 'glass-rune',
     gemini: 'glass-rune',
     grok: 'glass-rune',
+    zai: 'metal',
+    kimi: 'glass-rune',
 });
 
 const flippedStripCache = new WeakMap();

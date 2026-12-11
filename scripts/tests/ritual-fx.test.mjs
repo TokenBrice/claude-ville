@@ -93,8 +93,8 @@ function makeFakeAssets(providerKey = 'claude') {
     };
 }
 
-test('all 5 NB3-authored provider ritual FX strips and emissive sidecars satisfy dimensions, 4-frame coverage, binary alpha, and bounded emission', () => {
-    const providers = ['claude', 'codex', 'deepseek', 'gemini', 'grok'];
+test('all 7 NB3-authored provider ritual FX strips and emissive sidecars satisfy dimensions, 4-frame coverage, binary alpha, and bounded emission', () => {
+    const providers = ['claude', 'codex', 'deepseek', 'gemini', 'grok', 'kimi', 'zai'];
     assert.deepEqual(Object.keys(PROVIDER_RITUAL_OVERLAY_IDS).sort(), providers);
 
     for (const provider of providers) {
@@ -168,7 +168,7 @@ test('all 5 NB3-authored provider ritual FX strips and emissive sidecars satisfy
     }
 });
 
-test('ritualOverlayIdForProvider normalizes all 5 provider families and returns null for others', () => {
+test('ritualOverlayIdForProvider normalizes all 7 provider families and returns null for others', () => {
     assert.equal(ritualOverlayIdForProvider('claude'), 'overlay.ritual.claude');
     assert.equal(ritualOverlayIdForProvider('CLAUDE'), 'overlay.ritual.claude');
     assert.equal(ritualOverlayIdForProvider('codex'), 'overlay.ritual.codex');
@@ -177,8 +177,12 @@ test('ritualOverlayIdForProvider normalizes all 5 provider families and returns 
     assert.equal(ritualOverlayIdForProvider('gemini'), 'overlay.ritual.gemini');
     assert.equal(ritualOverlayIdForProvider('antigravity'), 'overlay.ritual.gemini');
     assert.equal(ritualOverlayIdForProvider('grok'), 'overlay.ritual.grok');
+    assert.equal(ritualOverlayIdForProvider('zai'), 'overlay.ritual.zai');
+    assert.equal(ritualOverlayIdForProvider('glm'), 'overlay.ritual.zai');
+    assert.equal(ritualOverlayIdForProvider('kimi'), 'overlay.ritual.kimi');
+    assert.equal(ritualOverlayIdForProvider('Moonshot'), 'overlay.ritual.kimi');
 
-    for (const other of ['zai', 'kimi', 'opencode', 'omp', '', null, undefined]) {
+    for (const other of ['opencode', 'omp', '', null, undefined]) {
         assert.equal(ritualOverlayIdForProvider(other), null, `${String(other)} keeps procedural marks`);
     }
 });
@@ -269,14 +273,14 @@ test('drawWorkDownbeat blits loaded 32x32 frames across phases, mirrors for side
     assert.equal(scaledCtx.calls.draws[0].alpha, 0.5);
     setActiveMarkGovernor(null);
 
-    // Fallback to procedural marks when provider is non-5 or strip is unloaded.
-    const zaiCtx = makeRecordingCtx();
+    // Fallback to procedural marks when provider has no strip family or strip is unloaded.
+    const otherCtx = makeRecordingCtx();
     assert.equal(
-        drawWorkDownbeat(zaiCtx, ritual, 100, 100, { side: 1, scale: 1, now: 930, provider: 'zai', assets }),
+        drawWorkDownbeat(otherCtx, ritual, 100, 100, { side: 1, scale: 1, now: 930, provider: 'opencode', assets }),
         true,
     );
-    assert.equal(zaiCtx.calls.draws.length, 0);
-    assert.ok(zaiCtx.calls.fills.length > 0, 'non-5 provider uses procedural marks');
+    assert.equal(otherCtx.calls.draws.length, 0);
+    assert.ok(otherCtx.calls.fills.length > 0, 'provider without a strip family uses procedural marks');
 
     const unloadedCtx = makeRecordingCtx();
     assert.equal(

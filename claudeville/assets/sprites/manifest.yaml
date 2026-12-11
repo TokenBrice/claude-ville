@@ -2596,7 +2596,7 @@ statusOverlays:
     size: 64
     anchor: [32, 36]
 
-  # Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon, Grok, Codex):
+  # Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon, Grok, Codex, Z.ai, Kimi):
   # NB3-authored symmetric hollow halos replacing generic head effort crowns on Layer 1.
   - id: overlay.effort.deepseek.xhigh
     tool: map_object
@@ -2754,6 +2754,84 @@ statusOverlays:
       sources:
         - { id: emissive.overlay.effort.codex.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
 
+  - id: overlay.effort.zai.xhigh
+    tool: map_object
+    prompt: "pixel art Z.ai imperial forge-seal halo, compact lacquered vermilion ember ring with burnished gold auspicious-cloud scroll knots at the cardinal points, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.zai.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.zai.max
+    tool: map_object
+    prompt: "pixel art Z.ai imperial forge-seal halo, double vermilion-and-burnished-gold ring with twin gilded sun-ray spikes and vermilion seal-rune notches, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.zai.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.zai.ultra
+    tool: map_object
+    prompt: "pixel art Z.ai full imperial solar mandala halo with inner vermilion seal-rune ring, radiating gilded sun-rays, and four corner ember motes, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.zai.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.effort.kimi.xhigh
+    tool: map_object
+    prompt: "pixel art Kimi moonlit astrolabe halo, slender polished silver-blue lunar ring with astrolabe ticks and rose star gems, xhigh tier, hollow center, transparent background"
+    width: 33
+    height: 33
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.kimi.xhigh, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.effort.kimi.max
+    tool: map_object
+    prompt: "pixel art Kimi orbital crescent halo, double silver-blue and dusky mauve astrolabe ring crowned by a silver crescent moon with twin star-points, max tier, hollow center, transparent background"
+    width: 41
+    height: 41
+    anchor: [20, 20]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.kimi.max, kind: rune, geometry: sidecar, strength: 0.5 }
+
+  - id: overlay.effort.kimi.ultra
+    tool: map_object
+    prompt: "pixel art Kimi full moon-crown astrolabe halo with inner starlit dotted ring, crescent moon crown, silver star-points, and four corner starlight motes, ultra tier, hollow center, transparent background"
+    width: 47
+    height: 47
+    anchor: [23, 23]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.effort.kimi.ultra, kind: rune, geometry: sidecar, strength: 0.54 }
+
   # Provider-signature 4-frame craft ritual FX strips (WorkDownbeats.js):
   # NB3-authored 128x32 (4 x 32x32) horizontal downbeat strips with matching
   # `.emissive.png` sidecars for Canvas 2D and GPU Layer-5 emissive parity.
@@ -2826,6 +2904,34 @@ statusOverlays:
       strength: 0
       sources:
         - { id: emissive.overlay.ritual.grok, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.zai
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Z.ai vermilion-and-gold calligraphy brush slash bursting into an imperial seal-stamp ember spark ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: metal
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.zai, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  - id: overlay.ritual.kimi
+    tool: map_object
+    prompt: "pixel art 4-frame horizontal sprite strip of Kimi silver-cyan crescent moon arc slash shattering into four-pointed starlight shards ritual burst, centered 32x32 frames, transparent background"
+    width: 128
+    height: 32
+    frames: 4
+    anchor: [16, 16]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.ritual.kimi, kind: rune, geometry: sidecar, strength: 0.54 }
 
   # W4-Pre 4.2 — The Glass 228x228 brass rim stamp (Spec 04 §4.7).
   # Baked deterministically by scripts/sprites/bake-inspection-glass.mjs:
