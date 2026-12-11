@@ -1027,11 +1027,17 @@ test('GPU readback preserves every staged atlas revision and independent patch o
             const url = server.baseUrl + '/texture-readback-test';
             await page.route(url, route => route.fulfill({ contentType: 'text/html', body: '<title>Texture readback</title>' }));
             await page.goto(url);
+            // This empty page can beat Chromium's Vulkan startup. Wait for
+            // an adapter before testing the actual World device and pixels.
+            await page.waitForFunction(async () => Boolean(await navigator.gpu.requestAdapter({
+                powerPreference: 'high-performance',
+            })), null, { polling: 100, timeout: 10000 });
             const result = await page.evaluate(async () => {
                 const dir = '/src/presentation/character-mode/gpu/';
                 const { GpuWorldRenderer } = await import(dir + 'GpuWorldRenderer.js');
                 const { GpuWorldRendererWebGPU } = await import(dir + 'GpuWorldRendererWebGPU.js');
-                const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+                const { requestWebGpuDevice } = await import(dir + 'wgpu/GpuDeviceManager.js');
+                const { device } = await requestWebGpuDevice();
                 const gl = new OffscreenCanvas(4, 1).getContext('webgl2');
                 function paint(canvas, values, x = 0) {
                     const ctx = canvas.getContext('2d');
