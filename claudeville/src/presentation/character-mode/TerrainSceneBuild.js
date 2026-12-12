@@ -26,6 +26,7 @@ import { buildRestSeatPropSprites } from './RestSeats.js';
 import { buildOpenFrontSprites } from './OpenFront.js';
 import { ashSkerry, PINE_BOUNDS, STONE_PINES, stonePine } from './CoastalGardens.js';
 import { buildGuildFrontSprites } from './GuildFronts.js';
+import { highlandSteps, isHighland } from './HighlandMasonry.js';
 import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
 import { buildTidalRails, tidalQuarterSteps } from './TidalQuarter.js';
 import { buildQuarryCoastSprites, drawQuarryRoad, quarryCoastSteps } from './QuarryCoast.js';
@@ -1388,6 +1389,8 @@ export const terrainSceneBuild = {
             // foam and every water pixel, then the stratified cliff under land
             // edge tiles only (the sea meets the cached outer ocean).
             () => this._runTerrainBakePasses(ctx, 'coast'),
+            // The Archive spring crosses in front of the lower western ledges.
+            ...highlandSteps(this.surfaceRegistry, layer => layer.draw(ctx)),
             () => drawRaisedCoast(ctx, this.surfaceRegistry),
             () => this._drawTerrainOverlayTiles(ctx),
             ...civicMasonrySteps(this.surfaceRegistry, layer => layer.draw(ctx), this.propWinter?.season, this.propWinter?.bucket),
@@ -1502,7 +1505,8 @@ export const terrainSceneBuild = {
         };
         for (const surface of this.surfaceRegistry.surfaces) {
             const { tx, ty } = tileCoords(surface.tile);
-            // The high stairs and coping are part of the continuous civic masonry.
+            // The raised districts bake their own stairs and coping.
+            if (isHighland(surface.route)) continue;
             if (surface.route === 'archiveTerrace' || surface.route === 'commandKeepRise') continue;
             if (surface.kind === 'stair') {
                 const [, a, b] = surface.plane16;

@@ -76,12 +76,25 @@ const EDGE_EPS = 1e-9;
 
 // ------------------------------------------------------------------ E2 sculpted sites
 
+// Inclusive y and x ranges, optionally followed by the height and walk
+// override of a shoulder. Only the paved lookout opens onto the sea cliffs.
 const SITE_ROWS = {
     commandKeepRise: [[14, 19, 13, 18]],
-    windmillKnoll: [[0, 0, 9, 11], [1, 1, 9, 13], [2, 2, 11, 13]],
-    lighthouseHeadland: [[8, 10, 27, 29], [11, 12, 26, 29], [13, 13, 26, 28]],
+    windmillKnoll: [
+        [0, 1, 9, 13], [2, 2, 10, 13], [0, 1, 14, 14, 24],
+        [0, 2, 8, 8, 24], [0, 1, 7, 7, 24], [3, 3, 9, 9, 16, false],
+    ],
+    lighthouseHeadland: [
+        [8, 9, 27, 29], [10, 10, 23, 29], [11, 11, 22, 29], [12, 12, 23, 29],
+        [13, 13, 24, 28], [14, 14, 26, 26], [13, 13, 22, 22, 24],
+    ],
     archiveTerrace: [[15, 18, 3, 10]],
-    westSeaCliffs: [[12, 16, 0, 1], [17, 21, 0, 0]],
+    westSeaCliffs: [
+        [12, 13, 0, 1, 48, true],
+        [14, 14, 0, 0, 56], [15, 16, 0, 0], [14, 15, 1, 1, 40], [16, 16, 1, 1, 24],
+        [17, 17, 0, 0, 56], [18, 18, 0, 0, 48], [19, 19, 0, 0, 40],
+        [20, 20, 0, 0, 28], [21, 21, 0, 0, 16],
+    ],
 };
 
 function siteBounds(name) {
@@ -89,6 +102,8 @@ function siteBounds(name) {
     return Object.freeze({ x0: Math.min(...rows.map(row => row[2])), x1: Math.max(...rows.map(row => row[3])),
         y0: Math.min(...rows.map(row => row[0])), y1: Math.max(...rows.map(row => row[1])) });
 }
+
+export const HIGHLAND_ROUTES = Object.freeze(['windmillKnoll', 'lighthouseHeadland', 'westSeaCliffs']);
 
 export const E2_SCULPTED_SITES = Object.freeze({
     commandKeepRise: Object.freeze({
@@ -105,20 +120,20 @@ export const E2_SCULPTED_SITES = Object.freeze({
         id: 'windmillKnoll',
         name: 'Windmill Knoll',
         landmark: 'windmill',
-        elevationPx: 8,
-        elevation16: 128,
+        elevationPx: 48,
+        elevation16: 768,
         walkable: true,
-        stairFlights: 1,
+        stairFlights: 2,
         bounds: siteBounds('windmillKnoll'),
     }),
     lighthouseHeadland: Object.freeze({
         id: 'lighthouseHeadland',
         name: 'Lighthouse Headland',
         landmark: 'watchtower',
-        elevationPx: 8,
-        elevation16: 128,
+        elevationPx: 48,
+        elevation16: 768,
         walkable: true,
-        stairFlights: 1,
+        stairFlights: 2,
         bounds: siteBounds('lighthouseHeadland'),
     }),
     archiveTerrace: Object.freeze({
@@ -135,10 +150,10 @@ export const E2_SCULPTED_SITES = Object.freeze({
         id: 'westSeaCliffs',
         name: 'West Sea Cliffs',
         landmark: null,
-        elevationPx: 24,
-        elevation16: 384,
+        elevationPx: 64,
+        elevation16: 1024,
         walkable: false,
-        stairFlights: 0,
+        stairFlights: 2,
         bounds: siteBounds('westSeaCliffs'),
     }),
 });
@@ -1580,22 +1595,27 @@ const EMPTY_SURFACES = Object.freeze([]);
 const WATER_PLANE16 = Object.freeze([-16, 0, 0]);
 const ZERO_PLANE16 = Object.freeze([0, 0, 0]);
 
-// The shoulders follow the dry shoreline and the public approaches around each
-// landmark. Each row is [first y, last y, first x, last x], inclusive.
-// Low approach, ascending unit vector, flight count. The high landing sets the rise.
+// Low approach, ascending unit vector, flight count. The two landings
+// determine the grade, including the bend above the Tavern at (22, 13).
 const ASCENTS = [
     [20, 19, -1, 0, 1],
     [13, 21, 0, -1, 1],
     [14, 21, 0, -1, 1],
     [15, 21, 0, -1, 1],
-    [9, 2, 1, 0, 1],
-    [15, 2, -1, 0, 1],
-    [24, 13, 1, 0, 1],
+    [8, 4, 0, -1, 1],
+    [5, 0, 1, 0, 1],
+    [8, 2, 1, 0, 1],
+    [16, 2, -1, 0, 2],
+    [16, 1, -1, 0, 1],
+    [20, 13, 1, 0, 1],
+    [22, 13, 0, -1, 1],
+    [26, 17, 0, -1, 2],
+    [4, 12, -1, 0, 2],
     [9, 20, 0, -1, 2],
     [10, 20, 0, -1, 2],
 ];
 
-export const VILLAGE_TERRAIN_REVISION = 'village-three-waters-1';
+export const VILLAGE_TERRAIN_REVISION = 'village-three-waters-2';
 
 export function createVillageTerrain() {
     const tiles = new Map();
@@ -1607,10 +1627,10 @@ export function createVillageTerrain() {
     }
     for (const [route, rows] of Object.entries(SITE_ROWS)) {
         const site = E2_SCULPTED_SITES[route];
-        for (const [y0, y1, x0, x1] of rows) {
+        for (const [y0, y1, x0, x1, height = site.elevationPx, walk = site.walkable] of rows) {
             for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-                put(x, y, 2, 'floor', [site.elevation16, 0, 0], {
-                    route, material: site.walkable ? 'ashlar' : 'slate', legacy: site.walkable, selectable: site.walkable, walk: site.walkable, landmark: site.landmark,
+                put(x, y, 2, 'floor', [height * HEIGHT_SCALE, 0, 0], {
+                    route, material: walk ? 'ashlar' : 'slate', legacy: walk, selectable: walk, walk, landmark: site.landmark,
                 });
             }
         }
@@ -1618,14 +1638,18 @@ export function createVillageTerrain() {
     for (const [x, y, dx, dy, flights] of ASCENTS) {
         const edge = dx > 0 ? 1 : dx < 0 ? 3 : dy > 0 ? 2 : 0;
         const top = tileIndex(x + dx * (flights + 1), y + dy * (flights + 1));
-        const rise = tiles.get(top).surfaces[0].plane16[0] / flights;
-        let from = put(x, y, 0, 'floor', [0, 0, 0], { walk: true, material: 'road' });
+        const high = tiles.get(top).surfaces[0];
+        const base = tiles.get(tileIndex(x, y))?.surfaces[0];
+        const start = base?.plane16[0] ?? 0;
+        const rise = (high.plane16[0] - start) / flights;
+        const route = HIGHLAND_ROUTES.includes(high.route) ? high.route : null;
+        let from = base ? [tileIndex(x, y), base.id] : put(x, y, 0, 'floor', [0, 0, 0], { walk: true, material: 'road' });
         for (let i = 1; i <= flights + 1; i++) {
             const tx = x + i * dx, ty = y + i * dy;
-            const low = rise * (i - 1);
+            const low = start + rise * (i - 1);
             const to = i > flights ? [tileIndex(tx, ty), 2]
                 : put(tx, ty, 3, 'stair', [low + (dx < 0 || dy < 0 ? rise : 0), dx * rise, dy * rise],
-                    { walk: true, material: 'ashlar' });
+                    { walk: true, material: 'ashlar', route });
             links.push({ from, to, fromEdge: edge, toEdge: (edge + 2) % 4, bidirectional: true });
             from = to;
         }

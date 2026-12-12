@@ -1610,15 +1610,14 @@ function* terraceBands(registry, pixels, pass) {
     }
 }
 
-// CoastBake paints after the ground bake. These raised rock and water tiles
-// must cover the flat beach/water underneath, before bridges and scenery.
+// Reassert the raised pools after CoastBake. HighlandMasonry paints the
+// sea cliffs with the same sloped faces as their walkable approaches.
 export function drawRaisedCoast(ctx, registry) {
     if (!registry) return;
     const neighborHeight = (x, y) => x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE ? 0 : registry.aggregateHeightAt(x, y);
-    const raised = registry.surfaces.filter(s => s.route === 'westSeaCliffs' || (s.kind === 'water' && s.plane16[0] > 0))
+    const raised = registry.surfaces.filter(s => s.kind === 'water' && s.plane16[0] > 0)
         .map(s => ({ s, ...tileCoords(s.tile) })).sort((a, b) => a.tx + a.ty - b.tx - b.ty);
     for (const { s, tx, ty } of raised) {
-        const rock = s.route === 'westSeaCliffs';
         const h = planeHeight(s.plane16);
         const center = tileToWorld(tx, ty);
         for (let dx = -HALF_W; dx < HALF_W; dx++) {
@@ -1628,31 +1627,14 @@ export function drawRaisedCoast(ctx, registry) {
             const front = Math.ceil(center.y + span - h - 0.5);
             const lower = neighborHeight(tx + Number(east), ty + Number(!east));
             const end = Math.ceil(center.y + span - lower - 0.5);
-            const grain = Math.floor(hash2(x >> 2, tx + ty, 83) * 3);
             const backExposed = neighborHeight(tx - Number(!east), ty - Number(east)) < h;
-            const crest = front - (rock && end > front ? grain : 0);
-            const skyline = top - (rock && backExposed ? grain : 0);
-            for (let y = skyline; y < Math.max(crest, end); y++) {
-                const row = y - crest;
+            for (let y = top; y < Math.max(front, end); y++) {
+                const row = y - front;
                 let color;
-                if (rock) {
-                    // Fractures run across tiles, with broader weathered plates on top.
-                    const plate = (x + (y >> 1) * 3 + 2 * grain) & 15;
-                    const seam = (y + (x >> 2) + grain) & 7;
-                    let stop;
-                    if (row < 0) {
-                        stop = plate < 2 && seam < 5 ? 2 : seam === 0 && plate < 10 ? 4 : 3;
-                        if ((row >= -grain - 1 && end > front) || (y === skyline && backExposed)) stop = 4;
-                    } else {
-                        const bed = (row + (x >> 4) + grain) & 7;
-                        stop = row === 0 ? 4 : bed < 2 || (plate === 0 && bed < 6) ? 1 : east ? 2 : 3;
-                    }
-                    color = ART_RAMPS.cliff[stop];
-                } else if (row < 0) {
-                    const rim = (y === top && backExposed)
-                        || (y === crest - 1 && lower < h);
+                if (row < 0) {
+                    const rim = (y === top && backExposed) || (y === front - 1 && lower < h);
                     color = rim ? ART_RAMPS.ashlar[5] : ART_RAMPS.shallowWater[Number(((x >> 2) + 3 * y) % 11 === 0)];
-                } else color = ART_RAMPS.ashlar[wallCourseStop(x, row, end - crest, east)];
+                } else color = ART_RAMPS.ashlar[wallCourseStop(x, row, end - front, east)];
                 ctx.fillStyle = color;
                 ctx.fillRect(x, y, 1, 1);
             }

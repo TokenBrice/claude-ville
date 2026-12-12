@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
-import { APPROACH_FILES, COURTYARD_STANDS, COMMAND_QUEUE, VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
+import { APPROACH_FILES, COURTYARD_STANDS, COMMAND_QUEUE, PORTAL_SPAWN_TILE, REST_SEATS, REST_STANDS, VILLAGE_GATE } from '../../claudeville/src/config/townPlan.js';
 import { AMBIENT_SCENIC_POINTS } from '../../claudeville/src/config/scenery.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { createSurfaceRegistry, createVillageTerrain, projectSurface,
     spillContact, supportHeight, tileCoords, VILLAGE_SURFACES as village } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
+import { isHighland } from '../../claudeville/src/presentation/character-mode/HighlandMasonry.js';
 import { createE2PilotTerrain } from './support/e2-pilot-terrain.mjs';
 import { buildingCenterToWorld, pickSurfaceAtWorld, tileToWorld, tileToWorldElevated, worldToTile } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
@@ -37,8 +38,8 @@ test('plan coordinates stay exact and projected picks resolve the visible plane 
     pick(pilot, 10.25, 10, 3, 6);
     pick(pilot, 11, 10, 2, 8);
     pick(pilot, 9, 11, 2, 8);
-    for (const [x, y, h, site] of [[15, 16, 24, 'commandKeepRise'], [10, 1, 8, 'windmillKnoll'],
-        [28, 10, 8, 'lighthouseHeadland'], [6, 17, 48, 'archiveTerrace'], [0, 16, 24, 'westSeaCliffs']]) {
+    for (const [x, y, h, site] of [[15, 16, 24, 'commandKeepRise'], [10, 1, 48, 'windmillKnoll'],
+        [28, 10, 48, 'lighthouseHeadland'], [6, 17, 48, 'archiveTerrace'], [0, 16, 64, 'westSeaCliffs']]) {
         assert.equal(supportHeight(x, y, village), h);
         const hit = pick(village, x, y, 2, h);
         assert.equal(hit.surface.route, site);
@@ -58,7 +59,7 @@ test('plan coordinates stay exact and projected picks resolve the visible plane 
     assert.equal(pickSurfaceAtWorld(-10000, 2), null);
 });
 
-test('only the declared stair ends admit climbs and the cliff never becomes a spawn or route', () => {
+test('only the declared stair ends admit climbs and the bare cliff never becomes a spawn or route', () => {
     const grid = new Uint8Array(1600);
     for (const { tile } of pilot.surfaces) grid[tile] = 1;
     const paths = new Pathfinder(grid, { surfaceRegistry: pilot });
@@ -97,10 +98,19 @@ test('the sculpted live walk grid reaches all nine entrances, visit, overflow, a
     const destinations = BUILDING_DEFS.flatMap(b => [b.entrance, ...b.visitTiles, ...(VISIT_OVERFLOW_TILES[b.type] || []),
         ...(APPROACH_FILES[b.type] || []), ...(COURTYARD_STANDS[b.type] || [])]);
     assert.equal(buildings.size, 9);
-    for (const point of [...destinations, ...COMMAND_QUEUE.slots, ...COMMAND_QUEUE.overflow, ...AMBIENT_SCENIC_POINTS]) {
+    const lookout = [{ tileX: 0, tileY: 12 }, { tileX: 1, tileY: 13 }];
+    for (const point of [...destinations, ...COMMAND_QUEUE.slots, ...COMMAND_QUEUE.overflow, ...AMBIENT_SCENIC_POINTS,
+        ...REST_SEATS, ...Object.values(REST_STANDS).flatMap(stand => stand.tiles), PORTAL_SPAWN_TILE, ...lookout]) {
         const tile = { tileX: Math.round(point.tileX), tileY: Math.round(point.tileY) };
         assert.ok(paths.isWalkable(tile.tileX, tile.tileY), JSON.stringify(tile));
         assert.deepEqual(paths.findPath(gate, tile, scenery.getBridgeTiles()).at(-1), { ...tile, surfaceId: village.resolveLegacySurface(tile.tileX, tile.tileY).surfaceId });
+    }
+    for (const link of village.links) {
+        if (!isHighland(village.getSurfaceByKey(link.to).route)) continue;
+        const a = tileCoords(link.from[0]), b = tileCoords(link.to[0]);
+        assert.ok(paths.isWalkable(a.tx, a.ty) && paths.isWalkable(b.tx, b.ty), JSON.stringify(link));
+        assert.ok(paths.surfaceSegmentClear(a.tx, a.ty, b.tx, b.ty, link.from[1], link.to[1]));
+        assert.ok(paths.surfaceSegmentClear(b.tx, b.ty, a.tx, a.ty, link.to[1], link.from[1]));
     }
 });
 
@@ -127,8 +137,8 @@ test('both draw paths use four 64px spillway frames at 6 Hz, and missing images 
     const source = { width: 256, height: 96 };
     const villageHost = { surfaceRegistry: village, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
     const villageProps = IsometricRenderer.prototype._buildTerraceProps.call(villageHost);
-    assert.deepEqual(new Set(villageProps.map(p => p.id)), new Set([
-        'prop.terraceCorner.outer', 'prop.lagoonSpillway', 'prop.terraceStair.se', 'prop.terraceStair.nw']));
+    assert.deepEqual(villageProps.map(p => p.id), Array(3).fill('prop.lagoonSpillway'),
+        'the terrain bake owns all high stairs and parapets');
     const host = { surfaceRegistry: pilot, motionScale: 1, motionTimeMs: 0, assets: { get: () => null } };
     const props = IsometricRenderer.prototype._buildTerraceProps.call(host);
     assert.ok(props.some(p => p.id === 'prop.lagoonSpillway'));
