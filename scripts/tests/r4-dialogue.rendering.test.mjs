@@ -291,11 +291,11 @@ test('a cut line keeps no empty cells: every plate fits the words it paints', ()
     for (let i = 0; i < column.historyCount; i++) {
         assert.equal(column.historyTextWidth[i], lines[i + 1].length * THOUGHT_CHAR_ADVANCE);
     }
-    // A low-confidence label keeps its '?' while whole and gives it up to the
-    // ellipsis once cut; the box follows either way.
+    // Keep the confidence marker on shortened descriptions too. Its
+    // reserved cell follows the ellipsis.
     for (const [text, painted] of [
         ['Reading the adapter registry', 'Reading the adapter registry?'],
-        ['Reading the adapter registry rows', 'Reading the adapter registry…'],
+        ['Reading the adapter registry rows', 'Reading the adapter registry…?'],
     ]) {
         const marked = paint([line(text, 0.5)]);
         assert.deepEqual(marked.lines, [painted]);
