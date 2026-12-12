@@ -80,6 +80,28 @@ function whenIdle(callback) {
     else setTimeout(callback, 0);
 }
 
+// Use spare time between first-reveal frames only for private preparation.
+// Never publish an image off-frame. A cache hit, teardown or new season can
+// supersede this job at any point, and a busy browser can skip idle entirely.
+function prepareBetweenFrames(renderer, job) {
+    if (typeof requestIdleCallback !== 'function' || job.idlePending || !job.prepare?.length) return;
+    job.idlePending = true;
+    requestIdleCallback(deadline => {
+        job.idlePending = false;
+        if (renderer._terrainRestage !== job || renderer._disposed || renderer._terrainArtifactRead?.ready) return;
+        try {
+            const stop = performance.now() + 7;
+            for (let i = 0; i < 12 && job.prepare.length && deadline.timeRemaining() >= 6; i++) {
+                renderer._stepTerrainRestage(job);
+                if (renderer._terrainRestage !== job || renderer._disposed || performance.now() >= stop) break;
+            }
+        } catch (error) {
+            // Hand failures to the renderer's normal frame-recovery path.
+            job.preparationError = error;
+        }
+    });
+}
+
 const FAST_PROP_CSS_PIXELS = 800_000;
 
 const FAST_PROP_MIN_ZOOM = 1.5;
@@ -849,7 +871,20 @@ export const terrainSceneBuild = {
         }
         if (prepareCold) {
             const job = this._terrainRestage ||= { key, bounds, dpr, season, fields: {}, cold: true };
-            this._stepTerrainRestage(job);
+            // A generator can yield in a few microseconds at a material or
+            // layer boundary. Coalesce those bands only during first reveal.
+            // Leave 5 ms for a last full band inside the 9 ms slice target.
+            // Recheck ownership after each step (including cancellation).
+            if (job.preparationError) {
+                this._cancelTerrainRestage();
+                throw job.preparationError;
+            }
+            const deadline = performance.now() + 3.5;
+            for (let band = 0; band < 12; band++) {
+                this._stepTerrainRestage(job);
+                if (this._terrainRestage !== job || this._disposed || performance.now() >= deadline) break;
+            }
+            if (this._terrainRestage === job) prepareBetweenFrames(this, job);
             return this.terrainCache ? { canvas: this.terrainCache, bounds } : null;
         }
         // Capture and recovery callers need a complete canvas before returning.
@@ -1134,7 +1169,7 @@ export const terrainSceneBuild = {
 
     _prepareTerrainArtifactFrame(allowWait = false) {
         if (!this._terrainArtifactReadAllowsBake(allowWait)) return false;
-        // Hold presentation while the live loop advances one cold-bake slice per frame.
+        // Hold presentation while the live loop advances a time-bounded group of cold-bake bands.
         // Explicit renderNow captures can still finish the surface in their own task.
         if (!this.terrainCache && !this._terrainResident && !this._forceFreshGpuOutput
             && typeof requestAnimationFrame === 'function') {
