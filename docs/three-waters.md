@@ -67,3 +67,46 @@ A local paired CPU probe alternated six runs of the flat-coast ground fixture fr
 Four Frontier hardware checks passed on this checkout. The warm-start fixture now holds the date at summer noon through reload. Previously a clear noon could reload into real winter frost, correctly invalidating the saved terrain. With matching inputs the reload recorded one cache hit, zero bakes and zero writes. Device recovery, Harbor reflection bounds and Archive depth also passed.
 
 The full local run remains unconfirmed on timing. The final isolated ground and winter checks measured 16.79 ms and 17.32 ms respectively against a 9 ms maximum per slice with all 16 logical CPUs busy. The same checks also exceeded the cap locally on the release baseline. Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, furnished interiors and climate-specific details in their later milestones.
+
+## Milestones 2–5 · December 12, 2026
+
+The following work is local development after The Lamplighters. The release tag remains at `5d15c9ba`. The village keeps its authored landmarks and character sheets. The renderer now builds surrounding terrain, facades, furnishings and gestures in code on the same art grid. There are no new runtime dependencies.
+
+### 2. The Sculpted Isle
+
+Windmill Knoll and Lighthouse Headland reach 48 art pixels, with lower landings and bidirectional stair links. The west cliffs reach 64 pixels. Their paved lookout is walkable. The broken aqueduct, quarry ledges and outlying sea arch are scenery. Portal, Mine, Forge and Harbor keep their existing walk heights, entry points and shipping clearances. The Ash islet has a broken rim of slate, projecting roots and flowering ground cover. Two stone pines lean over the north bank.
+
+The Archive spring enters the original river. Broken current strokes, bridge eddies, four rain outlets and the harbor tide share the existing water timing. The natural beaches, protected coves, tidal pools, stepped stone quays and timber landings use distinct surface treatments. Door and dock coordinates still come from the village layout. When changing a surface, verify the walk graph, projected feet, light origins and picks together.
+
+### 3. The Living Guilds
+
+All nine landmarks have exterior details and furnished views at inspection scale. Select Command, Archive, Harbor, Watchtower or Mine at 2× or closer, or dwell with the Glass, to see a room open. Tavern, Forge, Portal and Taskboard already expose their working faces. Their fittings appear at inspection zoom without a second roof transition. Projected furniture remains in the depth pass. Wall-mounted pieces on WebGPU share the owning landmark's depth page. The assay room masks the exterior crystal glow. A small folio turns on a bracket beside the Archive entrance.
+
+The action rules follow the evidence available to the renderer.
+
+- Readers and smiths use their desks and anvils only after reaching a real work slot. Pausing over the workpiece separates hammer strikes. Command seats use the parapet as support.
+- A fresh observed question, approval or plan review can carry a scroll. The original attention mark retains priority. A real dispatch can put a sealed letter in the child's free hand.
+- Nine pairs of work positions across six landmarks support two-person worktables. The pair must be working at the same place in the same project, linked by an explicit team or a recent concurrent file observation that includes a writer. Queues and existing reservations take precedence.
+- Verified publication releases the existing ship's mooring and unfurls its sails. Replayed, unchanged, contradictory and dry-run evidence cannot manufacture a departure.
+
+### 4. The Four Seasons
+
+The daily light moves from rose stone through a clear overhead key to low honey light, cobalt dusk and silver night. The local lamp clock is independent of the color treatment. Door pools and reflections follow raised entrances. Directional surface tint leaves the authored fire material alone. The shade field and local lights continue using the existing render passes.
+
+Snow settles differently on the parapets, stair shoulders and trampled promenade. Eaves shelter the ground, occupied glass thaws nearby slate, wet footsteps depend on actual foot contacts, and one wind field moves foliage, signs and smoke. Songbirds fly between trees, gulls skim clear water and animals seek cover in storms. Reduced motion holds the poses and suppresses transient effects.
+
+### 5. The Final Illuminations
+
+The desktop header is 44 px high. The sidebar is 216 px open and 40 px collapsed. A 1920 × 1080 desktop view with an open sidebar now has a 1704 × 1036 World canvas at 1×. Camera framing accounts for landmark bounds and the oldest actionable request. Measured labels reserve their actual widths, including uncertainty suffixes. Routine labels yield space in crowds. The mobile profile still uses its own drawer and activity sheet.
+
+Cold starts group short terrain bands into bounded batches. Spare browser time can advance private preparation. The renderer publishes the completed fields and surface together. A changed key, cache hit or disposed renderer supersedes pending work. The terrain bake key advanced to `visual-terrain-v3.6`.
+
+### Verification record
+
+- Compared matching fixed WebGPU views at six authored solar times. The six tracked reference cases also cover the 100-agent workload, snow, the harbor, and both Frontier and ordinary WebGPU night rendering. The twenty-four extra columns and four extra rows required new reference dimensions. The scenes were inspected before acceptance. All reported stable readbacks, zero page errors, zero label collisions, zero unintended body overlaps and zero hidden critical heads. Intentional depth overlaps remain counted separately.
+- The 100-agent reference held 101,956,406 bytes of cached textures. The largest cache among the six held 132,285,174 bytes against a 167,411,712-byte limit. These counters cover the texture cache only.
+- Checked the complete overlay and world together for every landmark by day at 3× and at night at 2×. Checked daytime and rainy night views on WebGL and Canvas. At 1280 × 720 the presentation opened with 0, 6, 24 and 100 agents and a nine-agent waiting queue, with both sidebar states. A close shot can show only part of a crowd. Offscreen alerts remain available.
+- The five opt-in hardware cases cover atlas readback, surface order and device recovery, Harbor reflection bounds, the banked furnace and warm reload, and the Archive crossing and spillway. The warm reload reported one hit and zero bakes. Sampled ground timing on the integrated code passed the 9 ms cap in all four seasonal fixtures.
+- The early startup experiment measured the delay spent on terrain during cold page loads. Two runs went from 7.15 and 7.40 seconds to 5.18 and 5.13 seconds on the same district with the new scheduler. The measurements predate the final integration of the other districts. They isolate the scheduling decision and do not predict end-to-end startup on other systems.
+- A fresh second run of all six WebGPU cases passed the visual comparison against the reviewed references. The full repository validation passed. The hardware-enabled subset passed 47 tests with zero skips, including all five cases skipped in the ordinary suite.
+- The 24-agent WebGPU soak used Frontier at 1440 × 900, zoom 1 and clear noon. After ten seconds of warmup the quieter 20-second run recorded 1,177 animation frame callbacks, 16.7 ms median and 16.8 ms p95, with full quality throughout and zero level changes. The test passed its 60 Hz pacing criteria. A 12-second run alongside validation reached 33.4 ms p95. Another 20-second run under heavy CPU contention reached 66.7 ms p95 with adaptive quality changes. Both missed the pacing target. These measurements describe this host and workload. Repeat with `npm run world:benchmark-fps -- --mode=soak --scenario=dense-24-agents --renderer=webgpu --frontier=on --duration-seconds=20 --warmup-seconds=10 --conditions=12:clear --viewport=1440x900 --zoom=1`.
