@@ -13,7 +13,10 @@ import {
 } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 import {
     bayerDissolveLevelReady,
+    drawHullFallback,
     hullGeometry,
+    hullRecords,
+    riggedHullStrip,
     prebuildBayerDissolveLevel,
     wakeStamp,
 } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
@@ -186,6 +189,36 @@ test('1.3: wake stamps key on their taper step; step 0 draws none', () => {
         assert.equal(wakeStamp(1, 0.5, 64, 40).key, full.key, 'omitted taper is the full wake');
         assert.equal(wakeStamp(1, 0.5, 64, 40, 0), null);
         assert.equal(wakeStamp(1, 0.5, 64, 40, 2), two, 'cached per step');
+    });
+});
+
+test('the Canvas and resident paths share the rigged strip and every advancing wake stamp', () => {
+    withFakeCanvas(made => {
+        const strip = { key: 'rig', image: { width: 160, height: 32 }, frameWidth: 32, anchorX: 16, anchorY: 30 };
+        const rigged = riggedHullStrip(strip, 2);
+        assert.notEqual(rigged.image, strip.image);
+        assert.equal(riggedHullStrip(strip, 2), rigged);
+        assert.equal(riggedHullStrip(strip, 0), riggedHullStrip(strip, 0));
+        const wake = { dirX: -1, dirY: 0.5, length: 72, hold: 28, taperStep: 3 };
+        const pose = { id: 'rig', strip: rigged, frame: 2, x: 300, y: 600, alpha: 1, reflect: false, wake };
+        const textures = new Set();
+        for (let pass = 0; pass < 2; pass++) {
+            const starts = made();
+            for (let phase = 0; phase < 4; phase++) {
+                wake.sternPhase = phase;
+                const [foam, hull] = hullRecords(pose);
+                const canvas = anyCtx();
+                drawHullFallback(canvas, pose);
+                const draws = canvas.calls.filter(([method]) => method === 'drawImage');
+                assert.equal(draws[0][1], foam.source);
+                assert.deepEqual(draws[0].slice(2, 4), [foam.x, foam.y]);
+                assert.equal(draws[1][1], hull.source);
+                assert.equal(hull.source, rigged.image);
+                textures.add(foam.textureKey);
+            }
+            if (pass) assert.equal(made(), starts, 'no new canvases after warmup');
+        }
+        assert.equal(textures.size, 4);
     });
 });
 

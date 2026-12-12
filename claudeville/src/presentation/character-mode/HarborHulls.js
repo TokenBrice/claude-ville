@@ -24,7 +24,7 @@ import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { materialClassId } from './MaterialRegistry.js';
-import { WAKE_TAPER_FULL, wakeV } from './EffectStamps.js';
+import { ALPHA_QUANTA, WAKE_TAPER_FULL, wakeTaperParams, wakeV } from './EffectStamps.js';
 // CoastBake imports EmitterCuts, which imports this module: every CoastBake
 // binding below is read at call time only, never while the module evaluates.
 import {
@@ -425,6 +425,69 @@ export function liveryStrip(strip, accent, stripeRow) {
     const liveried = { ...strip, image: canvas, liveryKey: key };
     touch(_livery, key, { source: strip.image, strip: liveried }, LIVERY_CACHE_LIMIT);
     return liveried;
+}
+
+// Reef the cloth inside its own rigging. The sail panels in the authored
+// strips use the sand ramp, with plaza colours in the folds. Gather each
+// panel up to its own yard, leaving the stays, lamps and waterline intact.
+// Work on all five rolls together, once per held step, so the hit mask,
+// reflection and both renderers see exactly the same moving hem.
+export const FULL_SAIL = 5;
+const _reefed = new WeakMap();
+const _unfurling = new Map();
+const UNFURL_CACHE_LIMIT = 8;
+function opaquePixel(hex) {
+    return new Uint32Array(Uint8Array.of(...hexRgb(hex), 255).buffer)[0];
+}
+const SAIL_CLOTH = new Set([...ART_RAMPS.sand, ...ART_RAMPS.plaza.slice(2)].map(opaquePixel));
+const HEM_SHADOW = opaquePixel(ART_RAMPS.slate[1]);
+const HEM_BINDING = opaquePixel(ART_RAMPS.trimGold[1]);
+const HEM_LIGHT = opaquePixel('#f5e2b5');
+
+export function reefHullSails(data, width, height, step, frameWidth, mirrored) {
+    if (step >= FULL_SAIL) return;
+    const pixels = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+    const gathered = [0.45, 0.38, 0.27, 0.16, 0.07][step];
+    for (let x = 0; x < width; x++) {
+        // On the great ships and stacked hulls, leave the aft sails
+        // standing behind their fixed deck lanterns.
+        const fore = mirrored ? frameWidth - 1 - x % frameWidth : x % frameWidth;
+        const gather = frameWidth < 75 ? gathered : gathered * Math.min(1, (0.68 - fore / frameWidth) * 6);
+        if (gather <= 0) continue;
+        let y = 0;
+        while (y < height) {
+            if (!SAIL_CLOTH.has(pixels[y * width + x])) { y++; continue; }
+            const top = y;
+            while (y < height && SAIL_CLOTH.has(pixels[y * width + x])) y++;
+            if (y - top < 5) continue;
+            const fold = Math.round((y - top) * gather);
+            if (!fold) continue;
+            const hem = Math.max(top + 3, y - 1 - fold);
+            for (let row = hem + 1; row < y; row++) pixels[row * width + x] = 0;
+            pixels[hem * width + x] = HEM_SHADOW;
+            pixels[(hem - 1) * width + x] = HEM_BINDING;
+            pixels[(hem - 2) * width + x] = HEM_LIGHT;
+        }
+    }
+}
+
+export function riggedHullStrip(strip, step) {
+    if (step >= FULL_SAIL) return strip;
+    if (step === 0 && _reefed.has(strip)) return _reefed.get(strip);
+    const key = `${strip.liveryKey || strip.key || strip.spriteId}|sail${step}`;
+    const hit = _unfurling.get(key);
+    if (hit?.source === strip.image) return touch(_unfurling, key, hit, UNFURL_CACHE_LIMIT).strip;
+    const canvas = canvasOf(strip.image.width, strip.image.height);
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return strip;
+    ctx.drawImage(strip.image, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    reefHullSails(image.data, canvas.width, canvas.height, step, strip.frameWidth, strip.mirrored);
+    ctx.putImageData(image, 0, 0);
+    const rigged = { ...strip, image: canvas, liveryKey: key, pageable: step === 0 };
+    if (step === 0) _reefed.set(strip, rigged);
+    else touch(_unfurling, key, { source: strip.image, strip: rigged }, UNFURL_CACHE_LIMIT);
+    return rigged;
 }
 
 // ─── Phase 0.3 — the 4-step whole-texel Bayer dissolve ──────────────────────
@@ -846,20 +909,46 @@ function collarRecord(pose, g) {
 const _wakes = new Map();
 const WAKE_HEADINGS = 32;
 
+// Broken rolls of foam inside the bow wave. The outer arms stay continuous
+// past the waterline, then pairs of short combs peel off behind the stern.
+// Step by distance sailed so foam recedes faster on the offshore leg.
+function drawSternFoam(ctx, center, angle, length, hold, step, phase) {
+    const tail = wakeTaperParams(length, hold, step).length - hold;
+    const gx = -Math.cos(angle), gy = -Math.sin(angle);
+    for (const side of [-1, 1]) {
+        for (let d = 2 + (phase * 3 + (side > 0 ? 4 : 0)) % 12; d < tail; d += 12) {
+            const age = d / tail;
+            const spread = side * (hold * 0.14 + d * 0.24);
+            const reach = hold * 0.9 + d;
+            const width = age < 0.5 ? 4 : 2;
+            ctx.globalAlpha = ALPHA_QUANTA[age < 0.5 ? 1 : 2];
+            ctx.fillStyle = step > 1 && age < 0.5 ? WAKE_CREST : WAKE_FOAM;
+            for (let j = 0; j < width; j++) {
+                const across = spread + side * j;
+                const along = reach + (j >> 1);
+                const x = Math.round(center + gx * along - gy * across);
+                const y = Math.round(center + (gy * along + gx * across) / 2);
+                ctx.fillRect(x, y, 2, 1);
+            }
+        }
+    }
+    ctx.globalAlpha = 1;
+}
+
 // One cached stamp canvas per (heading bucket, length, fresh span, taper
 // step): the bow sits at the canvas centre. Phase 1.3 — a leaving hull's
 // wake tapers in 3 steps (`taperStep` 3 → 2 → 1, the open-water tail astern
 // of the hull shortening and step 1 foam only; 0 draws none: `wakeV`), its
 // step in the key so a tapered stamp never stands in for a full one (nor
 // shares its GPU texture).
-export function wakeStamp(dirX, dirY, length, hold = 0, taperStep = WAKE_TAPER_FULL) {
+export function wakeStamp(dirX, dirY, length, hold = 0, taperStep = WAKE_TAPER_FULL, sternPhase = null) {
     const angle = Math.atan2(dirY * 2, dirX);
     const bucket = ((Math.round(angle / (Math.PI * 2) * WAKE_HEADINGS) % WAKE_HEADINGS) + WAKE_HEADINGS) % WAKE_HEADINGS;
     const len = Math.max(8, Math.round(length / 4) * 4);
     const fresh = Math.max(0, Math.round(hold / 4) * 4);
     const step = Number.isFinite(Number(taperStep)) ? Math.max(0, Math.min(WAKE_TAPER_FULL, Math.round(Number(taperStep)))) : WAKE_TAPER_FULL;
     if (step <= 0) return null;
-    const key = `${bucket}|${len}|${fresh}|t${step}`;
+    const key = `${bucket}|${len}|${fresh}|t${step}|s${sternPhase}`;
     const hit = _wakes.get(key);
     if (hit) return touch(_wakes, key, hit, WAKE_CACHE_LIMIT);
     const size = len * 2 + 4;
@@ -868,13 +957,14 @@ export function wakeStamp(dirX, dirY, length, hold = 0, taperStep = WAKE_TAPER_F
     if (!ctx) return null;
     const a = bucket / WAKE_HEADINGS * Math.PI * 2;
     wakeV(ctx, size / 2, size / 2, Math.cos(a), Math.sin(a) / 2, { length: len, hold: fresh, color: WAKE_FOAM, crest: WAKE_CREST, thick: 2, taperStep: step });
+    if (sternPhase != null) drawSternFoam(ctx, size / 2, a, len, fresh, step, sternPhase);
     const stamp = { canvas, half: size / 2, key: `harbor-wake:${key}`, taperStep: step };
     return touch(_wakes, key, stamp, WAKE_CACHE_LIMIT);
 }
 
 function wakeRecord(pose) {
     const { wake, strip } = pose;
-    const stamp = wakeStamp(wake.dirX, wake.dirY, wake.length, wake.hold, wake.taperStep);
+    const stamp = wakeStamp(wake.dirX, wake.dirY, wake.length, wake.hold, wake.taperStep, wake.sternPhase);
     if (!stamp) return null;
     const bow = wakeBow(pose);
     const size = stamp.canvas.width;
@@ -1191,7 +1281,7 @@ export function drawHullFallback(ctx, pose, { ungradedOverlay = false, lightGrad
     ctx.save();
     ctx.globalAlpha = pose.alpha;
     if (pose.wake) {
-        const stamp = wakeStamp(pose.wake.dirX, pose.wake.dirY, pose.wake.length, pose.wake.hold, pose.wake.taperStep);
+        const stamp = wakeStamp(pose.wake.dirX, pose.wake.dirY, pose.wake.length, pose.wake.hold, pose.wake.taperStep, pose.wake.sternPhase);
         if (stamp) {
             const bow = wakeBow(pose);
             ctx.drawImage(tinted(stamp.key, stamp.canvas), bow.x - stamp.half, bow.y - stamp.half);

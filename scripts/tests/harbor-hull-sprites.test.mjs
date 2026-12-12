@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 import { PNG } from 'pngjs';
 
-import { hullCollarSpans } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
+import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { hullSprites } from './support/harbor-sim.mjs';
+import { FULL_SAIL, hullCollarSpans, reefHullSails } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import { HARBOR_SHIP_TIERS, HARBOR_STACK_TIERS } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 
@@ -56,6 +58,29 @@ function topLamp(image, frameWidth, frame) {
 
 test('the manifest lists every hull class and stack', () => {
     assert.deepEqual([...entries.keys()].sort(), [...HULL_KEYS].sort());
+});
+
+test('the mooring line meets timber through both views and every roll', t => {
+    const harbor = new HarborTraffic({ sprites: hullSprites() });
+    t.after(() => harbor.dispose());
+    harbor.setMotionScale(0);
+    for (const key of HULL_KEYS) {
+        const entry = entries.get(key);
+        const albedo = png(key);
+        const width = entry.width / entry.frames;
+        const [x, y] = entry.anchor;
+        for (const [view, heading] of entry.directions.entries()) {
+            let first;
+            const ctx = { save() {}, restore() {}, fillRect(px, py) { first ||= [px, py]; } };
+            harbor._drawMooringTick(ctx, { x, y, heading, status: 'docked' }, 1, { accent: '#ffffff' }, { key, spriteId: entry.id });
+            const [px, py] = first;
+            for (let roll = 0; roll < ROLL_DEGREES.length; roll++) {
+                const frame = view * ROLL_DEGREES.length + roll;
+                const offset = (py * entry.width + frame * width + px) * 4;
+                assert.equal(albedo.data[offset + 3], 255, `${key} ${heading} roll ${roll} touches the hull`);
+            }
+        }
+    }
 });
 
 for (const key of HULL_KEYS) {
@@ -130,6 +155,33 @@ function hexAt(data, i) {
 }
 
 for (const key of HULL_KEYS) {
+    test(`${key}: the reefed cloth opens without cutting a lantern or the keel on any roll`, () => {
+        const entry = entries.get(key);
+        const albedo = png(key);
+        const lights = png(key, 'emissive');
+        const width = entry.width / entry.frames;
+        for (let frame = 0; frame < entry.frames; frame++) {
+            const source = frameData(albedo, width, frame);
+            const lamps = frameData(lights, width, frame);
+            let last = Infinity;
+            for (let step = 0; step <= FULL_SAIL; step++) {
+                const pixels = source.slice();
+                reefHullSails(pixels, width, entry.height, step, width, false);
+                let missing = 0;
+                for (let i = 3; i < pixels.length; i += 4) {
+                    if (pixels[i] < lamps[i]) assert.fail(`lamp exposed on frame ${frame}, step ${step}`);
+                    if (pixels[i] < source[i]) missing++;
+                }
+                assert.ok(missing <= last, 'no backwards furl');
+                if (step === 0) assert.ok(missing > 0, `cloth gathered on frame ${frame}`);
+                last = missing;
+                const keel = (entry.anchor[1] - 1) * width * 4;
+                assert.deepEqual(pixels.subarray(keel), source.subarray(keel));
+                if (step === FULL_SAIL) assert.deepEqual(pixels, source);
+            }
+        }
+    });
+
     test(`${key}: the moored collar never paints foam over open water`, () => {
         const entry = entries.get(key);
         const albedo = png(key);

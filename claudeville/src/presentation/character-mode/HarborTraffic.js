@@ -13,6 +13,7 @@ import {
     gitEventKind,
     gitEventSources,
     normalizeGitEvent,
+    normalizePushStatus,
     parseEventTime,
     shortGitLabel,
 } from '../shared/GitEventIdentity.js';
@@ -51,7 +52,7 @@ import {
 import { drawPixelFlame, fillPixelEllipse } from './PixelShapes.js';
 import { PENNANT_REST_FRAME, currentPennantTime, currentPennantWind, drawBranchPennon, drawPennant, pennantFrame } from './PixelPennant.js';
 
-import { BAYER4, WAKE_CREST, WAKE_FOAM, anchorLampStrip, bayerDissolveStrip, prebuildBayerDissolveLevel, drawHullFallback, drawHullLamps, drawTideOverlayFallback, hullGeometry, hullHeadingDirection, hullLampPoints, hullLampStrip, hullMasthead, hullRecords, hullStrip, hullWaterlineY, liveryStrip, rollFrameIndex, tideOverlayRecord } from './HarborHulls.js';
+import { BAYER4, FULL_SAIL, riggedHullStrip, WAKE_CREST, WAKE_FOAM, anchorLampStrip, bayerDissolveStrip, prebuildBayerDissolveLevel, drawHullFallback, drawHullLamps, drawTideOverlayFallback, hullGeometry, hullHeadingDirection, hullLampPoints, hullLampStrip, hullMasthead, hullRecords, hullStrip, hullWaterlineY, liveryStrip, rollFrameIndex, tideOverlayRecord } from './HarborHulls.js';
 import { tideOverlayLayers } from './CoastBake.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
@@ -304,6 +305,25 @@ const MAX_SEEN_CHECKS_IDS = 512;
 
 // The repo flag's staff foot laps this many texels down the mast top.
 const FLAG_MAST_OVERLAP = 3;
+
+// Tying points on the planking, in art pixels from the waterline pivot.
+// [sternward, up] for south and north views, inside all five roll frames.
+// A stack ties only its nearest boat to the float.
+const MOORING_CLEATS = Object.freeze({
+    skiff: [7, 6, 9, 4],
+    cutter: [11, 7, 12, 5],
+    sloop: [12, 9, 14, 5],
+    brigantine: [18, 12, 21, 5],
+    galleon: [18, 18, 19, 15],
+    dreadnought: [12, 16, 22, 8],
+    flagship: [26, 17, 29, 12],
+    stack5: [20, 10, 23, 7],
+    stack10: [34, 12, 27, 18],
+    stack20: [39, 22, 38, 12],
+    stack30: [46, 19, 48, 16],
+    stack40: [47, 23, 38, 29],
+    stack50: [58, 17, 56, 18],
+});
 
 // 8.2 — a verified release sails from the pier (SM-3). The release's own
 // sloop (the existing sloop hull: one more ship record) appears at the
@@ -1216,8 +1236,15 @@ function canonicalRawGitEventKey(event, agent) {
     const type = gitEventKind(event);
     if (!type) return '';
     const project = rawGitEventProject(event, agent);
+    // A push keeps its operation id as a pending call gains its result,
+    // branch and verified SHAs. A tool call can contain several pushes,
+    // so sourceId alone is never an operation id.
+    const operation = event.id || event.eventId || event.uuid || event.key;
+    if (type === 'push') {
+        return operation ? `${type}\x1f${harborCanonicalRepoRoot(event, agent) || project}\x1f${operation}` : '';
+    }
     const sha = String(event.sha || event.commit || event.hash || event.commitSha || event.revision || '').trim().toLowerCase();
-    const explicitId = event.id || event.eventId || event.uuid || event.key || event.sourceId || '';
+    const explicitId = operation || event.sourceId || '';
     if (explicitId) {
         const discriminator = sha
             || event.commandHash
@@ -1262,6 +1289,19 @@ function preferCanonicalRawGitEvent(previous, candidate) {
     const type = gitEventKind(candidate.event);
     const previousTime = rawGitEventTime(previous.event);
     const candidateTime = rawGitEventTime(candidate.event);
+    if (type === 'push') {
+        const before = normalizePushStatus(previous.event);
+        const after = normalizePushStatus(candidate.event);
+        if ((before === 'unknown') !== (after === 'unknown')) return before === 'unknown';
+        // Frozen copies can predate the repository worker's containment
+        // pass. Never let a branch-only copy trump those verified SHAs.
+        if (before === after) {
+            const coverage = (candidate.event.landedShas?.length || 0) - (previous.event.landedShas?.length || 0);
+            if (coverage) return coverage > 0;
+            const refs = (candidate.event.refs?.length || 0) - (previous.event.refs?.length || 0);
+            if (refs) return refs > 0;
+        } else if (previousTime === candidateTime) return before === 'success';
+    }
     if (type === 'commit') {
         if (!previousTime) return candidateTime > 0;
         return candidateTime > 0 && candidateTime < previousTime;
@@ -1358,6 +1398,7 @@ function collectHarborGitEvents(agents, options = {}, stats = null) {
         seenSourceArrays.add(source);
         source.forEach((event, index) => {
             rawCount++;
+            if (event?.dryRun === true || event?.unresolved === true) return;
             const canonicalKey = canonicalRawGitEventKey(event, agent);
             const candidate = { event, agent, index, order: candidates.length };
             if (!canonicalKey) {
@@ -1398,6 +1439,10 @@ function collectHarborGitEvents(agents, options = {}, stats = null) {
     return events;
 }
 
+function refVersion(ref) {
+    return `${ref?.src}\x1e${ref?.dst}\x1e${ref?.status}\x1e${ref?.tag}\x1e${ref?.deleted}\x1e${ref?.sha}`;
+}
+
 function rawGitEventEdgeVersion(event) {
     if (!event) return '';
     return [
@@ -1416,6 +1461,9 @@ function rawGitEventEdgeVersion(event) {
         event.repoRoot || '',
         Array.isArray(event.landedShas) ? event.landedShas.join(',') : '',
         event.reason || '',
+        event.dryRun, event.inferredFailure, event.upToDate, event.tagsOnly, event.deleted,
+        event.type === 'push' ? event.stderr : '',
+        Array.isArray(event.refs) ? event.refs.map(refVersion).join('\x1d') : '',
         event.author?.name || '',
         Array.isArray(event.coAuthors) ? event.coAuthors.join(',') : '',
         event.worktree?.path || '',
@@ -1500,6 +1548,7 @@ function harborEventsVersion(events) {
         mix(event.checkout);
         mix(event.deleted);
         mix(event.tagsOnly);
+        mix(event.upToDate);
         // #6 — every field the reducer consumes, array contents included, so
         // a re-report that only enriches an event still reaches it.
         mix(event.tag);
@@ -1523,7 +1572,7 @@ function harborEventsVersion(events) {
         mix(event.scanSeq);
         mix(event.scannedAt);
         mix(event.branchesComplete);
-        if (Array.isArray(event.refs)) for (const ref of event.refs) mix(`${ref?.src}\x1e${ref?.dst}\x1e${ref?.status}\x1e${ref?.tag}\x1e${ref?.deleted}\x1e${ref?.sha}`);
+        if (Array.isArray(event.refs)) for (const ref of event.refs) mix(refVersion(ref));
         if (Array.isArray(event.replacements)) for (const entry of event.replacements) mix(`${entry?.oldSha}\x1e${entry?.newSha}`);
     }
     return `${events?.length || 0}:${first.toString(36)}:${second.toString(36)}`;
@@ -3901,7 +3950,7 @@ export class HarborTraffic {
                 const repo = String(push?.project || '');
                 const live = firstLive.get(repo);
                 if (!live || this._maidenVoyageRepos.has(repo)) continue;
-                if (push.id === live.pushId || (push.status || 'unknown') !== 'success' || push.tagsOnly || push.deleted) continue;
+                if (push.id === live.pushId || (push.status || 'unknown') !== 'success' || push.tagsOnly || push.deleted || push.noCargo) continue;
                 if (Number(push.eventTime) < live.at) record(repo);
             }
         }
@@ -5326,7 +5375,7 @@ export class HarborTraffic {
                 horizonProgress = dissolveMs > 0
                     ? clamp((now - timeline.dissolveStartAt) / dissolveMs, 0, 1)
                     : (now >= timeline.visualEndAt ? 1 : 0);
-                extra = { remainingTiles: Math.max(0, runLength - distance) };
+                extra = { remainingTiles: Math.max(0, runLength - distance), sailedTiles: distance };
                 // v0.23 A5 — a slow serpentine weave across the heading, by
                 // distance sailed, so a convoy never moves dead-straight; and
                 // P-D6 — an echelon: odd and even convoy members stand a third
@@ -5717,6 +5766,7 @@ export class HarborTraffic {
         }
         if (revealStep > 3) this._drawShipClassOverlay(ctx, ship, markAlpha, profile, shipClass, zoom);
         if (revealStep > 2) this._drawRepoFlag(ctx, ship, zoom, markAlpha, profile, shipClass);
+        if (whole && ship.status === 'departing') this._drawDepartureLantern(ctx, ship, shipClass);
         // U-P6 — one small heraldry shield per repo fleet, on its lead.
         if (ship.repoFleetLead && ship.status === 'docked' && revealStep > 3) {
             this._drawRepoShield(ctx, ship, zoom, markAlpha, profile, shipClass);
@@ -5737,11 +5787,9 @@ export class HarborTraffic {
 
         if (ship.status === 'docked' || ship.status === 'anchored') {
             this._drawMooringTick(ctx, ship, zoom, profile, shipClass);
-            // Cast-off phase: shrinking mooring tick + puff handled via _drawMooringTick variant.
         }
         const castOffPuff = this._castOffPuff(ship);
         if (castOffPuff) {
-            // mooring tick shrinks as the cast-off animates.
             this._drawMooringTick(ctx, ship, zoom, profile, shipClass, castOffPuff);
         }
         // Rejected ships docked back with caution flag overlay.
@@ -5852,14 +5900,27 @@ export class HarborTraffic {
         return this._shipHeave(ship) + this._shipTideLift(ship);
     }
 
+    // Keep the waiting convoy at anchor until each pack's own turn. A
+    // publication that caught a returning hull has no mooring to release.
+    _sailStep(ship) {
+        if (ship.releaseSail || ship.isInbound || ship.storageTransfer || ship.relocating) return FULL_SAIL;
+        if (ship.status === 'docked' || ship.status === 'scuttling'
+            || ship.status === 'rejecting' || ship.status === 'cancelling') return 0;
+        if (!(this.motionScale > 0) || ship.status !== 'departing' || ship.pushStatus !== 'success'
+            || !ship.castingOff || ship.turnedFromReturn) return FULL_SAIL;
+        return clamp(Math.floor(((ship.castOffProgress || 0) - 0.1) * 7), 0, FULL_SAIL);
+    }
+
     // v0.23 A3 / 3.8 — per-ship vertical heave in whole texels (positive = up),
     // phase-seeded off the ship id so a docked flock heaves out of sync.
     // Departing hulls heave harder. Zero under reduced motion.
     _shipHeave(ship = {}) {
         if (this.motionScale <= 0) return 0;
-        const phase = this._shipPhases(ship).bobPhase;
-        const heave = ship.status === 'departing' ? 1.7 : 1;
-        return Math.round(Math.sin(this.frame * 0.08 + phase) * 1.2 * heave);
+        const { bobPhase, swayPhase } = this._shipPhases(ship);
+        const swell = Math.sin(this.frame * 0.032 + bobPhase);
+        const chop = Math.sin(this.frame * 0.058 + swayPhase);
+        const underSail = ship.status === 'departing' && !ship.castingOff;
+        return Math.round((swell * 0.88 + chop * 0.32) * (underSail ? 1.7 : 1));
     }
 
     // v0.23 A3 / 3.8 — hull roll in degrees (~±1.5°, ~±2.9° departing), a
@@ -5870,9 +5931,15 @@ export class HarborTraffic {
         if (this.motionScale <= 0) return 0;
         // Phase 2.4 — a turn beat holds its heel (one baked frame per beat).
         if (ship.turnHeel) return ship.turnHeel;
-        const phase = this._shipPhases(ship).bobPhase;
-        const heave = ship.status === 'departing' ? 1.9 : 1;
-        return Math.sin(this.frame * 0.065 + phase + 0.7) * 1.5 * heave;
+        const { bobPhase, swingPhase } = this._shipPhases(ship);
+        const roll = Math.sin(this.frame * 0.024 + bobPhase + 0.7) * 1.15
+            + Math.sin(this.frame * 0.041 + swingPhase) * 0.35;
+        if (ship.status !== 'departing') return roll;
+        if (!ship.castingOff) return roll * 1.9;
+        // The canvas fills, the mast heels once, then the keel rights.
+        const pull = clamp(((ship.castOffProgress || 0) - 0.34) / 0.66, 0, 1);
+        const side = ship.heading === 'sw' || ship.heading === 'nw' ? -1 : 1;
+        return roll * (1 + 0.9 * pull) + side * 2.4 * Math.sin(Math.PI * pull);
     }
 
     // A new commit fades in as it slides off its slipway. Phase 0.3 —
@@ -5955,6 +6022,8 @@ export class HarborTraffic {
             const accent = trafficProfile(ship.project, ship.branch).accent;
             strip = liveryStrip(strip, accent, 4 + (stableHash(`${ship.id || ''}:skiff`) % 4));
         }
+        const sailStep = this._sailStep(ship);
+        strip = riggedHullStrip(strip, sailStep);
         const reveal = keep / 16;
         // Phase 3.3 — the undissolved strip (livery included): the hull's
         // hit mask is its alpha, whatever dissolve step it draws.
@@ -5971,7 +6040,9 @@ export class HarborTraffic {
         // masked lamp canvases: clearing them puts out every glow, cut and
         // bloom in one step).
         const allLamps = this._lampsLit && reveal >= 1 ? hullLampStrip(this.sprites?.assets, strip) : null;
-        const lamps = allLamps && !this._shipUnderWay(ship) ? anchorLampStrip(allLamps, strip) : allLamps;
+        const underWay = this._shipUnderWay(ship);
+        const litForDeparture = ship.status === 'departing' && ship.pushStatus === 'success' && sailStep === FULL_SAIL;
+        const lamps = allLamps && !underWay && !litForDeparture ? anchorLampStrip(allLamps, strip) : allLamps;
         const revealStep = keep >> 2;
         // Phase 1.3 — the 3-step V-wake taper rides the reveal: full while
         // whole and on the first dissolve step, then 2 and the brief
@@ -5979,12 +6050,13 @@ export class HarborTraffic {
         // gone (revealStep 0). Each step shortens only the open-water tail
         // astern of the hull, so all three read on every hull class.
         const taperStep = Math.max(0, Math.min(3, revealStep));
-        const wake = taperStep > 0 && this._shipUnderWay(ship) ? this._wakeHeading(ship, shipClass) : null;
+        const wake = taperStep > 0 && underWay ? this._wakeHeading(ship, shipClass) : null;
         if (wake) wake.taperStep = taperStep;
         return {
             id: ship.id || `${ship.x},${ship.y}`,
             strip,
             baseStrip,
+            sailStep,
             lamps,
             direction: strip.direction,
             bowX: strip.bowX,
@@ -6086,7 +6158,16 @@ export class HarborTraffic {
         // class-scaled open-water tail that ages out in its 4 steps.
         const strip = this._hullStripFor(ship, shipClass);
         const hold = strip ? Math.round(strip.frameWidth * 0.8) : 20;
-        return { dirX, dirY, hold, length: hold + 24 + Math.round(shipClass.wakeScale * 12) };
+        const tail = 24 + Math.round(shipClass.wakeScale * 12);
+        if (ship.status === 'departing' && ship.pushStatus === 'success' && this.motionScale > 0
+            && Number.isFinite(ship.sailedTiles)) {
+            const sailed = ship.sailedTiles * HARBOR_GROUND_PX_PER_TILE;
+            // Let the split form behind the stern, then carry its combs
+            // out to sea. Four holds share the existing wake stamp LRU.
+            const reach = ship.turnedFromReturn ? tail : Math.min(tail, 5 + Math.floor(sailed / 8) * 8);
+            return { dirX, dirY, hold, length: hold + reach, sternPhase: Math.floor(sailed / 3) % 4 };
+        }
+        return { dirX, dirY, hold, length: hold + tail };
     }
 
     // A hull is under way (throws a V wake) while it sails a route: departing
@@ -6377,32 +6458,68 @@ export class HarborTraffic {
         return this._shipRevealLevel(ship) / 16;
     }
 
-    // The mooring tick: a 2 x 5 texel post in the push's status colour by
-    // the hull; casting off, it shrinks row by row with a small 4-texel puff.
-    // Phase 2.4 (Rule 1) — world texels at every zoom (no 1/zoom shrink).
+    // A brass cage rises on the mast as the sail fills. Its last hold
+    // coincides with the ordinary riding light. The emissive sidecar owns
+    // the night glow and reflection, on the same budget as before.
+    _drawDepartureLantern(ctx, ship, shipClass) {
+        if (!(this.motionScale > 0) || ship.pushStatus !== 'success' || ship.lateJoin
+            || ship.turnedFromReturn || !(ship.elapsed >= 180 && ship.elapsed < CAST_OFF_MS + 1200)) return;
+        const mast = this._flagAnchor(ship, shipClass);
+        const drop = Math.round(10 * (1 - clamp((ship.elapsed - 180) / 900, 0, 1)));
+        const x = mast.x;
+        const y = mast.y + 14 + drop;
+        ctx.fillStyle = this._tone('#231821');
+        ctx.fillRect(x - 2, y - 2, 5, 6);
+        ctx.fillRect(x - 3, y - 2, 7, 1);
+        ctx.fillRect(x - 1, y - 3, 3, 1);
+        ctx.fillStyle = this._tone('#d4984e');
+        ctx.fillRect(x - 2, y - 2, 4, 1);
+        ctx.fillRect(x - 1, y + 2, 3, 1);
+        ctx.fillStyle = this._tone(HARBOR_LAMP_COLOR);
+        ctx.fillRect(x - 1, y - 1, 3, 3);
+        ctx.fillStyle = this._tone('#fff1c2');
+        ctx.fillRect(x - 1, y - 1, 2, 2);
+    }
+
+    // A short hawser dips from the rail to a painted mooring float. It
+    // comes in hand over hand during cast-off, leaving a pair of ripples.
     _drawMooringTick(ctx, ship, zoom, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship), options = {}) {
         const style = PUSH_STATUS_STYLE[ship.pushStatus] || PUSH_STATUS_STYLE.success;
-        const offsetX = Math.max(0, Number(shipClass.flagOffsetX || 0));
-        const offsetY = Math.max(0, Number(shipClass.flagOffsetY || 0)) * 0.45;
-        const shrink = Math.max(0, Math.min(1, Number(options.shrink ?? 1)));
-        if (shrink <= 0.02 && !options.puff) return;
+        const strip = this._hullStripFor(ship, shipClass);
+        const side = -(strip?.bowX || -1);
+        const width = strip?.frameWidth || 30;
+        const water = Math.round(ship.y) - this._shipTideLift(ship);
+        const cleat = MOORING_CLEATS[shipClass.key] || MOORING_CLEATS.skiff;
+        const view = strip?.view?.startsWith('n') ? 2 : 0;
+        const x = Math.round(ship.x) + side * cleat[view];
+        const y = water - cleat[view + 1] - this._shipHeave(ship);
+        const shrink = clamp(options.shrink ?? 1, 0, 1);
+        const bx = Math.round(ship.x) + side * (Math.round(width * 0.45) + 5);
+        const end = x + Math.round((bx - x) * shrink);
+        const base = water + 1;
+        const mid = Math.round((x + end) / 2);
+        const low = Math.round(y + (base - y) * shrink);
         ctx.save();
-        ctx.fillStyle = this._tone(ship.pushStatus ? style.accent : profile.accent);
-        const fullHeight = 5;
-        const height = Math.max(1, Math.round(fullHeight * shrink));
-        const px = Math.round(ship.x + 17 + offsetX);
-        const baseY = Math.round(ship.y - (23 + offsetY)) + (fullHeight - height);
-        ctx.fillRect(px, baseY, 2, height);
-        // Small puff when cast-off begins shrinking the mooring tick.
-        if (options.puff && this.motionScale > 0) {
-            ctx.globalAlpha = 0.45 * shrink * 0.65;
-            ctx.fillStyle = this._tone('#e1e1e1');
-            for (let i = 0; i < 4; i++) {
-                const dx = ((i % 2 === 0) ? -1 : 1) * (1 + i);
-                const dy = -Math.round(i * 1.5);
-                ctx.fillRect(px + dx, baseY + dy, 1, 1);
-            }
+        if (shrink > 0.08) {
+            ctx.fillStyle = this._tone('#231821');
+            pixelLine(ctx, x, y, mid, low);
+            pixelLine(ctx, mid, low, end, low - 2);
+            ctx.fillStyle = this._tone('#c5b086');
+            pixelLine(ctx, x, y - 1, mid, low - 1);
         }
+        if (shrink > 0.35) {
+            ctx.fillStyle = this._tone('#1e2433');
+            ctx.fillRect(bx - 2, base - 4, 5, 5);
+            ctx.fillStyle = this._tone(ship.pushStatus ? style.accent : profile.accent);
+            ctx.fillRect(bx - 1, base - 4, 3, 3);
+            ctx.fillStyle = this._tone('#dcc9a1');
+            ctx.fillRect(bx - 1, base - 5, 2, 1);
+        }
+        const spread = options.puff ? Math.round(7 * (1 - shrink)) : 0;
+        ctx.fillStyle = this._tone(WAKE_FOAM);
+        ctx.globalAlpha = spread > 4 ? ALPHA_QUANTA[2] : ALPHA_QUANTA[1];
+        ctx.fillRect(bx - 3 - spread, base, 3, 1);
+        ctx.fillRect(bx + spread, base + 1, 4, 1);
         ctx.restore();
     }
 

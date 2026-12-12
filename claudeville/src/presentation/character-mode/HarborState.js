@@ -8,6 +8,7 @@ import {
     cleanCommitSubject,
     commitMessageFromCommand,
     normalizeRepoBranch,
+    normalizePushStatus,
     projectNameFromPath,
     shortGitLabel,
 } from '../shared/GitEventIdentity.js';
@@ -275,6 +276,7 @@ function gitEventSourceLabel(event = {}) {
 }
 
 export function gitEventStatusLabel(event = {}) {
+    if (event.type === 'push') return normalizePushStatus(event);
     if (event.status) return String(event.status);
     if (event.success === true) return 'success';
     if (event.success === false) return 'failed';
@@ -1146,15 +1148,13 @@ function chooseBerthIndex(state, project, occupiedBerths = null) {
     };
 }
 
-function pushMarksCommitsLanded(event = {}) {
-    if (event.status === 'success' || event.success === true) return true;
-    const exitCode = event.exitCode ?? event.exit_code;
-    return exitCode != null && Number.isFinite(Number(exitCode)) && Number(exitCode) === 0;
-}
-
-// A tag-only or branch-delete push publishes no commit cargo (S-M5, S-L4).
-function pushCarriesCargo(event = {}) {
-    return event.tagsOnly !== true && event.deleted !== true;
+// An unchanged ref (including "Everything up-to-date") carries no new
+// cargo. Keep the successful command in the log, without a publication.
+function cargoRef(ref) {
+    return ref?.tag !== true && ref?.deleted !== true
+        && !String(ref?.src || '').startsWith('refs/tags/')
+        && !String(ref?.dst || '').startsWith('refs/tags/')
+        && String(ref?.status || '').toLowerCase() !== 'up-to-date';
 }
 
 export function normalizeSha(value) {
@@ -1190,13 +1190,13 @@ function pushTarget(event = {}) {
     const success = harborEventStatus(event) === 'success';
     const branches = new Set();
     const refs = Array.isArray(event.refs) ? event.refs : [];
+    let cargo = !refs.length;
     for (const ref of refs) {
         const refStatus = String(ref?.status || '').toLowerCase();
         if (success && (refStatus === 'rejected' || refStatus === 'failed')) continue;
         const source = String(ref?.src || '');
-        // P1-3 — a tag or deleted ref publishes no branch cargo.
-        if (ref?.tag === true || ref?.deleted === true) continue;
-        if (source.startsWith('refs/tags/') || String(ref?.dst || '').startsWith('refs/tags/')) continue;
+        if (!cargoRef(ref)) continue;
+        cargo = true;
         const branch = normalizeRepoBranch(source);
         if (branch) branches.add(branch);
     }
@@ -1205,7 +1205,12 @@ function pushTarget(event = {}) {
         if (branch) branches.add(branch);
     }
     const landed = (Array.isArray(event.landedShas) ? event.landedShas : []).map(normalizeSha).filter(Boolean);
-    return { cargo: pushCarriesCargo(event), branches, landed };
+    // A repository transition verifies containment of individual commits.
+    // It never attests to a sha-less command on the same branch.
+    const containmentOnly = event.synthetic === 'transition' || event.synthetic === 'inferred';
+    cargo = cargo && !event.tagsOnly && !event.deleted && !event.upToDate && (!containmentOnly || landed.length > 0);
+    if (containmentOnly) branches.clear();
+    return { cargo, branches, landed: cargo ? landed : [] };
 }
 
 // Phase 3 fix (Astra #14) — the refspec a hull sails for on a multi-ref
@@ -1219,7 +1224,7 @@ function shipPushRef(event = {}, ship = {}, status = harborEventStatus(event)) {
     const branches = new Set(shipBranches(ship));
     if (!branches.size) return '';
     const candidates = refs.filter((ref) => {
-        if (ref?.tag === true || ref?.deleted === true) return false;
+        if (!cargoRef(ref)) return false;
         return branches.has(normalizeRepoBranch(String(ref?.src || '')));
     });
     const refStatus = ref => String(ref?.status || '').toLowerCase();
@@ -1244,8 +1249,9 @@ function landedPushHistory(events) {
     const landed = new Map();
     for (const event of events) {
         if (event?.type !== 'push' || !event.project || !Number.isFinite(event.timestamp) || event.timestamp <= 0) continue;
-        if (!pushMarksCommitsLanded(event) || !pushCarriesCargo(event)) continue;
+        if (harborEventStatus(event) !== 'success') continue;
         const target = pushTarget(event);
+        if (!target.cargo) continue;
         const completedAt = pushCompletedAt(event);
         const list = pushes.get(event.project) || [];
         list.push({ id: event.id, at: event.timestamp, completedAt, event, target });
@@ -2715,10 +2721,13 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     const sortedEvents = [...(events || [])]
         // The server could not resolve where an `unresolved` event ran: it
         // never makes or moves a ship.
-        .filter(event => event?.id && event?.type && event?.project && event.unresolved !== true)
+        .filter(event => event?.id && event?.type && event?.project && event.unresolved !== true && event.dryRun !== true)
         .map(harborRepoEvent)
         .flatMap(splitPartialPush)
-        .sort((a, b) => (a.timestamp - b.timestamp) || a.id.localeCompare(b.id));
+        // Repository scans can timestamp both halves of a publication
+        // to the same second. Dock its cargo before applying the push.
+        .sort((a, b) => (a.timestamp - b.timestamp)
+            || Number(a.type === 'push') - Number(b.type === 'push') || a.id.localeCompare(b.id));
     // Pushes may sit before a long commit tail while still applying to a live
     // docked ship, so transition correctness requires the complete ordered tail.
     const sorted = sortedEvents;
@@ -3179,9 +3188,14 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const batchId = `push-batch:${event.id}`;
             const previousPush = state.pushEvents.get(event.id);
             if (!previousPush && harborEventIsTombstoned(state, event)) continue;
-            const incomingStatus = harborEventStatus(event);
+            const status = harborEventStatus(event);
             const previousStatus = previousPush?.status || null;
-            const status = previousStatus && incomingStatus === 'unknown' ? previousStatus : incomingStatus;
+            // A stale pending copy must never inherit a result and publish
+            // a different branch. Nor may a less precise copy widen a
+            // verified set of landed SHAs to the entire lane.
+            if (previousStatus && status === 'unknown') continue;
+            if (previousStatus === 'success' && status === 'success'
+                && !event.landedShas?.length && (previousPush.noCargo || previousPush.landedCount)) continue;
             const existingBatch = state.batches.get(batchId);
             const statusChanged = previousStatus && previousStatus !== status;
             // S-H4 / P-D3 — a push whose lifecycle has played is settled: it
@@ -3227,6 +3241,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 tag: event.tag ? String(event.tag) : '',
                 reason: event.reason ? String(event.reason) : '',
                 landedCount: target.landed.length,
+                noCargo: !target.cargo,
                 eventTime: event.timestamp || now,
                 // Replay retention runs from the completion (pruneHarborReplayState).
                 completedAt: pushCompletedAt(event) || now,

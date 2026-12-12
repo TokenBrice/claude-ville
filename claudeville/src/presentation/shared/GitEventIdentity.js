@@ -108,43 +108,29 @@ function normalizeGitCommandStatus(event) {
     return 'unknown';
 }
 
-function normalizePushStatus(event) {
+function pushExitCode(event) {
+    const value = event.exitCode ?? event.exit_code ?? event.code ?? event.returnCode ?? event.return_code;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    return typeof value === 'string' && /^-?\d+$/.test(value.trim()) ? Number(value) : null;
+}
+
+// A segment's explicit negative result wins even when the enclosing shell
+// succeeded (for example, a rejected push followed by "|| true").
+export function normalizePushStatus(event) {
     if (!event || typeof event !== 'object') return 'unknown';
-    // rejected: non-fast-forward or upstream refused. An explicit status (the
-    // server classifies from the segment's own output, so `|| true` cannot
-    // launder it) wins over the shell's exit.
-    if (String(event.status || '').toLowerCase() === 'rejected') return 'rejected';
+    const text = String(event.status ?? event.outcome ?? event.conclusion ?? event.result
+        ?? event.state ?? event.lifecycle ?? '').toLowerCase();
+    if (text === 'rejected') return 'rejected';
     const stderr = String(event.stderr || event.output || event.reason || '');
     const looksRejected = /rejected|non-fast-forward|failed to push some refs/i.test(stderr);
-    if (typeof event.success === 'boolean') {
-        if (event.success) return 'success';
+    if (CANCELLED_STATUS_KEYWORDS.has(text)) return looksRejected ? 'rejected' : 'cancelled';
+    const exit = pushExitCode(event);
+    if (event.inferredFailure === true || event.success === false || (exit !== null && exit !== 0)
+        || ['failed', 'failure', 'fail', 'error', 'errored'].includes(text)) {
         return looksRejected ? 'rejected' : 'failed';
     }
-    const exitCode = event.exitCode ?? event.exit_code ?? event.code ?? event.returnCode ?? event.return_code;
-    if (Number.isFinite(Number(exitCode))) {
-        if (Number(exitCode) === 0) return 'success';
-        return looksRejected ? 'rejected' : 'failed';
-    }
-
-    const raw = event.status
-        ?? event.outcome
-        ?? event.conclusion
-        ?? event.result
-        ?? event.state
-        ?? event.lifecycle
-        ?? '';
-    const text = String(raw).toLowerCase();
-    if (!text) return looksRejected ? 'rejected' : 'unknown';
-    if (['success', 'succeeded', 'ok', 'passed', 'pass', 'complete', 'completed', 'landed'].includes(text)) return 'success';
-    if (text === 'rejected') return 'rejected';
-    // 5.11 — cancel/timeout keywords are conceptually distinct from a hard failure;
-    // surface them as 'cancelled' so the harbor renderer can show a soft return.
-    if (CANCELLED_STATUS_KEYWORDS.has(text)) {
-        return looksRejected ? 'rejected' : 'cancelled';
-    }
-    if (['failed', 'failure', 'fail', 'error', 'errored'].includes(text)) {
-        return looksRejected ? 'rejected' : 'failed';
-    }
+    if (event.success === true || exit === 0
+        || ['success', 'succeeded', 'ok', 'passed', 'pass', 'complete', 'completed', 'landed'].includes(text)) return 'success';
     return looksRejected ? 'rejected' : 'unknown';
 }
 
@@ -275,7 +261,7 @@ export function normalizeGitEvent(event, agent = {}, index = 0, options = {}) {
         sessionId: event.sessionId || event.session_id || agent.sessionId || agent.agentId || agent.id || '',
         sourceId: event.sourceId || '',
         success: typeof event.success === 'boolean' ? event.success : null,
-        exitCode: Number.isFinite(Number(event.exitCode ?? event.exit_code))
+        exitCode: type === 'push' ? pushExitCode(event) : Number.isFinite(Number(event.exitCode ?? event.exit_code))
             ? Number(event.exitCode ?? event.exit_code)
             : null,
         completedAt,
@@ -301,6 +287,8 @@ export function normalizeGitEvent(event, agent = {}, index = 0, options = {}) {
 // their shape (the client falls back to `project`).
 function optionalWireFields(event) {
     const fields = {};
+    // A bare push can have no refspecs for the adapter to annotate.
+    if (event.upToDate === true || /^Everything up-to-date\b/i.test(event.stderr || '')) fields.upToDate = true;
     if (event.deleted === true) fields.deleted = true;
     if (event.tagsOnly === true) fields.tagsOnly = true;
     if (event.tag) fields.tag = String(event.tag);
