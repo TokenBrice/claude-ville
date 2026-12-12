@@ -152,31 +152,29 @@ export const GRADE_KEYFRAMES = Object.freeze([
     // the 04:00 blackout.
     Object.freeze({
         name: 'pre-dawn', minute: 4 * 60 + 30, side: 'dawn',
-        exposure: 0.56, saturation: 0.48,
-        gain: [0.86, 0.86, 1.00], lift: [0.023, 0.027, 0.041], gamma: 1.02,
-        shadowTint: [0.88, 0.89, 1.03], highlightTint: [1.06, 0.98, 0.98],
+        exposure: 0.56, saturation: 0.56,
+        gain: [0.82, 0.91, 1.12], lift: [0.028, 0.040, 0.067], gamma: 1.02,
+        shadowTint: [0.78, 0.91, 1.13], highlightTint: [1.10, 0.96, 1.04],
         purkinje: 0.8, sunBand: 0, daylight: 0, night: 0.85, rake: 0.25,
         vignetteEdge: [0.72, 0.72, 0.83], vignetteAlpha: 0.42,
-        skyTop: '#0d152c', skyHorizon: '#3d3854', voidColor: '#0c121b', horizonHaze: '#282e4a',
+        skyTop: '#13234b', skyHorizon: '#865979', voidColor: '#0c121b', horizonHaze: '#495779',
     }),
-    // Sunrise is rose and mist (M17), not a second golden hour: a faint rose
-    // key over cool, lifted shadows, less saturated and with less value spread
-    // than noon, so 06:00 no longer twins 18:00. The long dawn cast comes from
-    // the authored `rake`.
+    // First light catches the pale stone. The mist below the pink horizon
+    // reflects the cool sky into the steps and the shaded side of the court.
     Object.freeze({
         name: 'sunrise', minute: 6 * 60, side: 'dawn',
-        exposure: 0.84, saturation: 0.90,
-        gain: [1.03, 0.96, 0.97], lift: [0.030, 0.027, 0.040], gamma: 0.97,
-        shadowTint: [0.88, 0.90, 1.14], highlightTint: [1.20, 0.98, 0.95],
+        exposure: 0.84, saturation: 0.84,
+        gain: [1.01, 0.94, 1.02], lift: [0.040, 0.058, 0.095], gamma: 0.98,
+        shadowTint: [0.75, 0.96, 1.21], highlightTint: [1.37, 0.95, 1.01],
         purkinje: 0.1, sunBand: 0.8, daylight: 0.55, night: 0.1, rake: 0.875,
         vignetteEdge: [0.80, 0.74, 0.80], vignetteAlpha: 0.34,
-        skyTop: '#2e4a7a', skyHorizon: '#e2a98a', voidColor: '#141c26', horizonHaze: '#a88478',
+        skyTop: '#355d97', skyHorizon: '#f9aea1', voidColor: '#152131', horizonHaze: '#b6c3d0',
     }),
     Object.freeze({
         name: 'morning', minute: 8 * 60 + 30, side: 'dawn',
-        exposure: 1.07, saturation: 1.02,
-        gain: [1.01, 1.00, 0.99], lift: [0, 0, 0.004], gamma: 1.0,
-        shadowTint: [0.90, 0.95, 1.09], highlightTint: [1.08, 1.04, 0.95],
+        exposure: 1.05, saturation: 1.00,
+        gain: [1.00, 1.00, 1.02], lift: [0.004, 0.009, 0.018], gamma: 1.0,
+        shadowTint: [0.82, 0.94, 1.13], highlightTint: [1.13, 1.03, 0.96],
         purkinje: 0, sunBand: 1, daylight: 1, night: 0, rake: 0.19,
         vignetteEdge: [0.86, 0.89, 0.93], vignetteAlpha: 0.12,
         skyTop: '#4f86b8', skyHorizon: '#b9d3e2', voidColor: '#16222b', horizonHaze: '#9cb6c6',
@@ -184,48 +182,35 @@ export const GRADE_KEYFRAMES = Object.freeze([
     Object.freeze({
         name: 'noon', minute: 12 * 60 + 30, side: 'noon',
         exposure: 1.08, saturation: 1.03,
-        gain: [1.03, 1.00, 0.96], lift: [0, 0, 0], gamma: 1.0,
-        shadowTint: [0.90, 0.95, 1.08], highlightTint: [1.10, 1.06, 0.94],
+        gain: [1.01, 1.02, 0.99], lift: [0, 0, 0], gamma: 1.0,
+        shadowTint: [0.72, 0.87, 1.06], highlightTint: [1.10, 1.06, 0.94],
         purkinje: 0, sunBand: 1, daylight: 1, night: 0, rake: 0,
         vignetteEdge: [0.86, 0.89, 0.92], vignetteAlpha: 0.16,
-        skyTop: '#4a86c0', skyHorizon: '#b8d6e6', voidColor: '#16222b', horizonHaze: '#a2becf',
+        skyTop: '#357fbb', skyHorizon: '#acdcd9', voidColor: '#12232c', horizonHaze: '#8bbcc9',
     }),
-    // Golden hour is a low sun: an amber key over violet shadows, more
-    // colourful than noon. V6 measures it on land (V6 holds the water at
-    // WATER_MAX_SATURATION, so the sea no longer carries the cool fill): the
-    // violet lives in the land split tone — a violet shadow tint and a blue
-    // lift for the fill, an amber highlight tint for the key and the value
-    // spread. The shadow tint's green stays high enough that mid-dark water
-    // and grass keep their value, so golden hour stays brighter than blue
-    // hour, and exposure keeps the 5120 arc, where the frame is mostly sea,
-    // with golden above blue hour. The T1 salience guard (18:00 z1,
-    // readme-showcase, DPR 2, ten samples: the old flat split at 0.95 left
-    // the T1 plates 18 % of the top-1 % salience, this violet split 26 % at
-    // 0.92) keeps exposure from rising further; saturation stays inside M17's
-    // 1.12–1.20 band (1.20 cost six salience points). The
-    // highlight tint keeps G well under R so lit ground stays amber, never
-    // the plates' yellow. The approach holds the afternoon: 15:00 is 13 %
-    // golden, gold lands 16:30–17:45.
+    // Honey on the west faces, violet in the long shadows. Keep the key
+    // redder than the yellow status plates and leave the green channel
+    // open enough for the grass to hold its value through the afternoon.
     Object.freeze({
         name: 'golden-hour', minute: 18 * 60, side: 'golden', approach: 2.4,
         exposure: 0.95, saturation: 1.15,
-        gain: [1.05, 0.97, 0.88], lift: [0.004, 0.000, 0.040], gamma: 1.08,
-        shadowTint: [0.72, 0.64, 1.40], highlightTint: [1.36, 1.10, 0.78],
+        gain: [1.07, 0.98, 0.87], lift: [0.012, 0.004, 0.055], gamma: 1.08,
+        shadowTint: [0.64, 0.62, 1.38], highlightTint: [1.38, 1.17, 0.72],
         purkinje: 0, sunBand: 1, daylight: 0.9, night: 0, rake: 1,
         vignetteEdge: [0.78, 0.70, 0.78], vignetteAlpha: 0.32,
-        skyTop: '#3f6ea0', skyHorizon: '#f0b27a', voidColor: '#1a1f28', horizonHaze: '#c09878',
+        skyTop: '#495f99', skyHorizon: '#fbb76d', voidColor: '#211d32', horizonHaze: '#ba8896',
     }),
     // Blue hour is a cobalt dusk: bluer than golden hour, never darker than
     // night (the arc stays strictly monotone), keeping more of the albedo's
     // colour than the night key does; golden-hours gates dusk > night.
     Object.freeze({
         name: 'blue-hour', minute: 19 * 60 + 45, side: 'dusk',
-        exposure: moonlit(0.74, 0.77), saturation: moonlit(0.70, 0.72),
-        gain: [0.80, 0.90, 1.10], lift: moonlit3([0.016, 0.020, 0.034], [0.022, 0.026, 0.044]), gamma: 1.01,
-        shadowTint: [0.82, 0.88, 1.18], highlightTint: [1.04, 0.98, 1.02],
+        exposure: moonlit(0.74, 0.77), saturation: moonlit(0.70, 0.82),
+        gain: [0.66, 0.84, 1.28], lift: moonlit3([0.016, 0.020, 0.034], [0.018, 0.024, 0.057]), gamma: 1.01,
+        shadowTint: [0.73, 0.84, 1.13], highlightTint: [1.00, 1.06, 1.08],
         purkinje: 0.3, sunBand: 0.2, daylight: 0.1, night: 0.5, rake: 0.375,
         vignetteEdge: [0.74, 0.74, 0.84], vignetteAlpha: 0.40,
-        skyTop: '#13234d', skyHorizon: '#785c84', voidColor: '#0e151d', horizonHaze: '#3a3a5e',
+        skyTop: '#102768', skyHorizon: '#796c9f', voidColor: '#0b1730', horizonHaze: '#354e91',
     }),
     // NE P2.1 — Night is moonlit indigo, not dimmed day: the operator chose the
     // darker Opus P night on 2026-11-24 (22:00 net exposure ~0.62 with the
@@ -250,10 +235,10 @@ export const GRADE_KEYFRAMES = Object.freeze([
 const GRADE_FACE_KEYS = Object.freeze({
     'deep-night':  Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
     'pre-dawn':    Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
-    sunrise:       Object.freeze({ faceMix: 0.55, k: [0.30, 0.70, -0.55, 0.30],  shade: -0.55 }),
-    morning:       Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
-    noon:          Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
-    'golden-hour': Object.freeze({ faceMix: 0.85, k: [0.40, 0.85, -0.75, 0.35],  shade: -0.70 }),
+    sunrise:       Object.freeze({ faceMix: 0.76, k: [0.47, 0.88, -0.75, 0.28],  shade: -0.80 }),
+    morning:       Object.freeze({ faceMix: 0.44, k: [0.50, 0.70, -0.60, 0.22],  shade: -0.70 }),
+    noon:          Object.freeze({ faceMix: 0.66, k: [0.60, 0.78, -0.84, 0.14],  shade: -0.95 }),
+    'golden-hour': Object.freeze({ faceMix: 0.85, k: [0.56, 0.91, -0.84, 0.28],  shade: -0.87 }),
     'blue-hour':   Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
     night:         Object.freeze({ faceMix: 0,    k: [0, 0, 0, 0],               shade: 0 }),
 });
@@ -447,7 +432,19 @@ export function evaluateGrade({
     exposure += 0.05 * moon * night;
     saturation += moonlit(0.03, 0.05) * moon * night;
 
+    // A bright moon catches pale coping and slate glints. Keep the dark
+    // sides indigo so the outline holds against the brighter horizon.
+    // The quarter moon contributes ambient fill alone.
     const w = weatherWeights(weather, snowfall);
+    const silver = smoothstep((moon - 0.40) / 0.45) * smoothstep((night - 0.5) * 2) * (1 - w.flat);
+    if (silver > 0) {
+        highlightTint = lerp3(highlightTint, [1.06, 1.13, 1.23], silver);
+        shadowTint = lerp3(shadowTint, [0.73, 0.81, 1.13], silver);
+        skyTop = lerp3(skyTop, hexToRgb01('#102046'), silver);
+        skyHorizon = lerp3(skyHorizon, hexToRgb01('#334b73'), silver);
+        horizonHaze = lerp3(horizonHaze, hexToRgb01('#253b5d'), silver);
+    }
+
     for (const kind of ['rain', 'snow', 'storm', 'overcast', 'fog']) {
         const weight = w[kind];
         if (weight <= 0) continue;
@@ -498,6 +495,28 @@ export function evaluateGrade({
         shadowTint = towardOne3(shadowTint, w.flat * lerp(0.2, 0.5, night));
         highlightTint = towardOne3(highlightTint, w.flat * 0.5);
         rake *= 1 - w.flat * 0.5;
+    }
+
+    // A low ceiling leaves a strip of open sky at the waterline. A cool,
+    // diffuse key still picks out limestone under the dark cloud bases.
+    // Settling snow retains its pearl sky.
+    const covered = w.overcast + w.rain + w.storm;
+    const ceiling = covered * (1 - night);
+    if (ceiling > 0) {
+        const storm = w.storm + 0.5 * w.rain;
+        skyTop = lerp3(skyTop, lerp3(hexToRgb01('#3b506b'), hexToRgb01('#212841'), storm), ceiling);
+        skyHorizon = lerp3(skyHorizon, lerp3(hexToRgb01('#b7cdd0'), hexToRgb01('#8496ab'), storm), ceiling);
+        horizonHaze = lerp3(horizonHaze, lerp3(hexToRgb01('#839caf'), hexToRgb01('#475776'), storm), ceiling);
+        gain = mul3(gain, lerp3(NEUTRAL, [0.88, 0.94, 1.02], ceiling));
+        // Cobalt and storm blue compound at twilight. Let diffuse skylight
+        // carry the same value with enough red left for the status cloth.
+        const twilight = smoothstep(2 * night) * smoothstep(3 * (1 - night));
+        const diffuse = lumaNormalized([0.93, 1, 1.16]);
+        const value = luma(gain);
+        gain = lerp3(gain, diffuse.map(c => c * value), twilight * covered);
+        // Keep the blue minus green split that drives the golden sea.
+        shadowTint = shadowTint.map(channel => channel - 0.09 * ceiling);
+        highlightTint = lerp3(highlightTint, [1.08, 1.12, 1.11], ceiling);
     }
 
     exposure = Math.max(GRADE_EXPOSURE_FLOOR, exposure);
@@ -636,9 +655,10 @@ export function capSaturation(rgb, maxS = WATER_MAX_SATURATION) {
     return [y + (rgb[0] - y) * k, y + (rgb[1] - y) * k, y + (rgb[2] - y) * k];
 }
 
-// The clear-noon grade, for feeds and fixtures authored without an
-// atmosphere snapshot.
-export const NEUTRAL_GRADE = Object.freeze(evaluateGrade({ minuteOfDay: 12 * 60 + 30 }));
+// Feeds without an atmosphere have no directional light or surface codes.
+// Keep the clear-noon colours without requesting an occluder texture.
+const noon = evaluateGrade({ minuteOfDay: 12 * 60 + 30 });
+export const NEUTRAL_GRADE = Object.freeze({ ...noon, faceMix: 0, cacheKey: `${noon.cacheKey}|unfaced` });
 
 /**
  * Blue-hour sequencing: the source-energy course (0 daylight, 1 settling,

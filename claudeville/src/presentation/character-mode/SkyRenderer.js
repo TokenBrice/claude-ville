@@ -8,7 +8,6 @@ import { AtmosphereState, sampleSkyLadder } from './AtmosphereState.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { canvasPixelCount, releaseCanvasBackingStore, canvasDpr } from './CanvasBudget.js';
 import { ungradeRgb } from './CanvasGrade.js';
-import { applyGradeToRgb } from './GradeEvaluator.js';
 import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
 import { lookStrength } from './LookStrengths.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
@@ -206,8 +205,7 @@ const DECK_PERIOD_PX = 3072;
 const DECK_BAND_BUCKET_PX = 48;
 // [sun-side rim, body, underside] in final (graded) colour.
 // Noon: a white crown, a body a step above the horizon sky, a blue-grey base.
-const DECK_NOON = Object.freeze(['#f4f7fa', '#dce5ee', '#a9bacb']);
-const DECK_DUSK = Object.freeze(['#f6be96', '#a07492', '#74536e']);
+const DECK_NOON = Object.freeze(['#f4f7fa', '#dce5ee', '#a9bacb'].map(hexToRgb01));
 const DECK_HEAVY_WEATHER = new Set(['overcast', 'rain', 'storm']);
 
 // 5.8 — the after-rain rainbow: six stepped bands (outer red to inner
@@ -475,6 +473,7 @@ export class SkyRenderer {
         this._frameCacheKey = '';
         this._deck = null;
         this._deckKey = '';
+        this._deckPalette = null;
         this._deckAuthored = false;
         this._ridgeStrips = null;
         this._rainbowStamp = null;
@@ -1599,13 +1598,12 @@ export class SkyRenderer {
         const shadowMix = (isFar ? 0.42 : 0.66) * (1 - hazeBoost * (isFar ? 1 : 0.8));
         const midMix = (isFar ? 0.28 : 0.48) * (1 - hazeBoost * (isFar ? 1 : 0.8));
         const crestMix = (isFar ? 0.14 : 0.30) * (1 - hazeBoost * (isFar ? 1 : 0.8));
-        const warmRim = hexToRgb01(DECK_DUSK[0]);
         const warmShare = warmth * (isFar ? 0.14 : 0.18) * (1 - hazeBoost);
         const baseCrest = isFar ? lerpRgb(horizonRgb, hazeRgb, 0.55) : hazeRgb;
         let set = [
             lerpRgb(hazeRgb, voidRgb, shadowMix),
             lerpRgb(hazeRgb, voidRgb, midMix),
-            lerpRgb(lerpRgb(baseCrest, voidRgb, crestMix), warmRim, warmShare),
+            lerpRgb(lerpRgb(baseCrest, voidRgb, crestMix), horizonRgb, warmShare),
         ];
         const night = grade ? clamp(grade.night ?? 0) : 0;
         const ceiling = lumaOf(horizonRgb) + (night >= 0.5 ? 0.04 : 0.08);
@@ -1706,31 +1704,40 @@ export class SkyRenderer {
         return images.every(img => img && img.width > 0 && img.height > 0) ? images : null;
     }
 
-    // The deck's [rim, body, underside] in final colour: the dusk set while
-    // the sun is warm, else the noon set, one tone down under a heavy sky,
-    // moonlit through the C2 grade at night and never brighter than a step
-    // above the plate's horizon band (blue hour keeps dim silhouettes).
-    // Painted as the preimage where the frame is graded afterwards.
+    // The horizon lights the rim, haze fills the body and the upper sky
+    // colours the underside. Fade out the white crown continuously as the
+    // sun goes down or the ceiling closes. The sky stops include moonlight.
     _deckColors(atmosphere) {
         const grade = atmosphere.lightGrade || null;
-        const warmth = clamp(atmosphere.lighting?.sunWarmth ?? 0);
-        const lowSun = atmosphere.phase === 'dawn' || atmosphere.phase === 'dusk' || warmth >= 0.3;
-        let set = (lowSun ? DECK_DUSK : DECK_NOON).map(hexToRgb01);
-        if (DECK_HEAVY_WEATHER.has(atmosphere.weather?.type)) {
-            set = [set[1], set[2], set[2].map(channel => channel * 0.8)];
-        }
-        // Never brighter than a step above the plate's horizon band (at night
-        // a dim moonlit silhouette, in blue hour a dim one; a noon sky lets
-        // the full set through).
-        const night = grade ? clamp(grade.night ?? 0) : 0;
-        if (night >= 0.5) set = set.map(rgb => applyGradeToRgb(rgb, grade).map(channel => clamp(channel)));
-        const horizon = hexToRgb01(atmosphere.sky?.palette?.horizon || '#c8d4dc');
-        const ceiling = lumaOf(horizon) + (night >= 0.5 ? 0.07 : 0.2);
+        const palette = atmosphere.sky?.palette || {};
+        // Match the snapshot's cover bucket. Both palette and grade are
+        // immutable and reused, so a pan or drift needs no colour solves.
+        const cloud = Math.round((atmosphere.weather?.cloudCover ?? 0) * 20) / 20;
+        const graded = this._backdropGraded;
+        const prev = this._deckPalette;
+        if (prev && prev.grade === grade && prev.palette === palette
+            && prev.cloud === cloud && prev.graded === graded) return prev.colors;
+        const horizon = hexToRgb01(palette.horizon || '#c8d4dc');
+        const haze = hexToRgb01(palette.haze || '#8bbcc9');
+        const zenith = hexToRgb01(palette.zenith || '#357fbb');
+        const twilight = clamp(((grade?.night ?? 0) - 0.1) / 0.4);
+        const cover = clamp((cloud - 0.5) / 0.45);
+        const lowSun = clamp(((grade?.rake ?? 0) - 0.2) / 0.68);
+        const diffuse = Math.max(twilight, cover);
+        const share = clamp(lowSun + diffuse);
+        let set = [
+            lerpRgb(horizon, DECK_NOON[0], 0.24 * (1 - diffuse)),
+            lerpRgb(haze, zenith, 0.27 + twilight * 0.18),
+            zenith.map(channel => channel * 0.79),
+        ].map((rgb, i) => lerpRgb(DECK_NOON[i], rgb, share));
+        const ceiling = lumaOf(horizon) + 0.20 - twilight * 0.13;
         const k = Math.min(1, ceiling / Math.max(1e-3, lumaOf(set[0])));
         if (k < 1) set = set.map(rgb => rgb.map(channel => channel * k));
         const quantize = (rgb) => rgb.map(channel => Math.round(clamp(channel) * 255) / 255);
-        if (!this._backdropGraded && grade) set = set.map(rgb => ungradeRgb(rgb, grade));
-        return set.map(quantize);
+        if (!graded && grade) set = set.map(rgb => ungradeRgb(rgb, grade));
+        const colors = set.map(quantize);
+        this._deckPalette = { grade, palette, cloud, graded, colors };
+        return colors;
     }
 
     // 5.8 — a stepped rainbow opposite the sun for the 20 minutes after the
@@ -2167,6 +2174,7 @@ export class SkyRenderer {
         this._glowStamps?.clear();
         this._deck = null;
         this._deckKey = '';
+        this._deckPalette = null;
         this._deckAuthored = false;
         this._ridgeStrips?.clear();
         this._rainbowStamp = null;

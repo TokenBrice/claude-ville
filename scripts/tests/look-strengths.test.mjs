@@ -51,8 +51,8 @@ test('MS-1 low mist ships at its reviewed strength', () => {
     assertShipsAt({ ms1: 1 });
 });
 
-test('SD-1 sundial shade, its length cap and SD-2 receivers ship at their reviewed strengths', () => {
-    assertShipsAt({ sd1: 1, sd1len: 0.5, sd2: 1 });
+test('SD-1 sundial shade reaches 2.875 caster heights at low sun with full SD-2 receivers', () => {
+    assertShipsAt({ sd1: 1, sd1len: 0.75, sd2: 1 });
 });
 
 test('SD-3 the sun\'s lift ships at full strength for clearly sunny daylight', () => {

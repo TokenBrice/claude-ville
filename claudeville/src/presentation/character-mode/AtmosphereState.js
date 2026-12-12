@@ -1621,12 +1621,15 @@ export function moonFillFor(phase, moon, weather) {
     return clamp(illumination * clamp(moon.alpha ?? 0) * transmission * ramp);
 }
 
-function buildLighting(minute, shift, phase, phaseProgress, weather, moon = null) {
+function buildLighting(minute, shift, phase, phaseProgress, weather, grade, moonFill) {
     const light = phaseLight(phase, phaseProgress);
     const dark = 1 - light;
     const dawnWarmth = phase === 'dawn' ? 1 - smoothstep(phaseProgress) : 0;
     const duskWarmth = phase === 'dusk' ? smoothstep(phaseProgress) : 0;
-    const sunWarmth = clamp(Math.max(dawnWarmth * 0.75, duskWarmth));
+    // Lamps follow civil twilight. Relief, glare and the ridge rims follow
+    // the raking sun, which peaks before sunset and fades under cover.
+    const twilight = clamp(Math.max(dawnWarmth * 0.75, duskWarmth));
+    const sunWarmth = grade.rake * smoothstep((grade.daylight - 0.1) / 0.8);
     const weatherDim = weather.type === 'rain' || weather.type === 'overcast' || weather.type === 'storm'
         ? weather.intensity * 0.35
         : weather.type === 'fog'
@@ -1648,14 +1651,15 @@ function buildLighting(minute, shift, phase, phaseProgress, weather, moon = null
                     : '196, 235, 255',
         shadowAngleRad: solar.shadowAngleRad,
         shadowLength,
-        shadowAlpha: clamp(0.18 + light * 0.10 + sunWarmth * 0.18 - weatherDim * 0.08, 0.12, 0.42),
-        lightWarmth: clamp(0.72 + sunWarmth * 0.32),
-        lightBoost: clamp(0.75 + dark * 0.85 + sunWarmth * 0.35 + weatherDim * 0.35, 0.65, 1.8),
+        shadowAlpha: clamp(0.18 + light * 0.10 + grade.sunBand * 0.08 + sunWarmth * 0.11
+            + moonFill * 0.09 - weatherDim * 0.08, 0.12, 0.42),
+        lightWarmth: clamp(0.72 + twilight * 0.32),
+        lightBoost: clamp(0.75 + dark * 0.85 + twilight * 0.35 + weatherDim * 0.35, 0.65, 1.8),
         sunBloomScale: clamp(0.85 + sunWarmth * 0.95 - weatherDim * 0.35, 0.65, 1.85),
-        beaconIntensity: clamp(dark * 0.9 + sunWarmth * 0.25 + weatherDim * 0.25, 0, 1),
+        beaconIntensity: clamp(dark * 0.9 + twilight * 0.25 + weatherDim * 0.25, 0, 1),
         waterGlintScale: clamp(0.64 + light * 0.28 + sunWarmth * 0.48 - weatherDim * 0.22, 0.32, 1.42),
         sourceEnergy: sourceEnergyEnvelope(minute, weather, shift),
-        moonFill: moonFillFor(phase, moon, weather),
+        moonFill,
     });
 }
 
@@ -1812,7 +1816,7 @@ export function createAtmosphereSnapshot({
     const transition = phaseTransition(phase, phaseProgress);
     const arcState = moonArc(effectiveDate, minute, solarDay, site);
     const moon = buildMoon(minute, phase, phaseProgress, weather, effectiveDate, solarDay, site, arcState);
-    const lighting = buildLighting(minute, shift, phase, phaseProgress, weather, moon);
+    const moonFill = moonFillFor(phase, moon, weather);
     const timeBucket = Math.floor(dayProgress * 96);
     const lightBucket = Math.round(phaseLight(phase, phaseProgress) * 100);
     const intensityBucket = Math.round(intensity * 10);
@@ -1823,7 +1827,8 @@ export function createAtmosphereSnapshot({
     const driftEnabled = effectiveMotionScale > 0;
     // EY-4 — settling snow wears its own grade (date and weather only, V3).
     const snowfall = snowfallOn(effectiveDate.getMonth(), weather) ? lookStrength('ey4') : 0;
-    const lightGrade = lightGradeFor(minute, weather, lighting.moonFill, shift, snowfall);
+    const lightGrade = lightGradeFor(minute, weather, moonFill, shift, snowfall);
+    const lighting = buildLighting(minute, shift, phase, phaseProgress, weather, lightGrade, moonFill);
     const sunElevationNow = sunElevationAt(solarDay, minute);
     const sun = buildSun(minute, weather, solarDay, sunElevationNow);
     // W6.3 — the tide: a QA override first, then the level tide on a pinned

@@ -47,9 +47,17 @@ export function drawCanvasGradeSaturation(ctx, width, height, grade) {
     ctx.restore();
 }
 
+// The Canvas shadow layer already darkens cast shade. Bias the remaining
+// surface toward the lit plane as the sun models the faces, or the stronger
+// shadow tint also dulls every patch of sunlit limestone.
+function canvasSplitTone(grade, channel) {
+    const hi = grade.highlightTint[channel];
+    const mid = Math.sqrt(grade.shadowTint[channel] * hi);
+    return mid + (hi - mid) * (grade.faceMix || 0) * (grade.daylight || 0) * 0.75;
+}
+
 function canvasGradeFullChannel(grade, channel) {
-    return grade.exposure * grade.gain[channel]
-        * Math.sqrt(grade.shadowTint[channel] * grade.highlightTint[channel]);
+    return grade.exposure * grade.gain[channel] * canvasSplitTone(grade, channel);
 }
 
 /**
@@ -112,22 +120,16 @@ export function drawCanvasGradeGain(ctx, width, height, grade) {
     ctx.restore();
 }
 
-// The Canvas multiply carries one mid split tone, sqrt(shadowTint x
-// highlightTint), so the shadow half of the split tone has no twin there: at
-// golden hour its violet fill (shadowTint B 1.16 over a mid 0.93) was lost
-// and the fill read R−B −6 against the resident −11. A `screen` lifts dark
-// pixels most (s x (1 − backdrop)), so the shadow tint's excess over the mid
-// rides the lift at SHADOW_SPLIT_SCREEN: golden's fill lands near −9; night,
-// blue hour and sunrise, whose shadow tints sit near their mids, move < 1.
+// A screen lifts dark pixels most, so it can carry the cool fill left
+// out of the multiply, especially in violet shade at golden hour.
 const SHADOW_SPLIT_SCREEN = 0.06;
 
 function canvasGradeLift(grade) {
     const lift = grade?.lift;
     if (!lift) return null;
-    const shadow = grade.shadowTint || [1, 1, 1];
-    const highlight = grade.highlightTint || [1, 1, 1];
+    if (!grade.shadowTint || !grade.highlightTint) return lift;
     return [0, 1, 2].map(channel => lift[channel]
-        + SHADOW_SPLIT_SCREEN * Math.max(0, shadow[channel] - Math.sqrt(shadow[channel] * highlight[channel])));
+        + SHADOW_SPLIT_SCREEN * Math.max(0, grade.shadowTint[channel] - canvasSplitTone(grade, channel)));
 }
 
 export function drawCanvasGradeLift(ctx, width, height, grade) {
@@ -414,6 +416,7 @@ export function canvasGradeKey(grade, { postFx = false } = {}) {
         grade.exposure, grade.saturation, ...grade.gain, ...grade.lift, ...grade.gamma,
         ...grade.shadowTint, ...grade.highlightTint, ...grade.purkinje,
     ];
+    if (!postFx) terms.push((grade.faceMix || 0) * (grade.daylight || 0));
     return `${postFx ? 'p' : 'c'}${terms.map(value => Math.round(value * 128)).join(',')}`;
 }
 

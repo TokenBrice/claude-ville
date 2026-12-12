@@ -11,13 +11,16 @@ import {
   WATER_MAX_SATURATION,
   WATER_NIGHT_MAX_SATURATION,
   applyGradeToRgb,
+  applyGradeToRgbFaced,
   capSaturation,
   evaluateGrade,
   gradeKeysAt,
   waterMaxSaturation,
 } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
-import { AtmosphereState, sourceEnergyEnvelope } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
-import { canvasGradeGain, canvasGradeMultiply, canvasGradeRgb } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
+import { AUTHORED_DAY_SITE, AtmosphereState, createAtmosphereSnapshot, sourceEnergyEnvelope } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
+import { canvasGradeGain, canvasGradeKey, canvasGradeMultiply, canvasGradeRgb, statusClothPreimage } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
+import { castLightingFor } from '../../claudeville/src/presentation/character-mode/RakingLight.js';
+import { SkyRenderer } from '../../claudeville/src/presentation/character-mode/SkyRenderer.js';
 import { aerialHazeStart, aerialPerspectiveStrength, clearDayHazeWeight, clearNightHazeWeight, hasActiveBloomEmitters, isDaytimeHighEnergyBuilding } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { resolveAtmosphereCourses } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
@@ -80,6 +83,100 @@ test('the eight key names stay: the audio arrangement couples to them', () => {
   assert.deepEqual(GRADE_KEYFRAMES.map(key => key.name), [
     'deep-night', 'pre-dawn', 'sunrise', 'morning', 'noon', 'golden-hour', 'blue-hour', 'night',
   ]);
+});
+
+function summer(hour, type = 'clear') {
+  return createAtmosphereSnapshot({
+    now: new Date(2026, 5, 21, 12), hourOverride: hour, solarSite: AUTHORED_DAY_SITE,
+    weatherOverride: { type }, motionScale: 0,
+  });
+}
+
+test('Three Waters lights the same limestone block from rose through warm ivory to honey over violet', () => {
+  const stone = rgb01(ART_RAMPS.ashlar[6]);
+  const faces = hour => {
+    const grade = summer(hour).lightGrade;
+    return grade.faceKey.map(k => applyGradeToRgbFaced(stone, grade, k));
+  };
+  const [, rose, cool] = faces(6);
+  assert.ok(rose[0] > rose[2] + 0.14 && rose[2] > rose[1] + 0.04);
+  assert.ok(cool[2] > cool[0] + 0.08);
+  const dawn = summer(6).lightGrade;
+  assert.ok(dawn.fogColor[2] > dawn.fogColor[0], 'cool mist under the pink crest');
+  const [, ivory, slate] = faces(12.5);
+  assert.ok(ivory[0] > ivory[1] && ivory[1] > ivory[2] && slate[2] > slate[0]);
+  assert.ok(luma(ivory) - luma(slate) > 0.06);
+  const [, honey, violet] = faces(18);
+  assert.ok(honey[0] > honey[1] + 0.15 && honey[1] > honey[2] + 0.15);
+  assert.ok(violet[2] > violet[0] && violet[0] > violet[1]);
+});
+
+test('low sun drives relief and long casts, then yields to cobalt and lamps at civil dusk', () => {
+  const noon = summer(12.5), gold = summer(18), blue = summer(19.75);
+  assert.ok(castLightingFor(gold).shade.length > 2.5 * castLightingFor(noon).shade.length);
+  assert.ok(gold.lighting.sunWarmth > 0.9 && blue.lighting.sunWarmth < 0.05);
+  assert.equal(blue.lighting.sourceEnergy.bucket, 'lamplight');
+  for (const gradeRgb of [applyGradeToRgb, canvasGradeRgb]) {
+    const sample = (ramp, i) => gradeRgb(rgb01(ART_RAMPS[ramp][i]), blue.lightGrade);
+    const [r, g, b] = sample('ashlar', 6);
+    assert.ok(b - r > 0.25 && b > g && g > r);
+    assert.ok(sample('grass', 2)[1] > sample('grass', 2)[2]);
+    assert.ok(sample('clothCrimson', 1)[0] > sample('clothCrimson', 1)[1]);
+    assert.ok(sample('roofSlate', 5)[2] > sample('roofSlate', 5)[1]);
+  }
+  const grade = noon.lightGrade;
+  const [red, green, blueWater] = applyGradeToRgb(rgb01(ART_RAMPS.shallowWater[1]), grade);
+  assert.ok(green > blueWater && blueWater > red + 0.2, 'jade shallows at noon');
+  const flat = { ...grade, faceMix: 0 };
+  assert.notEqual(canvasGradeKey(grade), canvasGradeKey(flat));
+  assert.ok(luma(canvasGradeRgb([0.5, 0.5, 0.5], grade)) > luma(canvasGradeRgb([0.5, 0.5, 0.5], flat)));
+});
+
+test('the yellow wait banner stays warm against cobalt in clear and stormy blue hour', () => {
+  const yellow = rgb01('#e8d44d');
+  for (const type of ['clear', 'storm']) {
+    const grade = summer(19.75, type).lightGrade;
+    for (const postFx of [true, false]) {
+      const paint = statusClothPreimage(yellow, grade, { postFx });
+      const [r, g, b] = (postFx ? applyGradeToRgb : canvasGradeRgb)(paint, grade);
+      assert.ok(r > g && g > b + 0.12, `${type} ${postFx ? 'GPU' : 'Canvas'}`);
+    }
+  }
+});
+
+test('a bright moon picks out coping above dark joints, while a storm keeps the moon behind cloud', () => {
+  const at = moonFill => evaluateGrade({ minuteOfDay: 0, moonFill });
+  const dark = at(0), silver = at(0.84);
+  const y = (i, grade) => luma(applyGradeToRgb(rgb01(ART_RAMPS.ashlar[i]), grade));
+  assert.ok(y(8, silver) - y(8, dark) > 0.07);
+  assert.ok(y(2, silver) - y(2, dark) < 0.01);
+  assert.ok(luma(rgb01(silver.skyHorizon)) > luma(rgb01(dark.skyHorizon)) + 0.1);
+  const storm = createAtmosphereSnapshot({
+    now: new Date(2026, 8, 25, 0), solarSite: AUTHORED_DAY_SITE, weatherOverride: { type: 'storm' },
+  });
+  assert.ok(storm.lighting.moonFill < 0.1);
+  assert.ok(luma(rgb01(storm.lightGrade.skyHorizon)) < luma(rgb01(silver.skyHorizon)));
+});
+
+test('the cloud deck follows the horizon through blue hour and deepens under a low ceiling', () => {
+  const renderer = new SkyRenderer();
+  renderer._backdropGraded = true;
+  const deck = (hour, type) => renderer._deckColors(summer(hour, type));
+  const [rim, body, base] = deck(12.5, 'overcast').map(luma);
+  assert.ok(rim - body > 0.15 && body - base > 0.15);
+  assert.ok(luma(deck(12.5, 'storm')[2]) < base - 0.1);
+  const before = deck(19.74);
+  const blue = deck(19.75);
+  assert.equal(deck(19.75), blue, 'the same sky reuses the cloud palette');
+  renderer._backdropGraded = false;
+  const preimage = deck(19.75);
+  assert.notEqual(preimage, blue, 'the downstream grade needs the preimage');
+  for (let i = 0; i < blue.length; i++) {
+    assert.ok(blue[i][2] > blue[i][0]);
+    assert.ok(Math.abs(luma(blue[i]) - luma(before[i])) < 0.01);
+    const landed = applyGradeToRgb(preimage[i], summer(19.75).lightGrade);
+    assert.ok(landed.every((c, j) => Math.abs(c - blue[i][j]) < 0.01));
+  }
 });
 
 test('golden hour is a low sun: more colourful than noon, amber key, cool fill', () => {

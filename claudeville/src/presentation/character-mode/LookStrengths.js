@@ -33,7 +33,7 @@ export const DEFAULT_LOOK_STRENGTHS = Object.freeze({
     gw3: 1, // GW-3: frost lies in solid low-frequency patches (> 0 on; scales grain and crease fill)
     wx1: 1, // WX-1: night takes its extra fog from overcast, so rain can start at night (a switch: >= 0.5 is on)
     sd1: 1, // SD-1: shape-true sun shade on the ground from the shade field (> 0 retires the sun trails; scales the shade's density)
-    sd1len: 0.5, // SD-1: how long a low sun's shade may grow (0 = 1.0, 1 = 3.5 times a caster's height)
+    sd1len: 0.75, // SD-1: a low sun casts up to 2.875 times a caster's height
     sd2: 1, // SD-2: walls, roofs, props and villagers take the sun's shade (needs sd1 > 0; scales the step they drop)
     sd3: 1, // SD-3: the sun lifts the land and the surfaces it reaches, one stepped course before the grade (needs sd1 > 0; scales the lift)
     ey4: 1, // EY-4: falling snow wears a pearl grade, lighter and softer than rain's (the share of the rain row that blends toward the snow row)
