@@ -1,7 +1,7 @@
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
-import { LABEL_INK, WALNUT, measureLabelText, paintWalnutBoard, snapScreenOrigin } from './WorldLabelKit.js';
+import { LABEL_INK, WALNUT, fitLabelText, labelFontRevision, measureLabelText, paintWalnutBoard, snapScreenOrigin } from './WorldLabelKit.js';
 import { ACTIONABLE_BUCKETS, bucketForStatus, isActionableBucket } from '../../domain/services/SignalLedger.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { formatWaitAge } from '../shared/Formatters.js';
@@ -83,7 +83,8 @@ export function wordFitLabel(value, maxChars = 12) {
 // T3 — carved district plaques (plan 5.3, contract C5). One square walnut
 // board per building: a lit top row, a shaded bottom row, a 1 px outline
 // and nail heads; the authored EventShapes district motif; the name in
-// 8 px Press Start 2P; and, when anyone is there, the exact occupant count
+// 11 px Departure Mono at rest or 8 px Press Start 2P on reveal and at
+// detail zoom. When anyone is there, the exact occupant count appears
 // in 11 px Departure Mono behind a 1 px divider (`FORGE │ 8`). Screen-fixed
 // and snapped to whole pixels; drawn on the overlay after the depth pass
 // so plaques stay readable over roofs. Hover and selection are the
@@ -134,6 +135,7 @@ export function drawLabels(ctx, {
     worldAsh = undefined,
     worldAshBox = undefined,
 } = {}) {
+    if (postcardFrame()) return;
     const mode = normalizeSignageMode(signageMode);
     const labelScale = 1 / Math.max(0.01, zoom);
     const occupied = [];
@@ -163,11 +165,15 @@ export function drawLabels(ctx, {
     const chromeBoxes = this._reservedWorldBoxes(ctx, reserved);
     const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : this._worldAshFromBox(worldAshBox));
     const bannerRaised = Boolean(this.attentionBanner?.count);
-    const buildingList = [...this.buildings].sort((a, b) => {
-        const ac = this._buildingScreenCenter(a);
-        const bc = this._buildingScreenCenter(b);
-        return ac.y - bc.y;
-    });
+    // Give selection and incidents first choice of the clear roof columns.
+    // Ties depend on the landmark, never insertion order.
+    const priority = b => b.type === selectedType ? 4
+        : b.type === 'watchtower' && this.harborStatus?.failedPushActive ? 3
+        : b.type === 'command' && !bannerRaised && this.plaqueAttention ? 2
+        : this.hovered === b || b.type === hoveredType ? 1 : 0;
+    const buildingList = [...this.buildings].sort((a, b) => priority(b) - priority(a)
+        || this._buildingScreenCenter(a).y - this._buildingScreenCenter(b).y
+        || a.type.localeCompare(b.type));
 
     for (const b of buildingList) {
         const rawLabel = this._resolveBuildingLabelText(b);
@@ -206,7 +212,8 @@ export function drawLabels(ctx, {
         const labelAttempts = this._labelRenderAttempts(b, {
             isHovered: isHovered || isSelected,
             isLandmark,
-            zoom,
+            zoom: restZoom,
+            compact: !reveal && !failedPushAlert && restZoom < LABEL_DETAIL_ZOOM,
             localLabelDensity,
             harborLedgerRows: fullRows ? harborLedgerRows : [],
             musterRows: fullRows ? musterRows : [],
@@ -264,6 +271,16 @@ export function drawLabels(ctx, {
             type: b.type,
             level: chosen.level,
         });
+        // Subsequent boards and posts must miss the final, clamped geometry.
+        // The padded scoring boxes alone allowed one title across another.
+        const board = plaqueRects[plaqueRects.length - 1];
+        nameBoxes.push(board);
+        if (Number.isFinite(chosen.poleBottom) && chosen.poleBottom > board.bottom) {
+            nameBoxes.push({
+                left: chosen.layout.x - 1.5 * labelScale, right: chosen.layout.x + 2.5 * labelScale,
+                top: board.bottom, bottom: chosen.poleBottom,
+            });
+        }
         this._paintPlaque(ctx, chosen.plaque, {
             x: chosen.layout.x,
             y: chosen.layout.y,
@@ -302,7 +319,9 @@ export function placeChit({
         occupied,
         occupiedExternal: normalizedOccupiedBoxes,
         hardBoxes: nameBoxes,
-        hardPad: labelScale,
+        hardPad: 2 * labelScale,
+        poleBottom: rung.poleBottom,
+        labelScale,
         centerX: rung.x,
         centerY: rung.y,
         tagW,
@@ -334,7 +353,7 @@ export function placeChit({
     })) return null;
     // The post counts as much as the board: a walker's name crossing the
     // post reads as a plaque drawn over the name.
-    if (this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, labelScale, nameBoxes, poleBottom, labelScale)) return null;
+    if (this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, 2 * labelScale, nameBoxes, poleBottom, labelScale)) return null;
     // A view clamp or chrome flip may have moved the board: it must still
     // miss every foreign mask.
     if (reject && reject(layout.x, layout.y)) return null;
@@ -763,7 +782,7 @@ export function labelLayoutCandidates(isLandmark, isHovered) {
     ];
 }
 
-export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, localLabelDensity = 0, harborLedgerRows = [], musterRows = [], readRows = null }) {
+export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, compact = false, localLabelDensity = 0, harborLedgerRows = [], musterRows = [], readRows = null }) {
     const compactText = this._labelTextFor(building, LABEL_VISIBLE_ZOOM, false);
     if (readRows?.length) {
         return [{
@@ -785,6 +804,7 @@ export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, loc
     // the harbor ledger; the fallbacks below drop them, as they do there.
     const isMuster = building.type === 'command' && musterRows.length > 0;
     const attempts = [{
+        compact,
         text: isHarborLedger || isMuster ? compactText : baseText,
         rows: isHarborLedger ? harborLedgerRows : isMuster ? musterRows : [],
         // The plaque's head number is a visitor count; above commit rows
@@ -796,8 +816,9 @@ export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, loc
         overlapTolerance: major ? Math.min(0.92, LABEL_OVERLAP_TOLERANCE * overlapScale) : 0.3,
         blockAgents: true,
     }];
-    if (compactText && compactText !== baseText) {
+    if (compactText && (compactText !== baseText || isHarborLedger || isMuster)) {
         attempts.push({
+            compact: true,
             text: compactText,
             motif: true,
             maxTextWidth: isLandmark ? 92 : 76,
@@ -808,6 +829,7 @@ export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, loc
     // Last resort: the district motif alone (plus the exact count). The
     // name never falls back to a smaller, off-grid font.
     attempts.push({
+        compact: true,
         text: '',
         motif: true,
         maxTextWidth: 0,
@@ -823,6 +845,8 @@ export function resolveLabelLayout({
     occupiedExternal = [],
     hardBoxes = [],
     hardPad = 0,
+    poleBottom = null,
+    labelScale = 1,
     centerX,
     centerY,
     tagW,
@@ -833,24 +857,24 @@ export function resolveLabelLayout({
 }) {
     let best = null;
     let bestOverlap = Number.POSITIVE_INFINITY;
-    const boxPad = localLabelDensity >= 2 ? 2 : 4;
-    const bottomPad = Math.max(6, Math.round(tagH * 0.55) + (localLabelDensity >= 2 ? 4 : 6));
+    const boxPad = (localLabelDensity >= 2 ? 2 : 4) * labelScale;
+    const bottomPad = tagH * 0.55 + (localLabelDensity >= 2 ? 4 : 6) * labelScale;
+    const blocked = [...occupied, ...occupiedExternal];
 
     for (const { dx, dy } of candidates) {
         const labelX = centerX + dx;
         const labelY = centerY + dy;
-        if (hardBoxes.length && this._plaqueHitsBoxes(labelX, labelY, tagW, tagH, hardPad, hardBoxes)) continue;
+        if (hardBoxes.length && this._plaqueHitsBoxes(labelX, labelY, tagW, tagH, hardPad, hardBoxes, poleBottom, labelScale)) continue;
         // §2.3 — a micro-offset never moves a chit onto a foreign mask.
         if (reject && reject(labelX, labelY)) continue;
         const tagLeft = labelX - tagW / 2;
         const tagTop = labelY - tagH / 2;
         const box = {
             left: tagLeft - boxPad,
-            top: tagTop - (boxPad - 1),
+            top: tagTop - (boxPad - labelScale),
             right: tagLeft + tagW + boxPad,
             bottom: tagTop + tagH + bottomPad,
         };
-        const blocked = [...occupied, ...occupiedExternal];
         const overlap = this._boxesMaxOverlapRatio(box, blocked);
         if (overlap === 0) {
             return { x: labelX, y: labelY, box };
@@ -1106,22 +1130,15 @@ export function labelMetrics(ctx, building, {
 }) {
     const zoomBucket = zoom >= LABEL_DETAIL_ZOOM ? 'detail' : zoom >= LABEL_VISIBLE_ZOOM ? 'mid' : 'far';
     const key = `${building.type}|${text}|${labelFont}|${maxTextWidth}|${zoomBucket}|${scaleMode}|${isHovered ? 1 : 0}|${isLandmark ? 1 : 0}`;
+    if (this._labelFontRevision !== labelFontRevision) {
+        this._labelMetricsCache.clear();
+        this._labelFontRevision = labelFontRevision;
+    }
     const cached = this._labelMetricsCache.get(key);
     if (cached) return cached;
 
-    let displayText = text;
-    if (ctx.measureText(displayText).width > maxTextWidth) {
-        while (displayText.length > 1 && ctx.measureText(`${displayText}…`).width > maxTextWidth) {
-            displayText = displayText.slice(0, -1);
-        }
-        if (displayText.length < text.length) {
-            displayText = `${displayText}…`;
-        }
-    }
-    const metrics = {
-        displayText,
-        width: ctx.measureText(displayText).width,
-    };
+    const displayText = fitLabelText(ctx, text, maxTextWidth);
+    const metrics = { displayText, width: measureLabelText(ctx, displayText) };
     this._labelMetricsCache.set(key, metrics);
     return metrics;
 }

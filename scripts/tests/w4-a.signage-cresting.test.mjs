@@ -225,7 +225,13 @@ test('the ladder moves HARBOR off the Tavern and LIGHTHOUSE off the World Ash (r
     const overlapWith = (rect, owner) => foreignArea(rect, masks.filter(entry => entry.type === owner), '');
     const harbor = rects.find(rect => rect.type === 'harbor');
     const lighthouse = rects.find(rect => rect.type === 'watchtower');
-    const size = rect => [rect.right - rect.left, rect.bottom - rect.top];
+    // The original header dimensions are still available on a reveal.
+    // At rest, the narrower HARBOR inscription alone can clear the Tavern.
+    const size = rect => {
+        const full = drawn(renderer, { hoveredType: rect.type }).find(entry => entry.type === rect.type);
+        assert.ok(rect.plaque.width < full.plaque.width);
+        return [full.plaque.width, full.plaque.height];
+    };
     assert.ok(overlapWith(legacy('harbor', ...size(harbor)), 'tavern') >= 12, 'the old HARBOR board sat on the Tavern');
     assert.equal(overlapWith(harbor, 'tavern'), 0);
     assert.ok(overlapWith(legacy('watchtower', ...size(lighthouse)), 'world-ash') >= 12, 'the old LIGHTHOUSE board sat on the Ash');
@@ -235,6 +241,23 @@ test('the ladder moves HARBOR off the Tavern and LIGHTHOUSE off the World Ash (r
         const tier = drawn(renderer, { zoom });
         for (const rect of tier) assert.ok(!isForeignRect(rect, masks, rect.type, zoom), `${rect.type} at zoom ${zoom}`);
     }
+});
+
+test('selected and failed-push plaques claim clear positions before routine boards at fractional rest zoom', () => {
+    const renderer = harness({ sprites: LANDMARKS.map((type, i) => worker('actor-' + i, type)) });
+    renderer.harborStatus = { failedPushActive: true };
+    const sample = () => drawn(renderer, { selectedType: 'forge', zoom: 0.75, restZoom: 1 });
+    const boards = sample();
+    assert.deepEqual(boards.slice(0, 2).map(b => b.type), ['forge', 'watchtower']);
+    assert.equal(renderer.painted[1].options.alert, true);
+    for (const [i, a] of boards.entries()) {
+        for (const b of boards.slice(i + 1)) {
+            assert.ok(a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top,
+                a.type + ' overlaps ' + b.type);
+        }
+    }
+    renderer.buildings = [...renderer.buildings].reverse();
+    assert.deepEqual(sample(), boards);
 });
 
 test('a micro-offset never lands a chit back on a foreign mask; a board that fits nowhere is not drawn', () => {

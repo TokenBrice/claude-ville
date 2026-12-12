@@ -87,6 +87,7 @@ const ROUTINE_NAME_DETAIL_ZOOM = 3;
 // READ (hold B) shows every verb, so it may stack a label downward instead
 // of dropping it.
 const READ_MODE_NAME_SLOTS = 3;
+const OPERATOR_NAME_EXTRA_SLOTS = 8;
 
 // A tool change this recent wins a routine name slot.
 const LABEL_TOOL_CHANGE_MS = 8000;
@@ -138,6 +139,76 @@ function rectIntersectionArea(a, b) {
     const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
     const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
     return w > 0 && h > 0 ? w * h : 0;
+}
+
+// Start under the feet. A clamped plate near a frame edge may have to sit
+// beside the body. Keep the nearest clear alternative if only a previous
+// frame's plaque is in its way. The plaque pass can move that board.
+function placeIdentityPlate(sprite, rect, zoom, camera, viewport, hitsPrimary, hitsPlaque) {
+    if (!hitsPrimary(rect) && !hitsPlaque(rect)) return;
+    const point = camera.worldToScreen(rect.x, rect.y);
+    const x = rect.x;
+    const y = rect.y;
+    const w = Math.round(rect.w * zoom);
+    const h = Math.round(rect.h * zoom);
+    const step = h + 1;
+    let bestX = 0;
+    let bestY = 0;
+    let bestCost = Infinity;
+    const consider = (dx, dy) => {
+        const cost = Math.abs(dx) + Math.abs(dy) + (dy < 0 ? step : 0);
+        if (cost >= bestCost || point.x + dx < 1 || point.y + dy < 1
+            || point.x + w + dx > viewport.width - 1 || point.y + h + dy > viewport.height - 1) return;
+        rect.x = x + dx / zoom;
+        rect.y = y + dy / zoom;
+        if (hitsPrimary(rect)) return;
+        const score = cost + (hitsPlaque(rect) ? step * 2 : 0);
+        if (score >= bestCost) return;
+        bestCost = score;
+        bestX = dx;
+        bestY = dy;
+    };
+    // A very short name can be narrower than its owner. Search at least
+    // one row height per lateral step and expand past the nearest body
+    // only when the viewport edge or dock has blocked the local slots.
+    const stride = Math.max(step, Math.ceil(w / 4));
+    const maxRows = Math.floor(viewport.height / step);
+    const maxSides = Math.floor(viewport.width / stride);
+    for (let radius = 0; radius <= maxRows + maxSides && radius * step < bestCost; radius++) {
+        for (let side = Math.max(0, radius - maxRows); side <= Math.min(radius, maxSides); side++) {
+            const dx = side * stride;
+            const dy = (radius - side) * step;
+            consider(dx, dy);
+            if (dx) consider(-dx, dy);
+            if (dy) consider(dx, -dy);
+            if (dx && dy) consider(-dx, -dy);
+        }
+    }
+    // AgentSprite applies only labelShiftX/Y to a plate. Keep its diagnostic
+    // slot, but never charge the vertical offset twice in hit testing.
+    sprite.labelShiftX += bestX;
+    sprite.labelShiftY += bestY;
+    rect.x = x + bestX / zoom;
+    rect.y = y + bestY / zoom;
+    rect.slot = Math.abs(bestY) / step;
+}
+
+// _agentIdentityRect is relative to the unlifted foot, also used by
+// structural diagnostics. Apply the bridge offset once for live placement.
+function placedIdentityRect(renderer, sprite, slot = 0) {
+    const rect = renderer._agentIdentityRect(sprite, slot);
+    if (sprite._visualAnchorY) rect.y += sprite._visualAnchorY() - sprite.y;
+    return rect;
+}
+
+function importantBody(sprite, focusId) {
+    const box = sprite._bodyBox;
+    if (!box || !(sprite.selected || sprite.hovered || (focusId != null && sprite.agent.id === focusId)
+        || isAttentionStatus(sprite.agent.status))) return null;
+    return {
+        x: sprite.x + box.left, y: (sprite._visualAnchorY?.() ?? sprite.y) + box.top,
+        w: box.right - box.left, h: box.bottom - box.top,
+    };
 }
 
 export const overlaySlotPlanner = {
@@ -362,8 +433,15 @@ export const overlaySlotPlanner = {
             if (sprite.agent && this._agentVisibleOnScreen(sprite, viewport)) prioritized.push(sprite);
         }
         const now = performance.now();
-        for (const sprite of prioritized) this._noteLabelToolChange(sprite, now);
-        prioritized.sort((a, b) => this._agentLabelPriority(b, now) - this._agentLabelPriority(a, now));
+        const focusId = this.selectedAgent?.id || this.cameraDirector?.attentionFrame?.focusedAgentId;
+        // Depth order changes whenever walkers pass. Equal-priority labels
+        // keep their claim until their actual priority or geometry changes.
+        for (const sprite of prioritized) {
+            this._noteLabelToolChange(sprite, now);
+            sprite._identityPriority = focusId != null && sprite.agent.id === focusId ? 1100 : this._agentLabelPriority(sprite, now);
+        }
+        prioritized.sort((a, b) => b._identityPriority - a._identityPriority
+            || (String(a.agent.id) < String(b.agent.id) ? -1 : String(a.agent.id) > String(b.agent.id) ? 1 : 0));
         // A direct scan is faster for small visible sets. Above that, the grid
         // bounds each query to spatial neighbours instead of the full crowd.
         const useSpatialGrid = prioritized.length > 32;
@@ -379,10 +457,12 @@ export const overlaySlotPlanner = {
                 sharedGrid.reserve(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_ATTENTION, attentionTag++);
             }
         };
-        const collides = rect => (useSpatialGrid
+        const hitsPrimary = rect => useSpatialGrid
             ? this._rectGridHasOverlap(nameGrid, rect)
-            : this._rectListHasOverlap(nameRects, rect))
-            || (rect && sharedGrid.overlapsMaxLayer(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_PLAQUE, 0));
+            : this._rectListHasOverlap(nameRects, rect);
+        const hitsPlaque = rect => sharedGrid.overlapsMaxLayer(
+            rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_PLAQUE, 0);
+        const collides = rect => hitsPrimary(rect) || hitsPlaque(rect);
 
         // Layer 1 (OVERLAY_LAYER_PLAQUE): reserve visible painted building plaques
         // in both the screen-space attention grid and the shared world-space overlay grid.
@@ -425,6 +505,17 @@ export const overlaySlotPlanner = {
             }
         }
         occ.stats.plaques = plaqueCount;
+
+        // Let T1 choose a clear slot over the live poses too. The bell
+        // remains mounted at the exact head anchor in AttentionPlates.
+        for (const sprite of prioritized) {
+            const body = importantBody(sprite, focusId);
+            if (!body) continue;
+            reserve(body);
+            const a = this.camera.worldToScreen(body.x, body.y);
+            const b = this.camera.worldToScreen(body.x + body.w, body.y + body.h);
+            attentionGrid.reserve(a.x, a.y, b.x, b.y, OVERLAY_LAYER_ATTENTION, attentionTag);
+        }
 
         // Layer 2 (OVERLAY_LAYER_ATTENTION): attention plates laid out first from
         // live status against the shared occupancy grid; every other label yields to them.
@@ -490,17 +581,25 @@ export const overlaySlotPlanner = {
                 const top = Math.max(edgeMargin, Math.min(maxTop, Math.round(anchor.y + lift - bgH)));
                 const worldRect = this._screenRectToWorld({ left, top, right: left + bgW, bottom: top + bgH });
                 if (worldRect && worldRect.w > 0 && worldRect.h > 0) {
-                    sharedGrid.reserve(worldRect.x, worldRect.y, worldRect.x + worldRect.w, worldRect.y + worldRect.h, OVERLAY_LAYER_ATTENTION, attentionTag++);
+                    reserve(worldRect);
                 }
             }
         }
 
-        const focusId = this.selectedAgent?.id || this.cameraDirector?.attentionFrame?.focusedAgentId;
+        for (const tab of this._attentionLayout.tallies) {
+            const rect = this._screenRectToWorld(tab.rect);
+            if (rect) reserve(rect);
+        }
+        for (const box of getReservedRects()) {
+            const rect = this._screenRectToWorld(box);
+            if (rect) reserve(rect);
+        }
         const restZoom = this.restZoom ?? zoom;
         const speechPlan = resolveSpeechDisplay(restZoom, readMode, effectiveTheatre, this.getSpeechDisplay());
         this._speechDisplayPlan = speechPlan;
         const routineZoom = restZoom >= ROUTINE_NAME_MIN_ZOOM;
-        const perRegion = zoom >= ROUTINE_NAME_DETAIL_ZOOM ? ROUTINE_NAMES_PER_REGION_DETAIL : ROUTINE_NAMES_PER_REGION;
+        const perRegion = restZoom >= ROUTINE_NAME_DETAIL_ZOOM ? ROUTINE_NAMES_PER_REGION_DETAIL
+            : agentRenderMode === 'minimal' ? 1 : agentRenderMode === 'compact' ? 2 : ROUTINE_NAMES_PER_REGION;
         const regionCounts = this._overlayRegionCounts;
         regionCounts.clear();
         for (const sprite of prioritized) {
@@ -538,18 +637,10 @@ export const overlaySlotPlanner = {
                     sprite.nameTagSlot = null;
                     continue;
                 }
-                // Check T2 plate against Layer 1 building plaques and step clear when possible.
-                let t2Slot = 0;
-                let t2Rect = this._agentIdentityRect(sprite, t2Slot);
-                while (
-                    t2Slot + 1 < READ_MODE_NAME_SLOTS
-                    && sharedGrid.overlapsMaxLayer(t2Rect.x, t2Rect.y, t2Rect.x + t2Rect.w, t2Rect.y + t2Rect.h, OVERLAY_LAYER_PLAQUE, 0)
-                ) {
-                    t2Slot++;
-                    t2Rect = this._agentIdentityRect(sprite, t2Slot);
-                }
-                sprite.overlaySlot = t2Slot;
-                sprite.nameTagSlot = t2Slot;
+                const t2Rect = placedIdentityRect(this, sprite);
+                placeIdentityPlate(sprite, t2Rect, zoom, this.camera, viewport, hitsPrimary, hitsPlaque);
+                sprite.overlaySlot = t2Rect.slot;
+                sprite.nameTagSlot = t2Rect.slot;
                 reserve(t2Rect);
                 continue;
             }
@@ -587,7 +678,9 @@ export const overlaySlotPlanner = {
             }
             const slotCap = readMode || userNamed ? READ_MODE_NAME_SLOTS : 1;
             let slot = 0;
-            let rect = this._agentIdentityRect(sprite, slot);
+            const rect = placedIdentityRect(this, sprite, slot);
+            const homeY = rect.y;
+            const slotStep = IDENTITY_LABEL.slotStep / zoom;
             // 3.4 — Canvas bodies paint names in depth order, so a label under
             // a prop's front band would be covered; the resident overlay is not.
             const propCheck = !sprite.gpuWorldEnabled;
@@ -597,14 +690,23 @@ export const overlaySlotPlanner = {
                 || this._nameRectHitsOtherBody(rect, sprite, prioritized)
                 || (propCheck && this._nameSlotRectHitsProp(rect, sprite.y)))) {
                 slot++;
-                if (slot < slotCap) rect = this._agentIdentityRect(sprite, slot);
+                rect.y = homeY + slot * slotStep;
             }
             if (slot >= slotCap) {
                 if (!userNamed) continue;
-                slot = 0;
-                rect = this._agentIdentityRect(sprite, slot);
+                // Operator names survive crowded floors. Prefer covering a
+                // prop to crossing a live incident or the selected plate.
+                for (slot = 0; slot <= OPERATOR_NAME_EXTRA_SLOTS; slot++) {
+                    rect.y = homeY + slot * slotStep;
+                    if (!hitsPrimary(rect)) break;
+                }
+                if (slot > OPERATOR_NAME_EXTRA_SLOTS) {
+                    slot = 0;
+                    rect.y = homeY;
+                }
             }
             sprite.overlaySlot = slot;
+            rect.slot = slot;
             reserve(rect);
             if (regionKey) regionCounts.set(regionKey, (regionCounts.get(regionKey) || 0) + 1);
         }
@@ -631,6 +733,8 @@ export const overlaySlotPlanner = {
             {
                 overviewCompact: Boolean(speechPlan.drawBubbles && speechPlan.overviewCompact),
                 speechPlan,
+                density: readMode ? 'full' : agentRenderMode,
+                hitsPrimary,
             },
         );
     },
@@ -680,9 +784,11 @@ export const overlaySlotPlanner = {
         const defaultBudget = overviewCompact
             ? (zoom <= 0.75 ? 3 : zoom < 1.6 ? 5 : THOUGHT_BUDGET)
             : THOUGHT_BUDGET;
+        const dense = options?.density === 'minimal' || options?.density === 'compact';
+        const densityBudget = options?.density === 'minimal' ? 3 : dense ? 5 : THOUGHT_BUDGET;
         const budget = Number.isInteger(options?.budget)
             ? Math.max(0, Math.min(LABEL_MAX_SPEAKERS, options.budget))
-            : defaultBudget;
+            : Math.min(defaultBudget, densityBudget);
         const shortlistLimit = Math.max(THOUGHT_SHORTLIST, budget);
         const candidateLimit = overviewCompact ? THOUGHT_OVERVIEW_CANDIDATE_COUNT : THOUGHT_CANDIDATE_COUNT;
         const headMaxText = overviewCompact ? THOUGHT_COMPACT_MAX_TEXT : THOUGHT_HEAD.maxText;
@@ -704,10 +810,11 @@ export const overlaySlotPlanner = {
             if (this._spriteWantsBubble(sprite)) order.push(sprite);
             else this._clearThoughtPlacement(sprite);
         }
-        // Focus first, then a column still inside its seat hold, then the
+        // Focus, long waits, then a column inside its seat hold, then the
         // freshest line; the id breaks ties so the order cannot flicker.
         for (const sprite of order) {
             sprite._thoughtRank = sprite.selected ? 3 : sprite.hovered ? 2
+                : sprite._shouldUseLongWaitClock?.() ? 1.5
                 : (sprite._thoughtSeatedAt && now - sprite._thoughtSeatedAt < THOUGHT_MIN_SEAT_MS ? 1 : 0);
         }
         order.sort((a, b) => {
@@ -815,10 +922,10 @@ export const overlaySlotPlanner = {
         const calm = order.length <= THOUGHT_CALM_SPEAKERS;
         let prepared = 0;
         for (const sprite of order) {
-            sprite._thoughtHistoryLimit = overviewCompact
+            sprite._thoughtHistoryLimit = overviewCompact || dense
                 ? (sprite._thoughtRank >= 2 ? THOUGHT_HISTORY_LIMIT : 0)
                 : (calm || sprite._thoughtRank >= 2 ? THOUGHT_HISTORY_LIMIT : 0);
-            sprite._thoughtHeadMaxText = headMaxText;
+            sprite._thoughtHeadMaxText = dense && sprite._thoughtRank < 2 ? THOUGHT_COMPACT_MAX_TEXT : headMaxText;
             if (prepared < shortlistLimit && this._prepareThought(sprite, s)) {
                 order[prepared++] = sprite;
                 continue;
@@ -1060,41 +1167,30 @@ export const overlaySlotPlanner = {
                 }
 
                 if (focused) {
-                    // Focused speaker falls back to the least-overlapping candidate.
+                    // Focus may borrow a previous plaque's space but must leave
+                    // live bells, identities and their bodies clear.
                     let leastScore = Infinity;
-                    let least = 0;
+                    let least = -1;
                     let leastClampX = 0;
                     for (let c = 0; c < candidateLimit; c++) {
-                        const r0 = this._thoughtCandidateRects(sprite, c, s, 0);
-                        const ov0 = grid.overlapArea(r0.body.x, r0.body.y, r0.body.x + r0.body.w, r0.body.y + r0.body.h, 0)
-                            + (r0.leader ? grid.overlapArea(r0.v.x, r0.v.y, r0.v.x + r0.v.w, r0.v.y + r0.v.h, 0) : 0)
-                            + (r0.horizontal ? grid.overlapArea(r0.h.x, r0.h.y, r0.h.x + r0.h.w, r0.h.y + r0.h.h, 0) : 0);
-                        const b0 = this._thoughtBoundsViolationArea(r0.body, viewWorld, reservedWorld);
-                        const sc0 = ov0 + b0 * 1000;
-                        if (sc0 < leastScore) {
-                            leastScore = sc0;
+                        const cx = spDesc._clampX[c];
+                        const r = this._thoughtCandidateRects(sprite, c, s, cx);
+                        const hits = options?.hitsPrimary;
+                        if (hits && (hits(r.body) || (r.leader && hits(r.v)) || (r.horizontal && hits(r.h)))) continue;
+                        const score = grid.overlapArea(r.body.x, r.body.y, r.body.x + r.body.w, r.body.y + r.body.h, 0)
+                            + (r.leader ? grid.overlapArea(r.v.x, r.v.y, r.v.x + r.v.w, r.v.y + r.v.h, 0) : 0)
+                            + (r.horizontal ? grid.overlapArea(r.h.x, r.h.y, r.h.x + r.h.w, r.h.y + r.h.h, 0) : 0)
+                            + this._thoughtBoundsViolationArea(r.body, viewWorld, reservedWorld) * 1000;
+                        if (score < leastScore) {
+                            leastScore = score;
                             least = c;
-                            leastClampX = 0;
-                        }
-                        if (viewWorld) {
-                            const cx = this._thoughtClampX(sprite, c, s, viewWorld);
-                            if (cx !== 0) {
-                                const rc = this._thoughtCandidateRects(sprite, c, s, cx);
-                                const ovc = grid.overlapArea(rc.body.x, rc.body.y, rc.body.x + rc.body.w, rc.body.y + rc.body.h, 0)
-                                    + (rc.leader ? grid.overlapArea(rc.v.x, rc.v.y, rc.v.x + rc.v.w, rc.v.y + rc.v.h, 0) : 0)
-                                    + (rc.horizontal ? grid.overlapArea(rc.h.x, rc.h.y, rc.h.x + rc.h.w, rc.h.y + rc.h.h, 0) : 0);
-                                const bc = this._thoughtBoundsViolationArea(rc.body, viewWorld, reservedWorld);
-                                const scc = ovc + bc * 1000;
-                                if (scc < leastScore) {
-                                    leastScore = scc;
-                                    least = c;
-                                    leastClampX = cx;
-                                }
-                            }
+                            leastClampX = cx;
                         }
                     }
-                    commitPlacement(sprite, least, leastClampX, committed, wasClamped, true, spDesc.priority);
-                    continue;
+                    if (least >= 0) {
+                        commitPlacement(sprite, least, leastClampX, committed, wasClamped, true, spDesc.priority);
+                        continue;
+                    }
                 }
 
                 this._clearThoughtPlacement(sprite);
@@ -1528,8 +1624,10 @@ export const overlaySlotPlanner = {
     // earns the slot first, then ordinary work, then everyone else.
     _agentLabelPriority(sprite, now = performance.now()) {
         if (sprite.selected) return 1000;
+        if (sprite.hovered) return 950;
         // Operator-named sessions claim their name space before routine ones.
         if (sprite.agent?.userNamed) return 900;
+        if (sprite._shouldUseLongWaitClock?.()) return 800;
         const status = sprite.agent?.status;
         const age = now - (sprite.addedAt || 0);
         const recentSpawn = age >= 0 && age < 12000;
@@ -1558,20 +1656,18 @@ export const overlaySlotPlanner = {
         const out = this._agentLabelHitRects;
         out.length = 0;
         const drawBubbles = this._speechDisplayPlan?.drawBubbles !== false;
+        const focusId = this.selectedAgent?.id || this.cameraDirector?.attentionFrame?.focusedAgentId;
         for (const sprite of sprites) {
             if (!sprite.agent) continue;
-            if (sprite.overlaySlot != null) out.push(this._agentIdentityRect(sprite, sprite.overlaySlot || 0));
+            if (sprite.overlaySlot != null) out.push(placedIdentityRect(this, sprite, sprite.overlaySlot || 0));
             if (drawBubbles && sprite.bubbleSlot != null && !sprite.bubbleMergedInto && sprite._thoughtRects?.body?.w > 0) {
                 out.push(sprite._thoughtRects.body);
             }
             // VQ-14 — a T1 body is as hard an obstacle as its plate: a plaque
             // steps aside (or stands down) rather than cover the pose the
             // plate points at (the HARBOR plaque over the Pharos lookout).
-            const box = sprite._bodyBox;
-            if (!box || !isAttentionStatus(sprite.agent.status)) continue;
-            const x = sprite._placeX ?? sprite.x;
-            const y = sprite._visualAnchorY?.() ?? sprite.y;
-            out.push({ x: x + box.left, y: y + box.top, w: box.right - box.left, h: box.bottom - box.top });
+            const body = importantBody(sprite, focusId);
+            if (body) out.push(body);
         }
         for (const rect of this._attentionWorldRects) out.push(rect);
         if (this.buildingRenderer) this.buildingRenderer.identityWorldRects = out;
@@ -1590,16 +1686,16 @@ export const overlaySlotPlanner = {
         const zoom = this.camera?.zoom || 1;
         const s = 1 / zoom;
         const plate = Boolean(sprite.labelPlate);
-        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate });
+        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate, ctx: this.overlayCtx });
         const height = plate ? IDENTITY_LABEL.plateHeight : IDENTITY_LABEL.textHeight;
         const labelTop = typeof sprite.identityLabelTopPx === 'function'
             ? sprite.identityLabelTopPx(zoom)
             : identityLabelTop(zoom);
         const shiftX = plate ? Math.round(sprite.labelShiftX || 0) : 0;
-        const top = labelTop + (plate ? Math.round(sprite.labelShiftY || 0) : 0) + slot * IDENTITY_LABEL.slotStep;
+        const top = labelTop + (plate ? Math.round(sprite.labelShiftY || 0) : slot * IDENTITY_LABEL.slotStep);
         const pad = 2;
         return {
-            x: sprite.x + (shiftX - width / 2 - pad) * s,
+            x: sprite.x + (shiftX - Math.round(width / 2) - pad) * s,
             y: sprite.y + (top - pad) * s,
             w: (width + pad * 2) * s,
             h: (height + pad * 2) * s,
@@ -1614,14 +1710,14 @@ export const overlaySlotPlanner = {
     // at the edge for an unseen body would be an orphan.
     _clampIdentityPlate(sprite, viewport, zoom) {
         if (!this.camera?.worldToScreen || !viewport?.width) return true;
-        const point = this.camera.worldToScreen(sprite.x, sprite.y);
+        const point = this.camera.worldToScreen(sprite.x, sprite._visualAnchorY?.() ?? sprite.y);
         const box = sprite._bodyBox;
         const bodyLeft = point.x + (box ? box.left : -12) * zoom;
         const bodyRight = point.x + (box ? box.right : 12) * zoom;
         const bodyTop = point.y + (box ? box.top : -48) * zoom;
         const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
         if (bodyRight <= 0 || bodyLeft >= viewport.width || bodyBottom <= 0 || bodyTop >= viewport.height) return false;
-        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate: true });
+        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate: true, ctx: this.overlayCtx });
         const top = point.y + (typeof sprite.identityLabelTopPx === 'function' ? sprite.identityLabelTopPx(zoom) : identityLabelTop(zoom));
         const left = point.x - Math.round(width / 2);
         const margin = 4;

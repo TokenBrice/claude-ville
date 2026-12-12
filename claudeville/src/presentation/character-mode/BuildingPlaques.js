@@ -43,8 +43,8 @@ import { tileToWorld } from './Projection.js';
 import { gradeTone } from './EffectStamps.js';
 import { getBuildingSignAnchor, signBoxFor } from './BuildingVisualRegistry.js';
 
-// T3 plaque geometry (screen pixels): 5 px pads, a 17-row head band holding
-// the motif, 8 px Press Start 2P name and 11 px Departure Mono count, and
+// T3 plaque geometry (screen pixels): 3 px compact or 5 px display pads,
+// a 17-row head band holding the motif, name and 11 px Departure Mono count, and
 // 12-row ledger lines (harbor commits, READ verbs, Command muster lines).
 export const PLAQUE_PAD = 5;
 export const PLAQUE_HEAD_H = 17;
@@ -96,14 +96,8 @@ const WORLD_ASH_ANCHOR = Object.freeze([120, 270]);
 // A label fit when the host has no metrics cache (bare test stubs): the same
 // ellipsis rule as BuildingSprite._labelMetrics.
 function fallbackLabelMetrics(ctx, _building, { text, maxTextWidth }) {
-    let displayText = text;
-    if (ctx.measureText(displayText).width > maxTextWidth) {
-        while (displayText.length > 1 && ctx.measureText(`${displayText}…`).width > maxTextWidth) {
-            displayText = displayText.slice(0, -1);
-        }
-        if (displayText.length < text.length) displayText = `${displayText}…`;
-    }
-    return { displayText, width: ctx.measureText(displayText).width };
+    const displayText = fitLabelText(ctx, text, maxTextWidth);
+    return { displayText, width: measureLabelText(ctx, displayText) };
 }
 
 /**
@@ -120,12 +114,17 @@ export function measurePlaque(ctx, building, attempt, {
     patrons = null,
 } = {}, labelMetrics = fallbackLabelMetrics) {
     const motif = attempt.motif ? DISTRICT_MOTIFS[building.type] || null : null;
+    // Resting inscriptions share the count's baseline. Reserve the wider
+    // display face and brass nail heads for detail and explicit reveals.
+    const compact = Boolean(attempt.compact);
+    const titleFont = compact ? WORLD_BODY_FONT_11 : WORLD_DISPLAY_FONT_8;
+    const pad = compact ? 3 : PLAQUE_PAD;
     ctx.save();
-    ctx.font = WORLD_DISPLAY_FONT_8;
+    ctx.font = titleFont;
     const title = attempt.text
         ? labelMetrics(ctx, building, {
             text: attempt.text,
-            labelFont: WORLD_DISPLAY_FONT_8,
+            labelFont: titleFont,
             maxTextWidth: attempt.maxTextWidth,
             zoom,
             isHovered,
@@ -148,7 +147,7 @@ export function measurePlaque(ctx, building, attempt, {
             const label = fitLabelText(ctx, row.label, Math.max(0, rowMaxWidth - (row.profile ? 8 : 0) - tailWidth));
             return { ...row, label, tailText, tailWidth };
         }
-        if (!row.muster) return { ...row, label: fitLabelText(ctx, row.label, rowMaxWidth) };
+        if (!row.muster) return { ...row, label: fitLabelText(ctx, row.label, rowMaxWidth - (row.profile ? 8 : 0)) };
         const musterLeft = ` · ${row.muster.out} `;
         const musterRight = ` ${row.muster.returned}`;
         const leftWidth = Math.round(measureLabelText(ctx, musterLeft));
@@ -165,22 +164,26 @@ export function measurePlaque(ctx, building, attempt, {
     const patronAgeWidth = patronAge ? Math.round(measureLabelText(ctx, patronAge)) : 0;
     ctx.restore();
     const titleWidth = Math.round(title.width);
-    const motifWidth = motif ? 8 + 5 : 0;
-    let headWidth = PLAQUE_PAD + motifWidth + titleWidth + (titleWidth ? PLAQUE_PAD : 0);
-    if (!titleWidth && motif) headWidth = PLAQUE_PAD + 8 + PLAQUE_PAD;
-    const countCell = countText ? 1 + PLAQUE_PAD + countWidth + PLAQUE_PAD : 0;
+    const motifWidth = motif ? 8 + (titleWidth ? pad : 0) : 0;
+    const headWidth = pad * 2 + motifWidth + titleWidth;
+    const countCell = countText ? 1 + pad + countWidth + pad : 0;
     // W5.5a — `COMMAND │ 7 │ ⟡3`: a status-hue cell at the head band's
     // right end, the lead bucket's motif and the exact actionable count in
     // plate ink. Absent at zero, so the plaque is then unchanged.
-    const attentionCell = attentionText ? PLAQUE_PAD + 8 + PLAQUE_ATTENTION_GAP + attentionWidth + PLAQUE_PAD : 0;
-    const patronCell = patronText ? 1 + PLAQUE_PAD + 8 + PLAQUE_ATTENTION_GAP + patronWidth + patronAgeWidth + PLAQUE_PAD : 0;
-    const width = Math.max(headWidth + countCell + patronCell + attentionCell, rowsWidth + PLAQUE_PAD * 2) + 2;
+    const attentionCell = attentionText ? pad + 8 + PLAQUE_ATTENTION_GAP + attentionWidth + pad : 0;
+    const patronCell = patronText ? 1 + pad + 8 + PLAQUE_ATTENTION_GAP + patronWidth + patronAgeWidth + pad : 0;
+    const width = Math.max(headWidth + countCell + patronCell + attentionCell, rowsWidth + pad * 2) + 2;
     const height = PLAQUE_HEAD_H + (rows.length ? rows.length * PLAQUE_ROW_H + 3 : 0);
     const plaque = {
         motif,
+        compact,
+        pad,
+        titleFont,
+        motifWidth,
         title: title.displayText,
         titleWidth,
         countText,
+        countCell,
         headWidth,
         rows,
         width,
@@ -211,7 +214,7 @@ export function measurePlaque(ctx, building, attempt, {
  * retired).
  */
 export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHovered, isSelected, isLandmark, alert, accent, quiet = false }) {
-    const { width, height } = plaque;
+    const { width, height, pad = PLAQUE_PAD, compact } = plaque;
     const lit = isHovered || isSelected;
     const dim = quiet && !lit && !alert && !plaque.countText && !plaque.rows.length
         && !plaque.patronCell && !plaque.attention;
@@ -237,35 +240,42 @@ export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHover
             ctx.fillStyle = LABEL_INK.gold;
             ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
         }
-        paintWalnutBoard(ctx, left, top, width, height, { nails: (isLandmark && !dim) || lit, lit });
+        paintWalnutBoard(ctx, left, top, width, height, { nails: !compact && ((isLandmark && !dim) || lit), lit });
         // A verified failed push on the watchtower carries a red left rail;
         // nothing else on a plaque claims an outcome.
         if (alert) {
             ctx.fillStyle = '#e06c5b';
             ctx.fillRect(left + 1, top + 1, 2, height - 2);
         }
-        let cursor = left + 1 + PLAQUE_PAD;
+        let cursor = left + 1 + pad;
         if (plaque.motif) {
             drawOutlinedMotif(ctx, plaque.motif, cursor, top + 4, {
                 color: lit ? '#ffe7a3' : dim ? LABEL_INK.textDim : accent,
                 outline: WALNUT.outline,
             });
-            cursor += 8 + 5;
+            cursor += plaque.motifWidth;
         }
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         if (plaque.title) {
-            ctx.font = WORLD_DISPLAY_FONT_8;
+            ctx.font = plaque.titleFont || WORLD_DISPLAY_FONT_8;
             ctx.fillStyle = lit ? '#ffe7a3' : dim ? LABEL_INK.textDim : WALNUT.text;
-            ctx.fillText(plaque.title, cursor, top + 13);
+            ctx.fillText(plaque.title, cursor, top + (compact ? 12 : 13));
         }
         if (plaque.countText) {
             const dividerX = left + 1 + plaque.headWidth;
-            ctx.fillStyle = WALNUT.divider;
+            // A recessed slate counter, with one lit course at its top.
+            // Its width follows the digits even above a wider ledger.
+            const cellW = plaque.countCell - 1;
+            ctx.fillStyle = ART_RAMPS.slate[0];
+            ctx.fillRect(dividerX + 1, top + 2, cellW, PLAQUE_HEAD_H - 4);
+            ctx.fillStyle = ART_RAMPS.slate[2];
+            ctx.fillRect(dividerX + 1, top + 2, cellW, 1);
+            ctx.fillStyle = WALNUT.outline;
             ctx.fillRect(dividerX, top + 2, 1, PLAQUE_HEAD_H - 4);
             ctx.font = WORLD_BODY_FONT_11;
             ctx.fillStyle = WALNUT.count;
-            ctx.fillText(plaque.countText, dividerX + 1 + PLAQUE_PAD, top + 12);
+            ctx.fillText(plaque.countText, dividerX + 1 + pad, top + 12);
         }
         if (plaque.patronCell) {
             // AG-1 — after the head band and any work count: a divider, the
@@ -281,7 +291,7 @@ export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHover
                 ctx.fillStyle = WALNUT.divider;
                 ctx.fillRect(cellLeft, top + 2, 1, PLAQUE_HEAD_H - 4);
             }
-            const motifX = cellLeft + 1 + PLAQUE_PAD;
+            const motifX = cellLeft + 1 + pad;
             drawOutlinedMotif(ctx, PATRON_MOTIF, motifX, top + 4, {
                 color: full ? LABEL_INK.plate : accent,
                 outline: full ? 'transparent' : WALNUT.outline,
@@ -301,13 +311,13 @@ export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHover
             const cellLeft = left + width - 1 - plaque.attentionCell;
             ctx.fillStyle = plaque.attention.color;
             ctx.fillRect(cellLeft, top + 1, plaque.attentionCell, PLAQUE_HEAD_H - 2);
-            drawOutlinedMotif(ctx, plaque.attention.motif, cellLeft + PLAQUE_PAD, top + 4, {
+            drawOutlinedMotif(ctx, plaque.attention.motif, cellLeft + pad, top + 4, {
                 color: LABEL_INK.plate,
                 outline: 'transparent',
             });
             ctx.font = WORLD_BODY_FONT_11;
             ctx.fillStyle = LABEL_INK.plate;
-            ctx.fillText(plaque.attentionText, cellLeft + PLAQUE_PAD + 8 + PLAQUE_ATTENTION_GAP, top + 12);
+            ctx.fillText(plaque.attentionText, cellLeft + pad + 8 + PLAQUE_ATTENTION_GAP, top + 12);
         }
         if (plaque.rows.length) {
             ctx.fillStyle = WALNUT.shade;
@@ -315,7 +325,7 @@ export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHover
             ctx.font = WORLD_BODY_FONT_11;
             plaque.rows.forEach((row, index) => {
                 const baseline = top + PLAQUE_HEAD_H + 1 + index * PLAQUE_ROW_H + 9;
-                let rowX = left + 1 + PLAQUE_PAD;
+                let rowX = left + 1 + pad;
                 if (row.profile) {
                     // Repo swatch: a 3×3 pixel diamond in the repo accent.
                     ctx.fillStyle = row.profile.accent || WALNUT.text;
@@ -327,12 +337,12 @@ export function paintPlaque(ctx, plaque, { x, y, labelScale, poleBottom, isHover
                 ctx.fillText(row.label, rowX, baseline);
                 if (row.tailText) {
                     ctx.fillStyle = row.tailColor || WALNUT.count;
-                    ctx.fillText(row.tailText, rowX + Math.round(measureLabelText(ctx, row.label)), baseline);
+                    ctx.fillText(row.tailText, left + width - 1 - pad - row.tailWidth, baseline);
                 }
                 if (row.musterLeft) {
                     // `· 6 ▸ 2` in count ink; the ▸ is a 3×5 carved
                     // triangle (Departure Mono has no U+25B8).
-                    let tailX = rowX + Math.round(measureLabelText(ctx, row.label));
+                    let tailX = left + width - 1 - pad - row.tailWidth;
                     ctx.fillStyle = WALNUT.count;
                     ctx.fillText(row.musterLeft, tailX, baseline);
                     tailX += row.leftWidth;

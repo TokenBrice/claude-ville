@@ -12,6 +12,7 @@
 // Static by construction: nothing here animates, so reduced motion is
 // pixel-identical.
 
+import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { EVENT_SHAPES } from '../shared/EventShapes.js';
 
 export const LABEL_INK = Object.freeze({
@@ -61,8 +62,18 @@ export function identityLabelTop(zoom = 1, markDepth = 6) {
     return Math.ceil((Number(markDepth) || 0) * (zoom || 1)) + IDENTITY_LABEL_GAP;
 }
 
-export function identityLabelWidth(text, { plate = false } = {}) {
-    const textWidth = Math.min(IDENTITY_LABEL.maxTextWidth, String(text || '').length * IDENTITY_LABEL.charWidth);
+export function identityLabelWidth(text, { plate = false, ctx = null } = {}) {
+    // Use the painter's actual fitted string, including fallback glyphs and
+    // ellipsis. Geometry-only hosts without a canvas use the bitmap advance.
+    let textWidth;
+    if (ctx?.measureText) {
+        const previous = ctx.font;
+        if (previous !== WORLD_BODY_FONT_11) ctx.font = WORLD_BODY_FONT_11;
+        textWidth = measureLabelText(ctx, fitLabelText(ctx, text, IDENTITY_LABEL.maxTextWidth));
+        if (previous !== WORLD_BODY_FONT_11) ctx.font = previous;
+    } else {
+        textWidth = Math.min(IDENTITY_LABEL.maxTextWidth, String(text || '').length * IDENTITY_LABEL.charWidth);
+    }
     return plate
         ? textWidth + IDENTITY_LABEL.platePadLeft + IDENTITY_LABEL.platePadRight
         : textWidth + 2;
@@ -312,17 +323,54 @@ export function measureLabelText(ctx, text) {
     return width;
 }
 
-// Clip text to `maxWidth` pixels with a trailing ellipsis, measured once.
-export function fitLabelText(ctx, text, maxWidth) {
+// Cache cuts as well as advances. A long session name can be measured for
+// admission, clamping, painting and plaque clearance in the same frame.
+const FIT_CACHE = new Map();
+let graphemes;
+export function fitLabelText(ctx, text, maxWidth = Infinity) {
     const value = String(text || '');
     if (measureLabelText(ctx, value) <= maxWidth) return value;
-    let end = value.length;
-    while (end > 1 && measureLabelText(ctx, `${value.slice(0, end)}…`) > maxWidth) end--;
-    return `${value.slice(0, end)}…`;
+    const key = `${ctx.font}|${maxWidth}|${value}`;
+    const cached = FIT_CACHE.get(key);
+    if (cached !== undefined) return cached;
+    if (measureLabelText(ctx, '…') > maxWidth) return '';
+    // ASCII is the common fast path. Snap other cuts to grapheme boundaries
+    // so combining marks, flags and emoji remain intact.
+    let clusters = null;
+    if (/[^\x00-\x7f]/.test(value)) {
+        if (typeof Intl.Segmenter === 'function') {
+            graphemes ||= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+            clusters = Array.from(graphemes.segment(value), part => part.segment);
+        } else {
+            clusters = Array.from(value);
+        }
+    }
+    let lo = 0;
+    let hi = (clusters || value).length - 1;
+    let shown = '…';
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const prefix = clusters ? clusters.slice(0, mid).join('') : value.slice(0, mid);
+        const candidate = prefix + '…';
+        if (measureLabelText(ctx, candidate) <= maxWidth) {
+            lo = mid;
+            shown = candidate;
+        } else hi = mid - 1;
+    }
+    if (FIT_CACHE.size >= WIDTH_CACHE_LIMIT) FIT_CACHE.clear();
+    FIT_CACHE.set(key, shown);
+    return shown;
+}
+
+export let labelFontRevision = 0;
+function clearLabelMetrics() {
+    WIDTH_CACHE.clear();
+    FIT_CACHE.clear();
+    labelFontRevision++;
 }
 
 if (typeof document !== 'undefined' && document.fonts?.ready) {
-    // Widths measured against a fallback face before the bitmap fonts load
-    // would misplace every cell for the life of the page.
-    document.fonts.ready.then(() => WIDTH_CACHE.clear());
+    // A subsequent font load can also replace a fallback face.
+    document.fonts.ready.then(clearLabelMetrics);
+    document.fonts.addEventListener?.('loadingdone', clearLabelMetrics);
 }

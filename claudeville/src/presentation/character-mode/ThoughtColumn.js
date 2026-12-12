@@ -120,7 +120,7 @@ export function createThoughtColumn() {
 // the whole line would keep the cells the word boundary gave back.
 function thoughtTextKeep(text, maxWidth, suffix = 0) {
     if ((text.length + suffix) * THOUGHT_CHAR_ADVANCE <= maxWidth) return text.length;
-    let cut = Math.max(0, Math.floor(maxWidth / THOUGHT_CHAR_ADVANCE) - 1);
+    let cut = Math.max(0, Math.floor(maxWidth / THOUGHT_CHAR_ADVANCE) - 1 - suffix);
     const boundary = text.lastIndexOf(' ', cut);
     if (boundary > cut * 0.5) cut = boundary;
     const code = text.charCodeAt(cut - 1);
@@ -135,16 +135,15 @@ function danglesBeforeEllipsis(code) {
 }
 
 // Width of a line `length` characters long that keeps `keep` of them: the
-// ellipsis takes one more cell when the line is cut, the `suffix` cells follow
-// a whole one.
+// ellipsis takes one more cell when the line is cut. A confidence mark
+// always keeps its own cell, including on a shortened tool description.
 function thoughtTextWidth(length, keep, suffix = 0) {
-    return (keep < length ? keep + 1 : length + suffix) * THOUGHT_CHAR_ADVANCE;
+    return ((keep < length ? keep + 1 : length) + suffix) * THOUGHT_CHAR_ADVANCE;
 }
 
-// The characters a fitted row paints: the whole line and its `suffix`, or the
-// kept prefix and the ellipsis.
+// The suffix follows the visible line or its ellipsis.
 export function thoughtFittedText(text, keep, suffix = '') {
-    return keep < text.length ? `${text.slice(0, keep)}…` : text + suffix;
+    return keep < text.length ? `${text.slice(0, keep)}…${suffix}` : text + suffix;
 }
 
 // A tool label below the classifier's confidence threshold carries a '?',
