@@ -103,8 +103,16 @@ test('Mine glow restores only existing cool crystal texels and caches its exact 
         assert.deepEqual([...draws[0][0].pixels], [0, 0, 0, 0, 0, 0, 0, 0, 103, 190, 191, 76], 'cyan inner halo excludes warm emission and crystal core');
         assert.equal(ctx.globalAlpha, 0.65);
         drawMineCrystalGlow(ctx, renderer); assert.equal(built, 2, 'core and halo cached once each');
+        const rects = [];
+        renderer.buildingRenderer._openApertureFor = site => site === mine
+            ? { profile: { cut: { x0: 1, x1: 3, top: 0, bottom: 1, slope: -0.5 } } } : null;
+        Object.assign(ctx, { beginPath() {}, rect(...args) { rects.push(args); },
+            clip(rule) { assert.equal(rule, 'evenodd'); } });
+        drawMineCrystalGlow(ctx, renderer);
+        assert.deepEqual(rects, [[9, 19, 3, 1], [10, 19, 1, 1], [11, 18, 1, 1]]);
+        assert.equal(built, 2, 'opening the assay room reuses both glow layers');
         renderer.villageLampsLit = () => false;
-        drawMineCrystalGlow(ctx, renderer); assert.equal(draws.length, 4);
+        drawMineCrystalGlow(ctx, renderer); assert.equal(draws.length, 6);
     } finally { globalThis.document = previous; }
 });
 

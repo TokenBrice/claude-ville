@@ -138,25 +138,43 @@ export function drawArchiveRitual(ctx, doorway, ritual) {
     } else {
         flip = 0.5;
     }
-    const pageWidth = 18 * (1 - flip * 0.72);
-    const left = Math.round(doorway.x - 19);
-    const top = Math.round(doorway.y - 22);
-    const page = Math.max(2, Math.round(pageWidth));
+    // Bolt the folio to the stone jamb. Its leaves can turn without
+    // crossing the doorway or floating above a reader's own book.
+    const x = Math.round(doorway.x) - 31, y = Math.round(doorway.y) - 15;
+    const grade = this._overlayLightGrade?.();
+    const ink = gradeTone('#281a21', grade), brass = gradeTone('#d4984e', grade);
+    const binding = gradeTone('#713734', grade), edge = gradeTone('#b88955', grade);
+    const vellum = gradeTone('#e9d7a7', grade), light = gradeTone('#f6e8bd', grade);
+    const stroke = gradeTone('#775437', grade);
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.fillStyle = '#2f1d12';
-    ctx.fillRect(left - 1, top - 1, 40, 26);
-    ctx.fillStyle = '#5e3c25';
-    ctx.fillRect(left, top, 38, 24);
-    ctx.fillStyle = '#e9d7a7';
-    ctx.fillRect(left + 3, top + 3, 15, 18);
-    ctx.fillStyle = '#f6e8bd';
-    ctx.fillRect(left + 21, top + 3, page, 18);
-    ctx.fillStyle = '#8a6a48';
+    ctx.fillStyle = ink;
+    ctx.fillRect(x - 11, y - 7, 24, 2);
+    ctx.fillRect(x + 11, y - 10, 3, 12);
+    ctx.fillRect(x - 8, y - 5, 1, 6);
+    ctx.fillRect(x + 7, y - 5, 1, 6);
+    ctx.fillRect(x - 10, y - 1, 21, 13);
+    ctx.fillRect(x - 8, y - 2, 17, 15);
+    ctx.fillStyle = brass;
+    ctx.fillRect(x - 10, y - 7, 21, 1);
+    ctx.fillRect(x + 12, y - 9, 1, 9);
+    ctx.fillStyle = binding;
+    ctx.fillRect(x - 9, y, 19, 11);
+    ctx.fillRect(x - 1, y + 10, 2, 5);
+    ctx.fillStyle = edge;
+    ctx.fillRect(x - 8, y, 17, 10);
+    ctx.fillStyle = vellum;
+    ctx.fillRect(x - 8, y, 7, 9);
+    ctx.fillRect(x + 1, y, 7, 9);
+    const width = Math.max(1, Math.round(7 - flip * 6));
+    const lift = Math.round(flip * 3);
+    ctx.fillStyle = light;
+    ctx.fillRect(x - 7, y - 1, 5, 1);
+    ctx.fillRect(x + 1, y - lift, width, 9);
+    ctx.fillStyle = stroke;
     for (let i = 0; i < 3; i++) {
-        const row = top + 7 + i * 5;
-        ctx.fillRect(left + 7, row, 9, 1);
-        if (page > 7) ctx.fillRect(left + 24, row, page - 7, 1);
+        ctx.fillRect(x - 7, y + 2 + i * 2, 4 - i % 2, 1);
+        if (width >= 4) ctx.fillRect(x + 2, y + 2 + i * 2 - lift, width - 2, 1);
     }
     if (ritual?.label) this._drawRitualLabel(ctx, doorway.x, doorway.y - 38, ritual.label, '#b3d68c', fade, ritual.building || 'archive');
     ctx.restore();

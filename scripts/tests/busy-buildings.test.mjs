@@ -369,6 +369,7 @@ test('4 & 5. Persistent Archive/Portal/Command rituals, Mine outer-rail cart, an
     renderer._drawArchiveRitual(archiveCtx, { x: 100, y: 100 }, null);
     assert.ok(archiveCtx.fills.length > 0, 'Archive turning folio stays raised while work.archive is open');
 
+    assert.ok(archiveCtx.fills.every(f => f.x + f.w <= 84), 'nothing covers the Archive doorway');
     const portalCtx = recCtx();
     renderer._drawPortalRitual(portalCtx, { x: 100, y: 100 }, null);
     assert.ok(portalCtx.fills.length > 0, 'Portal 3-ring dot aura stays active while work.portal is open');

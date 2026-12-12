@@ -1932,6 +1932,18 @@ export function drawMineCrystalGlow(ctx, renderer) {
     const baseX = Math.round(drawable.wx - ax);
     const baseY = Math.round(drawable.wy - ay);
     ctx.save();
+    // The rock face lifts away over the assay room. Punch out the same
+    // stepped opening for both the crystal cores and their surrounding halo.
+    const opening = buildings._openApertureFor?.(drawable.building)?.profile?.cut;
+    if (opening) {
+        ctx.beginPath();
+        ctx.rect(baseX, baseY, cut.canvas.width, cut.canvas.height);
+        for (let x = opening.x0; x < opening.x1; x++) {
+            const rise = Math.floor((x - opening.x0) * opening.slope);
+            ctx.rect(baseX + x, baseY + opening.top + rise, 1, opening.bottom - opening.top);
+        }
+        ctx.clip('evenodd');
+    }
     ctx.globalAlpha = 0.65;
     if (cut.haloBounds) {
         drawCarvedBuildingLayer(ctx, renderer, {
