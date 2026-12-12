@@ -3,7 +3,7 @@
 // C-W3 — the one wind. Every consumer that leans, drifts or sways (tree lean
 // frames, chimney smoke, rain lean, cloud-shadow courses, the sky's icon
 // clouds, the seasonal drift's falling leaves, petals and snow (BI-4a); flags
-// and the sea's cat's paws later) reads it here, so they agree in direction
+// and the sea's cat's paws) reads it here, so they agree in direction
 // and scale with the same weather.
 //
 // Truth (V3): the wind is a pure function of the village's own weather
@@ -110,6 +110,22 @@ function valueNoise(x, y, salt) {
     return top + (bottom - top) * sy;
 }
 
+// The same four pressure levels drive the trees and cloth. Keep the level
+// separate from its force so even a light breeze can lift a leaf. Sampling
+// a held instant or a delayed response never advances any shared state.
+export function gustStepAt(worldX, worldY, tMs, weather, base = baseWindX(weather)) {
+    if (Math.abs(base) <= GUST_ONSET) return 0;
+    const sign = base < 0 ? -1 : 1;
+    const seconds = (Number(tMs) || 0) / 1000;
+    const travel = (GUST_TRAVEL_BASE + GUST_TRAVEL_PER_WIND * Math.abs(base)) * seconds;
+    const salt = (Number(weatherOf(weather)?.seed) >>> 0) & 1023;
+    const along = ((Number(worldX) || 0) - sign * travel) / GUST_CELL_ALONG;
+    const across = (Number(worldY) || 0) / GUST_CELL_ACROSS;
+    const n = 0.65 * valueNoise(along, across, salt)
+        + 0.35 * valueNoise(along * 2.1 + 17.3, across * 2.1 + 5.1, salt + 1);
+    return Math.round(clamp((n - GUST_THRESHOLD) / GUST_RAMP) * GUST_STEPS);
+}
+
 /**
  * The wind at a world point and motion-clock time.
  *
@@ -127,19 +143,7 @@ export function windAt(worldX, worldY, tMs, weather, out = { x: 0, gust: 0 }) {
     const source = weatherOf(weather);
     const base = baseWindX(source);
     const gustiness = gustinessFor(base);
-    let gust = 0;
-    if (gustiness > 0) {
-        const sign = base < 0 ? -1 : 1;
-        const seconds = (Number(tMs) || 0) / 1000;
-        const travel = (GUST_TRAVEL_BASE + GUST_TRAVEL_PER_WIND * Math.abs(base)) * seconds;
-        const salt = (Number(source?.seed) >>> 0) & 1023;
-        const along = ((Number(worldX) || 0) - sign * travel) / GUST_CELL_ALONG;
-        const across = (Number(worldY) || 0) / GUST_CELL_ACROSS;
-        const n = 0.65 * valueNoise(along, across, salt)
-            + 0.35 * valueNoise(along * 2.1 + 17.3, across * 2.1 + 5.1, salt + 1);
-        const raw = clamp((n - GUST_THRESHOLD) / GUST_RAMP);
-        gust = (Math.round(raw * GUST_STEPS) / GUST_STEPS) * gustiness;
-    }
+    const gust = gustStepAt(worldX, worldY, tMs, source, base) / GUST_STEPS * gustiness;
     out.x = base * (1 + GUST_GAIN * gust);
     out.gust = gust;
     return out;

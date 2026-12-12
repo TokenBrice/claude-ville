@@ -11,7 +11,7 @@
 // and scrub-only pre-seed so already-active chimneys open with a staggered
 // column while mid-session activations emit a single mouth puff.
 //
-// Weather: the one wind (C-W3, `windAt` at each chimney mouth, gusts
+// Weather: the one wind (C-W3, `windAt` along the rising column, gusts
 // included) leans the column — fog barely tilts it, a storm lays it flat —
 // and rain and storm flatten and shorten it further. A hearth building's soot
 // warms with its fire (#33), and at dusk and night its first puff carries the
@@ -37,7 +37,10 @@ const SCRUB_JUMP_MS = 1000;
 const SCRUB_MINUTE_JUMP = 30;
 // Rain and storm flatten the column: slower, shorter-lived puffs that the
 // wind lays over (about half the dry column's height).
-const WET_LIFE = Object.freeze([84, 108]);
+// Hold the mean lifetimes so a beat accent cannot change how often the
+// chimney cap admits a puff. Seeded rise speed still staggers the plume.
+const DRY_LIFE = 118;
+const WET_LIFE = 96;
 const WET_SPEED = Object.freeze([0.34, 0.40]);
 // Buildings whose smoke rises off a live fire.
 const HEARTH_TYPES = new Set(['forge', 'watchtower']);
@@ -86,6 +89,15 @@ function maxPuffsFor(source, presence) {
     if (source.type === 'watchtower' && source.kind !== 'cottage') return MAX_PUFFS_PER_CHIMNEY;
     const count = presence?.get?.(source.type)?.count;
     return Number.isFinite(count) && workerTier(count) >= 3 ? MAX_PUFFS_TIER3 : MAX_PUFFS_PER_CHIMNEY;
+}
+
+// The hot core rises almost straight off the cap. As it cools the plume
+// bends into the passing gust. A seeded eddy separates neighbouring puffs
+// without changing the direction of the wind.
+function plumeDrift(atmosphere, x, y, stamp, wet, rise = 0, phase = 0) {
+    const lift = Math.min(1, Math.max(0, rise) / (wet ? 14 : 26));
+    const draft = 0.45 + lift * (0.65 + Math.sin(phase + rise * 0.16) * 0.12);
+    return smokeWindDrift(atmosphere, x, y, stamp) * (wet ? 1.8 : 1) * draft;
 }
 
 function minuteJump(a, b) {
@@ -179,6 +191,15 @@ export class ChimneySmoke {
         const dark = Number(atmosphere?.lightGrade?.night) > 0.35
             || atmosphere?.phase === 'night' || atmosphere?.phase === 'dusk';
         const livePool = Array.isArray(particleSystem.particles) ? particleSystem.particles : null;
+        // Resample airborne soot once per smoke quantum, including the
+        // last puffs of a fire that just went out. ParticleSystem still
+        // owns integration, depth and the shared Canvas / GPU particle pool.
+        if (livePool && (coldOrScrub || Math.floor(this._lastClockMs / 140) !== stamp / 140)) {
+            for (const puff of livePool) {
+                if (puff.shape !== 'smoke' || !puff.tag?.startsWith('chimney:')) continue;
+                puff.vx = plumeDrift(atmosphere, puff.x, puff.y, stamp, wet, puff.originY - puff.y, puff.phase);
+            }
+        }
         const beat = this.visualBeat?.active() ? this.visualBeat : null;
         const perfMs = beat ? performance.now() : 0;
         for (const source of sources) {
@@ -214,13 +235,13 @@ export class ChimneySmoke {
             const options = {
                 tag,
                 spread: [0, 0],
-                windX: smokeWindDrift(atmosphere, source.x, source.y, clockMs) * (wet ? 1.8 : 1),
+                lateral: 0,
+                life: wet ? WET_LIFE : DRY_LIFE,
+                seed: Math.imul(source.x, 374761393) ^ Math.imul(source.y, 668265263) ^ naturalStamp,
+                windX: plumeDrift(atmosphere, source.x, source.y, stamp, wet),
                 sortY: sortYFor ? sortYFor(source.building, source.localY, source.localX) : null,
             };
-            if (wet) {
-                options.life = WET_LIFE;
-                options.speed = WET_SPEED;
-            }
+            if (wet) options.speed = WET_SPEED;
             if (dark) {
                 options.colors = MOONLIT_SOOT;
                 const tones = moonlitTones(atmosphere?.lightGrade);
@@ -248,8 +269,13 @@ export class ChimneySmoke {
                     for (let k = 1; k < added.length && k - 1 < COLD_PRESEED_FRACS.length; k++) {
                         const puff = added[k];
                         const ageFrames = puff.maxLife * COLD_PRESEED_FRACS[k - 1];
-                        puff.x += puff.vx * ageFrames;
-                        puff.y = Math.max(puff.originY - SMOKE_COLUMN_PX + 3, puff.y + puff.vy * ageFrames);
+                        const rise = Math.min(SMOKE_COLUMN_PX - 3, -puff.vy * ageFrames);
+                        // Estimate the pre-seed trajectory at its midpoint
+                        // so an initial column already has a curved neck.
+                        puff.x += ageFrames * plumeDrift(atmosphere, puff.x + puff.vx * ageFrames / 2,
+                            puff.y - rise / 2, stamp - ageFrames * 8, wet, rise / 2, puff.phase);
+                        puff.y -= rise;
+                        puff.vx = plumeDrift(atmosphere, puff.x, puff.y, stamp, wet, rise, puff.phase);
                         puff.life = Math.max(1, puff.maxLife - ageFrames);
                     }
                 }

@@ -17,14 +17,14 @@
 //
 // Cost: no loop of its own. A clump is evaluated only when the depth pass
 // draws it (both backends read `_getCachedCanvas`, the GPU record keyed per
-// frame like the windmill's sails), with one `windAt` per clump per step.
+// frame like the windmill's sails), with one gust sample per clump per step.
 
 import { DISTRICT_PROPS } from '../../config/scenery.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { leanFrameImage } from './FoliageRenderer.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
-import { baseWindX, windAt } from './Wind.js';
+import { baseWindX, gustStepAt } from './Wind.js';
 
 const REED_LAYER = 'live';
 export const REED_STEP_MS = 250;
@@ -67,7 +67,8 @@ class ReedClumpSprite extends StaticPropSprite {
         this.host = host;
         this._bow = 0;
         this._stepAt = -Infinity;
-        this._wind = { x: 0, gust: 0 };
+        this._windX = null;
+        this._windSeed = null;
         this._bowed = new Map();
     }
 
@@ -78,14 +79,16 @@ class ReedClumpSprite extends StaticPropSprite {
         const weather = host._lastAtmosphere?.weather;
         const windX = baseWindX(weather);
         if (!(motionScale > 0) || Math.abs(windX) < REED_CALM) {
-            this._bow = 0;
             return 0;
         }
-        const t = host.motionTimeMs || 0;
-        if (t < this._stepAt) this._stepAt = -Infinity; // clock reset
-        if (t - this._stepAt >= REED_STEP_MS) {
-            this._stepAt = t;
-            this._bow = reedBowFrame(windX, windAt(this.x, this.y, t, weather, this._wind).gust, motionScale);
+        // Snap to the village clock even on a first draw after culling,
+        // resuming motion or scrubbing across an earlier gust.
+        const at = Math.floor((host.motionTimeMs || 0) / REED_STEP_MS) * REED_STEP_MS;
+        if (this._stepAt !== at || this._windX !== windX || this._windSeed !== weather?.seed) {
+            this._stepAt = at;
+            this._windX = windX;
+            this._windSeed = weather?.seed;
+            this._bow = reedBowFrame(windX, gustStepAt(this.x, this.y, at, weather, windX), motionScale);
         }
         return this._bow;
     }

@@ -12,7 +12,7 @@
 // frame when the air is calm (fog) and under reduced motion. Truth (V3): the
 // flutter reads only the village's own weather, never agent state.
 
-import { baseWindX } from './Wind.js';
+import { baseWindX, gustStepAt } from './Wind.js';
 import { gradeTone } from './EffectStamps.js';
 
 const PENNANT_STRIP_URL = 'assets/sprites/overlays/pennant.strip.png';
@@ -180,7 +180,7 @@ export function drawPennant(ctx, x, y, { accent, shade = null, rim = null, grade
     const poleLeft = mirror ? PENNANT_FRAME_W - 2 - POLE_X : POLE_X;
     const dx = Math.round(x) - poleLeft;
     const dy = Math.round(y) - PENNANT_FRAME_H;
-    const sx = frame * PENNANT_FRAME_W;
+    const sx = localPennantFrame(x, y, frame, windX) * PENNANT_FRAME_W;
     if (withPole) {
         ctx.drawImage(canvas, sx, 0, PENNANT_FRAME_W, PENNANT_FRAME_H, dx, dy, PENNANT_FRAME_W, PENNANT_FRAME_H);
         return true;
@@ -195,9 +195,10 @@ export function drawPennant(ctx, x, y, { accent, shade = null, rim = null, grade
 // The frame's knot wind and motion-clock time, published once per update by
 // the renderer so every pennant drawer (buildings, ships, docks) steps the
 // same frame from the same wind without each owning the atmosphere.
-const shared = { windX: baseWindX(null), tMs: 0 };
+const shared = { windX: baseWindX(null), tMs: 0, weather: null };
 
 export function setPennantWeather(weather, tMs) {
+    shared.weather = weather;
     shared.windX = baseWindX(weather);
     shared.tMs = Number(tMs) || 0;
 }
@@ -208,6 +209,27 @@ export function currentPennantWind() {
 
 export function currentPennantTime() {
     return shared.tMs;
+}
+
+// Both the resident overlays and the Canvas painters have world coordinates
+// here. A light breeze lets cloth hang between fronts. In stronger air it
+// still ripples, then unfurls through all four poses as the gust arrives.
+// A held pose (reduced motion, a partial hoist) can never acquire flutter.
+export function localPennantFrame(x, y, frame, windX) {
+    if (frame === PENNANT_REST_FRAME || !shared.weather) return frame;
+    const at = Math.floor(shared.tMs * PENNANT_FPS / 1000) * (1000 / PENNANT_FPS);
+    const step = gustStepAt(x, y, at, shared.weather, windX);
+    if (step > 0) return frame;
+    if (Math.abs(windX) < 0.6) return PENNANT_REST_FRAME;
+    return frame === 3 ? PENNANT_REST_FRAME : 2;
+}
+
+// The walnut board follows the cloth a beat late. Only the stronger part
+// of the front pulls its lower edge a texel away from plumb.
+export function hangingSignSwing(x, y, motion) {
+    if (!motion || !shared.weather) return 0;
+    const at = Math.floor(shared.tMs / 320) * 320 - 240;
+    return gustStepAt(x, y, at, shared.weather) >= 2 ? Math.sign(shared.windX) : 0;
 }
 
 // Tip lift of a branch pennon's fly per strip frame (texels).
@@ -346,6 +368,8 @@ export function branchPennonTones({ accent, shade = null, rim = null, pole = '#4
 export function drawBranchPennon(ctx, x, y, options = {}) {
     if (!ctx || !options.accent) return;
     const tones = branchPennonTones(options);
+    const frame = localPennantFrame(x, y, options.frame ?? PENNANT_REST_FRAME, options.windX ?? 1);
+    if (frame !== options.frame) options = { ...options, frame };
     // A fleet of a hundred hulls flies a handful of distinct pennons: each
     // (graded tones, shape, frame, side) is rastered once into a small
     // canvas and blitted at whole texels after that (bounded LRU).

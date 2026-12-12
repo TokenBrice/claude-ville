@@ -11,7 +11,7 @@ import {
     reedBowFrame,
 } from '../../claudeville/src/presentation/character-mode/ReedBeds.js';
 import { leanFrameImage } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
-import { WIND_SPEED_BY_TYPE } from '../../claudeville/src/presentation/character-mode/Wind.js';
+import { WIND_SPEED_BY_TYPE, gustStepAt } from '../../claudeville/src/presentation/character-mode/Wind.js';
 import { GPU_DEPTH_SORT_Y_MIN } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 
 // BI-6 — the reed and cattail clumps moved from the terrain bake to a live
@@ -67,17 +67,20 @@ test('the live frames step on the 4 Hz slow band and follow the gust field', () 
     for (const sprite of sprites) assert.equal(sprite.sortY, REED_SORT_Y);
     let bowed = 0;
     for (const sprite of sprites) {
-        let last = sprite.bowFrame();
-        let changedAt = -Infinity;
+        let held = 0;
+        let step = -1;
         for (let t = 0; t <= 120000; t += 16) {
             host.motionTimeMs = t;
             const frame = sprite.bowFrame();
             assert.ok(frame === 0 || frame === -1, `frame ${frame} bows downwind only`);
-            if (frame !== last) {
-                assert.ok(t - changedAt >= REED_STEP_MS, `a step held ${t - changedAt} ms`);
-                changedAt = t;
-                last = frame;
+            // The first 16 ms paint after each exact 250 ms boundary
+            // may arrive 240 or 256 ms after the previous one.
+            const at = Math.floor(t / REED_STEP_MS) * REED_STEP_MS;
+            if (at !== step) {
+                step = at;
+                held = gustStepAt(sprite.x, sprite.y, step, storm) ? -1 : 0;
             }
+            assert.equal(frame, held, `holds the world step at ${step} ms`);
             if (frame) bowed++;
         }
     }

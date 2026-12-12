@@ -14,6 +14,7 @@ import {
     getBuildingLabelPriority,
 } from './BuildingVisualRegistry.js';
 import { postcardFrame } from './Postcard.js';
+import { hangingSignSwing } from './PixelPennant.js';
 import {
     PLAQUE_ATTENTION,
     PLAQUE_MUSTER_MAX_ROWS,
@@ -485,7 +486,8 @@ export function drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole
         && (splitPass === 'back' ? sign.at[1] >= horizonY : sign.at[1] < horizonY)) return;
     const stage = postcardFrame() || this._theatreMode === true;
     const tally = stage ? 0 : this._signTally(building.type);
-    const bounds = carvedBracketBounds(sign.x, sign.y, tally);
+    const swing = hangingSignSwing(sign.x, sign.y, this.motionScale > 0 && !stage);
+    const bounds = carvedBracketBounds(sign.x, sign.y, tally, swing);
     const clip = splitPass === 'column' && column ? column : null;
     if (clip && (bounds.right <= clip.worldLeft || bounds.left >= clip.worldRight)) return;
     ctx.save();
@@ -501,6 +503,7 @@ export function drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole
         tally,
         grade: this._overlayLightGrade(),
         image: this._carvedMotifSheet(),
+        swing,
     });
     ctx.restore();
     if (painted) (this._bracketTallyTypes || (this._bracketTallyTypes = new Set())).add(building.type);

@@ -685,7 +685,7 @@ export function carvedTallyRects(count) {
  * `image` is the resident `prop.carvedMotifs` sheet, used only when no grade
  * must be applied per ink. Returns true when a tally was painted.
  */
-export function drawCarvedMotifBracket(ctx, { x, y, type, tally = 0, grade = null, image = null }) {
+export function drawCarvedMotifBracket(ctx, { x, y, type, tally = 0, grade = null, image = null, swing = 0 }) {
     if (!ctx || !Number.isFinite(x) || !Number.isFinite(y)) return false;
     const ox = Math.round(x) + CARVED_CELL_OFFSET[0];
     const oy = Math.round(y) + CARVED_CELL_OFFSET[1];
@@ -693,15 +693,21 @@ export function drawCarvedMotifBracket(ctx, { x, y, type, tally = 0, grade = nul
     const frame = CARVED_MOTIF_ORDER.indexOf(type);
     ctx.save();
     ctx.globalAlpha = 1;
+    // Keep the iron arm and rings bolted down. Row 8 is the first
+    // full-width cut below the flange, shared by the baked and graded art.
+    const hinge = 8;
     if (!grade && image && frame >= 0 && image.width >= (frame + 1) * CARVED_CELL) {
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(image, frame * CARVED_CELL, 0, CARVED_CELL, CARVED_CELL, ox, oy, CARVED_CELL, CARVED_CELL);
+        const top = swing ? hinge : CARVED_CELL;
+        ctx.drawImage(image, frame * CARVED_CELL, 0, CARVED_CELL, top, ox, oy, CARVED_CELL, top);
+        if (swing) ctx.drawImage(image, frame * CARVED_CELL, hinge, CARVED_CELL, CARVED_CELL - hinge,
+            ox + swing, oy + hinge, CARVED_CELL, CARVED_CELL - hinge);
     } else {
         const runs = carvedMotifRuns(type);
         if (runs) {
             for (const run of runs) {
                 ctx.fillStyle = tone(run.color);
-                ctx.fillRect(ox + run.x, oy + run.y, run.w, 1);
+                ctx.fillRect(ox + run.x + (run.y >= hinge ? swing : 0), oy + run.y, run.w, 1);
             }
         }
     }
@@ -709,7 +715,7 @@ export function drawCarvedMotifBracket(ctx, { x, y, type, tally = 0, grade = nul
     const plate = carvedTallyRects(tally);
     if (plate) {
         const box = signBoxFor([Math.round(x), Math.round(y)]);
-        const left = Math.round(x) - Math.floor(plate.w / 2);
+        const left = Math.round(x) + swing - Math.floor(plate.w / 2);
         const top = box.top + box.h + TALLY_GAP - 1;
         for (const rect of plate.rects) {
             ctx.fillStyle = tone(rect.color);
@@ -723,7 +729,7 @@ export function drawCarvedMotifBracket(ctx, { x, y, type, tally = 0, grade = nul
 
 // The world rect a bracket and its tally can paint (for column clipping and
 // visibility): the cell plus the widest tally plate.
-export function carvedBracketBounds(x, y, tally = 0) {
+export function carvedBracketBounds(x, y, tally = 0, swing = 0) {
     const ox = Math.round(x) + CARVED_CELL_OFFSET[0];
     const oy = Math.round(y) + CARVED_CELL_OFFSET[1];
     const plate = carvedTallyRects(tally);
@@ -732,7 +738,7 @@ export function carvedBracketBounds(x, y, tally = 0) {
     let bottom = oy + CARVED_CELL;
     if (plate) {
         const box = signBoxFor([Math.round(x), Math.round(y)]);
-        const plateLeft = Math.round(x) - Math.floor(plate.w / 2);
+        const plateLeft = Math.round(x) + swing - Math.floor(plate.w / 2);
         left = Math.min(left, plateLeft);
         right = Math.max(right, plateLeft + plate.w);
         bottom = Math.max(bottom, box.top + box.h + TALLY_GAP - 1 + plate.h);

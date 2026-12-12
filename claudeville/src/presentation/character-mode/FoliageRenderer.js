@@ -2,7 +2,7 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { canvasMapPixelCount, releaseCanvasMap } from './CanvasBudget.js';
-import { baseWindX, windAt } from './Wind.js';
+import { baseWindX, gustStepAt } from './Wind.js';
 import { snowBucketOf } from './GroundState.js';
 
 // Trees: one shared image per (sprite, canopy variant, season, lean frame),
@@ -63,9 +63,9 @@ import { snowBucketOf } from './GroundState.js';
 // unmoved bottom share), padded LEAN_PAD px on both sides, each shear step
 // bridged so the outline stays continuous (`leanFrameImage`). `swayFrame` picks a
 // tree's frame from the one wind (`Wind.js`) on the one motion clock: upright
-// below a breeze, the {0, +1, 0, −1} cycle only while a gust crosses the tree
-// in a breeze, a downwind rest lean every tree cycles around in a real wind,
-// quantized in 300–600 ms per-tree holds; reduced motion holds the rest lean.
+// in still air, bending with the passing gust and easing back on its trailing
+// edge. The outer leaves turn to the light at the crest. A sparse winter
+// crown or a snow load damps the motion. Reduced motion holds the rest lean.
 // The Canvas path and the resident GPU records draw the same frame images
 // (`tree:${sprite}|${variant}|${season}|${frame}` textures), so trunks never
 // slide and nothing is cached per tree.
@@ -820,6 +820,62 @@ export function shedCanopy(data, leafy, bare, width, height, share, salt, option
     return changed + edges.length;
 }
 
+// ---- crown light -------------------------------------------------------------
+//
+// Keep the plan's colour family even at the lit lip of a turned clump.
+// Untouched leaves on the authored sheets use a mix of sage, sun and deep
+// greens. Index their actual stops once, including the tall ash's dark core.
+const leafTones = new Map();
+for (const name of ['foliage', 'foliageDeep', 'foliageSun', 'canopyOchre', 'canopyRusset',
+    'canopyScarlet', 'willowGold', 'leafMarcescent', 'blossom', 'blossomIvory']) {
+    const ramp = canopyRamp(name).rgb;
+    ramp.forEach(([r, g, b], i) => leafTones.set((r << 16) | (g << 8) | b, { name, ramp, rank: i }));
+}
+
+// Carve the undersides of leaf masses in the existing shadow colours. The
+// upper-left lips catch light in pairs, with a second, sparser set of leaves
+// exposing their lighter faces as the bough bows. Work in the unsheared
+// sheet so the accents ride their branch. Neither pass touches alpha, bare
+// wood, ink, snow, or the empty space of fallen leaves.
+function lightCrown(data, width, height, species) {
+    const rest = data.slice();
+    const turned = data.slice();
+    const lightAt = (x, y) => {
+        if (x < 0 || x >= width || y < 0 || y >= height) return 0;
+        const i = (y * width + x) * 4;
+        return data[i + 3] ? lumOf(data[i], data[i + 1], data[i + 2]) : 0;
+    };
+    const reach = height < 60 ? 2 : 4;
+    for (let y = 0; y < height - 2; y++) {
+        for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            if (!data[i + 3]) continue;
+            const tone = leafTones.get((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+            if (!tone) continue;
+            const { name, ramp, rank } = tone;
+            // Respect the conifers' shortened sun ramp and the landmark
+            // ash's amber ceiling, clear of the status hues.
+            const last = species === 'pine' && name === 'foliageSun' ? PLAN_PINE_SUN.stops - 1
+                : species === 'ash' && name === 'canopyRusset' ? WORLD_ASH_TURNING_STOPS - 1
+                    : ramp.length - 1;
+            const value = lumOf(data[i], data[i + 1], data[i + 2]);
+            const cell = (x + (y & 1)) >> 1;
+            const left = cell * 2 - (y & 1);
+            const above = (lightAt(left - 1, y - reach) + lightAt(left, y - reach)) * 0.5;
+            const below = lightAt(left + 2, y + reach);
+            const pair = pixelHash(cell, y, 23);
+            const underside = above > value + 25 || (below === 0 && above > 0);
+            const lip = !underside && value > above + 26 && value > 70;
+            const shade = underside && rank > 0 ? -1 : lip && pair < 0.48 ? 1 : 0;
+            const stop = Math.min(last, rank + shade);
+            const flash = !underside && value > 62 && stop < last && pair > 0.74;
+            if (stop !== rank) rest.set(ramp[stop], i);
+            if (flash || stop !== rank) turned.set(ramp[flash ? stop + 1 : stop], i);
+        }
+    }
+    return { data: rest, turned, width, height };
+}
+
 // ---- lean frames -------------------------------------------------------------
 
 // Whole-texel shear of row `y` for a sprite whose opaque rows span [top, base]:
@@ -880,15 +936,36 @@ export function leanFrameImage(data, width, height, amp, planted) {
     return { width: out, height, data: pixels };
 }
 
+// On willows the outer sprays hang well below the planted part of the
+// trunk. Catch them separately at the crest. Each box starts on the first
+// free row of a spray, clear of the roots (sheet x0, x1, y0, y1 inclusive).
+const WILLOW_SPRAYS = {
+    'willow.small': [[5, 12, 20, 22], [21, 26, 20, 21]],
+    'willow.large': [[8, 25, 39, 45], [39, 54, 40, 45]],
+    'willow.tall': [[9, 30, 83, 92], [17, 22, 93, 99], [60, 81, 81, 96]],
+};
+
+function bendSprays(image, boxes, direction) {
+    const pixels = new Uint32Array(image.data.buffer);
+    for (const [x0, x1, y0, y1] of boxes) {
+        for (let y = y0; y <= y1; y++) {
+            const start = y * image.width + LEAN_PAD + x0;
+            const end = start + x1 - x0;
+            const first = direction > 0 ? end : start;
+            for (let i = first; i >= start && i <= end; i -= direction) {
+                // Bridge each strand to its fixed row above the bend.
+                if (pixels[i]) pixels[i + direction] = pixels[i];
+                if (y !== y0) pixels[i] = 0;
+            }
+        }
+    }
+}
+
 // ---- sway --------------------------------------------------------------------
 
-const SWAY_CYCLE = Object.freeze([0, 1, 0, -1]);
-// Below a breeze trees stand upright; from a real wind they rest leaning
-// downwind and may use their full amplitude (below it, one texel).
 const SWAY_CALM = 0.15;
 const SWAY_WINDY = 0.6;
-const SWAY_HOLD_MS = 300;
-const SWAY_HOLD_SPAN_MS = 300;
+const SWAY_HOLD_MS = 320;
 
 function swaySeed(tree) {
     const n = Math.sin((Number(tree?.tileX) || 0) * 12.9898 + (Number(tree?.tileY) || 0) * 78.233
@@ -945,7 +1022,6 @@ export class FoliageRenderer {
         // or null for the season's own plans (bare all winter).
         this.phenology = null;
         this._snowBucket = 0;
-        this._wind = { x: 0, gust: 0 };
     }
 
     clear() {
@@ -1014,18 +1090,11 @@ export class FoliageRenderer {
         };
     }
 
-    /**
-     * The signed lean frame (texels at the crown top) a tree prop shows at
-     * motion time `tMs`. Below a breeze every tree stands upright (fog is
-     * still). In a breeze a tree runs the {0, +1, 0, −1} cycle only while a
-     * gust of the wind field crosses it, so gust patches travel through a
-     * wood. From |windX| 0.6 every tree rests one texel downwind and cycles
-     * around that rest; a gust lets it reach its species amplitude (a willow
-     * bends two texels), otherwise it stays within one. Each step holds
-     * 300–600 ms on the tree's own phase, so neighbours never move in
-     * lockstep. Reduced motion holds the rest lean.
-     */
-    swayFrame(prop, tMs) {
+    // Sample a front at the planted foot. Flexible leaves lead the heavier
+    // branches. A fixed lag per tree keeps neighbouring crowns together and
+    // makes a scrub, a dropped frame and a second depth pass agree.
+    swayFrame(prop, tMs, pose = null) {
+        if (pose) pose.turned = false;
         const weather = this.host._lastAtmosphere?.weather;
         const base = baseWindX(weather);
         const speed = Math.abs(base);
@@ -1034,20 +1103,28 @@ export class FoliageRenderer {
         const windy = speed >= SWAY_WINDY;
         const rest = windy ? sign : 0;
         if (!((this.host.motionScale ?? 1) > 0)) return rest;
-        const gusting = windAt(prop.x, prop.y, tMs, weather, this._wind).gust > 0;
-        if (!windy && !gusting) return 0;
-        const hold = SWAY_HOLD_MS + SWAY_HOLD_SPAN_MS * prop.swaySeed;
-        const step = Math.floor((tMs + prop.swaySeed * 4 * hold) / hold);
-        const amp = windy && gusting ? TREE_SPRITES[treeSpriteKey(prop.tree)].lean : 1;
-        return Math.max(-amp, Math.min(amp, rest + SWAY_CYCLE[step & 3] * sign));
+        const key = treeSpriteKey(prop.tree);
+        const sprite = TREE_SPRITES[key];
+        const stiff = this._shedOf(key) >= 0.7 || (sprite.snow && this._snowBucket > 0);
+        const lag = (prop.swaySeed || 0) * 120 + (stiff ? 240 : this.season === 'spring' ? 40 : 110);
+        const at = Math.floor((tMs - lag) / SWAY_HOLD_MS) * SWAY_HOLD_MS;
+        const step = gustStepAt(prop.x, prop.y, at, weather, base);
+        if (!step) {
+            // After a hard pull a bent branch straightens for one beat
+            // before taking the prevailing lean again.
+            return windy && gustStepAt(prop.x, prop.y, at - SWAY_HOLD_MS, weather, base) ? 0 : rest;
+        }
+        if (stiff) return windy || step === 3 ? sign : 0;
+        if (pose) pose.turned = step >= 2;
+        return sign * (step >= 2 && (windy || step === 3) ? sprite.lean : 1);
     }
 
     // Fills `out` with the frame a tree sprite shows now: the shared image, its
     // world top-left and its GPU texture key. Null until the sheet has loaded.
     leanFrameFor(sprite, out) {
         this._syncSnow();
-        const frame = this.swayFrame(sprite, this.host.motionTimeMs || 0);
-        const cached = this._frame(sprite.tree, frame);
+        const frame = this.swayFrame(sprite, this.host.motionTimeMs || 0, out);
+        const cached = this._frame(sprite.tree, frame, out.turned);
         if (!cached) return null;
         out.canvas = cached.canvas;
         out.x = Math.round(sprite.x) - cached.anchorX;
@@ -1066,7 +1143,7 @@ export class FoliageRenderer {
         this.releaseCache();
     }
 
-    _frame(tree, frame) {
+    _frame(tree, frame, turned) {
         const leafy = treeSpriteKey(tree);
         const shed = this._shedOf(leafy);
         const state = treeStateKey(leafy, this.season, this._snowBucket, shed);
@@ -1077,22 +1154,24 @@ export class FoliageRenderer {
         const dust = state === TREE_SPRITES[leafy].snow && this._snowBucket < 4 ? this._snowBucket : 0;
         const shown = dust ? leafy : state;
         const part = shown === leafy && shed < 1 ? shed : 0;
-        return this._frameOf(shown, tree, frame, dust, part)
+        return this._frameOf(shown, tree, frame, dust, part, turned)
             || (shown !== leafy || dust || part ? this._frameOf(leafy, tree, frame) : null);
     }
 
-    _frameOf(spriteKey, tree, frame, dust = 0, shed = 0) {
+    _frameOf(spriteKey, tree, frame, dust = 0, shed = 0, turned = false) {
         const sprite = TREE_SPRITES[spriteKey];
         const variant = sprite.canopy === false ? 0 : canopyVariantOf(tree);
         // The BI-2 stage keys the image (and its GPU texture), so a new stage
         // uploads new frames.
         const canopyKey = `${spriteKey}|${variant}|${this.season}|${this.phenology?.id ?? ''}${dust ? `|snow${dust}` : ''}${shed ? '|shed' : ''}`;
-        const key = `${canopyKey}|${frame}`;
+        const key = `${canopyKey}${turned ? '|lit' : ''}|${frame}`;
         const existing = this.cache.get(key);
         if (existing) return existing;
         const canopy = this._canopy(spriteKey, variant, canopyKey, dust, shed);
         if (!canopy) return null;
-        const lean = leanFrameImage(canopy.data, canopy.width, canopy.height, frame, sprite.planted);
+        const lean = leanFrameImage(turned ? canopy.turned : canopy.data, canopy.width, canopy.height, frame, sprite.planted);
+        const sprays = WILLOW_SPRAYS[spriteKey];
+        if (turned && frame && sprays && !shed) bendSprays(lean, sprays, Math.sign(frame));
         const canvas = document.createElement('canvas');
         canvas.width = lean.width;
         canvas.height = lean.height;
@@ -1150,7 +1229,8 @@ export class FoliageRenderer {
             shedCanopy(image.data, leafy, bare.data, sprite.width, sprite.height, shed, SHED_SALT + variant * 7,
                 { species, leafOut: this.season === 'spring' });
         }
-        this._canopies.set(canopyKey, image);
-        return image;
+        const crown = sprite.canopy === false ? image : lightCrown(image.data, sprite.width, sprite.height, species);
+        this._canopies.set(canopyKey, crown);
+        return crown;
     }
 }
