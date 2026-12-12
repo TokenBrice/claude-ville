@@ -245,3 +245,60 @@ test('1920×1080 DPR 1 opening first frame clears Runic Tide-Terrace pillar and 
     }
     assert.equal(camera._directorGlide?.toZoom, 2, 'opening dollies in to medium z2 on active cluster');
 });
+
+test('empty desktop frames keep the Archive, court and crossing together, with the full survey first where available', t => {
+    const cache = new Map();
+    for (const [w, h, dpr] of [[1040, 672, 1], [1280, 672, 1], [1200, 852, 2], [1440, 852, 1.5], [1680, 1032, 1], [1920, 1032, 2]]) {
+        const camera = new Camera(canvasOf(w, h, dpr));
+        camera.setSpriteMetrics(id => {
+            if (!cache.has(id)) cache.set(id, spriteMetrics(id));
+            return cache.get(id);
+        });
+        const director = new CameraDirector(camera);
+        t.after(() => director.dispose());
+        const island = { minX: -1280, maxX: 1280, minY: 0, maxY: 1280 };
+        assert.ok(director.frameVillage([], new Map(), { opening: true, island }));
+        assert.equal(camera.zoom, camera.shotZoom('survey') ?? camera.shotZoom('wide'));
+        camera.setPresented(true);
+        camera.update(1700);
+        camera.update(2500);
+        const view = viewOf(camera, camera);
+        assert.equal(camera.zoom, camera.shotZoom('wide'));
+        const marks = camera._landmarkSilhouettes();
+        for (const type of ['archive', 'command', 'tavern']) {
+            const mark = marks.find(m => m.type === type);
+            assert.ok(markInColumns(view, mark) && mark.maxY <= view.top + view.h, type);
+            assert.ok(crownY(view, mark, camera.zoom) >= 38, type + ' has space for its plaque');
+        }
+        assert.ok(bodyWhole(view, { x: -256, y: 704 }), 'south landing of the central bridge');
+        if (h === 1032) {
+            assert.ok(crownY(view, marks.find(m => m.type === 'prop.windmill'), camera.zoom) >= LANDMARK_EDGE_AIR_PX);
+        }
+    }
+});
+
+test('an occupied district keeps the workers and the local landmark clear of the edges', t => {
+    const camera = new Camera(canvasOf(1680, 1032));
+    camera.setSpriteMetrics(spriteMetrics);
+    const director = new CameraDirector(camera);
+    t.after(() => director.dispose());
+    camera.setReducedMotion(true);
+    const marks = camera._landmarkSilhouettes();
+    for (const type of ['command', 'archive', 'harbor', 'forge']) {
+        const mark = marks.find(m => m.type === type);
+        const group = Array.from({ length: 6 }, (_, i) => ({
+            x: mark.centerX + (i % 3 - 1) * 48, y: mark.maxY - 32 + Math.floor(i / 3) * 32,
+            agent: { id: type + i, status: 'working' },
+        }));
+        assert.ok(director.frameVillage(group, new Map(), { opening: true }));
+        const view = viewOf(camera, camera);
+        assert.equal(camera.zoom, 2);
+        assert.ok(markInColumns(view, mark), type);
+        assert.ok(crownY(view, mark, camera.zoom) >= 38, type + ' crown');
+        for (const body of group) {
+            assert.ok(bodyWhole(view, body));
+            const foot = camera.worldToScreen(body.x, body.y);
+            assert.ok(foot.x > 400 && foot.x < 1280 && foot.y > 400 && foot.y < 820, type);
+        }
+    }
+});

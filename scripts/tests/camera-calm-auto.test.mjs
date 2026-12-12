@@ -389,3 +389,146 @@ test('A attention frame includes pending/walking destinations, uses 32 px paddin
     assert.equal(camera.zoom, landedZoom);
     director.dispose();
 });
+
+function village(camera, sprites = []) {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer.camera = camera;
+    renderer.cameraDirector = new CameraDirector(camera);
+    renderer.agentSprites = new Map(sprites.map(sprite => [sprite.agent.id, sprite]));
+    renderer.gateTransits = new Map();
+    return renderer;
+}
+
+function assertDecisionVisible(camera, sprite, pad = 32) {
+    const top = camera.worldToScreen(sprite.x - 44, sprite.y - 104);
+    const bottom = camera.worldToScreen(sprite.x + 44, sprite.y + 12);
+    assert.ok(top.x >= pad && top.y >= pad, JSON.stringify(top));
+    assert.ok(bottom.x <= camera._viewportWidth() - pad && bottom.y <= camera._viewportHeight() - pad, JSON.stringify(bottom));
+}
+
+test('the desktop opening prioritizes the oldest real decision at 6, 24 and 100 agents with either sidebar width', t => {
+    for (const [width, height, dpr] of [[1040, 672, 1], [1280, 672, 1.5], [1200, 852, 2], [1440, 852, 1], [1680, 1032, 1]]) {
+        for (const count of [6, 24, 100]) {
+            const camera = new Camera(canvasOf(width, height, dpr));
+            camera.setReducedMotion(true);
+            const oldest = { x: -360, y: 368, agent: { id: 'oldest', status: AgentStatus.WAITING_ON_USER, awaitingSince: 10 } };
+            const crowd = Array.from({ length: count - 1 }, (_, i) => ({
+                x: 420 + i % 10 * 24, y: 780 + Math.floor(i / 10) * 20,
+                agent: { id: 'work-' + i, status: i === 0 ? AgentStatus.ERRORED : AgentStatus.WORKING },
+            }));
+            const renderer = village(camera, [...crowd, oldest,
+                { ...oldest, x: 820, agent: { ...oldest.agent, id: 'gone', awaitingSince: 1, isDeparted: true } },
+                { ...oldest, x: 880, agent: { ...oldest.agent, id: 'leaving', awaitingSince: 2 } },
+            ]);
+            t.after(() => renderer.cameraDirector.dispose());
+            renderer.gateTransits.set('leaving', { type: 'departure' });
+            renderer.frameContent();
+            assertDecisionVisible(camera, oldest, 64);
+            assert.equal(camera.isDirectorGliding(), false);
+            assert.equal(camera.zoom, camera.tierZoom(camera.autoRestTier()));
+            assert.ok(Number.isInteger(camera.zoom * dpr));
+        }
+    }
+});
+
+test('Auto prefers a hidden decision once the village leaves the frame, respecting grace, follow and zoom', t => {
+    const camera = new Camera(canvasOf(1200, 852));
+    camera._setCenter(0, 624, 2);
+    camera.noteUserInput();
+    const wait = { x: 490, y: 640, agent: { id: 'wait', status: AgentStatus.RATE_LIMITED } };
+    const crowd = Array.from({ length: 23 }, (_, i) => ({
+        x: i * 6, y: 590, agent: { id: 'worker-' + i, status: AgentStatus.WORKING },
+    }));
+    const renderer = village(camera, [...crowd, wait]);
+    const director = renderer.cameraDirector;
+    t.after(() => director.dispose());
+    const tick = elapsed => director.update({ now: camera._lastUserInputAt + elapsed, agentSprites: renderer.agentSprites });
+    const scatter = () => { for (const actor of crowd.slice(0, 8)) actor.x = -450; };
+    tick(50000);
+    assert.equal(camera.isDirectorGliding(), false, 'the visible majority holds the calm frame');
+    scatter();
+    camera._lastUserInputAt += 50000;
+    tick(44000);
+    assert.equal(camera.isDirectorGliding(), false);
+    camera.followTarget = crowd[0];
+    tick(50000);
+    renderer.frameContent();
+    assert.equal(camera.followTarget, crowd[0]);
+    camera.stopFollow();
+    tick(55000);
+    assert.equal(camera._directorGlide?.owner, 'idle-auto');
+    camera.update(10000);
+    assert.equal(camera.zoom, 2);
+    assertDecisionVisible(camera, wait);
+});
+
+test('a sidebar resize keeps the live group at its resting scale and yields to manual, Ambient and explicit F framing', t => {
+    const camera = new Camera(canvasOf(1440, 852));
+    camera.setReducedMotion(true);
+    const sprites = Array.from({ length: 6 }, (_, i) => ({
+        x: 50 + i * 38, y: 620 + (i % 2) * 52, agent: { id: 'actor-' + i, status: AgentStatus.WORKING },
+    }));
+    const renderer = village(camera, sprites);
+    t.after(() => renderer.cameraDirector.dispose());
+    renderer.frameContent();
+    assert.equal(camera.zoom, 2);
+    const resize = width => {
+        const center = camera.currentCenterWorld();
+        camera.canvas._claudeVilleCssWidth = width;
+        camera.onViewportResize();
+        camera.holdCenter(center);
+        renderer.frameContent();
+    };
+    resize(1200);
+    assert.equal(camera.zoom, 2);
+    for (const sprite of sprites) assertDecisionVisible(camera, sprite);
+    camera.noteUserInput();
+    camera._setCenter(-555, 700, 1);
+    resize(1440);
+    assert.deepEqual(camera.currentCenterWorld(), { x: -555, y: 700 });
+    camera.claimOwner('ambient');
+    resize(1200);
+    assert.deepEqual(camera.currentCenterWorld(), { x: -555, y: 700 });
+    camera.revokeClaim('navigation');
+    renderer.frameContent({ explicit: true });
+    assert.equal(camera.zoom, 3);
+});
+
+test('A preserves a settled third and keeps an overlong walking route anchored on the actual person', t => {
+    const camera = new Camera(canvasOf(1040, 672));
+    const director = new CameraDirector(camera);
+    t.after(() => director.dispose());
+    const sprite = { x: -790, y: 580, agent: { id: 'west', status: AgentStatus.WAITING_ON_USER } };
+    for (const walking of [false, true]) {
+        sprite.moving = walking;
+        sprite.waypoints = walking ? [{ x: 620, y: 720 }] : [];
+        const frame = director.frameAttention([sprite]);
+        assert.deepEqual(frame.included, ['west']);
+        camera.update(10000);
+        assertDecisionVisible(camera, sprite);
+        const landed = camera.currentCenterWorld();
+        for (let i = 0; i < 24; i++) director.update({ agentSprites: [sprite], now: i * 100, dt: 100 });
+        assert.deepEqual(camera.currentCenterWorld(), landed);
+    }
+});
+
+test('a pending first request frames its destination and leaves the mobile opening alone', t => {
+    const camera = new Camera(canvasOf(1200, 852));
+    camera.setReducedMotion(true);
+    const waiting = { x: 0, y: 1240, isArrivalPending: () => true,
+        agent: { id: 'new', status: AgentStatus.WAITING_ON_USER, awaitingSince: 1 } };
+    const renderer = village(camera, [waiting]);
+    const director = renderer.cameraDirector;
+    t.after(() => director.dispose());
+    renderer.frameContent();
+    assertDecisionVisible(camera, { x: -96, y: 560 });
+    assert.ok(camera.worldToScreen(waiting.x, waiting.y).y > camera._viewportHeight());
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+        globalThis.document = { documentElement: { dataset: { cvProfile: 'mobile' } } };
+        assert.equal(director.frameVillage([], new Map(), { opening: true }), false);
+    } finally {
+        if (original) Object.defineProperty(globalThis, 'document', original);
+        else delete globalThis.document;
+    }
+});

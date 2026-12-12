@@ -43,3 +43,13 @@ test('a one-third anchor is taken when every default sprite footprint still fits
     assert.ok(frame.center.x > 0 && frame.center.x < 100,
         'the camera leans toward the oldest decision instead of the cohort midpoint');
 });
+
+test('a small overflow shift saves another decision without losing anyone already in view', () => {
+    const group = [0, -220, 340, 1200].map((x, i) => ({ x, y: 400, id: String(i), awaitingSince: 100 + i }));
+    const viewport = { width: 740, height: 600 };
+    const frame = fitAttentionFrame(group.reverse(), viewport, { allowShift: true, padding: 32 });
+    assert.equal(frame.zoom, 1);
+    assert.deepEqual(frame.included, ['0', '1', '2']);
+    assert.deepEqual(frame.excluded, ['3']);
+    assert.equal(frame.center.x, 46, 'minimum shift to clear the padded right edge');
+});

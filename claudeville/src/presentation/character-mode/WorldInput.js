@@ -265,7 +265,7 @@ export const worldInput = {
             // hands Ambient back without touching the auto idle clock.
             this.camera.revokeClaim?.('navigation');
             this.camera.stopFollow();
-            this.frameContent();
+            this.frameContent({ explicit: true });
             event.preventDefault();
             return;
         }

@@ -4,7 +4,9 @@ import { COMMAND_QUEUE } from '../../config/townPlan.js';
 import { TILE_HALF_WIDTH, buildingCenterToWorld, tileToWorld } from './Projection.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
-import { attentionCandidateBounds, fitAttentionFrame } from './AttentionFraming.js';
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
+import { isMobileProfile } from '../shared/ProfileMode.js';
+import { attentionCandidateBounds, compareWaitAge, fitAttentionFrame } from './AttentionFraming.js';
 
 const SCORE_INTERVAL_MS = 3000;
 const ORDINARY_IDLE_MS = 30000;
@@ -157,6 +159,15 @@ function agentActionWeight(agent) {
         + (agent?.moving ? 3 : 0);
 }
 
+// A crowd of spectators must not outvote a single real decision. With no
+// decision, find the busiest group at work, or a resting group on a quiet day.
+function villageFocus(agents, previous, now) {
+    const urgent = agents.filter(agent => isAttentionStatus(agent.status)).sort(compareWaitAge);
+    if (urgent.length) return focusFromCandidate({ agentId: urgent[0].id, score: 0, nearbyCount: 0 }, now);
+    const active = agents.filter(agent => agentActionWeight(agent) > ACTION_WEIGHT[AgentStatus.COMPLETED]);
+    return selectFocus(previous, scoreAgentCandidates(active.length ? active : agents), now);
+}
+
 function valuesOfAgentSprites(agentSprites) {
     if (!agentSprites) return [];
     if (typeof agentSprites.values === 'function') return [...agentSprites.values()];
@@ -178,6 +189,12 @@ function ambientSubjectBox(points) {
     };
 }
 
+function arrivalDestination(agent) {
+    if (agent?.status === AgentStatus.WAITING_ON_USER && COMMAND_QUEUE_HEAD) return COMMAND_QUEUE_HEAD;
+    const type = agent?.targetBuildingType || agent?.lastKnownBuildingType || 'command';
+    return BUILDING_CENTER_BY_TYPE.get(type) || COMMAND_QUEUE_HEAD;
+}
+
 // 4.3 — destination points for a walking, pending, or gate-entering attention
 // sprite so `A` frames where the agent is headed on the initial glide and never
 // recoils once the walk begins.
@@ -195,14 +212,8 @@ function attentionSpriteDestinations(sprite) {
         if (sprite.moving || distinctTarget) points.push({ x: endX, y: endY });
     }
     if (sprite.isArrivalPending?.() || sprite._straightWalk) {
-        const status = sprite.agent?.status;
-        if (status === AgentStatus.WAITING_ON_USER && COMMAND_QUEUE_HEAD) {
-            points.push(COMMAND_QUEUE_HEAD);
-        } else {
-            const bType = sprite.agent?.targetBuildingType || sprite.agent?.lastKnownBuildingType || 'command';
-            const bCenter = BUILDING_CENTER_BY_TYPE.get(bType) || COMMAND_QUEUE_HEAD;
-            if (bCenter) points.push(bCenter);
-        }
+        const destination = arrivalDestination(sprite.agent);
+        if (destination) points.push(destination);
     }
     return points;
 }
@@ -220,7 +231,7 @@ function spriteInAttentionTransit(sprite) {
 
 // 4.3 — the world box the `A` hold keeps in view: every held body with its
 // plate, and for a walking or pending body the same footprint at its destination.
-function attentionHoldBox(sprites) {
+function attentionHoldBox(sprites, fitsRoute = null) {
     const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     const extend = (point) => {
         const bounds = attentionCandidateBounds(point);
@@ -230,10 +241,24 @@ function attentionHoldBox(sprites) {
         box.maxY = Math.max(box.maxY, bounds.maxY);
     };
     for (const sprite of sprites) {
-        extend({ x: sprite.x, y: sprite.y });
-        for (const dest of attentionSpriteDestinations(sprite)) extend(dest);
+        const body = { x: sprite.x, y: sprite.y };
+        extend(body);
+        for (const dest of attentionSpriteDestinations(sprite)) {
+            // A path longer than the widest frame can never fit. Keep the
+            // actual person in view instead of following an empty midpoint.
+            if (fitsRoute && !fitsRoute(body, dest)) continue;
+            extend(dest);
+        }
     }
     return box;
+}
+
+function attentionRouteFit(camera, tier) {
+    const zoom = camera.tierZoom?.(tier) || 1;
+    const bounds = attentionCandidateBounds({ x: 0, y: 0 });
+    const dx = (camera._viewportWidth() - 2 * ATTENTION_HOLD_PADDING_PX) / zoom - (bounds.maxX - bounds.minX);
+    const dy = (camera._viewportHeight() - 2 * ATTENTION_HOLD_PADDING_PX) / zoom - (bounds.maxY - bounds.minY);
+    return (body, dest) => Math.abs(dest.x - body.x) <= dx && Math.abs(dest.y - body.y) <= dy;
 }
 
 function collectLiveAgents(agentSprites, { includePending = false } = {}) {
@@ -751,13 +776,42 @@ export class CameraDirector {
         return this._ambient.caption || null;
     }
 
+    // The canvas already excludes the sidebar. Solve on its current CSS
+    // dimensions, including a relayout that changed the available shot rungs.
+    frameVillage(agentSprites, gateTransits, { opening, island, pendingBox }) {
+        const camera = this.camera;
+        if (!camera || this.stripProfile || isMobileProfile()) return false;
+        if (camera.owner !== 'auto' || camera.followTarget || camera.dragging || camera._momentum) return true;
+        if (!opening && (!this.autoMode || camera._villageTour)) return true;
+
+        const sprites = valuesOfAgentSprites(agentSprites).filter(sprite =>
+            sprite && !sprite._archiveAnim && !sprite.agent?.isDeparted && gateTransits?.get(sprite.agent?.id)?.type !== 'departure');
+        const bodies = collectLiveAgents(sprites).filter(agent => !gateTransits?.has(agent.id));
+        // A cold start can have the entire roster still entering. Use the
+        // oldest request's actual destination, never the gate coordinates.
+        const arriving = bodies.length ? null : sprites.map(sprite => sprite.agent)
+            .filter(agent => isAttentionStatus(agent?.status)).sort(compareWaitAge)[0];
+        const focus = villageFocus(bodies, null, nowMs());
+        const rest = sprites.length ? camera.autoRestTier() : camera.shotTier('wide');
+        const maxZoom = opening || camera.isDirectorGliding() ? rest : Math.min(rest, camera.currentZoomTier());
+        let targetBox;
+        if (focus) targetBox = this._ordinaryFocusBox(focus.agentId, bodies, maxZoom);
+        else if (arriving) targetBox = attentionCandidateBounds(arrivalDestination(arriving));
+        else targetBox = sprites.length ? pendingBox() : camera.villageOverviewBox();
+        if (!targetBox) return false;
+        const framing = {
+            owner: 'system', keepLandmarks: true, bodies,
+            minZoom: camera.shotTier('wide'), maxZoom, paddingPx: ORDINARY_PADDING_PX,
+            composition: { district: Boolean(focus || arriving), y: focus || arriving ? 0.54 : 0.5 },
+        };
+        if (opening) return camera.establishingShot(island, { targetBox, framing });
+        return camera.glideToWorld(targetBox, framing);
+    }
+
     frameAttention(agentSprites) {
         const camera = this.camera;
         if (!camera) return null;
-        const candidates = collectLiveAgents(agentSprites, { includePending: true }).filter(agent =>
-            agent.status === AgentStatus.WAITING_ON_USER
-            || agent.status === AgentStatus.ERRORED
-            || agent.status === AgentStatus.RATE_LIMITED);
+        const candidates = collectLiveAgents(agentSprites, { includePending: true }).filter(agent => isAttentionStatus(agent.status));
         if (!candidates.length) {
             this.attentionFrame = null;
             return null;
@@ -769,6 +823,8 @@ export class CameraDirector {
             height: camera._viewportHeight() / pixelScale,
         };
         const rawTiers = this._attentionTiers();
+        const desktop = !this.stripProfile && !isMobileProfile();
+        const fitsRoute = desktop ? attentionRouteFit(camera, Math.min(...rawTiers)) : null;
         // 4.3 — a walking or arrival-pending body is framed with where it is
         // headed, using the hold's exact 32 CSS px padding and capping transit
         // shots at medium so landing never recoils 1 → 3 → 1.
@@ -778,8 +834,7 @@ export class CameraDirector {
             const sprite = sprites.get(candidate.id);
             if (!sprite) return candidate;
             if (spriteInAttentionTransit(sprite)) hasTransit = true;
-            const dests = attentionSpriteDestinations(sprite);
-            return dests.length ? { ...candidate, bounds: attentionHoldBox([sprite]) } : candidate;
+            return { ...candidate, bounds: attentionHoldBox([sprite], fitsRoute) };
         });
         const mediumTier = camera.shotTier?.('medium');
         const capped = hasTransit && Number.isFinite(mediumTier)
@@ -789,6 +844,7 @@ export class CameraDirector {
         const frame = fitAttentionFrame(framed, viewport, {
             padding: ATTENTION_HOLD_PADDING_PX / pixelScale,
             zooms: tiers,
+            allowShift: desktop,
         });
         camera.noteUserInput();
         camera.glideToWorld({
@@ -888,14 +944,24 @@ export class CameraDirector {
         const fits = box => (box.maxX - box.minX) * fitZoom + ATTENTION_HOLD_PADDING_PX * 2 <= width
             && (box.maxY - box.minY) * fitZoom + ATTENTION_HOLD_PADDING_PX * 2 <= height;
         const members = [...sprites];
-        let box = attentionHoldBox(members);
+        const fitsRoute = !this.stripProfile && !isMobileProfile() ? attentionRouteFit(camera, minTier) : null;
+        let box = attentionHoldBox(members, fitsRoute);
         // Overflow: the newest decisions leave the held set first, into the
         // excluded count the overlay states.
         while (members.length > 1 && !fits(box)) {
             const id = String(members.pop().agent?.id || '');
             frame.included = frame.included.filter(included => included !== id);
             frame.excluded = [...frame.excluded, id];
-            box = attentionHoldBox(members);
+            box = attentionHoldBox(members, fitsRoute);
+        }
+        // Keep the chosen third at rest. A perfectly framed stationary group
+        // should not immediately drift back to centre after the glide lands.
+        if (fitsRoute && !camera._snapZoom) {
+            if (!fits(box)) box = attentionCandidateBounds(members[0]);
+            const top = camera.worldToScreen(box.minX, box.minY);
+            const bottom = camera.worldToScreen(box.maxX, box.maxY);
+            const pad = ATTENTION_HOLD_PADDING_PX - 1; // tolerate backing-pixel rounding
+            if (top.x >= pad && top.y >= pad && bottom.x <= width - pad && bottom.y <= height - pad) return false;
         }
         return camera.softFollowWorldBox(box, {
             dt,
@@ -960,7 +1026,8 @@ export class CameraDirector {
         if (!this._canCameraMove(now, { snapshot, ordinary: true })) return;
 
         this._lastScoreAt = now;
-        const agents = collectLiveAgents(agentSprites);
+        const desktop = !isMobileProfile();
+        const agents = collectLiveAgents(agentSprites).filter(agent => !desktop || !frame.gateTransits?.has(agent.id));
         if (!agents.length) {
             this._focus = null;
             return;
@@ -968,13 +1035,12 @@ export class CameraDirector {
         // W5.2 — a frame that already shows the village is left alone.
         if (this._frameShowsVillage(agents)) return;
 
-        const candidates = scoreAgentCandidates(agents);
-        const nextFocus = selectFocus(this._focus, candidates, now);
+        const nextFocus = desktop ? villageFocus(agents, this._focus, now)
+            : selectFocus(this._focus, scoreAgentCandidates(agents), now);
         if (!nextFocus) return;
         this._focus = nextFocus;
 
-        const includeAll = agents.length <= SPARSE_AGENT_LIMIT;
-        const box = this._ordinaryFocusBox(nextFocus.agentId, agents, { includeAll });
+        const box = this._ordinaryFocusBox(nextFocus.agentId, agents);
         if (!validBox(box) || this._isFrameComfortable(box, { ordinary: true })) return;
         if (now - this._lastMoveAt < ORDINARY_MOVE_COOLDOWN_MS) return;
 
@@ -1615,43 +1681,44 @@ export class CameraDirector {
     // Build a medium-friendly subject box around the densest active focus so
     // ordinary Auto holds zoom 2 at 1080p/1440×900 instead of pulling out to
     // zoom 1 while off-frame districts remain covered by edge tallies.
-    _ordinaryFocusBox(focusAgentId, agents, { includeAll = false } = {}) {
-        const focus = (agents || []).find(agent => agent.id === focusAgentId) || null;
-        if (!focus && !includeAll) return null;
+    _ordinaryFocusBox(focusAgentId, agents, tier = this._currentMaxZoom()) {
+        const seed = agents.find(agent => agent.id === focusAgentId);
+        if (!seed) return null;
         const camera = this.camera;
         const w = camera?._viewportWidth?.() || camera?.canvas?.clientWidth || 0;
         const h = camera?._viewportHeight?.() || camera?.canvas?.clientHeight || 0;
-        const capTier = this._currentMaxZoom();
-        const zoom = camera?.tierZoom?.(capTier) || camera?.zoom || 1;
-        const maxW = w > 0 ? Math.max(120, (w - ORDINARY_PADDING_PX * 2) / zoom) : Infinity;
-        const maxH = h > 0 ? Math.max(120, (h - ORDINARY_PADDING_PX * 2) / zoom) : Infinity;
-
-        if (includeAll && agents?.length) {
-            const allBox = ambientSubjectBox(agents);
-            if (allBox && (allBox.maxX - allBox.minX) <= maxW && (allBox.maxY - allBox.minY) <= maxH) {
-                return allBox;
-            }
+        const zoom = camera?.tierZoom?.(tier) || camera?.zoom || 1;
+        const mobile = isMobileProfile();
+        // Protect the land-weighting margin in wide windows too. The camera
+        // spends any remaining vertical slack on headroom.
+        const span = size => Math.max(120, (size - 2 * Math.max(ORDINARY_PADDING_PX, mobile ? 0 : size * 0.12)) / zoom);
+        const maxW = w > 0 ? span(w) : Infinity;
+        const maxH = h > 0 ? span(h) : Infinity;
+        const sparse = agents.length <= SPARSE_AGENT_LIMIT;
+        if (mobile && sparse) {
+            const all = ambientSubjectBox(agents);
+            if (all && all.maxX - all.minX <= maxW && all.maxY - all.minY <= maxH) return all;
         }
-        const seed = focus || agents?.[0];
-        if (!seed) return null;
-        const box = ambientSubjectBox([seed]);
-        if (!box) return null;
-        const neighbors = (agents || [])
-            .filter(agent => agent.id !== seed.id && Math.hypot(agent.x - seed.x, agent.y - seed.y) <= FOCUS_NEIGHBOR_RADIUS)
-            .sort((a, b) => Math.hypot(a.x - seed.x, a.y - seed.y) - Math.hypot(b.x - seed.x, b.y - seed.y));
+
+        // Grow the actual body envelopes. Give the oldest decisions their
+        // plate space before adding neighbours by distance from the seed.
+        const urgent = agent => !mobile && isAttentionStatus(agent.status);
+        const bounds = agent => urgent(agent) ? attentionCandidateBounds(agent) : ambientSubjectBox([agent]);
+        const distance = agent => Math.hypot(agent.x - seed.x, agent.y - seed.y);
+        const box = bounds(seed);
+        const neighbors = agents.filter(agent => agent !== seed && (
+            urgent(agent) || (!mobile && sparse) || distance(agent) <= FOCUS_NEIGHBOR_RADIUS
+        )).sort((a, b) => {
+            if (urgent(a) !== urgent(b)) return urgent(a) ? -1 : 1;
+            return urgent(a) ? compareWaitAge(a, b) : distance(a) - distance(b);
+        });
         for (const neighbor of neighbors) {
-            const nb = ambientSubjectBox([neighbor]);
-            if (!nb) continue;
-            const minX = Math.min(box.minX, nb.minX);
-            const maxX = Math.max(box.maxX, nb.maxX);
-            const minY = Math.min(box.minY, nb.minY);
-            const maxY = Math.max(box.maxY, nb.maxY);
-            if ((maxX - minX) <= maxW && (maxY - minY) <= maxH) {
-                box.minX = minX;
-                box.maxX = maxX;
-                box.minY = minY;
-                box.maxY = maxY;
-            }
+            const next = bounds(neighbor);
+            const minX = Math.min(box.minX, next.minX);
+            const maxX = Math.max(box.maxX, next.maxX);
+            const minY = Math.min(box.minY, next.minY);
+            const maxY = Math.max(box.maxY, next.maxY);
+            if (maxX - minX <= maxW && maxY - minY <= maxH) Object.assign(box, { minX, maxX, minY, maxY });
         }
         return box;
     }
@@ -1664,7 +1731,7 @@ export class CameraDirector {
             minZoom: Math.min(1, this.camera?.shotTier?.('wide') ?? 1),
             paddingPx: ORDINARY_PADDING_PX,
             owner: 'idle-auto',
-            composition: { x: 0.5, y: 0.55 },
+            composition: { x: 0.5, y: 0.55, district: !isMobileProfile() },
             preferPan: true,
             allowZoomIn: false,
             zoomHysteresis: 1.35,

@@ -11,16 +11,19 @@ export function attentionCandidateBounds(candidate) {
     };
 }
 
+// Keep opening, Auto and the explicit attention shot in the same order.
+export function compareWaitAge(a, b) {
+    const age = value => Number.isFinite(value) && value > 0 ? value : Infinity;
+    return age(a.awaitingSince) - age(b.awaitingSince) || String(a.id).localeCompare(String(b.id));
+}
+
 // Pure world-space framing. Unknown wait ages stay unknown and sort last.
 // `zooms` are the tiers to try, closest first (4.1: the camera passes its
 // close, medium and wide shot scales, then tier 1); the last is the fallback.
-export function fitAttentionFrame(candidates, viewport, { padding = 16, zooms = [3, 2, 1] } = {}) {
+export function fitAttentionFrame(candidates, viewport, { padding = 16, zooms = [3, 2, 1], allowShift = false } = {}) {
     const tiers = [...new Set(zooms)].filter(zoom => Number.isFinite(zoom) && zoom > 0).sort((a, b) => b - a);
     const floor = tiers.length ? tiers[tiers.length - 1] : 1;
-    const ranked = [...candidates].sort((a, b) => {
-        const age = value => Number.isFinite(value) && value > 0 ? value : Infinity;
-        return age(a.awaitingSince) - age(b.awaitingSince) || String(a.id).localeCompare(String(b.id));
-    });
+    const ranked = [...candidates].sort(compareWaitAge);
     const width = Math.max(0, viewport.width - padding * 2);
     const height = Math.max(0, viewport.height - padding * 2);
     const bounds = attentionCandidateBounds;
@@ -54,6 +57,33 @@ export function fitAttentionFrame(candidates, viewport, { padding = 16, zooms = 
         const third = result({ x: oldest.x + width / (6 * zoom), y: center.y }, zoom, 'third');
         return third.excluded.length ? centered : third;
     }
-    // No complete fit: keep the oldest decision in a centered widest-tier shot.
-    return result(ranked.length ? midpoint(bounds(ranked[0])) : center, floor, 'center');
+    // No complete fit. Keep everyone in the oldest-centred shot, then
+    // intersect the allowable centre ranges to admit more in wait order.
+    // The oldest stays in the middle third even in a lopsided crowd.
+    const oldest = ranked.length ? midpoint(bounds(ranked[0])) : center;
+    const fallback = result(oldest, floor, 'center');
+    if (!allowShift || !fallback.included.length) return fallback;
+    const halfW = width / (2 * floor);
+    const halfH = height / (2 * floor);
+    let left = oldest.x - halfW / 3, right = oldest.x + halfW / 3;
+    let top = oldest.y - halfH / 3, bottom = oldest.y + halfH / 3;
+    const shown = new Set(fallback.included);
+    for (const visible of [true, false]) {
+        for (const candidate of ranked) {
+            if (shown.has(candidate.id) !== visible) continue;
+            const b = bounds(candidate);
+            const x0 = Math.max(left, b.maxX - halfW), x1 = Math.min(right, b.minX + halfW);
+            const y0 = Math.max(top, b.maxY - halfH), y1 = Math.min(bottom, b.minY + halfH);
+            if (x0 > x1 || y0 > y1) continue;
+            left = x0;
+            right = x1;
+            top = y0;
+            bottom = y1;
+        }
+    }
+    const shifted = result({
+        x: Math.max(left, Math.min(right, oldest.x)),
+        y: Math.max(top, Math.min(bottom, oldest.y)),
+    }, floor, 'group');
+    return shifted.included.length > shown.size ? shifted : fallback;
 }

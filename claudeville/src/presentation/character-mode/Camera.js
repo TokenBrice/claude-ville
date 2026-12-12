@@ -1060,6 +1060,25 @@ export class Camera {
         return true;
     }
 
+    // When a full survey won't fit, show the section from the Archive roof
+    // through Command to the crossing, admitting the lower quays as room
+    // allows. Work from the loaded art so new elevations move the frame too.
+    villageOverviewBox() {
+        const marks = this._landmarkSilhouettes();
+        const archive = marks.find(mark => mark.type === 'archive');
+        const tavern = marks.find(mark => mark.type === 'tavern');
+        const forge = marks.find(mark => mark.type === 'forge');
+        if (!archive || !tavern || !forge) return null;
+        const zoom = this.shotZoom('wide') || 1;
+        const room = (this._viewportHeight() - 48) / zoom;
+        const skyline = Math.min(...marks.map(mark => mark.minY));
+        const minY = forge.maxY - skyline <= room ? skyline : archive.minY - LANDMARK_PLATE_CLEARANCE_PX / zoom;
+        return {
+            minX: archive.minX, maxX: tavern.maxX, minY,
+            maxY: Math.max(tavern.maxY, Math.min(forge.maxY, minY + room)),
+        };
+    }
+
     // 8.3/4.1 — the opening shot. The first presented frame is the whole
     // island at the survey scale (the wide where the viewport has no survey),
     // with 4.5's sky room wherever the island leaves vertical slack; it holds
@@ -1068,24 +1087,29 @@ export class Camera {
     // for the wide is land-weighted, not widened back to the survey), or an
     // authored pose (scenario metadata). Reduced motion cuts straight to the
     // target frame.
-    establishingShot(wideBox, { targetBox = null, targetPose = null, maxZoom = this.autoRestTier() } = {}) {
+    establishingShot(wideBox, { targetBox = null, targetPose = null, maxZoom = this.autoRestTier(), framing = null } = {}) {
         const w = this._viewportWidth();
         const h = this._viewportHeight();
         if (!w || !h) return false;
         const target = targetPose
             ? this._restingPose(targetPose)
-            : this._poseForWorldBox(targetBox, { maxZoom, minZoom: this.shotTier('wide'), owner: 'system', keepLandmarks: true });
+            : this._poseForWorldBox(targetBox, framing || {
+                maxZoom, minZoom: this.shotTier('wide'), owner: 'system', keepLandmarks: true,
+            });
         if (!target) return false;
         this._endVillageTour({ restore: false });
         if (this._reducedMotion) {
             return this._startGlide(target, { owner: 'system' });
         }
         const openTier = this.shotZoom('survey') != null ? SURVEY_TIER : this.shotTier('wide');
-        const wide = this._poseForWorldBox(wideBox || targetBox, {
+        const village = framing && this.shotZoom('survey') == null && this.villageOverviewBox();
+        const wide = this._poseForWorldBox(village || wideBox || targetBox, {
             paddingPx: 0,
             maxZoom: openTier,
             minZoom: openTier,
-            composition: OPENING_COMPOSITION,
+            composition: village ? null : OPENING_COMPOSITION,
+            owner: village ? 'system' : null,
+            bodies: framing?.bodies,
             keepLandmarks: true,
         });
         if (wide) {
@@ -1099,7 +1123,11 @@ export class Camera {
         // already lands near the target (e.g. an empty village at z1).
         if (!targetPose && wide && Math.abs(target.zoom - wide.zoom) < 1e-6) {
             const shiftPx = Math.hypot(target.x - wide.x, target.y - wide.y) * wide.zoom;
-            if (shiftPx < 120) {
+            const safe = !framing?.bodies?.length || (targetBox.minX + wide.x) * wide.zoom >= framing.paddingPx
+                && (targetBox.maxX + wide.x) * wide.zoom <= w - framing.paddingPx
+                && (targetBox.minY + wide.y) * wide.zoom >= framing.paddingPx
+                && (targetBox.maxY + wide.y) * wide.zoom <= h - framing.paddingPx;
+            if (shiftPx < 120 && (safe || shiftPx < 1)) {
                 this._directorGlide = null;
                 this._cameraOwner = 'system';
                 this._userAdjusted = false;
@@ -2137,6 +2165,11 @@ export class Camera {
             });
         }
         const anchor = this._compositionAnchor(composition);
+        if (composition?.district) {
+            const free = (h - (box.maxY - box.minY) * zoom) / 2;
+            const headroom = Math.max(0, free - Math.max(paddingPx, h * LAND_WEIGHT_MARGIN));
+            anchor.y = Math.min(anchor.y, 0.5 + headroom / h);
+        }
         const pose = {
             zoom,
             x: -centerX + (w * anchor.x) / zoom,
@@ -2158,7 +2191,7 @@ export class Camera {
         }
         if (!automatic) return placed;
         const landed = this._landWeightedPose(placed, box);
-        return keepLandmarks ? this._landmarkClearPose(landed, box, bodies) : landed;
+        return keepLandmarks ? this._landmarkClearPose(landed, box, bodies, composition?.district) : landed;
     }
 
     // W5.1 — `pose` with its screen centre clamped to `owner`'s pad.
@@ -2243,8 +2276,8 @@ export class Camera {
     // points) shown whole leaves the frame, and the sea share may not rise
     // past max(`landWeightSeaCap`, the pose's own); a roomy view whose island
     // is centred keeps it inside the 10 % band (W5.1).
-    _landmarkClearPose(pose, box, bodies = null) {
-        const marks = this._landmarkSilhouettes();
+    _landmarkClearPose(pose, box, bodies = null, district = false) {
+        let marks = this._landmarkSilhouettes();
         const w = this._viewportWidth();
         const h = this._viewportHeight();
         const zoom = pose?.zoom;
@@ -2252,6 +2285,16 @@ export class Camera {
         const viewW = w / zoom;
         const viewH = h / zoom;
         const area = viewW * viewH;
+        // At street scale, frame the building the people stand beside.
+        // Trying to save a sliver of a distant roof can otherwise shove the
+        // entire group to one edge, or pan until that roof disappears.
+        const local = district && landWeightSeaCap(viewW, viewH) === LAND_WEIGHT_MAX_SEA;
+        if (local) {
+            const x = (box.minX + box.maxX) / 2;
+            const y = box.maxY;
+            const distance = mark => Math.hypot(mark.centerX - x, mark.maxY - y);
+            marks = marks.filter(mark => !mark.noPlate).sort((a, b) => distance(a) - distance(b)).slice(0, 1);
+        }
         const reserved = getReservedRects().filter(rect => rect.bottom <= h / 2);
         // [crown overshoot, plate overshoot] in screen px, summed over marks.
         const overshoot = (left, top) => {
@@ -2270,6 +2313,12 @@ export class Camera {
                     if (rect.right > spanLeft && rect.left < spanRight) limit = Math.max(limit, rect.bottom + LANDMARK_EDGE_AIR_PX);
                 }
                 const crownY = (mark.minY - top) * zoom;
+                if (local) {
+                    const air = 16;
+                    crown += Math.max(0, air - x0) + Math.max(0, x1 + air - w)
+                        + Math.max(0, (mark.maxY - top) * zoom + air - h);
+                    limit = Math.max(limit, air);
+                }
                 crown += Math.max(0, limit - crownY);
                 plate += Math.max(0, limit - (mark.noPlate ? crownY : crownY - LANDMARK_PLATE_CLEARANCE_PX));
             }
@@ -2291,6 +2340,7 @@ export class Camera {
             for (let j = -LANDMARK_SEARCH_STEPS; j <= LANDMARK_SEARCH_STEPS; j++) {
                 const dx = i * LAND_WEIGHT_STEP_PX;
                 const dy = j * LAND_WEIGHT_STEP_PX;
+                if (local && (Math.abs(dx) > viewW * LAND_WEIGHT_MARGIN || Math.abs(dy) > viewH * LAND_WEIGHT_MARGIN)) continue;
                 const distance = Math.hypot(dx, dy);
                 const cost = overshoot(left + dx, top + dy);
                 const better = cost[0] < best.cost[0]

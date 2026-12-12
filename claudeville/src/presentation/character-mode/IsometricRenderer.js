@@ -2269,8 +2269,16 @@ export class IsometricRenderer {
     // Frame the camera on live work first (fallback: hot buildings, all agents,
     // building centers, then map core) so ClaudeVille opens on the village story
     // rather than a diluted all-sprite overview.
-    frameContent() {
+    frameContent({ explicit = false } = {}) {
         if (!this.camera) return;
+        if (!explicit && this.cameraDirector?.frameVillage?.(this.agentSprites, this.gateTransits, {
+            opening: !this._didEstablishingShot,
+            island: this._fullIslandWorldBox(),
+            pendingBox: () => this._openingContentFrameBox(),
+        })) {
+            this._didEstablishingShot = true;
+            return;
+        }
         const targetBox = this._contentFrameBox();
         if (!targetBox) {
             this.camera.centerOnMap();
@@ -4405,6 +4413,7 @@ export class IsometricRenderer {
                 now: performance.now(),
                 dt,
                 agentSprites: this.agentSprites,
+                gateTransits: this.gateTransits,
                 snapshot: this.villageDirector?.getSnapshot?.() || null,
                 plaqueCounts: this.buildingRenderer?._plaqueCounts || null,
                 plaquePatrons: this.buildingRenderer?.plaquePatrons || null,
