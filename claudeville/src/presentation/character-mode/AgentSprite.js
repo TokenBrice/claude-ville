@@ -85,6 +85,7 @@ import { codexPoseGripped } from './CodexWeaponPose.js';
 import { CODEX_WEAPON_ASSETS, CodexEquipmentRenderer, codexEquipmentCache, equipmentRecordBuilder } from './CodexEquipmentRenderer.js';
 import { snapBodyPx } from './MotionClock.js';
 import { gradeTone } from './EffectStamps.js';
+import { atWorkstation, drawRequest } from './GuildGestures.js';
 import { CANDLE_OFFSET, FALLBACK_SEAT_DROP, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
@@ -128,6 +129,7 @@ export { CODEX_WEAPON_ASSETS };
 function visibleToolRitual(sprite, geometry) {
     const ritual = sprite._toolRitual;
     if (!ritual?.pose || geometry?.lod || sprite.moving || sprite.chatting || departedTableau(sprite)
+        || sprite.agent?.status === AgentStatus.WAITING_ON_USER || geometry?.markPose?.inspecting
         || sprite.observation?.state === 'stale' || (ritual.agentId && ritual.agentId !== sprite.agent?.id)) return null;
     const cell = sprite._poseCell;
     if (cell?.source === 'strip' && !WORK_STRIP_GROUPS.has(cell.group)) return null;
@@ -2205,11 +2207,15 @@ export class AgentSprite {
         // only for the synchronous draw, then restore the base Y so painter
         // sorting, movement, routing, and relationship geometry stay unchanged.
         const baseY = this.y;
+        // Occupancy is tested on the walk plane, including during a draw
+        // high above it on the Archive terrace or Command steps.
+        this._drawBaseY = baseY;
         this.y = baseY - lift;
         try {
             return callback();
         } finally {
             this.y = baseY;
+            this._drawBaseY = null;
         }
     }
 
@@ -2505,12 +2511,11 @@ export class AgentSprite {
         return record;
     }
 
-    // 7.1 — the stone seat (a Command step) this villager sits
-    // on: { back, front } stamps drawn in its own depth slot, so the stone
-    // exists only under a sitter. Null standing, or on a timber seat.
+    // Only a sitter has a Command step. Its front face goes behind an
+    // authored sit and in front of the clipped standing fallback.
     _seatStoneStamps() {
         const seat = this._seatedSeat();
-        return seat ? seatStoneStamps(seat) : null;
+        return seat ? seatStoneStamps(seat, this._poseCell?.group === 'sit' && !this._frameGeometry?.lod) : null;
     }
 
     _seatStoneRecord(stamp, part) {
@@ -3323,16 +3328,25 @@ export class AgentSprite {
         const backWeapon = weapon('back');
         const backHalo = this._claudeHaloRecord() || this._providerRegaliaRecord();
         const frontWeapon = weapon('front');
+        const guild = geometry?.guild;
         const ritualFx = !geometry?.lod ? this._ritualDownbeatRecord(body) : null;
         if (ritualFx) this._ritualDownbeatGpuOwned = true;
+        let front = frontWeapon && ritualFx ? [frontWeapon, ritualFx] : (frontWeapon || ritualFx);
+        if (guild) {
+            const bench = this._markStampRecord(guild.bench, 'bench', `guild-bench:${this.agent.id}`);
+            const tool = this._markStampRecord(guild.toolMark, 'tool', `guild-tool:${this.agent.id}`);
+            bench.alpha = body.alpha ?? 1;
+            if (tool) tool.alpha = bench.alpha;
+            front = [frontWeapon, bench, tool, ritualFx];
+        }
         return agentLayerRecords({ body,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
             weaponBack: backWeapon && backHalo ? [backWeapon, backHalo] : (backWeapon || backHalo),
             frost: this._frostTintRecord(), snow: this._snowCapRecord(),
             hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
-            weaponFront: frontWeapon && ritualFx ? [frontWeapon, ritualFx] : (frontWeapon || ritualFx),
+            weaponFront: front,
             artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
-            seatFront: stones && this._seatStoneRecord(stones.front, 'front'),
+            seatFront: stones?.front && this._seatStoneRecord(stones.front, 'front'),
             candle: this._queueCandleRecord(), tankard: this._tankardRecord(), lantern: this._lanternRecord(),
             cairn: this._cairnRecord(),
         });
@@ -3961,9 +3975,16 @@ export class AgentSprite {
         // Profiles without an authored `gaze` group (8/40 older sheets) fall
         // back to `read` for lookups instead of dropping to plain idle.
         if (group === 'gaze' && !strip.meta.groups?.gaze && strip.meta.groups?.read) group = 'read';
-        const cell = resolveActionFrame(strip.meta, group, this.direction, this._actionStripFrame(strip.meta, group, now));
+        const frame = this._actionStripFrame(strip.meta, group, now);
+        // The smith turns the billet in the raised recoil hand during a
+        // whole-call breather. An admitted ritual always owns its contact.
+        const inspecting = group === 'strike' && frame === 'hold' && this._lastBuildingType === 'forge'
+            && atWorkstation(this) && !this._admittedWorkStripGroup() && this.motionScale > 0
+            && strip.meta.groups.strike?.contactFrame === 3;
+        const cell = resolveActionFrame(strip.meta, group, this.direction, inspecting ? 4 : frame);
         if (!cell) return null;
-        return { group, cell, source: this._actionStripSource(identity, spriteId, strip), strip, now };
+        const frameIndex = cell.sy / strip.meta.cell - strip.meta.groups[group].rows[0];
+        return { group, cell, source: this._actionStripSource(identity, spriteId, strip), strip, now, frameIndex, inspecting };
     }
 
     // W8.7 — the run cycle's cell for the stride frame (`_advanceWalkAnimation`
@@ -4045,6 +4066,7 @@ export class AgentSprite {
     _workStripContact(frameGeometry) {
         const cell = this._poseCell;
         if (cell?.source !== 'strip' || !WORK_STRIP_GROUPS.has(cell.group) || !frameGeometry) return null;
+        if (frameGeometry.guild?.contact) return frameGeometry.guild.contact;
         const point = cell.meta?.groups?.[cell.group]?.contact?.[DIRECTIONS[this.direction]];
         const scale = Number(frameGeometry.drawScale) || 1;
         if (Array.isArray(point)) return { x: frameGeometry.dx + point[0] * scale, y: frameGeometry.dy + point[1] * scale };
@@ -5174,7 +5196,7 @@ export class AgentSprite {
             return;
         }
 
-        if (status === AgentStatus.WORKING && this.agent?.isToolFresh) {
+        if (status === AgentStatus.WORKING && this.agent?.isToolFresh && !frameGeometry.guild) {
             // Static 2×2 work dot in the status hue, no blink.
             ctx.save();
             ctx.fillStyle = this._statusVisual()?.color || '#7be39a';
@@ -5469,7 +5491,8 @@ export class AgentSprite {
         const poseGroup = this._poseCell?.source === 'strip' ? this._poseCell.group : null;
         // 2.3 — the authored palm holds the wait subtype; nothing else may
         // occupy the prop slot while the village is waiting for its operator.
-        if (poseGroup === 'wait' || this._sealedSlipUntil > Date.now()) {
+        if (this.agent?.status === AgentStatus.WAITING_ON_USER || poseGroup === 'wait'
+            || (!poseGroup && this._sealedSlipUntil > Date.now())) {
             this._drawWaitReasonProp(ctx, frameGeometry);
             return;
         }
@@ -5534,52 +5557,8 @@ export class AgentSprite {
         ctx.restore();
     }
 
-    // 2.3 — what the held palm is holding, from `agent.waitReason` alone:
-    // an open letter (question), a closed command slip still awaiting its seal
-    // (approval), or an unrolled plan (plan_review). Never inferred from
-    // elapsed time, and an unknown reason draws nothing so the generic
-    // needs-you mark stays the only claim. Static band throughout.
     _drawWaitReasonProp(ctx, frameGeometry) {
-        const sealed = this._sealedSlipUntil > Date.now();
-        const reason = sealed ? 'approval' : this.agent?.waitReason;
-        if (!['question', 'approval', 'plan_review'].includes(reason)) return;
-        const { dx, dy, bounds, drawScale } = frameGeometry || {};
-        if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
-        const width = Math.max(1, bounds.maxX - bounds.minX);
-        const height = Math.max(1, bounds.maxY - bounds.minY);
-        const scale = Math.max(1, Number(drawScale) || 1);
-        ctx.save();
-        ctx.translate(
-            Math.round(dx + (bounds.minX + width * 0.74) * drawScale),
-            Math.round(dy + (bounds.minY + height * 0.5) * drawScale),
-        );
-        ctx.scale(scale, scale);
-        if (reason === 'question') {
-            // Open letter: an unfolded sheet, its fold still creased.
-            ctx.fillStyle = '#f4ead0'; ctx.fillRect(-5, -4, 10, 8);
-            ctx.fillStyle = '#3a2c1c'; ctx.fillRect(-5, -4, 10, 1);
-            ctx.fillRect(-4, -3, 3, 1); ctx.fillRect(1, -3, 3, 1);
-            ctx.fillRect(-3, 0, 6, 1); ctx.fillRect(-3, 2, 4, 1);
-        } else if (reason === 'approval') {
-            // Closed command slip. The wax ring stays open until a resolving
-            // lifecycle event is observed; a pending wait is never sealed.
-            ctx.fillStyle = '#e6d7ae'; ctx.fillRect(-5, -3, 10, 6);
-            ctx.fillStyle = '#3a2c1c'; ctx.fillRect(-5, -3, 10, 1); ctx.fillRect(-5, 2, 10, 1);
-            ctx.fillStyle = sealed ? '#c2413a' : '#8a5a52';
-            if (sealed) {
-                ctx.fillRect(1, -2, 4, 4);
-            } else {
-                ctx.fillRect(1, -2, 4, 1); ctx.fillRect(1, 1, 4, 1);
-                ctx.fillRect(1, -1, 1, 2); ctx.fillRect(4, -1, 1, 2);
-            }
-        } else {
-            // Unrolled plan: a wide sheet with ruled lines and curled ends.
-            ctx.fillStyle = '#f0e6c8'; ctx.fillRect(-7, -4, 14, 8);
-            ctx.fillStyle = '#6b4a2a'; ctx.fillRect(-8, -4, 1, 8); ctx.fillRect(7, -4, 1, 8);
-            ctx.fillStyle = '#3a2c1c';
-            ctx.fillRect(-5, -2, 10, 1); ctx.fillRect(-5, 0, 8, 1); ctx.fillRect(-5, 2, 6, 1);
-        }
-        ctx.restore();
+        drawRequest(ctx, this, frameGeometry, this._sealedSlipUntil > Date.now());
     }
 
     // 3.3 — pixel-snapped origin + uniform scale around one gesture mark.

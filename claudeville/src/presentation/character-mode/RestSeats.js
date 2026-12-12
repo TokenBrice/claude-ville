@@ -7,11 +7,10 @@
 // static sorted props: the BACK slice (its top face) sorts just behind the
 // seat point, the FRONT slice (the faces toward the camera, and the whole
 // table) just in front of it, so a villager seated at the seat point is drawn
-// between them and the front slice hides its legs (M12). A stone seat (a step at Command) is part of the masonry it sits
-// against, so it is never drawn empty: the sitter carries its two slices in
-// its own depth slot (`seatStoneStamps`), back before the body
-// and front after it. The sitter's seat line lands on the front slice's top
-// edge (`seatLineOffset`).
+// between them and the front slice hides its legs (M12). A Command step
+// appears only underneath its sitter. The authored sit hangs over the lip,
+// while the fallback idle cell clips behind the front face. Both land on
+// the top edge (`seatLineOffset`).
 //
 // W1-D 1.6 — the Tavern's beer garden is oak trestle furniture authored as
 // 64×48 two-slice sprites (`prop.tavernTable.{se,sw}.{back,front}`, anchor
@@ -61,7 +60,7 @@ export const FALLBACK_SEAT_DROP = 5;
 // `art` marks the Tavern's authored oak trestle (TAVERN_TABLE), which never
 // takes the box path.
 const SEAT_KINDS = Object.freeze({
-    step: { half: 0.3, depth: 0.13, height: 7, ramp: 'masonry', courses: 4, block: 8, stone: true },
+    step: { half: 0.39, depth: 0.13, height: 13, ramp: 'masonry', courses: 4, block: 8, stone: true },
     pier: { half: 0.4, depth: 0.1, height: 6, ramp: 'timber', seam: true, post: true },
     // The Tavern's beer garden: a plank bench under the sitter and a trestle
     // table segment in front of it (`table.offset` tiles toward its facing).
@@ -474,6 +473,18 @@ function seatPixels(seat) {
         return [(u - v) * TILE_HALF_W, (u + v) * TILE_HALF_H - h - lift];
     };
     const out = boxPixels(kind, project, southEast, colours, { top: 'back', front: 'front' });
+    if (kind.stone) {
+        // A low parapet one course behind the sitter, capped in pale
+        // limestone. Both slices share the step's 2:1 axes and key light.
+        const rear = (along, across, h) => project(along, across - 0.21, h);
+        const back = { top: 'back', front: 'back' };
+        const stone = ART_RAMPS.ashlar;
+        const wall = { ...kind, depth: 0.08, height: 22 };
+        const cap = { half: 0.42, depth: 0.1, height: 3 };
+        const coping = { ...colours, top: stone[8], soft: stone[7], lit: stone[6], shade: stone[4] };
+        out.unshift(...boxPixels(wall, rear, southEast, colours, back),
+            ...boxPixels(cap, (a, d, h) => rear(a, d, h + wall.height), southEast, coping, back));
+    }
     if (kind.post) {
         // A mooring post at the far (back) end of the kerb, 3 texels wide.
         const { half: L, height: H } = kind;
@@ -613,7 +624,7 @@ function seatStamp(seat, part) {
     const cacheKey = `${seat.occluder}|${seat.facing}|${part}`;
     if (stampCache.has(cacheKey)) return stampCache.get(cacheKey);
     if (typeof document === 'undefined') return null;
-    const pixels = seatPixels(seat).filter((pixel) => pixel.part === part);
+    const pixels = seatPixels(seat).filter((pixel) => part === 'whole' || pixel.part === part);
     if (!pixels.length) {
         stampCache.set(cacheKey, null);
         return null;
@@ -653,8 +664,12 @@ function seatBounds(seat) {
 // 7.1 — a stone seat's two slices for the villager sitting on it, as
 // { back, front } stamps ({ canvas, x, y } offset from the seat point), or
 // null for a timber seat (its furniture is a static prop).
-export function seatStoneStamps(seat) {
+export function seatStoneStamps(seat, legsOverEdge = false) {
     if (!isStoneSeat(seat)) return null;
+    if (legsOverEdge) {
+        const back = seatStamp(seat, 'whole');
+        return back && { back, front: null };
+    }
     const back = seatStamp(seat, 'back');
     const front = seatStamp(seat, 'front');
     return back && front ? { back, front } : null;

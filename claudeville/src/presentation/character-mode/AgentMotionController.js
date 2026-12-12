@@ -231,6 +231,10 @@ const ACTION_STRIP_STEP_MS = Object.freeze({
     celebrate: 320,
 });
 
+// Linger over the text, then sweep the leaf and settle. These are the four
+// authored read rows. Only the hold lengths change, with no second book.
+const READING_BEATS = [0, 1, 1, 2, 3, 3, 3, 2, 1];
+
 const WORK_STRIP_PERIOD_MS = Object.freeze({
     strike: 540,
     tinker: 780,
@@ -653,7 +657,7 @@ export const AgentMotionController = {
         const seat = this._restSeat;
         if (!seat || this.visitRole !== 'rest' || this.moving || this.chatting || departedTableau(this)) return null;
         const world = tileToWorld(seat.tileX, seat.tileY);
-        return Math.abs(world.x - this.x) < 1 && Math.abs(world.y - this.y) < 1 ? seat : null;
+        return Math.abs(world.x - this.x) < 1 && Math.abs(world.y - (this._drawBaseY ?? this.y)) < 1 ? seat : null;
     },
 
     // AG-6 / VQ-11 — world Y of the ground sitter's last drawn body row, or
@@ -3495,13 +3499,15 @@ export const AgentMotionController = {
         // 4-frame `read`, 0->1->2->1 for 3-frame `think`/`celebrate`) on a
         // per-agent seeded phase offset and slight cadence spread so crowds
         // never tick in lockstep.
-        const cycleLen = span > 2 ? (span - 1) * 2 : span;
+        const desk = group === 'read' && span === 4 && this._lastVisitMeta?.queueGroup === 'archive-desk';
+        const cycleLen = desk ? READING_BEATS.length : span > 2 ? (span - 1) * 2 : span;
         const baseStepMs = ACTION_STRIP_STEP_MS[group] || ACTION_BEAT_MS;
         const spread = ritualPhaseOffset(`${this.agent?.id ?? ''}:${group}:cadence`, 91) - 45;
         const stepMs = Math.max(260, baseStepMs + spread);
         const periodMs = cycleLen * stepMs;
         const offset = ritualPhaseOffset(`${this.agent?.id ?? ''}:${group}`, periodMs);
         const pos = Math.floor((((now + offset) % periodMs) + periodMs) % periodMs / stepMs);
+        if (desk) return READING_BEATS[pos];
         return pos < span ? pos : cycleLen - pos;
     },
 
@@ -3532,6 +3538,13 @@ export const AgentMotionController = {
         const cyclePhase = (((now + ((seed >>> 8) % cycleMs)) % cycleMs) + cycleMs) % cycleMs;
         if (cyclePhase >= burstMs) return 'hold';
         const period = WORK_STRIP_PERIOD_MS[group] || 720;
+        // Fit whole swings into each smith's seeded burst. Finish on the
+        // low recovery frame before lifting the billet to inspect it, then
+        // start overhead again. Admitted strikes use the conductor above.
+        if (group === 'strike' && span === 6 && this._lastBuildingType === 'forge') {
+            const swings = Math.round(burstMs / period);
+            return Math.floor(cyclePhase * swings * span / burstMs) % span;
+        }
         const offset = ritualPhaseOffset(this.agent?.id, period);
         const clock = (((now + offset) % period) + period) % period;
         const step = Math.floor((clock / period) * span);

@@ -7,6 +7,7 @@ import { sourceGeneration } from './Compositor.js';
 import { snapBodyPx } from './MotionClock.js';
 import { FALLBACK_SEAT_DROP, seatLineOffset } from './RestSeats.js';
 import { SpriteSheet, IDLE_FRAMES } from './SpriteSheet.js';
+import { guildWork, observedRequest } from './GuildGestures.js';
 
 // Plan 2.7 — crowd-pressure bodies use the baked 0.5x LOD sheet at world scale 1.
 const CROWD_LOD_SCALE = 0.5;
@@ -132,6 +133,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     const currentStatus = this.agent?.status || null;
     if (currentStatus !== this._lastStatus) {
         if (currentStatus === AgentStatus.COMPLETED) this._completedAtMs = Date.now();
+        this._sealedSlipUntil = 0;
         // 2.3 — the command slip is sealed only here, on the observed
         // lifecycle transition out of the wait. A pending approval, however
         // old, never earns the seal.
@@ -140,7 +142,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
         }
         this._lastStatus = currentStatus;
     }
-    if (currentStatus === AgentStatus.WAITING_ON_USER) this._lastWaitReason = this.agent?.waitReason || null;
+    if (currentStatus === AgentStatus.WAITING_ON_USER) this._lastWaitReason = observedRequest(this);
 
     const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
         && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
@@ -333,6 +335,7 @@ function drawCrowdLod(ctx, identity, spriteId, profileKey) {
     frameGeometry.markPose = null;
     frameGeometry.seated = false;
     frameGeometry.lod = true;
+    frameGeometry.guild = null;
     const recordArgs = this._gpuRecordArgs || (this._gpuRecordArgs = {});
     recordArgs.cell = cell;
     recordArgs.dx = dx;
@@ -508,9 +511,11 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     const clipLine = seat
         ? drawY + seatLineOffset(seat)
         : distress === DISTRESS_LIMITED ? this._groundSitClipLine(pose, drawY) : null;
-    // The open trestle table hides the seated legs only where its boards overlap them.
-    const behindTable = seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink');
-    if (clipLine != null && !behindTable) {
+    // The Tavern table occludes only under its boards. A step sitter's
+    // knees and boots hang over the limestone edge, clear of its front.
+    const showLegs = (seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink'))
+        || (seat?.occluder === 'step' && pose?.group === 'sit');
+    if (clipLine != null && !showLegs) {
         const rows = Math.max(1, clipLine - dy + 1);
         if (rows < bodyCell.sh) {
             bodyCell = { ...bodyCell, sh: rows };
@@ -564,6 +569,7 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     // Seated bodies omit hem and cuff marks where furniture can hide them.
     frameGeometry.seated = Boolean(seat) || distress === DISTRESS_LIMITED;
     frameGeometry.lod = false;
+    frameGeometry.guild = guildWork(this, frameGeometry);
     this._layoutLanternMark(frameGeometry);
     this._layoutArtifactMark(frameGeometry);
     this._layoutRibbonMark(frameGeometry);
@@ -674,11 +680,14 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     // the petitioner's floor candle, NL-4 the set-down lantern, the
     // Tavern patron's tankard, and the lead's Report Cairn.
     if (canvasBody) {
+        const guild = frameGeometry.guild;
+        if (guild?.bench) ctx.drawImage(guild.bench.stamp, guild.bench.x, guild.bench.y);
+        if (guild?.toolMark) ctx.drawImage(guild.toolMark.stamp, guild.toolMark.x, guild.toolMark.y);
         const artifact = this._artifactMark;
         if (artifact) ctx.drawImage(artifact.stamp, artifact.x, artifact.y);
         const ribbon = this._ribbonMark;
         if (ribbon) ctx.drawImage(ribbon.stamp, ribbon.x, ribbon.y);
-        if (seatStones) ctx.drawImage(seatStones.front.canvas, this._placeX + seatStones.front.x, this._placeY + seatStones.front.y);
+        if (seatStones?.front) ctx.drawImage(seatStones.front.canvas, this._placeX + seatStones.front.x, this._placeY + seatStones.front.y);
         const candle = this._queueCandleMark();
         if (candle) ctx.drawImage(candle.stamp, candle.x, candle.y);
         const lantern = this._lanternMark;
