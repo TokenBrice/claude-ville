@@ -69,9 +69,9 @@ function edgeSprites(overlap, agentSprites) {
  */
 function threadGeometry(from, to) {
     const ax = from.x;
-    const ay = from.y - 4;
+    const ay = (from._visualAnchorY?.() ?? from.y) - 4;
     const dx = to.x - ax;
-    const dy = (to.y - 4) - ay;
+    const dy = (to._visualAnchorY?.() ?? to.y) - 4 - ay;
     const tileX = (dx / TILE_HALF_WIDTH + dy / TILE_HALF_HEIGHT) / 2;
     const tileY = (dy / TILE_HALF_HEIGHT - dx / TILE_HALF_WIDTH) / 2;
     const travel = Math.abs(tileX) + Math.abs(tileY);
@@ -239,6 +239,21 @@ function drawPlate(ctx, anchorX, anchorY, lines, rimHex, zoom) {
     ctx.restore();
 }
 
+// A knot between adjacent workers lands at hand height. Keep the exact
+// counts above both silhouettes, including on raised Archive paving. Stack
+// multiple files on the same pair without interleaving their lines.
+function filePlateAnchor(pair, geometry, fallback, rows, zoom, stacks) {
+    if (pair && Math.abs(pair.from.x - pair.to.x) <= 72 && Math.abs(pair.from.y - pair.to.y) <= 40) {
+        const head = s => s._headTopY?.() ?? (s._visualAnchorY?.() ?? s.y) - 60;
+        const key = [pair.from.agent?.id, pair.to.agent?.id].sort().join('|');
+        const lift = stacks.get(key) || 0;
+        stacks.set(key, lift + PLATE_PADDING_Y * 2 + rows * PLATE_LINE_HEIGHT + 2);
+        return { x: (pair.from.x + pair.to.x) / 2, y: Math.min(head(pair.from), head(pair.to)) - (lift + 8) / zoom };
+    }
+    return geometry ? { x: geometry.bend.x, y: geometry.bend.y - KNOT_CELL }
+        : { x: fallback.x, y: (fallback._visualAnchorY?.() ?? fallback.y) - 46 };
+}
+
 /**
  * Upper-overlay pass. One plate per ambient knot and one per selected agent,
  * anchored over the knot when a thread was drawn and over the agent itself
@@ -253,15 +268,15 @@ export function drawSharedFileOverlapLabel(ctx, {
 } = {}) {
     if (!ctx || !overlap) return false;
     let drawn = false;
+    const stacks = new Map();
     // W7.6 — one exact line per ambient knot, over its knot while threads
     // draw, else over the pair's writer (dense load keeps the counts).
     for (const knot of overlap.knots || []) {
         const pair = knotSprites(knot, agentSprites);
         if (!pair) continue;
         const geometry = threaded ? threadGeometry(pair.from, pair.to) : null;
-        const anchorX = geometry ? geometry.bend.x : pair.from.x;
-        const anchorY = geometry ? geometry.bend.y - KNOT_CELL : pair.from.y - 46;
-        drawPlate(ctx, anchorX, anchorY, [{ text: knotLine(knot), muted: false }],
+        const anchor = filePlateAnchor(pair, geometry, pair.from, 1, zoom, stacks);
+        drawPlate(ctx, anchor.x, anchor.y, [{ text: knotLine(knot), muted: false }],
             knot.kind === 'write-write' ? KNOT_WRITE : KNOT_READ, zoom);
         drawn = true;
     }
@@ -271,10 +286,9 @@ export function drawSharedFileOverlapLabel(ctx, {
     const lines = overlapLines(overlap);
     if (!lines.length) return drawn;
 
-    const pair = threaded ? edgeSprites(overlap, agentSprites) : null;
-    const geometry = pair ? threadGeometry(pair.from, pair.to) : null;
-    const anchorX = geometry ? geometry.bend.x : selected.x;
-    const anchorY = geometry ? geometry.bend.y - KNOT_CELL : selected.y - 46;
-    drawPlate(ctx, anchorX, anchorY, lines, overlap.edge.kind === 'write-write' ? KNOT_WRITE : KNOT_READ, zoom);
+    const pair = edgeSprites(overlap, agentSprites);
+    const geometry = threaded && pair ? threadGeometry(pair.from, pair.to) : null;
+    const anchor = filePlateAnchor(pair, geometry, selected, lines.length, zoom, stacks);
+    drawPlate(ctx, anchor.x, anchor.y, lines, overlap.edge.kind === 'write-write' ? KNOT_WRITE : KNOT_READ, zoom);
     return true;
 }

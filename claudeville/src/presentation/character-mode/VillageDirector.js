@@ -6,6 +6,8 @@ import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { buildingCenterToWorld } from './Projection.js';
 import { parseResetTimestamp, shortProjectName } from '../shared/Formatters.js';
 import { gitEventSources } from '../shared/GitEventIdentity.js';
+import { presentWorker } from './GuildWork.js';
+import { DIRECTIONS } from './SpriteSheet.js';
 import { noteMoment } from './MomentTally.js';
 
 const SCENE_LIMIT = 8;
@@ -328,7 +330,7 @@ export class VillageDirector {
         this._stageNextBiographyBanner(now);
         const agents = this._agentSnapshots(renderer);
         const teams = this._teamClusters(agents, perfNow);
-        const handoffs = this._handoffScenes(agents, now);
+        const handoffs = this._handoffScenes(agents, now, renderer?.agentSprites);
         const incidents = this._incidentScenes(agents, now);
         const recoveries = this._recoveryScenes(agents, now);
         const lifecycle = this._lifecycleScenes(agents, now);
@@ -712,6 +714,8 @@ export class VillageDirector {
 
     _onAgentRemoved(agent) {
         if (agent?.id) {
+            this.scenes = this.scenes.filter(s => s.kind !== 'summon'
+                || (s.parentId !== agent.id && s.childId !== agent.id));
             this._distressedAgents.delete(agent.id);
             this._recoveries.delete(agent.id);
         }
@@ -766,15 +770,22 @@ export class VillageDirector {
     }
 
     _onSubagentDispatched(event) {
+        if (!event?.parentId || !event.childId || event.childId === event.parentId) return;
+        const startedAt = Number.isFinite(event.ts) ? event.ts : Date.now();
         this._addScene({
             type: 'social',
             kind: 'summon',
-            parentId: event?.parentId,
-            childId: event?.childId,
+            // Distinguish two identically named children in the same fan-out
+            // within the existing eight-scene budget.
+            id: `summon:${event.parentId}:${event.childId}:${startedAt}`,
+            agentId: event.parentId,
+            targetAgentId: event.childId,
+            parentId: event.parentId,
+            childId: event.childId,
             building: 'command',
-            label: event?.childSubagentType || event?.childAgentName || 'Subagent',
-            startedAt: Date.now(),
-            expiresAt: Date.now() + SOCIAL_TTL_MS,
+            label: event.childSubagentType || event.childAgentName || 'Subagent',
+            startedAt,
+            expiresAt: startedAt + SOCIAL_TTL_MS,
         });
     }
 
@@ -1047,7 +1058,7 @@ export class VillageDirector {
         return out.slice(0, 8);
     }
 
-    _handoffScenes(agents, now) {
+    _handoffScenes(agents, now, sprites) {
         const byId = new Map(agents.map(agent => [agent.id, agent]));
         const out = [];
         for (const scene of this.scenes) {
@@ -1055,6 +1066,34 @@ export class VillageDirector {
             const from = byId.get(scene.agentId || scene.parentId);
             const to = byId.get(scene.targetAgentId || scene.childId);
             if (!from && !to) continue;
+            if (scene.kind === 'summon') {
+                const parent = sprites?.get(scene.parentId), child = sprites?.get(scene.childId);
+                if (!from || !to || !presentWorker(parent) || !presentWorker(child)
+                    || parent.agent.id !== scene.parentId || child.agent.id !== scene.childId
+                    || !this.world?.agents?.has(scene.parentId) || !this.world.agents.has(scene.childId)
+                    || child.agent.parentSessionId !== parent.agent.id || child.agent.status !== AgentStatus.WORKING
+                    || child.chatPartner || child.chatting || child.visitRole || child.agent.subagentKind === 'mcp'
+                    || child.agent.isAdvisor || child._lowZoomImpostor || now < scene.startedAt) continue;
+                const parentY = parent._visualAnchorY?.() ?? parent.y;
+                const childY = child._visualAnchorY?.() ?? child.y;
+                if (Math.abs(parent.x - child.x) < 24 && Math.abs(parentY - childY) < 44) continue;
+                // The dispatch comet owns the hidden body. Once visible, use
+                // its actual lifted shoulder and free hand, even mid-stride.
+                const box = child._bodyBox || { left: -16, right: 16, top: -56, bottom: 0 };
+                const facing = /w$/.test(DIRECTIONS[child.direction]) ? -1 : 1;
+                const lantern = child.moving && child.lanternCarried;
+                if (lantern && child.carriedArtifact) continue;
+                const side = lantern ? -facing : facing;
+                const handX = child.x + box.left + (box.right - box.left) * (0.5 + side * 0.24);
+                const handY = childY + box.top + (box.bottom - box.top) * 0.62;
+                out.push({
+                    ...scene, progress: sceneProgress(scene, now),
+                    from: { id: from.id, label: from.name, x: parent.x, y: parentY },
+                    to: { id: to.id, label: to.name, x: child.x, y: childY },
+                    letter: { x: handX, y: handY },
+                });
+                continue;
+            }
             out.push({
                 ...scene,
                 progress: sceneProgress(scene, now),

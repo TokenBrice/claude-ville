@@ -11,6 +11,8 @@ import { ALPHA_QUANTA, FAILURE, FAILURE_OUTLINE, PEAK, STONE_RAMP, bracket, defi
 import { fillPixelEllipse } from './PixelShapes.js';
 import { noteMoment } from './MomentTally.js';
 import { toolResultOutcome } from '../../application/OutcomeSignals.js';
+import { sharedTables, tableStillShared, samePlace, levelSite } from './GuildWork.js';
+import { drawWorktable } from './GuildFurniture.js';
 import { villagerOccluder } from './EmitterCuts.js';
 
 const MAX_ITEMS_PER_KIND = 10;
@@ -302,7 +304,7 @@ export const LANDMARK_ACTIVITY_SCENE_CATEGORY = Object.freeze({
     enumerate({ renderer, renderNow } = {}) {
         const items = LANDMARK_ACTIVITY_SCENE_ITEMS;
         items.length = 0;
-        const drawables = renderer?.landmarkActivity?.enumerateDrawables?.(renderNow) ?? [];
+        const drawables = renderer?.landmarkActivity?.enumerateDrawables?.(renderNow, renderer) ?? [];
         for (let index = 0; index < drawables.length; index++) items.push(drawables[index]);
         return items;
     },
@@ -375,6 +377,7 @@ export class LandmarkActivity {
         this._onPlanClosed = (event) => this._observePlanClosed(event);
         eventBus.on('plan:closed', this._onPlanClosed);
         this.agentSprites = [];
+        this.worktables = [];
         this._kindIds = new Map();
         this._recencyByType = new Map();
         this._countByType = new Map();
@@ -418,6 +421,7 @@ export class LandmarkActivity {
         }
 
         this._observeCommandRelationships(agentList, now);
+        this._reconcileWorktables(now);
         this._refreshArrivedItemTtls(now);
         this._expireItems(now);
         this._refreshBuildingCounts();
@@ -482,14 +486,65 @@ export class LandmarkActivity {
         this._recencyByType.clear();
         this._countByType.clear();
         this.agentSprites = [];
+        this.worktables = [];
         this.world = null;
         this.sprites = null;
         this._archiveReadCounter = { count: 0, lastInvocationTs: 0 };
     }
 
-    enumerateDrawables(now = Date.now()) {
+    _reconcileWorktables(now) {
+        const next = sharedTables(this.agentSprites, now);
+        // Use the normal work bearing. Restore the authored facing when a
+        // partner leaves, unless routing or a conversation has taken over.
+        for (const { site, left, right } of this.worktables) {
+            for (const sprite of [left, right]) {
+                if (next.some(t => t.left === sprite || t.right === sprite)) continue;
+                if (!sprite.moving && !sprite.leaving && !sprite.chatPartner && !sprite.visitRole
+                    && sprite.behavior?.building === site.building && sprite.behavior.arrivedAt != null) {
+                    sprite._faceBuilding?.(this.world?.buildings?.get(site.building), sprite._lastVisitFacingPoint);
+                }
+            }
+        }
+        for (const { site, left, right } of next) {
+            const building = this.world?.buildings?.get(site.building);
+            for (const sprite of [left, right]) {
+                if (!(sprite._fidgetActiveMs > 0)) sprite._faceBuilding?.(building, site.center);
+            }
+        }
+        this.worktables = next;
+    }
+
+    _tableDrawable(table, renderer, now) {
+        const { site, left, right } = table;
+        const allocator = renderer.visitTileAllocator;
+        const owns = (sprite, place) => {
+            const id = sprite.agent.id;
+            const held = allocator?.reservations.get(allocator.agentReservationIds.get(id));
+            return renderer.agentSprites.get(id) === sprite && held?.agentId === id && held.expiresAt > now
+                && held.buildingType === site.building && !held.line && samePlace(held, place);
+        };
+        // The 250ms tick picks the pair. Recheck both owners at paint time:
+        // an alert, failed path or departure must take the board away now.
+        if (!tableStillShared(table, now) || !owns(left, site.left) || !owns(right, site.right)
+            || !levelSite(site, renderer.surfaceRegistry)) return null;
+        const lift = left._currentBridgeLift?.() || 0;
+        if (lift !== (right._currentBridgeLift?.() || 0)) return null;
+        const { x, y } = site.foot;
+        return {
+            kind: 'landmark-activity', sortY: y,
+            payload: { type: 'worktable', building: site.building, x, y: y - lift, wide: site.wide, alpha: 1 },
+        };
+    }
+
+    enumerateDrawables(now = Date.now(), renderer = null) {
         if (this._disposed) return [];
         const drawables = [];
+        if (renderer && (!renderer._annotationMode || renderer._annotationMode === 'full')) {
+            for (const table of this.worktables) {
+                const drawable = this._tableDrawable(table, renderer, now);
+                if (drawable) drawables.push(drawable);
+            }
+        }
         // Chit collision rects are per frame; enumeration starts the frame.
         this._chitRects.length = 0;
         for (const item of this.items.values()) {
@@ -547,6 +602,11 @@ export class LandmarkActivity {
         if (!item) return;
         this._chitRenderer = buildingRenderer;
         this._lightGrade = lightGrade;
+        if (item.type === 'worktable') {
+            const paint = target => drawWorktable(target, item, lightGrade);
+            if (context?.ungradedOverlay) return this._drawDepthCarvedOverlay(ctx, drawable, item, paint);
+            return paint(ctx);
+        }
         if (item.type === 'token') return this._drawTokenItem(ctx, item);
         if (item.type === 'chat-line' || item.type === 'dispatch-line') {
             if (!this._connectionVisible(item)) return;

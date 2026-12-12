@@ -1,3 +1,4 @@
+import { activeAt, levelSite, samePlace, workTogether, WORKTABLE_SITES } from './GuildWork.js';
 import { tileKey } from './TileKey.js';
 import { normalizeBuildingType, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
@@ -38,6 +39,9 @@ export function overCapacityPenalty(over) {
 const DISTANCE_WEIGHT = 0.15;
 const SAME_AGENT_SLOT_BONUS = 90;
 const RELATED_CLUSTER_BONUS = 45;
+// Enough to absorb the cost of two side-by-side gestures, below the price
+// of hiding a face, an explicit slot, or a route already adopted.
+const WORKTABLE_BONUS = 48;
 const RELATED_CLUSTER_RADIUS = 3.0;
 const TARGET_SLOT_INDEX_BONUS = 80;
 const LOCAL_CLUSTER_RADIUS = 2.4;
@@ -398,6 +402,49 @@ export class VisitTileAllocator {
         return best;
     }
 
+    // One soft preference in the ordinary scoring pass. Never transfer a
+    // reservation, bid for a queue place or retarget an established visit.
+    _tablePreference(building, requests, slots, now) {
+        const arriving = requests.filter(({ sprite, intent }) => (!intent || intent.source === 'tool')
+            && intent?.targetSlotIndex == null && intent?.payload?.targetSlotIndex == null && !intent?.targetTile
+            && !intent?.preferredSlotId && !intent?.slotId && sprite?.agent
+            && (sprite.agent.teamName || sprite.agent.collisions?.length)
+            && this._reservationForAgent(sprite.agent.id)?.buildingType !== building && activeAt(sprite, building));
+        if (!arriving.length) return null;
+        const held = [];
+        for (const r of this.reservations.values()) {
+            if (r.buildingType === building && !r.line && r.expiresAt > now) held.push(r);
+        }
+        if (arriving.length + held.length < 2) return null;
+        for (const site of WORKTABLE_SITES) {
+            if (site.building !== building || !levelSite(site, this.pathfinder?.surfaceRegistry)
+                || standsOnFixture(site.foot.x, site.foot.y)) continue;
+            const pair = [site.left, site.right].map(p => slots.find(s => samePlace(s, p)
+                && s.role === 'work' && !s.overflow && !s.scenic && this._isStandable(s.tileX, s.tileY)));
+            if (!pair[0] || !pair[1]) continue;
+            for (let i = 0; i < 2; i++) {
+                const slot = pair[i], opposite = pair[1 - i];
+                if (held.some(r => samePlace(r, slot))) continue;
+                const owner = held.find(r => samePlace(r, opposite));
+                const peer = owner && this.agentSprites.find(s => s.agent?.id === owner.agentId);
+                if (owner && !activeAt(peer, building)) continue;
+                for (const { sprite } of arriving) {
+                    const a = sprite.agent;
+                    if (this._posePressure(slot, a.id, now) >= POSE_OCCLUSION_COST) continue;
+                    if (peer) {
+                        if (workTogether(a, peer.agent, now)) return new Map([[a.id, [slot]]]);
+                    } else {
+                        const other = arriving.find(b => workTogether(a, b.sprite.agent, now)
+                            && this._posePressure(opposite, b.sprite.agent.id, now) < POSE_OCCLUSION_COST);
+                        // Both permutations stay open to the flow solver.
+                        if (other) return new Map([[a.id, pair], [other.sprite.agent.id, pair]]);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     // W4.3 / W4.4 — `role` names a living-crowd routine leg ('stroll',
     // 'errand', 'winddown'); the reservation carries it so the caps count
     // live holders. `routineCap` lowers the stroll cap (DayRoutine night).
@@ -452,6 +499,9 @@ export class VisitTileAllocator {
         const hasWalkableSlot = slots.some((slot) => this._isStandable(slot.tileX, slot.tileY));
         const walkDistances = this._slotWalkDistances(sourceTile, slots);
 
+        const preference = !routine && !candidates?.length
+            ? this._tablePreference(buildingType, [{ sprite, intent }], slots, now)?.get(agentId)
+            : null;
         let best = null;
         for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
             const slot = slots[slotIndex];
@@ -468,6 +518,7 @@ export class VisitTileAllocator {
                 now,
                 walkDistance: walkDistances ? walkDistances[slotIndex] : null,
             });
+            if (preference?.includes(slot)) scored.score -= WORKTABLE_BONUS;
             if (hasWalkableSlot && !scored.walkable) {
                 this.metrics.unwalkableSkipped++;
                 continue;
@@ -925,6 +976,8 @@ export class VisitTileAllocator {
             }
         }
 
+        const table = !sharedCandidates?.length
+            ? this._tablePreference(buildingType, items, eligibleSlots, now) : null;
         // Build row-major m x n cost matrix in reusable typed-array scratch.
         this._ensureBatchScratch(m, n);
         const costMatrix = this._batchCostMatrix;
@@ -981,6 +1034,7 @@ export class VisitTileAllocator {
                     && existingReservations[i].intentId === (it.intent?.id || null)) {
                     tieOffset -= SAME_AGENT_SLOT_BONUS;
                 }
+                if (table?.get(it.agentId)?.includes(slot)) tieOffset -= WORKTABLE_BONUS;
                 const intentBonus = this._intentSlotBonus(it.intent, slot);
                 if (intentBonus > 0) tieOffset -= intentBonus;
                 const targetSlotIndex = Number(it.intent?.targetSlotIndex ?? it.intent?.payload?.targetSlotIndex);

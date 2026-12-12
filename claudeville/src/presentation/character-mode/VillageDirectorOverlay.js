@@ -1,3 +1,4 @@
+import { drawSealedLetter } from './GuildFurniture.js';
 import { drawEventShape } from '../shared/EventShapes.js';
 import { BUILDING_ACCENTS_RGB, INCIDENT_COLORS_RGB, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { getActiveMarkGovernor, MarkTier } from './MarkGovernor.js';
@@ -341,8 +342,9 @@ function drawHandoffs(ctx, handoffs, now, motionScale, grade = null, wallNow = 0
         const from = handoff.from;
         const to = handoff.to;
         if (!from || !to) continue;
+        const letter = handoff.kind === 'summon' ? handoff.letter : null;
         const gate = governor
-            ? governor.admit(MarkTier.SECONDARY, from.x, from.y)
+            ? governor.admit(MarkTier.SECONDARY, letter?.x ?? from.x, letter?.y ?? from.y)
             : { draw: true, alpha: 1 };
         if (!gate.draw) continue;
         const fade = (1 - clamp(handoff.progress ?? 0)) * gate.alpha;
@@ -353,7 +355,8 @@ function drawHandoffs(ctx, handoffs, now, motionScale, grade = null, wallNow = 0
         // is performance.now(); mixing the two pinned the baton at the parent
         // forever. Wall-clock math uses the snapshot's Date.now-domain clock.
         const wall = Number.isFinite(wallNow) && wallNow > 0 ? wallNow : now;
-        const t = motionScale ? clamp((wall - (handoff.startedAt || wall)) / 1100) : 1;
+        const age = wall - (handoff.startedAt ?? wall);
+        const t = motionScale ? clamp(age / 1100) : 1;
         // #28 — transient parent→child lean over arc 0–0.4: the source endpoint
         // nudges toward the child as if the parent steps in to pass the baton,
         // then settles back. Purely a draw-time offset — the sprite x/y the
@@ -367,21 +370,27 @@ function drawHandoffs(ctx, handoffs, now, motionScale, grade = null, wallNow = 0
         ctx.strokeStyle = rgba(handoffRgb, 0.38 * fade);
         ctx.lineWidth = 1.2 + pulse * 0.8;
         ctx.setLineDash([4, 5]);
-        const midX = (fromX + to.x) / 2;
-        const midY = Math.min(fromY, to.y - HANDOFF_LIFT) - 22;
+        const endX = letter?.x ?? to.x;
+        const endY = letter?.y ?? to.y - HANDOFF_LIFT;
+        const midX = (fromX + endX) / 2;
+        const midY = Math.min(fromY, endY) - 22;
         ctx.beginPath();
         ctx.moveTo(fromX, fromY);
-        ctx.quadraticCurveTo(midX, midY, to.x, to.y - HANDOFF_LIFT);
+        ctx.quadraticCurveTo(midX, midY, endX, endY);
         ctx.stroke();
         ctx.setLineDash([]);
-        if (t >= 1 || Math.hypot(to.x - from.x, to.y - from.y) < HANDOFF_MIN_TRAVEL) continue;
+        // A real dispatch exchanges its travelling scroll for the sealed
+        // letter. Hold it briefly in the same hand, still in reduced motion.
+        if (letter ? age < 0 || age >= 2800 : t >= 1) continue;
+        if (t < 1 && Math.hypot(to.x - from.x, to.y - from.y) < HANDOFF_MIN_TRAVEL) continue;
         const bodyId = to.id ?? `${Math.round(to.x)},${Math.round(to.y)}`;
         if (chipped.has(bodyId)) continue;
         chipped.add(bodyId);
         const inv = 1 - t;
-        const x = inv * inv * fromX + 2 * inv * t * midX + t * t * to.x;
-        const y = inv * inv * fromY + 2 * inv * t * midY + t * t * (to.y - HANDOFF_LIFT);
-        drawScrollMote(ctx, x, y, handoffRgb, fade);
+        const x = inv * inv * fromX + 2 * inv * t * midX + t * t * endX;
+        const y = inv * inv * fromY + 2 * inv * t * midY + t * t * endY;
+        if (letter) drawSealedLetter(ctx, x, y, grade, gate.alpha);
+        else drawScrollMote(ctx, x, y, handoffRgb, fade);
     }
     ctx.restore();
 }
