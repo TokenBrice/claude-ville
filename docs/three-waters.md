@@ -50,7 +50,7 @@ Use authored modular architecture and character sprites with procedural terrain,
 
 ## Milestone 1 record · December 12, 2026
 
-The preserved starting point is [The Lamplighters, v0.77.0](https://github.com/TokenBrice/claude-ville/releases/tag/v0.77.0), commit `5d15c9ba`. The Masterwork is the next local development step. The version stays at 0.77 until a release is requested.
+The preserved starting point is [The Lamplighters, v0.77.0](https://github.com/TokenBrice/claude-ville/releases/tag/v0.77.0), commit `5d15c9ba`. The Masterwork began local development of v0.77.1, Three Waters. The interface displays the 0.77 series.
 
 ### Built district
 
@@ -110,3 +110,11 @@ Cold starts group short terrain bands into bounded batches. Spare browser time c
 - The early startup experiment measured the delay spent on terrain during cold page loads. Two runs went from 7.15 and 7.40 seconds to 5.18 and 5.13 seconds on the same district with the new scheduler. The measurements predate the final integration of the other districts. They isolate the scheduling decision and do not predict end-to-end startup on other systems.
 - A fresh second run of all six WebGPU cases passed the visual comparison against the reviewed references. The full repository validation passed. The hardware-enabled subset passed 47 tests with zero skips, including all five cases skipped in the ordinary suite.
 - The 24-agent WebGPU soak used Frontier at 1440 × 900, zoom 1 and clear noon. After ten seconds of warmup the quieter 20-second run recorded 1,177 animation frame callbacks, 16.7 ms median and 16.8 ms p95, with full quality throughout and zero level changes. The test passed its 60 Hz pacing criteria. A 12-second run alongside validation reached 33.4 ms p95. Another 20-second run under heavy CPU contention reached 66.7 ms p95 with adaptive quality changes. Both missed the pacing target. These measurements describe this host and workload. Repeat with `npm run world:benchmark-fps -- --mode=soak --scenario=dense-24-agents --renderer=webgpu --frontier=on --duration-seconds=20 --warmup-seconds=10 --conditions=12:clear --viewport=1440x900 --zoom=1`.
+
+## Night sky · v0.77.1
+
+At 02:26 on December 12, 2026 the village's moon is below the horizon. When the air is clear the view still has depth. A band of stars arches behind green and violet light, clouds run between two ridgelines, and the water catches light from the capes. The aurora keeps its winter calendar. On other clear nights the star field and distant coast remain. Storm cover hides them. The world grade takes sky transmission from the same weather as the stars. The camera never changes the light falling on the village.
+
+For visual checks, hold clear weather and the village clock at 02:26 on that date. On a 2520 × 1356 World surface at 1×, put the camera at world (0, 392) to expose 142 px of sky and (0, 115) to expose 419 px. Compare July 15 for the summer sky and December 24 for bright moonlight. Include the background, resident world and overlay together when inspecting the horizon. The frozen GPU target alone omits the sky behind it.
+
+The four views use the same simulation and motion settings. In the 142 px comparison the reported sky canvas inventory went from 3,664,504 to 1,760,856 pixels. In the 419 px comparison it went from 3,665,336 to 2,406,808. The sky sheets are allocated only with visible sky, reused across camera pans and released with the sky cache.

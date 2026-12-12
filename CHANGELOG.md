@@ -2,6 +2,16 @@
 
 ---
 
+## v0.77.1 — *Three Waters* · Dec 12, 2026
+
+Follow the spring from the Archive down to the Harbor. On clear winter nights, look north for a veil of green and violet light above the mountains.
+
+- **A sky beyond the village.** The aurora folds across the full view. Stars gather along the Milky Way, clouds drift between two ranges of peaks, and distant shore lights glimmer on the water. Clear nights bring out stone and slate even when the moon is down. Reduced motion holds the sky still.
+- **An island in relief.** Stairs climb to the Archive, windmill and lighthouse. A stone bridge crosses the canal, the old aqueduct breaks off above the western cliffs, and tidal arches support the lower quays.
+- **Work you can recognize.** Zoom in to see all nine workplaces. Readers turn pages, smiths check their work, and a new delegate receives a sealed letter. A confirmed push sends the ship out under sail.
+- **Weather that reaches the ground.** A gust passes through trees, hanging signs and smoke. Footsteps disturb puddles and snow collects along stair edges. Gulls skim the water, and songbirds take shelter before storms.
+- **More room for your agents.** The desktop village gains 24 pixels of width and four of height. The camera gives the oldest unanswered request priority. Quieter labels leave faces and bells visible in a crowd.
+
 ## v0.77.0 — *The Lamplighters* · Dec 11, 2026
 
 Watch an agent open a book on the Archive steps. When they need an answer, a brass bell stands out against the firelight at Command. Press **A** to find them, even with a filtered Dashboard. When work resumes, the bell disappears.
