@@ -512,6 +512,9 @@ test('idle Forge banks its furnace at noon and a second Frontier boot restores t
         try {
             browser = await launchBenchBrowser();
             const { page, errors } = await openWorld(browser, { baseUrl: server.baseUrl, scenario: 'no-agents',
+                // Pose overrides vanish on reload. Keep both boots on the same
+                // summer noon so real overnight frost cannot change the terrain key.
+                fixedTime: new Date(2026, 6, 15, 12),
                 width: 1440, height: 900, reducedMotion: true, query: { renderer: 'webgpu', frontier: 1 } });
             await poseWorld(page, { hour: 12, zoom: 2, tile: [28, 27.5] });
             await page.evaluate(() => window.__claudeVilleApp.renderer.gpuWorld.qualityLadder.setOverride(0));

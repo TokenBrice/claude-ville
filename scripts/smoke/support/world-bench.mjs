@@ -201,6 +201,7 @@ export async function openWorld(browser, {
   height,
   dpr = 1,
   query = {},
+  fixedTime = null,
   reducedMotion = false,
   sidebar = 'default',
   autoCamera = false,
@@ -218,6 +219,7 @@ export async function openWorld(browser, {
     } catch {}
   }, { sidebarState: sidebar, autoCam: autoCamera === true });
   const page = await context.newPage();
+  if (fixedTime != null) await page.clock.setFixedTime(fixedTime);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error?.message || error).slice(0, 300)));
   page.on('console', (message) => {
