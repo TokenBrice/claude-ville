@@ -84,6 +84,8 @@ import {
 } from './CoastBake.js';
 import { DEEP_DASH_DENSITY, FOOTPRINT_MARCH_STEPS, NOON_GLINT_GROW_GAIN, resolveStarlight, resolveSurfGlow, seaSunLift, stillWaterWindShare, swellDriftRows } from './gpu/GpuFrameState.js';
 import {
+    CANAL_BENDS,
+    QUAY_STONE,
     DEEP_CREST_RUN,
     GLINT_DASH_DENSITY,
     GLINT_NOON_BASE,
@@ -827,6 +829,86 @@ export function sunSparkAt(x, y, step) {
     return h < SUN_SPARK_SHARE && (lx === sx || (fract(h * 13.7) < 0.35 && lx === sx + 1));
 }
 
+// The spring turns through the last spill contact. Beyond row 401, use
+// the same projected bends as the scene shaders, including the channel.
+function canalCross(x, y) {
+    if (y < 401) {
+        const fall = y - 361;
+        return -656 + Math.floor(fall * (fall / 32 - 1.5)) - x;
+    }
+    for (let i = 1; i < CANAL_BENDS.length; i++) {
+        const [right, bottom] = CANAL_BENDS[i];
+        if (x >= right) continue;
+        const [left, top] = CANAL_BENDS[i - 1];
+        return y - top - Math.floor((x - left) * (bottom - top) / (right - left));
+    }
+    return y - 888;
+}
+
+// Cache just the two possible rows of each facet, plus the small areas
+// where moving arcs can touch. Keep the list sorted for dirty row slicing.
+function cacheCanalTexel(threads, bounds, i, x, y) {
+    const t = canalCross(x, y);
+    const s = y < 401 ? y - 1067 - t : x;
+    const lane = Math.floor((t + 4) / 8);
+    const bend = Math.floor(Math.abs(posMod(s + lane * 23, 96) - 48) / 12) - 2;
+    const row = t - 8 * lane - bend;
+    const thread = Math.abs(lane) <= Math.min(4, 1 + (y - 361) / 24) && (row === 0 || row === 1);
+    const arch = x >= -184 && x <= -101 && y >= 686 && y <= 726;
+    const drain = x >= -449 && x < -241 && Math.abs(y - 521 - 26 * Math.floor((x + 449) / 52)) <= 14;
+    if (!thread && !arch && !drain) return;
+    threads.push(i, s, lane, thread ? row : -1);
+    expandBounds(bounds, x, y);
+}
+
+function archWake(x, y, tick) {
+    const south = x < -142;
+    const dx = x + (south ? 166 : 119);
+    const dy = y - (south ? 717 : 695);
+    const r = Math.sqrt(dx * dx + 4 * dy * dy);
+    const inner = r < 12;
+    if (Math.abs(r - (inner ? 9 : 16)) > 1) return 0;
+    const turn = dy < 0 ? 1 + dx / r : 3 - dx / r;
+    const phase = posMod(turn * 4 + (south ? -tick : tick) + (inner ? 6 : 0), 16);
+    if (phase < 2) return 3;
+    return phase < 6 || (phase >= 8 && phase < 10) ? 2 : 0;
+}
+
+function quayRipple(x, y, tick, rain) {
+    const bay = Math.floor((x + 449) / 52);
+    const dx = x + 423 - bay * 52;
+    const dy = y - 521 - bay * 26;
+    const age = (tick + bay * 5) % 12;
+    if (dy < -2 || dy > 14 || rain <= (bay * 3 % 4) * 0.1875) return 0;
+    if (Math.abs(dx) <= 2 && dy <= 1 && age < 6) return 3;
+    const u = dx - Math.floor(age * 0.5), v = dy * 2 - Math.floor(age * 0.5);
+    if (Math.abs(Math.sqrt(u * u + v * v) - 3 - age * 1.5) > 1 || (dy > 1 && dx > 0 && dx < 4)) return 0;
+    return age < 4 ? 3 : 2;
+}
+
+function canalStroke(x, y, s, lane, row, tick, rain) {
+    if (rain > 0 && x >= -449 && x < -241) {
+        const ripple = quayRipple(x, y, tick, rain);
+        if (ripple) return ripple;
+    }
+    if (x >= -184 && x <= -101 && y >= 686 && y <= 726) {
+        const curl = archWake(x, y, tick);
+        if (curl) return curl;
+    }
+    if (row < 0) return 0;
+    const side = Math.abs(lane);
+    const run = s - tick * (side <= 1 ? 2 : 1) + lane * 17;
+    const h = latticeHash12(Math.floor(run / 36), lane);
+    const density = (0.94 - side * 0.18) * clamp01((368 - x) / 176);
+    if (h >= density) return 0;
+    const at = posMod(run, 36) - Math.floor(fract(h * 8) * 9);
+    const span = 10 + Math.floor(fract(h * 32) * 12);
+    if (at < 0 || at >= span) return 0;
+    if (row === 1) return at >= 3 && at < span - 4 ? 1 : 0;
+    if (at >= span - 3) return side <= 1 ? 3 : 2;
+    return at < span - 5 ? 2 : 0;
+}
+
 function buildBase(renderer) {
     const cache = renderer.terrainCache;
     const bounds = renderer.terrainCacheBounds;
@@ -876,14 +958,39 @@ function buildBase(renderer) {
     const threadsBounds = createBounds();
     const collarBounds = createBounds();
     const eddyBounds = createBounds();
+    const canalMask = COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.lagoon | COAST_FIELD_FLAGS.reflection
+        | COAST_FIELD_FLAGS.covered | COAST_FIELD_FLAGS.cliffSurf;
+    const stone = new Set(QUAY_STONE.map(rgbKey));
+    base.runoff = [];
+    for (let bay = 0; bay < 4; bay++) {
+        for (let dx = 0; dx < 2; dx++) for (let dy = -3; dy <= 8; dy++) {
+            const x = -423 + bay * 52 + dx, y = 505 + bay * 26 + dy;
+            const at = texelAt(x, y) * 4;
+            if (at < 0 || !src[at + 3] || !stone.has((src[at] << 16) | (src[at + 1] << 8) | src[at + 2])) continue;
+            base.runoff.push({ x, y, dx, dy, bay });
+            expandBounds(threadsBounds, x, y);
+        }
+    }
     for (let r = 0; r < rows; r++) {
         for (let oy = 0; oy < 2; oy++) {
             const y = fy + 2 * r + oy;
             for (let c = 0; c < cols; c++) {
                 const cell = r * cols + c;
                 const offset = cycleOffset[cell];
+                // The spring and the dredged mouth extend past the river's
+                // tile classification. Still require uncovered water albedo.
+                const X = fx + c * 2;
+                if (y >= 361 && y < 928 && X >= -712 && X < 368
+                    && ((offset >= 16 && offset < 16 + RIVER_THREAD_AXES.length)
+                        || (y < 401 && X < -612) || (X >= 80 && y >= 775))
+                    && (coastField[cell * 2 + 1] & canalMask) === COAST_FIELD_FLAGS.water) {
+                    for (let x = X; x < X + 2; x++) {
+                        const i = texelAt(x, y);
+                        if (i >= 0 && cls[i] <= 5) cacheCanalTexel(threads, threadsBounds, i, x, y);
+                    }
+                }
                 if (offset >= 16) {
-                    if (offset === 255) continue;
+                    if (offset === 255 || offset < 32) continue;
                     for (let ox = 0; ox < 2; ox++) {
                         const x = fx + 2 * c + ox, i = texelAt(x, y);
                         if (i < 0) continue;
@@ -904,20 +1011,11 @@ function buildBase(renderer) {
                                 collars[2].push(i);
                                 expandBounds(collarBounds, x, y);
                             }
-                        } else if (cls[i] <= 5) {
-                            const axis = RIVER_THREAD_AXES[offset - 16];
-                            if (!axis) continue;
-                            const t = y - Math.floor(axis[0] * x + axis[1]);
-                            if (posMod(t, 7) === 3) {
-                                threads.push(i, Math.floor(t / 7));
-                                expandBounds(threadsBounds, x, y);
-                            }
                         }
                     }
                     continue;
                 }
                 const still = offset < 16 && (coastField[cell * 2 + 1] & STILL_FLAGS) === STILL_FLAGS ? 1 : 0;
-                const X = fx + c * 2;
                 for (let x = X; x < X + 2; x++) {
                     if (((x % 3) + 3) % 3 !== 0) continue;
                     const cx = x / 3;
@@ -2085,6 +2183,10 @@ function buildPalette(atmosphere, postFx, storm) {
     });
     // NE v0.67.1 F — dim shoreline foam at night; starlight stays un-dimmed.
     const fScale = foamNightScale(mood);
+    const canal = [null, ...[0.22, 0.32, 0.72].map((weight, i) => {
+        const tint = i === 0 ? COAST_PALETTE.stops[5] : COAST_PALETTE.foam.map(v => v * fScale);
+        return COAST_PALETTE.stops.map(rgb => water(rgb.map((v, k) => (v + (tint[k] - v) * weight) / 255)));
+    })];
     const classes = [];
     classes[CLS_FOAM] = water(to01(COAST_PALETTE.foam).map(v => v * fScale));
     classes[CLS_CREST] = water(to01(COAST_PALETTE.foamCrest).map(v => v * fScale));
@@ -2125,6 +2227,7 @@ function buildPalette(atmosphere, postFx, storm) {
     };
     return {
         stops,
+        canal,
         staticDash,
         classes,
         starlight,
@@ -3090,7 +3193,7 @@ function drawOverlayRain(base, fx, palette, sea, cursor, out, x0, y0, w, rx0, ry
     }
 }
 
-function drawOverlaySwash(base, palette, collarList, eddyList, swashList, swashBigList, shift, out, mask, glowOut, x0, y0, w, rx0, ry0, rx1, ry1) {
+function drawOverlaySwash(base, palette, collarList, eddyList, swashList, swashBigList, fx, out, mask, glowOut, x0, y0, w, rx0, ry0, rx1, ry1) {
     const { tw, th, bx, by, cls } = base;
     const ty0 = Math.max(0, ry0 - by);
     const ty1 = Math.min(th, ry1 - by);
@@ -3101,20 +3204,26 @@ function drawOverlaySwash(base, palette, collarList, eddyList, swashList, swashB
     const foamCol = palette.classes[CLS_FOAM];
     const pClasses = palette.classes;
 
+    const tick = fx.deepTick;
+    if (fx.rain > 0 && fx.swash) {
+        for (const { x, y, dx, dy, bay } of base.runoff) {
+            if (x < rx0 || x >= rx1 || y < ry0 || y >= ry1 || fx.rain <= (bay * 3 % 4) * 0.1875) continue;
+            const age = (tick + bay * 5) % 12;
+            const lead = posMod(dy - 6 - age * 3, 12);
+            out[(y - y0) * w + (x - x0)] = dx === 0 && lead < 4 ? foamCol : stops[2];
+        }
+    }
     const threads = base.threads;
     if (threads.length && boundsIntersect(base.threadsBounds, rx0, ry0, rx1, ry1)) {
-        for (let n = lowerBoundTexel(threads, 2, startIdx); n < threads.length; n += 2) {
+        for (let n = lowerBoundTexel(threads, 4, startIdx); n < threads.length; n += 4) {
             const i = threads[n];
             if (i >= endIdx) break;
             const ty = (i / tw) | 0;
             const x = bx + (i - ty * tw);
             if (x < rx0 || x >= rx1) continue;
-            const s = x - shift;
-            const h = latticeHash12(Math.floor(s / 20), threads[n + 1]);
-            if (h < 0.45 && posMod(s, 20) < 4 + Math.floor(fract(h * 11.3) * 6)) {
-                const k = cls[i];
-                out[(by + ty - y0) * w + (x - x0)] = stops[k > 0 ? k - 1 : 0];
-            }
+            const y = by + ty;
+            const stroke = canalStroke(x, y, threads[n + 1], threads[n + 2], threads[n + 3], tick, fx.rain);
+            if (stroke) out[(y - y0) * w + (x - x0)] = palette.canal[stroke][cls[i]];
         }
     }
     if (collarList.length && boundsIntersect(base.collarBounds, rx0, ry0, rx1, ry1)) {
@@ -3238,7 +3347,6 @@ function rebuildOverlay(state, base, fx, palette, rect, renderer, sea, plan) {
     const eddyList = base.eddies[Math.floor(fx.t * 0.003 * clock) % 2];
     const swashList = clock > 0 && fx.swash ? base.swash[posMod(fx.swashStep, SWASH_WAVE)] : null;
     const swashBigList = clock > 0 && fx.swash ? base.swashBig[posMod(fx.swashStep, SWASH_SET)] : null;
-    const shift = Math.floor(fx.t * 0.006 * clock);
     const capCursor = { id: -1, chunk: null };
 
     // Update glow layer only when needed (swash/surfGlow/rect changed).
@@ -3307,7 +3415,7 @@ function rebuildOverlay(state, base, fx, palette, rect, renderer, sea, plan) {
         if (fx.rain > 0) drawOverlayRain(base, fx, palette, sea, capCursor, out, x0, y0, w, rx0, ry0, rx1, ry1);
         t1 = performance.now(); parts.rainMs += t1 - t0; t0 = t1;
 
-        drawOverlaySwash(base, palette, collarList, eddyList, swashList, swashBigList, shift, out, mask, glowOut, x0, y0, w, rx0, ry0, rx1, ry1);
+        drawOverlaySwash(base, palette, collarList, eddyList, swashList, swashBigList, fx, out, mask, glowOut, x0, y0, w, rx0, ry0, rx1, ry1);
         t1 = performance.now(); parts.swashMs += t1 - t0;
     }
 
@@ -4691,6 +4799,7 @@ function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens,
         }
     }
     if (changed.has('near')) markBounds(base.nearBounds);
+    if (changed.has('rain')) markBounds(base.threadsBounds);
     if (changed.has('still')) {
         markBounds(base.nearBounds);
         markBounds(base.stillWaterBounds);

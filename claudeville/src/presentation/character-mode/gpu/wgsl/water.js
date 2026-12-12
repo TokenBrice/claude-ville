@@ -10,8 +10,8 @@
 // (wgsl/common.js). Needs WGSL_COMMON (glslMod), SEAM_WGSL, and ATMOSPHERE_WGSL
 // (cloudNoiseAt, cloudSeamField).
 import {
-    RIVER_THREAD_AXES,
     COAST_FIELD_FLAGS,
+    RIVER_THREAD_AXES,
     COAST_PALETTE,
     DEPTH_BOUNDS,
     OPEN_SEA_DEEPEST,
@@ -22,6 +22,8 @@ import {
     WATER_SKY_LIFT,
 } from '../../CoastBake.js';
 import {
+    CANAL_ROW_SHADER,
+    QUAY_STONE,
     DEEP_CREST_RUN,
     GLINT_DASH_DENSITY,
     GLINT_NOON_BASE,
@@ -561,7 +563,27 @@ fn reflectionRippleUv(uv: vec2f, uvStepX: f32) -> vec2f {
 }
 // BI-8 — the swash's crest front glows (GLSL surfGlowTexel).
 var<private> surfGlowTexel: bool = false;
+// Rain slips down the vertical mortar joints before reaching the canal.
+${wgslRgbArray('QUAY_STONE', QUAY_STONE)}
+fn quayRunoff(color: vec3f, p: vec2f) -> vec3f {
+    let bay = floor((p.x + 423.0) / 52.0);
+    let dx = p.x + 423.0 - bay * 52.0;
+    let dy = p.y - 505.0 - bay * 26.0;
+    if (dx > 1.0 || dy < -3.0 || dy > 8.0 || frame.waterFx.y <= glslMod(bay * 3.0, 4.0) * 0.1875) { return color; }
+    let age = glslMod(floor(frame.timeMs * 0.006 * frame.waterFx.x) + bay * 5.0, 12.0);
+    let lead = glslMod(dy - 6.0 - age * 3.0, 12.0);
+    for (var k = 0; k < 5; k++) {
+        if (sameColour(color, QUAY_STONE[k])) {
+            return select(WATER_STOPS[2], WATER_FOAM, dx == 0.0 && lead < 4.0);
+        }
+    }
+    return color;
+}
 fn applyCoastSwash(color: vec3f, px: vec2f) -> vec3f {
+    if (frame.waterFx.y > 0.0 && px.x >= -423.0 && px.x < -265.0 && px.y >= 502.0 && px.y < 592.0) {
+        let wetStone = quayRunoff(color, floor(px));
+        if (!sameColour(wetStone, color)) { return wetStone; }
+    }
     var sd: f32;
     var flags: u32;
     if (!coastFieldAt(px, &sd, &flags) || (flags & 2u) == 0u) { return color; }
@@ -716,7 +738,77 @@ fn causticSurface(p: vec2f, stop: i32) -> bool {
     if ((cFlags & ${COAST_FIELD_FLAGS.water}u) == 0u || (cFlags & ${COAST_FIELD_FLAGS.sea}u) != 0u) { return false; }
     return !(frame.shadeRect.w > 0.0 && shadeGroundAt(p));
 }
-const THREAD_AXES = array<vec2f, ${RIVER_THREAD_AXES.length}>(${RIVER_THREAD_AXES.map(([s,b]) => `vec2f(${s.toFixed(1)}, ${b.toFixed(1)})`).join(', ')});
+fn canalRow(x: f32) -> f32 {
+    ${CANAL_ROW_SHADER}
+}
+// Two opposing curls just downstream of the arch feet. Sweep broken arcs
+// around 2:1 ellipses, leaving the centres and the main thread open.
+fn archWake(p: vec2f, tick: f32) -> f32 {
+    let south = p.x < -142.0;
+    let hub = select(vec2f(-119.0, 695.0), vec2f(-166.0, 717.0), south);
+    let dx = p.x - hub.x;
+    let dy = p.y - hub.y;
+    let r = sqrt(dx * dx + 4.0 * dy * dy);
+    let inner = r < 12.0;
+    let rim = select(16.0, 9.0, inner);
+    if (abs(r - rim) > 1.0) { return 0.0; }
+    let u = dx / r;
+    let turn = select(3.0 - u, 1.0 + u, dy < 0.0);
+    let phase = glslMod(turn * 4.0 + select(tick, -tick, south) + select(0.0, 6.0, inner), 16.0);
+    if (phase < 2.0) { return 3.0; }
+    if (phase < 6.0 || (phase >= 8.0 && phase < 10.0)) { return 2.0; }
+    return 0.0;
+}
+// Four scuppers over the canal. The plunge travels a little downstream
+// before it opens into a half ring. Only liquid precipitation reaches here.
+fn quayRipple(p: vec2f, tick: f32, rain: f32) -> f32 {
+    let bay = floor((p.x + 449.0) / 52.0);
+    let dx = p.x + 423.0 - bay * 52.0;
+    let dy = p.y - 521.0 - bay * 26.0;
+    let age = glslMod(tick + bay * 5.0, 12.0);
+    if (dy < -2.0 || dy > 14.0 || rain <= glslMod(bay * 3.0, 4.0) * 0.1875) { return 0.0; }
+    if (abs(dx) <= 2.0 && dy <= 1.0 && age < 6.0) { return 3.0; }
+    let d = vec2f(dx - floor(age * 0.5), dy * 2.0 - floor(age * 0.5));
+    if (abs(length(d) - 3.0 - age * 1.5) > 1.0 || (dy > 1.0 && dx > 0.0 && dx < 4.0)) { return 0.0; }
+    return select(2.0, 3.0, age < 4.0);
+}
+fn canalStroke(p: vec2f, tick: f32, rain: f32) -> f32 {
+    if (rain > 0.0 && p.x >= -449.0 && p.x < -241.0) {
+        let ripple = quayRipple(p, tick, rain);
+        if (ripple > 0.0) { return ripple; }
+    }
+    if (p.x >= -184.0 && p.x <= -101.0 && p.y >= 686.0 && p.y <= 726.0) {
+        let curl = archWake(p, tick);
+        if (curl > 0.0) { return curl; }
+    }
+    // Follow the last spill (-656,361) down and left, then turn east.
+    // Both coordinates meet the straight reach exactly on row 401.
+    var t = p.y - canalRow(p.x);
+    var s = p.x;
+    if (p.y < 401.0) {
+        let fall = p.y - 361.0;
+        t = -656.0 + floor(fall * (fall / 32.0 - 1.5)) - p.x;
+        s = p.y - 1067.0 - t;
+    }
+    let lane = floor((t + 4.0) / 8.0);
+    let side = abs(lane);
+    if (side > 4.0 || side > 1.0 + (p.y - 361.0) / 24.0) { return 0.0; }
+    let bend = floor(abs(glslMod(s + lane * 23.0, 96.0) - 48.0) / 12.0) - 2.0;
+    let row = t - 8.0 * lane - bend;
+    if (row != 0.0 && row != 1.0) { return 0.0; }
+    // The core overtakes the flanks. A dark underside, long jade facet,
+    // skip and silver tip travel together, thinning into the channel.
+    let run = s - tick * select(1.0, 2.0, side <= 1.0) + lane * 17.0;
+    let h = waterLatticeHash(vec2f(floor(run / 36.0), lane));
+    let density = (0.94 - side * 0.18) * clamp((368.0 - p.x) / 176.0, 0.0, 1.0);
+    if (h >= density) { return 0.0; }
+    let at = glslMod(run, 36.0) - floor(fract(h * 8.0) * 9.0);
+    let span = 10.0 + floor(fract(h * 32.0) * 12.0);
+    if (at < 0.0 || at >= span) { return 0.0; }
+    if (row == 1.0) { return select(0.0, 1.0, at >= 3.0 && at < span - 4.0); }
+    if (at >= span - 3.0) { return select(2.0, 3.0, side <= 1.0); }
+    return select(0.0, 2.0, at < span - 5.0);
+}
 fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> vec3f {
     *seaPath = false;
     seaSkyTake = 0.0;
@@ -734,14 +826,15 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
             let eddy = offset == 113.0 && glslMod(floor((contactSd * 64.0 + 128.0) / exp2(lane + 4.0 * glslMod(floor(frame.timeMs * 0.003 * frame.waterFx.x), 2.0))), 2.0) == 1.0;
             if (eddy || (offset < 113.0 && ((digit == 1.0 && (phase != 1.0 || glslMod(p.x, 4.0) != 0.0))
                 || (digit == 2.0 && phase == 2.0 && glslMod(p.x, 6.0) < 2.0)))) { return applyWaterMood(WATER_FOAM * foamNightScale()) * WATER_CAST; }
-        } else if (offset >= 16.0 && offset < 16.0 + ${RIVER_THREAD_AXES.length.toFixed(1)}) {
-            let axis = THREAD_AXES[i32(offset) - 16];
-            let st = vec2f(p.x - floor(frame.timeMs * 0.006 * frame.waterFx.x), p.y - floor(axis.x * p.x + axis.y));
-            let tile = floor(st / vec2f(20.0, 7.0));
-            let h = waterLatticeHash(tile);
-            let stop = waterStopIndex(color);
-            if (stop >= 0 && h < 0.45 && glslMod(st.y, 7.0) == 3.0 && glslMod(st.x, 20.0) < 4.0 + floor(fract(h * 11.3) * 6.0)) {
-                return applyWaterMood(WATER_STOPS[max(0, stop - 1)]) * WATER_CAST;
+        } else if (batch.terrainBatch != 0u && (contactFlags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.reflection | COAST_FIELD_FLAGS.lagoon}u) == 4u
+            && p.x >= -712.0 && p.x < 368.0 && p.y >= 361.0 && p.y < 928.0
+            && ((offset >= 16.0 && offset < ${(16 + RIVER_THREAD_AXES.length).toFixed(1)})
+                || (p.y < 401.0 && p.x < -612.0) || (p.x >= 80.0 && p.y >= 775.0))) {
+            let stroke = canalStroke(p, floor(frame.timeMs * 0.006 * frame.waterFx.x), frame.waterFx.y);
+            if (stroke > 0.0 && waterStopIndex(color) >= 0) {
+                if (stroke == 1.0) { return applyWaterMood(mix(color, WATER_STOPS[5], 0.22)) * WATER_CAST; }
+                let light = select(0.32, 0.72, stroke == 3.0);
+                return applyWaterMood(mix(color, WATER_FOAM * foamNightScale(), light)) * WATER_CAST;
             }
         }
     }

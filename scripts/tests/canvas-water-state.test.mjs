@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { scalarShaderFunction } from './support/shader-probe.mjs';
+import { SCENE_FRAGMENT } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { WATER_SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js';
 import {
     COAST_FIELD_FLAGS,
     COAST_PALETTE,
@@ -827,5 +830,142 @@ test('CanvasWaterState 1A: surfGlow toggling on (isolated and alongside unrelate
         );
     } finally {
         resetLookStrengths();
+    }
+}));
+
+// A uniform water stop makes the current's contribution measurable without
+// a GPU. Exercise the normal terrain classification, cache and dirty uploads.
+function canalFixture(bx, by, tw, th) {
+    const renderer = makeWaterFixture({ bx, by, tw, th });
+    const { cycleOffset, coastField, cols } = renderer._coastBake.waterFields;
+    const rgba = [...COAST_PALETTE.stops[3], 255];
+    for (let i = 0; i < tw * th; i++) renderer.terrainCache.data.set(rgba, 4 * i);
+    for (let i = 0; i < cycleOffset.length; i++) {
+        const x = bx + 2 * (i % cols), y = by + 2 * Math.floor(i / cols);
+        const mouth = x >= 192;
+        cycleOffset[i] = mouth || y < 390 ? 255 : 16;
+        coastField[2 * i] = 192;
+        coastField[2 * i + 1] = COAST_FIELD_FLAGS.water | (mouth ? COAST_FIELD_FLAGS.sea : 0);
+    }
+    const ctx = createFakeCanvas(tw, th).getContext('2d');
+    return {
+        renderer,
+        frame(ms, weather = { type: 'clear' }) {
+            renderer.motionTimeMs = ms;
+            settleState(ctx, renderer, makeAtmosphere({ minuteOfDay: 720, weather }), [bx, by]);
+            const { overlay, palette } = renderer._canvasWater;
+            const data = new Uint32Array(overlay.canvas.data.buffer);
+            const pixel = (x, y) => data[(y - overlay.y) * overlay.canvas.width + x - overlay.x];
+            const stroke = (x, y) => palette.canal.findIndex(row => row && row[3] === pixel(x, y));
+            return { pixel, stroke };
+        },
+    };
+}
+
+test('canal glints traverse the spring turn, narrows and mouth, respecting covers and mirrors', () => withFakeDom(() => {
+    const { renderer, frame } = canalFixture(-720, 352, 1120, 592);
+    const { coastField, cols } = renderer._coastBake.waterFields;
+    for (const [x, y, flag] of [[-228, 669, 'covered'], [-84, 752, 'reflection'], [-20, 784, 'lagoon']]) {
+        const cell = ((y - 352) >> 1) * cols + ((x + 720) >> 1);
+        coastField[cell * 2 + 1] |= COAST_FIELD_FLAGS[flag];
+    }
+    const { stroke } = frame(0);
+    for (const [x, y] of [[-524, 536], [-381, 609], [-304, 632], [-128, 719], [60, 813], [199, 865], [278, 876]]) {
+        assert.equal(stroke(x, y), 3, 'broken silver tip at ' + [x, y]);
+    }
+    for (const [x, y] of [[-228, 669], [-84, 752], [-20, 784]]) assert.equal(stroke(x, y), -1);
+    let spring = 0, outside = 0;
+    for (let y = 362; y < 390; y++) for (let x = -704; x < -640; x++) {
+        if (stroke(x, y) <= 0) continue;
+        const fall = y - 361;
+        if (Math.abs(x + 656 - fall * (fall / 32 - 1.5)) < 20) spring++;
+        else outside++;
+    }
+    assert.ok(spring > 8 && spring < 120, 'sparse current below the last landing');
+    assert.equal(outside, 0);
+    const next = frame(167).stroke;
+    assert.notEqual(next(-304, 632), 3);
+    assert.equal(next(-302, 633), 3, 'the tip advances along the 2:1 reach');
+    renderer.motionScale = 0;
+    frame(500);
+    const w = renderer._canvasWater;
+    const builds = w.stats.overlayBuilds;
+    frame(500);
+    assert.equal(w.stats.overlayBuilds, builds, 'a held clock reuses the frame');
+    // Swell drift uses motionTimeMs directly. Only compare current texels
+    // when advancing it artificially while holding the water clock at zero.
+    const colors = new Set(w.palette.canal.slice(1).map(row => row[3]));
+    const current = () => w.overlay.u32.map(c => colors.has(c) ? c : 0);
+    const still = current();
+    assert.ok(still.filter(Boolean).length > 1000);
+    frame(9400);
+    assert.deepEqual(current(), still);
+}));
+
+test('paired bridge wakes turn in opposite directions and leave their centres quiet', () => withFakeDom(() => {
+    const { frame } = canalFixture(-192, 672, 112, 64);
+    const a = frame(0).stroke;
+    assert.equal(a(-182, 717), 3);
+    assert.equal(a(-135, 695), 3);
+    const b = frame(668).stroke;
+    assert.equal(b(-166, 709), 3, 'southern curl turns up');
+    assert.equal(b(-119, 703), 3, 'northern curl turns down');
+    assert.notEqual(b(-166, 717), 3);
+    assert.notEqual(b(-119, 695), 3);
+}));
+
+test('only liquid rain runs down the quay and sends broken rings out from the joints', () => withFakeDom(() => {
+    const { renderer, frame } = canalFixture(-448, 496, 224, 128);
+    for (let bay = 0; bay < 4; bay++) {
+        const x = -423 + bay * 52, y = 505 + bay * 26;
+        const i = (y - 496) * 224 + x + 448;
+        renderer.terrainCache.data.set([76, 58, 76, 255], 4 * i);
+        renderer.terrainCache.data.set([50, 70, 44, 255], 4 * (i + 1));
+    }
+    const rain = { type: 'rain', precipitation: 1, frozen: false };
+    const dry = frame(0);
+    assert.equal(dry.pixel(-423, 505), 0);
+    assert.equal(dry.stroke(-423, 521), -1);
+    const wet = frame(0, rain);
+    for (let bay = 0; bay < 4; bay++) {
+        const x = -423 + bay * 52, y = 505 + bay * 26;
+        assert.notEqual(wet.pixel(x, y), 0);
+        assert.equal(wet.pixel(x + 1, y), 0, 'skip non-stone pixels');
+    }
+    assert.equal(wet.stroke(-423, 521), 3);
+    assert.equal(frame(1000, rain).stroke(-419, 528), 2, 'the ring expands downstream');
+    const frost = frame(1000, { ...rain, frozen: true });
+    assert.equal(frost.pixel(-423, 505), 0);
+    assert.equal(frost.stroke(-419, 528), -1);
+}));
+
+// Run the shipped scalar calculations against Canvas's actual overlay.
+function shaderCurrent(source) {
+    const vec2 = (x, y) => ({ x, y });
+    const bindings = {
+        vec2, vec2f: vec2, length: p => Math.sqrt(p.x ** 2 + p.y ** 2),
+        sqrt: Math.sqrt, fract: v => v - Math.floor(v),
+        waterLatticeHash({ x, y }) {
+            let h = Math.imul(x, 1597334677) ^ Math.imul(y, 3812015801);
+            h = Math.imul(h ^ (h >>> 16), 2246822519);
+            return ((h ^ (h >>> 13)) >>> 8) / 16777216;
+        },
+    };
+    bindings.canalRow = scalarShaderFunction(source, 'canalRow', ['x']);
+    bindings.archWake = scalarShaderFunction(source, 'archWake', ['p', 'tick'], bindings);
+    bindings.quayRipple = scalarShaderFunction(source, 'quayRipple', ['p', 'tick', 'rain'], bindings);
+    return scalarShaderFunction(source, 'canalStroke', ['p', 'tick', 'rain'], bindings);
+}
+
+test('both scene shaders agree with Canvas across canal bends, bridge wakes and rain rings', () => withFakeDom(() => {
+    const gl = shaderCurrent(SCENE_FRAGMENT), gpu = shaderCurrent(WATER_SCENE_WGSL);
+    const { frame } = canalFixture(-448, 496, 384, 256);
+    for (const [tick, rain] of [[0, 0], [5, 0.4], [11, 1]]) {
+        const { stroke } = frame(Math.ceil(tick * 1000 / 6), { type: 'rain', precipitation: rain, frozen: false });
+        for (let y = 496; y < 752; y++) for (let x = -448; x < -64; x += 3) {
+            const expected = Math.max(0, stroke(x, y));
+            assert.equal(gl({ x, y }, tick, rain), expected, 'GLSL ' + [x, y, tick]);
+            assert.equal(gpu({ x, y }, tick, rain), expected, 'WGSL ' + [x, y, tick]);
+        }
     }
 }));
