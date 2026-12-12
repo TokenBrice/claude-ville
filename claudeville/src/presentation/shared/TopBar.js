@@ -1,4 +1,3 @@
-import { isMobileProfile } from './ProfileMode.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { elapsedTickNow, formatCost, formatNumber, formatWaitAge, shortProjectName, subscribeElapsedText } from './Formatters.js';
@@ -182,11 +181,6 @@ function storedSoundView(storage = globalThis.window?.localStorage) {
     };
 }
 
-// Q10/UI-10: when the centre runs out of width it sheds whole units, least
-// needed first, instead of wrapping or clipping one: the burn rate, the
-// oldest wait, then the token total. Counts never shed.
-const CENTER_SHED_ORDER = Object.freeze(['rate', 'age', 'total']);
-
 // `0.59.0` → `v0.59`; a hotfix keeps its fourth part.
 function shortVersion(version) {
     const parts = String(version || '').replace(/^v/i, '').split('.');
@@ -364,10 +358,7 @@ export class TopBar {
         // tip anchored to it) on a half CSS pixel. One px of right padding,
         // chosen from the unpadded position, keeps its left edge integral.
         this._centerSnap = typeof ResizeObserver === 'function' && this.els.center
-            ? new ResizeObserver(() => {
-                this._fitCenter();
-                this._snapCenter();
-            })
+            ? new ResizeObserver(() => this._snapCenter())
             : null;
         if (this._centerSnap) {
             this._centerSnap.observe(this.els.root);
@@ -404,7 +395,6 @@ export class TopBar {
         this.els.attention.id = 'badgeAttention';
         this.els.attention.hidden = true;
         this.els.waiting?.parentElement?.parentElement?.prepend(this.els.attention);
-        this._fitKey = null;
         this._serverChange = null;
         this.timeInterval = null;
         this._lastFps = null;
@@ -1381,7 +1371,6 @@ export class TopBar {
         this._renderWorldRail(stats);
 
         this._renderActivityRail(stats);
-        this._fitCenterIfChanged();
     }
 
     // Before the first snapshot the slot claims nothing it has not seen. The
@@ -1423,31 +1412,6 @@ export class TopBar {
         node.dataset.tip = version
             ? `The server now runs ${version}; this tab still runs the old client. Reload to update.`
             : 'The server restarted; this tab still runs the client it loaded. Reload to pick up any change.';
-    }
-
-    // Shed only when something that sets the centre's width changed.
-    _fitCenterIfChanged() {
-        if (!this.els.center) return;
-        const parts = ATTENTION_PARTS.map(({ key }) => this.els.attentionParts?.[key]?.part?.hidden);
-        const key = [
-            this.els.attention?.hidden, ...parts, this.els.attentionAge?.part?.hidden,
-            this.els.tokens?.textContent?.length, this.els.rate?.textContent, this.els.tokensLabel?.textContent,
-        ].join('|');
-        if (key === this._fitKey) return;
-        this._fitKey = key;
-        this._fitCenter();
-    }
-
-    // UI-10 — drop units whole, in CENTER_SHED_ORDER, until nothing wraps
-    // onto the clipped second row. Desktop only: `/m/` sheds in mobile.css.
-    _fitCenter() {
-        const center = this.els.center;
-        if (!center?.isConnected || isMobileProfile()) return;
-        for (const unit of CENTER_SHED_ORDER) center.classList.remove(`topbar__center--shed-${unit}`);
-        for (const unit of CENTER_SHED_ORDER) {
-            if (center.scrollHeight <= center.clientHeight) break;
-            center.classList.add(`topbar__center--shed-${unit}`);
-        }
     }
 
     // The oldest-wait part: shown only beside lit counts with a known anchor;
@@ -1501,12 +1465,12 @@ export class TopBar {
         setText(this.els.tokens, pending ? '–' : formatNumber(today.tokens));
         this.els.rateWrap?.classList.toggle('topbar__seg-stat--zero', !pending && !(today.tokens > 0));
 
-        // The rate and the coverage caveat ride beside today's total — two
-        // facts about the same number, and the topbar has no width to spare.
+        // Two 11px lines beside the total keep partial coverage visible even
+        // with all three incident buckets and a known oldest wait.
         const rate = this.spendLedger?.burnRate?.(now);
         const spendPanelOpen = Boolean(this._spendPanelEl && this._spendPanelEl.style.display !== 'none');
         const rateText = rate ? `${formatNumber(Math.round(rate.tokensPerHour))}/h` : '';
-        setText(this.els.rate, pending ? '' : [rateText, incomplete ? 'partial' : ''].filter(Boolean).join(' · '));
+        setText(this.els.rate, pending ? '' : [rateText, incomplete ? 'partial' : ''].filter(Boolean).join('\n'));
         // UI-15: the ledger counts only while a page is open in this browser,
         // so a day it began watching late says when (`TOKENS SINCE 18:45`).
         const observed = this.spendLedger?.coverage?.(now);
@@ -1521,6 +1485,10 @@ export class TopBar {
                 : `${seen}. A burn rate appears after a couple of minutes of activity. Click for project, provider and session detail.`;
         }
         if (this.els.rateWrap && this._coverageNote) this.els.rateWrap.dataset.tip += ` ${this._coverageNote}`;
+        if (this.els.rateWrap && this.spendLedger) {
+            const values = [this.els.tokens?.textContent, this.els.tokensLabel?.textContent, this.els.rate?.textContent?.replace('\n', ', ')];
+            setAttr(this.els.rateWrap, 'aria-label', `${values.filter(Boolean).join(' ')}. Open Spend Map`);
+        }
         if (spendPanelOpen && !this._spendPanelHeld()) this._renderSpendPanel(now);
     }
 
@@ -1784,16 +1752,19 @@ export class TopBar {
         };
         this._onConnectionEnter = () => this._showConnectionDetails({ focus: false });
         this._onConnectionLeave = (event) => {
+            if (this._connectionPanelEl?.contains(document.activeElement)) return;
             if (this._connectionPanelEl?.contains(event.relatedTarget)) return;
             this._hideConnectionDetails({ restoreFocus: false });
         };
         this._onConnectionKeydown = (event) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
+                event.stopPropagation();
                 this._hideConnectionDetails();
-            } else if (event.key === 'Enter' || event.key === ' ') {
+            } else if (event.target === chip && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();
-                this._toggleConnectionDetails();
+                // A pointer hover may have opened the panel without focusing it.
+                this._showConnectionDetails();
             }
         };
         this._onConnectionOutside = (event) => {
@@ -1874,9 +1845,15 @@ export class TopBar {
         this._connectionPanelEl.tabIndex = -1;
         this._connectionPanelEl.addEventListener('keydown', this._onConnectionKeydown);
         this._onConnectionPanelLeave = (event) => {
+            if (this._connectionPanelEl.contains(document.activeElement)) return;
             if (this.els.connection?.contains(event.relatedTarget)) return;
             this._hideConnectionDetails({ restoreFocus: false });
         };
+        this._onConnectionFocusOut = (event) => {
+            if (this._connectionPanelEl.contains(event.relatedTarget) || this.els.connection?.contains(event.relatedTarget)) return;
+            this._hideConnectionDetails({ restoreFocus: false });
+        };
+        this._connectionPanelEl.addEventListener('focusout', this._onConnectionFocusOut);
         this._connectionPanelEl.addEventListener('mouseleave', this._onConnectionPanelLeave);
         document.body.appendChild(this._connectionPanelEl);
     }
@@ -1911,6 +1888,8 @@ export class TopBar {
     _renderConnectionDetails(now = Date.now(), { force = false } = {}) {
         const panel = this._connectionPanelEl;
         if (!panel || (!force && panel.style.display === 'none')) return;
+        // Polls must not detach the focused return link between Tab and Enter.
+        if (document.activeElement !== panel && panel.contains(document.activeElement)) return;
         const link = this._villageState.link;
         const age = snapshotAgeMs(this._villageState, now);
         const snapshot = age === null
@@ -2123,6 +2102,7 @@ export class TopBar {
             () => this._centerSnap?.disconnect(),
             () => { this._centerSnap = null; },
             () => document.removeEventListener('pointerdown', this._onConnectionOutside),
+            () => this._connectionPanelEl?.removeEventListener('focusout', this._onConnectionFocusOut),
             () => this._connectionPanelEl?.removeEventListener('mouseleave', this._onConnectionPanelLeave),
             () => this._connectionPanelEl?.removeEventListener('keydown', this._onConnectionKeydown),
             () => this._connectionPanelEl?.remove(),

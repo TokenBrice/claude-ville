@@ -1,19 +1,12 @@
-/* ── Top bar (plan 7.3, 9.1): a quiet instrument with one loud slot ──
-   48px, one warm surface, a 1px lit bevel and a 1px black seam against the
-   world. Left: wordmark + meta line. Centre: KPI stacks (22px Departure Mono
-   numeral over an 8px Press Start caption); NEEDS YOU is the only framed, lit
-   slot and exists only while > 0. Right: ghost 28px icon buttons and the
-   WORLD | DASHBOARD well — the same controls at the same x in both modes.
-   The World's own camera controls live in the World dock (`.world-dock`,
-   end of this file). Type is on the C5 grid only (PS2P 8/16, DM 11/22),
-   never bold. */
+/* A single row of instruments. Metadata and coverage share the two
+   type baselines. Only actionable incidents wear a lit frame. */
 .topbar {
-    height: 48px;
+    height: 44px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 0 12px 0 16px;
+    gap: 8px;
+    padding: 0 8px;
     position: relative;
     isolation: isolate;
     overflow: hidden;
@@ -23,6 +16,25 @@
     background: var(--bg-1);
     box-shadow: var(--bevel-bottom);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+/* The bar and roster share a slate shadow and pale stone ink. Keep these
+   local so status hues, the Dashboard and the mobile drawer stay independent. */
+:root:not([data-cv-profile]) :is(.topbar, .sidebar) {
+    --bg-0: #090e15;
+    --bg-1: #101720;
+    --bg-2: #17212d;
+    --bg-3: #1c2937;
+    --line-1: #293644;
+    --line-2: #415469;
+    --ink-1: #f1e9d8;
+    --ink-2: #c2c9c6;
+    --ink-3: #99aab6;
+    --ink-4: #788994;
+}
+
+:root:not([data-cv-profile]) .topbar {
+    box-shadow: inset 0 -1px var(--line-2), 0 1px var(--seam);
 }
 
 /* ── Fault rail ──
@@ -90,14 +102,41 @@
 .topbar__clock { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--ink-2); }
 .topbar__clock[hidden] { display: none; }
 .topbar__clock-source { display: inline-flex; }
-.topbar__clock svg { width: 16px; height: 16px; shape-rendering: crispEdges; color: var(--ink-3); }
+.topbar__clock svg { width: 16px; height: 16px; shape-rendering: crispEdges; color: #96c7be; }
 .topbar__clock-source[href] svg { color: var(--gold-hi); }
 .topbar__clock-time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .topbar__clock-phase,
 .topbar__clock-override { color: var(--ink-3); text-transform: lowercase; }
-/* The widest reading (`· ☼ 10:30 night fixed`), so the centre never shifts
-   at a phase change; the slack falls at the end of the line. */
-.topbar__clock { min-width: calc(16ch + 38px); }
+
+/* A gate over two spans of jade water. The 16px stamp scales exactly
+   twice, alongside a 16px wordmark and the connection line. */
+:root:not([data-cv-profile]) .topbar__brand {
+    position: relative;
+    gap: 2px;
+    /* 32px stamp + 6px gap + 176px wordmark + 10px gap + 134px clock */
+    padding-left: 38px;
+    min-width: 358px;
+}
+
+:root:not([data-cv-profile]) .topbar__brand::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 32px;
+    height: 32px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Cpath fill='%23d4984e' d='M7 0h1v4H7zM8 0h4v1h-1v1H8z'/%3E%3Cpath fill='%235a6c8c' d='M6 3h4v1h1v1h1v1H4V5h1V4h1z'/%3E%3Cpath fill='%232c3650' d='M8 3h2v1h1v1h1v1H9V5H8z'/%3E%3Cpath fill='%23c4baad' d='M5 6h6v4H5zM1 8h2v2H1zM13 8h2v2h-2zM0 9h16v2H0zM0 11h2v3H0zM6 11h4v3H6zM14 11h2v3h-2z'/%3E%3Cpath fill='%23685c67' d='M9 6h2v3H9zM0 10h16v1H0zM1 11h2v1H2v2H1zM5 11h2v3H6v-2H5zM9 11h2v1h-1v2H9zM13 11h2v3h-1v-2h-1z'/%3E%3Cpath fill='%23ffe08a' d='M7 7h1v2H7zM1 7h2v1H1zM13 7h2v1h-2z'/%3E%3Cpath fill='%234d848f' d='M0 14h16v1H0zM2 15h4v1H2zM9 15h5v1H9z'/%3E%3Cpath fill='%2396c7be' d='M1 14h3v1H1zM7 14h2v1H7zM11 15h2v1h-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* The clock sits beside the wordmark, leaving the entire lower line for
+   connection, version and FPS, even when the link carries a stale age. */
+:root:not([data-cv-profile]) .topbar__clock {
+    position: absolute;
+    top: 0;
+    left: 224px;
+}
+
+:root:not([data-cv-profile]) .topbar__clock::before { content: none; }
 
 /* ── Version (clickable → changelog) ── */
 .topbar__version {
@@ -227,6 +266,8 @@
 
 .topbar__spend-panel {
     width: 500px;
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
 }
 
 /* The SOUND popover (7.1): right-anchored under its chevron, so it never
@@ -552,18 +593,15 @@ button.topbar__spend-session:hover {
 /* ── Centre: the instrument ── */
 .topbar__center {
     display: flex;
-    flex-wrap: wrap;
-    align-content: flex-start;
     align-items: center;
-    gap: 8px 12px;
-    height: 48px;
-    padding-top: 4px;
-    /* Centre absorbs overflow so the brand and the right-hand controls stay
-       pinned at every width. A unit that does not fit wraps onto a clipped
-       second row and disappears whole (never cut mid-glyph). NEEDS YOU and
-       the fleet counts lead, so the spend KPI is what gives, never the alert. */
+    gap: 8px;
+    height: 44px;
+    /* Keep all readings and the Spend Map in one row. Exceptionally long
+       server version strings can scroll without displacing the controls. */
     min-width: 0;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
 }
 
 .topbar__badges {
@@ -575,7 +613,7 @@ button.topbar__spend-session:hover {
 .topbar__status {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
 }
 
 /* KPI stack: numeral over caption, centred, 32px tall. */
@@ -648,8 +686,7 @@ button.topbar__spend-session:hover {
     display: none;
 }
 
-/* The bucket's motif rides the numeral row at 2× (its 8×8 grid), costing
-   no width: every caption is wider than motif + numeral. */
+/* Twice the 8px motif grid alongside each incident count. */
 .topbar__attn-count {
     display: flex;
     align-items: center;
@@ -679,31 +716,56 @@ button.topbar__spend-session:hover {
     color: inherit;
 }
 
+/* On the amber frame a red label needs a little limestone to clear
+   4.5:1. The red and purple frame faces already provide enough contrast. */
+.topbar__seg--attention[data-lead="needsYou"] .topbar__attn-part--error,
+.attention-shelf[data-lead="needsYou"] [data-bucket="errors"] .attention-shelf__signal {
+    color: color-mix(in srgb, var(--cv-status-errored) 84%, var(--ink-1));
+}
+
+/* Use the narrower 7px Departure Mono advance for instrument legends.
+   The 22px figures and the 11px captions share a 32px stack. */
+:root:not([data-cv-profile]) :is(.topbar__seg:not(.topbar__seg--attention), .topbar__seg-stat, .topbar__attn-part) {
+    gap: 0;
+}
+
+:root:not([data-cv-profile]) :is(.topbar__kpi-cap, .topbar__stat-label) {
+    font: var(--fs-body)/10px var(--font-body);
+    letter-spacing: 0;
+    margin: 0;
+}
+
+:root:not([data-cv-profile]) .topbar__seg--idle { min-width: 36px; }
+:root:not([data-cv-profile]) .topbar__attn-count { gap: 2px; }
+
+:root:not([data-cv-profile]) .topbar__seg--attention {
+    gap: 8px;
+    padding: 0 4px;
+}
+
+:root:not([data-cv-profile]) .topbar__attn-part--age {
+    min-width: 7ch;
+    border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    padding-left: 6px;
+}
+
+:root:not([data-cv-profile]) .topbar__attn-part--age .topbar__kpi-num {
+    font: var(--fs-body)/var(--lh-numeral) var(--font-body);
+}
+
 /* Spend KPI, set off from the fleet counts by a hairline rule. */
 .topbar__ledger {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: 12px;
-    min-width: 0;
     height: 32px;
-    padding-left: 12px;
-    border-left: 1px solid var(--line-1);
-    overflow: hidden;
-    flex-shrink: 1;
-}
-
-/* UI-10 — TopBar sheds whole units, least needed first, when the centre
-   runs out of width: the burn rate, the oldest wait, then the token total.
-   The counts never shed. */
-.topbar__center--shed-rate #statRate,
-.topbar__center--shed-age .topbar__attn-part--age,
-.topbar__center--shed-total .topbar__ledger {
-    display: none;
+    padding: 0 4px 0 8px;
+    border-left: 1px solid var(--line-2);
 }
 
 .topbar__kpi-row {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 6px;
 }
 
@@ -714,7 +776,8 @@ button.topbar__spend-session:hover {
 /* Burn rate / coverage note: same subject, secondary weight. */
 .topbar__stat-rate {
     color: var(--ink-3);
-    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    font: var(--fs-body)/11px var(--font-body);
+    white-space: pre-line;
     font-variant-numeric: tabular-nums;
 }
 
@@ -724,11 +787,25 @@ button.topbar__spend-session:hover {
 
 /* The TOKENS SEEN TODAY KPI opens the Spend Map, so it must read as actionable. */
 #statRateWrap[role="button"] {
+    /* Keep the original 17-glyph target despite the narrower caption. */
+    min-width: 152px;
     cursor: pointer;
 }
 
-#statRateWrap[role="button"]:hover .topbar__stat-label {
+#statRateWrap[role="button"]:hover .topbar__stat-label,
+#statRateWrap[aria-expanded="true"] .topbar__stat-label,
+#statRateWrap:focus-visible .topbar__stat-label {
     color: var(--gold-hi);
+}
+
+.topbar :focus-visible {
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 1px;
+    z-index: 1;
+}
+
+.topbar__brand :focus-visible {
+    outline-offset: 0;
 }
 
 /* ── Right: ghost icon buttons and the mode well ── */

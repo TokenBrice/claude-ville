@@ -43,7 +43,23 @@
    48px could not hold a 44px key inside the well's 2px rim. */
 :root[data-cv-profile="mobile"] .topbar {
     height: calc(52px + env(safe-area-inset-top));
+    gap: 12px;
     padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+}
+
+/* Keep the portrait wrap and the original status spacing independent of
+   the desktop instrument. The first line always starts with incidents. */
+:root[data-cv-profile="mobile"] .topbar__center {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 8px 12px;
+    height: 48px;
+    padding-top: 4px;
+    overflow: hidden;
+}
+
+:root[data-cv-profile="mobile"] .topbar__status {
+    gap: 12px;
 }
 
 :root[data-cv-profile="mobile"] .topbar__icon-btn {

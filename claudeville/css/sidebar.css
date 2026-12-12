@@ -1,13 +1,7 @@
-/* ─── Agent sidebar (plan 7.5, 0.4, 0.6, 9.3; contract C5) ─────────
-   One flat bg-1 column with a 1px lit bevel + 1px black seam against the
-   world. Rows sit on a 16px rhythm: `32px bust | name / sub | age`, 44px
-   tall, the status an 8px pip on the bust's corner. Colour on text is
-   status only (waiting-on-you / errored sub-lines); repo identity lives on
-   the 3px row rail and the 8x8 group swatch; gold marks the selected row
-   and nothing else. */
-
+/* Roster and Harbor share a right-aligned numeric column. Repo colour
+   lives on the rail and project swatch, gold on the selected villager. */
 .sidebar {
-    width: 240px;
+    width: 216px;
     background: var(--bg-1);
     box-shadow: inset -1px 0 0 var(--line-2), 1px 0 0 var(--seam);
     display: flex;
@@ -57,7 +51,6 @@
 .attention-shelf {
     --shelf-hue: var(--cv-status-waiting-user);
     flex: 0 0 auto;
-    /* 4 + 3 + 9: names start at 16 and ages end at 224, like the rows. */
     margin: 8px 4px 4px;
     padding: 5px 9px;
     color: var(--ink-1);
@@ -66,14 +59,52 @@
 .attention-shelf[data-lead="errors"] { --shelf-hue: var(--cv-status-errored); }
 .attention-shelf[data-lead="quota"] { --shelf-hue: var(--cv-status-rate-limited); }
 .attention-shelf[hidden], .sidebar--collapsed .attention-shelf { display: none; }
-.attention-shelf__heading { color: var(--shelf-hue); }
-.attention-shelf__list { max-height: 224px; overflow-y: auto; }
-.attention-shelf__agent { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 0; text-align: left; color: var(--ink-1); background: none; border: 0; font: inherit; cursor: pointer; }
-.attention-shelf__agent:hover { color: var(--gold-hi); }
+.attention-shelf__heading {
+    color: var(--shelf-hue);
+    text-wrap: balance;
+}
+.attention-shelf__list { max-height: 224px; overflow-y: auto; overscroll-behavior: contain; }
+.attention-shelf__agent {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 24px;
+    text-align: left;
+    color: var(--ink-1);
+    font: inherit;
+}
+
+.attention-shelf__agent:hover,
+.attention-shelf__agent:focus-visible {
+    background: color-mix(in srgb, var(--seam) 24%, transparent);
+    color: var(--gold-hi);
+}
+
 .attention-shelf__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attention-shelf__age { flex: 0 0 auto; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.attention-shelf__expand { margin-top: 4px; padding: 0 4px; background: var(--bg-0); color: var(--ink-2); border: 1px solid var(--line-2); font: inherit; cursor: pointer; }
-.attention-shelf button:focus-visible { outline: 1px solid var(--gold-hi); outline-offset: 1px; }
+.attention-shelf__signal { color: var(--cv-status-waiting-user); }
+[data-bucket="errors"] .attention-shelf__signal { color: var(--cv-status-errored); }
+[data-bucket="quota"] .attention-shelf__signal { color: var(--cv-status-rate-limited); }
+.attention-shelf__age {
+    color: var(--ink-1);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.attention-shelf__expand {
+    margin-top: 2px;
+    padding: 0 4px;
+    min-height: 24px;
+    width: 100%;
+    color: var(--ink-2);
+    border-top: 1px solid color-mix(in srgb, var(--shelf-hue) 32%, transparent);
+    font: inherit;
+    text-align: left;
+}
+
+.attention-shelf__expand:hover { color: var(--gold-hi); }
+.attention-shelf button:focus-visible { outline: 1px solid var(--cv-focus); outline-offset: -1px; }
 .attention-shelf [hidden] { display: none; }
 
 /* Ghost 24px icon button: no plate until hover. */
@@ -112,7 +143,7 @@
 }
 
 .sidebar--collapsed {
-    width: 48px;
+    width: 40px;
 }
 
 .sidebar--collapsed .sidebar__header {
@@ -531,7 +562,7 @@
 }
 
 .sidebar__filter-input::placeholder {
-    color: var(--ink-4);
+    color: var(--ink-3);
 }
 
 .sidebar__filter-input:focus-visible {
@@ -669,4 +700,143 @@
     padding: var(--sp-3) var(--sp-4);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
     color: var(--ink-3);
+}
+
+/* Desktop roster. Keep the 32px portrait and 44px row. The extra space
+   comes from the margins, the group headings and the collapsed rail. */
+:root:not([data-cv-profile]) .sidebar__header {
+    flex: none;
+    height: 36px;
+    padding: 0 6px 0 8px;
+    background: var(--bg-2);
+    box-shadow: inset -1px 0 var(--line-2);
+}
+
+:root:not([data-cv-profile]) .sidebar__heading {
+    justify-content: flex-start;
+}
+
+:root:not([data-cv-profile]) .sidebar:not(.sidebar--collapsed) .sidebar__heading::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line-2);
+    box-shadow: 0 1px var(--bg-0);
+}
+
+:root:not([data-cv-profile]) .sidebar__count {
+    color: var(--ink-1);
+}
+
+:root:not([data-cv-profile]) .sidebar__toggle {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    font-size: 0;
+}
+
+/* A stepped chevron and the edge of the panel it moves. */
+:root:not([data-cv-profile]) .sidebar__toggle::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    background: currentColor;
+    clip-path: polygon(0 0, 2px 0, 2px 12px, 0 12px, 0 0,
+        8px 0, 12px 0, 12px 2px, 10px 2px, 10px 4px, 8px 4px,
+        8px 8px, 10px 8px, 10px 10px, 12px 10px, 12px 12px, 8px 12px,
+        8px 10px, 6px 10px, 6px 8px, 4px 8px, 4px 4px, 6px 4px, 6px 2px, 8px 2px, 8px 0);
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__toggle::before {
+    transform: scaleX(-1);
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__header {
+    height: auto;
+    gap: 4px;
+    padding: 4px 6px 8px;
+}
+
+:root:not([data-cv-profile]) .attention-shelf {
+    margin: 4px;
+    padding: 3px 5px 1px;
+}
+
+:root:not([data-cv-profile]) .sidebar__body {
+    scroll-padding-top: 40px;
+}
+
+:root:not([data-cv-profile]) .sidebar__filter {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg-1);
+    padding: 4px 8px 5px;
+}
+
+:root:not([data-cv-profile]) .sidebar__filter-input {
+    height: 28px;
+    padding: 4px 6px;
+    box-shadow: inset 0 1px var(--seam);
+}
+
+:root:not([data-cv-profile]) .sidebar__filter-input:focus-visible {
+    outline: 1px solid var(--cv-focus);
+    outline-offset: 0;
+}
+
+:root:not([data-cv-profile]) .sidebar__project-group { padding-top: 4px; }
+:root:not([data-cv-profile]) .sidebar__project-group--harbor { margin-top: 8px; }
+
+:root:not([data-cv-profile]) .sidebar__project-header {
+    height: auto;
+    min-height: 26px;
+    padding: 4px 8px;
+    gap: 6px;
+}
+
+:root:not([data-cv-profile]) .sidebar__project-name {
+    color: var(--ink-2);
+    line-height: 12px;
+}
+
+:root:not([data-cv-profile]) .sidebar__project-teams {
+    max-width: 56px;
+    flex-wrap: wrap;
+}
+
+:root:not([data-cv-profile]) .sidebar__project-teams:empty { display: none; }
+
+/* The button owns the padding so the full height is clickable. The
+   separate parent link keeps its own target on the second line. */
+:root:not([data-cv-profile]) .sidebar__agent {
+    padding: 0 8px 0 5px;
+    /* The search field stays pinned above this scroll area. */
+    scroll-margin-block: 2px;
+}
+
+:root:not([data-cv-profile]) .sidebar__agent-select {
+    column-gap: 6px;
+    padding-block: 6px;
+}
+
+:root:not([data-cv-profile]) .sidebar__agent-select:focus-visible {
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
+}
+
+:root:not([data-cv-profile]) .sidebar__agent-parent { right: 8px; }
+:root:not([data-cv-profile]) .sidebar__harbor-row--lane { padding-left: 17px; }
+:root:not([data-cv-profile]) .sidebar__harbor-empty { padding: 0 8px; }
+:root:not([data-cv-profile]) .sidebar__harbor-more { padding-left: 34px; }
+:root:not([data-cv-profile]) .sidebar__workflow-toggle { padding-right: 8px; }
+
+:root:not([data-cv-profile]) .sidebar__bust {
+    box-shadow: 0 -1px var(--line-2), -1px 0 var(--line-2),
+        1px 0 var(--seam), 0 1px var(--seam);
+}
+
+:root:not([data-cv-profile]) .sidebar__agent--selected .sidebar__bust {
+    box-shadow: 0 0 0 1px var(--brass);
 }

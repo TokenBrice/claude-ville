@@ -227,8 +227,8 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .toast[data-cue-kind="summo
 :root[data-cv-theatre] .sidebar,
 :root[data-cv-theatre] #worldDock { transition: transform var(--cv-step-theatre); }
 
-:root[data-cv-theatre] #topbar { transform: translateY(-48px); }
-:root[data-cv-theatre] .sidebar { transform: translateX(-240px); }
+:root[data-cv-theatre] #topbar { transform: translateY(-100%); }
+:root[data-cv-theatre] .sidebar { transform: translateX(-100%); }
 :root[data-cv-theatre] #worldDock { transform: translateY(-36px); }
 
 :root[data-cv-theatre="returning"] :is(#topbar, .sidebar, #worldDock) { transform: none; }

@@ -8,7 +8,7 @@ import { AgentSearchIndex } from './SearchIndex.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { publishReservedRect } from './ReservedRects.js';
-import { bucketAgents, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { bucketAgents, bucketForStatus, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { linkDown, VillagePhase } from '../../application/VillageState.js';
 import {
     formatElapsed,
@@ -231,6 +231,7 @@ export class Sidebar {
     constructor(world) {
         this.world = world;
         this.sidebarEl = document.getElementById('sidebar');
+        this.sidebarEl?.setAttribute('aria-label', 'Agents and Harbor');
         // V8 — the sidebar is chrome over (or beside) the World: moments,
         // plates and framing read its box as occluded screen.
         this._unpublishReservedRect = publishReservedRect('sidebar', this.sidebarEl, {
@@ -437,7 +438,9 @@ export class Sidebar {
         this._filterWrapEl = wrap;
         this.filterEl = wrap.firstChild;
         this.filterEl.type = 'text';
-        this.filterEl.placeholder = 'Search agents, tools, files…';
+        this.filterEl.placeholder = this._mobileDrawer ? 'Search agents, tools, files…' : 'Find agents, tools, files';
+        this.filterEl.setAttribute('aria-controls', 'agentList');
+        this.filterEl.setAttribute('aria-keyshortcuts', '/ Control+k Meta+k');
         this.listEl.parentNode?.insertBefore(wrap, this.listEl);
         this._onFilterInput = event => this._handleFilterInput(event);
         this.filterEl.addEventListener('input', this._onFilterInput);
@@ -538,6 +541,11 @@ export class Sidebar {
 
     _bindToggle() {
         if (!this.toggleEl) return;
+        const body = this.listEl?.parentElement;
+        if (body) {
+            body.id = 'sidebarBody';
+            this.toggleEl.setAttribute('aria-controls', 'attentionShelf sidebarBody');
+        }
         this._onToggleClick = () => {
             this.isCollapsed = !this.isCollapsed;
             this._persistCollapsed();
@@ -705,11 +713,16 @@ export class Sidebar {
         if (!this.shelfEl) return;
         const buckets = bucketAgents(agents);
         const exceptions = [...buckets.needsYou, ...buckets.errors, ...buckets.quota];
+        const previousFocus = document.activeElement;
+        const hadFocus = this.shelfEl.contains(previousFocus);
         this.shelfEl.hidden = exceptions.length === 0;
         if (!this._shelfList) {
             this._shelfHeading = el('div', { className: 'attention-shelf__heading' });
             this._shelfList = el('div', { className: 'attention-shelf__list' });
-            this._shelfExpand = el('button', { className: 'attention-shelf__expand', type: 'button' });
+            this._shelfExpand = el('button', { className: 'attention-shelf__expand' });
+            this._shelfExpand.type = 'button';
+            this._shelfList.id = 'attentionShelfList';
+            this._shelfExpand.setAttribute('aria-controls', this._shelfList.id);
             this._shelfExpand.onclick = () => {
                 this._shelfExpanded = !this._shelfExpanded;
                 this._renderAttentionShelf(Array.from(this.world.agents.values()));
@@ -736,14 +749,16 @@ export class Sidebar {
         }
         // A focused row keeps its place across polls; other updates use the same
         // oldest-first ordering as the Dashboard's shared SignalLedger buckets.
-        const focused = this._shelfList.contains(document.activeElement);
-        exceptions.forEach((agent, index) => {
+        const focused = this._shelfList.contains(previousFocus);
+        const buttons = exceptions.map(agent => {
             let row = this._shelfRows.get(agent.id);
             if (!row) {
                 const name = el('span', { className: 'attention-shelf__name' });
                 const age = el('span', { className: 'attention-shelf__age' });
-                const button = el('button', { className: 'attention-shelf__agent', type: 'button' }, [name, age]);
-                row = { button, name, age, agent };
+                const signal = el('span', { className: 'attention-shelf__signal' });
+                const button = el('button', { className: 'attention-shelf__agent' }, [name, signal, age]);
+                button.type = 'button';
+                row = { button, name, signal, age, agent };
                 button.onclick = () => {
                     const scroller = this.listEl?.parentElement;
                     const top = scroller?.scrollTop;
@@ -752,20 +767,32 @@ export class Sidebar {
                 };
                 row.unsubscribe = subscribeElapsedText(age, now => waitAnchor(row.agent) ? formatElapsed(now - waitAnchor(row.agent)) : '');
                 this._shelfRows.set(agent.id, row);
-                this._shelfList.append(button);
+                if (focused) this._shelfList.append(button);
             }
             row.agent = agent;
             this._setText(row.name, agent.name || agent.id);
             this._setText(row.age, waitAnchor(agent) ? formatElapsed(Date.now() - waitAnchor(agent)) : '');
-            row.button.dataset.tip = `${agent.name || agent.id} · ${agent.status}`;
-            if (!focused) {
-                row.button.hidden = !this._shelfExpanded && index >= 2;
-                this._shelfList.append(row.button);
-            }
+            const bucket = bucketForStatus(agent.status);
+            const signal = bucketWord(bucket);
+            this._setText(row.signal, signal);
+            if (row.button.dataset.bucket !== bucket) row.button.dataset.bucket = bucket;
+            row.button.dataset.tip = `${agent.name || agent.id} · ${signal}`;
+            return row.button;
         });
+        if (!focused && !this._childrenInOrder(this._shelfList, buttons)) this._shelfList.append(...buttons);
+        // While a row has focus, preserve its position and cap new arrivals
+        // too. An overflowing shelf must never push the filter off screen.
+        const ordered = this._shelfList.children;
+        for (let i = 0; i < ordered.length; i++) {
+            const hidden = !this._shelfExpanded && i >= 2;
+            if (ordered[i].hidden !== hidden) ordered[i].hidden = hidden;
+        }
         this._shelfExpand.hidden = exceptions.length <= 2;
-        this._shelfExpand.textContent = this._shelfExpanded ? 'Show oldest two' : `Show all · +${Math.max(0, exceptions.length - 2)}`;
+        this._setText(this._shelfExpand, this._shelfExpanded ? 'Show first two' : `Show all · +${Math.max(0, exceptions.length - 2)}`);
         this._shelfExpand.setAttribute('aria-expanded', String(this._shelfExpanded));
+        if (hadFocus && (!this.shelfEl.contains(previousFocus) || previousFocus.hidden || this.shelfEl.hidden)) {
+            (ordered[0] || this.toggleEl)?.focus();
+        }
     }
 
     render() {
@@ -1199,6 +1226,7 @@ export class Sidebar {
         const refs = group._sidebarRefs;
         this._setStyle(refs.dot, 'background', profile.accent);
         this._setText(refs.name, projectName);
+        this._setAttribute(refs.name, 'data-tip', projectName);
         this._setText(refs.count, count);
         const teamKey = teamNames.join('\u0001');
         if (refs.teams._sidebarTeamKey !== teamKey) {
@@ -1295,6 +1323,7 @@ export class Sidebar {
             agent.status,
             agent.waitReason,
             agent.pendingTool,
+            agent.currentTool,
             agent.model,
             agent.effort,
             agent.provider,
@@ -1417,6 +1446,7 @@ export class Sidebar {
         const stateText = agent.isDeparted ? DEPARTED_WORD.toLowerCase()
             : reason ? lowerFirst(reason)
             : activeTool || statusWord(agent.status, 'lower');
+        const statusLabel = agent.isDeparted ? stateText : statusWord(agent.status, 'lower');
         const worktree = worktreeLabel(agent);
         const jobLabel = mcpJobLabel(agent);
         this._setNodeText(refs.modelText, [jobLabel, model.label, worktree].filter(Boolean).map(label => ` · ${label}`).join(''));
@@ -1453,7 +1483,10 @@ export class Sidebar {
             [
                 agent.name || agent.id,
                 [provider.badge.label, model.label].filter(Boolean).join(' '),
-                extras.ageText || stateText,
+                stateText !== statusLabel || !extras.ageText ? stateText : '',
+                extras.ageText,
+                worktree,
+                extras.searchContext,
                 teamLabel,
                 workflowLabel,
                 jobLabel,
@@ -1462,7 +1495,11 @@ export class Sidebar {
         this._setAttribute(
             refs.select,
             'aria-label',
-            [`Select ${agent.name || agent.id}`, status.replaceAll('_', ' '), jobLabel].filter(Boolean).join(', '),
+            [
+                `Select ${agent.name || agent.id}`,
+                statusLabel, stateText !== statusLabel ? stateText : '',
+                jobLabel, model.label, worktree, extras.searchContext,
+            ].filter(Boolean).join(', '),
         );
         this._setAttribute(
             refs.select,

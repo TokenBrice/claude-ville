@@ -40,6 +40,8 @@ export class ModeManager {
         if (this.characterEl) this.characterEl.style.display = dashboard ? 'none' : '';
         this.btnCharacter?.classList.toggle('topbar__mode-btn--active', !dashboard);
         this.btnDashboard?.classList.toggle('topbar__mode-btn--active', dashboard);
+        this.btnCharacter?.setAttribute('aria-pressed', String(!dashboard));
+        this.btnDashboard?.setAttribute('aria-pressed', String(dashboard));
     }
 
     getCurrentMode() {
