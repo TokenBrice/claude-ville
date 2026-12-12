@@ -26,6 +26,12 @@ import {
 } from '../../claudeville/src/presentation/character-mode/HorizonLife.js';
 import { MAP_SIZE } from '../../claudeville/src/config/constants.js';
 import { readFileSync } from 'node:fs';
+import yaml from 'js-yaml';
+import { PNG } from 'pngjs';
+import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
+import { Building } from '../../claudeville/src/domain/entities/Building.js';
+import { coastDistanceProbe } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import {
     BERTHS,
     COAST_ANCHORAGE_SLOTS,
@@ -53,7 +59,7 @@ import { WIND_SPEED_BY_TYPE } from '../../claudeville/src/presentation/character
 import { AUTHORED_DAY_SITE, createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
-import { CALM_WATER_FAUNA, HERON_SHALLOWS, MARINE_FISH_SCHOOLS, OFFSHORE_SCENERY, SHORE_FAUNA } from '../../claudeville/src/config/scenery.js';
+import { CALM_WATER_FAUNA, DISTRICT_PROPS, HERON_SHALLOWS, MARINE_FISH_SCHOOLS, OFFSHORE_SCENERY, SHORE_FAUNA } from '../../claudeville/src/config/scenery.js';
 
 const FAIR = Object.freeze({ type: 'clear', nextType: 'clear', cloudCover: 0.1, transitionProgress: 0.4, precipitation: 0 });
 const FRONT = Object.freeze({ type: 'partly-cloudy', nextType: 'overcast', cloudCover: 0.5, transitionProgress: 0.3, precipitation: 0 });
@@ -179,6 +185,124 @@ test('every duck step is on open water or its own bank', () => {
         assert.ok(dabble.dip.every(dip => dip >= 0 && dip <= 2));
     }
     assert.ok(beats > 0, 'ducks dabble now and then');
+});
+
+test('every duck step and lilypad stays clear of landmark bridges, buildings and trees', () => {
+    const sprites = new URL('../../claudeville/assets/sprites/', import.meta.url);
+    const manifest = yaml.load(readFileSync(new URL('manifest.yaml', sprites), 'utf8'));
+    const entries = new Map();
+    for (const section of Object.values(manifest)) {
+        if (Array.isArray(section)) for (const entry of section) if (entry?.id) entries.set(entry.id, entry);
+    }
+    const pngCache = new Map();
+    const loadPng = (rel) => {
+        if (!pngCache.has(rel)) pngCache.set(rel, PNG.sync.read(readFileSync(new URL(rel, sprites))));
+        return pngCache.get(rel);
+    };
+
+    const host = Object.create(IsometricRenderer.prototype);
+    host.world = { buildings: new Map(BUILDING_DEFS.map(def => [def.type, new Building(def)])) };
+    host.terrainSeed = terrainSeed;
+    for (const key of ['pathTiles', 'townSquareTiles', 'mainAvenueTiles', 'avenueTiles', 'dirtPathTiles', 'busyWalkTiles', 'commandCenterRoadTiles']) host[key] = new Set();
+    host._generatePaths();
+    const fullScenery = new SceneryEngine({
+        world: host.world, terrainSeed,
+        tileNoise: (x, y) => host._tileNoise(x, y), smoothNoise: (x, y, s) => host._smoothNoise(x, y, s),
+    });
+    fullScenery.generateBridges();
+    host.bridgeTiles = fullScenery.getBridgeTiles();
+    host.waterTiles = fullScenery.getWaterTiles();
+    host.shoreTiles = fullScenery.getShoreTiles();
+    host.deepWaterTiles = fullScenery.getDeepWaterTiles();
+    host.lagoonWaterTiles = fullScenery.getLagoonWaterTiles();
+    host.waterMeta = fullScenery.getWaterMeta();
+    host.harborWaterApronTiles = host._buildHarborWaterApronTiles();
+    for (const key of host.bridgeTiles.keys()) host.pathTiles.add(key);
+    host._generateFrontageSpurs();
+    const clear = new Set([...host.pathTiles, ...host.yardClearTiles]);
+    const coast = coastDistanceProbe(host);
+    fullScenery.generateFlatVegetation(clear, host.bridgeTiles);
+    fullScenery.generateTrees(clear, host.bridgeTiles, (x, y) => host._isInBridgeTreeExclusion(x, y), coast, (x, y) => host._nearMainAvenue(x, y));
+    host.bridgeSpans = host._buildBridgeSpans();
+
+    const bridgeOccluders = [];
+    for (const span of host.bridgeSpans) {
+        const spriteId = host._bridgeSpriteId(span);
+        const entry = entries.get(spriteId);
+        if (!entry) continue;
+        const [ax, ay] = entry.anchor;
+        const midX = (span.start.x + span.end.x) / 2;
+        const midY = (span.start.y + span.end.y) / 2;
+        bridgeOccluders.push({ id: `bridge:${span.id || spriteId}`, art: loadPng(`bridges/${spriteId}.png`), left: Math.round(midX - ax), top: Math.round(midY - ay) });
+    }
+    assert.ok(bridgeOccluders.some(o => o.id === 'bridge:central-river-bridge'), 'central-river-bridge mask loaded');
+
+    const allOccluders = [...bridgeOccluders];
+    for (const def of BUILDING_DEFS) {
+        const id = `building.${def.type}`;
+        const [ax, ay] = entries.get(id).anchor;
+        const centre = buildingCenterToWorld(def);
+        allOccluders.push({ id, art: loadPng(`buildings/${id}/base.png`), left: Math.round(centre.x - ax), top: Math.round(centre.y - ay) });
+    }
+    for (const tree of fullScenery.getTreeProps()) {
+        const id = tree.spriteId || `veg.tree.${tree.species}.${tree.size}`;
+        const entry = entries.get(id);
+        if (!entry) continue;
+        let art;
+        try { art = loadPng(`vegetation/${id}.png`); } catch { continue; }
+        const [ax, ay] = entry.anchor;
+        const pos = tileToWorld(tree.tileX, tree.tileY);
+        allOccluders.push({ id: `${id}@${tree.tileX.toFixed(1)},${tree.tileY.toFixed(1)}`, art, left: Math.round(pos.x - ax), top: Math.round(pos.y - ay) });
+    }
+
+    const overlaps = (sprite, anchor, tx, ty, occluders) => {
+        const pos = tileToWorld(tx, ty);
+        const wx = Math.round(pos.x);
+        const wy = Math.round(pos.y);
+        for (const occ of occluders) {
+            if (wx - anchor[0] + sprite.width <= occ.left || wx - anchor[0] >= occ.left + occ.art.width) continue;
+            if (wy - anchor[1] + sprite.height <= occ.top || wy - anchor[1] >= occ.top + occ.art.height) continue;
+            for (let v = 0; v < sprite.height; v++) {
+                for (let u = 0; u < sprite.width; u++) {
+                    if (sprite.data[(v * sprite.width + u) * 4 + 3] === 0) continue;
+                    const ox = wx - anchor[0] + u - occ.left;
+                    const oy = wy - anchor[1] + v - occ.top;
+                    if (ox >= 0 && oy >= 0 && ox < occ.art.width && oy < occ.art.height && occ.art.data[(oy * occ.art.width + ox) * 4 + 3] > 0) {
+                        return occ.id;
+                    }
+                }
+            }
+        }
+        return null;
+    };
+
+    const duckArt = loadPng('props/prop.duck.png');
+    const duckAnchor = entries.get('prop.duck').anchor;
+    const point = { tileX: 0, tileY: 0 };
+    CALM_WATER_FAUNA.forEach((duck, index) => {
+        for (let lap = 0; lap < 1; lap += 0.02) {
+            const motionMs = lap * duck.lapS * 1000;
+            for (let cover = 0; cover <= 1.0001; cover += 0.2) {
+                duckPoint(duck, index, { motionMs, cover }, point);
+                const hit = overlaps(duckArt, duckAnchor, point.tileX, point.tileY, allOccluders);
+                assert.equal(hit, null, `duck ${index} lap ${lap.toFixed(2)} cover ${cover.toFixed(1)} (${point.tileX.toFixed(2)},${point.tileY.toFixed(2)}) overlaps ${hit}`);
+            }
+            for (let ashore = 0.1; ashore <= 1.0001; ashore += 0.1) {
+                duckPoint(duck, index, { motionMs, ashore }, point);
+                const hit = overlaps(duckArt, duckAnchor, point.tileX, point.tileY, allOccluders);
+                assert.equal(hit, null, `duck ${index} lap ${lap.toFixed(2)} ashore ${ashore.toFixed(1)} (${point.tileX.toFixed(2)},${point.tileY.toFixed(2)}) overlaps ${hit}`);
+            }
+        }
+    });
+
+    const lilyArt = loadPng('vegetation/veg.lilypad.png');
+    const lilyAnchor = entries.get('veg.lilypad')?.anchor || [16, 22];
+    for (const prop of DISTRICT_PROPS) {
+        if (prop.id !== 'veg.lilypad') continue;
+        assert.ok(isWater(keyOf(prop)), `lilypad at ${prop.tileX},${prop.tileY} is on open water`);
+        const hit = overlaps(lilyArt, lilyAnchor, prop.tileX, prop.tileY, bridgeOccluders);
+        assert.equal(hit, null, `lilypad at ${prop.tileX},${prop.tileY} overlaps ${hit}`);
+    }
 });
 
 // A WildlifeRenderer over the live water, recording what each duck draws:

@@ -5,10 +5,10 @@ import yaml from 'js-yaml';
 import { PNG } from 'pngjs';
 
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
-import { LIVESTOCK_ROUTES } from '../../claudeville/src/config/scenery.js';
+import { DISTRICT_PROPS, LIVESTOCK_ROUTES, SCENIC_POINT_PROPS } from '../../claudeville/src/config/scenery.js';
 import { frontEdgeFoot, landmarkFootprint } from '../../claudeville/src/presentation/character-mode/FootprintField.js';
 import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
-import { faunaSheetFrame, livestockPose } from '../../claudeville/src/presentation/character-mode/WildlifeRenderer.js';
+import { WildlifeRenderer, faunaSheetFrame, livestockPose } from '../../claudeville/src/presentation/character-mode/WildlifeRenderer.js';
 
 // Livestock draws in the wildlife layer, which the GPU paths replay on the
 // overlay above every building (WILDLIFE_SCENE_CATEGORY), so a building never
@@ -115,5 +115,96 @@ test('held in the wet, livestock stand tail to the rain (QW-3)', () => {
             const walking = livestockPose(route, clockMs, { still: false }, {}).dir;
             assert.equal(livestockPose(route, clockMs, { still: false, tailWind: 0.9 }, pose).dir, walking);
         }
+    }
+});
+
+test('the dog and cat clear nearby building fronts (including the Forge quenching trough) and plaza props', () => {
+    const forge = buildings.find((b) => b.type === 'forge');
+    const archive = buildings.find((b) => b.type === 'archive');
+    const propMasks = [...DISTRICT_PROPS, ...SCENIC_POINT_PROPS]
+        .filter((p) => ['prop.plazaBrazier', 'prop.grindstone', 'prop.barrelStack', 'prop.slagHeap', 'veg.flower.a', 'veg.hedge', 'prop.lantern'].includes(p.id))
+        .map((p) => {
+            const entry = entries.get(p.id);
+            if (!entry?.anchor) return null;
+            const path = p.id.startsWith('veg.') ? `vegetation/${p.id}.png` : `props/${p.id}.png`;
+            const pos = tileToWorld(p.tileX, p.tileY);
+            return { type: `${p.id}@${p.tileX},${p.tileY}`, art: png(path), left: Math.round(pos.x - entry.anchor[0]), top: Math.round(pos.y - entry.anchor[1]) };
+        })
+        .filter(Boolean);
+
+    for (const [id, hostBuilding] of [['dog', forge], ['cat', archive]]) {
+        const route = LIVESTOCK_ROUTES.find((r) => r.id === id);
+        assert.ok(route, `route ${id} exists`);
+        for (const pose of routePoses(route)) {
+            assert.equal(texelsOver(route, pose, hostBuilding), 0,
+                `${id} at ${pose.tileX.toFixed(2)},${pose.tileY.toFixed(2)} (${pose.dir}) overlaps ${hostBuilding.type}`);
+            for (const prop of propMasks) {
+                assert.equal(texelsOver(route, pose, prop), 0,
+                    `${id} at ${pose.tileX.toFixed(2)},${pose.tileY.toFixed(2)} (${pose.dir}) overlaps ${prop.type}`);
+            }
+        }
+    }
+});
+
+test('every livestock actor walks and shows lively idle beats when active, and freezes when still', () => {
+    const pose = {};
+    for (const route of LIVESTOCK_ROUTES) {
+        let walked = 0;
+        let idleBeats = 0;
+        let samples = 0;
+        for (let clockMs = 0; clockMs < 60000; clockMs += 150) {
+            samples++;
+            livestockPose(route, clockMs, { still: false }, pose);
+            if (pose.walking) walked++;
+            else if (pose.frame !== 0 || pose.tailDx || pose.tailDy || pose.headDx || pose.headDy) idleBeats++;
+
+            livestockPose(route, clockMs, { still: true }, pose);
+            assert.equal(pose.walking, false);
+            assert.equal(pose.frame, 0);
+            assert.equal(pose.tailDx, 0);
+            assert.equal(pose.tailDy, 0);
+            assert.equal(pose.headDx, 0);
+            assert.equal(pose.headDy, 0);
+        }
+        assert.ok(walked / samples >= 0.15, `${route.id} walks regularly (got ${(walked / samples * 100).toFixed(1)}%)`);
+        assert.ok(idleBeats > 0, `${route.id} animates while paused`);
+    }
+});
+
+test('farm doves animate year-round by day, perch under reduced motion, and shelter at night or in rain', () => {
+    const marks = [];
+    const ctx = { save() {}, restore() {}, fillStyle: '', fillRect(...args) { marks.push(args); } };
+    const host = {
+        sprites: {},
+        motionScale: 1,
+        motionTimeMs: 4200,
+        _getVisibleTileBounds: () => ({ startX: 0, endX: 12, startY: 0, endY: 10 }),
+        _lastAtmosphere: { phase: 'day', weather: { type: 'clear' }, effectiveDate: new Date(2026, 11, 12, 12) },
+    };
+    const wildlife = new WildlifeRenderer(host);
+    wildlife.drawFarmLife(ctx);
+    assert.ok(marks.length > 0, 'winter day draws farm doves');
+    const t1 = marks.slice();
+    marks.length = 0;
+    host.motionTimeMs = 9800;
+    wildlife.drawFarmLife(ctx);
+    assert.notDeepEqual(marks, t1, 'farm doves move across frames');
+
+    marks.length = 0;
+    host.motionScale = 0;
+    wildlife.drawFarmLife(ctx);
+    assert.ok(marks.length > 0, 'reduced motion keeps perched doves');
+    const reduced = marks.slice();
+    marks.length = 0;
+    host.motionTimeMs = 20000;
+    wildlife.drawFarmLife(ctx);
+    assert.deepEqual(marks, reduced, 'reduced motion holds doves still');
+
+    host.motionScale = 1;
+    for (const [phase, type] of [['night', 'clear'], ['day', 'rain'], ['day', 'storm']]) {
+        marks.length = 0;
+        host._lastAtmosphere = { phase, weather: { type }, effectiveDate: new Date(2026, 11, 12, 12) };
+        wildlife.drawFarmLife(ctx);
+        assert.equal(marks.length, 0, `farm life shelters during ${phase}/${type}`);
     }
 });

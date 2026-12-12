@@ -2,6 +2,11 @@
 
 ---
 
+## v0.77.1.2 · Dec 12, 2026 — Hotfix
+
+- Moved the bridge-side duck and civic lily pads onto open river water and kept every duck clear of bridges, buildings and trees.
+- Moved the Forge dog onto the clear paved forecourt off the quenching trough, switched the Archive cat to a side-profile promenade prowl, gave the farm animals wider grazing loops with a second hen, and added idle animal motions, dovecote doves and warm-season beehive bees.
+
 ## v0.77.1.1 · Dec 12, 2026 — Hotfix
 
 - Moved the farm uphill and shifted the grazing routes so the fences, trough and animals stay clear of the windmill stairs.

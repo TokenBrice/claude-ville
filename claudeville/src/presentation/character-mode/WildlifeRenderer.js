@@ -113,10 +113,10 @@ const ASH_MOTE_DIM = '#91b8aa';
 // bridge deck (the tiles `drawWaterfowl` draws a duck on), so no duck
 // vanishes on the way in or out.
 const DUCK_COVER = Object.freeze([
-    Object.freeze({ tileX: 14.75, tileY: 23.15 }),
-    Object.freeze({ tileX: 16.7, tileY: 21.3 }),
+    Object.freeze({ tileX: 10.6, tileY: 25.35 }),
+    Object.freeze({ tileX: 22.5, tileY: 24.5 }),
     Object.freeze({ tileX: 12.9, tileY: 8.75 }),
-    Object.freeze({ tileX: 13.6, tileY: 8.95 }),
+    Object.freeze({ tileX: 14.8, tileY: 8.95 }),
 ]);
 const DUCK_COVER_MS = 40000;
 // W6.5 (AW-P4) — fauna journeys. Ducks swim home and up their bank through
@@ -278,7 +278,7 @@ const GULL_SHADOW = 'rgba(7, 18, 30, 0.22)';
 // rain and storm, under frame pressure (the fauna cadence) and under
 // reduced motion, holding the standing frame where they are; the hens and
 // the dog go in at night and in the wet, fading over LIVESTOCK_AWAY_MS.
-const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 6], [0, 3]]);
+const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 7], [0, 3]]);
 const FAUNA_SHEET_ROWS = Object.freeze(['south', 'east', 'north', 'west']);
 const LIVESTOCK_AWAY_MS = 8000;
 const RETREAT_SHARE = 0.75; // walk the first six seconds, fade over the last two
@@ -286,9 +286,52 @@ const LIVESTOCK_SHADOW = 'rgba(0, 0, 0, 0.16)';
 // Walk cadence: frames per second scale with speed (a trot is quicker).
 const LIVESTOCK_FPS_PER_TILE_S = 26;
 const LIVESTOCK_FPS = Object.freeze([4, 10]);
-// A hen pecks for HEN_PECK_S once every HEN_PECK_EVERY_S while it stands.
-const HEN_PECK_EVERY_S = 2.6;
-const HEN_PECK_S = 0.45;
+// A hen double-pecks on a brisk cadence while it stands.
+const HEN_PECK_EVERY_S = 2.2;
+const HEN_PECK_S = 0.34;
+// Pixel-exact non-overlapping tail and head sub-rects on standing (col 0)
+// east/west cells, so idle micro-animations (wagging, swaying, grazing dips)
+// move in integer world texels while legs stay firmly planted on the ground.
+const FAUNA_IDLE_PARTS = Object.freeze({
+    'prop.fauna.dog': Object.freeze({
+        east: Object.freeze({ tail: [0, 14, 8, 8], head: [24, 6, 14, 15] }),
+        west: Object.freeze({ tail: [35, 14, 9, 8], head: [6, 6, 14, 15] }),
+    }),
+    'prop.fauna.cat': Object.freeze({
+        east: Object.freeze({ tail: [2, 12, 7, 7], head: [23, 6, 12, 12] }),
+        west: Object.freeze({ tail: [34, 12, 7, 7], head: [9, 6, 12, 12] }),
+    }),
+    'prop.fauna.cow': Object.freeze({
+        east: Object.freeze({ tail: [5, 29, 5, 11], head: [36, 9, 17, 17] }),
+        west: Object.freeze({ tail: [48, 29, 5, 11], head: [5, 9, 17, 17] }),
+    }),
+    'prop.fauna.sheep': Object.freeze({
+        east: Object.freeze({ tail: [4, 11, 5, 8], head: [29, 7, 17, 17] }),
+        west: Object.freeze({ tail: [41, 11, 5, 8], head: [4, 7, 17, 17] }),
+    }),
+    'prop.fauna.goat': Object.freeze({
+        east: Object.freeze({ tail: [5, 18, 5, 6], head: [24, 7, 14, 16] }),
+        west: Object.freeze({ tail: [34, 18, 5, 6], head: [5, 7, 14, 16] }),
+    }),
+});
+// Farm doves around the dovecote (year-round daytime) and warm-season
+// honeybees around the skeps (Apr-Oct fair days), in world pixel coords.
+const FARM_DOVE_BODY = '#ece8df';
+const FARM_DOVE_WING = '#c5cad3';
+const FARM_DOVE_TAIL = '#4b5361';
+const FARM_DOVE_ROUTES = Object.freeze([
+    Object.freeze({ from: [17, -11], to: [71, 49], arcH: 26, periodS: 14.5, phase: 0.08, perchShare: 0.42 }),
+    Object.freeze({ from: [34, -10], to: [115, 89], arcH: 30, periodS: 18.0, phase: 0.54, perchShare: 0.46 }),
+    Object.freeze({ from: [26, -15], to: [10, 4], arcH: 18, periodS: 12.2, phase: 0.79, perchShare: 0.50 }),
+]);
+const FARM_BEE_CORE = '#e4c36a';
+const FARM_BEE_WING = '#eef5f2';
+const FARM_BEE_HIVES = Object.freeze([
+    Object.freeze({ cx: -42, cy: 52, rx: 10, ry: 5, freq: 1.7, phase: 0.1 }),
+    Object.freeze({ cx: -29, cy: 55, rx: 12, ry: 6, freq: 1.4, phase: 1.8 }),
+    Object.freeze({ cx: -16, cy: 58, rx: 11, ry: 5, freq: 1.9, phase: 3.4 }),
+    Object.freeze({ cx: -24, cy: 48, rx: 14, ry: 7, freq: 1.2, phase: 4.9 }),
+]);
 // The stag: out to its grazing point over DEER_WALK of the event, back
 // over the last DEER_WALK; it turns to face the meadow at mid-graze, and
 // fades in and out in DEER_FADE_STEPS over DEER_FADE of the event.
@@ -414,6 +457,7 @@ export class WildlifeRenderer {
         this.drawFishSchools(ctx);
         this.drawWaterfowl(ctx);
         this.drawLivestock(ctx);
+        this.drawFarmLife(ctx);
         this.drawDragonflies(ctx);
         if (overlay) this.drawFireflies(ctx);
         this.drawOpenSeaGulls(ctx);
@@ -756,6 +800,10 @@ export class WildlifeRenderer {
                 pose.walking = walks && speed > 0.01 && share < 1;
                 if (pose.walking) pose.dir = approach ? faceToward(pose, cover) : faceToward(cover, pose);
                 pose.frame = pose.walking ? 1 + Math.floor(now / 1000 * walkFps(speed)) % 4 : 0;
+                pose.tailDx = 0;
+                pose.tailDy = 0;
+                pose.headDx = 0;
+                pose.headDy = 0;
                 pose.tileX += dx * share;
                 pose.tileY += dy * share;
             }
@@ -820,17 +868,131 @@ export class WildlifeRenderer {
         ctx.fillRect(x - (w >> 1), y, w, 1);
         ctx.fillRect(x - (w >> 1) + 2, y + 1, w - 4, 1);
         const src = this._faunaFrame(id, img);
+        const parts = !cell.mirror && pose.frame === 0 && (pose.tailDx || pose.tailDy || pose.headDx || pose.headDy)
+            ? FAUNA_IDLE_PARTS[id]?.[pose.dir]
+            : null;
         if (cell.mirror) {
             ctx.save();
             ctx.translate(x, 0);
             ctx.scale(-1, 1);
             ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, y - ay, cell.sw, cell.sh);
             ctx.restore();
+        } else if (parts) {
+            this._drawFaunaIdleParts(ctx, src, cell, x - ax, y - ay, parts, pose);
         } else {
             ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
         }
         ctx.globalAlpha = prev;
         return true;
+    }
+
+    // Draws a standing quadruped split into three non-overlapping horizontal
+    // bands (left part, stationary centre body, right part) so tail wag/sway
+    // and head dip/sniff shift in integer texels while the feet stay planted.
+    _drawFaunaIdleParts(ctx, src, cell, dx, dy, parts, pose) {
+        const tailOnLeft = parts.tail[0] < parts.head[0];
+        const left = tailOnLeft ? parts.tail : parts.head;
+        const right = tailOnLeft ? parts.head : parts.tail;
+        const ldx = (tailOnLeft ? pose.tailDx : pose.headDx) || 0;
+        const ldy = (tailOnLeft ? pose.tailDy : pose.headDy) || 0;
+        const rdx = (tailOnLeft ? pose.headDx : pose.tailDx) || 0;
+        const rdy = (tailOnLeft ? pose.headDy : pose.tailDy) || 0;
+        const splitL = left[0] + left[2];
+        const splitR = right[0];
+        const blit = (ux, uy, uw, uh, ox = 0, oy = 0) => {
+            if (uw <= 0 || uh <= 0) return;
+            ctx.drawImage(src, cell.sx + ux, cell.sy + uy, uw, uh, dx + ux + ox, dy + uy + oy, uw, uh);
+        };
+        // Stationary centre body + legs first so shifted head/tail overlap cleanly.
+        blit(splitL, 0, splitR - splitL, cell.sh);
+        // Left column: stationary pixels above/below part, then shifted part.
+        blit(0, 0, splitL, left[1]);
+        blit(0, left[1] + left[3], splitL, cell.sh - (left[1] + left[3]));
+        blit(0, left[1], left[0], left[3]);
+        blit(left[0], left[1], left[2], left[3], ldx, ldy);
+        // Right column: stationary pixels above/below part, then shifted part.
+        blit(splitR, 0, cell.sw - splitR, right[1]);
+        blit(splitR, right[1] + right[3], cell.sw - splitR, cell.sh - (right[1] + right[3]));
+        blit(right[0] + right[2], right[1], cell.sw - (right[0] + right[2]), right[3]);
+        blit(right[0], right[1], right[2], right[3], rdx, rdy);
+    }
+
+    // Living farm ambient detail: year-round dovecote doves fluttering between
+    // perches over the north-shore farmyard, plus warm-season honeybees buzzing
+    // around the woven skeps and crop rows.
+    drawFarmLife(ctx) {
+        if (!this.host.sprites) return;
+        const visible = this.host._getVisibleTileBounds(2);
+        if (visible.startX > 9 || visible.endX < 0 || visible.startY > 6 || visible.endY < -1) return;
+        const weatherType = this._weatherType();
+        const phase = this._phase();
+        if (phase === 'night' || weatherType === 'rain' || weatherType === 'storm') return;
+        const motion = (this.host.motionScale ?? 1) > 0;
+        const nowS = (Number(this.host.motionTimeMs) || 0) / 1000;
+        const bodyCol = this._gradedColor(FARM_DOVE_BODY);
+        const wingCol = this._gradedColor(FARM_DOVE_WING);
+        const tailCol = this._gradedColor(FARM_DOVE_TAIL);
+
+        ctx.save();
+        // Dovecote doves: 3 birds alternating between perching on eaves/posts
+        // and fluttering in soft arcs across the farmyard (2 perched when static).
+        for (let i = 0; i < FARM_DOVE_ROUTES.length; i++) {
+            if (!motion && i >= 2) break;
+            const r = FARM_DOVE_ROUTES[i];
+            const u = motion ? fract(nowS / r.periodS + r.phase) : 0.1;
+            const half = 0.5;
+            const leg = u < half ? u / half : (u - half) / half;
+            const a = u < half ? r.from : r.to;
+            const b = u < half ? r.to : r.from;
+            const perched = !motion || leg < r.perchShare;
+            if (perched) {
+                const px = Math.round(a[0]);
+                const py = Math.round(a[1]);
+                const bob = motion && Math.floor(nowS * 2.4 + i * 1.7) % 5 === 0 ? 1 : 0;
+                const dir = b[0] >= a[0] ? 1 : -1;
+                ctx.fillStyle = tailCol;
+                ctx.fillRect(px - dir * 2, py - 1, 2, 1);
+                ctx.fillStyle = bodyCol;
+                ctx.fillRect(px - 1, py - 2, 3, 2);
+                ctx.fillRect(px + (dir > 0 ? 1 : -1), py - 3 + bob, 2, 1);
+                ctx.fillStyle = wingCol;
+                ctx.fillRect(px - 1, py - 1, 2, 1);
+            } else {
+                const f = (leg - r.perchShare) / (1 - r.perchShare);
+                const ease = f * f * (3 - 2 * f);
+                const fx = Math.round(a[0] + (b[0] - a[0]) * ease);
+                const fy = Math.round(a[1] + (b[1] - a[1]) * ease - Math.sin(f * Math.PI) * r.arcH);
+                const wingUp = Math.floor(nowS * 9 + i * 2) % 2 === 0;
+                ctx.fillStyle = wingCol;
+                ctx.fillRect(fx - 3, fy + (wingUp ? -2 : 0), 2, 1);
+                ctx.fillRect(fx + 2, fy + (wingUp ? -2 : 0), 2, 1);
+                ctx.fillStyle = bodyCol;
+                ctx.fillRect(fx - 1, fy - 1, 3, 2);
+                ctx.fillStyle = tailCol;
+                ctx.fillRect(fx, fy + 1, 1, 1);
+            }
+        }
+
+        // Honeybees around the woven skeps on warm (Apr-Oct) fair days.
+        const month = monthIndexForAtmosphere(this.host._lastAtmosphere);
+        const fair = weatherType === 'clear' || weatherType === 'partly-cloudy';
+        if (motion && fair && month != null && month >= 3 && month <= 9) {
+            const beeCol = this._gradedColor(FARM_BEE_CORE);
+            const beeWing = this._gradedColor(FARM_BEE_WING);
+            for (let i = 0; i < FARM_BEE_HIVES.length; i++) {
+                const h = FARM_BEE_HIVES[i];
+                const ang = nowS * h.freq + h.phase;
+                const bx = Math.round(h.cx + Math.cos(ang) * h.rx);
+                const by = Math.round(h.cy + Math.sin(ang * 2) * h.ry * 0.5 + Math.sin(ang) * 2);
+                ctx.fillStyle = beeCol;
+                ctx.fillRect(bx, by, 2, 1);
+                if (Math.floor(nowS * 16 + i) % 2 === 0) {
+                    ctx.fillStyle = beeWing;
+                    ctx.fillRect(bx, by - 1, 1, 1);
+                }
+            }
+        }
+        ctx.restore();
     }
 
     // 6.7 — fireflies: blinking pixel lights over grass near water. Each lives
@@ -2282,6 +2444,10 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
     const n = points?.length || 0;
     out.walking = false;
     out.frame = 0;
+    out.tailDx = 0;
+    out.tailDy = 0;
+    out.headDx = 0;
+    out.headDy = 0;
     if (!n) return out;
     const lee = still && Number(tailWind) ? (tailWind < 0 ? 'west' : 'east') : null;
     const downwind = lee && (!route.tailFaces || route.tailFaces.includes(lee)) ? lee : null;
@@ -2301,8 +2467,52 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
             out.tileX = from.tileX;
             out.tileY = from.tileY;
             const face = from.face && (!hen || from.face === 'east' || from.face === 'west') ? from.face : null;
-            out.dir = downwind || face || (n > 1 ? faceToward(points[(i - 1 + n) % n], from, hen) : 'east');
-            if (hen && !still && fract((t + 1) / HEN_PECK_EVERY_S) * HEN_PECK_EVERY_S < HEN_PECK_S) out.frame = 1;
+            let dir = downwind || face || (n > 1 ? faceToward(points[(i - 1 + n) % n], from, hen) : 'east');
+            if (!still) {
+                // Mid-hold curious glance the opposite way on alternating stops.
+                if ((dir === 'east' || dir === 'west') && hold >= 2.2 && (i & 1) === 1
+                    && t >= hold * 0.56 && t < hold * 0.84) {
+                    dir = dir === 'east' ? 'west' : 'east';
+                }
+                if (hen) {
+                    const peckPhase = fract((t + 0.35 + i * 0.27) / HEN_PECK_EVERY_S) * HEN_PECK_EVERY_S;
+                    if (peckPhase < HEN_PECK_S || (peckPhase >= HEN_PECK_S + 0.16 && peckPhase < HEN_PECK_S * 2 + 0.16)) {
+                        out.frame = 1;
+                    }
+                } else if (dir === 'east' || dir === 'west') {
+                    const id = route.id;
+                    if (id === 'dog') {
+                        // Happy brisk tail wag in rhythmic bursts + periodic nose sniff.
+                        const burst = fract((t + 0.2) / 2.6);
+                        if (burst < 0.72) {
+                            const wag = Math.floor(t * 7.5) % 4;
+                            out.tailDy = wag === 0 ? -1 : wag === 2 ? 1 : 0;
+                        }
+                        const sniff = fract((t + 0.9) / 3.4) * 3.4;
+                        if (sniff < 0.75) out.headDy = sniff > 0.18 && sniff < 0.56 ? 2 : 1;
+                    } else if (id === 'cat') {
+                        // Lazy feline curled-tail sway + occasional grooming/attentive head nod.
+                        const sway = Math.floor(t * 2.2) % 4;
+                        out.tailDy = sway === 1 ? -1 : sway === 3 ? 1 : 0;
+                        const nod = fract((t + 1.1) / 3.8) * 3.8;
+                        if (nod < 0.85) out.headDy = 1;
+                    } else if (route.kind === 'grazer') {
+                        // Grazing head-dip & chew rhythm + occasional tail swish/flick.
+                        const graze = fract((t + 0.4 + i * 0.5) / 3.4) * 3.4;
+                        if (graze < 1.65) {
+                            out.headDy = graze > 0.2 && graze < 1.45
+                                ? (Math.floor(graze * 4.5) % 2 === 0 ? 2 : 1)
+                                : 1;
+                        }
+                        const swish = fract((t + 0.7) / 2.5) * 2.5;
+                        if (swish < 0.45) {
+                            if (id === 'cow') out.tailDx = dir === 'east' ? -1 : 1;
+                            else out.tailDy = -1;
+                        }
+                    }
+                }
+            }
+            out.dir = dir;
             return out;
         }
         t -= hold;

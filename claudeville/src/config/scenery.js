@@ -653,8 +653,10 @@ export const DISTRICT_PROPS = [
     { tileX: 17.5, tileY: 20.1, id: 'veg.planter', layer: 'cache', district: 'civic' },
     { tileX: 16.1, tileY: 20.35, id: 'veg.flower.a', layer: 'cache', district: 'civic' },
     { tileX: 19.0, tileY: 20.0, id: 'veg.planter', layer: 'cache', district: 'civic' },
-    { tileX: 16.15, tileY: 20.95, id: 'veg.lilypad', layer: 'cache', district: 'civic' },
-    { tileX: 16.6, tileY: 20.8, id: 'veg.lilypad', layer: 'cache', district: 'civic' },
+    // Civic river lilypad pair on the calm west river margin (moved off the
+    // eclipsed Command pond behind central-river-bridge so pads stay on open water).
+    { tileX: 10.2, tileY: 25.4, id: 'veg.lilypad', layer: 'cache', district: 'civic' },
+    { tileX: 10.9, tileY: 25.6, id: 'veg.lilypad', layer: 'cache', district: 'civic' },
     { tileX: 20.4, tileY: 22.7, id: 'prop.mangroveRoot.twisted', layer: 'sorted', district: 'civic' },
     { tileX: 19.8, tileY: 22.5, id: 'veg.flower.b', layer: 'cache', district: 'civic' },
     // The central bridge's south foot keeps one banner rune; the bridge
@@ -1116,27 +1118,28 @@ export const LAND_BIRD_ROUTES = [
         { tileX: 27, tileY: 32 }, { tileX: 30.5, tileY: 30.5 }, { tileX: 29, tileY: 34 }, { tileX: 26, tileY: 33 } ] },
 ];
 
-// Ducks drifting on calm lagoon water (west of the command footbridge, the
-// central lily basin, the NW lagoon). Every home is a water tile that is not
-// bridge deck (WildlifeRenderer draws a duck on nothing else).
+// Ducks drifting on calm river and lagoon water (west river, east river
+// downstream of central-river-bridge, and the NW lagoon). Every home is an
+// unobstructed water tile clear of bridges, buildings, and foreground trees
+// (WildlifeRenderer draws in the wildlife overlay band above them).
 // W6.5 (AW-P4): by day each paddles its `paddle` loop (tile points, one lap
 // per `lapS` seconds of the motion clock; the loop is star-shaped about the
 // home so every chord to it stays on water); at dusk it swims home and on
 // to its `bank` (a shore tile beside its own water) and sleeps there through
 // the night, back out at dawn.
 export const CALM_WATER_FAUNA = [
-    { tileX: 14.3, tileY: 23.55, id: 'prop.duck', radius: 0.16, phase: 0.3, lapS: 240,
-        paddle: [{ tileX: 11.2, tileY: 23.5 }, { tileX: 15.3, tileY: 23.4 }, { tileX: 15.5, tileY: 24.5 }, { tileX: 11.4, tileY: 24.6 }],
-        bank: { tileX: 13.5, tileY: 22.6 } },
-    { tileX: 17.6, tileY: 21.6, id: 'prop.duck', radius: 0.14, phase: 2.1, lapS: 150,
-        paddle: [{ tileX: 16.3, tileY: 21.3 }, { tileX: 17.7, tileY: 21.3 }, { tileX: 17.7, tileY: 21.8 }, { tileX: 16.3, tileY: 21.8 }],
-        bank: { tileX: 17.4, tileY: 20.6 } },
+    { tileX: 11.4, tileY: 25.2, id: 'prop.duck', radius: 0.16, phase: 0.3, lapS: 240,
+        paddle: [{ tileX: 9.2, tileY: 23.6 }, { tileX: 11.4, tileY: 23.5 }, { tileX: 11.4, tileY: 25.2 }, { tileX: 9.4, tileY: 25.2 }],
+        bank: { tileX: 13.15, tileY: 27.15 } },
+    { tileX: 22.9, tileY: 25.7, id: 'prop.duck', radius: 0.14, phase: 2.1, lapS: 180,
+        paddle: [{ tileX: 21.6, tileY: 24.25 }, { tileX: 22.5, tileY: 24.35 }, { tileX: 22.9, tileY: 25.4 }, { tileX: 22.1, tileY: 24.9 }],
+        bank: { tileX: 23.55, tileY: 27.08 } },
     { tileX: 13.2, tileY: 8.2, id: 'prop.duck', radius: 0.18, phase: 4.0, lapS: 260,
         paddle: [{ tileX: 11.6, tileY: 8.3 }, { tileX: 13.5, tileY: 7.6 }, { tileX: 14.8, tileY: 8.6 }, { tileX: 13.4, tileY: 9.5 }, { tileX: 11.6, tileY: 9.4 }],
         bank: { tileX: 14.5, tileY: 7.4 } },
-    { tileX: 14.8, tileY: 9.0, id: 'prop.duck', radius: 0.13, phase: 1.2, lapS: 220,
-        paddle: [{ tileX: 14.3, tileY: 9.4 }, { tileX: 16.6, tileY: 9.3 }, { tileX: 17.6, tileY: 10.5 }, { tileX: 15.2, tileY: 10.6 }],
-        bank: { tileX: 13.4, tileY: 12.4 } },
+    { tileX: 15.8, tileY: 8.4, id: 'prop.duck', radius: 0.13, phase: 1.2, lapS: 220,
+        paddle: [{ tileX: 14.6, tileY: 8.6 }, { tileX: 16.8, tileY: 8.1 }, { tileX: 17.5, tileY: 8.9 }, { tileX: 15.2, tileY: 9.3 }],
+        bank: { tileX: 15.4, tileY: 7.6 } },
 ];
 
 // W6.5 (AW-P4) — the herons' five shallows: a shore tile beside the NW
@@ -1158,35 +1161,71 @@ export const SHORE_FAUNA = [
 ];
 
 // W8.4a (AD-P11) — land fauna, drawn by WildlifeRenderer's livestock region
-// (no walk blocks, no fixtures). Each actor holds still at one point for a
-// seeded `holdS` span, then walks to the next at `speed` tiles/s (a sheep
-// moves about a tile a minute), on its loop forever. Every point is open
-// ground clear of visit/queue tiles, rest seats and scenic points: the
-// farm's paddock on the north shore (its fences, trough and crops kept
-// clear) — the cow at the trough's front east of the gate (drinking, then
-// a step back to face out), the sheep in front of the gate leaf and the
-// goat at the hay cart, none over a gate post or a rail — the hen by the
-// skeps west of the cart, the dog at the Forge's front and the cat on the
-// Archive plaza. The livestock region draws above every building and tree,
-// so no pose may overlap the art of a building it stands behind
-// (livestock-routes.test.mjs), and the farm clearings keep the wood's
-// trunks off the farm. `face` is the facing held at a point when it
-// differs from the arriving walk. `tailFaces` lists the downwind facings an
-// actor may hold tail to the rain (QW-3; both when omitted). Listed in draw
-// priority: the zoom cap keeps the first N (livestockBudget).
+// (no walk blocks, no fixtures). Each actor pauses briefly at each waypoint
+// (grazing, pecking, tail-wagging/swaying, or looking around), then walks to
+// the next at `speed` tiles/s, on its loop forever. Every point is open
+// ground clear of buildings, props, trees, and the windmill stairs: the farm's
+// north-shore meadow (cow east of the trough, sheep across the central pasture,
+// goat by the hay wagon, two hens scratching by the skeps and crops), the dog
+// patrolling the open paved Forge forecourt clear of the quenching trough and
+// yard props, and the cat prowling the sunny Archive promenade in side profile.
+// The livestock region draws above every building and tree, so no pose may
+// overlap the art of a building it stands behind (livestock-routes.test.mjs),
+// and the farm clearings keep the wood's trunks off the farm. `face` is the
+// facing held at a point when it differs from the arriving walk. `tailFaces`
+// lists the downwind facings an actor may hold tail to the rain (QW-3; both
+// when omitted). Listed in draw priority: the zoom cap keeps the first N
+// (livestockBudget).
 export const LIVESTOCK_ROUTES = [
-    { id: 'cow', sprite: 'prop.fauna.cow', speed: 0.16, holdS: [10, 22], phase: 0.12, kind: 'grazer',
-        points: [{ tileX: 6.35, tileY: 2.63 }, { tileX: 6.45, tileY: 2.88 }] },
-    { id: 'sheep', sprite: 'prop.fauna.sheep', speed: 0.18, holdS: [9, 20], phase: 0.57, kind: 'grazer',
-        points: [{ tileX: 5.62, tileY: 3.21, face: 'east' }, { tileX: 5.65, tileY: 3.43, face: 'south' }] },
-    { id: 'goat', sprite: 'prop.fauna.goat', speed: 0.22, holdS: [8, 18], phase: 0.31, kind: 'grazer',
-        points: [{ tileX: 4.75, tileY: 3.22, face: 'east' }, { tileX: 4.8, tileY: 3.4, face: 'south' }] },
-    { id: 'dog', sprite: 'prop.fauna.dog', speed: 0.55, holdS: [8, 20], phase: 0.44, kind: 'roamer', night: 'away', wet: 'away',
-        points: [{ tileX: 26.4, tileY: 29.45, face: 'south' }, { tileX: 29.3, tileY: 29.45, face: 'west' }] },
-    { id: 'cat', sprite: 'prop.fauna.cat', speed: 0.4, holdS: [10, 22], phase: 0.73, kind: 'roamer', night: 'roam', wet: 'away',
-        points: [{ tileX: 6.7, tileY: 20.5, face: 'south' }, { tileX: 8.8, tileY: 20.6, face: 'south' }] },
-    { id: 'hen-b', sprite: 'prop.fauna.chicken', speed: 0.3, holdS: [8, 16], phase: 0.66, kind: 'hen', night: 'away', wet: 'away',
-        points: [{ tileX: 2.6, tileY: 3.1 }, { tileX: 2.35, tileY: 2.9 }, { tileX: 2.8, tileY: 3.45 }] },
+    { id: 'cow', sprite: 'prop.fauna.cow', speed: 0.24, holdS: [3.2, 6.8], phase: 0.12, kind: 'grazer',
+        points: [
+            { tileX: 6.25, tileY: 2.65, face: 'west' },
+            { tileX: 6.65, tileY: 2.95, face: 'west' },
+            { tileX: 6.5, tileY: 3.6, face: 'west' },
+            { tileX: 5.95, tileY: 3.3, face: 'east' },
+        ] },
+    { id: 'sheep', sprite: 'prop.fauna.sheep', speed: 0.28, holdS: [2.8, 6.0], phase: 0.57, kind: 'grazer',
+        points: [
+            { tileX: 5.45, tileY: 3.25, face: 'east' },
+            { tileX: 5.75, tileY: 3.65, face: 'west' },
+            { tileX: 4.95, tileY: 3.65, face: 'east' },
+            { tileX: 4.8, tileY: 3.28, face: 'east' },
+        ] },
+    { id: 'goat', sprite: 'prop.fauna.goat', speed: 0.34, holdS: [2.4, 5.2], phase: 0.31, kind: 'grazer',
+        points: [
+            { tileX: 3.95, tileY: 3.25, face: 'east' },
+            { tileX: 4.05, tileY: 3.65, face: 'west' },
+            { tileX: 3.3, tileY: 3.6, face: 'east' },
+            { tileX: 3.25, tileY: 3.25, face: 'east' },
+        ] },
+    { id: 'dog', sprite: 'prop.fauna.dog', speed: 0.68, holdS: [2.8, 6.0], phase: 0.44, kind: 'roamer', night: 'away', wet: 'away',
+        points: [
+            { tileX: 25.1, tileY: 30.35, face: 'east' },
+            { tileX: 26.4, tileY: 30.25, face: 'west' },
+            { tileX: 26.85, tileY: 30.82, face: 'west' },
+            { tileX: 25.95, tileY: 30.72, face: 'east' },
+        ] },
+    { id: 'cat', sprite: 'prop.fauna.cat', speed: 0.48, holdS: [3.2, 7.0], phase: 0.73, kind: 'roamer', night: 'roam', wet: 'away',
+        points: [
+            { tileX: 7.25, tileY: 20.3, face: 'east' },
+            { tileX: 9.05, tileY: 20.15, face: 'east' },
+            { tileX: 10.15, tileY: 21.0, face: 'west' },
+            { tileX: 7.85, tileY: 21.3, face: 'west' },
+        ] },
+    { id: 'hen-b', sprite: 'prop.fauna.chicken', speed: 0.44, holdS: [1.6, 3.8], phase: 0.66, kind: 'hen', night: 'away', wet: 'away',
+        points: [
+            { tileX: 1.95, tileY: 3.25 },
+            { tileX: 2.65, tileY: 3.15 },
+            { tileX: 2.55, tileY: 3.65 },
+            { tileX: 1.85, tileY: 3.55 },
+        ] },
+    { id: 'hen-a', sprite: 'prop.fauna.chicken', speed: 0.42, holdS: [1.8, 4.0], phase: 0.21, kind: 'hen', night: 'away', wet: 'away',
+        points: [
+            { tileX: 2.85, tileY: 3.05 },
+            { tileX: 3.3, tileY: 3.2 },
+            { tileX: 3.15, tileY: 3.65 },
+            { tileX: 2.7, tileY: 3.5 },
+        ] },
 ];
 
 // W8.4a (AW-P15) — the `deer-at-dawn` ambient event (AmbientEvents,
