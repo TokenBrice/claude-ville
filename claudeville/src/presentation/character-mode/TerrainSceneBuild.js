@@ -25,6 +25,7 @@ import { StaticPropSprite, buildStaticPropDrawables, lineOcclusionColumns } from
 import { buildRestSeatPropSprites } from './RestSeats.js';
 import { buildOpenFrontSprites } from './OpenFront.js';
 import { ashSkerry, PINE_BOUNDS, STONE_PINES, stonePine } from './CoastalGardens.js';
+import { buildGuildFrontSprites } from './GuildFronts.js';
 import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
 import { buildTidalRails, tidalQuarterSteps } from './TidalQuarter.js';
 import { buildQuarryCoastSprites, drawQuarryRoad, quarryCoastSteps } from './QuarryCoast.js';
@@ -794,6 +795,7 @@ export const terrainSceneBuild = {
     },
 
     _propVisibleOnScreen(prop, viewport) {
+        if (prop?.cutawayOwner && prop.cutawayOwner === this.buildingRenderer?.getApertureModel?.()?.buildingType) return false;
         if (!prop || !viewport || !this.camera) return true;
         const bounds = prop.bounds || { left: -48, right: 48, top: -96, bottom: 24 };
         const topLeft = this.camera.worldToScreen(prop.x + bounds.left, prop.y + bounds.top);
@@ -1654,6 +1656,7 @@ export const terrainSceneBuild = {
         }
         // The Tavern's arches and beam, over the drinkers on its floor.
         sprites.push(...buildOpenFrontSprites({ buildingId: 'tavern', building: this.world?.buildings?.get?.('tavern'), assets: this.assets }));
+        sprites.push(...buildGuildFrontSprites(this.world?.buildings));
         return sprites;
     },
 
