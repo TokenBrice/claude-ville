@@ -23,6 +23,10 @@
 // sun throws a trail of the same length (`villagerCastLighting`). At 0 every
 // function here returns what it did before the look existed.
 
+import { BUILDING_DEFS } from '../../config/buildings.js';
+import { LANDMARK_MASSING } from '../../config/landmarkMassing.js';
+import { TILE_WIDTH } from '../../config/constants.js';
+import { tileToWorld } from './Projection.js';
 import { clamp, finite } from '../../domain/utils/ColorMath.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { COAST_FIELD_FLAGS } from './CoastBake.js';
@@ -35,6 +39,7 @@ import { LANTERN_ID_PREFIX } from './CarriedLantern.js';
 const COLD = [15, 22, 30];        // #0f161e — the pre-SD-1 midday contact shadow
 export const SHADE_COLD = Object.freeze([24, 38, 66]); // #182642 — cool sky-indigo midday sun shade (SD-1)
 const VIOLET = [42, 35, 70];      // #2a2346 — the golden-hour shadow
+const CONTACT_INK = Object.freeze([12, 23, 46]);
 const ROW = 2;                  // stepped ellipse rows, in texels
 
 // SD-1. One px of sprite height in ground px (world x; world y is half of
@@ -54,7 +59,7 @@ const SHADE_LENGTH_STEPS = 32;
 // The shade's density: a cool indigo shadow that reads clearly at midday on
 // sunlit grass and stone. It keeps that weight all day: a low sun is a weaker
 // light, so its longer shade is no denser.
-export const SHADE_ALPHA = 0.44;
+export const SHADE_ALPHA = 0.48;
 // The grade's sun band at which the shade is whole, and gone.
 const SHADE_SUN_FULL = 0.8;
 const SHADE_SUN_NONE = 0.2;
@@ -135,8 +140,8 @@ function rakeForGrade(grade) {
  *            height, whole from SHADE_SUN_RISEN_DEG up, in eighths); `key`
  *            moves only when the field must be rebuilt.
  *   contact  the cast the stamps bake instead while the sun's shade is the
- *            field's: the same colour and angle with no rake, no sun and the
- *            contact alpha alone, or null when this cast throws nothing along
+ *            field's: cool contact ink with no rake, no sun and the
+ *            contact weight alone, or null when this cast throws nothing along
  *            the sun anyway (a night's cast is its own contact).
  */
 export function castLightingFor(atmosphere) {
@@ -162,16 +167,19 @@ export function castLightingFor(atmosphere) {
     const strength = _shadeTier ? lookStrength('sd1') : 0;
     const shade = strength > 0 ? shadeLightingFor(strength, grade, solar, rawAngle, shadeColor, cloudCover) : null;
     const restLength = night ? lengthBucket : Math.round(0.72 * 8) / 8;
+    // Tight occlusion holds in rain and after sunset even when the sun
+    // courses have fallen away. Keep a strip of cool sky in the deepest ink.
+    const onlyContact = strength > 0 && !sun && !rake;
+    const contactWeight = Math.min(0.56, contactAlpha + 0.12 * strength);
     const contact = strength > 0 && (rake > 0 || sun)
         ? Object.freeze({
             rake: 0,
             angle,
             length: restLength,
             sun: false,
-            alpha: Math.min(0.74, contactAlpha),
-            color,
-            // The colour still follows the rake, so the rake stays in the key.
-            key: `c${rake}|${angle}|${restLength}`,
+            alpha: contactWeight,
+            color: CONTACT_INK,
+            key: `c|${angle}|${restLength}`,
             contactOnly: true,
         })
         : null;
@@ -189,9 +197,10 @@ export function castLightingFor(atmosphere) {
         // The low sun throws a denser cast: the lighting model's contact
         // alpha (0.12–0.42) gains up to 0.44 at full rake, so the long violet
         // courses still read on dark grass after the golden-hour grade.
-        alpha: Math.min(0.74, contactAlpha + 0.44 * rake),
-        color,
-        key: `${rake}|${angle}|${lengthBucket}|${sun ? 's' : 'o'}`,
+        alpha: onlyContact ? contactWeight : Math.min(0.74, contactAlpha + 0.44 * rake),
+        color: onlyContact ? CONTACT_INK : color,
+        ...(onlyContact ? { contactOnly: true } : null),
+        key: onlyContact ? `c|${angle}|${lengthBucket}` : `${rake}|${angle}|${lengthBucket}|${sun ? 's' : 'o'}`,
         shade,
         contact,
     });
@@ -203,7 +212,10 @@ export function castLightingFor(atmosphere) {
 // `rawAngle` (rad): a sun on the horizon throws the cap.
 function shadeSweepBuckets(elevation, rawAngle) {
     const [short, long] = SHADE_LENGTH_CAP;
-    const cap = short + (long - short) * clamp(lookStrength('sd1len'));
+    // Push the middle setting towards the full sweep while retaining the
+    // reviewed upper bound. The high sun's actual length still wins.
+    const t = clamp(lookStrength('sd1len'));
+    const cap = short + (long - short) * t * (1.75 - 0.75 * t);
     const real = HEIGHT_GROUND_PX / Math.tan(Math.max(1, elevation) * Math.PI / 180);
     const eased = real / Math.pow(1 + Math.pow(real / cap, SHADE_CAP_KNEE), 1 / SHADE_CAP_KNEE);
     const floored = Math.min(cap, Math.max(SHADE_LENGTH_MIN, eased));
@@ -679,9 +691,41 @@ const _structureCasts = new Map();
 // reads the sun's stamps (FrostMelt), and one cache would evict the other's.
 const _structureContactCasts = new Map();
 
+// Trace the two visible edges of each grounded solid. The short, dense
+// course meets the wall and a second, lighter step reaches out over the
+// paving. Round rocks and tower drums use the same isometric section as
+// the shadow field. The board itself is suspended between its two posts.
+function plinthCourses(buildingId, contact) {
+    const mass = LANDMARK_MASSING[buildingId];
+    const def = mass && BUILDING_DEFS.find(b => b.type === buildingId);
+    if (!def) return [];
+    const stamps = [];
+    const stamp = (u, v, radius = 0) => {
+        const p = tileToWorld(u - def.width / 2, v - def.height / 2);
+        const x = p.x - (contact.offsetX || 0);
+        const y = p.y - (contact.offsetY || 0);
+        stamps.push({ x, y, rx: radius + 12, ry: radius / 2 + 6, alpha: 0.4 });
+        stamps.push({ x, y, rx: radius + 6, ry: radius / 2 + 3, alpha: 1 });
+    };
+    for (const solid of mass.solids) {
+        if (solid.base > 0) continue;
+        if (solid.centre) {
+            stamp(...solid.centre, solid.radius * TILE_WIDTH * Math.SQRT1_2);
+        } else {
+            const [u0, v0, u1, v1] = solid.at;
+            // Four pixels across and two down per step.
+            const step = 8 / TILE_WIDTH;
+            for (let u = u0; u < u1; u += step) stamp(u, v1);
+            for (let v = v0; v < v1; v += step) stamp(u1, v);
+            stamp(u1, v1);
+        }
+    }
+    return stamps;
+}
+
 /**
- * One building's ground cast: the structural contact ellipse, shifted along
- * the sun as before (0.3 → 0.3 + 0.9 x rake of the cast offset), plus a
+ * One building's ground cast: fitted plinth courses with the shade field.
+ * The fallback keeps the structural ellipse shifted along the sun, plus a
  * raking trail — 0–3 extra courses for low buildings, 4–6 for tower casts
  * (towers throw theirs only under a visible sun). Anchored at the building's
  * contact centre (drawable world position + contact offset). Cached per
@@ -690,7 +734,12 @@ const _structureContactCasts = new Map();
 export function structureCast(buildingId, grounding, contact, cast) {
     if (!contact || !(contact.width > 0) || !(contact.depth > 0) || !cast) return null;
     const tower = grounding?.shadow === 'tower-cast' && contact.castLength > 0 && cast.sun;
-    const key = `${cast.key}|${contact.width}|${contact.depth}|${contact.castLength || 0}|${tower ? 't' : 's'}`;
+    // Only the draw alpha changes on a fitted contact stamp. Keep its
+    // raster and texture across all sun angles, including moonlit hours.
+    const fitted = cast.contactOnly && LANDMARK_MASSING[buildingId]?.fitted;
+    const key = fitted
+        ? `plinth|${contact.offsetX}|${contact.offsetY}`
+        : `${cast.key}|${contact.width}|${contact.depth}|${contact.castLength || 0}|${tower ? 't' : 's'}`;
     const cache = cast.contactOnly ? _structureContactCasts : _structureCasts;
     const cached = cache.get(buildingId);
     if (cached?.key === key) return cached;
@@ -699,7 +748,8 @@ export function structureCast(buildingId, grounding, contact, cast) {
     const baseY = Math.sin(cast.angle) * 7 * cast.length * offsetScale;
     const rx = contact.width / 2;
     const ry = contact.depth / 2;
-    const stamps = [{ x: baseX, y: baseY, rx, ry, alpha: 1 }];
+    const stamps = fitted ? plinthCourses(buildingId, contact) : [];
+    if (!stamps.length) stamps.push({ x: baseX, y: baseY, rx, ry, alpha: 1 });
     if (tower) {
         const reach = contact.castLength * Math.max(0.45, cast.length);
         const count = 4 + Math.round(cast.rake * 2);

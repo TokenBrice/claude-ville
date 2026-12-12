@@ -151,7 +151,8 @@ const VIEW_EDGE_MAX = 31;
 // A short stamp of the massing config: what is baked from a field (the frost)
 // keys on it, so a refitted landmark retires the persisted bake.
 export const SHADE_MASSING_REVISION = (() => {
-    let hash = 0;
+    // The longer low-sun sweep changes which frost persists in the lee.
+    let hash = 1;
     for (const char of JSON.stringify([LANDMARK_MASSING, PROP_MASSING])) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) | 0;
     return (hash >>> 0).toString(36);
 })();
@@ -1184,14 +1185,14 @@ function gatherCasters(renderer) {
     }
     const facets = registry ? terraceCasters.get(registry).slice() : [];
     const lathes = [];
-    let key = `${renderer?.assets?.assetVersion ?? ''}`;
+    let key = `${renderer?.assets?.assetVersion ?? ''}|${registry?.revision ?? ''}`;
     for (const building of renderer?.buildingRenderer?.buildings || []) {
         const massing = LANDMARK_MASSING[building?.type];
         if (!massing?.solids?.length) continue;
         const position = building.position || building;
-        key += `|${building.type}:${position.tileX ?? position.x},${position.tileY ?? position.y}`;
-        const centre = buildingCenterToWorld(building, registry ? null : undefined);
-        const h = registry ? centre.y - buildingCenterToWorld(building, registry).y : 0;
+        const centre = buildingCenterToWorld(building, null);
+        const h = centre.y - buildingCenterToWorld(building, registry).y;
+        key += `|${building.type}:${position.tileX ?? position.x},${position.tileY ?? position.y},${h}`;
         facets.push(...massingFacets(massing, building, centre, h));
     }
     const sprites = renderer?._staticPropSprites || [];
@@ -1221,7 +1222,7 @@ function gatherCasters(renderer) {
         if (massing) {
             const h = sprite.supportH || 0;
             const foot = { x: Math.round(sprite.x), y: Math.round(sprite.y + h) };
-            key += `|${id}:${foot.x},${foot.y}`;
+            key += `|${id}:${foot.x},${foot.y},${h}`;
             facets.push(...massingFacets(massing, { width: 0, height: 0 }, foot, h));
             continue;
         }

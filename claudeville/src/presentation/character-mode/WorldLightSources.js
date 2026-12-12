@@ -79,6 +79,8 @@ const BRIDGE_LIGHT_INTENSITY = 0.62;
 
 const BRIDGE_LIGHT_COLOR = '#ffcf7a';
 
+const WINDMILL = DISTRICT_PROPS.find(prop => prop.id === 'prop.windmill');
+
 export const worldLightSources = {
     // The wall lanterns' and sentry braziers' fixture lights while the
     // village's lamps are lit; a change of state repaints the lantern and
@@ -251,7 +253,9 @@ export const worldLightSources = {
             fixtures: HEARTH_FIXTURES.filter(caught),
         });
         for (const light of lights) {
-            const tile = worldToTile(light.ground);
+            // The mill's doorway can overhang the slope. Its lamp rides
+            // the same support as the tower, even at a change of level.
+            const tile = light.id === 'landmark.prop.windmill' && WINDMILL ? WINDMILL : worldToTile(light.ground);
             const h = supportHeight(tile.tileX, tile.tileY, this.surfaceRegistry);
             light.y -= h;
             light.origin.y -= h;
@@ -487,10 +491,13 @@ export const worldLightSources = {
         if (!this.pathTiles?.size && !this.bridgeTiles?.size) return null;
         const ranked = [];
         for (const light of sources) {
-            if (light.attention) continue;
+            if (light.attention || light.role === 'attention' || light.waterOnly || String(light.id || '').startsWith(LANTERN_ID_PREFIX)) continue;
             if (light.kind && light.kind !== 'point' && light.kind !== 'spark') continue;
-            if (!Number.isFinite(light.x) || !Number.isFinite(light.y)) continue;
-            const tiles = this._wetGroundTilesNear(light.x, light.y);
+            const foot = light.ground || light;
+            if (!Number.isFinite(foot.x) || !Number.isFinite(foot.y)) continue;
+            const tiles = this._wetGroundTilesNear(foot.x, foot.y).filter(tile =>
+                Math.abs(tile.x - foot.x) <= TILE_WIDTH / 2 + light.radius * 0.26
+                && tile.y - foot.y <= TILE_HEIGHT / 2 + light.radius * 0.40);
             if (!tiles.length) continue;
             ranked.push({ light, tiles });
             if (ranked.length >= CANVAS_WET_REFLECTION_CAP * 3) break;
@@ -507,20 +514,23 @@ export const worldLightSources = {
 
     _wetGroundTilesNear(worldX, worldY) {
         const out = [];
-        const origin = worldToTile(worldX, worldY);
-        if (!origin) return out;
-        const baseX = Math.round(origin.tileX);
-        const baseY = Math.round(origin.tileY);
-        for (let dy = 0; dy <= WET_REFLECTION_TILE_REACH; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                const tileX = baseX + dx + dy;
-                const tileY = baseY - dx + dy;
+        // Rows of tile centres alternate by half a diamond. Search the
+        // projected height range too, so the row on top of a terrace can
+        // catch a reflection without drawing another one at sea level.
+        const registry = this.surfaceRegistry;
+        const [low, high] = registry?.heightRange ?? [0, 0];
+        const halfH = TILE_HEIGHT / 2;
+        const first = Math.ceil((worldY + low) / halfH) - 1;
+        const last = Math.floor((worldY + high) / halfH) + 1 + 2 * WET_REFLECTION_TILE_REACH;
+        for (let row = first; row <= last; row++) {
+            const centre = Math.round(row / 2 + worldX / TILE_WIDTH);
+            for (let tileX = centre - 1; tileX <= centre + 1; tileX++) {
+                const tileY = row - tileX;
                 const key = `${tileX},${tileY}`;
-                const wet = this.pathTiles?.has(key)
-                    || this.bridgeTiles?.get(key)?.kind === 'dock';
-                if (!wet) continue;
+                if (!this.pathTiles?.has(key) && this.bridgeTiles?.get(key)?.kind !== 'dock') continue;
                 const iso = isoFromTile(tileX, tileY);
-                if (iso) out.push(iso);
+                iso.y -= supportHeight(tileX, tileY, registry ?? null);
+                if (iso.y >= worldY - halfH) out.push(iso);
             }
         }
         return out;
@@ -536,9 +546,10 @@ export const worldLightSources = {
             const light = entry.light;
             const halfWidth = light.radius * 0.30 + TILE_WIDTH / 2;
             const reach = light.radius * 0.40 + TILE_HEIGHT / 2;
-            const drop = worldY - light.y;
+            const foot = light.ground || light;
+            const drop = worldY - foot.y;
             if (drop < -TILE_HEIGHT / 2 || drop > reach) continue;
-            if (Math.abs(worldX - light.x) <= halfWidth) return true;
+            if (Math.abs(worldX - foot.x) <= halfWidth) return true;
         }
         return false;
     },
@@ -556,7 +567,8 @@ export const worldLightSources = {
         ctx.globalCompositeOperation = 'screen';
         for (const entry of plan.entries) {
             const light = entry.light;
-            const p = this.camera.worldToScreen(light.x, light.y);
+            const foot = light.ground || light;
+            const p = this.camera.worldToScreen(foot.x, foot.y);
             if (p.x < -120 || p.y < -120 || p.x > canvas.width + 120 || p.y > canvas.height + 120) continue;
             const width = Math.max(6, Math.round(light.radius * 0.52 * zoom));
             const height = Math.max(4, Math.round(light.radius * 0.40 * zoom));
@@ -599,22 +611,25 @@ export const worldLightSources = {
         stamp.height = Math.max(1, height);
         const stampCtx = stamp.getContext('2d');
         SpriteRenderer.disableSmoothing(stampCtx);
-        // Three stepped courses of the source's own hue, brightest directly
-        // under the source and broken on a 2 px ordered pattern. No gradient:
-        // the palette contract wants courses, not a smooth wash.
-        const courses = [
-            { at: 0, span: Math.max(1, Math.round(height * 0.34)), alpha: 0.9, step: 1 },
-            { at: Math.round(height * 0.34), span: Math.max(1, Math.round(height * 0.33)), alpha: 0.58, step: 2 },
-            { at: Math.round(height * 0.67), span: Math.max(1, height - Math.round(height * 0.67)), alpha: 0.3, step: 3 },
-        ];
-        for (const course of courses) {
-            stampCtx.fillStyle = this._withAlpha(color, course.alpha);
-            for (let y = course.at; y < course.at + course.span; y++) {
-                const inset = Math.round(width * 0.08 * course.step);
-                for (let x = inset; x < width - inset; x += 2) {
-                    if (((x + y * 2) & 3) === 0) continue;
-                    stampCtx.fillRect(x, y, 2, 1);
-                }
+        // Interrupted horizontal glints along wet joints. The centre
+        // carries through the three courses, with fewer and shorter glints
+        // at the tip. No changing phase when rain or the camera moves.
+        const edges = [0.72, 0.44, 0.24].map(a => this._withAlpha(color, a));
+        const cores = [0.94, 0.68, 0.38].map(a => this._withAlpha(color, a));
+        for (let y = 0; y < height; y++) {
+            const row = (y * 37 + (y >> 2) * 13) & 15;
+            if (row < 5 - wetBucket) continue;
+            const course = Math.floor(3 * y / height);
+            const span = Math.max(2, Math.floor(width * (0.2 - 0.04 * course + row / 90)));
+            const centre = Math.round(width / 2) + (row % 5) - 2;
+            stampCtx.fillStyle = edges[course];
+            for (let x = centre - span; x < centre + span; x += 4) {
+                if (((x + row) & 7) < 2) continue;
+                stampCtx.fillRect(x, y, 2 + ((row + x) & 1), 1);
+            }
+            if (row >= 11) {
+                stampCtx.fillStyle = cores[course];
+                stampCtx.fillRect(centre - 2, y, 4, 1);
             }
         }
         const stampPixels = canvasPixelCount(stamp);

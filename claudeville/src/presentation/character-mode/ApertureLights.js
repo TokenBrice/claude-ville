@@ -32,6 +32,7 @@
 // `role: 'aperture'` light with `apertureIntensity(area, energy.core, gate)`
 // and `apertureRadius(area)`.
 
+import { hexToRgbObj } from '../../domain/utils/ColorMath.js';
 import { buildGlassMap, glassRects, loadImage, readPixels, sidecarUrl } from './RoomGlass.js';
 
 // A > 0.1 of 255.
@@ -67,9 +68,21 @@ export function apertureIntensity(area, core = 1, gate = 1) {
     return Math.min(1.2, 0.61 + Math.max(0, Number(area) || 0) / 400) * Math.max(0, Number(core) || 0) * Math.max(0, Number(gate) || 0);
 }
 
-/** NE v0.67.1 P12: min(106, 35 + 2.4 sqrt(area)) world px. */
-export function apertureRadius(area) {
-    return Math.min(APERTURE_RADIUS_CAP, 35 + 2.4 * Math.sqrt(Math.max(0, Number(area) || 0)));
+// A high pane spends part of its range reaching the street. Give that
+// diagonal back to the dim outer courses, while its centre stays fainter
+// than a ground-floor lamp. The original radius cap includes the wet rim.
+export function apertureRadius(area, drop = 0, wetRim = 0) {
+    const reach = 35 + 2.4 * Math.sqrt(Math.max(0, Number(area) || 0));
+    return Math.min(APERTURE_RADIUS_CAP, Math.hypot(reach, drop) + wetRim);
+}
+
+// Keep the glass itself in the artist's palette. Light on the stone picks
+// up a common apricot cast while retaining the difference between a pale
+// library bay and the darker tavern glass. Crystals and runes keep their hue.
+export function aperturePoolColor({ group, color }) {
+    if (!(group > 0)) return color;
+    const { r, g, b } = hexToRgbObj(color);
+    return `#${hexByte(r * 0.4 + 255 * 0.6)}${hexByte(g * 0.4 + 167 * 0.6)}${hexByte(b * 0.4 + 102 * 0.6)}`;
 }
 
 function hexByte(value) {
@@ -86,7 +99,7 @@ function hexByte(value) {
  * room's glass (group k >= 1) is one aperture whatever its size; off-glass
  * blobs keep area >= APERTURE_MIN_AREA and join across a muntin gap.
  */
-function extractApertureTemplates({ width, height, emissive, glass = null }) {
+export function extractApertureTemplates({ width, height, emissive, glass = null }) {
     if (!emissive || !(width > 0) || !(height > 0)) return [];
     const size = width * height;
     const label = new Int32Array(size).fill(-1);

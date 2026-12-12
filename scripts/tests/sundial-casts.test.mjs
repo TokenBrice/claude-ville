@@ -109,18 +109,18 @@ test('sd1 scales the shade\'s density; the stamps fall back to contact', () => {
     assert.equal(shade.alpha, alphaAt(), 'midday, in 1/32');
     assert.deepEqual(shade.color, SHADE_COLD, 'SD-1 midday shade uses SHADE_COLD');
     assert.equal(Object.isFrozen(shade) && Object.isFrozen(contact), true);
-    // The contact twin: the same angle and colour, no rake, no sun, the contact alpha alone.
+    // Contact stays cool and dense even as the cast turns violet.
     assert.deepEqual(
         { rake: contact.rake, sun: contact.sun, angle: contact.angle, alpha: contact.alpha, color: contact.color, contactOnly: contact.contactOnly },
-        { rake: 0, sun: false, angle: noon.angle, alpha: 0.28, color: noon.color, contactOnly: true },
+        { rake: 0, sun: false, angle: noon.angle, alpha: 0.4, color: [12, 23, 46], contactOnly: true },
     );
     assert.notEqual(contact.key, noon.key);
     assert.equal(stampCastFor(noon), contact);
     const golden = castLightingFor(SNAPSHOTS[2]);
     assert.equal(golden.shade.alpha, shade.alpha, 'a raking sun is a weaker light: its shade gains no weight');
-    assert.equal(golden.contact.alpha, 0.42, 'the twin drops the rake\'s gain');
+    assert.equal(golden.contact.alpha, 0.54, 'contact retains its own weight at low sun');
     assert.equal(golden.contact.rake, 0);
-    assert.notEqual(golden.contact.key, noon.contact.key, 'the twin\'s colour follows the rake');
+    assert.deepEqual(golden.contact.color, noon.contact.color);
     setLookStrength('sd1', 0.5);
     assert.equal(castLightingFor(SNAPSHOTS[0]).shade.alpha, alphaAt(1, 0.5));
     assert.equal(castLightingFor(SNAPSHOTS[2]).shade.alpha, alphaAt(1, 0.5));
@@ -213,7 +213,7 @@ test('length is the real sun\'s, eased into the sd1len cap; direction keeps the 
     setLookStrength('sd1', 1);
     const lengthAt = elevation => castLightingFor(atmosphere({ elevation })).shade.length;
     const real = elevation => (2 / Math.sqrt(3)) / Math.tan(elevation * Math.PI / 180);
-    for (const [look, cap] of [[0, SHADE_LENGTH_CAP[0]], [0.5, (SHADE_LENGTH_CAP[0] + SHADE_LENGTH_CAP[1]) / 2], [1, SHADE_LENGTH_CAP[1]]]) {
+    for (const [look, cap] of [[0, SHADE_LENGTH_CAP[0]], [0.5, 2.71875], [1, SHADE_LENGTH_CAP[1]]]) {
         setLookStrength('sd1len', look);
         let previous = Infinity;
         for (const elevation of [0.5, 2, 5, 10, 17, 23, 35, 50, 64, 80]) {
@@ -275,7 +275,7 @@ test('SD-1 shade uses cool indigo SHADE_COLD at noon and blends toward violet wi
         setLookStrength('sd1', 1);
         const noon = castLightingFor(SNAPSHOTS[0]);
         assert.deepEqual(noon.color, [15, 22, 30], 'base cast keeps pre-SD-1 COLD');
-        assert.deepEqual(noon.contact.color, [15, 22, 30], 'contact twin keeps pre-SD-1 COLD');
+        assert.deepEqual(noon.contact.color, [12, 23, 46], 'contact is deeper than the cool indigo cast');
         assert.deepEqual(noon.shade.color, [24, 38, 66], 'SD-1 shade uses cool indigo SHADE_COLD');
         assert.deepEqual(villagerCastLighting(40, 40, noon).color, SHADE_COLD, 'sun trail matches shade tint');
         const golden = castLightingFor(SNAPSHOTS[2]);

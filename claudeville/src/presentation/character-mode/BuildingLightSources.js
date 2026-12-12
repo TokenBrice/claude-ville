@@ -1,8 +1,10 @@
 import { clamp01, hexToRgbObj } from '../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { fillPixelEllipse } from './PixelShapes.js';
-import { normalizeLightSource } from './LightSourceRegistry.js';
+import { groundCourseHeight, normalizeLightSource } from './LightSourceRegistry.js';
 import { dayShiftFor, sourceEnergyFor } from './AtmosphereState.js';
+import { buildingCenterToWorld } from './Projection.js';
+import { liquidPrecipitation } from './GroundState.js';
 import { lampCourseAt } from './GradeEvaluator.js';
 import { lampRoundFor } from './LamplighterRound.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
@@ -33,6 +35,7 @@ import {
     APERTURE_GLASS_SNAP,
     APERTURE_REGISTRY_CLEARANCE,
     apertureIntensity,
+    aperturePoolColor,
     apertureOverRoof,
     apertureRadius,
 } from './ApertureLights.js';
@@ -108,12 +111,26 @@ export const SOURCE_HALO_RADIUS_CAP = 76;
 // inside the arcade. Only their primary pools contract, never room light.
 const FRONTAGE_RADIUS = Object.freeze({ command: 46, tavern: 42 });
 
-// The Archive stands on a raised terrace. Projecting to the flat footprint
-// drops its spill below the stairs. Both the lamp and the reading accent
-// face SE from the painted bottom step, even before the sidecar loads.
+// The light point can be on a painted tread or a recessed hearth. Its
+// surface code there describes the floor. Stand the pool at the opening
+// instead, with the facing of the masonry either side of it. All points
+// are sprite-local and take the building's actual rise in toWorld.
+const SW = Object.freeze([-Math.SQRT1_2, Math.SQRT1_2]);
+const SE = Object.freeze([Math.SQRT1_2, Math.SQRT1_2]);
 const ARCHIVE_STEP = getBuildingEffectAnchor('archive', 'step');
-const ARCHIVE_FACING = Object.freeze([Math.SQRT1_2, Math.SQRT1_2]);
-const ARCHIVE_DOOR = Object.freeze({ foot: ARCHIVE_STEP, role: 'aperture', normal: ARCHIVE_FACING });
+const DOORS = Object.freeze({
+    command: { foot: getBuildingEffectAnchor('command', 'hall'), normal: SW, color: '#ffad65' },
+    archive: { foot: ARCHIVE_STEP, normal: SE, color: '#ffbf80' },
+    forge: { foot: getBuildingEffectAnchor('forge', 'spill'), normal: SW, color: ART_RAMPS.emissive[0] },
+    mine: { foot: getBuildingEffectAnchor('mine', 'railFrom'), normal: SW, color: '#ffb269' },
+    portal: { foot: getBuildingEffectAnchor('portal', 'gate'), normal: SW },
+    // The hearth faces the open arcade. The pool starts just inside the arch.
+    tavern: { foot: [180, 211], normal: SW, color: '#ffa963' },
+});
+// The counting-house door is on the SE face below the sign, west of the bay.
+const HARBOR_DOOR = Object.freeze({
+    at: [137, 149], foot: [137, 162], normal: SE, role: 'aperture', radius: 40, color: '#ffb978',
+});
 
 function lerp(a, b, t) {
     return a + (b - a) * t;
@@ -268,6 +285,9 @@ export function lighthouseMirrorDrop() {
 export function getLightSources(lightingState = this.lightingState) {
     const energy = sourceEnergyFor(lightingState ?? this.atmosphereState?.lighting);
     const windowWarmth = this.atmosphereState?.reactions?.windowWarmth || 0;
+    // A wet sill picks up one extra course of reflected light. Hold three
+    // widths so the Canvas stamps and resident radiance cache stay stable.
+    const wetRim = Math.round(liquidPrecipitation(this.atmosphereState) * 2) * 2;
     const staticSources = this._staticLightSources();
     const apertures = this._apertureSources();
     const standIns = this._apertureStandIns;
@@ -311,7 +331,9 @@ export function getLightSources(lightingState = this.lightingState) {
         const presenceRadiusMult = !isLampFixture && source.building
             ? PRESENCE_TIER_TABLE[this._workTierFor(source.building)].radius
             : 1;
-        const radius = Math.min(source.radius * energy.halo, SOURCE_HALO_RADIUS_CAP) * presenceRadiusMult;
+        const rim = !isLampFixture && source.role === 'aperture' && nightGate > 0 ? wetRim : 0;
+        const halo = Math.min(source.radius * energy.halo + rim, SOURCE_HALO_RADIUS_CAP);
+        const radius = Math.min(halo * presenceRadiusMult, SOURCE_HALO_RADIUS_CAP);
         // A registry point standing on a room's glass (`_apertureSources`)
         // is that room's light: it takes the room's gate, never the
         // building's, so a lit room lights and a dark room stays dark.
@@ -382,7 +404,7 @@ export function getLightSources(lightingState = this.lightingState) {
         }
     }
     for (const source of this._ritualLightSources(energy.core)) out.push(this._withLightFoot(source, 'point'));
-    for (const source of this._forgeSpillLightSources(energy.core)) out.push(this._withLightFoot(source, 'aperture'));
+    for (const source of this._forgeSpillLightSources(energy.core)) out.push(source);
     for (const source of this._archiveSpillLightSources(energy.core)) out.push(source);
     // 2.4 / NE P3.1 — the lit panes and openings of each landmark's
     // emissive art: a room's glass emits its aperture pool only when its
@@ -402,7 +424,7 @@ export function getLightSources(lightingState = this.lightingState) {
         out.push(normalizeLightSource({
             ...aperture.source,
             intensity,
-            radius: apertureRadius(template.area),
+            radius: apertureRadius(template.area, aperture.drop, template.group > 0 ? wetRim : 0),
         }, {
             buildingType: type,
             building: aperture.building,
@@ -430,7 +452,7 @@ export function archiveSpillLightSources(coreEnergy = 1) {
             id: `archive:${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}:spill`,
             kind: 'spark',
             role: 'aperture',
-            normal: ARCHIVE_FACING,
+            normal: SE,
             landmarkId: GPU_LANDMARK_IDS.archive,
             origin: {
                 x: center.x - baseAnchor[0] + stepX,
@@ -471,11 +493,15 @@ export function forgeSpillLightSources(coreEnergy = 1) {
         sources.push(normalizeLightSource({
             id: `forge:${building.position?.tileX ?? 0}.${building.position?.tileY ?? 0}:spill`,
             kind: 'spark',
+            role: 'aperture',
+            normal: SW,
+            landmarkId: GPU_LANDMARK_IDS.forge,
             origin: {
-                x: center.x - baseAnchor[0] + getBuildingEffectAnchor('forge', 'spill', [77, 138])[0],
-                y: center.y - baseAnchor[1] + getBuildingEffectAnchor('forge', 'spill', [77, 138])[1],
+                x: center.x - baseAnchor[0] + DOORS.forge.foot[0],
+                y: center.y - baseAnchor[1] + DOORS.forge.foot[1],
             },
             color: '#ff9a4d',
+            intensity: strength * coreEnergy,
             radius: 52 + strength * 18,
             alpha: strength * 0.4 * 0.9 * coreEnergy,
             fire: true,
@@ -505,7 +531,7 @@ export function lightFootFor(building, origin, source = null, toWorld = null) {
     const landmarkId = GPU_LANDMARK_IDS[building?.type] || 0;
     if (Array.isArray(source?.foot) && toWorld) {
         const ground = toWorld(source.foot);
-        return { ground, height: Math.max(0, ground.y - origin.y), normal: source.normal || null, role: source.role || 'fixture', landmarkId };
+        return { ground, height: Math.max(0, ground.y - origin.y), normal: source.normal || null, role: source.role || (source.normal ? 'aperture' : 'fixture'), landmarkId };
     }
     const surface = Array.isArray(source?.at) ? this._surfaceCodeAt(building?.type, source.at) : null;
     if (surface) {
@@ -520,6 +546,9 @@ export function lightFootFor(building, origin, source = null, toWorld = null) {
         };
     }
     const foot = frontEdgeFoot(landmarkFootprint(building), origin.x);
+    // The plan footprint is at sea level. Roof windows and the first frame
+    // before a sidecar loads must use the same support as the drawn sprite.
+    foot.y += this._buildingScreenCenter(building).y - buildingCenterToWorld(building, null).y;
     if (origin.y >= foot.y - 1) {
         // On or in front of the edge there is no face to emit from: an
         // aperture there (a doorstep spill) lights all round like a fixture.
@@ -697,17 +726,19 @@ export function staticLightSources() {
         if (Array.isArray(entry?.lightSources)) {
             for (const source of entry.lightSources) pushSource(source);
         }
-        if (entry?.lightSource) {
+        // The board has only its two eave lamps. A point in the middle of
+        // the slate would cast a third pool between their posts.
+        const eaves = b.type === 'taskboard' && entry?.emitters?.torch && entry.emitters.torch2;
+        if (entry?.lightSource && !eaves) {
             const watchtower = b.type === 'watchtower';
             pushSource({
                 at: watchtower ? WATCHTOWER_LANTERN_FIRE.light : entry.lightSource,
                 foot: watchtower ? WATCHTOWER_LANTERN_FIRE.foot : undefined,
-                ...(b.type === 'archive' ? ARCHIVE_DOOR : {}),
                 color: entry.lightColor || 'rgba(255,210,140,0.4)',
+                ...DOORS[b.type],
                 radius: Math.min(entry.lightRadius || 64, FRONTAGE_RADIUS[b.type] ?? Infinity),
                 overlay: entry.lightOverlay || 'atmosphere.light.lantern-glow',
-                // 2.6 — the Forge hearth light shares its fallback's point
-                // and wins the dedupe, so it carries the fallback's flag.
+                // The Forge hearth and its fallback share one fire beat.
                 fire: BUILDING_LIGHT_FALLBACKS[b.type]?.fire === true,
             });
         }
@@ -724,14 +755,27 @@ export function staticLightSources() {
                 const baseName = name.replace(/\d+$/, '');
                 const light = EMITTER_LIGHTS[baseName] || EMITTER_LIGHTS[name];
                 if (!light) continue;
+                // Harbor's torch and lightSource are the same quay lantern
+                // one texel apart. Spend its second, work-gated slot at the
+                // counting house while the safety lantern keeps its clock.
+                if (b.type === 'harbor' && name === 'torch' && entry.lightSource) {
+                    pushSource(HARBOR_DOOR);
+                    continue;
+                }
                 const fire = light.fire === true || fireGeometry.has(`emitters.${baseName}`);
-                pushSource({ ...light, at, fire });
+                // The gate flames sit on an overlay. The empty space
+                // above the bowls has no usable height in the base sidecar.
+                if (b.type === 'command' && baseName === 'torch') {
+                    pushSource({ ...light, at, fire, foot: [at[0], at[1] + 13] });
+                } else if (eaves && baseName === 'torch') {
+                    pushSource({ ...light, at, fire, color: '#ffb978', radius: 52 });
+                } else {
+                    pushSource({ ...light, at, fire });
+                }
             }
         }
         const fallback = BUILDING_LIGHT_FALLBACKS[b.type];
-        if (fallback) {
-            pushSource(b.type === 'archive' ? { ...fallback, ...ARCHIVE_DOOR } : fallback);
-        }
+        if (fallback && !entry?.lightSource && !eaves) pushSource({ ...fallback, ...DOORS[b.type] });
     }
     // A landmark whose surface code has not loaded yet keeps its analytic
     // foot for this frame only.
@@ -742,7 +786,7 @@ export function staticLightSources() {
 // 2.4 — every landmark's aperture templates (ApertureLights) placed in the
 // world: `{ building, template, source }` where `source` is the static
 // part of the light record (V5 foot, height, face normal and role from
-// `_lightFootFor` at the template's centroid, its own emissive colour).
+// `_lightFootFor` at the template's centroid, plus the colour on stone).
 // A registry point standing on a room's glass (inside the room's glass
 // box grown by APERTURE_GLASS_SNAP px) stands in for that room: the room
 // template is skipped and `_apertureStandIns` maps the point to the room's
@@ -798,17 +842,19 @@ export function apertureSources() {
             // edge below it (the analytic foot, facing that edge): its
             // light reaches the street in front of its own face.
             const at = apertureOverRoof(b.type, template) ? null : [template.cx, template.cy];
+            const placement = this._lightFootFor(b, origin, { at, role: 'aperture' }, toWorld);
             out.push({
                 building: b,
                 template,
+                drop: template.group > 0 ? groundCourseHeight(placement) : 0,
                 source: {
                     id: `aperture:${b.type}:${template.key}`,
                     kind: 'point',
                     origin,
                     x: origin.x,
                     y: origin.y,
-                    ...this._lightFootFor(b, origin, { at, role: 'aperture' }, toWorld),
-                    color: template.color,
+                    ...placement,
+                    color: aperturePoolColor(template),
                     overlay: 'atmosphere.light.lantern-glow',
                     buildingType: b.type,
                     building: b,
@@ -908,7 +954,7 @@ export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, sp
         const doorSpill = getBuildingDoorSpillDescriptor(building.type, {
             occupancy: lerp(occupancy, lit, nightGate),
             beaconIntensity: this._beaconScaleFor(building.type),
-            weatherWetness: this.atmosphereState?.weather?.precipitation || 0,
+            weatherWetness: liquidPrecipitation(this.atmosphereState),
             atmosphereWarmth: windowWarmth,
         });
         if (doorSpill?.alpha > 0) {
