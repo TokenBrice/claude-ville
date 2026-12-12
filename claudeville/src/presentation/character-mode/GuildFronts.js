@@ -371,6 +371,11 @@ export function buildGuildFrontSprites(buildings) {
                 });
             },
         });
+        // Use the host wall's exact per-pixel depth for attached joinery.
+        // A single ground line would sink the near end into a sloping wall.
+        if (name === 'portico' || name === 'stacks' || name === 'arbor' || name === 'awning') {
+            sprite.wallSurfaceId = 'building.' + type;
+        }
         // These two furnishings share the wall that lifts for inspection.
         if (type === 'command' || type === 'archive') sprite.cutawayOwner = type;
         sprites.push(sprite);

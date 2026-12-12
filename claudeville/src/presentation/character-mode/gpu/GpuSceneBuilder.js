@@ -1605,10 +1605,10 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
         sequence,
         sourceKind: desc.sourceKind,
     };
-    const parentId = drawable.buildingId || drawable.payload?.buildingId;
+    const parentId = sprite.wallSurfaceId || drawable.buildingId || drawable.payload?.buildingId;
     const crop = drawable.surfaceCrop || drawable.payload?.surfaceCrop;
     const frontier = Boolean(frameCtx ? frameCtx.frontier : renderer.gpuWorld?.frontierEnabled);
-    if (frontier && (parentId === 'building.forge' || crop || desc.isForgeOpenFront)) {
+    if (frontier && (sprite.wallSurfaceId || parentId === 'building.forge' || crop || desc.isForgeOpenFront)) {
         const assets = renderer?.assets;
         const id = parentId || 'building.forge';
         const surface = surfaceFor(assets, id);

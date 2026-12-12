@@ -5,7 +5,8 @@ import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/confi
 import { APPROACH_FILES, COMMAND_QUEUE, REST_SEATS, REST_STANDS } from '../../claudeville/src/config/townPlan.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { buildGuildFrontSprites } from '../../claudeville/src/presentation/character-mode/GuildFronts.js';
-import { tileToWorld, tileToWorldElevated } from '../../claudeville/src/presentation/character-mode/Projection.js';
+import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
+import { buildingCenterToWorld, tileToWorld, tileToWorldElevated } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { supportHeight } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
 import { terrainSceneBuild } from '../../claudeville/src/presentation/character-mode/TerrainSceneBuild.js';
 
@@ -137,6 +138,36 @@ test('selection and the inspection glass lift only the furnishings covering an o
             const expected = sprites.filter(s => !['guild.command.portico', 'guild.archive.stacks'].includes(s.id)
                 || type !== s.id.split('.')[1]);
             assert.deepEqual(shown, new Set(expected.map(s => s.id)));
+        }
+    }
+});
+
+test('each wall-mounted furnishing samples its host surface at every column, even on raised terraces', t => {
+    const previous = globalThis.document;
+    t.after(() => { if (previous) globalThis.document = previous; else delete globalThis.document; });
+    globalThis.document = { createElement: () => ({ getContext: () => ({ translate() {}, fillRect() {} }) }) };
+    const page = { width: 1024, height: 1024 };
+    const assets = { getSurface: () => ({ source: page, offsetX: 8, offsetY: 32 }), getAnchor: () => [176, 210] };
+    const renderer = { assets, gpuWorld: { frontierEnabled: true }, buildingRenderer: { buildings: [...buildings.values()] } };
+    const mounted = buildGuildFrontSprites(buildings).filter(s => s.wallSurfaceId);
+    assert.equal(mounted.length, 4);
+    for (const sprite of mounted) {
+        const building = buildings.get(sprite.wallSurfaceId.split('.')[1]);
+        const center = buildingCenterToWorld(building);
+        sprite.supportH = supportHeight(sprite.tileX, sprite.tileY);
+        sprite.y -= sprite.supportH;
+        const drawables = sprite.occlusionColumns.map(column => ({
+            kind: 'prop-column', sortY: column.sortY, payload: { sprite, part: 'column', column },
+        }));
+        const records = buildGpuWorldRecords(renderer, { drawables }).filter(rec => rec.id.startsWith('prop:guild.'));
+        assert.equal(records.length, drawables.length, sprite.id);
+        for (const rec of records) {
+            assert.equal(rec.surfaceSource, page);
+            assert.equal(rec.surfaceKey, sprite.wallSurfaceId);
+            assert.equal(rec.sublayerRank, 7);
+            assert.equal(rec.supportH, sprite.supportH);
+            assert.equal(rec.surfaceOffset[0] + rec.sx, 8 + rec.x - Math.round(center.x - 176));
+            assert.equal(rec.surfaceOffset[1] + rec.sy, 32 + rec.y - Math.round(center.y - 210));
         }
     }
 });
