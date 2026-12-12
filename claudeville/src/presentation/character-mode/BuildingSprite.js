@@ -507,7 +507,7 @@ export class BuildingSprite {
         this._apertureSourcesStatics = null;
         // 5.2 roofs / 6.6 — snow, wet slate and eave drips on the roofs
         // (RoofWeather), from the village's own weather only.
-        this.roofWeather = new RoofWeather(this.assets);
+        this.roofWeather = new RoofWeather(this.assets, (type, room) => this.roomGlassGate(type, room, false));
         this.roofWeather.season = 'summer';
         this._seasonalLayerCache = new Map();
         this._onBuildingSelected = (building) => {
@@ -3787,7 +3787,7 @@ export class BuildingSprite {
             } else if (cutDesc.materialClass !== materialClass) {
                 cutDesc.materialClass = materialClass;
             }
-            return cutDesc;
+            return season === 'winter' ? this.roofWeather.winterLayer(type, cutDesc) : cutDesc;
         }
 
         let desc = season === 'winter' ? slot.winter : slot.autumn;
@@ -3810,7 +3810,7 @@ export class BuildingSprite {
             desc.h = h;
             desc.materialClass = materialClass;
         }
-        return desc;
+        return season === 'winter' ? this.roofWeather.winterLayer(type, desc) : desc;
     }
 
     // The eave-drip strip of `building` at the current drip frame, while it

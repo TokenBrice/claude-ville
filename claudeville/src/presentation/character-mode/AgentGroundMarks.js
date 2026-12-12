@@ -13,14 +13,15 @@
 // All marks are cached stamps rasterised on the world texel grid (hard 1-texel
 // edges, no anti-aliasing, no gradients). The Canvas fallback blits them with
 // drawImage; the resident GPU renderers receive the same canvases as ground
-// records, so all three backends paint identical pixels. Static band: nothing
-// here animates, and reduced motion sees the same frame.
+// records, so all three backends paint identical pixels. The only transient
+// ground marks are wet footfalls, suppressed under reduced motion.
 
 import { ART_RAMPS, EFFECT_COLORS, RESERVED_STATUS } from '../../config/artPalette.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { frameCastLighting, pointCastFor, rasterizeCourses, villagerCastLighting, villagerCastStamps } from './RakingLight.js';
 import { admitRoutineStatusArc, stillWorkState } from './MarkGovernor.js';
+import { bootWakeFor } from './WetFootsteps.js';
 import { LABEL_INK } from './WorldLabelKit.js';
 
 // Warm near-black shared with the body rim (plan 2.4).
@@ -110,6 +111,43 @@ function setPixel(data, index, rgb, alpha) {
     data[offset + 1] = rgb[1];
     data[offset + 2] = rgb[2];
     data[offset + 3] = alpha;
+}
+
+// Three 80 ms impressions. The low broken arcs sit in the ground plane,
+// well inside a status ring. A film on stone leaves only the parted heel.
+const BOOT_FRAMES = {
+    puddle: [
+        ['.#...#.', '..+++..', '..###..'],
+        ['..+++++..', '.#.....#.', '.........', '+.......+', '..#####..'],
+        ['....+++....', '..+.....+..', '#.........#', '.+.......+.', '...##.##...'],
+    ],
+    film: [
+        ['.+...+.', '..###..', '..---..'],
+        ['.......', '.++..#.', '..---..'],
+        ['.......', '....+..', '..--...'],
+    ],
+};
+
+function bootStamp({ kind, frame }) {
+    const key = `boot|${kind}|${frame}`;
+    const cached = STAMP_CACHE.get(key);
+    if (cached) return cached;
+    const rows = BOOT_FRAMES[kind][frame];
+    const canvas = makeCanvas(rows[0].length, rows.length);
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(canvas.width, canvas.height);
+    const colors = { '#': ART_RAMPS.snow[1], '+': ART_RAMPS.wetSlate[3], '-': ART_RAMPS.slate[0] };
+    for (let y = 0; y < rows.length; y++) {
+        for (let x = 0; x < canvas.width; x++) {
+            const color = colors[rows[y][x]];
+            if (color) setPixel(image.data, y * canvas.width + x, hexRgb(color), [210, 180, 120][frame]);
+        }
+    }
+    ctx.putImageData(image, 0, 0);
+    canvas.__cvGroundKey = key;
+    STAMP_CACHE.set(key, canvas);
+    return canvas;
 }
 
 function evenWidth(value) {
@@ -508,6 +546,11 @@ export function resolveGroundMarks({
     const clipTrail = cast?.clip === true && !pointCast;
     push(contactShadowStamp(shadowW, clipTrail ? cast.base : cast, pointCast), 'shadow');
     if (clipTrail) push(sunTrailStamp(shadowW, cast), 'cast', true);
+    const wake = owner?.moving && bootWakeFor(owner);
+    if (wake) {
+        const stamp = bootStamp(wake);
+        if (stamp) marks.push({ kind: 'boot', stamp, x: wake.x - (stamp.width >> 1), y: wake.y - (stamp.height >> 1) });
+    }
     const stillWork = status === AgentStatus.WORKING && stillWorkState(owner?.agent, Date.now());
     const arcAlpha = stillWork ? Math.round(0.78 * 255) : quantizeRoutineAlpha(routineAlpha);
     if (stillWork) routineStatus = true;

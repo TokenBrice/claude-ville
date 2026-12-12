@@ -2,8 +2,8 @@
 //
 // Weather on the landmarks' roofs, from the village's own weather only (V3):
 // the C-W2 ground state (`GroundState.groundStateAt`: snowCover, wetness) and
-// the live precipitation of the timeline. Nothing here reads agent, mood or
-// director state.
+// the live precipitation of the timeline. The glass gate supplies reflected
+// warmth at the edges of lit rooms only. It never drives the weather or clock.
 //
 // Where it lies. A landmark's roof is its 2.3 surface channel's face class 3
 // (occluder B >> 6, docs/material-channel-contract.md) where the albedo
@@ -94,6 +94,8 @@
 // so snow and the wet course shade exactly like the slate under them.
 
 import { loadImage, sidecarUrl } from './RoomGlass.js';
+import { getBuildingRoomProfile, windowRectBounds } from './BuildingVisualRegistry.js';
+import { baseWindX } from './Wind.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { liquidPrecipitation, PRECIPITATING, snowBucketOf } from './GroundState.js';
@@ -110,6 +112,8 @@ const ROOF_SIDECAR_RETRY_MAX_MS = 4000;
 const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const SNOW = ART_RAMPS.snow.map(hexRgb);
 const WET = ART_RAMPS.wetSlate.map(hexRgb);
+const WARM_SNOW = hexRgb(ART_RAMPS.beaconFire[2]);
+const PANE_REFLECTION = hexRgb(ART_RAMPS.seaPath[1]);
 // The deepest slate stop: the shadow side of a drip under its lit head.
 const DRIP_SHADE = hexRgb(ART_RAMPS.slate[0]);
 
@@ -179,9 +183,10 @@ const DRIP_FALL = Object.freeze([
     // [dy, stop, tail] per frame; null = nothing drawn. dy is below the eave
     // texel; a falling drop trails `tail` texels of the lit wet stop. Every
     // drawn head has a dark texel under it, so a 1-px bead reads on any wall.
-    [1, 1, 0], [1, 2, 0], [1, 3, 0], [1, 3, 0], [1, 3, 0], [1, 3, 0], [2, 3, 1], [4, 3, 1], [7, 3, 1], null, null, null,
+    [1, 1, 0], [1, 2, 0], [1, 3, 0], [2, 3, 1], [2, 3, 1], [3, 3, 2],
+    [5, 3, 2], [8, 3, 2], [12, 3, 2], [17, 3, 1], null, null,
 ]);
-const DRIP_REACH = 8;
+const DRIP_REACH = 18;
 const DRIP_MIN_PITCH = 8;
 // W2.4 — eave icicles (see the header): the snow bucket they hang from, the
 // eave column spacing over a shady wall and elsewhere, their length range.
@@ -674,24 +679,55 @@ export function roofWeatherMap({ width, height, albedo, occluder = null, region 
     // deep (a main roof's eave, never the tip of a spire or a finial).
     const onRoof = (q) => cls[q] !== NONE || trimmed[q] === 1;
     const eaves = [];
+    // Keep all storeys for snow and the wet lip, including the Archive's
+    // clerestory above the lower gallery. Only the lowest sheds free drops.
+    const lips = [];
     for (let x = 0; x < width; x++) {
+        let lowest = true;
         for (let y = height - 1; y >= 0; y--) {
             const p = y * width + x;
             if (!onRoof(p)) continue;
             let pitch = 0;
             while (y - pitch >= 0 && onRoof(p - pitch * width)) pitch++;
-            if (y + 1 < height && !onRoof(p + width) && pitch >= DRIP_MIN_PITCH) eaves.push({ x, y });
-            break;
+            if (y + 1 < height && pitch >= DRIP_MIN_PITCH) {
+                if (lowest) eaves.push({ x, y });
+                if (occluder) {
+                    // Preserve the last two rows of slate and any cornice.
+                    let inset = 2;
+                    while (inset < pitch && cls[p - inset * width] !== SLATE) inset++;
+                    if (inset < pitch) lips.push({ x, y: y - inset, length: pitch - inset,
+                        shady: faceAt(occluder, p + width) === 2 });
+                }
+            }
+            lowest = false;
+            y -= pitch - 1;
         }
     }
     const drips = [];
     const count = eaves.length >= 48 ? 4 : eaves.length >= 12 ? 3 : 0;
     for (let k = 1; k <= count; k++) {
-        const pick = eaves[Math.min(eaves.length - 1, Math.floor((eaves.length * k) / (count + 1)))];
-        drips.push({ x: pick.x, y: pick.y, phase: hash2(pick.x, pick.y) % ROOF_DRIP_FRAMES });
+        // Follow the local low point of the cornice. Avoid discharging
+        // through luminous panes, cloth and fire on the wall below.
+        const centre = Math.floor((eaves.length * k) / (count + 1));
+        const radius = Math.min(7, Math.floor(eaves.length / (count + 1) / 3));
+        let best = -Infinity;
+        let pick;
+        for (let j = centre - radius; j <= centre + radius; j++) {
+            const { x, y } = eaves[j];
+            let reach = 0;
+            while (reach < DRIP_REACH && y + reach + 1 < height && !blocked((y + reach + 1) * width + x)) reach++;
+            const score = reach + Math.min(4, y - eaves[centre].y) - Math.abs(j - centre) * 0.25;
+            if (score > best) {
+                best = score;
+                // Offset each local cycle so a whole facade never drips in unison.
+                const phase = (hash2(width, height) + Math.floor(k * ROOF_DRIP_FRAMES / count) + hash2(x, y) % 2) % ROOF_DRIP_FRAMES;
+                pick = { x, y, reach, phase };
+            }
+        }
+        if (pick.reach >= 4) drips.push(pick);
     }
     if (x1 < 0) return null;
-    const map = { width, height, left: x0, top: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, pitch: columns, cls, rank, plane, planeTop, row, run, fromTop, cap, edge, thin, trimmed, drips };
+    const map = { width, height, left: x0, top: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, pitch: columns, cls, rank, plane, planeTop, row, run, fromTop, cap, edge, thin, trimmed, drips, lips };
     // W2.4 — the eave icicle sites and the box that holds the roof and them.
     map.icicles = icicleSites(eaves, width, height, occluder);
     map.iceBox = icicleBox(map);
@@ -763,7 +799,7 @@ export function icicleLength(site, wetQ = 0) {
  * transparent (never over an icicle or the roof's snow). Returns the texels
  * written.
  */
-export function paintRoofIcicles(map, out, { bucket = 0, wetQ = 0, liquid = false, box = map?.iceBox } = {}) {
+export function paintRoofIcicles(map, out, { bucket = 0, wetQ = 0, liquid = false, warmRooms = 0, box = map?.iceBox } = {}) {
     if (!map?.icicles?.length || !box || liquid || !((bucket | 0) >= ICICLE_BUCKET)) return 0;
     let written = 0;
     const at = (x, y) => (x < box.left || y < box.top || x >= box.left + box.w || y >= box.top + box.h
@@ -776,7 +812,7 @@ export function paintRoofIcicles(map, out, { bucket = 0, wetQ = 0, liquid = fals
         out[o + 3] = 255;
     };
     for (const site of map.icicles) {
-        const length = icicleLength(site, wetQ);
+        const length = icicleLength(site, wetQ + windowThaw(map.windows, warmRooms, site.x, site.y, wetQ));
         for (let r = 0; r < length; r++) {
             const o = at(site.x, site.y + 1 + r);
             if (o >= 0) put(o, r === 0 ? SNOW[2] : r === length - 1 ? SNOW[4] : SNOW[3]);
@@ -784,7 +820,7 @@ export function paintRoofIcicles(map, out, { bucket = 0, wetQ = 0, liquid = fals
     }
     // Shadows after every icicle, so a neighbour's body is never darkened.
     for (const site of map.icicles) {
-        const length = icicleLength(site, wetQ);
+        const length = icicleLength(site, wetQ + windowThaw(map.windows, warmRooms, site.x, site.y, wetQ));
         for (let r = 0; r < length - 1; r++) {
             const o = at(site.x + 1, site.y + 2 + r);
             if (o >= 0 && !out[o + 3]) put(o, DRIP_SHADE);
@@ -996,6 +1032,49 @@ function planeStop(plane, top, x, y) {
     return Math.max(2, Math.min(4, 4 - Math.round((top - plane) / PLANE_STEP + bayer2(x, y) * 0.3)));
 }
 
+function windowThaw(windows, warmRooms, x, y, wetQ) {
+    if (!warmRooms || !windows) return 0;
+    let melt = 0;
+    for (let k = 0; k < windows.length; k++) {
+        if (!(warmRooms & (1 << k))) continue;
+        const pane = windows[k];
+        const gap = pane.top - y;
+        if (gap < 1 || gap > 28) continue;
+        const dx = Math.abs(x - pane.left - pane.w / 2);
+        melt = Math.max(melt, 5 + Math.floor(wetQ / 2) - Math.floor(dx / 2) - Math.floor(gap / 12));
+    }
+    return melt;
+}
+
+// The shaded lower edge catches a roll of snow above the dark fascia.
+// Step its crest in short runs, with one blue-grey row for its underside.
+// At a warm pane, melt a shallow 2:1 scallop into that roll. Only slate
+// gets a wet edge and reflected warmth. Glass and trim stay untouched.
+function paintEaveCourses(map, bucket, wetQ, wet, warmRooms, put) {
+    for (const lip of map.lips) {
+        const { x, y, length, shady } = lip;
+        const cell = hash2(x >> 3, y >> 4);
+        const melt = windowThaw(map.windows, warmRooms, x, y, wetQ);
+        const drift = Math.min(length, Math.max(melt + 1, bucket + (shady ? 2 : 0) + (cell % 3)));
+        for (let i = 0; i < (bucket ? drift : 1); i++) {
+            const p = (y - i) * map.width + x;
+            if (map.cls[p] !== SLATE && !(map.cls[p] === JOINT && map.thin[p])) continue;
+            if (melt && i <= melt) {
+                if (map.cls[p] !== SLATE) continue;
+                // A narrow apricot reflection in the wet bevel, below
+                // the pale rim. The patch carries no emission or bloom.
+                const bevel = melt >= 3 ? PANE_REFLECTION : WET[2];
+                put(x, y - i, i === melt ? WARM_SNOW : i === melt - 1 ? bevel : WET[0]);
+            } else if (bucket) {
+                const stop = i === 0 ? 0 : i === 1 ? 2 : i === drift - 1 ? 4 : shady ? 2 : 3;
+                put(x, y - i, SNOW[stop]);
+            } else if (wetQ >= 2 && map.cls[p] === SLATE && cell % 5 < wetQ - 1) {
+                put(x, y, wet);
+            }
+        }
+    }
+}
+
 /**
  * Pure: paints the weather of `map` at (`bucket`, `wetQ`) into `out`, an
  * RGBA byte array of the map's bounding box (map.w × map.h), or of `box`
@@ -1003,7 +1082,7 @@ function planeStop(plane, top, x, y) {
  * lightning flash peak, §4.11) steps the wet course one `wetSlate` stop up,
  * capped at the top stop. Returns the texels written.
  */
-export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint = '', lit = null, litKey = '', box = null, lightning = 0 } = {}) {
+export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint = '', lit = null, litKey = '', box = null, lightning = 0, windSide = 0, warmRooms = 0 } = {}) {
     const depth = COURSE_DEPTH[Math.max(0, Math.min(4, bucket | 0))];
     const capDepth = CAP_DEPTH[Math.max(0, Math.min(4, bucket | 0))];
     const q = Math.max(0, Math.min(ROOF_WET_QUANTA, wetQ | 0));
@@ -1023,11 +1102,11 @@ export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint
     const ow = box ? box.w : map.w;
     const put = (x, y, c) => {
         const o = ((y - oy) * ow + (x - ox)) * 4;
+        if (!out[o + 3]) written++;
         out[o] = c[0];
         out[o + 1] = c[1];
         out[o + 2] = c[2];
         out[o + 3] = 255;
-        written++;
     };
     for (let y = map.top; y < map.top + map.h; y++) {
         for (let x = map.left; x < map.left + map.w; x++) {
@@ -1052,6 +1131,16 @@ export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint
                     if (c === SLATE || (map.pitch && thin[p])) {
                         const reach = Math.max(depth, Math.floor(run[p] * share));
                         lies = row[p] < reach || (row[p] === reach && ((x + y) & 1) === 0);
+                    }
+                    // A ridge facing into the knot wind collects a denser
+                    // crest. Test a few texels upwind on this very pitch,
+                    // keeping the ridge fixed while gusts pass.
+                    if (windSide && fromTop[p] < bucket + 3 && (c === SLATE || thin[p])) {
+                        const upwind = x - windSide * 6;
+                        if (upwind < 0 || upwind >= width || cls[y * width + upwind] === NONE) {
+                            put(x, y, SNOW[fromTop[p] < 2 ? 4 : Math.min(4, stop + 1)]);
+                            continue;
+                        }
                     }
                     if (c === SLATE && lies) {
                         if (rank[p] > plane[p] + DETAIL_RANK) stop += 1;
@@ -1090,6 +1179,7 @@ export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint
             }
         }
     }
+    if ((depth || q >= 2) && map.lips?.length) paintEaveCourses(map, bucket, q, wet, warmRooms, put);
     // EN-6: the low-sun run, over the wet course (never under snow: the
     // side is '' while snow lies).
     // `box` (a glint-only patch) addresses `out` as that box instead of
@@ -1127,7 +1217,7 @@ function paintRoofDrips(map) {
         x0 = Math.min(x0, d.x);
         x1 = Math.max(x1, d.x);
         y0 = Math.min(y0, d.y + 1);
-        y1 = Math.max(y1, d.y + DRIP_REACH);
+        y1 = Math.max(y1, d.y + d.reach);
     }
     const box = { left: x0, top: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
     const stripW = box.w * ROOF_DRIP_FRAMES;
@@ -1143,7 +1233,7 @@ function paintRoofDrips(map) {
     for (let f = 0; f < ROOF_DRIP_FRAMES; f++) {
         for (const d of map.drips) {
             const step = DRIP_FALL[(f + d.phase) % ROOF_DRIP_FRAMES];
-            if (!step) continue;
+            if (!step || step[0] >= d.reach) continue;
             const x = f * box.w + d.x - box.left;
             const head = d.y + step[0] - box.top;
             // The head, its tail texel(s) above it (never up into the eave),
@@ -1151,6 +1241,8 @@ function paintRoofDrips(map) {
             set(x, head, step[1] === 3 ? DRIP_BEAD : WET[step[1]]);
             for (let t = 1; t <= step[2] && step[0] - t > 0; t++) set(x, head - t, WET[3]);
             set(x, head + 1, DRIP_SHADE);
+            // The strand necks and separates. A second bead stays on the lip.
+            if (step[0] >= 5) set(x, d.y + 1 - box.top, WET[2]);
         }
     }
     return { data, box };
@@ -1247,8 +1339,10 @@ function canvasOf(w, h) {
  * nothing, so a dry roof is the authored sprite).
  */
 export class RoofWeather {
-    constructor(assets) {
+    constructor(assets, glassGate = null) {
         this.assets = assets;
+        this.glassGate = glassGate;
+        this.windSide = 0;
         this.bucket = 0;
         this.wetQ = 0;
         this.glint = '';
@@ -1267,7 +1361,7 @@ export class RoofWeather {
     }
 
     get key() {
-        return `${this.bucket}|${this.wetQ}|${this.glint}${this.icicles ? '|ice' : ''}${this.sheen ? '|sheen' : ''}`;
+        return `${this.bucket}|${this.wetQ}|${this.glint}${this.icicles ? '|ice' : ''}${this.sheen ? '|sheen' : ''}${this.windSide ? '|wind' + this.windSide : ''}`;
     }
 
     /**
@@ -1284,6 +1378,7 @@ export class RoofWeather {
         // after (the same rule as the street's `_surfaceWetness`).
         const wetness = Math.max(raining ? precipitation : 0, Number(ground?.wetness) || 0);
         this.bucket = snowBucketOf(ground?.snowCover);
+        this.windSide = this.bucket && atmosphere?.weather ? Math.sign(baseWindX(atmosphere.weather)) : 0;
         this.wetQ = roofWetQuantum(wetness);
         this.glint = roofGlintSide(atmosphere, this.bucket);
         this.raining = raining && motionScale > 0;
@@ -1401,7 +1496,15 @@ export class RoofWeather {
         // the sprite's world top-left, the sun's sweep and the massing, for
         // the sun verdict (roofSunVerdict), cached per sweep and position.
         const litKey = this.glint && shade?.sweep ? `${shade.sweep.key}|${shade.ox},${shade.oy}` : '';
-        const key = `${this.key}|${litKey}`;
+        // Cache by panes, never by the per-frame shimmer or worker state.
+        let warmRooms = 0;
+        if (this.bucket && this.glassGate) {
+            map.windows ??= (getBuildingRoomProfile(type)?.slots || []).map(rect => windowRectBounds(rect));
+            for (let k = 0; k < map.windows.length; k++) {
+                if (this.glassGate(type, k) >= 0.35) warmRooms |= 1 << k;
+            }
+        }
+        const key = `${this.key}|${litKey}|${warmRooms}`;
         let entry = this._patches.get(type);
         if (entry?.key === key) return entry.empty ? null : entry;
         let lit = null;
@@ -1446,13 +1549,40 @@ export class RoofWeather {
         const image = ctx.createImageData(area.w, area.h);
         let written = paintRoofWeather(map, map.albedo, image.data, {
             bucket: this.bucket, wetQ: this.wetQ, glint: this.glint, lit, litKey, box: box || area, lightning: this.sheen,
+            windSide: this.windSide, warmRooms,
         });
-        if (ice) written += paintRoofIcicles(map, image.data, { bucket: this.bucket, wetQ: this.wetQ, box: area });
+        if (ice) written += paintRoofIcicles(map, image.data, { bucket: this.bucket, wetQ: this.wetQ, warmRooms, box: area });
         ctx.putImageData(image, 0, 0);
         entry.key = key;
         entry.empty = written === 0;
         entry.revision++;
         return entry.empty ? null : entry;
+    }
+
+    // The sculpted winter overlay sits above the weather patch. Reserve
+    // just the slate over room panes for the dynamic snow lip underneath.
+    // Cut once per source (including the inspection cutaway), so a room
+    // changing its light never creates a new seasonal texture.
+    winterLayer(type, layer) {
+        const map = this._maps.get(type);
+        if (!map?.windows?.length || map.width !== layer.w || map.height !== layer.h) return layer;
+        const cache = map.winterLayers ||= new WeakMap();
+        const cached = cache.get(layer.canvas);
+        if (cached) return cached;
+        const canvas = canvasOf(layer.w, layer.h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return layer;
+        ctx.drawImage(layer.canvas, 0, 0);
+        for (const { x, y, length } of map.lips) {
+            const melt = windowThaw(map.windows, -1, x, y, ROOF_WET_QUANTA);
+            if (!melt) continue;
+            for (let i = 0; i <= melt && i < length; i++) {
+                if (map.cls[(y - i) * map.width + x] === SLATE) ctx.clearRect(x, y - i, 1, 1);
+            }
+        }
+        const exposed = { ...layer, canvas, revision: layer.revision + ':eaves' };
+        cache.set(layer.canvas, exposed);
+        return exposed;
     }
 
     /**

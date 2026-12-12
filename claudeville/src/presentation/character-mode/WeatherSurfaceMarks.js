@@ -1,5 +1,7 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { VILLAGE_WALL_ROUTES } from '../../config/townPlan.js';
+import { rainReach, rainReachesGround } from './GroundWeatherField.js';
+import { updateWetFootsteps } from './WetFootsteps.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { collectDampMarks, isoFromTileKey, isoFromTile } from './WorldFrameRenderer.js';
 
@@ -9,95 +11,61 @@ const ATMOSPHERE_EFFECT_ASSETS = Object.freeze({
     rainSplash: 'atmosphere.rain.splash',
 });
 
+function wetStoneGlint(ctx, cx, cy, seed) {
+    const radius = 4 + Math.round(seed * 6);
+    ctx.fillRect(cx - radius, cy, radius * 2, 1);
+    ctx.fillRect(cx - radius + 3, cy - 1, radius, 1);
+    ctx.fillRect(cx - 1, cy + 2, radius - 2, 1);
+}
+
 export const weatherSurfaceMarks = {
-    // Weather→agent response: while rain or storm is active, tiny splash
-    // particles pop at agent feet. Atmospheric only — accumulator-rate spawns
-    // capped per frame, skipped when the shared particle pool is near its
-    // budget, and switched off entirely under reduced motion (motionScale 0).
     _updateRainSplashes(dt = 16) {
-        if (!this.motionScale || this.agentSprites.size === 0) {
-            this._rainSplashAccumulator = 0;
-            return;
-        }
-        const weather = this._lastAtmosphere?.weather || null;
-        const raining = weather && (weather.type === 'rain' || weather.type === 'storm');
-        if (!raining) {
-            this._rainSplashAccumulator = 0;
-            return;
-        }
-
-        const maxParticles = this.particleSystem.maxParticles || 240;
-        if ((this.particleSystem.particles.length || 0) > maxParticles - 60) return;
-
-        const intensity = Math.max(0, Math.min(1, Number(weather.intensity) || 0));
-        const stormBoost = weather.type === 'storm' ? 1.5 : 1;
-        const agentWeight = Math.min(this.agentSprites.size, 16);
-        const splashesPerSecond = (0.4 + intensity * 0.8) * stormBoost * agentWeight * this.motionScale;
-        const frameDt = Math.max(0, Math.min(120, Number(dt) || 0));
-        this._rainSplashAccumulator += splashesPerSecond * (frameDt / 1000);
-
-        const spawns = Math.min(3, Math.floor(this._rainSplashAccumulator));
-        if (spawns <= 0) return;
-        this._rainSplashAccumulator -= spawns;
-
-        const sprites = Array.from(this.agentSprites.values());
-        for (let i = 0; i < spawns; i++) {
-            const sprite = sprites[Math.floor(Math.random() * sprites.length)];
-            if (!sprite || sprite.isArrivalPending?.()) continue;
-            // Feet sit ~7px below the sprite anchor (matches footstep dust).
-            this.particleSystem.spawn('rainSplash', sprite.x, sprite.y + 7, 1, {
-                spread: 5,
-                sortY: sprite._depthSortY ?? sprite.y,
-            });
-        }
+        updateWetFootsteps(this, dt);
     },
 
     _drawWeatherPuddles(ctx) {
         const reactions = this._atmosphereReactions || {};
         const alphaBase = reactions.puddleAlpha || 0;
         if (alphaBase <= 0.025) return;
-        const { startX, endX, startY, endY } = this._getVisibleTileBounds(2);
         const pulseFrame = this.motionScale ? this.waterFrame : STATIC_WATER_SHIMMER;
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        for (let y = startY; y <= endY; y++) {
-            for (let x = startX; x <= endX; x++) {
-                if ((x + y) % 2 !== 0) continue;
-                const key = `${x},${y}`;
-                const eligible = this.townSquareTiles?.has(key)
-                    || this.mainAvenueTiles?.has(key)
-                    || this.pathTiles?.has(key)
-                    || this.dirtPathTiles?.has(key);
-                if (!eligible || this._isVisualWaterTile(x, y, key) || this.bridgeTiles?.has(key)) continue;
-                const seed = this.terrainSeed[y * MAP_SIZE + x] || 0;
-                if (seed < 0.58) continue;
-                const screenX = (x - y) * TILE_WIDTH / 2;
-                const screenY = (x + y) * TILE_HEIGHT / 2;
-                const pulse = this.motionScale ? (Math.sin(pulseFrame * 1.4 + seed * 7.1) + 1) / 2 : 0.55;
-                const warm = reactions.warmGlint || 0;
-                const alpha = Math.min(0.18, alphaBase * (0.18 + seed * 0.22 + pulse * 0.12));
-                ctx.fillStyle = warm > 0.12
-                    ? `rgba(255, 214, 148, ${alpha * 0.72})`
-                    : `rgba(180, 230, 235, ${alpha})`;
-                ctx.beginPath();
-                ctx.ellipse(
-                    Math.round(screenX + (seed - 0.5) * 18),
-                    Math.round(screenY + 2 + (seed - 0.5) * 5),
-                    7 + seed * 8,
-                    2.4 + seed * 2.2,
-                    -0.18 + seed * 0.32,
-                    0,
-                    Math.PI * 2,
-                );
-                ctx.fill();
-                if (seed > 0.74) {
-                    this._drawAtmosphereEffectSprite(ctx, ATMOSPHERE_EFFECT_ASSETS.rainSplash, {
-                        x: screenX + (seed - 0.5) * 18,
-                        y: screenY - 1 + (seed - 0.5) * 5,
-                        alpha: Math.min(0.22, alphaBase * (0.22 + pulse * 0.18)),
-                        scale: 0.58 + seed * 0.28,
-                        rotation: -0.18 + seed * 0.34,
-                    });
+        // Once the R8 mask arrives, WorldFrameRenderer draws the real
+        // street puddles. Keep the independent shore sheen below them.
+        if (!this.groundPuddleMask?.data) {
+            const { startX, endX, startY, endY } = this._getVisibleTileBounds(2);
+            const reach = rainReach(this._lastAtmosphere?.weather);
+            for (let y = startY; y <= endY; y++) {
+                for (let x = startX; x <= endX; x++) {
+                    if ((x + y) % 2 !== 0) continue;
+                    const key = `${x},${y}`;
+                    const eligible = this.townSquareTiles?.has(key)
+                        || this.mainAvenueTiles?.has(key)
+                        || this.pathTiles?.has(key)
+                        || this.dirtPathTiles?.has(key);
+                    if (!eligible || this._isVisualWaterTile(x, y, key) || this.bridgeTiles?.has(key)) continue;
+                    const seed = this.terrainSeed[y * MAP_SIZE + x] || 0;
+                    if (seed < 0.58) continue;
+                    const screenX = (x - y) * TILE_WIDTH / 2;
+                    const screenY = (x + y) * TILE_HEIGHT / 2;
+                    if (!rainReachesGround(null, screenX, screenY, reach, this.world?.buildings)) continue;
+                    const pulse = this.motionScale ? (Math.sin(pulseFrame * 1.4 + seed * 7.1) + 1) / 2 : 0.55;
+                    const warm = reactions.warmGlint || 0;
+                    const alpha = Math.min(0.18, alphaBase * (0.18 + seed * 0.22 + pulse * 0.12));
+                    ctx.fillStyle = warm > 0.12
+                        ? `rgba(255, 214, 148, ${alpha * 0.72})`
+                        : `rgba(180, 230, 235, ${alpha})`;
+                    wetStoneGlint(ctx, Math.round(screenX + (seed - 0.5) * 18),
+                        Math.round(screenY + 2 + (seed - 0.5) * 5), seed);
+                    if (seed > 0.74) {
+                        this._drawAtmosphereEffectSprite(ctx, ATMOSPHERE_EFFECT_ASSETS.rainSplash, {
+                            x: screenX + (seed - 0.5) * 18,
+                            y: screenY - 1 + (seed - 0.5) * 5,
+                            alpha: Math.min(0.22, alphaBase * (0.22 + pulse * 0.18)),
+                            scale: 0.58 + seed * 0.28,
+                            rotation: -0.18 + seed * 0.34,
+                        });
+                    }
                 }
             }
         }
@@ -128,17 +96,9 @@ export const weatherSurfaceMarks = {
                 ctx.fillStyle = warm > 0.12
                     ? `rgba(255, 208, 142, ${alpha * 0.7})`
                     : `rgba(168, 222, 230, ${alpha})`;
-                ctx.beginPath();
-                ctx.ellipse(
-                    Math.round(screenX + (seed - 0.5) * 16),
-                    Math.round(screenY + 3 + (seed - 0.5) * 4),
-                    6 + seed * 7,
-                    2.1 + seed * 1.8,
-                    -0.16 + seed * 0.3,
-                    0,
-                    Math.PI * 2,
-                );
-                ctx.fill();
+                const cx = Math.round(screenX + (seed - 0.5) * 16);
+                const cy = Math.round(screenY + 3 + (seed - 0.5) * 4);
+                wetStoneGlint(ctx, cx, cy, seed);
             }
         }
     },

@@ -10,6 +10,7 @@
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { buildingCenterToWorld } from './Projection.js';
 import { supportHeight } from './SurfaceProjection.js';
+import { rainReach, rainReachesGround } from './GroundWeatherField.js';
 import { getCoastField } from './CoastBake.js';
 
 // Texels above the ground point a mark occupies (splash crown, firefly hover).
@@ -25,7 +26,19 @@ const SPLASH_SHORE_MARGIN = -0.15;
 const cache = new WeakMap();
 
 export function openGroundTiles(host) {
-    return classify(host)?.open || EMPTY;
+    const ground = classify(host);
+    if (!ground) return EMPTY;
+    const field = host.groundField?.weather;
+    const reach = rainReach(host._lastAtmosphere?.weather);
+    // Both the overlay and the resident rain mask read this list. Test the
+    // plan coordinate before projection onto a terrace or stair.
+    if (ground.field !== field || ground.reach !== reach) {
+        ground.field = field;
+        ground.reach = reach;
+        ground.exposed = Object.freeze(ground.open.filter(tile =>
+            rainReachesGround(field, tile.x, tile.y + tile.supportH, reach, host.world?.buildings)));
+    }
+    return ground.exposed;
 }
 
 export function fireflyGroundTiles(host) {
@@ -72,7 +85,7 @@ function classify(host) {
             firefly.push(tile);
         }
     }
-    const result = Object.freeze({ open: Object.freeze(open), firefly: Object.freeze(firefly) });
+    const result = { open: Object.freeze(open), firefly: Object.freeze(firefly) };
     cache.set(host, result);
     return result;
 }

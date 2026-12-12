@@ -16,7 +16,7 @@ import { ornamentPlan, sampleFramePressure } from './MarkGovernor.js';
 import { baseWindX, cloudCourseDrift, windAt } from './Wind.js';
 import { applyGradeToRgb, capSaturation, gradeKeyMinute } from './GradeEvaluator.js';
 import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, overcastPearlShare, RAIN_START_PRECIPITATION } from './CoastBake.js';
-import { extractPuddleSites } from './GroundWeatherField.js';
+import { extractPuddleSites, rainReach, rainReachesGround } from './GroundWeatherField.js';
 import { lookStrength } from './LookStrengths.js';
 import { precipitationIsFrozen } from './GroundState.js';
 
@@ -1144,6 +1144,8 @@ export class WeatherRenderer {
             if (visible.length) {
                 let count = Math.round(SPLASH_STAMP_MIN_COUNT + (SPLASH_STAMP_MAX_COUNT - SPLASH_STAMP_MIN_COUNT) * driveT);
                 if (!drawRaised && overlayShare < 1) count = Math.round(count * overlayShare);
+                const field = this.sceneContext?.groundWeatherField?.();
+                const reach = rainReach(atmosphere?.weather);
                 const stampSeed = (seed + Math.imul(this._splashStampSeed + 1, 0x85ebca6b)) >>> 0;
                 for (let i = 0; i < count; i++) {
                     const tile = visible[Math.floor(random01(stampSeed, i + 11) * visible.length)];
@@ -1151,11 +1153,11 @@ export class WeatherRenderer {
                     // Anywhere near the middle of the tile's diamond.
                     const u = random01(stampSeed, i + 29) - 0.5;
                     const v = random01(stampSeed, i + 53) - 0.5;
-                    this._splashes.push({
-                        x: Math.round(tile.x + (u - v) * TILE_WIDTH / 2 * 0.6),
-                        y: Math.round(tile.y + (u + v) * TILE_HEIGHT / 2 * 0.6),
-                        born: now,
-                    });
+                    const x = Math.round(tile.x + (u - v) * TILE_WIDTH / 2 * 0.6);
+                    const y = Math.round(tile.y + (u + v) * TILE_HEIGHT / 2 * 0.6);
+                    if (rainReachesGround(field, x, y + (tile.supportH || 0), reach)) {
+                        this._splashes.push({ x, y, born: now });
+                    }
                 }
             }
         }
@@ -1188,13 +1190,20 @@ export class WeatherRenderer {
         const now = this.elapsedMs;
         const totalLifeMs = PUDDLE_RING_FRAMES.length * PUDDLE_RING_FRAME_MS;
 
+        const field = this.sceneContext?.groundWeatherField?.();
+        const reach = rainReach(atmosphere?.weather);
+        const rawPuddles = this.sceneContext?.puddleLevel?.() ?? atmosphere?.groundState?.puddles;
+        const puddleLevel = Number.isFinite(Number(rawPuddles)) ? clamp(Number(rawPuddles), 0, 1) : 0;
+        const exposed = site => puddleLevel > PUDDLE_LEVEL_EPSILON
+            && !(site.threshold > puddleLevel) && rainReachesGround(field, site.x, site.y, reach);
+
         // Expire finished rings first and index currently occupied sites so
         // every site holds at most 1 active ring.
         const activeSites = new Set();
         let kept = 0;
         for (const ring of this._puddleRings) {
             const age = ringAgeMs(now, ring.born);
-            if (age < 0 || age >= totalLifeMs) continue;
+            if (age < 0 || age >= totalLifeMs || !exposed(ring.site)) continue;
             this._puddleRings[kept++] = ring;
             activeSites.add(ring.site);
         }
@@ -1204,12 +1213,9 @@ export class WeatherRenderer {
         // W2-Fix-B — rings ride the ground history's standing water: no level
         // (or a dry one) means no rings, matching the resident puddle courses
         // that draw nothing at `puddles <= 0.001`.
-        const rawPuddles = this.sceneContext?.puddleLevel?.() ?? atmosphere?.groundState?.puddles;
-        const puddleLevel = Number.isFinite(Number(rawPuddles)) ? clamp(Number(rawPuddles), 0, 1) : 0;
         const visible = [];
         for (const site of puddleLevel > PUDDLE_LEVEL_EPSILON ? sites : []) {
-            if (site.threshold != null && puddleLevel < site.threshold) continue;
-            if (!inRect(site, view)) continue;
+            if (!inRect(site, view) || !exposed(site)) continue;
             visible.push(site);
         }
 

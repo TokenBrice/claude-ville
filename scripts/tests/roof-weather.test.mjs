@@ -639,3 +639,102 @@ test('the facade ramp edits keep the roof class and snow-cap masks', () => {
         assert.equal(paintRoofWeather(map, albedo.data, out, { bucket: 4 }), cover, `${type} full cover`);
     }
 });
+
+test('the Archive banks snow at the gallery and changes its ridge with the prevailing wind', () => {
+    const sprite = landmark('archive');
+    const { map } = sprite;
+    const bareEdge = new Set(paint({ ...sprite, map: { ...map, lips: [] } }, { bucket: 1 }).texels);
+    const settled = new Set(paint(sprite, { bucket: 1 }).texels);
+    const gained = [...settled].filter(p => !bareEdge.has(p));
+    assert.ok(gained.length > 100);
+    assert.ok(gained.every(p => onRoof(sprite, p) && map.lips.some(lip =>
+        lip.x === p % map.width && lip.y - Math.floor(p / map.width) < 5 && lip.y >= Math.floor(p / map.width))));
+    const left = new Set(paint(sprite, { bucket: 1, windSide: 1 }).texels);
+    const right = new Set(paint(sprite, { bucket: 1, windSide: -1 }).texels);
+    for (const [upwind, downwind] of [[left, right], [right, left]]) {
+        const crest = [...upwind].filter(p => !downwind.has(p));
+        assert.ok(crest.length > 40);
+        assert.ok(crest.every(p => map.fromTop[p] < 4 && onRoof(sprite, p)));
+    }
+});
+
+test('lit reading rooms thaw only the nearby eave and steady panes reuse the same roof patch', t => {
+    globalThis.document = { createElement: () => {
+        const canvas = {};
+        canvas.getContext = () => ({
+            createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+            putImageData: image => { canvas.data = image.data; },
+            drawImage: image => { canvas.data = image.data.slice(); },
+            clearRect: (x, y, w, h) => {
+                assert.equal(w * h, 1);
+                canvas.data[(y * canvas.width + x) * 4 + 3] = 0;
+            },
+        });
+        return canvas;
+    } };
+    t.after(() => delete globalThis.document);
+    const sprite = new BuildingSprite();
+    const { albedo, map } = landmark('archive');
+    map.albedo = albedo.data;
+    map.iceChannels = {};
+    const roof = sprite.roofWeather;
+    roof._maps.set('archive', map);
+    let light = 0;
+    sprite.roomGlassGate = (type, room) => type === 'archive' && room === 0 ? light : 0;
+    const sync = (windX, motion = 1) => roof.sync({ weather: { windX, frozen: true, precipitation: 0.9 } },
+        { snowCover: 1, wetness: 0 }, motion, 400);
+    sync(-1);
+    const cold = roof.patch('archive');
+    const before = cold.canvas.data.slice();
+    const winter = PNG.sync.read(readFileSync(new URL('building.archive/winter.png', DIR)));
+    sprite.assets = {
+        getEntry: () => ({ layers: { winter: { seasonal: 'winter' } } }),
+        get: () => winter,
+    };
+    roof.season = 'winter';
+    const building = { type: 'archive' };
+    const layer = sprite.buildingSeasonalLayerFor(building);
+    assert.equal(layer.revision, 'seasonal:winter:eaves');
+    const revision = cold.revision;
+    light = 0.75;
+    const warm = roof.patch('archive');
+    assert.equal(warm.revision, revision + 1);
+    let changed = 0;
+    let visible = 0;
+    const pane = map.windows[0];
+    for (let o = 0; o < before.length; o += 4) {
+        if (warm.canvas.data[o] === before[o]) continue;
+        const x = warm.left + (o / 4) % warm.w;
+        const y = warm.top + Math.floor(o / 4 / warm.w);
+        assert.ok(Math.abs(x - pane.left - pane.w / 2) < 11 && y < pane.top);
+        changed++;
+        if (!layer.canvas.data[(y * map.width + x) * 4 + 3]) visible++;
+    }
+    assert.ok(changed > 30 && changed < 100);
+    assert.ok(visible >= 30, 'the painted winter sheet leaves the thaw visible');
+    assert.equal(sprite.buildingSeasonalLayerFor(building), layer, 'one seasonal texture across changes of light');
+    light = 1;
+    sync(-0.4, 0);
+    assert.equal(roof.patch('archive').revision, revision + 1);
+    assert.equal(roof.drip('archive'), null);
+    light = 0;
+    assert.deepEqual(roof.patch('archive').canvas.data, before);
+    sync(1);
+    assert.notDeepEqual(roof.patch('archive').canvas.data, before);
+
+    const storm = { weather: { type: 'storm', precipitation: 1, frozen: false } };
+    roof.sync(storm, {}, 1, 0);
+    const drip = roof.drip('archive');
+    assert.equal(new Set(map.drips.map(point => point.phase)).size, 4);
+    for (const point of map.drips) {
+        const frame = (9 - point.phase + drip.frames) % drip.frames;
+        const o = ((point.y + 17 - drip.top) * drip.canvas.width + frame * drip.w + point.x - drip.left) * 4;
+        assert.equal(drip.canvas.data[o + 3], 255, 'the separated drop falls down the sheltered wall');
+    }
+    roof.sync(storm, {}, 1, 90);
+    assert.equal(roof.drip('archive').sx, drip.w);
+    roof.sync(storm, {}, 0, 180);
+    assert.equal(roof.drip('archive'), null);
+    assert.ok(roof.patch('archive'), 'the wet course remains in reduced motion');
+    sprite.dispose();
+});

@@ -59,6 +59,10 @@
 // 'weather').
 
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
+import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
+import { REST_STANDS, VILLAGE_GATE } from '../../config/townPlan.js';
+import { BUILDING_DEFS } from '../../config/buildings.js';
+import { baseWindX } from './Wind.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 
 export const GROUND_WEATHER_TEXEL_W = 2;
@@ -127,6 +131,56 @@ export function groundWeatherTexel(field, worldX, worldY) {
     if (col < 0 || row < 0 || col >= field.cols || row >= field.rows) return [...GROUND_WEATHER_NEUTRAL];
     const o = (row * field.cols + col) * 4;
     return [field.data[o], field.data[o + 1], field.data[o + 2], field.data[o + 3]];
+}
+
+// The same roofed waiting places as CrowdRoutine.squallShelter. These
+// overhangs reach beyond a footprint (the gate has no building footprint).
+const ALCOVES = [
+    VILLAGE_GATE,
+    REST_STANDS.tavern.tiles[0],
+    BUILDING_DEFS.find(b => b.type === 'archive').visitTiles.find(t => t.queueGroup === 'archive-alcove'),
+].map(({ tileX, tileY }) => ({ x: (tileX - tileY) * TILE_WIDTH / 2, y: (tileX + tileY) * TILE_HEIGHT / 2 }));
+
+// The last stretch of a slanting drop under an overhang, in world pixels.
+// Use the prevailing wind so a passing gust never rebuilds the GPU tile mask.
+export function rainReach(weather) {
+    const wind = baseWindX(weather);
+    return Math.sign(wind) * (Math.abs(wind) > 1 ? 12 : Math.abs(wind) > 0.5 ? 6 : 0);
+}
+
+function rainCover(field, x, y, buildings) {
+    for (const alcove of ALCOVES) {
+        if (Math.abs(x - alcove.x) + 2 * Math.abs(y - alcove.y) < 26) return 1;
+    }
+    if (field) {
+        const col = Math.floor((x - field.x0) / field.texelW);
+        const row = Math.floor(y - field.y0);
+        if (col < 0 || row < 0 || col >= field.cols || row >= field.rows) return 1;
+        const o = (row * field.cols + col) * 4;
+        return field.data[o] === 255 ? 1 : field.data[o + 1] / 255;
+    }
+    // Canvas without a weather field still has the bake's eave geometry.
+    const tx = x / TILE_WIDTH + y / TILE_HEIGHT;
+    const ty = y / TILE_HEIGHT - x / TILE_WIDTH;
+    let cover = 0;
+    for (const b of (buildings || BUILDING_DEFS).values()) {
+        const dx = tx - (b.position?.tileX ?? b.x);
+        const dy = ty - (b.position?.tileY ?? b.y);
+        const u = Math.max(0, -dx, dx - b.width);
+        const v = Math.max(0, -dy, dy - b.height);
+        if (u >= EAVE_REACH || v >= EAVE_REACH) continue;
+        const eave = Math.min(1, (EAVE_REACH - Math.hypot(u, v)) / (0.4 * EAVE_REACH));
+        cover = Math.max(cover, eave * (BUILDING_GROUNDING_PROFILES[b.type]?.shelter ?? 1));
+    }
+    return cover;
+}
+
+// The upwind end of a slanted drop may clear the edge of a canopy, but
+// never let a drop slip through a solid wall or onto water.
+export function rainReachesGround(field, x, y, reach = 0, buildings = null) {
+    const cover = rainCover(field, x, y, buildings);
+    if (cover < 0.5) return true;
+    return cover < 1 && reach !== 0 && rainCover(field, x - reach, y, buildings) < 0.5;
 }
 
 /** Decodes one texel's bytes. */
