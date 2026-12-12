@@ -126,7 +126,7 @@ import { GROUND_WET_GLSL, GROUND_WET_UNIFORMS_GLSL, GROUND_WET_MIRROR_GLSL } fro
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../config/constants.js';
 import { ART_RAMPS } from '../../../config/artPalette.js';
 import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
-import { glslMaterialWeatherFunctions } from '../MaterialRegistry.js';
+import { glslMaterialWeatherFunctions, MATERIAL_CLASS_IDS } from '../MaterialRegistry.js';
 import { sourceEnergyFor } from '../AtmosphereState.js';
 import {
     columnMajor,
@@ -2901,7 +2901,10 @@ void main() {
         color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, u_waterMood.x);
     }
     int face = int(floor(geometry.b * 255.0 / 64.0));
-    bool faced = surfaceCoded && (v_flags & ${GPU_RECORD_FLAGS.faceGrade}u) != 0u && !reflectRecord;
+    // Fire has its own light. Keep the orange core out of the wall's
+    // directional tint and saturation guard, including under the banked mask.
+    bool faced = surfaceCoded && (v_flags & ${GPU_RECORD_FLAGS.faceGrade}u) != 0u && !reflectRecord
+        && material != ${MATERIAL_CLASS_IDS.fire}.0;
     float k = NO_FACE;
     if (faced) { k = u_faceKey[face]; }
     else if (u_terrainBatch && !waterMaterial && u_shadeRect.w > 0.0) {

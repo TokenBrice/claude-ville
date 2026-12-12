@@ -805,7 +805,9 @@ fn sceneSurface() -> SurfaceSample {
     color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, frame.waterMood.x);
   }
   let face = i32(floor(geometry.b * 255.0 / 64.0));
-  let faced = surfaceCoded && (v_flags & RECORD_FLAG_FACE_GRADE) != 0u && !reflectRecord;
+  // The furnace mouth emits its own light, independent of wall orientation.
+  let faced = surfaceCoded && (v_flags & RECORD_FLAG_FACE_GRADE) != 0u && !reflectRecord
+      && material != ${MATERIAL_CLASS_IDS.fire}.0;
   var k = NO_FACE;
   if (faced) { k = frame.faceKey[face]; }
   else if (batch.terrainBatch != 0u && !waterMaterial && frame.shadeRect.w > 0.0) {
