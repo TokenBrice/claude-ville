@@ -8,7 +8,6 @@ import {
     GULL_OFFMAP_GATEWAYS,
     GULL_ROUTE_SPEED_SCALE,
     GULL_STAGING_WAYPOINTS,
-    LAND_BIRD_ROUTES,
     LIVESTOCK_ROUTES,
     DEER_DAWN_ROUTE,
     CALM_WATER_FAUNA,
@@ -31,6 +30,7 @@ import { monthIndexForAtmosphere } from './SeasonalAmbience.js';
 import { dayShiftFor } from './AtmosphereState.js';
 import { ambientEventProgress, dayPartBeatLive } from './AmbientEvents.js';
 import { squallApproach } from './CoastBake.js';
+import { canopyPose, canopyRoutes, drawPerchedSongbird } from './SongbirdRoutes.js';
 import { baseWindX } from './Wind.js';
 
 // 6.7 — the ambient-life budget (output/claudeville-opus55-aesthetic/
@@ -68,12 +68,12 @@ const GULL_WHEEL_RATE = 0.14;
 // W6.2 — the scheduled `gull-fishing-run` (AmbientEvents, frequent tier):
 // one gull of an always-flying lane peels off over FISHING_BLEND of the run,
 // flies FISHING_TURNS slow, tightening circuits of open water FISHING_ORBIT
-// tiles wide, folds into one dive over FISHING_DIVE of the circuit, climbs
+// tiles wide, brakes at the surface, skims across the shoal, climbs
 // and rejoins its lane.
 const FISHING_BLEND = 0.14;
 const FISHING_TURNS = 1.15;
 const FISHING_ORBIT = 1.5;
-const FISHING_DIVE = Object.freeze([0.44, 0.6]);
+const GULL_WATERLINE = 4; // level wings, fourth texel below the anchor
 const FISHING_SEARCH_TILES = 8;
 // AW-P8a — dragonflies over the lily-pad clusters on summer days (Jun–Aug),
 // by day, out of rain: 5 at the wide shot, 8 from z2 (relaxed 2026-11-23,
@@ -265,7 +265,6 @@ const FAUNA_NIGHT_STEPS = 8;
 const FAUNA_NIGHT_KNEE = ART_RAMPS.ashlar[6];
 const FAUNA_NIGHT_CEILING = ART_RAMPS.ashlar[8];
 const GULL_SHADOW = 'rgba(7, 18, 30, 0.22)';
-const SONGBIRD_SHADOW = 'rgba(0, 0, 0, 0.16)';
 // W8.4a (AD-P11 / AW-P15) — the livestock region: cow, sheep and goat in
 // the farm's paddock on the north shore, a hen by its skeps, a dog at the
 // Forge front and a cat on the Archive plaza (LIVESTOCK_ROUTES), plus the
@@ -282,6 +281,7 @@ const SONGBIRD_SHADOW = 'rgba(0, 0, 0, 0.16)';
 const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 6], [0, 3]]);
 const FAUNA_SHEET_ROWS = Object.freeze(['south', 'east', 'north', 'west']);
 const LIVESTOCK_AWAY_MS = 8000;
+const RETREAT_SHARE = 0.75; // walk the first six seconds, fade over the last two
 const LIVESTOCK_SHADOW = 'rgba(0, 0, 0, 0.16)';
 // Walk cadence: frames per second scale with speed (a trot is quicker).
 const LIVESTOCK_FPS_PER_TILE_S = 26;
@@ -318,7 +318,7 @@ export const WILDLIFE_SCENE_CATEGORY = Object.freeze({
     },
     canvasFallback(ctx, drawable, zoom, context = {}) {
         const wildlife = context.renderer?.wildlifeRenderer;
-        wildlife?.drawSceneLayer?.(ctx, context.renderNow);
+        wildlife?.drawSceneLayer?.(ctx);
     },
     unsupported: 'overlay-safe',
     overlayBand: 40,
@@ -332,8 +332,7 @@ export class WildlifeRenderer {
         this.host = host;
         this.openSeaFlockBirds = this._buildOpenSeaFlockBirds();
         this._landBirdRoutes = null;
-        this._landBirdLastNow = 0;
-        this._sceneFrameToken = null;
+        this._landBirdPose = {};
         this._sceneFrameNow = 0;
         this._visibleGullIds = new Set();
         this._visibleFireflyIds = new Set();
@@ -352,7 +351,7 @@ export class WildlifeRenderer {
         // of the way the flock has wheeled inland.
         this._gullBand = [0, 0];
         this._gullBandAt = 0;
-        this._gullLaneStates = Array.from({ length: GULL_LANE_COUNT }, () => ({ cycle: NaN, fly: false }));
+        this._gullLaneStates = Array.from({ length: GULL_LANE_COUNT }, () => ({ cycle: NaN, fly: false, delay: 0 }));
         this._gullInland = 0;
         this._gullInlandAt = 0;
         this._islandHeartTile = null;
@@ -385,9 +384,10 @@ export class WildlifeRenderer {
         // while that actor may walk), the eased away shares (0 out, 1 in) and
         // the reused per-frame records.
         this._livestockClocks = null;
-        this._livestockAt = 0;
+        this._livestockAt = null;
         this._livestockAwayNight = 0;
         this._livestockAwayWet = 0;
+        this._refuge = 0;
         this._livestockBudget = { cap: 0, reason: null, walking: false };
         this._livestockPoses = LIVESTOCK_ROUTES.map(() => ({ tileX: 0, tileY: 0, walking: false, dir: 'south', frame: 0, alpha: 1, x: 0, y: 0, route: null }));
         this._livestockOrder = [];
@@ -399,13 +399,10 @@ export class WildlifeRenderer {
         this.visualBeat = beat;
     }
 
-    drawSceneLayer(ctx, frameToken = null) {
-        if (this._sceneFrameToken !== frameToken) {
-            this._sceneFrameToken = frameToken;
-            this._sceneFrameNow = (typeof performance !== 'undefined' && performance.now)
-                ? performance.now()
-                : Date.now();
-        }
+    drawSceneLayer(ctx) {
+        // Same elapsed time for both passes, including eased weather moves.
+        // Beat-locked lights alone use the performance timestamp.
+        this._sceneFrameNow = this.host.motionTimeMs || 0;
         // The resident overlay is ungraded, so fauna drawn there wears the C2
         // grade through cached tinted frames; the Canvas world pass is graded
         // after the fact and draws the authored art. Fireflies are light: they
@@ -418,9 +415,9 @@ export class WildlifeRenderer {
         this.drawWaterfowl(ctx);
         this.drawLivestock(ctx);
         this.drawDragonflies(ctx);
-        if (overlay) this.drawFireflies(ctx, this._sceneFrameNow);
+        if (overlay) this.drawFireflies(ctx);
         this.drawOpenSeaGulls(ctx);
-        this.drawLandBirds(ctx, this._sceneFrameNow);
+        this.drawLandBirds(ctx);
     }
 
     drawFishSchools(ctx) {
@@ -490,7 +487,8 @@ export class WildlifeRenderer {
         let fromX = NaN;
         let fromY = NaN;
         const run = this._fishing;
-        if (run?.diving && Math.hypot(run.diveTileX - point.tileX, run.diveTileY - point.tileY) <= FISH_DIVE_REACH) {
+        if (run?.diving && run.startMs === this.host.ambientEvents?.frequent?.startMs
+            && Math.hypot(run.diveTileX - point.tileX, run.diveTileY - point.tileY) <= FISH_DIVE_REACH) {
             fromX = run.diveTileX;
             fromY = run.diveTileY;
         } else {
@@ -641,18 +639,13 @@ export class WildlifeRenderer {
         }
     }
 
-    // Songbirds flitting on small looping flight paths between the trees of the
-    // inhabited belt — the land analogue of the sea gulls. Wing frames cycle
-    // when motion is on; under reduced motion one bird sits perched. The wide
-    // shot's one bird flies the west or south-east loop first, away from the
-    // Command plaza where the thought bubbles gather. W6.4: once the forecast
-    // squall is on the sea each bird finishes its flutter, perches and stays
-    // hidden in the trees until the weather clears.
-    drawLandBirds(ctx, frameNow = null) {
+    // The perched frame sits on the crown itself. No ground shadows
+    // through a canopy, across the bridge deck or over a roof.
+    drawLandBirds(ctx) {
         this._drawn.songbirds = 0;
-        if (!this.host.sprites || !LAND_BIRD_ROUTES.length) return;
-        const reduced = !this.host.motionScale;
-        const weather = this.host._lastAtmosphere?.weather || null;
+        if (!this.host.sprites || !this.host.treePropSprites?.length) return;
+        const reduced = !(this.host.motionScale > 0);
+        const weather = this.host._lastAtmosphere?.weather;
         const approach = squallApproach(weather);
         const budget = songbirdBudget({
             zoom: this._zoom(),
@@ -661,96 +654,35 @@ export class WildlifeRenderer {
             motionScale: this.host.motionScale,
             approach,
         }, this._songbirdBudget);
-        const settling = !reduced && approach && budget.reason === 'weather'
-            && this._weatherType() !== 'rain' && this._weatherType() !== 'storm' && this._phase() !== 'night';
+        const settling = !reduced && approach && this._phase() !== 'night';
         this._songbirdsSettling = settling;
         const cap = settling ? zoomCap(SONGBIRD_ZOOM_CAPS, this._zoom()) : budget.cap;
-        if (cap <= 0) return;
-        if (!this._landBirdRoutes) {
-            this._landBirdRoutes = LAND_BIRD_ROUTES.map((r) => ({
-                route: this._normalizeGullRoute(r.points),
-                speed: r.speed ?? 0.018,
-                altitude: r.altitude ?? 26,
-                phase: r.phase ?? 0,
-                wingRate: r.wingRate ?? 6,
-                // #39 — flutter-pause: songbirds flutter along the route, then
-                // perch-hold for 1–3s at the route point before fluttering on.
-                // `progress` advances only while fluttering; held position is
-                // captured at the moment a perch begins. State seeds vary so the
-                // three birds don't perch in unison.
-                progress: (r.phase ?? 0) % 1,
-                state: 'flutter',
-                stateUntil: 0,
-                perchProgress: (r.phase ?? 0) % 1,
-            }));
-        }
-        const now = Number.isFinite(frameNow)
-            ? frameNow
-            : (typeof performance !== 'undefined' && performance.now)
-                ? performance.now()
-                : Date.now();
-        const dtMs = this._landBirdLastNow ? Math.max(0, Math.min(120, now - this._landBirdLastNow)) : 0;
-        this._landBirdLastNow = now;
+        if (!cap) return;
+        const routes = this._landBirdRoutes ||= canopyRoutes(this.host);
         const visible = this.host._getVisibleTileBounds(3);
-        let drawn = 0;
-        const birds = this._landBirdRoutes;
-        const first = cap === 1 && birds.length > 1 ? 1 : 0;
-        ctx.save();
-        for (let n = 0; n < birds.length; n++) {
-            const bird = birds[(first + n) % birds.length];
-            if (drawn >= cap) break;
-            if (!settling) bird.settled = false;
-            if (bird.settled) continue;
-            let progress;
-            let perched;
-            if (reduced) {
-                // Reduced motion: a static perched bird, held at a
-                // deterministic point on its route.
-                progress = bird.phase % 1;
-                perched = true;
-            } else {
-                if (now >= bird.stateUntil) {
-                    if (bird.state === 'flutter') {
-                        bird.state = 'perch';
-                        bird.perchProgress = bird.progress;
-                        bird.stateUntil = now + 1000 + this._gullUnitNoise(bird.phase * 17.3 + now * 0.0001) * 2000;
-                    } else {
-                        bird.state = 'flutter';
-                        bird.stateUntil = now + 1400 + this._gullUnitNoise(bird.phase * 23.9 + now * 0.0002) * 2600;
-                    }
-                }
-                if (bird.state === 'flutter') {
-                    bird.progress = ((bird.progress + bird.speed * (dtMs / 16)) % 1 + 1) % 1;
-                }
-                progress = bird.state === 'perch' ? bird.perchProgress : bird.progress;
-                perched = bird.state === 'perch';
-                if (settling && perched) {
-                    bird.settled = true;
-                    continue;
-                }
-            }
-            const p = this._pointOnGullRoute(bird.route, progress);
-            const bx = Math.floor(p.tileX);
-            const by = Math.floor(p.tileY);
-            if (bx < visible.startX - 2 || bx > visible.endX + 2 || by < visible.startY - 2 || by > visible.endY + 2) continue;
-            const gx = Math.round(tileWorldX(p.tileX, p.tileY));
-            const gy = Math.round(tileWorldY(p.tileX, p.tileY));
-            ctx.fillStyle = SONGBIRD_SHADOW;
-            ctx.fillRect(gx - 3, gy, 6, 1);
-            ctx.fillRect(gx - 2, gy + 1, 4, 1);
-            let frame = 'prop.songbird';
-            if (!reduced && !perched) {
-                const f = Math.floor(this.host.waterFrame * bird.wingRate + bird.phase * 11) % 4;
-                frame = f === 0 ? 'prop.songbird.up' : f === 2 ? 'prop.songbird.down' : 'prop.songbird';
-            }
-            // Perched birds settle lower (drop the flight altitude toward a
-            // rooftop sit) and use the level wings-folded frame.
-            const altitude = perched ? bird.altitude * 0.18 : bird.altitude;
-            this._drawFauna(ctx, frame, gx, gy - altitude);
-            drawn++;
+        const now = this.host.motionTimeMs || 0;
+        const still = reduced || ornamentPlan({ level: sampleFramePressure()?.level }).faunaCadence !== 'on';
+        if (still && settling) return;
+        const first = reduced && routes.length > 1 ? 1 : 0;
+        for (let i = 0; i < routes.length; i++) {
+            const route = routes[(i + first) % routes.length];
+            // Do not fill a vacated slot with another bird during retreat.
+            if (settling && !route.admitted) continue;
+            if (!settling) route.admitted = false;
+            const pose = canopyPose(route, now, settling, still, this._landBirdPose);
+            if (!pose || this._drawn.songbirds >= cap) continue;
+            if (pose.tileX < visible.startX - 3 || pose.tileX > visible.endX + 3
+                || pose.tileY < visible.startY - 3 || pose.tileY > visible.endY + 3) continue;
+            route.admitted = true;
+            ctx.save();
+            ctx.translate(pose.x, pose.y);
+            ctx.scale(pose.facing, 1);
+            ctx.globalAlpha *= pose.alpha;
+            if (pose.perched) drawPerchedSongbird(ctx, this);
+            else this._drawFauna(ctx, pose.frame, 0, 0);
+            ctx.restore();
+            this._drawn.songbirds++;
         }
-        ctx.restore();
-        this._drawn.songbirds = drawn;
     }
 
     // W8.4a — the livestock region (see LIVESTOCK_ZOOM_CAPS). Each actor's
@@ -767,24 +699,30 @@ export class WildlifeRenderer {
         const reduced = !(this.host.motionScale > 0);
         const budget = this._livestockCap();
         const now = this._sceneFrameNow || 0;
-        const dtMs = this._livestockAt ? Math.max(0, Math.min(120, now - this._livestockAt)) : 0;
+        const dtMs = this._livestockAt == null ? 0 : Math.max(0, now - this._livestockAt);
         this._livestockAt = now;
         const wet = weatherType === 'rain' || weatherType === 'storm';
+        const approach = squallApproach(this.host._lastAtmosphere?.weather);
+        const shelter = wet || approach;
         const night = phase === 'night';
-        if (reduced) {
-            this._livestockAwayWet = wet ? 1 : 0;
+        if (reduced || !this._livestockClocks) {
+            this._livestockAwayWet = shelter ? 1 : 0;
             this._livestockAwayNight = night ? 1 : 0;
         } else {
             const ease = dtMs / LIVESTOCK_AWAY_MS;
-            this._livestockAwayWet = clamp(this._livestockAwayWet + (wet ? ease : -ease), 0, 1);
+            this._livestockAwayWet = clamp(this._livestockAwayWet + (shelter ? ease : -ease), 0, 1);
             this._livestockAwayNight = clamp(this._livestockAwayNight + (night ? ease : -ease), 0, 1);
         }
+        // Before the first rain the dog and cat have time to retrace
+        // their two-point walks toward the Forge and Archive. A sudden
+        // downpour or pressure hold leaves them standing where they are.
+        if (reduced || !this._livestockClocks) this._refuge = 0;
+        else if (budget.walking || budget.reason === 'night') this._refuge = this._livestockAwayWet;
         if (!this._livestockClocks) {
             // Seeded from the atmosphere clock, so a pinned hour loads the same poses.
             const clock = this.host._lastAtmosphere?.effectiveDate?.getTime?.() || 0;
             this._livestockClocks = LIVESTOCK_ROUTES.map((_, index) => (reduced ? 0 : (clock + index * 7919) % 3600000));
         }
-        const scale = Math.min(1, Number(this.host.motionScale) || 0);
         // QW-3 — held in rain or storm, they stand tail to the weather.
         const tailWind = wet ? baseWindX(this.host._lastAtmosphere?.weather) : 0;
         const order = this._livestockOrder;
@@ -794,10 +732,14 @@ export class WildlifeRenderer {
         for (let index = 0; index < LIVESTOCK_ROUTES.length; index++) {
             const route = LIVESTOCK_ROUTES[index];
             const walks = budget.walking || (budget.reason === 'night' && route.night === 'roam');
-            if (walks) this._livestockClocks[index] += dtMs * scale;
+            const retreat = route.kind === 'roamer' && this._refuge > 0;
+            if (walks && !retreat) this._livestockClocks[index] += dtMs;
             if (index >= count) continue;
+            const wetFade = retreat
+                ? Math.max(0, (this._livestockAwayWet - RETREAT_SHARE) / (1 - RETREAT_SHARE))
+                : this._livestockAwayWet;
             const away = Math.max(
-                route.wet === 'away' ? this._livestockAwayWet : 0,
+                route.wet === 'away' ? wetFade : 0,
                 route.night === 'away' ? this._livestockAwayNight : 0,
             );
             // Stepped fade in quarters: never a smooth ramp, never a pop.
@@ -805,6 +747,18 @@ export class WildlifeRenderer {
             if (alpha <= 0) continue;
             const pose = this._livestockPoses[index];
             livestockPose(route, reduced ? 0 : this._livestockClocks[index], { still: !walks, tailWind }, pose);
+            if (retreat) {
+                const cover = route.points[0];
+                const dx = cover.tileX - pose.tileX;
+                const dy = cover.tileY - pose.tileY;
+                const share = Math.min(1, this._refuge / RETREAT_SHARE);
+                const speed = Math.hypot(dx, dy) * 1000 / (LIVESTOCK_AWAY_MS * RETREAT_SHARE);
+                pose.walking = walks && speed > 0.01 && share < 1;
+                if (pose.walking) pose.dir = approach ? faceToward(pose, cover) : faceToward(cover, pose);
+                pose.frame = pose.walking ? 1 + Math.floor(now / 1000 * walkFps(speed)) % 4 : 0;
+                pose.tileX += dx * share;
+                pose.tileY += dy * share;
+            }
             if (pose.tileX < visible.startX - 1 || pose.tileX > visible.endX + 1
                 || pose.tileY < visible.startY - 1 || pose.tileY > visible.endY + 1) continue;
             pose.alpha = alpha;
@@ -1300,13 +1254,17 @@ export class WildlifeRenderer {
         for (let lane = 0; lane < GULL_LANE_COUNT; lane++) {
             const members = this._gullLaneMembers(lane);
             if (!members.length) continue;
-            const rawCycle = time * members[0].speed + ((lane * 0.61803398875) % 1);
+            // The fishing bird rejoins at its departure point. Letting the
+            // lane wrap during a long run would put a different bird on
+            // the opposite shore halfway through the return glide.
+            const state = this._gullLaneStates[lane];
+            if (this._fishing?.lane === lane) state.delay = time - this._fishing.laneTime;
+            const rawCycle = (time - state.delay) * members[0].speed + ((lane * 0.61803398875) % 1);
             const cycleIndex = Math.floor(rawCycle);
             const journeyT = rawCycle - cycleIndex;
             const want = lane < min || (lane < max && this._gullUnitNoise(lane * 3.71 + cycleIndex * 7.31) < 0.5);
             const pick = Math.floor(this._gullUnitNoise(lane * 1.93 + cycleIndex * 4.07) * members.length);
             const gull = members[Math.min(members.length - 1, pick)];
-            const state = this._gullLaneStates[lane];
             if (state.cycle !== cycleIndex) {
                 state.cycle = cycleIndex;
                 state.fly = want;
@@ -1380,12 +1338,12 @@ export class WildlifeRenderer {
             this._fishing = null;
             return null;
         }
-        // AmbientEvents imports this module's budgets, so the progress
-        // (`ambientEventProgress`) is read here rather than imported.
-        const clock = this.host._lastAtmosphere?.effectiveDate?.getTime?.() ?? Date.now();
-        const span = event.endMs - event.startMs;
-        if (!(span > 0) || clock < event.startMs || clock >= event.endMs) return null;
-        const progress = (clock - event.startMs) / span;
+        const clock = this.host._lastAtmosphere?.effectiveDate?.getTime?.();
+        const progress = ambientEventProgress(event, clock);
+        if (!(progress >= 0)) {
+            this._fishing = null;
+            return null;
+        }
         if (this._fishing?.startMs !== event.startMs) this._fishing = this._planFishingRun(event, flights);
         const run = this._fishing;
         if (run.lane < 0) return null;
@@ -1397,7 +1355,7 @@ export class WildlifeRenderer {
     // the view; its circuit: centred on the nearest open water around that
     // bird whose whole circuit is gull water, starting on its side.
     _planFishingRun(event, flights) {
-        const run = { startMs: event.startMs, lane: -1, centerX: 0, centerY: 0, orbitStart: 0, direction: 1, progress: 0, lastX: NaN, facing: 1 };
+        const run = { startMs: event.startMs, lane: -1, centerX: 0, centerY: 0, orbitStart: 0, direction: 1, progress: 0, altitude: 0 };
         const view = this._viewCenter();
         let best = null;
         let bestRank = Infinity;
@@ -1410,17 +1368,19 @@ export class WildlifeRenderer {
             }, view);
             if (rank < bestRank) {
                 bestRank = rank;
-                best = { lane: flight.lane, point };
+                best = { lane: flight.lane, point, altitude: flight.gull.altitude };
             }
         }
         if (!best) return run;
         const center = this._fishingCenterNear(best.point.tileX, best.point.tileY);
         if (!center) return run;
         run.lane = best.lane;
+        run.laneTime = this.host.waterFrame - this._gullLaneStates[best.lane].delay;
         run.centerX = center.tileX;
         run.centerY = center.tileY;
         run.orbitStart = Math.atan2((best.point.tileY - center.tileY) / 0.75, best.point.tileX - center.tileX);
-        run.direction = (Number(event.seed) & 1) ? 1 : -1;
+        run.direction = event.seed < 0.5 ? 1 : -1;
+        run.altitude = best.altitude;
         return run;
     }
 
@@ -1442,60 +1402,84 @@ export class WildlifeRenderer {
         return null;
     }
 
+    // A sky lane may cross the lighthouse. A skim needs actual water under
+    // the entire ellipse, including the interior and the width of the wings.
     _fishingCircuitClear(centerX, centerY) {
-        if (!this._isGullFlightTile(Math.floor(centerX), Math.floor(centerY))) return false;
-        for (let i = 0; i < 12; i++) {
-            const angle = (i / 12) * Math.PI * 2;
-            const x = Math.floor(centerX + Math.cos(angle) * FISHING_ORBIT);
-            const y = Math.floor(centerY + Math.sin(angle) * FISHING_ORBIT * 0.75);
-            if (!this._isGullFlightTile(x, y)) return false;
+        // Keep the narrow river eligible where its continuous bank is
+        // deep enough for the turn. Half a wing spans 12 / 64 tiles.
+        const coast = this.host._coastField || this.host.coastField;
+        if (coast?.signedDistance?.(centerX, centerY) < FISHING_ORBIT + 0.3) return false;
+        const rx = FISHING_ORBIT + 0.3;
+        const ry = FISHING_ORBIT * 0.75 + 0.3;
+        for (let y = Math.floor(centerY - ry); y <= Math.floor(centerY + ry); y++) {
+            for (let x = Math.floor(centerX - rx); x <= Math.floor(centerX + rx); x++) {
+                if (!this._skimWater(x, y)) return false;
+            }
         }
         return true;
     }
 
-    // The run gull's pose: its lane pose eased out to the circuit and back,
-    // gliding on slow wingbeats, one dive at the middle of the circuit.
+    _skimWater(x, y) {
+        const key = `${x},${y}`;
+        return this.host.waterTiles.has(key) && !this.host.bridgeTiles?.has(key)
+            && !this.host.harborWaterApronTiles?.has(key) && !this._isHarborLabelZone(x, y);
+    }
+
+    // Begin climbing before reaching the hull, including vessels at anchor.
+    // No signal interpretation, just the same physical ships as fish wakes.
+    _skimClearance(tileX, tileY, x, y) {
+        const coast = this.host._coastField || this.host.coastField;
+        const depth = coast?.signedDistance?.(tileX, tileY);
+        let clearance = Number.isFinite(depth) ? smoothstep((depth - 0.3) / 0.65) : 1;
+        const ships = this.host.harborTraffic?.state?.ships;
+        if (!ships?.size) return clearance;
+        for (const ship of ships.values()) {
+            const dx = x - ship.x;
+            const dy = y - ship.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < 128 * 128) clearance = Math.min(clearance, smoothstep((Math.sqrt(d2) - 64) / 64));
+        }
+        return clearance;
+    }
+
     _gullFishingPose(run, pose, gull, time) {
         const p = run.progress;
-        const blend = p < FISHING_BLEND ? p / FISHING_BLEND : p > 1 - FISHING_BLEND ? (1 - p) / FISHING_BLEND : 1;
-        const weight = blend * blend * (3 - 2 * blend);
+        const weight = smoothstep(Math.min(p, 1 - p) / FISHING_BLEND);
         const s = clamp((p - FISHING_BLEND) / (1 - 2 * FISHING_BLEND), 0, 1);
-        const angle = run.orbitStart + run.direction * s * Math.PI * 2 * FISHING_TURNS;
-        const radius = FISHING_ORBIT * (1 - 0.3 * Math.sin(s * Math.PI));
-        const circuitX = run.centerX + Math.cos(angle) * radius;
-        const circuitY = run.centerY + Math.sin(angle) * radius * 0.75;
-        let altitude = gull.altitude;
-        let diving = false;
-        if (s >= FISHING_DIVE[0] && s <= FISHING_DIVE[1]) {
-            const well = Math.sin(((s - FISHING_DIVE[0]) / (FISHING_DIVE[1] - FISHING_DIVE[0])) * Math.PI);
-            altitude -= well * gull.altitude * 0.85;
-            diving = well > 0.45;
-        }
-        const tileX = pose.tileX + (circuitX - pose.tileX) * weight;
-        const tileY = pose.tileY + (circuitY - pose.tileY) * weight;
-        // W6.5 — where the dive meets the water, for the fish below it.
-        run.diving = diving && weight >= 1;
-        run.diveTileX = tileX;
-        run.diveTileY = tileY;
-        const blendedAltitude = pose.altitude + (altitude - pose.altitude) * weight;
+        // Brake to a stop, float briefly, then sweep a quarter-turn at
+        // water level. The tangent sets heading even on a skipped frame.
+        const turn = 0.4 * smoothstep(s / 0.42)
+            + 0.23 * smoothstep((s - 0.46) / 0.11)
+            + 0.37 * smoothstep((s - 0.57) / 0.43);
+        const angle = run.orbitStart + run.direction * turn * Math.PI * 2 * FISHING_TURNS;
+        const radius = FISHING_ORBIT * (1 - 0.3 * Math.sin(turn * Math.PI));
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const tileX = pose.tileX + (run.centerX + cos * radius - pose.tileX) * weight;
+        const tileY = pose.tileY + (run.centerY + sin * radius * 0.75 - pose.tileY) * weight;
         const x = tileWorldX(tileX, tileY);
         const waterY = tileWorldY(tileX, tileY);
-        if (Number.isFinite(run.lastX) && Math.abs(x - run.lastX) > 0.05) run.facing = x < run.lastX ? -1 : 1;
-        run.lastX = x;
+        const well = smoothstep((s - 0.30) / 0.12) * smoothstep((0.65 - s) / 0.1);
+        const drop = well > 0 ? well * this._skimClearance(tileX, tileY, x, waterY) : 0;
+        const altitude = pose.altitude + (run.altitude - pose.altitude) * weight - (run.altitude - GULL_WATERLINE) * drop;
         const bob = (pose.y - pose.waterY + pose.altitude) * (1 - weight);
-        const flapFrame = Math.floor(time * gull.wingRate * 0.6 + gull.memberPhase) % GULL_FLIGHT_FRAMES.length;
+        const tangent = run.direction * (-sin - cos * 0.75);
+        const glideX = (run.centerX + cos * radius - run.centerY - sin * radius * 0.75) - (pose.tileX - pose.tileY);
+        const heading = weight >= 1 ? tangent : p < 0.5 ? glideX : -glideX;
+        const landed = drop >= 0.99 && s < 0.46;
+        const flap = Math.floor(time * gull.wingRate * 0.6 + gull.memberPhase) % GULL_FLIGHT_FRAMES.length;
+        const flight = weight >= 1 && flap === 1 ? GULL_BANK_FRAME : GULL_FLIGHT_FRAMES[flap];
+        run.diving = drop > 0.9;
+        run.diveTileX = tileX;
+        run.diveTileY = tileY;
         return {
-            id: pose.id,
-            tileX,
-            tileY,
-            x,
-            y: waterY - blendedAltitude + bob,
-            waterY,
-            altitude: blendedAltitude,
-            frameId: diving ? 'prop.gullFlight.down' : (weight >= 1 && flapFrame === 1 ? GULL_BANK_FRAME : GULL_FLIGHT_FRAMES[flapFrame]),
+            id: pose.id, tileX, tileY, x, waterY, altitude,
+            y: landed ? waterY : waterY - altitude + bob,
+            frameId: landed ? GULL_PERCH_FRAME : drop > 0.65 ? 'prop.gullFlight' : flight,
             fallbackFrameId: 'prop.gullFlight',
-            facing: weight > 0.5 ? run.facing : pose.facing,
+            facing: heading < 0 ? -1 : 1,
             fishing: true,
+            ripple: drop > 0.98 ? clamp((s - 0.41) / 0.15, 0, 1) : 0,
         };
     }
 
@@ -1614,7 +1598,10 @@ export class WildlifeRenderer {
         const time = this.host.waterFrame;
         const inland = this._gullInlandShare();
         const flights = this._gullLaneFlights(time, bounds, inland);
-        const run = this._gullFishingRun(flights);
+        const weather = this.host._lastAtmosphere?.weather;
+        const fair = !inland && weather?.type !== 'rain' && weather?.type !== 'storm' && !squallApproach(weather);
+        const run = fair ? this._gullFishingRun(flights) : null;
+        if (!fair) this._fishing = null;
         return flights.map((flight) => {
             const { gull, cycleIndex, journeyT } = flight;
             const overIsland = OVER_ISLAND_GULL_LANES.has(flight.lane);
@@ -1644,14 +1631,19 @@ export class WildlifeRenderer {
             let diveDrop = 0;
             let diving = false;
             const visitsLighthouse = !overIsland && this._gullVisitsLighthouse(gull, cycleIndex);
-            if (!overIsland && !visitsLighthouse) {
+            if (fair && !overIsland && !visitsLighthouse) {
                 const DIVE_START = 0.40;
                 const DIVE_END = 0.62;
                 if (journeyT >= DIVE_START && journeyT <= DIVE_END) {
                     const dt = (journeyT - DIVE_START) / (DIVE_END - DIVE_START);
-                    const well = Math.sin(dt * Math.PI);
-                    diveDrop = well * gull.altitude * 0.80;
-                    diving = well > 0.45;
+                    const x = Math.floor(tileX);
+                    const y = Math.floor(tileY);
+                    if (this._skimWater(x, y)) {
+                        const clear = this._skimClearance(tileX, tileY, tileWorldX(tileX, tileY), waterY);
+                        const well = Math.sin(dt * Math.PI) * clear;
+                        diveDrop = well * gull.altitude * 0.80;
+                        diving = well > 0.45;
+                    }
                 }
             }
             const cruiseAltitude = overIsland ? Math.max(gull.altitude, 44) : gull.altitude;
@@ -1828,6 +1820,7 @@ export class WildlifeRenderer {
         stats.fishing = 0;
         stats.band[0] = this._gullBand[0];
         stats.band[1] = this._gullBand[1];
+        if (!plan.flying) this._fishing = null;
         if (!this.host.assets?.has?.('prop.gullFlight')) return;
         const bounds = this.host._getVisibleTileBounds(2);
 
@@ -1907,6 +1900,18 @@ export class WildlifeRenderer {
         const half = gull.altitude > 30 ? 2 : 3;
         const x = Math.round(gull.x);
         const y = Math.round(gull.waterY);
+        if (gull.ripple > 0) {
+            // Broken 2:1 rings stretch into a pair of wake flecks at takeoff.
+            const r = 3 + Math.round(gull.ripple * 6);
+            const wake = Math.round(gull.ripple * 10) * gull.facing;
+            ctx.fillStyle = this._gradedColor(ART_RAMPS.shallowWater[1]);
+            ctx.fillRect(x - wake - r, y, 2, 1);
+            ctx.fillRect(x - wake + r - 2, y, 2, 1);
+            ctx.fillRect(x - wake - 3, y - (r >> 1), 5, 1);
+            ctx.fillStyle = this._gradedColor(ART_RAMPS.shallowWater[2]);
+            ctx.fillRect(x - wake - 2, y + (r >> 1), 5, 1);
+            ctx.fillRect(x - wake - r + 2, y + 1, 2, 1);
+        }
         ctx.fillStyle = GULL_SHADOW;
         ctx.fillRect(x - half, y - 1, half * 2, 1);
         ctx.fillRect(x - half + 1, y, half * 2 - 2, 1);
@@ -2145,13 +2150,13 @@ export function upwindFacing(facing, windX) {
 export function songbirdBudget({ zoom = 1, weatherType = 'clear', phase = 'day', motionScale = 1, approach = false } = {}, out = {}) {
     out.cap = 0;
     out.reason = null;
-    if (!(Number(motionScale) > 0)) {
-        out.cap = 1;
-        out.reason = 'reduced-motion';
-    } else if (weatherType === 'rain' || weatherType === 'storm' || approach) {
+    if (weatherType === 'rain' || weatherType === 'storm' || approach) {
         out.reason = 'weather';
     } else if (phase === 'night') {
         out.reason = 'phase';
+    } else if (!(Number(motionScale) > 0)) {
+        out.cap = 1;
+        out.reason = 'reduced-motion';
     } else {
         out.cap = zoomCap(SONGBIRD_ZOOM_CAPS, Number(zoom) || 1);
         if (out.cap <= 0) out.reason = 'zoom';

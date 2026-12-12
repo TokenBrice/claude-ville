@@ -160,10 +160,13 @@ function push(out, x, y, w, h, tone) {
 // total held to the station's travel cap), and the screen-x sign of that heading for
 // mirroring a stamp.
 const farPoint = { x: 0, y: 0, facing: 1 };
-function farSeaPoint(seed, salt, heading, distance) {
+function farSeaPoint(seed, salt, heading, distance, progress = null) {
     const station = STATION_WORLD[Math.min(STATION_WORLD.length - 1, Math.floor(unit(seed, salt) * STATION_WORLD.length))];
     const start = Math.round((unit(seed, salt + 0.5) - 0.5) * 60);
-    const d = Math.max(-station.travel, Math.min(station.travel, start + heading * distance));
+    // A pod runs the length of the station. Starting near the middle
+    // would leave it leaping in place for the second half of a long slot.
+    const d = progress != null ? heading * station.travel * (2 * progress - 1)
+        : Math.max(-station.travel, Math.min(station.travel, start + heading * distance));
     farPoint.x = Math.round(station.x + station.axis[0] * d);
     farPoint.y = Math.round(station.y + station.axis[1] * d);
     farPoint.facing = station.axis[0] * heading < 0 ? -1 : 1;
@@ -235,18 +238,27 @@ function whaleStamps(event, t, span, out) {
     }
 }
 
-// The pod (~1.5× scale): three dolphins leap in turn on a 2.4 s cycle as the
-// pod travels ~3 px/s along its coast. Each leap: rise, arch, dive, splash crown.
+// Two staggered surfacings, then a longer submerged leg. All three
+// dolphins keep moving along the coast while submerged. Stamps and loaded
+// strips share the same timing, facing and position.
 const DOLPHIN_PERIOD_MS = 2400;
 const DOLPHINS = Object.freeze([[0, 0], [-16, 0.22], [16, 0.45]]);
-function dolphinStamps(event, t, out) {
+function dolphinPod(event, t, span, out, spec = null) {
     const along = unit(event.seed, 5) < 0.5 ? -1 : 1;
-    const pod = farSeaPoint(event.seed, 6, along, Math.floor(t / 333));
+    const pod = farSeaPoint(event.seed, 6, along, 0, t / span);
     const dir = pod.facing;
     const wy = pod.y;
+    let count = 0;
     for (const [dx, offset] of DOLPHINS) {
-        const phase = ((t / DOLPHIN_PERIOD_MS + offset) % 1 + 1) % 1;
-        const x = Math.round(pod.x + dx);
+        const cycle = t / DOLPHIN_PERIOD_MS + offset;
+        const phase = cycle % 1;
+        if (Math.floor(cycle) % 3 === 2 || phase >= 0.60) continue;
+        const x = pod.x + dx;
+        if (spec) {
+            const frame = phase < 0.14 ? 0 : phase < 0.34 ? 1 : phase < 0.46 ? 2 : 3;
+            writePooledDraw(out, count++, spec, frame, x, wy, dir);
+            continue;
+        }
         // Mirror the stamp to the direction of travel.
         const at = (lx) => x + lx * dir;
         const span1 = (a, b, y, tone) => push(out, Math.min(at(a), at(b)), y, Math.abs(b - a) + 1, 1, tone);
@@ -342,7 +354,7 @@ export function horizonLifeStamps(event, clockMs, { windX = 0 } = {}, out = []) 
     const t = clockMs - event.startMs;
     if (!(span > 0) || !(t >= 0) || t >= span) return out;
     if (event.kind === 'whale-spout') whaleStamps(event, t, span, out);
-    else if (event.kind === 'dolphin-pod') dolphinStamps(event, t, out);
+    else if (event.kind === 'dolphin-pod') dolphinPod(event, t, span, out);
     else if (event.kind === 'far-gull-wisp') gullWispStamps(event, t, out);
     else showerStamps(event, t, span, windX, out);
     return out;
@@ -407,14 +419,7 @@ export function horizonLifeSpriteDraws(event, clockMs, out = []) {
             writePooledDraw(out, count++, spec, frame, whale.x, whale.y, whale.facing);
         }
     } else if (event.kind === 'dolphin-pod') {
-        const along = unit(event.seed, 5) < 0.5 ? -1 : 1;
-        const pod = farSeaPoint(event.seed, 6, along, Math.floor(t / 333));
-        for (const [dx, offset] of DOLPHINS) {
-            const phase = ((t / DOLPHIN_PERIOD_MS + offset) % 1 + 1) % 1;
-            if (phase >= 0.60) continue;
-            const frame = phase < 0.14 ? 0 : phase < 0.34 ? 1 : phase < 0.46 ? 2 : 3;
-            writePooledDraw(out, count++, spec, frame, Math.round(pod.x + dx), pod.y, pod.facing);
-        }
+        dolphinPod(event, t, span, out, spec);
     } else if (event.kind === 'far-gull-wisp') {
         const along = unit(event.seed, 9) < 0.5 ? -1 : 1;
         const leader = farSeaPoint(event.seed, 10, along, Math.floor(t / 83) - 60);
