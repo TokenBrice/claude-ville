@@ -262,9 +262,9 @@ function coastHazeRgb(rgb, worldY) {
 // The named stops are shared by the bake, shader matching and Canvas. The
 // atmospheric saturation limit still applies after the light and sky grade.
 export const COAST_WATER_STOPS = Object.freeze([
-    [94, 167, 154],
-    [66, 145, 137],
-    [44, 122, 125],
+    [94, 167, 156],
+    [80, 140, 146],
+    [53, 116, 131],
     [38, 96, 121],
     mixRgb(DEEP[1], DEEP[2], 0.37),
     DEEP[1],
