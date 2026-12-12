@@ -2,6 +2,10 @@
 
 ---
 
+## v0.77.1.1 · Dec 12, 2026 — Hotfix
+
+- Moved the farm uphill and shifted the grazing routes so the fences, trough and animals stay clear of the windmill stairs.
+
 ## v0.77.1 — *Three Waters* · Dec 12, 2026
 
 Follow the spring from the Archive down to the Harbor. On clear winter nights, look north for a veil of green and violet light above the mountains.

@@ -533,11 +533,9 @@ export const SCENERY_CLEARINGS = [
     { name: 'harbor-mouth', centerX: 32, centerY: 21, radius: 4.0, strength: 0.24 },
     { name: 'isle-promenade-bend', centerX: 14, centerY: 21, radius: 1.6, strength: 0.5 },
     { name: 'isle-bridge-bend', centerX: 19.5, centerY: 22.0, radius: 1.6, strength: 0.5 },
-    // The farm's clearing at the north wood's edge (DISTRICT_PROPS `farm`):
-    // no trunk within about 2.3 tiles of the beds or 1.8 of the paddock, so
-    // no crown covers the baked farm or stands behind a grazing animal (the
-    // livestock region draws over every tree); the wood closes in beyond.
-    { name: 'farm-crofts', centerX: 4.2, centerY: 2.0, radius: 3.4, strength: 1.4 },
+    // Keep trees off the crop beds and grazing routes. The eastern clearing
+    // extends past the paddock to keep the windmill steps open.
+    { name: 'farm-crofts', centerX: 2.4, centerY: 1.6, radius: 3.4, strength: 1.4 },
     { name: 'farm-paddock', centerX: 7.2, centerY: 3.0, radius: 2.6, strength: 1.4 },
 ];
 
@@ -824,18 +822,18 @@ export const DISTRICT_PROPS = [
     // inside draws in front of them. Cache-baked in back-to-front order
     // (tileX + tileY): the bake draws them in list order. The farm clearings
     // (SCENERY_CLEARINGS) keep the wood's trunks off it.
-    { tileX: 2.7, tileY: 0.8, id: 'prop.farm.dovecote', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 3.7, tileY: 1.15, id: 'prop.fence.nwSe', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 3.3, tileY: 1.6, id: 'prop.farm.scarecrow', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 2.8, tileY: 2.3, id: 'prop.fence.neSw', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 4.1, tileY: 1.9, id: 'prop.farm.cropRows.long', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 3.4, tileY: 2.9, id: 'prop.farm.beehives', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 5.55, tileY: 1.2, id: 'prop.laundryLine', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 5.2, tileY: 2.6, id: 'prop.farm.cropRows.short', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 5.6, tileY: 3.0, id: 'prop.farm.hayWagon', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 6.6, tileY: 2.8, id: 'prop.fence.gate', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 7.0, tileY: 2.0, id: 'prop.fence.nwSe', layer: 'cache', district: 'farm', walkBlock: true },
-    { tileX: 7.0, tileY: 2.8, id: 'prop.farm.trough', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 1.2, tileY: 0.4, id: 'prop.farm.dovecote', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 1.9, tileY: 0.75, id: 'prop.fence.nwSe', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 1.5, tileY: 1.2, id: 'prop.farm.scarecrow', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 1.0, tileY: 1.9, id: 'prop.fence.neSw', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 2.3, tileY: 1.5, id: 'prop.farm.cropRows.long', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 1.6, tileY: 2.5, id: 'prop.farm.beehives', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 3.75, tileY: 0.8, id: 'prop.laundryLine', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 3.4, tileY: 2.2, id: 'prop.farm.cropRows.short', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 3.8, tileY: 2.6, id: 'prop.farm.hayWagon', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 5.2, tileY: 1.6, id: 'prop.fence.nwSe', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 4.8, tileY: 2.4, id: 'prop.fence.gate', layer: 'cache', district: 'farm', walkBlock: true },
+    { tileX: 5.2, tileY: 2.4, id: 'prop.farm.trough', layer: 'cache', district: 'farm', walkBlock: true },
     ...VILLAGE_NIGHT_LAMPS,
 ];
 
@@ -1178,17 +1176,17 @@ export const SHORE_FAUNA = [
 // priority: the zoom cap keeps the first N (livestockBudget).
 export const LIVESTOCK_ROUTES = [
     { id: 'cow', sprite: 'prop.fauna.cow', speed: 0.16, holdS: [10, 22], phase: 0.12, kind: 'grazer',
-        points: [{ tileX: 7.95, tileY: 3.15 }, { tileX: 8.05, tileY: 3.4 }] },
+        points: [{ tileX: 6.35, tileY: 2.63 }, { tileX: 6.45, tileY: 2.88 }] },
     { id: 'sheep', sprite: 'prop.fauna.sheep', speed: 0.18, holdS: [9, 20], phase: 0.57, kind: 'grazer',
-        points: [{ tileX: 7.42, tileY: 3.61, face: 'east' }, { tileX: 7.45, tileY: 3.83, face: 'south' }] },
+        points: [{ tileX: 5.62, tileY: 3.21, face: 'east' }, { tileX: 5.65, tileY: 3.43, face: 'south' }] },
     { id: 'goat', sprite: 'prop.fauna.goat', speed: 0.22, holdS: [8, 18], phase: 0.31, kind: 'grazer',
-        points: [{ tileX: 6.75, tileY: 3.5, face: 'east' }, { tileX: 6.8, tileY: 3.68, face: 'south' }] },
+        points: [{ tileX: 4.75, tileY: 3.22, face: 'east' }, { tileX: 4.8, tileY: 3.4, face: 'south' }] },
     { id: 'dog', sprite: 'prop.fauna.dog', speed: 0.55, holdS: [8, 20], phase: 0.44, kind: 'roamer', night: 'away', wet: 'away',
         points: [{ tileX: 26.4, tileY: 29.45, face: 'south' }, { tileX: 29.3, tileY: 29.45, face: 'west' }] },
     { id: 'cat', sprite: 'prop.fauna.cat', speed: 0.4, holdS: [10, 22], phase: 0.73, kind: 'roamer', night: 'roam', wet: 'away',
         points: [{ tileX: 6.7, tileY: 20.5, face: 'south' }, { tileX: 8.8, tileY: 20.6, face: 'south' }] },
     { id: 'hen-b', sprite: 'prop.fauna.chicken', speed: 0.3, holdS: [8, 16], phase: 0.66, kind: 'hen', night: 'away', wet: 'away',
-        points: [{ tileX: 4.4, tileY: 3.5 }, { tileX: 4.15, tileY: 3.3 }, { tileX: 4.6, tileY: 3.85 }] },
+        points: [{ tileX: 2.6, tileY: 3.1 }, { tileX: 2.35, tileY: 2.9 }, { tileX: 2.8, tileY: 3.45 }] },
 ];
 
 // W8.4a (AW-P15) — the `deer-at-dawn` ambient event (AmbientEvents,
