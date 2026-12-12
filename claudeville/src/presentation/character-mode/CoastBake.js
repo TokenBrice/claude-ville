@@ -48,7 +48,8 @@ import { YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { HARBOR_PIER_DECKS } from './HarborLayout.js';
-import { offshoreSceneryReflectionSources } from './OffshoreScenery.js';
+import { offshoreSceneryReflectionSources, SEA_ARCH_ID } from './OffshoreScenery.js';
+import { capeReach, paintCapeRocks, paintTideSteps } from './LimestoneShore.js';
 import * as CanvasGrade from './CanvasGrade.js';
 import { emissiveSidecarFor } from './EmitterCuts.js';
 import { cloudCourseDrift } from './Wind.js';
@@ -72,6 +73,8 @@ const HALF_H = TILE_HEIGHT / 2;
 const SUB = 8;
 const PAD = 6;
 const GRID = (MAP_SIZE + PAD * 2) * SUB;
+// Invalidate stored coast fields as well as the in-memory terrain pass.
+const SHORE_REVISION = 1;
 const BLUR_RADIUS = 4;
 const NOISE_PERIOD = 3;
 const NOISE_AMPLITUDE = 0.10;
@@ -518,8 +521,8 @@ function backShoreIsSea(u, v, guard) {
     const wNE = backShoreWave(u, 41.9, 14.7);
     const offNW = wNW > 0 ? wNW * BACK_SHORE_COVE * backShoreCoveAllow(0, v, guard) : wNW * BACK_SHORE_SPIT;
     const offNE = wNE > 0 ? wNE * BACK_SHORE_COVE * backShoreCoveAllow(u, 0, guard) : wNE * BACK_SHORE_SPIT;
-    const shoreU = -0.10 + (BACK_SHORE_BASE + 0.10 + offNW) * endNW;
-    const shoreV = -0.10 + (BACK_SHORE_BASE + 0.10 + offNE) * endNE;
+    const shoreU = -0.10 + (BACK_SHORE_BASE + 0.10 + offNW) * endNW - capeReach(v, true);
+    const shoreV = -0.10 + (BACK_SHORE_BASE + 0.10 + offNE) * endNE - capeReach(u, false);
     const R = BACK_SHORE_CAPE_RADIUS;
     const du = u - (shoreU + R);
     const dv = v - (shoreV + R);
@@ -740,6 +743,7 @@ function buildCoastField(renderer) {
     const bankZone = classifyBankTiles(renderer, signed, caps, backGuard);
     return coastFieldFrom({
         bankZone,
+        shoreRevision: SHORE_REVISION,
         key: coastFieldKey(renderer),
         sub: SUB,
         pad: PAD,
@@ -843,7 +847,7 @@ function byteField(value, count, Type = Uint8Array) {
 export function validCoastArtifact(snapshot) {
     const field = snapshot?.field;
     const bake = snapshot?.bake;
-    if (field?.sub !== SUB || field.pad !== PAD || field.grid !== GRID
+    if (field?.shoreRevision !== SHORE_REVISION || field.sub !== SUB || field.pad !== PAD || field.grid !== GRID
         || typeof field.key !== 'string' || !Number.isFinite(field.buildMs)
         || !byteField(field.signed, GRID * GRID, Float32Array)
         || !byteField(field.bankZone, MAP_SIZE * MAP_SIZE)
@@ -1210,12 +1214,18 @@ const TEXEL_MIRROR = 251;
 // a texel snowy under 0.1 + 0.88 x that, each by the snow stop of its rank),
 // on their own world-locked noise, so a winter beach has no bare seam at the
 // map edge.
-function outerSpitSandRgb(x, y, snowCover = 0) {
+function outerSpitSandRgb(x, y, sd, snowCover) {
     const col = x >> 1;
     const pocket = valueNoise(x / 84, y / 42 + 13.7);
     let rgb;
     let rank;
-    if (pocket > 0.44 && hash2(col, y, 813) < (pocket - 0.44) * 0.32) {
+    // The last high tide left a broken line of pale shell and dark shingle
+    // on the dry side of the capes. Trace the same contour as the foam.
+    const wrack = Math.abs(x) < 620 && sd < -0.35 && sd > -0.43 && hash2(col, y, 821) < 0.35;
+    if (wrack) {
+        rank = hash2(col, y, 823) < 0.45 ? 2 : 4;
+        rgb = rank === 2 ? CLIFF[3] : SAND[4];
+    } else if (pocket > 0.44 && hash2(col, y, 813) < (pocket - 0.44) * 0.32) {
         const g = hash2(col, y, 817);
         rank = g > 0.66 ? 4 : g > 0.26 ? 3 : 2;
         rgb = STONE[rank];
@@ -1354,7 +1364,7 @@ function paintCoastTexels(buf, coast, snowCover = 0) {
                             const v = y / TILE_HEIGHT - x / TILE_WIDTH;
                             if (u <= MAP_SIZE - 0.44 && v <= MAP_SIZE - 0.44) {
                                 role[at] = TEXEL_LAND;
-                                putRgb(data, at * 4, outerSpitSandRgb(x, y, snowCover));
+                                putRgb(data, at * 4, outerSpitSandRgb(x, y, sd, snowCover));
                                 markCell(coast, x, y, { land: true });
                             }
                         }
@@ -1802,6 +1812,24 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
                     foot.set(x, Math.max(foot.get(x) ?? 0, y + 1));
                 }
             }
+        }
+        // The ledges join the cliff before its surf and mirror are taken.
+        // Only solid columns advance the foot. A pool inside a ledge keeps
+        // its own water material, separate from the moving seaward collar.
+        if (side.face === 'sw') {
+            const exposed = x => info.get(x)?.land && !info.get(x).plain;
+            paintTideSteps(x => info.get(x).edgeY, (x, y, rgb) => {
+                if (!exposed(x) || y < info.get(x).edgeY) return;
+                set(x, y, rgb, TEXEL_LAND);
+                markCell(coast, x, y, { land: true });
+                if (y >= foot.get(x)) foot.set(x, y + 1);
+            }, (x, y, stop) => {
+                if (!exposed(x)) return;
+                set(x, y, stop < 0 ? FOAM : COAST_WATER_STOPS[stop], CLASS_WATER + stop);
+                const cell = ((y - coast.y) >> 1) * coast.cols + ((x - coast.x) >> 1);
+                coast.classes[cell] = CLASS_WATER + Math.max(0, stop);
+                coast.depth[cell] = stop > 0 ? DEPTH_BOUNDS[stop - 1] + 0.1 : 0.2;
+            });
         }
         // Waterline, lace, the shallow foot and the reflection per column.
         for (let x = x0; x < x1; x++) {
@@ -2265,6 +2293,13 @@ function paintCoast(ctx, coast, field, renderer) {
     const buf = { data: image.data, w, h, x: coast.x, y: coast.y, role: new Uint8Array(w * h) };
     paintCoastTexels(buf, coast, snowBucketOf(renderer?._groundState?.snowCover) / 4);
     paintBanks(buf, coast, field, renderer);
+    paintCapeRocks((x, y, rgb) => {
+        const at = bufferIndex(buf, x, y);
+        if (at < 0) return;
+        buf.role[at] = TEXEL_LAND;
+        putRgb(buf.data, at * 4, rgb);
+        markCell(coast, x, y, { land: true });
+    });
     paintStratifiedCliff(buf, coast, field, renderer);
     if (pure) {
         ctx.putImageData(image, px, py);
@@ -2805,12 +2840,20 @@ function reflectionSources(renderer, field) {
     // east-channel stacks are depth-sorted standing drawables (Phase 2 Track
     // 2B), the western ones ground records; both keep their static reflection.
     for (const record of offshoreSceneryReflectionSources(renderer)) {
-        if (!record.textureKey.startsWith('offshore:prop.seaStack')) continue;
+        const arch = record.id === SEA_ARCH_ID;
+        if (!arch && !record.textureKey.startsWith('offshore:prop.seaStack')) continue;
         const pixels = imagePixels(record.source, cache);
         if (!pixels) continue;
         const { axis } = waterlineProfile(pixels, record.y, { pierColumn: ALWAYS_GROUNDED });
-        out.push({ pixels, x: record.x, y: record.y, sortY: record.footY, stack: true, gap: 0,
-            shape: { reach: Math.min(48, Math.round(0.6 * pixels.h)), squash: 1, tall: 0 },
+        // Skip suspended stone. A reflection starting at the vault's
+        // underside would fill in the opening with a second, inverted arch.
+        if (arch) {
+            for (let sx = 0; sx < axis.length; sx++) {
+                if (axis[sx] < record.footY - 16) axis[sx] = null;
+            }
+        }
+        out.push({ pixels, x: record.x, y: record.y, sortY: record.footY, stack: true, arch, gap: 0,
+            shape: { reach: arch ? 28 : Math.min(48, Math.round(0.6 * pixels.h)), squash: 1, tall: 0 },
             axisAt: sx => axis[sx], groundedAt: ALWAYS_GROUNDED });
     }
     // Far first, so a nearer object's reflection overwrites a farther one's.
@@ -2850,10 +2893,26 @@ function staticReflections(ctx, renderer) {
         }
     }
     const buf = { data, w, h, x: coast.x, y: coast.y, role };
+    const sources = reflectionSources(renderer, field);
+    // The arch reaches beyond the four-tile shelf. Admit clear ocean under
+    // its feet to the normal reflection pass without enlarging the bake.
+    for (const source of sources) {
+        if (!source.arch) continue;
+        for (let sx = 0; sx < source.pixels.w; sx++) {
+            const base = source.axisAt(sx);
+            if (base == null) continue;
+            const x = source.x + sx;
+            for (let y = base; y < base + source.shape.reach; y++) {
+                const at = bufferIndex(buf, x, y);
+                if (at < 0 || role[at] || data[at * 4 + 3]) continue;
+                role[at] = TEXEL_OPEN;
+                coast.depth[((y - coast.y) >> 1) * coast.cols + ((x - coast.x) >> 1)] = DEPTH_BOUNDS[4];
+            }
+        }
+    }
     // The coast pass's roles, before any mirror texel replaced them.
     const role0 = role.slice();
     const { cols } = coast;
-    const sources = reflectionSources(renderer, field);
     // The texels of the structure sprites the terrain bake painted (the
     // landmark bridges, arch shadows included), mirrored by the sprite pass.
     const structure = new Uint8Array(w * h);
@@ -3452,7 +3511,7 @@ export function registerCoastBake(renderer) {
         id: 'coast-field',
         stage: 'coast',
         // The snow bucket keys the outer spits' winter sand (outerSpitSandRgb).
-        revision: r => `e0:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${coastSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
+        revision: r => `e${SHORE_REVISION}:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${coastSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
         draw(ctx, r) {
             const started = performance.now();
             const field = getCoastField(r);
@@ -4092,6 +4151,9 @@ function drawCanvasMoodLayer(ctx, renderer, atmosphere) {
                     for (let ox = 0; ox < 2; ox++) {
                         const at = (r * 2 + oy) * w + c * 2 + ox;
                         const p = at * 4;
+                        // Transparent gaps in offshore mirrors belong to the
+                        // open sea. Applying a mood here would stamp black.
+                        if (src[p + 3] === 0) continue;
                         const colour = (src[p] << 16) | (src[p + 1] << 8) | src[p + 2];
                         const isFoam = foamCell && FOAM_COLOURS.has(colour);
                         const watery = water ? wateryPixel(src[p], src[p + 1], src[p + 2]) : src[p + 3] > 0 && (STOP_COLOURS.has(colour) || isFoam);

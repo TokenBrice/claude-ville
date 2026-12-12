@@ -39,6 +39,7 @@
 import { OFFSHORE_SCENERY } from '../../config/scenery.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { tileToWorld } from './Projection.js';
+import { paintSeaArch } from './LimestoneShore.js';
 
 const OFFSHORE_RECORD_PREFIX = 'ground:offshore:';
 const OFFSHORE_STANDING_PREFIX = 'offshore:standing:';
@@ -72,7 +73,42 @@ const PLACEMENTS = Object.freeze(OFFSHORE_SCENERY.map((entry, order) => {
     });
 }));
 
-/** Every offshore placement (read-only): id, key, painter order, layer, world foot. */
+// The northern arch is outside the navigable sea and the map diamond.
+// Keep the harbor's obstacle list tied to its registered PNGs. Only the
+// backdrop and the reflection pass need the extra world-space cutout.
+export const SEA_ARCH_ID = 'limestoneArch';
+const archFoot = tileToWorld(-5.75, 14.25);
+const arch = Object.freeze({
+    id: SEA_ARCH_ID, key: SEA_ARCH_ID, order: -1, depthSorted: false,
+    worldX: archFoot.x, worldY: archFoot.y, recordId: OFFSHORE_RECORD_PREFIX + SEA_ARCH_ID,
+});
+const scenery = [arch, ...PLACEMENTS];
+let archSprite;
+
+function seaArchSprite() {
+    if (archSprite) return archSprite;
+    const image = globalThis.document?.createElement?.('canvas');
+    if (!image?.getContext) return null;
+    const w = 232, h = 116;
+    image.width = w;
+    image.height = h;
+    const ctx = image.getContext('2d', { willReadFrequently: true });
+    if (!ctx?.createImageData || !ctx.putImageData) return null;
+    const pixels = ctx.createImageData(w, h);
+    paintSeaArch((x, y, rgb) => {
+        const i = (y * w + x) * 4;
+        pixels.data[i] = rgb[0];
+        pixels.data[i + 1] = rgb[1];
+        pixels.data[i + 2] = rgb[2];
+        pixels.data[i + 3] = 255;
+    });
+    ctx.putImageData(pixels, 0, 0);
+    image.__cvImmutable = true;
+    archSprite = { image, x: arch.worldX - w / 2, y: arch.worldY - h, w, h };
+    return archSprite;
+}
+
+/** Registered offshore placements (read-only): id, key, painter order, layer, world foot. */
 export function offshorePlacements() {
     return PLACEMENTS;
 }
@@ -90,6 +126,7 @@ export function isOffshoreStandingRecordId(id) {
 // One placed sprite: its loaded image and integer world rect, or null while
 // the PNG is missing (nothing draws; no checkerboard reaches the sea).
 function placedSprite(assets, placement) {
+    if (placement === arch) return seaArchSprite();
     if (!assets?.has?.(placement.id, { request: false })) return null;
     const image = assets.get(placement.id, { request: false });
     const dims = assets.getDims?.(placement.id);
@@ -123,7 +160,7 @@ export function drawOffshoreScenery(ctx, renderer) {
     if (!ctx || !assets) return 0;
     const view = visibleWorldRect(ctx);
     let drawn = 0;
-    for (const placement of PLACEMENTS) {
+    for (const placement of scenery) {
         // A standing rock draws in the depth pass (DrawablePass).
         if (placement.depthSorted) continue;
         const sprite = placedSprite(assets, placement);
@@ -159,7 +196,7 @@ export function offshoreSceneryRecords(renderer, out = []) {
     const assets = renderer?.assets;
     if (!assets) return out;
     const pool = renderer._offshoreRecords || (renderer._offshoreRecords = new Map());
-    for (const placement of PLACEMENTS) {
+    for (const placement of scenery) {
         // A standing rock is a depth-sorted drawable, never a ground record:
         // drawn once, over the hull reflections, under a hull in front of it.
         if (placement.depthSorted) continue;
@@ -167,7 +204,7 @@ export function offshoreSceneryRecords(renderer, out = []) {
         if (!sprite) continue;
         let record = pool.get(placement.key);
         if (!record) {
-            const materialName = assets.getEntry?.(placement.id)?.materialClass || 'stone';
+            const materialName = placement === arch ? 'stone' : assets.getEntry?.(placement.id)?.materialClass || 'stone';
             record = {
                 id: placement.recordId,
                 stableKey: placement.recordId,
@@ -214,7 +251,7 @@ export function offshoreSceneryReflectionSources(renderer, out = []) {
     const assets = renderer?.assets;
     if (!assets) return out;
     const pool = renderer._offshoreReflectionSources || (renderer._offshoreReflectionSources = new Map());
-    for (const placement of PLACEMENTS) {
+    for (const placement of scenery) {
         const sprite = placedSprite(assets, placement);
         if (!sprite) continue;
         let source = pool.get(placement.key);
