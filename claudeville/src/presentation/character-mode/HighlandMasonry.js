@@ -1,16 +1,10 @@
 // Static terrain at one art pixel per texel. Paint each promontory separately
 // so a restage only needs one small patch of the island in memory at a time.
-import { ART_RAMPS } from '../../config/artPalette.js';
+import { ramp, stamp } from './WorldPixelStamp.js';
 import { HIGHLAND_ROUTES, VILLAGE_TERRAIN_REVISION, planeHeight, projectSurface, tileCoords } from './SurfaceProjection.js';
 
 export const isHighland = route => HIGHLAND_ROUTES.includes(route);
 
-function ramp(key) {
-    return ART_RAMPS[key].map(hex => {
-        const rgb = parseInt(hex.slice(1), 16);
-        return new Uint32Array(Uint8Array.of(rgb >> 16, rgb >> 8, rgb, 255).buffer)[0];
-    });
-}
 const stone = ramp('ashlar'), cliff = ramp('cliff'), slate = ramp('slate'), gold = ramp('trimGold');
 const paving = ramp('plaza'), cool = ramp('plazaCool'), green = ramp('foliageDeep'), leaf = ramp('foliageSun');
 const flower = ramp('blossom'), ivory = ramp('blossomIvory'), oak = ramp('timber'), jade = ramp('shallowWater');
@@ -26,25 +20,7 @@ function patch(tiles) {
     const top = Math.min(...tiles.map(t => t.y - t.height)) - 80;
     const width = Math.max(...tiles.map(t => t.x)) + 48 - left;
     const height = Math.max(...tiles.map(t => t.y)) + 24 - top;
-    const pixels = new Uint32Array(width * height);
-    function dot(x, y, color) {
-        pixels[(y - top) * width + x - left] = color;
-    }
-    function block(x, y, w, h, color) {
-        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) dot(x + i, y + j, color);
-    }
-    function draw(ctx) {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const target = canvas.getContext('2d');
-        const image = target.createImageData(width, height);
-        image.data.set(new Uint8ClampedArray(pixels.buffer));
-        target.putImageData(image, 0, 0);
-        ctx.drawImage(canvas, left, top);
-        canvas.width = canvas.height = 0;
-    }
-    return { left, top, width, height, pixels, dot, block, draw };
+    return stamp(left, top, width, height);
 }
 
 // Inclined beds break into broad splinters. Two different scales of fracture

@@ -1,18 +1,12 @@
 // The old limestone workings. The walk is a flat inlay on production row.
 // Everything with relief stands beyond the walk grid, on the sea side of
 // the Portal or below the west curtain. All coordinates are world pixels.
-import { ART_RAMPS } from '../../config/artPalette.js';
+import { ramp } from './WorldPixelStamp.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { VILLAGE_TERRAIN_REVISION } from './SurfaceProjection.js';
 import { latticeHash } from './TerrainTileset.js';
 
-function ramp(name) {
-    return ART_RAMPS[name].map(hex => {
-        const rgb = parseInt(hex.slice(1), 16);
-        return new Uint32Array(Uint8Array.of(rgb >> 16, rgb >> 8, rgb, 255).buffer)[0];
-    });
-}
 const lime = ramp('ashlar'), rock = ramp('cliff'), wet = ramp('tideline'), slate = ramp('slate');
 const flags = ramp('plaza'), road = ramp('road'), oak = ramp('timber'), sand = ramp('sand');
 const leaf = ramp('foliageDeep'), flowers = ramp('blossomIvory'), sea = ramp('shallowWater');

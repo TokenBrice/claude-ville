@@ -3,16 +3,11 @@
 // The Harbor faces SW, the smiths' quay faces SE, so mirror the plan, never
 // the lighting. The tide line stops short of the fairway on both banks.
 import { ART_RAMPS } from '../../config/artPalette.js';
+import { ramp, stamp } from './WorldPixelStamp.js';
 import { hasCivicMasonry } from './CivicMasonry.js';
 import { StaticPropSprite, lineOcclusionColumns } from './StaticPropDrawables.js';
 import { drawWallLantern } from './VillageWall.js';
 
-function ramp(name) {
-    return ART_RAMPS[name].map(hex => {
-        const rgb = parseInt(hex.slice(1), 16);
-        return new Uint32Array(Uint8Array.of(rgb >> 16, rgb >> 8, rgb, 255).buffer)[0];
-    });
-}
 const stone = ramp('ashlar'), grey = ramp('plazaCool'), sand = ramp('sand'), soot = ramp('cinder');
 const iron = ramp('slate'), oak = ramp('timber'), grain = ramp('dirt'), brass = ramp('trimGold');
 const leaves = ramp('foliage'), limestone = ramp('plaza');
@@ -26,28 +21,6 @@ const galleries = [
 function salt(x, y) {
     const n = Math.imul(x * 71 + y * 193, 0x45d9f3b);
     return (n ^ (n >>> 14)) & 255;
-}
-
-// Each small sheet is blitted once into the terrain cache. Use a transparent
-// backing so the gaps between piles still show the moving water underneath.
-function sheet(left, top, width, height) {
-    const pixels = new Uint32Array(width * height);
-    function dot(x, y, color) {
-        const i = x - left, j = y - top;
-        if (i >= 0 && j >= 0 && i < width && j < height) pixels[j * width + i] = color;
-    }
-    function draw(ctx) {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const target = canvas.getContext('2d');
-        const image = target.createImageData(width, height);
-        image.data.set(new Uint8ClampedArray(pixels.buffer));
-        target.putImageData(image, 0, 0);
-        ctx.drawImage(canvas, left, top);
-        canvas.width = canvas.height = 0;
-    }
-    return { dot, pixels, left, top, width, height, draw };
 }
 
 // Project whole horizontal pairs on the flat. A brass and basalt wave
@@ -325,9 +298,9 @@ function weighCourt(p) {
 export function tidalQuarterSteps(registry, blit) {
     if (!hasCivicMasonry(registry)) return [];
     return [
-        () => { const p = sheet(-100, 640, 320, 200); harbor(p); blit(p); },
-        () => { const p = sheet(-240, 864, 416, 304); forge(p); blit(p); },
-        () => { const p = sheet(-528, 864, 528, 208); weighCourt(p); blit(p); },
+        () => { const p = stamp(-100, 640, 320, 200); harbor(p); blit(p); },
+        () => { const p = stamp(-240, 864, 416, 304); forge(p); blit(p); },
+        () => { const p = stamp(-528, 864, 528, 208); weighCourt(p); blit(p); },
     ];
 }
 

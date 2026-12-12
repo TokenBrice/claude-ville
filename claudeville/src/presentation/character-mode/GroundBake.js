@@ -3279,7 +3279,10 @@ function drawFootings(r, ctx) {
         if (!footing) continue;
         let points;
         const anchor = r.assets?.getAnchor?.(`building.${b.type}`);
-        const centre = buildingCenterToWorld(b, r.surfaceRegistry ? null : undefined);
+        // Rock columns probe the sea-level distance field. A renderer
+        // without a registry must not inherit the live headland's 48 px
+        // of lift here. Its waterline stays on the ground lattice.
+        const centre = buildingCenterToWorld(b, r.surfaceRegistry || footing.kind === 'rock' ? null : undefined);
         const spritePx = ([px, py]) => ({ x: centre.x + px - anchor[0], y: centre.y + py - anchor[1] });
         let polyline = null;
         if (footing.kind === 'rock') {

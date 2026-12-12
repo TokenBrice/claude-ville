@@ -257,14 +257,16 @@ function coastHazeRgb(rgb, worldY) {
     return [Math.round((rgb[0] * h[0]) / 255), Math.round((rgb[1] * h[1]) / 255), Math.round((rgb[2] * h[2]) / 255)];
 }
 
-// The depth stops, shallow -> deep, all on the C1 water ramps (S <= 0.40).
-// Rivers stop at 2, lagoons at 3; the sea runs to 5, the open sea's body.
+// Light falls off quickly over the pale rock shelf. Turn through green
+// shallows into petrol blue under the bridge, then join the open sea.
+// The named stops are shared by the bake, shader matching and Canvas. The
+// atmospheric saturation limit still applies after the light and sky grade.
 export const COAST_WATER_STOPS = Object.freeze([
-    SHALLOW[1],
-    mixRgb(SHALLOW[0], SHALLOW[1], 0.45),
-    SHALLOW[0],
-    DEEP[2],
-    mixRgb(DEEP[1], DEEP[2], 0.45),
+    [94, 167, 154],
+    [66, 145, 137],
+    [44, 122, 125],
+    [38, 96, 121],
+    mixRgb(DEEP[1], DEEP[2], 0.37),
     DEEP[1],
 ].map(Object.freeze));
 // The open sea's stops (COMPOSITE_FRAGMENT and the Canvas `drawOuterOcean`).
