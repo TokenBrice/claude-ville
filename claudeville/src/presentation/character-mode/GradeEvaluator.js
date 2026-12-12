@@ -365,6 +365,8 @@ function weatherWeights(weather, snowfall = 0) {
  * Optional `sunriseShift`/`sunsetShift` (minutes) follow the real sun's day.
  * `snowfall` (0..1, EY-4) blends rain toward the snow row while settling
  * snow falls (GroundState `snowfallOn` times the `ey4` look strength).
+ * `skyTransmission` is the fraction of stellar light reaching the ground.
+ * Without an atmosphere the base color script has no sky contribution.
  */
 export function evaluateGrade({
     minuteOfDay = 12 * 60,
@@ -375,6 +377,7 @@ export function evaluateGrade({
     sunsetShift = 0,
     goldenShift = sunsetShift,
     snowfall = 0,
+    skyTransmission = 0,
 } = {}) {
     const shift = { sunriseShift, sunsetShift, goldenShift };
     const minute = ((finite(minuteOfDay) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
@@ -436,6 +439,21 @@ export function evaluateGrade({
     // sides indigo so the outline holds against the brighter horizon.
     // The quarter moon contributes ambient fill alone.
     const w = weatherWeights(weather, snowfall);
+    // Skylight returns cool midtones and lifts the edges of the scene.
+    // Leave the warm pools, fire and the lunar signal independent. The
+    // diffuse contribution recedes as the moon supplies its own silver key.
+    const air = clamp(skyTransmission) * smoothstep((night - 0.64) / 0.32)
+        * (1 - smoothstep((clamp(weather?.cloudCover ?? 0) - 0.16) / 0.6)) * (1 - 0.38 * moon);
+    if (air > 0) {
+        exposure += 0.061 * air;
+        saturation += 0.064 * air;
+        gain = mul3(gain, lerp3(NEUTRAL, [1.01, 1.095, 1.19], air));
+        lift = lift.map((v, k) => v + [0.002, 0.007, 0.016][k] * air);
+        highlightTint = lerp3(highlightTint, [0.99, 1.18, 1.20], air);
+        vignetteAlpha *= 1 - air * 0.36;
+        skyHorizon = lerp3(skyHorizon, hexToRgb01('#355777'), 0.76 * air);
+        horizonHaze = lerp3(horizonHaze, hexToRgb01('#223557'), air);
+    }
     const silver = smoothstep((moon - 0.40) / 0.45) * smoothstep((night - 0.5) * 2) * (1 - w.flat);
     if (silver > 0) {
         highlightTint = lerp3(highlightTint, [1.06, 1.13, 1.23], silver);

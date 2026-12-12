@@ -1185,6 +1185,7 @@ function renderOverlayPass(renderer, {
         && overlayCtx.canvas?.height === renderer.gpuWorld.height;
     armPeakMarks(peakMarksArmed ? overlayCtx : null);
     renderer._resetScreenTransform(overlayCtx);
+    renderer.skyRenderer?.drawNightWaterline?.(overlayCtx, viewport, zoom);
     renderer.weatherRenderer?.drawForeground(overlayCtx, {
         canvas: viewport,
         atmosphere,

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
+import { evaluateGrade, applyGradeToRgb } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 
 import {
     AURORA_COURSES,
@@ -68,7 +70,7 @@ test('the aurora never answers to the roster or agent state (V3)', () => {
     }
 });
 
-test('ribbons step A → B → C one at a time and hold without motion', () => {
+test('rare sea reflections step A → B → C one at a time and hold without motion', () => {
     for (const ribbon of [0, 1, 2]) {
         assert.equal(auroraPhaseIndex(ribbon, 123456, 0), ribbon);
         assert.equal(auroraPhaseIndex(ribbon, null, 1), ribbon);
@@ -91,7 +93,7 @@ test('ribbons step A → B → C one at a time and hold without motion', () => {
     for (const phases of seen) assert.equal(phases.size, 3);
 });
 
-test('the brightest aurora course stays under OKLab L 0.55', () => {
+test('the brightest rare sea reflection course stays under OKLab L 0.55', () => {
     const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
     const mul = (m, v) => m.map(row => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
     const okL = (hex) => {
@@ -103,7 +105,7 @@ test('the brightest aurora course stays under OKLab L 0.55', () => {
     for (let i = 1; i < lightness.length; i++) assert.ok(lightness[i] < lightness[i - 1], 'edge → fringe descends');
 });
 
-test('NE P3.5: sky plate draws moon and stars once, keeps stars above horizon, 4-course moon glow and screen aurora clear of moon', () => {
+test('the night plate draws stars and moon above the continuous sky, with a four-course moon glow', () => {
     const noopCtx = () => {
         const ops = [];
         return {
@@ -186,22 +188,95 @@ test('NE P3.5: sky plate draws moon and stars once, keeps stars above horizon, 4
         const smallData = Array.from(sky._glowStamps.values()).at(-1);
         assert.ok(smallData.width >= 72 && smallData.width <= 108);
 
-        // 4. Aurora composites with 'screen' and skips ribbons within |xFrac - moon.xFrac| < 0.14.
-        sky._horizonY = 220;
-        sky._auroraStamps = () => [{ width: 64, height: 32 }, { width: 64, height: 32 }, { width: 64, height: 32 }];
-        const ctxAurora = noopCtx();
-        const atmo = { ...clearNight(), sky: { starsAlpha: 0.8, moon: { visible: true, xFrac: 0.40 } } };
-        assert.equal(sky._drawAurora(ctxAurora, canvas, atmo, 1, 0), true);
-        const auroraDraws = ctxAurora.ops.filter(o => o.op === 'drawImage');
-        // Ribbon xFracs are 0.17, 0.48, 0.77; 0.48 is within 0.14 of 0.40 and must be skipped.
-        assert.equal(auroraDraws.length, 2, 'middle aurora ribbon near moon is skipped');
-        for (const draw of auroraDraws) assert.equal(draw.comp, 'screen', 'aurora composites with screen');
-        // With no visible moon, all 3 ribbons draw.
-        const ctxAuroraAll = noopCtx();
-        assert.equal(sky._drawAurora(ctxAuroraAll, canvas, { ...clearNight(), sky: { starsAlpha: 0.8, moon: { visible: false, xFrac: 0.40 } } }, 1, 0), true);
-        assert.equal(ctxAuroraAll.ops.filter(o => o.op === 'drawImage').length, 3, 'all 3 ribbons draw when moon is hidden');
+        // The full curtain lives behind the moon. Panning the horizon
+        // changes the crop without introducing repeats or new bakes.
+        const atmo = { ...clearNight(), sky: { starsAlpha: 0.9, moon: { visible: true, alpha: 1, xFrac: 0.40 } } };
+        const layer = sky._nightSky;
+        layer.prepare(canvas, -1, atmo, true);
+        assert.equal([...layer.canvases()].length, 0, 'no new sheets below the horizon');
+        layer.prepare(canvas, 220, clearNight({ cloudCover: 1 }), false);
+        assert.equal([...layer.canvases()].length, 0, 'a covered sky needs no clear-night sheets');
+        layer.prepare(canvas, 220, clearNight({ month: 6 }), false);
+        assert.ok(layer.air && layer.near && layer.far && layer.reach);
+        assert.ok(!layer.curtain && !layer.echo, 'summer sky needs no winter sheets');
+        layer.prepare(canvas, 220, atmo, auroraGateOpen(atmo));
+        const draw = (h, time) => {
+            const ctx = noopCtx();
+            layer.drawAir(ctx, canvas, h, atmo.sky.moon, true, time);
+            return ctx.ops.filter(o => o.op === 'drawImage' && o.comp === 'screen');
+        };
+        const a = draw(220, 0);
+        assert.equal(a.length, 2, 'foreground and receding curtains');
+        for (const op of a) {
+            assert.ok(op.x <= 0 && op.x + op.w >= canvas.width, 'extends through both edges');
+            assert.equal(op.y + op.h, 220);
+        }
+        const held = draw(220, null);
+        assert.deepEqual(held.map(d => [d.x, d.alpha]), a.map(d => [d.x, d.alpha]));
+        layer.prepare(canvas, 410, atmo, true);
+        const drift = draw(410, 7000);
+        assert.notEqual(a[0].x, drift[0].x);
+        assert.equal(drift[0].y + drift[0].h, 410);
+        assert.equal(drift[0].img, a[0].img);
+        assert.equal(drift[1].img, a[1].img);
+        const art = layer.curtain._ctx._image;
+        const lit = new Set(), transparent = new Set();
+        let covered = 0;
+        for (let x = 0; x < art.width; x++) {
+            let max = 0;
+            for (let y = 0; y < art.height; y++) {
+                const i = 4 * (y * art.width + x);
+                max = Math.max(max, art.data[i + 1], art.data[i + 2]);
+                if (art.data[i + 3] && art.data[i + 1] > 32) lit.add(y);
+                if (!art.data[i + 3]) transparent.add(y);
+            }
+            if (max > 20) covered++;
+        }
+        assert.ok(covered > art.width * 0.75);
+        assert.ok(lit.size > art.height * 0.5 && transparent.has(art.height - 1));
+        const sea = noopCtx();
+        layer.drawRange(sea, { x: 160, zoom: 1 }, canvas, 220, false);
+        layer.drawRange(sea, { x: 160, zoom: 1 }, canvas, 220, true);
+        layer.drawSea(sea, canvas.width, 220, 1);
+        const coast = sea.ops.filter(o => o.op === 'drawImage');
+        assert.equal(coast.length, 3);
+        assert.equal(coast[1].x, coast[2].x, 'near range and its reflection share parallax');
+        assert.equal(coast[1].y + coast[1].h, coast[2].y);
+        assert.notEqual(coast[0].x, coast[1].x);
+        assert.ok(sky.getCanvasBudget().volatilePixels < 800_000);
+        layer.prepare(canvas, -30, atmo, true);
+        assert.equal(draw(-30, 500).length, 0);
+        layer.prepare(canvas, 220, atmo, true);
+        assert.equal(layer.curtain, a[1].img);
+        layer.prepare(canvas, 220, atmo, true, true);
+        assert.equal(a[1].img.width, 0, 'a backend change retires the ungraded sheet');
+        assert.notEqual(layer.curtain, a[1].img);
+        sky.releaseCache();
+        assert.equal(sky.getCanvasBudget().volatilePixels, 0);
+        assert.equal(a[0].img.width, 0);
     } finally {
         if (prevDocument === undefined) delete globalThis.document;
         else globalThis.document = prevDocument;
     }
+});
+
+test('clear-night sky illuminates shaded stone without moving the moon or changing daytime grades', () => {
+    const weather = { type: 'clear', intensity: 0, cloudCover: 0.08 };
+    const base = minuteOfDay => evaluateGrade({ minuteOfDay, weather });
+    const clear = minuteOfDay => evaluateGrade({ minuteOfDay, weather, skyTransmission: 1 });
+    for (const minute of [360, 750, 1080, 1107, 1185]) assert.deepEqual(clear(minute), base(minute));
+    const rock = [0.32, 0.31, 0.34];
+    const dark = applyGradeToRgb(rock, base(146));
+    const cool = applyGradeToRgb(rock, clear(146));
+    assert.ok(cool[2] > dark[2] && cool[1] > dark[1] && cool[2] > cool[0]);
+    const storm = { minuteOfDay: 146, weather: { type: 'storm', cloudCover: 1, intensity: 1 } };
+    assert.deepEqual(evaluateGrade(storm), evaluateGrade({ ...storm, skyTransmission: 1 }));
+    const snapshot = createAtmosphereSnapshot({
+        now: new Date(2026, 11, 12, 2, 26), hourOverride: 2 + 26 / 60,
+        weatherOverride: weather, timelineMode: 'fixed', motionScale: 0,
+    });
+    assert.equal(auroraGateOpen(snapshot), true);
+    assert.equal(snapshot.sky.moon.visible, false);
+    assert.equal(snapshot.lighting.moonFill, 0);
+    assert.ok(snapshot.lightGrade.gain[2] > base(146).gain[2]);
 });

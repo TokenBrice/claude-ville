@@ -5,6 +5,7 @@
 
 import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01 } from '../../domain/utils/ColorMath.js';
 import { AtmosphereState, sampleSkyLadder } from './AtmosphereState.js';
+import { NightSky } from './NightSky.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { canvasPixelCount, releaseCanvasBackingStore, canvasDpr } from './CanvasBudget.js';
 import { ungradeRgb } from './CanvasGrade.js';
@@ -91,7 +92,6 @@ const MOON_PHASE_ASSETS = {
 const MOON_GLOW_COURSES = Object.freeze([0.24, 0.13, 0.06, 0.025]);
 const MOON_GLOW_SEAM = 0.95;
 const MOON_GLOW_INNER_FRAC = 0.48;
-const AURORA_MOON_CLEARANCE = 0.14;
 // 5.8 — a meteor is rasterized on this cell: a bright head cell and a trail
 // of whole cells in three stepped courses, never an anti-aliased stroke.
 const METEOR_CELL_PX = 2;
@@ -217,19 +217,8 @@ const RAINBOW_MAX_ALPHA = 0.35;
 const RAINBOW_MAX_SUN_ELEVATION_DEG = 42;
 const LIVE_TWINKLE_STARS_CALM = 3;
 const LIVE_TWINKLE_RATE_SCALE_CALM = 0.28;
-// W8.8 (AD-P14) — aurora nights: three baked ribbon phases (A → B → C,
-// pixflux on one forced 5-colour palette, per-course alpha baked in) drawn
-// as three ribbons in the sky band above the sea horizon. Gate: the meteor
-// gate (night phases, stars ≥ 0.45, cover ≤ 0.35) in Nov–Feb, read off the
-// village clock and weather only, never agent state (V3). Each ribbon steps
-// to its next phase every AURORA_STEP_MS on the slow band, the three offset
-// by a third of a step so only one changes at a time (one swap every 2.4 s:
-// a phase is a whole new curtain silhouette, so a faster swap reads as
-// flicker from the corner of the eye); reduced motion holds each on its own
-// fixed phase. The ribbons lay over the sky at AURORA_ALPHA, emitted light
-// the stars and the moon show through rather than a painted hedge, and only
-// where the sky band holds a whole ribbon: a lower edge cut by the frame top
-// reads as debris, not sky. Unlit sky art: no glow, no HDR role.
+// The rare sea sheen keeps the original low-resolution phase stamps.
+// The light overhead is continuous across the viewport (NightSky).
 const AURORA_IDS = Object.freeze(['atmosphere.aurora.a', 'atmosphere.aurora.b', 'atmosphere.aurora.c']);
 // The sprites' courses (edge, body, teal, violet, fringe) and the final
 // colour each is painted as: the authored hues pulled down to OKLab L 0.54 /
@@ -240,16 +229,12 @@ const AURORA_SOURCE = Object.freeze(['#86d8a2', '#4fb08a', '#2f8280', '#455c96',
 export const AURORA_COURSES = Object.freeze(['#2d8150', '#037554', '#006664', '#344a82', '#453574']);
 export const AURORA_MONTHS = Object.freeze([10, 11, 0, 1]);
 export const AURORA_STEP_MS = 7200;
-const AURORA_ALPHA = 0.7;
-// Ribbon placement on the sky band B = horizonY: centre x as a share of the
-// frame, and the lift of the ribbon's lower edge above the sea horizon.
+// Nominal world positions of the three rare offshore sheen patches.
 const AURORA_RIBBONS = Object.freeze([
     Object.freeze({ xFrac: 0.17, lift: 0.30 }),
     Object.freeze({ xFrac: 0.48, lift: 0.44 }),
     Object.freeze({ xFrac: 0.77, lift: 0.24 }),
 ]);
-const AURORA_MAX_CELL = 2;
-const AURORA_BAND_SHARE = 0.8;
 
 // LA-6 (D6) — the sky comes down to the sea. At the user's AUTO width the
 // sky is off-frame, so two of its rare phenomena also lie on the open sea
@@ -282,17 +267,18 @@ const SEA_BOW_FADE_Y = Object.freeze([300, 440]);
 const SEA_BOW_SWEEP = 1000;
 const SEA_BOW_BAND_CELLS = 5;
 // LA-6b — the aurora sheen on the far sea (look `la6b`): on AURORA_SHEEN_SHARE
-// of the nights the aurora gate opens, by a fixed hash of the night (its
-// evening's date), each sky ribbon lays its reflection on the open sea: its
-// own phase strip mirrored, every third row dropped (the ripple rows), each
+// of the nights the aurora gate opens (fixed hash of the evening), the
+// open sea catches three broken patches of colour from the winter sky.
+// Use the phase strips with every third row dropped (ripple rows), each
 // row shifted by a fixed whole-cell ripple, three Bayer alpha courses by
 // depth (AURORA_SHEEN_COURSES), world-anchored under where the island-wide
 // frame (tile 20,22 at z1, 2508 px) shows its ribbon and mirrored across a
-// nominal sky band. It steps with its sky ribbon (`auroraPhaseIndex`, slow
-// band) and fades in with the stars in three quanta.
+// nominal sky band. The patches step on the slow band (`auroraPhaseIndex`)
+// and fade in with the stars in three quanta.
 // The sky's aurora opens on about 106 nights a year (most winter nights),
 // so about 7 sheen nights a year: rare, never ordinary.
 export const AURORA_SHEEN_SHARE = 1 / 16;
+const AURORA_SHEEN_ALPHA = 0.7;
 const AURORA_SHEEN_COURSES = Object.freeze([0.6, 0.4, 0.22]);
 const AURORA_SHEEN_MATCH = 3;
 const AURORA_SHEEN_SKY_BAND = 560;
@@ -477,7 +463,7 @@ export class SkyRenderer {
         this._deckAuthored = false;
         this._ridgeStrips = null;
         this._rainbowStamp = null;
-        this._aurora = null;
+        this._nightSky = new NightSky();
         this.deckBakes = 0;
         this.ridgeBakes = 0;
         this._fallbackAtmosphere = null;
@@ -511,8 +497,15 @@ export class SkyRenderer {
 
         this._horizonY = this._horizonScreenY(camera, canvas);
         this._drawPlate(ctx, canvas, camera, snapshot);
-        const frame = this._getComposedSkyFrame(canvas, camera, snapshot);
-        if (this._frameHasContent) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        const aurora = auroraGateOpen(snapshot);
+        this._nightSky.prepare(canvas, this._horizonY, snapshot, aurora, !backdropGraded);
+        this._nightSky.drawAir(ctx, canvas, this._horizonY, snapshot.sky?.moon, aurora, motionScale > 0 ? timeMs : null);
+        if (this._horizonY > 0) {
+            // Keep only the visible celestial band, in 64 px height buckets.
+            const rows = Math.min(canvas.height, 64 * Math.ceil(this._horizonY / 64));
+            const frame = this._getComposedSkyFrame(canvas, camera, snapshot, rows);
+            if (this._frameHasContent) ctx.drawImage(frame, 0, 0, canvas.width, rows);
+        }
         // The star twinkle stays live over the cached layer; ambient meteors
         // ride the canopy pass (drawCanopy) so they draw over terrain.
         this._publishCalmSceneHints(snapshot);
@@ -520,12 +513,11 @@ export class SkyRenderer {
         // 5.8 then 5.7 — the rainbow sits behind the horizon deck, and the
         // deck in front of the low sun and moon.
         this._drawRainbow(ctx, canvas, snapshot, motionScale);
-        // W8.8 — the aurora sits behind the horizon ridges and cloud deck.
-        this._drawAurora(ctx, canvas, snapshot, motionScale, motionScale > 0 ? timeMs : null);
-        // v0.74.0 — painted parallax horizon mountain/archipelago silhouettes
-        // sit flush on the sea horizon directly behind the horizon cloud deck.
-        this._drawHorizonRidges(ctx, camera, canvas, snapshot);
+        // Low clouds roll between the distant peaks and the nearer capes.
+        if (this._nightSky.strength < 1) this._drawHorizonRidges(ctx, camera, canvas, snapshot);
+        this._nightSky.drawRange(ctx, camera, canvas, this._horizonY, false);
         this._drawHorizonDeck(ctx, camera, canvas, snapshot, motionScale > 0 ? timeMs : null);
+        this._nightSky.drawRange(ctx, camera, canvas, this._horizonY, true);
         this._maybeTriggerAmbientMeteor(snapshot);
     }
 
@@ -542,7 +534,7 @@ export class SkyRenderer {
     // transparent offscreen frame over the plate. Refreshes on atmosphere
     // bucket change, viewport resize, camera movement (the sun clamp reads
     // the camera), or every SKY_FRAME_REFRESH_MS.
-    _getComposedSkyFrame(canvas, camera, atmosphere) {
+    _getComposedSkyFrame(canvas, camera, atmosphere, rows = canvas.height) {
         const dpr = this._skyCacheDpr(canvas);
         const fast = this._useFastSkyCache(canvas);
         const cameraQuant = fast ? FAST_SKY_CAMERA_QUANT_PX : 4;
@@ -552,11 +544,11 @@ export class SkyRenderer {
         const zoom = camera?.zoom || 1;
         const timeBucket = Math.floor(performance.now() / refreshMs);
         const graded = this._backdropGraded ? `g${atmosphere.lightGrade?.cacheKey || ''}` : 'f';
-        const key = `${canvas.width}x${canvas.height}@${dpr}|${atmosphere.cacheKey}|${graded}|${quantX},${quantY},${zoom}|${timeBucket}${skyKeyToken(atmosphere.skyKeys)}`;
+        const key = `${canvas.width}x${canvas.height}@${dpr}|${rows}|${atmosphere.cacheKey}|${graded}|${quantX},${quantY},${zoom}|${timeBucket}${skyKeyToken(atmosphere.skyKeys)}`;
         if (this._frameCache && this._frameCacheKey === key) return this._frameCache;
 
         const width = Math.max(1, Math.round(canvas.width * dpr));
-        const height = Math.max(1, Math.round(canvas.height * dpr));
+        const height = Math.max(1, Math.round(rows * dpr));
         let frame = this._frameCache;
         if (!frame || frame.width !== width || frame.height !== height) {
             releaseCanvasBackingStore(frame);
@@ -892,12 +884,17 @@ export class SkyRenderer {
             ctx.globalAlpha = alpha * fade * (hot ? 1 : 0.62);
             ctx.fillStyle = hot ? (palette.starHot || '#f2f7ff') : (palette.starWarm || '#c9ddff');
             ctx.fillRect(x, y, 1, 1);
-            if (hot && i % 7 === 0) {
+            if (hot && i % 4 === 0) {
                 ctx.globalAlpha = alpha * fade * 0.42;
                 ctx.fillRect(x - 1, y, 1, 1);
                 ctx.fillRect(x + 1, y, 1, 1);
                 ctx.fillRect(x, y - 1, 1, 1);
                 ctx.fillRect(x, y + 1, 1, 1);
+                if (i % 8 === 0) {
+                    ctx.globalAlpha = alpha * fade * 0.23;
+                    ctx.fillRect(x - 2, y, 5, 1);
+                    ctx.fillRect(x, y - 3, 1, 7);
+                }
             }
         }
         this._drawConstellations(ctx, canvas, atmosphere, alpha, palette, ceilingY);
@@ -1785,45 +1782,8 @@ export class SkyRenderer {
         return true;
     }
 
-    // W8.8 — three aurora ribbons in the sky band above the sea horizon, on
-    // a whole cell (the largest of 1–2 that keeps a ribbon inside 80 % of
-    // the band) at whole-cell positions, clipped to the sky; nothing when
-    // even a 1-cell ribbon overflows that share. The phase strips are
-    // recoloured to the capped courses (the preimage where the frame is
-    // graded afterwards) and held until the colour set changes.
-    _drawAurora(ctx, canvas, atmosphere, motionScale, timeMs) {
-        const horizonY = this._horizonY;
-        if (!(horizonY > 0) || !this.assets || !auroraGateOpen(atmosphere)) return false;
-        const stamps = this._auroraStamps(atmosphere);
-        if (!stamps) return false;
-        const { width, height } = stamps[0];
-        const fit = Math.floor((horizonY * AURORA_BAND_SHARE) / height);
-        if (fit < 1) return false;
-        const cell = Math.min(AURORA_MAX_CELL, fit);
-        const drawWidth = width * cell;
-        const drawHeight = height * cell;
-        const moon = atmosphere.sky?.moon;
-        const moonXFrac = moon?.visible && Number.isFinite(moon.xFrac) ? moon.xFrac : null;
-        let drew = false;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, canvas.width, horizonY);
-        ctx.clip();
-        ctx.imageSmoothingEnabled = false;
-        // NE P3.5 — additive screen blend so aurora lifts the night sky and
-        // never paints an opaque curtain over the moon or stars.
-        ctx.globalCompositeOperation = 'screen';
-        ctx.globalAlpha = AURORA_ALPHA;
-        AURORA_RIBBONS.forEach((ribbon, index) => {
-            if (moonXFrac !== null && Math.abs(ribbon.xFrac - moonXFrac) < AURORA_MOON_CLEARANCE) return;
-            const stamp = stamps[auroraPhaseIndex(index, timeMs, motionScale)];
-            const x = Math.round((ribbon.xFrac * canvas.width - drawWidth / 2) / cell) * cell;
-            const y = Math.round((horizonY - ribbon.lift * horizonY - drawHeight) / cell) * cell;
-            ctx.drawImage(stamp, x, y, drawWidth, drawHeight);
-            drew = true;
-        });
-        ctx.restore();
-        return drew;
+    drawNightWaterline(ctx, canvas, zoom) {
+        this._nightSky?.drawSea(ctx, canvas.width, this._horizonY, zoom);
     }
 
     // LA-6 — this frame's far-sea stamps for the ground pass, in world px:
@@ -1877,7 +1837,7 @@ export class SkyRenderer {
                     y: ribbon.y,
                     width: stamp.width * FAR_SEA_CELL,
                     height: stamp.height * FAR_SEA_CELL,
-                    alpha: AURORA_ALPHA * quanta / 3 * sheenStrength,
+                    alpha: AURORA_SHEEN_ALPHA * quanta / 3 * sheenStrength,
                 });
             });
         }
@@ -1944,49 +1904,6 @@ export class SkyRenderer {
             for (const stamp of ribbon.stamps) releaseCanvasBackingStore(stamp);
         }
         this._sheen = null;
-    }
-
-    _auroraStamps(atmosphere) {
-        if (!AURORA_IDS.every(id => this.assets.has(id))) return null;
-        const grade = atmosphere.lightGrade || null;
-        const colors = AURORA_COURSES.map(hexToRgb01)
-            .map(rgb => (!this._backdropGraded && grade ? ungradeRgb(rgb, grade) : rgb))
-            .map(rgb => rgb.map(channel => Math.round(clamp(channel) * 255)));
-        const key = colors.map(rgb => rgb.join(',')).join('|');
-        if (this._aurora?.key === key) return this._aurora.stamps;
-        const images = AURORA_IDS.map(id => this.assets.get(id));
-        if (!images.every(img => img?.width > 0 && img?.height > 0)) return null;
-        this._releaseAurora();
-        const lookup = new Map(AURORA_SOURCE.map((hex, index) => [
-            hexToRgb01(hex).map(channel => Math.round(channel * 255)).join(','),
-            colors[index],
-        ]));
-        const stamps = images.map((img) => {
-            const stamp = document.createElement('canvas');
-            stamp.width = img.width;
-            stamp.height = img.height;
-            const sctx = stamp.getContext('2d', { willReadFrequently: true });
-            sctx.drawImage(img, 0, 0);
-            const pixels = sctx.getImageData(0, 0, stamp.width, stamp.height);
-            const data = pixels.data;
-            for (let i = 0; i < data.length; i += 4) {
-                if (data[i + 3] === 0) continue;
-                const rgb = lookup.get(`${data[i]},${data[i + 1]},${data[i + 2]}`);
-                if (!rgb) continue;
-                data[i] = rgb[0];
-                data[i + 1] = rgb[1];
-                data[i + 2] = rgb[2];
-            }
-            sctx.putImageData(pixels, 0, 0);
-            return stamp;
-        });
-        this._aurora = { key, stamps };
-        return stamps;
-    }
-
-    _releaseAurora() {
-        for (const stamp of this._aurora?.stamps || []) releaseCanvasBackingStore(stamp);
-        this._aurora = null;
     }
 
     // Live star twinkle over the cached night sky. Walks the same deterministic
@@ -2153,7 +2070,7 @@ export class SkyRenderer {
         yield* this._glowStamps?.values() || [];
         yield* this._deck || [];
         for (const entry of this._ridgeStrips?.values() || []) yield entry?.canvas;
-        yield* this._aurora?.stamps || [];
+        yield* this._nightSky?.canvases() || [];
         for (const ribbon of this._sheen?.ribbons || []) yield* ribbon.stamps;
     }
 
@@ -2178,7 +2095,7 @@ export class SkyRenderer {
         this._deckAuthored = false;
         this._ridgeStrips?.clear();
         this._rainbowStamp = null;
-        this._aurora = null;
+        this._nightSky = new NightSky();
         this._seaBow = null;
         this._sheen = null;
     }

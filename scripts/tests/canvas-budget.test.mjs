@@ -85,7 +85,7 @@ test('sky stamp canvases are counted and released through the same inventory', (
         _codeMoonStamp: { canvas: moon }, _umbraStamp: { canvas: umbra }, _bloodMoon: { canvas: bloodMoon },
         _glowStamps: new Map([['glow', glow], ['alias', glow]]), _deck: [deck],
         _rainbowStamp: { canvas: rainbow }, _seaBow: { canvas: bow },
-        _aurora: { stamps: [aurora] }, _sheen: { ribbons: [{ stamps: [sheen] }] },
+        _nightSky: { *canvases() { yield aurora; } }, _sheen: { ribbons: [{ stamps: [sheen] }] },
     });
     assert.equal(sky.getCanvasBudget().volatilePixels, 13 * 32);
     sky.releaseCache();

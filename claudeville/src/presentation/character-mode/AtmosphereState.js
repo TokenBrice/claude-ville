@@ -1142,10 +1142,16 @@ function phaseLight(phase, phaseProgress) {
 
 // 1.3 — stars only at real night: they follow the C2 grade's night weight
 // (0 through golden and blue hour, full from ~21:30), not the phase name.
+// The same clear air that reveals stars also admits skylight on the
+// waterfront. Do not infer moonlight or light an unoccupied window here.
+function skyTransmission(weather) {
+    const preset = WEATHER_PRESETS[weather.type] || WEATHER_PRESETS.clear;
+    return clamp(1 - preset.starOcclusion * clamp(weather.intensity + 0.22));
+}
+
 function starAlpha(lightGrade, weather) {
     const base = 0.9 * smoothstep(((lightGrade?.night ?? 0) - 0.6) / 0.35);
-    const preset = WEATHER_PRESETS[weather.type] || WEATHER_PRESETS.clear;
-    return clamp(base * (1 - preset.starOcclusion * clamp(weather.intensity + 0.22)));
+    return base * skyTransmission(weather);
 }
 
 function celestialHorizonState(yFrac, horizonFrac) {
@@ -1592,6 +1598,7 @@ function lightGradeFor(minute, weather, moonFill, shift, snowfall = 0) {
             sunsetShift: shift.sunsetShift,
             goldenShift: shift.goldenShift ?? shift.sunsetShift,
             snowfall,
+            skyTransmission: skyTransmission(weather),
         }),
         cacheKey: key,
     });
