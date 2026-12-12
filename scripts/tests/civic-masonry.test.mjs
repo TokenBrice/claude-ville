@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
+import { STONE_PINES, ashSkerry, stonePine } from '../../claudeville/src/presentation/character-mode/CoastalGardens.js';
+import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { VILLAGE_SURFACES, supportHeight } from '../../claudeville/src/presentation/character-mode/SurfaceProjection.js';
 import {
     CIVIC_LAMPS, CIVIC_FURNITURE, civicMasonrySteps, civicSpanImage,
 } from '../../claudeville/src/presentation/character-mode/CivicMasonry.js';
 
-function bake() {
+function bake(season, bucket) {
     const layers = [];
-    const steps = civicMasonrySteps(VILLAGE_SURFACES, layer => layers.push(layer));
+    const steps = civicMasonrySteps(VILLAGE_SURFACES, layer => layers.push(layer), season, bucket);
     for (const step of steps.slice(0, -1)) step();
     assert.deepEqual(layers, [], 'no partial layer reaches the surface');
     steps.at(-1)();
@@ -88,4 +90,36 @@ test('bridge and parapet share a single stone image and keep all four authored f
         assert.equal(alpha(132, 100), 255);
         assert.equal(alpha(152, 133), 0);
     }
+});
+
+test('the pines stand outside paths and their cached crowns fit the same box in snow', () => {
+    const scenery = new SceneryEngine({ world: null, terrainSeed: [], tileNoise: () => 0.5 });
+    const grid = scenery.getWalkabilityGrid();
+    for (const { tileX, tileY, mirror } of STONE_PINES) {
+        assert.equal(grid[Math.round(tileY) * 40 + Math.round(tileX)], 0);
+        const clear = stonePine(mirror, 0), capped = stonePine(mirror, 4);
+        assert.notDeepEqual(clear.pixels, capped.pixels);
+        assert.deepEqual(capped.pixels, stonePine(mirror, 4).pixels);
+        for (const p of [clear, capped]) {
+            let count = 0;
+            for (let i = 0; i < p.pixels.length; i++) {
+                if (!p.pixels[i]) continue;
+                count++;
+                const x = i % p.width, y = Math.floor(i / p.width);
+                assert.ok(x > 0 && x < p.width - 1 && y > 0 && y < p.height - 1);
+            }
+            assert.ok(count > 3500);
+        }
+    }
+});
+
+test('snow reaches the root shelves and coping while a path stays open to the stairs', () => {
+    const dry = bake('summer', 0), drift = bake('winter', 4);
+    const index = (u, v) => ((u + v) / 2 - dry.top) * dry.width + u - v - dry.left;
+    assert.notEqual(dry.pixels[index(368, 690)], drift.pixels[index(368, 690)]);
+    assert.equal(dry.pixels[index(316, 646)], drift.pixels[index(316, 646)]);
+    const { layer } = ashSkerry('summer', 0);
+    assert.deepEqual(layer.pixels, ashSkerry('summer', 0).layer.pixels);
+    assert.notDeepEqual(layer.pixels, ashSkerry('winter', 4).layer.pixels);
+    assert.ok(layer.pixels.some(Boolean));
 });

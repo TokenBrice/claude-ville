@@ -747,6 +747,7 @@ export class IsometricRenderer {
         // repaint when the winter state steps.
         this._winterPropSprites = this._staticPropSprites.filter((sprite) => WINTER_PROPS[sprite.id]
             || sprite.id === VILLAGE_GATE.id
+            || sprite.id?.startsWith?.('civic.pine.')
             || sprite.id?.startsWith?.('bridge.rail.')
             || sprite.id?.startsWith?.('village.wall.'));
         this._staticPropDrawables = this._buildStaticPropDrawables();

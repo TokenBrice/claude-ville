@@ -1,55 +1,20 @@
 // The Masterwork. These are world pixels, shared by the three renderers.
 // Paint from the back to the front, once per terrain build. Ground coordinates
 // use the same 2:1 lattice as the walk surface. No screen-space paths.
-import { ART_RAMPS } from '../../config/artPalette.js';
+import { grain, ramp, stamp } from './WorldPixelStamp.js';
+import { hangingGarden } from './CoastalGardens.js';
 import { E2_SCULPTED_SITES, VILLAGE_TERRAIN_REVISION } from './SurfaceProjection.js';
 
 export function hasCivicMasonry(registry) {
     return registry?.revision === VILLAGE_TERRAIN_REVISION;
 }
 
-function rgba(hex) {
-    const rgb = parseInt(hex.slice(1), 16);
-    return new Uint32Array(Uint8Array.of(rgb >> 16, rgb >> 8, rgb, 255).buffer)[0];
-}
-const ramp = name => ART_RAMPS[name].map(rgba);
 const stone = ramp('ashlar'), slate = ramp('slate'), warm = ramp('plaza'), cool = ramp('plazaCool');
 const brass = ramp('trimGold'), green = ramp('foliageDeep'), bloom = ramp('blossom');
 const oak = ramp('timber'), pool = ramp('shallowWater'), deep = ramp('deepWater');
 const crimson = ramp('clothCrimson'), sand = ramp('sand'), ink = stone[1];
 const archive = E2_SCULPTED_SITES.archiveTerrace.elevationPx;
 const command = E2_SCULPTED_SITES.commandKeepRise.elevationPx;
-
-function grain(x, y) {
-    let k = Math.imul(x, 1619) ^ Math.imul(y, 31337);
-    k = Math.imul(k ^ (k >>> 13), 0x45d9f3b);
-    return (k ^ (k >>> 16)) & 255;
-}
-
-// Integer stamp clipped in its own bounds. Packing in native byte order keeps
-// ImageData portable and makes the thousands of joints a single upload.
-function stamp(left, top, width, height) {
-    const pixels = new Uint32Array(width * height);
-    function dot(x, y, color) {
-        const i = x - left, j = y - top;
-        if (i >= 0 && i < width && j >= 0 && j < height) pixels[j * width + i] = color;
-    }
-    function block(x, y, w, h, color) {
-        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) dot(x + i, y + j, color);
-    }
-    function draw(ctx, dx = 0, dy = 0) {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const target = canvas.getContext('2d');
-        const image = target.createImageData(width, height);
-        image.data.set(new Uint8ClampedArray(pixels.buffer));
-        target.putImageData(image, 0, 0);
-        ctx.drawImage(canvas, left + dx, top + dy);
-        canvas.width = canvas.height = 0;
-    }
-    return { dot, block, pixels, draw, width, height, left, top };
-}
 
 // Shift each course, alternate block lengths and put the wear on the nosing.
 // A and B run *along* the two ground axes, in projected horizontal pixels.
@@ -80,7 +45,36 @@ function frieze(a, b) {
     return (a + b) % 7 === 0 ? stone[5] : warm[2];
 }
 
-function court(p, first, last) {
+// A three-leaf wave in lapis and ochre tesserae. Use the coordinates along
+// the two rows of stones so the circular inlay lies flat in the pavement.
+function inlay(a, b, color) {
+    const dx = a - 315, dy = b - 642;
+    const rr = dx * dx + dy * dy;
+    if (rr > 33 * 33) return color;
+    const r = Math.sqrt(rr);
+    if (r > 32 || (r > 27 && r < 28)) return cool[1];
+    if (r > 31 || (r > 26 && r < 27)) return sand[4];
+    const turn = Math.atan2(dy, dx);
+    if (r > 27) return Math.cos(18 * turn) > 0 ? cool[2] : sand[1];
+    if (r <= 3) return r < 2 ? warm[1] : sand[4];
+    const phase = Math.cos(3 * turn - r * 0.16);
+    const seam = (a % 3 === 0 && b % 3 === 1);
+    if (phase > 0.89 || phase < -0.94) return sand[seam ? 1 : 4];
+    if (phase > 0) return r < 21 ? cool[seam ? 2 : 1] : warm[2];
+    return sand[seam ? 1 : 2];
+}
+
+// Snow gathers against obstacles and in the corners of the terrace.
+// Leave thin, meandering paths of worn stone across and down the court.
+function drift(a, b, reach, bucket, dry) {
+    const relief = grain(a >> 3, b >> 3) / 38 + grain(a >> 1, b >> 1) / 63;
+    const depth = reach + 7 * bucket - 29 + relief;
+    if (depth < 0) return dry;
+    if (depth < 2) return snow[0];
+    return snow[Math.min(4, Math.floor(depth / 7) + 1)];
+}
+
+function court(p, first, last, bucket) {
     // A fan of concentric limestone bands opens out from the entrance.
     // Leave the fountain's compass and the existing tidal cut intact.
     for (let y = first; y < last; y++) for (let x = -594; x < 110; x++) {
@@ -111,12 +105,19 @@ function court(p, first, last) {
             color = fromWall < 3 ? stone[2] : fromWall < 8 ? cool[1] : cool[2];
         } else if (a < 280 && b < 632 && (b & 7) > 1) color = cool[2];
         if (a >= 265 && a < 430 && Math.abs(b - 681) <= 9) color = frieze(a, b);
+        if (a > 281 && a < 349 && b > 608 && b < 676) color = inlay(a, b, color);
+        if (bucket) {
+            const trampled = Math.min(Math.abs(b - 648 + Math.sin(a / 33) * 5),
+                Math.abs(a - 315 + Math.sin(b / 28) * 4), Math.abs(a - 460 + Math.sin(b / 36) * 5));
+            const reach = Math.max(16 - (shore - b), 14 - Math.abs(fromWall), Math.min(14, trampled - 22));
+            color = drift(a, b, reach, bucket, color);
+        }
         if ((a - 480) ** 2 + (b - 672) ** 2 >= 23 ** 2) p.dot(x, y, color);
     }
 }
 
 // Top of a tile rectangle, plus the two faces toward the viewer.
-function landing(p, u, v, across, along, h) {
+function landing(p, u, v, across, along, h, bucket = 0) {
     for (let dx = -along; dx < across; dx++) {
         const x = u - v + dx;
         const back = ((u + v + Math.abs(dx)) >> 1) - h;
@@ -127,6 +128,7 @@ function landing(p, u, v, across, along, h) {
             if (edge === 1) color = stone[8];
             if (edge === 2 || edge === 5) color = stone[5];
             if (edge === 3 || edge === 4) color = stone[7];
+            if (bucket) color = drift(x >> 1, y, 12 - Math.min(edge, y - back), bucket, color);
             p.dot(x, y, color);
         }
     }
@@ -197,7 +199,7 @@ function ivy(p, x, y, length) {
 
 // Stair treads project along the plan edge. The small flare opens the
 // entrance toward the court. Each flight gains exactly one 24 px level.
-function stairs(p, x0, y0, width, height, east = false) {
+function stairs(p, x0, y0, width, height, bucket, east = false) {
     const sign = east ? -1 : 1;
     const count = height / 4;
     for (let step = 0; step < count; step++) {
@@ -207,13 +209,17 @@ function stairs(p, x0, y0, width, height, east = false) {
             const x = x0 + sign * i, y = y0 + (i >> 1) + step * 4;
             const side = i < 3 - flare || i >= width - 3 + flare;
             const seam = ((i + 54 + (step % 3) * 5) % 16) === 0;
+            const wear = Math.min(i + flare, width + flare - 1 - i);
+            const tread = side ? stone[5] : seam ? stone[6] : stone[7];
+            const surface = bucket ? drift(i, start, 12 - wear, bucket, tread) : tread;
             for (let d = start; d < end; d++) {
-                p.block(x - sign * d, y + (d >> 1), 1, 2, side ? stone[5] : seam ? stone[6] : stone[7]);
+                p.block(x - sign * d, y + (d >> 1), 1, 2, surface);
             }
             for (let j = 0; j <= 4; j++) {
                 const shade = east ? 1 : 0;
                 let color = j === 0 ? stone[8] : j === 4 ? stone[2] : stone[(seam ? 3 : 4) - shade];
                 if (side) color = j === 0 ? sand[3] : stone[4 - shade];
+                if (surface !== tread && !j) color = snow[1];
                 p.dot(x - sign * end, y + (end >> 1) + j, color);
             }
         }
@@ -308,42 +314,49 @@ function embankment(p) {
     }
 }
 
-function terraces(p) {
+function archiveTerrace(p, bucket) {
     embankment(p);
     for (const { x, y } of QUAY_LAMPS) {
         p.block(x - 2, y + 4, 5, 12, ink);
         ivy(p, x + 6, y + 19, 10);
     }
     spring(p);
-    landing(p, 80, 464, 192, 128, archive);
-    landing(p, 272, 464, 64, 96, archive);
+    landing(p, 80, 464, 192, 128, archive, bucket);
+    landing(p, 272, 464, 64, 96, archive, bucket);
     wall(p, -512, 336 - archive, 192, archive, false, 4);
     wall(p, -320, 432 - archive, 32, archive, true);
     wall(p, -224, 448 - archive, 96, archive, true, 2);
-    stairs(p, -288, 416 - archive, 64, archive);
+    stairs(p, -288, 416 - archive, 64, archive, bucket);
     for (const lamp of CIVIC_LAMPS) sconce(p, lamp.x, lamp.y);
     for (const [x, length] of [[-509, 25], [-502, 12], [-464, 18], [-457, 9], [-418, 30], [-369, 14], [-326, 18]]) {
         ivy(p, x, 332 - archive + ((x + 512) >> 1), length);
     }
-    landing(p, 400, 432, 192, 192, command);
+}
+
+function commandTerrace(p, season, bucket) {
+    landing(p, 400, 432, 192, 192, command, bucket);
     wall(p, -224, 512 - command, 192, command, false);
     wall(p, -32, 608 - command, 192, command, true);
-    stairs(p, -224, 512 - command, 96, command);
-    stairs(p, 0, 592 - command, 32, command, true);
-    ivy(p, -94, 546, 12);
-    ivy(p, -38, 577, 14);
+    stairs(p, -224, 512 - command, 96, command, bucket);
+    stairs(p, 0, 592 - command, 32, command, bucket, true);
+    // Plant the arcade piers, keeping the lamps and stair openings clear.
+    for (const [x, y, w, d] of [
+        [-504,286,12,31], [-463,306,12,28], [-414,331,14,35], [-365,356,8,23],
+        [-325,376,13,28], [-101,543,8,14], [-41,573,12,18],
+        [-604,315,8,15], [-549,264,12,21], [-422,492,9,17], [-317,543,13,16],
+    ]) hangingGarden(p, x, y, w, d, season, bucket);
 }
 
 // The maintenance bake takes one operation per idle turn. A cold build and
 // deterministic tests consume the same steps synchronously.
-export function civicMasonrySteps(registry, blit) {
+export function civicMasonrySteps(registry, blit, season = 'summer', bucket = 0) {
     if (!hasCivicMasonry(registry)) return [];
     let layer;
     const steps = [() => { layer = stamp(-664, 156, 830, 540); }];
     for (let row = 312; row < 666; row += 48) {
-        steps.push(() => court(layer, row, Math.min(row + 48, 666)));
+        steps.push(() => court(layer, row, Math.min(row + 48, 666), bucket));
     }
-    return [...steps, () => terraces(layer), () => {
+    return [...steps, () => archiveTerrace(layer, bucket), () => commandTerrace(layer, season, bucket), () => {
         blit(layer);
         layer = null;
     }];
@@ -354,7 +367,7 @@ export function civicMasonrySteps(registry, blit) {
 const spanCache = new WeakMap();
 const snow = ramp('snow');
 
-function crossing(p, winter) {
+function crossing(p, bucket) {
     // Deck crown measured at the five post pairs. The rear coping and the
     // near balustrade share the walk's changing slope up to the keystone.
     const heights = [130, 109, 88, 72, 59];
@@ -376,6 +389,7 @@ function crossing(p, winter) {
             if (j === 8 || j === 33) color = brass[0];
             if (j === 9 || j === 32) color = sand[2];
             if (i > 117) color = (i % 4 === 0) ? stone[3] : stone[6];
+            if (bucket) color = drift(i, j, 8 - Math.min(j, 40 - j), bucket, color);
             p.block(x + j, y + (j >> 1), 1, 2, color);
         }
         if (i > 118) continue;
@@ -385,7 +399,7 @@ function crossing(p, winter) {
             if (d > 6 && d < 20 && notch < 4) color = slate[1];
             if (d === 5 || d === 20) color = stone[7];
             if (d >= 21) color = d === 21 || d === 27 ? ink : d >= 25 ? stone[8] : stone[5];
-            if (winter && d === 26) color = snow[3];
+            if (bucket && d === 26) color = snow[3];
             p.dot(x, y - d, color);
         }
     }
@@ -423,7 +437,7 @@ function crossing(p, winter) {
             if (j > 5 && j < 16 && b <= 3) color = stone[b === 3 ? 2 : 1];
             if (j > 15) color = j === 16 || j === 22 ? ink : j >= 20 ? stone[8] : stone[4];
             if (j === 18) color = brass[0];
-            if (winter && j === 21) color = snow[3];
+            if (bucket && j === 21) color = snow[3];
             p.dot(x, y - j, color);
         }
     }
@@ -439,7 +453,7 @@ function crossing(p, winter) {
             for (let j = high; j <= bottom; j++) {
                 let color = stone[tone];
                 if (j === high || j === bottom || side) color = ink;
-                else if (j < high + 3) color = winter ? snow[3] : stone[8];
+                else if (j < high + 3) color = bucket ? snow[3] : stone[8];
                 else if (j === high + 4 || j === bottom - 4) color = stone[2];
                 else if (j === high + 5 || j === bottom - 3) color = brass[0];
                 else if (dx === 0) color = stone[7];
@@ -462,14 +476,15 @@ function crossing(p, winter) {
         const lo = j < 5 ? 91 : 90;
         p.block(lo, 108 + j, j < 5 ? 4 : 9, 1, 0);
     }
-    ivy(p, 108, 145, 10);
-    ivy(p, 199, 95, 9);
+    const season = bucket ? 'winter' : 'summer';
+    hangingGarden(p, 104, 131, 8, 23, season, bucket);
+    hangingGarden(p, 202, 78, 7, 18, season, bucket);
 }
 
-export function civicSpanImage(source, winter = false) {
+export function civicSpanImage(source, winter = false, bucket = winter ? 2 : 0) {
     if (!source || source.width !== 256 || source.height !== 208 || typeof document === 'undefined') return source;
     const entry = spanCache.get(source);
-    if (entry?.winter === winter) return entry.canvas;
+    if (entry?.winter === winter && entry.bucket === bucket) return entry.canvas;
     const canvas = document.createElement('canvas');
     canvas.width = source.width;
     canvas.height = source.height;
@@ -477,9 +492,9 @@ export function civicSpanImage(source, winter = false) {
     if (!ctx?.createImageData) return source;
     ctx.drawImage(source, 0, 0);
     const layer = stamp(0, 0, 256, 208);
-    crossing(layer, winter);
+    crossing(layer, bucket);
     layer.draw(ctx);
-    spanCache.set(source, { winter, canvas });
+    spanCache.set(source, { winter, bucket, canvas });
     return canvas;
 }
 

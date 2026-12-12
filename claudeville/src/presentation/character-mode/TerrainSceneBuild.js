@@ -24,6 +24,7 @@ import { tileToWorld, worldToTile, tileToWorldElevated } from './Projection.js';
 import { StaticPropSprite, buildStaticPropDrawables, lineOcclusionColumns } from './StaticPropDrawables.js';
 import { buildRestSeatPropSprites } from './RestSeats.js';
 import { buildOpenFrontSprites } from './OpenFront.js';
+import { ashSkerry, PINE_BOUNDS, STONE_PINES, stonePine } from './CoastalGardens.js';
 import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
 import { createDepthDrawable, propPartSortY } from './DrawablePass.js';
@@ -1350,7 +1351,12 @@ export const terrainSceneBuild = {
             () => this._runTerrainBakePasses(ctx, 'coast'),
             () => drawRaisedCoast(ctx, this.surfaceRegistry),
             () => this._drawTerrainOverlayTiles(ctx),
-            ...civicMasonrySteps(this.surfaceRegistry, layer => layer.draw(ctx)),
+            ...civicMasonrySteps(this.surfaceRegistry, layer => layer.draw(ctx), this.propWinter?.season, this.propWinter?.bucket),
+            () => {
+                if (!hasCivicMasonry(this.surfaceRegistry)) return;
+                const { layer, x, y } = ashSkerry(this.propWinter?.season, this.propWinter?.bucket ?? 0);
+                layer.draw(ctx, x, y);
+            },
             () => this._drawLandmarkBridgeSpans(ctx),
             () => this.buildingRenderer?.drawGroundFoundations?.(ctx),
             () => this._drawAmbientGroundProps(ctx),
@@ -1487,6 +1493,12 @@ export const terrainSceneBuild = {
         const sprites = this._buildVillageWallSprites();
         sprites.push(...this._buildBridgeNearRailSprites());
         if (hasCivicMasonry(this.surfaceRegistry)) {
+            for (const { tileX, tileY, mirror } of STONE_PINES) {
+                sprites.push(new StaticPropSprite({
+                    tileX, tileY, id: 'civic.pine.' + tileX, bounds: PINE_BOUNDS, materialClass: 'foliage',
+                    drawFn: (ctx, x, y) => stonePine(mirror, this.propWinter?.bucket ?? 0).draw(ctx, x, y),
+                }));
+            }
             for (const [kind, tileX, tileY] of CIVIC_FURNITURE) {
                 sprites.push(new StaticPropSprite({
                     tileX, tileY, id: 'civic.' + kind + '.' + tileX,
@@ -2637,7 +2649,7 @@ export const terrainSceneBuild = {
         const midX = (span.start.x + span.end.x) / 2;
         const midY = (span.start.y + span.end.y) / 2;
         return {
-            img: span.id === 'central-river-bridge' ? civicSpanImage(img, this.propWinter.season === 'winter') : img,
+            img: span.id === 'central-river-bridge' ? civicSpanImage(img, this.propWinter.season === 'winter', this.propWinter.bucket) : img,
             dims,
             x: Math.round(midX - anchorX),
             y: Math.round(midY - anchorY),
