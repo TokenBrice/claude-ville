@@ -26,6 +26,7 @@ import { buildRestSeatPropSprites } from './RestSeats.js';
 import { buildOpenFrontSprites } from './OpenFront.js';
 import { ashSkerry, PINE_BOUNDS, STONE_PINES, stonePine } from './CoastalGardens.js';
 import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
+import { buildTidalRails, tidalQuarterSteps } from './TidalQuarter.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
 import { createDepthDrawable, propPartSortY } from './DrawablePass.js';
 import { groundStateForAtmosphere } from './WorldFrameRenderer.js';
@@ -1392,6 +1393,7 @@ export const terrainSceneBuild = {
                 const { layer, x, y } = ashSkerry(this.propWinter?.season, this.propWinter?.bucket ?? 0);
                 layer.draw(ctx, x, y);
             },
+            ...tidalQuarterSteps(this.surfaceRegistry, layer => layer.draw(ctx)),
             () => this._drawLandmarkBridgeSpans(ctx),
             () => this.buildingRenderer?.drawGroundFoundations?.(ctx),
             () => this._drawAmbientGroundProps(ctx),
@@ -1527,6 +1529,9 @@ export const terrainSceneBuild = {
         if (!this.sprites) return [];
         const sprites = this._buildVillageWallSprites();
         sprites.push(...this._buildBridgeNearRailSprites());
+        const tidalRails = buildTidalRails(this.surfaceRegistry, () => this._wallLanternsLit === true);
+        (this._wallLanternSprites ||= []).push(...tidalRails);
+        sprites.push(...tidalRails);
         if (hasCivicMasonry(this.surfaceRegistry)) {
             for (const { tileX, tileY, mirror } of STONE_PINES) {
                 sprites.push(new StaticPropSprite({
