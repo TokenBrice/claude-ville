@@ -78,6 +78,15 @@ export function apertureCutContains(cut, x, y) {
     return y >= cut.top + rise && y <= cut.bottom + rise;
 }
 
+// Native raster shared by the wall, sill and resident occlusion scratch.
+// Round outwards so either direction of the sloping eave fits the same box.
+export function apertureRasterBounds(cut) {
+    const width = cut.x1 - cut.x0;
+    const rise = width * (cut.slope || 0);
+    const top = Math.floor(cut.top + Math.min(0, rise));
+    return { left: cut.x0, top, width, height: Math.ceil(cut.bottom + Math.max(0, rise)) - top };
+}
+
 const TOOL_LABEL_LIMIT = 12;
 const NAME_LIMIT = 10;
 

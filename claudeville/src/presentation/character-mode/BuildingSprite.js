@@ -64,6 +64,7 @@ import {
     APERTURE_GLASS_DWELL_MS,
     APERTURE_MIN_ZOOM,
     apertureCutContains,
+    apertureRasterBounds,
     assignRoomSlots,
     buildApertureModel,
     normalizeApertureLayers,
@@ -86,6 +87,8 @@ import {
     formatCommandSillBar,
 } from './BuildingCutaways.js';
 import { buildOpenFrontSprites, OPEN_FRONT_PROFILES } from './OpenFront.js';
+import { guildInteriorPixels, hasOpenRoom } from './GuildInteriors.js';
+import { villagerOccluder } from './EmitterCuts.js';
 import { getModelVisualIdentity } from '../shared/ModelVisualIdentity.js';
 import { ROOM_GLASS_STEPS, RoomGlass, nightLitStep, readPixels } from './RoomGlass.js';
 import { shadowFamilyForPose } from './RoomShadowStamps.js';
@@ -1909,6 +1912,8 @@ export class BuildingSprite {
         if (typeof document === 'undefined') return;
         const parts = [];
         if (type === 'archive') parts.push(this._bellLouvrePart());
+        // The open galleries must share the wall's column depth on GPU too.
+        if (hasOpenRoom(type) && this._inspectionZoom() >= APERTURE_MIN_ZOOM) parts.push(this._guildInteriorPart(type));
         for (const row of this.villageCalendar?.partStampsFor?.(type) || []) parts.push(this._wreathPart(row));
         const roomLit = this._roomGlassLitPart(building || { type });
         if (roomLit) parts.push(roomLit);
@@ -2224,7 +2229,8 @@ export class BuildingSprite {
         const primaryColumn = !column || column.primary === true;
         const hasRoomCount = Boolean(this._selectedBuildingType === building.type && this._roomInstrumentFor(building));
         if (building.type === 'tavern' && !hasRoomCount) return;
-        if (building.type === 'watchtower' && !hasRoomCount && !this._ungradedOverlay) return;
+        const openAperture = this._openApertureFor(building);
+        if (building.type === 'watchtower' && !openAperture && !hasRoomCount && !this._ungradedOverlay) return;
         const baseAnchor = this.assets.getAnchor(entry.id);
         const localPoint = (lx, ly) => ({ x: Math.round(wx - baseAnchor[0] + lx), y: Math.round(wy - baseAnchor[1] + ly) });
         const shouldDrawLocalY = (localY) => (
@@ -2236,7 +2242,7 @@ export class BuildingSprite {
         // 4.1 — the aperture spans the occlusion horizon (a wall cut is not a
         // roof and not a foreground prop), so it is drawn after the split clip
         // is released, once, on the front pass only.
-        let openAperture = null;
+        const drawRoom = openAperture && primaryColumn && splitPass !== 'back';
         // The descending mirror shaft reaches past the tower box; draw once
         // after its split clip is released. Its rear arc is suppressed.
         let lanternBeacon = null;
@@ -2247,7 +2253,7 @@ export class BuildingSprite {
         // rooms themselves light as art-shaped glass on every building
         // (RoomGlass), selected or not.
         const rooms = this._roomInstrumentFor(building);
-        if (rooms && !this._openApertureFor(building)) this._drawRoomCount(ctx, localPoint, shouldDrawLocalY, rooms);
+        if (rooms && !openAperture) this._drawRoomCount(ctx, localPoint, shouldDrawLocalY, rooms);
         if (building.type === 'forge') {
             // 4.6 — at canonical rest the hearth is banked: the authored orange
             // mouth is masked back to a stepped ember and the work marks,
@@ -2272,6 +2278,7 @@ export class BuildingSprite {
             const [mouthX, mouthY] = getBuildingEffectAnchor('mine', 'mouth', [128, 158]);
             if (!shouldDrawLocalY(mouthY)) {
                 ctx.restore();
+                if (drawRoom) this._drawInspectionAperture(ctx, building, entry, wx, wy, openAperture);
                 return;
             }
             const mouth = localPoint(mouthX, mouthY);
@@ -2378,20 +2385,6 @@ export class BuildingSprite {
                 // so a hidden plan is one click away instead of invisible.
                 if (!this._villageAtRest()) this._drawTaskboardPlanTabs(ctx, localPoint, primaryColumn);
             }
-        } else if (building.type === 'command') {
-            if (splitPass !== 'back') {
-                // 4.1 — the sectional view replaces the wing's front wall while
-                // Command is the selected building. 6.3 — the hall's panes light
-                // room by room as authored glass (RoomGlass), so no pane is
-                // stamped here.
-                openAperture = this._openApertureFor(building);
-            }
-        }
-        // W5-B (D6) — the Archive's and the Harbor's lifted-roof cutaways open
-        // the same way Command's does: selection at inspection zoom or a
-        // Glass dwell, drawn once after the split clip is released.
-        if (!openAperture && splitPass !== 'back' && (building.type === 'archive' || building.type === 'harbor')) {
-            openAperture = this._openApertureFor(building);
         }
         ctx.restore();
         // Command's gold war-standard rises above the dome finial (y=4, above
@@ -2399,7 +2392,7 @@ export class BuildingSprite {
         if (building.type === 'command' && splitPass !== 'front' && primaryColumn) {
             this._drawCommandRitual(ctx, localPoint, building);
         }
-        if (openAperture && primaryColumn) this._drawInspectionAperture(ctx, building, entry, wx, wy, openAperture);
+        if (drawRoom) this._drawInspectionAperture(ctx, building, entry, wx, wy, openAperture);
         if (lanternBeacon && primaryColumn) this._drawWatchtowerFire(ctx, lanternBeacon);
     }
 
@@ -4140,20 +4133,86 @@ export class BuildingSprite {
         return null;
     }
 
+    // Static room art uses the same bounded, renderer-local part cache as
+    // the bell and wreaths. Only the two plates of an opened cut are baked.
+    _guildInteriorPart(type, cut = null, front = false) {
+        const name = front ? 'interiorLip' : 'interiorWall';
+        const key = `proc:building.${type}.${name}:1`;
+        return this._procPart(key, () => {
+            const { width, height, left, top, pixels } = guildInteriorPixels(type, cut, front);
+            const image = createRasterCanvas(width, height);
+            const ctx = image?.getContext?.('2d');
+            if (!ctx?.createImageData) return null;
+            const data = ctx.createImageData(width, height);
+            data.data.set(pixels);
+            ctx.putImageData(data, 0, 0);
+            return {
+                name, image, left, top, frameW: width, frameH: height, textureKey: key,
+                layer: { frames: 1, materialClass: type === 'portal' ? 'stone' : 'timber' },
+            };
+        });
+    }
+
+    // The GPU replay is above the depth buffer. If a foreground body
+    // intersects the cut, punch out only its actual pose, never the frame
+    // beneath. The scratch is bounded to a single native-resolution room.
+    _inspectionOcclusion(building, localPoint, cut) {
+        if (!this._ungradedOverlay || !this.agentSprites?.length) return null;
+        const { left, top, width: w, height: h } = apertureRasterBounds(cut);
+        const { x, y } = localPoint(left, top);
+        const bodies = [];
+        for (const sprite of this.agentSprites) {
+            const box = sprite?._bodyBox;
+            if (!box || sprite.x + box.right <= x || sprite.x + box.left >= x + w
+                || sprite.y + box.bottom <= y || sprite.y + box.top >= y + h) continue;
+            const depth = Number.isFinite(sprite._depthSortY) ? sprite._depthSortY : sprite.y;
+            const column = this.particleSortY(building, cut.bottom, cut.x0 + sprite.x - x);
+            if (column != null && depth > column - 1) bodies.push(villagerOccluder(sprite));
+        }
+        if (!bodies.length) return null;
+        const canvas = this._inspectionScratch ||= createRasterCanvas(w, h);
+        if (!canvas) return null;
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.clearRect(0, 0, w, h);
+        ctx.save();
+        ctx.translate(-x, -y);
+        ctx.imageSmoothingEnabled = false;
+        return {
+            ctx,
+            draw(target) {
+                ctx.globalCompositeOperation = 'destination-out';
+                for (const body of bodies) {
+                    if (body.image) ctx.drawImage(body.image, body.sx, body.sy, body.w, body.h, body.x, body.y, body.w, body.h);
+                    else ctx.fillRect(body.x, body.y, body.w, body.h);
+                }
+                ctx.restore();
+                target.save();
+                target.imageSmoothingEnabled = false;
+                target.drawImage(canvas, x, y);
+                target.restore();
+            },
+        };
+    }
+
     // The authored sectional view. Fixed order, identical in Canvas and in the
     // resident renderer (both reach this through the shared functional-overlay
     // pass): cut and room shell, the presented occupants, the desks that
-    // occlude their legs, their marks, then the near frame. W5-B (D6) — a
+    // occlude their legs, the near frame and the marks. W5-B (D6) — a
     // 4-layer cutaway adds its living interior (Archive: Loom, shelf and
     // spines behind the readers; Command: the war table; Harbor: the chart
     // table, ledger desk and signal rack in front of them) and finally its
     // `roof`, lifted on a 4 x 4 Bayer order in four 150 ms steps.
-    _drawInspectionAperture(ctx, building, entry, wx, wy, open) {
+    _drawInspectionAperture(target, building, entry, wx, wy, open) {
         const { model, profile } = open;
         const stack = normalizeApertureLayers(profile.layers);
         if (!stack) return;
         const [baseAx, baseAy] = this.assets.getAnchor(entry.id);
         const localPoint = (lx, ly) => ({ x: Math.round(wx - baseAx + lx), y: Math.round(wy - baseAy + ly) });
+        const occlusion = this._inspectionOcclusion(building, localPoint, profile.cut);
+        const ctx = occlusion?.ctx || target;
         // W5 Fix-B (Fable P1-5) — on the ungraded overlay (the resident GPU
         // world) the cutaway takes the frame's C2 grade itself, like the
         // building around it: its layers, its living painters and its
@@ -4169,12 +4228,21 @@ export class BuildingSprite {
             if (graded) ctx.drawImage(graded, Math.round(wx - baseAx), Math.round(wy - baseAy));
             else this.sprites.drawSprite(ctx, id, wx, wy, { anchor: [baseAx, baseAy] });
         };
+        const plate = (front) => {
+            if (!profile.cutaway) return;
+            const part = this._guildInteriorPart(building.type, profile.cut, front);
+            if (!part) return;
+            const p = localPoint(part.left, part.top);
+            const graded = grade ? this._gradedCutawayImage(part.textureKey, part.image, grade) : null;
+            ctx.drawImage(graded || part.image, p.x, p.y);
+        };
         const peel = stack.hasRoof ? this._cutawayPeelSnapshot() : null;
         const living = this._cutawayLivingState(building.type, model, profile);
         const placements = this._cutawayPlacements(building.type, model, profile, living);
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         layer(stack.aperture);
+        plate(false);
         if (living?.archive) {
             const archiveState = grade && living.archive.loomWall?.panel
                 ? {
@@ -4200,11 +4268,15 @@ export class BuildingSprite {
         if (living?.harbor) drawHarborCutaway(paint, living.harbor, { localPoint, layer: 'props' });
         if (living?.watchtower) drawWatchtowerCutaway(paint, living.watchtower, { localPoint, layer: 'props' });
         if (living?.mine) drawMineCutaway(paint, living.mine, { localPoint, layer: 'props' });
-        for (const { slot, at } of placements) this._drawApertureSlotMark(ctx, localPoint(at[0], at[1]), slot);
         layer(stack.foreground);
+        plate(true);
+        for (const { slot, at, height } of placements) {
+            this._drawApertureSlotMark(ctx, localPoint(...at), slot, height, building.type);
+        }
         if (stack.roof && peel) this._drawCutawayRoof(ctx, entry, stack.roof, wx, wy, peel, grade);
-        this._drawApertureLegend(ctx, localPoint, building, model, profile, living);
         ctx.restore();
+        occlusion?.draw(target);
+        this._drawApertureLegend(target, localPoint, building, model, profile, living);
     }
 
     // A cutaway layer (or a peeled roof step) under the frame's C2 grade:
@@ -4477,7 +4549,6 @@ export class BuildingSprite {
             const top = cut ? cut.top + (Number(cut.slope) || 0) * (at[0] - cut.x0) : -Infinity;
             return Math.max(8, Math.min(baseHeight, Math.floor(at[1] - top - 2)));
         };
-        const slotById = new Map(model.slots.map((slot) => [slot.agentId, slot]));
         if (living?.archive) {
             // Each reader stands at the bay of its newest path; a reader whose
             // bay is already held takes the next free bay (wrapping), so all
@@ -4504,14 +4575,20 @@ export class BuildingSprite {
         }
         if (living?.harbor) {
             living.harbor.slots.forEach((harborSlot, index) => {
-                const slot = harborSlot.agentId ? slotById.get(harborSlot.agentId) : null;
+                // The tool filter can choose a visitor beyond the first two
+                // assigned sessions. Use that visitor's own status and seal.
+                if (!harborSlot.agentId) return;
+                const matches = session => session.agentId === harborSlot.agentId;
+                const slot = model.slots.find(matches) || this._apertureSessions?.find(matches);
                 const at = profile.slots[index]?.at;
                 if (slot && at) out.push({ slot, at, height: heightAt(at) });
             });
             return out;
         }
+        // A gap left by a departing clerk must not move the next clerk.
+        const desks = this._deskAssignments?.get(type);
         model.slots.forEach((slot, index) => {
-            const at = profile.slots[index]?.at;
+            const at = profile.slots[desks?.get(slot.agentId) ?? index]?.at;
             if (at) out.push({ slot, at, height: heightAt(at) });
         });
         return out;
@@ -4632,7 +4709,9 @@ export class BuildingSprite {
         const sw = Math.round(cell.sw * 0.44);
         const sh = Math.round(cell.sh * 0.74);
         const dh = Math.max(10, height);
-        const dw = Math.max(6, Math.round((sw * dh) / Math.max(1, sh)));
+        // Wide action strips include projecting tools. Keep neighbouring
+        // seats and the counted wall hardware clear even during those poses.
+        const dw = Math.max(6, Math.min(Math.round(dh * 0.58), Math.round((sw * dh) / Math.max(1, sh))));
         const source = grade ? this._gradedOccupantCrop(canvas, sx, sy, sw, sh, grade) : null;
         ctx.globalAlpha = slot.observation?.state === 'stale' ? 0.72 : 1;
         if (source) ctx.drawImage(source, 0, 0, sw, sh, point.x - Math.round(dw / 2), point.y - dh, dw, dh);
@@ -4693,16 +4772,18 @@ export class BuildingSprite {
 
     // One status pip per desk and, for an unfresh observation, the 1.1 seal.
     // No outcome is claimed here: the pip is the reported status, nothing more.
-    _drawApertureSlotMark(ctx, point, slot) {
+    _drawApertureSlotMark(ctx, point, slot, height, type) {
         const visual = STATUS_VISUALS[slot.status] || null;
         ctx.fillStyle = 'rgba(16, 12, 18, 0.85)';
-        ctx.fillRect(point.x - 4, point.y + 1, 8, 3);
+        // The loft has only two pixels of sill below the navigator's feet.
+        const pipY = point.y + (type === 'harbor' ? -3 : 1);
+        ctx.fillRect(point.x - 4, pipY, 8, 3);
         ctx.fillStyle = visual?.color || '#c9c2cf';
-        ctx.fillRect(point.x - 3, point.y + 2, 6, 1);
+        ctx.fillRect(point.x - 3, pipY + 1, 6, 1);
         if (slot.observation?.state === 'fresh') return;
         // Cut-corner slate seal (C5): the observation is old, the desk is not.
-        const sealX = point.x + 4;
-        const sealY = point.y - 16;
+        const sealX = point.x + (type === 'harbor' ? -2 : 4);
+        const sealY = point.y - (type === 'harbor' ? 8 : Math.min(16, height - 1));
         ctx.fillStyle = 'rgba(206, 202, 214, 0.92)';
         ctx.fillRect(sealX, sealY + 1, 4, 4);
         ctx.fillStyle = 'rgba(38, 32, 42, 0.92)';
@@ -4745,9 +4826,6 @@ export class BuildingSprite {
         const origin = localPoint(legend.at[0], legend.at[1]);
         const zoom = this._zoom > 0 ? this._zoom : 1;
         ctx.save();
-        ctx.translate(origin.x, origin.y);
-        ctx.scale(1 / zoom, 1 / zoom);
-        snapScreenOrigin(ctx);
         ctx.font = WORLD_BODY_FONT_11;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
@@ -4755,6 +4833,16 @@ export class BuildingSprite {
         // The sill bar spans the sill: `legend.w` texels at this zoom.
         const width = sillBar ? Math.max(textWidth, Math.round((legend.w || 0) * zoom)) : textWidth;
         const height = rows.length * 12 + 4;
+        // At busy approaches the lower sill can cross a visitor. Hang the
+        // same one-line plaque above the opening when its foot is occupied.
+        if (sillBar && this._rectHitsSignalOrBody({ ...origin, w: width / zoom, h: height / zoom })) {
+            const cut = profile.cut;
+            const { top } = apertureRasterBounds(cut);
+            origin.y = localPoint(cut.x0, top).y - Math.ceil(height / zoom) - 3;
+        }
+        ctx.translate(origin.x, origin.y);
+        ctx.scale(1 / zoom, 1 / zoom);
+        snapScreenOrigin(ctx);
         ctx.fillStyle = LABEL_INK.plateOutline;
         ctx.fillRect(-1, -1, width + 2, height + 2);
         ctx.fillStyle = LABEL_INK.plate;

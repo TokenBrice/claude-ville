@@ -140,7 +140,7 @@ export const ARCHIVE_CUTAWAY_PROFILE = Object.freeze({
     // Covers all 5 ground lancets (x 95..181.5) and 5 clerestory lancets along
     // the nave wall at slope +0.50.
     cut: Object.freeze({ x0: 88, x1: 200, top: 82, bottom: 196, slope: 0.5 }),
-    legend: Object.freeze({ at: Object.freeze([88, 206]), w: 112, rowH: 8 }),
+    legend: Object.freeze({ at: Object.freeze([88, 238]), w: 112, rowH: 8 }),
     occupant: Object.freeze({ h: 24 }),
     bays: Object.freeze([
         Object.freeze({ index: 0, lancetAt: Object.freeze([95, 152]), at: Object.freeze([95, 164]), lecternAt: Object.freeze([95, 164]) }),
@@ -186,7 +186,8 @@ export const HARBOR_CUTAWAY_PROFILE = Object.freeze({
     layers: CUTAWAY_LAYERS_4,
     cut: Object.freeze({ x0: 133, x1: 167, top: 90, bottom: 122, slope: -0.5 }),
     floor: Object.freeze({ at: Object.freeze([133, 113]), slope: -0.5 }),
-    occupant: Object.freeze({ h: 20 }),
+    // Headroom below the beam and its +99 stamp, including the wall slope.
+    occupant: Object.freeze({ h: 14 }),
     // Occupants stand on the plank floor beside their furniture, never on it:
     // the ledger clerk in front of the wall desk, the navigator left of the
     // chart table.
@@ -221,7 +222,7 @@ export const WATCHTOWER_CUTAWAY_PROFILE = Object.freeze({
     layers: CUTAWAY_LAYERS_4,
     cut: Object.freeze({ x0: 114, x1: 155, top: 292, bottom: 332, slope: -0.5 }),
     floor: Object.freeze({ at: Object.freeze([114, 320]), slope: -0.5 }),
-    occupant: Object.freeze({ h: 20 }),
+    occupant: Object.freeze({ h: 16 }),
     slots: Object.freeze([
         Object.freeze({ id: 'signalDesk', bay: 'signal-desk', at: Object.freeze([128, 319]), pose: 'tinker', facing: 'south-east' }),
         Object.freeze({ id: 'watchPost', bay: 'watch-post', at: Object.freeze([142, 312]), pose: 'gaze', facing: 'south-east' }),
@@ -249,14 +250,14 @@ export const MINE_CUTAWAY_PROFILE = Object.freeze({
     layers: CUTAWAY_LAYERS_4,
     cut: Object.freeze({ x0: 126, x1: 184, top: 126, bottom: 170, slope: -0.5 }),
     floor: Object.freeze({ at: Object.freeze([126, 156]), slope: -0.5 }),
-    occupant: Object.freeze({ h: 20 }),
+    occupant: Object.freeze({ h: 17 }),
     slots: Object.freeze([
         Object.freeze({ id: 'veinFace', bay: 'vein-face', at: Object.freeze([144, 154]), pose: 'strike', facing: 'south-east' }),
         Object.freeze({ id: 'assayBench', bay: 'assay-bench', at: Object.freeze([162, 145]), pose: 'tinker', facing: 'south-east' }),
     ]),
     assayTable: Object.freeze({ at: Object.freeze([174, 127]), width: 10, depth: 3 }),
     crystalSeam: Object.freeze({
-        at: Object.freeze([137, 134]),
+        at: Object.freeze([137, 131]),
         slope: -0.5,
         spacing: 5,
         clusterWidth: 3,
@@ -1022,6 +1023,9 @@ export function buildArchiveCutawayState({
         readers,
         compactionShelf: {
             ...ARCHIVE_CUTAWAY_PROFILE.compactionShelf,
+            // Mount the counted row above the original floor cabinet, just
+            // below the Loom. The two left readers otherwise hide its spines.
+            at: [92, 127],
             totalToday: todayCompactions.length,
             spines,
             overflow: spineOverflow,
