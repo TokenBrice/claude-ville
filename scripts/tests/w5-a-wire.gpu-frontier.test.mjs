@@ -201,6 +201,10 @@ test('hardware Frontier submits, uses per-pixel height in both draw orders, and 
                     const near = record('near', '#ff2200', 8), far = record('far', '#0066ff', 2);
                     const draw = records => w.render({ records, camera: { x: 0, y: 0, zoom: 1 }, feed: { reducedMotion: true, timeMs: 0 }, forceFreshOutput: true });
                     const prepare = async () => {
+                        // The 8px probe owns a second ladder, independent of
+                        // the World above. Pin both orders and the rebuilt
+                        // device to the same shading quality during readback.
+                        w.qualityLadder.setOverride(0);
                         for (let i = 0; i < 300; i++) {
                             draw([near, far]);
                             const d = w.getDiagnostics().frontier;
