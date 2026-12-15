@@ -2,6 +2,17 @@
 
 ---
 
+## v0.78.0 — *The Hundred-Strong* · Dec 15, 2026
+
+A hundred active villagers can now crowd the Portal and Mine at night without dragging the village down to a crawl. Across server ingestion, provider adapters, WebGPU residency, frame rendering, and crowd simulation, v0.78.0 eliminates the live 100-agent 1 FPS collapse while keeping the village visually unchanged (54/54 WebGPU/WebGL2 pixel parity cases passing, zero golden or art-budget regressions).
+
+- **Calm live swarms from disk to browser.** Coalesces hook, push, and file-watch bursts to 10 Hz while flushing approval prompts immediately, caches `gitWireCodec` broadcast compaction, prefers compact sparse WebSocket v2 deltas, and batches browser `DomainEvent`, `AttentionService`, and `TabWriteLease` commits. Replaces full-tail rescans with compact incremental transcript aggregates in Claude (cutting warm scans on ~190 live sessions from seconds to ~10 ms with zero warm rereads), guarded append cursors in DeepSeek and MCP journals, persistent SQLite statements and watermarks in T3/Hobotnica and OpenCode, hash-indexed commit merging in `gitWorker`, and bounded derived caches in Kimi, Codex, Grok, and GLM.
+- **Steady desktop WebGPU residency without eviction storms.** Scales desktop WebGPU total and cached-source budgets to 256 MiB (`768` texture keys, pressure grace and hysteresis) while keeping mobile, WebGL2, and constrained adapters strictly at 160 MiB. Eliminates night point-cast texture churn and `getImageData` readbacks via a 32-slot non-pageable canvas pool and `128 px` spatial reach grid, skips static light-tile re-binning, and upgrades `ground:semantics` to coalesced disjoint dirty rects.
+- **No terrain freezes and tighter frame rendering.** Slices post-boot `CoastBake` restaging into `<= 4.7 ms` work units (down from `1,170 ms` stalls), adds a 2,048-entry label LRU and `PixelStampCache` with backing cleanup, excludes animated harbor wakes from albedo paging, caches masked selected-agent X-Ray silhouettes and tight Forge depth carves, pools scene records and WebGPU bind groups, and adds dual-backend lazy 3-neighbor `rimAlpha` caching while preserving the 72-byte V9 GPU record ABI.
+- **Indexed crowds, calmer side panels, and live-parity gates.** Indexes visitor allocations, pose pressure, road bins, visitor tile candidates, crowd neighbor bins, and stationary occlusion while preserving ORCA avoidance invariants; staggers `IsometricRenderer` periodic work and stops queued visitors from re-auctioning every 250 ms; defers collapsed sidebar indexing, unknown-model persistence, and hidden-mode call tape updates; and adds deterministic `w2-live-{50,100,150}-agents` scenarios, `--mode=live-parity` benchmarking, an opt-in `dense-100-night-frontier` capture preset, and 11 performance regression test suites.
+
+---
+
 ## v0.77.1.2 · Dec 12, 2026 — Hotfix
 
 - Moved the bridge-side duck and civic lily pads onto open river water and kept every duck clear of bridges, buildings and trees.

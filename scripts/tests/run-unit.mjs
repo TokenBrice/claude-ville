@@ -13,6 +13,7 @@ const serialFiles = new Set([
   'building-panel-model.test.mjs',
   'chronicle-loom.test.mjs',
   'claude-scan-budget.test.mjs',
+  'coast-bake-slicing-perf.test.mjs',
   'hobotnica-push.test.mjs',
   'moment-staging.test.mjs',
   'p3-server-codex-backscan.test.mjs',

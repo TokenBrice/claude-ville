@@ -2155,9 +2155,11 @@ function runNextTranscriptScan() {
       }
       settle();
     };
+    const canPause = typeof stream.pause === 'function' && typeof stream.resume === 'function';
     const consume = (chunk, offset) => {
       if (settled || _adapterShutdown || task.epoch !== _transcriptScanEpoch) return;
-      const next = processTranscriptChunk(aggregate, chunk, offset, performance.now() + TRANSCRIPT_SLICE_MS);
+      const deadline = canPause ? performance.now() + TRANSCRIPT_SLICE_MS : Infinity;
+      const next = processTranscriptChunk(aggregate, chunk, offset, deadline);
       if (next < chunk.length) {
         processing = true;
         stream.pause();
