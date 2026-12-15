@@ -972,6 +972,9 @@ function wakeRecord(pose) {
         id: `ground:wake:${pose.id}`,
         stableKey: pose.id,
         textureKey: stamp.key,
+        // The 96-entry wake LRU turns over with headings and stern foam.
+        // Keep those transient textures off the static albedo pages.
+        pageable: false,
         source: stamp.canvas,
         sourceWidth: size,
         sourceHeight: size,

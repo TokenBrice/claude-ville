@@ -90,12 +90,12 @@ test('a scan reads task groups only for the sessions it projects', () => {
   assert.equal(adapter.getTasks().length, 41, '/api/tasks keeps the full sweep');
 });
 
-test('a sub-agent first prompt is read once per file identity, and again after a rewrite', () => {
+test('a sub-agent first prompt is folded without a second head read, including after a rewrite', () => {
   fs.writeFileSync(childPath('crew'), jsonl([userLine('s1', 'Map the fixture'), assistantLine('s2')]));
   const first = scan();
   assert.equal(byId(first.sessions, 'subagent-crew').agentName, 'Fixture crew');
   assert.equal(byId(first.sessions, 'subagent-crew').subagentKind, 'Explore');
-  assert.ok(first.headBytes > 0);
+  assert.equal(first.headBytes, 0);
 
   assert.equal(scan().headBytes, 0, 'an unchanged rescan reads no head');
   fs.appendFileSync(childPath('crew'), jsonl([assistantLine('s3')]));
@@ -106,7 +106,7 @@ test('a sub-agent first prompt is read once per file identity, and again after a
   // A shrink means the file was rewritten in place: its head is read again.
   fs.writeFileSync(childPath('crew'), jsonl([userLine('s9', 'Something else')]));
   const rewritten = scan();
-  assert.ok(rewritten.headBytes > 0);
+  assert.equal(rewritten.headBytes, 0);
   assert.equal(byId(rewritten.sessions, 'subagent-crew').subagentKind ?? null, null, 'the new prompt matches no launch');
 });
 
@@ -119,12 +119,12 @@ test('PV-15: a sub-agent whose meta names its launch never reads its head', () =
   assert.equal(first.headBytes, 0, 'the launch matches by toolUseId, with no first-prompt read');
 });
 
-test('a sub-agent without a prompt yet is re-read as it grows', () => {
+test('a sub-agent without a prompt picks up its first prompt on append', () => {
   fs.writeFileSync(childPath('late'), jsonl([assistantLine('l1')]));
   assert.equal(byId(scan().sessions, 'subagent-late').subagentKind ?? null, null);
   assert.equal(scan().headBytes, 0, 'an unchanged file keeps its missing prompt');
   fs.appendFileSync(childPath('late'), jsonl([userLine('l2', 'Map the fixture')]));
   const grown = scan();
-  assert.ok(grown.headBytes > 0);
+  assert.equal(grown.headBytes, 0);
   assert.equal(byId(grown.sessions, 'subagent-late').agentName, 'Fixture crew');
 });

@@ -3,7 +3,7 @@ import { WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js'
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { pulseValue, pulseAlpha } from './PulsePolicy.js';
 import { BUOY_TORCH_COLORS } from './ParticleSystem.js';
-import { fitLabelText, measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
+import { fitLabelText, labelFontRevision, measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
 import { branchPennonKind, normalizeRepoBranch, repoBranchProfile, repoDisplayName, repoProfile } from '../shared/RepoColor.js';
 import { assignMonograms, ledgerBuoyLabel, middleTruncate } from '../shared/HarborLedger.js';
 import { buildFleetCardModel } from '../shared/HarborFleetCard.js';
@@ -27,6 +27,7 @@ import {
     GOLD,
     GOLD_RAMP,
     PEAK,
+    PixelStampCache,
     bracket,
     defineMoment,
     diamond,
@@ -158,6 +159,12 @@ const UNTETHERED_CHEVRON = Object.freeze([
 // `[y, x0, x1)` about a centre column: straight sides to the shoulder at
 // 72 % of the height, then a stepped taper to a 2-texel point.
 const shieldRunCache = new Map();
+const shieldStamps = new PixelStampCache(64);
+const monogramStamps = new PixelStampCache(64);
+const badgeStamps = new PixelStampCache(64);
+const pennantStamps = new PixelStampCache(192);
+const lampStamps = new PixelStampCache(64);
+const mooringStamps = new PixelStampCache(96);
 
 function shieldRuns(w, h) {
     const key = `${w}x${h}`;
@@ -1656,17 +1663,26 @@ function bayerHalo(ctx, cx, cy, inner, outer, color, alpha = 1) {
     const previous = ctx.globalAlpha;
     ctx.globalAlpha = previous * Math.min(1, alpha);
     ctx.fillStyle = color;
-    for (let dy = -outer; dy <= outer; dy++) {
-        for (let dx = -outer; dx <= outer; dx++) {
-            const d = Math.hypot(dx, dy);
-            if (d < 1 || d > outer) continue;
-            const x = cx + dx;
-            const y = cy + dy;
-            if (BAYER4[((y & 3) << 2) | (x & 3)] >= (d <= inner ? 8 : 4)) continue;
-            ctx.fillRect(x, y, 1, 1);
-        }
-    }
+    drawHaloTexels(ctx, cx, cy, inner, outer, color);
     ctx.globalAlpha = previous;
+}
+
+function drawHaloTexels(ctx, cx, cy, inner, outer, color) {
+    const size = 2 * outer + 1;
+    const key = `${inner}|${cx & 3}|${cy & 3}|${color}`;
+    lampStamps.draw(ctx, key, cx - outer, cy - outer, size, size, (out, left, top) => {
+        out.fillStyle = color;
+        for (let dy = -outer; dy <= outer; dy++) {
+            for (let dx = -outer; dx <= outer; dx++) {
+                const d2 = dx * dx + dy * dy;
+                if (d2 < 1 || d2 > outer * outer) continue;
+                const phase = (((cy + dy) & 3) << 2) | ((cx + dx) & 3);
+                if (BAYER4[phase] < (d2 <= inner * inner ? 8 : 4)) {
+                    out.fillRect(left + outer + dx, top + outer + dy, 1, 1);
+                }
+            }
+        }
+    });
 }
 
 // A convoy tow line's dash: texels on, texels off.
@@ -2056,20 +2072,23 @@ export class HarborTraffic {
     // A hull the Harbor hides shows none; a dissolving hull carries no lamps.
     drawLampGlow(ctx, zoom = 1, core = 1) {
         if (!this._lampsLit || !(core > 0.02)) return;
-        const haloed = new Set(this._litLampItems());
+        const haloed = this._litLampItems();
+        const showCores = (zoom || 1) >= 2;
         const tick = this.motionScale > 0 ? Math.floor(this.frame * 16 / LAMP_SHIMMER_STEP_MS) : 0;
         ctx.save();
         for (const item of this._hullItems || []) {
             const pose = item.pose;
-            if (!pose?.lamps || !(pose.alpha > 0.02) || this._marksHidden(item)) continue;
+            if (!pose?.lamps || !(pose.alpha > 0.02)) continue;
+            const halo = haloed.includes(item);
+            if (!halo && (!showCores || this._marksHidden(item))) continue;
             const points = hullLampPoints(pose);
             if (!points.length) continue;
             const alpha = Math.min(1, pose.alpha * core);
-            if (haloed.has(item)) {
+            if (halo) {
                 for (const point of points) this._drawLampHalo(ctx, Math.floor(point.x), Math.floor(point.y), alpha);
                 this._drawLampReflection(ctx, pose, points[0], alpha, tick, item.id);
             }
-            if ((zoom || 1) >= 2) {
+            if (showCores) {
                 ctx.globalAlpha = alpha;
                 ctx.fillStyle = HARBOR_LAMP_COLOR;
                 for (const point of points) ctx.fillRect(Math.floor(point.x), Math.floor(point.y) - 1, 2, 2);
@@ -2081,19 +2100,7 @@ export class HarborTraffic {
     _drawLampHalo(ctx, cx, cy, alpha) {
         ctx.globalAlpha = 0.7 * alpha;
         ctx.fillStyle = HARBOR_LAMP_COLOR;
-        const outer = HARBOR_LAMP_HALO[1];
-        for (let dy = -outer; dy <= outer; dy++) {
-            for (let dx = -outer; dx <= outer; dx++) {
-                const d = Math.hypot(dx, dy);
-                if (d < 1 || d > outer) continue;
-                const x = cx + dx;
-                const y = cy + dy;
-                const threshold = BAYER4[((y & 3) << 2) | (x & 3)];
-                // Half the texels inside the inner ring, a quarter outside.
-                if (threshold >= (d <= HARBOR_LAMP_HALO[0] ? 8 : 4)) continue;
-                ctx.fillRect(x, y, 1, 1);
-            }
-        }
+        drawHaloTexels(ctx, cx, cy, HARBOR_LAMP_HALO[0], HARBOR_LAMP_HALO[1], HARBOR_LAMP_COLOR);
     }
 
     _drawLampReflection(ctx, pose, lamp, alpha, tick, id) {
@@ -2366,6 +2373,12 @@ export class HarborTraffic {
         this._drawableBuffer.length = 0;
         this._hullItems.length = 0;
         this._hullItemPool.clear();
+        shieldStamps.clear();
+        monogramStamps.clear();
+        badgeStamps.clear();
+        pennantStamps.clear();
+        lampStamps.clear();
+        mooringStamps.clear();
         this._departingBuffer.length = 0;
         this._convoyGroups.clear();
         this._enumeratedFrame = -1;
@@ -4058,8 +4071,8 @@ export class HarborTraffic {
     }
 
     // The newest summary still on screen (null when none).
-    latestScreenSummary(now = Date.now()) {
-        return this.queuedScreenSummaries(now)[0] || null;
+    latestScreenSummary(now = Date.now(), queue = this.queuedScreenSummaries(now)) {
+        return queue[0] || null;
     }
 
     // Phase 1.5 — every summary card on screen now, newest first: each push
@@ -5077,14 +5090,14 @@ export class HarborTraffic {
     // profile (tests).
     drawScreenSummary(ctx, canvas, camera, now = Date.now(), options = {}) {
         if (postcardFrame() || this._theatreMode) return;
-        const latest = this.latestScreenSummary(now);
-        if (!latest || !canvas) return;
         const queue = this.queuedScreenSummaries(now);
+        const latest = this.latestScreenSummary(now, queue);
+        if (!latest || !canvas) return;
         if (!queue.length) queue.push(latest);
         const mobile = options.mobile ?? isMobileProfile();
         const cap = mobile ? SUMMARY_CARD_MAX_MOBILE : SUMMARY_CARD_MAX;
-        const shown = queue.slice(0, cap);
-        const reserved = [...(options.reserved ?? getReservedRects() ?? [])];
+        const rects = options.reserved ?? getReservedRects() ?? [];
+        const reserved = mobile ? [...rects] : rects;
         // The fleet card's bottom sheet may rise over the lower 56 % on /m/.
         if (mobile) {
             const top = Math.floor(canvas.height * (1 - MOBILE_SHEET_SHARE)) - 8;
@@ -5092,8 +5105,9 @@ export class HarborTraffic {
         }
         const placed = [];
         let last = null;
-        for (const summary of shown) {
-            const box = this._drawSummaryCard(ctx, canvas, camera, summary, now, { reserved, placed, mobile });
+        const layout = { reserved, placed, mobile };
+        for (let i = 0; i < cap && i < queue.length; i++) {
+            const box = this._drawSummaryCard(ctx, canvas, camera, queue[i], now, layout);
             if (box) {
                 placed.push(box);
                 last = box;
@@ -5102,7 +5116,7 @@ export class HarborTraffic {
         // `+N more` counts every card actually left off: past the cap, and
         // any within it that found no clear spot.
         const overflow = queue.length - placed.length;
-        if (overflow > 0 && last) this._drawSummaryOverflow(ctx, canvas, overflow, last, { reserved, placed });
+        if (overflow > 0 && last) this._drawSummaryOverflow(ctx, canvas, overflow, last, layout);
         return { placed: placed.length, overflow };
     }
 
@@ -5246,7 +5260,6 @@ export class HarborTraffic {
         ctx.font = WORLD_BODY_FONT_11;
         this._fillReadableText(ctx, fitLabelText(ctx, detailLine, width - 52), x + 38, y + 48);
         ctx.fillStyle = 'rgba(244, 232, 190, 0.62)';
-        ctx.font = WORLD_BODY_FONT_11;
         this._fillReadableText(ctx, fitLabelText(ctx, statusLine, width - 40), x + 26, y + 68);
         ctx.fillStyle = 'rgba(244, 232, 190, 0.22)';
         ctx.fillRect(x + 26, y + 56, Math.max(34, width - 46), 1);
@@ -6357,16 +6370,11 @@ export class HarborTraffic {
     // lane lead's plate carries the lane's count.
     _drawShipTierBadge(ctx, ship, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship), zoom = 1) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
-        if (this._deferPlate(ctx, '_drawShipTierBadge', [ship, alpha, profile, shipClass, zoom])) return;
+        if (this._deferPlates && this._deferPlate(ctx, '_drawShipTierBadge', [ship, alpha, profile, shipClass, zoom])) return;
         // XP-5 — a postcard frame (or a Pure Stage) flies no plates.
         if (postcardFrame() || this._theatreMode || !this._hasShipBadge(ship, shipClass, zoom)) return;
         const badge = shipClass.badge;
         ctx.save();
-        ctx.globalAlpha = 0.94 * alpha;
-        // C5 — screen-fixed plate: zoom cancelled, integer screen-pixel layout.
-        ctx.translate(ship.x, ship.y);
-        ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
-        snapScreenOrigin(ctx);
         ctx.font = WORLD_DISPLAY_FONT_8;
         const width = Math.max(18, measureLabelText(ctx, badge) + 8);
         const height = 14;
@@ -6381,18 +6389,27 @@ export class HarborTraffic {
             this._plateBoxes.push(box);
             return false;
         });
-        if (hidden) {
-            ctx.restore();
-            return;
+        if (!hidden && !this._plateRecord) {
+            ctx.translate(ship.x, ship.y);
+            ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
+            const scale = snapScreenOrigin(ctx);
+            // Bake the steady plate's per-layer alpha. Fades draw directly
+            // so overlapping ink never gets the fade applied as a group.
+            ctx.globalAlpha = 1;
+            const key = alpha === 1 ? `${labelFontRevision}|${profile.accent}|${badge}` : null;
+            badgeStamps.draw(ctx, key, left - 1, top - 1, width + 2, height + 2, (out, x, y) => {
+                out.globalAlpha = 0.94 * alpha;
+                out.fillStyle = profile.accent;
+                out.fillRect(x, y, width + 2, height + 2);
+                out.fillStyle = 'rgba(24, 33, 36, 0.92)';
+                out.fillRect(x + 1, y + 1, width, height);
+                out.fillStyle = '#f4df9f';
+                out.font = WORLD_DISPLAY_FONT_8;
+                out.textAlign = 'center';
+                out.textBaseline = 'alphabetic';
+                out.fillText(badge, x + 1 - left, y + 12);
+            }, scale);
         }
-        ctx.fillStyle = profile.accent;
-        ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
-        ctx.fillStyle = 'rgba(24, 33, 36, 0.92)';
-        ctx.fillRect(left, top, width, height);
-        ctx.fillStyle = '#f4df9f';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillText(badge, 0, top + 11);
         ctx.restore();
     }
 
@@ -6501,11 +6518,22 @@ export class HarborTraffic {
         const low = Math.round(y + (base - y) * shrink);
         ctx.save();
         if (shrink > 0.08) {
-            ctx.fillStyle = this._tone('#231821');
-            pixelLine(ctx, x, y, mid, low);
-            pixelLine(ctx, mid, low, end, low - 2);
-            ctx.fillStyle = this._tone('#c5b086');
-            pixelLine(ctx, x, y - 1, mid, low - 1);
+            // The same three DDA lines recur across the fleet. Key the
+            // relative cleat geometry and actual C2 inks, never the ship.
+            const rim = this._tone('#231821');
+            const rope = this._tone('#c5b086');
+            const left = Math.min(x, end);
+            const top = Math.min(y - 1, low - 2);
+            const key = shrink === 1 && ctx.globalAlpha === 1 ? `${end - x}|${low - y}|${rim}|${rope}` : null;
+            mooringStamps.draw(ctx, key, left, top, Math.abs(end - x) + 1, Math.max(y, low) - top + 1, (out, sx, sy) => {
+                const dx = sx - left;
+                const dy = sy - top;
+                out.fillStyle = rim;
+                pixelLine(out, x + dx, y + dy, mid + dx, low + dy);
+                pixelLine(out, mid + dx, low + dy, end + dx, low - 2 + dy);
+                out.fillStyle = rope;
+                pixelLine(out, x + dx, y - 1 + dy, mid + dx, low - 1 + dy);
+            });
         }
         if (shrink > 0.35) {
             ctx.fillStyle = this._tone('#1e2433');
@@ -7143,41 +7171,58 @@ export class HarborTraffic {
     // `CV2`) as a screen-fixed C5 glyph run.
     _drawRepoShield(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
-        if (this._deferPlate(ctx, '_drawRepoShield', [ship, zoom, alpha, profile, shipClass])) return;
+        if (this._deferPlates && this._deferPlate(ctx, '_drawRepoShield', [ship, zoom, alpha, profile, shipClass])) return;
+        if (this._plateRecord) return; // No placement decision to record.
         const label = String(ship.monogram || '').slice(0, 3);
         const h = 16;
         ctx.save();
         ctx.font = WORLD_BODY_FONT_11;
         const z = Math.max(1, zoom || 1);
-        const w = Math.max(12, Math.min(20, Math.ceil((label ? measureLabelText(ctx, label) : 0) / z) + 4));
+        const labelWidth = label ? measureLabelText(ctx, label) : 0;
+        const w = Math.max(12, Math.min(20, Math.ceil(labelWidth / z) + 4));
         const radius = harborShipCollisionRadius(ship);
         const cx = Math.round(ship.x - radius * 0.72 - w / 2);
         const top = Math.round(ship.y) - h - 6 - this._shipBob(ship);
-        const runs = shieldRuns(w, h);
-        ctx.globalAlpha = Math.max(0, alpha) * 0.96;
-        ctx.fillStyle = 'rgba(8, 12, 16, 0.55)';
-        for (const [y, x0, x1] of runs) ctx.fillRect(cx + x0 + 1, top + y + 1, x1 - x0, 1);
-        ctx.fillStyle = profile.accent || '#f6d384';
-        ctx.fillRect(cx + runs[0][1] - 1, top - 1, runs[0][2] - runs[0][1] + 2, 1);
-        for (const [y, x0, x1] of runs) ctx.fillRect(cx + x0 - 1, top + y, x1 - x0 + 2, 1);
-        ctx.fillRect(cx - 1, top + h, 2, 1);
-        ctx.fillStyle = profile.panel || 'rgba(24, 33, 36, 0.94)';
-        for (const [y, x0, x1] of runs) if (y >= 3) ctx.fillRect(cx + x0, top + y, x1 - x0, 1);
-        ctx.fillStyle = profile.accent || '#f6d384';
-        for (const [y, x0, x1] of runs) if (y < 3) ctx.fillRect(cx + x0, top + y, x1 - x0, 1);
-        ctx.restore();
-        if (!label || postcardFrame() || this._theatreMode) return;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, alpha) * 0.96;
-        ctx.translate(cx, top + Math.round(h * 0.62));
-        ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
-        snapScreenOrigin(ctx);
-        ctx.font = WORLD_BODY_FONT_11;
-        ctx.fillStyle = profile.labelText || '#f4df9f';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'alphabetic';
-        this._applyReadableTextShadow(ctx);
-        ctx.fillText(label, 0, 4);
+        const accent = profile.accent || '#f6d384';
+        const panel = profile.panel || 'rgba(24, 33, 36, 0.94)';
+        const key = alpha === 1 ? `${accent}|${panel}` : null;
+        const offset = Math.round(w / 2) + 1;
+        ctx.globalAlpha = 1;
+        shieldStamps.draw(ctx, key, cx - offset, top - 1, w + 2, h + 2, (out, left, y0) => {
+            const x = left + offset;
+            const y = y0 + 1;
+            const runs = shieldRuns(w, h);
+            out.globalAlpha = Math.max(0, alpha) * 0.96;
+            out.fillStyle = 'rgba(8, 12, 16, 0.55)';
+            for (const [row, x0, x1] of runs) out.fillRect(x + x0 + 1, y + row + 1, x1 - x0, 1);
+            out.fillStyle = accent;
+            out.fillRect(x + runs[0][1] - 1, y - 1, w + 2, 1);
+            for (const [row, x0, x1] of runs) out.fillRect(x + x0 - 1, y + row, x1 - x0 + 2, 1);
+            out.fillRect(x - 1, y + h, 2, 1);
+            out.fillStyle = panel;
+            for (const [row, x0, x1] of runs) if (row >= 3) out.fillRect(x + x0, y + row, x1 - x0, 1);
+            out.fillStyle = accent;
+            for (const [row, x0, x1] of runs) if (row < 3) out.fillRect(x + x0, y + row, x1 - x0, 1);
+        });
+        // The monogram keeps its screen scale independently of the world
+        // shield and disappears in Theatre and on postcards.
+        if (label && !postcardFrame() && !this._theatreMode) {
+            ctx.translate(cx, top + Math.round(h * 0.62));
+            ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
+            const scale = snapScreenOrigin(ctx);
+            const ink = profile.labelText || '#f4df9f';
+            const half = Math.ceil(labelWidth / 2) + 3;
+            const glyphKey = alpha === 1 ? `${labelFontRevision}|${ink}|${label}` : null;
+            monogramStamps.draw(ctx, glyphKey, -half, -9, half * 2, 19, (out, x, y) => {
+                out.globalAlpha = Math.max(0, alpha) * 0.96;
+                out.font = WORLD_BODY_FONT_11;
+                out.fillStyle = ink;
+                out.textAlign = 'center';
+                out.textBaseline = 'alphabetic';
+                this._applyReadableTextShadow(out);
+                out.fillText(label, x + half, y + 13);
+            }, scale);
+        }
         ctx.restore();
     }
 
@@ -7344,16 +7389,12 @@ export class HarborTraffic {
     // (beginPlateFrame), the rest take the first free lift or stay hidden.
     _drawCommitPennant(ctx, ship, zoom, alpha = 1, profile = trafficProfile(ship.project, ship.branch), shipClass = this._shipClass(ship)) {
         // Phase 2.3 — a semantic plate: ungraded on both backends.
-        if (this._deferPlate(ctx, '_drawCommitPennant', [ship, zoom, alpha, profile, shipClass])) return;
+        if (this._deferPlates && this._deferPlate(ctx, '_drawCommitPennant', [ship, zoom, alpha, profile, shipClass])) return;
         const spec = postcardFrame() || this._theatreMode ? null : this._plateSpec(ship, zoom);
         if (!spec) return;
         const z = zoom || 1;
         const bob = this._shipBob(ship);
         ctx.save();
-        ctx.globalAlpha = 0.94 * alpha;
-        ctx.translate(ship.x, ship.y - bob);
-        ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
-        snapScreenOrigin(ctx);
         ctx.font = WORLD_BODY_FONT_11;
         const text = fitLabelText(ctx, spec.text, spec.lead ? 168 : spec.pinned ? 120 : 70);
         const countText = spec.lead ? String(spec.count) : '';
@@ -7363,35 +7404,48 @@ export class HarborTraffic {
         const centred = -Math.round(width / 2);
         const base = this._plateBase(ship, shipClass, z) + Math.round(bob * z) - (this._hasShipBadge(ship, shipClass, z) ? 18 : 0) - height;
         const place = this._plateDecide(() => this._claimPlate(ship, centred, base, width, height, z, spec));
-        if (!place) {
+        if (!place || this._plateRecord) {
             ctx.restore();
             return;
         }
+        ctx.translate(ship.x, ship.y - bob);
+        ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
+        const scale = snapScreenOrigin(ctx);
         const { lift } = place;
         const left = centred + place.dx;
         const top = base - lift;
         const failedAccent = spec.failed ? (PUSH_STATUS_STYLE[ship.pushStatus] || PUSH_STATUS_STYLE.failed).accent : null;
-        ctx.fillStyle = failedAccent || profile.accent;
-        ctx.fillRect(left - 1, top - 1, width + 2, height + 2);
-        ctx.fillStyle = profile.panel || 'rgba(24, 42, 39, 0.9)';
-        ctx.fillRect(left, top, width, height);
-        ctx.fillStyle = failedAccent || profile.accent;
-        ctx.fillRect(left, top, 2, height);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillStyle = failedAccent || (spec.lead ? (profile.labelText || profile.accent) : 'rgba(244, 232, 190, 0.86)');
-        this._fillReadableText(ctx, text, left + 6, top + 11);
-        if (countText) {
-            const cellLeft = left + width - countWidth;
-            ctx.fillStyle = failedAccent || profile.accent;
-            ctx.fillRect(cellLeft, top, countWidth, height);
-            ctx.fillStyle = profile.panel || 'rgba(24, 42, 39, 0.9)';
-            ctx.fillText(countText, cellLeft + 4, top + 11);
-        }
+        const accent = failedAccent || profile.accent;
+        const panel = profile.panel || 'rgba(24, 42, 39, 0.9)';
+        const ink = failedAccent || (spec.lead ? (profile.labelText || profile.accent) : 'rgba(244, 232, 190, 0.86)');
+        const key = alpha === 1 ? `${labelFontRevision}|${accent}|${panel}|${ink}|${countText}|${text}` : null;
+        ctx.globalAlpha = 1;
+        pennantStamps.draw(ctx, key, left - 1, top - 1, width + 2, height + 2, (out, x, y) => {
+            out.globalAlpha = 0.94 * alpha;
+            out.fillStyle = accent;
+            out.fillRect(x, y, width + 2, height + 2);
+            out.fillStyle = panel;
+            out.fillRect(x + 1, y + 1, width, height);
+            out.fillStyle = accent;
+            out.fillRect(x + 1, y + 1, 2, height);
+            out.font = WORLD_BODY_FONT_11;
+            out.textAlign = 'left';
+            out.textBaseline = 'alphabetic';
+            out.fillStyle = ink;
+            this._fillReadableText(out, text, x + 7, y + 12);
+            if (countText) {
+                const cellLeft = x + 1 + width - countWidth;
+                out.fillStyle = accent;
+                out.fillRect(cellLeft, y + 1, countWidth, height);
+                out.fillStyle = panel;
+                out.fillText(countText, cellLeft + 4, y + 12);
+            }
+        }, scale);
         // A 1-px stem from the plate's foot down to the masthead (for a
         // plate set aside, from its nearer edge).
         if (lift > 0) {
-            ctx.fillStyle = failedAccent || profile.accent;
+            ctx.globalAlpha = 0.94 * alpha;
+            ctx.fillStyle = accent;
             const stemX = Math.max(left + 2, Math.min(left + width - 3, 0));
             ctx.fillRect(stemX, top + height + 1, 1, lift);
         }
@@ -7470,24 +7524,31 @@ export class HarborTraffic {
         const z = zoom || 1;
         const force = spec.forced || spec.pinned || ship.id === this.hoveredShipId;
         const aside = Math.round(width / 2) + 12;
-        const candidates = [];
-        // `spec.above` keeps to the lifts above the masthead (no water slot
-        // under the hull).
+        // Try each box in priority order. Most plates fit the first one.
+        // Only a forced plate needs to remember an occupied fallback.
+        let first = null;
+        let clearOfScenery = null;
         const lifts = spec.above ? PLATE_LIFTS_ABOVE : [0, 18, 36, base - 10, base - 28];
         for (const dx of [0, -aside, aside, 2 * aside]) {
             for (const lift of lifts) {
-                candidates.push({ lift, dx, box: {
+                const box = {
                     x0: ship.x + (left + dx - 2) / z,
                     x1: ship.x + (left + dx + width + 2) / z,
                     y0: ship.y + (base - lift - 2) / z,
                     y1: ship.y + (base - lift + height + 2) / z,
-                } });
+                };
+                const occupied = this._plateBoxesHit(box);
+                if (occupied && (!force || clearOfScenery)) continue;
+                if (force && !first) first = { lift, dx, box };
+                if (this._plateOverScenery(box)) continue;
+                if (!occupied) {
+                    this._plateBoxes.push(box);
+                    return { lift, dx };
+                }
+                clearOfScenery = { lift, dx, box };
             }
         }
-        const free = candidates.find(({ box }) => !this._plateBoxesHit(box) && !this._plateOverScenery(box));
-        // A plate that must draw prefers water and decks clear of scenery
-        // even where it meets another plate.
-        const chosen = free || (force ? candidates.find(({ box }) => !this._plateOverScenery(box)) || candidates[0] : null);
+        const chosen = clearOfScenery || first;
         if (!chosen) return null;
         this._plateBoxes.push(chosen.box);
         return { lift: chosen.lift, dx: chosen.dx };

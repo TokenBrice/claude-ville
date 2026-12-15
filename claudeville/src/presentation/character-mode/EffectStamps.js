@@ -19,6 +19,7 @@ import { EFFECT_COLORS } from '../../config/artPalette.js';
 import { WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { cueNoteCount, cueNoteDue, cueNoteTime } from '../shared/audio/CueScore.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { LABEL_INK, measureLabelText } from './WorldLabelKit.js';
 
 export const MAGIC_RAMP = EFFECT_COLORS.magic;
@@ -887,6 +888,60 @@ export function drawMomentThread(ctx, anchor, { color = PEAK, targetLift = 0 } =
 // Stamps. All coordinates are world units; one art pixel = 1 world texel.
 // ---------------------------------------------------------------------------
 
+// One LRU per painter. Paint at the stamp origin on a miss, or directly
+// at (x, y) for headless contexts and uncacheable transitions. Screen-fixed
+// text retains the device scale, world texels use nearest-neighbour sampling.
+export class PixelStampCache {
+    constructor(limit) {
+        this.limit = limit;
+        this.stamps = new Map();
+    }
+
+    clear() {
+        for (const canvas of this.stamps.values()) releaseCanvasBackingStore(canvas);
+        this.stamps.clear();
+    }
+
+    draw(ctx, key, x, y, width, height, paint, scale = 1) {
+        const s = Math.round(scale);
+        if (key == null || typeof document === 'undefined' || !document.createElement || !ctx.drawImage
+            || !(s >= 1) || Math.abs(scale - s) > 1e-3
+            || !(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)
+            || width * height * s * s > 65536) {
+            return paint(ctx, x, y);
+        }
+        const id = `${s}|${width}x${height}|${key}`;
+        const stamps = this.stamps;
+        let canvas = stamps.get(id);
+        if (canvas) {
+            stamps.delete(id);
+        } else {
+            canvas = document.createElement('canvas');
+            canvas.width = width * s;
+            canvas.height = height * s;
+            const out = canvas.getContext?.('2d');
+            if (!out) return paint(ctx, x, y);
+            out.imageSmoothingEnabled = false;
+            if (s !== 1) out.setTransform(s, 0, 0, s, 0, 0);
+            paint(out, 0, 0);
+            if (stamps.size >= this.limit) {
+                const oldest = stamps.keys().next().value;
+                releaseCanvasBackingStore(stamps.get(oldest));
+                stamps.delete(oldest);
+            }
+        }
+        stamps.set(id, canvas);
+        const smoothing = ctx.imageSmoothingEnabled;
+        if (smoothing) ctx.imageSmoothingEnabled = false;
+        try {
+            if (s === 1) ctx.drawImage(canvas, x, y);
+            else ctx.drawImage(canvas, x, y, width, height);
+        } finally {
+            if (smoothing) ctx.imageSmoothingEnabled = true;
+        }
+    }
+}
+
 export function snap(value) {
     return Math.round(Number(value) || 0);
 }
@@ -1311,11 +1366,15 @@ export function fillConvex(ctx, points) {
         const sy = row + 0.5;
         let left = Infinity;
         let right = -Infinity;
+        // Walk the same directed edges without destructuring both ends
+        // per row. Keep the original rounding even at half-texel crossings.
         for (let i = 0; i < n; i++) {
-            const [ax, ay] = points[i];
-            const [bx, by] = points[(i + 1) % n];
+            const a = points[i];
+            const b = points[i + 1 === n ? 0 : i + 1];
+            const ay = a[1];
+            const by = b[1];
             if ((ay <= sy && by > sy) || (by <= sy && ay > sy)) {
-                const x = ax + (sy - ay) / (by - ay) * (bx - ax);
+                const x = a[0] + (sy - ay) / (by - ay) * (b[0] - a[0]);
                 if (x < left) left = x;
                 if (x > right) right = x;
             }

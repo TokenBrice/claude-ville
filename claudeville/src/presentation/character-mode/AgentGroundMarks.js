@@ -12,14 +12,16 @@
 //
 // All marks are cached stamps rasterised on the world texel grid (hard 1-texel
 // edges, no anti-aliasing, no gradients). The Canvas fallback blits them with
-// drawImage; the resident GPU renderers receive the same canvases as ground
-// records, so all three backends paint identical pixels. The only transient
-// ground marks are wet footfalls, suppressed under reduced motion.
+// drawImage. The resident GPU renderers receive the same canvases as ground
+// records. Lamp trails use revisioned slots outside the albedo page.
 
 import { ART_RAMPS, EFFECT_COLORS, RESERVED_STATUS } from '../../config/artPalette.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
-import { frameCastLighting, pointCastFor, rasterizeCourses, villagerCastLighting, villagerCastStamps } from './RakingLight.js';
+import {
+    POINT_CAST_RGB, frameCastLighting, pointCastFrame, pointCastRaster, pointCastSpecFor,
+    rasterizeCourseAlpha, villagerCastLighting, villagerCastStamps,
+} from './RakingLight.js';
 import { admitRoutineStatusArc, stillWorkState } from './MarkGovernor.js';
 import { bootWakeFor } from './WetFootsteps.js';
 import { LABEL_INK } from './WorldLabelKit.js';
@@ -160,117 +162,209 @@ export function contactShadowWidth(contentWidth) {
     return evenWidth((Number(contentWidth) || 28) * SHADOW_WIDTH_RATIO);
 }
 
-// Two stepped courses: a soft 1-texel outer band and a dense core. 1.5 — at
-// golden hour and sunrise a thin raking trail runs from the feet along the
-// sun in the violet cast colour (RakingLight), baked into the same stamp per
-// sun bucket. 2.8 — at night, with no raking sun, a body inside a lamp's pool
-// carries that lamp's point cast (`RakingLight.pointCastFor`) in the same
-// stamp instead. The stamp then carries its feet anchor (`__anchorX/Y`), and
-// where a trail and the contact overlap the stronger course wins, so nothing
-// darkens twice.
-const POINT_CAST_STAMP_MAX = 256;
+// Fourteen widths share their ellipse masks across sun and lamp buckets.
+const CONTACT_MASKS = new Map();
+function contactMask(w) {
+    let mask = CONTACT_MASKS.get(w);
+    if (mask) return mask;
+    const h = Math.max(5, Math.round(w * SHADOW_ASPECT) | 1);
+    const outer = ellipseMask(w, h);
+    const core = ellipseMask(w, h, 3, 1.5);
+    for (let i = 0; i < outer.length; i++) {
+        if (outer[i]) outer[i] = core[i] ? SHADOW_CORE_ALPHA : SHADOW_OUTER_ALPHA;
+    }
+    mask = { w, h, left: -w / 2, top: -(h >> 1), alpha: outer };
+    CONTACT_MASKS.set(w, mask);
+    return mask;
+}
+
+function residualAlpha(target, base) {
+    const alpha = target / 255;
+    const contact = base / 255;
+    return alpha > contact ? Math.round(255 * (1 - (1 - alpha) / (1 - contact))) : 0;
+}
+
+// A 191-alpha lamp over the 188 core would require negative red and
+// green, and the 96-alpha tip can even tie the outer course with a different
+// colour. Use a width-only contact undercoat for lit bodies. These bytes
+// round-trip every winning course in both straight and premultiplied RGBA8.
+const LAMP_BASE_ALPHA = 58;
+const LAMP_BASE_RGB = [27, 21, 18];
+const POINT_RESIDUALS = [];
+function pointResidual(contact, trail) {
+    // The lamp wins ties. Give contact colours their own two lookup slots.
+    const index = trail >= contact ? trail : 256 + contact;
+    if (POINT_RESIDUALS[index]) return POINT_RESIDUALS[index];
+    const alpha = residualAlpha(Math.max(contact, trail), LAMP_BASE_ALPHA);
+    const retained = LAMP_BASE_ALPHA * (1 - alpha / 255);
+    const color = trail >= contact ? POINT_CAST_RGB : SHADOW_RGB;
+    // Solve (src * alpha + base * retained) / (alpha + retained) = color.
+    const rgb = color.map((c, i) => Math.round(c + (c - LAMP_BASE_RGB[i]) * retained / alpha));
+    const pixel = { rgb, alpha };
+    POINT_RESIDUALS[index] = pixel;
+    return pixel;
+}
+
+function makeImageData(ctx, width, height) {
+    if (typeof ctx.createImageData === 'function') return ctx.createImageData(width, height);
+    return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+}
+
+// Compose directly from the typed courses. The merged API and the pooled
+// residual use identical bounds, anchors and strongest-course comparisons.
+function paintContact(mask, raster, rgb, slot = null, lampBase = false) {
+    const { w, h, left, top, alpha } = mask;
+    const minX = raster ? Math.min(left, raster.offsetX) : left;
+    const minY = raster ? Math.min(top, raster.offsetY) : top;
+    const width = Math.max(left + w, raster ? raster.offsetX + raster.width : 0) - minX;
+    const height = Math.max(top + h, raster ? raster.offsetY + raster.height : 0) - minY;
+    const canvas = slot?.canvas || makeCanvas(width, height);
+    if (!canvas) return null;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = slot ? (slot.ctx ||= canvas.getContext('2d')) : canvas.getContext('2d');
+    const image = makeImageData(ctx, width, height);
+    const data = image.data;
+    if (raster) {
+        for (let y = 0; y < raster.height; y++) {
+            let dst = (raster.offsetY - minY + y) * width + raster.offsetX - minX;
+            let src = y * raster.width;
+            for (let x = 0; x < raster.width; x++, dst++, src++) {
+                if (raster.alpha[src]) setPixel(data, dst, rgb, raster.alpha[src]);
+            }
+        }
+    }
+    for (let y = 0; y < h; y++) {
+        let dst = (top - minY + y) * width + left - minX;
+        let src = y * w;
+        for (let x = 0; x < w; x++, dst++, src++) {
+            if (!alpha[src]) continue;
+            const trail = data[dst * 4 + 3];
+            if (slot) {
+                const pixel = pointResidual(alpha[src], trail);
+                setPixel(data, dst, pixel.rgb, pixel.alpha);
+            } else if (lampBase) {
+                setPixel(data, dst, LAMP_BASE_RGB, LAMP_BASE_ALPHA);
+            } else if (trail < alpha[src]) {
+                setPixel(data, dst, SHADOW_RGB, alpha[src]);
+            }
+        }
+    }
+    ctx.putImageData(image, 0, 0);
+    canvas.__anchorX = -minX;
+    canvas.__anchorY = -minY;
+    return canvas;
+}
+
+// Standalone callers may still ask for a merged lamp stamp. Its lifetime
+// follows the supplied raster, independent of the resident ground pass.
+const MERGED_POINT_STAMPS = new WeakMap();
 
 export function contactShadowStamp(width, cast = frameCastLighting(), pointCast = null) {
     const w = evenWidth(width);
-    const trail = pointCast ? [] : villagerCastStamps(w, cast);
-    const key = pointCast
-        ? `shadow|${w}|${pointCast.key}`
-        : trail.length ? `shadow|${w}|${cast.key}` : `shadow|${w}`;
+    if (pointCast) {
+        const key = `shadow|${w}|${pointCast.key}`;
+        const cached = MERGED_POINT_STAMPS.get(pointCast);
+        if (cached?.__cvGroundKey === key) return cached;
+        const { canvas: source, offsetX, offsetY } = pointCast;
+        if (!source?.__cvPointAlpha) return null;
+        const raster = { offsetX, offsetY, width: source.width, height: source.height, alpha: source.__cvPointAlpha };
+        const canvas = paintContact(contactMask(w), raster, POINT_CAST_RGB);
+        if (!canvas) return null;
+        canvas.__cvGroundKey = key;
+        MERGED_POINT_STAMPS.set(pointCast, canvas);
+        return canvas;
+    }
+    const trail = villagerCastStamps(w, cast);
+    const key = trail.length ? `shadow|${w}|${cast.key}` : `shadow|${w}`;
     const cached = STAMP_CACHE.get(key);
-    if (cached) {
-        if (pointCast) {
-            STAMP_CACHE.delete(key);
-            STAMP_CACHE.set(key, cached);
-        }
-        return cached;
-    }
+    if (cached) return cached;
     if (trail.length) pruneCastStamps(cast.key);
-    if (pointCast) prunePointCastStamps();
-    const h = Math.max(5, Math.round(w * SHADOW_ASPECT) | 1);
-    const outer = ellipseMask(w, h);
-    const core = ellipseMask(w, h, 3, 1.5);
-    const raster = pointCast || (trail.length ? rasterizeCourses(trail, cast.color) : null);
-    // Contact box relative to the feet: top-left at (-w/2, -h/2).
-    const cx0 = -Math.floor(w / 2);
-    const cy0 = -Math.floor(h / 2);
-    const minX = Math.min(cx0, raster ? raster.offsetX : cx0);
-    const minY = Math.min(cy0, raster ? raster.offsetY : cy0);
-    const maxX = Math.max(cx0 + w, raster ? raster.offsetX + raster.canvas.width : cx0 + w);
-    const maxY = Math.max(cy0 + h, raster ? raster.offsetY + raster.canvas.height : cy0 + h);
-    const canvas = makeCanvas(maxX - minX, maxY - minY);
+    const raster = trail.length ? rasterizeCourseAlpha(trail) : null;
+    const canvas = paintContact(contactMask(w), raster, cast?.color);
     if (!canvas) return null;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (raster) {
-        ctx.drawImage(raster.canvas, raster.offsetX - minX, raster.offsetY - minY);
-        // The point cast raster stays in RakingLight's LRU; the raking trail
-        // raster is this stamp's alone.
-        if (!pointCast) releaseCanvasBackingStore(raster.canvas);
-    }
-    // The stronger of trail and contact course wins under the feet (never a sum).
-    const image = ctx.getImageData(cx0 - minX, cy0 - minY, w, h);
-    for (let i = 0; i < outer.length; i++) {
-        if (!outer[i]) continue;
-        const alpha = core[i] ? SHADOW_CORE_ALPHA : SHADOW_OUTER_ALPHA;
-        if (image.data[i * 4 + 3] >= alpha) continue;
-        setPixel(image.data, i, SHADOW_RGB, alpha);
-    }
-    ctx.putImageData(image, cx0 - minX, cy0 - minY);
     canvas.__cvGroundKey = key;
-    canvas.__anchorX = -minX;
-    canvas.__anchorY = -minY;
     STAMP_CACHE.set(key, canvas);
     return canvas;
 }
 
-// SD-2 — the sun trail as a stamp of its own (RakingLight's `clip` twin),
-// painted over the bare contact stamp: the resident scene hides it texel by
-// texel wherever the shade field already shades the ground. Inside the
-// contact's ellipse it keeps only what the trail adds over the contact course
-// (the stronger still wins, never a sum), so the pair reads as the one stamp
-// above in the sun and as the bare contact in a building's shade.
-function sunTrailStamp(width, cast) {
-    const w = evenWidth(width);
+function lampContactStamp(w) {
+    const key = `lamp-base|${w}`;
+    const cached = STAMP_CACHE.get(key);
+    if (cached) return cached;
+    const canvas = paintContact(contactMask(w), null, null, null, true);
+    if (!canvas) return null;
+    canvas.__cvGroundKey = key;
+    STAMP_CACHE.set(key, canvas);
+    return canvas;
+}
+
+// SD-2 clips the sun trail separately, leaving the whole contact in shade.
+function sunTrailStamp(w, cast) {
     const key = `trail|${w}|${cast.key}`;
     const cached = STAMP_CACHE.get(key);
     if (cached) return cached;
-    const trail = villagerCastStamps(w, cast);
-    const raster = trail.length ? rasterizeCourses(trail, cast.color) : null;
+    const raster = rasterizeCourseAlpha(villagerCastStamps(w, cast));
     if (!raster) return null;
     pruneCastStamps(cast.key);
-    const h = Math.max(5, Math.round(w * SHADOW_ASPECT) | 1);
-    const outer = ellipseMask(w, h);
-    const core = ellipseMask(w, h, 3, 1.5);
-    const canvas = raster.canvas;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    // The contact box (top-left at the feet's -w/2, -h/2) on the raster.
-    const left = -Math.floor(w / 2) - raster.offsetX;
-    const top = -Math.floor(h / 2) - raster.offsetY;
-    const image = ctx.getImageData(left, top, w, h);
-    for (let i = 0; i < outer.length; i++) {
-        if (!outer[i]) continue;
-        const contact = (core[i] ? SHADOW_CORE_ALPHA : SHADOW_OUTER_ALPHA) / 255;
-        const alpha = image.data[i * 4 + 3] / 255;
-        image.data[i * 4 + 3] = alpha > contact ? Math.round(255 * (1 - (1 - alpha) / (1 - contact))) : 0;
+    const { width, height, alpha, offsetX, offsetY } = raster;
+    const canvas = makeCanvas(width, height);
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d');
+    const image = makeImageData(ctx, width, height);
+    const mask = contactMask(w);
+    for (let y = 0; y < height; y++) {
+        const my = offsetY + y - mask.top;
+        for (let x = 0; x < width; x++) {
+            const i = y * width + x;
+            if (!alpha[i]) continue;
+            const mx = offsetX + x - mask.left;
+            const contact = mx >= 0 && mx < w && my >= 0 && my < mask.h ? mask.alpha[my * w + mx] : 0;
+            setPixel(image.data, i, cast.color, residualAlpha(alpha[i], contact));
+        }
     }
-    ctx.putImageData(image, left, top);
+    ctx.putImageData(image, 0, 0);
     canvas.__cvGroundKey = key;
-    canvas.__anchorX = -raster.offsetX;
-    canvas.__anchorY = -raster.offsetY;
+    canvas.__anchorX = -offsetX;
+    canvas.__anchorY = -offsetY;
     STAMP_CACHE.set(key, canvas);
     return canvas;
 }
 
-// 2.8 — an LRU over the composed point-cast contact stamps.
-function prunePointCastStamps() {
-    let count = 0;
-    for (const key of STAMP_CACHE.keys()) if (key.includes('|pc|')) count++;
-    if (count < POINT_CAST_STAMP_MAX) return;
-    for (const [key, canvas] of STAMP_CACHE) {
-        if (!key.includes('|pc|')) continue;
-        releaseCanvasBackingStore(canvas);
-        STAMP_CACHE.delete(key);
-        if (--count < POINT_CAST_STAMP_MAX) return;
+const POINT_CAST_POOL_SIZE = 32;
+const pointSlots = [];
+const pointByKey = new Map();
+
+function pointTrailStamp(spec) {
+    const frame = pointCastFrame();
+    let slot = pointByKey.get(spec.key);
+    if (slot) {
+        slot.lastFrame = frame;
+        return slot.canvas;
     }
+    if (pointSlots.length < POINT_CAST_POOL_SIZE) {
+        const canvas = makeCanvas(1, 1);
+        if (!canvas) return null;
+        canvas.__cvGroundKey = `pc-slot:${pointSlots.length}`;
+        canvas.__cvPageable = false;
+        canvas.__cvRevision = 0;
+        slot = { canvas, ctx: null };
+        pointSlots.push(slot);
+    } else {
+        for (const candidate of pointSlots) {
+            if (candidate.lastFrame < frame && (!slot || candidate.lastFrame < slot.lastFrame)) slot = candidate;
+        }
+        // First-frame ranking and ties can exceed the previous frame's cap.
+        // Never rewrite a canvas referenced by an earlier body in this pass.
+        if (!slot) return null;
+        pointByKey.delete(slot.key);
+    }
+    paintContact(contactMask(spec.w), pointCastRaster(spec), POINT_CAST_RGB, slot);
+    slot.canvas.__cvRevision++;
+    slot.lastFrame = frame;
+    slot.key = spec.key;
+    pointByKey.set(spec.key, slot);
+    return slot.canvas;
 }
 
 // Keep only the current sun bucket's trail stamps.
@@ -518,8 +612,8 @@ export function resolveGroundMarks({
     status,
     selected = false,
     hovered = false,
-    accent,
-    trim,
+    memo = null,
+    stillWork = null,
     repo = null,
     routineStatus = true,
     routineAlpha = null,
@@ -528,6 +622,31 @@ export function resolveGroundMarks({
     const cx = x;
     const cy = y + GROUND_MARK_FOOT_Y;
     const shadowW = contactShadowWidth(contentWidth);
+    // Even a memo hit must rank the body, update lamp hysteresis and
+    // silhouettes, claim its pool slot and sample any advancing boot wake.
+    const cast = villagerCastLighting(cx, cy);
+    const point = pointCastSpecFor(owner, cx, cy, shadowW, cast);
+    const trail = point && pointTrailStamp(point);
+    const clipTrail = cast?.clip === true && !point;
+    const moving = owner?.moving;
+    const wake = moving && bootWakeFor(owner);
+    stillWork ??= status === AgentStatus.WORKING && stillWorkState(owner?.agent, Date.now());
+    const arcAlpha = stillWork ? Math.round(0.78 * 255) : quantizeRoutineAlpha(routineAlpha);
+    if (stillWork) routineStatus = true;
+    const previous = owner?._groundMarks;
+    if (memo && previous?.length && memo.x === x && memo.y === y && memo.contentWidth === contentWidth
+        && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo
+        && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.moving === moving
+        && memo.castKey === cast?.key && memo.clipTrail === clipTrail
+        && memo.trail === trail && memo.revision === trail?.__cvRevision
+        && memo.wake === wake && memo.wakeFrame === wake?.frame
+        && previous[0].stamp.width && (!clipTrail || previous[1]?.stamp.width)) return previous;
+    if (memo) {
+        Object.assign(memo, {
+            x, y, contentWidth, status, selected, hovered, repo, routineStatus, arcAlpha, moving,
+            castKey: cast?.key, clipTrail, trail, revision: trail?.__cvRevision, wake, wakeFrame: wake?.frame,
+        });
+    }
     const marks = [];
     const push = (stamp, kind, sunCast = false) => {
         if (!stamp) return;
@@ -537,23 +656,16 @@ export function resolveGroundMarks({
             x: cx - (stamp.__anchorX ?? Math.floor(stamp.width / 2)),
             y: cy - (stamp.__anchorY ?? Math.floor(stamp.height / 2)),
             sunCast,
+            pageable: stamp.__cvPageable !== false,
         });
     };
-    // SD-1 — the frame's cast, or its twin for a body in the sun or in shade.
-    // SD-2 — a `clip` twin lays its trail as a second stamp over the contact.
-    const cast = villagerCastLighting(cx, cy);
-    const pointCast = pointCastFor(owner, cx, cy, shadowW, cast);
-    const clipTrail = cast?.clip === true && !pointCast;
-    push(contactShadowStamp(shadowW, clipTrail ? cast.base : cast, pointCast), 'shadow');
-    if (clipTrail) push(sunTrailStamp(shadowW, cast), 'cast', true);
-    const wake = owner?.moving && bootWakeFor(owner);
+    push(trail ? lampContactStamp(shadowW) : contactShadowStamp(shadowW, clipTrail ? cast.base : cast, null), 'shadow');
+    if (trail) push(trail, 'cast');
+    else if (clipTrail) push(sunTrailStamp(shadowW, cast), 'cast', true);
     if (wake) {
         const stamp = bootStamp(wake);
         if (stamp) marks.push({ kind: 'boot', stamp, x: wake.x - (stamp.width >> 1), y: wake.y - (stamp.height >> 1) });
     }
-    const stillWork = status === AgentStatus.WORKING && stillWorkState(owner?.agent, Date.now());
-    const arcAlpha = stillWork ? Math.round(0.78 * 255) : quantizeRoutineAlpha(routineAlpha);
-    if (stillWork) routineStatus = true;
     for (const ring of groundRingPlan({ status, selected, hovered, repo, routineStatus })) {
         const width = shadowW + ring.pad;
         if (ring.kind === 'repo') {

@@ -419,7 +419,7 @@ export class TopBar {
         // theirs, never an unlock gesture as well.
         this._audioOptions = {
             onVisualBeatChange,
-            world: this.world,
+            world: this._audioWorld(),
             ownsGesture: (target) => Boolean(target && (
                 this.els.soundGroup?.contains?.(target) || this._soundEls?.panel?.contains?.(target)
             )),
@@ -850,16 +850,51 @@ export class TopBar {
     }
 
     _unknownModelSeenToday(changedAgent = null) {
-        const date = new Date();
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        const today = `${date.getFullYear()}-${month}-${day}`;
-        const agents = changedAgent ? [changedAgent] : this.world?.agents?.values?.() || [];
-        if ([...agents].some((agent) => agent.cost?.unknownModel === true)) {
-            try { window.localStorage?.setItem(UNKNOWN_MODEL_DATE_KEY, today); } catch { /* persistence is optional */ }
-            return true;
+        const now = Date.now();
+        let day = this._unknownModelDay;
+        if (!day || now < day.start || now >= day.end) {
+            const date = new Date(now);
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const key = `${date.getFullYear()}-${month}-${String(date.getDate()).padStart(2, '0')}`;
+            const start = date.setHours(0, 0, 0, 0);
+            const end = date.setHours(24, 0, 0, 0);
+            day = this._unknownModelDay = { key, start, end, seen: false };
+            try { day.seen = storageValue(globalThis.window?.localStorage, UNKNOWN_MODEL_DATE_KEY) === key; }
+            catch { /* Storage may be disabled. */ }
+            // Seed once at boot and each local midnight, including agents
+            // whose cost did not change in the first poll of the new day.
+            if (!day.seen) {
+                for (const agent of this.world?.agents?.values?.() || []) {
+                    if (agent.cost?.unknownModel === true) {
+                        changedAgent = agent;
+                        break;
+                    }
+                }
+            }
         }
-        return storageValue(globalThis.window?.localStorage, UNKNOWN_MODEL_DATE_KEY) === today;
+        if (!day.seen && changedAgent?.cost?.unknownModel === true) {
+            day.seen = true;
+            queueMicrotask(() => {
+                if (this._destroyed || this._unknownModelDay !== day) return;
+                try { globalThis.window?.localStorage?.setItem(UNKNOWN_MODEL_DATE_KEY, day.key); }
+                catch { /* Keep the in-memory flag even without persistence. */ }
+            });
+        }
+        return day.seen;
+    }
+
+    _audioWorld() {
+        const { world, attention } = this;
+        if (!attention || attention.world !== world) return world;
+        // AttentionService replaces its ordered ID set after each refresh.
+        // A service attached to a populated world may not have run yet.
+        const unprimed = world.agents.size && !attention._known?.size ? attention._known : null;
+        return {
+            agents: world.agents,
+            get actionableIds() {
+                return attention._destroyed || attention._known === unprimed ? null : attention._known;
+            },
+        };
     }
 
     _closeSettings() {
@@ -2071,6 +2106,7 @@ export class TopBar {
     destroy() {
         if (this._destroyed) return this._destroyPromise;
         this._destroyed = true;
+        this._unknownModelDay = null;
         const cleanup = new DisposerRegistry('TopBar').add(
             () => this._worldToolsController?.abort(),
             ...(this._worldToolOff || []),

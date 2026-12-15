@@ -406,10 +406,49 @@ function growableLand(renderer, key, footprints) {
         || renderer.bridgeTiles?.has(key));
 }
 
-function boxBlur(src, dst, tmp, radius) {
+// Synchronous draws and private staging walk exactly the same bands.
+// Leave headroom in the 5 ms target for the last band and job bookkeeping.
+const COAST_SLICE_MS = 3.5;
+// The two fixed limestone stamps are single calls into LimestoneShore.
+// Give each its own turn so it never starts at the end of another band.
+const FRESH_SLICE = Symbol('fresh slice');
+
+function completeCoastWork(work) {
+    let step;
+    do step = work.next(); while (!step.done);
+    return step.value;
+}
+
+const coastNow = () => performance.now();
+
+function coastStepper(begin) {
+    // Bake timings count work, excluding the gaps between idle callbacks.
+    let elapsed = 0, started, work;
+    const activeTime = () => elapsed + performance.now() - started;
+    const stepFn = ctx => {
+        stepFn.freshSlice = false;
+        started = performance.now();
+        work ||= begin(ctx, activeTime);
+        do {
+            const step = work.next();
+            if (step.done) return true;
+            if (step.value === FRESH_SLICE) {
+                stepFn.freshSlice = true;
+                break;
+            }
+        } while (performance.now() - started < COAST_SLICE_MS);
+        elapsed = activeTime();
+        return false;
+    };
+    stepFn.freshSlice = false;
+    return stepFn;
+}
+
+function* boxBlur(src, dst, tmp, radius) {
     const n = GRID;
     const span = radius * 2 + 1;
     for (let y = 0; y < n; y++) {
+        if ((y & 15) === 0) yield;
         const row = y * n;
         let sum = 0;
         for (let k = -radius; k <= radius; k++) sum += src[row + Math.min(n - 1, Math.max(0, k))];
@@ -421,6 +460,7 @@ function boxBlur(src, dst, tmp, radius) {
         }
     }
     for (let x = 0; x < n; x++) {
+        if ((x & 15) === 0) yield;
         let sum = 0;
         for (let k = -radius; k <= radius; k++) sum += tmp[Math.min(n - 1, Math.max(0, k)) * n + x];
         for (let y = 0; y < n; y++) {
@@ -542,11 +582,12 @@ function backShoreRock(u, v, guard) {
 // 4 the Forge's mossy quay, 5 back-shore rock (no face), 6 the Watchtower's
 // rock headland (W1 council fix: the point the lighthouse stands on meets
 // the sea in cliff strata over a tideline foot, never a beach).
-function classifyBankTiles(renderer, signed, caps, guard) {
+function* classifyBankTiles(renderer, signed, caps, guard) {
     const zones = new Uint8Array(MAP_SIZE * MAP_SIZE);
     const harbor = [...(renderer.world?.buildings?.values?.() || [])].find(b => b.type === 'harbor');
     const tower = [...(renderer.world?.buildings?.values?.() || [])].find(b => b.type === 'watchtower');
     for (let v = 0; v < MAP_SIZE; v++) for (let u = 0; u < MAP_SIZE; u++) {
+        if (u === 0) yield;
         const tile = v * MAP_SIZE + u;
         const gx = (u + PAD) * SUB, gy = (v + PAD) * SUB;
         let shore = false, rock = false;
@@ -578,8 +619,8 @@ function classifyBankTiles(renderer, signed, caps, guard) {
     return zones;
 }
 
-function buildCoastField(renderer) {
-    const started = performance.now();
+function* buildCoastField(renderer, now = coastNow) {
+    const started = now();
     const n = GRID;
     const seed = new Float32Array(n * n);
     const footprints = buildingFootprintKeys(renderer);
@@ -590,6 +631,7 @@ function buildCoastField(renderer) {
     const tileWater = new Uint8Array(tiles * tiles);
     const tileGrow = new Uint8Array(tiles * tiles);
     for (let ty = -PAD; ty < MAP_SIZE + PAD; ty++) {
+        yield;
         for (let tx = -PAD; tx < MAP_SIZE + PAD; tx++) {
             const inside = tx >= 0 && ty >= 0 && tx < MAP_SIZE && ty < MAP_SIZE;
             const cx = Math.min(MAP_SIZE - 1, Math.max(0, tx));
@@ -612,6 +654,7 @@ function buildCoastField(renderer) {
     const isletSample = new Uint8Array(n * n);
     const backSeaSample = new Uint8Array(n * n);
     for (let gy = 0; gy < n; gy++) {
+        yield;
         const ty = Math.floor(gy / SUB);
         const y = (gy + 0.5) / SUB - PAD;
         const v = y - 0.5;
@@ -646,10 +689,11 @@ function buildCoastField(renderer) {
     }
     const blurred = new Float32Array(n * n);
     const tmp = new Float32Array(n * n);
-    boxBlur(seed, blurred, tmp, BLUR_RADIUS);
-    boxBlur(blurred, seed, tmp, BLUR_RADIUS);
+    yield* boxBlur(seed, blurred, tmp, BLUR_RADIUS);
+    yield* boxBlur(blurred, seed, tmp, BLUR_RADIUS);
     const value = seed;
     for (let gy = 0; gy < n; gy++) {
+        if ((gy & 3) === 0) yield;
         const v = (gy + 0.5) / SUB - PAD - 0.5;
         const ty = Math.floor(gy / SUB);
         for (let gx = 0; gx < n; gx++) {
@@ -666,6 +710,7 @@ function buildCoastField(renderer) {
     const dist = blurred;
     dist.fill(1e6);
     for (let gy = 0; gy < n; gy++) {
+        if ((gy & 3) === 0) yield;
         for (let gx = 0; gx < n; gx++) {
             const index = gy * n + gx;
             const f = value[index] - 0.5;
@@ -691,6 +736,7 @@ function buildCoastField(renderer) {
     }
     const D = Math.SQRT2;
     for (let gy = 0; gy < n; gy++) {
+        if ((gy & 3) === 0) yield;
         for (let gx = 0; gx < n; gx++) {
             const index = gy * n + gx;
             let d = dist[index];
@@ -704,6 +750,7 @@ function buildCoastField(renderer) {
         }
     }
     for (let gy = n - 1; gy >= 0; gy--) {
+        if ((gy & 7) === 0) yield;
         for (let gx = n - 1; gx >= 0; gx--) {
             const index = gy * n + gx;
             let d = dist[index];
@@ -718,6 +765,7 @@ function buildCoastField(renderer) {
     }
     const signed = new Float32Array(n * n);
     for (let index = 0; index < signed.length; index++) {
+        if ((index & 4095) === 0) yield;
         const d = Math.min(dist[index], 64 * SUB) / SUB;
         signed[index] = value[index] > 0.5 ? d : -d;
     }
@@ -726,6 +774,7 @@ function buildCoastField(renderer) {
     // body within one tile (land tiles inherit it for their wet margin).
     const caps = new Uint8Array(MAP_SIZE * MAP_SIZE);
     for (let ty = 0; ty < MAP_SIZE; ty++) {
+        yield;
         for (let tx = 0; tx < MAP_SIZE; tx++) {
             let cap = 0;
             for (let dy = -1; dy <= 1; dy++) {
@@ -742,7 +791,7 @@ function buildCoastField(renderer) {
         }
     }
 
-    const bankZone = classifyBankTiles(renderer, signed, caps, backGuard);
+    const bankZone = yield* classifyBankTiles(renderer, signed, caps, backGuard);
     return coastFieldFrom({
         bankZone,
         shoreRevision: SHORE_REVISION,
@@ -752,7 +801,7 @@ function buildCoastField(renderer) {
         grid: n,
         signed,
         caps,
-        buildMs: performance.now() - started,
+        buildMs: now() - started,
     });
 }
 
@@ -793,9 +842,13 @@ function coastFieldFrom(snapshot) {
  * change. `signedDistance(tx, ty)` is in tiles: > 0 water, < 0 land.
  */
 export function getCoastField(renderer) {
-    const key = coastFieldKey(renderer);
-    if (renderer._coastField?.key === key) return renderer._coastField;
-    renderer._coastField = buildCoastField(renderer);
+    if (renderer._coastField?.key === coastFieldKey(renderer)) return renderer._coastField;
+    return completeCoastWork(prepareCoastField(renderer));
+}
+
+function* prepareCoastField(renderer, now) {
+    if (renderer._coastField?.key === coastFieldKey(renderer)) return renderer._coastField;
+    renderer._coastField = yield* buildCoastField(renderer, now);
     renderer.coastField = renderer._coastField;
     return renderer._coastField;
 }
@@ -807,7 +860,7 @@ export function getCoastField(renderer) {
  * about to change.
  */
 export function coastDistanceProbe(renderer) {
-    return buildCoastField(renderer).signedDistance;
+    return completeCoastWork(buildCoastField(renderer)).signedDistance;
 }
 
 export function coastArtifactInputsSettled(renderer) {
@@ -956,9 +1009,10 @@ function isRippleSeed(i, j) {
     return hash2(i, j, 131) < RIPPLE_SEED_DENSITY;
 }
 
-function coastTileList(renderer) {
+function* coastTileList(renderer) {
     const out = [];
     for (let ty = 0; ty < MAP_SIZE; ty++) {
+        yield;
         for (let tx = 0; tx < MAP_SIZE; tx++) {
             let near = (tx <= 1 && ty < MAP_SIZE - 1) || (ty <= 1 && tx < MAP_SIZE - 1);
             for (let dy = -1; dy <= 1 && !near; dy++) {
@@ -1016,14 +1070,15 @@ function landPaved(renderer, wx, wy, tx, ty) {
  * Classify every 2x2 lattice cell of the coast tiles. Returns a compact
  * record: the world-px rect it covers and a per-cell class/colour buffer.
  */
-function classifyCoast(renderer, field) {
-    const list = coastTileList(renderer);
+function* classifyCoast(renderer, field) {
+    const list = yield* coastTileList(renderer);
     if (!list.length) return null;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (let k = 0; k < list.length; k += 2) {
+        if ((k & 15) === 0) yield;
         const cx = (list[k] - list[k + 1]) * HALF_W;
         const cy = (list[k] + list[k + 1]) * HALF_H;
         minX = Math.min(minX, cx - HALF_W);
@@ -1050,6 +1105,7 @@ function classifyCoast(renderer, field) {
     const caps = new Uint8Array(cols * rows);
     const outer = new Uint8Array(cols * rows);
     for (let k = 0; k < list.length; k += 2) {
+        if ((k & 15) === 0) yield;
         const tx = list[k];
         const ty = list[k + 1];
         const cap = field.caps[ty * MAP_SIZE + tx] || depthCapFor('sea');
@@ -1093,6 +1149,7 @@ function classifyCoast(renderer, field) {
     const first = -0.44;
     const last = MAP_SIZE - 0.56;
     for (let r = 0; r < rows; r++) {
+        yield;
         const wy = minY + r * 2 + 1;
         for (let c = 0; c < cols; c++) {
             const wx = minX + c * 2 + 1;
@@ -1304,7 +1361,7 @@ export function rimIceReach(band, x, y) {
     return band * (0.75 + 0.5 * hash2(x >> 1, y, 977));
 }
 
-function paintCoastTexels(buf, coast, snowCover = 0) {
+function* paintCoastTexels(buf, coast, snowCover = 0) {
     const { data, w, role } = buf;
     const { cols, rows, caps, outer } = coast;
     // W2.4 — the calm lagoons' rim ice (the snow bucket is snowCover x 4).
@@ -1313,6 +1370,7 @@ function paintCoastTexels(buf, coast, snowCover = 0) {
     coast.ice = iceBand > 0 ? new Uint8Array(cols * rows) : null;
     for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
+            if ((c & 255) === 0) yield;
             const cell = r * cols + c;
             const cap = caps[cell];
             if (!cap) continue;
@@ -1435,17 +1493,28 @@ function recordContact(coast, at, src, alpha) {
 }
 
 // Fine coverage is finalized after the opaque bridge decks and foundations land.
-function packCoastContacts(samples, exposure, cols) {
+function* packCoastContacts(samples, exposure, cols) {
     const stride = cols * 2;
-    const indices = Array.from(samples.keys()).filter(at => {
+    const byRow = [];
+    let count = 0, visited = 0;
+    for (const at of samples.keys()) {
+        if ((++visited & 1023) === 0) yield;
         const x = at % stride, y = Math.floor(at / stride);
-        return exposure[(y >> 1) * cols + (x >> 1)] & (1 << ((x & 1) + 2 * (y & 1)));
-    }).sort((a, b) => a - b);
-    const bytes = new Uint8Array(indices.length * 8);
+        if (!(exposure[(y >> 1) * cols + (x >> 1)] & (1 << ((x & 1) + 2 * (y & 1))))) continue;
+        (byRow[y] ||= []).push(at);
+        count++;
+    }
+    const bytes = new Uint8Array(count * 8);
     const view = new DataView(bytes.buffer);
-    for (const [i, at] of indices.entries()) {
-        view.setUint32(i * 8, at, true);
-        view.setUint32(i * 8 + 4, samples.get(at), true);
+    let offset = 0;
+    for (const row of byRow) {
+        if (!row) continue;
+        yield;
+        for (const at of row.sort((a, b) => a - b)) {
+            view.setUint32(offset, at, true);
+            view.setUint32(offset + 4, samples.get(at), true);
+            offset += 8;
+        }
     }
     return bytes;
 }
@@ -1554,9 +1623,10 @@ function cliffPlainTiles(renderer) {
 }
 
 // The village wall sprites' pixels, for the palisade band of the reflection.
-function wallPixels(renderer) {
+function* wallPixels(renderer) {
     const out = [];
     for (const sprite of renderer.districtPropSprites || []) {
+        yield;
         if (!String(sprite?.id || '').startsWith('village.wall.')) continue;
         const cached = sprite._getCachedCanvas?.();
         const canvas = cached?.canvas;
@@ -1587,11 +1657,12 @@ function wallTexel(walls, x, y) {
 // many of its rows above those the band shows). The setback is the median of
 // the nearest wall texel over +-PALISADE_SPAN columns, so neither the gaps
 // between pickets nor a low post foot moves the base.
-function palisadeColumns(walls, side, x0, x1) {
+function* palisadeColumns(walls, side, x0, x1) {
     const out = new Map();
     if (!walls.length) return out;
     const setback = new Map();
     for (let x = x0; x < x1; x++) {
+        if ((x & 15) === 0) yield;
         const edgeY = edgeYAt(side, x);
         for (let k = 0; k < PALISADE_SETBACK_MAX; k++) {
             if (!wallTexel(walls, x, edgeY - 1 - k)) continue;
@@ -1600,6 +1671,7 @@ function palisadeColumns(walls, side, x0, x1) {
         }
     }
     for (let x = x0; x < x1; x++) {
+        if ((x & 15) === 0) yield;
         const near = [];
         for (let dx = -PALISADE_SPAN; dx <= PALISADE_SPAN; dx++) {
             const k = setback.get(x + dx);
@@ -1670,11 +1742,11 @@ const CLIFF_END_TAPER_PX = 12;
 const CLIFF_END_RETURN_PX = 6;
 const CLIFF_END_BOULDER_CLEAR_PX = 8;
 
-function paintStratifiedCliff(buf, coast, field, renderer) {
+function* paintStratifiedCliff(buf, coast, field, renderer) {
     const grass = bankGrass(renderer);
     const edgeLimit = MAP_SIZE - 0.5 - 0.06;
     const plainTiles = cliffPlainTiles(renderer);
-    const walls = wallPixels(renderer);
+    const walls = yield* wallPixels(renderer);
     // E2-05 — each boulder column's waterline (world x -> y), for the swash.
     coast.cliffFoot = new Map();
     const { data, role } = buf;
@@ -1684,11 +1756,13 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         putRgb(data, at * 4, rgb);
         role[at] = kind;
     };
-    const sides = edgeSides().map((side) => {
+    const sides = [];
+    for (const side of edgeSides()) {
         const x0 = Math.ceil(Math.min(side.a.x, side.b.x));
         const x1 = Math.floor(Math.max(side.a.x, side.b.x));
         const info = new Map();
         for (let x = x0; x < x1; x++) {
+            if ((x & 15) === 0) yield;
             const edgeY = edgeYAt(side, x);
             const wy = edgeY - 1;
             const u = wy / TILE_HEIGHT + (x + 0.5) / TILE_WIDTH;
@@ -1704,8 +1778,8 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
                 along: Math.floor(side.edgeU ? v : u),
             });
         }
-        return { side, x0, x1, info };
-    });
+        sides.push({ side, x0, x1, info });
+    }
     const seInfo = sides.find(item => item.side.face === 'se')?.info;
     const swInfo = sides.find(item => item.side.face === 'sw')?.info;
     const landAcross = (x) => (x < 0 ? swInfo?.get(x)?.land : seInfo?.get(x)?.land) === true;
@@ -1715,6 +1789,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         // or right, including across the south vertex x = -1 / x = 0).
         const endDist = new Map();
         for (let x = x0; x < x1; x++) {
+            if ((x & 15) === 0) yield;
             if (!info.get(x)?.land) continue;
             let seaLeft = CLIFF_END_TAPER_PX + 1;
             let seaRight = CLIFF_END_TAPER_PX + 1;
@@ -1731,7 +1806,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
             const end = endDist.get(rx);
             return !at || !at.land || at.plain || (end != null && end.dist <= CLIFF_END_BOULDER_CLEAR_PX);
         });
-        const palisade = palisadeColumns(walls, side, x0, x1);
+        const palisade = yield* palisadeColumns(walls, side, x0, x1);
         // Face strata, one texel column at a time: the stepped courses, block
         // joints (dark, with the next block's left edge lit by the upper-left
         // key) in both strata, grit in the sandstone and short water stains
@@ -1740,6 +1815,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         const upSalt = side.salt + 11;
         const loSalt = side.salt + 13;
         for (let x = x0; x < x1; x++) {
+            if ((x & 15) === 0) yield;
             const col = info.get(x);
             if (!col.land) continue;
             const end = endDist.get(x);
@@ -1801,6 +1877,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         }
         // The revetment over the wet foot and into the water.
         for (const b of boulders) {
+            yield;
             for (let y = Math.floor(b.cy - b.ry); y <= Math.ceil(b.cy + b.ry); y++) {
                 for (let x = Math.floor(b.cx - b.rx); x <= Math.ceil(b.cx + b.rx); x++) {
                     if (((x + 0.5 - b.cx) / b.rx) ** 2 + ((y + 0.5 - b.cy) / b.ry) ** 2 > 1) continue;
@@ -1820,6 +1897,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         // its own water material, separate from the moving seaward collar.
         if (side.face === 'sw') {
             const exposed = x => info.get(x)?.land && !info.get(x).plain;
+            yield FRESH_SLICE;
             paintTideSteps(x => info.get(x).edgeY, (x, y, rgb) => {
                 if (!exposed(x) || y < info.get(x).edgeY) return;
                 set(x, y, rgb, TEXEL_LAND);
@@ -1835,6 +1913,7 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
         }
         // Waterline, lace, the shallow foot and the reflection per column.
         for (let x = x0; x < x1; x++) {
+            if ((x & 15) === 0) yield;
             const col = info.get(x);
             if (!col.land) continue;
             const waterline = foot.get(x);
@@ -1908,17 +1987,18 @@ function paintStratifiedCliff(buf, coast, field, renderer) {
             }
         }
     }
-    fillMirrorCellHoles(buf, coast);
+    yield* fillMirrorCellHoles(buf, coast);
 }
 
 // A mirror cell's texels the open sea would paint (a dropped row, a gap
 // between pickets, the end of a shorter column's mirror) take that stop in the
 // bake, so no clear hole opens inside it: the Canvas mood copy treats every
 // texel of a mirror cell as water, and a clear one lands black.
-function fillMirrorCellHoles(buf, coast) {
+function* fillMirrorCellHoles(buf, coast) {
     const { reflect } = coast;
     if (!reflect) return;
     for (let cell = 0; cell < reflect.length; cell++) {
+        if ((cell & 4095) === 0) yield;
         if (!reflect[cell]) continue;
         const c = cell % coast.cols;
         const r = (cell - c) / coast.cols;
@@ -2122,7 +2202,7 @@ function bankFaceFacing(field, x, y) {
     return gx < -side ? 0 : gx > side ? 2 : 1;
 }
 
-function paintBanks(buf, coast, field, renderer) {
+function* paintBanks(buf, coast, field, renderer) {
     const { w, h, role, data } = buf;
     const water = k => k >= CLASS_FOAM && k <= TEXEL_OPEN;
     const forge = [];
@@ -2161,6 +2241,7 @@ function paintBanks(buf, coast, field, renderer) {
         }
     };
     for (let j = 1; j < h - 1; j++) for (let i = 0; i < w; i++) {
+        if (i === 0) yield;
         const at = j * w + i;
         const wet = water(role[at]);
         if (wet === water(role[at - w])) continue;
@@ -2254,6 +2335,7 @@ function paintBanks(buf, coast, field, renderer) {
         }
     }
     for (const { x, y, height } of faces) {
+        yield;
         let foot = y;
         while (foot < y + height + 1 && role[bufferIndex(buf, x, foot)] === TEXEL_LAND) foot++;
         recordFoot(coast, x, foot);
@@ -2276,7 +2358,39 @@ function paintBanks(buf, coast, field, renderer) {
     }
 }
 
-function paintCoast(ctx, coast, field, renderer) {
+// A whole terrain readback/copy can take longer than a slice by itself.
+// The algorithms need random access across bands, so assemble a contiguous
+// buffer but transfer only a small strip to/from the staged canvas at once.
+const COAST_TRANSFER_ROWS = 32;
+
+function* readCoastImage(ctx, x, y, w, h, staged) {
+    if (!staged || !ctx.createImageData) return ctx.getImageData(x, y, w, h);
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let row = 0; row < h; row += COAST_TRANSFER_ROWS) {
+        yield;
+        const band = ctx.getImageData(x, y + row, w, Math.min(h - row, COAST_TRANSFER_ROWS));
+        data.set(band.data, row * w * 4);
+    }
+    return { data, w, h, banded: true };
+}
+
+function* writeCoastImage(ctx, image, x, y) {
+    if (!image.banded) {
+        ctx.putImageData(image, x, y);
+        return;
+    }
+    const { w, h, data } = image;
+    let band;
+    for (let row = 0; row < h; row += COAST_TRANSFER_ROWS) {
+        yield;
+        const rows = Math.min(h - row, COAST_TRANSFER_ROWS);
+        if (band?.height !== rows) band = ctx.createImageData(w, rows);
+        band.data.set(data.subarray(row * w * 4, (row + rows) * w * 4));
+        ctx.putImageData(band, x, y + row);
+    }
+}
+
+function* paintCoast(ctx, coast, field, renderer, staged) {
     const transform = ctx.getTransform?.();
     const pure = transform && transform.a === 1 && transform.d === 1 && transform.b === 0 && transform.c === 0
         && Number.isInteger(transform.e) && Number.isInteger(transform.f);
@@ -2288,13 +2402,14 @@ function paintCoast(ctx, coast, field, renderer) {
     if (pure) {
         px = coast.x + transform.e;
         py = coast.y + transform.f;
-        image = ctx.getImageData(px, py, w, h);
+        image = yield* readCoastImage(ctx, px, py, w, h, staged);
     } else {
         image = new ImageData(w, h);
     }
     const buf = { data: image.data, w, h, x: coast.x, y: coast.y, role: new Uint8Array(w * h) };
-    paintCoastTexels(buf, coast, snowBucketOf(renderer?._groundState?.snowCover) / 4);
-    paintBanks(buf, coast, field, renderer);
+    yield* paintCoastTexels(buf, coast, snowBucketOf(renderer?._groundState?.snowCover) / 4);
+    yield* paintBanks(buf, coast, field, renderer);
+    yield FRESH_SLICE;
     paintCapeRocks((x, y, rgb) => {
         const at = bufferIndex(buf, x, y);
         if (at < 0) return;
@@ -2302,9 +2417,9 @@ function paintCoast(ctx, coast, field, renderer) {
         putRgb(buf.data, at * 4, rgb);
         markCell(coast, x, y, { land: true });
     });
-    paintStratifiedCliff(buf, coast, field, renderer);
+    yield* paintStratifiedCliff(buf, coast, field, renderer);
     if (pure) {
-        ctx.putImageData(image, px, py);
+        yield* writeCoastImage(ctx, image, px, py);
         // Settle the write with a one-texel read. When the read above is the
         // first readback of drawn content, Chrome (156, intermittently on a
         // loaded GPU) otherwise drops every draw made after this put until the
@@ -2312,7 +2427,7 @@ function paintCoast(ctx, coast, field, renderer) {
         // included) vanished from the bake while the ground and water stayed.
         ctx.getImageData(px, py, 1, 1);
         // The finish pass mirrors the statics over this exact bake.
-        coast.baked = { data: image.data.slice(), role: buf.role, w, h };
+        coast.baked = { data: image.banded ? image.data : image.data.slice(), role: buf.role, w, h };
         return;
     }
     // Uncached fallback (terrain over the surface budget): stamp through a
@@ -2496,10 +2611,15 @@ export function staticMirrorRgb(base, src, alpha, lit) {
 // cleanly into transparent water rows below, even when a nearer isometric pier
 // deck crosses lower down in the same sprite column.
 export function detectPilingTips(pixels) {
+    return completeCoastWork(detectPilingTipsBands(pixels));
+}
+
+function* detectPilingTipsBands(pixels) {
     const { w, h, data } = pixels;
     const opaque = (x, y) => x >= 0 && x < w && y >= 0 && y < h && data[(y * w + x) * 4 + 3] >= 128;
     const raw = [];
     for (let sy = 8; sy < h; sy++) {
+        if ((sy & 7) === 0) yield;
         let sx = 0;
         while (sx < w) {
             if (!(opaque(sx, sy) && !opaque(sx, sy + 1))) { sx += 1; continue; }
@@ -2570,10 +2690,15 @@ function mirrorFloor(rgb, base, stop, drop, alpha) {
 // (or under an arch) mirrors about the line the posts stand on. `grounded`
 // is false where that line still sits more than MIRROR_GROUND_TOL above the
 // 2:1 line through the source's lowest feet at any distance (an overhang).
-export function waterlineProfile(pixels, y, { bridge = false, pierColumn = null } = {}) {
+export function waterlineProfile(pixels, y, options) {
+    return completeCoastWork(waterlineProfileBands(pixels, y, options));
+}
+
+function* waterlineProfileBands(pixels, y, { bridge = false, pierColumn = null } = {}) {
     const { w, h, data } = pixels;
     const bottom = new Float64Array(w).fill(-Infinity);
     for (let sx = 0; sx < w; sx++) {
+        if ((sx & 15) === 0) yield;
         for (let sy = h - 1; sy >= 0; sy--) {
             const o = (sy * w + sx) * 4;
             if (data[o + 3] < 128 || (bridge && sy >= 0.6 * h && rgbLuma(readRgb(data, o)) < 25.5)) continue;
@@ -2584,6 +2709,7 @@ export function waterlineProfile(pixels, y, { bridge = false, pierColumn = null 
     const axis = new Array(w).fill(null);
     const grounded = new Uint8Array(w);
     for (let sx = 0; sx < w; sx++) {
+        if ((sx & 15) === 0) yield;
         if (bottom[sx] === -Infinity) continue;
         let best = bottom[sx];
         let ground = bottom[sx];
@@ -2715,13 +2841,14 @@ function withLampLayers(sheet, entry, id, assets, cache) {
 // emissive sidecar's pixels (or null), `lamp` the lamp mask
 // (withLampLayers), `gap` how many land rows the mirror may skip below the
 // waterline, `shape` its mirrorShape.
-function reflectionSources(renderer, field) {
+function* reflectionSources(renderer, field) {
     const out = [];
     const cache = new Map();
     const near = (wx, wy) => Math.max(field.signedDistanceAtWorld(wx, wy), field.signedDistanceAtWorld(wx, wy + MAX_CONTACT_GAP)) > REFLECTION_BASE_SD;
     const assets = renderer.assets;
     const buildings = renderer.buildingRenderer;
     for (const building of renderer.world?.buildings?.values?.() || []) {
+        yield;
         // The set-back Lighthouse stands on its plinth; only the Pharos light reaches the water.
         if (building.type === 'watchtower') continue;
         const entry = assets?.getEntry?.(`building.${building.type}`);
@@ -2748,7 +2875,7 @@ function reflectionSources(renderer, field) {
         const y = Math.round(center.y - anchor[1]);
         const harbor = building.type === 'harbor';
         const pierColumn = harbor ? (sx, base) => base / TILE_HEIGHT + (x + sx) / TILE_WIDTH > x0 + w + 0.05 : null;
-        const { axis, grounded } = waterlineProfile(pixels, y, { pierColumn });
+        const { axis, grounded } = yield* waterlineProfileBands(pixels, y, { pierColumn });
         const shape = harbor ? { reach: 36, squash: 1, tall: 0 } : mirrorShape(pixels.h);
         // Data-driven pier-span cap for the Harbor: columns whose waterline
         // projects seaward past the building footprint (x0 + w) sit on pier
@@ -2779,6 +2906,7 @@ function reflectionSources(renderer, field) {
     }
     const foliage = renderer.foliageRenderer;
     for (const sprite of renderer.treePropSprites || []) {
+        yield;
         if (!near(sprite.x, sprite.y)) continue;
         const frame = foliage?._frame?.(sprite.tree, 0);
         const pixels = imagePixels(frame?.canvas, cache);
@@ -2796,6 +2924,7 @@ function reflectionSources(renderer, field) {
         });
     }
     for (const sprite of [...(renderer.boulderPropSprites || []), ...(renderer.districtPropSprites || [])]) {
+        yield;
         // A bridge's near-rail slices redraw the bridge sprite, mirrored whole below.
         if (String(sprite.id || '').startsWith('bridge.rail.')) continue;
         if (!near(sprite.x, sprite.y)) continue;
@@ -2818,10 +2947,11 @@ function reflectionSources(renderer, field) {
     // each column about its own waterline, so the arch meets its mirror at
     // the water. `structure` marks its texels as covering the water.
     for (const span of renderer.bridgeSpans || []) {
+        yield;
         const placement = renderer._bridgeSpritePlacement?.(span);
         const pixels = imagePixels(placement?.img, cache);
         if (!pixels || pixels.w !== placement.dims?.w || pixels.h !== placement.dims?.h) continue;
-        const { axis, grounded } = waterlineProfile(pixels, placement.y, { bridge: true });
+        const { axis, grounded } = yield* waterlineProfileBands(pixels, placement.y, { bridge: true });
         const spring = axis.filter(y => y != null);
         if (!spring.length) continue;
         const reach = Math.max(5, Math.max(...spring) - Math.min(...spring));
@@ -2842,11 +2972,12 @@ function reflectionSources(renderer, field) {
     // east-channel stacks are depth-sorted standing drawables (Phase 2 Track
     // 2B), the western ones ground records; both keep their static reflection.
     for (const record of offshoreSceneryReflectionSources(renderer)) {
+        yield;
         const arch = record.id === SEA_ARCH_ID;
         if (!arch && !record.textureKey.startsWith('offshore:prop.seaStack')) continue;
         const pixels = imagePixels(record.source, cache);
         if (!pixels) continue;
-        const { axis } = waterlineProfile(pixels, record.y, { pierColumn: ALWAYS_GROUNDED });
+        const { axis } = yield* waterlineProfileBands(pixels, record.y, { pierColumn: ALWAYS_GROUNDED });
         // Skip suspended stone. A reflection starting at the vault's
         // underside would fill in the opening with a second, inverted arch.
         if (arch) {
@@ -2862,7 +2993,16 @@ function reflectionSources(renderer, field) {
     return out.sort((a, b) => a.sortY - b.sortY);
 }
 
-function staticReflections(ctx, renderer) {
+function* emptyMirrorIndices(length) {
+    const indices = new Int32Array(length);
+    for (let start = 0; start < length; start += 65536) {
+        yield;
+        indices.fill(-1, start, start + 65536);
+    }
+    return indices;
+}
+
+function* staticReflections(ctx, renderer, banded) {
     const bake = renderer._coastBake;
     const coast = bake?.coast;
     const baked = coast?.baked;
@@ -2874,7 +3014,7 @@ function staticReflections(ctx, renderer) {
     const { w, h, role } = baked;
     const px = coast.x + transform.e;
     const py = coast.y + transform.f;
-    const image = ctx.getImageData(px, py, w, h);
+    const image = yield* readCoastImage(ctx, px, py, w, h, banded);
     const data = image.data;
     // 3.1 palette truth: a translucent overlay the terrain bake laid over the
     // water after the coast stage (a building foundation's faint fill, a
@@ -2884,6 +3024,7 @@ function staticReflections(ctx, renderer) {
     // the texel takes its exact baked colour back.
     const bakedData = baked.data;
     for (let at = 0; at < w * h; at++) {
+        if ((at & 4095) === 0) yield;
         const kind = role[at];
         if (kind < CLASS_FOAM || kind >= TEXEL_OPEN) continue;
         const o = at * 4;
@@ -2895,12 +3036,14 @@ function staticReflections(ctx, renderer) {
         }
     }
     const buf = { data, w, h, x: coast.x, y: coast.y, role };
-    const sources = reflectionSources(renderer, field);
+    const sources = yield* reflectionSources(renderer, field);
     // The arch reaches beyond the four-tile shelf. Admit clear ocean under
     // its feet to the normal reflection pass without enlarging the bake.
     for (const source of sources) {
+        yield;
         if (!source.arch) continue;
         for (let sx = 0; sx < source.pixels.w; sx++) {
+            if ((sx & 31) === 0) yield;
             const base = source.axisAt(sx);
             if (base == null) continue;
             const x = source.x + sx;
@@ -2913,15 +3056,21 @@ function staticReflections(ctx, renderer) {
         }
     }
     // The coast pass's roles, before any mirror texel replaced them.
-    const role0 = role.slice();
+    const role0 = new Uint8Array(role.length);
+    for (let at = 0; at < role.length; at += 65536) {
+        yield;
+        role0.set(role.subarray(at, at + 65536), at);
+    }
     const { cols } = coast;
     // The texels of the structure sprites the terrain bake painted (the
     // landmark bridges, arch shadows included), mirrored by the sprite pass.
     const structure = new Uint8Array(w * h);
     for (const source of sources) {
+        yield;
         if (!source.structure) continue;
         const { pixels } = source;
         for (let sy = 0; sy < pixels.h; sy++) {
+            if ((sy & 7) === 0) yield;
             for (let sx = 0; sx < pixels.w; sx++) {
                 if (pixels.data[(sy * pixels.w + sx) * 4 + 3] < 128) continue;
                 const at = bufferIndex(buf, source.x + sx, source.y + sy);
@@ -2942,6 +3091,7 @@ function staticReflections(ctx, renderer) {
     if (coast.contactSamples) {
         const exposure = bake.exposure = new Uint8Array(coast.classes.length);
         for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            if (x === 0) yield;
             const at = y * w + x;
             if (role0[at] >= CLASS_WATER && role0[at] <= TEXEL_OPEN && !covered(at)) {
                 exposure[(y >> 1) * cols + (x >> 1)] |= 1 << ((x & 1) + 2 * (y & 1));
@@ -2951,7 +3101,7 @@ function staticReflections(ctx, renderer) {
     // Lit accents: `accentAt[at]` is the index of the accent a texel holds
     // (-1 none), so a nearer mirror written over it retires it.
     const accents = [];
-    const accentAt = new Int32Array(w * h).fill(-1);
+    const accentAt = yield* emptyMirrorIndices(w * h);
     // Paint one mirror texel over its water stop (under the value floor).
     // Returns the stop's colour.
     const write = (x, y, at, src, glowing, course, alphaScale = 1, drop = MIRROR_STOP_DROP.far) => {
@@ -3028,6 +3178,7 @@ function staticReflections(ctx, renderer) {
         if (keep) write(x, y, at, hit[0], hit[1], course, 0.85, wet < MIRROR_REACH_MIN * MIRROR_NEAR_SHARE ? MIRROR_STOP_DROP.near : MIRROR_STOP_DROP.far);
     };
     for (let i = 0; i < w; i++) {
+        if ((i & 3) === 0) yield;
         let run = 0;
         for (let j = 0; j < h; j++) {
             const at = j * w + i;
@@ -3057,14 +3208,16 @@ function staticReflections(ctx, renderer) {
     }
     // Sprites, each column about its own waterline, staged per source so
     // only the pieces joined to its grounded waterline land.
-    const slot = new Int32Array(w * h).fill(-1);
+    const slot = yield* emptyMirrorIndices(w * h);
     for (const source of sources) {
+        yield;
         const { pixels, glow, lamp, shape } = source;
         const gap = source.gap ?? MAX_CONTACT_GAP;
         const every = rippleEvery(shape);
         const staged = [];
         const rows = new Map();
         for (let sx = 0; sx < pixels.w; sx++) {
+            if ((sx & 7) === 0) yield;
             const base = source.axisAt(sx);
             if (base == null || base <= source.y) continue;
             const grounded = source.groundedAt(sx);
@@ -3100,6 +3253,7 @@ function staticReflections(ctx, renderer) {
         // into its edges with distance (`leftCut`/`rightCut`). Narrow runs
         // (posts, piles) stay crisp; interior texels of tall mirrors form its core.
         for (const list of rows.values()) {
+            yield;
             let start = 0;
             while (start < list.length) {
                 let end = start;
@@ -3132,7 +3286,9 @@ function staticReflections(ctx, renderer) {
                 start = end + 1;
             }
         }
-        for (const texel of staged) {
+        for (let k = 0; k < staged.length; k++) {
+            if ((k & 1023) === 0) yield;
+            const texel = staged[k];
             if (texel.core && texel.broken && !brokenRow(texel.x, texel.y, texel.wet, every, MIRROR_CORE_BREAK_SHARE)) texel.keep = true;
         }
         // The pieces joined (8-connected, dropped texels included) to a
@@ -3140,12 +3296,15 @@ function staticReflections(ctx, renderer) {
         const joined = new Uint8Array(staged.length);
         const queue = [];
         for (let k = 0; k < staged.length; k++) {
+            if ((k & 255) === 0) yield;
             if (staged[k].seed) {
                 joined[k] = 1;
                 queue.push(k);
             }
         }
+        let visited = 0;
         while (queue.length) {
+            if ((++visited & 255) === 0) yield;
             const { x, y } = staged[queue.pop()];
             for (let dy = -1; dy <= 1; dy++) {
                 for (let dx = -1; dx <= 1; dx++) {
@@ -3158,6 +3317,7 @@ function staticReflections(ctx, renderer) {
             }
         }
         for (let k = 0; k < staged.length; k++) {
+            if ((k & 255) === 0) yield;
             const { x, y, at, hit, course, wet, keep, core, reach, tall } = staged[k];
             slot[at] = -1;
             if (!keep || !joined[k]) continue;
@@ -3186,7 +3346,7 @@ function staticReflections(ctx, renderer) {
         // scoped strictly to `building.harbor` (its 14 water-standing pier
         // pilings; zero stray hits on inland buildings or bridges).
         if (source.building?.type === 'harbor') {
-            const tips = detectPilingTips(pixels);
+            const tips = yield* detectPilingTipsBands(pixels);
             for (const tip of tips) {
                 let onWater = 0;
                 for (let k = 0; k < tip.run; k++) {
@@ -3227,6 +3387,7 @@ function staticReflections(ctx, renderer) {
         eddies.set(cell, (eddies.get(cell) || 0) | (1 << bit));
     };
     for (const source of sources) {
+        yield;
         if (!source.structure) continue;
         const w = source.pixels.w;
         for (const start of [0, Math.ceil(w / 2)]) {
@@ -3259,6 +3420,7 @@ function staticReflections(ctx, renderer) {
     // The accents still standing, per landmark.
     const byBuilding = new Map();
     for (let k = 0; k < accents.length; k++) {
+        if ((k & 255) === 0) yield;
         const accent = accents[k];
         if (accentAt[accent.at] !== k) continue;
         let list = byBuilding.get(accent.building);
@@ -3269,6 +3431,7 @@ function staticReflections(ctx, renderer) {
     // (For 2.9's ground casts) water cells a dock, pier deck, bridge span or
     // foundation covers.
     for (let at = 0; at < w * h; at++) {
+        if ((at & 4095) === 0) yield;
         if (!(waterKind(at) && covered(at))) continue;
         const x = coast.x + (at % w);
         const y = coast.y + Math.floor(at / w);
@@ -3276,10 +3439,10 @@ function staticReflections(ctx, renderer) {
         coast.covered[((y - coast.y) >> 1) * cols + ((x - coast.x) >> 1)] = 1;
     }
     if (coast.contactSamples) {
-        bake.contacts = packCoastContacts(coast.contactSamples, bake.exposure, cols);
+        bake.contacts = yield* packCoastContacts(coast.contactSamples, bake.exposure, cols);
         delete coast.contactSamples;
     }
-    ctx.putImageData(image, px, py);
+    yield* writeCoastImage(ctx, image, px, py);
 }
 
 // ---------------------------------------------------------------------------
@@ -3498,39 +3661,67 @@ export function mirrorAccentRainCut(layer, drop, share = 1) {
     return result;
 }
 
+function coastSubstrateRevision(renderer) {
+    return renderer.substrateRevision ?? renderer.gpuWorld?.substrateRevision ?? 0;
+}
+
+function* bakeCoastSurface(ctx, r, staged, now = coastNow) {
+    const started = now();
+    const field = yield* prepareCoastField(r, now);
+    const coast = yield* classifyCoast(r, field);
+    const clean = coastSubstrateRevision(r) === 1;
+    if (clean && coast) coast.contactSamples = new Map();
+    if (coast) yield* paintCoast(ctx, coast, field, r, staged);
+    r._coastBake = {
+        ...(clean ? { exposure: new Uint8Array(0), contacts: new Uint8Array(0) } : {}),
+        coast,
+        fieldMs: field.buildMs,
+        bakeMs: now() - started,
+        key: coastFieldKey(r),
+        waterFields: null,
+    };
+    r._coastMoodLayer = null;
+    r._mirrorAccentLayers = null;
+    r._tideOverlay = null;
+}
+
+function* bakeReflectionSurface(ctx, r, staged, now = coastNow) {
+    const bake = r._coastBake;
+    if (!bake?.coast) return;
+    const started = now();
+    yield* staticReflections(ctx, r, staged);
+    bake.reflectMs = now() - started;
+    bake.waterFields = yield* bakeWaterFields(r, bake.coast, getCoastField(r), now);
+    bake.tideCourse = yield* captureTideCourse(ctx, r, staged);
+}
+
+function surfacePass(work) {
+    return {
+        onSurface: true,
+        prepare(renderer) {
+            return coastStepper((ctx, now) => work(ctx, renderer, true, now));
+        },
+        draw(ctx, renderer) {
+            completeCoastWork(work(ctx, renderer, false));
+        },
+    };
+}
+
 /**
  * Register the coast bake on a renderer. The 'coast' pass paints wet sand,
  * foam and every water texel over the ground bake, then the shoreline mass;
  * the 'finish' pass (after bridges, foundations and ground props) bakes the
  * static reflections and the resident water fields.
  */
-function coastSubstrateRevision(renderer) {
-    return renderer.substrateRevision ?? renderer.gpuWorld?.substrateRevision ?? 0;
-}
-
 export function registerCoastBake(renderer) {
     const offCoast = renderer.registerTerrainBakePass({
         id: 'coast-field',
         stage: 'coast',
         // The snow bucket keys the outer spits' winter sand (outerSpitSandRgb).
         revision: r => `e${SHORE_REVISION}:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${coastSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
-        draw(ctx, r) {
-            const started = performance.now();
-            const field = getCoastField(r);
-            const coast = classifyCoast(r, field);
-            const clean = coastSubstrateRevision(r) === 1;
-            if (clean && coast) coast.contactSamples = new Map();
-            if (coast) paintCoast(ctx, coast, field, r);
-            r._coastBake = {
-                ...(clean ? { exposure: new Uint8Array(0), contacts: new Uint8Array(0) } : {}),
-                coast,
-                fieldMs: field.buildMs,
-                bakeMs: performance.now() - started,
-                key: coastFieldKey(r),
-                waterFields: null,
-            };
-            r._coastMoodLayer = null;
-        },
+        prepareInputs: r => r._coastField?.key === coastFieldKey(r) ? null
+            : coastStepper((_, now) => prepareCoastField(r, now)),
+        ...surfacePass(bakeCoastSurface),
     });
     const offReflections = renderer.registerTerrainBakePass({
         id: 'coast-reflections',
@@ -3538,19 +3729,7 @@ export function registerCoastBake(renderer) {
         // Tree frames and building sheets load after the first bake: the
         // reflections rebake once they can be read.
         revision: r => reflectionSourcesKey(r),
-        draw(ctx, r) {
-            const bake = r._coastBake;
-            if (!bake?.coast) return;
-            const started = performance.now();
-            staticReflections(ctx, r);
-            bake.reflectMs = performance.now() - started;
-            // 3.1 + 3.6 — the resident water fields (units 7 and 8), after
-            // every reflection and cliff decision.
-            bake.waterFields = bakeWaterFields(r, bake.coast, getCoastField(r));
-            // W6.3 — the quay courses the tide repaints, read from the final
-            // terrain (this is the last stage) so both backends draw them.
-            bake.tideCourse = captureTideCourse(ctx, r);
-        },
+        ...surfacePass(bakeReflectionSurface),
     });
     return () => {
         offCoast();
@@ -3559,16 +3738,16 @@ export function registerCoastBake(renderer) {
 }
 
 // The bake's `tideCourse` (sampleTideCourse) from the terrain canvas the
-// finish pass draws into: one read of the feet's bounding rows. Null where
+// finish pass draws into, limited to the feet's bounding rows. Null where
 // the pass draws through a scaled transform (the uncached fallback keeps no
 // artifact; the tide then recomputes the dry course).
-function captureTideCourse(ctx, renderer) {
+function* captureTideCourse(ctx, renderer, staged) {
     const bake = renderer._coastBake;
     const field = renderer._coastField;
     const t = ctx.getTransform?.();
     if (!bake?.waterFields || !field?.bankZone || !t || t.a !== 1 || t.d !== 1 || t.b !== 0 || t.c !== 0
         || !Number.isInteger(t.e) || !Number.isInteger(t.f)) return null;
-    const feet = quayWaterlineFeet(bake.waterFields, field.bankZone, { caps: field.caps || null });
+    const feet = yield* quayWaterlineFeetBands(bake.waterFields, field.bankZone, { caps: field.caps || null });
     if (!feet.length) return new Uint8Array(0);
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const foot of feet) {
@@ -3577,7 +3756,7 @@ function captureTideCourse(ctx, renderer) {
     }
     const w = x1 - x0 + 1;
     const h = y1 - y0 + 1;
-    const data = ctx.getImageData(x0 + t.e, y0 + t.f, w, h).data;
+    const { data } = yield* readCoastImage(ctx, x0 + t.e, y0 + t.f, w, h, staged);
     return sampleTideCourse(feet, (x, y) => {
         const o = ((y - y0) * w + (x - x0)) * 4;
         return data[o + 3] ? [data[o], data[o + 1], data[o + 2]] : null;
@@ -3746,8 +3925,8 @@ function contactFootCode(coast, c, r) {
     return code;
 }
 
-function bakeWaterFields(renderer, coast, field) {
-    const started = performance.now();
+function* bakeWaterFields(renderer, coast, field, now) {
+    const started = now();
     const { cols, rows, classes, depth } = coast;
     const reflect = coast.reflect || null;
     const cycleOffset = new Uint8Array(cols * rows).fill(CYCLE_NONE);
@@ -3761,6 +3940,7 @@ function bakeWaterFields(renderer, coast, field) {
     const tileBlocked = new Uint8Array(MAP_SIZE * MAP_SIZE);
     const footprints = buildingFootprintKeys(renderer);
     for (let ty = 0; ty < MAP_SIZE; ty++) {
+        yield;
         for (let tx = 0; tx < MAP_SIZE; tx++) {
             const key = `${tx},${ty}`;
             const index = ty * MAP_SIZE + tx;
@@ -3774,6 +3954,7 @@ function bakeWaterFields(renderer, coast, field) {
     for (let r = 0; r < rows; r++) {
         const wy = coast.y + r * 2 + 1;
         for (let c = 0; c < cols; c++) {
+            if ((c & 511) === 0) yield;
             const wx = coast.x + c * 2 + 1;
             const cell = r * cols + c;
             const u = wy / TILE_HEIGHT + wx / TILE_WIDTH;
@@ -3842,7 +4023,7 @@ function bakeWaterFields(renderer, coast, field) {
         cycleOffset,
         coastField,
         mirrorStops,
-        bakeMs: performance.now() - started,
+        bakeMs: now() - started,
     };
 }
 
@@ -5010,11 +5191,16 @@ function tileValueAtTexel(table, x, y) {
  * then y. With the field's per-tile depth `caps`, only feet on tidal water
  * (a cap above LAGOON_CAP: the sea and the Harbor) count. Pure.
  */
-export function quayWaterlineFeet(waterFields, bankZone, { zones = TIDE_WET_COURSE_ZONES, caps = null } = {}) {
+export function quayWaterlineFeet(waterFields, bankZone, options) {
+    return completeCoastWork(quayWaterlineFeetBands(waterFields, bankZone, options));
+}
+
+function* quayWaterlineFeetBands(waterFields, bankZone, { zones = TIDE_WET_COURSE_ZONES, caps = null } = {}) {
     const out = [];
     if (!waterFields?.cycleOffset || !bankZone) return out;
     const { cols, rows, x: originX, y: originY, cycleOffset } = waterFields;
     for (let r = 0; r < rows; r++) {
+        if ((r & 3) === 0) yield;
         for (let c = 0; c < cols; c++) {
             const value = cycleOffset[r * cols + c];
             if (value < TIDE_FOOT_CODE_MIN || value > TIDE_FOOT_CODE_MAX) continue;

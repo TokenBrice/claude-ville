@@ -1,5 +1,5 @@
 function agentSpritesList(agentSprites) {
-    if (agentSprites instanceof Map) return [...agentSprites.values()];
+    if (agentSprites instanceof Map) return agentSprites.values();
     return Array.isArray(agentSprites) ? agentSprites : [];
 }
 
@@ -16,13 +16,30 @@ function latestActivity(agent) {
     return Number(agent?.lastSessionActivity) || 0;
 }
 
-function todosSignature(todos) {
-    if (!Array.isArray(todos)) return '[]';
-    return JSON.stringify(todos.map(todo => [
+// Compare scalar fields even on a reused array. Providers may edit a
+// phase or complete a todo in place without changing the list identity.
+function matchesTodos(rows, todos) {
+    if (rows.length !== (Array.isArray(todos) ? todos.length : 0)) return false;
+    for (let i = 0; i < rows.length; i++) {
+        const todo = todos[i];
+        if (!rows[i]) {
+            if (i in todos) return false;
+            continue;
+        }
+        if (rows[i][0] !== (typeof todo?.subject === 'string' ? todo.subject : '')
+            || rows[i][1] !== (typeof todo?.status === 'string' ? todo.status : '')
+            || rows[i][2] !== (typeof todo?.phase === 'string' ? todo.phase : null)) return false;
+    }
+    return true;
+}
+
+function todoRows(todos) {
+    if (!Array.isArray(todos)) return [];
+    return todos.map(todo => [
         typeof todo?.subject === 'string' ? todo.subject : '',
         typeof todo?.status === 'string' ? todo.status : '',
         typeof todo?.phase === 'string' ? todo.phase : null,
-    ]));
+    ]);
 }
 
 function resolveTaskboardAgent({
@@ -173,26 +190,43 @@ export class TaskboardBoardModel {
         this._now = now;
         this._todoStateByAgent = new Map();
         this.todosUpdatedAt = new Map();
+        this._generation = 0;
+        this._fleet = null;
     }
 
     updateAgentSprites(agentSprites, now = this._now()) {
-        const seen = new Set();
+        const generation = ++this._generation;
+        this._roster = agentSprites;
         for (const sprite of agentSpritesList(agentSprites)) {
             const agent = sprite?.agent;
             const id = typeof agent?.id === 'string' ? agent.id : '';
             if (!id) continue;
-            seen.add(id);
-            const signature = todosSignature(agent.todos);
-            const previous = this._todoStateByAgent.get(id);
-            if (!previous || previous.signature !== signature) {
-                this._todoStateByAgent.set(id, { signature });
+            let state = this._todoStateByAgent.get(id);
+            if (!state || !matchesTodos(state.rows, agent.todos)) {
+                const rows = todoRows(agent.todos);
+                state = { id, rows, signature: JSON.stringify(rows) };
+                this._todoStateByAgent.set(id, state);
                 this.todosUpdatedAt.set(id, Number(now) || 0);
+                this._fleet = null;
+            }
+            state.generation = generation;
+            if (!state.rows.length) continue;
+            const name = agent.displayName || agent.name || id;
+            const project = agent.projectPath || agent.project;
+            const fallback = agent.teamName || agent.provider;
+            const active = hasTodos(agent);
+            const activity = latestActivity(agent);
+            if (state.name !== name || state.project !== project || state.fallback !== fallback
+                || state.active !== active || state.activity !== activity) {
+                Object.assign(state, { name, project, fallback, active, activity });
+                this._fleet = null;
             }
         }
-        for (const id of this._todoStateByAgent.keys()) {
-            if (seen.has(id)) continue;
-            this._todoStateByAgent.delete(id);
-            this.todosUpdatedAt.delete(id);
+        for (const state of this._todoStateByAgent.values()) {
+            if (state.generation === generation) continue;
+            this._todoStateByAgent.delete(state.id);
+            this.todosUpdatedAt.delete(state.id);
+            this._fleet = null;
         }
     }
 
@@ -214,7 +248,12 @@ export class TaskboardBoardModel {
         if (!agent) return null;
         const ids = Array.isArray(candidates) ? candidates : [];
         if (ids.includes(agent.id)) return { agent, fleet: null };
-        const fleet = taskboardFleetRollup({ agentSprites, todosUpdatedAt: this.todosUpdatedAt });
+        const indexed = agentSprites === this._roster;
+        let fleet = indexed && this._fleet;
+        if (!fleet) {
+            fleet = taskboardFleetRollup({ agentSprites, todosUpdatedAt: this.todosUpdatedAt });
+            if (indexed) this._fleet = fleet;
+        }
         return fleet.length >= 2 ? { agent: null, fleet } : { agent, fleet: null };
     }
 

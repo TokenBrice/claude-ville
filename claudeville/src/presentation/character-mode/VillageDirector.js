@@ -173,6 +173,7 @@ export class VillageDirector {
         this.buildingPresence.clear();
         this.hoveredBuilding = null;
         this._lastCueSignatures?.clear?.();
+        this._snapshotById?.clear();
     }
 
     setMotionScale(scale) {
@@ -328,16 +329,18 @@ export class VillageDirector {
         this._sampleReplay(renderer, now);
         this._prune(now);
         this._stageNextBiographyBanner(now);
-        const agents = this._agentSnapshots(renderer);
+        const byId = this._snapshotById ||= new Map();
+        byId.clear();
+        const agents = this._agentSnapshots(renderer, byId);
         const teams = this._teamClusters(agents, perfNow);
-        const handoffs = this._handoffScenes(agents, now, renderer?.agentSprites);
-        const incidents = this._incidentScenes(agents, now);
-        const recoveries = this._recoveryScenes(agents, now);
-        const lifecycle = this._lifecycleScenes(agents, now);
+        const handoffs = this._handoffScenes(byId, now, renderer?.agentSprites);
+        const incidents = this._incidentScenes(agents, now, byId);
+        const recoveries = this._recoveryScenes(byId, now);
+        const lifecycle = this._lifecycleScenes(byId, now);
         const buildingSignals = this._buildingSignals(agents, now);
         const selectedBuildingSignal = this._selectedBuildingSignal(agents, buildingSignals);
         const hoverBuildingSignal = this._hoverBuildingSignal(agents, buildingSignals);
-        const releaseParade = this._releaseScene(now, agents);
+        const releaseParade = this._releaseScene(now, byId);
         const replaySamples = this.replayActive ? this._recentReplaySamples(now) : [];
         // 5.1/5.2 — the two facts Ambient composes from: where real work is
         // concentrated right now, and whether an incident has earned a chapter.
@@ -1005,13 +1008,13 @@ export class VillageDirector {
         return ids.size;
     }
 
-    _agentSnapshots(renderer) {
+    _agentSnapshots(renderer, byId) {
         const out = [];
         const sprites = renderer?.agentSprites?.values ? renderer.agentSprites.values() : [];
         for (const sprite of sprites) {
             const agent = sprite?.agent;
             if (!agent?.id) continue;
-            out.push({
+            const snapshot = {
                 id: agent.id,
                 name: displayName(agent),
                 provider: agent.provider || '',
@@ -1023,7 +1026,9 @@ export class VillageDirector {
                 x: Number(sprite.x) || 0,
                 y: Number(sprite.y) || 0,
                 moving: Boolean(sprite.moving),
-            });
+            };
+            byId?.set(agent.id, snapshot);
+            out.push(snapshot);
         }
         return out;
     }
@@ -1058,8 +1063,7 @@ export class VillageDirector {
         return out.slice(0, 8);
     }
 
-    _handoffScenes(agents, now, sprites) {
-        const byId = new Map(agents.map(agent => [agent.id, agent]));
+    _handoffScenes(byId, now, sprites) {
         const out = [];
         for (const scene of this.scenes) {
             if (scene.type !== 'social' || (scene.kind !== 'handoff' && scene.kind !== 'summon' && scene.kind !== 'return')) continue;
@@ -1104,8 +1108,7 @@ export class VillageDirector {
         return out.slice(-8);
     }
 
-    _incidentScenes(agents, now) {
-        const byId = new Map(agents.map(agent => [agent.id, agent]));
+    _incidentScenes(agents, now, byId = new Map(agents.map(agent => [agent.id, agent]))) {
         const out = [];
         const explicitKeys = new Set();
         for (const scene of this.scenes) {
@@ -1155,9 +1158,8 @@ export class VillageDirector {
     // #40 — short-lived relief cues for agents that just left an incident
     // state. The overlay reads `progress` (0→1 over RECOVERY_TTL_MS) to fade a
     // green straighten-and-spark beat at the agent's current position.
-    _recoveryScenes(agents, now) {
+    _recoveryScenes(byId, now) {
         if (!this._recoveries.size) return [];
-        const byId = new Map(agents.map(agent => [agent.id, agent]));
         const out = [];
         for (const [id, entry] of this._recoveries) {
             const age = now - (entry.recoveredAt || now);
@@ -1173,8 +1175,7 @@ export class VillageDirector {
         return out;
     }
 
-    _lifecycleScenes(agents, now) {
-        const byId = new Map(agents.map(agent => [agent.id, agent]));
+    _lifecycleScenes(byId, now) {
         const out = [];
         for (const scene of this.scenes) {
             if (scene.type !== 'lifecycle') continue;
@@ -1311,10 +1312,10 @@ export class VillageDirector {
         };
     }
 
-    _releaseScene(now, agents = []) {
-        const scene = [...this.scenes].reverse().find(item => item.type === 'release');
+    _releaseScene(now, byId) {
+        const scene = this.scenes.findLast(item => item.type === 'release');
         if (!scene) return null;
-        const agent = scene.agentId ? agents.find(entry => entry.id === scene.agentId) : null;
+        const agent = scene.agentId ? byId.get(scene.agentId) : null;
         const building = this._buildingFor(scene.building || 'harbor');
         return {
             ...scene,

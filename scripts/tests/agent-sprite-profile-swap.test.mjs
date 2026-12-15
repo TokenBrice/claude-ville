@@ -390,3 +390,35 @@ test('a sheet composed from replaced sources re-measures even when assetVersion 
     b._cellBoundsCache.clear();
     assert.equal(b._getCellContentBounds(b.spriteSheet.cell('idle', direction, 0)), measured);
 });
+
+test('a held crowd pose reuses its layout but submits ground marks and a GPU record on every draw', t => {
+    installRaster(t);
+    const source = bodySource({ minX: 19, minY: 7, maxX: 69, maxY: 84 });
+    const s = sprite({ spriteFor: () => source }, 'crowd-layout');
+    t.after(() => s.releaseRenderResources());
+    const ctx = canvas(100, 100).getContext('2d');
+    const draw = () => s.draw(ctx, 1, 'budget');
+    const anchors = t.mock.method(s, '_stableFootAnchor');
+    const marks = t.mock.method(s, '_layoutGroundMarks');
+    const records = t.mock.method(s, '_setGpuFrameRecord');
+    draw();
+    const first = { ...s._bodyBox };
+    const oldY = s._gpuFrameRecord.y;
+    const cells = t.mock.method(s.spriteSheet, 'cell');
+    draw();
+    assert.equal(cells.mock.callCount(), 0);
+    assert.equal(anchors.mock.callCount(), 1);
+    assert.equal(marks.mock.callCount(), 2);
+    assert.equal(records.mock.callCount(), 2);
+    assert.deepEqual(s._bodyBox, first);
+    s.getBridgeLift = () => 4;
+    draw();
+    assert.equal(s._gpuFrameRecord.y, oldY - 4);
+    s.direction = (s.direction + 1) % 8;
+    draw();
+    s.frame = 1;
+    draw();
+    assert.equal(anchors.mock.callCount(), 4);
+    assert.equal(marks.mock.callCount(), 5);
+    assert.equal(records.mock.callCount(), 5);
+});

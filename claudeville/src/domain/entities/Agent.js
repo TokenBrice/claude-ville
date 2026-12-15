@@ -5,7 +5,7 @@ import { AgentBiography } from '../value-objects/AgentBiography.js';
 import { i18n } from '../../config/i18n.js';
 import { normalizeCostSource, TokenUsage } from '../value-objects/TokenUsage.js';
 import { normalizeMood } from '../value-objects/AgentMood.js';
-import { normalizeSignalSource } from '../services/StatusResolver.js';
+import { isWatchingOnPoll, normalizeSignalSource } from '../services/StatusResolver.js';
 import { placedBuildingForTool } from '../services/ToolIdentity.js';
 import { DIALOGUE_STALE_MS, dialogueShape, dialogueWindowMs } from '../../config/dialogue.js';
 
@@ -41,6 +41,34 @@ export function normalizeTodoList(value) {
             return subject ? [{ subject, status, phase }] : [];
         })
         : [];
+}
+
+// Current and fallback calls have different session semantics. Poll depends
+// on the live background kinds too, which may change in place.
+const toolBuildings = new WeakMap();
+
+function toolBuilding(agent, key, tool, input) {
+    if (!tool) return null;
+    const session = key === 'current' ? agent : null;
+    const watching = isWatchingOnPoll(session);
+    // Adapter inputs are normally strings. Snapshot structured payloads so
+    // an edit to a nested command cannot reuse a stale building.
+    let value = input;
+    if (typeof input === 'object' && input !== null) {
+        try {
+            value = JSON.stringify(input);
+        } catch {
+            return placedBuildingForTool(tool, input, session);
+        }
+    }
+    let cache = toolBuildings.get(agent);
+    if (!cache) toolBuildings.set(agent, cache = {});
+    const prev = cache[key];
+    if (prev && prev.tool === tool && prev.input === input && prev.value === value
+        && prev.status === agent.status && prev.watching === watching) return prev.building;
+    const building = placedBuildingForTool(tool, input, session);
+    cache[key] = { tool, input, value, status: agent.status, watching, building };
+    return building;
 }
 
 export class Agent {
@@ -384,12 +412,12 @@ export class Agent {
     get targetBuildingType() {
         const toolName = this.currentTool;
         if (!toolName) return null;
-        return placedBuildingForTool(toolName, this.currentToolInput || this.lastToolInput, this);
+        return toolBuilding(this, 'current', toolName, this.currentToolInput || this.lastToolInput);
     }
 
     get lastKnownBuildingType() {
         return this.targetBuildingType
-            || placedBuildingForTool(this.lastTool, this.lastToolInput || this.currentToolInput)
+            || toolBuilding(this, 'last', this.lastTool, this.lastToolInput || this.currentToolInput)
             || null;
     }
 

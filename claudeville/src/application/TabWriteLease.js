@@ -1,9 +1,15 @@
+import { eventBus } from '../domain/events/DomainEvent.js';
+
+// A successful claim only needs one write per synchronous commit. Still read
+// the owner on every acquire so an overwrite or expiry takes effect immediately.
+const batchClaims = new Map();
+eventBus.onBatchEnd(() => batchClaims.clear());
+
 export function createLeaseToken() {
     return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function readRecord(storage, key) {
-    const raw = storage.getItem(key);
+function parseRecord(raw) {
     try {
         return raw ? JSON.parse(raw) : null;
     } catch {
@@ -28,25 +34,35 @@ export class TabWriteLease {
         const record = { token: this.token, expiresAt: now + this.ttlMs };
         try {
             const storage = this.getStorage();
+            const raw = storage?.getItem(this.key);
+            const cached = batchClaims.get(this);
+            if (cached && cached.raw === raw && cached.expiresAt > now && eventBus.isBatching) {
+                return { token: this.token, expiresAt: cached.expiresAt, acquired: true };
+            }
+            if (cached) batchClaims.delete(this);
             if (!storage) return { ...record, acquired: this.failOpen };
-            const current = readRecord(storage, this.key);
+            const current = parseRecord(raw);
             if (current && current.token !== this.token && current.expiresAt > now) {
                 return { token: current.token, expiresAt: current.expiresAt, acquired: false };
             }
-            storage.setItem(this.key, JSON.stringify(record));
-            const acquired = readRecord(storage, this.key)?.token === this.token;
+            const claim = JSON.stringify(record);
+            storage.setItem(this.key, claim);
+            const acquired = parseRecord(storage.getItem(this.key))?.token === this.token;
+            if (acquired && eventBus.isBatching) batchClaims.set(this, { raw: claim, expiresAt: record.expiresAt });
             if (acquired) this._notify('lease-acquired', record);
             return { ...record, acquired };
         } catch {
+            batchClaims.delete(this);
             return { ...record, acquired: this.failOpen };
         }
     }
 
     renew() {
+        batchClaims.delete(this);
         const record = { token: this.token, expiresAt: this.now() + this.ttlMs };
         try {
             const storage = this.getStorage();
-            if (!storage || readRecord(storage, this.key)?.token !== this.token) return false;
+            if (!storage || parseRecord(storage.getItem(this.key))?.token !== this.token) return false;
             storage.setItem(this.key, JSON.stringify(record));
         } catch {
             return false;
@@ -56,9 +72,10 @@ export class TabWriteLease {
     }
 
     release() {
+        batchClaims.delete(this);
         try {
             const storage = this.getStorage();
-            if (!storage || readRecord(storage, this.key)?.token !== this.token) return false;
+            if (!storage || parseRecord(storage.getItem(this.key))?.token !== this.token) return false;
             storage.removeItem(this.key);
         } catch {
             return false;

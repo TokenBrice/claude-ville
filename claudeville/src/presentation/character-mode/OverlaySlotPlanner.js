@@ -15,7 +15,7 @@ import { annotationModeForPressure, calculateScenePressure } from './MarkGoverno
 import { BANNER_TIER_STYLES } from './ChronicleMonuments.js';
 import { tileToWorld } from './Projection.js';
 import { attentionKeyAt, attentionScreenRects, layoutAttentionPlates } from './AttentionPlates.js';
-import { IDENTITY_LABEL, identityLabelTop, identityLabelWidth } from './WorldLabelKit.js';
+import { IDENTITY_LABEL, identityLabelTop, identityLabelWidth, labelFontRevision } from './WorldLabelKit.js';
 import {
     THOUGHT_CANDIDATE_COUNT,
     THOUGHT_CANDIDATE_LATERAL,
@@ -195,10 +195,26 @@ function placeIdentityPlate(sprite, rect, zoom, camera, viewport, hitsPrimary, h
 
 // _agentIdentityRect is relative to the unlifted foot, also used by
 // structural diagnostics. Apply the bridge offset once for live placement.
-function placedIdentityRect(renderer, sprite, slot = 0) {
-    const rect = renderer._agentIdentityRect(sprite, slot);
+function placedIdentityRect(renderer, sprite, slot = 0, out) {
+    const rect = renderer._agentIdentityRect(sprite, slot, out);
     if (sprite._visualAnchorY) rect.y += sprite._visualAnchorY() - sprite.y;
     return rect;
+}
+
+function identityWidth(renderer, sprite, plate) {
+    const text = renderer._agentIdentityText(sprite);
+    const ctx = renderer.overlayCtx;
+    const cached = sprite._identityMeasure;
+    if (cached && cached.text === text && cached.plate === plate && cached.ctx === ctx
+        && cached.fontRevision === labelFontRevision) return cached.width;
+    const width = identityLabelWidth(text, { plate, ctx });
+    sprite._identityMeasure = { text, plate, ctx, fontRevision: labelFontRevision, width };
+    return width;
+}
+
+function identityOrder(a, b) {
+    return b._identityPriority - a._identityPriority
+        || (a._identityId < b._identityId ? -1 : a._identityId > b._identityId ? 1 : 0);
 }
 
 function importantBody(sprite, focusId) {
@@ -293,7 +309,7 @@ export const overlaySlotPlanner = {
         }
     },
 
-    _rectGridHasOverlap(grid, rect) {
+    _rectGridHasOverlap(grid, rect, ignored = null) {
         if (!grid || !rect) return false;
         const size = grid.cellSize;
         const x0 = Math.floor(rect.x / size);
@@ -305,6 +321,7 @@ export const overlaySlotPlanner = {
                 const bucket = grid.buckets.get((x + 32768) * 65536 + y + 32768);
                 if (!bucket || bucket.generation !== grid.generation) continue;
                 for (const item of bucket.items) {
+                    if (item === ignored) continue;
                     if (this._rectsOverlap(rect, item.rect || item)) return true;
                 }
             }
@@ -321,8 +338,6 @@ export const overlaySlotPlanner = {
 
     _firstRectGridOverlap(grid, rect) {
         if (!grid || !rect) return null;
-        const seen = grid.seen;
-        seen.clear();
         const size = grid.cellSize;
         const x0 = Math.floor(rect.x / size);
         const x1 = Math.floor((rect.x + rect.w) / size);
@@ -334,10 +349,12 @@ export const overlaySlotPlanner = {
                 const bucket = grid.buckets.get((x + 32768) * 65536 + y + 32768);
                 if (!bucket || bucket.generation !== grid.generation) continue;
                 for (const item of bucket.items) {
-                    if (seen.has(item)) continue;
-                    seen.add(item);
+                    // A union may have several entries. Only an earlier
+                    // cluster could replace the current match.
+                    if (first && item.order >= first.order) continue;
                     if (!this._rectsOverlap(rect, item.rect || item)) continue;
-                    if (!first || item.order < first.order) first = item;
+                    first = item;
+                    if (first.order === 0) return first;
                 }
             }
         }
@@ -379,7 +396,7 @@ export const overlaySlotPlanner = {
                 outStats: this._thoughtCandidatePool.stats,
             };
         }
-        return {
+        return this._overlayPools ||= {
             grid: this._overlayOccupancyGrid,
             attentionGrid: this._attentionOccupancyGrid,
             pool: this._thoughtCandidatePool,
@@ -428,24 +445,38 @@ export const overlaySlotPlanner = {
         // this guard here makes the layout contract safe for other callers.
         const viewport = this._screenViewport();
         const prioritized = this._overlayPrioritizedSprites;
-        prioritized.length = 0;
-        for (const sprite of sprites || []) {
-            if (sprite.agent && this._agentVisibleOnScreen(sprite, viewport)) prioritized.push(sprite);
-        }
         const now = performance.now();
         const focusId = this.selectedAgent?.id || this.cameraDirector?.attentionFrame?.focusedAgentId;
-        // Depth order changes whenever walkers pass. Equal-priority labels
-        // keep their claim until their actual priority or geometry changes.
-        for (const sprite of prioritized) {
+        // Painter order changes on every crossing. Reuse the sorted roster
+        // only if membership, priority and id are all unchanged.
+        // The bubble shortlist is filled only after identity ordering.
+        const visible = this._overlayBubbleSprites;
+        let count = 0;
+        let dirty = false;
+        for (const sprite of sprites || THOUGHT_NO_THREAD) {
+            if (!sprite.agent || !this._agentVisibleOnScreen(sprite, viewport)) continue;
             this._noteLabelToolChange(sprite, now);
-            sprite._identityPriority = focusId != null && sprite.agent.id === focusId ? 1100 : this._agentLabelPriority(sprite, now);
+            const priority = focusId != null && sprite.agent.id === focusId ? 1100 : this._agentLabelPriority(sprite, now);
+            const id = String(sprite.agent.id);
+            if (prioritized[sprite._identityRank] !== sprite || sprite._identityPriority !== priority
+                || sprite._identityId !== id) dirty = true;
+            sprite._identityPriority = priority;
+            sprite._identityId = id;
+            visible[count++] = sprite;
         }
-        prioritized.sort((a, b) => b._identityPriority - a._identityPriority
-            || (String(a.agent.id) < String(b.agent.id) ? -1 : String(a.agent.id) > String(b.agent.id) ? 1 : 0));
+        visible.length = count;
+        if (dirty || count !== prioritized.length) {
+            for (let i = 0; i < count; i++) prioritized[i] = visible[i];
+            prioritized.length = count;
+            prioritized.sort(identityOrder);
+            for (let i = 0; i < count; i++) prioritized[i]._identityRank = i;
+        }
         // A direct scan is faster for small visible sets. Above that, the grid
         // bounds each query to spatial neighbours instead of the full crowd.
         const useSpatialGrid = prioritized.length > 32;
         this._beginRectGridFrame(nameGrid);
+        if (useSpatialGrid) this._overlayBodyGrid ||= this._createRectGrid(48);
+        if (this._overlayBodyGrid) this._beginRectGridFrame(this._overlayBodyGrid);
         let attentionTag = 0;
         const reserve = (rect) => {
             if (useSpatialGrid) {
@@ -462,12 +493,10 @@ export const overlaySlotPlanner = {
             : this._rectListHasOverlap(nameRects, rect);
         const hitsPlaque = rect => sharedGrid.overlapsMaxLayer(
             rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_PLAQUE, 0);
-        const collides = rect => hitsPrimary(rect) || hitsPlaque(rect);
 
         // Layer 1 (OVERLAY_LAYER_PLAQUE): reserve visible painted building plaques
         // in both the screen-space attention grid and the shared world-space overlay grid.
         const plaqueAvoid = this._plaqueAvoidScreenRects || (this._plaqueAvoidScreenRects = []);
-        plaqueAvoid.length = 0;
         let plaqueCount = 0;
         if (this.buildingRenderer?.plaqueWorldRects?.length) {
             const hasProj = typeof this.camera?.worldToScreen === 'function';
@@ -485,13 +514,11 @@ export const overlaySlotPlanner = {
                 if (hasProj) {
                     const topLeft = this.camera.worldToScreen(worldRect.left, worldRect.top);
                     const bottomRight = this.camera.worldToScreen(worldRect.right, worldRect.bottom);
-                    const screenPlaque = {
-                        left: topLeft.x,
-                        top: topLeft.y,
-                        right: bottomRight.x,
-                        bottom: bottomRight.y,
-                    };
-                    plaqueAvoid.push(screenPlaque);
+                    const screenPlaque = plaqueAvoid[plaqueCount] ||= {};
+                    screenPlaque.left = topLeft.x;
+                    screenPlaque.top = topLeft.y;
+                    screenPlaque.right = bottomRight.x;
+                    screenPlaque.bottom = bottomRight.y;
                     attentionGrid.reserve(
                         screenPlaque.left,
                         screenPlaque.top,
@@ -504,6 +531,7 @@ export const overlaySlotPlanner = {
                 plaqueCount++;
             }
         }
+        plaqueAvoid.length = this.camera?.worldToScreen ? plaqueCount : 0;
         occ.stats.plaques = plaqueCount;
 
         // Let T1 choose a clear slot over the live poses too. The bell
@@ -522,6 +550,7 @@ export const overlaySlotPlanner = {
         const readMode = this.getReadMode();
         const effectiveTheatre = Boolean(this.theatreMode && !readMode);
         const lens = this.inspectionGlass?.getCenter();
+        const reserved = getReservedRects();
         this._attentionLayout = layoutAttentionPlates(this.overlayCtx, {
             // Every agent, not the visible snapshot: off-view action-needed
             // agents get an edge plate instead of vanishing (T1 truth).
@@ -529,7 +558,7 @@ export const overlaySlotPlanner = {
             camera: this.camera,
             viewport,
             // V8 — chrome over the world (the World dock) is occluded screen.
-            reserved: getReservedRects(),
+            reserved,
             avoid: plaqueAvoid,
             occupancyGrid: attentionGrid,
             state: this._attentionState || (this._attentionState = {}),
@@ -590,7 +619,7 @@ export const overlaySlotPlanner = {
             const rect = this._screenRectToWorld(tab.rect);
             if (rect) reserve(rect);
         }
-        for (const box of getReservedRects()) {
+        for (const box of reserved) {
             const rect = this._screenRectToWorld(box);
             if (rect) reserve(rect);
         }
@@ -600,6 +629,9 @@ export const overlaySlotPlanner = {
         const routineZoom = restZoom >= ROUTINE_NAME_MIN_ZOOM;
         const perRegion = restZoom >= ROUTINE_NAME_DETAIL_ZOOM ? ROUTINE_NAMES_PER_REGION_DETAIL
             : agentRenderMode === 'minimal' ? 1 : agentRenderMode === 'compact' ? 2 : ROUTINE_NAMES_PER_REGION;
+        const bubbleSprites = this._overlayBubbleSprites;
+        bubbleSprites.length = 0;
+        const slotStep = IDENTITY_LABEL.slotStep / zoom;
         const regionCounts = this._overlayRegionCounts;
         regionCounts.clear();
         for (const sprite of prioritized) {
@@ -621,6 +653,8 @@ export const overlaySlotPlanner = {
             sprite.labelAlpha = 1;
             sprite.foldedIntoBuilding = false;
             sprite.plateOffFrame = false;
+            if (sprite.decisionFocusMuted) this._clearThoughtPlacement(sprite);
+            else bubbleSprites.push(sprite);
 
             // T2 — selected, camera-focused and hovered agents wear the plate.
             // A hovered action-needed agent is already named by its T1 plate.
@@ -637,7 +671,7 @@ export const overlaySlotPlanner = {
                     sprite.nameTagSlot = null;
                     continue;
                 }
-                const t2Rect = placedIdentityRect(this, sprite);
+                const t2Rect = placedIdentityRect(this, sprite, 0, sprite._slotRect ||= {});
                 placeIdentityPlate(sprite, t2Rect, zoom, this.camera, viewport, hitsPrimary, hitsPlaque);
                 sprite.overlaySlot = t2Rect.slot;
                 sprite.nameTagSlot = t2Rect.slot;
@@ -664,29 +698,27 @@ export const overlaySlotPlanner = {
                 sprite.gpuActionOverlay = true;
                 actionLabels++;
             }
-            // Plan 6.2 — the name waits for the walk-in to land.
-            if (sprite.isArrivalPending?.()) continue;
-
             // T4 — routine names: top-N per screen region at z >= 1.6 (every
             // name while READ is held), dropped rather than offset.
             let regionKey = null;
             if (!readMode && !userNamed) {
                 if (!routineZoom) continue;
                 const point = this.camera.worldToScreen(sprite.x, sprite.y);
-                regionKey = `${Math.floor(point.x / ROUTINE_NAME_REGION_PX)},${Math.floor(point.y / ROUTINE_NAME_REGION_PX)}`;
+                regionKey = Math.floor(point.x / ROUTINE_NAME_REGION_PX) * 65536 + Math.floor(point.y / ROUTINE_NAME_REGION_PX);
                 if ((regionCounts.get(regionKey) || 0) >= perRegion) continue;
             }
+            // Skip walk-in checks and all geometry once a routine region is full.
+            if (sprite.isArrivalPending?.()) continue;
             const slotCap = readMode || userNamed ? READ_MODE_NAME_SLOTS : 1;
             let slot = 0;
-            const rect = placedIdentityRect(this, sprite, slot);
+            const rect = placedIdentityRect(this, sprite, slot, sprite._slotRect ||= {});
             const homeY = rect.y;
-            const slotStep = IDENTITY_LABEL.slotStep / zoom;
             // 3.4 — Canvas bodies paint names in depth order, so a label under
             // a prop's front band would be covered; the resident overlay is not.
             const propCheck = !sprite.gpuWorldEnabled;
             // Plan 2.5 — a routine name never crosses another body: if it
             // would, it is dropped (identity stays one hover away).
-            while (slot < slotCap && (collides(rect)
+            while (slot < slotCap && (hitsPrimary(rect) || (plaqueCount && hitsPlaque(rect))
                 || this._nameRectHitsOtherBody(rect, sprite, prioritized)
                 || (propCheck && this._nameSlotRectHitsProp(rect, sprite.y)))) {
                 slot++;
@@ -708,20 +740,9 @@ export const overlaySlotPlanner = {
             sprite.overlaySlot = slot;
             rect.slot = slot;
             reserve(rect);
-            if (regionKey) regionCounts.set(regionKey, (regionCounts.get(regionKey) || 0) + 1);
+            if (regionKey !== null) regionCounts.set(regionKey, (regionCounts.get(regionKey) || 0) + 1);
         }
 
-        const bubbleSprites = this._overlayBubbleSprites;
-        bubbleSprites.length = 0;
-        for (const sprite of prioritized) {
-            // W3.4 — a speaker hidden behind a building keeps its thought; the
-            // column is lifted above the occluding building's crown.
-            if (sprite.decisionFocusMuted) {
-                this._clearThoughtPlacement(sprite);
-                continue;
-            }
-            bubbleSprites.push(sprite);
-        }
         // Layer 3 (OVERLAY_LAYER_THOUGHT): solve ThoughtColumn placement over
         // the shared 96 px occupancy grid via deterministic ε-auction.
         this._assignAgentBubbleSlots(
@@ -803,11 +824,7 @@ export const overlaySlotPlanner = {
             if (!sprite?.agent) continue;
             if (speechPlan) sprite._thoughtBubblesDrawn = speechPlan.drawBubbles;
             sprite._thoughtFrame = frame;
-            if (hasView && !this._thoughtSpeakerOnScreen(sprite, viewport, zoom)) {
-                this._clearThoughtPlacement(sprite);
-                continue;
-            }
-            if (this._spriteWantsBubble(sprite)) order.push(sprite);
+            if (this._spriteWantsBubble(sprite) && (!hasView || this._thoughtSpeakerOnScreen(sprite, viewport, zoom))) order.push(sprite);
             else this._clearThoughtPlacement(sprite);
         }
         // Focus, long waits, then a column inside its seat hold, then the
@@ -1107,7 +1124,9 @@ export const overlaySlotPlanner = {
                     let clampX = 0;
                     let rects = this._thoughtCandidateRects(sprite, c, s, 0);
                     if (viewWorld) {
-                        const neededClamp = this._thoughtClampX(sprite, c, s, viewWorld);
+                        const body = rects.body;
+                        const neededClamp = body.x >= viewWorld.left && body.x + body.w <= viewWorld.right
+                            ? 0 : this._thoughtClampX(sprite, c, s, viewWorld);
                         if (neededClamp !== 0) {
                             clampX = neededClamp;
                             rects = this._thoughtCandidateRects(sprite, c, s, clampX);
@@ -1682,11 +1701,11 @@ export const overlaySlotPlanner = {
 
     // World rect of the T2 plate or T4 name under the feet (screen-fixed
     // pixels divided back into the world), matching AgentSprite's paint.
-    _agentIdentityRect(sprite, slot = 0) {
+    _agentIdentityRect(sprite, slot = 0, out = {}) {
         const zoom = this.camera?.zoom || 1;
         const s = 1 / zoom;
         const plate = Boolean(sprite.labelPlate);
-        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate, ctx: this.overlayCtx });
+        const width = identityWidth(this, sprite, plate);
         const height = plate ? IDENTITY_LABEL.plateHeight : IDENTITY_LABEL.textHeight;
         const labelTop = typeof sprite.identityLabelTopPx === 'function'
             ? sprite.identityLabelTopPx(zoom)
@@ -1694,13 +1713,12 @@ export const overlaySlotPlanner = {
         const shiftX = plate ? Math.round(sprite.labelShiftX || 0) : 0;
         const top = labelTop + (plate ? Math.round(sprite.labelShiftY || 0) : slot * IDENTITY_LABEL.slotStep);
         const pad = 2;
-        return {
-            x: sprite.x + (shiftX - Math.round(width / 2) - pad) * s,
-            y: sprite.y + (top - pad) * s,
-            w: (width + pad * 2) * s,
-            h: (height + pad * 2) * s,
-            slot,
-        };
+        out.x = sprite.x + (shiftX - Math.round(width / 2) - pad) * s;
+        out.y = sprite.y + (top - pad) * s;
+        out.w = (width + pad * 2) * s;
+        out.h = (height + pad * 2) * s;
+        out.slot = slot;
+        return out;
     },
 
     // S13 — the T2 plate stays inside the visible canvas: a body at the edge
@@ -1717,7 +1735,7 @@ export const overlaySlotPlanner = {
         const bodyTop = point.y + (box ? box.top : -48) * zoom;
         const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
         if (bodyRight <= 0 || bodyLeft >= viewport.width || bodyBottom <= 0 || bodyTop >= viewport.height) return false;
-        const width = identityLabelWidth(this._agentIdentityText(sprite), { plate: true, ctx: this.overlayCtx });
+        const width = identityWidth(this, sprite, true);
         const top = point.y + (typeof sprite.identityLabelTopPx === 'function' ? sprite.identityLabelTopPx(zoom) : identityLabelTop(zoom));
         const left = point.x - Math.round(width / 2);
         const margin = 4;
@@ -1735,6 +1753,25 @@ export const overlaySlotPlanner = {
     // True when a T4 name rect (world units) crosses the drawn body of any
     // other visible villager.
     _nameRectHitsOtherBody(rect, owner, sprites) {
+        const grid = this._overlayBodyGrid;
+        if (grid && sprites === this._overlayPrioritizedSprites && sprites.length > 32) {
+            // Build lazily. Overview and decision focus often admit no T4
+            // candidates at all. Keep the unlifted body geometry of the scan.
+            if (grid.built !== grid.generation) {
+                grid.built = grid.generation;
+                for (const other of sprites) {
+                    const box = other._bodyBox;
+                    if (!box) continue;
+                    const body = other._nameObstacle ||= {};
+                    body.x = other.x + box.left;
+                    body.y = other.y + box.top;
+                    body.w = box.right - box.left;
+                    body.h = box.bottom - box.top;
+                    this._insertRectGridItem(grid, body);
+                }
+            }
+            return overlaySlotPlanner._rectGridHasOverlap.call(this, grid, rect, owner._nameObstacle);
+        }
         for (const other of sprites) {
             if (other === owner) continue;
             const box = other._bodyBox;

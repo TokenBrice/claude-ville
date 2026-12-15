@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
+import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 
 const escape = id => id.replace(/~/g, '~0').replace(/\//g, '~1');
 
@@ -82,7 +85,6 @@ test('wholesale maps, wholesale order, shared roots and root replacement force f
         [{ op: 'replace', path: '/gitEventFields', value: ['type'] }],
         [{ op: 'replace', path: '/gitEventStringTables', value: [] }],
         [{ op: 'replace', path: '/gitEventsById', value: {} }],
-        [{ op: 'replace', path: '/usage', value: { provider: 'claude' } }],
     ];
     for (const patch of operations) {
         delta(patch);
@@ -97,6 +99,33 @@ test('wholesale maps, wholesale order, shared roots and root replacement force f
     assert.deepEqual(updates.at(-1).changes, { sessionIds: [], shared: true, order: false });
     delta([]);
     assert.deepEqual(updates.at(-1).changes, { sessionIds: [], shared: false, order: false });
+});
+
+test('usage patches publish independently of session ingestion and skip unchanged usage', t => {
+    const { client, updates, delta } = harness(t);
+    const manager = new AgentManager(new World(), null);
+    t.after(() => manager.stop());
+    t.after(eventBus.on('ws:update', data => manager.handleWebSocketMessage(data)));
+    const usage = [];
+    t.after(eventBus.on(EVENTS.USAGE_UPDATED, value => usage.push(value)));
+    const session = { sessionId: 'one', name: 'Ada', turnState: 'working', lastActivity: Date.now() };
+    client._handleMessage({ type: 'update', seq: 1, sessions: [session] });
+    const upsert = t.mock.method(manager, '_upsertAgent');
+    const publish = t.mock.method(client, '_publishUsage');
+    delta([{ op: 'replace', path: '/usage', value: { tokens: 1 } }]);
+    delta([{ op: 'replace', path: '/usage/tokens', value: 2 }]);
+    for (const update of updates.slice(1)) {
+        assert.deepEqual(update.changes, { sessionIds: [], shared: false, order: false });
+        assert.equal(update.sessions[0], session);
+    }
+    assert.deepEqual(usage, [{ tokens: 1 }, { tokens: 2 }]);
+    assert.equal(upsert.mock.callCount(), 0);
+    delta([{ op: 'add', path: '/sessionsById/one/lastTool', value: 'Read' }]);
+    assert.equal(upsert.mock.callCount(), 1);
+    assert.equal(publish.mock.callCount(), 2);
+    const stringify = t.mock.method(JSON, 'stringify');
+    client._publishUsage(client._state.usage);
+    assert.equal(stringify.mock.callCount(), 0);
 });
 
 test('missing ids and invalid patches leave the baseline intact and coalesce resync requests', t => {

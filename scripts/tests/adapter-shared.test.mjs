@@ -90,3 +90,41 @@ test('warm Codex MCP reads resolve a live thread ahead of expired jobs replayed 
   fs.appendFileSync(journal, JSON.stringify({ event: 'queued', job_id: 'unrelated', ts: now }) + '\n');
   assert.equal(adapter.readMcpThreads().get('live-thread')?.[0]?.jobId, jobId);
 });
+
+test('an ordinary journal append only applies new rows, including a split row', t => {
+  const { createMcpJournal } = require('../../claudeville/adapters/lib/mcpJournal');
+  const dir = makeTempDir('cv-append-journal-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'journal.jsonl');
+  const seen = [];
+  const journal = createMcpJournal(file, { source: 'append-test', applyRecord: (_, row) => seen.push(row.id) });
+  fs.writeFileSync(file, '{"id":1}\n{"id":2}\n');
+  journal.read();
+  fs.appendFileSync(file, '{"id":3}\n{"id":');
+  journal.read();
+  journal.read();
+  fs.appendFileSync(file, '4}\n');
+  journal.read();
+  assert.deepEqual(seen, [1, 2, 3, 4]);
+});
+
+test('MCP owner probes are shared until expiry or an owner change', t => {
+  if (process.platform !== 'linux') return t.skip('requires Linux process start ticks');
+  const { mcpJobOwnerAlive, readLinuxProcess } = require('../../claudeville/adapters/shared');
+  const owner = { ownerPid: process.pid, ownerStart: readLinuxProcess(process.pid).start };
+  const original = fs.readFileSync;
+  let probes = 0;
+  let now = Date.now() + 3000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    if (file === `/proc/${process.pid}/stat`) probes++;
+    return original.call(this, file, ...args);
+  });
+  for (let i = 0; i < 100; i++) assert.equal(mcpJobOwnerAlive(owner), true);
+  assert.equal(probes, 1);
+  now += 2001;
+  assert.equal(mcpJobOwnerAlive(owner), true);
+  assert.equal(probes, 2);
+  assert.equal(mcpJobOwnerAlive({ ...owner, ownerStart: '0' }), false);
+  assert.equal(probes, 3);
+});

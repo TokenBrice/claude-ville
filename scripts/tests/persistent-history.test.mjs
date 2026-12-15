@@ -16,6 +16,10 @@ import { Mood, MOOD_TUNING, deriveAgentMood } from '../../claudeville/src/domain
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { ChronicleStore } from '../../claudeville/src/infrastructure/ChronicleStore.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
+import { AttentionService } from '../../claudeville/src/application/AttentionService.js';
+import { TabWriteLease } from '../../claudeville/src/application/TabWriteLease.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
 
 function biographyStore() {
     const biographies = new Map();
@@ -70,6 +74,79 @@ function agent(id, extra = {}) {
         ...extra,
     };
 }
+
+test('one 103-agent commit refreshes attention once and writes each history lease once', async t => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const rows = new Map();
+    const writes = [];
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: key => rows.get(key),
+        setItem(key, value) { writes.push(key); rows.set(key, value); },
+        removeItem: key => rows.delete(key),
+    } });
+    const world = new World();
+    const manager = new AgentManager(world, null);
+    const attention = new AttentionService(world);
+    const biographies = new AgentBiographyService({ store: biographyStore() }).start();
+    const affinity = new RelationshipAffinityService({ store: affinityStore() }).start();
+    t.after(async () => {
+        manager.stop();
+        attention.destroy();
+        await Promise.all([biographies.stop(), affinity.stop()]);
+        if (original) Object.defineProperty(globalThis, 'localStorage', original);
+        else delete globalThis.localStorage;
+    });
+    await affinity._ready;
+    const refresh = t.mock.method(attention, 'refresh');
+    const arrivals = [];
+    t.after(eventBus.on('agent:added', () => arrivals.push([eventBus.isBatching, world.agents.size])));
+    const sessions = Array.from({ length: 103 }, (_, i) => ({
+        sessionId: String(i), name: `Agent ${i}`, project: `/repo/${i}`, provider: 'claude',
+        turnState: 'working', lastActivity: Date.now(), openQuestion: i === 102,
+    }));
+    manager.handleWebSocketMessage({ sessions });
+    assert.equal(arrivals.length, 103);
+    assert.deepEqual(arrivals[0], [true, 1]);
+    assert.deepEqual(arrivals.at(-1), [true, 103]);
+    assert.equal(refresh.mock.callCount(), 1);
+    assert.deepEqual([...attention._known], ['102']);
+    assert.deepEqual(writes.sort(), ['claudeville.affinity.writeLease', 'claudeville.biography.writeLease']);
+    writes.length = 0;
+    manager.handleWebSocketMessage({ sessions: sessions.map(row => ({ ...row, tokenUsage: { input: 12 } })) });
+    assert.equal(refresh.mock.callCount(), 2);
+    assert.deepEqual(writes, ['claudeville.biography.writeLease']);
+});
+
+test('batch lease reuse ends on renewal, release, takeover, expiry or commit', () => {
+    let now = 100;
+    let raw;
+    let writes = 0;
+    const storage = {
+        getItem: () => raw,
+        setItem(_key, value) { writes++; raw = value; },
+        removeItem() { raw = null; },
+    };
+    const lease = new TabWriteLease({ key: 'writer', ttlMs: 10, getStorage: () => storage, now: () => now });
+    eventBus.runBatch(() => {
+        const first = lease.acquire();
+        assert.deepEqual(eventBus.runBatch(() => lease.acquire()), first);
+        assert.equal(writes, 1);
+        assert.equal(lease.renew(), true);
+        assert.equal(lease.acquire().acquired, true);
+        assert.equal(writes, 3);
+        assert.equal(lease.release(), true);
+        assert.equal(lease.acquire().acquired, true);
+        raw = JSON.stringify({ token: 'other', expiresAt: 110 });
+        assert.equal(lease.acquire().acquired, false);
+        now = 110;
+        assert.equal(lease.acquire().acquired, true);
+        now = 120;
+        assert.equal(lease.acquire().expiresAt, 130);
+        assert.equal(writes, 6);
+    });
+    eventBus.runBatch(() => lease.acquire());
+    assert.equal(writes, 7);
+});
 
 test('biography event memory is backward-compatible and bounded', () => {
     const biography = AgentBiography.fromRecord({

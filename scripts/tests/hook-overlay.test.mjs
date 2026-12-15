@@ -23,6 +23,20 @@ function fixture() {
   };
 }
 
+test('maintenance returns both deadlines and prunes expired hooks in the same pass', () => {
+  const { overlay, advance } = fixture();
+  overlay.ingest({ provider: 'claude', sessionId: 'tool', kind: 'PreToolUse' });
+  advance(1000);
+  overlay.ingest({ provider: 'claude', sessionId: 'wait', kind: 'PermissionRequest' });
+  for (const [elapsed, size] of [[0, 2], [HOOK_MERGE_WINDOW_MS, 2], [HOOK_EXPIRY_MS, 1], [HOOK_WAIT_RETENTION_MS, 0]]) {
+    advance(elapsed);
+    const nextMergeAt = overlay.nextMergeExpiryAt();
+    const nextExpiryAt = overlay.nextExpiryAt();
+    assert.deepEqual(overlay.maintain(), { nextMergeAt, nextExpiryAt });
+    assert.equal(overlay.size, size);
+  }
+});
+
 test('permission hooks expose exact approval state and sanitized bounded detail', () => {
   const clock = fixture();
   const secret = 'abcdefghijklmnopqrstuvwxyzABCDEF1234567890';

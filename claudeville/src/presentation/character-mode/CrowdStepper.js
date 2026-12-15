@@ -1,4 +1,4 @@
-import { TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
+import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { inVillageMasonry, PORTAL_SPAWN_TILE, VILLAGE_GATE } from '../../config/townPlan.js';
 import { waypointFloorAt } from './WorldAgentSprite.js';
 import { createWalkClearance } from './WalkClearance.js';
@@ -102,6 +102,75 @@ const PORTAL_ENTRY_LANES = Object.freeze([
 
 const CROWD_CLUSTER_TILE_SIZE = 4;
 const CROWD_CLUSTER_TOP_LIMIT = 12;
+
+// Broad phase for the stride and bridge probes only. The ORCA solver
+// builds its own context and solves the whole frame before integrating.
+const BIN_PX = 40;
+const BIN_COLUMNS = Math.ceil(MAP_SIZE * TILE_WIDTH / BIN_PX) + 2;
+const BIN_ROWS = Math.ceil(MAP_SIZE * TILE_HEIGHT / BIN_PX) + 2;
+const binX = x => Math.max(0, Math.min(BIN_COLUMNS - 1, Math.floor((Number.isFinite(x) ? x : 0) / BIN_PX) + (BIN_COLUMNS >> 1)));
+const binY = y => Math.max(0, Math.min(BIN_ROWS - 1, Math.floor((Number.isFinite(y) ? y : 0) / BIN_PX) + 1));
+
+class StrideBins {
+    heads = new Int32Array(BIN_COLUMNS * BIN_ROWS);
+    next = new Int32Array(0);
+    hits = new Int32Array(0);
+
+    build(agents) {
+        this.heads.fill(-1);
+        this.previous = null;
+        this.maxRadius = ORCA_AGENT_RADIUS;
+        if (this.next.length < agents.length) {
+            this.next = new Int32Array(agents.length * 2);
+            this.hits = new Int32Array(this.next.length);
+        }
+        for (let i = agents.length - 1; i >= 0; i--) {
+            const a = agents[i];
+            const cell = binY(a.y) * BIN_COLUMNS + binX(a.x);
+            a.binCell = cell;
+            a.binIndex = i;
+            this.next[i] = this.heads[cell];
+            this.heads[cell] = i;
+            this.maxRadius = Math.max(this.maxRadius, a.radius);
+        }
+    }
+
+    // The previous stride's final walkability clamp runs after strideSteer.
+    // Re-bin its actual position before the next probe sees it.
+    advance(desc) {
+        const a = this.previous;
+        this.previous = desc;
+        if (!a) return;
+        const cell = binY(a.y) * BIN_COLUMNS + binX(a.x);
+        if (cell === a.binCell) return;
+        const i = a.binIndex;
+        let prev = this.heads[a.binCell];
+        if (prev === i) this.heads[a.binCell] = this.next[i];
+        else {
+            while (prev >= 0 && this.next[prev] !== i) prev = this.next[prev];
+            if (prev >= 0) this.next[prev] = this.next[i];
+        }
+        a.binCell = cell;
+        this.next[i] = this.heads[cell];
+        this.heads[cell] = i;
+    }
+
+    query(x, y, radius, endX = x, endY = y) {
+        const x0 = binX(Math.min(x, endX) - radius);
+        const x1 = binX(Math.max(x, endX) + radius);
+        const y0 = binY(Math.min(y, endY) - radius / ORCA_Y_SCALE);
+        const y1 = binY(Math.max(y, endY) + radius / ORCA_Y_SCALE);
+        let count = 0;
+        for (let row = y0; row <= y1; row++) {
+            for (let col = x0; col <= x1; col++) {
+                for (let i = this.heads[row * BIN_COLUMNS + col]; i >= 0; i = this.next[i]) {
+                    this.hits[count++] = i;
+                }
+            }
+        }
+        return count;
+    }
+}
 
 // Forward-progress cone (cos 45° ≈ 0.707; relaxed to cos 75° ≈ 0.259
 // when a neighbor lies directly ahead within combined radius): ORCA
@@ -1330,8 +1399,10 @@ export const crowdStepper = {
         const chatPartner = sprite.chatPartner || null;
         const ox = desc.hasStep ? desc.origX : desc.x;
         const oy = desc.hasStep ? desc.origY : desc.y;
-        for (let j = 0; j < activeCount; j++) {
-            const cand = agents[j];
+        const bins = this._orcaPools?.agents === agents && this._orcaPools.bins;
+        const count = bins ? bins.query(desc.targetX, desc.targetY, PERFORMING_FAN.overlapXPx, ox, oy) : activeCount;
+        for (let k = 0; k < count; k++) {
+            const cand = agents[bins ? bins.hits[k] : k];
             if (!cand || cand === desc || !sharesAvoidancePlane(desc, cand)) continue;
             if (cand.sprite === sprite || cand.sprite === chatPartner) continue;
             if (!cand.planted || cand.sprite?.moving === true) continue;
@@ -1408,7 +1479,12 @@ export const crowdStepper = {
 
         let bestOther = null;
         let bestDistSq = Infinity;
-        for (let j = 0; j < activeCount; j++) {
+        const bins = this._orcaPools?.agents === agents && this._orcaPools.bins;
+        const count = bins ? bins.query(ax, ay, aRad + bins.maxRadius + (desc.wasYielding ? 4.5 : 0),
+            desc.hasStep ? desc.origX : ax, desc.hasStep ? desc.origY : ay) : activeCount;
+        let bestIndex = activeCount;
+        for (let k = 0; k < count; k++) {
+            const j = bins ? bins.hits[k] : k;
             const other = agents[j];
             if (!other || other === desc || !sharesAvoidancePlane(desc, other)) continue;
             if (aSprite && (other.sprite === aSprite || other.sprite === chatPartner)) continue;
@@ -1470,7 +1546,9 @@ export const crowdStepper = {
             if (!inRange) continue;
             const rawDist = Math.sqrt(rawDistSq);
             if ((rx * fx + ry * fy) < 0.35 * rawDist) continue;
-            if (distSq < bestDistSq) {
+            // Equal distances retain the original descriptor order across bins.
+            if (distSq < bestDistSq || (distSq === bestDistSq && j < bestIndex)) {
+                bestIndex = j;
                 bestDistSq = distSq;
                 bestOther = other;
             }
@@ -1539,8 +1617,10 @@ export const crowdStepper = {
             const bdy = (other.y - ly) * ORCA_Y_SCALE;
             if (bdx * bdx + bdy * bdy < blocker.distSq) continue;
             let sideClear = true;
-            for (let j = 0; j < activeCount; j++) {
-                const cand = agents[j];
+            const bins = this._orcaPools?.agents === agents && this._orcaPools.bins;
+            const count = bins ? bins.query(lx, ly, (selfR + bins.maxRadius) * 0.85) : activeCount;
+            for (let k = 0; k < count; k++) {
+                const cand = agents[bins ? bins.hits[k] : k];
                 if (!cand || cand === desc || cand === other) continue;
                 if (!sharesAvoidancePlane(desc, cand)) continue;
                 const cdx = cand.x - lx;
@@ -1579,6 +1659,8 @@ export const crowdStepper = {
             staticFixtureCount: 0,
             wildlifePool: [],
             seenSet: new Set(),
+            strideBins: new StrideBins(),
+            bins: null,
             scratchSteer: { x: 0, y: 0 },
             scratchBlocker: { other: null, distSq: Infinity, sameDirection: false },
             scratchOutVel: new Float64Array(2),
@@ -1606,7 +1688,10 @@ export const crowdStepper = {
             },
             stepOptions: null,
         };
-        const steerStride = (desc, x, y) => strideSteer(this, pools, desc, x, y);
+        const steerStride = (desc, x, y) => {
+            pools.bins?.advance(desc);
+            return strideSteer(this, pools, desc, x, y);
+        };
         const isWalkable = (desc, x, y) => {
             const sprite = desc.sprite;
             // If a stepped sprite fell back to its own `origX/origY` (e.g.
@@ -2024,6 +2109,10 @@ export const crowdStepper = {
                 if (Number.isFinite(sprite.vx)) sprite.vx = 0;
                 if (Number.isFinite(sprite.vy)) sprite.vy = 0;
             }
+        }
+        const bins = pools.bins = activeCount >= 16 ? pools.strideBins : null;
+        bins?.build(agents);
+        if (bridgeTraffic) {
             // Smooth same-lane headway speed-matching on bridges: match the
             // nearest forward same-lane leader's gait rung before hard-yielding.
             const gapReach = ORCA_AGENT_RADIUS * 2.0 + 14;
@@ -2036,7 +2125,10 @@ export const crowdStepper = {
                 const ty = desc.bridgeDir * desc.bridgeTangentY;
                 let nearestAlong = Infinity;
                 let nearestGapSpeed = false;
-                for (let j = 0; j < activeCount; j++) {
+                let nearestIndex = activeCount;
+                const count = bins ? bins.query(desc.x, desc.y, gapReach) : activeCount;
+                for (let k = 0; k < count; k++) {
+                    const j = bins ? bins.hits[k] : k;
                     if (j === i) continue;
                     const other = agents[j];
                     if (
@@ -2048,9 +2140,10 @@ export const crowdStepper = {
                     const rx = other.x - desc.x;
                     const ry = other.y - desc.y;
                     const along = rx * tx + ry * ty;
-                    if (along <= 0 || along >= nearestAlong) continue;
+                    if (along <= 0 || along > nearestAlong || (along === nearestAlong && j >= nearestIndex)) continue;
                     const sy = ry * ORCA_Y_SCALE;
                     if (rx * rx + sy * sy <= gapReachSq) {
+                        nearestIndex = j;
                         nearestAlong = along;
                         nearestGapSpeed = other.sprite?._gaitSpeed || true;
                     }
@@ -2098,6 +2191,7 @@ export const crowdStepper = {
         if (movingCount > 0) {
             pools.stepOptions.dt = dtSec;
             lines = stepCrowdOrca(agents, dtSec, obstacles, pools.stepOptions);
+            bins?.advance(null);
 
             const obstructRadius = ORCA_AGENT_RADIUS * 2.0;
             const obstructRadiusSq = obstructRadius * obstructRadius;
@@ -2157,7 +2251,9 @@ export const crowdStepper = {
                     const distToWp = Math.hypot(sprite.targetX - sprite.x, sprite.targetY - sprite.y);
                     let shouldAdvance = distToWp <= 14;
                     if (!shouldAdvance) {
-                        for (let j = 0; j < activeCount; j++) {
+                        const count = bins ? bins.query(sprite.targetX, sprite.targetY, obstructRadius) : activeCount;
+                        for (let k = 0; k < count; k++) {
+                            const j = bins ? bins.hits[k] : k;
                             if (j === i) continue;
                             const other = agents[j];
                             if (!other.planted || !sharesAvoidancePlane(desc, other)) continue;

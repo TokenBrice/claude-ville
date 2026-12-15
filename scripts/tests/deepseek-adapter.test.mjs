@@ -432,14 +432,13 @@ test('a transcript swapped for a FIFO after its check cannot stall the scan', (t
     const replacement = path.join(makeTempDir('claudeville-deepseek-fifo-'), 'replacement');
     if (!mkfifo(replacement)) return t.skip('mkfifo not available');
     // Swap the transcript for a FIFO after the adapter's regular-file check
-    // but before the shared reader opens it, while handing the reader the
-    // stale regular-file stat: a plain 'r' open would block the scan forever.
+    // just before the reader opens it. A blocking open would hang forever.
     const transcript = path.join(state, 'jobs', HOSTILE_JOB_ID, 'transcript.jsonl');
     const prelude = `
         const fs = require('node:fs');
         const transcript = ${JSON.stringify(transcript)};
         const originalLstat = fs.lstatSync;
-        const originalStat = fs.statSync;
+        const originalOpen = fs.openSync;
         let checked = false;
         let swapped = false;
         fs.lstatSync = function (file, ...args) {
@@ -447,17 +446,17 @@ test('a transcript swapped for a FIFO after its check cannot stall the scan', (t
             if (file === transcript) checked = true;
             return stat;
         };
-        fs.statSync = function (file, ...args) {
-            const stat = originalStat.call(this, file, ...args);
+        fs.openSync = function (file, ...args) {
             if (file === transcript && checked && !swapped) {
                 swapped = true;
                 fs.renameSync(${JSON.stringify(replacement)}, transcript);
                 console.error('transcript replaced by FIFO after the regular-file check');
             }
-            return stat;
+            return originalOpen.call(this, file, ...args);
         };
     `;
     const result = scanInChild(state, prelude);
+    assert.match(result.stderr, /transcript replaced by FIFO/);
     // A blocked scan dies on the spawn timeout instead of exiting 0.
     assert.equal(result.status, 0, `scan hung or failed: ${result.stderr}`);
     assert.deepEqual(JSON.parse(result.stdout), [{
@@ -468,4 +467,41 @@ test('a transcript swapped for a FIFO after its check cannot stall the scan', (t
         tool: null,
         turns: 0,
     }]);
+});
+
+test('job folds survive split appends, reset on rewrites, and skip unchanged files', t => {
+    const state = hostileState(Date.now());
+    t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+    const file = path.join(state, 'jobs', HOSTILE_JOB_ID, 'transcript.jsonl');
+    const thread = path.join(state, 'threads', HOSTILE_THREAD_ID + '.json');
+    fs.writeFileSync(thread, '{"messages":[]}');
+    const row = n => JSON.stringify({ type: 'model', prompt_tokens: n, tools: ['Read', 'Bash'] });
+    fs.writeFileSync(file, (row(1) + '\n').repeat(2000));
+    const local = adapterFor(state);
+    const scan = () => local.getActiveSessions(THRESHOLD_MS)[0];
+    assert.equal(scan().tokenUsage.totalInput, 2000);
+    const original = fs.openSync;
+    const opened = [];
+    t.mock.method(fs, 'openSync', function (target, ...args) {
+        if (target === file || target === thread) opened.push(target);
+        return original.call(this, target, ...args);
+    });
+    assert.equal(scan().pendingTool, 'Read');
+    assert.deepEqual(opened, []);
+    const tool = Buffer.from(JSON.stringify({ type: 'tool', name: 'Read', args: 'λ' }));
+    const split = tool.indexOf('λ') + 1;
+    fs.appendFileSync(file, tool.subarray(0, split));
+    assert.equal(scan().pendingTool, 'Read');
+    fs.appendFileSync(file, tool.subarray(split));
+    assert.equal(scan().pendingTool, 'Bash');
+    fs.appendFileSync(file, '\n' + row(9) + '\n');
+    assert.equal(scan().tokenUsage.totalInput, 2007, 'two old rows rolled out and the tool was counted once');
+    assert.ok(!opened.includes(thread));
+    fs.writeFileSync(file, row(4) + '\n');
+    assert.equal(scan().tokenUsage.totalInput, 4);
+    fs.writeFileSync(file, row(5) + '\n' + row(6) + '\n');
+    assert.equal(scan().tokenUsage.totalInput, 11, 'a larger rewrite invalidates the guard');
+    fs.renameSync(file, file + '.old');
+    fs.writeFileSync(file, row(7) + '\n');
+    assert.equal(scan().tokenUsage.totalInput, 7);
 });

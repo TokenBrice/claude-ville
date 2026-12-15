@@ -71,22 +71,28 @@ export class AgentGpuOverlayRenderer {
         // Its thought is not hidden: the thought layer lifts it above the
         // building's crown (AgentSprite.drawThought, W3.4).
         if ((host._occludedByWorld || host._behindBuilding) && !host.selected) return;
-        // Action-needed agents are marked by the overlay's T1 beacon and
-        // attention plate (AttentionPlates.js) at every zoom, not here.
-        const primary = host.selected || isAttentionStatus(host.agent?.status);
-        const overview = !host.selected && zoom < 1;
-
         const record = host._gpuFrameRecord;
         if (!record) return;
-        const contentTopY = Number.isFinite(record.contentTopY)
-            ? record.contentTopY
-            : host._headTopY();
+        const departed = departedTableau(host);
+        const selected = host.selected;
+        const geometry = record.frameGeometry;
+        const showName = selected || host.labelPlate || host.overlaySlot !== null;
+        const status = host.agent?.status;
+        const annotations = !departed && (annotationMode === 'full' || selected
+            || host.gpuActionOverlay || isAttentionStatus(status));
+        const overview = !selected && zoom < 1;
+        // A missing head anchor can still request the underfoot tool glyph.
+        const badge = !departed && !overview && (!Number.isFinite(record.contentTopY)
+            || (zoom <= 2 && status === AgentStatus.WORKING && host.agent?.currentTool && !host.chatting));
+        if (!departed && !geometry && !annotations && !badge && !showName) return;
+        let contentTopY = record.contentTopY;
+        if ((selected || annotations || badge) && !Number.isFinite(contentTopY)) contentTopY = host._headTopY();
 
         // Plan 2.5 — the selected agent is framed, never veiled: its pixel ring
         // rides the ground records (getGroundRecords) and the chevron floats
         // over the head here, ungraded, so it holds at night. Hover is a
         // ground ring only.
-        if (host.selected) host._drawSelectionChevron(ctx, contentTopY);
+        if (selected) host._drawSelectionChevron(ctx, contentTopY);
 
         // Modular action props stay in the ungraded overlay. They add to the
         // complete GPU body frame and can never punch holes in its alpha. The
@@ -98,33 +104,33 @@ export class AgentGpuOverlayRenderer {
         // This block is the sole owner of these marks on the resident backend:
         // AgentSprite's Canvas body pass stands down while gpuWorldEnabled, so
         // the order here is the Canvas order and each mark is struck once.
-        if (record.frameGeometry && !departedTableau(host)) {
+        if (geometry && !departed) {
             // Plan 2.7 — a half-scale crowd body keeps its identity plate and
             // evidence seals but sheds the 1:1-sized procedural gestures,
             // which would be twice its proportion and read as noise. The
             // W3-D body marks (patina, rain shoulders, breath) are 1:1 body
             // pixels too: Canvas never draws them on an LOD body, nor here.
-            const fullBody = !record.frameGeometry.lod;
-            if (fullBody) host._drawPatinaAndWeatherBody?.(ctx, record.frameGeometry);
-            host._drawSignatureMark(ctx, record.frameGeometry);
-            host._drawReceiveBeat(ctx, record.frameGeometry);
-            if (fullBody) host._drawStanceOverlay(ctx, record.frameGeometry);
-            host._drawActionPoseOverlay(ctx, record.frameGeometry);
-            if (fullBody) host._drawToolRitualOverlay(ctx, record.frameGeometry);
+            const fullBody = !geometry.lod;
+            if (fullBody) host._drawPatinaAndWeatherBody?.(ctx, geometry);
+            host._drawSignatureMark(ctx, geometry);
+            host._drawReceiveBeat(ctx, geometry);
+            if (fullBody) host._drawStanceOverlay(ctx, geometry);
+            host._drawActionPoseOverlay(ctx, geometry);
+            if (fullBody) host._drawToolRitualOverlay(ctx, geometry);
         }
 
         // Static-band cue: departed agents never pulse or allocate animation
         // state, so reduced motion receives the complete visual treatment.
-        if (departedTableau(host)) this.drawDepartedTreatment(ctx);
+        if (departed) this.drawDepartedTreatment(ctx);
 
         // Thoughts are not drawn here: the thought layer (WorldFrameRenderer,
         // AgentSprite.drawThought) paints every leader, then every column,
         // above all per-agent marks on both backends.
-        if (!departedTableau(host)) {
+        if (annotations || badge) {
             // Head-anchored labels clear the chevron: nothing crosses the body.
             const labelTopY = host._labelTopY(contentTopY);
-            const toolGlyphDrawn = !overview && Boolean(host._drawToolGlyphBadge?.(ctx, labelTopY));
-            if (primary || host.selected || annotationMode === 'full' || host.gpuActionOverlay) {
+            const toolGlyphDrawn = badge && host._drawToolGlyphBadge?.(ctx, labelTopY);
+            if (annotations) {
                 if (host.chatting) host._drawChatEffect(ctx, labelTopY);
                 if (!overview && !toolGlyphDrawn) host._drawStatusEmote(ctx, labelTopY);
                 if (!toolGlyphDrawn) host._drawPlanModeGlyph(ctx, labelTopY);
@@ -133,7 +139,7 @@ export class AgentGpuOverlayRenderer {
         }
 
         // C5 identity: _drawNameTag gates the T2 plate / T4 name itself.
-        host._drawNameTag(ctx);
+        if (showName) host._drawNameTag(ctx);
     }
 
     // Lingering-departure cue. This deliberately claims the `static` motion
@@ -195,6 +201,8 @@ export class AgentGpuOverlayRenderer {
             record.id = `ground:${id}:${mark.kind}`;
             record.stableKey = record.id;
             record.textureKey = `agent-ground:${stamp.__cvGroundKey || `${mark.kind}:${stamp.width}x${stamp.height}`}`;
+            record.textureRevision = mark.revision ?? stamp.__cvRevision ?? null;
+            record.pageable = mark.pageable !== false && stamp.__cvPageable !== false;
             record.source = stamp;
             record.sourceWidth = stamp.width;
             record.sourceHeight = stamp.height;

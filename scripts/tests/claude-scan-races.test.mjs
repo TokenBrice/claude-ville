@@ -11,7 +11,7 @@ import './support/adapter-fixture-env.cjs';
 // rewrite of bytes the scan had already read or inherited — must be
 // discarded so the next poll rescans, never committed as if the file had
 // only grown. A small async threshold keeps the fixtures kilobytes instead
-// of the 8 MiB production default.
+// of the 512 KiB production default.
 const tmpHome = makeTempDir('claudeville-scan-races-');
 const previousHome = process.env.HOME;
 process.env.HOME = tmpHome;
@@ -247,4 +247,39 @@ test('a rewrite inside the scanned tail window does not commit', async () => {
   await settleScans();
   const detail = adapter.getSessionDetail(sessionId, project);
   assert.equal(detail.tokenUsage.totalInput, 17, 'the rewritten transcript is scanned in full: 10 + 7');
+});
+
+test('a cold swarm beyond 128 remains visible and settles without tail reads or rejected scans', async t => {
+  const count = 189;
+  const paths = new Set();
+  const padding = JSON.stringify({ type: 'progress', data: 'x'.repeat(4096) }) + '\n';
+  for (let i = 0; i < count; i++) {
+    const id = 'swarm-' + i;
+    paths.add(transcript(id));
+    fs.writeFileSync(transcript(id), padding.repeat(17) + usageLine(id, i + 1) + '\n');
+  }
+  const original = fs.statSync;
+  const calls = new Map();
+  t.mock.method(fs, 'statSync', function (file, ...args) {
+    if (paths.has(file)) calls.set(file, (calls.get(file) || 0) + 1);
+    return original.call(this, file, ...args);
+  });
+  const scan = () => adapter.getActiveSessions(600000).filter(s => s.sessionId.startsWith('swarm-'));
+  const before = stats();
+  const detailReads = adapter.getPerfStats().parsedTailCache.misses;
+  assert.equal(scan().length, count);
+  assert.ok(stats().pending >= count);
+  assert.equal(stats().queueRejections, before.queueRejections);
+  await settleScans();
+  const after = stats();
+  assert.ok(after.asyncCompletions - before.asyncCompletions >= count);
+  assert.ok(after.estimatedBytes - before.estimatedBytes < 10 * 1024 * 1024);
+  calls.clear();
+  const warm = scan();
+  assert.equal(warm.length, count);
+  assert.ok(warm.every(session => session.tokenUsage.totalInput === Number(session.sessionId.slice(6)) + 1));
+  assert.equal(calls.size, count);
+  assert.ok([...calls.values()].every(value => value === 1));
+  assert.equal(stats().bytesRead, after.bytesRead);
+  assert.equal(adapter.getPerfStats().parsedTailCache.misses, detailReads);
 });

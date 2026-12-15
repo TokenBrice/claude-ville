@@ -103,7 +103,7 @@ export function rasterSilhouette({ footX, footY, rect, top, geometry, alphaAt, p
 // `pointCastFor`), so a standing body reuses its raster every frame and
 // re-rasters only when its frame changes (an idle breath, a glance, a turn).
 // LRU of RASTER_CACHE_MAX keys. The atlas pixels are read (getImageData)
-// only for a key not in the cache. A group's mask canvas is redrawn and
+// once per source cell across cast angles. A group's mask canvas is redrawn and
 // re-uploaded when a member's key or foot, the footprints or the coast
 // change. Canvases are reused by index and released past this frame's group count.
 
@@ -113,19 +113,34 @@ const RASTER_CACHE_MAX = 64;
 const ANGLE_BUCKETS = 16;
 const REACH_BUCKET = 2;
 
-function readFrame(record) {
-    const ctx = record.source?.getContext?.('2d', { willReadFrequently: true });
-    if (!ctx) return null;
+// Packed atlas slots can be repainted in place. The packer's content key
+// invalidates that cell independently of the lamp direction and other slots.
+let frameMasks = new WeakMap();
+const MASKS_PER_SOURCE = 128;
+
+function readFrame(record, contentKey) {
+    const x = Math.round(record.sx);
+    const y = Math.round(record.sy);
     const w = Math.max(1, Math.round(record.sw));
     const h = Math.max(1, Math.round(record.sh));
-    const data = ctx.getImageData(Math.round(record.sx), Math.round(record.sy), w, h).data;
+    const key = `${x},${y},${w},${h}`;
+    let masks = frameMasks.get(record.source);
+    const cached = masks?.get(key);
+    if (cached && (record.source.__cvImmutable || cached.contentKey === contentKey)) return cached;
+    const ctx = record.source?.getContext?.('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    const data = ctx.getImageData(x, y, w, h).data;
     const alpha = new Uint8Array(w * h);
     let top = h;
     for (let i = 0; i < w * h; i++) {
         alpha[i] = data[i * 4 + 3];
         if (alpha[i] > 76 && Math.floor(i / w) < top) top = Math.floor(i / w);
     }
-    return { w, h, alpha, top };
+    if (!masks) frameMasks.set(record.source, masks = new Map());
+    const frame = { w, h, alpha, top, contentKey };
+    masks.set(key, frame);
+    if (masks.size > MASKS_PER_SOURCE) masks.delete(masks.keys().next().value);
+    return frame;
 }
 
 /** The bucketed cast a cached silhouette is keyed on. */
@@ -151,7 +166,7 @@ function bodySilhouette(record, cast, contentKey, footX, footY) {
         _rasters.set(key, cached);
         return cached;
     }
-    const frame = readFrame(record);
+    const frame = readFrame(record, contentKey);
     const entry = { key, texels: [], box: null };
     if (frame) {
         const scaleX = record.sw / record.width;
@@ -334,6 +349,7 @@ function releaseCanvases(keep) {
 
 /** Drops every cached silhouette and mask (the look or the zoom gate is off). */
 export function releaseLampSilhouettes() {
+    if (_rasters.size) frameMasks = new WeakMap();
     _rasters.clear();
     releaseCanvases(0);
 }

@@ -179,6 +179,21 @@ export function errandChoice({
     return { kind: last.kind, building: last.building };
 }
 
+// Authored visit arrays are shared across callers and replaced on a new
+// layout. Keep both lists in authored order for the seeded pick and pace.
+const workTiles = new WeakMap();
+function routineTiles(visitTiles) {
+    let cached = workTiles.get(visitTiles);
+    if (!cached || cached.length !== visitTiles.length) {
+        const tiles = visitTiles.filter(tile =>
+            !REST_SEATS.some(seat => seat.tileX === tile.tileX && seat.tileY === tile.tileY));
+        const work = tiles.filter(tile => tile.role === 'work' || !tile.role);
+        cached = { tiles, work, length: visitTiles.length };
+        workTiles.set(visitTiles, cached);
+    }
+    return cached;
+}
+
 // Keep this anchor fixed for the whole think, including the return half of each pace.
 export function stillWorkRoutine(agent, nowMs, building, { station, previousPose, reducedMotion = false } = {}) {
     const state = stillWorkState(agent, nowMs);
@@ -187,9 +202,8 @@ export function stillWorkRoutine(agent, nowMs, building, { station, previousPose
             ? { stillWorkPose: null, gait: 'run', visitRole: 'work' } : null;
     }
     if (!building || building.type === 'tavern') return null;
-    const tiles = (building.visitTiles || []).filter(tile =>
-        !REST_SEATS.some(seat => seat.tileX === tile.tileX && seat.tileY === tile.tileY));
-    const work = tiles.filter(tile => tile.role === 'work' || !tile.role);
+    if (!building.visitTiles?.length) return null;
+    const { tiles, work } = routineTiles(building.visitTiles);
     const home = work.find(tile => tile.tileX === station?.tileX && tile.tileY === station?.tileY)
         || work[routineHash(agent.id) % work.length];
     if (!home) return null;

@@ -53,6 +53,8 @@ const {
   sessionFromFiles,
   readHeadText,
   statCacheKey,
+  sameStateVersion,
+  fileSignature,
   summarizeToolInput,
   trimCache,
   mtimeOf,
@@ -254,12 +256,14 @@ function readTranscript(target, read) {
 }
 
 function readMission(jobId) {
-  if (_missions.has(jobId)) return _missions.get(jobId);
   const file = path.join(JOBS_DIR, jobId, 'mission.txt');
+  const key = fileSignature(file);
+  const cached = _missions.get(jobId);
+  if (cached?.key === key) return cached.mission;
   const text = readHeadText(file, MISSION_HEAD_BYTES).trim();
   if (sessionFileReadFailed(file)) return null;
   const mission = text ? text.slice(0, 200) : null;
-  _missions.set(jobId, mission);
+  _missions.set(jobId, { key, mission });
   trimCache(_missions, CACHE_MAX);
   return mission;
 }
@@ -349,11 +353,11 @@ function parseAcpToolArgs(rawArgs) {
   return {};
 }
 
-function readStandaloneAcpJsonFile(filePath, lstat) {
+function readStandaloneAcpJsonFile(filePath, lstat, detail = false) {
   if (!lstat?.isFile() || lstat.size > ACP_JSON_MAX_BYTES) return null;
   const key = statCacheKey(filePath, lstat);
   const cached = _acpJsonCache.get(filePath);
-  if (cached?.key === key) {
+  if (cached?.key === key && (!detail || cached.parsed?.detail)) {
     _acpJsonCache.delete(filePath);
     _acpJsonCache.set(filePath, cached);
     return cached.parsed;
@@ -364,7 +368,7 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > ACP_JSON_MAX_BYTES) return null;
+    if (!stat.isFile() || !sameStateVersion(lstat, stat)) return null;
     const buffer = Buffer.allocUnsafe(stat.size);
     let offset = 0;
     while (offset < stat.size) {
@@ -372,6 +376,7 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
       if (n <= 0) break;
       offset += n;
     }
+    if (offset !== stat.size || !sameStateVersion(stat, fs.fstatSync(fd))) return null;
     data = JSON.parse(buffer.toString('utf8', 0, offset));
   } catch (error) {
     noteReadFailure(error, filePath);
@@ -382,14 +387,19 @@ function readStandaloneAcpJsonFile(filePath, lstat) {
     }
   }
 
-  const parsed = reduceStandaloneAcpJson(filePath, data, lstat.mtimeMs, cached?.parsed);
+  // Standalone ACP persists a single JSON object, not an append-only
+  // journal. Keep timing hints only across growth of the same snapshot.
+  const prior = cached?.stat;
+  const continued = prior && prior.dev === lstat.dev && prior.ino === lstat.ino
+    && prior.size <= lstat.size && prior.mtimeMs <= lstat.mtimeMs;
+  const parsed = reduceStandaloneAcpJson(filePath, data, lstat.mtimeMs, continued ? cached.parsed : null, detail);
   _acpJsonCache.delete(filePath);
-  _acpJsonCache.set(filePath, { key, parsed });
+  _acpJsonCache.set(filePath, { key, stat: lstat, parsed });
   trimCache(_acpJsonCache, CACHE_MAX);
   return parsed;
 }
 
-function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
+function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous, detail) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.messages)) return null;
   // Filter out empty ~4.9 KB T3 capability probe files that contain only
   // system messages and no user/assistant conversation turns.
@@ -415,7 +425,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
   const callTimes = new Map();
 
   const transcript = createGlmTranscript({ sessionId, project, alternatePathField: 'Path' });
-  const detailMessages = [];
+  const detailMessages = detail ? [] : null;
   const callsById = new Map();
   const pendingCalls = new Map();
 
@@ -443,7 +453,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       const cleaned = cleanT3UserPrompt(content);
       if (cleaned) {
         lastPrompt = cleaned;
-        detailMessages.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
+        detailMessages?.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
       }
       pendingCalls.clear();
       continue;
@@ -452,7 +462,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
     if (role === 'assistant') {
       transcript.addDialogue('thinking', msg.reasoning_content, ts, `msg-${msgSeq}-think`);
       if (typeof msg.content === 'string' && msg.content.trim()) {
-        detailMessages.push({ role: 'assistant', text: msg.content.trim().slice(0, 1600), ts });
+        detailMessages?.push({ role: 'assistant', text: msg.content.trim().slice(0, 1600), ts });
         transcript.addDialogue('assistant', msg.content, ts, `msg-${msgSeq}-text`);
       }
 
@@ -580,7 +590,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       subagentKind: null,
       signalSource: 'transcript',
     },
-    detail: createDetailResponse({
+    detail: detail ? createDetailResponse({
       provider: 'zai',
       sessionId,
       project: project || '',
@@ -589,7 +599,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous) {
       messages: detailMessages.slice(-50),
       tokenUsage: null,
       gitEvents,
-    }),
+    }) : null,
   };
 }
 
@@ -649,7 +659,7 @@ function readStandaloneAcpGlmDetail(nativeId, project = null) {
   } catch {
     return null;
   }
-  const record = readStandaloneAcpJsonFile(filePath, lstat);
+  const record = readStandaloneAcpJsonFile(filePath, lstat, true);
   if (!record) return null;
   return {
     ...record.detail,

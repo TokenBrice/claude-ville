@@ -869,11 +869,60 @@ export function createLightFrameState() {
         // Scratch carried frame to frame.
         admissionCache: { source: null, sourceLength: 0, ranked: [], admitted: [], snapshots: [] },
         bins: createLightBinScratch(),
+        binInputs: { lights: [], slots: new Uint16Array(MAX_LIGHT_RECORDS), count: -1 },
         colorScratch: [0, 0, 0],
         recordsPrev: new Float32Array(floats),
         recordsCount: -1,
         tileIndex: new Uint16Array(0),
     };
+}
+
+// Snapshot in ranked order, including culled lights and fixture eligibility.
+// The feed mutates slots in place and may also replace them between frames.
+// Only geometry and admission affect the bins. Always pack fresh record values.
+function reuseLightBins(state, ranked, view, width, height, cap, wet) {
+    const inputs = state.binInputs;
+    const { lights } = inputs;
+    const { admitted } = state.bins;
+    let same = inputs.count === ranked.length && inputs.cap === cap && inputs.wet === wet
+        && inputs.width === width && inputs.height === height && inputs.scale === view.scale
+        && inputs.cameraX === view.xy[0] && inputs.cameraY === view.xy[1];
+    for (let i = 0; i < ranked.length; i++) {
+        const light = ranked[i];
+        const prev = lights[i] ||= {};
+        if (prev.footX !== light.footX || prev.footY !== light.footY || prev.radiusWorld !== light.radiusWorld
+            || prev.height !== light.height || prev.columnReach !== light.columnReach || prev.waterOnly !== light.waterOnly
+            || prev.attention !== light.attention || prev.role !== light.role || prev.id !== light.id) {
+            same = false;
+            prev.footX = light.footX;
+            prev.footY = light.footY;
+            prev.radiusWorld = light.radiusWorld;
+            prev.height = light.height;
+            prev.columnReach = light.columnReach;
+            prev.waterOnly = light.waterOnly;
+            prev.attention = light.attention;
+            prev.role = light.role;
+            prev.id = light.id;
+        }
+    }
+    if (same) {
+        for (let i = 0; i < admitted.length; i++) admitted[i] = ranked[inputs.slots[i]];
+        return true;
+    }
+    inputs.count = ranked.length;
+    inputs.cap = cap;
+    inputs.wet = wet;
+    inputs.width = width;
+    inputs.height = height;
+    inputs.scale = view.scale;
+    inputs.cameraX = view.xy[0];
+    inputs.cameraY = view.xy[1];
+    binGpuLights(ranked, inputs, state.bins);
+    // Admission is an ordered subsequence of ranked.
+    for (let i = 0, slot = 0; i < ranked.length && slot < admitted.length; i++) {
+        if (ranked[i] === admitted[slot]) inputs.slots[slot++] = i;
+    }
+    return false;
 }
 
 // 2.4 — the light records and tile index move their revision only on change.
@@ -950,15 +999,8 @@ export function resolveLights(feed, camera, level, {
     // The scene pass's own camera (backing px = (world + xy) x scale), so a
     // tile holds exactly the lights that can reach its fragments.
     const frameView = view || resolveCamera(camera);
-    const bins = binGpuLights(ranked, {
-        cap: lightLimit,
-        cameraX: frameView.xy[0],
-        cameraY: frameView.xy[1],
-        scale: frameView.scale,
-        width,
-        height,
-        wet: state.wetReflectionCount > 0,
-    }, state.bins);
+    const reused = reuseLightBins(state, ranked, frameView, width, height, lightLimit, state.wetReflectionCount > 0);
+    const bins = state.bins;
     const lights = bins.admitted;
     const clusters = lights.length > 0 && (clusterOverride == null
         ? effectBudgetMode('light-clusters', level) === 'on'
@@ -1043,7 +1085,7 @@ export function resolveLights(feed, camera, level, {
     state.clusters = clusters;
     state.tilesX = bins.tilesX;
     state.tilesY = bins.tilesY;
-    if (clusters) {
+    if (clusters && (!reused || !state.tiles)) {
         const index = bins.index;
         if (state.tileIndex.length !== index.length) {
             state.tileIndex = new Uint16Array(index.length);
@@ -1053,10 +1095,8 @@ export function resolveLights(feed, camera, level, {
             state.tileIndex.set(index);
             state.tilesRevision++;
         }
-        state.tiles = state.tileIndex;
-    } else {
-        state.tiles = null;
     }
+    state.tiles = clusters ? state.tileIndex : null;
     // 2.2 — the footprint field and this level's march length (FULL 8,
     // REDUCED 4, MINIMAL 0; 0 in daylight or before a field exists).
     const field = lights.length > 0 ? feed.footprint : null;

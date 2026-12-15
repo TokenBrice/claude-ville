@@ -98,6 +98,19 @@ function makeSnapshot(agents, overrides = {}) {
   };
 }
 
+test('empty live instances skip disk indexing and retire former focus aliases', () => {
+  const store = new HobotnicaPushStore({ now: () => 1_750_000_000_000 });
+  const disk = [{ provider: 'claude', sessionId: 'disk' }];
+  store.ingest(makeSnapshot([makeAgent({ nativeSessionId: 'disk' })]));
+  store.fold(disk);
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-1' }), 'disk');
+  store.ingest(makeSnapshot([], { seq: 2, snapshotId: 'snap-2' }));
+  store.ingest(makeSnapshot([], { instanceId: 'second' }));
+  store._buildDiskIndex = () => assert.fail('no disk index needed');
+  assert.equal(store.fold(disk), disk);
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-1' }), 'th-1');
+});
+
 test('normalizeProvider maps Hobotnica drivers and GLM aliases accurately', () => {
   assert.equal(normalizeProvider({ providerDriver: 'claudeAgent' }), 'claude');
   assert.equal(normalizeProvider({ providerDriver: 'claude-agent' }), 'claude');

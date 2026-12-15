@@ -82,3 +82,30 @@ test('the LRU cap still bounds the cache after pruning', () => {
   const afterPrune = getTailCacheDiagnostics();
   assert.ok(afterPrune.estimatedBytes <= afterPrune.byteLimit, 'pruning never leaves the budget');
 });
+
+test('a busy provider cannot evict a small source or pin its largest request', () => {
+  const { clearTailCache } = require('../../claudeville/adapters/shared.js');
+  clearTailCache();
+  const quiet = file('quiet.jsonl');
+  fs.writeFileSync(quiet, jsonl('quiet'));
+  readJsonLines(quiet, { count: 1, source: 'quiet' });
+  const limit = getTailCacheDiagnostics().entryLimit;
+  assert.ok(limit >= 512);
+  for (let i = 0; i < limit + 5; i++) {
+    const busy = file(`busy-${i}.jsonl`);
+    fs.writeFileSync(busy, jsonl(i));
+    readJsonLines(busy, { count: 1, source: 'busy' });
+  }
+  const before = getTailCacheDiagnostics();
+  assert.equal(before.entries, limit);
+  readJsonLines(quiet, { count: 1, source: 'quiet' });
+  assert.equal(getTailCacheDiagnostics().parsed.hits, before.parsed.hits + 1);
+  clearTailCache('busy');
+  const large = file('large.jsonl');
+  fs.writeFileSync(large, jsonl(...Array(100).fill('x'.repeat(500))));
+  readJsonLines(large, { count: 100, source: 'busy' });
+  assert.ok(getTailCacheDiagnostics().estimatedBytes > 100000);
+  fs.appendFileSync(large, jsonl('new'));
+  assert.deepEqual(readJsonLines(large, { count: 1, tailMaxBytes: 1024, source: 'busy' }), ['new']);
+  assert.ok(getTailCacheDiagnostics().estimatedBytes < 2048);
+});

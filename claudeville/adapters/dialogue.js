@@ -19,6 +19,7 @@
  */
 
 const os = require('os');
+const rootPatterns = new Map();
 
 // Bubble/chip label budget. The renderer truncates by measured pixel width on
 // top of this; the cap exists so a runaway reasoning paragraph cannot inflate
@@ -191,7 +192,13 @@ function sanitizeDialogueText(text, { project = null, home = os.homedir() } = {}
   roots.sort((a, b) => b[0].length - a[0].length);
   for (const [root, token] of roots) {
     if (!root || root === '/') continue;
-    value = value.replace(new RegExp(escapeRegExp(root), 'g'), token);
+    let pattern = rootPatterns.get(root);
+    if (!pattern) {
+      pattern = new RegExp(escapeRegExp(root), 'g');
+      if (rootPatterns.size >= 256) rootPatterns.delete(rootPatterns.keys().next().value);
+      rootPatterns.set(root, pattern);
+    }
+    value = value.replace(pattern, token);
   }
 
   value = value.replace(/\s+/g, ' ').trim();

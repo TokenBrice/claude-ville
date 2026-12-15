@@ -94,16 +94,35 @@ function markImmutable(canvas) {
 export function preferAgentModelCells(textureKey, { pressure = false } = {}) {
     const key = textureKey.replace(/^(?:material:|emissive:|occluder:)?(?:agent-model:)?/, '');
     if (key.startsWith('agent.') && key.includes('|') && !key.includes('|cell:')) {
-        if (activeCellModels.has(key)) activeCellModels.delete(key);
+        const prev = activeCellModels.get(key);
+        if (prev) activeCellModels.delete(key);
         else if (activeCellModels.size >= MAX_ACTIVE_CELL_MODELS) {
             activeCellModels.delete(activeCellModels.keys().next().value);
         }
-        activeCellModels.set(key, frameEpoch);
+        activeCellModels.set(key, {
+            seen: frameEpoch,
+            pressure: Boolean(prev?.pressure || pressure),
+            count: Boolean(prev?.count || !pressure),
+        });
         if (pressure) sheetPressureUntil = Math.max(sheetPressureUntil, frameEpoch + SHEET_PRESSURE_HOLD_FRAMES);
     }
 }
+
+// Once the minimum hold expires and the cache has 20% headroom, allow
+// even continuously visible models to use sheets again. Count-only
+// evictions retain their separate pose lifetime.
+export function releaseAgentSheetPressure() {
+    if (sheetPressureUntil < 0 || frameEpoch <= sheetPressureUntil) return;
+    sheetPressureUntil = -1;
+    for (const [key, model] of activeCellModels) {
+        if (!model.pressure) continue;
+        model.pressure = false;
+        if (!model.count) activeCellModels.delete(key);
+    }
+}
+
 export function finishAgentLayerFrame() {
-    for (const [key, seen] of activeCellModels) {
+    for (const [key, { seen }] of activeCellModels) {
         if (seen < frameEpoch - CELL_PREFERENCE_TTL_FRAMES) activeCellModels.delete(key);
     }
     frameEpoch++;
@@ -230,7 +249,7 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     // active cold cells shared by model and pose instead of evicting live sheets.
     const gpuCell = activeCell && (activeCellModels.has(key) || frameEpoch <= sheetPressureUntil);
     if (gpuCell || !admitModelSheet(cache, key, width * height * planes, activeCell)) {
-        if (gpuCell && activeCellModels.has(key)) activeCellModels.set(key, frameEpoch);
+        if (gpuCell && activeCellModels.has(key)) activeCellModels.get(key).seen = frameEpoch;
         if (!activeCell) return null;
         x = activeCell.sx;
         y = activeCell.sy;

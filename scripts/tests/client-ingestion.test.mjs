@@ -16,6 +16,51 @@ const resident = (sessionId, extra = {}) => ({
     ...extra,
 });
 
+test('nested batches flush once on failure and release their subscribers', t => {
+    const ended = t.mock.fn(() => eventBus.isBatching);
+    const unsubscribe = eventBus.onBatchEnd(ended);
+    t.after(unsubscribe);
+    assert.throws(() => eventBus.runBatch(() => {
+        assert.equal(eventBus.runBatch(() => eventBus.isBatching), true);
+        assert.equal(ended.mock.callCount(), 0);
+        throw new Error('aborted');
+    }), /aborted/);
+    assert.equal(ended.mock.calls[0].result, false);
+    unsubscribe();
+    eventBus.runBatch(() => {});
+    assert.equal(ended.mock.callCount(), 1);
+});
+
+test('stable wire data reuses per-agent git lists and only revisits outcomes when due', t => {
+    let now = START;
+    t.mock.method(Date, 'now', () => now);
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => now });
+    t.after(() => manager.stop());
+    const { data } = sequence()[0];
+    const wire = manager._gitEventWireFrom(data);
+    const collisions = manager._collisionsByAgent(data.collisions);
+    const outcomes = [];
+    t.after(eventBus.on(VERIFIED_OUTCOME_EVENT, outcome => outcomes.push(outcome)));
+    manager.handleWebSocketMessage(data);
+    const events = world.agents.get('alpha').gitEvents;
+    const emit = t.mock.method(manager, '_emitVerifiedOutcome');
+    now += 1_000;
+    const alpha = { ...data.sessions[0], tokenUsage: { input: 456 } };
+    manager.handleWebSocketMessage({ ...data, sessions: [alpha], changes: changes(['alpha']) });
+    assert.equal(manager._gitEventWireFrom(data), wire);
+    assert.equal(manager._collisionsByAgent(data.collisions), collisions);
+    assert.equal(world.agents.get('alpha').gitEvents, events);
+    assert.equal(emit.mock.callCount(), 0);
+    now += 1_000;
+    manager.handleWebSocketMessage({ ...data, sessions: [alpha], changes: changes() });
+    assert.deepEqual(outcomes.map(event => event.at), [now]);
+    now++;
+    manager.handleWebSocketMessage({ ...data, sessions: [alpha], changes: changes() });
+    assert.equal(emit.mock.callCount(), 1);
+    assert.notEqual(manager._gitEventWireFrom({ ...data, gitEventFields: ['id'] }), wire);
+});
+
 test('an opt-in status tick ages the live roster without WebSocket traffic', (t) => {
     let now = START;
     t.mock.method(Date, 'now', () => now);

@@ -658,17 +658,88 @@ function createGitWorker(repo, parser, wire) {
     return merged;
   }
 
+  // Index only the SHA lengths present in this merge. Full hashes can share
+  // their first seven characters and must still have distinct lookup keys.
+  function commitIndex(events, observed) {
+    const repos = new Map();
+    const lengths = new Set();
+    let needText = false;
+    for (const event of observed) {
+      if (event?.type !== 'commit') continue;
+      const sha = eventSha(event);
+      if (!sha) needText = true;
+      else if (sha.length >= 7) lengths.add(sha.length);
+    }
+    const inferredLengths = new Set();
+    const keys = (event, lookup) => {
+      const result = [];
+      const sha = eventSha(event);
+      if (sha) {
+        result.push('sha:' + sha);
+        if (sha.length >= 7) {
+          for (const length of lookup ? inferredLengths : lengths) {
+            if (length < sha.length) result.push((lookup ? 'sha:' : 'prefix:') + sha.slice(0, length));
+          }
+          if (lookup) result.push('prefix:' + sha);
+          else inferredLengths.add(sha.length);
+        }
+        if (!lookup && !needText) return result;
+      }
+      // A text/hash comparison is legal only when at least one SHA is absent.
+      const text = commitText(event).slice(0, 18);
+      const groups = lookup && !sha ? ['unknown:', 'known:'] : [lookup || !sha ? 'unknown:' : 'known:'];
+      for (const group of groups) {
+        if (event.commandHash) result.push(group + 'hash:' + event.commandHash);
+        if (text) result.push(group + 'text:' + text);
+      }
+      return result;
+    };
+    events.forEach((event, index) => {
+      if (event?.type !== 'commit') return;
+      const repo = eventRepoKey(event);
+      if (!repos.has(repo)) repos.set(repo, new Map());
+      const buckets = repos.get(repo);
+      for (const key of keys(event, false)) {
+        if (!buckets.has(key)) buckets.set(key, new Set());
+        buckets.get(key).add(index);
+      }
+    });
+
+    return (event, consume = false) => {
+      const buckets = repos.get(eventRepoKey(event));
+      if (!buckets) return -1;
+      const lookup = keys(event, true);
+      // Each bucket is in input order. The earliest match across all buckets
+      // wins, even if a later entry has a stronger match (e.g. an exact sha).
+      let best = events.length;
+      for (const key of lookup) {
+        for (const index of buckets.get(key) || []) {
+          if (index >= best) break;
+          if (!sameCommitEvent(event, events[index])) continue;
+          best = index;
+          break;
+        }
+      }
+      if (best === events.length) return -1;
+      if (consume) {
+        const match = events[best];
+        for (const key of keys(match, false)) buckets.get(key).delete(best);
+      }
+      return best;
+    };
+  }
+
   function mergeUnpushedGitEvents(observedEvents, inferredEvents) {
     const observed = Array.isArray(observedEvents) ? observedEvents : [];
     const inferred = Array.isArray(inferredEvents) ? inferredEvents : [];
     if (!inferred.length) return dedupeGitEvents(observed);
 
+    let findCommit;
     const usedInferred = new Set();
     const merged = observed.map((event) => {
       if (event?.type !== 'commit') return event;
-      const index = inferred.findIndex((candidate, candidateIndex) => {
-        return !usedInferred.has(candidateIndex) && sameCommitEvent(event, candidate);
-      });
+      findCommit ??= commitIndex(inferred, observed);
+      const index = findCommit(event, true);
       if (index === -1) return event;
       usedInferred.add(index);
       return mergeCommitEvents(event, inferred[index]);
@@ -949,9 +1020,18 @@ function createGitWorker(repo, parser, wire) {
     const oldShas = previousList.map((previous) => previous.sha);
     const used = new Set();
     const replacements = [];
+    const bySubject = new Map();
+    for (const event of appeared) {
+      const text = normalizeCommitText(event.label);
+      if (!bySubject.has(text)) bySubject.set(text, []);
+      bySubject.get(text).push(event);
+    }
+    for (const matches of bySubject.values()) matches.reverse();
     for (const previous of previousList) {
       const text = normalizeCommitText(previous.label);
-      const match = text && appeared.find((event) => !used.has(event.sha) && normalizeCommitText(event.label) === text);
+      const matches = text && bySubject.get(text);
+      while (matches?.length && used.has(matches.at(-1).sha)) matches.pop();
+      const match = matches && matches.pop();
       if (!match) continue;
       used.add(match.sha);
       replacements.push({ oldSha: previous.sha, newSha: match.sha });
@@ -1335,8 +1415,16 @@ function createGitWorker(repo, parser, wire) {
       const output = yield ['rev-list', '--ignore-missing', `--max-count=${REACHABILITY_LIST_CAP}`, ...full, '--not', '--all'];
       if (output !== null) orphaned = listed(output);
     }
+    const byPrefix = new Map();
+    const lengths = new Set(pending.map(sha => sha.length));
+    for (const candidate of full) {
+      for (const length of lengths) {
+        const prefix = candidate.slice(0, length);
+        if (!byPrefix.has(prefix)) byPrefix.set(prefix, candidate);
+      }
+    }
     for (const sha of pending) {
-      const match = full.find((candidate) => candidate.startsWith(sha)) || null;
+      const match = byPrefix.get(sha) || null;
       result.set(sha, {
         full: match,
         // The repository has no such object: the observation was a ghost
@@ -1409,17 +1497,20 @@ function createGitWorker(repo, parser, wire) {
     return null;
   }
 
-  function unpushedShaIndex(unpushed) {
+  function shaIndex(shas) {
     const index = new Map();
-    for (const event of unpushed || []) {
-      if (event.sha) index.set(event.sha.slice(0, 7), event.sha);
+    for (const sha of shas) {
+      if (typeof sha !== 'string' || !sha) continue;
+      const prefix = sha.slice(0, 7);
+      if (!index.has(prefix)) index.set(prefix, []);
+      index.get(prefix).push(sha);
     }
     return index;
   }
 
   function listedSha(index, sha) {
-    const full = index.get(String(sha || '').slice(0, 7));
-    return Boolean(full && shasMatch(full, sha));
+    const matches = index.get(String(sha || '').slice(0, 7));
+    return matches?.some(full => shasMatch(full, sha)) || false;
   }
 
   // Repositories touched by a set of sessions: each session's own repository
@@ -1473,7 +1564,7 @@ function createGitWorker(repo, parser, wire) {
   }
 
   function pendingContainmentShas(state, info) {
-    const index = unpushedShaIndex(state.snapshot?.unpushed);
+    const index = shaIndex((state.snapshot?.unpushed || []).map(event => event.sha));
     const pending = [];
     for (const commit of info.observedCommits) {
       const sha = eventSha(commit);
@@ -1620,6 +1711,7 @@ function createGitWorker(repo, parser, wire) {
     const covered = new Set();
     for (const event of recent) for (const sha of event.landedShas || []) covered.add(sha);
     for (const list of pushLanded.values()) for (const sha of list) covered.add(sha);
+    const coveredIndex = shaIndex(covered);
     const inferredByBranch = new Map();
     for (const commit of info.observedCommits) {
       const sha = eventSha(commit);
@@ -1627,7 +1719,7 @@ function createGitWorker(repo, parser, wire) {
       const entry = containmentFor(state, sha);
       if (!entry?.contained && !state.equivalentShas?.has(entry?.full)) continue;
       const full = entry.full || sha;
-      if ([...covered].some((landed) => shasMatch(landed, full))) continue;
+      if (listedSha(coveredIndex, full)) continue;
       const branch = eventBranch(commit);
       if (!inferredByBranch.has(branch)) inferredByBranch.set(branch, []);
       inferredByBranch.get(branch).push({ commit, full });
@@ -1673,6 +1765,7 @@ function createGitWorker(repo, parser, wire) {
     // A later commit with the same subject on the branch replaces them.
     const ghostIds = new Set();
     const ghostsByBranch = new Map();
+    let findUnpushed;
     for (const commit of info.observedCommits) {
       if (commit.success === false) continue;
       const sha = eventSha(commit);
@@ -1694,7 +1787,8 @@ function createGitWorker(repo, parser, wire) {
         const branchGone = Boolean(branch && state.headNames && !state.headNames.has(branch));
         if (!branchGone) {
           if (state.scanSaturated || !branch || !state.scannedBranches?.has(branch)) continue;
-          if (unpushed.some((event) => sameCommitEvent(commit, event))) continue;
+          findUnpushed ??= commitIndex(unpushed, info.observedCommits);
+          if (findUnpushed(commit) !== -1) continue;
         }
       }
       ghostIds.add(commit.id);

@@ -195,6 +195,8 @@ export class GpuTextureCacheState {
         this.repeatEvictions = 0;
         this.liveEvictions = 0;
         this._evictedKeys = new Set();
+        this._pressureFrame = null;
+        this._pressureConfirmed = false;
         this._uploadFrame = -1;
         this._uploadedThisFrame = new Set();
     }
@@ -503,7 +505,24 @@ export class GpuTextureCacheState {
         }
     }
 
+    confirmBytePressure(frame, bytes, budget) {
+        // Attribution and scene trims can both run for the same submission.
+        if (bytes <= budget) {
+            this._pressureFrame = null;
+            this._pressureConfirmed = false;
+        } else {
+            if (frame !== this._pressureFrame) {
+                this._pressureConfirmed = this._pressureFrame === frame - 1;
+                this._pressureFrame = frame;
+            }
+            if (bytes > budget * 1.2) this._pressureConfirmed = true;
+        }
+        return this._pressureConfirmed;
+    }
+
     clearResident() {
+        this._pressureFrame = null;
+        this._pressureConfirmed = false;
         this.immutableBackings = new WeakMap();
         this.versionedBackings = new WeakMap();
         this.backings.clear();

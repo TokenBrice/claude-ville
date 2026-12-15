@@ -3,7 +3,7 @@ import {
     GPU_TIMER_EVERY, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
     rainF, rainFrameChoice, rainLayerChoice, RAIN_SPLASH_BITS,
     recordFrameTimerSample, recordPass, resizeWorldBacking,
-    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics,
+    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics, worldMemoryBudgets,
 } from './GpuWorldRendererShared.js';
 import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
@@ -1516,6 +1516,14 @@ uniform bool u_albedoPaged;
 flat in float v_layer;
 vec4 albedoTexture(vec2 uv) {
     return u_albedoPaged ? textureLod(u_albedoPage, vec3(uv, v_layer), 0.0) : textureLod(u_albedo, uv, 0.0);
+}
+// Cache raw alpha. Only the outer contour tests use v_uvClamp.
+float rimAlpha(vec2 uv, inout bool have, inout float alpha) {
+    if (!have) {
+        alpha = albedoTexture(uv).a;
+        have = true;
+    }
+    return alpha;
 }
 vec4 albedoTexel(ivec2 texel) {
     return u_albedoPaged ? texelFetch(u_albedoPage, ivec3(texel, int(v_layer)), 0) : texelFetch(u_albedo, texel, 0);
@@ -3132,6 +3140,12 @@ void main() {
     // (backReach) lights the silhouette edge on its side: one opaque contour
     // texel (C-01; the half-alpha baked rim never takes it). Several lamps
     // behind a figure never outline both of its edges.
+    bool haveLeft = false;
+    float leftAlpha = 0.0;
+    bool haveRight = false;
+    float rightAlpha = 0.0;
+    bool haveTop = false;
+    float topAlpha = 0.0;
     float backReach = 0.0;
     float rimReach = 0.0;
     vec3 rimLight = vec3(0.0);
@@ -3341,18 +3355,19 @@ void main() {
                             vec2 rimStep = vec2((axisTo.x < 0.0 ? 1.0 : -1.0) * uvStepX, 0.0);
                             vec2 rimUv = uv + rimStep;
                             outer = any(lessThan(rimUv, v_uvClamp.xy)) || any(greaterThan(rimUv, v_uvClamp.zw))
-                                || albedoTexture(rimUv).a < 0.75;
+                                || (axisTo.x < 0.0 && rimAlpha(rimUv, haveRight, rightAlpha) < 0.75)
+                                || (axisTo.x >= 0.0 && rimAlpha(rimUv, haveLeft, leftAlpha) < 0.75);
                         }
                         // A top texel is one on a level run of the contour
                         // (both side neighbours opaque): a slope's stair
                         // steps would trace the far side as an outline.
                         if (u_firelight.x > 0.0 && !outer
-                            && albedoTexture(uv + vec2(uvStepX, 0.0)).a >= 0.75
-                            && albedoTexture(uv - vec2(uvStepX, 0.0)).a >= 0.75) {
+                            && rimAlpha(uv + vec2(uvStepX, 0.0), haveRight, rightAlpha) >= 0.75
+                            && rimAlpha(uv - vec2(uvStepX, 0.0), haveLeft, leftAlpha) >= 0.75) {
                             vec2 upStep = vec2(0.0, -1.0 / float(albedoSize().y));
                             vec2 topUv = uv + upStep;
                             outer = any(lessThan(topUv, v_uvClamp.xy)) || any(greaterThan(topUv, v_uvClamp.zw))
-                                || albedoTexture(topUv).a < 0.75;
+                                || rimAlpha(topUv, haveTop, topAlpha) < 0.75;
                         }
                         if (outer && recvH <= lightH + 28.0 + 36.0 * u_firelight.x && falloff >= rimReach) {
                             response = 0.95;
@@ -3685,9 +3700,9 @@ void main() {
         vec2 leftUv = uv - vec2(uvStepX, 0.0);
         vec2 topUv = uv + vec2(0.0, -1.0 / float(albedoSize().y));
         bool leftOuter = any(lessThan(leftUv, v_uvClamp.xy)) || any(greaterThan(leftUv, v_uvClamp.zw))
-            || albedoTexture(leftUv).a < 0.75;
+            || rimAlpha(leftUv, haveLeft, leftAlpha) < 0.75;
         bool topOuter = any(lessThan(topUv, v_uvClamp.xy)) || any(greaterThan(topUv, v_uvClamp.zw))
-            || albedoTexture(topUv).a < 0.75;
+            || rimAlpha(topUv, haveTop, topAlpha) < 0.75;
         if (leftOuter || topOuter) {
             float rimStrength = clamp(u_shade.y / 0.21875, 0.0, 1.0) * clamp(u_sun.w, 0.0, 1.0)
                 * smoothstep(0.04, 0.14, dot(color, GRADE_LUMA));
@@ -3704,9 +3719,9 @@ void main() {
         vec2 leftUv = uv - vec2(uvStepX, 0.0);
         vec2 topUv = uv + vec2(0.0, -1.0 / float(albedoSize().y));
         bool leftOuter = any(lessThan(leftUv, v_uvClamp.xy)) || any(greaterThan(leftUv, v_uvClamp.zw))
-            || albedoTexture(leftUv).a < 0.75;
+            || rimAlpha(leftUv, haveLeft, leftAlpha) < 0.75;
         bool topOuter = any(lessThan(topUv, v_uvClamp.xy)) || any(greaterThan(topUv, v_uvClamp.zw))
-            || albedoTexture(topUv).a < 0.75;
+            || rimAlpha(topUv, haveTop, topAlpha) < 0.75;
         if (leftOuter || topOuter) {
             vec3 moonRimColor = mix(color, vec3(0.70, 0.82, 1.0), 0.34 * nightCarry);
             float rimY = dot(moonRimColor, GRADE_LUMA);
@@ -5301,9 +5316,13 @@ export class GpuWorldRenderer {
             // A patch list holds only this revision's changes: it applies
             // only to a texture that saw the preceding revision. A source
             // returning after frames on the albedo page needs a whole upload.
-            const canPatch = !storageChanged
-                && (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame)
-                && hasUpdates && updates.every(update => validTexturePatch(update, width, height));
+            // Accumulated patches can span skipped frames if their base is still resident.
+            const hasBaseRevision = hasUpdates && updates.some(update => update?.baseRevision !== undefined);
+            const continuous = hasBaseRevision
+                ? updates.every(update => update?.baseRevision != null && update.baseRevision === entry.revision)
+                : (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame);
+            const canPatch = !storageChanged && hasUpdates && continuous
+                && updates.every(update => validTexturePatch(update, width, height));
             // Never overwrite a backing already sampled by an earlier batch in
             // this same frame (shared or exclusively-detached mid-frame): copy
             // on write into a fresh texture and defer deleting the replaced one
@@ -5417,10 +5436,13 @@ export class GpuWorldRenderer {
         return entry.texture;
     }
 
+    _nonTextureBytes() {
+        return (this.vertexBufferBytes || 0) + (this.particleBuffer ? this._particleBytes.byteLength : 0);
+    }
+
     _trimTextureCache(protectedFrame = this.frames + 1) {
         this._flushDeferredTextureDeletes();
-        const nonTextureBytes = (this.vertexBufferBytes || 0) + (this.particleBuffer ? this._particleBytes.byteLength : 0);
-        trimTextureCache(this, protectedFrame, nonTextureBytes, deleteSourceTexture);
+        trimTextureCache(this, protectedFrame, deleteSourceTexture);
     }
 
     setPassSamplingEnabled(enabled) {
@@ -7148,6 +7170,7 @@ export class GpuWorldRenderer {
             pinnedBytes,
             evictableBytes: evictableSourceBytes,
             totalBytes: pinnedBytes + evictableSourceBytes,
+            ...worldMemoryBudgets(this),
             atlasPages,
             liveBodyAtlas: atlasPages.find(page => page.name === 'agent-frame-atlas') || null,
             cachedSourceOverageBytes: Math.max(0, pinnedSourceBytes + evictableSourceBytes - MAX_CACHED_TEXTURE_BYTES),

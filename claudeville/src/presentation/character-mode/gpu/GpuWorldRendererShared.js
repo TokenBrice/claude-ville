@@ -1,5 +1,6 @@
 import { finite } from '../../../domain/utils/ColorMath.js';
-import { preferAgentModelCells } from '../AgentLayerRecords.js';
+import { isMobileProfile } from '../../shared/ProfileMode.js';
+import { preferAgentModelCells, releaseAgentSheetPressure } from '../AgentLayerRecords.js';
 import { NEUTRAL_SOURCE_ENERGY } from '../AtmosphereState.js';
 import { createPostFxLadder, POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { createGpuRainField, RAIN_DIM, RAIN_LAYERS, RAIN_LIGHT, SPLASH_FRAMES } from '../WeatherRenderer.js';
@@ -11,9 +12,11 @@ import { createGpuTimingMetricsScratch, GPU_PARTICLE_INSTANCE_BYTES, GPU_RECORD_
 export const BLOOM_SCALE = 0.375;
 export const TARGET_RETENTION_MS = 5000;
 const GPU_MEMORY_BUDGET = 160 * 1024 * 1024;
+const DESKTOP_WEBGPU_BUDGET = 256 * 1024 * 1024;
 // Reserve the palette LUT and two RGBA8 ground-receiver fields in the source budget.
-export const MAX_CACHED_TEXTURE_BYTES = GPU_MEMORY_BUDGET - PALETTE_LUT_WIDTH * PALETTE_LUT_HEIGHT * 4 - 256 * 144 * 4 * 2;
-const MAX_CACHED_TEXTURES = 512;
+const RESERVED_SOURCE_BYTES = PALETTE_LUT_WIDTH * PALETTE_LUT_HEIGHT * 4 + 256 * 144 * 4 * 2;
+export const MAX_CACHED_TEXTURE_BYTES = GPU_MEMORY_BUDGET - RESERVED_SOURCE_BYTES;
+const MAX_CACHED_TEXTURES = 768;
 export const GPU_PASS_NAMES = ['upload', 'scene', 'bloom', 'present'];
 const MAX_PARTICLE_INSTANCES = 240;
 const PASS_RING_CAPACITY = 32;
@@ -200,20 +203,43 @@ export function recordFrameTimerSample(renderer, gpuMs) {
     return sorted;
 }
 
-export function trimTextureCache(renderer, protectedFrame, nonTextureBytes, destroyTexture, skipKey = null) {
-    const sourceBudget = Math.min(MAX_CACHED_TEXTURE_BYTES,
-        GPU_MEMORY_BUDGET - (renderer.textureBytes - renderer._cachedTextureBytes) - nonTextureBytes);
-    const overBytes = renderer._cachedTextureBytes > sourceBudget;
+// Adapter limits are capability hints, not a VRAM measurement. Missing
+// limits on a desktop WebGPU device do not imply a constrained adapter.
+export function worldMemoryBudgets(renderer) {
+    const adapter = renderer.adapter;
+    const limits = adapter?.limits ?? renderer.device?.limits;
+    const constrained = renderer.adapterInfo?.isFallbackAdapter || adapter?.info?.isFallbackAdapter || adapter?.isFallbackAdapter
+        || limits?.maxTextureDimension2D < 8192 || limits?.maxBufferSize < DESKTOP_WEBGPU_BUDGET;
+    const desktop = renderer.backend === 'webgpu' && !isMobileProfile() && !constrained;
+    const gpuMemoryBudgetBytes = desktop ? DESKTOP_WEBGPU_BUDGET : GPU_MEMORY_BUDGET;
+    const otherBytes = renderer.textureBytes - renderer._cachedTextureBytes + renderer._nonTextureBytes();
+    const maxCachedTextureBytes = gpuMemoryBudgetBytes - RESERVED_SOURCE_BYTES;
+    const sourceBudgetBytes = Math.min(maxCachedTextureBytes,
+        Math.max(0, gpuMemoryBudgetBytes - otherBytes));
+    return { gpuMemoryBudgetBytes, sourceBudgetBytes, maxCachedTextureBytes };
+}
+
+export function trimTextureCache(renderer, protectedFrame, destroyTexture, skipKey = null) {
+    const { gpuMemoryBudgetBytes, sourceBudgetBytes: sourceBudget, maxCachedTextureBytes } = worldMemoryBudgets(renderer);
+    const cache = renderer._textureCache();
+    const bytes = renderer._cachedTextureBytes;
+    // Constrained backends keep their immediate 160 MiB trim. Desktop
+    // WebGPU can absorb a one-frame spike without dropping the working set.
+    const desktop = gpuMemoryBudgetBytes === DESKTOP_WEBGPU_BUDGET;
+    const overBytes = desktop ? cache.confirmBytePressure(protectedFrame, bytes, sourceBudget) : bytes > sourceBudget;
+    if (sourceBudget > 0 && bytes <= sourceBudget * 0.8) releaseAgentSheetPressure();
+    const grace = bytes > sourceBudget && !overBytes;
+    // Still reclaim cold sources above the absolute cache ceiling during grace.
+    const trimBudget = grace ? maxCachedTextureBytes : sourceBudget;
     const overCount = renderer._textureEntries.size > MAX_CACHED_TEXTURES;
-    if (!overBytes && !overCount) {
-        renderer._textureCacheNeedsTrim = false;
+    if (bytes <= trimBudget && !overCount) {
+        renderer._textureCacheNeedsTrim = grace;
         return;
     }
     if (!renderer._textureCacheNeedsTrim && sourceBudget === renderer._lastSourceBudget && renderer.frames - renderer._lastTextureTrimFrame < 120) return;
     renderer._lastSourceBudget = sourceBudget;
     renderer._lastTextureTrimFrame = renderer.frames;
-    renderer._textureCacheNeedsTrim = false;
-    const cache = renderer._textureCache();
+    renderer._textureCacheNeedsTrim = grace;
     const candidates = selectEvictionCandidates(renderer._textureEntries, { protectedFrame, overBytes, skipKey });
     const evict = ({ key, entry, isLive, evictableSheet, lastUsed }, bytePressure) => {
         const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: true });
@@ -228,14 +254,15 @@ export function trimTextureCache(renderer, protectedFrame, nonTextureBytes, dest
     };
     let deferredLive = null;
     for (const candidate of candidates) {
-        const needBytes = renderer._cachedTextureBytes > sourceBudget;
+        const needBytes = renderer._cachedTextureBytes > trimBudget;
         const needCount = renderer._textureEntries.size > MAX_CACHED_TEXTURES;
         if (!needBytes && !needCount) break;
-        if (candidate.isLive && !needBytes) {
+        if (grace && !needCount && candidate.evictableSheet && protectedFrame - candidate.lastUsed <= 60) continue;
+        if (candidate.isLive && (!needBytes || grace)) {
             (deferredLive ||= []).push(candidate);
             continue;
         }
-        evict(candidate, needBytes);
+        evict(candidate, needBytes && !grace);
     }
     // Under count-only pressure (`size > MAX_CACHED_TEXTURES` with bytes
     // within budget), cold entries absorb the trim first; if the cache is
@@ -247,11 +274,16 @@ export function trimTextureCache(renderer, protectedFrame, nonTextureBytes, dest
             evict(candidate, false);
         }
     }
+    if (desktop && renderer._cachedTextureBytes <= sourceBudget) {
+        cache.confirmBytePressure(protectedFrame, renderer._cachedTextureBytes, sourceBudget);
+        renderer._textureCacheNeedsTrim = false;
+    }
     renderer._updateTextureBytes();
 }
 
 export function worldDiagnostics(renderer) {
     const quality = renderer.qualityLadder.getState();
+    const budgets = worldMemoryBudgets(renderer);
     return {
         supported: renderer.supported,
         active: renderer.isActive(),
@@ -305,9 +337,10 @@ export function worldDiagnostics(renderer) {
         frameGapMs: renderer.frameGapMs ?? 0,
         textureBytes: renderer.textureBytes,
         residentTextureBytes: renderer.textureBytes,
+        ...budgets,
         cachedTextureBytes: renderer._cachedTextureBytes,
-        cachedTextureCapBytes: MAX_CACHED_TEXTURE_BYTES,
-        cachedTextureCapExceeded: renderer._cachedTextureBytes > MAX_CACHED_TEXTURE_BYTES,
+        cachedTextureCapBytes: budgets.maxCachedTextureBytes,
+        cachedTextureCapExceeded: renderer._cachedTextureBytes > budgets.maxCachedTextureBytes,
         cachedTextures: renderer._textureEntries.size,
         // B.1b — layers, bytes, slots, paged/overflow records this frame.
         albedoPage: renderer._albedoPage?.getDiagnostics() || null,
@@ -317,7 +350,6 @@ export function worldDiagnostics(renderer) {
             pageDiagnostics: renderer._albedoPage?.getDiagnostics() || null,
         }),
         textureEvictions: renderer.textureEvictions,
-        maxCachedTextureBytes: MAX_CACHED_TEXTURE_BYTES,
         maxCachedTextures: MAX_CACHED_TEXTURES,
         // 0.6 — live world particles drawn this frame (one instanced draw).
         particleInstances: renderer.particleInstances,

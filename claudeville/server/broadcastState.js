@@ -9,7 +9,8 @@ const DELTA_SNAPSHOT_INTERVAL_MS = Math.min(600_000, Math.max(
   1_000,
   Number(process.env.CLAUDEVILLE_DELTA_SNAPSHOT_INTERVAL_MS || 120_000) || 120_000,
 ));
-const DELTA_MAX_PATCH_OPS = 500;
+const DELTA_MAX_PATCH_OPS = 4000;
+const DELTA_MAX_PATCH_BYTES = 65_536;
 const GIT_EVENT_TABLE_KEYS = new Set(['gitEventFields', 'gitEventStringTables', 'gitEventsById']);
 
 function buildFullFrame(state, { type = 'update', server, seq, scanning, staleAt, timestamp = Date.now() }) {
@@ -114,13 +115,12 @@ function appendKeyedArrayOps(prev, next, basePath, ops) {
   for (let index = keys.length - 1; index >= 0; index--) {
     if (stays[index]) continue;
     ops.push({ op: 'remove', path: `${basePath}/${index}` });
-    keys.splice(index, 1);
-    items.splice(index, 1);
   }
+  const keptItems = items.filter((_, index) => stays[index]);
   let kept = 0;
   for (let index = 0; index < next.length && ops.length <= DELTA_MAX_PATCH_OPS; index++) {
-    if (kept < keys.length && keys[kept] === nextKeys[index]) {
-      appendJsonPatchOps(items[kept], next[index], `${basePath}/${index}`, ops);
+    if (kept < keptItems.length && arrayItemKey(keptItems[kept]) === nextKeys[index]) {
+      appendJsonPatchOps(keptItems[kept], next[index], `${basePath}/${index}`, ops);
       kept++;
     } else {
       ops.push({ op: 'add', path: `${basePath}/${index}`, value: next[index] });
@@ -129,17 +129,17 @@ function appendKeyedArrayOps(prev, next, basePath, ops) {
   return true;
 }
 
-function appendGitEventTableOps(prev, next, path, ops) {
+function appendCompactSubtreeOps(prev, next, path, ops, threshold) {
+  if (prev === next || ops.length > DELTA_MAX_PATCH_OPS) return;
   const granular = [];
   appendJsonPatchOps(prev, next, path, granular);
-  if (granular.length < 2) {
+  if (granular.length <= threshold) {
     ops.push(...granular);
     return;
   }
 
-  // A field or dictionary change can shift positional values across the
-  // entire table. Keep the compact encoding and replace the table in one op
-  // when its granular patch exhausts the budget or takes more space.
+  // A dictionary shift or a busy session can cost more in repeated paths
+  // than the whole subtree. An over-budget diff may also be incomplete.
   const replacement = { op: 'replace', path, value: next };
   if (granular.length + ops.length > DELTA_MAX_PATCH_OPS
     || Buffer.byteLength(JSON.stringify([replacement]), 'utf8') < Buffer.byteLength(JSON.stringify(granular), 'utf8')) {
@@ -181,7 +181,9 @@ function appendJsonPatchOps(prev, next, basePath, ops) {
       if (!Object.hasOwn(prev, key)) {
         ops.push({ op: 'add', path: childPath, value: next[key] });
       } else if (basePath === '' && GIT_EVENT_TABLE_KEYS.has(key)) {
-        appendGitEventTableOps(prev[key], next[key], childPath, ops);
+        appendCompactSubtreeOps(prev[key], next[key], childPath, ops, 1);
+      } else if (basePath === '/sessionsById') {
+        appendCompactSubtreeOps(prev[key], next[key], childPath, ops, 10);
       } else {
         appendJsonPatchOps(prev[key], next[key], childPath, ops);
       }
@@ -205,7 +207,9 @@ function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
   let serializedDelta = null;
   if (patch && patch.length <= DELTA_MAX_PATCH_OPS) {
     const serializedPatch = JSON.stringify(patch);
-    if (serializedState !== null && Buffer.byteLength(serializedPatch, 'utf8') < Buffer.byteLength(serializedState, 'utf8')) {
+    const patchBytes = Buffer.byteLength(serializedPatch);
+    const fullBytes = typeof serializedState === 'string' ? Buffer.byteLength(serializedState) : serializedState;
+    if (patchBytes <= DELTA_MAX_PATCH_BYTES && patchBytes < fullBytes) {
       const nextSeq = broadcastSeq + 1;
       serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"timestamp":${timestamp}}`;
     }
@@ -216,6 +220,7 @@ function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
 module.exports = {
   buildFullFrame,
   createJsonPatch,
+  DELTA_MAX_PATCH_BYTES,
   DELTA_MAX_PATCH_OPS,
   DELTA_SNAPSHOT_INTERVAL_MS,
   digestBroadcastState,

@@ -4,6 +4,7 @@ import {
 } from './AgentLayerRecords.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { drawEventShape, clearEventShapeCache } from '../shared/EventShapes.js';
+import { isWaitingOnCrew, TurnState } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { modelBehaviorProfile, moodBehaviorMultiplier } from '../../domain/value-objects/AgentMood.js';
 import { THEME, STATUS_VISUALS, PROVIDER_HUES, WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
@@ -70,7 +71,7 @@ import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyP
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
-import { tileToWorld, worldToTile } from './Projection.js';
+import { tileToWorld, worldTileX, worldTileY } from './Projection.js';
 import {
     RESOURCE_OWNERSHIP,
     registerRendererResourceEstimateProvider,
@@ -124,6 +125,33 @@ import { AgentMotionController, GROUND_SIT_SEAT_DY, DISTRESS_ERRORED, IDLE_FRAME
 export { QUAY_PLACES } from './AgentMotionController.js';
 export { CODEX_WEAPON_ASSETS };
 
+// Numeric keys share the lifetime of the string-keyed cell measurements.
+// The profile commit and resource release already clear this map.
+function facingGeometry(sprite, direction) {
+    const cache = sprite._cellBoundsCache;
+    const version = sprite.assets?.assetVersion;
+    const generation = sprite.spriteCanvas.__cvSourceGeneration;
+    const sheet = sprite.spriteSheet;
+    let stable = cache.get(direction);
+    if (!stable || stable.sheet !== sheet || stable.version !== version || stable.generation !== generation) {
+        stable = { sheet, version, generation, width: null, anchor: null };
+        cache.set(direction, stable);
+    }
+    return stable;
+}
+
+// The stagger is per identity. Heat and strain only change its modulus.
+function moteSeeds(sprite) {
+    const id = sprite.agent?.id || '';
+    if (sprite._moteSeeds?.id === id) return sprite._moteSeeds;
+    return sprite._moteSeeds = {
+        id,
+        moodMote: Math.abs(sprite._hash(`${id}:mood-mote`)),
+        strainSweat: Math.abs(sprite._hash(`${id}:strain-sweat`)),
+        tokenFlow: Math.abs(sprite._hash(`${id}:token-flow`)),
+    };
+}
+
 // A resolved action owns its hands. Only the three contact strips invite a
 // ritual beat. In particular a read cell already contains the turning book.
 function visibleToolRitual(sprite, geometry) {
@@ -160,7 +188,177 @@ const SIGNATURE_MIN_ZOOM = 3;
 const IMPOSTOR_TOP = -16;
 const IMPOSTOR_HALF_WIDTHS = Object.freeze([1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 6, 6, 5, 4, 3, 3, 2, 1]);
 const IMPOSTOR_OUTLINE = '#070a0c';
-const XRAY_SILHOUETTE_CACHE_MAX = 16;
+const XRAY_SILHOUETTE_CACHE_MAX = 192;
+const XRAY_MASKED_CACHE_MAX = 160;
+// Both LRUs at 92px need 11.4 MiB. Larger cells share the same allowance.
+const XRAY_CACHE_BYTES = 12 * 1024 * 1024;
+const XRAY_SILHOUETTES = new Map();
+const XRAY_MASKED = new Map();
+const XRAY_POSE_BY_CANVAS = new WeakMap();
+let xrayCacheBytes = 0;
+
+// Committed sheets and strips are replaced by identity. Include explicit
+// revision stamps too, for sources repainted on the same backing store.
+function xraySourceKey(source) {
+    const revision = source.__cvGeneration == null && source.__cvSourceGeneration == null
+        ? '' : JSON.stringify([source.__cvGeneration, source.__cvSourceGeneration]);
+    return `${sourceGeneration(source)},${source.width},${source.height},${revision}`;
+}
+
+function touchXray(cache, key) {
+    const entry = cache.get(key);
+    if (entry) {
+        cache.delete(key);
+        cache.set(key, entry);
+    }
+    return entry;
+}
+
+function evictXray(cache, key) {
+    const entry = cache.get(key);
+    cache.delete(key);
+    if (entry.pose) {
+        entry.pose.masks.delete(key);
+    } else {
+        // No future draw can reuse a mask once its silhouette ID retires.
+        for (const maskKey of entry.masks) evictXray(XRAY_MASKED, maskKey);
+        for (const owner of entry.owners) owner.delete(key);
+        XRAY_POSE_BY_CANVAS.delete(entry.canvas);
+    }
+    xrayCacheBytes -= canvasEstimateBytes(entry.canvas);
+    releaseCanvasBackingStore(entry.canvas);
+}
+
+function cacheXray(key, canvas, pose = null) {
+    const cache = pose ? XRAY_MASKED : XRAY_SILHOUETTES;
+    const limit = pose ? XRAY_MASKED_CACHE_MAX : XRAY_SILHOUETTE_CACHE_MAX;
+    const bytes = canvasEstimateBytes(canvas);
+    if (bytes * (pose ? 2 : 1) > XRAY_CACHE_BYTES) return null;
+    if (cache.size >= limit) evictXray(cache, cache.keys().next().value);
+    while (xrayCacheBytes + bytes > XRAY_CACHE_BYTES) {
+        const oldest = XRAY_MASKED.size ? XRAY_MASKED : XRAY_SILHOUETTES;
+        evictXray(oldest, oldest.keys().next().value);
+    }
+    const entry = pose ? { canvas, pose } : { canvas, owners: new Set(), masks: new Set() };
+    if (pose) pose.masks.add(key);
+    else XRAY_POSE_BY_CANVAS.set(canvas, entry);
+    cache.set(key, entry);
+    xrayCacheBytes += bytes;
+    return entry;
+}
+
+// The profile-swap hook clears this index like the former private cache.
+// Only keys live here, so it can never resize another sprite's canvas.
+class XrayPoseRefs extends Map {
+    retain(key, entry) {
+        this.delete(key);
+        this.set(key, null);
+        entry.owners.add(this);
+        if (this.size > 16) this.release(this.keys().next().value);
+    }
+
+    release(key) {
+        const entry = XRAY_SILHOUETTES.get(key);
+        this.delete(key);
+        entry.owners.delete(this);
+        if (!entry.owners.size) evictXray(XRAY_SILHOUETTES, key);
+    }
+
+    clear() {
+        for (const key of this.keys()) this.release(key);
+    }
+}
+
+// The occlusion pass pools and mutates hits and ranges every frame. Record
+// only their normalized numbers for the synchronous miss path, never images.
+// Each command is [occluder index, dx, dy, top, left, right].
+const XRAY_CLIPS = [];
+function xrayOcclusionKey(occluders, dstX, dstY, dstW, dstH) {
+    XRAY_CLIPS.length = 0;
+    let key = '';
+    let hasImage = false;
+    for (let i = 0; i < occluders.length; i++) {
+        const occ = occluders[i];
+        if (!occ?.image) continue;
+        hasImage = true;
+        const top = occ.rowStart > 0 ? Math.max(0, Math.floor(occ.dy + occ.rowStart - dstY)) : 0;
+        if (top >= dstH) continue;
+        const dx = Math.round(occ.dx - dstX);
+        const dy = Math.round(occ.dy - dstY);
+        let ranges = '';
+        if (Array.isArray(occ.clipRanges)) {
+            for (const [x0, x1] of occ.clipRanges) {
+                const left = Math.max(0, Math.floor(x0 - dstX));
+                const right = Math.min(dstW, Math.ceil(x1 - dstX));
+                if (right <= left) continue;
+                ranges += `:${left},${right}`;
+                XRAY_CLIPS.push(i, dx, dy, top, left, right);
+            }
+            if (!ranges) continue;
+        } else {
+            XRAY_CLIPS.push(i, dx, dy, top, 0, top ? dstW : 0);
+        }
+        key += `|${xraySourceKey(occ.image)},${dx},${dy},${top}${ranges}`;
+    }
+    // No image means the direct silhouette fallback. An empty intersection
+    // with real occluders instead means there is nothing to paint.
+    return hasImage ? key : null;
+}
+
+function buildMaskedXray(key, silhouette, occluders, dstW, dstH) {
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    paintMaskedXray(ctx, silhouette, occluders, dstH);
+    const pose = XRAY_POSE_BY_CANVAS.get(silhouette);
+    if (pose) cacheXray(key, canvas, pose);
+    return canvas;
+}
+
+// Walker offsets usually last one frame. Keep their masks out of the pose LRU.
+function buildMaskedXrayIntoScratch(silhouette, occluders, dstW, dstH) {
+    const canvas = AgentSprite._xrayMaskScratch ||= document.createElement('canvas');
+    if (!AgentSprite._xrayMaskContext || canvas.width < dstW) canvas.width = dstW;
+    if (!AgentSprite._xrayMaskContext || canvas.height < dstH) canvas.height = dstH;
+    const ctx = AgentSprite._xrayMaskContext ||= canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, dstW, dstH);
+    paintMaskedXray(ctx, silhouette, occluders, dstH);
+    return canvas;
+}
+
+function paintMaskedXray(ctx, silhouette, occluders, dstH) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalCompositeOperation = 'source-over';
+    try {
+        for (let i = 0; i < XRAY_CLIPS.length; i += 6) {
+            const image = occluders[XRAY_CLIPS[i]].image;
+            const top = XRAY_CLIPS[i + 3];
+            const left = XRAY_CLIPS[i + 4];
+            const right = XRAY_CLIPS[i + 5];
+            if (right) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(left, top, right - left, dstH - top);
+                ctx.clip();
+                try {
+                    ctx.drawImage(image, XRAY_CLIPS[i + 1], XRAY_CLIPS[i + 2]);
+                } finally {
+                    ctx.restore();
+                }
+            } else {
+                ctx.drawImage(image, XRAY_CLIPS[i + 1], XRAY_CLIPS[i + 2]);
+            }
+        }
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.drawImage(silhouette, 0, 0);
+    } finally {
+        ctx.globalCompositeOperation = 'source-over';
+    }
+}
 
 function parseHexRgb(value) {
     const raw = String(value || '#ffffff').replace('#', '');
@@ -839,7 +1037,10 @@ export class AgentSprite {
         // Despite the cache name, these are Canvas source backings. Their GL
         // uploads remain separate GPU-owned leaves in the renderer ledger.
         const layerStats = layerCacheStats();
+        const xrayEstimateBytes = xrayCacheBytes + canvasEstimateBytes(AgentSprite._budgetImpostorMaskCanvas)
+            + canvasEstimateBytes(AgentSprite._xrayMaskScratch);
         const cpuDerivedEstimateBytes = compositorEstimateBytes
+            + xrayEstimateBytes
             + processedSpriteEstimateBytes
             + codexEquipmentEstimateBytes
             + layerStats.layerCacheBytes
@@ -865,6 +1066,9 @@ export class AgentSprite {
             processedSpriteEstimateBytes,
             compositorEstimateBytes,
             privateDerivedEstimateBytes,
+            xraySilhouettes: XRAY_SILHOUETTES.size,
+            xrayMasked: XRAY_MASKED.size,
+            xrayEstimateBytes,
             gpuAgentMaterialAtlasEstimateBytes,
             gpuAgentEmissiveAtlasEstimateBytes,
             cpuDerivedEstimateBytes,
@@ -888,6 +1092,10 @@ export class AgentSprite {
                 packedGeometrySheets: {
                     ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
                     estimateBytes: packedGeometryEstimateBytes,
+                },
+                xrayCanvases: {
+                    ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
+                    estimateBytes: xrayEstimateBytes,
                 },
                 perSpriteEffectCells: {
                     ownershipClass: RESOURCE_OWNERSHIP.CPU_DERIVED,
@@ -965,6 +1173,12 @@ export class AgentSprite {
     }
 
     static releaseSharedCaches() {
+        // X-ray bitmaps are only borrowed synchronously during a draw.
+        for (const key of XRAY_SILHOUETTES.keys()) evictXray(XRAY_SILHOUETTES, key);
+        releaseCanvasBackingStore(AgentSprite._xrayMaskScratch);
+        AgentSprite._xrayMaskScratch = AgentSprite._xrayMaskContext = null;
+        releaseCanvasBackingStore(AgentSprite._budgetImpostorMaskCanvas);
+        AgentSprite._budgetImpostorMaskCanvas = null;
         // Drop cache ownership without mutating backing stores. A renderer
         // replacement can overlap briefly with the previous renderer, and the
         // incoming sprites may already reference one of these shared canvases.
@@ -1354,7 +1568,13 @@ export class AgentSprite {
         const primary = this.selected
             || this.agent?.status === AgentStatus.ERRORED
             || this.agent?.status === AgentStatus.WAITING_ON_USER;
-        refs.owners.set(this._resourceOwnerKey, { selected: this.selected, primary });
+        // A steady frame has no new pins. Suspension clears the manager's
+        // pins and advances its load generation, so a resumed World re-pins.
+        const owner = refs.owners.get(this._resourceOwnerKey);
+        const generation = refs.assets?._loadGeneration;
+        if (!assetIds.length && owner && owner.selected === this.selected
+            && owner.primary === primary && owner.generation === generation) return;
+        refs.owners.set(this._resourceOwnerKey, { selected: this.selected, primary, generation });
         if (this.selected) refs.selectedOwners.add(this._resourceOwnerKey);
         else refs.selectedOwners.delete(this._resourceOwnerKey);
         if (primary) refs.primaryOwners.add(this._resourceOwnerKey);
@@ -1397,11 +1617,6 @@ export class AgentSprite {
                 pixels += (canvas?.width || 0) * (canvas?.height || 0);
             }
         }
-        if (this._xraySilhouetteCache) {
-            for (const entry of this._xraySilhouetteCache.values()) {
-                pixels += (entry?.canvas?.width || 0) * (entry?.canvas?.height || 0);
-            }
-        }
         if (pixels > 0) PRIVATE_DERIVED_CACHE_ESTIMATES.set(this._resourceOwnerKey, pixels * 4);
         else PRIVATE_DERIVED_CACHE_ESTIMATES.delete(this._resourceOwnerKey);
     }
@@ -1423,6 +1638,11 @@ export class AgentSprite {
     }
 
     _restPlaceForState() {
+        // Both the reroute and the seat synchronizer check this each tick.
+        // An ordinary worker with no wait or crowd leg has no rest target.
+        if (this.agent?.status === AgentStatus.WORKING && !this._crowd.place
+            && this._subagentWait === null && this.agent.turnState !== TurnState.TOOL_PENDING
+            && this.agent.turnState !== TurnState.AWAITING_INPUT) return null;
         return AgentMotionController._restPlaceForState.call(this);
     }
 
@@ -1524,6 +1744,11 @@ export class AgentSprite {
     }
 
     _waitsForPint(now) {
+        // Crowd, route and rest checks all ask each tick. Only a pending
+        // call, an awaiting lead or a completed lead can start a new wait.
+        const agent = this.agent;
+        if (this._subagentWait === null && agent?.status !== AgentStatus.COMPLETED
+            && agent?.turnState !== TurnState.TOOL_PENDING && agent?.turnState !== TurnState.AWAITING_INPUT) return false;
         return AgentMotionController._waitsForPint.call(this, now);
     }
 
@@ -2190,8 +2415,7 @@ export class AgentSprite {
 
     _currentBridgeLift() {
         if (!this.getBridgeLift) return 0;
-        const tile = worldToTile(this.x, this.y);
-        const lift = Number(this.getBridgeLift(tile.tileX, tile.tileY)) || 0;
+        const lift = Number(this.getBridgeLift(worldTileX(this.x, this.y), worldTileY(this.x, this.y))) || 0;
         return Math.max(0, lift);
     }
 
@@ -2199,9 +2423,9 @@ export class AgentSprite {
         return this.y - this._currentBridgeLift();
     }
 
-    withBridgeLift(callback) {
+    withBridgeLift(callback, lift = null) {
         if (typeof callback !== 'function') return undefined;
-        const lift = this._currentBridgeLift();
+        lift ??= this._currentBridgeLift();
         if (lift <= 0) return callback();
         // Rendering reads this.y throughout the anchored effect stack. Shift it
         // only for the synchronous draw, then restore the base Y so painter
@@ -2220,7 +2444,9 @@ export class AgentSprite {
     }
 
     draw(ctx, zoom = 1, renderMode = 'full') {
-        return this.withBridgeLift(() => this._drawAtScreenPosition(ctx, zoom, renderMode));
+        const lift = this._currentBridgeLift();
+        if (lift <= 0) return this._drawAtScreenPosition(ctx, zoom, renderMode);
+        return this.withBridgeLift(() => this._drawAtScreenPosition(ctx, zoom, renderMode), lift);
     }
 
     _drawAtScreenPosition(ctx, zoom = 1, renderMode = 'full') {
@@ -2333,7 +2559,8 @@ export class AgentSprite {
     // VisitIntentManager.js. Returns the matching CONTEXT_PRESSURE_LEVELS entry
     // or null when fullness is unknown or below the lowest threshold.
     _contextPressureLevel() {
-        const tokens = this.agent?.tokens || {};
+        const tokens = this.agent?.tokens;
+        if (!tokens) return null;
         const current = Number(tokens.contextWindow ?? 0) || 0;
         const max = Number(tokens.contextWindowMax ?? 0) || 0;
         if (current <= 0 || max <= 0) return null;
@@ -2369,7 +2596,7 @@ export class AgentSprite {
         // stagger per agent so a strained crowd does not bead in unison.
         const intensity = this._clamp((level.ratio - 0.85) / 0.15, 0, 1);
         const period = Math.round(1800 - intensity * 900);
-        const offset = Math.abs(this._hash(`${this.agent?.id || ''}:strain-sweat`)) % period;
+        const offset = moteSeeds(this).strainSweat % period;
         const beat = Math.floor((Date.now() + offset) / period);
         if (beat === this._strainSweatBeat) return;
         this._strainSweatBeat = beat;
@@ -2400,8 +2627,11 @@ export class AgentSprite {
     // facing, so the shadow does not shimmer with swinging arms mid-stride.
     _stableContentWidth() {
         if (!validSpriteSource(this.spriteCanvas) || !this.spriteSheet) return DEFAULT_BODY_BOX.right - DEFAULT_BODY_BOX.left;
+        const stable = facingGeometry(this, this.direction);
+        if (stable.width != null) return stable.width;
         const bounds = this._getCellContentBounds(this.spriteSheet.cell('idle', this.direction, 0));
-        return bounds.maxX - bounds.minX + 1;
+        stable.width = bounds.maxX - bounds.minX + 1;
+        return stable.width;
     }
 
     // Plan 2.3 — the ground mark set all backends paint: one contact shadow,
@@ -2422,11 +2652,11 @@ export class AgentSprite {
             status,
             selected: this.selected,
             hovered: this.hovered,
-            accent: this._providerAccentColor(),
-            trim: this._providerTrimColor(),
             repo: this._repoRingColor,
             routineStatus: this._routineStatusAdmitted,
             routineAlpha: routineGate?.alpha ?? null,
+            stillWork: routineGate?.unconditional === true,
+            memo: this._groundMarkMemo ||= {},
             // 2.8 — the body keeps its lamp choice between frames.
             owner: this,
         });
@@ -3123,8 +3353,8 @@ export class AgentSprite {
     // visible behind a building's front-half. Avoids the full-sprite-sheet
     // blit that drawing via SpriteRenderer.drawSilhouette would produce
     // against multi-direction agent sheets.
-    drawXraySilhouette(ctx, mode = 'selected', occluders = null) {
-        return this.withBridgeLift(() => this._drawXraySilhouetteAtScreenPosition(ctx, mode, occluders));
+    drawXraySilhouette(ctx, mode = 'selected', occluders = null, contextReady = false) {
+        return this.withBridgeLift(() => this._drawXraySilhouetteAtScreenPosition(ctx, mode, occluders, contextReady));
     }
 
     _xrayPalette(mode) {
@@ -3133,23 +3363,13 @@ export class AgentSprite {
 
     _getXraySilhouetteCanvas(body, dstW, dstH, mode) {
         if (typeof document === 'undefined') return null;
-        const key = `${mode}|${body.sx},${body.sy},${body.sw}x${body.sh}|${dstW}x${dstH}`;
-        const cache = this._xraySilhouetteCache || (this._xraySilhouetteCache = new Map());
-        const existing = cache.get(key);
+        const key = `${xraySourceKey(body.canvas)}|${mode}|${body.sx},${body.sy},${body.sw},${body.sh}|${dstW},${dstH}`;
+        const refs = this._xraySilhouetteCache instanceof XrayPoseRefs
+            ? this._xraySilhouetteCache : (this._xraySilhouetteCache = new XrayPoseRefs());
+        const existing = touchXray(XRAY_SILHOUETTES, key);
         if (existing) {
-            if (existing.source === body.canvas) {
-                cache.delete(key);
-                cache.set(key, existing);
-                return existing.canvas;
-            }
-            cache.delete(key);
-            releaseCanvasBackingStore(existing.canvas);
-        }
-        while (cache.size >= XRAY_SILHOUETTE_CACHE_MAX) {
-            const oldestKey = cache.keys().next().value;
-            const oldest = cache.get(oldestKey);
-            cache.delete(oldestKey);
-            releaseCanvasBackingStore(oldest?.canvas);
+            refs.retain(key, existing);
+            return existing.canvas;
         }
         const canvas = document.createElement('canvas');
         canvas.width = dstW;
@@ -3194,8 +3414,8 @@ export class AgentSprite {
             }
         }
         sctx.putImageData(imgData, 0, 0);
-        cache.set(key, { source: body.canvas, canvas });
-        this._updatePrivateDerivedEstimate();
+        const entry = cacheXray(key, canvas);
+        if (entry) refs.retain(key, entry);
         return canvas;
     }
 
@@ -3231,7 +3451,7 @@ export class AgentSprite {
         };
     }
 
-    _drawXraySilhouetteAtScreenPosition(ctx, mode = 'selected', occluders = null) {
+    _drawXraySilhouetteAtScreenPosition(ctx, mode = 'selected', occluders = null, contextReady = false) {
         if (this._lowZoomImpostor || (!this.selected && this._zoom < 1)) return;
         const body = this._budgetImpostorXray ? this._getBudgetImpostorPoseCell() : this._poseCell;
         if ((!this._budgetImpostorXray && !this.spriteCanvas) || !body?.canvas || !(body.sw > 0) || !(body.sh > 0)) return;
@@ -3240,74 +3460,32 @@ export class AgentSprite {
         const dstH = Math.max(1, Math.round(body.sh * drawScale));
         const dstX = Math.round(body.dx);
         const dstY = Math.round(body.dy);
+        const mask = Array.isArray(occluders) && typeof document !== 'undefined'
+            ? xrayOcclusionKey(occluders, dstX, dstY, dstW, dstH) : null;
+        if (mask === '') return;
         const silhouette = this._getXraySilhouetteCanvas(body, dstW, dstH, mode);
         if (!silhouette) return;
 
-        let hasValidOccluders = false;
-        if (Array.isArray(occluders)) {
-            for (let i = 0; i < occluders.length; i++) {
-                if (occluders[i]?.image) {
-                    hasValidOccluders = true;
-                    break;
-                }
-            }
+        let bitmap = silhouette;
+        if (mask) {
+            const key = `${sourceGeneration(silhouette)}|${mode}|${dstW},${dstH}${mask}`;
+            bitmap = touchXray(XRAY_MASKED, key)?.canvas
+                || (this.moving
+                    ? buildMaskedXrayIntoScratch(silhouette, occluders, dstW, dstH)
+                    : buildMaskedXray(key, silhouette, occluders, dstW, dstH))
+                || silhouette;
         }
-        if (hasValidOccluders && typeof document !== 'undefined') {
-            const scratch = AgentSprite._xrayMaskScratch || (AgentSprite._xrayMaskScratch = document.createElement('canvas'));
-            if (scratch.width < dstW) scratch.width = dstW;
-            if (scratch.height < dstH) scratch.height = dstH;
-            const mctx = scratch.getContext('2d');
-            if (mctx) {
-                mctx.setTransform(1, 0, 0, 1, 0, 0);
-                mctx.imageSmoothingEnabled = false;
-                mctx.globalAlpha = 1;
-                mctx.globalCompositeOperation = 'source-over';
-                mctx.clearRect(0, 0, dstW, dstH);
-                for (let i = 0; i < occluders.length; i++) {
-                    const occ = occluders[i];
-                    if (!occ?.image) continue;
-                    const localTop = occ.rowStart > 0 ? Math.max(0, Math.floor(occ.dy + occ.rowStart - dstY)) : 0;
-                    if (localTop >= dstH) continue;
-                    if (Array.isArray(occ.clipRanges)) {
-                        for (let r = 0; r < occ.clipRanges.length; r++) {
-                            const [x0, x1] = occ.clipRanges[r];
-                            const localLeft = Math.max(0, Math.floor(x0 - dstX));
-                            const localRight = Math.min(dstW, Math.ceil(x1 - dstX));
-                            if (localRight <= localLeft) continue;
-                            mctx.save();
-                            mctx.beginPath();
-                            mctx.rect(localLeft, localTop, localRight - localLeft, dstH - localTop);
-                            mctx.clip();
-                            mctx.drawImage(occ.image, Math.round(occ.dx - dstX), Math.round(occ.dy - dstY));
-                            mctx.restore();
-                        }
-                    } else if (localTop > 0) {
-                        mctx.save();
-                        mctx.beginPath();
-                        mctx.rect(0, localTop, dstW, dstH - localTop);
-                        mctx.clip();
-                        mctx.drawImage(occ.image, Math.round(occ.dx - dstX), Math.round(occ.dy - dstY));
-                        mctx.restore();
-                    } else {
-                        mctx.drawImage(occ.image, Math.round(occ.dx - dstX), Math.round(occ.dy - dstY));
-                    }
-                }
-                mctx.globalCompositeOperation = 'source-in';
-                mctx.drawImage(silhouette, 0, 0);
-                mctx.globalCompositeOperation = 'source-over';
-                ctx.save();
-                ctx.imageSmoothingEnabled = false;
-                ctx.globalAlpha = 1;
-                ctx.drawImage(scratch, 0, 0, dstW, dstH, dstX, dstY, dstW, dstH);
-                ctx.restore();
-                return;
-            }
+        if (!contextReady) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.globalAlpha = 1;
         }
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.globalAlpha = 1;
-        ctx.drawImage(silhouette, dstX, dstY);
-        ctx.restore();
+        if (bitmap === AgentSprite._xrayMaskScratch) {
+            ctx.drawImage(bitmap, 0, 0, dstW, dstH, dstX, dstY, dstW, dstH);
+        } else {
+            ctx.drawImage(bitmap, dstX, dstY);
+        }
+        if (!contextReady) ctx.restore();
     }
 
     setGpuWorldEnabled(enabled) {
@@ -3471,8 +3649,23 @@ export class AgentSprite {
     drawGpuWorldOverlay(ctx, zoom = 1, annotationMode = 'full') {
         // Compatibility entry point: callers may invoke it on duck-typed hosts
         // that only own a gpuOverlayRenderer, so the lift wrapper is optional.
-        const draw = () => this.gpuOverlayRenderer.draw(ctx, zoom, annotationMode);
-        return typeof this.withBridgeLift === 'function' ? this.withBridgeLift(draw) : draw();
+        if (typeof this.withBridgeLift !== 'function') return this.gpuOverlayRenderer.draw(ctx, zoom, annotationMode);
+        if (this.withBridgeLift !== AgentSprite.prototype.withBridgeLift) {
+            const renderer = this.gpuOverlayRenderer;
+            return this.withBridgeLift(renderer.draw.bind(renderer, ctx, zoom, annotationMode));
+        }
+        const lift = this._currentBridgeLift();
+        if (!(lift > 0)) return this.gpuOverlayRenderer.draw(ctx, zoom, annotationMode);
+        // Mirror withBridgeLift without a per-sprite callback on the resident path.
+        const baseY = this.y;
+        this._drawBaseY = baseY;
+        this.y = baseY - lift;
+        try {
+            return this.gpuOverlayRenderer.draw(ctx, zoom, annotationMode);
+        } finally {
+            this.y = baseY;
+            this._drawBaseY = null;
+        }
     }
 
     _setGpuFrameRecord(record) {
@@ -3713,16 +3906,35 @@ export class AgentSprite {
 
     _getCellContentBounds(cell, pose = null) {
         if (!validSpriteSource(this.spriteCanvas)) return fallbackCellContentBounds(cell);
-        const key = [cell.sx, cell.sy, cell.sw, cell.sh, pose?.group || '', sourceGeneration(pose?.source),
-            this.assets?.assetVersion].join(',');
-        const cached = this._cellBoundsCache.get(key);
-        if (cached) return cached;
-        const contentKey = this._sheetContentKey();
-        const bounds = this._layerProfile
-            ? sheetMetadataEntry(pose?.source || this.spriteCanvas, contentKey, contentKey+'|'+key, () =>
-                measureCellContentBounds(this._dressedCell(cell, pose), { ...cell, sx: 0, sy: 0 }))
-            : measureCellContentBounds(this.spriteCanvas, cell, contentKey);
-        this._cellBoundsCache.set(key, bounds);
+        // A held pose often spans dozens of draws. Compare scalar inputs
+        // before constructing a key. Profile swaps clear this same map.
+        const cache = this._cellBoundsCache;
+        const last = cache.get('last');
+        const version = this.assets?.assetVersion;
+        const generation = sourceGeneration(pose?.source);
+        const group = pose?.group || '';
+        if (last && last.sx === cell.sx && last.sy === cell.sy && last.sw === cell.sw && last.sh === cell.sh
+            && last.group === group && last.generation === generation && last.version === version) return last.bounds;
+        const key = [cell.sx, cell.sy, cell.sw, cell.sh, group, generation, version].join(',');
+        let bounds = cache.get(key);
+        if (!bounds) {
+            const contentKey = this._sheetContentKey();
+            bounds = this._layerProfile
+                ? sheetMetadataEntry(pose?.source || this.spriteCanvas, contentKey, contentKey+'|'+key, () =>
+                    measureCellContentBounds(this._dressedCell(cell, pose), { ...cell, sx: 0, sy: 0 }))
+                : measureCellContentBounds(this.spriteCanvas, cell, contentKey);
+            cache.set(key, bounds);
+        }
+        const memo = last || {};
+        if (!last) cache.set('last', memo);
+        memo.sx = cell.sx;
+        memo.sy = cell.sy;
+        memo.sw = cell.sw;
+        memo.sh = cell.sh;
+        memo.group = group;
+        memo.generation = generation;
+        memo.version = version;
+        memo.bounds = bounds;
         return bounds;
     }
 
@@ -3747,9 +3959,12 @@ export class AgentSprite {
         if (!validSpriteSource(this.spriteCanvas) || !this.spriteSheet) {
             return { cx2: DEFAULT_CELL - 1, maxY: DEFAULT_CELL - 18 };
         }
+        const stable = facingGeometry(this, direction);
+        if (stable.anchor) return stable.anchor;
         const anchorKey = FOOT_ANCHOR_KEYS[direction] ?? `anchor:${direction}`;
-        const key = this._layerProfile ? this._sheetContentKey()+anchorKey : anchorKey;
-        return sheetMetadataEntry(this.spriteCanvas, this._sheetContentKey(), key, () => {
+        const contentKey = this._sheetContentKey();
+        const key = this._layerProfile ? contentKey + anchorKey : anchorKey;
+        const anchor = sheetMetadataEntry(this.spriteCanvas, contentKey, key, () => {
             const sheet = this.spriteSheet;
             const idle = this._getCellContentBounds(sheet.cell('idle', direction, 0));
             let maxY = idle.maxY;
@@ -3761,6 +3976,8 @@ export class AgentSprite {
             }
             return { cx2: idle.minX + idle.maxX, maxY };
         });
+        stable.anchor = anchor;
+        return anchor;
     }
 
     _statusVisual() {
@@ -4045,7 +4262,19 @@ export class AgentSprite {
     }
 
     _sustainedWorkStripGroup(building = undefined) {
-        return AgentMotionController._sustainedWorkStripGroup.call(this, building);
+        // Facing and drawing both need the whole-call classification. Only
+        // cache the tool/building answer. Movement and crew waits stay live.
+        const agent = this.agent;
+        if (building === undefined || typeof agent?.currentTool !== 'string' || !agent.currentTool) {
+            return AgentMotionController._sustainedWorkStripGroup.call(this, building);
+        }
+        if ((this.moving && this.motionScale > 0) || agent.status !== AgentStatus.WORKING
+            || this.visitRole || isWaitingOnCrew(agent)) return null;
+        const cached = this._workStripMemo;
+        if (cached && cached.tool === agent.currentTool && cached.building === building) return cached.group;
+        const group = AgentMotionController._sustainedWorkStripGroup.call(this, building);
+        this._workStripMemo = { tool: agent.currentTool, building, group };
+        return group;
     }
 
     _stripAuthors(meta, group) {
@@ -5240,7 +5469,7 @@ export class AgentSprite {
         else return;
 
         // Stagger beats per agent so a crowd does not pulse in unison.
-        const offset = Math.abs(this._hash(`${this.agent?.id || ''}:mood-mote`)) % period;
+        const offset = moteSeeds(this).moodMote % period;
         const beat = Math.floor((Date.now() + offset) / period);
         if (beat === this._moodMoteBeat) return;
         this._moodMoteBeat = beat;
@@ -5258,8 +5487,10 @@ export class AgentSprite {
     // 0) or any in-motion/chat/ritual state emits nothing.
     _advanceTokenFlowMotes(particleSystem, frameScale = 1) {
         // Decay the burn accumulator every frame so a burst fades over ~3 s.
-        this._tokenFlowBurn *= Math.pow(0.985, Math.max(0, frameScale));
-        if (this._tokenFlowBurn < 0.01) this._tokenFlowBurn = 0;
+        if (this._tokenFlowBurn !== 0) {
+            this._tokenFlowBurn *= Math.pow(0.985, Math.max(0, frameScale));
+            if (this._tokenFlowBurn < 0.01) this._tokenFlowBurn = 0;
+        }
 
         // Fold this frame's token delta into the accumulator regardless of draw
         // gating, so the burn rate reflects real work even mid-walk.
@@ -5279,7 +5510,7 @@ export class AgentSprite {
         // Cadence shortens as burn rises (~620 ms hot → ~1500 ms cool); stagger
         // per agent so a busy crowd does not pulse in unison.
         const period = 1500 - Math.round(this._clamp(this._tokenFlowBurn, 0, 1) * 880);
-        const offset = Math.abs(this._hash(`${this.agent?.id || ''}:token-flow`)) % period;
+        const offset = moteSeeds(this).tokenFlow % period;
         const beat = Math.floor((Date.now() + offset) / period);
         if (beat === this._tokenFlowBeat) return;
         this._tokenFlowBeat = beat;
@@ -5315,7 +5546,8 @@ export class AgentSprite {
     }
 
     _tokenFlowTotalNow() {
-        const tokens = this.agent?.tokens || {};
+        const tokens = this.agent?.tokens;
+        if (!tokens) return 0;
         const input = Number(tokens.input ?? tokens.totalInput ?? 0) || 0;
         const output = Number(tokens.output ?? tokens.totalOutput ?? 0) || 0;
         const cacheRead = Number(tokens.cacheRead ?? 0) || 0;

@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { dedupeGitEvents, extractGitEventsFromCommandSource, frozenGitEventFields, stableHash } = require('./gitEvents');
+const { dedupeGitEvents, extractCommand, extractGitEventsFromCommandSource, frozenGitEventFields, stableHash } = require('./gitEvents');
 const {
   clearTailCache,
   createDetailResponse,
@@ -69,10 +69,11 @@ const TRANSCRIPT_MAX_AGENT_LAUNCHES = 2048;
 const USAGE_ID_WINDOW = 32;
 const TRANSCRIPT_ASYNC_THRESHOLD_BYTES = Math.max(
   64 * 1024,
-  Number(process.env.CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024
+  Number(process.env.CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES) || 512 * 1024
 );
 const TRANSCRIPT_SCAN_CONCURRENCY = 1;
-const TRANSCRIPT_SCAN_QUEUE_MAX = 128;
+const TRANSCRIPT_SLICE_MS = 4;
+const TRANSCRIPT_SCAN_QUEUE_MAX = TRANSCRIPT_AGGREGATE_CACHE_MAX;
 const ORPHAN_SCAN_CACHE_MAX = 512;
 const SUBAGENT_ACTIVITY_CACHE_MAX = 8192;
 const SUBAGENT_ACTIVITY_REFRESH_MS = 30 * 1000;
@@ -229,13 +230,17 @@ function projectClaudeExecution(sessions, taskGroups = []) {
       .filter(group => group && group.groupName !== undefined && group.groupName !== null)
       .map(group => [String(group.groupName), group]),
   );
+  const crews = new Map();
+  for (const child of source) {
+    if (!child) continue;
+    const root = String(child.rootSessionId || child.parentSessionId || '');
+    if (!crews.has(root)) crews.set(root, []);
+    crews.get(root).push(child);
+  }
   return source.map((session) => {
     const sessionId = String(session?.sessionId || '');
     // A session's whole crew, nested children included (PV-15 `rootSessionId`).
-    const children = source.filter(candidate => (
-      candidate
-      && String(candidate.rootSessionId || candidate.parentSessionId || '') === sessionId
-    ));
+    const children = crews.get(sessionId) || [];
     const group = groups.get(sessionId);
     if (group) {
       const summary = summarizeTaskGroup(group);
@@ -364,7 +369,10 @@ function getSessionIdentity(sessionId) {
 }
 
 function contextWindowMaxForClaudeModel(model, provider = 'claude') {
-  return contextWindowForModel(model, provider) || 0;
+  if (!_scan) return contextWindowForModel(model, provider) || 0;
+  const key = `${provider}:${model || ''}`;
+  if (!_scan.contexts.has(key)) _scan.contexts.set(key, contextWindowForModel(model, provider) || 0);
+  return _scan.contexts.get(key);
 }
 
 function finiteNumber(value) {
@@ -996,6 +1004,30 @@ function projectClaudeTailEntry(entry) {
   return projected;
 }
 
+// History has no tool blocks. Project just the fields discovery uses.
+function historyField(value) {
+  return typeof value === 'string' ? boundedProjectionString(value, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
+}
+
+const readHistory = createJsonlReader({
+  count: 1000,
+  source: 'claude',
+  tailMaxBytes: MAX_TAIL_BYTES,
+  projectionKey: 'claude-history',
+  project(entry) {
+    if (typeof entry?.sessionId !== 'string' && typeof entry?.project !== 'string') return {};
+    return {
+      sessionId: historyField(entry.sessionId),
+      project: historyField(entry.project),
+      agentId: historyField(entry.agentId),
+      agentType: historyField(entry.agentType),
+      model: historyField(entry.model),
+      timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : historyField(entry.timestamp),
+      display: typeof entry.display === 'string' ? entry.display.substring(0, 100) : null,
+    };
+  },
+});
+
 const readJsonLines = createJsonlReader({
   count: GIT_EVENT_SCAN_LINES,
   headMaxBytes: MAX_HEAD_BYTES,
@@ -1223,15 +1255,19 @@ function estimateJsonValueBytes(value) {
       bytes += 8;
     } else if (typeof current === 'object' && !seen.has(current)) {
       seen.add(current);
-      if (Array.isArray(current)) {
+      if (current instanceof Map || current instanceof Set) {
+        bytes += 48 + current.size * 32;
+        for (const item of current.values()) stack.push(item);
+        if (current instanceof Map) for (const key of current.keys()) stack.push(key);
+      } else if (Array.isArray(current)) {
         bytes += 32 + (current.length * 8);
         for (const item of current) stack.push(item);
       } else {
-        const entries = Object.entries(current);
-        bytes += 48 + (entries.length * 16);
-        for (const [key, item] of entries) {
-          bytes += estimateStringBytes(key);
-          stack.push(item);
+        bytes += 48;
+        for (const key in current) {
+          if (!Object.hasOwn(current, key)) continue;
+          bytes += 16 + estimateStringBytes(key);
+          stack.push(current[key]);
         }
       }
     }
@@ -1329,28 +1365,40 @@ function tailEntries(filePath, count) {
   return entries.slice(-count);
 }
 
-// SV-1 — what a scan derives from one transcript (summary inputs, turn
-// state, permission mode, edges, tool results, git events, projection) is
-// memoized on the file's identity, so rescanning an unchanged transcript
-// costs a stat per derivation and reads nothing. Clock-derived output
-// (dialogue freshness) is recomputed from the memoized inputs on every call.
-const DERIVED_MEMO_MAX = 256;
+// Scope filesystem observations to one synchronous list pass. Standalone
+// readers and the async commit check always observe the path afresh.
+let _scan = null;
+function transcriptStat(filePath) {
+  if (!_scan) return fs.statSync(filePath);
+  if (_scan.stats.has(filePath)) return _scan.stats.get(filePath);
+  let stat;
+  try { stat = fs.statSync(filePath, { throwIfNoEntry: false }); }
+  catch (error) { noteReadFailure(error, filePath); }
+  _scan.stats.set(filePath, stat);
+  return stat;
+}
+
+const DERIVED_MEMO_MAX = TRANSCRIPT_AGGREGATE_CACHE_MAX;
 const _derivedMemo = new Map();
 const _derivedMemoStats = { hits: 0, misses: 0, evictions: 0 };
 
 function transcriptIdentity(filePath) {
+  if (_scan?.identities.has(filePath)) return _scan.identities.get(filePath);
   try {
-    const stat = fs.statSync(filePath);
+    const stat = transcriptStat(filePath);
+    if (!stat) return null;
     const identity = statIdentity(stat);
-    identity.ctimeMs = Number(stat.ctimeMs) || 0;
     identity.key = `${identity.dev}:${identity.ino}:${identity.size}:${identity.mtimeMs}:${identity.ctimeMs}`;
+    _scan?.identities.set(filePath, identity);
     return identity;
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, filePath);
     return null;
   }
 }
 
 function derivedMemoFor(filePath) {
+  if (_scan?.memos.has(filePath)) return _scan.memos.get(filePath);
   const identity = filePath ? transcriptIdentity(filePath) : null;
   if (!identity) {
     if (filePath) _derivedMemo.delete(filePath);
@@ -1364,6 +1412,7 @@ function derivedMemoFor(filePath) {
     _derivedMemo.delete(_derivedMemo.keys().next().value);
     _derivedMemoStats.evictions++;
   }
+  _scan?.memos.set(filePath, memo);
   return memo;
 }
 
@@ -1530,6 +1579,9 @@ function createTranscriptAggregate(filePath) {
     guard: Buffer.alloc(0),
     trailing: Buffer.alloc(0),
     discardingLine: false,
+    list: createTranscriptList(),
+    headLines: 0,
+    headBytes: 0,
     usage: emptyTokenUsage(),
     usageById: new Map(),
     activity: {},
@@ -1549,6 +1601,7 @@ function cloneTranscriptAggregate(aggregate) {
     ...aggregate,
     guard: Buffer.from(aggregate.guard),
     trailing: Buffer.from(aggregate.trailing),
+    list: cloneTranscriptList(aggregate.list),
     usage: { ...aggregate.usage },
     usageById: new Map(aggregate.usageById),
     activity: cloneClaudeActivity(aggregate.activity),
@@ -1569,6 +1622,10 @@ function appendTranscriptGuard(aggregate, chunk) {
 }
 
 function addTranscriptEntry(aggregate, entry) {
+  if (aggregate.headLines <= 200 && aggregate.headBytes <= MAX_HEAD_BYTES) {
+    foldFirstPrompt(aggregate.list, entry);
+  }
+  foldTranscriptList(aggregate.list, entry);
   const msg = isClaudeConversationRecord(entry) ? entry.message : null;
   const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg);
   addTranscriptProjectionEntry(aggregate.projection, entry, msg, prompt);
@@ -1658,6 +1715,10 @@ function addTranscriptEntry(aggregate, entry) {
 }
 
 function parseTranscriptLine(aggregate, lineBuffer) {
+  if (aggregate.headLines <= 200) {
+    aggregate.headLines++;
+    aggregate.headBytes += lineBuffer.length + 1;
+  }
   let line = lineBuffer;
   if (line.length > 0 && line[line.length - 1] === 13) line = line.subarray(0, line.length - 1);
   if (line.length === 0) return;
@@ -1674,6 +1735,7 @@ function appendTranscriptPartial(aggregate, segment) {
   if (aggregate.trailing.length + segment.length > TRANSCRIPT_MAX_LINE_BYTES) {
     aggregate.trailing = Buffer.alloc(0);
     aggregate.discardingLine = true;
+    aggregate.headBytes = MAX_HEAD_BYTES + 1;
     _transcriptAggregateStats.oversizedLines++;
     return;
   }
@@ -1682,9 +1744,8 @@ function appendTranscriptPartial(aggregate, segment) {
     : Buffer.from(segment);
 }
 
-function processTranscriptChunk(aggregate, chunk) {
-  appendTranscriptGuard(aggregate, chunk);
-  let offset = 0;
+function processTranscriptChunk(aggregate, chunk, offset = 0, deadline = Infinity) {
+  if (!offset) appendTranscriptGuard(aggregate, chunk);
   while (offset < chunk.length) {
     const newline = chunk.indexOf(10, offset);
     if (newline === -1) {
@@ -1698,6 +1759,7 @@ function processTranscriptChunk(aggregate, chunk) {
       aggregate.trailing = Buffer.alloc(0);
     } else if (aggregate.trailing.length + segment.length > TRANSCRIPT_MAX_LINE_BYTES) {
       aggregate.trailing = Buffer.alloc(0);
+      aggregate.headBytes = MAX_HEAD_BYTES + 1;
       _transcriptAggregateStats.oversizedLines++;
     } else {
       const line = aggregate.trailing.length
@@ -1707,7 +1769,9 @@ function processTranscriptChunk(aggregate, chunk) {
       parseTranscriptLine(aggregate, line);
     }
     offset = newline + 1;
+    if (deadline !== Infinity && performance.now() >= deadline) return offset;
   }
+  return chunk.length;
 }
 
 function statIdentity(stat) {
@@ -1716,6 +1780,7 @@ function statIdentity(stat) {
     ino: Number(stat.ino) || 0,
     size: Number(stat.size) || 0,
     mtimeMs: Number(stat.mtimeMs) || 0,
+    ctimeMs: Number(stat.ctimeMs) || 0,
   };
 }
 
@@ -1724,7 +1789,7 @@ function sameTranscriptTarget(left, right) {
     && left.dev === right.dev
     && left.ino === right.ino
     && left.size === right.size
-    && left.mtimeMs === right.mtimeMs;
+    && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
 
 function estimateTranscriptAggregateBytes(aggregate) {
@@ -1734,6 +1799,7 @@ function estimateTranscriptAggregateBytes(aggregate) {
     + (aggregate.guard?.byteLength || 0)
     + (aggregate.trailing?.byteLength || 0)
     + estimateJsonValueBytes(aggregate.usage);
+  bytes += estimateJsonValueBytes([aggregate.list, aggregate.displayList, aggregate.usageById]);
   bytes += estimateJsonValueBytes(aggregate.projection);
   bytes += estimateJsonValueBytes(aggregate.activity);
   if (aggregate.displayActivity !== aggregate.activity) bytes += estimateJsonValueBytes(aggregate.displayActivity);
@@ -1814,9 +1880,6 @@ function invalidateTranscriptPath(filePath) {
   deleteTranscriptRecord(filePath);
   deleteSessionEntryRecord(filePath);
   _derivedMemo.delete(filePath);
-  for (const key of _firstPromptCache.keys()) {
-    if (key.startsWith(`${filePath}\0`)) _firstPromptCache.delete(key);
-  }
   deleteTailState(filePath);
 }
 
@@ -1891,6 +1954,8 @@ function finishTranscriptAggregate(aggregate, target) {
   aggregate.ino = target.ino;
   aggregate.size = target.size;
   aggregate.mtimeMs = target.mtimeMs;
+  aggregate.ctimeMs = target.ctimeMs;
+  aggregate.displayList = aggregate.list;
   aggregate.displayActivity = aggregate.activity;
   aggregate.displayUsage = aggregate.usage;
   aggregate.displayLaunches = aggregate.launches;
@@ -1901,6 +1966,9 @@ function finishTranscriptAggregate(aggregate, target) {
     if (trailing[trailing.length - 1] === 13) trailing = trailing.subarray(0, trailing.length - 1);
     try {
       const provisional = {
+        list: cloneTranscriptList(aggregate.list),
+        headLines: aggregate.headLines + 1,
+        headBytes: aggregate.headBytes + trailing.length,
         usage: { ...aggregate.usage },
         usageById: new Map(aggregate.usageById),
         activity: cloneClaudeActivity(aggregate.activity),
@@ -1909,6 +1977,7 @@ function finishTranscriptAggregate(aggregate, target) {
         background: aggregate.background,
       };
       addTranscriptEntry(provisional, JSON.parse(trailing.toString('utf8')));
+      aggregate.displayList = provisional.list;
       aggregate.displayActivity = provisional.activity;
       aggregate.displayUsage = provisional.usage;
       aggregate.displayLaunches = provisional.launches;
@@ -1960,6 +2029,26 @@ function notifyTranscriptDataReady(filePath, reason) {
   }
 }
 
+// Prepare the expensive, clock-independent presentation inputs as each
+// stream lands. A single poll should never pay to sanitize an entire fleet.
+function prepareTranscriptView(task, aggregate) {
+  const view = task.record.view;
+  if (!view) return;
+  const previous = _scan;
+  _scan = createListScan();
+  _scan.identities.set(task.filePath, task.target);
+  _scan.aggregates.set(task.filePath, aggregate);
+  try {
+    const { filePath } = task;
+    const { project, tailCount, context } = view;
+    const detail = getClaudeTranscriptSummary(filePath, tailCount, project);
+    getTranscriptProjection(filePath, project, detail.model);
+    if (context) getClaudeToolResults(filePath, context.sessionId);
+  } finally {
+    _scan = previous;
+  }
+}
+
 function runNextTranscriptScan() {
   if (_adapterShutdown) return;
   while (_activeTranscriptScans < TRANSCRIPT_SCAN_CONCURRENCY && _transcriptScanQueue.length > 0) {
@@ -1987,6 +2076,7 @@ function runNextTranscriptScan() {
       const currentRecord = _transcriptAggregateCache.get(task.filePath);
       if (currentRecord === task.record && currentRecord?.generation === task.generation) {
         currentRecord.pendingTarget = null;
+        _derivedMemo.delete(task.filePath);
         if (err) {
           _transcriptAggregateStats.scanErrors++;
         } else {
@@ -2005,13 +2095,16 @@ function runNextTranscriptScan() {
           const commit = Boolean(currentTarget)
             && currentTarget.dev === task.target.dev
             && currentTarget.ino === task.target.ino
-            && currentTarget.size >= task.target.size
+            && (currentTarget.size > task.target.size || sameTranscriptTarget(currentTarget, task.target))
             && received === task.target.size - task.start
             && transcriptGuardMatches(task.filePath, finished)
             && (!headGuard || transcriptWindowMatches(task.filePath, task.start + headGuard.length, headGuard))
             && (task.mode !== 'append' || transcriptGuardMatches(task.filePath, task.baseAggregate));
           if (commit) {
             currentRecord.aggregate = finished;
+            if (sameTranscriptTarget(currentTarget, task.target)) {
+              try { prepareTranscriptView(task, finished); } catch { /* retry derivation on the next poll */ }
+            }
             _transcriptAggregateStats.asyncCompletions++;
           } else {
             _transcriptAggregateStats.staleAsyncScans++;
@@ -2038,6 +2131,43 @@ function runNextTranscriptScan() {
       continue;
     }
     _activeTranscriptStreams.set(stream, { task, aggregate });
+    let processing = false;
+    let ended = false;
+    // Streams can deliver a dense chunk or EOF while a slice is paused.
+    // Never commit before the final deferred line has been folded.
+    let gitIndex = 0;
+    const finish = () => {
+      if (processing || !ended || settled || _adapterShutdown || task.epoch !== _transcriptScanEpoch) return;
+      // Warm parsed git evidence in bounded slices, so the first list poll
+      // after settlement does not parse every command across all sessions.
+      const context = record.view?.context;
+      if (context && record.generation === task.generation) {
+        const key = JSON.stringify(context);
+        const deadline = performance.now() + TRANSCRIPT_SLICE_MS;
+        while (gitIndex < aggregate.list.gitCalls.length) {
+          const call = aggregate.list.gitCalls[gitIndex++];
+          try { toolCallGitEvents(call, context, key); } catch { /* skip malformed input */ }
+          if (performance.now() >= deadline) {
+            setImmediate(finish);
+            return;
+          }
+        }
+      }
+      settle();
+    };
+    const consume = (chunk, offset) => {
+      if (settled || _adapterShutdown || task.epoch !== _transcriptScanEpoch) return;
+      const next = processTranscriptChunk(aggregate, chunk, offset, performance.now() + TRANSCRIPT_SLICE_MS);
+      if (next < chunk.length) {
+        processing = true;
+        stream.pause();
+        setImmediate(consume, chunk, next);
+      } else if (processing) {
+        processing = false;
+        stream.resume();
+        finish();
+      }
+    };
     stream.on('data', (chunk) => {
       received += chunk.length;
       if (_adapterShutdown || task.epoch !== _transcriptScanEpoch) return;
@@ -2045,11 +2175,11 @@ function runNextTranscriptScan() {
         const taken = chunk.subarray(0, headGuardBytes - (headGuard ? headGuard.length : 0));
         headGuard = headGuard ? Buffer.concat([headGuard, taken]) : Buffer.from(taken);
       }
-      processTranscriptChunk(aggregate, chunk);
+      consume(chunk, 0);
       _transcriptAggregateStats.bytesRead += chunk.length;
     });
     stream.once('error', settle);
-    stream.once('end', () => settle());
+    stream.once('end', () => { ended = true; finish(); });
   }
 }
 
@@ -2081,26 +2211,35 @@ function scheduleTranscriptScan(filePath, record, target, mode, baseAggregate, s
     epoch: _transcriptScanEpoch,
   });
   _transcriptAggregateStats.asyncScans++;
-  setImmediate(runNextTranscriptScan);
+  if (!_activeTranscriptScans && _transcriptScanQueue.length === 1) setImmediate(runNextTranscriptScan);
   return true;
 }
 
 function getTranscriptAggregate(filePath) {
-  if (_adapterShutdown) return null;
-  let stat;
-  try {
-    stat = fs.statSync(filePath);
-  } catch (error) {
-    noteReadFailure(error, filePath);
+  if (!filePath || _adapterShutdown) return null;
+  if (_scan?.aggregates.has(filePath)) return _scan.aggregates.get(filePath);
+  const aggregate = readTranscriptAggregate(filePath);
+  _scan?.aggregates.set(filePath, aggregate);
+  return aggregate;
+}
+
+function readTranscriptAggregate(filePath) {
+  const target = transcriptIdentity(filePath);
+  if (!target) {
     deleteTranscriptRecord(filePath);
     return null;
   }
-  const target = statIdentity(stat);
   let record = _transcriptAggregateCache.get(filePath);
   if (!record) record = { aggregate: null, pendingTarget: null, generation: 0 };
-  touchTranscriptRecord(filePath, record);
+  else touchTranscriptRecord(filePath, record);
 
-  if (record.pendingTarget) return record.aggregate;
+  if (record.pendingTarget) {
+    const pending = record.pendingTarget;
+    if (sameTranscriptTarget(pending, target) ||
+      (pending.dev === target.dev && pending.ino === target.ino && pending.size < target.size)) return record.aggregate;
+    record.pendingTarget = null;
+    record.generation++;
+  }
   const cached = record.aggregate;
   if (cached && sameTranscriptTarget(cached, target)) return cached;
 
@@ -2125,18 +2264,31 @@ function getTranscriptAggregate(filePath) {
   if (mode === 'append') _transcriptAggregateStats.incrementalScans++;
   else _transcriptAggregateStats.fullScans++;
   const bytesToRead = target.size - start;
-  if (bytesToRead > TRANSCRIPT_ASYNC_THRESHOLD_BYTES) {
-    scheduleTranscriptScan(filePath, record, target, mode, cached, start);
-    return cached;
+  if (bytesToRead > TRANSCRIPT_ASYNC_THRESHOLD_BYTES ||
+    (_scan && (bytesToRead > TRANSCRIPT_SCAN_CHUNK_BYTES ||
+      (_scan.syncFiles >= 8 && performance.now() >= _scan.deadline)))) {
+    if (mode === 'full') {
+      record.aggregate = null;
+      touchTranscriptRecord(filePath, record);
+    }
+    scheduleTranscriptScan(filePath, record, target, mode, record.aggregate, start);
+    return record.aggregate;
   }
 
   try {
+    if (_scan) _scan.syncFiles++;
     record.aggregate = scanTranscriptRangeSync(filePath, target, mode, cached, start);
+    _derivedMemo.delete(filePath);
     touchTranscriptRecord(filePath, record);
     return record.aggregate;
   } catch (error) {
     noteReadFailure(error, filePath);
     _transcriptAggregateStats.scanErrors++;
+    if (mode === 'full') {
+      deleteTranscriptRecord(filePath);
+      _derivedMemo.delete(filePath);
+      return null;
+    }
     return cached;
   }
 }
@@ -2185,45 +2337,15 @@ function summarizeToolInput(input, { maxLength = 60, basenameFile = true } = {})
   });
 }
 
-// SV-3: the head of an append-only transcript never changes, so its first
-// prompt is read once per file identity instead of re-reading a 512 KB head
-// per sub-agent per scan. A shrink or an older mtime means a rewrite; a
-// missing prompt is re-read while the file still grows inside the head
-// window. PV-15: only a child whose meta file records no `toolUseId` (and
-// is no teammate) still matches its launch this way; the memo stays for it.
-const FIRST_PROMPT_CACHE_MAX_ENTRIES = 512;
-const _firstPromptCache = new Map();
-
-function getFirstUserPrompt(filePath, stat) {
-  const key = `${filePath}\0${stat.dev}:${stat.ino}`;
-  const cached = _firstPromptCache.get(key);
-  if (
-    cached
-    && stat.size >= cached.size
-    && stat.mtimeMs >= cached.mtimeMs
-    && (cached.prompt !== null || stat.size === cached.size || cached.size >= MAX_HEAD_BYTES)
-  ) return cached.prompt;
-  const prompt = readFirstUserPrompt(filePath);
-  _firstPromptCache.delete(key);
-  _firstPromptCache.set(key, { size: stat.size, mtimeMs: stat.mtimeMs, prompt });
-  if (_firstPromptCache.size > FIRST_PROMPT_CACHE_MAX_ENTRIES) {
-    _firstPromptCache.delete(_firstPromptCache.keys().next().value);
-  }
-  return prompt;
-}
-
-function readFirstUserPrompt(filePath) {
-  const entries = readJsonLines(filePath, { from: 'start', count: 200 });
-  for (const entry of entries) {
-    if (entry.message?.role !== 'user') continue;
-    const content = entry.message.content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      const text = content.find(block => block.type === 'text' && block.text)?.text;
-      if (text) return text;
-    }
-  }
-  return null;
+// Older children without a launch id match by the first prompt in the
+// bounded head. Retain just its hash in the same pass as the other fields.
+function foldFirstPrompt(list, entry) {
+  if (list.firstPromptHash || entry?.message?.role !== 'user') return;
+  const content = entry.message.content;
+  const prompt = Array.isArray(content)
+    ? content.find(block => block?.type === 'text' && block.text)?.text
+    : content;
+  if (typeof prompt === 'string' && prompt) list.firstPromptHash = stableHash(prompt);
 }
 
 function getAgentLaunches(sessionFilePath) {
@@ -2241,7 +2363,7 @@ function getAgentLaunches(sessionFilePath) {
 function childTranscriptActive(subagentsDir, agentId, activeThresholdMs, now) {
   if (!subagentsDir || !agentId || path.basename(agentId) !== agentId) return false;
   try {
-    return now - fs.statSync(path.join(subagentsDir, `agent-${agentId}.jsonl`)).mtimeMs <= activeThresholdMs;
+    return now - transcriptStat(path.join(subagentsDir, `agent-${agentId}.jsonl`))?.mtimeMs <= activeThresholdMs;
   } catch {
     return false;
   }
@@ -2283,9 +2405,15 @@ function isClaudeModelStub(model) {
 }
 
 function getClaudeTranscriptSummary(filePath, tailCount, project = null) {
-  const summary = filePath && fs.existsSync(filePath)
-    ? memoizedDerivation(filePath, `summary:${tailCount}:${project ?? ''}`, () => ({
+  if (_scan && filePath && !getTranscriptAggregate(filePath)) {
+    const pending = _transcriptAggregateCache.get(filePath);
+    if (pending?.pendingTarget) pending.view = { tailCount, project };
+    return { model: null, lastTool: null, lastToolInput: null, lastMessage: null, dialogue: null };
+  }
+  const summary = filePath
+    ? memoizedDerivation(filePath, `summary:${tailCount}:${project ?? ''}`, identity => ({
       value: readClaudeTranscriptSummary(filePath, tailCount, project),
+      cacheable: aggregateSettledOn(filePath, identity),
     }))
     : readClaudeTranscriptSummary(null, tailCount, project);
   // A whole tail may consist of virtual pairs or wrappers.
@@ -2329,15 +2457,17 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
     candidateCounts[kind]++;
   };
 
-  if (filePath && fs.existsSync(filePath)) {
+  if (filePath) {
     try {
-      const entries = getSessionEntries(filePath);
+      const list = transcriptList(filePath) || provisionalTranscript(filePath)?.list;
+      const entries = list?.summaryTail || [];
+      earlierModel = list?.modelInTail || null;
       const summaryStart = Math.max(0, entries.length - tailCount);
 
       for (let i = entries.length - 1; i >= 0; i--) {
         if (i < summaryStart && detail.model) break;
         const entry = entries[i];
-        const msg = entry.message;
+        const msg = entry?.message;
         if (!msg || msg.role !== 'assistant') continue;
 
         // An API-error record is Claude Code's own text, whatever its model.
@@ -2361,7 +2491,7 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
           const latest = content.findLast(block => block.type === 'tool_use' && block.name && !isClaudeWrapper(block.name));
           if (latest) {
             detail.lastTool = latest.name;
-            detail.lastToolInput = summarizeToolInput(latest.input);
+            detail.lastToolInput = latest.summary;
           }
         }
         for (const block of content) {
@@ -2521,7 +2651,9 @@ function stripInternalProjectionFields(projection) {
 
 function getTranscriptProjection(sessionFilePath, projectPath, model, provider = 'claude', options = {}) {
   const isSubagent = options?.isSubagent === true || isSubagentTranscriptPath(sessionFilePath);
-  if (!sessionFilePath) return readTranscriptProjection(sessionFilePath, projectPath, model, provider, { isSubagent });
+  if (!sessionFilePath || (_scan && !getTranscriptAggregate(sessionFilePath))) {
+    return readTranscriptProjection(null, projectPath, model, provider, { isSubagent });
+  }
   const projection = memoizedDerivation(sessionFilePath, `projection:${projectPath ?? ''}:${model ?? ''}:${provider ?? 'claude'}:${isSubagent ? 'sub' : 'main'}`, identity => ({
     value: readTranscriptProjection(sessionFilePath, projectPath, model, provider, { isSubagent }),
     cacheable: aggregateSettledOn(sessionFilePath, identity),
@@ -2529,13 +2661,15 @@ function getTranscriptProjection(sessionFilePath, projectPath, model, provider =
   return cloneTranscriptProjection(projection);
 }
 
+const EMPTY_PROJECTION = {
+  ...stripInternalProjectionFields(createTranscriptProjection()),
+  compactions: null,
+  compactionCount: null,
+  reasoningEffort: null,
+};
+
 function readTranscriptProjection(sessionFilePath, projectPath, model, provider = 'claude', options = {}) {
-  const empty = {
-    ...stripInternalProjectionFields(createTranscriptProjection()),
-    compactions: null,
-    compactionCount: null,
-    reasoningEffort: null,
-  };
+  const empty = { ...EMPTY_PROJECTION, todos: [], workingSet: [] };
   const contextWindowMax = contextWindowMaxForClaudeModel(model, provider);
   if (!sessionFilePath) return { ...empty, contextWindowMax };
   try {
@@ -2702,24 +2836,31 @@ function foldClaudeTurn(turn, entry, msg) {
   return false;
 }
 
+// Standalone Claude-format readers (GLM) can request a turn before the
+// first stream settles. Keep that preview out of list scans and usage totals.
+function provisionalTranscript(filePath) {
+  if (_scan || !_transcriptAggregateCache.get(filePath)?.pendingTarget) return null;
+  return memoizedDerivation(filePath, 'preview', () => {
+    const stat = stateFileStat(filePath);
+    const text = stat && readStateWindow(filePath, stat, TRANSCRIPT_SCAN_CHUNK_BYTES, 'tail');
+    if (!text) return { value: null, cacheable: false };
+    const list = createTranscriptList();
+    const activity = {};
+    for (const line of text.split('\n')) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      foldTranscriptList(list, entry);
+      if (isClaudeConversationRecord(entry) && entry.message) foldClaudeActivity(activity, entry, entry.message);
+    }
+    return { value: { list, activity } };
+  });
+}
+
 function getTranscriptTurn(filePath) {
   if (!filePath) return null;
   try {
-    const aggregate = getTranscriptAggregate(filePath);
-    const activity = aggregate?.displayActivity;
-    const published = activity?.main?.hasAssistant ? activity.main : activity?.whole;
-    if (sameTranscriptTarget(aggregate, transcriptIdentity(filePath))) return published;
-    return memoizedDerivation(filePath, 'tailTurn', identity => {
-      // A new prompt could lie outside the tail. Keep the previous turn together until a verified append settles.
-      if (published?.startedAt != null && identity
-        && identity.dev === aggregate.dev && identity.ino === aggregate.ino && identity.size > aggregate.size
-        && transcriptGuardMatches(filePath, aggregate)) return { value: published };
-      const tail = {};
-      for (const entry of getSessionEntries(filePath)) {
-        if (entry?.message) foldClaudeActivity(tail, entry, entry.message);
-      }
-      return { value: tail.main?.hasAssistant ? tail.main : tail.whole };
-    });
+    const activity = getTranscriptAggregate(filePath)?.displayActivity || provisionalTranscript(filePath)?.activity;
+    return activity?.main?.hasAssistant ? activity.main : activity?.whole;
   } catch {
     return null;
   }
@@ -2746,23 +2887,8 @@ function getClaudeTurnState(sessionFilePath, permissionMode = null, now = Date.n
   };
 }
 
-// Latest plan/act permission mode for a session. Transcripts carry sparse
-// `permissionMode` markers ('default' | 'plan' | 'acceptEdits' |
-// 'bypassPermissions') on user prompt entries and dedicated
-// `type: 'permission-mode'` lines emitted on mode changes, so the newest
-// marker in the cached tail window is the current mode. Best effort: null
-// when no marker is inside the window.
-function getPermissionMode(sessionFilePath) {
-  return memoizedDerivation(sessionFilePath, 'permissionMode', () => {
-    try {
-      const entries = getSessionEntries(sessionFilePath);
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const mode = entries[i].permissionMode;
-        if (typeof mode === 'string' && mode) return { value: mode };
-      }
-    } catch { /* ignore */ }
-    return { value: null };
-  });
+function getPermissionMode(filePath) {
+  return transcriptList(filePath)?.permissionMode || null;
 }
 
 function readSendMessageRecipient(input) {
@@ -2778,36 +2904,8 @@ function readSendMessageRecipient(input) {
 // input (team agent name), left unresolved so consumers can match it
 // against agentName/name/agentId. Edges without a resolvable recipient
 // (e.g. shutdown_response replies keyed by request_id) are skipped.
-function getSendMessageEdges(sessionFilePath, maxItems = SEND_MESSAGE_MAX_EDGES) {
-  return memoizedDerivation(sessionFilePath, `send:${maxItems}`, () => ({
-    value: readSendMessageEdges(sessionFilePath, maxItems),
-  })).slice();
-}
-
-function readSendMessageEdges(sessionFilePath, maxItems) {
-  const edges = [];
-  try {
-    const entries = getSessionEntries(sessionFilePath);
-
-    for (const entry of entries) {
-      const msg = entry.message;
-      if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
-
-      for (const block of msg.content) {
-        if (block.type !== 'tool_use' || block.name !== 'SendMessage' || !block.input) continue;
-        const recipient = readSendMessageRecipient(block.input);
-        if (!recipient) continue;
-        const summary = typeof block.input.summary === 'string' ? block.input.summary.trim() : '';
-        edges.push({
-          recipient,
-          messageType: typeof block.input.type === 'string' && block.input.type ? block.input.type : 'message',
-          summary: summary ? summary.substring(0, 80) : null,
-          ts: entry.timestamp || 0,
-        });
-      }
-    }
-  } catch { /* ignore */ }
-  return edges.slice(-maxItems);
+function getSendMessageEdges(filePath) {
+  return transcriptList(filePath)?.edges.map(item => item.edge) || [];
 }
 
 // Claude reports a Bash failure as `is_error` with `Exit code N` leading the
@@ -2869,82 +2967,177 @@ function claudeToolCompletion(entry, block) {
  *   agent launches (`isAsync`) only report that something started; interrupted
  *   or user-rejected calls never ran to an end. None of them is published.
  */
-// Tool-result parsing, incremental (SV-1): the record for one finished call
-// is a function of its tool_use block, its tool_result block and the
-// session id. Both blocks are the tail cache's projected objects, which keep
-// their identity across appends, so a rescan builds records only for calls
-// that are new or newly answered. Null marks a call that publishes nothing.
-const _toolResultRecords = new WeakMap();
+function foldToolResult(list, entry, block, use, completion) {
+  const tur = entry.toolUseResult;
+  if (use.background || tur?.backgroundTaskId || tur?.isAsync || typeof block.is_error !== 'boolean') return;
+  if ((entry.isVirtual || use.virtual) && !block.is_error && !['Bash', 'PowerShell'].includes(use.name)) return;
+  const completedAt = toEpochMs(entry.timestamp);
+  if (!completedAt || completion.status === 'cancelled' || CLAUDE_REJECTED_RESULT_PATTERN.test(completion.output)) return;
+  const exitMatch = block.is_error ? CLAUDE_EXIT_CODE_PATTERN.exec(completion.output) : null;
+  const result = {
+    line: use.line,
+    callId: block.tool_use_id,
+    tool: use.name || 'unknown',
+    detail: use.detail,
+    exitCode: exitMatch ? Number(exitMatch[1]) : (block.is_error ? 1 : 0),
+    exitCodeSource: exitMatch ? 'exit' : 'flag',
+    durationMs: use.at ? Math.max(0, completedAt - use.at) : null,
+    completedAt,
+    source: 'transcript',
+    location: use.location,
+    noOutput: !completion.output.replace(CLAUDE_EXIT_CODE_PATTERN, '').trim(),
+  };
+  const bucket = result.exitCode ? list.failures : list.successes;
+  // Newest first, with the later record first on equal timestamps.
+  const index = bucket.findIndex(item => item.completedAt <= completedAt);
+  bucket.splice(index < 0 ? bucket.length : index, 0, result);
+  if (bucket.length > 10) bucket.pop();
+  list.uses.delete(block.tool_use_id);
+}
 
-function claudeToolResultRecord(entry, block, use, sessionId) {
-  const cached = _toolResultRecords.get(block);
-  if (cached && cached.use === use.block && cached.sessionId === sessionId) return cached.record;
-  let record = null;
-  const tur = entry.toolUseResult && typeof entry.toolUseResult === 'object' ? entry.toolUseResult : null;
-  if (!(use.block.input?.run_in_background === true || tur?.backgroundTaskId || tur?.isAsync)) {
-    const completion = claudeToolCompletion(entry, block);
-    const completedAt = toEpochMs(entry.timestamp);
-    if (completion.status !== 'cancelled' && !CLAUDE_REJECTED_RESULT_PATTERN.test(completion.output) && completedAt) {
-      const exitMatch = block.is_error ? CLAUDE_EXIT_CODE_PATTERN.exec(completion.output) : null;
-      record = {
-        id: toolResultId({ provider: 'claude', sessionId, callId: block.tool_use_id }),
-        tool: use.block.name || 'unknown',
-        detail: summarizeToolInput(use.block.input, { maxLength: 80, basenameFile: false }) || '',
-        exitCode: exitMatch ? Number(exitMatch[1]) : (block.is_error ? 1 : 0),
-        exitCodeSource: exitMatch ? 'exit' : 'flag',
-        durationMs: use.at ? Math.max(0, completedAt - use.at) : null,
-        completedAt,
-        source: 'transcript',
-        // Where it ran (the session cwd plus any `cd` hop the summary drops)
-        // and whether it printed anything besides its exit line.
-        location: toolResultLocation({ cwd: use.cwd, command: use.block.input?.command }),
-        noOutput: !completion.output.replace(CLAUDE_EXIT_CODE_PATTERN, '').trim(),
-      };
+function getClaudeToolResults(filePath, sessionId) {
+  const list = transcriptList(filePath);
+  if (!list || (!list.failures.length && !list.successes.length)) return [];
+  return memoizedDerivation(filePath, `results:${sessionId ?? ''}`, identity => {
+    const results = list.failures.concat(list.successes).map(item => ({
+      ...item, id: toolResultId({ provider: 'claude', sessionId, callId: item.callId }),
+    }));
+    return {
+      value: normalizeToolResults(results),
+      cacheable: aggregateSettledOn(filePath, identity),
+    };
+  });
+}
+
+function createTranscriptList() {
+  return {
+    line: 0, summaryTail: [], modelInTail: null, permissionMode: null, cwds: [],
+    edges: [], uses: new Map(), failures: [], successes: [], gitCalls: [], early: new Map(),
+  };
+}
+
+function cloneTranscriptList(list) {
+  return {
+    ...list, summaryTail: list.summaryTail.slice(), edges: list.edges.slice(), cwds: list.cwds.slice(),
+    uses: new Map(list.uses), failures: list.failures.slice(), successes: list.successes.slice(),
+    gitCalls: list.gitCalls.slice(), early: new Map(list.early),
+  };
+}
+
+// Retain presentation inputs only. In particular, tool output and command
+// bodies never enter the summary or pending-call windows. Git commands need
+// their original evidence for later repository resolution and frozen refs.
+function mayHaveGitEvent(command) {
+  const possible = text => /\bgh\b/.test(text) || (/\bgit\b/.test(text) && /\b(?:commit|push|pull|fetch)\b/.test(text));
+  return possible(command) || (/["'\\]/.test(command) && possible(command.replace(/["'\\]/g, '')));
+}
+
+function foldTranscriptList(list, raw) {
+  const line = ++list.line;
+  const cutoff = line - GIT_EVENT_SCAN_LINES;
+  if (cutoff > 0) {
+    for (const items of [list.edges, list.cwds, list.gitCalls]) {
+      while (items[0]?.line <= cutoff) items.shift();
+    }
+    for (const calls of [list.uses, list.early]) {
+      for (const [id, call] of calls) {
+        if (call.line > cutoff) break;
+        calls.delete(id);
+      }
+    }
+    for (const bucket of [list.failures, list.successes]) {
+      for (let i = bucket.length - 1; i >= 0; i--) if (bucket[i].line <= cutoff) bucket.splice(i, 1);
+    }
+    if (list.permissionLine <= cutoff) list.permissionMode = null;
+    if (list.modelLine <= cutoff) list.modelInTail = null;
+  }
+  if (typeof raw?.permissionMode === 'string' && raw.permissionMode) {
+    list.permissionMode = boundedProjectionString(raw.permissionMode, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+    list.permissionLine = line;
+  }
+  if (typeof raw?.cwd === 'string' && path.isAbsolute(raw.cwd)) {
+    const cwd = boundedProjectionString(raw.cwd, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+    if (list.cwds.at(-1)?.cwd === cwd) list.cwds.pop();
+    list.cwds.push({ line, cwd });
+  }
+  if (list.summaryTail.length === 30) list.summaryTail.shift();
+  list.summaryTail.push(null);
+  if (!isClaudeConversationRecord(raw) || !raw.message) return;
+  const entry = projectClaudeTailEntry(raw);
+  const msg = entry.message;
+  if (msg?.role === 'assistant') {
+    const { timestamp, isVirtual, isApiErrorMessage } = entry;
+    if (msg.model && !isVirtual && !isApiErrorMessage && !isClaudeModelStub(msg.model)) {
+      list.modelInTail = msg.model;
+      list.modelLine = line;
+    }
+    const content = [];
+    list.summaryTail[list.summaryTail.length - 1] = {
+      timestamp, isVirtual, isApiErrorMessage, message: { model: msg.model, role: 'assistant', content },
+    };
+    if (!Array.isArray(msg.content)) return;
+    for (const [index, block] of msg.content.entries()) {
+      if (block.type === 'text' || block.type === 'thinking') content.push(block);
+      if (block.type !== 'tool_use') continue;
+      const { id, name, input } = block;
+      content.push({
+        type: 'tool_use', id, name, summary: summarizeToolInput(input),
+        input: input?.description ? { description: input.description } : null,
+      });
+      if (name === 'SendMessage') {
+        const recipient = readSendMessageRecipient(input);
+        if (recipient) {
+          const summary = typeof input.summary === 'string' ? input.summary.trim() : '';
+          list.edges.push({ line, edge: {
+            recipient, messageType: typeof input.type === 'string' && input.type ? input.type : 'message',
+            summary: summary ? summary.substring(0, 80) : null, ts: timestamp || 0,
+          } });
+          if (list.edges.length > SEND_MESSAGE_MAX_EDGES) list.edges.shift();
+        }
+      }
+      if (id && !isClaudeWrapper(name)) {
+        list.uses.delete(id);
+        list.uses.set(id, {
+          line, name, at: toEpochMs(timestamp), virtual: isVirtual, background: input?.run_in_background === true,
+          detail: summarizeToolInput(input, { maxLength: 80, basenameFile: false }) || '',
+          location: toolResultLocation({ cwd: entry.cwd, command: input?.command }),
+        });
+        trimCache(list.uses, PENDING_CALL_LIMIT);
+      }
+      const command = extractCommand(input);
+      if (command && mayHaveGitEvent(command)) {
+        const use = list.uses.get(id);
+        if (use) use.git = true;
+        list.gitCalls.push({
+          line, id, input, completion: list.early.get(id)?.completion,
+          ts: timestamp || entry.created_at || 0,
+          sourceId: id || entry.uuid || entry.id || `${entry._sourceHash || stableHash(JSON.stringify(entry))}:${index}`,
+          cwd: entry.cwd, branchHint: entry.gitBranch,
+        });
+      }
+      list.early.delete(id);
+    }
+  } else if (Array.isArray(msg?.content)) {
+    for (const block of msg.content) {
+      const id = block.tool_use_id;
+      if (block.type !== 'tool_result' || !id) continue;
+      const use = list.uses.get(id);
+      const completion = claudeToolCompletion(entry, block);
+      if (use) foldToolResult(list, entry, block, use, completion);
+      if (msg.role !== 'user') continue;
+      const index = use && !use.git ? -1 : list.gitCalls.findLastIndex(call => call.id === id);
+      if (index >= 0) list.gitCalls[index] = { ...list.gitCalls[index], completion };
+      else if (!use) {
+        list.early.delete(id);
+        list.early.set(id, { line, completion });
+        trimCache(list.early, 8);
+      }
     }
   }
-  _toolResultRecords.set(block, { use: use.block, sessionId, record });
-  return record;
 }
 
-function getClaudeToolResults(sessionFilePath, sessionId) {
-  if (!sessionFilePath) return [];
-  return memoizedDerivation(sessionFilePath, `results:${sessionId ?? ''}`, () => ({
-    value: readClaudeToolResults(sessionFilePath, sessionId),
-  }));
-}
-
-function readClaudeToolResults(sessionFilePath, sessionId) {
-  const failures = [];
-  const successes = [];
-  try {
-    const entries = getSessionEntries(sessionFilePath);
-    const uses = new Map();
-    for (const entry of entries) {
-      const content = entry?.message?.content;
-      if (!Array.isArray(content)) continue;
-      if (entry.message.role === 'assistant') {
-        for (const block of content) {
-          if (block?.type === 'tool_use' && block.id && !isClaudeWrapper(block.name)) {
-            uses.set(block.id, { block, at: toEpochMs(entry.timestamp), cwd: entry.cwd, virtual: entry.isVirtual });
-          }
-        }
-        continue;
-      }
-      for (const block of content) {
-        if (block?.type !== 'tool_result' || !block.tool_use_id) continue;
-        const use = uses.get(block.tool_use_id);
-        if (!use || typeof block.is_error !== 'boolean') continue;
-        if ((entry.isVirtual || use.virtual) && !block.is_error && !['Bash', 'PowerShell'].includes(use.block.name)) continue;
-        const record = claudeToolResultRecord(entry, block, use, sessionId);
-        if (!record) continue;
-        if (record.exitCode !== 0) failures.push(record);
-        else successes.push(record);
-        uses.delete(block.tool_use_id);
-      }
-    }
-  } catch { /* ignore */ }
-  // The shared date sort is stable. Supply the order for one tied burst.
-  return normalizeToolResults(failures.reverse().concat(successes.reverse()));
+function transcriptList(filePath) {
+  return getTranscriptAggregate(filePath)?.displayList;
 }
 
 // SV-2b — git events per tool call. A call's events are a function of its
@@ -2964,33 +3157,35 @@ function gitEventFrozenRefsCurrent(refs) {
   return refs.every(([id, frozen]) => frozenGitEventFields(id) === frozen);
 }
 
-function toolCallGitEvents(entry, block, blockIndex, result, context, contextKey) {
-  const cached = _toolCallGitEvents.get(block);
-  if (cached && cached.result === (result?.block || null) && cached.contextKey === contextKey
-    && gitEventFrozenRefsCurrent(cached.frozen)) {
-    return cached.events;
-  }
-  const events = extractGitEventsFromCommandSource(block.input, {
-    ...context,
-    ts: entry.timestamp || entry.created_at || 0,
-    sourceId: block.id || entry.uuid || entry.id || `${entry._sourceHash || stableHash(JSON.stringify(entry))}:${blockIndex}`,
-    // The transcript records the shell's cwd and branch for each call.
-    cwd: typeof entry.cwd === 'string' && entry.cwd ? entry.cwd : undefined,
-    branchHint: typeof entry.gitBranch === 'string' && entry.gitBranch ? entry.gitBranch : undefined,
-    ...(result ? claudeToolCompletion(result.entry, result.block) : {}),
+function toolCallGitEvents(call, context, contextKey) {
+  const cached = _toolCallGitEvents.get(call);
+  if (cached?.contextKey === contextKey && gitEventFrozenRefsCurrent(cached.frozen)) return cached.events;
+  const events = extractGitEventsFromCommandSource(call.input, {
+    ...context, ts: call.ts, sourceId: call.sourceId,
+    cwd: typeof call.cwd === 'string' && call.cwd ? call.cwd : undefined,
+    branchHint: typeof call.branchHint === 'string' && call.branchHint ? call.branchHint : undefined,
+    ...call.completion,
   });
-  if (events.some(event => event?.unresolved === true)) _toolCallGitEvents.delete(block);
-  else _toolCallGitEvents.set(block, { result: result?.block || null, contextKey, events, frozen: gitEventFrozenRefs(events) });
+  if (!events.some(event => event?.unresolved === true)) {
+    _toolCallGitEvents.set(call, { contextKey, events, frozen: gitEventFrozenRefs(events) });
+  }
   return events;
 }
 
 function getGitEvents(sessionFilePath, context) {
+  const list = transcriptList(sessionFilePath);
+  if (!list) {
+    const record = _transcriptAggregateCache.get(sessionFilePath);
+    if (record?.view && record.pendingTarget) record.view.context = context;
+    return [];
+  }
+  if (!list.gitCalls.length) return [];
   const contextKey = JSON.stringify(context ?? null);
-  return memoizedDerivation(sessionFilePath, `git:${contextKey}`, () => {
+  return memoizedDerivation(sessionFilePath, `git:${contextKey}`, identity => {
     const events = readGitEvents(sessionFilePath, context, contextKey);
     return {
       value: events,
-      cacheable: !events.some(event => event?.unresolved === true),
+      cacheable: aggregateSettledOn(sessionFilePath, identity) && !events.some(event => event?.unresolved === true),
       isCurrent: (refs => () => gitEventFrozenRefsCurrent(refs))(gitEventFrozenRefs(events)),
     };
   });
@@ -2998,34 +3193,9 @@ function getGitEvents(sessionFilePath, context) {
 
 function readGitEvents(sessionFilePath, context, contextKey) {
   const events = [];
-  try {
-    const entries = getSessionEntries(sessionFilePath);
-
-    // Index tool results by tool_use_id: success/exit code and output feed
-    // the parser (commit evidence, rejected vs. failed pushes). The last
-    // result wins; its completion is built only when its call is parsed.
-    const resultsByToolUseId = new Map();
-    for (const entry of entries) {
-      const msg = entry.message;
-      if (!msg || msg.role !== 'user' || !Array.isArray(msg.content)) continue;
-      for (const block of msg.content) {
-        if (block?.type !== 'tool_result' || !block.tool_use_id) continue;
-        resultsByToolUseId.set(block.tool_use_id, { entry, block });
-      }
-    }
-
-    entries.forEach((entry) => {
-      const msg = entry.message;
-      if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.content)) return;
-
-      msg.content.forEach((block, blockIndex) => {
-        if (block.type !== 'tool_use' || !block.input) return;
-        const result = block.id ? resultsByToolUseId.get(block.id) : null;
-        events.push(...toolCallGitEvents(entry, block, blockIndex, result, context, contextKey));
-      });
-    });
-  } catch { /* ignore */ }
-  // Each call's events left the parser already scrubbed.
+  for (const call of transcriptList(sessionFilePath)?.gitCalls || []) {
+    try { events.push(...toolCallGitEvents(call, context, contextKey)); } catch { /* skip malformed input */ }
+  }
   return dedupeGitEvents(events, { scrubbed: true });
 }
 
@@ -3063,12 +3233,23 @@ function resolveSessionFilePath(sessionId, project) {
   return safeExistingFile(path.join(projectsDir, `${sessionId}.jsonl`), projectsDir);
 }
 
-function getSessionFileActivity(sessionFile) {
-  if (!sessionFile) return 0;
+// A direct regular-file child is already contained by the project root.
+// Resolve links, unusual ids and nested subagents through the detail guard.
+function historyTranscript(file, session) {
+  if (!file) return null;
+  const id = session.sessionId;
+  if (path.basename(id) !== id || id.startsWith('subagent-')) return resolveSessionFilePath(id, session.project);
   try {
-    return fs.statSync(sessionFile, { throwIfNoEntry: false })?.mtimeMs || 0;
-  } catch (error) { noteReadFailure(error, sessionFile); }
-  return 0;
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (stat.isSymbolicLink()) return resolveSessionFilePath(id, session.project);
+    if (!stat.isFile()) return null;
+    _scan.stats.set(file, stat);
+    return file;
+  } catch (error) {
+    noteReadFailure(error, file);
+    return null;
+  }
 }
 
 // Claude names a project directory by replacing every non-alphanumeric
@@ -3081,6 +3262,12 @@ function encodeClaudeProjectDir(projectPath) {
 const _projectDirNameCache = new Map();
 
 function claudeProjectDirName(projectPath) {
+  if (!_scan) return resolveProjectDirName(projectPath);
+  if (!_scan.projects.has(projectPath)) _scan.projects.set(projectPath, resolveProjectDirName(projectPath));
+  return _scan.projects.get(projectPath);
+}
+
+function resolveProjectDirName(projectPath) {
   const encoded = encodeClaudeProjectDir(projectPath);
   const legacy = String(projectPath || '').replace(/\//g, '-');
   if (encoded === legacy) return encoded;
@@ -3098,13 +3285,7 @@ function claudeProjectDirName(projectPath) {
 // The cwd recorded in a transcript, for project directories the history map
 // does not name.
 function transcriptCwd(filePath) {
-  if (!filePath) return null;
-  try {
-    for (const entry of getSessionEntries(filePath)) {
-      if (typeof entry?.cwd === 'string' && path.isAbsolute(entry.cwd)) return entry.cwd;
-    }
-  } catch { /* fall through to decoding */ }
-  return null;
+  return transcriptList(filePath)?.cwds[0]?.cwd || null;
 }
 
 function resolveProjectPathFromMap(projectPathMap, encodedProject, transcriptPath = null) {
@@ -3117,13 +3298,20 @@ function resolveProjectPathFromMap(projectPathMap, encodedProject, transcriptPat
 // changes when entries are added/removed, so an unchanged mtime lets us reuse
 // the previous listing and skip the readdir. Callers still stat each returned
 // file, so freshly appended (active) sessions are detected regardless.
+function projectListing(projPath) {
+  if (_scan?.listings.has(projPath)) return _scan.listings.get(projPath);
+  const listing = listProjectSessionFiles(projPath);
+  _scan?.listings.set(projPath, listing);
+  return listing;
+}
+
 function listProjectSessionFiles(projPath) {
   let dirMtime;
   try {
     dirMtime = fs.statSync(projPath).mtimeMs;
   } catch (error) {
     noteReadFailure(error, projPath);
-    return [];
+    return null;
   }
   const previous = _orphanScanCache.projectDirMtimes.get(projPath);
   const cached = _orphanScanCache.filesByProjectDir.get(projPath);
@@ -3140,11 +3328,14 @@ function listProjectSessionFiles(projPath) {
   }
   let files;
   try {
-    files = fs.readdirSync(projPath)
-      .filter(f => f.endsWith('.jsonl') && !f.startsWith('.'));
+    const names = fs.readdirSync(projPath);
+    files = {
+      transcripts: names.filter(f => f.endsWith('.jsonl') && !f.startsWith('.')),
+      children: new Set(names.filter(f => !f.endsWith('.jsonl'))),
+    };
   } catch (error) {
     noteReadFailure(error, projPath);
-    return cached || [];
+    return cached || null;
   }
   _orphanScanCache.projectDirMtimes.set(projPath, dirMtime);
   _orphanScanCache.filesByProjectDir.set(projPath, files);
@@ -3203,7 +3394,8 @@ function latestSubAgentActivity(sessionDir, activeThresholdMs, now = Date.now())
       const activePaths = [];
       for (const filePath of cached.activePaths) {
         try {
-          const mtimeMs = fs.statSync(filePath).mtimeMs;
+          const mtimeMs = transcriptStat(filePath)?.mtimeMs;
+          if (!mtimeMs) continue;
           if (now - mtimeMs > activeThresholdMs) continue;
           activePaths.push(filePath);
           if (mtimeMs > latest) latest = mtimeMs;
@@ -3219,6 +3411,10 @@ function latestSubAgentActivity(sessionDir, activeThresholdMs, now = Date.now())
   let latest = 0;
   const activePaths = [];
   const subagentsDir = path.join(sessionDir, 'subagents');
+  if (!fs.existsSync(subagentsDir)) {
+    cacheSubAgentActivity(sessionDir, { activePaths, scannedAt: now });
+    return 0;
+  }
   const scan = (dir) => {
     let names;
     try { names = fs.readdirSync(dir); } catch { return; }
@@ -3226,7 +3422,8 @@ function latestSubAgentActivity(sessionDir, activeThresholdMs, now = Date.now())
       if (!name.startsWith('agent-') || !name.endsWith('.jsonl')) continue;
       try {
         const filePath = path.join(dir, name);
-        const mtimeMs = fs.statSync(filePath).mtimeMs;
+        const mtimeMs = transcriptStat(filePath)?.mtimeMs;
+        if (!mtimeMs) continue;
         if (now - mtimeMs > activeThresholdMs) continue;
         activePaths.push(filePath);
         if (mtimeMs > latest) latest = mtimeMs;
@@ -3262,8 +3459,9 @@ function readSubAgentMeta(transcriptPath) {
   const metaPath = transcriptPath.replace(/\.jsonl$/, '.meta.json');
   let stat;
   try {
-    stat = fs.statSync(metaPath);
-  } catch {
+    stat = fs.statSync(metaPath, { throwIfNoEntry: false });
+  } catch { /* unavailable */ }
+  if (!stat) {
     _subAgentMetaCache.delete(metaPath);
     return null;
   }
@@ -3297,7 +3495,8 @@ function readSubAgentMeta(transcriptPath) {
 
 // A main transcript's subagents live in `<session>/subagents/`.
 function mainSubagentsDir(sessionFilePath) {
-  return sessionFilePath ? path.join(sessionFilePath.replace(/\.jsonl$/, ''), 'subagents') : null;
+  if (!sessionFilePath || (_scan && !_scan.aggregates.get(sessionFilePath)?.displayBackground?.length)) return null;
+  return path.join(sessionFilePath.replace(/\.jsonl$/, ''), 'subagents');
 }
 
 function buildSubAgentSession({ filePath, agentId, decodedProject, parentSessionId, rootSessionId, name, agentType, subagentKind = null, teamName = null, agentColor = null, workflowId = null, workflowName = null, lastActivity, activeThresholdMs = 0 }) {
@@ -3376,10 +3575,11 @@ function readClaudeTaskGroups() {
 // grows with every session Claude Code ever ran: it never prunes the dir.
 function readActiveClaudeTaskGroups(sessions) {
   const taskGroups = [];
+  if (!fs.existsSync(TASKS_DIR)) return taskGroups;
   for (const groupName of new Set(sessions.map(session => String(session?.sessionId || '')))) {
     if (!groupName || groupName === '.' || groupName === '..' || path.basename(groupName) !== groupName) continue;
     try {
-      if (!fs.lstatSync(path.join(TASKS_DIR, groupName)).isDirectory()) continue;
+      if (!fs.lstatSync(path.join(TASKS_DIR, groupName), { throwIfNoEntry: false })?.isDirectory()) continue;
     } catch { continue; }
     taskGroups.push(readClaudeTaskGroup(groupName));
   }
@@ -3430,6 +3630,14 @@ function applyT3LineageToClaudeSessions(sessions) {
 }
 
 // ─── Adapter class ────────────────────────────────────
+
+function createListScan() {
+  return {
+    stats: new Map(), identities: new Map(), aggregates: new Map(), memos: new Map(),
+    listings: new Map(), contexts: new Map(), projects: new Map(),
+    syncFiles: 0, deadline: performance.now() + TRANSCRIPT_SLICE_MS,
+  };
+}
 
 class ClaudeAdapter {
   constructor({ readProcess = readLinuxProcess } = {}) {
@@ -3494,10 +3702,21 @@ class ClaudeAdapter {
 
   getActiveSessions(activeThresholdMs) {
     if (_adapterShutdown) return [];
-    const entries = readJsonLines(HISTORY_FILE, { from: 'end', count: 1000 });
+    const previous = _scan;
+    _scan = createListScan();
+    try {
+      return this._scanSessions(activeThresholdMs);
+    } finally {
+      _scan = previous;
+    }
+  }
+
+  _scanSessions(activeThresholdMs) {
+    const entries = readHistory(HISTORY_FILE);
     const now = Date.now();
     const sessionsMap = new Map();
     const projectPathMap = new Map(); // Encoded directory name to real path
+    const projectDirs = new Map();
     const activeSessionIdsByProject = new Map();
     const { files, byId: registry } = readSessionRegistry(this.registryFiles, this.registry, this.readProcess, now, now - activeThresholdMs);
     this.registryFiles = files;
@@ -3516,8 +3735,9 @@ class ClaudeAdapter {
     const HISTORY_SCAN_MS = 10 * 60 * 1000;
     for (const entry of entries) {
       // Build the project path map from all entries, regardless of active state
-      if (entry.project) {
+      if (entry.project && !projectDirs.has(entry.project)) {
         const encoded = claudeProjectDirName(entry.project);
+        projectDirs.set(entry.project, path.join(CLAUDE_DIR, 'projects', encoded));
         projectPathMap.set(encoded, entry.project);
         projectPathMap.set(encodeClaudeProjectDir(entry.project), entry.project);
         if (!activeSessionIdsByProject.has(encoded)) {
@@ -3537,7 +3757,6 @@ class ClaudeAdapter {
       if (!existing || (entry.timestamp || 0) > (existing.timestamp || 0)) {
         if (entry.project) {
           const encoded = claudeProjectDirName(entry.project);
-          activeSessionIdsByProject.set(encoded, activeSessionIdsByProject.get(encoded) || new Set());
           activeSessionIdsByProject.get(encoded).add(entry.sessionId);
         }
         sessionsMap.set(entry.sessionId, {
@@ -3549,7 +3768,7 @@ class ClaudeAdapter {
           status: 'active',
           lastActivity: entry.timestamp || 0,
           project: entry.project || null,
-          lastMessage: entry.display ? entry.display.substring(0, 100) : null,
+          lastMessage: entry.display || null,
           dialogue: null,
         });
       }
@@ -3557,13 +3776,13 @@ class ClaudeAdapter {
 
     const mainSessions = [];
     for (const session of sessionsMap.values()) {
-      const expectedFile = session.project
-        ? path.join(CLAUDE_DIR, 'projects', claudeProjectDirName(session.project), `${session.sessionId}.jsonl`)
-        : null;
-      const fileMtime = getSessionFileActivity(expectedFile);
-      const childMtime = session.project
+      const projectDir = projectDirs.get(session.project);
+      const expectedFile = projectDir ? path.join(projectDir, `${session.sessionId}.jsonl`) : null;
+      const sessionFilePath = historyTranscript(expectedFile, session);
+      const fileMtime = sessionFilePath ? transcriptStat(sessionFilePath)?.mtimeMs || 0 : 0;
+      const childMtime = projectDir && projectListing(projectDir)?.children.has(session.sessionId)
         ? latestSubAgentActivity(
-          path.join(CLAUDE_DIR, 'projects', claudeProjectDirName(session.project), session.sessionId),
+          path.join(projectDir, session.sessionId),
           activeThresholdMs,
           now,
         )
@@ -3575,7 +3794,6 @@ class ClaudeAdapter {
       if (quiet && !registryKeepsSession(record, now - activeThresholdMs) && !t3Delegates) continue;
 
       session.lastActivity = lastActive;
-      const sessionFilePath = resolveSessionFilePath(session.sessionId, session.project);
       const detail = getClaudeTranscriptSummary(sessionFilePath, 30, session.project);
       const sessionName = registry.get(session.sessionId)?.name || null;
       const teamName = sessionName ? teamMembership.get(sessionName) || null : null;
@@ -3645,7 +3863,8 @@ class ClaudeAdapter {
     const discovered = [...mainSessions, ...subAgents, ...orphans];
     const sessions = applyT3LineageToClaudeSessions(discovered);
     return projectClaudeExecution(sessions, _adapterShutdown ? [] : readActiveClaudeTaskGroups(sessions))
-      .map((session, index) => sessionFromFiles(session, ...sessionReadPaths.get(discovered[index])));
+      .map((session, index) => session === discovered[index]
+        ? session : sessionFromFiles(session, ...sessionReadPaths.get(discovered[index])));
   }
 
   _getActiveSubAgents(activeThresholdMs, activeSessionIdsByProject = new Map(), projectPathMap = new Map()) {
@@ -3662,7 +3881,9 @@ class ClaudeAdapter {
         const projPath = path.join(projectsDir, encodedProject);
         if (!fs.existsSync(projPath)) continue;
 
+        const listing = projectListing(projPath);
         for (const sessionId of sessionIds) {
+          if (listing && !listing.children.has(sessionId)) continue;
           const subagentsDir = path.join(projPath, sessionId, 'subagents');
           if (!fs.existsSync(subagentsDir)) continue;
           const sessionDir = path.join(projPath, sessionId);
@@ -3679,8 +3900,8 @@ class ClaudeAdapter {
 
           for (const agentFile of agentFiles) {
             const filePath = path.join(subagentsDir, agentFile);
-            let stat;
-            try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
+            const stat = transcriptStat(filePath);
+            if (!stat) continue;
 
             if (now - stat.mtimeMs > activeThresholdMs) continue;
 
@@ -3704,8 +3925,8 @@ class ClaudeAdapter {
               // No launch id recorded: hash the first prompt against the
               // main thread's launches. A teammate's prompt, wrapped in a
               // <teammate-message>, never matches one.
-              const prompt = getFirstUserPrompt(filePath, stat);
-              launch = prompt ? agentLaunches.find(item => item.promptHash === stableHash(prompt)) || null : null;
+              const hash = transcriptList(filePath)?.firstPromptHash;
+              launch = hash ? agentLaunches.find(item => item.promptHash === hash) || null : null;
             }
 
             results.push(buildSubAgentSession({
@@ -3745,8 +3966,8 @@ class ClaudeAdapter {
 
             for (const agentFile of runFiles) {
               const filePath = path.join(runPath, agentFile);
-              let stat;
-              try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
+              const stat = transcriptStat(filePath);
+              if (!stat) continue;
 
               if (now - stat.mtimeMs > activeThresholdMs) continue;
 
@@ -3798,16 +4019,17 @@ class ClaudeAdapter {
 
       for (const projDir of projDirs) {
         const projPath = path.join(projectsDir, projDir.name);
-        const files = listProjectSessionFiles(projPath);
+        const listing = projectListing(projPath);
+        if (!listing) continue;
 
-        for (const file of files) {
+        for (const file of listing.transcripts) {
           const sessionId = file.replace('.jsonl', '');
           // Skip sessions already known
           if (knownIds.has(sessionId)) continue;
 
           const filePath = path.join(projPath, file);
-          let stat;
-          try { stat = fs.statSync(filePath); } catch (error) { noteReadFailure(error, filePath); continue; }
+          const stat = transcriptStat(filePath);
+          if (!stat) continue;
 
           // Long-running parents (e.g., orchestrating audit subagents or a workflow
           // swarm) can leave their own .jsonl untouched for minutes while children
@@ -3815,7 +4037,7 @@ class ClaudeAdapter {
           // or any (possibly nested workflow) subagent file is fresh.
           const lastActivity = Math.max(
             stat.mtimeMs,
-            latestSubAgentActivity(path.join(projPath, sessionId), activeThresholdMs, now),
+            listing.children.has(sessionId) ? latestSubAgentActivity(path.join(projPath, sessionId), activeThresholdMs, now) : 0,
           );
 
           const record = registry.get(sessionId);
@@ -4082,6 +4304,8 @@ class ClaudeAdapter {
     clearSessionEntryCache();
     clearTranscriptAggregateCache();
     clearDerivedMemo();
+    _orphanScanCache.filesByProjectDir.clear();
+    _orphanScanCache.projectDirMtimes.clear();
     _orphanScanCache.subagentActivityBySessionDir.clear();
     _teamMembershipCache.signature = '';
     _teamMembershipCache.value = new Map();

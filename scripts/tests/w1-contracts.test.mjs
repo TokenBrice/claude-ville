@@ -105,6 +105,25 @@ test('C2: an errored agent counts as actionable — the old getStats bug', () =>
     assert.equal(counts.watchlist, 1, 'a generic wait stays visible but is not an emergency');
 });
 
+test('C2: counting and finding attention skip all sorts for a working roster', t => {
+    const agents = Array.from({ length: 103 }, (_, i) => agent(String(i), AgentStatus.WORKING));
+    const original = Array.prototype.sort;
+    const sort = t.mock.fn(original);
+    let attention, counts;
+    try {
+        Array.prototype.sort = sort;
+        attention = actionableAgents(agents);
+        counts = bucketCounts(agents.values());
+    } finally {
+        Array.prototype.sort = original;
+    }
+    assert.equal(sort.mock.callCount(), 0);
+    assert.deepEqual(attention, []);
+    assert.equal(counts.working, 103);
+    assert.equal(counts.total, 103);
+    assert.equal(counts.actionable, 0);
+});
+
 test('C2: actionableAgents reproduces AttentionService.list() ordering', () => {
     // list() sorts by (awaitingSince || lastSessionActivity) ascending.
     const agents = [

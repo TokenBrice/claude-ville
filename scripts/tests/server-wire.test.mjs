@@ -9,7 +9,7 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 
 const require = createRequire(import.meta.url);
-const { createJsonPatch, DELTA_MAX_PATCH_OPS, keyedBroadcastState, serializeDelta } = require('../../claudeville/server/broadcastState.js');
+const { createJsonPatch, DELTA_MAX_PATCH_BYTES, DELTA_MAX_PATCH_OPS, keyedBroadcastState, serializeDelta } = require('../../claudeville/server/broadcastState.js');
 
 function applyPatch(document, patch) {
   let result = structuredClone(document);
@@ -88,6 +88,40 @@ test('delta size compares UTF-8 bytes against the serialized full state', () => 
   assert.deepEqual(JSON.parse(serializeDelta(patch, serializedState, 1, 0)).patch, patch);
 });
 
+test('a sparse 100-agent v2 update compacts over 500 field changes into less than 5 KB', (t) => {
+  const sessions = Array.from({ length: 100 }, (_, i) => ({
+    sessionId: `agent/${i}~`, counts: Array(110).fill(0),
+  }));
+  const next = { sessions: sessions.map((row, i) => i % 20 ? row : { ...row, counts: row.counts.map(() => 1) }) };
+  const before = keyedBroadcastState({ sessions });
+  const after = keyedBroadcastState(next);
+  const patch = createJsonPatch(before, after);
+  const delta = serializeDelta(patch, JSON.stringify(next), 1, 0);
+  assert.ok(delta && Buffer.byteLength(delta) < 5_000);
+  assert.equal(patch.length, 5);
+  assert.deepEqual(applyPatch(before, JSON.parse(delta).patch), structuredClone(after));
+  t.diagnostic(`550 changed fields, ${patch.length} operations, ${Buffer.byteLength(delta)} bytes`);
+});
+
+test('v2 accepts 600 granular edits and enforces inclusive operation and UTF-8 byte budgets', () => {
+  const sessions = Array.from({ length: 100 }, (_, i) => ({
+    sessionId: String(i), text: 'x'.repeat(500), values: Array(6).fill(1),
+  }));
+  const next = { sessions: sessions.map(row => ({ ...row, values: row.values.map(() => 2) })) };
+  const patch = createJsonPatch(keyedBroadcastState({ sessions }), keyedBroadcastState(next));
+  assert.equal(patch.length, 600);
+  assert.ok(serializeDelta(patch, JSON.stringify(next), 1, 0));
+  assert.equal(DELTA_MAX_PATCH_OPS, 4000);
+  assert.equal(DELTA_MAX_PATCH_BYTES, 65536);
+  const op = { op: 'replace', path: '/value', value: '界' };
+  op.value += 'x'.repeat(DELTA_MAX_PATCH_BYTES - Buffer.byteLength(JSON.stringify([op])));
+  const full = 'x'.repeat(DELTA_MAX_PATCH_BYTES + 100);
+  assert.ok(serializeDelta([op], full, 1, 0));
+  assert.equal(serializeDelta([op], JSON.stringify([op]), 1, 0), null);
+  op.value += 'x';
+  assert.equal(serializeDelta([op], full, 1, 0), null);
+});
+
 test('v2 keyed updates reconstruct the full roster and survive fresh resync baselines', async (t) => {
   const home = makeTempDir('claudeville-server-wire-');
   const originalHome = process.env.HOME;
@@ -136,6 +170,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       const message = modern.messages.at(-1);
       assert.deepEqual(peer.messages.at(-1), message);
       const full = legacy.messages.at(-1);
+      assert.equal(wire.serverPerf.lastBroadcastStateBytes, Buffer.byteLength(JSON.stringify(coreState(full))));
       assert.equal(full.type, 'update');
       assert.equal(full.seq, message.seq);
       assert.ok(message.seq > previous.seq);

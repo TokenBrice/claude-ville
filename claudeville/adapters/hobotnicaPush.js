@@ -947,12 +947,7 @@ class HobotnicaPushStore {
         this._pruneTombstones(instance, now);
       }
     }
-    if (this._instances.size === 0 && removed) {
-      this._canonicalByLookup.clear();
-      this._canonicalByNative.clear();
-      this._canonicalToEntryRef.clear();
-      this._diskMatchedCanonicals.clear();
-    }
+    if (this._instances.size === 0 && removed) this._clearFoldIndexes();
     return removed;
   }
 
@@ -969,6 +964,10 @@ class HobotnicaPushStore {
 
   clear() {
     this._instances.clear();
+    this._clearFoldIndexes();
+  }
+
+  _clearFoldIndexes() {
     this._canonicalByLookup.clear();
     this._canonicalByNative.clear();
     this._canonicalToEntryRef.clear();
@@ -1085,6 +1084,13 @@ class HobotnicaPushStore {
     this.prune(now);
     const input = Array.isArray(sessions) ? sessions : [];
     if (this._instances.size === 0) return input;
+    const instances = [...this._instances.values()];
+    if (instances.every(instance => instance.entries.size === 0)) {
+      // A final removal must retire its focus aliases even with no rows to fold.
+      this._clearFoldIndexes();
+      for (const instance of instances) instance.lastFoldCanonicals.clear();
+      return input;
+    }
 
     const out = input.slice();
     const diskIndex = this._buildDiskIndex(out);

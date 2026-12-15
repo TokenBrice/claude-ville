@@ -14,13 +14,12 @@ const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.
 const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
   createDetailResponse,
-  statCacheKey,
   normalizeCacheTokens,
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
-  readFailures,
   sessionFromFiles,
 } = require('./shared');
+const { createSqliteReader } = require('./lib/t3StateDb');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { deriveTurnState } = require('./turnState');
 const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
@@ -54,10 +53,13 @@ const OPENCODE_CACHE_FIELD_MAP = Object.freeze({
   cacheRead: ['tokens_cache_read'],
   cacheCreate: ['tokens_cache_write'],
 });
-const ACTIVE_SESSION_CANDIDATE_SQL = `
-  SELECT s.id, s.parent_id, s.directory, s.title, s.version, s.agent, s.model, s.cost,
+const SESSION_FIELDS = `s.id, s.parent_id, s.directory, s.title, s.version, s.agent, s.model, s.cost,
          s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read,
-         s.tokens_cache_write, s.time_created, s.time_updated, p.worktree,
+         s.tokens_cache_write, s.time_created, s.time_updated, p.worktree`;
+
+function candidateQuery(changedOnly = false) {
+  return `
+  SELECT ${SESSION_FIELDS},
          MAX(s.time_updated, COALESCE((
            SELECT MAX(recent_part.time_updated)
            FROM part recent_part
@@ -68,42 +70,28 @@ const ACTIVE_SESSION_CANDIDATE_SQL = `
   LEFT JOIN project p ON p.id = s.project_id
   WHERE s.time_archived IS NULL
     AND s.time_updated >= :cutoff
+    ${changedOnly ? 'AND s.id IN (SELECT value FROM json_each(:ids))' : ''}
   ORDER BY latestActivity DESC
   LIMIT :limit
 `;
-
-const _activeSessionsCache = {
-  signature: null,
-  threshold: null,
-  sessions: [],
-  expiresAt: 0,
-  hits: 0,
-  misses: 0,
-};
-
-function databaseSignature() {
-  return [OPENCODE_DB, `${OPENCODE_DB}-wal`].map(file => {
-    const stat = fs.statSync(file, { throwIfNoEntry: false });
-    return stat ? statCacheKey(file, stat) : 'missing';
-  }).join('|');
 }
+const ACTIVE_SESSION_CANDIDATE_SQL = candidateQuery();
 
-function sqlString(value) {
-  return `'${String(value || '').replace(/'/g, "''")}'`;
-}
+const reader = createSqliteReader(OPENCODE_DB);
+let hits = 0;
+let misses = 0;
+let activeCount = 0;
 
-function queryRows(sql, params = {}) {
-  let db;
+function readDatabase(read, fallback) {
   try {
-    const { DatabaseSync } = require('node:sqlite');
-    db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
-    return db.prepare(sql).all(params);
+    const db = reader.sync(true);
+    if (db) return db.snapshot(() => read(db));
   } catch (error) {
+    reader.close();
     noteReadFailure(error, OPENCODE_DB);
-    return [];
-  } finally {
-    try { db?.close(); } catch (error) { noteReadFailure(error, OPENCODE_DB); }
   }
+  activeCount = 0;
+  return fallback;
 }
 
 function parseJson(value, fallback = null) {
@@ -306,54 +294,42 @@ function partProjectionSelect() {
   `;
 }
 
-function getRecentPartsForSession(sessionId, limit = RECENT_PART_LIMIT) {
-  return getRecentPartsForSessions([sessionId], limit).get(sessionId) || [];
-}
-
-function recentPartsQuery(idList) {
+// Rank only keys. Large part JSON and its message join are needed for
+// at most the newest 100 rows of each changed session.
+function recentPartsQuery() {
   return `
-    SELECT id, message_id, session_id, time_created, time_updated, role, part_type, tool, text,
-           call_id, input_description, input_command, input_cmd, input_path, input_file_path,
-           input_file_path_legacy, input_pattern, input_query, input_prompt, input_url,
-           state_status, state_exit, state_time_start, state_time_end, finish_reason, tokens_total
-    FROM (
-      SELECT ${partProjectionSelect()},
+    WITH ranked AS (
+      SELECT p.rowid AS rid,
              ROW_NUMBER() OVER (PARTITION BY p.session_id ORDER BY p.time_created DESC, p.id DESC) AS rn
       FROM part p
-      LEFT JOIN message m ON m.id = p.message_id
-      WHERE p.session_id IN (${idList})
+      WHERE p.session_id IN (SELECT value FROM json_each(:ids))
         AND p.time_created >= :cutoff
     )
-    WHERE rn <= :limit
-    ORDER BY session_id ASC, time_created ASC, id ASC
+    SELECT ${partProjectionSelect()}
+    FROM ranked r JOIN part p ON p.rowid = r.rid
+    LEFT JOIN message m ON m.id = p.message_id
+    WHERE r.rn <= :limit
+    ORDER BY p.session_id ASC, p.time_created ASC, p.id ASC
   `;
 }
 
-function getRecentPartsForSessions(sessionIds, limit = RECENT_PART_LIMIT, cutoff = 0) {
-  const ids = [...new Set((sessionIds || []).map(id => String(id || '').trim()).filter(Boolean))];
-  const partsBySession = new Map(ids.map(id => [id, []]));
-  if (!ids.length) return partsBySession;
-
-  const idList = ids.map(sqlString).join(', ');
-  const rows = queryRows(recentPartsQuery(idList), { limit, cutoff });
-
-  for (const row of rows) {
-    const part = normalizePartRow(row);
-    if (!partsBySession.has(part.sessionId)) partsBySession.set(part.sessionId, []);
-    partsBySession.get(part.sessionId).push(part);
-  }
-  return partsBySession;
+function getRecentPartsForSessions(db, ids, cutoff) {
+  const parts = new Map(ids.map(id => [id, []]));
+  if (!ids.length) return parts;
+  const rows = db.prepare(recentPartsQuery()).all({ ids: JSON.stringify(ids), cutoff, limit: RECENT_PART_LIMIT });
+  for (const row of rows) parts.get(row.session_id).push(normalizePartRow(row));
+  return parts;
 }
 
-function getAllRecentPartsForSession(sessionId, limit = RECENT_PART_LIMIT) {
-  const rows = queryRows(`
+function getAllRecentPartsForSession(db, sessionId, limit = RECENT_PART_LIMIT) {
+  const rows = db.prepare(`
     SELECT ${partProjectionSelect()}
     FROM part p
     LEFT JOIN message m ON m.id = p.message_id
     WHERE p.session_id = :sessionId
     ORDER BY p.time_created DESC, p.id DESC
     LIMIT :limit
-  `, { sessionId, limit });
+  `).all({ sessionId, limit });
   return rows.map(normalizePartRow).reverse();
 }
 
@@ -620,16 +596,14 @@ function getToolResults(parts, sessionId) {
   return results.slice(-TOOL_RESULT_LIMIT).reverse();
 }
 
-function getSessionRow(sessionId) {
-  const rows = queryRows(`
-    SELECT s.id, s.parent_id, s.directory, s.title, s.version, s.agent, s.model, s.cost,
-           s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read,
-           s.tokens_cache_write, s.time_created, s.time_updated, p.worktree
+function getSessionRow(db, sessionId) {
+  const rows = db.prepare(`
+    SELECT ${SESSION_FIELDS}
     FROM session s
     LEFT JOIN project p ON p.id = s.project_id
     WHERE s.id = :sessionId
     LIMIT 1
-  `, { sessionId });
+  `).all({ sessionId });
   return rows[0] || null;
 }
 
@@ -716,84 +690,165 @@ function buildOpenCodeSession(row, parts, now = Date.now()) {
   };
 }
 
+// OpenCode has no change journal. Track rowid for insertions (including
+// backdated ones), and validate the count independently to catch deletes
+// hidden by a simultaneous append. COUNT(*) and MAX(rowid) use separate
+// SQLite fast paths. A rewrite without a usable clock needs a cold read.
+function changedSessions(db, previous) {
+  const dirty = new Set();
+  const marks = {};
+  let rebuild = !previous;
+  for (const table of ['part', 'message']) {
+    const mark = db.prepare(`SELECT (SELECT count(*) FROM ${table}) AS n,
+      COALESCE(MAX(rowid), 0) AS rid FROM ${table}`).get();
+    marks[table] = mark;
+    const old = previous?.marks[table];
+    if (!old || rebuild) continue;
+    if (mark.rid < old.rid || mark.n < old.n || mark.n - old.n > 512) {
+      rebuild = true;
+      continue;
+    }
+    const added = db.prepare(`SELECT session_id FROM ${table} WHERE rowid > ? LIMIT 513`).all(old.rid);
+    if (added.length !== mark.n - old.n) rebuild = true;
+    for (const row of added) dirty.add(row.session_id);
+  }
+  return { marks, dirty, rebuild };
+}
+
+function hasMessageTimeUpdated(db) {
+  if (db.hasMessageTimeUpdated === undefined) {
+    db.hasMessageTimeUpdated = db.prepare('PRAGMA table_info(message)').all().some(col => col?.name === 'time_updated');
+  }
+  return db.hasMessageTimeUpdated;
+}
+
+function sessionClockMap(db, table, ids) {
+  if (!ids.length) return new Map();
+  const rows = db.prepare(`SELECT session_id, MAX(time_updated) AS t FROM ${table}
+    WHERE session_id IN (SELECT value FROM json_each(:ids)) GROUP BY session_id`)
+    .all({ ids: JSON.stringify(ids) });
+  return new Map(rows.map(row => [row.session_id, row.t ?? null]));
+}
+
+function activeSessions(db, threshold) {
+  const now = Date.now();
+  const cutoff = now - threshold;
+  const prior = db.active;
+  if (prior && prior.threshold === threshold && prior.revision === db.revision
+    && cutoff >= prior.cutoff && cutoff <= prior.expires) {
+    hits++;
+    return prior.sessions;
+  }
+  misses++;
+  const previous = prior && prior.threshold === threshold && prior.cutoff <= cutoff ? prior : null;
+  const { marks, dirty, rebuild } = changedSessions(db, previous);
+  const trackMsgClock = hasMessageTimeUpdated(db);
+  // Session metadata is authoritative for eligibility, including archive and
+  // project changes. On a delta, skip the correlated history probe for all
+  // unchanged candidates and retain the previous top-N ordering.
+  let rows;
+  let partClocks = null;
+  let msgClocks = null;
+  if (!rebuild && !previous.capped) {
+    const metadata = db.prepare(`
+      SELECT ${SESSION_FIELDS}
+      FROM session s LEFT JOIN project p ON p.id = s.project_id
+      WHERE s.time_archived IS NULL AND s.time_updated >= :cutoff
+      LIMIT :limit
+    `).all({ cutoff, limit: ACTIVE_SESSION_LIMIT + 1 });
+    for (const row of metadata) {
+      const old = previous.byId.get(row.id);
+      if (!old || Object.keys(row).some(field => row[field] !== old.row[field])) dirty.add(row.id);
+    }
+    // A part or message can stream/update in place without advancing its parent
+    // session, even while another session writes concurrently. Compare per-session
+    // clocks across all active candidates whenever the DB revision moved.
+    if (previous.revision !== db.revision && metadata.length && metadata.length <= ACTIVE_SESSION_LIMIT) {
+      const candidateIds = metadata.map(row => row.id);
+      partClocks = sessionClockMap(db, 'part', candidateIds);
+      if (trackMsgClock) msgClocks = sessionClockMap(db, 'message', candidateIds);
+      for (const id of candidateIds) {
+        const old = previous.byId.get(id);
+        if (!old) continue;
+        if ((partClocks.get(id) ?? null) !== old.partUpdated) dirty.add(id);
+        if (trackMsgClock && (msgClocks.get(id) ?? null) !== old.msgUpdated) dirty.add(id);
+      }
+    }
+    if (metadata.length <= ACTIVE_SESSION_LIMIT && (dirty.size || previous.revision === db.revision)) {
+      const changed = dirty.size ? db.prepare(candidateQuery(true)).all({ ids: JSON.stringify([...dirty]), cutoff, limit: ACTIVE_SESSION_LIMIT }) : [];
+      const updated = new Map(changed.map(row => [row.id, row]));
+      rows = metadata.map(({ id }) => updated.get(id) || previous.byId.get(id).row)
+        .sort((a, b) => b.latestActivity - a.latestActivity);
+    }
+  }
+  const cold = !rows;
+  if (cold) rows = db.prepare(ACTIVE_SESSION_CANDIDATE_SQL).all({ cutoff, limit: ACTIVE_SESSION_LIMIT });
+  const rowIds = rows.map(row => row.id);
+  if (!partClocks) partClocks = sessionClockMap(db, 'part', rowIds);
+  if (trackMsgClock && !msgClocks) msgClocks = sessionClockMap(db, 'message', rowIds);
+  const ids = rows.filter(row => cold || dirty.has(row.id)).map(row => row.id);
+  const refreshed = getRecentPartsForSessions(db, ids, cutoff);
+  const byId = new Map();
+  let expires = Infinity;
+  const sessions = rows.map(row => {
+    const old = previous?.byId.get(row.id);
+    const parts = refreshed.get(row.id) || old.parts.filter(part => part.timeCreated >= cutoff);
+    expires = Math.min(expires, row.time_updated, parts[0]?.timeCreated ?? Infinity);
+    const session = old && old.row === row && old.parts.length === parts.length && !dirty.has(row.id)
+      ? old.session : sessionFromFiles(buildOpenCodeSession(row, parts, now), OPENCODE_DB);
+    byId.set(row.id, {
+      row,
+      parts,
+      session,
+      partUpdated: partClocks.get(row.id) ?? null,
+      msgUpdated: trackMsgClock ? (msgClocks.get(row.id) ?? null) : null,
+    });
+    return session;
+  });
+  db.active = { byId, marks, sessions, threshold, cutoff, expires, revision: db.revision, capped: rows.length === ACTIVE_SESSION_LIMIT };
+  activeCount = sessions.length;
+  return sessions;
+}
+
 class OpenCodeAdapter {
   get name() { return 'OpenCode'; }
   get provider() { return 'opencode'; }
   get homeDir() { return OPENCODE_STATE_DIR; }
 
   isAvailable() {
-    return fs.statSync(OPENCODE_DB, { throwIfNoEntry: false })?.isFile() === true;
+    const available = fs.statSync(OPENCODE_DB, { throwIfNoEntry: false })?.isFile() === true;
+    if (!available) this.invalidateCaches();
+    return available;
   }
 
   getActiveSessions(activeThresholdMs) {
     if (!this.isAvailable()) return [];
-
-    const signature = databaseSignature();
-    if (
-      _activeSessionsCache.signature === signature
-      && _activeSessionsCache.threshold === activeThresholdMs
-      && Date.now() < _activeSessionsCache.expiresAt
-    ) {
-      _activeSessionsCache.hits++;
-      return _activeSessionsCache.sessions;
-    }
-    _activeSessionsCache.misses++;
-
-    const failuresBefore = readFailures.count;
-    const cutoff = Date.now() - activeThresholdMs;
-    // OpenCode updates session.time_updated with session activity. Use it to
-    // bound candidates before probing each candidate's indexed part rows.
-    const candidateRows = queryRows(ACTIVE_SESSION_CANDIDATE_SQL, {
-      cutoff,
-      limit: ACTIVE_SESSION_LIMIT,
-    });
-
-    const rows = candidateRows
-      .map(row => ({
-        ...row,
-        latestActivity: Number(row.latestActivity) || Number(row.time_updated) || 0,
-      }))
-      .sort((a, b) => b.latestActivity - a.latestActivity);
-    const partsBySession = getRecentPartsForSessions(rows.map(row => row.id), RECENT_PART_LIMIT, cutoff);
-    const sessions = rows.map(row => sessionFromFiles(
-      buildOpenCodeSession(row, partsBySession.get(row.id) || []), OPENCODE_DB,
-    ));
-    if (readFailures.count !== failuresBefore) return sessions;
-    _activeSessionsCache.signature = signature;
-    _activeSessionsCache.threshold = activeThresholdMs;
-    _activeSessionsCache.sessions = sessions;
-    _activeSessionsCache.expiresAt = sessions.length
-      ? Math.min(...sessions.map(session => session.lastActivity + activeThresholdMs))
-      : Infinity;
-    return sessions;
+    return readDatabase(db => activeSessions(db, activeThresholdMs), []);
   }
 
   getSessionDetail(sessionId, project) {
-    if (!this.isAvailable()) {
-      return createDetailResponse({ provider: 'opencode', sessionId, project });
-    }
-
-    const cleanId = rawSessionId(sessionId);
-    const row = getSessionRow(cleanId);
-    if (!row) {
-      return createDetailResponse({ provider: 'opencode', sessionId, project });
-    }
-
-    const parts = getAllRecentPartsForSession(cleanId, DETAIL_PART_LIMIT);
-    return createDetailResponse({
-      provider: 'opencode',
-      sessionId,
-      project: row.directory || row.worktree || project || '',
-      agentName: row.agent || row.title || null,
-      toolHistory: getToolHistory(parts),
-      messages: getTextMessages(parts),
-      tokenUsage: tokenUsageFromSession(row, parts),
-      gitEvents: getGitEvents(parts, {
+    const empty = createDetailResponse({ provider: 'opencode', sessionId, project });
+    if (!this.isAvailable()) return empty;
+    return readDatabase(db => {
+      const cleanId = rawSessionId(sessionId);
+      const row = getSessionRow(db, cleanId);
+      if (!row) return empty;
+      const parts = getAllRecentPartsForSession(db, cleanId, DETAIL_PART_LIMIT);
+      return createDetailResponse({
         provider: 'opencode',
         sessionId,
-        project: row.directory || row.worktree || project || null,
-      }),
-    });
+        project: row.directory || row.worktree || project || '',
+        agentName: row.agent || row.title || null,
+        toolHistory: getToolHistory(parts),
+        messages: getTextMessages(parts),
+        tokenUsage: tokenUsageFromSession(row, parts),
+        gitEvents: getGitEvents(parts, {
+          provider: 'opencode',
+          sessionId,
+          project: row.directory || row.worktree || project || null,
+        }),
+      });
+    }, empty);
   }
 
   getWatchPaths() {
@@ -824,18 +879,22 @@ class OpenCodeAdapter {
     return paths;
   }
 
+  invalidateCachesForDirty() {
+    // Preserve the connection across ordinary WAL notifications. An unlink
+    // can arrive before the next provider poll.
+    if (!fs.existsSync(OPENCODE_DB)) this.invalidateCaches();
+  }
+
   invalidateCaches() {
-    _activeSessionsCache.signature = null;
-    _activeSessionsCache.threshold = null;
-    _activeSessionsCache.sessions = [];
-    _activeSessionsCache.expiresAt = 0;
+    reader.close();
+    activeCount = 0;
   }
 
   getPerfStats() {
     return {
-      activeSessionCacheHits: _activeSessionsCache.hits,
-      activeSessionCacheMisses: _activeSessionsCache.misses,
-      activeSessionCacheEntries: _activeSessionsCache.sessions.length,
+      activeSessionCacheHits: hits,
+      activeSessionCacheMisses: misses,
+      activeSessionCacheEntries: activeCount,
     };
   }
 }

@@ -1,9 +1,46 @@
 const crypto = require('crypto');
-const { isDeepStrictEqual } = require('util');
+const { isDeepStrictEqual, types } = require('util');
 const { parseEpochMsRaw } = require('../shared');
 
 const MAX_UNPUSHED_COMMITS_PER_BRANCH = 120;
 const GIT_LANDED_SHAS_MAX = 200;
+
+// Clone the JSON value directly. In particular, a missing object property
+// contributes no bitmap bit, whereas a missing array element becomes null.
+function cloneJsonValue(value, key, ancestors) {
+  if (value !== null && (typeof value === 'object' || typeof value === 'function' || typeof value === 'bigint')) {
+    const toJSON = value.toJSON;
+    if (typeof toJSON === 'function') value = toJSON.call(value, key);
+    if (types.isBoxedPrimitive(value)) {
+      if (types.isNumberObject(value)) value = Number(value);
+      else if (types.isStringObject(value)) value = String(value);
+      else if (types.isBooleanObject(value)) value = Boolean.prototype.valueOf.call(value);
+      else if (types.isBigIntObject(value)) value = BigInt.prototype.valueOf.call(value);
+    }
+  }
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value || 0 : null;
+  if (typeof value === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+  if (typeof value !== 'object') return undefined;
+  if (ancestors.has(value)) throw new TypeError('Converting circular structure to JSON');
+  ancestors.add(value);
+  const result = Array.isArray(value) ? new Array(value.length) : {};
+  if (Array.isArray(value)) {
+    for (let i = 0; i < result.length; i++) result[i] = cloneJsonValue(value[i], String(i), ancestors) ?? null;
+  } else {
+    for (const name of Object.keys(value)) {
+      const child = cloneJsonValue(value[name], name, ancestors);
+      if (child === undefined) continue;
+      if (name === '__proto__') {
+        Object.defineProperty(result, name, { value: child, enumerable: true, writable: true, configurable: true });
+      } else {
+        result[name] = child;
+      }
+    }
+  }
+  ancestors.delete(value);
+  return result;
+}
 
 function createGitWireCodec() {
   const GIT_EVENT_TYPES = new Set(['commit', 'push', 'pull', 'fetch']);
@@ -12,6 +49,39 @@ function createGitWireCodec() {
   // Forge events are transcript-derived and intentionally bounded like the
   // repository commit cache. The newest records win when a scan is larger.
   const MAX_FORGE_EVENTS_PER_PROJECT = MAX_UNPUSHED_COMMITS_PER_BRANCH;
+  const normalizedEvents = new WeakMap();
+  let previousWire = null;
+
+  function normalizeEvent(event) {
+    if (normalizedEvents.has(event)) return normalizedEvents.get(event);
+    const normalized = cloneJsonValue(event, '', new Set());
+    if (Object.isFrozen(event)) normalizedEvents.set(event, normalized);
+    return normalized;
+  }
+
+  function sessionEvents(session) {
+    if (!session || typeof session !== 'object' || Array.isArray(session)) return null;
+    return Array.isArray(session.gitEvents) ? session.gitEvents : [];
+  }
+
+  function matchesPreviousWire(session, index) {
+    const events = sessionEvents(session);
+    const previous = previousWire.events[index];
+    if (!events || !previous) return events === previous;
+    if (events.length !== previous.length) return false;
+    for (let i = 0; i < events.length; i++) {
+      if (events[i] !== previous[i]) return false;
+    }
+    return true;
+  }
+
+  function wirePayload(sessions, { table, sessionRefLists }) {
+    return {
+      sessions: sessions.map((session, index) => sessionRefLists[index]
+        ? { ...session, gitEvents: sessionRefLists[index] } : session),
+      ...table,
+    };
+  }
 
   function stableHash(value) {
     return crypto.createHash('sha256').update(String(value || '')).digest('hex').slice(0, 16);
@@ -204,6 +274,12 @@ function createGitWireCodec() {
       };
     }
 
+    // Overlay folds replace session metadata but retain the event objects.
+    // Compare in encounter order since it breaks ties between duplicate ids.
+    if (previousWire && sessions.length === previousWire.events.length && sessions.every(matchesPreviousWire)) {
+      return wirePayload(sessions, previousWire);
+    }
+
     const gitEventsById = Object.create(null);
     const entriesById = new Map();
 
@@ -236,14 +312,16 @@ function createGitWireCodec() {
       return key;
     };
 
-    const referencedSessions = sessions.map((session) => {
-      if (!session || typeof session !== 'object' || Array.isArray(session)) return session;
+    // Copy the lists so an in-place insertion or reorder invalidates the cache.
+    const eventLists = sessions.map(session => sessionEvents(session)?.slice() ?? null);
+    const sessionRefLists = eventLists.map((list) => {
+      if (!list) return null;
       const references = [];
-      for (const event of Array.isArray(session.gitEvents) ? session.gitEvents : []) {
+      for (const event of list) {
         const reference = referenceFor(event);
         if (reference) references.push(reference);
       }
-      return { ...session, gitEvents: references };
+      return references;
     });
 
     const gitEventIds = Object.keys(gitEventsById).sort();
@@ -257,9 +335,7 @@ function createGitWireCodec() {
       usedReferences.add(reference);
       gitEventReferenceById.set(id, reference);
     }
-    // Normalize through JSON once so undefined/non-JSON properties have exactly
-    // the same semantics as the former direct session payload.
-    const events = gitEventIds.map((id) => JSON.parse(JSON.stringify(gitEventsById[id])));
+    const events = gitEventIds.map((id) => normalizeEvent(gitEventsById[id]));
     const gitEventFields = [...new Set(events.flatMap((event) => Object.keys(event)))].sort();
     const gitEventStringTables = [];
     const stringTableByField = new Map();
@@ -308,20 +384,13 @@ function createGitWireCodec() {
       encodedGitEventsById[gitEventIds[eventIndex]] = row;
     }
 
-    const compactedSessions = referencedSessions.map((session) => {
-      if (!session || typeof session !== 'object' || Array.isArray(session)) return session;
-      return {
-        ...session,
-        gitEvents: session.gitEvents.map((id) => gitEventReferenceById.get(id)),
-      };
-    });
-
-    return {
-      sessions: compactedSessions,
-      gitEventFields,
-      gitEventStringTables,
-      gitEventsById: encodedGitEventsById,
-    };
+    for (const refs of sessionRefLists) {
+      if (!refs) continue;
+      for (let i = 0; i < refs.length; i++) refs[i] = gitEventReferenceById.get(refs[i]);
+    }
+    const table = { gitEventFields, gitEventStringTables, gitEventsById: encodedGitEventsById };
+    previousWire = { events: eventLists, sessionRefLists, table };
+    return wirePayload(sessions, previousWire);
   }
 
   function eventTime(event) {

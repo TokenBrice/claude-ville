@@ -4,6 +4,7 @@ import {
     DAYLIGHT_PASSIVE_CORE_SCALE,
     GPU_RECORD_FLAGS,
     effectBudgetMode,
+    assignGpuRecordV9Fields,
     normalizeGpuRecord,
     validGpuRecord,
     isDaytimeHighEnergyBuilding,
@@ -108,11 +109,78 @@ export function gpuMaterialNameForProvider(provider) {
         || DEFAULT_PROVIDER_MATERIAL_CLASS;
 }
 
-// These records belong to this frame. Finalizing in place avoids a copy at submission.
-function finalizeSceneRecord(record) {
-    normalizeGpuRecord(record, record.sequence, record);
+// The renderer reuses its lists immediately. Keep two previous generations
+// of individual records intact for frame comparisons and capture readers.
+// Trim the tail on reuse so a crowded view cannot pin its sources forever.
+function beginScenePool(renderer) {
+    if (!renderer) return [];
+    const pools = renderer._gpuScenePools ||= [[], [], []];
+    const index = renderer._gpuScenePoolIndex ?? 0;
+    renderer._gpuScenePoolIndex = (index + 1) % pools.length;
+    return pools[index];
+}
+
+// Only closed-shape prop and building producers use these slots. They write
+// every source, rect, key, response and sequence field. Reset all optional
+// surface, depth, mirror and channel state before emitting any child layers.
+function opaqueRecord(frame) {
+    const index = frame.used++;
+    const record = frame.pool[index] ||= {
+        id: '', stableKey: '', textureKey: '', sidecarKey: '', sourceKind: '',
+        source: null, materialSource: null, emissiveSource: null, occluderSource: null,
+        sourceWidth: 0, sourceHeight: 0, sx: 0, sy: 0, sw: 0, sh: 0,
+        x: 0, y: 0, width: 0, height: 0, alpha: 1, blend: 'normal',
+        material: 0, elevation: 0, emissive: 0, emissiveGate: 1, occluder: 0,
+        sequence: 0, textureRevision: null, sidecarRevision: null,
+        materialRevision: null, emissiveRevision: null, textureUpdates: null,
+        materialTextureUpdates: null, emissiveTextureUpdates: null, occluderTextureUpdates: null,
+        terrainPlanes: undefined, ownerSlot: 0, recolorRow: 0, depthKey: 0,
+        prenormalized: false, pageableNormalized: false, pageLayer: -1,
+    };
+    record.flags = record.meta = record.ownerSlot = record.recolorRow = 0;
+    record.depthSortY = record.writesDepth = undefined;
+    record.pageable = true;
+    record.pageX = record.pageY = undefined;
+    record.surfacePage = record.surfaceKey = record.surfaceSource = record.surfaceOffset = undefined;
+    record.sublayerRank = record.shaftReceiver = record.windEmitters = undefined;
+    record.mirrorSource = record.mirrorColumns = record.mirrorProxy = undefined;
+    record.supportH = 0;
+    record.footY = record.frontCornerX = record.frontCornerY = undefined;
+    record.surfaceCode = record.faceGrade = record.goldenRim = record.sunSelf = undefined;
+    record.alpenglowRow = undefined;
+    record.daytimeEmitter = record.paletteRamp = false;
+    record.landmarkId = 0;
+    record.materialRevision = record.emissiveRevision = null;
+    record.textureUpdates = record.materialTextureUpdates = record.emissiveTextureUpdates = record.occluderTextureUpdates = null;
+    return record;
+}
+
+function finalizeSceneRecord(record, opaque = false) {
+    // Opaque producers already have material ids, complete source rectangles
+    // and fixed response defaults. Leave malformed geometry to the generic
+    // normalizer and keep one shared implementation of V9 flag packing.
+    let valid;
+    if (opaque && validGpuRecord(record)
+        && record.sourceWidth >= 1 && record.sourceHeight >= 1
+        && Number.isFinite(record.sourceWidth) && Number.isFinite(record.sourceHeight)
+        && Number.isFinite(record.sx) && Number.isFinite(record.sy)
+        && Number.isFinite(record.sw) && Number.isFinite(record.sh)
+        && Number.isFinite(record.width) && Number.isFinite(record.height)
+        && typeof record.textureKey === 'string' && record.textureKey) {
+        valid = true;
+        record.textureRevision ??= null;
+        record.sidecarRevision ??= null;
+        record.elevation = Math.max(0, Math.min(1, record.elevation));
+        record.emissive = Math.max(0, Math.min(2, record.emissive));
+        record.occluder = Math.max(0, Math.min(1, record.occluder));
+        record.emissiveGate = Math.max(0, Math.min(1, finite(record.emissiveGate, 1)));
+        record.supportH = finite(record.supportH);
+        assignGpuRecordV9Fields(record, record, 1, 'normal');
+    } else {
+        normalizeGpuRecord(record, record.sequence, record);
+        valid = validGpuRecord(record);
+    }
     record.pageLayer = -1;
-    const valid = validGpuRecord(record);
     const mayPage = !record.materialSource && !record.emissiveSource && !record.occluderSource
         && !record.sidecarKey && record.pageable && !(record.flags & GPU_RECORD_FLAGS.screenSpace);
     record.prenormalized = valid && !mayPage;
@@ -891,59 +959,59 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
     const spriteTop = Math.round(drawable.wy - ay);
     const recordId = col ? `${id}:column:${col.index}` : `${id}:${drawable.kind}`;
     const footY = bctx.footprintFrontY != null ? Math.round(bctx.footprintFrontY - supportH) : undefined;
-    const record = {
-        id: recordId,
-        stableKey: recordId,
-        textureKey,
-        sidecarKey: bctx.sidecarKey,
-        source,
-        materialSource: bctx.materialSource,
-        emissiveSource: bctx.emissiveSource,
-        occluderSource: bctx.occluderSource,
-        sourceWidth,
-        sourceHeight,
-        sx,
-        sy,
-        sw,
-        sh,
-        x: spriteLeft + (col ? col.sx : 0),
-        y: Math.round(drawable.wy - ay + (split && front ? horizon : 0)),
-        width: col ? sw : (useAtlas ? sw : dims.w),
-        height: sh,
-        material: bctx.material,
-        elevation: bctx.elevation,
-        // Never bloom an entire albedo sprite. Without an authored packed
-        // material map, local semantic lights still illuminate the landmark;
-        // emissive bloom begins only when the companion identifies its pixels.
-        emissive: bctx.emissive,
-        emissiveGate: bctx.emissiveGate,
-        daytimeEmitter: bctx.daytimeEmitter,
-        // 3.5 pilot opt-in: Command's authored material pixels quantize
-        // admitted local light to the palette ramp. Look `nl1` (a switch: a
-        // ramp is on or off per building) extends it to RAMP_LANDMARKS. A
-        // landmark outside them keeps today's additive response, so the ramp
-        // cannot leak through a shared atlas batch.
-        paletteRamp: bctx.paletteRamp,
-        occluder: bctx.occluder,
-        // V5 / V9 — the landmark's analytic receiver geometry (2.1): its
-        // footprint's front corner; a pixel above the front edges is a wall
-        // facing its side's face, one in front of them an apron lit as ground.
-        // `surfaceCode` (2.3) says the occluder companion carries true height
-        // in R and the authored face/height code in B, which override it.
-        supportH,
-        footY,
-        frontCornerX: bctx.frontCornerX,
-        frontCornerY: footY,
-        surfaceCode: bctx.surfaceCode,
-        faceGrade: bctx.surfaceCode,
-        goldenRim: bctx.surfaceCode,
-        alpenglowRow: Math.max(0, bctx.baseAlpenglowRow - (front ? horizon : 0)),
-        landmarkId: bctx.landmarkId,
-        textureRevision: bctx.textureRevision,
-        sidecarRevision: bctx.sidecarRevision,
-        sequence,
-        sourceKind: bctx.sourceKind,
-    };
+    const record = opaqueRecord(frameCtx);
+    record.id = recordId;
+    record.stableKey = recordId;
+    record.textureKey = textureKey;
+    record.sidecarKey = bctx.sidecarKey;
+    record.source = source;
+    record.materialSource = bctx.materialSource;
+    record.emissiveSource = bctx.emissiveSource;
+    record.occluderSource = bctx.occluderSource;
+    record.sourceWidth = sourceWidth;
+    record.sourceHeight = sourceHeight;
+    record.sx = sx;
+    record.sy = sy;
+    record.sw = sw;
+    record.sh = sh;
+    record.x = spriteLeft + (col ? col.sx : 0);
+    record.y = Math.round(drawable.wy - ay + (split && front ? horizon : 0));
+    record.width = col ? sw : (useAtlas ? sw : dims.w);
+    record.height = sh;
+    record.material = bctx.material;
+    record.elevation = bctx.elevation;
+    // Never bloom an entire albedo sprite. Without an authored packed
+    // material map, local semantic lights still illuminate the landmark;
+    // emissive bloom begins only when the companion identifies its pixels.
+    record.emissive = bctx.emissive;
+    record.emissiveGate = bctx.emissiveGate;
+    record.daytimeEmitter = bctx.daytimeEmitter;
+    // 3.5 pilot opt-in: Command's authored material pixels quantize
+    // admitted local light to the palette ramp. Look `nl1` (a switch: a
+    // ramp is on or off per building) extends it to RAMP_LANDMARKS. A
+    // landmark outside them keeps today's additive response, so the ramp
+    // cannot leak through a shared atlas batch.
+    record.paletteRamp = bctx.paletteRamp;
+    record.occluder = bctx.occluder;
+    // V5 / V9 — the landmark's analytic receiver geometry (2.1): its
+    // footprint's front corner; a pixel above the front edges is a wall
+    // facing its side's face, one in front of them an apron lit as ground.
+    // `surfaceCode` (2.3) says the occluder companion carries true height
+    // in R and the authored face/height code in B, which override it.
+    record.supportH = supportH;
+    record.footY = footY;
+    record.frontCornerX = bctx.frontCornerX;
+    record.frontCornerY = footY;
+    record.surfaceCode = bctx.surfaceCode;
+    record.faceGrade = bctx.surfaceCode;
+    record.goldenRim = bctx.surfaceCode;
+    record.alpenglowRow = Math.max(0, bctx.baseAlpenglowRow - (front ? horizon : 0));
+    record.landmarkId = bctx.landmarkId;
+    record.textureRevision = bctx.textureRevision;
+    record.sidecarRevision = bctx.sidecarRevision;
+    record.sequence = sequence;
+    record.sourceKind = bctx.sourceKind;
+
     const frontier = Boolean(frameCtx ? frameCtx.frontier : renderer.gpuWorld?.frontierEnabled);
     const register = frontier && bctx.surfaceDepth
         ? (layer, rank) => {
@@ -955,19 +1023,19 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
     emitBuildingShadow(renderer, drawable, sequence, frameCtx, records);
     records.push(record);
     const glass = bctx.glassPatch
-        ? glassPatchRecord(bctx, record, spriteLeft, col, split ? horizon : null, front)
+        ? glassPatchRecord(frameCtx, bctx, record, spriteLeft, col, split ? horizon : null, front)
         : null;
     if (glass) records.push(glass);
     const roofStart = records.length;
     if (bctx.roofPatch || bctx.seasonalOverlay || bctx.roofDrip) {
-        emitRoofWeatherRecords(bctx, record, spriteLeft, col, split ? horizon : null, front, sequence, records);
+        emitRoofWeatherRecords(frameCtx, bctx, record, spriteLeft, col, split ? horizon : null, front, sequence, records);
     }
     const roofEnd = records.length;
     const partsStart = roofEnd;
-    emitBuildingPartRecords(renderer, drawable, record, sequence, records);
+    emitBuildingPartRecords(frameCtx, renderer, drawable, record, sequence, records);
     const partsEnd = records.length;
     const forgeOverlay = bctx.forgeWorkload && drawable.kind !== 'building-back'
-        ? forgeWorkloadRecord(bctx.forgeWorkload, record, spriteLeft, col, split ? horizon : null, front, sequence)
+        ? forgeWorkloadRecord(frameCtx, bctx.forgeWorkload, record, spriteLeft, col, split ? horizon : null, front, sequence)
         : null;
     if (forgeOverlay) records.push(forgeOverlay);
     if (frontier) {
@@ -1014,7 +1082,7 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
 // texels it replaces (an overlay emits its own authored albedo instead). A
 // gated-off restIsBase part emits nothing. A `fixture` layer (the Pharos
 // lamp and lens, M22) emits through no occupancy gate.
-function emitBuildingPartRecords(renderer, drawable, base, sequence, records) {
+function emitBuildingPartRecords(frameCtx, renderer, drawable, base, sequence, records) {
     const buildings = renderer?.buildingRenderer;
     if (!buildings?.partDrawsFor || !drawable?.entry?.layers) return;
     const col = drawable.kind === 'building-column' ? drawable.column : null;
@@ -1033,45 +1101,45 @@ function emitBuildingPartRecords(renderer, drawable, base, sequence, records) {
         const id = `${base.id}:part:${d.name}`;
         const rawPartGate = d.emissiveGate ?? (d.fixture ? 1 : base.emissiveGate);
         const partDaytimeEmitter = Boolean(base.daytimeEmitter && !d.ember && rawPartGate > 0.01);
-        records.push({
-            id,
-            stableKey: id,
-            textureKey: d.textureKey,
-            sidecarKey: `${d.textureKey}:channels`,
-            source: d.image,
-            materialSource: channels?.material || null,
-            emissiveSource: channels?.emissive || null,
-            occluderSource: channels?.occluder || null,
-            sourceWidth: d.image.width,
-            sourceHeight: d.image.height,
-            sx: d.sx,
-            sy: d.sy,
-            sw: d.sw,
-            sh: d.sh,
-            x: d.x,
-            y: d.y,
-            width: d.sw,
-            height: d.sh,
-            material: d.materialClass ? materialClassId(d.materialClass) : base.material,
-            elevation: base.elevation,
-            emissive: channels?.material ? base.emissive : 0,
-            // VQ-8 — a part with its own gate (the banked ember floor) keeps it.
-            emissiveGate: rawPartGate,
-            daytimeEmitter: partDaytimeEmitter,
-            paletteRamp: base.paletteRamp,
-            occluder: base.occluder,
-            landmarkId: base.landmarkId,
-            textureRevision: d.textureRevision || d.textureKey,
-            sidecarRevision: channels?.key || d.textureKey,
-            sequence: sequence + (index + 2) / 1000,
-            sourceKind: 'individual',
-        });
+        const part = opaqueRecord(frameCtx);
+        part.id = id;
+        part.stableKey = id;
+        part.textureKey = d.textureKey;
+        part.sidecarKey = `${d.textureKey}:channels`;
+        part.source = d.image;
+        part.materialSource = channels?.material || null;
+        part.emissiveSource = channels?.emissive || null;
+        part.occluderSource = channels?.occluder || null;
+        part.sourceWidth = d.image.width;
+        part.sourceHeight = d.image.height;
+        part.sx = d.sx;
+        part.sy = d.sy;
+        part.sw = d.sw;
+        part.sh = d.sh;
+        part.x = d.x;
+        part.y = d.y;
+        part.width = d.sw;
+        part.height = d.sh;
+        part.material = d.materialClass ? materialClassId(d.materialClass) : base.material;
+        part.elevation = base.elevation;
+        part.emissive = channels?.material ? base.emissive : 0;
+        // VQ-8 — a part with its own gate (the banked ember floor) keeps it.
+        part.emissiveGate = rawPartGate;
+        part.daytimeEmitter = partDaytimeEmitter;
+        part.paletteRamp = base.paletteRamp;
+        part.occluder = base.occluder;
+        part.landmarkId = base.landmarkId;
+        part.textureRevision = d.textureRevision || d.textureKey;
+        part.sidecarRevision = channels?.key || d.textureKey;
+        part.sequence = sequence + (index + 2) / 1000;
+        part.sourceKind = 'individual';
+        records.push(part);
     }
 }
 
 // Forge anvil billets and result shelf tiles as a depth-sorted GPU record so
 // foreground villagers always paint over them on WebGL2 and WebGPU.
-function forgeWorkloadRecord(layer, record, spriteLeft, col, horizon, front, sequence) {
+function forgeWorkloadRecord(frameCtx, layer, record, spriteLeft, col, horizon, front, sequence) {
     let cx0 = 0;
     let cw = layer.w;
     if (col) {
@@ -1090,46 +1158,46 @@ function forgeWorkloadRecord(layer, record, spriteLeft, col, horizon, front, seq
         if (sh <= 0) return null;
     }
     const spriteTop = record.y - (horizon != null && front ? horizon : 0);
-    return {
-        id: `${record.id}:forge-workload`,
-        stableKey: `${record.stableKey}:forge-workload`,
-        textureKey: 'building.forge:workload',
-        sidecarKey: '',
-        source: layer.canvas,
-        materialSource: null,
-        emissiveSource: null,
-        occluderSource: null,
-        surfaceCode: false,
-        faceGrade: false,
-        goldenRim: false,
-        alpenglowRow: 0,
-        sourceWidth: layer.w,
-        sourceHeight: layer.h,
-        sx: cx0,
-        sy,
-        sw: cw,
-        sh,
-        x: spriteLeft + layer.left + cx0,
-        y: spriteTop + layer.top + sy,
-        width: cw,
-        height: sh,
-        material: record.material,
-        elevation: record.elevation,
-        emissive: 0,
-        emissiveGate: record.emissiveGate,
-        daytimeEmitter: record.daytimeEmitter,
-        paletteRamp: record.paletteRamp,
-        occluder: record.occluder,
-        supportH: record.supportH,
-        footY: record.footY,
-        frontCornerX: record.frontCornerX,
-        frontCornerY: record.frontCornerY,
-        landmarkId: record.landmarkId,
-        textureRevision: layer.key,
-        sidecarRevision: null,
-        sequence: sequence + 0.05,
-        sourceKind: 'individual',
-    };
+    const overlay = opaqueRecord(frameCtx);
+    overlay.id = `${record.id}:forge-workload`;
+    overlay.stableKey = `${record.stableKey}:forge-workload`;
+    overlay.textureKey = 'building.forge:workload';
+    overlay.sidecarKey = '';
+    overlay.source = layer.canvas;
+    overlay.materialSource = null;
+    overlay.emissiveSource = null;
+    overlay.occluderSource = null;
+    overlay.surfaceCode = false;
+    overlay.faceGrade = false;
+    overlay.goldenRim = false;
+    overlay.alpenglowRow = 0;
+    overlay.sourceWidth = layer.w;
+    overlay.sourceHeight = layer.h;
+    overlay.sx = cx0;
+    overlay.sy = sy;
+    overlay.sw = cw;
+    overlay.sh = sh;
+    overlay.x = spriteLeft + layer.left + cx0;
+    overlay.y = spriteTop + layer.top + sy;
+    overlay.width = cw;
+    overlay.height = sh;
+    overlay.material = record.material;
+    overlay.elevation = record.elevation;
+    overlay.emissive = 0;
+    overlay.emissiveGate = record.emissiveGate;
+    overlay.daytimeEmitter = record.daytimeEmitter;
+    overlay.paletteRamp = record.paletteRamp;
+    overlay.occluder = record.occluder;
+    overlay.supportH = record.supportH;
+    overlay.footY = record.footY;
+    overlay.frontCornerX = record.frontCornerX;
+    overlay.frontCornerY = record.frontCornerY;
+    overlay.landmarkId = record.landmarkId;
+    overlay.textureRevision = layer.key;
+    overlay.sidecarRevision = null;
+    overlay.sequence = sequence + 0.05;
+    overlay.sourceKind = 'individual';
+    return overlay;
 }
 
 // 6.3 — the landmark's unlit panes (BuildingSprite.glassPatchFor, RoomGlass):
@@ -1145,7 +1213,7 @@ function updateGlassMaterial(patch, mask) {
     patch.glintMask = mask;
 }
 
-function glassPatchRecord(bctx, record, spriteLeft, col, horizon, front) {
+function glassPatchRecord(frameCtx, bctx, record, spriteLeft, col, horizon, front) {
     const patch = bctx.glassPatch;
     let cx0 = 0;
     let cw = patch.w;
@@ -1166,47 +1234,47 @@ function glassPatchRecord(bctx, record, spriteLeft, col, horizon, front) {
     }
     const spriteTop = record.y - (horizon != null && front ? horizon : 0);
     const { id, version } = bctx;
-    return {
-        id: `${record.id}:glass`,
-        stableKey: `${record.stableKey}:glass`,
-        textureKey: `${id}:glass`,
-        sidecarKey: `${id}:glass`,
-        source: patch.canvas,
-        materialSource: patch.channels?.material || null,
-        emissiveSource: null,
-        occluderSource: patch.channels?.occluder || null,
-        sourceWidth: patch.w,
-        sourceHeight: patch.h,
-        sx: cx0,
-        sy,
-        sw: cw,
-        sh,
-        x: spriteLeft + patch.left + cx0,
-        y: spriteTop + patch.top + sy,
-        width: cw,
-        height: sh,
-        material: record.material,
-        elevation: record.elevation,
-        emissive: 0,
-        emissiveGate: 0,
-        daytimeEmitter: record.daytimeEmitter,
-        paletteRamp: record.paletteRamp,
-        occluder: record.occluder,
-        supportH: record.supportH,
-        footY: record.footY,
-        frontCornerX: record.frontCornerX,
-        frontCornerY: record.frontCornerY,
-        surfaceCode: record.surfaceCode,
-        faceGrade: record.faceGrade,
-        goldenRim: false,
-        alpenglowRow: Math.max(0, record.alpenglowRow - Math.max(0, patch.top - (front ? horizon : 0))),
-        landmarkId: record.landmarkId,
-        textureRevision: `${version}:${patch.revision}`,
-        sidecarRevision: `${version}:glass`,
-        materialRevision: bctx.glassMaterialRevision,
-        sequence: record.sequence,
-        sourceKind: 'individual',
-    };
+    const glass = opaqueRecord(frameCtx);
+    glass.id = `${record.id}:glass`;
+    glass.stableKey = `${record.stableKey}:glass`;
+    glass.textureKey = `${id}:glass`;
+    glass.sidecarKey = `${id}:glass`;
+    glass.source = patch.canvas;
+    glass.materialSource = patch.channels?.material || null;
+    glass.emissiveSource = null;
+    glass.occluderSource = patch.channels?.occluder || null;
+    glass.sourceWidth = patch.w;
+    glass.sourceHeight = patch.h;
+    glass.sx = cx0;
+    glass.sy = sy;
+    glass.sw = cw;
+    glass.sh = sh;
+    glass.x = spriteLeft + patch.left + cx0;
+    glass.y = spriteTop + patch.top + sy;
+    glass.width = cw;
+    glass.height = sh;
+    glass.material = record.material;
+    glass.elevation = record.elevation;
+    glass.emissive = 0;
+    glass.emissiveGate = 0;
+    glass.daytimeEmitter = record.daytimeEmitter;
+    glass.paletteRamp = record.paletteRamp;
+    glass.occluder = record.occluder;
+    glass.supportH = record.supportH;
+    glass.footY = record.footY;
+    glass.frontCornerX = record.frontCornerX;
+    glass.frontCornerY = record.frontCornerY;
+    glass.surfaceCode = record.surfaceCode;
+    glass.faceGrade = record.faceGrade;
+    glass.goldenRim = false;
+    glass.alpenglowRow = Math.max(0, record.alpenglowRow - Math.max(0, patch.top - (front ? horizon : 0)));
+    glass.landmarkId = record.landmarkId;
+    glass.textureRevision = `${version}:${patch.revision}`;
+    glass.sidecarRevision = `${version}:glass`;
+    glass.materialRevision = bctx.glassMaterialRevision;
+    glass.sequence = record.sequence;
+    glass.sourceKind = 'individual';
+    return glass;
 }
 
 // 5.2 roofs / 6.6 — the roof weather (BuildingSprite.roofPatchFor /
@@ -1216,7 +1284,7 @@ function glassPatchRecord(bctx, record, spriteLeft, col, horizon, front) {
 // then the eave-drip strip frame while it rains. Both after the glass patch
 // and before the parts, so doors, banners and pennants stay on top. Clear,
 // dry weather emits nothing but the EN-6 low-sun glint run.
-function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, sequence, records) {
+function emitRoofWeatherRecords(frameCtx, bctx, record, spriteLeft, col, horizon, front, sequence, records) {
     const spriteTop = record.y - (horizon != null && front ? horizon : 0);
     const { id, version, roofPatch, seasonalOverlay, roofDrip } = bctx;
     const emitLayer = (source, suffix, channels, revision, order, materialOverride = null, textureKeyOverride = null) => {
@@ -1237,46 +1305,46 @@ function emitRoofWeatherRecords(bctx, record, spriteLeft, col, horizon, front, s
             sh = front ? source.h - cut : cut;
             if (sh <= 0) return;
         }
-        records.push({
-            id: `${record.id}:${suffix}`,
-            stableKey: `${record.stableKey}:${suffix}`,
-            textureKey: textureKeyOverride || `${id}:${suffix}`,
-            sidecarKey: `${id}:${suffix}`,
-            source: source.canvas,
-            materialSource: channels?.material || null,
-            emissiveSource: null,
-            occluderSource: channels?.occluder || null,
-            sourceWidth: source.canvas.naturalWidth || source.canvas.width,
-            sourceHeight: source.canvas.naturalHeight || source.canvas.height,
-            sx: (source.sx || 0) + cx0,
-            sy,
-            sw: cw,
-            sh,
-            x: spriteLeft + source.left + cx0,
-            y: spriteTop + source.top + sy,
-            width: cw,
-            height: sh,
-            material: materialOverride ?? record.material,
-            elevation: record.elevation,
-            emissive: 0,
-            emissiveGate: record.emissiveGate,
-            daytimeEmitter: record.daytimeEmitter,
-            paletteRamp: record.paletteRamp,
-            occluder: record.occluder,
-            supportH: record.supportH,
-            footY: record.footY,
-            frontCornerX: record.frontCornerX,
-            frontCornerY: record.frontCornerY,
-            surfaceCode: record.surfaceCode,
-            faceGrade: record.faceGrade,
-            goldenRim: false,
-            alpenglowRow: Math.max(0, record.alpenglowRow - Math.max(0, source.top - (front ? horizon : 0))),
-            landmarkId: record.landmarkId,
-            textureRevision: `${version}:${revision}`,
-            sidecarRevision: `${version}:${suffix}`,
-            sequence: sequence + order / 1000,
-            sourceKind: 'individual',
-        });
+        const layer = opaqueRecord(frameCtx);
+        layer.id = `${record.id}:${suffix}`;
+        layer.stableKey = `${record.stableKey}:${suffix}`;
+        layer.textureKey = textureKeyOverride || `${id}:${suffix}`;
+        layer.sidecarKey = `${id}:${suffix}`;
+        layer.source = source.canvas;
+        layer.materialSource = channels?.material || null;
+        layer.emissiveSource = null;
+        layer.occluderSource = channels?.occluder || null;
+        layer.sourceWidth = source.canvas.naturalWidth || source.canvas.width;
+        layer.sourceHeight = source.canvas.naturalHeight || source.canvas.height;
+        layer.sx = (source.sx || 0) + cx0;
+        layer.sy = sy;
+        layer.sw = cw;
+        layer.sh = sh;
+        layer.x = spriteLeft + source.left + cx0;
+        layer.y = spriteTop + source.top + sy;
+        layer.width = cw;
+        layer.height = sh;
+        layer.material = materialOverride ?? record.material;
+        layer.elevation = record.elevation;
+        layer.emissive = 0;
+        layer.emissiveGate = record.emissiveGate;
+        layer.daytimeEmitter = record.daytimeEmitter;
+        layer.paletteRamp = record.paletteRamp;
+        layer.occluder = record.occluder;
+        layer.supportH = record.supportH;
+        layer.footY = record.footY;
+        layer.frontCornerX = record.frontCornerX;
+        layer.frontCornerY = record.frontCornerY;
+        layer.surfaceCode = record.surfaceCode;
+        layer.faceGrade = record.faceGrade;
+        layer.goldenRim = false;
+        layer.alpenglowRow = Math.max(0, record.alpenglowRow - Math.max(0, source.top - (front ? horizon : 0)));
+        layer.landmarkId = record.landmarkId;
+        layer.textureRevision = `${version}:${revision}`;
+        layer.sidecarRevision = `${version}:${suffix}`;
+        layer.sequence = sequence + order / 1000;
+        layer.sourceKind = 'individual';
+        records.push(layer);
     };
     if (roofPatch) emitLayer(roofPatch, 'roof', roofPatch.channels, roofPatch.revision, 1);
     if (seasonalOverlay) {
@@ -1568,43 +1636,43 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     const desc = propPartDescriptor(renderer, sprite, drawable, part, column, cached);
     if (!desc || desc.empty) return false;
     if (desc.isTree) emitTreeCast(renderer, sprite, part, sequence, frameCtx, records);
-    const record = {
-        id: desc.id,
-        stableKey: desc.stableKey,
-        textureKey: desc.textureKey,
-        sidecarKey: desc.sidecarKey,
-        source: desc.source,
-        materialSource: desc.materialSource,
-        emissiveSource: desc.emissiveSource,
-        occluderSource: desc.occluderSource,
-        surfaceCode: desc.surfaceCode,
-        alpenglowRow: desc.alpenglowRow,
-        sourceWidth: desc.sourceWidth,
-        sourceHeight: desc.sourceHeight,
-        sx: desc.sx,
-        sy: desc.sy,
-        sw: desc.sw,
-        sh: desc.sh,
-        x: desc.x,
-        y: desc.y,
-        width: desc.width,
-        height: desc.height,
-        // V5 — a prop (split halves and columns alike) receives light at its
-        // own ground line, not its painter sort.
-        supportH: desc.supportH,
-        footY: desc.footY,
-        // SD-2 — a prop the shade field holds as a mass of its own.
-        sunSelf: desc.sunSelf,
-        material: desc.material,
-        elevation: desc.elevation,
-        emissive: desc.emissive,
-        emissiveGate: typeof sprite.emitterGate === 'function' ? sprite.emitterGate() : 1,
-        occluder: desc.occluder,
-        textureRevision: desc.textureRevision,
-        sidecarRevision: desc.sidecarRevision,
-        sequence,
-        sourceKind: desc.sourceKind,
-    };
+    const record = opaqueRecord(frameCtx);
+    record.id = desc.id;
+    record.stableKey = desc.stableKey;
+    record.textureKey = desc.textureKey;
+    record.sidecarKey = desc.sidecarKey;
+    record.source = desc.source;
+    record.materialSource = desc.materialSource;
+    record.emissiveSource = desc.emissiveSource;
+    record.occluderSource = desc.occluderSource;
+    record.surfaceCode = desc.surfaceCode;
+    record.alpenglowRow = desc.alpenglowRow;
+    record.sourceWidth = desc.sourceWidth;
+    record.sourceHeight = desc.sourceHeight;
+    record.sx = desc.sx;
+    record.sy = desc.sy;
+    record.sw = desc.sw;
+    record.sh = desc.sh;
+    record.x = desc.x;
+    record.y = desc.y;
+    record.width = desc.width;
+    record.height = desc.height;
+    // V5 — a prop (split halves and columns alike) receives light at its
+    // own ground line, not its painter sort.
+    record.supportH = desc.supportH;
+    record.footY = desc.footY;
+    // SD-2 — a prop the shade field holds as a mass of its own.
+    record.sunSelf = desc.sunSelf;
+    record.material = desc.material;
+    record.elevation = desc.elevation;
+    record.emissive = desc.emissive;
+    record.emissiveGate = typeof sprite.emitterGate === 'function' ? sprite.emitterGate() : 1;
+    record.occluder = desc.occluder;
+    record.textureRevision = desc.textureRevision;
+    record.sidecarRevision = desc.sidecarRevision;
+    record.sequence = sequence;
+    record.sourceKind = desc.sourceKind;
+
     const parentId = sprite.wallSurfaceId || drawable.buildingId || drawable.payload?.buildingId;
     const crop = drawable.surfaceCrop || drawable.payload?.surfaceCrop;
     const frontier = Boolean(frameCtx ? frameCtx.frontier : renderer.gpuWorld?.frontierEnabled);
@@ -1685,11 +1753,12 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     return true;
 }
 
-function recordsForAgent(drawable, sequence) {
+function emitAgentRecords(drawable, sequence, records) {
     const sprite = drawable?.payload || drawable;
-    if (!sprite) return [];
+    if (!sprite) return;
     const direct = sprite.getGpuWorldRecords?.() || sprite._gpuWorldRecords || sprite._gpuFrameRecord;
-    const records = Array.isArray(direct) ? direct : direct ? [direct] : [];
+    const multiple = Array.isArray(direct);
+    if (!direct || (multiple && !direct.length)) return;
     // V5 / V9 — a body receives light at its own foot (V7's placement value,
     // never a painter sort pinned behind a building) and carries its owner's
     // integer slot, so an attention light lights only its own body (2.5). A
@@ -1699,27 +1768,32 @@ function recordsForAgent(drawable, sequence) {
     const axisX = Math.round(Number.isFinite(sprite._placeX) ? sprite._placeX : finite(sprite.x));
     const ownerSlot = ownerSlotFor(sprite.agent?.id);
     const supportH = sprite._currentBridgeLift?.() ?? sprite.supportH ?? 0;
-    const baseRecords = records.map((record, index) => ({
-        ...record,
-        id: record.id || `agent:${sprite.agent?.id || sequence}:${index}`,
-        stableKey: record.stableKey || sprite.agent?.id || `agent:${sequence}`,
-        textureKey: record.textureKey || `agent:${sprite._spriteProfileKey || sprite.agent?.id || sequence}`,
-        material: record.material ?? materialClassId(gpuMaterialNameForProvider(sprite.agent?.provider)),
-        elevation: record.elevation ?? 0.52,
-        occluder: record.occluder ?? 0.58,
-        supportH,
-        sublayerRank: 7,
-        footY: record.footY ?? footY,
-        frontCornerX: record.frontCornerX ?? axisX,
-        ownerSlot: record.ownerSlot ?? ownerSlot,
-        sequence: sequence + index / 100,
-    }));
-    if (!baseRecords.length) return baseRecords;
     // Plan 2.3 — the sprite owns its ground marks (one baked contact shadow
     // plus a ring only for selection/hover/action-needed), shared pixel for
     // pixel with the Canvas fallback and painted just before the body.
-    const ground = sprite.getGpuGroundRecords?.(sequence - 0.01) || [];
-    return ground.length ? [...ground, ...baseRecords] : baseRecords;
+    const ground = sprite.getGpuGroundRecords?.(sequence - 0.01);
+    if (ground) for (let i = 0; i < ground.length; i++) records.push(ground[i]);
+    // Keep the producer's extensible record separate. Atlas packing mutates
+    // the copy and reflections clone it before either backend normalizes it.
+    const count = multiple ? direct.length : 1;
+    for (let index = 0; index < count; index++) {
+        const record = multiple ? direct[index] : direct;
+        records.push({
+            ...record,
+            id: record.id || `agent:${sprite.agent?.id || sequence}:${index}`,
+            stableKey: record.stableKey || sprite.agent?.id || `agent:${sequence}`,
+            textureKey: record.textureKey || `agent:${sprite._spriteProfileKey || sprite.agent?.id || sequence}`,
+            material: record.material ?? materialClassId(gpuMaterialNameForProvider(sprite.agent?.provider)),
+            elevation: record.elevation ?? 0.52,
+            occluder: record.occluder ?? 0.58,
+            supportH,
+            sublayerRank: 7,
+            footY: record.footY ?? footY,
+            frontCornerX: record.frontCornerX ?? axisX,
+            ownerSlot: record.ownerSlot ?? ownerSlot,
+            sequence: sequence + index / 100,
+        });
+    }
 }
 
 // B.2 — the agent atlases are CPU-backed. Their sources (composed and LOD
@@ -2014,10 +2088,16 @@ function agentCellOrigin(cellIndex, columns, cell) {
 // keeps two channel canvases (packed geometry, emissive) beside the albedo.
 // The occluder channel's frame toggle gates the packed geometry in the shader
 // (`u_packedGeometry`), so the channel never needs a skip/restore repack.
-export function packGpuAgentFrameAtlas(renderer, records) {
+export function packGpuAgentFrameAtlas(renderer, records, candidates = records) {
     finishAgentLayerFrame();
     agentPaletteLut.used.clear();
-    for (const record of records) {
+    // Compact the painter pass's candidate scratch in place. Standalone
+    // callers hand us their original list, which must keep all its layers.
+    const agentRecords = candidates === records ? [] : candidates;
+    let count = 0;
+    for (let i = 0; i < candidates.length; i++) {
+        const record = candidates[i];
+        if (!record.sharedLayer && String(record.id || '').startsWith('agent:')) agentRecords[count++] = record;
         if (!record.paletteIdentity) continue;
         record.recolorRow = agentPaletteLut.rowFor(record.paletteIdentity);
         record.recolorIndex = record.recolorRow !== 0;
@@ -2026,8 +2106,8 @@ export function packGpuAgentFrameAtlas(renderer, records) {
             canvasOverflowRecord(record);
         }
     }
-    const agentRecords = records.filter(record => !record.sharedLayer && String(record.id || '').startsWith('agent:'));
-    if (!agentRecords.length || typeof document === 'undefined') return records;
+    agentRecords.length = count;
+    if (!count || typeof document === 'undefined') return records;
     let cell = 1;
     let hasMaterialSource = false;
     let hasEmissiveSource = false;
@@ -2362,12 +2442,15 @@ function sourceKindCensus(records = [], decision = {}, seenScratch = null) {
 // records (`ground:*` casts and marks) keep the far plane and never write.
 const DEPTH_WRITING_KINDS = /^(?:building|prop|agent)/;
 
-function stampPainterDepth(records, from, drawable) {
+function stampPainterDepth(records, from, drawable, candidates) {
     const kindWrites = DEPTH_WRITING_KINDS.test(drawable?.kind || '');
     for (let index = from; index < records.length; index++) {
         const record = records[index];
         if (!record) continue;
         const id = record.id;
+        if (record.paletteIdentity || (!record.sharedLayer && typeof id === 'string' && id.startsWith('agent:'))) {
+            candidates.push(record);
+        }
         if (typeof id === 'string' && id.startsWith('ground:')) continue;
         if (record.depthSortY == null) record.depthSortY = drawable.sortY;
         if (record.writesDepth == null) record.writesDepth = kindWrites;
@@ -2397,16 +2480,30 @@ const equippedLampMasks = new WeakMap();
 
 // The cast reader samples one rectangle. Include gear outside the body cell,
 // keeping the strongest coverage where two translucent rims overlap.
-function equippedLampRecord(sprite, body, layers, key) {
-    const x = Math.min(...layers.map(layer => layer.x - body.x));
-    const y = Math.min(...layers.map(layer => layer.y - body.y));
-    const width = Math.ceil(Math.max(...layers.map(layer => layer.x - body.x + layer.width)) - x);
-    const height = Math.ceil(Math.max(...layers.map(layer => layer.y - body.y + layer.height)) - y);
+function equippedLampRecord(sprite, body, layers, frameKey) {
     let mask = equippedLampMasks.get(sprite);
-    if (mask?.key !== key) {
+    let same = mask?.frameKey === frameKey && mask.layout.length === layers.length;
+    for (let i = 0; same && i < layers.length; i++) {
+        const l = layers[i], old = mask.layout[i];
+        same = old[0] === l.textureKey && old[1] === l.sx && old[2] === l.sy && old[3] === l.sw
+            && old[4] === l.sh && old[5] === l.x - body.x && old[6] === l.y - body.y
+            && old[7] === l.width && old[8] === l.height;
+    }
+    if (!same) {
+        // Snapshot scalar geometry, never mutable frame records. Moving the
+        // whole figure keeps its coverage, raster key and source cell.
+        let x = 0, y = 0, right = 0, bottom = 0;
+        const layout = layers.map(l => {
+            const dx = l.x - body.x, dy = l.y - body.y;
+            x = Math.min(x, dx);
+            y = Math.min(y, dy);
+            right = Math.max(right, dx + l.width);
+            bottom = Math.max(bottom, dy + l.height);
+            return [l.textureKey, l.sx, l.sy, l.sw, l.sh, dx, dy, l.width, l.height];
+        });
         const canvas = createAgentAtlasCanvas();
-        canvas.width = width;
-        canvas.height = height;
+        canvas.width = Math.ceil(right - x);
+        canvas.height = Math.ceil(bottom - y);
         const ctx = canvas.getContext('2d');
         ctx.imageSmoothingEnabled = false;
         for (const layer of layers) {
@@ -2414,10 +2511,12 @@ function equippedLampRecord(sprite, body, layers, key) {
             ctx.drawImage(source, layer.sx, layer.sy, layer.sw, layer.sh,
                 layer.x - body.x - x, layer.y - body.y - y, layer.width, layer.height);
         }
-        mask = { key, canvas };
+        mask = { frameKey, layout, key: frameKey + JSON.stringify(layout), x, y, canvas };
         equippedLampMasks.set(sprite, mask);
     }
-    return { x: body.x + x, y: body.y + y, width, height, source: mask.canvas, sx: 0, sy: 0, sw: width, sh: height };
+    const { x, y, canvas, key } = mask;
+    const { width, height } = canvas;
+    return { x: body.x + x, y: body.y + y, width, height, source: canvas, sx: 0, sy: 0, sw: width, sh: height, key };
 }
 
 function insertLampSilhouetteRecords(renderer, records, at) {
@@ -2430,6 +2529,7 @@ function insertLampSilhouetteRecords(renderer, records, at) {
         return;
     }
     const bodies = [];
+    const layers = [];
     const frameKeys = renderer._gpuAgentAtlasFrameKeys;
     let recordsById = null;
     for (const [agentId, sprite] of renderer.agentSprites) {
@@ -2451,14 +2551,18 @@ function insertLampSilhouetteRecords(renderer, records, at) {
         let contentKey = record.walkStrip
             ? `w:${record.walkStrip.key}:${record.walkStrip.frame}:${record.sx},${record.sy}`
             : `f:${record.sharedLayer ? record.textureKey : frameKeys?.get(id) || ''}:${record.sx},${record.sy}`;
-        const attachments = ['-head', '-weapon-back', '-weapon-front']
-            .map(suffix => recordsById.get(id + suffix)).filter(layer => layer?.source);
+        layers.length = 0;
+        layers.push(record);
+        const head = recordsById.get(id + '-head');
+        const back = recordsById.get(id + '-weapon-back');
+        const front = recordsById.get(id + '-weapon-front');
+        if (head?.source) layers.push(head);
+        if (back?.source) layers.push(back);
+        if (front?.source) layers.push(front);
         let mask = record;
-        if (attachments.length) {
-            const layers = [record, ...attachments];
-            contentKey += JSON.stringify(layers.map(layer => [layer.textureKey, layer.sx, layer.sy, layer.sw,
-                layer.sh, layer.x - record.x, layer.y - record.y, layer.width, layer.height]));
+        if (layers.length > 1) {
             mask = equippedLampRecord(sprite, record, layers, contentKey);
+            contentKey = mask.key;
         }
         bodies.push({ agentId, sprite, record: mask, cast, contentKey });
     }
@@ -2531,7 +2635,9 @@ export function terrainSurfaceRecords(renderer, records = []) {
             emissiveGate: 1,
             occluder: 0,
             writesDepth: false,
-            pageable: false,
+            // Overlap-only redraws have no relief/sidecars and can share
+            // the ordinary albedo page in their existing painter order.
+            pageable: !resolved,
             textureRevision: `${overlay.id}#${serial}`,
             sidecarRevision: null,
             sequence: -0.9,
@@ -2553,6 +2659,8 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     buildingCache.clear();
     let buildingById = null;
     const frameCtx = {
+        pool: beginScenePool(renderer),
+        used: 0,
         frontier,
         hasCast: false,
         cast: null,
@@ -2637,6 +2745,8 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     // NL-3 — the lamp silhouettes join the ground band here (under every
     // body's contact shadow, ring and candle), once the agent atlas is packed.
     const lampShadeAt = records.length;
+    const candidates = renderer ? (renderer._gpuLayerCandidates ||= []) : [];
+    candidates.length = 0;
     const list = drawables || [];
     let sequence = 0;
     for (let drawIndex = 0; drawIndex < list.length; drawIndex++) {
@@ -2650,8 +2760,7 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
         } else if (typeof kind === 'string' && kind.startsWith('prop')) {
             canFinalize = emitPropRecords(renderer, drawable, sequence, frameCtx, records);
         } else if (kind === 'agent') {
-            const agentRecords = recordsForAgent(drawable, sequence);
-            for (let index = 0; index < agentRecords.length; index++) records.push(agentRecords[index]);
+            emitAgentRecords(drawable, sequence, records);
         } else if (typeof drawable.buildGpuRecord === 'function') {
             next = drawable.buildGpuRecord({ renderer, sequence });
         } else if (typeof drawable.payload?.buildGpuRecord === 'function') {
@@ -2702,7 +2811,7 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
                 }
             }
         }
-        stampPainterDepth(records, from, drawable);
+        stampPainterDepth(records, from, drawable, candidates);
         if (frontier && typeof kind === 'string'
             && (kind.startsWith('prop') || kind === 'agent' || kind.startsWith('harbor-hulls'))) {
             const harborApron = renderer.harborWaterApronTiles;
@@ -2726,13 +2835,18 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
             }
         }
         if (canFinalize) {
-            for (let i = from; i < records.length; i++) finalizeSceneRecord(records[i]);
+            for (let i = from; i < records.length; i++) {
+                const record = records[i];
+                finalizeSceneRecord(record, !record.groundCast);
+            }
         }
         sequence++;
     }
+    frameCtx.pool.length = frameCtx.used;
     buildingCache.clear();
     if (buildingById) buildingById.clear();
-    packGpuAgentFrameAtlas(renderer, records);
+    packGpuAgentFrameAtlas(renderer, records, candidates);
+    candidates.length = 0;
     insertLampSilhouetteRecords(renderer, records, lampShadeAt);
     const ordered = renderer?._gpuWorldOrderedRecords || [];
     const groundScratch = renderer ? (renderer._gpuWorldGroundScratch ||= []) : [];
@@ -2780,9 +2894,13 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     if (renderer) {
         renderer._gpuWorldRecordScratch = records;
         renderer._gpuWorldOrderedRecords = ordered;
-        const censusSeen = renderer._gpuCensusSeenTextures ||= new Set();
-        renderer._gpuMaterialPacketDiagnostics = sourceKindCensus(ordered, decision, censusSeen);
-        renderer._gpuMaterialPacketDiagnostics.terrainOrigin = renderer._gpuTerrainMaterialOrigin || 'procedural';
+        if (renderer._wantsSourceCensus || renderer.debugOverlay?.enabled) {
+            const censusSeen = renderer._gpuCensusSeenTextures ||= new Set();
+            renderer._gpuMaterialPacketDiagnostics = sourceKindCensus(ordered, decision, censusSeen);
+            renderer._gpuMaterialPacketDiagnostics.terrainOrigin = renderer._gpuTerrainMaterialOrigin || 'procedural';
+        } else {
+            renderer._gpuMaterialPacketDiagnostics = null;
+        }
     }
     return ordered;
 }

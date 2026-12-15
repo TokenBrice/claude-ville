@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { compactGitEventsForWire } = require('../../claudeville/adapters/gitEvents.js');
+const { createGitWireCodec } = require('../../claudeville/adapters/lib/gitWireCodec.js');
 const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/harbor-wire-v1.json', import.meta.url), 'utf8'));
 const events = new Map(fixture.events.map((event) => [event.id, event]));
 const byCase = (name) => {
@@ -102,6 +103,40 @@ test('the wire fixture covers every contract row', () => {
   const rewritten = byCase('rewritten');
   assert.ok(rewritten.oldShas.length > 0);
   assert.deepEqual(Object.keys(rewritten.replacements[0]).sort(), ['newSha', 'oldSha']);
+});
+
+test('cached compaction reuses encoded tables and references byte-for-byte while metadata changes', () => {
+  const compact = createGitWireCodec().compactGitEventsForWire;
+  const first = compact(fixture.sessions);
+  const updated = fixture.sessions.map(row => ({ ...row, turnState: 'working', gitEvents: row.gitEvents.slice() }));
+  const second = compact(updated);
+  for (const field of ['gitEventFields', 'gitEventStringTables', 'gitEventsById']) {
+    assert.equal(first[field], second[field]);
+  }
+  second.sessions.forEach((row, i) => assert.equal(row.gitEvents, first.sessions[i].gitEvents));
+  const cold = () => createGitWireCodec().compactGitEventsForWire(updated);
+  assert.equal(JSON.stringify(second), JSON.stringify(cold()));
+  updated[0].gitEvents[0] = { ...updated[0].gitEvents[0], title: 'edited' };
+  const changed = compact(updated);
+  assert.notEqual(changed.gitEventsById, first.gitEventsById);
+  assert.equal(JSON.stringify(changed), JSON.stringify(cold()));
+});
+
+test('wire normalization preserves JSON semantics and reuses frozen events across cache misses', () => {
+  const compact = createGitWireCodec().compactGitEventsForWire;
+  let calls = 0;
+  const event = Object.freeze({
+    id: 'json', skip: undefined, fn() {}, sym: Symbol('x'), nan: NaN, count: -0,
+    values: [undefined, () => {}, Symbol('x'), Infinity, , -Infinity],
+    detail: { toJSON(key) { calls++; return { key, date: new Date(0) }; } },
+  });
+  const expected = JSON.parse(JSON.stringify(event));
+  calls = 0;
+  const rows = [{ sessionId: 's', gitEvents: [event] }];
+  assert.deepEqual(decodeWire(compact(rows)).get('json'), expected);
+  rows[0].gitEvents.push({ id: 'another' });
+  assert.deepEqual(decodeWire(compact(rows)).get('json'), expected);
+  assert.equal(calls, 1);
 });
 
 test('compactGitEventsForWire carries every contract field through the wire', () => {

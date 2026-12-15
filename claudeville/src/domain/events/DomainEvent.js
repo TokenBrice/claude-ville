@@ -6,10 +6,40 @@ export const BUILDING_EVENTS = Object.freeze({
     ACTIVE_AGENTS: EVENTS.BUILDING_ACTIVE_AGENTS,
 });
 
+const BATCH_END = 'batch:end';
+
 // Singleton event bus (observer pattern).
 class DomainEvent {
     constructor() {
         this.listeners = new Map();
+        this._batchDepth = 0;
+    }
+
+    // Events still fire inline. Only subscribers that opt in defer their work.
+    get isBatching() {
+        return this._batchDepth > 0;
+    }
+
+    beginBatch() {
+        this._batchDepth++;
+    }
+
+    endBatch() {
+        if (!this.isBatching) return;
+        if (--this._batchDepth === 0) this.emit(BATCH_END);
+    }
+
+    runBatch(fn) {
+        this.beginBatch();
+        try {
+            return fn();
+        } finally {
+            this.endBatch();
+        }
+    }
+
+    onBatchEnd(callback) {
+        return this.on(BATCH_END, callback);
     }
 
     on(event, callback) {
@@ -49,12 +79,14 @@ export const eventBus = new DomainEvent();
 
 export function createUsagePublisher() {
     let previousSignature;
+    let previousUsageRef;
     return (usage) => {
-        if (usage === undefined) return;
+        if (usage === undefined || usage === previousUsageRef) return;
         const signature = JSON.stringify(usage, (_key, value) => {
             if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
             return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
         });
+        previousUsageRef = usage;
         if (signature === previousSignature) return;
         previousSignature = signature;
         eventBus.emit(EVENTS.USAGE_UPDATED, usage);

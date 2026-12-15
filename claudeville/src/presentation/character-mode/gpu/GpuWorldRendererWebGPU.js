@@ -6,9 +6,9 @@ import {
 } from '../../shared/DisplaySettings.js';
 import {
     accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
-    GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
+    GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, notePresentInterval, RAIN_LAYER_TABLE,
     recordFrameTimerSample, recordPass, resizeWorldBacking,
-    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics,
+    TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics, worldMemoryBudgets,
 } from './GpuWorldRendererShared.js';
 import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
@@ -408,6 +408,10 @@ function halfFloatsToFloat32(halves) {
 }
 
 export const MAX_SURFACE_PAGES = 96;
+const MAX_FRAME_GROUPS = 4;
+const MAX_SURFACE_GROUPS = 64;
+const MAX_BATCH_ALBEDOS = 1024;
+const MAX_BATCH_VARIANTS = 8;
 
 export class GpuWorldRendererWebGPU {
     constructor(canvas, { enabled = true, device = null, adapter = null, pipelines = null, frontierEnabled } = {}) {
@@ -418,6 +422,8 @@ export class GpuWorldRendererWebGPU {
         this._frontierPreparedBytes = 0;
         this._frontierMask = 0;
         this._surfaceGroups = new Map();
+        this._surfaceGroupCount = 0;
+        this._surfaceClock = 0;
         this._surfacePages = new Set();
         this.canvas = canvas || null;
         this.enabled = Boolean(enabled);
@@ -480,6 +486,7 @@ export class GpuWorldRendererWebGPU {
         this._attributionPipelines = null;
         this._frameBindKey = '';
         this._batchBindGroups = new Map();
+        this._batchOffsets = [];
         this.deviceLost = null;
         this.deviceRebuilds = 0;
         this.deviceRebuildError = null;
@@ -849,6 +856,8 @@ export class GpuWorldRendererWebGPU {
         writeTextureRows(device, this.cloudTileTexture, tile, CLOUD_TILE_SIZE, CLOUD_TILE_SIZE, 4);
         this.cloudTileView = this.cloudTileTexture.createView();
         this._albedoPage = new GpuWgpuAlbedoPage(device);
+        this._surfaceGroups.clear();
+        this._surfaceGroupCount = 0;
         this._timer = this.timerSupported ? new GpuWgpuTimer(device) : null;
         this._textureEntries.clear();
         this._textureCacheState?.clearResident();
@@ -1129,6 +1138,10 @@ export class GpuWorldRendererWebGPU {
         this._frontierPasses.clear();
         this._frontierPreparedBytes = 0;
         this._surfaceGroups.clear();
+        this._surfaceGroupCount = 0;
+        this._frameBindKey = '';
+        this._frameBindGroup = null;
+        this._frameDescriptor = null;
         this._surfacePages = new Set();
         this._mirrorBuffer?.destroy();
         this._mirrorBuffer = null;
@@ -1373,9 +1386,13 @@ export class GpuWorldRendererWebGPU {
             const sharedBacking = Boolean(entry.backing && entry.backing.refCount > 1);
             const backingUsedThisFrame = cache.isBackingUsedInFrame(entry, currentFrame);
             const started = performance.now();
-            const canPatch = !storageChanged
-                && (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame)
-                && hasUpdates && updates.every(update => validTexturePatch(update, width, height));
+            // Accumulated patches can span skipped frames if their base is still resident.
+            const hasBaseRevision = hasUpdates && updates.some(update => update?.baseRevision !== undefined);
+            const continuous = hasBaseRevision
+                ? updates.every(update => update?.baseRevision != null && update.baseRevision === entry.revision)
+                : (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame);
+            const canPatch = !storageChanged && hasUpdates && continuous
+                && updates.every(update => validTexturePatch(update, width, height));
             let uploadedBytes = 0;
             let targetTexture = entry.texture;
             let targetView = entry.view;
@@ -1545,14 +1562,17 @@ export class GpuWorldRendererWebGPU {
         return entry.view;
     }
 
-    _trimTextureCache(protectedFrame = this.frames + 1) {
-        this._flushDeferredTextureDestroys();
+    _nonTextureBytes() {
         const frontierBytes = frontierOwnedBytes(this);
-        const nonTextureBytes = (this._recordBufferBytes || 0) + (this._markRecordBufferBytes || 0)
+        return (this._recordBufferBytes || 0) + (this._markRecordBufferBytes || 0)
             + (this._particleBuffer ? this._particleBytes.byteLength : 0) + (this._lightRecordBuffer ? LIGHT_RECORD_BUFFER_BYTES : 0)
             + (this.sceneTarget ? this.width * this.height * texelBytes(this.presentFormat) : 0)
             + frontierBytes + sceneUniformBytes(this);
-        trimTextureCache(this, protectedFrame, nonTextureBytes, destroySourceTexture, isFrontierTexture);
+    }
+
+    _trimTextureCache(protectedFrame = this.frames + 1) {
+        this._flushDeferredTextureDestroys();
+        trimTextureCache(this, protectedFrame, destroySourceTexture, isFrontierTexture);
     }
 
     setPassSamplingEnabled(enabled) {
@@ -1627,7 +1647,8 @@ export class GpuWorldRendererWebGPU {
     // rect/sky) are left stale here the same way.
     _resolveFrame(feed, camera, qualityLevel, batches = null, windEmitters = []) {
         const s = this._frameState;
-        for (const key of Object.keys(s)) delete s[key];
+        // All fields except the two optional puddle rows are overwritten below.
+        // Keep the same shape when switching weather or quality levels.
         const grade = resolveFrameGrade(feed);
         const weather = resolveWeatherUniform(feed, qualityLevel);
         const view = resolveCamera(camera, 1, this._camera);
@@ -1760,10 +1781,8 @@ export class GpuWorldRendererWebGPU {
         this._puddleActive = Boolean(puddleMask);
         s.puddles = puddleMask ? puddles.puddles : 0;
         s.groundWeather = puddleMask ? puddles.groundWeather : ZERO4;
-        if (puddleMask) {
-            s.puddleRect = puddles.rect;
-            s.puddleSky = vec3Pair(puddles.sky);
-        }
+        s.puddleRect = puddleMask ? puddles.rect : undefined;
+        s.puddleSky = puddleMask ? vec3Pair(puddles.sky) : undefined;
         const lutSource = resolvePaletteLut(qualityLevel, feed);
         const lut = this.uploadTypedTexture('lut:palette-ramp', agentPaletteLut);
         this.paletteLutActive = Boolean(lut && lutSource);
@@ -1872,7 +1891,17 @@ export class GpuWorldRendererWebGPU {
         ];
         const key = resources.map(([, view]) => gpuId(view)).join(',');
         if (key === this._frameBindKey && this._frameBindGroup) return;
-        this._frameBindKey = key;
+        // The wind field alternates views. Keep both frame groups and their
+        // surface substitutions hot, including across a temporary mask change.
+        const cached = this._surfaceGroups.get(key);
+        if (cached) {
+            this._surfaceGroups.delete(key);
+            this._surfaceGroups.set(key, cached);
+            this._frameBindKey = key;
+            this._frameBindGroup = cached.group;
+            this._frameDescriptor = cached.descriptor;
+            return;
+        }
         const descriptor = {
             label: 'world-frame',
             layout: this.pipelines.layouts.frame,
@@ -1888,8 +1917,14 @@ export class GpuWorldRendererWebGPU {
             ],
         };
         this._frameBindGroup = this.device.createBindGroup(descriptor);
+        this._frameBindKey = key;
         this._frameDescriptor = descriptor;
-        this._surfaceGroups.clear();
+        if (this._surfaceGroups.size >= MAX_FRAME_GROUPS) {
+            const oldest = this._surfaceGroups.keys().next().value;
+            this._surfaceGroupCount -= this._surfaceGroups.get(oldest).views.size;
+            this._surfaceGroups.delete(oldest);
+        }
+        this._surfaceGroups.set(key, { group: this._frameBindGroup, descriptor, views: new Map() });
     }
 
     _surfaceGroup(record) {
@@ -1907,13 +1942,32 @@ export class GpuWorldRendererWebGPU {
     }
 
     _surfaceViewGroup(surface) {
-        let group = this._surfaceGroups.get(surface);
-        if (!group) {
-            group = this.device.createBindGroup({ ...this._frameDescriptor, label: 'world-surface-v1',
-                entries: this._frameDescriptor.entries.map(entry => entry.binding === FRAME_BINDING.motifs
-                    ? { binding: entry.binding, resource: surface } : entry) });
-            this._surfaceGroups.set(surface, group);
+        const views = this._surfaceGroups.get(this._frameBindKey).views;
+        const hit = views.get(surface);
+        if (hit) {
+            hit.used = ++this._surfaceClock;
+            return hit.group;
         }
+        // Stamp hits without mutating the maps. Only a miss at capacity
+        // needs to compare the bounded set of ages across frame keys.
+        if (this._surfaceGroupCount >= MAX_SURFACE_GROUPS) {
+            let oldest = Infinity, victim, owner;
+            for (const frame of this._surfaceGroups.values()) {
+                for (const [view, entry] of frame.views) {
+                    if (entry.used >= oldest) continue;
+                    oldest = entry.used;
+                    victim = view;
+                    owner = frame.views;
+                }
+            }
+            owner.delete(victim);
+            this._surfaceGroupCount--;
+        }
+        const group = this.device.createBindGroup({ ...this._frameDescriptor, label: 'world-surface-v1',
+            entries: this._frameDescriptor.entries.map(entry => entry.binding === FRAME_BINDING.motifs
+                ? { binding: entry.binding, resource: surface } : entry) });
+        views.set(surface, { group, used: ++this._surfaceClock });
+        this._surfaceGroupCount++;
         return group;
     }
 
@@ -1946,8 +2000,7 @@ export class GpuWorldRendererWebGPU {
         return buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord, true);
     }
 
-    _batchBindGroup(recordBuffer, batch, recBufId = gpuId(recordBuffer), batchBufId = gpuId(this._batchBuffer),
-        emptyId = gpuId(this.emptyMaterialView), defaultPageId = gpuId(this._albedoPage?.view || this.emptyAlbedoPageView)) {
+    _batchBindGroup(recordBuffer, batch) {
         const B = BATCH_BINDING;
         const empty = this.emptyMaterialView;
         const isPaged = Boolean(batch.page);
@@ -1956,40 +2009,51 @@ export class GpuWorldRendererWebGPU {
         const material = batch.materialTexture || empty;
         const emissive = batch.emissiveTexture || empty;
         const occluder = batch.occluderTexture || empty;
-        const albedoId = isPaged ? emptyId : gpuId(albedo);
-        const pageId = isPaged ? gpuId(page) : defaultPageId;
-        const materialId = batch.materialTexture ? gpuId(material) : emptyId;
-        const emissiveId = batch.emissiveTexture ? gpuId(emissive) : emptyId;
-        const occluderId = batch.occluderTexture ? gpuId(occluder) : emptyId;
-        const key = `${recBufId}:${batchBufId}:${albedoId}:${pageId}:${materialId}:${emissiveId}:${occluderId}`;
-        let cached = this._batchBindGroups.get(key);
-        if (!cached) {
-            cached = {
-                group: this.device.createBindGroup({
-                    layout: this.pipelines.layouts.batch,
-                    entries: [
-                        { binding: B.batch, resource: { buffer: this._batchBuffer, offset: 0, size: BATCH_UNIFORM_LAYOUT.size } },
-                        { binding: B.recs, resource: { buffer: recordBuffer } },
-                        { binding: B.albedo, resource: albedo },
-                        { binding: B.albedoPage, resource: page },
-                        { binding: B.materialMap, resource: material },
-                        { binding: B.emissiveMap, resource: emissive },
-                        { binding: B.occluderMap, resource: occluder },
-                        { binding: B.albedoSampler, resource: this._samplers.nearest },
-                    ],
-                }),
-                lastUsedFrame: this.frames,
-            };
-            this._batchBindGroups.set(key, cached);
+        const groups = this._batchBindGroups;
+        let variants = groups.get(albedo);
+        if (variants) {
+            for (let i = 0; i < variants.length; i++) {
+                const entry = variants[i];
+                if (entry.recordBuffer === recordBuffer && entry.batchBuffer === this._batchBuffer
+                    && entry.page === page && entry.material === material && entry.emissive === emissive
+                    && entry.occluder === occluder) {
+                    entry.lastUsedFrame = this.frames;
+                    return entry.group;
+                }
+            }
+            if (variants.length >= MAX_BATCH_VARIANTS) variants.shift();
+        } else {
+            if (groups.size >= MAX_BATCH_ALBEDOS) groups.delete(groups.keys().next().value);
+            groups.set(albedo, variants = []);
         }
-        cached.lastUsedFrame = this.frames;
+        const cached = {
+            recordBuffer, batchBuffer: this._batchBuffer, page, material, emissive, occluder,
+            group: this.device.createBindGroup({
+                layout: this.pipelines.layouts.batch,
+                entries: [
+                    { binding: B.batch, resource: { buffer: this._batchBuffer, offset: 0, size: BATCH_UNIFORM_LAYOUT.size } },
+                    { binding: B.recs, resource: { buffer: recordBuffer } },
+                    { binding: B.albedo, resource: albedo },
+                    { binding: B.albedoPage, resource: page },
+                    { binding: B.materialMap, resource: material },
+                    { binding: B.emissiveMap, resource: emissive },
+                    { binding: B.occluderMap, resource: occluder },
+                    { binding: B.albedoSampler, resource: this._samplers.nearest },
+                ],
+            }),
+            lastUsedFrame: this.frames,
+        };
+        variants.push(cached);
         return cached.group;
     }
 
     _pruneBindGroups() {
         if (this.frames % 120 !== 0) return;
-        for (const [key, cached] of this._batchBindGroups) {
-            if (this.frames - cached.lastUsedFrame > 120) this._batchBindGroups.delete(key);
+        for (const [albedo, variants] of this._batchBindGroups) {
+            for (let i = variants.length - 1; i >= 0; i--) {
+                if (this.frames - variants[i].lastUsedFrame > 120) variants.splice(i, 1);
+            }
+            if (!variants.length) this._batchBindGroups.delete(albedo);
         }
     }
 
@@ -2046,6 +2110,7 @@ export class GpuWorldRendererWebGPU {
     }
 
     _ensureBatchSlots(count) {
+        for (let i = this._batchOffsets.length; i < count; i++) this._batchOffsets.push([i * BATCH_UNIFORM_STRIDE]);
         if (this._batchViews.buffer.byteLength < count * BATCH_UNIFORM_STRIDE) {
             this._batchViews = createUniformViews(2 ** Math.ceil(Math.log2(count)) * BATCH_UNIFORM_STRIDE);
         }
@@ -2603,10 +2668,6 @@ export class GpuWorldRendererWebGPU {
             let boundRole = 0;
             let draws = 0;
             const recBuf = this._recordBuffer;
-            const recBufId = gpuId(recBuf);
-            const batchBufId = gpuId(this._batchBuffer);
-            const emptyId = gpuId(this.emptyMaterialView);
-            const defaultPageId = gpuId(this._albedoPage?.view || this.emptyAlbedoPageView);
             const mirrorPass = basinVisible ? this._frontierPasses.get('mirror').pass : null;
             const bindingRecords = { albedoPage: 0, pilotAtlas: 0, agentAtlas: 0, cueAtlas: 0, other: 0 };
             for (let index = 0; index < batches.length; index++) {
@@ -2645,7 +2706,7 @@ export class GpuWorldRendererWebGPU {
                     scene.setBindGroup(0, group0);
                     boundGroup0 = group0;
                 }
-                scene.setBindGroup(1, this._batchBindGroup(recBuf, batch, recBufId, batchBufId, emptyId, defaultPageId), [index * BATCH_UNIFORM_STRIDE]);
+                scene.setBindGroup(1, this._batchBindGroup(recBuf, batch), this._batchOffsets[index]);
                 scene.draw(cue ? CUE_RUN_VERTICES : 4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
                 draws++;
                 if (cleanBed) {
@@ -2807,7 +2868,7 @@ export class GpuWorldRendererWebGPU {
             for (let index = 0; index < markBatches.length; index++) {
                 const batch = markBatches[index];
                 if (!batch.albedoTexture) continue;
-                pass.setBindGroup(1, this._batchBindGroup(this._markRecordBuffer, batch), [(slotBase + index) * BATCH_UNIFORM_STRIDE]);
+                pass.setBindGroup(1, this._batchBindGroup(this._markRecordBuffer, batch), this._batchOffsets[slotBase + index]);
                 pass.draw(4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
                 drawn += batch.count;
                 for (let recordIndex = 0; recordIndex < batch.count; recordIndex++) {
@@ -3017,7 +3078,7 @@ export class GpuWorldRendererWebGPU {
             const mark = i >= scene.length;
             pass.setPipeline(this._attributionPipelines[mark ? 2 : batch.cueRuns ? 1 : 0]);
             pass.setVertexBuffer(0, buffer, mark ? sceneWords.byteLength : 0);
-            pass.setBindGroup(1, this._batchBindGroup(mark ? this._markRecordBuffer : this._recordBuffer, batch), [i * BATCH_UNIFORM_STRIDE]);
+            pass.setBindGroup(1, this._batchBindGroup(mark ? this._markRecordBuffer : this._recordBuffer, batch), this._batchOffsets[i]);
             pass.draw(batch.cueRuns ? CUE_RUN_VERTICES : 4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
         }
         pass.end();
@@ -3210,15 +3271,17 @@ export class GpuWorldRendererWebGPU {
         const pageBytes = this._albedoPage?.bytes || 0;
         const frontierBytes = frontierOwnedBytes(this);
         const pinnedBytes = frontierBytes + pinnedSourceBytes + pageBytes + attachmentBytes + bufferBytes;
+        const budgets = worldMemoryBudgets(this);
         return {
             frontierBytes,
             textures: { pinnedSources: pinnedSourceBytes, evictableSources: evictableSourceBytes, albedoPage: pageBytes, frontier: frontierBytes, radiance: 0 },
             pinnedBytes,
             evictableBytes: evictableSourceBytes,
             totalBytes: pinnedBytes + evictableSourceBytes,
+            ...budgets,
             atlasPages,
             liveBodyAtlas: atlasPages.find(page => page.name === 'agent-frame-atlas') || null,
-            cachedSourceOverageBytes: Math.max(0, pinnedSourceBytes + evictableSourceBytes - MAX_CACHED_TEXTURE_BYTES),
+            cachedSourceOverageBytes: Math.max(0, pinnedSourceBytes + evictableSourceBytes - budgets.maxCachedTextureBytes),
             attachments: {
                 presentation: presentationBytes,
                 sceneColor: colorBytes,

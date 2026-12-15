@@ -4,7 +4,7 @@
 // notes are derived here too, so the phrase and the toast read one summary.
 // Pure and DOM-free: time is always passed in.
 
-import { actionableAgents, bucketForStatus } from '../../../domain/services/SignalLedger.js';
+import { bucketForStatus, compareByWaitAge, isActionableStatus } from '../../../domain/services/SignalLedger.js';
 import { resolveObservation } from '../../character-mode/ObservationCertainty.js';
 
 // A feed that stays non-live this long is lost (SIG-9: reconnect flutter
@@ -48,13 +48,27 @@ export function audibleAgents(world, now = Date.now()) {
  * wait that only went stale was not answered).
  */
 export function waitState(world, now = Date.now()) {
-    const all = agentValues(world);
-    const actionable = actionableAgents(all);
-    const heard = actionable.filter(agent => isAudibleAgent(agent, now));
+    // The audio view supplies the current attention snapshot. Standalone
+    // worlds, maps and arrays take one unsorted pass instead.
+    const ids = world?.actionableIds;
+    const agents = world?.agents ?? world;
+    let waiting = 0;
+    let unheard = 0;
+    let oldest = null;
+    for (const item of ids ?? agents?.values?.() ?? []) {
+        const agent = ids ? agents.get(item) : item;
+        if (!isActionableStatus(agent?.status)) continue;
+        if (!isAudibleAgent(agent, now)) {
+            unheard++;
+            continue;
+        }
+        waiting++;
+        if (!oldest || compareByWaitAge(agent, oldest) < 0) oldest = agent;
+    }
     return {
-        waiting: heard.length,
-        unheard: actionable.length - heard.length,
-        family: heard.length ? bucketForStatus(heard[0]?.status) : null,
+        waiting,
+        unheard,
+        family: oldest ? bucketForStatus(oldest.status) : null,
     };
 }
 

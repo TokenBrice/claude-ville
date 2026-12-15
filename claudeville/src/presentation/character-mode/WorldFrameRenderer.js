@@ -1614,6 +1614,7 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
     const state = retainedGroundState(renderer, snapshot);
     renderer._semanticGroundActive = state.active;
     if (!state.active) return null;
+    const existing = renderer._semanticGroundCanvas;
     const canvas = renderer._semanticGroundCanvas ||= document.createElement('canvas');
     const scale = semanticGroundScale(viewport);
     const width = Math.ceil(viewport.width * scale);
@@ -1625,7 +1626,7 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
     footprint.height = height / scale;
     renderer._semanticGroundScale = scale;
     const camera = renderer.camera;
-    const key = [width, height, camera.renderOffsetX, camera.renderOffsetY, camera.zoom,
+    const key = [width, height, scale, camera.renderOffsetX, camera.renderOffsetY, camera.zoom,
         state.animated ? Math.floor((renderer.motionTimeMs || 0) / 125) : 0,
         renderer.motionScale,
         state.signature,
@@ -1637,57 +1638,73 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
         Math.round((atmosphere?.lighting?.lightBoost ?? 1) * 64), atmosphere?.grade?.worldTint,
     ].join(';');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (key === renderer._semanticGroundKey) return { ctx, dirty: false };
-    // B.2 — on the same canvas size and camera transform the last redraw's
-    // painted extent is the only non-transparent area: clear just it, record
-    // this redraw's extent, and upload their union (plus any rect a skipped
-    // upload left behind) through a sub-rect texSubImage2D.
-    const transform = [width, height, camera.renderOffsetX, camera.renderOffsetY, camera.zoom].join(';');
-    const previous = canvas.width === width && canvas.height === height
-        && renderer._semanticGroundTransform === transform
-        ? renderer._semanticGroundExtent
-        : null;
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    const sameSize = existing && canvas.width === width && canvas.height === height;
+    if (sameSize && key === renderer._semanticGroundKey) return { ctx, dirty: false };
+    // Bounds are in backing texels. Even across pans and zooms, everything
+    // outside the previous paint is already transparent on this canvas.
+    const previous = sameSize ? renderer._semanticGroundRects : null;
+    if (!sameSize) { canvas.width = width; canvas.height = height; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (!previous) ctx.clearRect(0, 0, width, height);
-    else if (!previous.empty) ctx.clearRect(previous.x0, previous.y0, previous.x1 - previous.x0, previous.y1 - previous.y0);
+    else for (const { x0, y0, x1, y1 } of previous) ctx.clearRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setTransform(camera.zoom * scale, 0, 0, camera.zoom * scale, camera.renderOffsetX * scale, camera.renderOffsetY * scale);
     const uploaded = renderer.gpuWorld?.hasResidentTexture?.('ground:semantics', renderer._semanticGroundRevision) === true;
-    const carried = uploaded ? null : renderer._semanticGroundPending;
+    const carried = uploaded || !previous ? null : renderer._semanticGroundPendingRects;
     renderer._semanticGroundKey = key;
-    renderer._semanticGroundTransform = transform;
-    const extent = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, full: false };
+    if (!previous) renderer._semanticGroundBaseRevision = null;
+    else if (uploaded) renderer._semanticGroundBaseRevision = renderer._semanticGroundRevision;
+    const extent = { rects: [], full: false };
     const finish = () => {
-        const painted = pixelExtent(extent, width, height);
-        renderer._semanticGroundExtent = painted;
+        // Clear only current ink next time. Upload all changes since the
+        // resident revision, including erasures from skipped submissions.
+        const painted = semanticRects(extent, width, height);
+        renderer._semanticGroundRects = painted;
+        renderer._semanticGroundExtent = painted.reduce(unionExtent, EMPTY_EXTENT);
+        const pending = { rects: painted.slice(), full: !previous };
+        for (const rect of previous || EMPTY_LIST) mergeSemanticRect(pending, rect);
+        for (const rect of carried || EMPTY_LIST) mergeSemanticRect(pending, rect);
+        const dirty = semanticRects(pending, width, height);
+        renderer._semanticGroundPendingRects = dirty;
+        renderer._semanticGroundUpdates = null;
+        if (!dirty.length) return;
         renderer._semanticGroundRevision = (renderer._semanticGroundRevision || 0) + 1;
-        if (!previous) {
-            renderer._semanticGroundPending = null;
-            renderer._semanticGroundUpdates = null;
-            return;
-        }
-        const dirty = unionExtent(unionExtent(previous, painted), carried);
-        renderer._semanticGroundPending = dirty;
-        renderer._semanticGroundUpdates = dirty.empty ? null : [{
-            x: dirty.x0, y: dirty.y0, sx: dirty.x0, sy: dirty.y0,
-            width: dirty.x1 - dirty.x0, height: dirty.y1 - dirty.y0, source: canvas,
-        }];
+        if (pending.full) return;
+        renderer._semanticGroundUpdates = dirty.map(({ x0, y0, x1, y1 }) => ({
+            x: x0, y: y0, sx: x0, sy: y0,
+            width: x1 - x0, height: y1 - y0, source: canvas,
+            baseRevision: renderer._semanticGroundBaseRevision,
+        }));
     };
-    return { ctx: paintBoundsContext(ctx, extent), dirty: true, finish };
+    return { ctx: paintBoundsContext(ctx, extent, width, height), dirty: true, finish };
 }
 
 const EMPTY_EXTENT = Object.freeze({ empty: true, x0: 0, y0: 0, x1: 0, y1: 0 });
+const MAX_SEMANTIC_DIRTY_RECTS = 16;
+const SEMANTIC_MERGE_GAP = 12;
 
-// Integer canvas rect of a device-space paint extent, 2 px padded (stroke
-// caps, glyph antialiasing) and clamped to the canvas.
-function pixelExtent(extent, width, height) {
-    if (extent.full) return { empty: false, x0: 0, y0: 0, x1: width, y1: height };
-    if (!(extent.x1 >= extent.x0) || !(extent.y1 >= extent.y0)) return EMPTY_EXTENT;
-    const x0 = Math.max(0, Math.floor(extent.x0) - 2);
-    const y0 = Math.max(0, Math.floor(extent.y0) - 2);
-    const x1 = Math.min(width, Math.ceil(extent.x1) + 2);
-    const y1 = Math.min(height, Math.ceil(extent.y1) + 2);
-    return x1 > x0 && y1 > y0 ? { empty: false, x0, y0, x1, y1 } : EMPTY_EXTENT;
+function mergeSemanticRect(extent, box) {
+    if (extent.full) return;
+    const { rects } = extent;
+    for (let i = 0; i < rects.length;) {
+        const rect = rects[i];
+        if (box.x0 > rect.x1 + SEMANTIC_MERGE_GAP || rect.x0 > box.x1 + SEMANTIC_MERGE_GAP
+            || box.y0 > rect.y1 + SEMANTIC_MERGE_GAP || rect.y0 > box.y1 + SEMANTIC_MERGE_GAP) {
+            i++;
+            continue;
+        }
+        if (box.x0 >= rect.x0 && box.x1 <= rect.x1 && box.y0 >= rect.y0 && box.y1 <= rect.y1) return;
+        box = unionExtent(box, rect);
+        rects.splice(i, 1);
+        i = 0; // The enlarged box may now bridge a previously separate cluster.
+    }
+    if (rects.length === MAX_SEMANTIC_DIRTY_RECTS) extent.full = true;
+    else rects.push(box);
+}
+
+function semanticRects(extent, width, height) {
+    const area = extent.rects.reduce((sum, r) => sum + (r.x1 - r.x0) * (r.y1 - r.y0), 0);
+    if (area >= width * height * 0.75) extent.full = true;
+    return extent.full ? [{ empty: false, x0: 0, y0: 0, x1: width, y1: height }] : extent.rects;
 }
 
 function unionExtent(a, b) {
@@ -1705,14 +1722,16 @@ const UNBOUNDED_COMPOSITES = new Set(['copy', 'source-in', 'source-out', 'destin
 // destinations. Path2D arguments, shadows and unbounded composites mark the
 // whole canvas. Filters are not tracked: the pixel grammar admits only
 // per-pixel colour filters (never blur), which paint inside the shape.
-function paintBoundsContext(ctx, extent) {
+function paintBoundsContext(ctx, extent, width, height) {
     let path = null;
     const grow = (box, pad = 0) => {
-        if (!box) return;
-        extent.x0 = Math.min(extent.x0, box.x0 - pad);
-        extent.y0 = Math.min(extent.y0, box.y0 - pad);
-        extent.x1 = Math.max(extent.x1, box.x1 + pad);
-        extent.y1 = Math.max(extent.y1, box.y1 + pad);
+        if (!box || extent.full) return;
+        // Pad for antialiasing once, before combining backing texel bounds.
+        const x0 = Math.max(0, Math.floor(box.x0 - pad) - 2);
+        const y0 = Math.max(0, Math.floor(box.y0 - pad) - 2);
+        const x1 = Math.min(width, Math.ceil(box.x1 + pad) + 2);
+        const y1 = Math.min(height, Math.ceil(box.y1 + pad) + 2);
+        if (x1 > x0 && y1 > y0) mergeSemanticRect(extent, { empty: false, x0, y0, x1, y1 });
     };
     const deviceBox = (x0, y0, x1, y1) => {
         const m = ctx.getTransform();
@@ -2554,21 +2573,28 @@ function drawGlassPass(ctx, renderer, sprites, labelOptions) {
 function drawSelectedAgentXray(renderer, ctx, sprites = null, zoom = 1) {
     const list = sprites || renderer?.agentSprites?.values?.();
     if (!list) return;
-    let selected = null;
-    for (const sprite of list) {
-        if (!sprite || sprite._onOpenFloor || sprite.isArrivalPending?.()) continue;
-        const occluders = sprite._worldOccluders;
-        if (!occluders?.length) continue;
-        if (sprite.selected) {
-            selected = sprite;
-            continue;
+    ctx.save();
+    try {
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = 1;
+        let selected = null;
+        for (const sprite of list) {
+            if (!sprite || sprite._onOpenFloor || sprite.isArrivalPending?.()) continue;
+            const occluders = sprite._worldOccluders;
+            if (!occluders?.length) continue;
+            if (sprite.selected) {
+                selected = sprite;
+                continue;
+            }
+            if (zoom >= 1 && sprite._occludedByWorld && sprite.agent?.status === AgentStatus.WORKING) {
+                sprite.drawXraySilhouette(ctx, 'working', occluders, true);
+            }
         }
-        if (zoom >= 1 && sprite._occludedByWorld && sprite.agent?.status === AgentStatus.WORKING) {
-            sprite.drawXraySilhouette(ctx, 'working', occluders);
+        if (selected) {
+            selected.drawXraySilhouette(ctx, 'selected', selected._worldOccluders, true);
         }
-    }
-    if (selected) {
-        selected.drawXraySilhouette(ctx, 'selected', selected._worldOccluders);
+    } finally {
+        ctx.restore();
     }
 }
 

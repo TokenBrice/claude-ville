@@ -55,6 +55,8 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 export const DEFAULT_TELEMETRY_CAPS = Object.freeze({
     derivedCpuCap: 100_663_296,      // 96 MiB
     gpuOwnedCap: 167_772_160,        // 160 MiB
+    desktopWebGpuCap: 268_435_456,   // 256 MiB
+    cachedSourceCap: 167_772_160,    // 160 MiB legacy/non-desktop cap (scales to 256 MiB on desktop WebGPU)
     gpuEquippedCapMs: 16,
     pathLookupCapMs: 0.15,           // cold boot cap (0.10 ms warm)
     pathLookupWarmCapMs: 0.10,
@@ -399,7 +401,8 @@ export function structuralFailures({ schemaVersion, structural }, thresholds = D
 export function evaluateVerdict({
     caseId = 'unknown',
     schemaVersion = 1,
-    backend = 'webgpu',
+    backend = 'unknown',
+    profile = null,
     adapter = { vendor: null, architecture: null, fallback: false },
     determinism = { selfStableBytes: true, ladderLevel: 0, nondeterministicMasks: [] },
     fence = undefined,
@@ -466,7 +469,8 @@ export function evaluateVerdict({
     // only when an explicit `unifiedCap` is supplied.
     const budgetPairs = [
         ['derivedCpuBytes', 'derivedCpuCap', DEFAULT_TELEMETRY_CAPS.derivedCpuCap],
-        ['gpuOwnedBytes', 'gpuOwnedCap', DEFAULT_TELEMETRY_CAPS.gpuOwnedCap],
+        ['gpuOwnedBytes', 'gpuOwnedCap', gpuOwnedCapFor(backend, profile, adapter)],
+        ['cachedSourceBytes', 'cachedSourceCap', cachedSourceCapFor(backend, profile, adapter)],
         ['gpuEquippedMaxComposeMs', 'gpuEquippedCapMs', DEFAULT_TELEMETRY_CAPS.gpuEquippedCapMs],
         ['pathLookupAvgMs', 'pathLookupCapMs', DEFAULT_TELEMETRY_CAPS.pathLookupCapMs],
         ['unifiedBytes', 'unifiedCap', null],
@@ -518,8 +522,19 @@ function firstFinite(...values) {
     return null;
 }
 
+function gpuOwnedCapFor(backend, profile, adapter) {
+    return backend === 'webgpu' && profile !== 'mobile' && !adapter?.fallback && !adapter?.isFallbackAdapter
+        ? DEFAULT_TELEMETRY_CAPS.desktopWebGpuCap
+        : DEFAULT_TELEMETRY_CAPS.gpuOwnedCap;
+}
+
+function cachedSourceCapFor(backend, profile, adapter) {
+    return backend === 'webgpu' && profile !== 'mobile' && !adapter?.fallback && !adapter?.isFallbackAdapter
+        ? DEFAULT_TELEMETRY_CAPS.desktopWebGpuCap
+        : DEFAULT_TELEMETRY_CAPS.cachedSourceCap;
+}
+
 export function extractTelemetryBudgets(meta) {
-    if (meta?.telemetryBudgets) return meta.telemetryBudgets;
     const telemetry = meta?.telemetry || {};
     const budget = telemetry.canvasBudget || {};
     const leaves = budget.resources?.ownershipLeaves || budget.ownershipLeaves || {};
@@ -539,16 +554,6 @@ export function extractTelemetryBudgets(meta) {
     }
     if (Number.isFinite(leaves.cpuDerivedEstimateBytes)) {
         out.totalDerivedCpuBytes = leaves.cpuDerivedEstimateBytes;
-    }
-
-    const gpuOwnedBytes = firstFinite(
-        leaves.gpuOwnedBytes,
-        gpuDiag.resources?.totalBytes,
-        budget.gpuOwnedBytes,
-    );
-    if (gpuOwnedBytes !== null) {
-        out.gpuOwnedBytes = gpuOwnedBytes;
-        out.gpuOwnedCap = DEFAULT_TELEMETRY_CAPS.gpuOwnedCap;
     }
 
     const unifiedBytes = firstFinite(
@@ -581,6 +586,33 @@ export function extractTelemetryBudgets(meta) {
     if (pathLookupAvgMs !== null) {
         out.pathLookupAvgMs = pathLookupAvgMs;
         out.pathLookupCapMs = DEFAULT_TELEMETRY_CAPS.pathLookupCapMs;
+    }
+
+    Object.assign(out, meta?.telemetryBudgets);
+    const gpuOwnedBytes = firstFinite(
+        out.gpuOwnedBytes,
+        leaves.gpuOwnedBytes,
+        gpuDiag.resources?.totalBytes,
+        budget.gpuOwnedBytes,
+    );
+    if (gpuOwnedBytes !== null) {
+        out.gpuOwnedBytes = gpuOwnedBytes;
+        const cap = gpuOwnedCapFor(meta?.backend ?? gpuDiag.backend,
+            meta?.profile ?? meta?.cvProfile ?? gpuDiag.profile, meta?.adapter ?? gpuDiag.adapter);
+        out.gpuOwnedCap = Math.min(cap, firstFinite(gpuDiag.gpuMemoryBudgetBytes, gpuDiag.resources?.gpuMemoryBudgetBytes, cap),
+            firstFinite(out.gpuOwnedCap, cap));
+    }
+    const textures = gpuDiag.resources?.textures;
+    const cachedSourceBytes = firstFinite(out.cachedSourceBytes, gpuDiag.cachedTextureBytes, gpuDiag.cachedSourceBytes,
+        textures?.pinnedSources + textures?.evictableSources);
+    if (cachedSourceBytes !== null) {
+        out.cachedSourceBytes = cachedSourceBytes;
+        const sourceCap = cachedSourceCapFor(meta?.backend ?? gpuDiag.backend,
+            meta?.profile ?? meta?.cvProfile ?? gpuDiag.profile, meta?.adapter ?? gpuDiag.adapter);
+        out.cachedSourceCap = Math.min(sourceCap,
+            firstFinite(gpuDiag.maxCachedTextureBytes, gpuDiag.cachedTextureCapBytes,
+                gpuDiag.gpuMemoryBudgetBytes, gpuDiag.resources?.gpuMemoryBudgetBytes, sourceCap),
+            firstFinite(out.cachedSourceCap, sourceCap));
     }
 
     return out;
@@ -645,6 +677,8 @@ function checkGoldenCase(goldenDir, caseId, thresholds) {
 
     const { verdict, failures } = evaluateVerdict({
         caseId,
+        backend: meta?.backend,
+        profile: meta?.profile ?? meta?.cvProfile ?? null,
         adapter: meta?.adapter ?? null,
         determinism: meta?.determinism ?? null,
         fence,
@@ -714,6 +748,7 @@ export function runVisualGate({
             return evaluateVerdict({
                 caseId,
                 backend: candMeta.backend || 'unknown',
+                profile: candMeta.profile ?? candMeta.cvProfile ?? null,
                 adapter: candMeta.adapter ?? null,
                 determinism: candMeta.determinism ?? null,
                 fence: candMeta.fence ?? null,
@@ -814,6 +849,7 @@ function main() {
         const verdict = evaluateVerdict({
             caseId: meta?.caseId || path.basename(opts.head, '.png'),
             backend: meta?.backend || 'unknown',
+            profile: meta?.profile ?? meta?.cvProfile ?? null,
             adapter: meta ? (meta.adapter ?? null) : { vendor: null, architecture: null, fallback: false },
             determinism: meta ? (meta.determinism ?? null) : { selfStableBytes: true, ladderLevel: 0, nondeterministicMasks: [] },
             fence: meta ? (meta.fence ?? null) : undefined,

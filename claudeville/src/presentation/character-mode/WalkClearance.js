@@ -113,6 +113,37 @@ function coastExceedsLimit(coast, tx, ty, limit) {
     return typeof coast.signedDistance === 'function' && coast.signedDistance(tx, ty) > limit;
 }
 
+// Compact per-tile spans of box offsets. Clamp the lookup as well as
+// the build so even probes just outside the map get the exact edge test.
+function indexBoxes(boxes, inclusive) {
+    const cell = value => Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(value)));
+    const starts = new Uint32Array(MAP_SIZE * MAP_SIZE + 1);
+    function visitCells(visit) {
+        for (let i = 0; i < boxes.length; i += 4) {
+            const right = cell(boxes[i + 2]);
+            const bottom = cell(boxes[i + 3]);
+            for (let y = cell(boxes[i + 1]); y <= bottom; y++) {
+                for (let x = cell(boxes[i]); x <= right; x++) visit(y * MAP_SIZE + x, i);
+            }
+        }
+    }
+    visitCells(key => starts[key + 1]++);
+    for (let i = 1; i < starts.length; i++) starts[i] += starts[i - 1];
+    const offsets = new Uint32Array(starts[starts.length - 1]);
+    const cursor = starts.slice();
+    visitCells((key, i) => { offsets[cursor[key]++] = i; });
+    return (tx, ty) => {
+        const key = cell(ty) * MAP_SIZE + cell(tx);
+        for (let j = starts[key]; j < starts[key + 1]; j++) {
+            const i = offsets[j];
+            if (tx >= boxes[i] && ty >= boxes[i + 1] && (inclusive
+                ? tx <= boxes[i + 2] && ty <= boxes[i + 3]
+                : tx < boxes[i + 2] && ty < boxes[i + 3])) return true;
+        }
+        return false;
+    };
+}
+
 /**
  * Precomputes flat typed-array clearance boxes and a walkable-bridge bitmask
  * so per-step continuous walkability checks allocate nothing at runtime.
@@ -210,30 +241,12 @@ export function createWalkClearance({
     }
     const bridgeRampBoxes = Float32Array.from(bridgeRamps);
 
-    function isTileClearOfBuildings(tx, ty) {
-        for (let i = 0; i < paddedBoxes.length; i += 4) {
-            if (tx >= paddedBoxes[i] && tx <= paddedBoxes[i + 2]
-                && ty >= paddedBoxes[i + 1] && ty <= paddedBoxes[i + 3]) {
-                return false;
-            }
-        }
-        for (let i = 0; i < strictBoxes.length; i += 4) {
-            if (tx >= strictBoxes[i] && tx < strictBoxes[i + 2]
-                && ty >= strictBoxes[i + 1] && ty < strictBoxes[i + 3]) {
-                return false;
-            }
-        }
-        return true;
-    }
+    const inPadded = indexBoxes(paddedBoxes, true);
+    const inStrict = indexBoxes(strictBoxes, false);
+    const isInBridgeRamp = indexBoxes(bridgeRampBoxes, true);
 
-    function isInBridgeRamp(tx, ty) {
-        for (let i = 0; i < bridgeRampBoxes.length; i += 4) {
-            if (tx >= bridgeRampBoxes[i] && tx <= bridgeRampBoxes[i + 2]
-                && ty >= bridgeRampBoxes[i + 1] && ty <= bridgeRampBoxes[i + 3]) {
-                return true;
-            }
-        }
-        return false;
+    function isTileClearOfBuildings(tx, ty) {
+        return !inPadded(tx, ty) && !inStrict(tx, ty);
     }
 
     function isTileClear(tx, ty) {

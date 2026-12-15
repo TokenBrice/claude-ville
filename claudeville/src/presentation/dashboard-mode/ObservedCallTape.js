@@ -121,10 +121,15 @@ export function openedRuleColumn(cells, scale = 1) {
     return firstObserved * TAPE_PITCH * scale - scale;
 }
 
-function callKey(agent) {
-    const tool = agent?.currentTool;
-    if (!tool) return '';
-    return `${tool}\u001f${agent?.currentToolInput || ''}`;
+// Keep the two parts separately so unchanged polls don't build a key from
+// the entire tool input. A gap still re-arms an identical subsequent call.
+function observeCall(record, agent) {
+    const tool = agent.currentTool || '';
+    const input = tool ? String(agent.currentToolInput || '') : '';
+    if (record.tool === tool && record.input === input) return false;
+    record.tool = tool;
+    record.input = input;
+    return Boolean(tool);
 }
 
 function bucketIndex(at) {
@@ -158,13 +163,16 @@ export class ObservedCallTapeStore {
         if (!id) return false;
         let record = this._agents.get(id);
         if (!record) {
-            record = { lastKey: '', buckets: new Map(), spans: [], revision: 0 };
+            record = { tool: '', input: '', buckets: new Map(), spans: [], revision: 0 };
             this._agents.set(id, record);
         }
-        const statusChanged = this._observeStatus(record, exceptionStatus(agent?.status), at);
-        const key = callKey(agent);
-        const called = Boolean(key) && key !== record.lastKey;
-        record.lastKey = key;
+        // DashboardRenderer observes in both modes, but only consumes the
+        // revision when visible. Keep transient calls and waits while hidden.
+        const called = observeCall(record, agent);
+        if (!called && record.status === agent.status) return false;
+        record.status = agent.status;
+        const statusChanged = this._observeStatus(record, exceptionStatus(agent.status), at);
+        if (!called && !statusChanged) return false;
         const bucket = bucketIndex(at);
         if (called) {
             const counts = record.buckets.get(bucket) || { act: 0, look: 0 };
@@ -172,7 +180,6 @@ export class ObservedCallTapeStore {
             else counts.look++;
             record.buckets.set(bucket, counts);
         }
-        if (!called && !statusChanged) return false;
         this._prune(record, bucket);
         record.revision++;
         return true;
@@ -429,8 +436,7 @@ export function paintSessionStrip(canvas, cells, entries, at) {
 
 // ─── W4.4 (§4.9) · 24h Project Hours Strip ─────────────────────────────
 
-function localDayKey(ms) {
-    const d = new Date(ms);
+function localDayKey(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
@@ -457,20 +463,22 @@ export class ProjectHoursLedger {
         this._now = now;
         const start = now();
         this.openedAt = start;
-        this._dayKey = localDayKey(start);
-        this._covered = new Array(HOURS_PER_DAY).fill(false);
+        this._clock = new Date(start);
+        this._covered = new Array(HOURS_PER_DAY);
         this._projects = new Map();
-        this._lastCallByAgent = new Map();
+        this._observations = new Map();
         this._seenOutcomes = new Set();
         this._revision = 0;
         this.cover(start);
     }
 
     _syncDay(at) {
-        const key = localDayKey(at);
-        if (key === this._dayKey) return;
-        this._dayKey = key;
-        this._covered = new Array(HOURS_PER_DAY).fill(false);
+        if (at >= this._dayStart && at < this._dayEnd) return;
+        this._clock.setTime(at);
+        this._dayKey = localDayKey(this._clock);
+        this._dayStart = this._clock.setHours(0, 0, 0, 0);
+        this._dayEnd = this._clock.setHours(24, 0, 0, 0);
+        this._covered.fill(false);
         this._projects.clear();
         this._seenOutcomes.clear();
         this._revision++;
@@ -491,26 +499,29 @@ export class ProjectHoursLedger {
         const ts = Number(at);
         if (!Number.isFinite(ts)) return;
         this._syncDay(ts);
-        const hour = new Date(ts).getHours();
+        this._clock.setTime(ts);
+        const hour = this._clock.getHours();
         if (!this._covered[hour]) {
             this._covered[hour] = true;
             this._revision++;
         }
+        return hour;
     }
 
     /** Record observed agent activity and verified git events for `projectKey`. */
     observeAgent(projectKey, agent, at = this._now()) {
         const ts = Number(at);
         if (!Number.isFinite(ts) || !agent?.id) return false;
-        this.cover(ts);
-        const hour = new Date(ts).getHours();
+        const hour = this.cover(ts);
         const id = String(agent.id);
         let changed = false;
 
-        const key = callKey(agent);
-        const prevKey = this._lastCallByAgent.get(id) || '';
-        this._lastCallByAgent.set(id, key);
-        if (key && key !== prevKey) {
+        let previous = this._observations.get(id);
+        if (!previous) {
+            previous = { tool: '', input: '', events: [] };
+            this._observations.set(id, previous);
+        }
+        if (observeCall(previous, agent)) {
             const record = this._projectBucket(projectKey);
             if (callClass(agent.currentTool) === CELL_ACT) record.hours[hour].act++;
             else record.hours[hour].look++;
@@ -518,16 +529,31 @@ export class ProjectHoursLedger {
             changed = true;
         }
 
-        if (Array.isArray(agent.gitEvents)) {
-            for (const event of agent.gitEvents) {
+        // A middle row can settle in place. Compare its exact outcome fields
+        // even when the array identity and length haven't changed. Retry
+        // uncovered hours on the next coverage revision (including midnight).
+        const events = agent.gitEvents;
+        if (previous.project !== projectKey || previous.revision !== this._revision) {
+            previous.project = projectKey;
+            previous.revision = this._revision;
+            previous.events.length = 0;
+        }
+        if (Array.isArray(events)) {
+            previous.events.length = events.length;
+            for (let i = 0; i < events.length; i++) {
+                const event = events[i];
                 if (!isVerifiedGitEvent(event)) continue;
                 const eventTs = Number(event.ts || event.completedAt || event.timestamp);
-                if (!Number.isFinite(eventTs) || eventTs <= 0) continue;
-                if (localDayKey(eventTs) !== this._dayKey) continue;
-                const eventHour = new Date(eventTs).getHours();
-                if (!this._covered[eventHour]) continue;
-                const dedupeId = `${projectKey}|${event.type}|${event.id || event.sha || eventTs}`;
+                if (!(eventTs > 0 && eventTs >= this._dayStart && eventTs < this._dayEnd)) continue;
+                const key = event.id || event.sha || eventTs;
+                const cached = previous.events[i];
+                if (cached && cached.type === event.type && cached.key === key && cached.ts === eventTs) continue;
+                previous.events[i] = { type: event.type, key, ts: eventTs };
+                const dedupeId = `${projectKey}|${event.type}|${key}`;
                 if (this._seenOutcomes.has(dedupeId)) continue;
+                this._clock.setTime(eventTs);
+                const eventHour = this._clock.getHours();
+                if (!this._covered[eventHour]) continue;
                 this._seenOutcomes.add(dedupeId);
                 const record = this._projectBucket(projectKey);
                 if (event.type === 'commit') record.hours[eventHour].commits++;
@@ -543,8 +569,7 @@ export class ProjectHoursLedger {
     recordOutcome(projectKey, kind, at = this._now(), outcomeId = null) {
         const ts = Number(at);
         if (!Number.isFinite(ts) || (kind !== 'commit' && kind !== 'push')) return false;
-        this.cover(ts);
-        const hour = new Date(ts).getHours();
+        const hour = this.cover(ts);
         const key = String(projectKey || '_unknown');
         if (outcomeId != null) {
             const dedupeId = `${key}|${kind}|${outcomeId}`;
@@ -559,7 +584,7 @@ export class ProjectHoursLedger {
     }
 
     forget(agentId) {
-        this._lastCallByAgent.delete(String(agentId));
+        this._observations.delete(String(agentId));
     }
 
     /** 24 hour cells for today: uncovered hours carry `covered: false`. */

@@ -1,7 +1,7 @@
 import { hash31 as stableHash } from '../../domain/utils/ColorMath.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
-import { measureLabelText } from './WorldLabelKit.js';
+import { labelFontRevision, measureLabelText } from './WorldLabelKit.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { compactToolLabel, isAgentMessageTool, isCommandToolName, isTaskCommandInput, toolVerbLabel } from '../../domain/services/ToolIdentity.js';
 import { normalizeCostSource } from '../../domain/value-objects/TokenUsage.js';
@@ -14,6 +14,11 @@ import { toolResultOutcome } from '../../application/OutcomeSignals.js';
 import { sharedTables, tableStillShared, samePlace, levelSite } from './GuildWork.js';
 import { drawWorktable } from './GuildFurniture.js';
 import { villagerOccluder } from './EmitterCuts.js';
+import { sourceGeneration } from './Compositor.js';
+import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+import { postcardFrame } from './Postcard.js';
+
+const CARVE_CACHE_LIMIT = 48;
 
 const MAX_ITEMS_PER_KIND = 10;
 const SNAPSHOT_TTL_MS = 18000;
@@ -464,6 +469,9 @@ export class LandmarkActivity {
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
+        releaseCanvasMap(this._forgeCarveCache);
+        releaseCanvasBackingStore(this._forgeCarveScratch);
+        this._forgeCarveScratch = null;
         this.items.clear();
         this.seenSnapshots.clear();
         this.previousTokenTotals.clear();
@@ -620,14 +628,14 @@ export class LandmarkActivity {
         const labelled = this._chipVisible(item);
         if (item.type === 'outcome') {
             if (carveForge) {
-                return this._drawDepthCarvedOverlay(ctx, drawable, item, (target) => this._drawOutcomeItem(target, item, labelled));
+                return this._drawDepthCarvedOverlay(ctx, drawable, item, this._drawOutcomeItem, labelled);
             }
             return this._drawOutcomeItem(ctx, item, labelled);
         }
         if (item.type === 'plan') return this._drawPlanClosedItem(ctx, item, labelled);
         if (item.type === 'forge') {
             if (carveForge) {
-                return this._drawDepthCarvedOverlay(ctx, drawable, item, (target) => this._drawForgeItem(target, item, labelled));
+                return this._drawDepthCarvedOverlay(ctx, drawable, item, this._drawForgeItem, labelled);
             }
             return this._drawForgeItem(ctx, item, labelled);
         }
@@ -639,51 +647,78 @@ export class LandmarkActivity {
     // On the GPU path, Forge billets and verb pills replay on the ungraded
     // overlay above the scene pass. Depth-carve any villager that sorts in
     // front of this item so foreground villagers always paint over them.
-    _drawDepthCarvedOverlay(ctx, drawable, item, drawFn) {
+    _drawDepthCarvedOverlay(ctx, drawable, item, drawFn, labelled = false) {
         const sortY = Number.isFinite(drawable?.sortY) ? drawable.sortY : item.y;
-        const x0 = item.x - 100;
-        const y0 = item.y - 84;
-        const boxW = 200;
-        const boxH = 96;
+        const x = snap(item.x);
+        const y = snap(item.y);
+        const table = item.type === 'worktable';
+        // Resolve and claim the row even on a cache hit. A previous chit, a
+        // moving body or the camera's safe area may have displaced this plate.
+        const label = labelled && this._placeTinyLabel(ctx, item, x, y - (item.type === 'forge' ? 12 : 16));
+        // The largest bracket spans 12 texels. Pad the seated plate for
+        // screen snapping. Worktables retain their original apron clip and
+        // already cache their graded bitmaps in GuildFurniture.
+        const pad = label ? 3 / (this._chitRenderer._zoom || 1) : 0;
+        const x0 = table ? item.x - 100 : label ? Math.min(x - 10, label.left - pad) : x - 10;
+        const y0 = table ? item.y - 84 : label ? Math.min(y - 14, label.top - pad) : y - 14;
+        const boxW = table ? 200 : 2 * (x - x0);
+        const boxH = table ? 96 : (label ? Math.max(y + 6, label.bottom + pad) : y + 6) - y0;
         const occluders = [];
+        let moving = false;
         for (const sprite of this.agentSprites || []) {
             const depth = Number.isFinite(sprite?._depthSortY) ? sprite._depthSortY : sprite?.y;
-            if (!sprite?._bodyBox || !Number.isFinite(sprite.x) || !Number.isFinite(depth) || depth <= sortY) continue;
+            if (!sprite?._bodyBox || !Number.isFinite(sprite.x) || !Number.isFinite(depth) || depth <= sortY
+                || sprite.x < x0 - 64 || sprite.x > x0 + boxW + 64
+                || sprite.y < y0 - 20 || sprite.y > y0 + boxH + 128) continue;
             const rect = villagerOccluder(sprite);
             if (rect.x < x0 + boxW && rect.x + rect.w > x0 && rect.y < y0 + boxH && rect.y + rect.h > y0) {
                 occluders.push(rect);
+                if (sprite.moving) moving = true;
             }
         }
         if (!occluders.length || typeof document === 'undefined' || typeof ctx?.getTransform !== 'function') {
-            drawFn(ctx);
-            return;
+            return drawFn.call(this, ctx, item, Boolean(label), label);
         }
         const transform = ctx.getTransform();
         const scaleX = Math.hypot(transform.a, transform.b);
         const scaleY = Math.hypot(transform.c, transform.d);
-        if (!(scaleX > 0) || !(scaleY > 0)) {
-            drawFn(ctx);
-            return;
-        }
+        if (!(scaleX > 0) || !(scaleY > 0)) return drawFn.call(this, ctx, item, Boolean(label), label);
         const devX = Math.floor(transform.a * x0 + transform.c * y0 + transform.e);
         const devY = Math.floor(transform.b * x0 + transform.d * y0 + transform.f);
         const devW = Math.max(1, Math.ceil(boxW * scaleX) + 2);
         const devH = Math.max(1, Math.ceil(boxH * scaleY) + 2);
-        const scratch = this._forgeCarveScratch || (this._forgeCarveScratch = document.createElement('canvas'));
-        if (scratch.width < devW) scratch.width = devW;
-        if (scratch.height < devH) scratch.height = devH;
-        const sctx = scratch.getContext('2d');
-        if (!sctx) {
-            drawFn(ctx);
-            return;
+        // Age and progress only affect the stepped drop, alpha and mend.
+        // Keep live mend phases on the paint path for moment tracking too.
+        const animated = this.motionScale !== 0 && (item.age < 350 || (item.mendAge != null
+            && item.mendAge < MEND_MOMENT.anticipation + MEND_MOMENT.peak + MEND_MOMENT.follow));
+        let key;
+        let scratch;
+        if (!table && !moving && !animated && item.alpha === 1) {
+            key = this._carveKey(item, label, occluders, transform, devX, devY, devW, devH);
+            const cache = this._forgeCarveCache ||= new Map();
+            scratch = cache.get(key);
+            if (scratch) {
+                cache.delete(key);
+                cache.set(key, scratch);
+                return this._blitCarve(ctx, scratch, devX, devY, devW, devH);
+            }
+            scratch = document.createElement('canvas');
+            scratch.width = devW;
+            scratch.height = devH;
+        } else {
+            scratch = this._forgeCarveScratch ||= document.createElement('canvas');
+            if (scratch.width < devW) scratch.width = devW;
+            if (scratch.height < devH) scratch.height = devH;
         }
+        const sctx = scratch.getContext('2d');
+        if (!sctx) return drawFn.call(this, ctx, item, Boolean(label), label);
         sctx.setTransform(1, 0, 0, 1, 0, 0);
         sctx.imageSmoothingEnabled = false;
         sctx.globalCompositeOperation = 'source-over';
         sctx.globalAlpha = 1;
         sctx.clearRect(0, 0, devW, devH);
         sctx.setTransform(transform.a, transform.b, transform.c, transform.d, transform.e - devX, transform.f - devY);
-        drawFn(sctx);
+        drawFn.call(this, sctx, item, Boolean(label), label);
         sctx.globalCompositeOperation = 'destination-out';
         sctx.globalAlpha = 1;
         sctx.fillStyle = '#000';
@@ -698,6 +733,42 @@ export class LandmarkActivity {
         }
         sctx.setTransform(1, 0, 0, 1, 0, 0);
         sctx.globalCompositeOperation = 'source-over';
+        if (key) {
+            const cache = this._forgeCarveCache;
+            if (cache.size >= CARVE_CACHE_LIMIT) {
+                const oldest = cache.keys().next().value;
+                releaseCanvasBackingStore(cache.get(oldest));
+                cache.delete(oldest);
+            }
+            cache.set(key, scratch);
+        }
+        this._blitCarve(ctx, scratch, devX, devY, devW, devH);
+    }
+
+    _carveKey(item, label, occluders, transform, devX, devY, devW, devH) {
+        // Use the resolved inks so equivalent grades share a stamp.
+        const inks = item.type === 'forge' ? this._tone('#3d2517') + this._tone('#c8682e') + this._tone('#f08a4b')
+            : item.failed ? this._tone(FAILURE) + this._tone(FAILURE_OUTLINE)
+            : this._tone(STONE_RAMP[0]) + this._tone(STONE_RAMP[1]) + this._tone(STONE_RAMP[2]);
+        const { a, b, c, d, e, f } = transform;
+        let key = JSON.stringify([
+            item.type, item.building, item.x, item.y, item.failed, item.neutral, inks,
+            label && [label.text, label.cy, this._chitRenderer._zoom, labelFontRevision, postcardFrame()],
+            a, b, c, d, e - devX, f - devY, devW, devH,
+        ]);
+        for (const { x, y, w, h, sx, sy, image } of occluders) {
+            key += `|${x},${y},${w},${h}`;
+            if (image) {
+                key += `,${sx},${sy},${sourceGeneration(image)},${image.width},${image.height}`;
+                if (image.__cvGeneration != null || image.__cvSourceGeneration != null || image.__cvRevision != null) {
+                    key += JSON.stringify([image.__cvGeneration, image.__cvSourceGeneration, image.__cvRevision]);
+                }
+            }
+        }
+        return key;
+    }
+
+    _blitCarve(ctx, scratch, devX, devY, devW, devH) {
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = false;
@@ -1522,7 +1593,7 @@ export class LandmarkActivity {
     }
 
     // Forge: a billet on the apron, dark rim and a lit top edge.
-    _drawForgeItem(ctx, item, labelled = true) {
+    _drawForgeItem(ctx, item, labelled = true, placement) {
         const x = snap(item.x);
         const y = snap(item.y);
         ctx.save();
@@ -1533,7 +1604,7 @@ export class LandmarkActivity {
         ctx.fillRect(x - 4, y - 2, 8, 3);
         ctx.fillStyle = this._tone('#f08a4b');
         ctx.fillRect(x - 4, y - 2, 8, 1);
-        if (labelled) this._drawTinyLabel(ctx, item, x, y - 12, '#ffd88a');
+        if (labelled) this._drawTinyLabel(ctx, item, x, y - 12, '#ffd88a', placement);
         ctx.restore();
     }
 
@@ -1616,7 +1687,7 @@ export class LandmarkActivity {
     // W7.2 — an outcome on the apron. A failure is the failed-push bracket
     // grammar at chit scale (broken top-right corner, static red); a success
     // is the stone residue diamond. Neither moves after its two-step drop.
-    _drawOutcomeItem(ctx, item, labelled) {
+    _drawOutcomeItem(ctx, item, labelled, placement) {
         const x = snap(item.x);
         const y = snap(item.y);
         ctx.save();
@@ -1660,7 +1731,7 @@ export class LandmarkActivity {
                 diamond(ctx, x, y - 3, 4, { color: this._tone(PEAK) });
             }
         }
-        if (labelled) this._drawTinyLabel(ctx, item, x, y - 16, item.failed ? FAILURE : '#ffe7a3');
+        if (labelled) this._drawTinyLabel(ctx, item, x, y - 16, item.failed ? FAILURE : '#ffe7a3', placement);
         ctx.restore();
     }
 
@@ -1812,7 +1883,14 @@ export class LandmarkActivity {
     // chrome and the safe-area edge and of any building sorted in front, slid
     // up the building's own column when it must — and every step up keeps
     // that. A chit never becomes an edge plate: T5 yields instead.
-    _drawTinyLabel(ctx, item, x, y, color) {
+    _drawTinyLabel(ctx, item, x, y, color, placement = this._placeTinyLabel(ctx, item, x, y)) {
+        if (!placement) return;
+        this._chitRenderer._drawInstrumentPlate(ctx, x, placement.cy, placement.text, {
+            color, border: color, type: item.building || null,
+        });
+    }
+
+    _placeTinyLabel(ctx, item, x, y) {
         const plates = this._chitRenderer;
         const verb = String(item.label || '').toUpperCase();
         if (!verb || typeof plates?._drawInstrumentPlate !== 'function') return;
@@ -1841,9 +1919,9 @@ export class LandmarkActivity {
                 || plates._rectHitsSignalOrBody?.({ x: rect.left, y: rect.top, w: rect.right - rect.left, h: rect.bottom - rect.top })
                 || (step > 0 && !momentRectClear(rect, { depthY: seat.depthY ?? y }));
             if (hit) continue;
+            rect.text = text;
             this._chitRects.push(rect);
-            plates._drawInstrumentPlate(ctx, x, cy, text, { color, border: color, type });
-            return;
+            return rect;
         }
     }
 }

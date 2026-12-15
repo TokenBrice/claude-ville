@@ -213,6 +213,16 @@ fn albedoTexture(uv: vec2f) -> vec4f {
   if (batch.albedoPaged != 0u) { return textureSampleLevel(albedoPage, albedoSampler, uv, i32(v_layer), 0.0); }
   return textureSampleLevel(albedo, albedoSampler, uv, 0.0);
 }
+// Cache the raw sample only. Outer contours treat out-of-cell UVs as
+// transparent, while the level-run test deliberately reads both neighbours
+// even across a cell boundary.
+fn rimAlpha(uv: vec2f, have: ptr<function, bool>, alpha: ptr<function, f32>) -> f32 {
+  if (!*have) {
+    *alpha = albedoTexture(uv).a;
+    *have = true;
+  }
+  return *alpha;
+}
 fn albedoTexel(texel: vec2i) -> vec4f {
   if (batch.albedoPaged != 0u) { return textureLoad(albedoPage, texel, i32(v_layer), 0); }
   return textureLoad(albedo, texel, 0);
@@ -1148,6 +1158,12 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   ` : ''}
   let nightCarry = (*surf).nightCarry;
   // 2.1 — a backlit figure wears one rim.
+  var haveLeft = false;
+  var leftAlpha = 0.0;
+  var haveRight = false;
+  var rightAlpha = 0.0;
+  var haveTop = false;
+  var topAlpha = 0.0;
   var backReach = 0.0;
   var rimReach = 0.0;
   var rimLight = vec3f(0.0);
@@ -1291,15 +1307,16 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
               let rimStep = vec2f(select(-1.0, 1.0, axisTo.x < 0.0) * uvStepX, 0.0);
               let rimUv = uv + rimStep;
               outer = any(rimUv < v_uvClamp.xy) || any(rimUv > v_uvClamp.zw)
-                || albedoTexture(rimUv).a < 0.75;
+                || (axisTo.x < 0.0 && rimAlpha(rimUv, &haveRight, &rightAlpha) < 0.75)
+                || (axisTo.x >= 0.0 && rimAlpha(rimUv, &haveLeft, &leftAlpha) < 0.75);
             }
             if (frame.firelight.x > 0.0 && !outer
-              && albedoTexture(uv + vec2f(uvStepX, 0.0)).a >= 0.75
-              && albedoTexture(uv - vec2f(uvStepX, 0.0)).a >= 0.75) {
+              && rimAlpha(uv + vec2f(uvStepX, 0.0), &haveRight, &rightAlpha) >= 0.75
+              && rimAlpha(uv - vec2f(uvStepX, 0.0), &haveLeft, &leftAlpha) >= 0.75) {
               let upStep = vec2f(0.0, -1.0 / f32(albedoSize().y));
               let topUv = uv + upStep;
               outer = any(topUv < v_uvClamp.xy) || any(topUv > v_uvClamp.zw)
-                || albedoTexture(topUv).a < 0.75;
+                || rimAlpha(topUv, &haveTop, &topAlpha) < 0.75;
             }
             if (outer && recvH <= lightH + 28.0 + 36.0 * frame.firelight.x && falloff >= rimReach) {
               response = 0.95;
@@ -1643,9 +1660,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let leftUv = uv - vec2f(uvStepX, 0.0);
     let topUv = uv + vec2f(0.0, -1.0 / f32(albedoSize().y));
     let leftOuter = any(leftUv < v_uvClamp.xy) || any(leftUv > v_uvClamp.zw)
-      || albedoTexture(leftUv).a < 0.75;
+      || rimAlpha(leftUv, &haveLeft, &leftAlpha) < 0.75;
     let topOuter = any(topUv < v_uvClamp.xy) || any(topUv > v_uvClamp.zw)
-      || albedoTexture(topUv).a < 0.75;
+      || rimAlpha(topUv, &haveTop, &topAlpha) < 0.75;
     if (leftOuter || topOuter) {
       let rimStrength = clamp(frame.shade.y / 0.21875, 0.0, 1.0) * clamp(frame.sun.w, 0.0, 1.0)
         * smoothstep(0.04, 0.14, dot(color, GRADE_LUMA));
@@ -1662,9 +1679,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let leftUv = uv - vec2f(uvStepX, 0.0);
     let topUv = uv + vec2f(0.0, -1.0 / f32(albedoSize().y));
     let leftOuter = any(leftUv < v_uvClamp.xy) || any(leftUv > v_uvClamp.zw)
-      || albedoTexture(leftUv).a < 0.75;
+      || rimAlpha(leftUv, &haveLeft, &leftAlpha) < 0.75;
     let topOuter = any(topUv < v_uvClamp.xy) || any(topUv > v_uvClamp.zw)
-      || albedoTexture(topUv).a < 0.75;
+      || rimAlpha(topUv, &haveTop, &topAlpha) < 0.75;
     if (leftOuter || topOuter) {
       var moonRimColor = mix(color, vec3f(0.70, 0.82, 1.0), 0.34 * nightCarry);
       let rimY = dot(moonRimColor, GRADE_LUMA);

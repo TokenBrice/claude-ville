@@ -527,6 +527,22 @@ test('WebGPU rescue repaint preserves the primary pacing and timing sample', t =
     assert.equal(f.renderer.getDiagnostics().pacing.sampledAtMs, now, 'the next logical frame still records timing');
 });
 
+test('WebGPU diagnostics expose the same live budgets as accounting without hiding Frontier bytes', t => {
+    const { renderer } = fixture(t);
+    const MiB = 1024 * 1024;
+    renderer._frontierPreparedBytes = 128 * MiB;
+    const diagnostics = renderer.getDiagnostics();
+    assert.equal(diagnostics.gpuMemoryBudgetBytes, 256 * MiB);
+    const resources = diagnostics.resources;
+    const otherBytes = resources.totalBytes - (resources.textures.pinnedSources + resources.textures.evictableSources);
+    assert.equal(diagnostics.sourceBudgetBytes, Math.max(0, 256 * MiB - otherBytes));
+    assert.ok(diagnostics.sourceBudgetBytes + otherBytes <= diagnostics.gpuMemoryBudgetBytes);
+    assert.equal(diagnostics.maxCachedTextures, 768);
+    assert.equal(resources.gpuMemoryBudgetBytes, diagnostics.gpuMemoryBudgetBytes);
+    assert.equal(resources.sourceBudgetBytes, diagnostics.sourceBudgetBytes);
+    assert.ok(resources.totalBytes > 128 * MiB);
+});
+
 test('diagnostics defer resource accounting until resources are read', t => {
     const f = fixture(t);
     const accounting = t.mock.method(f.renderer, 'getResourceAccounting', () => ({ pinnedBytes: 123 }));

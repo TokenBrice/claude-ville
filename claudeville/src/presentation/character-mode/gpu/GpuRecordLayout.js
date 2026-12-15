@@ -144,8 +144,12 @@ export function stageGpuRecords(batches, staging, { fullTail = false } = {}) {
         const batch = batches[index];
         const records = batch.records;
         let tail = false;
-        for (let recordIndex = 0; !tail && recordIndex < records.length; recordIndex++) {
-            tail = !recordHasDefaultTail(records[recordIndex]);
+        // WebGPU always writes 72 bytes. Only the cue pipeline still needs
+        // to distinguish default tails from dot runs in that mode.
+        if (!fullTail || batch.textureKey === GROUND_CUE_TEXTURE_KEY) {
+            for (let recordIndex = 0; !tail && recordIndex < records.length; recordIndex++) {
+                tail = !recordHasDefaultTail(records[recordIndex]);
+            }
         }
         batch.cueRuns = tail && batch.textureKey === GROUND_CUE_TEXTURE_KEY;
         batch.tail = tail || fullTail;

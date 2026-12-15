@@ -77,7 +77,8 @@ function opaqueCentreTexel(img) {
 // ground field and puddle mask, CoastBake's field, bake and its water fields):
 // a restage keeps them private until its canvas publishes.
 const TERRAIN_STAGED_FIELDS = Object.freeze(['groundField', 'groundPuddleMask', 'groundBakeMs', 'groundWinterBakeMs',
-    '_coastField', 'coastField', '_coastBake', '_coastMoodLayer', '_mirrorAccentLayers']);
+    '_coastField', 'coastField', '_coastBake', '_coastMoodLayer', '_mirrorAccentLayers', '_tideOverlay']);
+const TERRAIN_SETTLE_MS = 64;
 
 function whenIdle(callback) {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(() => callback(), { timeout: 100 });
@@ -870,6 +871,7 @@ export const terrainSceneBuild = {
             this.terrainCacheKey = key;
             this.terrainCacheBaseKey = this._terrainBakeKey(bounds, dpr, season, false);
             this._terrainArtifactRead = null;
+            this._bakedSceneryRevision = this._terrainSceneryRevision || 0;
             this._terrainArtifactStats.hits++;
             this._terrainArtifactStats.state = 'hit';
             return { canvas: this.terrainCache, bounds };
@@ -886,8 +888,9 @@ export const terrainSceneBuild = {
             }
             const deadline = performance.now() + 3.5;
             for (let band = 0; band < 12; band++) {
+                job.freshSlice = false;
                 this._stepTerrainRestage(job);
-                if (this._terrainRestage !== job || this._disposed || performance.now() >= deadline) break;
+                if (this._terrainRestage !== job || this._disposed || job.freshSlice || performance.now() >= deadline) break;
             }
             if (this._terrainRestage === job) prepareBetweenFrames(this, job);
             return this.terrainCache ? { canvas: this.terrainCache, bounds } : null;
@@ -917,6 +920,7 @@ export const terrainSceneBuild = {
     },
 
     _landTerrainBake(cacheCtx, canvas, bounds, dpr, season) {
+        this._bakedSceneryRevision = this._terrainSceneryRevision || 0;
         this._terrainArtifactStats.bakes++;
         this._terrainArtifactStats.misses++;
         this._terrainArtifactStats.state = 'baked';
@@ -928,19 +932,14 @@ export const terrainSceneBuild = {
         }
     },
 
-    // EY-5 — a change of the winter ground's stage alone (a snow bucket, a
-    // frost quarter rising or melting: the passes' `baseRevision` keys are
-    // unchanged) never bakes in the frame once the World has presented. The
-    // current terrain keeps presenting while the next one is prepared in idle
-    // slices (each pass's `prepare` stepper, then one surface step per
-    // slice) and swapped in whole; a stage that moved on meanwhile is dropped
-    // and prepared again. Anything else, a missing surface or a ready artifact
-    // takes the synchronous bake as before.
+    // A presented surface can bridge late sheet/reflection arrivals as
+    // well as winter changes. A rebuilt scenery layout has different static
+    // geometry and must replace the old surface with its first frame.
     _stageTerrainOffFrame(key, bounds, dpr, season, allowResident) {
         const presented = this.terrainCache ? { canvas: this.terrainCache, bounds: this.terrainCacheBounds || bounds }
             : allowResident && this._terrainResident ? { canvas: this._terrainResident, bounds, resident: true } : null;
         if (!presented || !this._worldFramePresented || this._terrainArtifactRead?.ready
-            || this.terrainCacheBaseKey !== this._terrainBakeKey(bounds, dpr, season, false)) {
+            || (this._bakedSceneryRevision != null && this._bakedSceneryRevision !== (this._terrainSceneryRevision || 0))) {
             this._cancelTerrainRestage();
             return null;
         }
@@ -948,7 +947,12 @@ export const terrainSceneBuild = {
             this._cancelTerrainRestage();
             const job = { key, bounds: { ...bounds }, dpr, season, prepare: null, steps: null, canvas: null, ctx: null, fields: {} };
             this._terrainRestage = job;
-            whenIdle(() => this._stepTerrainRestage(job));
+            const schedule = () => whenIdle(() => this._stepTerrainRestage(job));
+            // Debounce only base changes. A new key cancels the timer before
+            // any buffers are allocated, while winter steps start immediately.
+            if (this.terrainCacheBaseKey !== this._terrainBakeKey(bounds, dpr, season, false)) {
+                job.settleTimer = setTimeout(schedule, TERRAIN_SETTLE_MS);
+            } else schedule();
         }
         return presented;
     },
@@ -957,6 +961,7 @@ export const terrainSceneBuild = {
         const job = this._terrainRestage;
         if (!job) return;
         this._terrainRestage = null;
+        clearTimeout(job.settleTimer);
         releaseCanvasBackingStore(job.canvas);
     },
 
@@ -967,7 +972,8 @@ export const terrainSceneBuild = {
     // checks the job still matches the wanted terrain.
     _stepTerrainRestage(job) {
         if (this._terrainRestage !== job || this._disposed) return;
-        if (this._terrainBakeKey(job.bounds, job.dpr, this._currentSeasonToken()) !== job.key) {
+        if ((!job.cold && this._terrainArtifactRead?.ready)
+            || this._terrainBakeKey(job.bounds, job.dpr, this._currentSeasonToken()) !== job.key) {
             this._cancelTerrainRestage();
             this._invalidateIdleFrame?.();
             return;
@@ -976,12 +982,21 @@ export const terrainSceneBuild = {
         const live = {};
         for (const field of TERRAIN_STAGED_FIELDS) {
             live[field] = this[field];
-            if (field in job.fields) this[field] = job.fields[field];
+            if (!(field in job.fields)) job.fields[field] = live[field];
+            this[field] = job.fields[field];
         }
         try {
             this.motionScale = 0;
             if (!job.prepare) {
-                job.prepare = (this._terrainBakePasses || []).map(pass => pass.prepare?.(this)).filter(Boolean);
+                // GroundBake reads the distance field even while resolving
+                // its prepare key. Finish shared inputs before those calls.
+                const passes = this._terrainBakePasses || [];
+                job.inputs ||= passes.map(pass => pass.prepareInputs?.(this)).filter(Boolean);
+                if (job.inputs.length) {
+                    if (job.inputs[0]()) job.inputs.shift();
+                } else {
+                    job.prepare = passes.filter(pass => !pass.onSurface).map(pass => pass.prepare?.(this)).filter(Boolean);
+                }
             } else if (job.prepare.length) {
                 if (job.prepare[0]()) job.prepare.shift();
             } else if (!job.steps) {
@@ -989,17 +1004,22 @@ export const terrainSceneBuild = {
                 job.canvas = document.createElement('canvas');
                 job.canvas.width = Math.max(1, Math.round(bounds.w * dpr));
                 job.canvas.height = Math.max(1, Math.round(bounds.h * dpr));
-                job.ctx = job.canvas.getContext('2d');
+                job.ctx = job.canvas.getContext('2d', { willReadFrequently: true });
                 SpriteRenderer.disableSmoothing(job.ctx);
                 job.ctx.setTransform(dpr, 0, 0, dpr, -bounds.x * dpr, -bounds.y * dpr);
                 job.steps = this._terrainSurfaceSteps(job.ctx);
             } else if (job.steps.length) {
-                job.steps.shift()();
+                const step = job.steps[0];
+                if (typeof step === 'function') {
+                    step();
+                    job.steps.shift();
+                } else if (step.advance(job.ctx)) job.steps.shift();
+                else if (step.advance?.freshSlice) job.freshSlice = true;
             }
         } finally {
             this.motionScale = previousMotionScale;
             for (const field of TERRAIN_STAGED_FIELDS) {
-                if (field in job.fields || this[field] !== live[field]) job.fields[field] = this[field];
+                job.fields[field] = this[field];
                 this[field] = live[field];
             }
         }
@@ -1008,7 +1028,8 @@ export const terrainSceneBuild = {
             return;
         }
         this._terrainRestage = null;
-        if (this._terrainBakeKey(job.bounds, job.dpr, this._currentSeasonToken()) !== job.key) {
+        if ((!job.cold && this._terrainArtifactRead?.ready)
+            || this._terrainBakeKey(job.bounds, job.dpr, this._currentSeasonToken()) !== job.key) {
             releaseCanvasBackingStore(job.canvas);
             this._invalidateIdleFrame?.();
             return;
@@ -1376,10 +1397,18 @@ export const terrainSceneBuild = {
     // The static terrain surface in order, one step each (EY-5: a restage
     // runs one per idle slice).
     _terrainSurfaceSteps(ctx) {
+        const staged = this._terrainRestage?.ctx === ctx;
+        // Surface-dependent passes must see all earlier draws in order
+        // (in particular the bridges and foundations before reflections).
+        const passSteps = stage => {
+            if (!staged) return [() => this._runTerrainBakePasses(ctx, stage)];
+            return (this._terrainBakePasses || []).filter(pass => pass.stage === stage)
+                .map(pass => pass.onSurface ? { advance: pass.prepare(this) } : () => pass.draw(ctx, this));
+        };
         return [
             // 3.2 — GroundBake paints every land texel (class field, C1 ramps,
             // AO, thresholds, yards, decals) in one cached image.
-            () => this._runTerrainBakePasses(ctx, 'ground'),
+            ...passSteps('ground'),
             // The far-row haze multiplies the ground only: water, foam and wet
             // sand stay exact CoastBake colours, which the resident water
             // cycles match by ungraded albedo (3.1, 3.6); baked props, bridges
@@ -1388,7 +1417,7 @@ export const terrainSceneBuild = {
             // 3.4/3.5 — CoastBake: one continuous coast field paints wet sand,
             // foam and every water pixel, then the stratified cliff under land
             // edge tiles only (the sea meets the cached outer ocean).
-            () => this._runTerrainBakePasses(ctx, 'coast'),
+            ...passSteps('coast'),
             // The Archive spring crosses in front of the lower western ledges.
             ...highlandSteps(this.surfaceRegistry, layer => layer.draw(ctx)),
             () => drawRaisedCoast(ctx, this.surfaceRegistry),
@@ -1404,7 +1433,7 @@ export const terrainSceneBuild = {
             () => this._drawLandmarkBridgeSpans(ctx),
             () => this.buildingRenderer?.drawGroundFoundations?.(ctx),
             () => this._drawAmbientGroundProps(ctx),
-            () => this._runTerrainBakePasses(ctx, 'finish'),
+            ...passSteps('finish'),
         ];
     },
 

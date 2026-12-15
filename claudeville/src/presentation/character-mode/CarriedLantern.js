@@ -130,6 +130,48 @@ export function lanternCandidate(id, sprite, tileOf) {
     };
 }
 
+// One grid per selection, in iso ground pixels. Store indices so the
+// reusable buckets never retain sprites between frames.
+const grid = new Map();
+const buckets = [];
+const GRID_STRIDE = 65536; // Wider than the village in buckets.
+const carrierKeys = [];
+
+function markCrowded(carriers) {
+    grid.clear();
+    for (let i = 0; i < carriers.length; i++) {
+        const c = carriers[i];
+        const bx = Math.floor(c.x / LANTERN_CROWD_DISTANCE);
+        const by = Math.floor(2 * c.y / LANTERN_CROWD_DISTANCE);
+        const key = carrierKeys[i] = by * GRID_STRIDE + bx;
+        let bucket = grid.get(key);
+        if (!bucket) {
+            bucket = buckets[grid.size] ||= [];
+            bucket.length = 0;
+            grid.set(key, bucket);
+        }
+        bucket.push(i);
+    }
+    // With every carrier indexed, even a dense group can stop at the
+    // first qualifying neighbour. A later search can still find either.
+    search: for (let i = 0; i < carriers.length; i++) {
+        const c = carriers[i];
+        if (c.crowded) continue;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const near = grid.get(carrierKeys[i] + dy * GRID_STRIDE + dx);
+            if (!near) continue;
+            for (const index of near) {
+                if (index === i) continue;
+                const other = carriers[index];
+                if (Math.hypot(c.x - other.x, (c.y - other.y) * 2) < LANTERN_CROWD_DISTANCE) {
+                    c.crowded = other.crowded = true;
+                    continue search;
+                }
+            }
+        }
+    }
+}
+
 /**
  * The frame's lantern carriers: every eligible candidate (a stamp each),
  * nearest `centre` first, so the pool cap (EFFECT_BUDGET `carried-lanterns`)
@@ -152,14 +194,7 @@ export function selectLanternCarriers(candidates, {
         out.push({ ...c, d: Math.hypot(c.x - cx, c.y - cy), crowded: false });
     }
     out.sort((a, b) => a.d - b.d || String(a.id).localeCompare(String(b.id)));
-    for (let i = 0; i < out.length; i++) {
-        for (let j = i + 1; j < out.length; j++) {
-            if (Math.hypot(out[i].x - out[j].x, (out[i].y - out[j].y) * 2) < LANTERN_CROWD_DISTANCE) {
-                out[i].crowded = true;
-                out[j].crowded = true;
-            }
-        }
-    }
+    markCrowded(out);
     return out;
 }
 

@@ -615,7 +615,14 @@ function makeCanvas(width, height) {
  * courses. Returns `{ canvas, offsetX, offsetY }` — the canvas' top-left
  * relative to the anchor.
  */
-export function rasterizeCourses(stamps, rgb) {
+function rasterizeCourses(stamps, rgb) {
+    const raster = rasterizeCourseAlpha(stamps);
+    return raster && paintCourses(raster, rgb);
+}
+
+// Ground marks combine these courses with the contact ellipse before the
+// first upload. Keep the other cast caches canvas-only.
+export function rasterizeCourseAlpha(stamps) {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -629,8 +636,6 @@ export function rasterizeCourses(stamps, rgb) {
     if (!Number.isFinite(minX)) return null;
     const width = maxX - minX;
     const height = maxY - minY;
-    const canvas = makeCanvas(width, height);
-    if (!canvas) return null;
     const alpha = new Uint8Array(width * height);
     for (const s of stamps) {
         const a = Math.round(clamp(s.alpha) * 255);
@@ -652,6 +657,12 @@ export function rasterizeCourses(stamps, rgb) {
             }
         }
     }
+    return { alpha, width, height, offsetX: minX, offsetY: minY };
+}
+
+function paintCourses({ alpha, width, height, offsetX, offsetY }, rgb) {
+    const canvas = makeCanvas(width, height);
+    if (!canvas) return null;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const image = ctx.createImageData(width, height);
     for (let index = 0; index < alpha.length; index++) {
@@ -663,7 +674,7 @@ export function rasterizeCourses(stamps, rgb) {
         image.data[offset + 3] = alpha[index];
     }
     ctx.putImageData(image, 0, 0);
-    return { canvas, offsetX: minX, offsetY: minY };
+    return { canvas, offsetX, offsetY };
 }
 
 // A trail of shrinking stepped ellipses from (0, 0) along the shadow angle.
@@ -980,7 +991,6 @@ export function villagerCastStamps(contactWidth, cast) {
 // building apertures only: attention lights and agent-carried motes never
 // cast, so a waiting agent's own light adds no shadows.
 export const POINT_CAST_RGB = [22, 16, 26];
-const POINT_CAST_CACHE_MAX = 256;
 // Crowd pressure: at most this many casts a frame, nearest the view centre.
 export const POINT_CAST_CAP = 24;
 // A body keeps its lamp until another is this much stronger at its feet.
@@ -991,24 +1001,9 @@ const CASTING_ROLES = new Set(['fixture', 'aperture']);
 // resident loop's first dithered course, shape ~0.1, ends near 0.85 of it).
 const POINT_CAST_POOL_RIM = 0.85;
 
-const _pointCasts = new Map();
-
-/**
- * One cached point-light trail: 3+ stepped ellipses from the feet along
- * `angleBucket / 16` rad (ground plane), `reachBucket * 4` texels long, the
- * first course at `alphaBucket / 8` stepping down to ~60 % of it in eighths.
- * LRU of POINT_CAST_CACHE_MAX keys; returns `{ canvas, offsetX, offsetY,
- * key }` relative to the feet.
- */
-function pointCastStamp(contactWidth, angleBucket, reachBucket, alphaBucket) {
-    const w = Math.max(8, Math.round(finite(contactWidth, 20)));
-    const key = `pc|${w}|${angleBucket}|${reachBucket}|${alphaBucket}`;
-    const hit = _pointCasts.get(key);
-    if (hit) {
-        _pointCasts.delete(key);
-        _pointCasts.set(key, hit);
-        return hit;
-    }
+// The live ground pass calls this only on a pool miss. No intermediate
+// canvas is allocated for a moving light direction.
+export function pointCastRaster({ w, angleBucket, reachBucket, alphaBucket }) {
     const reach = reachBucket * 4;
     const alpha = alphaBucket / 8;
     const stamps = castTrail(
@@ -1022,16 +1017,18 @@ function pointCastStamp(contactWidth, angleBucket, reachBucket, alphaBucket) {
         0.33,
         0.25,
     );
-    const raster = rasterizeCourses(stamps, POINT_CAST_RGB);
-    if (!raster) return null;
-    const entry = { ...raster, key };
-    while (_pointCasts.size >= POINT_CAST_CACHE_MAX) {
-        const [oldKey, oldEntry] = _pointCasts.entries().next().value;
-        releaseCanvasBackingStore(oldEntry.canvas);
-        _pointCasts.delete(oldKey);
-    }
-    _pointCasts.set(key, entry);
-    return entry;
+    return rasterizeCourseAlpha(stamps);
+}
+
+// Preserve the standalone stamp API for callers composing a merged shadow.
+export function pointCastFor(owner, x, y, contactWidth, cast = _frameCast) {
+    const spec = pointCastSpecFor(owner, x, y, contactWidth, cast);
+    if (!spec) return null;
+    const raster = pointCastRaster(spec);
+    const stamp = raster && paintCourses(raster, POINT_CAST_RGB);
+    if (!stamp) return null;
+    stamp.canvas.__cvPointAlpha = raster.alpha;
+    return { ...stamp, key: spec.key };
 }
 
 // NL-3 (look `nl3`, LampSilhouette.js) — on the resident path, while the
@@ -1056,6 +1053,49 @@ export function lampSilhouetteFor(owner) {
 
 // Per-frame casting lights on the ground plane, and the crowd cap state.
 const _castLights = [];
+const CAST_CELL = 128;
+const _castGrid = new Map();
+const _castBuckets = [];
+const NO_LIGHTS = [];
+let _castFrame = 0;
+
+export function pointCastFrame() {
+    return _castFrame;
+}
+
+// Insert in light-list order so equal strengths keep the same winner.
+// Reuse the buckets between frames, including when the camera moves.
+function indexCastLights() {
+    _castGrid.clear();
+    if (_castLights.length <= 8) return;
+    for (const light of _castLights) {
+        const { gx, gy, radius } = light;
+        const left = Math.floor((gx - radius) / CAST_CELL);
+        const right = Math.floor((gx + radius) / CAST_CELL);
+        const top = Math.floor((gy - radius / 2) / CAST_CELL);
+        const bottom = Math.floor((gy + radius / 2) / CAST_CELL);
+        // Pack two signed 16-bit cells into a number. Scan instead if a
+        // lamp is outside that range or would span hundreds of cells.
+        if (radius > 16 * CAST_CELL || left < -32768 || right > 32767 || top < -32768 || bottom > 32767) {
+            _castGrid.clear();
+            return;
+        }
+        for (let y = top; y <= bottom; y++) {
+            for (let x = left; x <= right; x++) {
+                const key = y * 65536 + x;
+                let bucket = _castGrid.get(key);
+                if (!bucket) {
+                    const index = _castGrid.size;
+                    bucket = _castBuckets[index] ||= [];
+                    bucket.length = 0;
+                    _castGrid.set(key, bucket);
+                }
+                bucket.push(light);
+            }
+        }
+    }
+}
+
 const _castMemory = new WeakMap();
 let _castCentreX = 0;
 let _castCentreY = 0;
@@ -1077,8 +1117,10 @@ export function setFramePointCastLights(lights, localLightPhase, centre = null) 
     } else {
         _castLimit = Infinity;
     }
+    _castFrame++;
     _castDistances.length = 0;
     _castLights.length = 0;
+    _castGrid.clear();
     _silhouettes.clear();
     _castCentreX = finite(centre?.x, 0);
     _castCentreY = finite(centre?.y, 0);
@@ -1099,6 +1141,7 @@ export function setFramePointCastLights(lights, localLightPhase, centre = null) 
         const window = light.role === 'aperture' && height > LAMP_SILHOUETTE_MAX_HEIGHT;
         _castLights.push({ id: light.id, gx, gy, radius, intensity, height, window });
     }
+    indexCastLights();
 }
 
 /**
@@ -1107,7 +1150,7 @@ export function setFramePointCastLights(lights, localLightPhase, centre = null) 
  * contains the feet (iso distance from the lamp's foot). `owner` carries the
  * body's lamp choice between frames (hysteresis against flip-flopping).
  */
-export function pointCastFor(owner, x, y, contactWidth, cast = _frameCast) {
+export function pointCastSpecFor(owner, x, y, contactWidth, cast = _frameCast) {
     if (!_castLights.length || (cast && cast.rake > 0)) return null;
     const px = finite(x, NaN);
     const py = finite(y, NaN);
@@ -1121,7 +1164,15 @@ export function pointCastFor(owner, x, y, contactWidth, cast = _frameCast) {
     let bestStrength = 0;
     let kept = null;
     let keptStrength = 0;
-    for (const light of _castLights) {
+    let candidates = _castLights;
+    if (_castGrid.size) {
+        const col = Math.floor(px / CAST_CELL);
+        const row = Math.floor(py / CAST_CELL);
+        if (col >= -32768 && col <= 32767 && row >= -32768 && row <= 32767) {
+            candidates = _castGrid.get(row * 65536 + col) || NO_LIGHTS;
+        }
+    }
+    for (const light of candidates) {
         if (silhouette && light.window) continue;
         const dx = px - light.gx;
         const dy = (py - light.gy) * 2;
@@ -1175,5 +1226,7 @@ export function pointCastFor(owner, x, y, contactWidth, cast = _frameCast) {
     // Eighths 7 / 6 / 5: dense in the pool's core, lighter toward its rim;
     // a lamp's own light lands on the trail too, so it starts dark.
     const alphaBucket = ratio < 0.4 ? 7 : ratio < 0.75 ? 6 : 5;
-    return pointCastStamp(contactWidth, angleBucket, reachBucket, alphaBucket);
+    const w = Math.max(8, Math.round(finite(contactWidth, 20)));
+    const key = `pc|${w}|${angleBucket}|${reachBucket}|${alphaBucket}`;
+    return { key, w, angleBucket, reachBucket, alphaBucket };
 }

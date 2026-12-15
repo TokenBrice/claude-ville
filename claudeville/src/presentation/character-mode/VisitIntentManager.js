@@ -55,8 +55,8 @@ function timeNow() {
 
 function agentListFrom(input, world = null) {
     const source = input || world?.agents || [];
-    if (source?.values) return Array.from(source.values());
     if (Array.isArray(source)) return source;
+    if (source?.values) return Array.from(source.values());
     if (source && typeof source[Symbol.iterator] === 'function') return Array.from(source);
     return [];
 }
@@ -314,17 +314,18 @@ export class VisitIntentManager {
         this._consumePendingGathers(activeAgents, currentNow);
         this._applyQuotaThrottle(activeAgents, currentNow);
 
-        for (const agentId of Array.from(this.intentsByAgent.keys())) {
+        for (const agentId of this.intentsByAgent.keys()) {
             if (!activeIds.has(agentId)) this.intentsByAgent.delete(agentId);
         }
-        for (const agentId of Array.from(this.tokenSnapshots.keys())) {
-            if (!activeIds.has(agentId)) this.tokenSnapshots.delete(agentId);
-            if (!activeIds.has(agentId)) this.cashOutSnapshots.delete(agentId);
+        for (const agentId of this.tokenSnapshots.keys()) {
+            if (activeIds.has(agentId)) continue;
+            this.tokenSnapshots.delete(agentId);
+            this.cashOutSnapshots.delete(agentId);
         }
-        for (const agentId of Array.from(this.lastForgeByAgent.keys())) {
+        for (const agentId of this.lastForgeByAgent.keys()) {
             if (!activeIds.has(agentId)) this.lastForgeByAgent.delete(agentId);
         }
-        for (const agentId of Array.from(this.lastToolBuildingByAgent.keys())) {
+        for (const agentId of this.lastToolBuildingByAgent.keys()) {
             if (!activeIds.has(agentId)) this.lastToolBuildingByAgent.delete(agentId);
         }
 
@@ -339,10 +340,13 @@ export class VisitIntentManager {
     }
 
     getIntentForAgent(agentId, now = this.now()) {
-        const intents = [...(this.intentsByAgent.get(agentId)?.values() || [])]
-            .filter((intent) => intent.expiresAt > now);
-        if (!intents.length) return null;
-        return intents.sort((a, b) => intentSort(a, b, now))[0] || null;
+        const intents = this.intentsByAgent.get(agentId);
+        if (!intents) return null;
+        let best = null;
+        for (const intent of intents.values()) {
+            if (intent.expiresAt > now && (!best || intentSort(intent, best, now) < 0)) best = intent;
+        }
+        return best;
     }
 
     snapshot(now = this.now()) {

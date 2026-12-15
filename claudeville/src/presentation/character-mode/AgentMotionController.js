@@ -39,6 +39,64 @@ import { buildingWeightForHour, buildingWeightsForHour, sitScaleForHour, strollC
 import { homeDistrictFor } from './HomeDistrict.js';
 import { WIND_DOWN_GATE_FACING, WIND_DOWN_GATE_TILES } from './ArrivalDeparture.js';
 
+// One road set per terrain, shared by all sprites. Retain insertion rank
+// across bins: equidistant roads must pick the same leg as the Set scan.
+const roadIndexes = new WeakMap();
+const ROAD_CELL = 4;
+
+function nearestRoad(roads, origin, maxRadius, toward = null, pathfinder = null) {
+    const x = Number(origin?.tileX), y = Number(origin?.tileY);
+    if (!roads?.size || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    let index = roadIndexes.get(roads);
+    if (index?.size !== roads.size) {
+        const cells = new Map();
+        let rank = 0;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const key of roads) {
+            const comma = key.indexOf(',');
+            if (comma < 0) continue;
+            const tileX = Number(key.slice(0, comma)), tileY = Number(key.slice(comma + 1));
+            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
+            const cx = Math.floor(tileX / ROAD_CELL), cy = Math.floor(tileY / ROAD_CELL);
+            minX = Math.min(minX, cx);
+            minY = Math.min(minY, cy);
+            maxX = Math.max(maxX, cx);
+            maxY = Math.max(maxY, cy);
+            const cell = cx * 65536 + cy;
+            let bucket = cells.get(cell);
+            if (!bucket) cells.set(cell, bucket = []);
+            bucket.push({ tileX, tileY, rank: rank++ });
+        }
+        index = { cells, size: roads.size, minX, minY, maxX, maxY };
+        roadIndexes.set(roads, index);
+    }
+    const tx = Number(toward?.tileX), ty = Number(toward?.tileY);
+    const dirX = Number.isFinite(tx) ? tx - x : 0;
+    const dirY = Number.isFinite(ty) ? ty - y : 0;
+    let best = null;
+    let bestDist = Infinity;
+    const x0 = Math.max(index.minX, Math.floor((x - maxRadius) / ROAD_CELL));
+    const y0 = Math.max(index.minY, Math.floor((y - maxRadius) / ROAD_CELL));
+    const x1 = Math.min(index.maxX, Math.floor((x + maxRadius) / ROAD_CELL));
+    const y1 = Math.min(index.maxY, Math.floor((y + maxRadius) / ROAD_CELL));
+    for (let cx = x0; cx <= x1; cx++) {
+        for (let cy = y0; cy <= y1; cy++) {
+            const bucket = index.cells.get(cx * 65536 + cy);
+            if (!bucket) continue;
+            for (const tile of bucket) {
+                const dx = tile.tileX - x, dy = tile.tileY - y;
+                if (dirX * dx + dirY * dy < 0) continue;
+                const dist = Math.hypot(dx, dy);
+                if (dist > maxRadius || dist > bestDist || (dist === bestDist && tile.rank >= best.rank)) continue;
+                if (pathfinder && !pathfinder.isWalkable(tile.tileX, tile.tileY)) continue;
+                best = tile;
+                bestDist = dist;
+            }
+        }
+    }
+    return best && { tileX: best.tileX, tileY: best.tileY };
+}
+
 const WALK_PIXELS_PER_FRAME = 4.5;
 
 // W8.7 — the authored run cycle (actionStrip group `run`, six frames, two
@@ -1339,21 +1397,7 @@ export const AgentMotionController = {
     },
 
     _nearestTileInSet(tileSet, origin, maxRadius = 9) {
-        if (!tileSet || !tileSet.size) return null;
-        let best = null;
-        let bestDist = Infinity;
-        for (const key of tileSet) {
-            const comma = String(key).indexOf(',');
-            if (comma < 0) continue;
-            const tileX = Number(String(key).slice(0, comma));
-            const tileY = Number(String(key).slice(comma + 1));
-            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
-            const dist = Math.hypot(tileX - origin.tileX, tileY - origin.tileY);
-            if (dist > maxRadius || dist >= bestDist) continue;
-            bestDist = dist;
-            best = { tileX, tileY };
-        }
-        return best;
+        return nearestRoad(tileSet, origin, maxRadius);
     },
 
     _scenicRecoveryBuilding(blockedBuilding) {
@@ -1937,36 +1981,7 @@ export const AgentMotionController = {
     },
 
     _findNearestRoadTile(fromTile, towardTile, maxRadius = 6) {
-        const roads = this.getRoadTiles?.();
-        if (!roads || !roads.size) return null;
-        const fx = Number(fromTile?.tileX);
-        const fy = Number(fromTile?.tileY);
-        const tx = Number(towardTile?.tileX);
-        const ty = Number(towardTile?.tileY);
-        if (!Number.isFinite(fx) || !Number.isFinite(fy)) return null;
-        const dirX = Number.isFinite(tx) ? tx - fx : 0;
-        const dirY = Number.isFinite(ty) ? ty - fy : 0;
-        const hasDir = (dirX !== 0 || dirY !== 0);
-        let best = null;
-        let bestDist = Infinity;
-        for (const key of roads) {
-            const comma = key.indexOf(',');
-            if (comma < 0) continue;
-            const rx = Number(key.slice(0, comma));
-            const ry = Number(key.slice(comma + 1));
-            if (!Number.isFinite(rx) || !Number.isFinite(ry)) continue;
-            if (this.pathfinder && !this.pathfinder.isWalkable(rx, ry)) continue;
-            const dx = rx - fx;
-            const dy = ry - fy;
-            const dist = Math.hypot(dx, dy);
-            if (dist > maxRadius) continue;
-            if (hasDir && (dirX * dx + dirY * dy) < 0) continue;
-            if (dist < bestDist) {
-                bestDist = dist;
-                best = { tileX: rx, tileY: ry };
-            }
-        }
-        return best;
+        return nearestRoad(this.getRoadTiles?.(), fromTile, maxRadius, towardTile, this.pathfinder);
     },
 
     _isScreenPointWalkable(x, y) {

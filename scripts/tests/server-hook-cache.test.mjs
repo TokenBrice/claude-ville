@@ -219,8 +219,8 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
           assert.equal(response.status, 200);
           return response.payload;
         };
-        const hook = async (provider, kind) => {
-          now++;
+        const hook = async (provider, kind, elapsed = 1) => {
+          now += elapsed;
           const response = await request(port, '/api/ingest/hook', {
             provider, sessionId: 'http-hook-session', kind, tool: 'Bash',
           });
@@ -316,6 +316,61 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
           assert.equal(find(socket.messages.at(-1), provider).waitReason, null);
         }
         assert.ok(adapterPasses > beforeDeferredOverlay.adapterPasses, 'The deferred provider pass must still run');
+
+        await tt.test('100 hooks at 10 ms intervals flush at 10 Hz after the quiet allowance', async () => {
+          const tick = ms => {
+            now += ms;
+            tt.mock.timers.tick(ms);
+          };
+          for (let i = 0; i < 7; i++) {
+            const before = socket.messages.length;
+            await hook('codex', 'PreToolUse');
+            tick(0);
+            assert.equal(socket.messages.length, before + 1, 'quiet hooks flush immediately');
+          }
+          const start = socket.messages.length;
+          for (let i = 0; i < 100; i++) {
+            await hook('codex', 'PreToolUse', 0);
+            tick(10);
+            assert.equal(socket.messages.length - start, Math.floor((i + 1) / 10));
+          }
+          assert.equal(find(socket.messages.at(-1), 'codex').signalObservedAt, now - 10);
+
+          await hook('codex', 'PreToolUse');
+          tick(0);
+          assert.equal(socket.messages.length, start + 10);
+          await hook('codex', 'PermissionRequest');
+          tick(0);
+          assert.equal(find(socket.messages.at(-1), 'codex').waitReason, 'approval');
+          await hook('codex', 'PostToolUse');
+          tick(0);
+          assert.equal(find(socket.messages.at(-1), 'codex').waitReason, null);
+          tick(100);
+          assert.equal(socket.messages.length, start + 12);
+          tick(250);
+          await hook('codex', 'PreToolUse');
+          tick(0);
+          assert.equal(socket.messages.length, start + 13, 'quiet delivery resumes');
+        });
+
+        await tt.test('continuous directory changes cannot starve broadcasts or watch refresh', (watchTest) => {
+          let change;
+          let closed = false;
+          watchTest.mock.method(fs, 'watch', (_path, listener) => {
+            change = listener;
+            return { close() { closed = true; } };
+          });
+          runtime._watcherTest.refreshWatchPaths([{ type: 'directory', provider: 'codex', path: home }]);
+          const before = socket.messages.length;
+          for (let elapsed = 50; elapsed <= 500; elapsed += 50) {
+            liveRows[0].lastMessage = `watch ${elapsed}`;
+            change('change', 'session.jsonl');
+            now += 50;
+            tt.mock.timers.tick(50);
+            assert.equal(socket.messages.length - before, Math.floor(elapsed / 250));
+            assert.equal(closed, elapsed === 500);
+          }
+        });
       }
     });
   } finally {

@@ -82,6 +82,20 @@ function allocatePage(gl) {
   return page;
 }
 
+test('even a completely stale page waits 90 frames before repacking', () => {
+  const { gl } = fakeGl();
+  const page = allocatePage(gl);
+  assert.ok(page.place(sheetRecord('old', sheet(1022, 1022), 1)));
+  page.flushUploads();
+  const incoming = sheetRecord('new', sheet(16, 16), 1);
+  for (const frame of [15, 89, 90]) {
+    page.beginFrame(frame);
+    assert.equal(page.place(incoming), null);
+    assert.equal(page.repackIfOverflowed(), frame === 90);
+  }
+  assert.ok(page.place(incoming));
+});
+
 test('a continuous revision with sub-rect updates patches only the changed texels', () => {
   const { gl, calls } = fakeGl();
   const page = allocatePage(gl);

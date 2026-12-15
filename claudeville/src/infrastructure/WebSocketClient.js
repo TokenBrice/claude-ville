@@ -36,6 +36,7 @@ function applyJsonPatch(state, patch) {
     const sessionIds = new Set();
     let shared = false;
     let order = false;
+    let usageChanged = false;
     for (const op of patch) {
         if (
             !op || typeof op.path !== 'string'
@@ -52,6 +53,8 @@ function applyJsonPatch(state, patch) {
             sessionIds.add(tokens[1]);
         } else if (tokens[0] === 'sessionOrder' && tokens.length > 1) {
             order = true;
+        } else if (tokens[0] === 'usage') {
+            usageChanged = true;
         } else {
             shared = true;
         }
@@ -86,7 +89,7 @@ function applyJsonPatch(state, patch) {
             });
         }
     }
-    return { state: root, changes: { sessionIds: [...sessionIds], shared, order } };
+    return { state: root, changes: { sessionIds: [...sessionIds], shared, order }, usageChanged };
 }
 
 // VB-8 — a resync whose reply never comes (a lost frame, a wedged server)
@@ -433,11 +436,13 @@ export class WebSocketClient {
         let next;
         let sessions;
         let changes;
+        let usageChanged;
         if (deltaPerf) metrics.markPatchStart?.(deltaPerf);
         try {
             const applied = applyJsonPatch(this._state, data.patch);
             next = applied.state;
             changes = applied.changes;
+            usageChanged = applied.usageChanged;
             sessions = sessionsFromKeyedState(next);
         } catch (err) {
             if (deltaPerf) metrics.discardDelta?.(deltaPerf, 'resync');
@@ -466,7 +471,7 @@ export class WebSocketClient {
         };
         if (deltaPerf) metrics.markFanoutStart?.(deltaPerf);
         eventBus.emit('ws:update', payload);
-        this._publishUsage(payload.usage);
+        if (usageChanged || changes.shared) this._publishUsage(next.usage);
         if (deltaPerf) {
             metrics.markFanoutEnd?.(deltaPerf);
             metrics.finishDelta?.(deltaPerf);

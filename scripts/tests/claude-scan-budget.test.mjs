@@ -63,7 +63,7 @@ test.after(() => {
 
 function scan() {
   const before = { ...getTailCacheDiagnostics().parsed };
-  const aggregateBefore = adapter.getPerfStats().transcriptAggregate.bytesRead;
+  const aggregateBefore = adapter.getPerfStats().transcriptAggregate;
   const started = process.hrtime.bigint();
   const sessions = adapter.getActiveSessions(thresholdMs);
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
@@ -73,8 +73,8 @@ function scan() {
     ms,
     tailBytes: after.bytesRead - before.bytesRead,
     headBytes: after.headBytesRead - before.headBytesRead,
-    parsedLines: after.parsedLines - before.parsedLines,
-    aggregateBytes: adapter.getPerfStats().transcriptAggregate.bytesRead - aggregateBefore,
+    parsedLines: after.parsedLines - before.parsedLines + adapter.getPerfStats().transcriptAggregate.parsedLines - aggregateBefore.parsedLines,
+    aggregateBytes: adapter.getPerfStats().transcriptAggregate.bytesRead - aggregateBefore.bytesRead,
   };
 }
 const byId = (sessions, id) => sessions.find(session => session.sessionId === id);
@@ -84,12 +84,25 @@ const append = (index, rows) => {
   return Buffer.byteLength(text);
 };
 
-test('an unchanged rescan of twenty 1 MB tails reads nothing and stays under 100 ms', () => {
+test('an unchanged rescan of twenty 1 MB tails reads nothing and stays under 100 ms', async () => {
   assert.ok(fs.statSync(transcript(0)).size > 900 * 1024, 'each transcript is about 1 MB');
+  const initial = scan();
+  assert.equal(initial.sessions.length, SESSIONS, 'all sessions are visible before any stream runs');
+  assert.equal(initial.aggregateBytes, 0);
+  assert.ok(initial.tailBytes < 64 * 1024, 'only history is read synchronously');
+  assert.equal(adapter.getPerfStats().transcriptAggregate.pending, SESSIONS);
+  const deadline = Date.now() + 60_000;
+  while (adapter.getPerfStats().transcriptAggregate.pending && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const stats = adapter.getPerfStats();
+  assert.equal(stats.transcriptAggregate.pending, 0);
+  assert.equal(stats.transcriptAggregate.bytesRead, Array.from({ length: SESSIONS }, (_, i) =>
+    fs.statSync(transcript(i)).size).reduce((a, b) => a + b));
+  assert.equal(stats.parsedTailCache.entries, 0);
   const cold = scan();
-  assert.equal(cold.sessions.length, SESSIONS);
-  assert.ok(cold.tailBytes > SESSIONS * 900 * 1024, 'the cold scan reads every tail once');
-  scan();
+  assert.equal(cold.tailBytes, 0);
+  assert.ok(cold.sessions.every(session => session.tokenUsage.totalInput === PAIRS * 10));
   const times = [];
   for (let round = 0; round < 3; round++) {
     const warm = scan();

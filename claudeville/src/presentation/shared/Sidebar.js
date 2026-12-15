@@ -272,12 +272,19 @@ export class Sidebar {
         this._emptyLegendEl = null;
         this._emptyNoMatchEl = null;
         this._renderWhileHidden = false;
+        this._indexDirty = false;
+        this._dashboardActive = false;
         // The /m/ profile turns the sidebar into an overlay drawer: it boots
         // closed whatever the desktop fold says, and never writes that fold back.
         this._mobileDrawer = isMobileProfile();
         this.isCollapsed = this._mobileDrawer || safeStorageGet(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+        this._indexDirty = this.isCollapsed && (this.world?.agents?.size ?? 0) > 0;
         this.selection = new AgentSelectionMirror({
             onChange: (nextId, previousId) => {
+                if (this.isCollapsed) {
+                    this._indexDirty = true;
+                    return;
+                }
                 this._syncSelection(previousId, nextId);
                 this._scheduleSelectedDetailIndex(nextId);
                 // A pick hands the screen back to the world and the agent's sheet.
@@ -290,6 +297,11 @@ export class Sidebar {
         this._onHarborUpdate = (repos = []) => {
             if (this._destroyed) return;
             const nextRepos = Array.isArray(repos) ? repos : [];
+            if (this.isCollapsed) {
+                this.harborRepos = nextRepos;
+                this._harborSignature = '';
+                return;
+            }
             const signature = hashRows(nextRepos, [
                 repo => repo.project || '',
                 repo => repo.branch || '',
@@ -305,7 +317,7 @@ export class Sidebar {
             this.renderHarbor();
         };
         this._onVisibilityChange = () => {
-            if (!document.hidden && this._renderWhileHidden) {
+            if (!document.hidden && !this.isCollapsed && this._renderWhileHidden) {
                 this.render();
                 this.renderHarbor();
             }
@@ -313,6 +325,10 @@ export class Sidebar {
         this._onSharedFilterRequest = request => {
             if (request?.clear && this.clearFilter()) return;
             this._publishSharedFilter(null, true);
+        };
+        this._onModeChanged = mode => {
+            this._dashboardActive = mode === 'dashboard';
+            if (this.isCollapsed && this._dashboardActive && this._filter) this.render();
         };
         this._villagePhase = null;
         this._onVillageState = (state) => {
@@ -329,6 +345,7 @@ export class Sidebar {
         eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdate);
         eventBus.on(EVENTS.DASHBOARD_FILTER_REQUESTED, this._onSharedFilterRequest);
+        eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
         document.addEventListener('visibilitychange', this._onVisibilityChange);
 
         this._bindToggle();
@@ -351,6 +368,18 @@ export class Sidebar {
     }
 
     _queueAgentChange(agent, type) {
+        if (this.isCollapsed) {
+            const count = this.world.agents.size;
+            if (count !== this._collapsedCount) {
+                this._collapsedCount = count;
+                this._setText(this.countEl, count);
+            }
+            // Only a visible Dashboard with a live search needs index deltas.
+            if (!this._dashboardActive || !this._filter) {
+                this._indexDirty = true;
+                return;
+            }
+        }
         const id = agent?.id;
         if (id) {
             // Keep only the final operation for each agent in this frame. This
@@ -403,7 +432,8 @@ export class Sidebar {
     }
 
     _reindexPendingAgentChanges() {
-        if (this._destroyed) {
+        if (this._destroyed || (this.isCollapsed && !(this._dashboardActive && this._filter))) {
+            if (this.isCollapsed) this._indexDirty = true;
             this._pendingAgentChanges.clear();
             this._reactiveRenderPending = false;
             return false;
@@ -425,6 +455,13 @@ export class Sidebar {
         if (this._destroyed) return false;
         this._cancelReactiveFrame();
         return this._reindexPendingAgentChanges();
+    }
+
+    _refreshDirtyIndex() {
+        if (!this._indexDirty) return;
+        this.searchIndex.clear();
+        for (const agent of this.world.agents.values()) this._indexAgent(agent);
+        this._indexDirty = false;
     }
 
     _bindFilter() {
@@ -465,8 +502,7 @@ export class Sidebar {
             this.isCollapsed = false;
             this._persistCollapsed();
             this._applyCollapsedState();
-            this.render();
-            this.renderHarbor();
+            this._renderExpanded();
         }
         this.filterEl.focus({ preventScroll: true });
         this.filterEl.select();
@@ -477,20 +513,23 @@ export class Sidebar {
         if (this._destroyed || !this._filter) return false;
         this._filter = '';
         if (this.filterEl) this.filterEl.value = '';
-        this._renderSignature = '';
-        this._flushPendingReactiveChanges();
-        this.render();
+        this._renderFilterChange();
         return true;
     }
 
     _handleFilterInput(event) {
         if (this._destroyed) return;
         this._filter = String(event.target.value || '').trim().toLowerCase();
+        this._renderFilterChange();
+    }
+
+    _renderFilterChange() {
         this._renderSignature = '';
         // Filter changes are operator input: apply queued index deltas and
         // render now instead of making the keystroke wait for the next frame.
         this._flushPendingReactiveChanges();
-        this.render();
+        if (this.isCollapsed) this._publishSharedFilter();
+        else this.render();
     }
 
     _matchesFilter(agent) {
@@ -510,7 +549,7 @@ export class Sidebar {
     _scheduleSelectedDetailIndex(agentId, attempt = 0) {
         if (this._detailIndexTimer) clearTimeout(this._detailIndexTimer);
         this._detailIndexTimer = null;
-        if (!agentId || this._destroyed) return;
+        if (!agentId || this._destroyed || this.isCollapsed) return;
 
         const agent = this.world.agents.get(agentId);
         const cachedDetail = agent && sessionDetailsService.detailCacheState(agent)?.value;
@@ -550,10 +589,7 @@ export class Sidebar {
             this.isCollapsed = !this.isCollapsed;
             this._persistCollapsed();
             this._applyCollapsedState();
-            if (!this.isCollapsed && this._renderWhileHidden) {
-                this.render();
-                this.renderHarbor();
-            }
+            if (!this.isCollapsed) this._renderExpanded();
         };
         this.toggleEl.addEventListener('click', this._onToggleClick);
         if (this._mobileDrawer && this.sidebarEl) {
@@ -694,6 +730,20 @@ export class Sidebar {
     }
 
     _applyCollapsedState() {
+        if (this.isCollapsed) {
+            if (this._flushPendingReactiveChanges()) this._publishSharedFilter();
+            this._renderWhileHidden = true;
+            this._collapsedCount = this.world.agents.size;
+            this._setText(this.countEl, this._collapsedCount);
+            for (const row of this._shelfRows.values()) {
+                row.unsubscribe?.();
+                row.unsubscribe = null;
+            }
+            for (const row of this._agentRows.values()) {
+                this._stopRowClock(row);
+                row._sidebarSignature = '';
+            }
+        }
         if (!this.sidebarEl) return;
         this.sidebarEl.classList.toggle('sidebar--collapsed', this.isCollapsed);
         // mobile.css keys the drawer on this, not on the class: until Sidebar
@@ -707,6 +757,13 @@ export class Sidebar {
             this.toggleEl.setAttribute('aria-expanded', String(!this.isCollapsed));
             this.toggleEl.dataset.tip = this.isCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
         }
+    }
+
+    _renderExpanded() {
+        this._flushPendingReactiveChanges();
+        this._renderSignature = '';
+        this.render();
+        this.renderHarbor();
     }
 
     _renderAttentionShelf(agents) {
@@ -765,11 +822,11 @@ export class Sidebar {
                     emitAgentSelected(row.agent);
                     if (scroller) scroller.scrollTop = top;
                 };
-                row.unsubscribe = subscribeElapsedText(age, now => waitAnchor(row.agent) ? formatElapsed(now - waitAnchor(row.agent)) : '');
                 this._shelfRows.set(agent.id, row);
                 if (focused) this._shelfList.append(button);
             }
             row.agent = agent;
+            row.unsubscribe ??= subscribeElapsedText(row.age, now => waitAnchor(row.agent) ? formatElapsed(now - waitAnchor(row.agent)) : '');
             this._setText(row.name, agent.name || agent.id);
             this._setText(row.age, waitAnchor(agent) ? formatElapsed(Date.now() - waitAnchor(agent)) : '');
             const bucket = bucketForStatus(agent.status);
@@ -797,6 +854,14 @@ export class Sidebar {
 
     render() {
         if (this._destroyed) return;
+        this._setText(this.countEl, this.world.agents.size);
+        if (this.isCollapsed) {
+            this._renderWhileHidden = true;
+            this._collapsedCount = this.world.agents.size;
+            if (this._dashboardActive && this._filter) this._publishSharedFilter();
+            return;
+        }
+        if (this._indexDirty) this._refreshDirtyIndex();
         const agents = Array.from(this.world.agents.values());
         // The shelf runs before the suspended-render bail-out so the exception
         // list stays honest while row rendering is paused.
@@ -806,7 +871,6 @@ export class Sidebar {
         }
         const searchResults = this.searchIndex.search(this._filter, agents.map(agent => agent.id));
         this._publishSharedFilter(searchResults);
-        this._setText(this.countEl, agents.length);
         if (this._isRenderHidden()) {
             this._renderWhileHidden = true;
             return;
@@ -988,8 +1052,8 @@ export class Sidebar {
 
     _publishSharedFilter(results = null, force = false) {
         if (this._destroyed) return;
-        const agents = Array.from(this.world.agents.values());
-        const matches = results || this.searchIndex.search(this._filter, agents.map(agent => agent.id));
+        if (this._filter && this._indexDirty) this._refreshDirtyIndex();
+        const matches = results || (this._filter ? this.searchIndex.search(this._filter, this.world.agents.keys()) : []);
         const signature = `${this._filter}\u0001${this.searchIndex.revision}\u0001${matches
             .map(match => `${match.agentId}:${match.score}:${match.context || ''}`)
             .join('\u0002')}`;
@@ -1312,6 +1376,8 @@ export class Sidebar {
         if (!row) {
             row = this._createAgentRow(agent.id);
             this._agentRows.set(agent.id, row);
+        } else if (row._elapsedUnsubscribe === null) {
+            this._startRowClock(row, agent.id);
         }
         const liveParent = agent.parentSessionId
             ? this.world.agents.get(agent.parentSessionId)
@@ -1388,6 +1454,19 @@ export class Sidebar {
             match, info, dot, bust, select, parent,
             avatar: null, bustAgent: null, bustKey: '', bustObserved: false,
         };
+        this._startRowClock(row, agentId);
+        return row;
+    }
+
+    _stopRowClock(row) {
+        row._elapsedUnsubscribe?.();
+        row._elapsedUnsubscribe = null;
+        row._silentUnsubscribe?.();
+        row._silentUnsubscribe = null;
+    }
+
+    _startRowClock(row, agentId) {
+        const { age, silent } = row._sidebarRefs;
         row._elapsedUnsubscribe = subscribeElapsedText(age, () => {
             const current = this.world.agents.get(agentId);
             return current ? shortStatusAge(current) : '';
@@ -1398,7 +1477,6 @@ export class Sidebar {
             else delete silent.dataset.tier;
             return signal ? ` · ${signal.text}` : '';
         });
-        return row;
     }
 
     _patchAgentRow(row, agent, profile, extras, parentAgent) {
@@ -1572,10 +1650,7 @@ export class Sidebar {
             .map(agent => `${projectKeyForAgent(agent)}\u0001${agent.workflowId}`));
         for (const [id, row] of this._agentRows) {
             if (liveIds.has(id)) continue;
-            row._elapsedUnsubscribe?.();
-            row._elapsedUnsubscribe = null;
-            row._silentUnsubscribe?.();
-            row._silentUnsubscribe = null;
+            this._stopRowClock(row);
             this._releaseBust(row);
             row.remove();
             this._agentRows.delete(id);
@@ -1736,6 +1811,7 @@ export class Sidebar {
         eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdate);
         eventBus.off(EVENTS.DASHBOARD_FILTER_REQUESTED, this._onSharedFilterRequest);
+        eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
         eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState);
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -1761,7 +1837,7 @@ export class Sidebar {
         if (this.harborCountEl) this.harborCountEl.textContent = '0';
         this.harborRepos = [];
         for (const row of this._agentRows?.values?.() || []) {
-            row._elapsedUnsubscribe?.();
+            this._stopRowClock(row);
             this._releaseBust(row);
         }
         this._bustObserver?.disconnect();

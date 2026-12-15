@@ -221,8 +221,9 @@ export class AgentBiographyService {
     // the agent's next sit uses the same plank.
     observeRestSeat(agent, seatId, repoColorIndex = 0) {
         const session = this._sessions.get(agent?.id);
-        if (!this._accepting || !session || (session.seatId ?? null) === seatId || !this._holdsWriteLease()) return;
+        if (!this._accepting || !session || (session.seatId ?? null) === seatId) return;
         if (seatId != null && !REST_SEATS.some(seat => seat.id === seatId)) return;
+        if (!this._holdsWriteLease()) return;
         session.seatId = seatId;
         if (!seatId) return;
         this._mutate(session.identityKey, biography => {
@@ -267,9 +268,9 @@ export class AgentBiographyService {
     }
 
     _handleAgentSeen(agent) {
-        if (!this._accepting || !agent?.id || !this._holdsWriteLease()) return;
+        if (!this._accepting || !agent?.id) return;
         const identityKey = AgentBiography.identityKeyFor(agent);
-        if (!identityKey) return;
+        if (!identityKey || !this._holdsWriteLease()) return;
         let session = this._sessions.get(agent.id);
         let firstObservation = false;
         if (!session) {
@@ -387,10 +388,10 @@ export class AgentBiographyService {
     }
 
     _handleSubagentCompleted({ parentId, childId, ts } = {}) {
-        if (!this._accepting || !parentId || !childId || !this._holdsWriteLease()) return;
+        if (!this._accepting || !parentId || !childId) return;
         const session = this._sessions.get(childId) || this._removedSessions.get(childId);
         if (!session || session.completed || session.parentId !== parentId
-            || !this._sessions.has(parentId) || !session.cleanReturn) return;
+            || !this._sessions.has(parentId) || !session.cleanReturn || !this._holdsWriteLease()) return;
         session.completed = true;
         const now = Number(ts) || Date.now();
         this._mutate(session.identityKey, (biography) => {

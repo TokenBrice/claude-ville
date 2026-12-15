@@ -11,7 +11,7 @@ const { SessionResidency } = require('../services/sessionResidency');
 const { detectCollisions } = require('../services/workingSet');
 const usageQuota = require('../services/usageQuota');
 const {
-  buildFullFrame, createJsonPatch, DELTA_SNAPSHOT_INTERVAL_MS,
+  buildFullFrame, createJsonPatch, DELTA_MAX_PATCH_OPS, DELTA_SNAPSHOT_INTERVAL_MS,
   digestBroadcastState, keyedBroadcastState, serializeDelta,
 } = require('./broadcastState');
 const { isContainedPath, sendApiPayload } = require('./httpStatic');
@@ -31,6 +31,9 @@ const WATCH_RECONCILIATION_INTERVAL_MS = 30_000;
 const TAIL_PRUNE_GRACE_MS = 10 * 60 * 1000;
 const GIT_STATE_SCAN_INTERVAL_MS = 5000;
 const GIT_STATE_MAX_PROJECTS = 40;
+const HOOK_OVERLAY_COALESCE_MS = 100;
+const HOOK_OVERLAY_BURST_COUNT = 8;
+const HOOK_OVERLAY_WINDOW_MS = 250;
 
 const PROVIDER_HEALTH_STATES = new Set(['unavailable', 'empty', 'healthy', 'degraded']);
 const PROVIDER_WATCH_STATES = new Set(['unavailable', 'pending', 'idle', 'watching', 'failed']);
@@ -84,15 +87,16 @@ function createWatchManager({
   // work and prompts stay visible. Finished turns use the browser departure grace.
   const sessionResidency = new SessionResidency({ registrySettled: session => claudeAdapter.registrySettled(session) });
 
-  let watchDebounce = null;
-  let watchRefreshDebounce = null;
   let hookOverlayBroadcastTimer = null;
+  let hookOverlayDelayed = false;
+  const recentOverlayTimes = [];
+  const overlayReasons = new Set();
   let dynamicWatchRetireTimer = null;
   let watcherSchedulerTimer = null;
   const watchRetryTimers = new Map();
-  let lastBroadcastSignature = null;
-  // Coarse counter bumped on any cache invalidation; used to skip the broadcast
-  // SHA when nothing relevant has changed since the last broadcast.
+  // Only rosters without unique IDs need a digest for change detection.
+  let lastUnkeyedSignature = null;
+  // Cache invalidations bump the stamp so idle polls can skip the diff.
   let cacheStampCounter = 0;
   let lastBroadcastStamp = -1;
   let providerDataDirty = true;
@@ -182,6 +186,7 @@ function createWatchManager({
       ...normalizeDirtyDescriptor({ ...input, reason: input.reason || 'watch' }),
       // Overlay and watcher kinds are meaningful to the server before adapter invalidation.
       kind: input.kind || 'reconcile',
+      ...(input.urgent === true && { urgent: true }),
     };
   }
 
@@ -202,6 +207,7 @@ function createWatchManager({
     const previousMark = recentDirtyMarks.get(dirtyKey);
     if (
       coalesce
+      && !dirty.urgent
       && previousMark
       && now - previousMark.at < BROADCAST_DEBOUNCE_MS
       && lastBroadcastStamp < previousMark.stamp
@@ -230,7 +236,7 @@ function createWatchManager({
     serverPerf.dirtyMarks++;
     serverPerf.lastDirty = { ...dirty, at: now };
     if (dirty.kind !== 'overlay') invalidateSessionCaches({ provider: dirty.provider, dirty });
-    else scheduleHookOverlayBroadcast(dirty.reason);
+    else scheduleHookOverlayBroadcast(dirty.reason, dirty.urgent);
     if (process.env.DEBUG_WATCH) {
       const scope = dirty.provider ? ` provider=${dirty.provider}` : ' provider=all';
       console.log(`[Watch] dirty: ${dirty.reason} kind=${dirty.kind}${scope}`);
@@ -259,17 +265,31 @@ function createWatchManager({
     );
   }
 
-  function scheduleHookOverlayBroadcast(reason) {
-    if (isShuttingDown() || hookOverlayBroadcastTimer) return;
+  function scheduleHookOverlayBroadcast(reason, urgent = false) {
+    if (isShuttingDown()) return;
+    const now = Date.now();
+    recentOverlayTimes.push(now);
+    if (recentOverlayTimes.length > HOOK_OVERLAY_BURST_COUNT) recentOverlayTimes.shift();
+    const burst = !urgent && recentOverlayTimes.length === HOOK_OVERLAY_BURST_COUNT
+      && now - recentOverlayTimes[0] < HOOK_OVERLAY_WINDOW_MS;
+    overlayReasons.add(reason);
+    // Keep the first deadline unless a quiet or urgent hook needs an earlier flush.
+    if (hookOverlayBroadcastTimer) {
+      if (burst || !hookOverlayDelayed) return;
+      clearTimeout(hookOverlayBroadcastTimer);
+    }
+    hookOverlayDelayed = burst;
     hookOverlayBroadcastTimer = setTimeout(() => {
       hookOverlayBroadcastTimer = null;
+      const reasons = [...overlayReasons].join(',');
+      overlayReasons.clear();
       if (isShuttingDown()) return;
-      broadcastUpdate({ overlayOnly: true, reason });
+      broadcastUpdate({ overlayOnly: true, reason: reasons });
       // Hook delivery never consumes or postpones the pending transcript pass.
       if (providerSessionsDirty && getClientCount() > 0) {
         scheduleCoordinatedSessionWork({ broadcastReason: 'hook-transcript-follow-up' });
       }
-    }, 0);
+    }, burst ? HOOK_OVERLAY_COALESCE_MS : 0);
   }
 
   function scheduleCoordinatedSessionWork({ refreshWatchPaths: refresh = false, broadcastReason = null } = {}) {
@@ -495,7 +515,7 @@ function createWatchManager({
           lastBroadcastState = state;
           lastBroadcastKeyedState = keyedBroadcastState(state);
           const serializedState = JSON.stringify(state);
-          lastBroadcastSignature = digestBroadcastState(serializedState);
+          lastUnkeyedSignature = lastBroadcastKeyedState ? null : digestBroadcastState(serializedState);
           lastBroadcastStamp = rejectedFreshSnapshot ? -1 : cacheStampCounter;
           serverPerf.lastBroadcastStateBytes = Buffer.byteLength(serializedState);
         }
@@ -585,6 +605,27 @@ function createWatchManager({
     return { state, scan, stages, generation: sessionSnapshot.generation };
   }
 
+  // The full wire state stores sessions as an array. Reordering is free,
+  // and a sparse update changes only the affected rows and separator count.
+  function broadcastStateBytes(state, keyed, patch) {
+    if (!patch || patch.length > DELTA_MAX_PATCH_OPS) return Buffer.byteLength(JSON.stringify(state));
+    const changed = new Set();
+    for (const { path } of patch) {
+      if (path.startsWith('/sessionOrder/')) continue;
+      const match = /^\/sessionsById\/([^/]+)/.exec(path);
+      if (!match) return Buffer.byteLength(JSON.stringify(state));
+      changed.add(match[1].replaceAll('~1', '/').replaceAll('~0', '~'));
+    }
+    const before = lastBroadcastKeyedState;
+    let bytes = serverPerf.lastBroadcastStateBytes
+      + Math.max(0, keyed.sessionOrder.length - 1) - Math.max(0, before.sessionOrder.length - 1);
+    for (const id of changed) {
+      if (before.sessionsById[id]) bytes -= Buffer.byteLength(JSON.stringify(before.sessionsById[id]));
+      if (keyed.sessionsById[id]) bytes += Buffer.byteLength(JSON.stringify(keyed.sessionsById[id]));
+    }
+    return bytes;
+  }
+
   function broadcastUpdate({ force = false, overlayOnly = false, reason = 'poll' } = {}) {
     if (getClientCount() === 0) return;
     const now = Date.now();
@@ -600,52 +641,45 @@ function createWatchManager({
       }
 
       const timestamp = Date.now();
-      const sigStart = Date.now();
-      let signature = lastBroadcastSignature;
-      let signatureSkipped = false;
-      let serializedState = null;
-      if (force || stampAtCollect !== lastBroadcastStamp || lastBroadcastSignature === null) {
-        serializedState = JSON.stringify(nextState);
-        signature = digestBroadcastState(serializedState);
-        serverPerf.lastBroadcastStateBytes = Buffer.byteLength(serializedState);
-      } else {
-        signatureSkipped = true;
-      }
-      stages.signature = Date.now() - sigStart;
-
       const scanChanged = lastBroadcastScan.scanning !== scan.scanning
         || (provisionalInitStaleAt !== null && !scan.scanning);
-      if ((signatureSkipped || signature === lastBroadcastSignature) && !scanChanged) {
-        // Stamp or payload matched; nothing changed since the last broadcast.
-        if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
-        lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
+      if (!force && stampAtCollect === lastBroadcastStamp && !scanChanged) {
+        if (!providerSessionsDirty) providerDataDirty = false;
         return;
       }
 
       const deltaStart = Date.now();
       const nextKeyedState = keyedBroadcastState(nextState);
-      const snapshotDue = now - lastDeltaSnapshotAt >= DELTA_SNAPSHOT_INTERVAL_MS;
-      const patch = lastBroadcastKeyedState && nextKeyedState && !snapshotDue && !scanChanged
+      const patch = lastBroadcastKeyedState && nextKeyedState && !scanChanged
         ? createJsonPatch(lastBroadcastKeyedState, nextKeyedState)
         : null;
       stages.delta = Date.now() - deltaStart;
 
-      if (patch && patch.length === 0) {
-        // Structurally identical to the last broadcast (e.g. key-order churn
-        // changed the signature); refresh bookkeeping without waking clients.
-        lastBroadcastSignature = signature;
+      const sigStart = Date.now();
+      const serializedState = nextKeyedState ? null : JSON.stringify(nextState);
+      const signature = nextKeyedState ? null : digestBroadcastState(serializedState);
+      if (patch?.length === 0 || (!scanChanged && signature && signature === lastUnkeyedSignature)) {
         lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
-        lastBroadcastState = nextState;
-        lastBroadcastKeyedState = nextKeyedState;
         if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
         return;
       }
 
-      const serializedDelta = serializeDelta(patch, serializedState, broadcastSeq, timestamp);
+      const fullBytes = serializedState !== null ? Buffer.byteLength(serializedState)
+        : broadcastStateBytes(nextState, nextKeyedState, patch);
+      stages.signature = Date.now() - sigStart;
+
+      const snapshotDue = now - lastDeltaSnapshotAt >= DELTA_SNAPSHOT_INTERVAL_MS;
+      // Preserve the full-snapshot fallback when the patch would replace
+      // the entire roster and there is no shared Git table to save.
+      const replacesRoster = nextState.sessions.length === 1 && !nextState.gitEventFields.length
+        && patch?.some(op => op.op === 'replace' && /^\/sessionsById\/[^/]+$/.test(op.path));
+      const serializedDelta = snapshotDue || replacesRoster ? null
+        : serializeDelta(patch, fullBytes, broadcastSeq, timestamp);
 
       broadcastSeq++;
       const payload = buildFullFrame(nextState, { ...scan, server: SERVER_IDENTITY, seq: broadcastSeq, timestamp });
-      lastBroadcastSignature = signature;
+      lastUnkeyedSignature = signature;
+      serverPerf.lastBroadcastStateBytes = fullBytes;
       lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
       lastBroadcastState = nextState;
       lastBroadcastScan = scan;
@@ -664,18 +698,30 @@ function createWatchManager({
     }
   }
 
-  function debouncedBroadcast() {
-    if (watchDebounce) clearTimeout(watchDebounce);
-    watchDebounce = setTimeout(() => broadcastUpdate({ reason: 'watch' }), BROADCAST_DEBOUNCE_MS);
+  function boundedDebounce(callback, maxWaitMs) {
+    let timer = null;
+    let maxTimer = null;
+    function cancel() {
+      if (timer) clearTimeout(timer);
+      if (maxTimer) clearTimeout(maxTimer);
+      timer = null;
+      maxTimer = null;
+    }
+    function flush() {
+      cancel();
+      callback();
+    }
+    function schedule() {
+      maxTimer ??= setTimeout(flush, maxWaitMs);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, BROADCAST_DEBOUNCE_MS);
+    }
+    schedule.cancel = cancel;
+    return schedule;
   }
 
-  function debouncedWatchRefresh() {
-    if (watchRefreshDebounce) clearTimeout(watchRefreshDebounce);
-    watchRefreshDebounce = setTimeout(() => {
-      watchRefreshDebounce = null;
-      refreshWatchPaths();
-    }, BROADCAST_DEBOUNCE_MS);
-  }
+  const debouncedBroadcast = boundedDebounce(() => broadcastUpdate({ reason: 'watch' }), 250);
+  const debouncedWatchRefresh = boundedDebounce(() => refreshWatchPaths(), 500);
 
   function scheduleWatchRetry(wp, key, attempt = 0) {
     if (activeWatchers.has(key)) return;
@@ -1369,12 +1415,14 @@ function createWatchManager({
   }
 
   function stopWatchTimers() {
-    for (const timer of [watchDebounce, watchRefreshDebounce, hookOverlayBroadcastTimer, sessionScanTimer, dynamicWatchRetireTimer]) {
+    debouncedBroadcast.cancel();
+    debouncedWatchRefresh.cancel();
+    for (const timer of [hookOverlayBroadcastTimer, sessionScanTimer, dynamicWatchRetireTimer]) {
       if (timer) clearTimeout(timer);
     }
     clearInterval(watcherSchedulerTimer);
-    watchDebounce = null;
-    watchRefreshDebounce = null;
+    recentOverlayTimes.length = 0;
+    overlayReasons.clear();
     hookOverlayBroadcastTimer = null;
     sessionScanTimer = null;
     dynamicWatchRetireTimer = null;

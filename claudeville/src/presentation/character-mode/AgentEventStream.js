@@ -209,6 +209,9 @@ export class AgentEventStream {
     constructor(world, { shouldEmitToolEvent = null, shouldEmitEvent = null } = {}) {
         this.world = world;
         this.snapshots = new Map();
+        this._pendingRituals = new Set();
+        this._ritualOrder = 0;
+        this._pendingOrder = null;
         this.chatPairs = new Set();
         this.emittedToolKeys = new Set();
         this._emittedToolKeysByAgent = new Map();
@@ -227,7 +230,7 @@ export class AgentEventStream {
         this.unsubscribers = [];
 
         for (const agent of this.world?.agents?.values?.() || []) {
-            this.snapshots.set(agent.id, snapshotAgent(agent));
+            this._trackTool(agent);
             this._observeResults(agent, { emit: false });
             this._observePlan(agent, { emit: false });
         }
@@ -243,6 +246,8 @@ export class AgentEventStream {
         for (const unsubscribe of this.unsubscribers) unsubscribe();
         this.unsubscribers = [];
         this.snapshots.clear();
+        this._pendingRituals.clear();
+        this._pendingOrder = null;
         this.chatPairs.clear();
         this.emittedToolKeys.clear();
         this._emittedToolKeysByAgent.clear();
@@ -262,13 +267,37 @@ export class AgentEventStream {
         return typeof this.shouldEmitEvent !== 'function' || this.shouldEmitEvent(eventName, payload, agent) !== false;
     }
 
+    // Added/updated events supply the current tool. Only retry a replay
+    // while a gate (e.g. a walk-in) has kept that key from being emitted.
+    _trackTool(agent) {
+        const snap = snapshotAgent(agent);
+        snap.order = this.snapshots.get(agent.id)?.order ?? this._ritualOrder++;
+        this.snapshots.set(agent.id, snap);
+        const pending = Boolean(snap.tool) && !this.emittedToolKeys.has(this._emittedToolKey(agent.id, snap.toolKey));
+        if (pending !== this._pendingRituals.has(agent.id)) {
+            if (pending) this._pendingRituals.add(agent.id);
+            else this._pendingRituals.delete(agent.id);
+            this._pendingOrder = null;
+        }
+        return snap;
+    }
+
     emitInitialToolEvents({ force = false, shouldEmit = null } = {}) {
         let emitted = 0;
         const gate = typeof shouldEmit === 'function' ? shouldEmit : this.shouldEmitToolEvent;
-        for (const agent of this.world?.agents?.values?.() || []) {
-            const snap = snapshotAgent(agent);
-            this.snapshots.set(agent.id, snap);
-            if (!snap.tool) continue;
+        const agents = this.world?.agents;
+        if (!agents) return 0;
+        const refresh = force || agents.size !== this.snapshots.size;
+        if (!refresh && this._pendingRituals.size === 0) return 0;
+        // A blocked ritual may become pending later than its neighbours.
+        // Preserve roster order when they compete for admission.
+        const ids = refresh ? agents.keys() : (this._pendingOrder ||= [...this._pendingRituals]
+            .sort((a, b) => this.snapshots.get(a).order - this.snapshots.get(b).order));
+        for (const id of ids) {
+            const agent = agents.get(id);
+            if (!agent) continue;
+            const snap = refresh ? this._trackTool(agent) : this.snapshots.get(id);
+            if (!snap?.tool) continue;
 
             const emittedKey = this._emittedToolKey(agent.id, snap.toolKey);
             if (!force && this.emittedToolKeys.has(emittedKey)) continue;
@@ -285,8 +314,7 @@ export class AgentEventStream {
     }
 
     _onAdded(agent) {
-        const snap = snapshotAgent(agent);
-        this.snapshots.set(agent.id, snap);
+        const snap = this._trackTool(agent);
         if (snap.parentId && this.world?.agents?.has?.(snap.parentId)) {
             const event = {
                 parentId: snap.parentId,
@@ -313,8 +341,7 @@ export class AgentEventStream {
 
     _onUpdated(agent) {
         const previous = this.snapshots.get(agent.id) || null;
-        const next = snapshotAgent(agent);
-        this.snapshots.set(agent.id, next);
+        const next = this._trackTool(agent);
         this._emitToolIfChanged(agent, previous, next);
         this._observeResults(agent);
         this._observePlan(agent);
@@ -331,6 +358,7 @@ export class AgentEventStream {
     _onRemoved(agent) {
         const previous = this.snapshots.get(agent.id) || snapshotAgent(agent);
         this.snapshots.delete(agent.id);
+        if (this._pendingRituals.delete(agent.id)) this._pendingOrder = null;
         if (previous.parentId && this.world?.agents?.has?.(previous.parentId)) {
             const event = {
                 parentId: previous.parentId,
@@ -487,6 +515,7 @@ export class AgentEventStream {
         if (this.emittedToolKeys.has(key)) this.emittedToolKeys.delete(key);
         this.emittedToolKeys.add(key);
         this._emittedToolKeyOwners.set(key, owner);
+        if (this._isCurrentToolKey(key) && this._pendingRituals.delete(agentId)) this._pendingOrder = null;
 
         while (keys.size > MAX_EMITTED_TOOL_KEYS_PER_AGENT) {
             const oldestRetired = this._oldestRetiredToolKey(keys);

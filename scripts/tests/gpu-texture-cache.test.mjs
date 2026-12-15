@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 
+import { prepareSemanticGround } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
+import { createLightFrameState, resolveLights } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
+import { MAX_CACHED_TEXTURE_BYTES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererShared.js';
 import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
 import {
     GpuTextureCacheState,
@@ -15,7 +18,7 @@ import {
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuTextureCache.js';
 import { GpuWorldRenderer, evictableAgentTexture } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
-import { buildStableGpuBatches } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
+import { buildStableGpuBatches, LIGHT_TILE_STRIDE } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { GpuAlbedoPage } from '../../claudeville/src/presentation/character-mode/gpu/GpuAlbedoPage.js';
 import {
     clearLayerCaches,
@@ -134,6 +137,9 @@ function makeWebGpuStub() {
     const renderer = Object.create(GpuWorldRendererWebGPU.prototype);
     Object.assign(renderer, {
         device,
+        backend: 'webgpu',
+        // Existing hard-cap eviction tests exercise a constrained adapter.
+        adapter: { limits: { maxBufferSize: 128 * 1024 * 1024 } },
         contextHealthy: true,
         suspended: false,
         width: 100,
@@ -164,6 +170,264 @@ function makeWebGpuStub() {
     };
     return { renderer, device, created, destroyed, copies, writes, cleanup };
 }
+
+test('desktop WebGPU reserves sources under Frontier pressure while constrained profiles keep 160 MiB', t => {
+    const MiB = 1024 * 1024;
+    const { renderer, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    assert.equal(makeWebGlStub().renderer.getResourceAccounting().gpuMemoryBudgetBytes, 160 * MiB);
+    assert.equal(renderer.getResourceAccounting().gpuMemoryBudgetBytes, 160 * MiB);
+    renderer.adapter = null;
+    assert.equal(renderer.getResourceAccounting().gpuMemoryBudgetBytes, 256 * MiB);
+    assert.equal(renderer.getResourceAccounting().sourceBudgetBytes, MAX_CACHED_TEXTURE_BYTES + 96 * MiB);
+    renderer._frontierPreparedBytes = 120 * MiB;
+    renderer._textureFor('world-pilot', { width: 5120, height: 5120 }, 1);
+    for (let i = 0; i < 14; i++) {
+        renderer._textureFor(`agent-model:agent.model${i}|sheet`, { width: 512, height: 320 }, 1);
+    }
+    renderer._textureFor('building.harbor:underside', { width: 320, height: 320 }, 1);
+    renderer.frames++;
+    renderer._trimTextureCache();
+    assert.equal(renderer.textureEvictions, 0);
+    const accounting = renderer.getResourceAccounting();
+    assert.equal(accounting.sourceBudgetBytes, 136 * MiB);
+    assert.ok(accounting.sourceBudgetBytes + 120 * MiB <= accounting.gpuMemoryBudgetBytes);
+    assert.equal(accounting.totalBytes, renderer._cachedTextureBytes + 120 * MiB);
+    const previous = globalThis.document;
+    t.after(() => previous === undefined ? delete globalThis.document : globalThis.document = previous);
+    globalThis.document = { documentElement: { dataset: { cvProfile: 'mobile' } } };
+    assert.equal(renderer.getResourceAccounting().gpuMemoryBudgetBytes, 160 * MiB);
+    assert.equal(renderer.getResourceAccounting().sourceBudgetBytes, 40 * MiB);
+});
+
+test('only desktop WebGPU scales the source cap and retains a 166 MiB working set with 70 MiB of other resources', t => {
+    const MiB = 1024 * 1024;
+    const { renderer, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    function checkConstrained(target) {
+        const resources = target.getResourceAccounting();
+        assert.equal(resources.gpuMemoryBudgetBytes, 160 * MiB);
+        assert.equal(resources.maxCachedTextureBytes, MAX_CACHED_TEXTURE_BYTES);
+        assert.equal(resources.sourceBudgetBytes, MAX_CACHED_TEXTURE_BYTES);
+    }
+    checkConstrained(makeWebGlStub().renderer);
+    checkConstrained(renderer);
+    renderer.adapter = null;
+    const previous = globalThis.document;
+    try {
+        globalThis.document = { documentElement: { dataset: { cvProfile: 'mobile' } } };
+        checkConstrained(renderer);
+    } finally {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    }
+
+    renderer._textureFor('world-pilot', { width: 8192, height: 5120 }, 1);
+    renderer._textureFor('agent-model:agent.claude.sonnet|walk', { width: 1536, height: 1024 }, 1);
+    renderer._frontierPreparedBytes = 70 * MiB;
+    const resources = renderer.getResourceAccounting();
+    assert.equal(resources.totalBytes, 236 * MiB);
+    assert.equal(resources.maxCachedTextureBytes, MAX_CACHED_TEXTURE_BYTES + 96 * MiB);
+    assert.equal(resources.sourceBudgetBytes, 186 * MiB);
+    assert.equal(resources.cachedSourceOverageBytes, 0);
+    for (const otherMiB of [70, 70, 96]) {
+        renderer.frames++;
+        renderer._frontierPreparedBytes = otherMiB * MiB;
+        renderer._trimTextureCache();
+        assert.equal(renderer.textureEvictions, 0, 'even the one-frame grace uses the desktop cap');
+        assert.equal(renderer._cachedTextureBytes, 166 * MiB);
+    }
+});
+
+test('desktop sheet pressure needs consecutive frames or a 20% spike, with headroom and a hold before recovery', t => {
+    const MiB = 1024 * 1024;
+    const { renderer, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    clearLayerCaches();
+    t.after(clearLayerCaches);
+    renderer.adapter = null;
+    const sheet = 'agent-model:agent.claude.sonnet|walk';
+    renderer._textureFor('world-pilot', { width: 6144, height: 6144 }, 1); // 144 MiB
+    renderer._textureFor(sheet, { width: 1024, height: 1024 }, 1);
+    renderer._frontierPreparedBytes = 112 * MiB;
+    renderer._trimTextureCache();
+    renderer._trimTextureCache();
+    assert.equal(renderer.textureEvictions, 0, 'two trims in one frame count once');
+    renderer.frames++;
+    renderer._frontierPreparedBytes = 0;
+    renderer._trimTextureCache();
+    renderer.frames++;
+    renderer._frontierPreparedBytes = 112 * MiB;
+    renderer._trimTextureCache();
+    assert.equal(layerCacheStats().activeCellModels, 0, 'a clean frame resets grace');
+    assert.equal(renderer._textureEntries.has(sheet), true);
+    renderer.frames++;
+    renderer._trimTextureCache();
+    assert.equal(renderer._textureEntries.has(sheet), false);
+    assert.equal(layerCacheStats().sheetPressureActive, true);
+    renderer.frames++;
+    renderer._textureFor('world-pilot', { width: 5120, height: 5120 }, 2);
+    renderer._trimTextureCache();
+    assert.equal(layerCacheStats().sheetPressureActive, true, 'brief headroom cannot flap the policy');
+    for (let i = 0; i < 245; i++) finishAgentLayerFrame();
+    renderer.frames++;
+    renderer._trimTextureCache();
+    assert.equal(layerCacheStats().activeCellModels, 0);
+    renderer._textureFor(sheet, { width: 5120, height: 4096 }, 2);
+    renderer._trimTextureCache();
+    assert.equal(renderer._textureEntries.has(sheet), false, '180 MiB exceeds 120% of the 144 MiB source budget');
+});
+
+test('ground pan patches clear old texels, span skipped submissions and skip empty-to-empty uploads on both backends', t => {
+    const gpu = makeWebGpuStub();
+    t.after(gpu.cleanup);
+    const gl = makeWebGlStub();
+    const clears = [];
+    const ctx = {
+        setTransform(a, b, c, d, e, f) { this.transform = { a, b, c, d, e, f }; },
+        getTransform() { return this.transform; }, clearRect(...args) { clears.push(args); }, fillRect() {},
+    };
+    const viewport = { width: 200, height: 100 };
+    const canvas = { ...viewport, getContext: () => ctx };
+    const world = { _semanticGroundCanvas: canvas, gpuWorld: gpu.renderer,
+        camera: { renderOffsetX: 0, renderOffsetY: 0, zoom: 1 }, _crowdStats: { clusters: [{ id: 1 }] } };
+    function frame(offset, submit = true) {
+        world.camera.renderOffsetX = offset;
+        const ground = prepareSemanticGround(world, viewport, {}, {});
+        ground.ctx.fillRect(20, 20, 10, 5);
+        ground.finish();
+        for (const { renderer } of [gl, gpu]) {
+            if (submit) renderer._textureFor('ground:semantics', canvas, world._semanticGroundRevision, world._semanticGroundUpdates);
+            renderer.frames++;
+        }
+    }
+    frame(0);
+    assert.equal(world._semanticGroundUpdates, null);
+    frame(10, false);
+    assert.deepEqual(clears.at(-1), [17, 17, 16, 11]);
+    frame(20);
+    assert.deepEqual(gl.subUploads.at(-1).slice(2, 6), [17, 17, 36, 11]);
+    assert.deepEqual(gpu.copies.at(-1).src.origin, { x: 17, y: 17 });
+    assert.deepEqual(gpu.copies.at(-1).dst.origin, { x: 17, y: 17, z: 0 });
+    assert.equal(gpu.renderer._uploadByteKinds.imagePatches, 36 * 11 * 4);
+    frame(300);
+    const revision = world._semanticGroundRevision;
+    frame(301);
+    assert.equal(world._semanticGroundRevision, revision);
+    assert.equal(world._semanticGroundUpdates, null);
+    assert.equal(gpu.copies.length, 3);
+    assert.equal(gl.subUploads.length, 2);
+    viewport.width++;
+    frame(302);
+    assert.equal(world._semanticGroundRevision, revision + 1);
+    assert.equal(world._semanticGroundUpdates, null);
+    assert.equal(gl.fullUploads.length, 2);
+    assert.equal(gpu.copies.at(-1).size.width, viewport.width);
+});
+
+test('distant semantic ground patches clear separately and match a full redraw across skipped submissions', t => {
+    const { renderer, copies, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    const width = 1260, height = 698;
+    const viewport = { width: width * 2, height: height * 2 };
+    const pixels = new Uint32Array(width * height);
+    const resident = new Uint32Array(width * height);
+    const clears = [];
+    function paint(buffer, value, x, y, w, h) {
+        for (let row = y; row < y + h; row++) buffer.fill(value, row * width + x, row * width + x + w);
+    }
+    const ctx = {
+        setTransform(a, b, c, d, e, f) { this.transform = { a, b, c, d, e, f }; },
+        getTransform() { return this.transform; },
+        clearRect(...args) { clears.push(args); paint(pixels, 0, ...args); },
+        fillRect(x, y, w, h) { paint(pixels, this.fillStyle, x + this.transform.e, y, w, h); },
+    };
+    const canvas = { width, height, getContext: () => ctx };
+    const world = { _semanticGroundCanvas: canvas, gpuWorld: renderer,
+        camera: { renderOffsetX: 0, renderOffsetY: 0, zoom: 2 }, _crowdStats: { clusters: [{ id: 1 }] } };
+    function frame(offset, submit = true) {
+        clears.length = copies.length = 0;
+        world.camera.renderOffsetX = offset * 2;
+        const ground = prepareSemanticGround(world, viewport, {}, {});
+        const expected = new Uint32Array(width * height);
+        for (const [x, y, color] of [[10, 10, 0xff123456], [1100, 600, 0xffabcdef]]) {
+            ground.ctx.fillStyle = color;
+            ground.ctx.fillRect(x, y, 40, 20);
+            paint(expected, color, x + offset, y, 40, 20);
+        }
+        ground.finish();
+        assert.deepEqual(pixels, expected);
+        if (submit) {
+            renderer._textureFor('ground:semantics', canvas, world._semanticGroundRevision, world._semanticGroundUpdates);
+            for (const { src, dst, size } of copies) {
+                for (let row = 0; row < size.height; row++) {
+                    const start = (src.origin.y + row) * width + src.origin.x;
+                    resident.set(pixels.subarray(start, start + size.width), (dst.origin.y + row) * width + dst.origin.x);
+                }
+            }
+            assert.deepEqual(resident, expected);
+        }
+        renderer.frames++;
+    }
+    frame(0);
+    frame(10);
+    assert.deepEqual(clears, [[7, 7, 46, 26], [1097, 597, 46, 26]]);
+    const updates = world._semanticGroundUpdates;
+    assert.deepEqual(updates.map(r => [r.x, r.y, r.width, r.height]), [[7, 7, 56, 26], [1097, 597, 56, 26]]);
+    assert.ok(updates.reduce((area, r) => area + r.width * r.height, 0) < 0.05 * 1146 * 616);
+    const base = world._semanticGroundRevision;
+    frame(20, false);
+    frame(30, false);
+    frame(40);
+    assert.deepEqual(clears, [[37, 7, 46, 26], [1127, 597, 46, 26]]);
+    assert.deepEqual(world._semanticGroundUpdates.map(r => [r.x, r.y, r.width, r.height, r.baseRevision]),
+        [[17, 7, 76, 26, base], [1107, 597, 76, 26, base]]);
+    assert.equal(copies.length, 2);
+});
+
+test('static light geometry skips binning and resident tile writes, but keeps current light records', t => {
+    const { renderer, writes, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    const state = createLightFrameState();
+    const feed = { lighting: { ambientLight: 0 }, lights: [
+        { id: 'lamp', x: 0, y: 0, footX: 32, footY: 32, radiusWorld: 8, intensity: 1 },
+    ] };
+    const opts = { width: 320, height: 160, view: { xy: [0, 0], scale: 1 }, clusterOverride: true, state };
+    function frame() {
+        resolveLights(feed, {}, 0, opts);
+        renderer.uploadTypedTexture('light:tiles', { width: state.tilesX * LIGHT_TILE_STRIDE, height: state.tilesY,
+            format: 'r16ui', data: state.tiles, revision: state.tilesRevision });
+        renderer.frames++;
+    }
+    frame();
+    const fill = t.mock.method(state.bins.counts, 'fill');
+    feed.lights = [{ ...feed.lights[0], intensity: 0.5 }];
+    frame();
+    assert.equal(fill.mock.callCount(), 0);
+    assert.equal(state.records[3], 0.5);
+    assert.equal(state.tilesRevision, 1);
+    assert.equal(writes.length, 1);
+    feed.lights[0].footX += 128;
+    frame();
+    assert.equal(fill.mock.callCount(), 1);
+    assert.equal(state.tilesRevision, 2);
+    opts.view.xy[0] += 64;
+    frame();
+    assert.equal(state.tilesRevision, 3);
+    assert.equal(writes.length, 3);
+    feed.lights[0].radiusWorld += 32;
+    frame();
+    opts.view.scale = 0.5;
+    frame();
+    assert.equal(fill.mock.callCount(), 4);
+    opts.width += 64;
+    frame();
+    assert.equal(state.tilesX, 6);
+    const before = writes.length;
+    renderer._textureEntries.delete('light:tiles');
+    frame();
+    assert.equal(writes.length, before + 1, 'missing texture requires a write even at the same revision');
+});
 
 test('textureCacheFamily classifies all families and sidecars consistently', () => {
     const cases = [
@@ -504,15 +768,20 @@ test('GpuAlbedoPage recycles exact-size stale slots and reports page occupancy a
     assert.ok(diag.staleShare > 0.9);
     assert.equal(diag.usedArea, diag.liveArea + diag.staleArea);
 
-    // When stale entries outnumber live entries and a non-matching size overflows,
-    // compaction runs at the shorter stale-dominated cooldown (15 frames, not 90).
+    // Even when stale entries outnumber live entries and a non-matching size overflows,
+    // compaction waits for the restored 90-frame stale cooldown instead of thrashing every 15 frames.
     page.beginFrame(16);
     assert.equal(page.place(rec('different-size', 300, 300)), null);
-    assert.equal(page.repackIfOverflowed(), true, 'stale-dominated page compacts after 15 frames');
+    assert.equal(page.repackIfOverflowed(), false, 'stale-dominated page waits past 15 frames');
+    assert.equal(page.repacks, 1);
+
+    page.beginFrame(90);
+    assert.equal(page.place(rec('different-size', 300, 300)), null);
+    assert.equal(page.repackIfOverflowed(), true, 'stale-dominated page compacts after 90 frames');
     assert.equal(page.repacks, 2);
 });
 
-test('count-only pressure trims cold entries first and falls back to live eligible sheets to enforce MAX_CACHED_TEXTURES=512 on both backends', () => {
+test('count-only pressure trims cold entries first and falls back to live eligible sheets to enforce MAX_CACHED_TEXTURES=768 on both backends', () => {
     const glStub = makeWebGlStub();
     const gpuStub = makeWebGpuStub();
     try {
@@ -539,19 +808,19 @@ test('count-only pressure trims cold entries first and falls back to live eligib
                 renderer._cachedTextureBytes += bytes;
             };
 
-            // Exact Council Astra repro: 513 live eligible sheet keys totaling 2,052 bytes
+            // One key above the count cap: 769 live eligible sheet keys totaling 3,076 bytes
             // (well under 160 MiB byte cap), zero cold entries.
-            for (let i = 0; i < 513; i++) {
+            for (let i = 0; i < 769; i++) {
                 insertSheet(`agent-model:agent.claude.sonnet|s${i}|false|1|2|3|4|false`, 4, 11);
             }
-            assert.equal(renderer._cachedTextureBytes, 2052);
+            assert.equal(renderer._cachedTextureBytes, 3076);
             renderer.textureBytes = renderer._cachedTextureBytes;
             renderer._textureCacheNeedsTrim = true;
             renderer._trimTextureCache();
 
-            assert.equal(renderer._textureEntries.size, 512, `${label}: 513 live eligible sheets must trim to 512`);
+            assert.equal(renderer._textureEntries.size, 768, `${label}: 769 live eligible sheets must trim to 768`);
             assert.equal(renderer.textureEvictions, 1, `${label}: exactly 1 live sheet evicted`);
-            assert.equal(renderer._cachedTextureBytes, 2048);
+            assert.equal(renderer._cachedTextureBytes, 3072);
             const diag1 = renderer._textureCache().getDiagnostics({
                 cachedKeys: renderer._textureEntries.size,
                 cachedBytes: renderer._cachedTextureBytes,
@@ -566,12 +835,12 @@ test('count-only pressure trims cold entries first and falls back to live eligib
             const liveBefore = diag1.liveEvictions;
             insertSheet('prop-cache:cold-a:1,1', 64, 5);
             insertSheet('prop-cache:cold-b:1,2', 64, 6);
-            assert.equal(renderer._textureEntries.size, 514);
+            assert.equal(renderer._textureEntries.size, 770);
             renderer.textureBytes = renderer._cachedTextureBytes;
             renderer._textureCacheNeedsTrim = true;
             renderer._trimTextureCache();
 
-            assert.equal(renderer._textureEntries.size, 512, `${label}: cold entries trim count back to 512`);
+            assert.equal(renderer._textureEntries.size, 768, `${label}: cold entries trim count back to 768`);
             assert.equal(renderer._textureEntries.has('prop-cache:cold-a:1,1'), false);
             assert.equal(renderer._textureEntries.has('prop-cache:cold-b:1,2'), false);
             assert.equal(renderer.textureEvictions, evictedBefore + 2);
@@ -582,7 +851,7 @@ test('count-only pressure trims cold entries first and falls back to live eligib
             assert.equal(diag2.liveEvictions, liveBefore, `${label}: zero live sheets evicted while cold entries satisfy count cap`);
 
             // Same-frame churn under count-only pressure: replacing an active key's source
-            // mid-frame records sameFrameReuploads and never exceeds 512 after post-submit trim.
+            // mid-frame records sameFrameReuploads and never exceeds 768 after post-submit trim.
             renderer.frames = 11;
             const churnKey = 'agent-model:agent.claude.sonnet|churn|false|1|2|3|4|false';
             const src1 = { width: 2, height: 2 };
@@ -593,12 +862,12 @@ test('count-only pressure trims cold entries first and falls back to live eligib
             if (label === 'webgpu') {
                 assert.equal(firstTex.destroyed, false, 'WebGPU defers same-frame replacement destroy until post-submit');
             }
-            assert.equal(renderer._textureEntries.size, 513);
+            assert.equal(renderer._textureEntries.size, 769);
             renderer._trimTextureCache(12);
             if (label === 'webgpu') {
                 assert.equal(firstTex.destroyed, true, 'WebGPU flushes deferred destroy at post-submit trim');
             }
-            assert.equal(renderer._textureEntries.size, 512, `${label}: count cap holds after same-frame churn`);
+            assert.equal(renderer._textureEntries.size, 768, `${label}: count cap holds after same-frame churn`);
             const diag3 = renderer._textureCache().getDiagnostics({
                 cachedKeys: renderer._textureEntries.size,
                 cachedBytes: renderer._cachedTextureBytes,
@@ -639,10 +908,10 @@ test('combined byte and count pressure stops live-sheet eviction once under byte
                 renderer._cachedTextureBytes += bytes;
             };
 
-            // 508 pinned live entries totaling 150 MiB, 2 live sheets (12 MiB + 1 MiB -> over 160 MiB),
-            // and 4 recent cold entries (64 B each) -> total 514 keys, 163 MiB.
+            // 764 pinned live entries totaling 150 MiB, 2 live sheets (12 MiB + 1 MiB -> over 160 MiB),
+            // and 4 recent cold entries (64 B each) -> total 770 keys, 163 MiB.
             add('world-pilot', 150 * MiB, 21);
-            for (let i = 0; i < 507; i++) add(`building.pinned.${i}`, 4, 21);
+            for (let i = 0; i < 763; i++) add(`building.pinned.${i}`, 4, 21);
             add('agent-model:agent.claude.opus|big|false|1|2|3|4|false', 12 * MiB, 21);
             add('agent-model:agent.claude.sonnet|small|false|1|2|3|4|false', 1 * MiB, 21);
             for (let i = 0; i < 4; i++) add(`prop-cache:recent-cold:${i}`, 64, 20);
@@ -652,8 +921,8 @@ test('combined byte and count pressure stops live-sheet eviction once under byte
             renderer._trimTextureCache();
 
             // Big 12 MiB sheet drops bytes under 160 MiB; the 1 MiB live sheet MUST survive
-            // while 1 recent cold entry absorbs the remaining count trim (514 -> 513 -> 512).
-            assert.equal(renderer._textureEntries.size, 512, `${label}: trimmed to 512`);
+            // while 1 recent cold entry absorbs the remaining count trim (770 -> 769 -> 768).
+            assert.equal(renderer._textureEntries.size, 768, `${label}: trimmed to 768`);
             assert.equal(renderer._textureEntries.has('agent-model:agent.claude.opus|big|false|1|2|3|4|false'), false);
             assert.equal(renderer._textureEntries.has('agent-model:agent.claude.sonnet|small|false|1|2|3|4|false'), true,
                 `${label}: second live sheet preserved once bytes are under cap and cold entries exist`);

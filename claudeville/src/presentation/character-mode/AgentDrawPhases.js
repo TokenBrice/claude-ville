@@ -175,11 +175,11 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
         return;
     }
 
-    drawWithProfile.call(this, ctx, zoom, budgetMode, archiveProgress, activeProfileRefs);
+    drawWithProfile.call(this, ctx, zoom, budgetMode, archiveProgress, activeProfileRefs, renderMode);
     if (archivePushed) ctx.restore();
 }
 
-function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRefs) {
+function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRefs, renderMode) {
     const profile = this._resolveDrawProfile();
     let { identity, spriteId, profileKey } = profile;
     const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim } = profile;
@@ -267,7 +267,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
     // LOD cell stands on the same per-direction foot anchor as the 1:1
     // body; its own bounds only size the body box.
     if (budgetMode) {
-        drawCrowdLod.call(this, ctx, identity, spriteId, profileKey);
+        drawCrowdLod.call(this, ctx, identity, spriteId, profileKey, renderMode);
         return;
     }
 
@@ -279,33 +279,47 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
     drawFullBody.call(this, ctx, zoom, identity, spriteId, profileKey, archiveProgress);
 }
 
-function drawCrowdLod(ctx, identity, spriteId, profileKey) {
-    // 7.1 — a seated crowd body holds its still idle cell, lowered
-    // onto the seat and clipped at the seat line like the 1:1 fallback.
-    // AG-5 — a lead risen for its blocked child stands.
+// Each committed sprite owns its SpriteSheet. Dropping the sheet also drops
+// the memo, including the old canvas and measured bounds after a profile swap.
+const crowdLayouts = new WeakMap();
+
+function drawCrowdLod(ctx, identity, spriteId, profileKey, renderMode) {
     const seat = this._risenForChild() ? null : this._seatedSeat();
-    let cell = seat
-        ? this.spriteSheet.cell('idle', this.direction, 0)
-        : this.spriteSheet.cell(this.animState, this.direction, this.frame);
-    const bounds = this._getCellContentBounds(cell);
-    const anchor = this._stableFootAnchor(this.direction);
+    const seatLine = seat ? seatLineOffset(seat) : null;
+    const group = seat ? 'idle' : this.animState;
+    const frame = seat ? 0 : this.frame;
     const drawX = this._placeX;
     const drawY = this._placeY;
-    const dx = drawX - Math.round(anchor.cx2 * CROWD_LOD_SCALE / 2);
-    const dy = drawY + 2 - Math.floor(anchor.maxY * CROWD_LOD_SCALE) + (seat ? FALLBACK_SEAT_DROP : 0);
-    if (seat) {
-        const rows = Math.max(1, Math.ceil((drawY + seatLineOffset(seat) - dy + 1) / CROWD_LOD_SCALE));
-        if (rows < cell.sh) cell = { ...cell, sh: rows };
+    const lift = this._drawBaseY == null ? 0 : this._drawBaseY - this.y;
+    const version = this.assets?.assetVersion;
+    let layout = crowdLayouts.get(this.spriteSheet);
+    if (!layout || layout.canvas !== this.spriteCanvas || layout.profileKey !== profileKey
+        || layout.group !== group || layout.direction !== this.direction || layout.frame !== frame
+        || layout.drawX !== drawX || layout.drawY !== drawY || layout.seatLine !== seatLine
+        || layout.renderMode !== renderMode || layout.lift !== lift || layout.version !== version) {
+        let cell = this.spriteSheet.cell(group, this.direction, frame);
+        const bounds = this._getCellContentBounds(cell);
+        const anchor = this._stableFootAnchor(this.direction);
+        const dx = drawX - Math.round(anchor.cx2 * CROWD_LOD_SCALE / 2);
+        const dy = drawY + 2 - Math.floor(anchor.maxY * CROWD_LOD_SCALE) + (seat ? FALLBACK_SEAT_DROP : 0);
+        if (seat) {
+            const rows = Math.max(1, Math.ceil((drawY + seatLine - dy + 1) / CROWD_LOD_SCALE));
+            if (rows < cell.sh) cell = { ...cell, sh: rows };
+        }
+        layout = {
+            canvas: this.spriteCanvas, profileKey, group, direction: this.direction, frame,
+            drawX, drawY, seatLine, renderMode, lift, version, cell, bounds, dx, dy,
+            left: dx + Math.floor(bounds.minX * CROWD_LOD_SCALE),
+            right: dx + Math.ceil((bounds.maxX + 1) * CROWD_LOD_SCALE),
+            contentTopY: dy + Math.floor(bounds.minY * CROWD_LOD_SCALE),
+            markWidth: this._stableContentWidth() * CROWD_LOD_SCALE,
+        };
+        crowdLayouts.set(this.spriteSheet, layout);
     }
-    const contentTopY = dy + Math.floor(bounds.minY * CROWD_LOD_SCALE);
-    this._setBodyBox(
-        drawX,
-        drawY,
-        dx + Math.floor(bounds.minX * CROWD_LOD_SCALE),
-        contentTopY,
-        dx + Math.ceil((bounds.maxX + 1) * CROWD_LOD_SCALE),
-        drawY + 3,
-    );
+    // Full-detail frames share these outputs. Always restore them and submit
+    // live marks and records, even when the fixed-scale layout hasn't moved.
+    const { cell, bounds, dx, dy, contentTopY } = layout;
+    this._setBodyBox(drawX, drawY, layout.left, contentTopY, layout.right, drawY + 3);
     const poseCell = this._poseCell || (this._poseCell = {
         sx: 0, sy: 0, sw: 0, sh: 0, source: 'sheet', group: null, meta: null, now: null, canvas: null, dx: 0, dy: 0, drawScale: 1,
     });
@@ -321,7 +335,7 @@ function drawCrowdLod(ctx, identity, spriteId, profileKey) {
     poseCell.dx = dx;
     poseCell.dy = dy;
     poseCell.drawScale = CROWD_LOD_SCALE;
-    this._layoutGroundMarks(this._stableContentWidth() * CROWD_LOD_SCALE);
+    this._layoutGroundMarks(layout.markWidth);
     const frameGeometry = this._frameGeometry || (this._frameGeometry = {});
     frameGeometry.cell = cell;
     frameGeometry.dx = dx;

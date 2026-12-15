@@ -258,7 +258,16 @@ export class AttentionService {
         this._onBellState = (state) => { this._villageRings = state?.rings === true; };
         eventBus.on(AUDIO_BELL_STATE_EVENT, this._onBellState);
 
-        this._onWorldChanged = () => this.refresh();
+        this._pendingBatchRefresh = false;
+        this._onWorldChanged = () => {
+            if (eventBus.isBatching) this._pendingBatchRefresh = true;
+            else this.refresh();
+        };
+        this._unsubscribeBatchEnd = eventBus.onBatchEnd(() => {
+            if (!this._pendingBatchRefresh) return;
+            this._pendingBatchRefresh = false;
+            this.refresh();
+        });
         eventBus.on(EVENTS.AGENT_ADDED, this._onWorldChanged);
         eventBus.on(EVENTS.AGENT_UPDATED, this._onWorldChanged);
         eventBus.on(EVENTS.AGENT_REMOVED, this._onWorldChanged);
@@ -272,6 +281,7 @@ export class AttentionService {
         eventBus.off(EVENTS.AGENT_ADDED, this._onWorldChanged);
         eventBus.off(EVENTS.AGENT_UPDATED, this._onWorldChanged);
         eventBus.off(EVENTS.AGENT_REMOVED, this._onWorldChanged);
+        this._unsubscribeBatchEnd();
         eventBus.off(EVENTS.CHRONICLE_LOG_READY, this._onChronicleReady);
         eventBus.off(EVENTS.CHRONICLE_LOG_STOPPED, this._onChronicleStopped);
         eventBus.off(EVENTS.AGENT_SELECTED, this._onAgentSelected);
@@ -702,8 +712,8 @@ export class AttentionService {
     // ─── Tab marks ───────────────────────────────────────────────────────
 
     _setTitle(count) {
-        if (!this.doc) return;
-        this.doc.title = count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE;
+        const next = count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE;
+        if (this.doc && this.doc.title !== next) this.doc.title = next;
     }
 
     _setFavicon(alert) {

@@ -270,6 +270,22 @@ class HookOverlay {
     for (const [key, entry] of this._entries) this._pruneEntry(key, entry, now);
   }
 
+  maintain(now = this._now()) {
+    let nextMergeAt = null;
+    let nextExpiryAt = null;
+    for (const [key, entry] of this._entries) {
+      const expiresAt = hookExpiresAt(entry);
+      if (expiresAt <= now) {
+        this._entries.delete(key);
+        continue;
+      }
+      const mergeAt = entry.lastHookAt + HOOK_MERGE_WINDOW_MS;
+      if (mergeAt > now && (nextMergeAt === null || mergeAt < nextMergeAt)) nextMergeAt = mergeAt;
+      if (nextExpiryAt === null || expiresAt < nextExpiryAt) nextExpiryAt = expiresAt;
+    }
+    return { nextMergeAt, nextExpiryAt };
+  }
+
   nextMergeExpiryAt(now = this._now()) {
     let next = null;
     for (const entry of this._entries.values()) {

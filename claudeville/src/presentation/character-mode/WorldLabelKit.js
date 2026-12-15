@@ -91,6 +91,7 @@ export function snapScreenOrigin(ctx) {
     const t = ctx.getTransform();
     if (!t.a || !t.d) return;
     ctx.translate((Math.round(t.e) - t.e) / t.a, (Math.round(t.f) - t.f) / t.d);
+    return (t.b || 0) === 0 && (t.c || 0) === 0 && Math.abs(t.a - t.d) < 1e-3 ? t.a : NaN; // Device scale after the caller cancelled zoom.
 }
 
 // T4 grammar: an 8-tap one-pixel outline, then the fill. Callers set font,
@@ -308,32 +309,42 @@ export function drawOutlinedMotif(ctx, id, x, y, { step = 1, color = LABEL_INK.t
     ctx.restore();
 }
 
-// Cached text widths: measureText once per (font, text) instead of per frame.
+// The working set includes intermediate ellipsis cuts as well as visible
+// labels. Retain hot entries across bursts of new names and panel rows.
 const WIDTH_CACHE = new Map();
-const WIDTH_CACHE_LIMIT = 512;
+const FIT_CACHE = new Map();
+const LABEL_CACHE_LIMIT = 2048;
+
+function recent(cache, key) {
+    const value = cache.get(key);
+    if (value !== undefined) {
+        cache.delete(key);
+        cache.set(key, value);
+    }
+    return value;
+}
+
+function remember(cache, key, value) {
+    cache.set(key, value);
+    if (cache.size > LABEL_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+    return value;
+}
 
 export function measureLabelText(ctx, text) {
     const key = `${ctx.font}|${text}`;
-    let width = WIDTH_CACHE.get(key);
-    if (width === undefined) {
-        width = Math.ceil(ctx.measureText(text).width);
-        if (WIDTH_CACHE.size >= WIDTH_CACHE_LIMIT) WIDTH_CACHE.clear();
-        WIDTH_CACHE.set(key, width);
-    }
-    return width;
+    return recent(WIDTH_CACHE, key) ?? remember(WIDTH_CACHE, key, Math.ceil(ctx.measureText(text).width));
 }
 
 // Cache cuts as well as advances. A long session name can be measured for
 // admission, clamping, painting and plaque clearance in the same frame.
-const FIT_CACHE = new Map();
 let graphemes;
 export function fitLabelText(ctx, text, maxWidth = Infinity) {
     const value = String(text || '');
-    if (measureLabelText(ctx, value) <= maxWidth) return value;
     const key = `${ctx.font}|${maxWidth}|${value}`;
-    const cached = FIT_CACHE.get(key);
+    const cached = recent(FIT_CACHE, key);
     if (cached !== undefined) return cached;
-    if (measureLabelText(ctx, '…') > maxWidth) return '';
+    if (measureLabelText(ctx, value) <= maxWidth) return remember(FIT_CACHE, key, value);
+    if (measureLabelText(ctx, '…') > maxWidth) return remember(FIT_CACHE, key, '');
     // ASCII is the common fast path. Snap other cuts to grapheme boundaries
     // so combining marks, flags and emoji remain intact.
     let clusters = null;
@@ -357,9 +368,7 @@ export function fitLabelText(ctx, text, maxWidth = Infinity) {
             shown = candidate;
         } else hi = mid - 1;
     }
-    if (FIT_CACHE.size >= WIDTH_CACHE_LIMIT) FIT_CACHE.clear();
-    FIT_CACHE.set(key, shown);
-    return shown;
+    return remember(FIT_CACHE, key, shown);
 }
 
 export let labelFontRevision = 0;

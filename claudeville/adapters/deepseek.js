@@ -34,11 +34,12 @@ const {
   sessionFileReadFailed,
   sessionFromFiles,
   readHeadText,
-  readJsonLines,
+  readStateRange,
+  safeJsonParse,
+  tailGuard,
   statCacheKey,
   summarizeToolInput,
   trimCache,
-  mtimeOf,
   stripSessionIdPrefix,
 } = require('./shared');
 
@@ -55,6 +56,7 @@ const JOB_ID = /^ds_[a-z0-9]+_[0-9a-f]{8}$/;
 const THREAD_ID = /^dsth_[a-z0-9]+_[0-9a-f]{8}$/;
 
 const TRANSCRIPT_TAIL_LINES = 2000;
+const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 const THREAD_TAIL_BYTES = 512 * 1024;
 // A thread is one conversation rewritten after every turn: megabytes at most.
 // Anything larger is not a thread file, and the scan must not even open it.
@@ -78,6 +80,7 @@ const TOOL_ARG_FIELDS = Object.freeze({
   WebFetch: 'url',
 });
 
+const _transcripts = new Map();
 const _threadTails = new Map();
 const _missions = new Map();
 
@@ -95,7 +98,7 @@ function jobFile(jobId, name) {
 // checked (same dev/ino), within the cap — so a swap between check and read
 // cannot block or redirect the read. The descriptor's own stat is the one
 // callers use for offsets and cache keys.
-function openStateFile(filePath, maxBytes) {
+function regularFileStat(filePath, maxBytes = Infinity) {
   let stat;
   try {
     stat = fs.lstatSync(filePath);
@@ -103,7 +106,10 @@ function openStateFile(filePath, maxBytes) {
     noteReadFailure(error, filePath);
     return null;
   }
-  if (!stat.isFile() || stat.size > maxBytes) return null;
+  return stat.isFile() && stat.size <= maxBytes ? stat : null;
+}
+
+function openStateFile(filePath, maxBytes, stat) {
   try {
     const flags = fs.constants.O_RDONLY
       | (fs.constants.O_NONBLOCK || 0)
@@ -126,18 +132,6 @@ function openStateFile(filePath, maxBytes) {
   }
 }
 
-// The same regular-file requirement for reads handed to the shared readers,
-// which stat and open by path: the gate keeps a stray FIFO or symlink from
-// ever reaching them, and the readers' own byte and line bounds do the rest.
-function isStateFile(filePath) {
-  try {
-    return fs.lstatSync(filePath).isFile();
-  } catch (error) {
-    noteReadFailure(error, filePath);
-    return false;
-  }
-}
-
 // ─── Journal ────────────────────────────────────────────
 
 const journal = createMcpJournal(JOURNAL_FILE, {
@@ -156,52 +150,134 @@ const journal = createMcpJournal(JOURNAL_FILE, {
 
 // ─── Job transcript ─────────────────────────────────────
 
-function readTranscript(job) {
-  const transcriptFile = jobFile(job.jobId, 'transcript.jsonl');
-  const records = isStateFile(transcriptFile)
-    ? readJsonLines(transcriptFile, {
-      count: TRANSCRIPT_TAIL_LINES,
-      source: 'deepseek',
-    })
-    : [];
-  const fold = {
+function emptyTranscript() {
+  return {
+    line: 0,
+    models: [],
     tools: [],
+    open: null,
     pendingTool: null,
     pendingSince: null,
     usage: { input: 0, cacheRead: 0, output: 0, reasoning: 0, turns: 0, costUsd: null },
     contextTokens: 0,
   };
-  let open = null;
-  let lastAt = job.startedAt;
-  for (const record of records) {
-    // `t_ms` counts from the agent loop's start, a few ms after `started`.
-    const at = job.startedAt + (Number(record?.t_ms) || 0);
-    if (record?.type === 'model') {
-      const prompt = Number(record.prompt_tokens) || 0;
-      const hit = Number(record.cache_hit) || 0;
-      fold.usage.input += Math.max(0, prompt - hit);
-      fold.usage.cacheRead += hit;
-      fold.usage.output += Number(record.output_tokens) || 0;
-      fold.usage.reasoning += Number(record.reasoning_tokens) || 0;
-      fold.usage.turns += 1;
-      // The job's running total, not this call's.
-      fold.usage.costUsd = finiteOrNull(record.cost_usd);
-      fold.contextTokens = prompt;
-      open = Array.isArray(record.tools) && record.tools.length ? { tools: record.tools, done: 0 } : null;
-      lastAt = at;
-    } else if (record?.type === 'tool' && record.name) {
-      fold.tools.push({ tool: String(record.name), args: typeof record.args === 'string' ? record.args : '', at });
-      if (open) open.done += 1;
-      lastAt = at;
+}
+
+// Keep only the model contributions needed to subtract rows as they leave
+// the 2,000-line window, and the calls that can reach session detail.
+function foldTranscriptLine(fold, job, record) {
+  const line = ++fold.line;
+  const cutoff = line - TRANSCRIPT_TAIL_LINES;
+  const usage = fold.usage;
+  if (fold.models[0]?.line <= cutoff) {
+    const expired = fold.models.shift();
+    usage.input -= expired.input;
+    usage.cacheRead -= expired.cacheRead;
+    usage.output -= expired.output;
+    usage.reasoning -= expired.reasoning;
+    usage.turns--;
+    if (!usage.turns) {
+      fold.open = null;
+      usage.costUsd = null;
+      fold.contextTokens = 0;
     }
   }
-  // A turn's calls run one after another and each is logged when it ends, so
-  // the first unlogged one is running now.
-  if (open && open.done < open.tools.length) {
-    fold.pendingTool = String(open.tools[open.done]);
-    fold.pendingSince = lastAt;
+  if (fold.tools[0]?.line <= cutoff) fold.tools.shift();
+  const at = job.startedAt + (Number(record?.t_ms) || 0);
+  if (record?.type === 'model') {
+    const prompt = Number(record.prompt_tokens) || 0;
+    const cacheRead = Number(record.cache_hit) || 0;
+    const input = Math.max(0, prompt - cacheRead);
+    const output = Number(record.output_tokens) || 0;
+    const reasoning = Number(record.reasoning_tokens) || 0;
+    fold.models.push({ line, input, cacheRead, output, reasoning });
+    usage.input += input;
+    usage.cacheRead += cacheRead;
+    usage.output += output;
+    usage.reasoning += reasoning;
+    usage.turns++;
+    usage.costUsd = finiteOrNull(record.cost_usd);
+    fold.contextTokens = prompt;
+    fold.open = Array.isArray(record.tools) && record.tools.length ? { tools: record.tools, done: 0 } : null;
+  } else if (record?.type === 'tool' && record.name) {
+    fold.tools.push({ line, tool: String(record.name), args: typeof record.args === 'string' ? record.args : '', at });
+    if (fold.tools.length > DETAIL_TOOL_LIMIT) fold.tools.shift();
+    if (fold.open) fold.open.done++;
+  } else if (fold.open) {
+    return;
   }
-  return fold;
+  if (fold.open && fold.open.done < fold.open.tools.length) {
+    fold.pendingTool = String(fold.open.tools[fold.open.done]);
+    fold.pendingSince = at;
+  } else {
+    fold.pendingTool = fold.pendingSince = null;
+    fold.open = null;
+  }
+}
+
+function readTranscript(job, stat = regularFileStat(jobFile(job.jobId, 'transcript.jsonl'))) {
+  const file = path.resolve(jobFile(job.jobId, 'transcript.jsonl'));
+  if (!stat) {
+    _transcripts.delete(job.jobId);
+    return emptyTranscript();
+  }
+  const key = statCacheKey(file, stat);
+  const prev = _transcripts.get(job.jobId);
+  const same = prev && prev.startedAt === job.startedAt && prev.dev === stat.dev && prev.ino === stat.ino;
+  if (same && prev.key === key) return prev.display;
+
+  let fold;
+  let bytes;
+  let guard;
+  let start = 0;
+  if (same && stat.size > prev.size && stat.size - prev.size + prev.pending.length <= TRANSCRIPT_TAIL_BYTES) {
+    const offset = prev.size - prev.guard.length;
+    const delta = readStateRange(file, stat, offset, stat.size - offset);
+    if (!delta) return prev.display;
+    if (delta.subarray(0, prev.guard.length).equals(prev.guard)) {
+      fold = prev.fold;
+      guard = tailGuard(delta);
+      bytes = Buffer.concat([prev.pending, delta.subarray(prev.guard.length)]);
+    }
+  }
+  if (!fold) {
+    const offset = Math.max(0, stat.size - TRANSCRIPT_TAIL_BYTES - 1);
+    bytes = readStateRange(file, stat, offset, stat.size - offset);
+    if (!bytes) return emptyTranscript();
+    fold = emptyTranscript();
+    if (stat.size > TRANSCRIPT_TAIL_BYTES) {
+      const boundary = bytes.indexOf(10);
+      start = boundary < 0 ? bytes.length : boundary + 1;
+    }
+  }
+  const end = Math.max(start, bytes.lastIndexOf(10) + 1);
+  if (end > start) {
+    const lines = bytes.toString('utf8', start, end - 1).split('\n');
+    for (let i = Math.max(0, lines.length - TRANSCRIPT_TAIL_LINES); i < lines.length; i++) {
+      foldTranscriptLine(fold, job, safeJsonParse(lines[i]));
+    }
+  }
+  // Publish a valid unterminated row without committing it twice when the
+  // newline arrives. Keep torn UTF-8 as bytes across polls.
+  const pending = Buffer.from(bytes.subarray(end));
+  let display = fold;
+  if (pending.length) {
+    display = {
+      ...fold,
+      usage: { ...fold.usage },
+      models: fold.models.slice(),
+      tools: fold.tools.slice(),
+      open: fold.open && { ...fold.open },
+    };
+    foldTranscriptLine(display, job, safeJsonParse(pending.toString('utf8')));
+  }
+  _transcripts.delete(job.jobId);
+  _transcripts.set(job.jobId, {
+    dev: stat.dev, ino: stat.ino, size: stat.size, key, startedAt: job.startedAt, fold, display,
+    guard: guard || tailGuard(bytes), pending,
+  });
+  trimCache(_transcripts, CACHE_MAX);
+  return display;
 }
 
 function toolInput(job, tool, args) {
@@ -228,15 +304,14 @@ const MESSAGE_START = '{"role":"';
 
 function readThreadTail(threadId) {
   const filePath = path.join(THREADS_DIR, `${threadId}.json`);
-  const opened = openStateFile(filePath, THREAD_MAX_BYTES);
+  const checked = regularFileStat(filePath, THREAD_MAX_BYTES);
+  if (!checked) return null;
+  const cached = _threadTails.get(threadId);
+  if (cached?.key === statCacheKey(filePath, checked) && cached.dev === checked.dev) return cached.tail;
+  const opened = openStateFile(filePath, THREAD_MAX_BYTES, checked);
   if (!opened) return null;
   const { fd, stat } = opened;
   const key = statCacheKey(filePath, stat);
-  const cached = _threadTails.get(threadId);
-  if (cached?.key === key) {
-    fs.closeSync(fd);
-    return cached.tail;
-  }
 
   let tail = null;
   try {
@@ -266,14 +341,14 @@ function readThreadTail(threadId) {
     fs.closeSync(fd);
   }
   _threadTails.delete(threadId);
-  _threadTails.set(threadId, { key, tail });
+  _threadTails.set(threadId, { key, tail, dev: stat.dev });
   trimCache(_threadTails, CACHE_MAX);
   return tail;
 }
 
 function readJobHead(jobId, name) {
   const filePath = jobFile(jobId, name);
-  return isStateFile(filePath) ? readHeadText(filePath, MISSION_HEAD_BYTES).trim() : '';
+  return regularFileStat(filePath) ? readHeadText(filePath, MISSION_HEAD_BYTES).trim() : '';
 }
 
 function readMission(jobId) {
@@ -332,12 +407,13 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
 function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   const job = jobs[jobs.length - 1];
   const live = !job.endedAt && ownerAlive(job);
-  const lastActivity = job.endedAt || Math.max(job.startedAt, mtimeOf(jobFile(job.jobId, 'transcript.jsonl')));
+  const stat = regularFileStat(jobFile(job.jobId, 'transcript.jsonl'));
+  const lastActivity = job.endedAt || Math.max(job.startedAt, stat?.mtimeMs || 0);
   // A live job stays however quiet it is: a non-streaming model call or a
   // long build writes nothing until it ends.
   if (!live && now - lastActivity > activeThresholdMs) return null;
 
-  const fold = readTranscript(job);
+  const fold = readTranscript(job, stat);
   const sessionId = `deepseek-${threadId}`;
   const project = job.cwd || null;
   const failed = FAILED_STATUSES.has(job.status);

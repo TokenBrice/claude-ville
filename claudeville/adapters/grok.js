@@ -17,7 +17,7 @@ const fs = require('fs');
 const { deriveTurnState } = require('./turnState');
 const path = require('path');
 const os = require('os');
-const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
+const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
   createDetailResponse,
   getJsonlDiagnostics,
@@ -27,6 +27,7 @@ const {
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
   statCacheKey,
+  fileSignature,
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
@@ -71,7 +72,7 @@ const _sessionIndex = new Map(); // sessionId (with prefix) -> { dir, summaryPat
 const _summaryCache = new Map(); // summaryPath -> { key, summary }
 const _tailParseCache = new Map(); // filePath -> { key, detail }
 const _subagentMetaCache = new Map(); // meta.json path -> { key, childId, parentId }
-const _projectSessionsCache = new Map(); // projectPath -> { mtimeMs, entries }
+const _projectSessionsCache = new Map(); // projectPath -> { key, entries }
 const _discoveryPerf = {
   activePasses: 0,
   filesDiscovered: 0,
@@ -247,15 +248,15 @@ function listSessionDirs() {
   for (const projectDir of projectDirs) {
     const projectPath = path.join(SESSIONS_DIR, projectDir.name);
     const projectFromName = decodeProjectDirName(projectDir.name);
-    let projectMtimeMs = 0;
+    let projectKey;
     try {
-      projectMtimeMs = fs.statSync(projectPath).mtimeMs;
+      projectKey = statCacheKey(projectPath, fs.statSync(projectPath));
     } catch (error) {
       noteReadFailure(error, projectPath);
       continue;
     }
     const cached = _projectSessionsCache.get(projectPath);
-    if (cached?.mtimeMs === projectMtimeMs) {
+    if (cached?.key === projectKey) {
       _discoveryPerf.projectCacheHits++;
       results.push(...cached.entries);
       continue;
@@ -285,7 +286,8 @@ function listSessionDirs() {
         eventsPath: path.join(dir, 'events.jsonl'),
       });
     }
-    _projectSessionsCache.set(projectPath, { mtimeMs: projectMtimeMs, entries: projectEntries });
+    _projectSessionsCache.set(projectPath, { key: projectKey, entries: projectEntries });
+    trimCache(_projectSessionsCache, SESSION_CACHE_MAX);
     results.push(...projectEntries);
   }
   const activeProjects = new Set(projectDirs.map(projectDir => path.join(SESSIONS_DIR, projectDir.name)));
@@ -406,20 +408,6 @@ function parseLiveDetail(entry, project = null) {
     detail.dialogueCandidates.push(candidate);
     dialogueCounts[kind] += 1;
   };
-
-  const cacheKeyPath = fs.existsSync(entry.updatesPath) ? entry.updatesPath : entry.chatPath;
-  if (!cacheKeyPath || !fs.existsSync(cacheKeyPath)) return detail;
-
-  try {
-    const stat = fs.statSync(cacheKeyPath);
-    const key = statCacheKey(cacheKeyPath, stat);
-    const cached = _tailParseCache.get(cacheKeyPath);
-    if (cached?.key === key) {
-      _tailParseCache.delete(cacheKeyPath);
-      _tailParseCache.set(cacheKeyPath, cached);
-      return cached.detail;
-    }
-  } catch { /* fall through */ }
 
   // Prefer updates.jsonl — authoritative live tool/message stream.
   // shared.readJsonLines already returns parsed objects.
@@ -543,13 +531,6 @@ function parseLiveDetail(entry, project = null) {
     }
   }
 
-  if (sessionFileReadFailed(entry.updatesPath) || sessionFileReadFailed(entry.chatPath)) return detail;
-  try {
-    const stat = fs.statSync(cacheKeyPath);
-    _tailParseCache.set(cacheKeyPath, { key: statCacheKey(cacheKeyPath, stat), detail: { ...detail } });
-    trimCache(_tailParseCache, SESSION_CACHE_MAX);
-  } catch { /* ignore */ }
-
   return detail;
 }
 
@@ -633,6 +614,25 @@ function getRecentMessages(entry, maxItems = 5) {
     if (assistantBuf.trim()) messages.push({ role: 'assistant', text: assistantBuf.trim().substring(0, 200), ts: 0 });
   }
   return messages.slice(-maxItems);
+}
+
+// Sparse updates can fall back to chat for either dialogue or git events.
+// A change to either source must invalidate the entire projection.
+function liveFold(entry, sessionId, project) {
+  const signature = () => JSON.stringify([sessionId, project, fileSignature(entry.updatesPath), fileSignature(entry.chatPath)]);
+  const key = signature();
+  const cached = _tailParseCache.get(entry.dir);
+  if (cached?.key === key && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) return cached;
+  // Populate the largest shared tail first so the summary uses the same read.
+  const events = getGitEvents(entry, { provider: 'grok', sessionId, project });
+  const detail = parseLiveDetail(entry, project);
+  const fold = { key, detail, events, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]) };
+  if (!sessionFileReadFailed(entry.updatesPath) && !sessionFileReadFailed(entry.chatPath)
+    && !events.some(event => event.unresolved) && signature() === key) {
+    _tailParseCache.set(entry.dir, fold);
+    trimCache(_tailParseCache, SESSION_CACHE_MAX);
+  }
+  return fold;
 }
 
 function getGitEvents(entry, context) {
@@ -728,6 +728,7 @@ function buildTokenUsage(summary, liveDetail) {
 
 function registerSession(prefixedId, entry) {
   _sessionIndex.set(prefixedId, entry);
+  trimCache(_sessionIndex, 512);
 }
 
 function resolveEntry(sessionId) {
@@ -827,7 +828,7 @@ class GrokAdapter {
 
       const project = info.cwd || summary.git_root_dir || entry.projectFromName || null;
       const projectClean = project ? String(project).replace(/\/$/, '') : null;
-      const live = parseLiveDetail(entry, projectClean);
+      const { detail: live, events } = liveFold(entry, prefixedId, projectClean);
       const model = summary.current_model_id || 'grok';
       const agentName = summary.agent_name || summary.generated_title || summary.session_summary || null;
       const isSubagent = summary.session_kind === 'subagent';
@@ -854,11 +855,7 @@ class GrokAdapter {
         tokenUsage: buildTokenUsage(summary, live),
         parentSessionId: parentUuid ? `grok-${parentUuid}` : null,
         reasoningEffort: summary.reasoning_effort || null,
-        gitEvents: getGitEvents(entry, {
-          provider: 'grok',
-          sessionId: prefixedId,
-          project: projectClean,
-        }),
+        gitEvents: events.slice(),
       }, entry.summaryPath, entry.updatesPath, entry.chatPath, entry.eventsPath));
     }
 

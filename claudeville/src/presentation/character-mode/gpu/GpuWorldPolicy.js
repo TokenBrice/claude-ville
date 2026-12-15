@@ -1838,7 +1838,7 @@ export function assignGpuRecordV9Fields(target, record, alpha, blend) {
     return target;
 }
 
-export function normalizeGpuRecord(record = {}, sequence = 0, target = null) {
+export function normalizeGpuRecord(record = {}, sequence = 0, target = null, submissionOnly = false) {
     const source = record.source || record.image || null;
     const sourceWidth = Math.max(1, finite(record.sourceWidth, source?.width || 1));
     const sourceHeight = Math.max(1, finite(record.sourceHeight, source?.height || 1));
@@ -1856,7 +1856,11 @@ export function normalizeGpuRecord(record = {}, sequence = 0, target = null) {
     const textureKey = String(record.textureKey || record.stableKey || record.id || `texture:${sequence}`);
     const sidecarKey = String(record.sidecarKey || record.materialSidecarKey || '');
     const normalized = target || { ...record };
-    if (target && target !== record) Object.assign(normalized, record);
+    // The WebGPU staging scratch needs only the fields below and the id
+    // (terrain dispatch). Copying arbitrary sprite metadata into it both
+    // changes its shape and retains the previous occupant's optional fields.
+    if (submissionOnly) normalized.id = record.id;
+    else if (target && target !== record) Object.assign(normalized, record);
     normalized.source = source;
     normalized.materialSource = record.materialSource || record.sidecar || null;
     normalized.emissiveSource = record.emissiveSource || null;
@@ -1935,6 +1939,16 @@ export function gpuRecordPageable(record, limit) {
         && record.sx + record.sw <= width && record.sy + record.sh <= height;
 }
 
+// Only diagnostics read the printable key. In particular a scrolling scene
+// can replace every batch slot without formatting any strings.
+class SceneBatch {
+    records = [];
+
+    get key() {
+        return `${this.textureKey}|${this.sidecarKey}|${this.blend}|${this.writesDepth ? 'depth' : 'flat'}`;
+    }
+}
+
 // A producer that emits many small records per frame (0.2 ground cues) may
 // hand them over already normalized: `prenormalized: true` promises every
 // field normalizeGpuRecord would write — the V9 fields of
@@ -1948,6 +1962,7 @@ export function gpuRecordPageable(record, limit) {
 // Prenormalized records are never paged.
 export function buildStableGpuBatches(records = [], batches = [], normalizedRecords = [], pager = null, pageInPlace = false) {
     let batchCount = 0;
+    let recordCount = 0;
     let current = null;
     let first = null;
     for (let index = 0; index < records.length; index++) {
@@ -1963,7 +1978,8 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
                 if (!record.source) continue;
             } else {
                 const normalized = normalizedRecords[index] || (normalizedRecords[index] = {});
-                record = normalizeGpuRecord(raw, index, normalized);
+                record = normalizeGpuRecord(raw, index, normalized, pageInPlace);
+                if (pageInPlace) record.pageX = record.pageY = undefined;
                 if (!validGpuRecord(record)) continue;
             }
             record.pageLayer = -1;
@@ -1977,8 +1993,9 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             || (record.occluderSource && first.sidecarRevision !== record.sidecarRevision)
             || current.sidecarKey !== record.sidecarKey
             || first.surfaceSource !== record.surfaceSource
-            || first.sublayerRank !== record.sublayerRank
-            || first.supportH !== record.supportH
+            // Both missing and explicit zero write rank zero in BatchUniforms.
+            || (first.sublayerRank ?? 0) !== (record.sublayerRank ?? 0)
+            || (first.supportH ?? 0) !== (record.supportH ?? 0)
             || (record.surfaceSource && (first.surfaceOffset?.[0] !== record.surfaceOffset?.[0]
                 || first.surfaceOffset?.[1] !== record.surfaceOffset?.[1]))
             || current.blend !== record.blend
@@ -1986,18 +2003,10 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             || current.materialSource !== record.materialSource
             || current.emissiveSource !== record.emissiveSource
             || current.occluderSource !== record.occluderSource) {
-            current = batches[batchCount];
-            if (!current) {
-                current = { records: [] };
-                batches[batchCount] = current;
-            }
+            if (current && current.records.length !== recordCount) current.records.length = recordCount;
+            current = batches[batchCount] || (batches[batchCount] = new SceneBatch());
+            recordCount = 0;
             const textureKey = page ? page.key : record.textureKey;
-            if (current.textureKey !== textureKey
-                || current.sidecarKey !== record.sidecarKey
-                || current.blend !== record.blend
-                || current.writesDepth !== record.writesDepth) {
-                current.key = `${textureKey}|${record.sidecarKey}|${record.blend}|${record.writesDepth ? 'depth' : 'flat'}`;
-            }
             current.page = page;
             current.writesDepth = record.writesDepth;
             current.source = page ? null : record.source;
@@ -2007,7 +2016,6 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             current.textureKey = textureKey;
             current.sidecarKey = record.sidecarKey;
             current.blend = record.blend;
-            current.records.length = 0;
             current.first = 0;
             current.count = 0;
             current.occluderMax = 0;
@@ -2015,8 +2023,10 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             first = record;
             batchCount++;
         }
-        current.records.push(record);
+        // Overwrite rather than emptying the array, retaining its backing store.
+        current.records[recordCount++] = record;
     }
+    if (current && current.records.length !== recordCount) current.records.length = recordCount;
     batches.length = batchCount;
     normalizedRecords.length = records.length;
     return batches;

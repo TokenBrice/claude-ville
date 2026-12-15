@@ -26,10 +26,8 @@ const ALBEDO_PAGE_UNIT_KEY = 'albedo-page';
 // A repack sizes the page so its live set fills at most this share of it.
 const REPACK_FILL = 0.6;
 const REPACK_COOLDOWN_FRAMES = 90;
-// When more than half of the page's used area or slot count is stale dead
-// slots (e.g. moving villagers emitting variable-size shadow stamps), allow
-// compaction sooner instead of spilling 2D fallback textures for 90 frames.
-const STALE_REPACK_COOLDOWN_FRAMES = 15;
+// Stale slots obey the same cooldown as other overflow.
+const STALE_REPACK_COOLDOWN_FRAMES = 90;
 // Shelves are snapped to 4 texels and accept items up to a quarter shorter.
 const SHELF_SNAP = 4;
 

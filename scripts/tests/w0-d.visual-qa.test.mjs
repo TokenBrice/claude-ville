@@ -651,6 +651,33 @@ test('capture.mjs catches #416139 green first frames and enforces all capture fe
 // 5. compare.mjs pure-Node OKLab ΔE, SSIM, attribution regions & CI --gate
 // ---------------------------------------------------------------------------
 
+test('only desktop WebGPU scales ownership and cached-source caps to 256 MiB', () => {
+    const MiB = 1024 * 1024;
+    const desktopSourceCap = 256 * MiB - 352 * 1024;
+    const telemetry = { gpuDiag: { resources: { totalBytes: 236 * MiB }, cachedTextureBytes: 166 * MiB, maxCachedTextureBytes: desktopSourceCap } };
+    const budgets = extractTelemetryBudgets({ backend: 'webgpu', telemetry });
+    assert.equal(budgets.gpuOwnedCap, 256 * MiB);
+    assert.equal(budgets.cachedSourceBytes, 166 * MiB);
+    assert.equal(budgets.cachedSourceCap, desktopSourceCap);
+    assert.equal(evaluateVerdict({ backend: 'webgpu', telemetryBudgets: budgets }).verdict, 'pass');
+    for (const meta of [{}, { backend: 'webgl' }, { backend: 'webgpu', profile: 'mobile' },
+        { backend: 'webgpu', adapter: { fallback: true } }, { backend: 'webgpu', adapter: { isFallbackAdapter: true } }]) {
+        const capped = extractTelemetryBudgets({ ...meta, telemetry });
+        assert.equal(capped.gpuOwnedCap, 160 * MiB);
+        assert.equal(capped.cachedSourceCap, 160 * MiB);
+        assert.equal(evaluateVerdict({ ...meta, telemetryBudgets: capped }).verdict, 'fail');
+    }
+    const constrained = { gpuDiag: { resources: { totalBytes: 180 * MiB }, cachedTextureBytes: 145 * MiB, gpuMemoryBudgetBytes: 160 * MiB } };
+    const constrainedBudgets = extractTelemetryBudgets({ backend: 'webgpu', telemetry: constrained });
+    assert.equal(constrainedBudgets.gpuOwnedCap, 160 * MiB);
+    assert.equal(constrainedBudgets.cachedSourceCap, 160 * MiB);
+    const tooLarge = evaluateVerdict({ backend: 'webgpu', telemetryBudgets: {
+        ...budgets, gpuOwnedBytes: 256 * MiB + 1, cachedSourceBytes: desktopSourceCap + 1,
+    } });
+    assert.ok(tooLarge.failures.some(f => f.includes('cachedSourceBytes')));
+    assert.ok(tooLarge.failures.some(f => f.includes('gpuOwnedBytes')));
+});
+
 test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/structural gates', () => {
     const base = makePng(32, 32, (x, y) => [60 + x * 2, 90 + y * 2, 70, 255]);
     const same = makePng(32, 32, (x, y) => [60 + x * 2, 90 + y * 2, 70, 255]);

@@ -13,6 +13,8 @@ function createHobotnicaBridge({
 }) {
   let hookOverlayExpiryTimer = null;
   let hobotnicaPushExpiryTimer = null;
+  let hookOverlayExpiresAt = null;
+  let hobotnicaPushExpiresAt = null;
 
   function ingestTokenAccepted(req) {
     const expected = process.env.CLAUDEVILLE_INGEST_TOKEN;
@@ -37,12 +39,16 @@ function createHobotnicaBridge({
         return sendError(res, 400, 'invalid hook event');
       }
       try {
+        const previous = hookOverlay.overlayFor(
+          String(body.sessionId || '').trim(), Date.now(), String(body.provider || '').trim().toLowerCase(),
+        );
         const overlay = hookOverlay.ingest(body);
         markProviderDataDirty({
           provider: overlay.provider,
           kind: 'overlay',
           reason: 'hook-ingest',
           sessionId: overlay.sessionId,
+          urgent: overlay.waitReason === 'approval' || previous?.waitReason === 'approval',
         }, null, { coalesce: false });
         scheduleHookOverlayExpiry();
         return sendJson(res, 202, { accepted: true });
@@ -395,14 +401,12 @@ function createHobotnicaBridge({
   }
 
   function scheduleHookOverlayExpiry() {
-    if (hookOverlayExpiryTimer) clearTimeout(hookOverlayExpiryTimer);
     const now = Date.now();
-    hookOverlay.prune(now);
-    const expiries = [
-      hookOverlay.nextMergeExpiryAt(now),
-      hookOverlay.nextExpiryAt(now),
-    ].filter(value => value !== null);
-    const expiresAt = expiries.length ? Math.min(...expiries) : null;
+    const { nextMergeAt, nextExpiryAt } = hookOverlay.maintain(now);
+    const expiresAt = nextMergeAt === null ? nextExpiryAt : Math.min(nextMergeAt, nextExpiryAt);
+    if (hookOverlayExpiryTimer && expiresAt === hookOverlayExpiresAt) return;
+    if (hookOverlayExpiryTimer) clearTimeout(hookOverlayExpiryTimer);
+    hookOverlayExpiresAt = expiresAt;
     if (expiresAt === null) {
       hookOverlayExpiryTimer = null;
       return;
@@ -421,10 +425,12 @@ function createHobotnicaBridge({
   }
 
   function scheduleHobotnicaPushExpiry() {
-    if (hobotnicaPushExpiryTimer) clearTimeout(hobotnicaPushExpiryTimer);
     const now = Date.now();
     hobotnicaPush.prune(now);
     const expiresAt = hobotnicaPush.nextExpiryAt(now);
+    if (hobotnicaPushExpiryTimer && expiresAt === hobotnicaPushExpiresAt) return;
+    if (hobotnicaPushExpiryTimer) clearTimeout(hobotnicaPushExpiryTimer);
+    hobotnicaPushExpiresAt = expiresAt;
     if (expiresAt === null) {
       hobotnicaPushExpiryTimer = null;
       return;

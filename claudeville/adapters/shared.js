@@ -67,7 +67,7 @@ function sessionFileReadFailed(file, code) {
 const DEFAULT_HEAD_BYTES = 512 * 1024;
 const DEFAULT_TAIL_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_TAIL_BYTES = 8 * 1024 * 1024;
-const TAIL_STATE_CACHE_MAX = 128;
+const TAIL_STATE_CACHE_MAX = 512;
 // PV-5 (a stopgap until SV-1): at 32 MB the cache held about two large Claude
 // tails, so one append re-read every tail. 128 MB keeps a 12-session fleet
 // resident for about 50 MB more RSS.
@@ -77,8 +77,8 @@ const TAIL_STATE_CACHE_MAX_BYTES = Math.max(
 );
 const TAIL_GUARD_BYTES = 256;
 
-// Tail-offset cache: one largest requested window per path. Smaller callers
-// derive their view instead of retaining overlapping copies of the same tail.
+// Tail-offset cache: one window per path. Each refresh uses the current
+// request bounds so an occasional large read cannot pin a large window.
 const _tailStateCache = new Map();
 let _tailStateCacheBytes = 0;
 const _parsedTailStats = {
@@ -234,8 +234,8 @@ function readTailRaw(filePath, count, chunkBytes, maxBytes) {
       chunks.unshift(chunk);
       bytesCollected += bytesRead;
 
-      for (let i = 0; i < chunk.length; i++) {
-        if (chunk[i] === 10) newlineCount++;
+      for (let i = chunk.indexOf(10); i !== -1 && newlineCount <= count; i = chunk.indexOf(10, i + 1)) {
+        newlineCount++;
       }
     }
 
@@ -309,15 +309,33 @@ function pruneTailStates(maxAgeMs) {
   return pruned;
 }
 
+// Under pressure, evict the LRU entry of the largest consumer of the
+// constrained resource. A lone provider can borrow the entire budget.
+function tailEvictionCandidate() {
+  const byBytes = _tailStateCacheBytes > TAIL_STATE_CACHE_MAX_BYTES;
+  const sources = new Map();
+  let largest;
+  for (const [file, state] of _tailStateCache) {
+    const source = state.jsonView.source;
+    let usage = sources.get(source);
+    if (!usage) {
+      usage = { oldest: file, total: 0 };
+      sources.set(source, usage);
+    }
+    usage.total += byBytes ? state.estimatedBytes : 1;
+    if (!largest || usage.total > largest.total) largest = usage;
+  }
+  return largest.oldest;
+}
+
 function cacheTailState(filePath, entry) {
   deleteTailState(filePath);
   entry.estimatedBytes = tailStateBytes(entry);
+  if (entry.estimatedBytes > TAIL_STATE_CACHE_MAX_BYTES) return;
   _tailStateCache.set(filePath, entry);
   _tailStateCacheBytes += entry.estimatedBytes;
   while (_tailStateCache.size > TAIL_STATE_CACHE_MAX || _tailStateCacheBytes > TAIL_STATE_CACHE_MAX_BYTES) {
-    const oldestPath = _tailStateCache.keys().next().value;
-    if (oldestPath == null) break;
-    deleteTailState(oldestPath);
+    deleteTailState(tailEvictionCandidate());
   }
 }
 
@@ -424,32 +442,26 @@ function parseJsonLines(lines, { source, file, project, withByteOffsets } = {}) 
   return results;
 }
 
-function estimateParsedValueBytes(value) {
-  const seen = new Set();
-  const stack = [value];
-  let bytes = 0;
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (current == null) {
-      bytes += 8;
-    } else if (typeof current === 'string') {
-      bytes += 16 + (current.length * 2);
-    } else if (typeof current === 'number' || typeof current === 'boolean') {
-      bytes += 8;
-    } else if (typeof current === 'object' && !seen.has(current)) {
-      seen.add(current);
-      if (Array.isArray(current)) {
-        bytes += 32 + (current.length * 8);
-        for (const item of current) stack.push(item);
-      } else {
-        const entries = Object.entries(current);
-        bytes += 48 + (entries.length * 16);
-        for (const [key, item] of entries) {
-          bytes += 16 + (key.length * 2);
-          stack.push(item);
-        }
-      }
+// JSON.parse produces trees. Avoid a Set and temporary entry arrays for
+// every record. Extremely deep or cyclic projections can be returned to the
+// caller but must never be admitted with an underestimated size.
+function estimateParsedValueBytes(value, depth = 0) {
+  if (typeof value === 'string') return 16 + value.length * 2;
+  if (value == null || typeof value !== 'object') return 8;
+  if (depth >= 100) return TAIL_STATE_CACHE_MAX_BYTES + 1;
+  if (Array.isArray(value)) {
+    let bytes = 32 + value.length * 8;
+    for (let i = 0; i < value.length; i++) {
+      bytes += estimateParsedValueBytes(value[i], depth + 1);
+      if (bytes > TAIL_STATE_CACHE_MAX_BYTES) break;
     }
+    return bytes;
+  }
+  let bytes = 48;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    bytes += 32 + key.length * 2 + estimateParsedValueBytes(value[key], depth + 1);
+    if (bytes > TAIL_STATE_CACHE_MAX_BYTES) break;
   }
   return bytes;
 }
@@ -512,8 +524,7 @@ function splitTailBuffer(buffer) {
   const lines = [];
   const lineBytes = [];
   let start = 0;
-  for (let index = 0; index < buffer.length; index++) {
-    if (buffer[index] !== 10) continue;
+  for (let index = buffer.indexOf(10); index !== -1; index = buffer.indexOf(10, start)) {
     lines.push(buffer.toString('utf-8', start, index));
     lineBytes.push(index - start);
     start = index + 1;
@@ -529,13 +540,22 @@ function buildJsonTailState(base, split, identity, ctx) {
   const pendingText = split.pendingBuffer.length ? split.pendingBuffer.toString('utf-8') : '';
   const total = base.records.length + split.lines.length;
   const drop = Math.max(0, total - capacity);
-  const baseDrop = Math.min(drop, base.records.length);
+  let baseDrop = Math.min(drop, base.records.length);
   const firstNew = drop - baseDrop;
   let recordBytes = base.recordBytes;
   let windowBytes = base.windowBytes;
   for (let index = 0; index < baseDrop; index++) {
     recordBytes -= base.records[index].bytes;
     windowBytes -= base.records[index].lineBytes + 1;
+  }
+  // An append may also narrow the byte window. Discard whole old lines,
+  // just as a fresh backward read discards a split first line.
+  let incoming = split.pendingBuffer.length;
+  for (let i = firstNew; i < split.lines.length; i++) incoming += split.lineBytes[i] + 1;
+  while (windowBytes + incoming > ctx.maxBytes && baseDrop < base.records.length) {
+    const old = base.records[baseDrop++];
+    recordBytes -= old.bytes;
+    windowBytes -= old.lineBytes + 1;
   }
   const records = baseDrop ? base.records.slice(baseDrop) : base.records.slice();
   let lastNew = -1;
@@ -611,7 +631,7 @@ function readJsonTailState(filePath, options) {
       deleteTailState(filePath);
       return null;
     }
-    const ctx = { source, file: filePath, project: options.project, projectionKey };
+    const ctx = { source, file: filePath, project: options.project, projectionKey, capacity: count, maxBytes };
     const found = _tailStateCache.get(filePath);
     const cached = found?.jsonView.source === source
       && found.jsonView.projectionKey === projectionKey
@@ -625,12 +645,21 @@ function readJsonTailState(filePath, options) {
         // Unchanged: serve the parsed window without touching the file.
         _parsedTailStats.hits += 1;
         _parsedTailStats.reusedLines += cached.records.length;
+        if (cached.capacity > count || cached.maxBytes > maxBytes) {
+          const split = { lines: [], lineBytes: [], pendingBuffer: cached.pendingBuffer };
+          if (cached.pendingBuffer.length > maxBytes) {
+            deleteTailState(filePath);
+            return null;
+          }
+          const narrowed = buildJsonTailState(cached, split, cached, ctx);
+          return retainJsonTailState(filePath, narrowed);
+        }
         cacheTailState(filePath, cached);
         return cached;
       }
       const appendedBytes = stat.size - cached.size;
       const pendingBytes = cached.pendingBuffer.byteLength;
-      if (appendedBytes > 0 && appendedBytes <= maxBytes && pendingBytes <= maxBytes) {
+      if (appendedBytes > 0 && appendedBytes + pendingBytes <= maxBytes) {
         // Re-read the guard window just before the cached offset; a mismatch
         // means the prefix was rewritten in place, so take the full-read path.
         const guard = cached.guard;
@@ -647,7 +676,7 @@ function readJsonTailState(filePath, options) {
             dev: stat.dev,
             ino: cached.ino,
             guard: tailGuard(Buffer.concat([guard, appended])),
-          }, { ...ctx, capacity: cached.capacity, maxBytes: Math.max(cached.maxBytes, maxBytes) });
+          }, ctx);
           _parsedTailStats.misses += 1;
           _parsedTailStats.parsePasses += 1;
           _parsedTailStats.reusedLines += Math.min(cached.records.length, state.records.length);
@@ -657,9 +686,7 @@ function readJsonTailState(filePath, options) {
     }
 
     // Full tail read: first sight, shrink/rotation, rewrite, or oversized append.
-    const capacity = Math.max(count, cached?.capacity || 0);
-    const readMaxBytes = Math.max(maxBytes, cached?.maxBytes || 0);
-    const { stat: readStat, buffer } = readTailRaw(filePath, capacity, chunkBytes, readMaxBytes);
+    const { stat: readStat, buffer } = readTailRaw(filePath, count, chunkBytes, maxBytes);
     if (!buffer.length) {
       deleteTailState(filePath);
       return null;
@@ -671,7 +698,7 @@ function readJsonTailState(filePath, options) {
       dev: readStat.dev,
       ino: readStat.ino || 0,
       guard: tailGuard(buffer),
-    }, { ...ctx, capacity, maxBytes: readMaxBytes });
+    }, ctx);
     _parsedTailStats.misses += 1;
     _parsedTailStats.parsePasses += 1;
     return retainJsonTailState(filePath, state);
@@ -948,8 +975,19 @@ function readLinuxProcess(pid) {
   }
 }
 
+const _mcpOwners = new Map();
 function mcpJobOwnerAlive(job) {
   if (!Number.isInteger(job.ownerPid) || job.ownerPid <= 0) return false;
+  const now = Date.now();
+  const cached = _mcpOwners.get(job.ownerPid);
+  if (cached && cached.start === job.ownerStart && now >= cached.at && now - cached.at < 2000) return cached.alive;
+  const alive = checkMcpOwner(job);
+  _mcpOwners.set(job.ownerPid, { at: now, start: job.ownerStart, alive });
+  trimCache(_mcpOwners, 512);
+  return alive;
+}
+
+function checkMcpOwner(job) {
   try {
     process.kill(job.ownerPid, 0);
   } catch {

@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
+const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 const { deriveTurnState } = require('./turnState');
@@ -26,6 +26,9 @@ const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
 const {
   createDetailResponse,
   fileSignature,
+  statCacheKey,
+  trimCache,
+  sessionFileReadFailed,
   normalizeCacheTokens,
   createJsonlReader,
   summarizeToolInput: summarizeSharedToolInput,
@@ -155,8 +158,67 @@ function tailEntries(entries, count) {
   return entries.length > count ? entries.slice(-count) : entries;
 }
 
-function readActiveWireTail(filePath) {
-  return readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
+const _wireFolds = new Map();
+const _stateFiles = new Map();
+
+function wireStat(record, cutoff) {
+  // Directory discovery also indexes old wires. Only restat the active
+  // frontier between reconciliations, including quiet parents of live agents.
+  if (record.stat.mtimeMs < cutoff && record.agentName !== 'main') return record.stat;
+  try {
+    const stat = fs.statSync(record.wirePath);
+    if (!stat.isFile()) return null;
+    record.stat = stat;
+    return stat;
+  } catch (error) {
+    noteReadFailure(error, record.wirePath);
+    return null;
+  }
+}
+
+function sessionState(statePath, read) {
+  const key = fileSignature(statePath);
+  const cached = _stateFiles.get(statePath);
+  if (cached?.key === key) return cached.value;
+  const failures = readFailures.count;
+  const value = read(statePath);
+  if (failures === readFailures.count && key !== 'missing' && !sessionFileReadFailed(statePath) && key === fileSignature(statePath)) {
+    _stateFiles.set(statePath, { key, value });
+    trimCache(_stateFiles, 256);
+  }
+  return value;
+}
+
+// The shared reader guards and parses appends. Cache the derived values
+// separately so an unchanged wire never needs another 5,000-entry walk.
+function activeWire(filePath, stat, projectHint, sessionId, code, now) {
+  const key = statCacheKey(filePath, stat);
+  const cached = _wireFolds.get(filePath);
+  if (cached?.key === key && cached.projectHint === projectHint && cached.sessionId === sessionId
+    && cached.frozen?.every(([id, ref]) => frozenGitEventFields(id) === ref)) return cached;
+  const entries = readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
+  const detail = (code ? parseWireDetailV2 : parseWireDetail)(filePath, projectHint, entries);
+  return {
+    // A sibling wire may supply the project. Keep entries only for this pass.
+    key, detail, sessionId, projectHint, code, entries,
+    tokenUsage: code ? getTokenUsageV2(filePath, 0, entries) : getTokenUsage(filePath, entries),
+    turn: code ? deriveKimiCodeTurnState(entries, now) : null,
+    results: code ? kimiCodeToolResults(entries, sessionId) : null,
+  };
+}
+
+function wireGitEvents(filePath, fold, project) {
+  if (!fold.entries && fold.project === project) return fold.events.slice();
+  const context = { provider: 'kimi', sessionId: fold.sessionId, project };
+  const events = (fold.code ? getGitEventsV2 : getGitEvents)(filePath, context, fold.entries);
+  const { entries, ...summary } = fold;
+  if (!sessionFileReadFailed(filePath) && fold.key === fileSignature(filePath) && !events.some(event => event.unresolved)) {
+    _wireFolds.set(filePath, {
+      ...summary, project, events, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]),
+    });
+    trimCache(_wireFolds, 256);
+  }
+  return events.slice();
 }
 
 function readKimiJson() {
@@ -1472,9 +1534,13 @@ function getActiveSessionsV2(activeThresholdMs, now) {
 
   for (const discovered of discoveredWires) {
     const { sessionDirName, sessionPath, sessionRealPath } = discovered;
+    if (!discovered.agents.some(agent => now - agent.stat.mtimeMs <= activeThresholdMs)) continue;
     const agentRecords = [];
     let latestAgentActivity = 0;
-    for (const { agentName, wirePath, stat } of discovered.agents) {
+    for (const agent of discovered.agents) {
+      const { agentName, wirePath } = agent;
+      const stat = wireStat(agent, now - activeThresholdMs);
+      if (!stat) continue;
       latestAgentActivity = Math.max(latestAgentActivity, stat.mtimeMs);
       agentRecords.push({ agentName, wirePath, stat });
     }
@@ -1503,14 +1569,14 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       || index.get(sessionPath)
       || index.get(sessionDirName);
     const statePath = path.join(sessionPath, 'state.json');
-    const stateMeta = readKimiCodeState(statePath);
+    const stateMeta = sessionState(statePath, readKimiCodeState);
     const title = stateMeta.title;
     const activeAgentNames = new Set(agentRecords
       .filter(record => record.agentName === 'main' || now - record.stat.mtimeMs <= activeThresholdMs)
       .map(record => record.agentName));
     const hasMainRecord = agentRecords.some(record => record.agentName === 'main');
     const detailsByAgentName = new Map();
-    const wireEntriesByAgentName = new Map();
+    const folds = new Map();
     const projectHint = indexEntry?.workDir || kimiCodeProjectFromState(stateMeta) || null;
     let wireProject = null;
     for (const record of agentRecords) {
@@ -1519,9 +1585,10 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         continue;
       }
       _perf.parsedActiveAgentWires++;
-      const wireEntries = readActiveWireTail(record.wirePath);
-      const detail = parseWireDetailV2(record.wirePath, projectHint, wireEntries);
-      wireEntriesByAgentName.set(record.agentName, wireEntries);
+      const sessionId = record.agentName === 'main' ? `kimi-${sessionDirName}` : `kimi-${sessionDirName}::${record.agentName}`;
+      const fold = activeWire(record.wirePath, record.stat, projectHint, sessionId, true, now);
+      const { detail } = fold;
+      folds.set(record.agentName, fold);
       detailsByAgentName.set(record.agentName, detail);
       if (!wireProject && detail.project) wireProject = detail.project;
     }
@@ -1563,21 +1630,14 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       const lastActivity = isMain ? Math.max(stat.mtimeMs, latestAgentActivity) : stat.mtimeMs;
       if (now - lastActivity > activeThresholdMs) continue;
 
-      let wireEntries = wireEntriesByAgentName.get(agentName);
-      if (!wireEntries) {
-        wireEntries = readActiveWireTail(wirePath);
-        wireEntriesByAgentName.set(agentName, wireEntries);
-      }
-      const detail = detailsByAgentName.get(agentName) || parseWireDetailV2(wirePath, project, wireEntries);
-      const sessionId = isMain ? `kimi-${sessionDirName}` : `kimi-${sessionDirName}::${agentName}`;
-
+      const fold = folds.get(agentName);
+      const { detail, sessionId } = fold;
       const modelKey = detail.model || config.defaultModel;
       const modelEntry = modelKey ? config.models[modelKey] : null;
       const model = (modelEntry && modelEntry.displayName) || modelInfo.displayName || modelInfo.model || 'kimi';
       const modelId = (modelEntry && modelEntry.model) || modelKey || modelInfo.model || model;
       const ctxMax = (modelEntry && modelEntry.maxContext) || modelInfo.maxContext || contextWindowForModel(modelId, 'kimi') || 0;
       const agentLabel = isMain ? title : agentName;
-      const turnState = deriveKimiCodeTurnState(wireEntries, now);
 
       sessions.push(sessionFromFiles({
         sessionId,
@@ -1594,14 +1654,10 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
         dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-        tokenUsage: getTokenUsageV2(wirePath, ctxMax, wireEntries),
-        gitEvents: getGitEventsV2(wirePath, {
-          provider: 'kimi',
-          sessionId,
-          project,
-        }, wireEntries),
-        lastResults: kimiCodeToolResults(wireEntries, sessionId),
-        ...turnState,
+        tokenUsage: { ...fold.tokenUsage, contextWindowMax: ctxMax },
+        gitEvents: wireGitEvents(wirePath, fold, project),
+        lastResults: fold.results.slice(),
+        ...fold.turn,
         parentSessionId: kimiCodeParentSessionId(sessionDirName, agentName, stateMeta.agents, activeAgentNames),
       }, wirePath, statePath));
     }
@@ -1757,13 +1813,15 @@ class KimiAdapter {
       const modelInfo = resolveModelInfo(config);
 
       try {
-        for (const { projectHash, sessionId, wirePath, stat, statePath } of legacyWires) {
+        for (const record of legacyWires) {
+          const { projectHash, sessionId, wirePath, statePath } = record;
+          const stat = wireStat(record, now - activeThresholdMs);
+          if (!stat || now - stat.mtimeMs > activeThresholdMs) continue;
           const project = resolveProjectPath(projectHash);
-          if (now - stat.mtimeMs > activeThresholdMs) continue;
 
-          const title = getSessionTitle(statePath);
-          const wireEntries = readActiveWireTail(wirePath);
-          const detail = parseWireDetail(wirePath, project, wireEntries);
+          const title = sessionState(statePath, getSessionTitle);
+          const fold = activeWire(wirePath, stat, project, `kimi-${sessionId}`, false, now);
+          const { detail } = fold;
 
           sessions.push(sessionFromFiles({
             sessionId: `kimi-${sessionId}`,
@@ -1780,12 +1838,8 @@ class KimiAdapter {
             lastTool: detail.lastTool,
             lastToolInput: detail.lastToolInput,
             dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-            tokenUsage: getTokenUsage(wirePath, wireEntries),
-            gitEvents: getGitEvents(wirePath, {
-              provider: 'kimi',
-              sessionId: `kimi-${sessionId}`,
-              project,
-            }, wireEntries),
+            tokenUsage: { ...fold.tokenUsage },
+            gitEvents: wireGitEvents(wirePath, fold, project),
             parentSessionId: null,
           }, wirePath, statePath));
         }
@@ -1904,6 +1958,19 @@ class KimiAdapter {
   }
 
   invalidateCaches() {
+    _wireFolds.clear();
+    _stateFiles.clear();
+    this.invalidateCachesForDirty();
+  }
+
+  invalidateCachesForDirty({ kind, path: file } = {}) {
+    // State and wire folds validate their own signatures. A directory event
+    // only invalidates discovery and configuration, not all sibling wires.
+    if (file) {
+      _wireFolds.delete(file);
+      _stateFiles.delete(file);
+    }
+    if (kind === 'transcript' || kind === 'git' || kind === 'teams') return;
     _configCache.at = 0;
     _configCache.value = null;
     _kimiJsonCache.at = 0;

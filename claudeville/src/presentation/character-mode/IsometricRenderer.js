@@ -157,6 +157,43 @@ const WORLD_FRAME_RETRY_INITIAL_MS = 1000;
 const WORLD_FRAME_RETRY_MAX_MS = 8000;
 const DEBUG_GLOBAL_OWNERS = new WeakMap();
 
+function snapshotWorldAgents(world, target) {
+    target.length = 0;
+    const agents = world?.agents?.values?.();
+    if (!agents) return target;
+    for (const agent of agents) target.push(agent);
+    return target;
+}
+
+// Mirror VisitTileAllocator._lineSlot's FIFO order once per busy door.
+function readVisitLine(reservations, buildingType, now) {
+    const waiting = [];
+    let inside = 0;
+    for (const reservation of reservations.values()) {
+        if (reservation.buildingType !== buildingType || reservation.expiresAt <= now) continue;
+        if (reservation.line) waiting.push(reservation);
+        else inside++;
+    }
+    waiting.sort((a, b) => a.queuedAt - b.queuedAt || a.queueSeq - b.queueSeq);
+    // Advance a gap from the front. Bidding for the entire tail at once
+    // would send it back to places still occupied by its predecessors.
+    // Also catch a `:line:` slot gap left after an out-of-order allocation.
+    const linePrefix = `${buildingType}:line:`;
+    let heldLineSlots = null;
+    const next = waiting.find((reservation, rank) => {
+        if (reservation.queueIndex !== rank) return true;
+        if (typeof reservation.slotId === 'string' && reservation.slotId.startsWith(linePrefix)) {
+            const slotRank = Number(reservation.slotId.slice(linePrefix.length));
+            if (Number.isInteger(slotRank) && slotRank > rank) {
+                if (!heldLineSlots) heldLineSlots = new Set(waiting.map((entry) => entry.slotId));
+                if (!heldLineSlots.has(`${linePrefix}${rank}`)) return true;
+            }
+        }
+        return false;
+    });
+    return { waiting, inside, next };
+}
+
 function isAgentDeparted(agent) {
     return agent?.isDeparted === true
         || (agent?.departedAt != null && Number.isFinite(Number(agent.departedAt)));
@@ -268,6 +305,8 @@ const ARCHIVE_FADE_DURATION_MS = 800;
 // and a departure or a gate arrival older than this is over: no walk, no fade.
 const LONG_FRAME_GAP_MS = 10_000;
 const STALE_TRANSIT_MS = 30_000;
+const SLOW_SYSTEMS_INTERVAL_MS = 250;
+const STATIONARY_OVERLAP_INTERVAL_MS = 420;
 // 2.4 — affinity proximity: how often ally pairs are re-evaluated, and how
 // many warm pairs get a shared plaza preference per pass (keeps idle
 // drift bounded in dense worlds).
@@ -391,7 +430,6 @@ export class IsometricRenderer {
         this.affinityService = options.affinityService || null;
         this._nicknames = new Map(); // identityKey -> earned nickname
         this._biographyReadGeneration = 0;
-        this._affinityProximityAccumulator = 0;
         this._allyTetherPairs = []; // warmest idle ally pairs, drawn as tethers
 
         this._chronicleChannelListener = null;
@@ -552,9 +590,14 @@ export class IsometricRenderer {
         this._frameLightSources = null;
         this.selectedAgent = null;
         this.onAgentSelect = null;
-        this._chatMatchAccumulator = 250;
+        // Visit immediately, sample crowds half a period later. Keep the
+        // longer passes off those boundaries too, even at a steady 60 Hz.
+        this._chatMatchAccumulator = SLOW_SYSTEMS_INTERVAL_MS;
+        this._crowdStatsAccumulator = SLOW_SYSTEMS_INTERVAL_MS / 2;
+        this._affinityProximityAccumulator = SLOW_SYSTEMS_INTERVAL_MS / 4;
+        this._stationaryOverlapAccumulator = STATIONARY_OVERLAP_INTERVAL_MS / 2;
         this._activeAgentsSnapshot = [];
-        this._stationaryOverlapAccumulator = 0;
+        this._completedDepartures = [];
         this._rainSplashAccumulator = 0;
         this._localAvoidanceMetrics = {
             laneCorrections: 0,
@@ -568,7 +611,6 @@ export class IsometricRenderer {
             waypointAdvances: 0,
         };
         this._crowdStats = this._emptyCrowdStats();
-        this._crowdStatsAccumulator = 0;
         this._lastAgentCount = 0;
         this._ritualSyncFrame = 0;
         this._lastRitualPoseMode = 'full';
@@ -1614,6 +1656,8 @@ export class IsometricRenderer {
         this.chronicler?.destroy?.();
         this._sortedSprites = [];
         this._allSpritesSnapshot.length = 0;
+        this._activeAgentsSnapshot.length = 0;
+        this._completedDepartures.length = 0;
         this._visibleSortedSprites.length = 0;
         this._visibleSpriteCandidates.clear();
         this._overlayPrioritizedSprites.length = 0;
@@ -2726,29 +2770,38 @@ export class IsometricRenderer {
 
             const existingId = allocator.agentReservationIds?.get?.(agent.id) || null;
             const existing = existingId ? allocator.reservations?.get?.(existingId) || null : null;
-            const hasFreshSlot = Boolean(
+            const hasLiveReservation = Boolean(
                 existing
                 && existing.expiresAt > now
                 && existing.buildingType === buildingType
-                && !existing.line
             );
             const intentChanged = Boolean(intent?.id && sprite && intent.id !== sprite._lastIntentId);
             const buildingChanged = Boolean(sprite && sprite._lastBuildingType !== buildingType);
-            const readyToRepick = Boolean(sprite && !sprite.moving && !(sprite.waitTimer > 0));
-            if (hasFreshSlot && !intentChanged && !buildingChanged && !readyToRepick && !includePending) {
-                continue;
-            }
+            // Motion renews the reservation and calls _pickTarget on dwell
+            // expiry. A zero wait timer alone can persist across slow ticks.
+            const unchanged = hasLiveReservation && !intentChanged && !buildingChanged && !includePending;
+            if (unchanged && !existing.line) continue;
 
             let group = groupsByBuilding.get(buildingType);
             if (!group) {
                 group = { building, requests: [] };
                 groupsByBuilding.set(buildingType, group);
             }
+            if (unchanged && existing.line && intent && existing.intentId === intent.id
+                && existing.buildingCapacity > 0 && Number.isInteger(existing.queueIndex)) {
+                const line = group.line ||= readVisitLine(allocator.reservations, buildingType, now);
+                const capacity = building.visitCapacity ?? existing.buildingCapacity;
+                // Fill every vacancy immediately. Only one additional visitor
+                // per door needs to step forward on this tick.
+                const vacancies = capacity - line.inside;
+                if (existing !== line.next && (vacancies <= 0 || line.waiting.indexOf(existing) >= vacancies)) continue;
+            }
             group.requests.push({ agent, sprite, building, intent });
         }
 
         let dispatched = 0;
         for (const [buildingType, group] of groupsByBuilding.entries()) {
+            if (!group.requests.length) continue;
             const results = allocator.allocateBuildingBatch(buildingType, group.requests, {
                 building: group.building,
                 now,
@@ -2772,8 +2825,7 @@ export class IsometricRenderer {
     }
 
     _updateVisitSystems(now = Date.now()) {
-        const agents = Array.from(this.world?.agents?.values?.() || []);
-        this._activeAgentsSnapshot = agents;
+        const agents = snapshotWorldAgents(this.world, this._activeAgentsSnapshot ||= []);
         this.visitIntentManager?.reconcile?.(agents, now);
         this.visitTileAllocator?.updateContext?.({
             buildings: this.world?.buildings,
@@ -2827,14 +2879,15 @@ export class IsometricRenderer {
     }
 
     _syncRitualContext() {
-        this.ritualConductor?.setContext?.({
-            world: this.world,
-            agentSprites: this.agentSprites,
+        const context = this._ritualContext ||= {
             isAgentVisible: (agentId) => {
                 const sprite = this.agentSprites.get(agentId);
                 return Boolean(sprite && !sprite.isArrivalPending?.() && !this._isGateTransit(sprite, 'departure'));
             },
-        });
+        };
+        context.world = this.world;
+        context.agentSprites = this.agentSprites;
+        this.ritualConductor?.setContext?.(context);
     }
 
     _canAcceptToolRitual(event) {
@@ -2919,14 +2972,17 @@ export class IsometricRenderer {
         });
     }
 
-    _replayActiveToolRituals({ force = false } = {}) {
+    _replayActiveToolRituals(options) {
+        const force = options?.force ?? false;
         const renderMode = this._lastRenderStats?.quality?.agentRenderMode || 'full';
         if (!force && renderMode !== 'full' && this._ritualSyncFrame % 4 !== 0) return 0;
         this._syncRitualContext();
-        return this.agentEventStream?.emitInitialToolEvents?.({
-            force,
+        const replay = this._ritualReplayOptions ||= {
+            force: false,
             shouldEmit: (event, agent) => this._canAcceptToolRitual(event, agent),
-        }) || 0;
+        };
+        replay.force = force;
+        return this.agentEventStream?.emitInitialToolEvents?.(replay) || 0;
     }
 
     _handleWorldKeyboardCommand(event) {
@@ -4429,10 +4485,9 @@ export class IsometricRenderer {
 
         // Chat matching only depends on session/tool state, not frame-perfect motion.
         this._chatMatchAccumulator += dt;
-        let slowSystemsTick = false;
-        if (this._chatMatchAccumulator >= 250) {
-            this._chatMatchAccumulator = 0;
-            slowSystemsTick = true;
+        const slowSystemsTick = this._chatMatchAccumulator >= SLOW_SYSTEMS_INTERVAL_MS;
+        if (slowSystemsTick) {
+            this._chatMatchAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
             if (!this.replay?.recorded) {
                 this._updateChatMatching();
                 this.agentEventStream?.reconcileChatPairs?.(this.agentSprites);
@@ -4451,17 +4506,20 @@ export class IsometricRenderer {
         this._releaseGateEntries();
         this._releasePortalEntries();
         if (!this._coldPortalSettled && this.agentSprites.size > 0) this._coldPortalSettled = true;
-        // 2.4 — affinity proximity re-evaluates on a slow cadence; warmth
-        // changes are gradual, so per-frame work would be wasted.
+        // Admit one periodic pass per frame. Leave collisions due for the
+        // next frame and carry overshoot so frame jitter cannot lock phases.
+        let periodicWorkRan = slowSystemsTick;
         this._affinityProximityAccumulator += dt;
-        if (this._affinityProximityAccumulator >= AFFINITY_PROXIMITY_INTERVAL_MS) {
-            this._affinityProximityAccumulator = 0;
+        if (!periodicWorkRan && this._affinityProximityAccumulator >= AFFINITY_PROXIMITY_INTERVAL_MS) {
+            this._affinityProximityAccumulator %= AFFINITY_PROXIMITY_INTERVAL_MS;
+            periodicWorkRan = true;
             this._applyAffinityProximity(chronicleNow);
         }
         this.arrivalDeparture?.update?.(now);
         this.chronicler?.update?.(dt, chronicleNow);
-        if (chronicleNow >= this._chronicleNextUpdateAt) {
+        if (!periodicWorkRan && chronicleNow >= this._chronicleNextUpdateAt) {
             this._chronicleNextUpdateAt = chronicleNow + 1000;
+            periodicWorkRan = true;
             this._updateChronicleSystems(chronicleNow);
         }
 
@@ -4471,7 +4529,8 @@ export class IsometricRenderer {
         // Particle emission is purely visual, so sprites beyond the generous
         // screen apron advance against a null sink while keeping all state.
         let shouldResort = false;
-        const completedDepartures = [];
+        const completedDepartures = this._completedDepartures;
+        completedDepartures.length = 0;
         const viewport = this._screenViewport();
         const frameMotionTimeMs = this.motionTimeMs;
         const frameLightGrade = this._lastAtmosphere?.lightGrade || null;
@@ -4523,15 +4582,17 @@ export class IsometricRenderer {
         }
         this._applyLocalAvoidance(movingSprites, dt);
         this._crowdStatsAccumulator += dt;
-        if (this._crowdStatsAccumulator >= 250 || this.agentSprites.size !== this._lastAgentCount) {
-            this._crowdStatsAccumulator = 0;
+        this._stationaryOverlapAccumulator += dt;
+        const crowdDue = this._crowdStatsAccumulator >= SLOW_SYSTEMS_INTERVAL_MS;
+        const overlapDue = this._stationaryOverlapAccumulator >= STATIONARY_OVERLAP_INTERVAL_MS;
+        if (!periodicWorkRan && (crowdDue || (!overlapDue && this.agentSprites.size !== this._lastAgentCount))) {
+            // An unscheduled roster refresh must leave the regular phase intact.
+            if (crowdDue) this._crowdStatsAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
             this._lastAgentCount = this.agentSprites.size;
             this._crowdStats = this._summarizeCrowdClusters();
             this._sampleBehaviorTelemetry(Date.now());
-        }
-        this._stationaryOverlapAccumulator += dt;
-        if (this._stationaryOverlapAccumulator >= 420) {
-            this._stationaryOverlapAccumulator = 0;
+        } else if (!periodicWorkRan && overlapDue) {
+            this._stationaryOverlapAccumulator %= STATIONARY_OVERLAP_INTERVAL_MS;
             if (!this.replay?.recorded) this._resolveStationaryOverlaps();
         }
 
@@ -4618,7 +4679,8 @@ export class IsometricRenderer {
     _updateChronicleSystems(now = Date.now()) {
         if (this._chronicleUpdating || this._disposed) return;
         this._chronicleUpdating = true;
-        const agents = Array.from(this.world?.agents?.values?.() || []);
+        // Trail capture can await hydration across several visit ticks.
+        const agents = snapshotWorldAgents(this.world, this._chronicleAgents ||= []);
         const context = {
             waterTiles: this.waterTiles,
             blockedTiles: this._monumentBlockedTiles(),
@@ -4636,6 +4698,7 @@ export class IsometricRenderer {
         ]);
         this._chronicleUpdatePromise = pending;
         pending.finally(() => {
+            agents.length = 0;
             if (this._chronicleUpdatePromise === pending) this._chronicleUpdatePromise = null;
             this._chronicleUpdating = false;
             this._reconcileChronicleBanners(Date.now());
@@ -4980,8 +5043,9 @@ export class IsometricRenderer {
         if (this._disposed || !this.harborTraffic) return false;
         if (this.frameId != null) return false;
         if (typeof document !== 'undefined' && document.hidden) return false;
-        const agents = Array.from(this.world?.agents?.values?.() || []);
+        const agents = snapshotWorldAgents(this.world, this._stoppedHarborAgents ||= []);
         this.harborTraffic.reconcile(agents, now, { repositorySources: this.world?.repositoryGitSources });
+        agents.length = 0;
         this._harborFailedPushState = this.harborTraffic.getFailedPushState?.(now) || null;
         const repos = this.harborTraffic.getPendingRepoSummaries?.() ?? [];
         const signature = this._harborPendingReposSignature(repos);
@@ -5774,10 +5838,13 @@ export class IsometricRenderer {
         }
 
         // 2. Weather/clock/grade refs on sprites + physical sit/leave bench patina observation.
-        const liveIds = new Set();
+        const liveIds = this._wave3LiveIds ||= new Set();
+        liveIds.clear();
+        let hasMovingAgent = false;
         for (const sprite of allSprites) {
             const agent = sprite?.agent;
             if (!agent?.id) continue;
+            if (sprite.moving) hasMovingAgent = true;
             liveIds.add(agent.id);
             sprite._weather = weather;
             sprite._weatherDate = this._lastAtmosphere?.effectiveDate || null;
@@ -5810,17 +5877,13 @@ export class IsometricRenderer {
             ?? (this.postFx?.isActive?.() === true ? (this.postFx?.ladder?.effectiveLevel ?? 0) : 0);
         const artifactBudget = effectBudgetMode('carried-artifacts', level);
         const zoom = this.camera?.zoom || 1;
-        const camera = this.camera;
-        const canvas = camera?.canvas;
-        const centre = camera ? {
-            x: -camera.x + (canvas?._claudeVilleCssWidth || canvas?.clientWidth || 0) / (2 * zoom),
-            y: -camera.y + (canvas?._claudeVilleCssHeight || canvas?.clientHeight || 0) / (2 * zoom),
-        } : null;
+        const showArtifacts = zoom >= ARTIFACT_MIN_ZOOM && artifactBudget > 0;
         const mends = this.agentEventStream?._mends || null;
-        const artifactCandidates = [];
+        const artifactCandidates = this._artifactCandidates ||= [];
+        artifactCandidates.length = 0;
         for (const sprite of allSprites) {
             sprite.carriedArtifact = null;
-            if (!sprite?.agent?.id) continue;
+            if (!showArtifacts || !sprite?.agent?.id) continue;
             const resolved = resolveCarriedArtifact(sprite.agent, {
                 now,
                 mendLedger: mends,
@@ -5841,13 +5904,22 @@ export class IsometricRenderer {
                 });
             }
         }
-        const admittedArtifacts = selectCarriedArtifacts(artifactCandidates, {
-            budget: artifactBudget,
-            zoom,
-            centre,
-        });
-        for (const entry of admittedArtifacts) {
-            if (entry.sprite) entry.sprite.carriedArtifact = entry.artifact;
+        if (artifactCandidates.length) {
+            const camera = this.camera;
+            const canvas = camera?.canvas;
+            const centre = camera ? {
+                x: -camera.x + (canvas?._claudeVilleCssWidth || canvas?.clientWidth || 0) / (2 * zoom),
+                y: -camera.y + (canvas?._claudeVilleCssHeight || canvas?.clientHeight || 0) / (2 * zoom),
+            } : null;
+            const admittedArtifacts = selectCarriedArtifacts(artifactCandidates, {
+                budget: artifactBudget,
+                zoom,
+                centre,
+            });
+            for (const entry of admittedArtifacts) {
+                if (entry.sprite) entry.sprite.carriedArtifact = entry.artifact;
+            }
+            artifactCandidates.length = 0;
         }
         this._workflowRibbons = assignWorkflowRibbons(agents);
         const ribbonsByAgentId = this._workflowRibbons?.byAgentId || null;
@@ -5865,13 +5937,18 @@ export class IsometricRenderer {
                 if (expiry <= now) this._allyNodCooldowns.delete(pairKey);
             }
         }
-        if (this.motionScale > 0 && allSprites.length >= 2) {
+        if (hasMovingAgent && this.motionScale > 0 && allSprites.length >= 2) {
             const nodNow = hasMotionTime ? motionTimeMs : now;
+            // Dense clusters can compare one villager with dozens of neighbors.
+            const keys = this._allyNodKeys ||= [];
+            keys.length = allSprites.length;
+            for (let i = 0; i < allSprites.length; i++) {
+                keys[i] = AgentBiography.identityKeyFor(allSprites[i]?.agent);
+            }
             let collaboratorsByKey = null;
             for (let i = 0; i < allSprites.length; i++) {
                 const a = allSprites[i];
-                if (!a?.agent) continue;
-                const keyA = AgentBiography.identityKeyFor(a.agent);
+                const keyA = keys[i];
                 if (!keyA) continue;
                 for (let j = i + 1; j < allSprites.length; j++) {
                     const b = allSprites[j];
@@ -5880,7 +5957,7 @@ export class IsometricRenderer {
                     const dx = a.x - b.x;
                     const dy = a.y - b.y;
                     if (dx * dx + dy * dy > 38 * 38) continue;
-                    const keyB = AgentBiography.identityKeyFor(b.agent);
+                    const keyB = keys[j];
                     if (!keyB || keyB === keyA) continue;
                     const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
                     if (now < (this._allyNodCooldowns.get(pairKey) || 0)) continue;

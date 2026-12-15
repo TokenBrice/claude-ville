@@ -115,14 +115,12 @@ function emptyBuckets() {
     return out;
 }
 
-function toAgentArray(source) {
+function agentValues(source) {
     if (!source) return [];
-    if (Array.isArray(source)) return source.filter(Boolean);
-    // A World instance.
-    if (source.agents) return toAgentArray(source.agents);
-    // A Map of agents.
-    if (typeof source.values === 'function') return [...source.values()].filter(Boolean);
-    if (typeof source[Symbol.iterator] === 'function') return [...source].filter(Boolean);
+    if (Array.isArray(source)) return source;
+    if (source.agents) return agentValues(source.agents);
+    if (typeof source.values === 'function') return source.values();
+    if (typeof source[Symbol.iterator] === 'function') return source;
     return [];
 }
 
@@ -138,8 +136,8 @@ function isBucketed(value) {
  */
 export function bucketAgents(source) {
     const out = emptyBuckets();
-    for (const agent of toAgentArray(source)) {
-        out[bucketForStatus(agent?.status)].push(agent);
+    for (const agent of agentValues(source)) {
+        if (agent) out[bucketForStatus(agent.status)].push(agent);
     }
     for (const name of SIGNAL_BUCKETS) out[name].sort(compareByWaitAge);
     return out;
@@ -152,18 +150,16 @@ export function buckets(world) {
 
 /** Integer counts per bucket, plus `total` and `actionable`. */
 export function bucketCounts(source) {
-    const bucketed = isBucketed(source) ? source : bucketAgents(source);
     const counts = {};
-    let total = 0;
-    let actionable = 0;
-    for (const name of SIGNAL_BUCKETS) {
-        const size = bucketed[name].length;
-        counts[name] = size;
-        total += size;
-        if (isActionableBucket(name)) actionable += size;
+    const bucketed = isBucketed(source);
+    for (const name of SIGNAL_BUCKETS) counts[name] = bucketed ? source[name].length : 0;
+    if (!bucketed) {
+        for (const agent of agentValues(source)) {
+            if (agent) counts[bucketForStatus(agent.status)]++;
+        }
     }
-    counts.total = total;
-    counts.actionable = actionable;
+    counts.total = SIGNAL_BUCKETS.reduce((sum, name) => sum + counts[name], 0);
+    counts.actionable = ACTIONABLE_BUCKETS.reduce((sum, name) => sum + counts[name], 0);
     return counts;
 }
 
@@ -177,10 +173,15 @@ export function bucketCounts(source) {
  * bucket: urgency is wait age, and bucket precedence is a display concern.
  */
 export function actionableAgents(source) {
-    const bucketed = isBucketed(source) ? source : bucketAgents(source);
     const out = [];
-    for (const name of ACTIONABLE_BUCKETS) out.push(...bucketed[name]);
-    return out.sort(compareByWaitAge);
+    if (isBucketed(source)) {
+        for (const name of ACTIONABLE_BUCKETS) out.push(...source[name]);
+    } else {
+        for (const agent of agentValues(source)) {
+            if (agent && isActionableStatus(agent.status)) out.push(agent);
+        }
+    }
+    return out.length > 1 ? out.sort(compareByWaitAge) : out;
 }
 
 /**

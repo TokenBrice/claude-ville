@@ -13,11 +13,13 @@ const { createMcpJournal } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
 const { fileURLToPath } = require('url');
-const { dedupeGitEvents, extractCommand, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
+const { frozenGitEventFields, dedupeGitEvents, extractCommand, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const {
   clearTailCache,
   createDetailResponse,
   fileSignature,
+  sessionFileReadFailed,
+  trimCache,
   normalizeCacheTokens,
   readLinuxProcess,
   readStateWindow,
@@ -132,7 +134,8 @@ const CODEX_TOTAL_CACHE_FIELD_MAP = Object.freeze({
 });
 
 const _rolloutFileBySessionId = new Map();
-const _sessionNamesCache = { signature: '', value: new Map() };
+let _sessionNamesCache = null;
+const _rolloutFolds = new Map();
 const _earlyMetadataCache = new Map();
 const _turnMetadataCache = new Map();
 // The bounded historical index is revisited during reconciliation. Ordinary
@@ -181,30 +184,61 @@ function parseTimestampMs(value) {
   return Number.isFinite(ts) ? ts : 0;
 }
 
-function readCodexSessionNames() {
-  const signature = fileSignature(SESSION_INDEX_FILE);
-  if (_sessionNamesCache.signature === signature) return _sessionNamesCache.value;
+function guardAt(fd, size) {
+  const guard = Buffer.allocUnsafe(Math.min(256, size));
+  return fs.readSync(fd, guard, 0, guard.length, size - guard.length) === guard.length ? guard : null;
+}
 
-  const names = new Map();
-  const seenAt = new Map();
+function guardedGrowth(fd, cached, stat) {
+  return cached?.guard && cached.dev === stat.dev && cached.ino === stat.ino
+    && stat.size > cached.size && stat.mtimeMs >= cached.mtimeMs
+    && guardAt(fd, cached.size)?.equals(cached.guard);
+}
+
+function readCodexSessionNames(rollouts) {
+  const wanted = new Set();
+  for (const { threadId, sessionId } of rollouts) {
+    wanted.add(threadId);
+    wanted.add(sessionId);
+  }
+  if (!wanted.size) return new Map();
+  const signature = fileSignature(SESSION_INDEX_FILE);
+  const previous = _sessionNamesCache && [...wanted].every(id => _sessionNamesCache.covered.has(id))
+    ? _sessionNamesCache : null;
+  if (previous?.signature === signature) return previous.names;
+  _sessionNamesCache = null;
+  if (signature === 'missing') return new Map();
+  let fd;
   try {
-    const lines = fs.readFileSync(SESSION_INDEX_FILE, 'utf-8').split('\n');
+    fd = fs.openSync(SESSION_INDEX_FILE, 'r');
+    const stat = fs.fstatSync(fd);
+    const append = previous?.complete && guardedGrowth(fd, previous, stat);
+    const start = append ? previous.size : 0;
+    const bytes = Buffer.allocUnsafe(stat.size - start);
+    if (fs.readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) return new Map();
+    const covered = append ? previous.covered : wanted;
+    const names = append ? previous.names : new Map();
+    const seenAt = append ? previous.seenAt : new Map();
+    const lines = bytes.toString('utf8').split('\n');
     for (const entry of parseJsonLines(lines, { source: 'codex', file: SESSION_INDEX_FILE })) {
       const id = typeof entry.id === 'string' ? entry.id.trim() : '';
       const name = typeof entry.thread_name === 'string' ? entry.thread_name.trim() : '';
-      if (!id || !name) continue;
-
+      if (!id || !name || !covered.has(id)) continue;
       const updatedAt = parseTimestampMs(entry.updated_at);
-      const previous = seenAt.get(id) || 0;
-      if (names.has(id) && updatedAt && previous && updatedAt < previous) continue;
+      const prior = seenAt.get(id) || 0;
+      if (names.has(id) && updatedAt && prior && updatedAt < prior) continue;
       names.set(id, name);
       seenAt.set(id, updatedAt || Date.now());
     }
-  } catch { /* ignore malformed or missing session index */ }
-
-  _sessionNamesCache.signature = signature;
-  _sessionNamesCache.value = names;
-  return names;
+    if (covered.size <= 512 && signature === fileSignature(SESSION_INDEX_FILE)) {
+      _sessionNamesCache = {
+        signature, names, seenAt, covered, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs,
+        guard: guardAt(fd, stat.size), complete: bytes.at(-1) === 10,
+      };
+    }
+    return names;
+  } catch { return new Map(); }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 // ─── Rollout parsing ──────────────────────────────────────
@@ -317,12 +351,15 @@ function readLatestTurnMetadata(filePath) {
   const identity = earlyMetadataIdentity(filePath);
   if (!identity) return null;
   if (sameEarlyMetadataIdentity(cached, identity)) return cached.metadata;
-  const appended = cached && cached.ino === identity.ino && identity.size > cached.size;
+  let appended = false;
 
   let fd = null;
   try {
     fd = fs.openSync(filePath, 'r');
     const stat = fs.fstatSync(fd);
+    if (!sameEarlyMetadataIdentity(identity, stat)) return null;
+    appended = guardedGrowth(fd, cached, stat);
+    identity.guard = guardAt(fd, stat.size);
     let position = stat.size;
     // Include the old final chunk so a formerly partial JSONL record can finish.
     const scanStart = appended ? Math.max(0, cached.size - METADATA_BACKSCAN_CHUNK_BYTES) : 0;
@@ -446,6 +483,7 @@ function earlyMetadataIdentity(filePath) {
     return {
       size: stat.size,
       mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
       ino: stat.ino || 0,
       dev: stat.dev || 0,
     };
@@ -456,8 +494,11 @@ function earlyMetadataIdentity(filePath) {
 
 function sameEarlyMetadataIdentity(cached, identity) {
   return cached
+    && !cached.dirty
     && cached.size === identity.size
     && cached.mtimeMs === identity.mtimeMs
+    && cached.ctimeMs === identity.ctimeMs
+    && cached.dev === identity.dev
     && cached.ino === identity.ino;
 }
 
@@ -654,11 +695,14 @@ function readTurnTracker(filePath) {
     identity = {
       size: fstat.size,
       mtimeMs: fstat.mtimeMs,
+      ctimeMs: fstat.ctimeMs,
       ino: fstat.ino || 0,
       dev: fstat.dev || 0,
     };
     if (sameEarlyMetadataIdentity(cached, identity)) return cached.state;
-    const appended = cached && cached.ino === identity.ino && identity.size > cached.size && cached.scannedTo <= identity.size;
+    const appended = guardedGrowth(fd, cached, identity)
+      && identity.size - cached.scannedTo <= MAX_METADATA_BACKSCAN_BYTES;
+    identity.guard = guardAt(fd, identity.size);
 
     if (appended) {
       const length = identity.size - cached.scannedTo;
@@ -778,6 +822,7 @@ function readEarlyMetadata(filePath) {
     head
     && head.dev === identity.dev
     && head.ino === identity.ino
+    && identity.size > cached.size && identity.mtimeMs >= cached.mtimeMs
     && identity.size >= head.size
     && readHeadText(filePath, HEAD_GUARD_BYTES).startsWith(head.guard)
   ) {
@@ -801,7 +846,7 @@ function readEarlyMetadata(filePath) {
     gitBranch: null,
     accountId: null,
   };
-  let boundary = cached?.boundary || null;
+  let boundary = null;
 
   const headLines = headText.split('\n');
   const lines = headLines.slice(0, MAX_METADATA_LINES);
@@ -910,6 +955,37 @@ function createActiveRolloutScanContext(filePath) {
     gitEntries: windows.get(GIT_EVENT_SCAN_LINES) || [],
   };
 }
+
+// Keep only the reduced values, never another copy of the 5,000-line
+// window. Dialogue expires with time and a git scan can resolve a pending
+// repository or freeze new fields without changing the rollout.
+function activeRolloutFold(filePath, fullSessionId) {
+  const key = fileSignature(filePath);
+  const cached = _rolloutFolds.get(filePath);
+  if (cached?.key === key && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) {
+    return cached;
+  }
+  const context = createActiveRolloutScanContext(filePath);
+  const detail = parseRollout(filePath, context);
+  const gitEvents = getGitEvents(filePath, {
+    provider: 'codex', sessionId: fullSessionId, project: detail.project || null,
+  }, context.gitEntries);
+  const fold = {
+    key, detail, gitEvents,
+    frozen: gitEvents.map(event => [event.id, frozenGitEventFields(event.id)]),
+    tokenUsage: getTokenUsage(filePath, context.tokenEntries),
+    limits: context.tokenEntries.filter(entry => entry?.payload?.type === 'token_count' && entry.payload.rate_limits)
+      .map(entry => ({ timestamp: entry.timestamp, payload: { type: 'token_count', rate_limits: entry.payload.rate_limits } })),
+  };
+  _rolloutFolds.delete(filePath);
+  if (key !== 'missing' && !sessionFileReadFailed(filePath) && !gitEvents.some(event => event.unresolved)
+    && key === fileSignature(filePath)) {
+    _rolloutFolds.set(filePath, fold);
+    trimCache(_rolloutFolds, 256);
+  }
+  return fold;
+}
+
 function projectCodexTodos(value) {
   if (!Array.isArray(value)) return null;
   return value.slice(0, 64).flatMap((item) => {
@@ -1203,7 +1279,7 @@ function parseRollout(filePath, scanContext = null) {
     home: path.dirname(CODEX_DIR),
   });
   detail.lastResults = lastResults;
-  detail.dialogue = pickDialogue(candidates, { now: Date.now() });
+  detail.dialogueCandidates = candidates;
 
   return detail;
 }
@@ -2329,24 +2405,23 @@ class CodexAdapter {
       }
     }
     const rollouts = scanRecentRollouts(activeThresholdMs, { force, activeThreads });
-    const sessionNames = readCodexSessionNames();
     const sessions = [];
     const parsedRollouts = [];
     const sessionIdByThreadId = new Map();
 
     for (const { filePath, mtime, fileName } of rollouts) {
-      const scanContext = createActiveRolloutScanContext(filePath);
-      const detail = parseRollout(filePath, scanContext);
-      if (mtime < cutoff && !activeThreads.has(detail.agentId)) continue;
-      noteCodexRateLimits(detail.accountId, scanContext.tokenEntries);
-      // Extract session ID from the filename: rollout-2025-01-22T10-30-00-abc123.jsonl
       const fullSessionId = rolloutSessionId(fileName);
+      const fold = activeRolloutFold(filePath, fullSessionId);
+      const { detail } = fold;
+      if (mtime < cutoff && !activeThreads.has(detail.agentId)) continue;
+      noteCodexRateLimits(detail.accountId, fold.limits);
       const sessionId = fullSessionId.slice('codex-'.length);
       _rolloutFileBySessionId.set(fullSessionId, filePath);
       const threadId = detail.agentId || sessionId;
       sessionIdByThreadId.set(threadId, fullSessionId);
-      parsedRollouts.push({ filePath, mtime, detail, scanContext, sessionId, fullSessionId, threadId });
+      parsedRollouts.push({ filePath, mtime, detail, fold, sessionId, fullSessionId, threadId });
     }
+    const sessionNames = readCodexSessionNames(parsedRollouts);
     seedCodexRateLimits(parsedRollouts);
     const activeSessionIds = new Set(parsedRollouts.map((rollout) => rollout.fullSessionId));
     for (const sessionId of _rolloutFileBySessionId.keys()) {
@@ -2357,7 +2432,7 @@ class CodexAdapter {
     const t3Lineage = readT3Lineage('codex', codexThreadIds);
     const t3Titles = readT3RenamedTitles('codex', codexThreadIds);
 
-    for (const { filePath, mtime, detail, scanContext, sessionId, fullSessionId, threadId } of parsedRollouts) {
+    for (const { filePath, mtime, detail, fold, sessionId, fullSessionId, threadId } of parsedRollouts) {
       const jobs = mcpThreads.get(threadId);
       const job = jobs?.at(-1);
       const finished = job?.endedAt && job.endedAt >= (detail.turnStartedAt || 0);
@@ -2403,18 +2478,14 @@ class CodexAdapter {
         lastMessage: detail.lastMessage,
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
-        dialogue: detail.dialogue,
+        dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
         workingSet: detail.workingSet,
         lastResults: detail.lastResults,
         lastPrompt: detail.lastPrompt,
         todos: detail.todos,
         gitBranch: detail.gitBranch,
-        tokenUsage: withObservedContextWindow(getTokenUsage(filePath, scanContext.tokenEntries), inferCodexModel(detail)),
-        gitEvents: getGitEvents(filePath, {
-          provider: 'codex',
-          sessionId: fullSessionId,
-          project: detail.project || null,
-        }, scanContext.gitEntries),
+        tokenUsage: withObservedContextWindow({ ...fold.tokenUsage }, inferCodexModel(detail)),
+        gitEvents: fold.gitEvents.slice(),
         ...(job ? { subagentKind: 'mcp' } : (t3Link ? { subagentKind: 'delegate' } : {})),
         ...(t3Delegates && t3Delegates.count > 0 ? {
           backgroundPending: {
@@ -2530,8 +2601,9 @@ class CodexAdapter {
   invalidateCaches() {
     clearTailCache('codex');
     _rolloutFileBySessionId.clear();
-    _sessionNamesCache.signature = '';
-    _sessionNamesCache.value = new Map();
+    _sessionNamesCache = null;
+    _rolloutFolds.clear();
+    _turnMetadataCache.clear();
     _earlyMetadataCache.clear();
     _turnTrackerCache.clear();
     // Keep rollout discovery metadata across ordinary provider invalidations.
@@ -2545,13 +2617,9 @@ class CodexAdapter {
       if (cached) {
         // Force a metadata refresh while retaining the last transcript
         // boundary across append notifications.
-        _earlyMetadataCache.set(dirty.path, { ...cached, size: -1, mtimeMs: -1 });
+        _earlyMetadataCache.set(dirty.path, { ...cached, dirty: true });
       }
-      _turnMetadataCache.delete(dirty.path);
-    }
-    if (dirty.kind === 'metadata') {
-      _sessionNamesCache.signature = '';
-      _sessionNamesCache.value = new Map();
+      _rolloutFolds.delete(dirty.path);
     }
     if (
       dirty.kind === 'transcript'

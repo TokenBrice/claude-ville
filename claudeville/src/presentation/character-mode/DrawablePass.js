@@ -1,3 +1,6 @@
+import { Building } from '../../domain/entities/Building.js';
+import { SpriteRenderer } from './SpriteRenderer.js';
+import { sourceGeneration } from './Compositor.js';
 import { TILE_HALF_HEIGHT, worldToTile } from './Projection.js';
 import { frontEdgeFoot, landmarkFootprint } from './FootprintField.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
@@ -119,7 +122,8 @@ function initializeDepthDrawable(drawable, kind, sortY, payload, drawFallback, s
 }
 
 function drawAgent(ctx, zoom, context, sprite) {
-    sprite?.setGpuWorldEnabled?.(context.gpuWorldActive === true);
+    const gpu = context.gpuWorldActive === true;
+    if (!gpu || sprite?.gpuWorldEnabled !== true) sprite?.setGpuWorldEnabled?.(gpu);
     sprite?.draw?.(ctx, zoom, context.agentRenderMode || 'full');
 }
 
@@ -182,7 +186,7 @@ function sceneCategorySemantics(category) {
     return semantics;
 }
 
-function pooledDepthDrawable(target, kind, sortY, payload, drawFallback, semantics) {
+function framePool(target) {
     let pool = _framePools.get(target);
     if (!pool) {
         pool = {
@@ -192,9 +196,15 @@ function pooledDepthDrawable(target, kind, sortY, payload, drawFallback, semanti
             fallback: [],
             fallbackCursor: 0,
             generation: 0,
+            order: [],
+            sorted: [],
         };
         _framePools.set(target, pool);
     }
+    return pool;
+}
+
+function pooledDepthDrawable(pool, kind, sortY, payload, drawFallback, semantics) {
     let drawable = null;
     const entity = payload?.building || payload?.agent || payload?.sprite || null;
     const poolKey = payload?.column != null
@@ -262,17 +272,16 @@ export function appendDepthSortedDrawables(target, {
     zoom = 1,
     occlusion = null,
 } = {}) {
-    const pool = _framePools.get(target);
-    if (pool) {
-        pool.fallbackCursor = 0;
-        pool.generation += 1;
-        const previous = pool.stablePrevious;
-        pool.stablePrevious = pool.stableCurrent;
-        pool.stableCurrent = previous;
-        pool.stableCurrent.clear();
-    }
+    const pool = framePool(target);
+    const hasPrefix = target.length > 0;
+    pool.fallbackCursor = 0;
+    pool.generation += 1;
+    const previous = pool.stablePrevious;
+    pool.stablePrevious = pool.stableCurrent;
+    pool.stableCurrent = previous;
+    pool.stableCurrent.clear();
     for (const drawable of buildingDrawables) {
-        pushDepthDrawable(target, pooledDepthDrawable(target, drawable.kind, drawable.sortY, drawable, drawBuilding));
+        pushDepthDrawable(target, pooledDepthDrawable(pool, drawable.kind, drawable.sortY, drawable, drawBuilding));
     }
     // The frame's occlusion context: the one resolveSceneCategoryOcclusion
     // prepared earlier this frame for these drawables (so the hull verdicts
@@ -282,7 +291,12 @@ export function appendDepthSortedDrawables(target, {
     frame.consumed = true;
     const resolvedAssets = frame.resolvedAssets;
     const splitBuildings = frame.splitBuildings;
-    const allBuildings = frame.allBuildings;
+    const floors = _openFloorScratch;
+    floors.length = 0;
+    for (const building of frame.allBuildings) {
+        if (building.isOpenFloor === Building.prototype.isOpenFloor && !building.openFloor?.length) continue;
+        if (building.isOpenFloor) floors.push(building);
+    }
     const bridgeRails = _bridgeRailScratch;
     bridgeRails.length = 0;
     for (const drawable of propDrawables) {
@@ -305,7 +319,7 @@ export function appendDepthSortedDrawables(target, {
     for (let index = 0; index < offshoreProps.length; index++) {
         const payload = offshoreProps[index];
         pushDepthDrawable(target, pooledDepthDrawable(
-            target,
+            pool,
             OFFSHORE_STANDING_KIND,
             payload.sortY,
             payload,
@@ -315,7 +329,7 @@ export function appendDepthSortedDrawables(target, {
     }
     let occludingProps = null;
     for (const sprite of agentSprites) {
-        pushDepthDrawable(target, pooledDepthDrawable(target, 'agent', agentSortY(sprite, splitBuildings, allBuildings, bridgeRails, sprites), sprite, drawAgent));
+        pushDepthDrawable(target, pooledDepthDrawable(pool, 'agent', agentSortY(sprite, splitBuildings, floors, bridgeRails, sprites), sprite, drawAgent));
     }
     if (agentSprites.length) {
         updateAgentWorldOcclusion({
@@ -328,6 +342,7 @@ export function appendDepthSortedDrawables(target, {
         });
     }
     bridgeRails.length = 0;
+    floors.length = 0;
     for (const entry of sceneCategoryFrame?.entries || []) {
         const category = entry.category;
         for (const item of entry.items) {
@@ -344,7 +359,7 @@ export function appendDepthSortedDrawables(target, {
                 sortY = item._occlusionSortY;
             }
             const drawable = pooledDepthDrawable(
-                target,
+                pool,
                 category.id,
                 sortY,
                 item,
@@ -361,17 +376,51 @@ export function appendDepthSortedDrawables(target, {
     // descriptor (and so no prop sprite or world host) past this frame.
     _occluderScratch.length = 0;
     for (const drawable of chronicleMonumentDrawables) {
-        pushDepthDrawable(target, pooledDepthDrawable(target, 'chronicle-monument', drawable.sortY, drawable, drawChronicleMonument));
+        pushDepthDrawable(target, pooledDepthDrawable(pool, 'chronicle-monument', drawable.sortY, drawable, drawChronicleMonument));
     }
     for (const drawable of familiarDrawables) {
-        pushDepthDrawable(target, pooledDepthDrawable(target, drawable.kind || 'familiar-motes', drawable.sortY, drawable, drawFamiliarMotes));
+        pushDepthDrawable(target, pooledDepthDrawable(pool, drawable.kind || 'familiar-motes', drawable.sortY, drawable, drawFamiliarMotes));
     }
     appendParticleDrawables(target, particles);
-    const activePool = _framePools.get(target);
-    for (let index = activePool?.fallbackCursor || 0; index < (activePool?.fallback.length || 0); index++) {
-        clearPooledDrawable(activePool.fallback[index]);
+    for (let index = pool.fallbackCursor; index < pool.fallback.length; index++) {
+        clearPooledDrawable(pool.fallback[index]);
+    }
+    sortFrame(target, pool, hasPrefix);
+}
+
+// Replay only indices, never previous payloads. The original sequence breaks
+// every tie, so a monotone replay is exactly the canonical painter order.
+// Moving bodies usually perturb just a few runs of the previous order.
+function sortFrame(target, { order, sorted }, hasPrefix) {
+    const n = target.length;
+    if (!hasPrefix && order.length === n) {
+        let ordered = true;
+        for (let i = 0; i < n; i++) {
+            const item = target[order[i]];
+            sorted[i] = item;
+            if (ordered && i && compareDepthDrawables(sorted[i - 1], item) > 0) ordered = false;
+        }
+        for (let i = 0; i < n; i++) {
+            target[i] = sorted[i];
+            sorted[i] = null;
+        }
+        if (ordered) return;
     }
     target.sort(compareDepthDrawables);
+    order.length = hasPrefix ? 0 : n;
+    if (hasPrefix) return;
+    for (let i = 0; i < n; i++) {
+        // A repeated prop object has only one sequence field. Never replay
+        // a non-permutation, even when the two wrappers look identical.
+        const index = target[i].sequence;
+        if (!(index >= 0 && index < n) || sorted[index]) {
+            order.length = 0;
+            break;
+        }
+        sorted[index] = true;
+        order[i] = index;
+    }
+    sorted.fill(null, 0, n);
 }
 
 // Phase 2 — the frame's occlusion context: the building splits and columns,
@@ -797,7 +846,10 @@ function behindSplit(x, y, splitBuildings, sprites = null) {
 function onOpenFloor(x, y, buildings) {
     if (!buildings.length || !Number.isFinite(x) || !Number.isFinite(y)) return false;
     const tile = worldToTile(x, y);
-    return buildings.some((building) => building?.isOpenFloor?.(tile.tileX, tile.tileY) === true);
+    for (let i = 0; i < buildings.length; i++) {
+        if (buildings[i]?.isOpenFloor?.(tile.tileX, tile.tileY) === true) return true;
+    }
+    return false;
 }
 
 // The back-half depth such a point takes, else null.
@@ -821,6 +873,7 @@ function behindSplitSortY(x, y, splitBuildings, sprites = null) {
 // body anywhere else (the bank by the end posts, the water under the arch)
 // keeps its ground Y, so the rail still covers what stands behind it.
 const _bridgeRailScratch = [];
+const _openFloorScratch = [];
 
 function onBridgeWalk(tileX, tileY, walk) {
     if (!walk) return false;
@@ -908,6 +961,7 @@ function acquireWorldOccluder(index) {
         };
         _worldOccluderPool[index] = occ;
     }
+    occ.revision = 0;
     return occ;
 }
 
@@ -1066,6 +1120,7 @@ function occluderClipRanges(occ, agentDepth, boxLeft, boxRight, outRanges, range
     const raw = _clipRangeRaw;
     raw.length = 0;
     let rawCount = 0;
+    let ordered = true;
     for (let i = 0; i < occ.columns.length; i++) {
         const col = occ.columns[i];
         if (!(col.sortY > agentDepth)) continue;
@@ -1075,6 +1130,7 @@ function occluderClipRanges(occ, agentDepth, boxLeft, boxRight, outRanges, range
             pair = [0, 0];
             _clipRangePairPool[rawCount] = pair;
         }
+        if (rawCount && col.worldLeft < raw[rawCount - 1][0]) ordered = false;
         pair[0] = col.worldLeft;
         pair[1] = col.worldRight;
         raw.push(pair);
@@ -1082,7 +1138,7 @@ function occluderClipRanges(occ, agentDepth, boxLeft, boxRight, outRanges, range
     }
     outRanges.length = 0;
     if (rawCount === 0) return outRanges;
-    if (rawCount > 1) raw.sort(compareClipRange);
+    if (!ordered) raw.sort(compareClipRange);
     let outCount = 0;
     let first = rangePool[outCount];
     if (!first) {
@@ -1114,6 +1170,63 @@ function occluderClipRanges(occ, agentDepth, boxLeft, boxRight, outRanges, range
     return outRanges;
 }
 
+// The scratch descriptors and columns are overwritten in place. Snapshot
+// their effective geometry once per nearby drawable, with a unique revision
+// so that changing candidate order or swapping equal-sized masks invalidates
+// every affected sprite. AssetManager and static props replace alpha masks
+// on invalidation. Arbitrary custom hit tests have no such guarantee.
+const _occluderVersions = new WeakMap();
+const _nearbyOccluders = [];
+let _occluderRevision = 0;
+
+function occluderRevision(occ) {
+    if (occ.revision) return occ.revision;
+    const d = occ.drawable;
+    const prop = d.payload?.sprite;
+    const cols = occ.columns;
+    const count = cols?.length || 0;
+    // Weak source identities keep the snapshots independent of the art
+    // lifetime when World suspends or a pose sheet is released.
+    const mask = sourceGeneration(occ.mask);
+    const image = sourceGeneration(occ.image);
+    let prev = _occluderVersions.get(d);
+    if (prev && prev.id === occ.id && prev.kind === occ.kind && prev.mask === mask
+        && prev.image === image && prev.dx === occ.dx && prev.dy === occ.dy
+        && prev.w === occ.w && prev.h === occ.h && prev.rowStart === occ.rowStart
+        && prev.sortY === occ.sortY && prev.visible === d.visible && prev.cutaway === d.cutaway
+        && prev.propRevision === prop?._gpuCacheRevision && prev.columns.length === count * 3) {
+        let i = 0;
+        for (; i < count; i++) {
+            const col = cols[i];
+            if (prev.columns[i * 3] !== col.worldLeft || prev.columns[i * 3 + 1] !== col.worldRight
+                || prev.columns[i * 3 + 2] !== col.sortY) break;
+        }
+        if (i === count) return occ.revision = prev.revision;
+    }
+    if (!prev) _occluderVersions.set(d, prev = { columns: [] });
+    prev.revision = ++_occluderRevision;
+    prev.id = occ.id;
+    prev.kind = occ.kind;
+    prev.mask = mask;
+    prev.image = image;
+    prev.dx = occ.dx;
+    prev.dy = occ.dy;
+    prev.w = occ.w;
+    prev.h = occ.h;
+    prev.rowStart = occ.rowStart;
+    prev.sortY = occ.sortY;
+    prev.visible = d.visible;
+    prev.cutaway = d.cutaway;
+    prev.propRevision = prop?._gpuCacheRevision;
+    prev.columns.length = count * 3;
+    for (let i = 0; i < count; i++) {
+        prev.columns[i * 3] = cols[i].worldLeft;
+        prev.columns[i * 3 + 1] = cols[i].worldRight;
+        prev.columns[i * 3 + 2] = cols[i].sortY;
+    }
+    return occ.revision = prev.revision;
+}
+
 /**
  * Sets `sprite._occludedByWorld`, `sprite._worldOccluders`, and syncs
  * `sprite._behindBuilding` / `sprite._behindBuildingDrawable` from opaque-pixel
@@ -1130,10 +1243,16 @@ export function updateAgentWorldOcclusion({
 } = {}) {
     const resolvedAssets = assets || sprites?.assets || null;
     const occluders = collectWorldOccluders(buildingDrawables, propDrawables, resolvedAssets, zoom);
+    const staticHitTest = typeof sprites?.hitTest !== 'function'
+        || (sprites.hitTest === SpriteRenderer.prototype.hitTest && sprites.assets === resolvedAssets);
+    // SpriteRenderer reads exactly the same mask and dimensions collected
+    // above. Only dispatch another lookup for a custom renderer.
+    const probeRenderer = staticHitTest ? null : sprites;
+    const nearby = _nearbyOccluders;
     for (const sprite of agentSprites || []) {
         if (!sprite) continue;
         const hits = sprite._worldOccluders || (sprite._worldOccluders = []);
-        hits.length = 0;
+        const memo = sprite._occlusionMemo || (sprite._occlusionMemo = { revisions: [] });
         const hitPool = sprite._worldOccluderPool || (sprite._worldOccluderPool = []);
         let hitCount = 0;
         if (
@@ -1142,6 +1261,10 @@ export function updateAgentWorldOcclusion({
             || !Number.isFinite(sprite.x)
             || !Number.isFinite(sprite.y)
         ) {
+            hits.length = 0;
+            memo.valid = false;
+            memo.firstBuilding = null;
+            memo.canvas = null;
             sprite._occludedByWorld = false;
             sprite._behindBuilding = false;
             sprite._behindBuildingDrawable = null;
@@ -1163,18 +1286,55 @@ export function updateAgentWorldOcclusion({
         const boxH = Math.max(1, boxBottom - boxTop);
         const agentDepth = Number.isFinite(sprite._depthSortY) ? sprite._depthSortY : sprite.y;
 
-        let pointHitMask = 0;
-        let firstBuildingDrawable = null;
+        let count = 0;
         for (let oi = 0; oi < occluders.length; oi++) {
             const occ = occluders[oi];
             if (!(occ.sortY > agentDepth)) continue;
             if (boxRight <= occ.left || boxLeft >= occ.right || boxBottom <= occ.top || boxTop >= occ.bottom) continue;
+            nearby[count++] = occ;
+        }
+        if (!count && !hits.length && !hitPool[0]?.drawable) {
+            memo.valid = false;
+            memo.firstBuilding = null;
+            memo.canvas = null;
+            sprite._occludedByWorld = false;
+            sprite._behindBuilding = Boolean(sprite._splitBehindBuilding);
+            sprite._behindBuildingDrawable = sprite._splitBehindDrawable || null;
+            continue;
+        }
+        const pose = sprite._poseCell;
+        const canvas = sourceGeneration(pose?.canvas);
+        let unchanged = staticHitTest && memo.valid && memo.hits === hits && memo.count === hits.length
+            && memo.x === sprite.x && memo.y === sprite.y && memo.lift === lift
+            && memo.left === boxLeft && memo.right === boxRight && memo.top === boxTop && memo.bottom === boxBottom
+            && memo.depth === agentDepth && memo.selected === sprite.selected && memo.zoom === zoom
+            && memo.group === pose?.group && memo.sx === pose?.sx && memo.sy === pose?.sy
+            && memo.sw === pose?.sw && memo.sh === pose?.sh && memo.canvas === canvas
+            && memo.assetVersion === resolvedAssets?.assetVersion;
+        for (let i = 0; i < count; i++) {
+            const revision = occluderRevision(nearby[i]);
+            if (memo.revisions[i] !== revision) unchanged = false;
+            memo.revisions[i] = revision;
+        }
+        if (unchanged && count === memo.revisions.length) {
+            // agentSortY refreshes split state even on a cache hit.
+            sprite._occludedByWorld = memo.occluded;
+            sprite._behindBuilding = memo.occluded || Boolean(sprite._splitBehindBuilding);
+            sprite._behindBuildingDrawable = memo.firstBuilding || sprite._splitBehindDrawable || null;
+            continue;
+        }
+        memo.revisions.length = count;
+        hits.length = 0;
+        let pointHitMask = 0;
+        let firstBuildingDrawable = null;
+        for (let oi = 0; oi < count; oi++) {
+            const occ = nearby[oi];
             let occHit = false;
             for (let yi = 0; yi < 3; yi++) {
                 const py = boxTop + boxH * OCCLUSION_GRID_Y[yi];
                 for (let xi = 0; xi < 3; xi++) {
                     const px = boxLeft + boxW * OCCLUSION_GRID_X[xi];
-                    if (occluderPointOpaque(occ, px, py, agentDepth, sprites)) {
+                    if (occluderPointOpaque(occ, px, py, agentDepth, probeRenderer)) {
                         pointHitMask |= 1 << (yi * 3 + xi);
                         occHit = true;
                     }
@@ -1183,10 +1343,10 @@ export function updateAgentWorldOcclusion({
             if (!occHit && sprite.selected) {
                 // Selected villager: check top/bottom corners too so partial
                 // overlap behind a roof gable still receives the masked x-ray.
-                occHit = occluderPointOpaque(occ, boxLeft + boxW * 0.5, boxTop + boxH * 0.08, agentDepth, sprites)
-                    || occluderPointOpaque(occ, boxLeft + boxW * 0.5, boxTop + boxH * 0.92, agentDepth, sprites)
-                    || occluderPointOpaque(occ, boxLeft + boxW * 0.12, boxTop + boxH * 0.5, agentDepth, sprites)
-                    || occluderPointOpaque(occ, boxLeft + boxW * 0.88, boxTop + boxH * 0.5, agentDepth, sprites);
+                occHit = occluderPointOpaque(occ, boxLeft + boxW * 0.5, boxTop + boxH * 0.08, agentDepth, probeRenderer)
+                    || occluderPointOpaque(occ, boxLeft + boxW * 0.5, boxTop + boxH * 0.92, agentDepth, probeRenderer)
+                    || occluderPointOpaque(occ, boxLeft + boxW * 0.12, boxTop + boxH * 0.5, agentDepth, probeRenderer)
+                    || occluderPointOpaque(occ, boxLeft + boxW * 0.88, boxTop + boxH * 0.5, agentDepth, probeRenderer);
             }
             if (!occHit) continue;
             let hitEntry = hitPool[hitCount];
@@ -1240,10 +1400,33 @@ export function updateAgentWorldOcclusion({
         }
         const headAndChest = Boolean((pointHitMask & (1 << 1)) && (pointHitMask & (1 << 4)));
         const occluded = coveredCount >= 4 || headAndChest;
+        memo.valid = staticHitTest;
+        memo.hits = hits;
+        memo.count = hits.length;
+        memo.x = sprite.x;
+        memo.y = sprite.y;
+        memo.lift = lift;
+        memo.left = boxLeft;
+        memo.right = boxRight;
+        memo.top = boxTop;
+        memo.bottom = boxBottom;
+        memo.depth = agentDepth;
+        memo.selected = sprite.selected;
+        memo.zoom = zoom;
+        memo.group = pose?.group;
+        memo.sx = pose?.sx;
+        memo.sy = pose?.sy;
+        memo.sw = pose?.sw;
+        memo.sh = pose?.sh;
+        memo.canvas = canvas;
+        memo.assetVersion = resolvedAssets?.assetVersion;
+        memo.occluded = occluded;
+        memo.firstBuilding = firstBuildingDrawable;
         sprite._occludedByWorld = occluded;
         sprite._behindBuilding = occluded || Boolean(sprite._splitBehindBuilding);
         sprite._behindBuildingDrawable = firstBuildingDrawable || sprite._splitBehindDrawable || null;
     }
+    nearby.length = 0;
     clearWorldOccluderScratch();
 }
 
@@ -1330,21 +1513,19 @@ export function drawDepthSortedDrawables(ctx, drawables, context = {}) {
     // On the resident path this context is the hidden pre-composite canvas
     // under the opaque GPU island. Scene categories render there as records
     // or replay once on the overlay (drawSceneCategoryOverlays).
-    for (const drawable of drawables) {
+    const resident = context.gpuWorldActive;
+    for (let i = 0; i < drawables.length; i++) {
+        const drawable = drawables[i];
         if (paintCounts) {
             paintCounts.lower[drawable.kind] ??= 0;
             paintCounts.upper[drawable.kind] ??= 0;
         }
         if (
-            context.gpuWorldActive
-            && (drawable.kind?.startsWith?.('building') || drawable.kind?.startsWith?.('prop')
-                || drawable.kind === OFFSHORE_STANDING_KIND)
+            resident && (drawable.sceneCategory || drawable.kind === OFFSHORE_STANDING_KIND
+                || drawable.kind?.startsWith?.('building') || drawable.kind?.startsWith?.('prop'))
         ) {
             continue;
         }
-        // A scene category on the resident path is either native (records)
-        // or replayed on the overlay: never painted on this hidden canvas.
-        if (context.gpuWorldActive && drawable.sceneCategory) continue;
         if (drawable.draw) {
             drawable.draw(ctx, zoom, context);
             if (paintCounts) paintCounts.lower[drawable.kind] += 1;
@@ -1360,12 +1541,16 @@ export function drawSceneCategoryOverlays(ctx, drawables, resolution, context = 
     if (!(accepted instanceof Set) || !accepted.size) return;
     const selected = _sceneOverlayBuffer;
     selected.length = 0;
-    for (let index = 0; index < (drawables || []).length; index++) {
+    let ordered = true;
+    let previousBand = -Infinity;
+    for (let index = 0, n = drawables?.length || 0; index < n; index++) {
         const drawable = drawables[index];
         if (!drawable?.sceneCategory || !accepted.has(drawable.sceneCategory.id)) continue;
+        if (drawable.overlayBand < previousBand) ordered = false;
+        previousBand = drawable.overlayBand;
         selected.push(drawable);
     }
-    selected.sort(compareOverlayBands);
+    if (!ordered) selected.sort(compareOverlayBands);
     const zoom = context.zoom || 1;
     const paintCounts = context.paintCounts?.upper;
     // Categories read this to take the C2 grade themselves: nothing grades
@@ -1429,7 +1614,8 @@ export function cullDepthSortedDrawables(drawables, camera, viewport, margin = 1
     for (let i = 0; i < drawables.length; i++) {
         const drawable = drawables[i];
         if (drawableVisibleInRect(drawable, rect)) {
-            drawables[writeIndex++] = drawable;
+            if (writeIndex !== i) drawables[writeIndex] = drawable;
+            writeIndex++;
             continue;
         }
         if (byKind) {
@@ -1485,8 +1671,8 @@ function pushDepthDrawable(target, drawable) {
 function compareDepthDrawables(a, b) {
     return (a.sortY - b.sortY)
         || (a.sortBand - b.sortBand)
-        || String(a.kind || '').localeCompare(String(b.kind || ''))
-        || String(a.stableKey || '').localeCompare(String(b.stableKey || ''))
+        || (a.kind !== b.kind && String(a.kind || '').localeCompare(String(b.kind || '')))
+        || (a.stableKey !== b.stableKey && String(a.stableKey || '').localeCompare(String(b.stableKey || '')))
         || ((a.sequence || 0) - (b.sequence || 0));
 }
 

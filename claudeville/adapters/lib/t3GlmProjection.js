@@ -72,6 +72,7 @@ function queryT3AcpGlmRecords(db, schema, {
   keepNativeIds = [],
   includeArchived = false,
   detailTarget = null,
+  dirty = null,
 } = {}) {
   const threadCols = schema.columns.get('orchestration_v2_projection_threads');
   if (!threadCols || !threadCols.has('default_provider')) return [];
@@ -104,6 +105,7 @@ function queryT3AcpGlmRecords(db, schema, {
         OR (t.default_provider LIKE 'acpRegistry%' AND lower(COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), '')) LIKE '%glm%'))`;
 
   const baseWhereParts = [glmFilter];
+  if (dirty) baseWhereParts.unshift('t.thread_id IN (SELECT value FROM json_each(?))');
   if (!includeArchived) {
     const deletedExpr = threadCols.has('deleted_at')
       ? "COALESCE(t.deleted_at, json_extract(t.payload_json, '$.deletedAt'), '')"
@@ -175,7 +177,7 @@ function queryT3AcpGlmRecords(db, schema, {
   }
 
   const filterParts = [];
-  const params = [];
+  const params = dirty ? [JSON.stringify([...dirty])] : [];
 
   if (detailTarget) {
     const detailConds = ['lower(gt.threadId) = ?'];
@@ -297,11 +299,14 @@ function queryT3AcpGlmRecords(db, schema, {
   const latestAttemptByThread = new Map();
   if (hasAttempts && parentThreadIds.size > 0) {
     const attemptSql = `
-      ${buildAttemptCte(schema)}
-      SELECT thread_id AS threadId, provider, native
-      FROM attempt
-      WHERE rank = 1
-        AND thread_id IN (SELECT value FROM json_each(?))
+      WITH orchestration_v2_projection_run_attempts AS (
+        SELECT rowid AS rowid, * FROM main.orchestration_v2_projection_run_attempts
+        WHERE thread_id IN (SELECT value FROM json_each(?))
+      )
+      SELECT thread_id AS threadId, provider, native FROM (
+        ${buildAttemptCte(schema)}
+        SELECT * FROM attempt WHERE rank = 1
+      )
     `;
     for (const row of db.prepare(attemptSql).all(JSON.stringify([...parentThreadIds]))) {
       latestAttemptByThread.set(row.threadId, row);
@@ -387,15 +392,15 @@ function queryT3AcpGlmRecords(db, schema, {
     } else {
       const itemsSql = `
         WITH ranked AS (
-          SELECT ${itemSelect}, rowid AS rid,
+          SELECT rowid AS rid,
                  ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ${ordCol} DESC, rowid DESC) AS rn
           FROM orchestration_v2_projection_turn_items
           WHERE thread_id IN (SELECT value FROM json_each(?))
         )
-        SELECT threadId, runId, ordinal, type, status, updatedAt, payloadJson
-        FROM ranked
-        WHERE rn <= ?
-        ORDER BY threadId ASC, ordinal ASC, rid ASC
+        SELECT ${itemSelect}
+        FROM orchestration_v2_projection_turn_items
+        WHERE rowid IN (SELECT rid FROM ranked WHERE rn <= ?)
+        ORDER BY thread_id ASC, ${ordCol} ASC, rowid ASC
       `;
       for (const row of db.prepare(itemsSql).all(idsJson, T3_TURN_ITEM_LIMIT)) {
         let list = itemsByThread.get(row.threadId);
@@ -413,7 +418,16 @@ function queryT3AcpGlmRecords(db, schema, {
   if (hasMessages) {
     const msgCols = schema.columns.get('orchestration_v2_projection_messages') || new Set();
     const createdCol = msgCols.has('created_at') ? 'created_at' : 'rowid';
-    const msgSelect = `thread_id AS threadId, ${msgCols.has('role') ? 'role' : "''"} AS role, ${msgCols.has('created_at') ? 'created_at' : 'NULL'} AS createdAt, ${msgCols.has('updated_at') ? 'updated_at' : 'NULL'} AS updatedAt, payload_json AS payloadJson`;
+    // List rows need only the role and plain text. Keep attachments and the
+    // full message metadata in SQLite until a detail request.
+    const messageFields = detailTarget
+      ? `${msgCols.has('created_at') ? 'created_at' : 'NULL'} AS createdAt,
+         ${msgCols.has('updated_at') ? 'updated_at' : 'NULL'} AS updatedAt, payload_json AS payloadJson`
+      : `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.role') END AS payloadRole,
+         CASE WHEN json_valid(payload_json) THEN
+           CASE WHEN json_type(payload_json, '$.text') = 'text' THEN json_extract(payload_json, '$.text') END
+         END AS text`;
+    const msgSelect = `thread_id AS threadId, ${msgCols.has('role') ? 'role' : "''"} AS role, ${messageFields}`;
     if (threadIds.length === 1) {
       const rows = db.prepare(`
         SELECT ${msgSelect}
@@ -427,15 +441,15 @@ function queryT3AcpGlmRecords(db, schema, {
     } else {
       const msgSql = `
         WITH ranked AS (
-          SELECT ${msgSelect}, ${createdCol} AS sortCreated, rowid AS rid,
+          SELECT rowid AS rid,
                  ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ${createdCol} DESC, rowid DESC) AS rn
           FROM orchestration_v2_projection_messages
           WHERE thread_id IN (SELECT value FROM json_each(?))
         )
-        SELECT threadId, role, createdAt, updatedAt, payloadJson
-        FROM ranked
-        WHERE rn <= ?
-        ORDER BY threadId ASC, sortCreated ASC, rid ASC
+        SELECT ${msgSelect}
+        FROM orchestration_v2_projection_messages
+        WHERE rowid IN (SELECT rid FROM ranked WHERE rn <= ?)
+        ORDER BY thread_id ASC, ${createdCol} ASC, rowid ASC
       `;
       for (const row of db.prepare(msgSql).all(idsJson, T3_MESSAGE_LIMIT)) {
         let list = messagesByThread.get(row.threadId);
@@ -655,19 +669,19 @@ function queryT3AcpGlmRecords(db, schema, {
     // Messages & lastPrompt
     const rawMessages = messagesByThread.get(row.threadId) || [];
     let lastPrompt = null;
-    const detailMessages = [];
+    const detailMessages = detailTarget ? [] : null;
     for (const msgRow of rawMessages) {
-      const mp = safeJsonParse(msgRow.payloadJson) || {};
-      const role = msgRow.role || mp.role || 'assistant';
+      const mp = detailTarget ? safeJsonParse(msgRow.payloadJson) || {} : msgRow;
+      const role = msgRow.role || msgRow.payloadRole || mp.role || 'assistant';
       const text = typeof mp.text === 'string' ? mp.text : '';
-      const ts = parseTs(msgRow.updatedAt || msgRow.createdAt);
+      const ts = detailTarget ? parseTs(msgRow.updatedAt || msgRow.createdAt) : null;
       if (role === 'user') {
         const cleaned = cleanT3UserPrompt(text);
         if (cleaned) lastPrompt = cleaned;
-        if (cleaned) detailMessages.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
+        if (cleaned) detailMessages?.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
       } else if (role === 'assistant' && text.trim()) {
         if (!lastMessage) lastMessage = text.trim().slice(0, 400);
-        detailMessages.push({ role: 'assistant', text: text.trim().slice(0, 1600), ts });
+        detailMessages?.push({ role: 'assistant', text: text.trim().slice(0, 1600), ts });
       }
     }
 
@@ -714,6 +728,7 @@ function queryT3AcpGlmRecords(db, schema, {
 
     records.push({
       threadId: row.threadId,
+      parentThreadId: isSubagentLineage(threadPayload.lineage) ? threadPayload.lineage.parentThreadId.trim() : null,
       nativeId,
       isLive,
       isArchivedOrDeleted,
@@ -753,7 +768,7 @@ function queryT3AcpGlmRecords(db, schema, {
         subagentKind,
         signalSource: 'transcript',
       },
-      detail: createDetailResponse({
+      detail: detailTarget ? createDetailResponse({
         provider: 'zai',
         sessionId,
         project: project || '',
@@ -762,7 +777,7 @@ function queryT3AcpGlmRecords(db, schema, {
         messages: detailMessages.slice(-50),
         tokenUsage,
         gitEvents,
-      }),
+      }) : null,
     });
   }
 

@@ -11,10 +11,12 @@ import { normalizeBuildingType } from '../../config/buildings.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import {
     LABEL_INK,
+    labelFontRevision,
     measureLabelText,
     snapScreenOrigin,
 } from './WorldLabelKit.js';
 import { fillPixelEllipse } from './PixelShapes.js';
+import { Building } from '../../domain/entities/Building.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { BUILDING_EVENTS, eventBus } from '../../domain/events/DomainEvent.js';
 import { classifyTool, isScriptWrapperTool, placedBuilding as placedToolBuilding, toolVerbLabel } from '../../domain/services/ToolIdentity.js';
@@ -99,7 +101,7 @@ import { seasonTokenForAtmosphere } from './SeasonalAmbience.js';
 import { drawPennant, pennantFrame, pennantWind } from './PixelPennant.js';
 import { resolveObservation } from './ObservationCertainty.js';
 import { VillagePhase } from '../../application/VillageState.js';
-import { gradeTone, ringDots } from './EffectStamps.js';
+import { gradeTone, PixelStampCache, ringDots } from './EffectStamps.js';
 import { postcardFrame } from './Postcard.js';
 import {
     measurePlaque,
@@ -399,6 +401,78 @@ function chanceForDt(chancePerFrame, dt = 16) {
     return 1 - Math.pow(1 - clamp01(chancePerFrame), frameScale);
 }
 
+// Broad phase only. The domain predicates still decide half-open footprints
+// and fractional visit points. Index one extra tile around each visit point
+// (the domain tolerance is under one tile), preserving building order on overlaps.
+function standardVisitShape(b) {
+    return b.isAgentVisiting === Building.prototype.isAgentVisiting
+        && b.containsPoint === Building.prototype.containsPoint
+        && b.containsVisitPoint === Building.prototype.containsVisitPoint;
+}
+
+function visitorIndexMatches(index, buildings) {
+    if (!index || index.shapes.length !== buildings.length) return false;
+    for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i], shape = index.shapes[i];
+        if (shape.building !== b || shape.standard !== standardVisitShape(b)) return false;
+        if (!shape.standard) continue;
+        if (shape.x !== b.position.tileX || shape.y !== b.position.tileY
+            || shape.width !== b.width || shape.height !== b.height
+            || shape.tiles.length !== b.visitTiles.length * 2) return false;
+        for (let j = 0; j < b.visitTiles.length; j++) {
+            const tile = b.visitTiles[j];
+            if (shape.tiles[j * 2] !== tile.tileX || shape.tiles[j * 2 + 1] !== tile.tileY) return false;
+        }
+    }
+    return true;
+}
+
+function buildVisitorIndex(buildings) {
+    const rows = new Map(), shapes = [], fallback = [];
+    function include(shape, left, top, right, bottom) {
+        for (let y = Math.floor(top); y < bottom; y++) {
+            let row = rows.get(y);
+            if (!row) rows.set(y, row = new Map());
+            for (let x = Math.floor(left); x < right; x++) {
+                let bucket = row.get(x);
+                if (!bucket) row.set(x, bucket = []);
+                if (bucket.at(-1) !== shape) bucket.push(shape);
+            }
+        }
+    }
+    for (const building of buildings) {
+        const shape = { building, standard: standardVisitShape(building), order: shapes.length };
+        shapes.push(shape);
+        if (!shape.standard) {
+            fallback.push(shape);
+            continue;
+        }
+        shape.x = building.position.tileX;
+        shape.y = building.position.tileY;
+        shape.width = building.width;
+        shape.height = building.height;
+        shape.tiles = [];
+        include(shape, shape.x, shape.y, shape.x + shape.width, shape.y + shape.height);
+        for (const tile of building.visitTiles) {
+            shape.tiles.push(tile.tileX, tile.tileY);
+            const x = Math.floor(tile.tileX), y = Math.floor(tile.tileY);
+            include(shape, x - 1, y - 1, x + 2, y + 2);
+        }
+    }
+    // Custom predicates can read arbitrary agent fields and have no known bounds.
+    if (fallback.length) for (const row of rows.values()) for (const bucket of row.values()) {
+        bucket.push(...fallback);
+        bucket.sort((a, b) => a.order - b.order);
+    }
+    return { rows, shapes, fallback };
+}
+
+function sameOccupants(previous, ids) {
+    if (previous.length !== (ids?.size || 0)) return false;
+    for (let i = 0; i < previous.length; i++) if (!ids.has(previous[i])) return false;
+    return true;
+}
+
 export class BuildingSprite {
     constructor(assets, spriteRenderer, particleSystem) {
         this.assets = assets;
@@ -569,6 +643,13 @@ export class BuildingSprite {
         eventBus.off('chronicle:recorded', this._onChronicleRecorded);
         this._cutawayRoofCache?.clear?.();
         this._seasonalLayerCache?.clear?.();
+        this._plaqueStamps?.clear?.();
+        this._plaqueLayouts?.clear?.();
+        this._overlayDrawables = null;
+        this._overlayPasses = null;
+        this._visitorIndex = null;
+        this._roomInputs?.clear?.();
+        WatchtowerPainters.clearWatchtowerHaloStamps();
         this._archiveLoomPanel = null;
         this._resultShelf = [];
         this._resultShelfIds.clear();
@@ -645,6 +726,7 @@ export class BuildingSprite {
         this._taskboardBoardModel.updateAgentSprites(sprites);
         const cache = this._readAgentCache || (this._readAgentCache = new Map());
         let changed = cache.size !== sprites.length;
+        let seen = 0;
         const generation = this._readGeneration = (this._readGeneration || 0) + 1;
         for (const sprite of sprites) {
             const agent = sprite.agent;
@@ -664,6 +746,7 @@ export class BuildingSprite {
                 && prior.arrivalPending === arrivalPending
                 && prior.fallbackBuilding === fallbackBuilding) {
                 sprite.readToolVerb = prior.verb;
+                if (prior.generation !== generation) seen++;
                 prior.generation = generation;
                 continue;
             }
@@ -689,13 +772,10 @@ export class BuildingSprite {
             cache.set(agent.id, entry);
             changed = true;
         }
-        for (const [id, entry] of cache) {
-            if (entry.generation !== generation) {
-                cache.delete(id);
-                changed = true;
+        if (changed || seen !== cache.size) {
+            for (const [id, entry] of cache) {
+                if (entry.generation !== generation) cache.delete(id);
             }
-        }
-        if (changed) {
             const counts = this._readCounts || (this._readCounts = new Map());
             counts.clear();
             for (const entry of cache.values()) {
@@ -802,61 +882,32 @@ export class BuildingSprite {
 
     drawGpuFunctionalOverlays(ctx) {
         const drawables = this.enumerateDrawables();
-        // This pass lands on the ungraded overlay: albedo marks take C2 here
-        // (`_overlayLightGrade`); the Canvas depth pass is graded afterwards.
-        this._ungradedOverlay = true;
-        const drawnColumns = new Set();
-        for (let index = 0; index < drawables.length; index++) {
-            const drawable = drawables[index];
-            // W5-B — open-front arch slices carry no building of their own.
-            if (!drawable.building) continue;
-            if (drawable.kind === 'building-column') {
-                if (drawnColumns.has(drawable.building)) continue;
-                drawnColumns.add(drawable.building);
-            }
-            const splitPass = drawable.kind === 'building-back'
-                ? 'back'
-                : drawable.kind === 'building-front'
-                    ? 'front'
-                    : 'whole';
-            this._drawFunctionalOverlay(
-                ctx,
-                drawable.building,
-                drawable.entry,
-                drawable.wx,
-                drawable.wy,
-                splitPass,
-                drawable.horizonY ?? null,
-            );
-            this._drawOccupancyPennant(
-                ctx,
-                drawable.building,
-                drawable.entry,
-                drawable.wx,
-                drawable.wy,
-                splitPass,
-                drawable.horizonY ?? null,
-            );
-            this._drawAttentionBannerBoard(
-                ctx,
-                drawable.building,
-                drawable.entry,
-                drawable.wx,
-                drawable.wy,
-                splitPass,
-                drawable.horizonY ?? null,
-            );
-            this._drawCarvedMotif(
-                ctx,
-                drawable.building,
-                drawable.entry,
-                drawable.wx,
-                drawable.wy,
-                splitPass,
-                drawable.horizonY ?? null,
-            );
+        // enumerateDrawables replaces this array when buildings or resident
+        // masks change. Keep only the first column of each building in depth
+        // order. Work, occupancy, signage and the C2 grade remain live.
+        if (this._overlayDrawables !== drawables) {
+            const columns = new Set();
+            this._overlayPasses = drawables.filter(({ building, kind }) => {
+                if (!building) return false;
+                if (kind !== 'building-column') return true;
+                if (columns.has(building)) return false;
+                columns.add(building);
+                return true;
+            });
+            this._overlayDrawables = drawables;
         }
-        this._ungradedOverlay = false;
+        this._ungradedOverlay = true;
+        try {
+            for (const { kind, building, entry, wx, wy, horizonY = null } of this._overlayPasses) {
+                const pass = kind === 'building-back' ? 'back' : kind === 'building-front' ? 'front' : 'whole';
+                this._drawFunctionalOverlay(ctx, building, entry, wx, wy, pass, horizonY);
+                this._drawOccupancyPennant(ctx, building, entry, wx, wy, pass, horizonY);
+                this._drawAttentionBannerBoard(ctx, building, entry, wx, wy, pass, horizonY);
+                this._drawCarvedMotif(ctx, building, entry, wx, wy, pass, horizonY);
+            }
+        } finally {
+            this._ungradedOverlay = false;
+        }
     }
 
     // The C2 grade albedo overlay marks must apply themselves, or null where
@@ -1153,16 +1204,49 @@ export class BuildingSprite {
     // Plaque geometry in screen pixels (before the 1/zoom counter-scale);
     // BuildingPlaques owns it, with this renderer's cached title fit.
     _measurePlaque(ctx, building, attempt, options = {}) {
-        return measurePlaque(ctx, building, attempt, options, (c, b, o) => this._labelMetrics(c, b, o));
+        // Only cache the static head band. Ledger rows, patrons and
+        // attention cells carry live data. Placement is always recomputed.
+        const simple = !attempt.rows?.length && !options.attention && !options.patrons;
+        const key = simple && `${labelFontRevision}|${building.type}|${!!attempt.motif}|${!!attempt.compact}|${attempt.maxTextWidth}|${attempt.hideCount ? 0 : options.count}|${attempt.text || ''}`;
+        const layouts = this._plaqueLayouts ||= new Map();
+        if (simple && layouts.has(key)) return layouts.get(key);
+        const plaque = measurePlaque(ctx, building, attempt, options, (c, b, o) => this._labelMetrics(c, b, o));
+        if (simple) {
+            if (layouts.size >= 96) layouts.delete(layouts.keys().next().value);
+            layouts.set(key, plaque);
+        }
+        return plaque;
     }
 
-    // Paints a measured plaque (BuildingPlaques `paintPlaque`).
     _paintPlaque(ctx, plaque, options) {
-        paintPlaque(ctx, plaque, options);
+        if (plaque.rows.length || plaque.attention || plaque.patronCell || ctx.globalAlpha !== 1
+            || typeof document === 'undefined' || !ctx.drawImage) return paintPlaque(ctx, plaque, options);
+        const { x, y, labelScale, poleBottom, isHovered, isSelected, isLandmark, alert, accent, quiet } = options;
+        const { width, height, compact, motif, title, countText } = plaque;
+        const cx = Math.round(width / 2) + 1;
+        const cy = Math.round(height / 2) + 1;
+        const post = Number.isFinite(poleBottom) ? Math.round((poleBottom - y) / labelScale) : 0;
+        const key = `${labelFontRevision}|${compact}|${motif}|${countText}|${accent}|${!!isHovered}|${!!isSelected}|${!!isLandmark}|${!!alert}|${!!quiet}|${post}|${title}`;
+        const stamps = this._plaqueStamps ||= new PixelStampCache(96);
+        ctx.save();
+        try {
+            ctx.translate(x, y);
+            ctx.scale(labelScale, labelScale);
+            const scale = snapScreenOrigin(ctx);
+            stamps.draw(ctx, key, -cx, -cy, width + 2, Math.max(height + 2, cy + post), (out, left, top) => {
+                paintPlaque(out, plaque, {
+                    ...options, x: left + cx, y: top + cy, labelScale: 1, poleBottom: top + cy + post,
+                });
+            }, scale);
+        } finally {
+            ctx.restore();
+        }
     }
 
     _labelLayoutCandidates(isLandmark, isHovered) {
-        return BuildingLabels.labelLayoutCandidates(isLandmark, isHovered);
+        // placeChit scales a copy for each rung, so these two patterns are immutable.
+        if (isLandmark || isHovered) return this._majorLabelOffsets ||= BuildingLabels.labelLayoutCandidates(true, false);
+        return this._minorLabelOffsets ||= BuildingLabels.labelLayoutCandidates(false, false);
     }
 
     _labelRenderAttempts(building, options) {
@@ -2452,9 +2536,9 @@ export class BuildingSprite {
     }
 
     _syncTaskboardPapers(now) {
-        const rituals = this._ritualsFor('taskboard')
-            .slice()
-            .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        const active = this._ritualsFor('taskboard');
+        const rituals = active.length < 2 ? active
+            : active.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
         for (const ritual of rituals) {
             if (!ritual?.id || this._seenTaskboardRituals.has(ritual.id)) continue;
             this._seenTaskboardRituals.add(ritual.id);
@@ -3186,15 +3270,17 @@ export class BuildingSprite {
             this._updateRoomSlots();
             return;
         }
-        // Clear last frame's fold tags before re-tagging; IsometricRenderer
-        // reads `_foldBuildingType` to suppress folded occupants' name pills.
-        for (const sprite of this.agentSprites) sprite._foldBuildingType = null;
+        if (!visitorIndexMatches(this._visitorIndex, this.buildings)) {
+            this._visitorIndex = buildVisitorIndex(this.buildings);
+        }
+        const { rows, fallback } = this._visitorIndex;
         // #53 — per-building occupant repo tally, refilled in place each tick
         // and reduced below to the dominant repo per type.
         const repoTally = this._visitorRepoTally || (this._visitorRepoTally = new Map());
         for (const tally of repoTally.values()) tally.clear();
 
         for (const sprite of this.agentSprites) {
+            sprite._foldBuildingType = null;
             const patronOf = this._arrivedPatronBuilding(sprite);
             if (patronOf && sprite.agent?.id) {
                 let ids = patronIds.get(patronOf);
@@ -3206,11 +3292,15 @@ export class BuildingSprite {
             if (NON_WORKING_VISIT_ROLES.includes(sprite.visitRole)) continue;
             const position = this._spriteTilePosition(sprite);
             if (!position) continue;
-            const agentAtPosition = { ...sprite.agent, position };
-            for (const building of this.buildings) {
-                const isVisiting = typeof building.isAgentVisiting === 'function'
-                    ? building.isAgentVisiting(agentAtPosition)
-                    : building.containsPoint(position.tileX, position.tileY);
+            const { tileX, tileY } = position;
+            const candidates = rows.get(Math.floor(tileY))?.get(Math.floor(tileX)) || fallback;
+            let agentAtPosition;
+            for (const { building, standard } of candidates) {
+                const isVisiting = standard
+                    ? building.containsPoint(tileX, tileY) || building.containsVisitPoint(tileX, tileY)
+                    : typeof building.isAgentVisiting === 'function'
+                        ? building.isAgentVisiting(agentAtPosition ??= { ...sprite.agent, position })
+                        : building.containsPoint(tileX, tileY);
                 if (!isVisiting) continue;
                 this._visitorCountByType.set(building.type, (this._visitorCountByType.get(building.type) || 0) + 1);
                 let tally = this._visitorStatusByType.get(building.type);
@@ -3331,18 +3421,25 @@ export class BuildingSprite {
     _updateRoomSlots() {
         const workingIds = this._workingIdsByType;
         const routingIds = this._routingIdsByType;
+        const inputs = this._roomInputs || (this._roomInputs = new Map());
         for (const building of this.buildings) {
             const type = building.type;
             const rooms = this.roomGlass.roomCount(type);
             const ids = workingIds?.get(type);
             const patrons = this._patronIdsByType?.get(type);
             const prevSlots = this._roomSlotsByType.get(type);
+            const routed = routingIds?.get(type);
+            const waiting = this._visitorStatusByType.get(type)?.waiting || 0;
+            // Include overflow occupants. Assignment alone loses those ids.
+            const prev = inputs.get(type);
+            if (prev && prev.slots === prevSlots && prevSlots.rooms === rooms && prevSlots.waiting === waiting
+                && sameOccupants(prev.ids, ids) && sameOccupants(prev.patrons, patrons)
+                && sameOccupants(prev.routed, routed)) continue;
             const held = prevSlots?.allAssignment || prevSlots?.assignment;
             // Sorted so a newcomer's room never depends on sprite order.
             const working = ids?.size || patrons?.size ? [...new Set([...(ids || []), ...(patrons || [])])].sort() : [];
             const { assignment, overflow } = assignRoomSlots({ previous: held, workingIds: working, rooms });
             const workingSet = new Set(working);
-            const routed = routingIds?.get(type);
             const routing = routed?.size
                 ? [...routed].filter((id) => !workingSet.has(id)).sort()
                 : [];
@@ -3365,8 +3462,7 @@ export class BuildingSprite {
             }
             const allAssignment = new Map(assignment);
             for (const [id, room] of routingAssignment) allAssignment.set(id, room);
-            const tally = this._visitorStatusByType.get(type);
-            this._roomSlotsByType.set(type, {
+            const slots = {
                 rooms,
                 assignment,
                 routingAssignment,
@@ -3374,7 +3470,14 @@ export class BuildingSprite {
                 overflow,
                 working: working.length,
                 routing: routing.length,
-                waiting: tally?.waiting || 0,
+                waiting,
+            };
+            this._roomSlotsByType.set(type, slots);
+            inputs.set(type, {
+                slots,
+                ids: ids ? [...ids] : [],
+                patrons: patrons ? [...patrons] : [],
+                routed: routed ? [...routed] : [],
             });
         }
     }

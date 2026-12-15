@@ -452,13 +452,9 @@ export class RelationshipAffinityService {
             this._pendingGit.delete(entry.agent.id);
             return;
         }
-        if (!entry.identityKey || !this._holdsWriteLease()) return;
+        if (!entry.identityKey) return;
         const nextMeetingContext = meetingContextSignature(entry);
         const contextChanged = firstObservation || entry.meetingContextSignature !== nextMeetingContext;
-        if (contextChanged) {
-            entry.meetingContextSignature = nextMeetingContext;
-            this._recordMeetings(entry);
-        }
         const previous = entry.recipientContext;
         const aliases = recipientAliases(entry.agent);
         const recipientChanged = !previous
@@ -467,10 +463,18 @@ export class RelationshipAffinityService {
         const projectChanged = !previous
             || previous.identityKey !== entry.identityKey
             || previous.project !== entry.agent.projectPath;
-        entry.recipientContext = { identityKey: entry.identityKey, aliases, project: entry.agent.projectPath };
         const revisions = telemetryRevisions(entry.agent);
         const chatChanged = firstObservation || revisions.chat !== entry.chatRevision;
         const gitChanged = firstObservation || projectChanged || revisions.git !== entry.gitRevision;
+        // Pending git admissions retry only once capacity may have been freed.
+        const retryGit = this._pendingGit.size > 0 && !this._saturated;
+        if (!contextChanged && !recipientChanged && !chatChanged && !gitChanged && !retryGit && !primeRoster) return;
+        if (!this._holdsWriteLease()) return;
+        if (contextChanged) {
+            entry.meetingContextSignature = nextMeetingContext;
+            this._recordMeetings(entry);
+        }
+        entry.recipientContext = { identityKey: entry.identityKey, aliases, project: entry.agent.projectPath };
         entry.chatRevision = revisions.chat;
         entry.gitRevision = revisions.git;
         if (primeRoster) {
@@ -487,9 +491,6 @@ export class RelationshipAffinityService {
             }
             return;
         }
-        // Pending git admissions retry only once capacity may have been freed,
-        // and one resident per observation, so no single update replays a crowd.
-        const retryGit = this._pendingGit.size > 0 && !this._saturated;
         if (!recipientChanged && !projectChanged && !retryGit) {
             if (chatChanged) this._recordChats(entry, firstObservation);
             if (gitChanged && !this._recordSharedCommits(entry, firstObservation)) entry.gitRevision = null;
@@ -523,13 +524,16 @@ export class RelationshipAffinityService {
     }
 
     _replayRoster() {
-        let primed = false;
-        for (const entry of this._roster.values()) {
-            if (!this._accepting || entry.observed) continue;
-            const prime = !primed && entry.identityKey && isLiveAgent(entry.agent) && this._holdsWriteLease();
-            this._processAgentSeen(entry, true, prime);
-            if (prime) primed = true;
-        }
+        // Preload may finish after a whole WebSocket roster arrived.
+        eventBus.runBatch(() => {
+            let primed = false;
+            for (const entry of this._roster.values()) {
+                if (!this._accepting || entry.observed) continue;
+                const prime = !primed && entry.identityKey && isLiveAgent(entry.agent) && this._holdsWriteLease();
+                this._processAgentSeen(entry, true, prime);
+                if (prime) primed = true;
+            }
+        });
     }
 
     _handleAgentRemoved(agent) {

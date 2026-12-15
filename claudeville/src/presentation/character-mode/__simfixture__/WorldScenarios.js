@@ -415,6 +415,100 @@ const DENSE_100_AGENTS_SCENARIO = {
     },
 };
 
+const LIVE_MODELS = [
+    ['claude', CLAUDE_MODEL], ['deepseek', 'deepseek-v4-pro'],
+    ['codex', 'gpt-6.2-astra'], ['antigravity', 'gemini-3.1-pro'],
+];
+
+// Start on the work aprons and keep the corresponding visit intents active.
+// A polling worker with context pressure keeps the Mine intent during the run.
+const LIVE_WORK = [
+    { x: 5, y: 34, tool: 'WebFetch', input: 'url=https://docs.example.com/api/' },
+    { x: 13, y: 35, tool: 'Poll', input: 'description=Check context usage for ' },
+    { x: 27, y: 30, tool: 'Edit', input: 'file_path=' },
+    { x: 9, y: 17, tool: 'Read', input: 'file_path=' },
+    { x: 25, y: 37, tool: 'TodoWrite', input: 'description=Verify ' },
+    { x: 16, y: 19, tool: 'Task', input: 'description=Review ' },
+    { x: 29, y: 20, tool: 'Bash', input: 'command=git log -- ' },
+];
+
+function buildLiveParityScenario(count) {
+    const clustered = count * 0.7;
+    const progress = [[4, 5], [3, 6], [7, 10]];
+    const harbor = [];
+    const agents = Array.from({ length: count }, (_, index) => {
+        const local = index < clustered ? index : index - clustered;
+        const zone = index < clustered ? local % 2 : 2 + local % 5;
+        const slot = Math.floor(local / (index < clustered ? 2 : 5));
+        const { x, y, tool, input } = LIVE_WORK[zone];
+        const [provider, model] = LIVE_MODELS[index % LIVE_MODELS.length];
+        const number = String(index + 1).padStart(3, '0');
+        const file = `worker/src/module-${number}/integration.test.js`;
+        const plan = tool === 'TodoWrite' && progress[slot];
+        const agent = agentSpec({
+            id: `${provider}-w2-live-${number}`,
+            name: `V3-${number} Tests: ${file}`,
+            provider, model,
+            status: AgentStatus.WORKING,
+            currentTool: tool,
+            currentToolInput: input + file,
+            position: {
+                tileX: x + ((slot % 7) - 3) * 0.45,
+                tileY: y + (Math.floor(slot / 7) - 2) * 0.35,
+            },
+            projectPath: '/sim/repos/claude-ville',
+            tokens: {
+                input: 18000 + index * 83, output: 900 + index * 29,
+                ...(tool === 'Poll' ? { contextWindow: 172000, contextWindowMax: 200000 } : {}),
+            },
+            ...(plan ? { todos: Array.from({ length: plan[1] }, (_, task) => ({
+                subject: `Verify module ${number} integration case ${task + 1}`,
+                status: task < plan[0] ? 'completed' : task === plan[0] ? 'in_progress' : 'pending',
+            })) } : {}),
+        });
+        if (tool === 'Bash') harbor.push(agent);
+        return agent;
+    });
+
+    // Timeline git events are rebased to the simulator clock. Keep activity
+    // flowing through boot, Frontier compilation, warmup and timed frames.
+    const timeline = Array.from({ length: 240 }, (_, index) => {
+        const ts = (index + 1) * 500;
+        if (index % 4 === 0) {
+            const agent = harbor[Math.floor(index / 8) % harbor.length];
+            const push = index % 8 === 4;
+            const label = `Verify worker integration batch ${Math.floor(index / 8) + 1}`;
+            const command = push ? 'git push origin main' : `git commit -m "${label}"`;
+            return {
+                ts, agentId: agent.id, event: 'git:event', tool: 'Bash', input: `command=${command}`,
+                gitEvent: gitEvent({
+                    id: `w2-git-${index}`, type: push ? 'push' : 'commit', timestampOffset: ts,
+                    provider: agent.provider, command, success: true, exitCode: 0,
+                    ...(push ? {} : { label, sha: (0xa1000000 + index).toString(16) }),
+                }),
+            };
+        }
+        const agent = agents[index % agents.length];
+        return {
+            ts, agentId: agent.id, tool: agent.currentTool, input: agent.currentToolInput,
+            status: AgentStatus.WORKING, retry: true,
+        };
+    });
+    return {
+        id: `w2-live-${count}-agents`,
+        label: `Live parity ${count} agents`,
+        description: `${count} active workers clustered at the Portal and Mine with live plans and Harbor traffic.`,
+        timeBase: SCENARIO_TIME_BASE,
+        agents, timeline,
+        metadata: {
+            qaTags: ['performance', 'live-parity', 'dense-agents'],
+            atmosphere: { clock: { hours: 0, minutes: 49 }, weather: 'clear' },
+            expectedAgentCount: count,
+            camera: { centerTile: { tileX: 9, tileY: 34 }, zoom: 2 },
+        },
+    };
+}
+
 function buildPerformanceScenario(count) {
     const agents = buildDenseAgents(count).map((agent) => ({
         ...agent,
@@ -1873,6 +1967,7 @@ const WORLD_SCENARIOS = [
     TASKBOARD_LIVE_SCENARIO,
     STALE_CARGO_SCENARIO,
     COUNCIL_FLEET_SCENARIO,
+    ...[50, 100, 150].map(buildLiveParityScenario),
 ];
 
 const WORLD_SCENARIO_BY_ID = new Map(WORLD_SCENARIOS.map((scenario) => [scenario.id, scenario]));

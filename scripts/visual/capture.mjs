@@ -182,6 +182,12 @@ export function mergeManifestCases(existingCases = [], nextCases = []) {
     return [...byId.values()];
 }
 
+// Opt-in comparison against the dense noon pose, outside the golden matrix.
+const NIGHT_FRONTIER = Object.freeze({
+    id: 'dense-100-night', scenario: 'dense-100-agents', hour: 49 / 60, weather: 'clear',
+    zoom: 1, date: DEFAULT_CAPTURE_DATE, season: 'summer', frontier: true,
+});
+
 export const DEFAULT_SCENARIOS = Object.freeze([
     { id: 'readme-noon', scenario: 'readme-showcase', hour: 12, weather: 'clear', zoom: 2, date: '2026-07-15', season: 'summer' },
     { id: 'readme-night', scenario: 'readme-showcase', hour: 22, weather: 'clear', zoom: 3, date: '2026-07-15', season: 'summer' },
@@ -345,6 +351,7 @@ function usage() {
 
 Options:
   --scenarios=<list|all>  Explicit ids override the default six WebGPU references
+                          Use dense-100-night-frontier for the optional 00:49 pose
   --case=<spec>           Ad-hoc scenario:hour:weather:zoom[:date], comma-separated
   --sizes=<list>          WIDTHxHEIGHT[@DPR] (default: 1920x1080)
   --backend=<mode>        webgpu | webgl | canvas (default: webgpu)
@@ -399,6 +406,7 @@ export function parseArgs(argv) {
                 opts.scenarios = value === 'all'
                     ? [...DEFAULT_SCENARIOS]
                     : value.split(',').map((s) => s.trim()).filter(Boolean).map((id) => {
+                        if (id === 'dense-100-night-frontier' || id === NIGHT_FRONTIER.id) return NIGHT_FRONTIER;
                         const hit = DEFAULT_SCENARIOS.find((item) => item.id === id);
                         if (!hit) throw new Error(`Unknown scenario id: ${id}`);
                         return hit;
@@ -479,7 +487,9 @@ export function parseArgs(argv) {
         });
     }
     if (opts.disablePostFx && opts.backend !== 'canvas') throw new Error('--postfx=0 requires --backend=canvas');
-    if (opts.frontier && opts.backend !== 'webgpu') throw new Error('--frontier requires --backend=webgpu');
+    if ((opts.frontier || opts.scenarios.some(item => item.frontier)) && opts.backend !== 'webgpu') {
+        throw new Error('--frontier requires --backend=webgpu');
+    }
     return opts;
 }
 

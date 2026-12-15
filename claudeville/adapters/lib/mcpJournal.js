@@ -28,7 +28,8 @@ function cursorAt(file, stat) {
 
 // Rotation, truncation, or a rewritten prefix invalidates the byte offset.
 function consumeAppends(file, stat, cursor) {
-  const valid = stat.dev === cursor.dev && stat.ino === cursor.ino && stat.size >= cursor.size;
+  const valid = cursor && stat.dev === cursor.dev && stat.ino === cursor.ino && stat.size >= cursor.size;
+  let reset = !valid;
   const start = valid ? cursor.size : 0;
   let guard = valid ? cursor.guard : Buffer.alloc(0);
   let offset = start - guard.length;
@@ -36,6 +37,7 @@ function consumeAppends(file, stat, cursor) {
   let bytes = readStateRange(file, stat, offset, limit - offset);
   if (!bytes) return null;
   if (!bytes.subarray(0, guard.length).equals(guard)) {
+    reset = true;
     offset = 0;
     guard = Buffer.alloc(0);
     limit = Math.min(stat.size, WINDOW_BYTES);
@@ -45,6 +47,7 @@ function consumeAppends(file, stat, cursor) {
 
   const end = bytes.subarray(guard.length).lastIndexOf(10) + 1 + guard.length;
   return {
+    reset,
     text: bytes.toString('utf8', guard.length, end),
     cursor: { dev: stat.dev, ino: stat.ino, size: offset + end, guard: tailGuard(bytes.subarray(0, end)) },
     // A partial line at EOF can wait for a change. A burst spanning several
@@ -61,39 +64,66 @@ function createMcpJournal(journalPath, { source, applyRecord, project = jobs => 
   const empty = project(new Map());
   let state = { jobs: new Map(), value: empty, cursor: null, key: null, behind: false };
 
+  // Preserve queued metadata and older jobs still in the journal window
+  // without replaying their records. Starts may arrive on a later poll.
+  const recent = new Map();
+  let sequence = 0;
+
   function read() {
     const stat = stateFileStat(file);
     if (!stat) return empty;
-    const key = statCacheKey(file, stat);
+    const key = `${stat.dev}:${statCacheKey(file, stat)}`;
     if (state.key === key && !state.behind) return state.value;
 
-    const appended = state.cursor ? consumeAppends(file, stat, state.cursor) : null;
+    const rewrite = state.key !== key && stat.size <= state.observedSize;
+    const appended = state.cursor ? consumeAppends(file, stat, rewrite ? null : state.cursor) : null;
     const cursor = appended?.cursor ?? (state.cursor ? null : cursorAt(file, stat));
     if (!cursor) return state.value;
-    const tail = readTail
-      ? readTail(file, stat, WINDOW_BYTES, TAIL_LINES)
-      : readJsonLines(file, { count: TAIL_LINES, tailMaxBytes: WINDOW_BYTES, source });
+    // A reset also consumes from the beginning: an end record for a
+    // retained live job may already have rolled out of the bounded tail.
+    let tail = [];
+    if (!appended || appended.reset) {
+      deleteTailState(file);
+      tail = readTail
+        ? readTail(file, stat, WINDOW_BYTES, TAIL_LINES)
+        : readJsonLines(file, { count: TAIL_LINES, tailMaxBytes: WINDOW_BYTES, source });
+    }
     if (!tail || sessionFileReadFailed(file)) return state.value;
     if (!sameStateVersion(stat, stateFileStat(file))) {
       deleteTailState(file);
       return state.value;
     }
 
+    if (appended?.reset) recent.clear();
     const jobs = new Map();
     const now = Date.now();
     for (const job of state.jobs.values()) {
-      const keep = job.endedAt != null ? now - job.endedAt <= RETAINED_COMPLETED_MS : mcpJobOwnerAlive(job);
-      if (keep) jobs.set(job.jobId, { ...job });
+      const keep = recent.has(job.jobId) || (job.endedAt != null
+        ? now - job.endedAt <= RETAINED_COMPLETED_MS : mcpJobOwnerAlive(job));
+      if (keep) jobs.set(job.jobId, job);
     }
-    if (appended?.text) {
-      for (const line of appended.text.split('\n')) {
-        if (!line) continue;
-        const record = safeJsonParse(line);
-        if (record) applyRecord(jobs, record);
+    const apply = record => {
+      sequence++;
+      if (!record) return;
+      // Record appliers mutate the named job. Clone only changed jobs so
+      // readers holding the previous verified view never see a partial update.
+      const job = jobs.get(record.job_id);
+      if (job && job === state.jobs.get(record.job_id)) jobs.set(record.job_id, { ...job });
+      applyRecord(jobs, record);
+      if (jobs.has(record.job_id)) {
+        recent.delete(record.job_id);
+        recent.set(record.job_id, sequence);
       }
+    };
+    if (appended?.text) {
+      for (const line of appended.text.slice(0, -1).split('\n')) apply(line && safeJsonParse(line));
     }
-    for (const record of tail) applyRecord(jobs, record);
-    state = { jobs, value: project(jobs), cursor, key, behind: appended?.behind ?? false };
+    for (const record of tail) apply(record);
+    for (const [id, seen] of recent) {
+      if (sequence - seen < TAIL_LINES) break;
+      recent.delete(id);
+    }
+    state = { jobs, value: project(jobs), cursor, key, observedSize: stat.size, behind: appended?.behind ?? false };
     return state.value;
   }
 

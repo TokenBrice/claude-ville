@@ -1,4 +1,5 @@
 import { BAYER4 as PHAROS_BAYER4 } from '../../../domain/utils/ColorMath.js';
+import { PixelStampCache } from '../EffectStamps.js';
 import { fireBreath } from '../LightSourceRegistry.js';
 import { ART_RAMPS } from '../../../config/artPalette.js';
 
@@ -100,12 +101,30 @@ export function drawPharosFlare(ctx, beacon, flash) {
     }
 }
 
+const haloStamps = new PixelStampCache(128);
+
+export function clearWatchtowerHaloStamps() {
+    haloStamps.clear();
+}
+
 // Whole-texel Bayer-dithered circle anchored to the world texel grid so it
 // never swims during camera pans and preserves crisp sprite detail beneath.
 export function fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color) {
     if (!(radius > 0) || !(share > 0) || !(alpha > 0)) return;
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;
+    // Bayer entries are integers 0..15, so a strict comparison rounds
+    // fractional shares up. Alpha belongs to the blit, never the key.
+    const coverage = Math.min(16, Math.ceil(share));
+    const key = `${coverage}|${ox & 3}|${oy & 3}|${color}`;
+    const size = 2 * radius + 1;
+    haloStamps.draw(ctx, key, ox - radius, oy - radius, size, size, (out, x, y) => {
+        out.fillStyle = color;
+        paintHalo(out, x + radius, y + radius, radius, coverage, ox, oy);
+    });
+}
+
+function paintHalo(ctx, cx, cy, radius, share, ox, oy) {
     const r2 = radius * radius;
     for (let dy = -radius; dy <= radius; dy++) {
         const half = Math.floor(Math.sqrt(Math.max(0, r2 - dy * dy)));
@@ -117,7 +136,7 @@ export function fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color) {
             const wx = ox + dx;
             const lit = dx <= half && PHAROS_BAYER4[row + (wx & 3)] < share;
             if (lit === inRun) continue;
-            if (inRun) ctx.fillRect(ox + runStart, wy, dx - runStart, 1);
+            if (inRun) ctx.fillRect(cx + runStart, cy + dy, dx - runStart, 1);
             runStart = dx;
             inRun = lit;
         }

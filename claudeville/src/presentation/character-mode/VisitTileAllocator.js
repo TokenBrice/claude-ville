@@ -155,15 +155,31 @@ export const FIXTURE_FEET = Object.freeze([
     .concat(REST_SEATS.filter(seat => seat.occluder === 'tavern')
         .map(seat => fixtureFoot(seat.tileX, seat.tileY, FIXTURE_PARTS.tavern, seat.id, TAVERN_TABLE_SHIFT_PX[seat.facing] || 0))));
 
+const FIXTURE_CELL = 64;
+const fixtureBins = new Map();
+for (const foot of FIXTURE_FEET) {
+    const x1 = Math.floor((foot.x + foot.xPx) / FIXTURE_CELL);
+    const y1 = Math.floor((foot.y + foot.frontPx) / FIXTURE_CELL);
+    for (let x = Math.floor((foot.x - foot.xPx) / FIXTURE_CELL); x <= x1; x++) {
+        for (let y = Math.floor((foot.y - FIXTURE_BODY.backPx) / FIXTURE_CELL); y <= y1; y++) {
+            const key = x * 65536 + y;
+            let bin = fixtureBins.get(key);
+            if (!bin) fixtureBins.set(key, bin = []);
+            bin.push(foot);
+        }
+    }
+}
+
 // True when a body standing at world (x, y) covers a fixture, or stands on
 // the village's stone (the curtain, gatehouse or sea tower: townPlan
 // `inVillageMasonry`, a body's half-width of reach). `seatId` is the seat
 // its body sits on, whose table it may cover.
 export function standsOnFixture(x, y, seatId = null) {
     if (inVillageMasonry((x / (TILE_WIDTH / 2) + y / (TILE_HEIGHT / 2)) / 2, (y / (TILE_HEIGHT / 2) - x / (TILE_WIDTH / 2)) / 2, 0.3)) return true;
-    // FP-8 — indexed: this runs per steering pair every refresh.
-    for (let index = 0; index < FIXTURE_FEET.length; index++) {
-        const foot = FIXTURE_FEET[index];
+    const bin = fixtureBins.get(Math.floor(x / FIXTURE_CELL) * 65536 + Math.floor(y / FIXTURE_CELL));
+    if (!bin) return false;
+    for (let index = 0; index < bin.length; index++) {
+        const foot = bin[index];
         if (seatId && foot.seatId === seatId) continue;
         const dy = y - foot.y;
         if (Math.abs(x - foot.x) < foot.xPx && dy > -FIXTURE_BODY.backPx && dy < foot.frontPx) return true;
@@ -182,6 +198,71 @@ const BUILDING_CAPACITY_OVERRIDES = Object.freeze({
     watchtower: 2,
 });
 
+const EMPTY = Object.freeze([]);
+
+function addMember(index, key, member) {
+    let bucket = index.get(key);
+    if (!bucket) index.set(key, bucket = new Set());
+    bucket.add(member);
+}
+
+function removeMember(index, key, member) {
+    const bucket = index.get(key);
+    if (bucket?.delete(member) && !bucket.size) index.delete(key);
+}
+
+// Height changes projected y but never x. Neighbouring columns cover
+// every possible overlap, including a body planted on a raised surface.
+function poseColumn(tile) {
+    return Math.floor((tile.tileX - tile.tileY) * TILE_WIDTH / 2 / POSE_CLEARANCE_PX);
+}
+
+// Keep reservation indexes synchronous even for queue/seat replacement,
+// expiry and release during a batch. Building sets retain summation order.
+class Reservations extends Map {
+    columns = new Map();
+    buildings = new Map();
+
+    set(key, value) {
+        if (this.has(key)) this.delete(key);
+        addMember(this.columns, poseColumn(value), value);
+        addMember(this.buildings, value.buildingType, value);
+        return super.set(key, value);
+    }
+
+    delete(key) {
+        const value = this.get(key);
+        if (!value) return false;
+        removeMember(this.columns, poseColumn(value), value);
+        removeMember(this.buildings, value.buildingType, value);
+        return super.delete(key);
+    }
+
+    clear() {
+        this.columns.clear();
+        this.buildings.clear();
+        super.clear();
+    }
+
+    atBuilding(type) {
+        return this.buildings.get(type) || EMPTY;
+    }
+}
+
+function considerPose(top, slot, other, surfaces) {
+    const cost = tilePoseCost(slot, other, surfaces);
+    if (cost <= top.second) return;
+    if (other.agentId === top.owner) {
+        if (cost > top.first) top.first = cost;
+    } else if (cost > top.first) {
+        top.second = top.first;
+        top.first = cost;
+        top.owner = other.agentId;
+    } else {
+        top.second = cost;
+    }
+}
+
 export class VisitTileAllocator {
     constructor({
         reservationTtlMs = DEFAULT_RESERVATION_TTL_MS,
@@ -191,7 +272,11 @@ export class VisitTileAllocator {
         this.agentSprites = [];
         this.pathfinder = null;
         this.bridgeTiles = null;
-        this.reservations = new Map();
+        this.reservations = new Reservations();
+        this._plantedColumns = new Map();
+        this._teams = new Map();
+        this._children = new Map();
+        this._metaGeneration = 0;
         this.agentReservationIds = new Map();
         this.agentMeta = new Map();
         this._relatedCache = new Map();
@@ -272,19 +357,36 @@ export class VisitTileAllocator {
     }
 
     _rebuildAgentMeta() {
-        this.agentMeta.clear();
-        this._relatedCache.clear();
+        const generation = ++this._metaGeneration;
         for (const sprite of this.agentSprites) {
             const agent = sprite?.agent;
             const id = this._agentId(agent, sprite, null);
             if (!id) continue;
-            this.agentMeta.set(id, {
-                teamName: agent?.teamName || null,
-                parentSessionId: agent?.parentSessionId || null,
-                isSubagent: !!agent?.isSubagent,
-                projectKey: projectKeyFor(agent),
-            });
+            const teamName = agent?.teamName || null;
+            const parentSessionId = agent?.parentSessionId || null;
+            let meta = this.agentMeta.get(id);
+            if (!meta || meta.teamName !== teamName || meta.parentSessionId !== parentSessionId) {
+                if (meta) this._unlinkAgent(id, meta);
+                if (teamName) addMember(this._teams, teamName, id);
+                if (parentSessionId) addMember(this._children, parentSessionId, id);
+                this.agentMeta.set(id, meta = { teamName, parentSessionId });
+                this._relatedCache.clear();
+            }
+            meta.isSubagent = !!agent?.isSubagent;
+            meta.projectKey = projectKeyFor(agent);
+            meta.generation = generation;
         }
+        for (const [id, meta] of this.agentMeta) {
+            if (meta.generation === generation) continue;
+            this._unlinkAgent(id, meta);
+            this.agentMeta.delete(id);
+        }
+    }
+
+    _unlinkAgent(id, meta) {
+        removeMember(this._teams, meta.teamName, id);
+        removeMember(this._children, meta.parentSessionId, id);
+        this._relatedCache.clear();
     }
 
     _relatedAgentIds(agentId) {
@@ -297,18 +399,17 @@ export class VisitTileAllocator {
         }
         const related = new Set();
         if (self.parentSessionId) related.add(self.parentSessionId);
-        for (const [otherId, meta] of this.agentMeta.entries()) {
-            if (otherId === agentId) continue;
-            if (meta.parentSessionId && meta.parentSessionId === agentId) related.add(otherId);
-            if (self.parentSessionId && meta.parentSessionId && self.parentSessionId === meta.parentSessionId) related.add(otherId);
-            if (self.teamName && meta.teamName && self.teamName === meta.teamName) related.add(otherId);
-        }
+        for (const id of this._children.get(agentId) || EMPTY) related.add(id);
+        for (const id of this._children.get(self.parentSessionId) || EMPTY) related.add(id);
+        for (const id of this._teams.get(self.teamName) || EMPTY) related.add(id);
+        related.delete(agentId);
         const result = related.size > 0 ? related : null;
         this._relatedCache.set(agentId, result);
         return result;
     }
 
     _rebuildOccupancyIndex() {
+        this._plantedColumns.clear();
         this._occupancyEntries = [];
         this._occupancyBuckets = new Map();
         for (const sprite of this.agentSprites) {
@@ -327,6 +428,7 @@ export class VisitTileAllocator {
                 pending: !!sprite?.isArrivalPending?.(),
             };
             this._occupancyEntries.push(entry);
+            if (!entry.moving && !entry.pending) addMember(this._plantedColumns, poseColumn(entry), entry);
             const key = this._occupancyBucketKey(tile.tileX, tile.tileY);
             const bucket = this._occupancyBuckets.get(key) || [];
             bucket.push(entry);
@@ -392,7 +494,7 @@ export class VisitTileAllocator {
         const related = this._relatedAgentIds(agentId);
         if (!related) return Infinity;
         let best = Infinity;
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.buildingType !== buildingType) continue;
             if (reservation.agentId === agentId) continue;
             if (!related.has(reservation.agentId)) continue;
@@ -777,8 +879,8 @@ export class VisitTileAllocator {
             if (APPROACH_FILES[group.buildingType] && !group.candidates) {
                 let vacancies = this._buildingCapacity(group.building, group.buildingType,
                     group.building?.visitTiles?.length || 1, group.items[0].intent);
-                for (const other of this.reservations.values()) {
-                    if (other.buildingType !== group.buildingType || other.expiresAt <= now) continue;
+                for (const other of this.reservations.atBuilding(group.buildingType)) {
+                    if (other.expiresAt <= now) continue;
                     if (other.line) {
                         vacancies = 0;
                         break;
@@ -857,7 +959,7 @@ export class VisitTileAllocator {
 
         const heldByOutside = new Set();
         let outsideInsideCount = 0;
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.expiresAt <= now) continue;
             if (reservation.buildingType !== buildingType) continue;
             if (batchIds.has(reservation.agentId)) continue;
@@ -926,7 +1028,7 @@ export class VisitTileAllocator {
                 }
             }
             if (!existingAnchor) {
-                for (const reservation of this.reservations.values()) {
+                for (const reservation of this.reservations.atBuilding(buildingType)) {
                     if (reservation.expiresAt <= now || reservation.buildingType !== buildingType || reservation.line) continue;
                     const resSquad = this._squadKeyForItem(reservation.agentId, null, null, batchChildParentIds);
                     if (resSquad === squadKey) {
@@ -988,6 +1090,37 @@ export class VisitTileAllocator {
         const facingRow = this._batchFacingRow;
         const assign = this._batchAssign;
 
+        // Rows share a fixed reservation snapshot until the solver commits.
+        // Cache the two strongest distinct owners so ignoring the bidder is
+        // exact even when its planted body and reservation are both present.
+        // Related/project bonuses are zero outside three tiles. Keep nearby
+        // terms in reservation order for bit-identical floating point sums.
+        const bins = new Map();
+        const columns = eligibleSlots.map(slot => {
+            if (heldByOutside.has(slot.slotId)) return null;
+            const column = { slot, top: this._poseLeaders(slot, now), nearby: [], door: doorCost(slot, building?.entrance) };
+            const key = Math.floor(slot.tileX / RELATED_CLUSTER_RADIUS) * 65536 + Math.floor(slot.tileY / RELATED_CLUSTER_RADIUS);
+            let bucket = bins.get(key);
+            if (!bucket) bins.set(key, bucket = []);
+            bucket.push(column);
+            return column;
+        });
+        for (const r of this.reservations.atBuilding(buildingType)) {
+            const cx = Math.floor(r.tileX / RELATED_CLUSTER_RADIUS);
+            const cy = Math.floor(r.tileY / RELATED_CLUSTER_RADIUS);
+            const project = this.agentMeta.get(r.agentId)?.projectKey;
+            for (let x = cx - 1; x <= cx + 1; x++) {
+                for (let y = cy - 1; y <= cy + 1; y++) {
+                    const bucket = bins.get(x * 65536 + y);
+                    if (!bucket) continue;
+                    for (const column of bucket) {
+                        const distance = this._distance(r, column.slot);
+                        if (distance <= RELATED_CLUSTER_RADIUS) column.nearby.push({ id: r.agentId, distance, project });
+                    }
+                }
+            }
+        }
+
         for (let i = 0; i < m; i++) {
             const it = items[i];
             const src = sourceTiles[i];
@@ -995,11 +1128,15 @@ export class VisitTileAllocator {
             const curIdx = currentSlotIndices[i];
             const squadKey = squadKeys[i];
             const squadAnchor = squadKey ? squadAnchors.get(squadKey) || null : null;
+            const related = this._relatedAgentIds(it.agentId);
+            const project = this.agentMeta.get(it.agentId)?.projectKey;
+            const targetSlotIndex = Number(it.intent?.targetSlotIndex ?? it.intent?.payload?.targetSlotIndex);
             let bestAltCost = Infinity;
 
             for (let j = 0; j < n; j++) {
                 const slot = eligibleSlots[j];
-                if (heldByOutside.has(slot.slotId)) {
+                const column = columns[j];
+                if (!column) {
                     rawRow[j] = Infinity;
                     continue;
                 }
@@ -1009,7 +1146,13 @@ export class VisitTileAllocator {
                     : (src ? this._distance(src, slot) : 0);
 
                 let relatedClusterBonus = 0;
-                const existingRelatedDist = this._nearestRelatedReservationDistance(it.agentId, buildingType, slot);
+                let existingRelatedDist = Infinity;
+                let projectBonus = 0;
+                for (const other of column.nearby) {
+                    if (other.id === it.agentId) continue;
+                    if (other.distance < existingRelatedDist && related?.has(other.id)) existingRelatedDist = other.distance;
+                    if (project && other.project) projectBonus += (other.project === project ? 1 : -1) * (1 - other.distance / 3);
+                }
                 if (existingRelatedDist <= RELATED_CLUSTER_RADIUS) {
                     relatedClusterBonus = Math.max(
                         relatedClusterBonus,
@@ -1027,7 +1170,7 @@ export class VisitTileAllocator {
                 }
 
                 const facingMatchBonus = this._facingMatchBonus(it, slot, src);
-                let tieOffset = this._posePressure(slot, it.agentId, now) + doorCost(slot, building?.entrance);
+                let tieOffset = this._posePressure(slot, it.agentId, now, column.top) + column.door;
                 // A route already adopted by the sprite keeps its stop
                 // across slow ticks. A new intent can still choose afresh.
                 if (j === curIdx && it.sprite?._lastVisitSlotId === slot.slotId
@@ -1037,11 +1180,10 @@ export class VisitTileAllocator {
                 if (table?.get(it.agentId)?.includes(slot)) tieOffset -= WORKTABLE_BONUS;
                 const intentBonus = this._intentSlotBonus(it.intent, slot);
                 if (intentBonus > 0) tieOffset -= intentBonus;
-                const targetSlotIndex = Number(it.intent?.targetSlotIndex ?? it.intent?.payload?.targetSlotIndex);
                 if (Number.isInteger(targetSlotIndex) && targetSlotIndex === slot.slotIndex) {
                     tieOffset -= TARGET_SLOT_INDEX_BONUS;
                 }
-                tieOffset -= this._projectSlotBonus(it.agentId, buildingType, slot);
+                tieOffset -= Math.max(-0.8, Math.min(0.8, projectBonus));
                 if (slot.scenic) tieOffset += it.intent?.source === 'ambient' ? -14 : 10;
 
                 flowRow[j] = flowCost;
@@ -1279,7 +1421,7 @@ export class VisitTileAllocator {
         if (own && !own.line) return null;
         let inside = 0;
         const waiting = [];
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.agentId === agentId || reservation.expiresAt <= now) continue;
             if (reservation.buildingType !== buildingType) continue;
             if (reservation.line) waiting.push(reservation);
@@ -1891,7 +2033,7 @@ export class VisitTileAllocator {
         const project = this.agentMeta.get(agentId)?.projectKey;
         if (!project) return 0;
         let bonus = 0;
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.agentId === agentId || reservation.buildingType !== buildingType) continue;
             const other = this.agentMeta.get(reservation.agentId)?.projectKey;
             if (!other) continue;
@@ -1940,6 +2082,9 @@ export class VisitTileAllocator {
         this.reservations.clear();
         this.agentReservationIds.clear();
         this.agentMeta.clear();
+        this._children.clear();
+        this._teams.clear();
+        this._plantedColumns.clear();
         this._relatedCache.clear();
         this._occupancyEntries = [];
         this._occupancyBuckets.clear();
@@ -1951,18 +2096,24 @@ export class VisitTileAllocator {
     // A reservation counts while its owner walks in. A planted body also
     // counts at its actual foot (including fan offsets or an expired seat).
     // Take the worst overlap so a settled reservation never counts twice.
-    _posePressure(slot, agentId, now) {
+    _poseLeaders(slot, now) {
         const surfaces = this.pathfinder?.surfaceRegistry;
-        let pressure = 0;
-        for (const other of this.reservations.values()) {
-            if (other.expiresAt <= now || other.agentId === agentId) continue;
-            pressure = Math.max(pressure, tilePoseCost(slot, other, surfaces));
+        const top = { first: 0, second: 0, owner: null };
+        const column = poseColumn(slot);
+        for (let c = column - 1; c <= column + 1; c++) {
+            for (const other of this.reservations.columns.get(c) || EMPTY) {
+                if (other.expiresAt <= now) continue;
+                considerPose(top, slot, other, surfaces);
+            }
+            for (const other of this._plantedColumns.get(c) || EMPTY) {
+                considerPose(top, slot, other, surfaces);
+            }
         }
-        for (const other of this._occupancyEntries) {
-            if (other.moving || other.pending || other.agentId === agentId) continue;
-            pressure = Math.max(pressure, tilePoseCost(slot, other, surfaces));
-        }
-        return pressure;
+        return top;
+    }
+
+    _posePressure(slot, agentId, now, top = this._poseLeaders(slot, now)) {
+        return top.owner === agentId ? top.second : top.first;
     }
 
     _scoreSlot({
@@ -2205,7 +2356,7 @@ export class VisitTileAllocator {
         const visitTiles = this._candidateTiles({ building, buildingType, candidates: null });
         // A body waiting in the approach file is not inside (W4.2).
         const waiting = new Set();
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.line && reservation.buildingType === buildingType) waiting.add(reservation.agentId);
         }
         for (const tile of this._occupancyEntries || []) {
@@ -2282,7 +2433,7 @@ export class VisitTileAllocator {
 
     _reservationsForSlot(slotId, buildingType, now) {
         const out = [];
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.expiresAt <= now) continue;
             if (reservation.buildingType === buildingType && reservation.slotId === slotId) out.push(reservation);
         }
@@ -2291,7 +2442,7 @@ export class VisitTileAllocator {
 
     _reservationCountForBuilding(buildingType, ignoredAgentId) {
         let count = 0;
-        for (const reservation of this.reservations.values()) {
+        for (const reservation of this.reservations.atBuilding(buildingType)) {
             if (reservation.buildingType !== buildingType || reservation.line) continue;
             if (ignoredAgentId && reservation.agentId === ignoredAgentId) continue;
             count++;
@@ -2374,13 +2525,8 @@ export class VisitTileAllocator {
     }
 
     _releaseStaleAgentReservations() {
-        const active = new Set();
-        for (const sprite of this.agentSprites) {
-            const id = this._agentId(sprite?.agent, sprite, null);
-            if (id) active.add(id);
-        }
         for (const agentId of this.agentReservationIds.keys()) {
-            if (!active.has(agentId) && this.release(agentId)) this.metrics.staleReleases++;
+            if (!this.agentMeta.has(agentId) && this.release(agentId)) this.metrics.staleReleases++;
         }
     }
 

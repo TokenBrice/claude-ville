@@ -381,6 +381,9 @@ export class AgentManager {
         this._agentSignatures = new Map();
         this._generatedNameStore = new GeneratedNameStore(world, () => this._now());
         this._verifiedOutcomeKeys = new Set();
+        this._verifiedGitScans = new WeakMap();
+        this._outcomeEvictions = 0;
+        this._sessionGitEvents = new Map();
         this._departureSweepTimer = null;
         this._statusTickTimer = null;
         this._unsubscribeVerifiedMilestones = [
@@ -419,6 +422,10 @@ export class AgentManager {
     handleWebSocketMessage(data) {
         const { sessions } = data;
         if (!Array.isArray(sessions)) return;
+        eventBus.runBatch(() => this._applyRoster(data, sessions));
+    }
+
+    _applyRoster(data, sessions) {
         const changedIds = data.changes && !data.changes.shared
             ? new Set(data.changes.sessionIds)
             : null;
@@ -466,7 +473,7 @@ export class AgentManager {
                             projectPath: session.project,
                             repoRoot: session.repoRoot,
                             worktree: session.worktree,
-                            gitEvents: this._rehydrateGitEvents(session.gitEvents, gitEventWire),
+                            gitEvents: this._gitEventsForSession(session, gitEventWire),
                         };
                         eventBus.emit(EVENTS.REPOSITORY_GIT_UPDATED, source);
                     }
@@ -480,12 +487,12 @@ export class AgentManager {
                 if (fromId && toId && fromId !== toId) supersessions.push([fromId, toId]);
                 if (invalidIdentities?.has(session)) throw invalidIdentities.get(session);
                 const wireId = String(id);
+                if (changedIds && !changedIds.has(wireId) && this._refreshUnchangedSession(session)) continue;
                 this._upsertAgent(
                     session,
                     this._teamMembers,
                     gitEventWire,
                     collisionsByAgent.get(wireId) || [],
-                    changedIds !== null && !changedIds.has(wireId),
                 );
             } catch (err) {
                 failures++;
@@ -494,6 +501,9 @@ export class AgentManager {
         }
         generatedNames.rosterBatchIdentities = null;
         this.world.repositoryGitSources = repositorySources;
+        for (const id of this._sessionGitEvents.keys()) {
+            if (!currentIds.has(id) && !repositorySources.has(id)) this._sessionGitEvents.delete(id);
+        }
         if (failures) this._noteIngestFailures(failures, firstError);
 
         this._emittedSupersedes ??= new Set();
@@ -648,19 +658,20 @@ export class AgentManager {
         return Number.isFinite(now) ? now : Date.now();
     }
 
-    _upsertAgent(session, teamMembers, gitEventWire = null, collisions = [], unchangedRow = false) {
+    _refreshUnchangedSession(session) {
+        const existing = this.world.agents.get(session.sessionId);
+        if (!existing || existing.isDeparted) return false;
+        // Even an untouched row can cross a status threshold or an age bucket.
+        const { status, activityAgeMs } = this._sessionTiming(session, existing.gitEvents);
+        if (status !== existing.status || activityAgeMinute(activityAgeMs) !== activityAgeMinute(existing.activityAgeMs)) return false;
+        this._refreshUnchangedAgent(existing, activityAgeMs);
+        this._noteVerifiedGitOutcomes(session, existing.gitEvents);
+        return true;
+    }
+
+    _upsertAgent(session, teamMembers, gitEventWire = null, collisions = []) {
         const id = session.sessionId;
         const existing = this.world.agents.get(id);
-        // Even an untouched row can cross a status threshold or an age bucket.
-        if (unchangedRow && existing && !existing.isDeparted) {
-            const { status, activityAgeMs } = this._sessionTiming(session, existing.gitEvents);
-            if (status === existing.status && activityAgeMinute(activityAgeMs) === activityAgeMinute(existing.activityAgeMs)) {
-                this._refreshUnchangedAgent(existing, activityAgeMs);
-                this._noteVerifiedGitOutcomes(session, existing.gitEvents);
-                return;
-            }
-        }
-
         const payload = this._sessionToAgentPayload(session, teamMembers, gitEventWire, collisions);
         this._noteVerifiedGitOutcomes(session, payload.gitEvents);
         // An explicit provider end removes presence now. Removal owns the
@@ -733,15 +744,31 @@ export class AgentManager {
     }
 
     _noteVerifiedGitOutcomes(session, gitEvents = session?.gitEvents) {
+        if (!gitEvents?.length) return;
         const agentId = session?.sessionId || session?.agentId || null;
-        for (const event of gitEvents || []) {
-            const outcome = verifiedOutcomeFromGitEvent(event, {
-                project: session?.project,
-                agentId,
-                at: this._now(),
-            });
+        const project = session?.project;
+        const now = this._now();
+        const cached = this._verifiedGitScans.get(gitEvents);
+        if (cached && cached.agentId === agentId && cached.project === project
+            && cached.length === gitEvents.length && cached.evictions === this._outcomeEvictions
+            && now >= cached.checkedAt && now < cached.recheckAt) return;
+
+        const evictions = this._outcomeEvictions;
+        let recheckAt = Infinity;
+        for (const event of gitEvents) {
+            const outcome = verifiedOutcomeFromGitEvent(event, { project, agentId, at: now });
+            if (!outcome) continue;
+            // Future timestamps become live without a wire edit. An untimed
+            // success uses the observation clock, so it needs each new tick.
+            if (outcome.at > now) recheckAt = Math.min(recheckAt, outcome.at);
+            if (outcome.at === now && verifiedOutcomeFromGitEvent(event, { at: now - 1 }).at !== now) {
+                recheckAt = now;
+            }
             this._emitVerifiedOutcome(outcome, event?.id || event?.commandHash || event?.sha || 'git');
         }
+        this._verifiedGitScans.set(gitEvents, {
+            agentId, project, length: gitEvents.length, checkedAt: now, recheckAt, evictions,
+        });
     }
 
     _noteVerifiedMilestone(record) {
@@ -762,6 +789,7 @@ export class AgentManager {
         this._verifiedOutcomeKeys.add(key);
         while (this._verifiedOutcomeKeys.size > VERIFIED_OUTCOME_KEY_LIMIT) {
             this._verifiedOutcomeKeys.delete(this._verifiedOutcomeKeys.values().next().value);
+            this._outcomeEvictions++;
         }
         eventBus.emit(VERIFIED_OUTCOME_EVENT, outcome);
     }
@@ -782,7 +810,7 @@ export class AgentManager {
         const id = session.sessionId;
         const teamInfo = teamMembers ? teamMembers.get(session.agentId) : null;
         const agentName = teamInfo?.name || session.name || session.agentName || null;
-        const gitEvents = this._rehydrateGitEvents(session.gitEvents, gitEventWire);
+        const gitEvents = this._gitEventsForSession(session, gitEventWire);
         const { status, lastSessionActivity, activityAgeMs } = this._sessionTiming(session, gitEvents);
         const wireScript = session.script;
         const script = isScriptWrapperTool(wireScript?.tool) && Number.isFinite(wireScript.since)
@@ -946,6 +974,7 @@ export class AgentManager {
     }
 
     _collisionsByAgent(collisions) {
+        if (this._collisionIndex && this._collisionIndex.source === collisions) return this._collisionIndex.byAgent;
         const byAgent = new Map();
         for (const collision of Array.isArray(collisions) ? collisions : []) {
             if (!collision || !Array.isArray(collision.agents)) continue;
@@ -956,11 +985,17 @@ export class AgentManager {
                 byAgent.get(key).push(collision);
             }
         }
+        this._collisionIndex = { source: collisions, byAgent };
         return byAgent;
     }
 
     _gitEventWireFrom(primary, fallback = null) {
-        return gitEventWireFrom(primary, fallback, this._gitEventDictionariesFrom);
+        const wire = this._gitEventWire;
+        if (wire && wire.eventsById === (primary?.gitEventsById || fallback?.gitEventsById || null)
+            && wire.fields === (primary?.gitEventFields || fallback?.gitEventFields || null)
+            && wire.stringTables === (primary?.gitEventStringTables || fallback?.gitEventStringTables || null)) return wire;
+        this._gitEventWire = gitEventWireFrom(primary, fallback, this._gitEventDictionariesFrom);
+        return this._gitEventWire;
     }
 
     _gitEventDictionariesFrom(stringTables) {
@@ -969,6 +1004,17 @@ export class AgentManager {
 
     _rehydrateGitEvents(gitEvents, wire) {
         return rehydrateGitEvents(gitEvents, wire, this._gitEventDictionariesFrom);
+    }
+
+    _gitEventsForSession(session, wire) {
+        const { sessionId, gitEvents } = session;
+        const cached = this._sessionGitEvents.get(sessionId);
+        if (cached && cached.source === gitEvents && cached.length === gitEvents?.length && cached.wire === wire) {
+            return cached.events;
+        }
+        const events = this._rehydrateGitEvents(gitEvents, wire);
+        this._sessionGitEvents.set(sessionId, { source: gitEvents, length: gitEvents?.length, wire, events });
+        return events;
     }
 
     /**
