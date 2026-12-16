@@ -6,13 +6,19 @@ brand
 
 ## Users
 
-A solo developer who runs several AI coding CLIs at once (Claude Code, Codex, Google Antigravity, Gemini, Grok, Kimi, OpenCode, OMP, DeepSeek MCP, GLM MCP) and wants to *watch* them work. ClaudeVille lives on a second monitor while they code on the first: glanced at, not stared at. The job to be done is mostly ambient awareness — "is anything stuck, waiting on me, or burning tokens?" — answered from the corner of the eye, plus the simple pleasure of seeing your agents alive in a place. It runs entirely locally (a zero-build Node server on port 4000) and reads provider session logs read-only. Desktop first, 1280px and wider; the one narrow surface is the `/m/` mobile profile, for watching agents that run on the phone itself.
+ClaudeVille is for a solo developer running several AI coding CLIs at once. They code on one screen and glance at the village on another. Who is waiting for approval? Which session is burning tokens? Did the push land? Those questions should be easy to answer with a few sessions or a 100-agent swarm.
+
+The full desktop at `/` assumes 1280px or wider. The compact **Village Strip** at `/strip/` keeps the World and a thin status rail in view beside other desktop work. The **mobile profile** at `/m/` puts the village and its controls within reach on a phone.
 
 ## Product Purpose
 
-ClaudeVille turns invisible local agent activity into a place you can look at. It reads session files from multiple coding-CLI providers, normalizes them into one session model, and renders them two ways: an isometric pixel-art **World** (a medieval-fantasy village where agents are little adventurers and durable concepts are buildings) and a dense DOM **Dashboard** for precise scanning. The World follows the actual local hour, from bright midday to torchlit night. Weather is modeled by default. The opt-in Real sky setting adapts a forecast for the system timezone’s city and returns to modeled weather when the forecast is unavailable or over three hours old.
+ClaudeVille turns local agent activity into a place worth leaving open. In the **World**, each session becomes an adventurer in an isometric pixel-art village. The 44-character roster has reactive portraits, so a familiar face can call for help or celebrate a finished turn. The **Dashboard** puts the same sessions in rows for reading exact state, token counts and requests.
 
-The village is the product. Success is not "an accurate dashboard"; it's a place worth leaving open. A developer keeps ClaudeVille on a second screen because watching their agents inhabit a living town is a genuine small joy, and because a glance tells them what is happening without breaking flow. Dashboard mode is the product-shaped escape hatch for when someone needs to read exact state; World mode is where the brand lives.
+Cutaway roofs and open-front guilds let you see who is working inside. Select any of nine landmarks to open its interactive **Building Sheet**. The Token Mine shows what the work costs. The Harbor fleet carries commits and pushes, with PR cutters for open pull requests. Return to the **Chronicle** to replay a recorded day in **The Day Retold** or follow a villager across sessions in the **Hall of Lives**.
+
+The zero-build Node server runs locally on port 4000. It has read-only access to provider logs and the orchestration databases used by T3 Code and Hobotnica. Hobotnica can also push live updates through an authenticated loopback bridge.
+
+The village follows the local clock and models weather by default. Network features are optional. With credentials available, ClaudeVille can check Claude, GLM and Antigravity account quotas online. Codex quota comes from local session data. Opt into **Real sky** to use Open-Meteo forecasts for your timezone’s city, with modeled weather as the fallback if the forecast is unavailable or over three hours old. The opt-in **Illuminated Chronicle** studio uses your own Gemini API key (BYOK) to paint a plate from the day’s story.
 
 The canvas village's visual system (its terrain and water palette, its nine buildings, sprite identity, and the real-time atmosphere engine for day/dusk/night, weather, and seasons) is the brand's center, but it is not captured in DESIGN.md, which documents the DOM chrome only. The canonical references for anything drawn on canvas are `claudeville/src/config/theme.js`, `docs/visual-experience-crafting.md`, `docs/motion-budget.md`, and `docs/world-visual-qa-checklist.md`.
 
@@ -47,4 +53,4 @@ Explicitly NOT:
 
 ## Accessibility & Inclusion
 
-Minimal, by deliberate choice. This is a solo, local, desktop-first tool (1280px and wider, with the `/m/` mobile profile as the one narrow surface), not a public product, so it does not chase a formal WCAG level. The working bar is basic readability of the DOM surfaces (sidebar, dashboard cards, panels, modals) and preserving the reduced-motion support that already exists as engineering policy (`docs/motion-budget.md`: declare a pulse band, ship a static reduced-motion fallback). No commitment to full keyboard navigation, screen-reader parity, or AA contrast beyond keeping text legible. Color is already not the sole status cue in much of the world layer; keep that where it is cheap, but it is not a hard requirement.
+Keep the DOM readable across desktop, Strip and mobile. Preserve reduced-motion support on every surface. Follow [the motion budget](docs/motion-budget.md) for pulse bands and static fallbacks. Pair status colors with a label or shape where practical. The project targets basic legibility without claiming a formal WCAG level, full keyboard navigation or screen-reader parity.

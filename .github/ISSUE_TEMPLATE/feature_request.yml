@@ -30,6 +30,8 @@ body:
         - Dashboard mode
         - Sidebar or activity panel
         - Chronicle or settings
+        - Mobile profile (/m/)
+        - Village Strip (/strip/)
         - Sound
         - Provider adapter
         - Server or API

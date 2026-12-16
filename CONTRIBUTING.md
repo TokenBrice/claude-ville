@@ -45,7 +45,7 @@ Browser checks such as `verify:render` and `audio:probe` also need Playwright's 
 npx playwright install chromium
 ```
 
-CI runs `npm ci --ignore-scripts` and `npm run validate:full` on Node 22, 24 and 26.
+The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser.
 
 ## Validation
 
@@ -90,7 +90,7 @@ npm run gate:release
 When publication is explicitly requested:
 
 1. Commit the release files and push `main`.
-2. From a clean committed tree, create the annotated tag with `npm run release:prepare -- <version> --tag` and push `v<version>` to `origin`. The tag must point at the release commit; `--target` does not accept a raw SHA, so push the tag first.
+2. From a clean tree at the release commit, create the annotated tag with `npm run release:prepare -- <version> --tag`. Push `v<version>` to `origin` first so the GitHub release uses that exact tag.
 3. Run the exact `gh release create` command printed by the helper, adding `-R TokenBrice/claude-ville` if `gh` resolves a different default repository. Its notes file contains the top `CHANGELOG.md` section verbatim.
 4. When backfilling an older version, add `--latest=false` so the newest release remains marked Latest.
 5. Verify the remote tag and GitHub release. Every pushed version must have both; no gaps (v0.20.0 was once pushed without one).

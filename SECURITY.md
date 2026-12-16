@@ -18,7 +18,10 @@ If private vulnerability reporting is unavailable, contact the maintainer throug
 In scope:
 
 - `claudeville/server.js` HTTP and WebSocket behavior
-- provider adapter parsing and path handling
+- provider adapter parsing and path handling, including read-only access to T3 Code and Hobotnica state
+- the loopback Hobotnica push bridge (`POST /api/ingest/hobotnica`), its bearer token and incoming telemetry
+- the opt-in Illuminated Chronicle studio, including bring-your-own-key (BYOK) credentials (`CLAUDEVILLE_GEMINI_API_KEY` or the local `illuminator-key.json` file written with mode `0600`), generated plates, metadata and access through `/api/illuminator/*`
+- outbound requests and the data sent to Claude, GLM and Antigravity quota endpoints, Open-Meteo forecasts for Real sky and Gemini image generation for Illuminated Chronicle
 - local file disclosure or traversal risks
 - repository automation and configuration
 

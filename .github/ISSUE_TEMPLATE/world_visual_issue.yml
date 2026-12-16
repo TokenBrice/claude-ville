@@ -18,6 +18,7 @@ body:
         - Terrain or scenery
         - Dashboard rows or attention cards
         - Sidebar or activity panel
+        - Village Strip rail
     validations:
       required: true
   - type: textarea
@@ -45,13 +46,14 @@ body:
       options:
         - Desktop (/)
         - Mobile (/m/)
+        - Village Strip (/strip/)
     validations:
       required: true
   - type: input
     id: viewport
     attributes:
       label: Viewport and display scale
-      description: "Record width x height, browser zoom, and display scale. Desktop / expects at least 1280px; /m/ supports smaller screens."
+      description: "Record width x height, browser zoom, and display scale. Desktop / expects at least 1280px wide. For /strip/, include the height of the companion window."
       placeholder: "1440x900, 100% browser zoom, 2x display scale; or 390x844 on /m/"
     validations:
       required: true
@@ -59,8 +61,25 @@ body:
     id: renderer
     attributes:
       label: World renderer (if relevant)
-      description: Shift-D shows the backend in the World debug overlay. Include any renderer URL flag you used; leave blank if unknown.
+      description: Press `Shift+D` in World mode and copy the `world backend` line. Include any renderer URL flag you used.
       placeholder: WebGPU, WebGL2, or Canvas 2D
+  - type: input
+    id: frontier
+    attributes:
+      label: Frontier state (if relevant)
+      description: Include any Frontier override, such as `?frontier=0`. Omit the rest of the URL.
+      placeholder: Enabled, disabled, custom flags or unknown
+  - type: dropdown
+    id: surface-relief
+    attributes:
+      label: Surface Relief (if relevant)
+      description: Check Surface Relief in Settings.
+      options:
+        - "Off"
+        - Subtle
+        - Rich
+        - Unavailable
+        - Unknown
   - type: textarea
     id: reproduce
     attributes:

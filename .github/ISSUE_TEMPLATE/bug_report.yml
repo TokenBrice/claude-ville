@@ -17,6 +17,7 @@ body:
         - Sidebar or activity panel
         - Chronicle, spend ledger, or settings
         - Mobile profile (/m/)
+        - Village Strip (/strip/)
         - Sound
         - Server or API
         - Provider adapter
@@ -54,7 +55,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include the operating system, Node version, browser version, and relevant provider CLI versions. For UI issues, say whether you used / or /m/.
+      description: Include the operating system, Node version, browser version, and relevant provider CLI versions. For UI issues, say whether you used `/`, `/m/` or `/strip/`.
       placeholder: "OS: ...; Node: ...; Browser: ...; Provider CLI: ...; Route: ..."
     validations:
       required: true

@@ -4,6 +4,7 @@ description: A torchlit medieval-keep HUD wrapped around a living pixel-art vill
 colors:
   bg-0: "#0b0908"
   bg-1: "#15100d"
+  desktop-slate: "#101720"
   bg-2: "#1d1612"
   bg-3: "#2a2019"
   line-1: "#3a2c20"
@@ -55,8 +56,11 @@ spacing:
   5: "24px"
 components:
   topbar:
-    backgroundColor: "{colors.bg-1}"
-    height: "48px"
+    backgroundColor: "{colors.desktop-slate}"
+    height: "44px"
+  sidebar:
+    backgroundColor: "{colors.desktop-slate}"
+    width: "216px"
   icon-button:
     backgroundColor: "transparent"
     textColor: "{colors.ink-3}"
@@ -91,11 +95,15 @@ components:
 
 **Creative North Star: "The Keep at Night"** *(the chrome only)*
 
-"The Keep at Night" describes the DOM **frame**, not the whole app. The chrome is the interior of a darkened keep: walls of near-black timber, parchment-coloured lettering, and at the center a window onto the village below. The chrome is never bright by default. It is meant to be left lit in the corner of a second monitor: quiet when the work is quiet, warm to glance at, and only loud when a single agent genuinely needs a person. Every chrome surface is *milled, not carved*: flat timber planes separated by a single 1px lit bevel and a 1px black seam, so the frame reads as one quiet instrument around the living world.
+The DOM frame is the inside of a darkened keep. Near-black timber, slate and parchment lettering surround a window onto the village. The frame stays quiet until a villager needs attention. Broad panels meet at a 1px lit bevel and a 1px black seam. Smaller framed surfaces carry the walnut grain and brass details.
 
-The window the frame surrounds is a *living* world. The canvas village runs on the real clock and weather: bright blue sky and lit water at midday, torchlit and moonlit at 2am. A permanently-dark keep framing a window onto a world that changes with the hour is the deliberate two-mood idea at the heart of ClaudeVille; do not flatten either half toward the other.
+The village follows the local clock, from bright water at noon to torchlight after dark. Weather is modeled by default. The frame stays dark at every hour.
 
-This system serves a `brand`-register product: the village is the point, and the chrome is its frame, not a competing dashboard. It is built for one developer at a desktop (1280px and wider; no mobile, no fluid breakpoints). Density is high and type is small because the reward is a dense, hand-made little world, not a roomy app shell. Color is rationed: gold is light, not fill, and saturated hues belong to agent status alone.
+One shell serves three layouts. Keep the village in focus and the controls quiet.
+
+- **Desktop `/`** assumes a viewport at least 1280px wide. Keep the full World and Dashboard layout without breakpoints or responsive shrinking.
+- **Mobile `/m/`** uses `claudeville/css/mobile.css` under `:root[data-cv-profile="mobile"]`. The roster opens as a drawer and the activity panel becomes a bottom sheet in portrait.
+- **Village Strip `/strip/`** is a compact desktop companion. `claudeville/css/strip.css` under `:root[data-cv-profile="strip"]` gives the World the full width above an 18px rail for connection, working count, attention, sound and **Open Full**. The top bar, sidebar, dock, activity panel and Dashboard stay hidden.
 
 This spec documents the DOM chrome only. The canvas village's own visual system (terrain and water palette, the nine buildings, sprite identity, and a real-time atmosphere engine for day/dusk/night, weather, and seasons) is canonical in `claudeville/src/config/artPalette.js` (the master palette and value ladder), `claudeville/src/config/theme.js`, the [World mode README](claudeville/src/presentation/character-mode/README.md) (grade, pixel grid, effect language, and label tiers), `docs/visual-experience-crafting.md`, `docs/motion-budget.md`, and `docs/world-visual-qa-checklist.md`. Treat those as the reference for anything drawn on canvas. The two systems share the type grid (Press Start 2P 8/16, Departure Mono 11/22, no bold) and the rule that saturated colour belongs to status.
 
@@ -112,11 +120,11 @@ It explicitly rejects the look of a **generic SaaS dashboard** (cool grays, Inte
 
 ## 2. Colors
 
-A warm timber frame around a cool, living world: four surfaces, two lines, one brass, a four-step parchment ink ramp, and gold held back as light. Every chrome colour resolves to a token in `claudeville/css/reset.css`; legacy `--cv-*` names alias onto this ramp.
+The base tokens in `claudeville/css/reset.css` give the keep its walnut surfaces and parchment ink. On desktop, `claudeville/css/topbar.css` scopes a slate and pale stone palette to `:root:not([data-cv-profile]) :is(.topbar, .sidebar)`. Their local `--bg-1` is `#101720` and `--ink-1` is `#f1e9d8`. Dashboard, the activity panel and the mobile drawer keep the base palette.
 
 ### Surfaces and lines
 - **`--bg-0` #0b0908**: void, inputs, tab wells.
-- **`--bg-1` #15100d**: panel body (top bar, sidebar, activity panel, modals).
+- **`--bg-1` #15100d**: panel body (activity panel, modals, mobile drawer).
 - **`--bg-2` #1d1612**: hover row, toasts, popovers.
 - **`--bg-3` #2a2019**: selected row, engaged icon plate.
 - **`--line-1` #3a2c20**: internal dividers and hairlines.
@@ -140,7 +148,7 @@ Canonical in `STATUS_VISUALS` (`claudeville/src/config/theme.js`), stamped onto 
 
 **The Status-Only Color Rule.** The saturated spectrum (green, blue, orange, red, yellow, orchid) is reserved for agent status and provider identity. It never decorates. If red means "errored," nothing else may be red for flavor. In notices the status colour lives on a 3px rail, not on the text.
 
-**The Warm-Frame Rule.** The frame stays warm; do not tint it cool to match the world. The two moods are the design.
+**The Warm-Frame Rule.** Keep the slate override local to the desktop top bar and sidebar. World lighting and weather never tint the chrome.
 
 ## 3. Typography
 
@@ -151,8 +159,8 @@ Canonical in `STATUS_VISUALS` (`claudeville/src/config/theme.js`), stamped onto 
 
 ### Hierarchy (tokens in `reset.css`)
 - **Display** `--fs-display` (PS2P 16px / 16px): the `ClaudeVille` wordmark, the activity-panel agent name, modal titles.
-- **Label** `--fs-label` (PS2P 8px / 8px, letter-spacing 1px, UPPERCASE): eyebrows, section titles, KPI captions, mode tabs, short buttons.
-- **Body** `--fs-body` (DM 11px / 16px): all prose, data, paths, names, toasts, inputs.
+- **Label** `--fs-label` (PS2P 8px / 8px, letter-spacing 1px, UPPERCASE): eyebrows, section titles, Chronicle KPI captions, mode tabs, short buttons.
+- **Body** `--fs-body` (DM 11px / 16px): prose, data, paths, names, toasts, inputs. Desktop top-bar KPI captions use the same face at 11px with a 10px line-height.
 - **Numeral** `--fs-numeral` (DM 22px / 22px, tabular): hero numbers only (top-bar KPIs, token and cost totals, Chronicle stats).
 
 ### Named Rules
@@ -172,45 +180,30 @@ Depth is a single milled edge, not a carving. A panel is a flat `--bg-1` plane; 
 - **Plate** (`--bg-2` on hover, `--bg-3` when engaged): ghost buttons have no plate at rest.
 
 ### Frame kit (plan 9.5)
-Six hand-authored 9×9 PNGs in `claudeville/assets/ui/`, drawn pixel by pixel on the chrome palette (no generated art), applied as nine-slice borders by `claudeville/css/frame-kit.css`: `class="cv-frame cv-frame--<name>"` sets `border-image: url(…) 3 fill / 3px / 0 stretch; image-rendering: pixelated` and removes the element's own background, border and box-shadow (the frame's face is its fill). Slice equals width, so every frame pixel is an exact 1× copy at DPR 1 and 2× at DPR 2; edge slices are uniform along their length, so `stretch` never resamples.
+[frame-kit.css](claudeville/css/frame-kit.css) applies seven hand-drawn PNGs from [the UI assets](claudeville/assets/ui/) as nine-slice borders. Six tiles are 15×15px. The recessed well is 9×9px. Start with `cv-frame` and add the modifier below. The transparent border reserves the frame width, `fill` paints the face and `image-rendering: pixelated` keeps the edges crisp.
 
-Raised frames (3 px): a black seam with a 1 px notch at each corner, the walnut lit edge `#6e533a` on the top and left, the shade `#2a1f16` on the bottom and right, and a 1 px cast line inside the lit edge (one ramp step below the face), so light comes from the upper left like the world's sun key:
+| Modifier | Tile | Slice / width / repeat | Use |
+| --- | --- | --- | --- |
+| `cv-frame--walnut` | `walnut.png` | `3 fill / 3px / 0 repeat` | World dock, agent portrait, Illuminated Chronicle drawer |
+| `cv-frame--bg2` | `bg2.png` | `3 fill / 3px / 0 repeat` | Popovers, first-run hint, tooltip |
+| `cv-frame--attn`, `cv-frame--attn-error`, `cv-frame--attn-limit` | `attn.png`, `attn-error.png`, `attn-limit.png` | `3 fill / 3px / 0 repeat` | Needs You, Error and Limit slots, call cards, attention shelf and toasts |
+| `cv-frame--ornate` | `walnut-ornate.png` | `5 fill / 5px / 0 repeat` | Double bevel and brass corner studs on modals, Building Sheet crests and Harbor Fleet Card medallions |
+| `cv-frame--well` | `well.png` | `2 fill / 2px / 0 stretch` | Mode and camera wells, Building Sheet KPI strip |
 
-```
-.KKKKKKK.   K seam #000   L lit (top/left)   S shade (bottom/right)
-KKLLLLLKK   I cast line   F face              . transparent notch
-KLIIIIISK
-KLIFFFFSK   walnut: L #6e533a  S #2a1f16  I #0b0908  F #15100d (--bg-1)
-KLIFFFFSK   bg2:    L #6e533a  S #2a1f16  I #15100d  F #1d1612 (--bg-2)
-KLIFFFFSK   attn / attn-error / attn-limit: L = the status hue, S = 60 % hue,
-KLIFFFFSK     I = 8 % hue, F = 16 % hue over --bg-1 (the lit slot's old mix)
-KKSSSSSKK
-.KKKKKKK.
-```
-
-The recessed `well` (2 px slice, so a well stays 28 px tall) is the raised bevel inverted, a sunken channel under the same upper-left light: seam with a notch, the shade `#2a1f16` on the top and left (the channel's shadowed walls), the walnut lit edge `#6e533a` on the bottom and right (the lip that catches the light), `--bg-0` face.
-
-| Slice | Where |
-| --- | --- |
-| `walnut` | the World dock (left, right and bottom; it hangs from the bar's seam), modals, the active mode tab's rim (no fill: the gold face shows through), the activity-panel hero portrait |
-| `bg2` | the World-controls popover, the first-run hint, the chrome tooltip |
-| `well` | the `WORLD \| DASHBOARD` and `FREE \| AUTO \| AMBIENT` wells |
-| `attn`, `attn-error`, `attn-limit` | the top bar's lit slot (the slice of the first lit bucket), the World call card, the Dashboard's bell-lane call cards and the sidebar's attention shelf (the slice of its status or lead bucket), and attention, summons and reminder toasts |
-
-Editing a frame means editing its 9×9 PNG: keep the edge rows and columns uniform, the notch transparent, and the attn faces equal to their `--cv-attn-fill-*` tokens in `frame-kit.css`; if a status hue changes in `theme.js`, redraw its attn slice.
+A status frame paired with `cv-frame--ornate` keeps its 3px attention tile and hue. The active mode tab has a separate rule in `topbar.css`. It stretches the 3px walnut rim without `fill` so the gold face shows through.
 
 ### Named Rules
 **The Single-Bevel Rule.** The three big columns carry one 1px lit bevel plus one 1px black seam per edge, nothing more. No soft drop shadows, no glows, no radial highlights, no texture stripes, no inset double frames; they blur the pixel grid and make the three columns read as different objects.
 
-**The Hand-Drawn Frame Rule.** A floating, hanging or lit surface is framed by a kit slice, never by stacked box-shadows, `corner-shape` or a scaled image. A new frame is a new hand-drawn 9×9 PNG on the chrome palette, lit from the upper left, applied with slice = width.
+**The Hand-Drawn Frame Rule.** A floating, hanging or lit surface is framed by a kit slice, never by stacked box-shadows, `corner-shape` or a scaled image. Draw new tiles on the chrome palette with upper-left light and match the slice to the border width. Keep attention faces in sync with the `--cv-attn-fill-*` tokens.
 
 ## 5. Components
 
 Affordances are consistent across the keep: the same surfaces, the same bevel, the same `:focus-visible` gold outline (2px `--gold-hi`, 2px offset).
 
 ### Top bar
-- 48px, `--bg-1`, bottom bevel. Left: wordmark over a one-line `--ink-3` meta line (connection · version · FPS · village clock). The connection chip says `SYNCING` while the village starts or syncs (never a green `LIVE` before the first snapshot) and `DEGRADED` when a source is unreadable. A lost or silent link outranks `DEGRADED`: it reads `RECONNECTING n` or `STALE / last seen Ns ago`, and the empty sidebar says `SERVER UNREACHABLE`.
-- Centre: KPI stacks, a 22px numeral over an 8px caption, coloured by status only when non-zero; zeros and unknowns recede to `--ink-4`. The attention slot is the only framed, lit slot: one part per non-zero bucket (**NEEDS YOU**, **ERROR**, **LIMIT**), each a KPI stack like its neighbours (the bucket's 8×8 motif at 2× beside the exact numeral, over the word), in its status colour, inside the attn slice of the first lit bucket; it exists only while a count is above zero and hides while counts are pending. `TOKENS SEEN TODAY` (new tokens seen today while ClaudeVille was open in this browser; `TOKENS SINCE 18:45` when today's coverage began late) is its own KPI after a hairline rule. At 1280px with all three buckets lit, every count and the spend KPI fit on the bar. When the centre runs short (Q10), it sheds whole units, least needed first: the burn rate, the oldest wait, then the token total; the counts never shed. Account quota is not on the bar in either mode: it stands in the World, on the Hourglass Belfry's two glasses (Claude and Codex, the sand left is the quota left, both windows on hover), and on the Dashboard's Codex quota card. A server running another build turns the version into a static `UPDATED v0.X · RELOAD` chip.
+- The 44px desktop bar has a slate `--bg-1` face and a bottom bevel. A 32px gate stamp sits beside the wordmark and village clock. Connection, version and FPS share the line below. The connection chip says `SYNCING` while the village starts or syncs (never a green `LIVE` before the first snapshot) and `DEGRADED` when a source is unreadable. A lost or silent link outranks `DEGRADED`: it reads `RECONNECTING n` or `STALE / last seen Ns ago`, and the empty sidebar says `SERVER UNREACHABLE`.
+- The centre stacks 22px figures over 11px Departure Mono captions. Zeroes and unknowns recede. The attention slot groups non-zero **NEEDS YOU**, **ERROR** and **LIMIT** counts inside the first active bucket’s frame. `TOKENS SEEN TODAY` counts new tokens observed in this browser, with `TOKENS SINCE 18:45` when coverage began late. Account quota lives on the World’s Runic Tide-Terrace and the Dashboard quota rail.
 - Right: ghost 28px icon buttons (Chronicle, desktop alerts, sound and its chevron, settings), then the `WORLD | DASHBOARD` well. The bar has one shape in both modes: every control keeps its x when the mode changes.
 - A static 1px red strip on the bevel shows the errored share of the fleet; there is no decorative rail.
 
@@ -239,29 +232,35 @@ Bottom-right of the viewport (16px in from the edge and the bottom), moving left
 - **Corner Style:** square.
 - **Background:** rows sit flat on one `--bg-1` section panel separated by `--line-1` hairlines; no per-row gradient, shadow, radial highlight, scanline texture or hover lift.
 - **Status spine:** a 5px left spine in the agent's status colour whose *shape* also encodes the status (solid working, dashed waiting, long-dash waiting on you, double rule rate-limited, notched errored), so the spine never relies on hue alone. This is a functional status encoding, not decorative trim (see the rule below). Idle rows and aged quiet rows dim only the portrait niche (62%) and the name (`--ink-2`), so the facts beside them stay at full strength (a silent working row is raised by its `silent 18m` mark instead); the selected row carries a static 1px gold rim. A bell-lane call card has no spine: it wears the attn slice of its status (one ask, one frame), which is its border and face.
-- **Portrait:** every row has a static 44×40 niche; call cards and the selected detail use a 96px hero portrait. No walking avatars.
+- **Portrait.** A row crops the face to a 44×40px niche. Call cards and selected details give the 64×64px portrait a 68×68px slot with 2px padding. Each of the 44 characters has a reactive trio. `portrait` is the default, `portrait.alert` signals a request or error, and `portrait.celebrate` marks completion or celebration. Expressions change without a walk cycle.
 - **Internal Padding:** on the 4/8px rhythm.
 - **Ground:** the Dashboard sits on flat `--bg-0` at every hour; it takes no time-of-day tint and no hearth glow from the world.
 
 ### Panels (Guild Ledger & Quest Log)
-- **Sidebar (240px) and activity panel (320px, plus its 1px seam as its own left border so the seam never covers the world's last column):** `--bg-1`, the Single-Bevel edge on the side facing the world; no texture, no radial highlight.
-- **Entrance:** the activity panel fades in; reduced-motion removes the animation.
-- **Selected row:** `--bg-3` plus a gold 3px rail and a `--gold-hi` name.
+- The **216px sidebar** uses the desktop slate palette. The **activity panel** uses the base walnut palette and occupies 321px including its 1px left seam. Each has a single bevel facing the World.
+- The activity panel enters in stepped motion and opacity. Reduced motion removes the animation.
+- A selected row uses `--bg-3` with a 3px gold rail and a `--gold-hi` name.
+
+**Building Sheets.** Select any of the nine World landmarks to open its sheet in the activity panel. An ornate walnut medallion holds the building portrait, with the district crest as fallback, beside the name and tagline. A recessed KPI strip has three columns, or two at the Token Mine. The roster and domain cards share one scroller. Harbor shows recent shipments, while the Mine shows spend and a live 60-second assay. Linked KPIs and roster rows select the relevant villager.
 
 ### Modals (Settings, Chronicle, Changelog)
-The `walnut` frame-kit slice around a `--bg-1` body; 16px PS2P title in `--ink-1`; sections carry an 8px PS2P eyebrow in `--ink-3` and `--line-1` dividers. Chronicle stats are 22px numerals over 8px captions; slider readouts never wrap and use tabular figures. Settings selects and sliders drop the native look (`appearance: none`): the select carries a stepped 8×4 pixel chevron; a slider is 88px wide with a 2px track, a hard-stop gold fill that ends on a whole pixel, and a square 8px thumb; every switch shares one rim rule. The Chronicle has no native date input: its controls are one text line, `PREVIOUS · Fri 25 Sep 2026 · NEXT · TODAY`, with export on the right.
+Modals use an ornate walnut frame and a 16px PS2P title in `--ink-1`. Sections carry an 8px PS2P eyebrow in `--ink-3` and `--line-1` dividers. Chronicle stats use 22px numerals over 8px captions. Settings selects use a stepped 8×4px chevron. Sliders use an 88px control, a 2px track, a gold fill ending on a whole pixel and a square 8px thumb. Keep tabular readouts on one line.
 
-**HDR highlights (plan 10.2).** SET's CONTROLS section carries one display select, *HDR highlights*: `Off · Subtle · Full`, **Subtle** by default, persisted as `claudeville.display.hdrHighlights` (`shared/DisplaySettings.js`) and applied live through `display:hdr-highlights`. It changes World pixels only, never the chrome: on the WebGPU renderer with an HDR screen, lamps, fires, action-needed marks and the verified-success peak rise above white (emitters capped below the NEEDS YOU mark; lamp halos drop out), and Subtle lifts less than Full. Its detail line states what this renderer and screen can show; under Canvas or WebGL, or a browser without HDR tone mapping, the select is `aria-disabled` (dimmed, still focusable so the reason is reachable) and the World shows the standard picture. The chrome stays sRGB on every screen; on a P3 screen only the World's reserved status and emission hues widen (plan 10.3).
+**Chronicle.** Stack date navigation above the wrapping action row with a 10px gap. Keep the date itself on one line between **Previous** and **Next**, followed by **Today**. The second row groups **Watch this day** when available, **Illuminate Day** or **Illuminate Release**, and the export buttons. **Hall of Lives** has its own tab.
+
+**Illuminated Chronicle.** The Illuminate button opens a walnut-framed drawer. Choose a style and either **Personalized Day** or **Strict Zero-PII**. Personalized Day adds an optional note of up to 120 characters. Show the story preview, privacy text and expandable prompt before **Paint Plate**. Saved plates appear below for the selected day.
+
+**World display settings.** **HDR highlights** offers `Off | Subtle | Full`. **Surface Relief** offers `Off | Subtle | Rich`. Both default to **Subtle**. Surface Relief requires WebGPU Frontier surface depth. Keep the disabled control focusable and explain availability in the detail line. These settings affect the World only. See the [World mode README](claudeville/src/presentation/character-mode/README.md) for rendering details.
 
 ### First-run hint and World popovers
 The first-run hint and the World-controls popover wear the `bg2` slice and hang under the dock's compass (CSS anchor positioning); the pressed READ state, the world-empty card and the boot action use the same surfaces, lines, gold, bevel and seam as the rest of the chrome: no blur shadows, gradients or raw hex. The hint appears once, in World mode, after the village is usable; it sits at z-index 90 (below modals), points at the compass with a hand-drawn 14×10 stepped arrow that continues the frame's own pixels (seam on both slopes, lit left slope, shaded right slope), and folds away while a modal, the World-controls popover or an agent panel is open. Its × or opening the World controls dismisses it for good. While an empty-state card shows, the failure banner is hidden and the card carries the failure detail and `TRY AGAIN`.
 
 ### Inputs / Fields
-ClaudeVille is a read-only observatory; its only inputs are the Settings switches, select and sliders, and the sidebar search. Build any new control from the well vocabulary (`--bg-0`, 1px `--line-2` inset, 11px `--ink-1` text); do not invent new input chrome.
+Use recessed wells for sidebar search, the masked Gemini API key in Settings and the optional Chronicle note. Both Illuminated Chronicle fields use a `--bg-0` face, 1px `--line-2` inset, 11px Departure Mono in `--ink-1` and a minimum height of 28px. Keep the key field in Settings, separate from the story and prompt.
 
 ### Progress Meters
-- **Context bar (activity panel):** a 4px `--bg-0` track with a square-cornered solid fill: working green, then amber, then errored red by threshold. It is a *usage gauge*, not a score bar; keep it functional.
-- **Quota gauge (Dashboard call card):** 12 square segments in the rate-limited colour, shown only when the provider reports a context window.
+- **Session context** measures tokens used against that session’s context window. The activity panel uses a 4px track. A rate-limited Dashboard call card shows a 12-segment context gauge and used/max token counts when the window maximum is known.
+- **Account quota** shows remaining allowance for Claude, Codex, GLM and Antigravity. The World’s Runic Tide-Terrace gives each provider a pillar. Select one to open the Quota Ledger. The Dashboard quota rail uses 12-segment gauges and a percentage left. Show the weekly or binding window, with five-hour limits and reset details where available. Keep unknown readings distinct from exhausted quotas.
 
 ### Status Dots & Skeletons
 - **Status dot:** a small square mark in its status hue, no glow. Only waiting-on-you and errored dots blink, on a stepped 1.6s cadence with a static reduced-motion fallback; every other status is still.

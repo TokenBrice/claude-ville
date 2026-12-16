@@ -1,5 +1,5 @@
 name: Provider Support Or Parsing Issue
-description: Report a supported AI coding CLI provider detection or parsing problem.
+description: Report a provider detection, parsing or integration problem.
 title: "[Provider] "
 labels: ["bug", "area:provider", "status:needs-fixture"]
 body:
@@ -10,7 +10,7 @@ body:
   - type: dropdown
     id: provider
     attributes:
-      label: Provider
+      label: Provider or integration
       options:
         - Claude Code
         - Codex CLI
@@ -22,15 +22,17 @@ body:
         - OMP (Oh My Pi)
         - DeepSeek MCP (deepseek-cc-mcp)
         - GLM MCP (glm-cc-mcp)
+        - Hobotnica push bridge
+        - T3 Code integration
         - Other
     validations:
       required: true
   - type: input
     id: versions
     attributes:
-      label: ClaudeVille and provider CLI versions
-      description: Click ClaudeVille's top-bar version chip for the full release (or run `git rev-parse --short HEAD`), and include the affected CLI's version.
-      placeholder: "ClaudeVille: ...; CLI: ..."
+      label: ClaudeVille and CLI or integration versions
+      description: Click ClaudeVille's top-bar version chip for the full release (or run `git rev-parse --short HEAD`), and include the version of the affected CLI or integration.
+      placeholder: "ClaudeVille: ...; CLI or integration: ..."
     validations:
       required: true
   - type: input
@@ -43,8 +45,8 @@ body:
   - type: textarea
     id: provider-state
     attributes:
-      label: Provider path state
-      description: Say whether the expected provider home/session path exists. Redact usernames if needed.
+      label: Source status
+      description: Say whether the expected session store exists or whether the bridge is sending updates. Omit private paths and tokens.
     validations:
       required: true
   - type: textarea
