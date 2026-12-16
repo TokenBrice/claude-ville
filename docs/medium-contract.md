@@ -2,7 +2,7 @@
 
 ClaudeVille is pixel art from one hand. Every layer — terrain, water, cliffs,
 walls, props, foliage, weather, light and chrome — obeys these nine rules.
-`npm run art:gate` checks the starred (★) ones; review checks the rest.
+Stars (★) identify rules with automated checks or planned coverage. The gate below measures only the listed properties.
 
 1. **One grid.** ★ Every authored edge sits on the 1×1 world-pixel lattice.
    Iso edges are 2:1 runs (two across, one down). No 2×1 texels, no resampled
@@ -45,17 +45,20 @@ face). A metronome is a defect.
 
 ## `art:gate` Checks for Starred (★) Rules
 
-`art:gate` checks for the ★ rules:
+`scripts/sprites/art-analyze.mjs --gate` compares measured assets with `scripts/sprites/art-budget.json`. Per-asset legacy limits can override the defaults below.
 
 ### Enforced today by `npm run art:gate`
-- **(1) grid (partial):** integer manifest display scales, semi-alpha share ≤ 0.2 % outside atmosphere, and surface sidecar alignment/normal range.
-- **(2) stepped colour (partial):** terrain sheet off-ramp share (`ΔE_OK > 0.04` against `ART_RAMPS`), Wang 4×4 border edge continuity (`ΔE_OK ≤ 0.03`), seasonal ramp ordering/hue/saturation rules, tree canopy remap on-ramp integrity (`0` off-ramp pixels), and X-7 seasonal pooled ground saturation bands.
+- **Grid (1).** Check missing and unreadable assets, integer display scales and a 0.2% semi-alpha cap outside atmosphere. For present `.surface.png` companions, check dimensions, zero height and clear validity outside albedo alpha, and normal IDs ≤ 63 on valid pixels.
+- **Stepped colour (2).** Apply per-class colour caps. Terrain defaults to ≥ 97% on-ramp (OKLab ΔE ≤ 0.04) and ≥ 99% continuous edge comparisons (ΔE ≤ 0.03). The 4×4 Wang sheets use cell borders. The seven `terrain.grain.*` plates use only the outer toroidal seams, right to left and bottom to top. When water exceeds 5% of an asset, check its median water saturation (default cap 0.50). Also check seasonal ramps, canopy remaps and pooled ground median saturation for the selected season.
 - **(3) brightest-thing rule:** per-asset Tier-A share outside reserved status/emissive/snow roles (`≤ 5 %` new assets; ratcheted allowlist for pre-Wave-0 assets).
-- **(6) units, not noise (grain parity):** perceptual OKLab 4-neighbor mean ΔE grain density per 32×32 opaque interior sample within `[0.70, 1.30]` of `building.tavern/base.png`.
+- **Grain (6).** Only props, vegetation, bridges and terrain are gated. Count interior texels whose mean four-neighbour OKLab ΔE reaches 0.14, normalized to 32×32. A ratio requires at least 64 interior texels. The default range is 0.70–1.30 times the Tavern benchmark. Building grain is reported for comparison.
 - **Character strip alignment (V7):** `feet-audit.mjs --directions=e,w,se,sw` runs inside `art:gate` by default (unless `--no-feet-audit` is passed) with monotonic ratcheting for pre-Wave-0 strips.
 
 ### Planned (`Wave 1 bake export` / `Wave 2`)
-- **(1) grid (`planned (Wave 1 bake export)` / `Wave 2`):** off-lattice edge detector on sprite alpha (`planned (Wave 1 bake export)`), plus a Wave 2 source grep for forbidden `createLinearGradient` / `createRadialGradient` / `arc` / `ellipse` calls in world or sky rendering (`planned (Wave 2)`).
-- **(2) terrain bake (`planned (Wave 1 bake export)`):** every rendered terrain-bake texel within `ΔE_OK ≤ 0.02` of a ramp stop.
-- **(6) paving (`planned (Wave 1 bake export)`):** paving stone-id coverage ≥ 85 % from the bake's debug export.
-- **(8) water contact (`planned (Wave 1 bake export)`):** bank-face coverage ≥ 90 % of non-beach contacts and zero detached mirror runs (a run whose top row is > 10 px from its source's contact).
+
+These are manual review targets until the corresponding checks ship. A passing gate supplies no evidence for them.
+
+- **Grid (1).** Inspect alpha edges for off-lattice work and review world and sky source for forbidden drawing calls.
+- **Terrain bake (2).** Check rendered texels against ramp stops (target OKLab ΔE ≤ 0.02).
+- **Paving (6).** Review individual stone shapes and target ≥ 85% stone-ID coverage in a bake export.
+- **Water contact (8).** Target ≥ 90% bank-face coverage outside beaches and zero detached mirror runs more than 10 px from their source.

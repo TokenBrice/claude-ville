@@ -50,6 +50,8 @@ npm run world:capture-render-baselines -- \
 
 Artifacts go to `output/render-baselines/current/` by default. Each PNG has a same-name JSON record; `capture-run.json` lists the full run. Output is review-only and is not a committed golden set unless a release task explicitly approves and relocates selected frames.
 
+For a clustered WebGPU workload, run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity`. Defaults are 100 and 150 working agents, clear weather at 00:49, Frontier on, 2560×1440 at DPR 1, collapsed Sidebar and automatic camera starting at zoom 2. Use `--counts=50,100,150` to include the smaller cohort. Each default run warms up for 4 s and samples for 8 s. Compare successful paints separately from animation callbacks, then check paint intervals, the 60 Hz budget hit share and WebGPU telemetry.
+
 ## Recorded diagnostics
 
 Each capture records:
@@ -59,8 +61,8 @@ Each capture records:
 - full-frame Canvas upload, water-mask upload, setup CPU, shader CPU, and GPU timings;
 - adaptive PostFX level, score, driver, last degradation reason, and source-frame override;
 - named GPU textures/attachments and total bytes;
-- resident-GPU quality level and reason, the C3 effect-budget shed list with named modes and the shed reason, per-pass GPU/CPU timings for `upload`, `occlusion`, `scene`, `bloom`, `present` (opt-in per-pass sampling via `EXT_disjoint_timer_query_webgl2`, one pass per 12 frames in rotation, disjoint samples discarded), and pinned versus evictable texture bytes with the live body-atlas size;
-- visible and cached Canvas pixels, terrain strategy, and frame failures;
+- resident-GPU quality level and reason, the C3 effect-budget shed list with named modes and the shed reason, per-pass GPU/CPU timings for `upload`, `scene`, `bloom`, `present` (opt-in per-pass sampling via WebGL2 `EXT_disjoint_timer_query_webgl2` or WebGPU `timestamp-query`, one pass per 12 frames in rotation, disjoint samples discarded), and pinned versus evictable texture bytes with the live body-atlas size;
+- visible and cached Canvas pixels, terrain strategy (`single-surface` at map size 40), and frame failures;
 - trail policy, cache space, repaint totals, high-water pixels, and per-camera-mode timing;
 - a versioned approximate overlay census for requested normal/dense frames.
 
@@ -68,13 +70,19 @@ The census is deliberately descriptive. It freezes the current vocabulary until 
 
 ## Atlas and WebGPU upload counters
 
-The 24-agent fixture with 140 px cells, four pose cells per agent and 17 six-frame walk strips needs 198 cells. Ten columns need 20 rows. Allocating rows in groups of three gives a 1400 × 2940 page that also fits the 25th agent. The previous 1400 × 3780 layout used 26.92 MiB more across three CPU canvases and three GPU textures. Cropping the four pilot pages from 2048² to 2026 × 1801 saves another 16.65 MiB across decoded images and GPU textures. These figures count RGBA8 backing stores.
+**Current residency policy.** `GpuWorldRendererShared.js` budgets 256 MiB for unconstrained desktop WebGPU and 160 MiB for mobile, constrained adapters and WebGL2. Cached sources share that budget with other allocations and have a separate 768-key limit. Check pinned bytes, evictions and re-uploads over the same camera path. See the [material contract](material-channel-contract.md#v9-gpu-record-layout-samplers-typed-uploads-and-channels) for the reserve and pressure rules.
+
+The current `world-pilot` atlas has four 2048×1056 RGBA8 pages (8.25 MiB per page).
+
+**Layout study · November 19, 2026.** The 24-agent fixture with 140 px cells, four pose cells per agent and 17 six-frame walk strips needs 198 cells. Ten columns need 20 rows. Allocating rows in groups of three gives a 1400 × 2940 page that also fits the 25th agent. The previous 1400 × 3780 layout used 26.92 MiB more across three CPU canvases and three GPU textures. Cropping the four pilot pages from 2048² to 2026 × 1801 in that study saved another 16.65 MiB across decoded images and GPU textures. These figures count RGBA8 backing stores.
 
 In a sweep from 2 to 30 equipped walkers, exact-height pages resized on 22 of 28 arrivals. Two-row groups resized 15 times for 2.00 MiB of mean extra backing. Three-row groups resized 12 times for 4.19 MiB mean and 9.87 MiB peak extra backing across all six copies. Four-row groups resized 14 times and cost 4.25 MiB on average. These counts exclude the initial allocation and include width changes.
 
 WebGPU's `atlasRecords` and `individualRecords` count producer labels before batching. Read `sceneTextureBindings` for the scene draws that actually bound a group and the records that sampled the runtime albedo page, pilot, agent atlas, cue atlas or another texture. The runtime page accepts small albedo-only sources. Records with sidecars, oversize sources, screen-space geometry or explicit exclusions keep their own bindings. Blend, depth and painter order can split draws that use the same page.
 
 Take differences of `uploadBytesByKind` across a settled window to distinguish whole images, image patches, runtime albedo-page fills, typed fields and light records. Their sum is `uploadBytes`. One image revision can issue many patch copies. Per-draw record and uniform buffer writes, particles, rain and marks are additional traffic. `uploadMs` measures CPU elapsed time issuing the counted uploads, smoothed across frames.
+
+**Historical atlas measurements · November 19, 2026.** The following hardware and software captures predate the v0.78.0 desktop budget.
 
 In the RTX 5070 Ti night capture at 2268 × 1350 backing and host load 17–27, 175 of 426 records used the runtime albedo page and the scene built 183 batches. Across 1,465 frames the renderer counted 831,438,070 bytes, including startup (567.5 kB or 554.2 KiB per frame). Its 177,888,500 pinned source bytes exceeded the 167,477,116-byte cache ceiling. Substituting the two compact atlas sizes in that same snapshot yields 155,048,852 source bytes and 11.85 MiB of headroom. Check actual eviction and re-upload counts on the same camera path before adjusting the ceiling.
 
@@ -169,4 +177,4 @@ Before material, atlas, or GPU-world work begins:
 5. Confirm every camera mode reports zero ambient trail-cache pixels and repaints.
 6. Keep `MAP_SIZE` at 40. `npm run world:validate-terrain` remains the authority for cache strategy and margin before any map expansion.
 
-At the Package 0 baseline, the validator reports a 6,560,000-pixel single-surface estimate against the 7,000,000-pixel world-cache reserve: 440,000 pixels (about 6.3%) of remaining margin. The active cache plan is 3x3 chunks of 16 tiles. Re-record these figures whenever terrain geometry or the cache planner changes.
+**Package 0 baseline · August 21, 2026.** The 6,560,000-pixel estimate remains within the 7,000,000-pixel reserve, leaving 440,000 pixels (about 6.3%). `TerrainSceneBuild.js` reports `single-surface`. The validator also prints a prospective 3×3 layout of 16-tile chunks for expansion planning. Re-record the figures when terrain geometry or the planner changes.

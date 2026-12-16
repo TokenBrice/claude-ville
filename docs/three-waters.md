@@ -1,6 +1,8 @@
 # Three Waters
 
-ClaudeVille art direction and implementation plan · December 2026
+Three Waters shipped in v0.77.1 on December 12, 2026. This document preserves the art brief and dated verification record.
+
+The v0.77.1.1 hotfix moved the farm uphill and cleared the windmill stairs. v0.77.1.2 widened the grazing loops, added a second hen and adjusted the ducks, lily pads, Forge dog and Archive cat. The Hundred-Strong (v0.78.0, December 15) followed with swarm rendering, crowd simulation and WebGPU residency changes. The top bar now reads `v0.78`.
 
 The goal is a village that explains the state of the agents in three seconds and holds the eye for three minutes. The test of this redesign is whether someone could recognize ClaudeVille from a crop of a single bridge.
 
@@ -50,7 +52,7 @@ Use authored modular architecture and character sprites with procedural terrain,
 
 ## Milestone 1 record · December 12, 2026
 
-The preserved starting point is [The Lamplighters, v0.77.0](https://github.com/TokenBrice/claude-ville/releases/tag/v0.77.0), commit `5d15c9ba`. The Masterwork began local development of v0.77.1, Three Waters. The interface displays the 0.77 series.
+The preserved starting point is [The Lamplighters, v0.77.0](https://github.com/TokenBrice/claude-ville/releases/tag/v0.77.0), commit `5d15c9ba`. The Masterwork was the first district built for Three Waters.
 
 ### Built district
 
@@ -66,11 +68,11 @@ A local paired CPU probe alternated six runs of the flat-coast ground fixture fr
 
 Four Frontier hardware checks passed on this checkout. The warm-start fixture now holds the date at summer noon through reload. Previously a clear noon could reload into real winter frost, correctly invalidating the saved terrain. With matching inputs the reload recorded one cache hit, zero bakes and zero writes. Device recovery, Harbor reflection bounds and Archive depth also passed.
 
-The full local run remains unconfirmed on timing. The final isolated ground and winter checks measured 16.79 ms and 17.32 ms respectively against a 9 ms maximum per slice with all 16 logical CPUs busy. The same checks also exceeded the cap locally on the release baseline. Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, furnished interiors and climate-specific details in their later milestones.
+This milestone’s local run was inconclusive on timing. The final isolated ground and winter checks measured 16.79 ms and 17.32 ms respectively against a 9 ms maximum per slice with all 16 logical CPUs busy. The same checks also exceeded the cap locally on the release baseline. Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, furnished interiors and climate-specific details in their later milestones.
 
 ## Milestones 2–5 · December 12, 2026
 
-The following work is local development after The Lamplighters. The release tag remains at `5d15c9ba`. The village keeps its authored landmarks and character sheets. The renderer now builds surrounding terrain, facades, furnishings and gestures in code on the same art grid. There are no new runtime dependencies.
+Three Waters retained the authored landmarks and character sheets. The renderer builds surrounding terrain, facades, furnishings and gestures in code on the same art grid. There are no new runtime dependencies.
 
 ### 2. The Sculpted Isle
 
@@ -102,6 +104,8 @@ The desktop header is 44 px high. The sidebar is 216 px open and 40 px collapsed
 Cold starts group short terrain bands into bounded batches. Spare browser time can advance private preparation. The renderer publishes the completed fields and surface together. A changed key, cache hit or disposed renderer supersedes pending work. The terrain bake key advanced to `visual-terrain-v3.6`.
 
 ### Verification record
+
+These December 12 measurements use the v0.77.1 texture limits. For the current policy and swarm benchmark, see [Rendering Baselines](rendering-baselines.md#atlas-and-webgpu-upload-counters).
 
 - Compared matching fixed WebGPU views at six authored solar times. The six tracked reference cases also cover the 100-agent workload, snow, the harbor, and both Frontier and ordinary WebGPU night rendering. The twenty-four extra columns and four extra rows required new reference dimensions. The scenes were inspected before acceptance. All reported stable readbacks, zero page errors, zero label collisions, zero unintended body overlaps and zero hidden critical heads. Intentional depth overlaps remain counted separately.
 - The 100-agent reference held 101,956,406 bytes of cached textures. The largest cache among the six held 132,285,174 bytes against a 167,411,712-byte limit. These counters cover the texture cache only.
