@@ -6,22 +6,17 @@ The dashboard observes local AI CLI session files. It writes nothing back to tho
 
 ## "No providers detected" / `/api/providers` has an empty provider list
 
-At least one provider source must exist and be readable: `~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi/`, `~/.kimi-code/`, `~/.local/share/opencode/opencode.db`, `~/.omp/agent/sessions/`, `~/.local/state/deepseek-cc-mcp/`, or `~/.local/state/glm-cc-mcp/`. Most adapters register by home-directory presence, not by whether session subdirectories already contain data. OMP requires its session directory. OpenCode requires its database and reads it through Node's built-in `node:sqlite`. A fresh machine with none of these sources correctly returns `providers: []` and `count: 0` in the API response.
+Start with Node `>=22.13.0`. Check the server user's readable sources. Most adapters detect a provider home (`~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi/` or `~/.kimi-code/`). OpenCode needs `~/.local/share/opencode/opencode.db` and OMP needs `~/.omp/agent/sessions/`. DeepSeek and GLM MCP use `~/.local/state/deepseek-cc-mcp/` and `~/.local/state/glm-cc-mcp/` by default.
 
-Server log on startup will say:
+The GLM adapter (`zai`) also activates for a standalone GLM ACP session directory or a T3 Code or Hobotnica state database. These orchestration sources enrich existing providers. Check the paths below even if no MCP journal exists.
 
-```
-[!] No active providers
-    One of ~/.claude/, ~/.codex/, ~/.gemini/, ~/.gemini/antigravity-cli/, ~/.grok/, ~/.kimi-code/, ~/.local/share/opencode/, ~/.omp/, ~/.local/state/deepseek-cc-mcp/, or ~/.local/state/glm-cc-mcp/ is required
-```
-
-Fix: install at least one supported CLI and run a session so the provider home and session files are created. Then restart the server. To explore without installing a CLI, use `http://localhost:4000/?sim=1`.
+Run a session in an installed CLI and check `/api/providers` again. To explore without a CLI, open `http://localhost:4000/?sim=1`.
 
 ## Providers detected, but `/api/sessions` is empty
 
-New session discovery uses `ACTIVE_THRESHOLD_MS` in `claudeville/server.js`, currently `2 * 60 * 1000` (two minutes). A session that has not produced recent activity may therefore be absent when the server starts.
+Ordinary session discovery uses `ACTIVE_THRESHOLD_MS` in `claudeville/server/watchManager.js`, currently `2 * 60 * 1000` (two minutes). A session that has not produced recent activity may therefore be absent when the server starts.
 
-This is not a universal two-minute expiry. Once observed, unresolved `tool_pending` sessions can remain as stale residents for up to 45 minutes after their last live observation, with a cap of 24 retained sessions. Hook-derived waits expire after 30 minutes from their signal. Completed turns are not retained by the server; the browser gives them a shorter departure grace. These rules live in [`sessionResidency.js`](../claudeville/services/sessionResidency.js), and stale residency does not prove the CLI is still running or waiting for approval.
+This is not a universal two-minute expiry. Once observed, unresolved `tool_pending` sessions can remain as stale residents for up to 45 minutes after their last live observation, with a cap of 24 retained sessions. Hook-derived waits expire after 30 minutes from their signal. Completed turns are not retained by the server; the browser normally retains a departed record for 90 seconds before it becomes eligible for eviction. The visible exit starts immediately. These rules live in [`sessionResidency.js`](../claudeville/services/sessionResidency.js), and stale residency does not prove the CLI is still running or waiting for approval.
 
 On Linux, a live process keeps its session in the roster however long it has been quiet, idle at the prompt included: a Claude main with a live `~/.claude/sessions/<pid>.json` entry, or an Antigravity conversation a live agy process holds (`presence/<conversation-id>.lock`). The villager leaves when the process exits. Providers with no process evidence still age out on the ordinary schedule.
 
@@ -33,12 +28,15 @@ Provider scan windows also matter:
 - Codex scans recent date folders under `~/.codex/sessions/YYYY/MM/DD/` and filters by file activity.
 - Gemini reads recent chat JSON files under `~/.gemini/tmp/<project_hash>/chats/`.
 - Antigravity reads conversation step transcripts under `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (plus best-effort discovery of `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/` and T3 Code's `~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp/`), paired with `history.jsonl`, explicit `/rename` titles in `annotations/<conversation-id>.pbtxt`, and `cache/last_conversations.json`.
+- For Hobotnica Antigravity, check both `$HOBOTNICA_HOME/userdata/providers/antigravity/<instance>/antigravity-acp/` and `$HOBOTNICA_HOME/providers/antigravity/<instance>/antigravity-acp/`. The default root is `~/.local/share/hobotnica`.
+- T3 Code and Hobotnica expose lineage and GLM ACP sessions through read-only `~/.t3/userdata/statev2.sqlite` and `$HOBOTNICA_HOME/userdata/statev2.sqlite`. Check the [Hobotnica bridge](local-api.md#hobotnica-bridge) separately for push-only z.AI or DeepSeek rows. A silent instance goes stale at 30 seconds and drops at 60 seconds.
 - Grok reads session summaries and chat history under `~/.grok/sessions/<url-encoded-cwd>/<session-id>/`.
 - Kimi reads recent legacy `~/.kimi/sessions/<project_hash>/<session_uuid>/wire.jsonl` data and resolves project hashes from Kimi config and common local work directories. Kimi Code sessions are read from `~/.kimi-code/sessions/<workspace>/<session_uuid>/agents/<agent>/wire.jsonl` and mapped back to projects through `~/.kimi-code/session_index.jsonl`.
 - OpenCode reads recent rows from `~/.local/share/opencode/opencode.db` in read-only mode.
 - OMP reads JSONL sessions and nested agent transcripts under `~/.omp/agent/sessions/`.
 - DeepSeek MCP (`deepseek-cc-mcp`) reads thread state under `~/.local/state/deepseek-cc-mcp/` (or `DEEPSEEK_CC_STATE_DIR`).
-- GLM MCP (`glm-cc-mcp`) reads thread state under `~/.local/state/glm-cc-mcp/` (or `GLM_CC_STATE_DIR`).
+- GLM MCP (`glm-cc-mcp`) reads thread state under `~/.local/state/glm-cc-mcp/` (`CLAUDEVILLE_GLM_STATE_DIR` or `GLM_CC_STATE_DIR`).
+- Standalone GLM ACP reads `~/.local/state/glm-acp-agent/sessions/*.json` (`CLAUDEVILLE_GLM_ACP_SESSION_DIR`). Matching database sessions take precedence by native ID.
 - Some detail lookups can search a wider window than the active-session list, so a detail URL may work for a session that no longer appears as active.
 
 Harbor can show commits even when the village is empty. If no live session covers a repository, ClaudeVille reports its Git activity through a synthetic `Repo Watch` record in `/api/sessions`. This record feeds Harbor and Chronicle without adding a villager, an agent row or a working count. Its detail endpoint explains why there is no transcript.
@@ -167,13 +165,13 @@ Google Antigravity (`agy`) reads command hooks from `hooks.json` in a customizat
 
 If the overlay does not appear, POST one normalized fixture with `curl`, confirm a `202` response, and fetch `/api/sessions` immediately. A `401` means the token header does not match; `403`/`421` means the Origin/Host is not local; `400` means the provider, event, session id, or JSON is invalid. Match the returned public session, not just the HTTP acceptance: Codex hook thread IDs and Gemini payload session IDs can differ from dashboard filename IDs, and matching is provider-qualified. Ordinary overlays stop merging after 10 seconds and expire after 30 seconds. Exact unanswered approvals instead become last-observed waits after 10 seconds; a resolving hook/newer recorded turn clears them, and a 30-minute bound prevents indefinite retention.
 
-A hook only overlays an already-discovered provider session; it cannot create a resident from an unknown ID. Check the cached roster and provider/source-ID match before investigating transcript latency. Hook delivery and expiry do not wait for a backed-off transcript scan (the separate scheduler contract is in [`claudeville/CLAUDE.md`](../claudeville/CLAUDE.md), *Server*), so a still-missing overlay is not fixed by lowering polling intervals.
+A hook only overlays an already-discovered provider session. An unknown ID cannot create a resident. Check the cached roster and provider/source-ID match before investigating transcript latency. Eight overlay events in under 250 ms trigger 100 ms coalescing. Approval hook transitions bypass this delay. Hook delivery and expiry do not wait for a backed-off transcript scan (the separate scheduler contract is in [`claudeville/CLAUDE.md`](../claudeville/CLAUDE.md), *Server*), so a still-missing overlay is not fixed by lowering polling intervals.
 
 ## WebSocket never connects / port 4000 collision (`EADDRINUSE`)
 
-The port is hardcoded at `claudeville/server.js` (`const PORT = 4000;`). On startup, `server.on('error', ...)` prints `Port 4000 is already in use.` and the process stays up but cannot serve.
+The port is hardcoded at `claudeville/server.js` (`const PORT = 4000;`). On startup, `server.on('error', ...)` prints `Port 4000 is already in use.` when the new server cannot bind. An existing listener may still answer requests.
 
-Find and stop the other process holding port 4000:
+Identify the listener before restarting anything.
 
 ```bash
 lsof -i :4000
@@ -203,30 +201,24 @@ curl -v -m 3 http://127.0.0.1:4000/api/providers
 
 If `/api/sessions` hangs, time adapter aggregation. The previous expensive path was Claude subagent discovery scanning broad `~/.claude/projects/*` trees. Benchmark `getAllSessions(120000)` and each adapter before changing frontend code.
 
-If `/` hangs while `claudeville/index.html` is readable and `/api/providers` eventually returns JSON, inspect the static route handler in `server.js`. The root route should strip query strings, map `/` to `index.html`, stay inside the `claudeville/` static directory, and avoid stalled response streams.
+If `/` hangs while `claudeville/index.html` is readable and `/api/providers` eventually returns JSON, inspect `handleStaticFile` in `claudeville/server/httpStatic.js`. The root route should strip query strings, map `/` to `index.html`, stay inside the `claudeville/` static directory, and avoid stalled response streams.
 
 ## `/api/usage` returns nulls or partial data
 
-`claudeville/services/usageQuota.js` pulls data from three sources and spawns no CLI:
+`claudeville/services/usageQuota.js` collects each account independently without spawning a CLI. Check the affected source in the [usage payload](local-api.md#usage-and-quota).
 
-1. `~/.claude/.credentials.json` for subscription metadata.
-2. `~/.claude/history.jsonl` for activity counts.
-3. `https://api.anthropic.com/api/oauth/usage` for the 5h/7d quota figures and the highest active account limit.
+- **Claude** reads subscription metadata from `~/.claude/.credentials.json` and activity from `~/.claude/history.jsonl`. A subscription and OAuth token enable `GET https://api.anthropic.com/api/oauth/usage`. A missing or expired snapshot yields `quotaAvailable: false` and null windows. A fresh seven-day window or active limit alone can make `quotaAvailable` true. A single unscoped `session` limit can supply `fiveHour` with `fiveHourSource: 'limits'`.
+- **Codex** reads the latest `token_count.rate_limits` in local rollouts. Check `observedAt`. Reset windows become null until another observation arrives. Once all windows reset, `limitReached` clears.
+- **GLM / z.AI** checks `/api/monitor/usage/quota/limit` only with a key from `GLM_MCP_API_KEY`, `ZAI_API_KEY`, `Z_AI_API_KEY` or the GLM ACP credentials file (default `~/.config/glm-acp-agent/credentials.json`). Check `glm.error` if both windows are missing.
+- **Antigravity** prefers `~/.t3/caches/antigravity.json` (`CLAUDEVILLE_T3_DIR`). If absent or over six hours old, the Cloud Code fallback needs a standalone, T3 or Hobotnica Antigravity token valid for more than 60 seconds. ClaudeVille never refreshes it.
 
-Without a fresh snapshot, the response still returns null `fiveHour` and `sevenDay` values and `quotaAvailable: false`. The other fields keep working. Two failures are named in `quotaError: { status, at }` (`at` is when the failure began):
-
-- **401**: the stored OAuth token expired or was revoked. The numbers drop to null at once instead of freezing; running `claude` refreshes the token, and the next check (within 5 minutes) clears the error.
-- **429**: the quota check is throttled. The last snapshot stays until its 30-minute staleness cutoff, and the next check waits at least 10 minutes, or the response's `Retry-After` when that is longer.
-
-Any other failure keeps retrying every 5 minutes, and the last snapshot ages out after 30 minutes.
-
-Credential and activity sources are cached briefly, and quota checks are best-effort. Missing local files or failed Anthropic quota calls should return partial/null fields rather than breaking `/api/usage`.
-
-If `quotaAvailable` is true and `fiveHour` is null, the response may still contain the seven-day window or an active account limit. Five-hour fallback requires a single `session` limit with no model scope and sets `fiveHourSource` to `'limits'`. [Usage payload](local-api.md#usage-and-quota)
+Claude's `quotaError: { status, at }` records when the current failure began. HTTP 401 or 403 clears the snapshot immediately. Check the account's access and sign in again in Claude Code if necessary. HTTP 429 retains the snapshot within its 30-minute freshness limit. The usual five-minute polling interval backs off to at least ten minutes, honoring a longer `Retry-After` up to 30 minutes. Other network failures leave the last good snapshot to age out.
 
 ## Cost numbers look wrong
 
-Cost is computed locally from token counts in session files multiplied by static per-million-token rates. `claudeville/src/config/models.json` is the canonical source for pricing, model aliases, and provider defaults; generated ESM and CommonJS resolvers keep browser and server estimates aligned. The numbers are estimates, not billing truth. DeepSeek-backed OpenCode sessions still use `provider: "opencode"` but resolve DeepSeek rates from the model string. OMP sessions backed by z.AI keep `provider: "omp"` but resolve GLM 5.3 / GLM 5.3 Flash rates and the `zai` identity from the model string, which surfaces as `zai/glm-*` from the `model_change` record or as the bare `glm-*` id once assistant messages arrive. Grok sessions currently surface cumulative `contextWindow` occupancy from ACP metadata rather than a full input/output split, so estimated cost often stays near zero until richer usage is written on disk. An unmatched model uses its provider's `defaults` entry.
+Check `cost.source` before comparing totals. For Claude, `provider` uses a reported total, `mixed` adds estimated usage since the last reported total after resume, and `estimate` prices observed tokens locally. One-hour Claude cache writes cost twice the input rate. The server and browser share one generated ESM resolver, `claudeville/src/config/models.generated.js`, built from `models.json`.
+
+DeepSeek-backed OpenCode sessions still use `provider: "opencode"` but resolve DeepSeek rates from the model string. OMP sessions backed by z.AI keep `provider: "omp"` but resolve GLM 5.3 / GLM 5.3 Flash rates and the `zai` identity from the model string, which surfaces as `zai/glm-*` from the `model_change` record or as the bare `glm-*` id once assistant messages arrive. Grok sessions currently surface cumulative `contextWindow` occupancy from ACP metadata rather than a full input/output split, so estimated cost often stays near zero until richer usage is written on disk. An unmatched model uses its provider's `defaults` entry.
 
 Claude Opus 5.5, Sonnet 5.5, and Haiku 5.5 have dedicated rates. The Haiku 5.5 estimate uses the rate for prompts of up to 100,000 tokens. [Static pricing estimates](design-decisions.md#static-pricing-estimates)
 
@@ -234,7 +226,9 @@ If a model is missing or its price has changed, update one row in `claudeville/s
 
 ## World looks flatter than the screenshots, runs the Canvas renderer, or you need a different GPU backend
 
-ClaudeVille picks the World backend once per page load. In Chrome and other Chromium browsers with a hardware GPU it draws the WebGPU world; in Safari and Firefox, and in Chrome whenever WebGPU cannot start (no adapter, a failed device or pipeline), it draws the resident WebGL2 world. Both draw the same picture on an SDR screen. The first boot after a browser, driver or ClaudeVille shader update may open on WebGL2 while the WebGPU shaders compile and switch to WebGPU a few seconds later; nothing on screen changes.
+On desktop, ClaudeVille prefers hardware WebGPU in Chromium and uses WebGL2 in Safari and Firefox by default. WebGL2 may also present the first frames while WebGPU compiles.
+
+**Settings → Surface Relief** controls HD-2D lighting on WebGPU with Frontier surface depth. Off, Subtle (default) and Rich set strength to 0, 1 and 1.65 respectively. WebGL2 and Canvas leave relief off. On WebGPU check the mobile profile, `?frontier=0` and reduced quality if the control is disabled.
 
 ClaudeVille draws a GPU world only on a hardware rasterizer. When the browser's WebGL2 runs on a software rasterizer, or its only WebGPU adapter is a fallback (software) one, the World uses the Canvas renderer instead. Software rasterizers include SwiftShader (hardware acceleration off, a blocklisted GPU, headless Chromium, many VMs and remote desktops), llvmpipe/lavapipe (Linux without a GPU driver) and the Microsoft Basic Render Driver. On a software rasterizer the resident shaders stall the first frame for seconds and then hold the page at a few frames per second. To check which backend is active and why:
 
@@ -279,6 +273,8 @@ curl http://localhost:4000/api/perf
 ```
 
 If the journal shows GPU ring timeouts, compositor `GL_CONTEXT_LOST`, or Xwayland/browser core dumps without OOM-killer entries, treat it as a graphics-stack reset. ClaudeVille reduces load by stopping the World loop in Dashboard, releasing viewport/GPU and volatile derived caches, and capping canvas backing-store pixels; committed source art remains resident for network-independent return and context recovery. Driver/compositor resets can still originate below the app.
+
+`gpu/GpuWorldRendererShared.js` budgets 256 MiB for unconstrained desktop WebGPU and 160 MiB for mobile, constrained WebGPU and WebGL2. The texture cache also trims above 768 keys. The budget includes allocations beyond cached textures and does not measure total browser memory.
 
 **A GPU-process crash** (the browser's GPU process restarting: a driver reset, a GPU switch on some laptops, `chrome://gpucrash`) blanks every GPU-backed canvas in the page, including the sprite, terrain and avatar caches no renderer can rebuild on its own. ClaudeVille therefore reloads the page once; the village state comes from the server, so nothing is lost but the camera pose and open panels. It remembers the reload for the tab (`sessionStorage` key `cv-gpu-crash-reload-at`): a second crash within two minutes does not reload again (no reload loop) but drops to the Canvas world and rebuilds its resources in place, and Shift-D's `session:` row reads `GPU process crashed twice in 2 min: Canvas world, no reload`. Some cached art can then stay blank until you reload by hand; repeated crashes point at the driver or GPU, so check `chrome://gpu` and the system log above. A WebGPU device or WebGL2 context lost on its own (the 2D canvases survive) never reloads: the GPU world rebuilds and the World resumes.
 
@@ -350,18 +346,19 @@ a && { enabled: a.enabled, available: a.available, contextState: a.contextState,
 
 ## Browser console errors after editing
 
-There is no transpiler, bundler, or app test runner. A typo in any module aborts page startup with a console error pointing at the failing module. Run a server-side syntax check first:
+Browser modules run directly. Check the first failing import or syntax error in DevTools. From the root, `npm run validate:quick` includes syntax checks and `npm run test:unit`. For a narrower check, run the relevant command below.
 
 ```bash
-node --check claudeville/server.js
-find claudeville/adapters claudeville/services -name '*.js' -print0 | xargs -0 -n1 node --check
+npm run check:server
+npm run check:adapters
+npm run check:services
+npm run check:frontend-syntax
+npm run check:scripts
 ```
-
-For frontend modules, open the browser devtools console. There is no build step that would catch the error earlier.
 
 ## Sprite validation scripts fail with missing packages
 
-Sprite validation and visual QA use development dependencies. If `npm run sprites:validate`, `npm run verify:render`, `npm run visual:capture`, or `npm run visual:gate` fails with `ERR_MODULE_NOT_FOUND`, run `npm ci` from the repository root.
+Sprite validation and visual QA use development dependencies. If `npm run sprites:validate`, `npm run verify:render`, `npm run visual:capture`, or `npm run visual:gate` fails with `ERR_MODULE_NOT_FOUND`, run `npm ci --ignore-scripts` from the repository root.
 
 If installing dependencies is out of scope, fall back to:
 
@@ -369,7 +366,7 @@ If installing dependencies is out of scope, fall back to:
 - Use `file` on touched PNGs to confirm dimensions and file type.
 - Check for checkerboard placeholders in the browser, which indicate a missing/invalid sprite path.
 
-`AssetManager` also loads `claudeville/assets/sprites/palettes.yaml`; keep it aligned with the `palettes` block in `manifest.yaml`. Bump `style.assetVersion` after changing PNGs if browser cache is suspected.
+`AssetManager` also loads `claudeville/assets/sprites/palettes.yaml`; keep it aligned with the `palettes` block in `manifest.yaml`. Bump `style.assetVersion` only when PNG bytes change. Manifest-only edits keep the existing version.
 
 ## Harbor ships stay docked, leave unexpectedly, or say "seen by"
 
@@ -394,13 +391,13 @@ The rules and their rationale: [design decisions](design-decisions.md#the-harbor
 
 ## Agent display name keeps changing
 
-Generated villager names are deterministic candidates from `Agent.generateNameForLang` (`claudeville/src/domain/entities/Agent.js`), with the assigned name saved synchronously per identity at `claudeville.generatedAgentName.v2:<identityKey>` and loaded lazily by `AgentManager`. The legacy `claudeville.generatedAgentNames.v1` array migrates once, preserving saved names; its record is removed only after successful migration. New names use constant-size writes independent of historical identity count. Restricted or quota-limited storage keeps in-memory naming, and failed migration leaves legacy names recoverable. Provider/team names remain explicit: the manager does not rename an agent whose `_customName` is set.
+Generated villager names are deterministic candidates from `Agent.generateNameForLang` (`claudeville/src/domain/entities/Agent.js`), with the assigned name saved synchronously per identity at `claudeville.generatedAgentName.v2:<identityKey>` and loaded lazily by `claudeville/src/application/GeneratedNameStore.js` for `AgentManager`. The legacy `claudeville.generatedAgentNames.v1` array migrates once, preserving saved names; its record is removed only after successful migration. New names use constant-size writes independent of historical identity count. Restricted or quota-limited storage keeps in-memory naming, and failed migration leaves legacy names recoverable. Provider/team names remain explicit: the manager does not rename an agent whose `_customName` is set.
 
 If you renamed an agent in code and the rename was overwritten, check that the constructor received `name` and `_customName` is true on that instance.
 
 ## Server starts but the page fails to load static assets
 
-`server.js` resolves the request URL inside `STATIC_DIR` and rejects anything outside that directory with `403 Forbidden`. Do not add symlinks pointing outside `claudeville/`; they will be refused.
+Check the request path against `CLIENT_STATIC_FILES` and `CLIENT_STATIC_DIRECTORIES` in `claudeville/server/httpStatic.js`. Missing files and paths outside the client allowlist return `404`, including server sources. A path or resolved symlink escaping the static root returns `403`. The shell is available at `/`, `/m/` and `/strip/`.
 
 ## Required runtime on Linux and macOS
 
@@ -416,7 +413,7 @@ Common causes:
 
 1. **Missing PNG** - the manifest references an ID with no file on disk.
 2. **Wrong path** - the manifest ID does not map to the path `AssetManager._pathFor()` expects.
-3. **Stale cache** - the browser cached an old 404 response. Bump `style.assetVersion` in `manifest.yaml` and hard-refresh.
+3. **Stale cache** - the browser cached an old 404 response. Hard-refresh and check the requested URL. Bump `style.assetVersion` only if PNG bytes changed.
 4. **Orphan PNG** - a file exists but has no manifest entry.
 
 Diagnosis:
@@ -430,4 +427,4 @@ Inspect `manifest.yaml`, `AssetManager._pathFor()`, and the browser devtools Net
 
 ## "Empty array of providers" but `~/.claude/` exists
 
-Provider activation is decided by directory existence, not by file content. If `~/.claude/` is present but empty, the Claude adapter still registers, and `/api/providers` will list it. `/api/sessions` will be empty because there are no JSONL files to read. Generate a session in the upstream CLI to populate it.
+The Claude adapter checks whether its home exists. If `~/.claude/` is present but empty, the Claude adapter still registers, and `/api/providers` will list it. An empty Claude home supplies no Claude transcripts. Other providers, pushed sessions and synthetic Repo Watch records can still populate `/api/sessions`. Run Claude Code and check for a Claude session specifically.
