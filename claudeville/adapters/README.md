@@ -30,7 +30,19 @@ Adapters never write. Provider session files are inputs; do not mutate them.
 - `shared.js`: bounded JSONL tail readers, parse diagnostics, read-failure tracking, shared detail/summary helpers, the MCP job-owner liveness rule (`mcpJobOwnerAlive`) that `deepseek.js` and `glm.js` share, and non-blocking opens: every bounded reader opens its file read-only with `O_NONBLOCK`, and an `EAGAIN` read counts as zero bytes, so a stray pipe or socket planted in a state directory reads empty instead of hanging the scan.
 - `t3code.js`: read-only `node:sqlite` queries against T3 Code (`~/.t3/userdata/statev2.sqlite`) and Hobotnica (`$HOBOTNICA_HOME/userdata/statev2.sqlite`, default `~/.local/share/hobotnica/userdata/statev2.sqlite`) state databases, shared by `antigravity.js`, `claude.js`, `codex.js`, and `glm.js` (delegate lineage, renamed threads, active runs/delegates, and ACP GLM discovery).
 
-Adapter implementation helpers live in `lib/`. [`mcpJournal.js`](lib/mcpJournal.js) folds bounded journal tails and guarded appends for GLM, DeepSeek, and Codex while retaining live jobs and recent completions. [`glmTranscript.js`](lib/glmTranscript.js) accumulates standalone ACP GLM and T3 GLM transcript output. [`hookRedaction.js`](lib/hookRedaction.js) shares credential redaction between the server overlay and the lightweight shell hook client.
+Adapter implementation helpers live in `lib/`:
+
+- [`gitRepoIdentity.js`](lib/gitRepoIdentity.js) resolves repository identity (`repoRoot`, checkout, worktree) from the filesystem without subprocesses and caches it by repository stamp.
+- [`gitShellParser.js`](lib/gitShellParser.js) parses shell and argv tool commands into git and forge events.
+- [`gitWireCodec.js`](lib/gitWireCodec.js) owns event normalization, scrubbing, dedupe, hashing, and compact JSON wire cloning.
+- [`gitWorker.js`](lib/gitWorker.js) runs the queued, bounded git enrichment subprocesses and repository state probes.
+- [`gitWorkerState.js`](lib/gitWorkerState.js) holds the shared git worker queue and counters.
+- [`glmTranscript.js`](lib/glmTranscript.js) accumulates standalone ACP GLM and T3 GLM transcript output, including T3 todo projection.
+- [`hookRedaction.js`](lib/hookRedaction.js) shares credential redaction between the server overlay and the lightweight shell hook client.
+- [`mcpJournal.js`](lib/mcpJournal.js) folds bounded journal tails and guarded appends for GLM, DeepSeek, and Codex while retaining live jobs and recent completions.
+- [`t3GlmProjection.js`](lib/t3GlmProjection.js) projects T3 Code and Hobotnica ACP GLM runs into sessions and details.
+- [`t3Lineage.js`](lib/t3Lineage.js) resolves T3 Code/Hobotnica thread lineage, active delegates and runs, and renamed titles.
+- [`t3StateDb.js`](lib/t3StateDb.js) provides the shared read-only `node:sqlite` connection, prepared-statement pool, query cache, and change watermarks for T3 Code/Hobotnica and OpenCode.
 
 Adapter availability is automatic; empty provider output is not necessarily an error. `adapters/index.js` caches lists for 2000 ms and details for 5000 ms. A detail failure returns stale cached data when available, otherwise an empty detail shape.
 
@@ -72,6 +84,8 @@ The short caches are intentional. The browser, activity panel, dashboard mode, a
 
 The shared JSONL parser (`shared.js` `parseJsonLines` / `readJsonLines`) counts lines per adapter source: `parsedLines`, `skippedLines` (malformed lines mid-window — potential silent data loss), and `trailingPartials` (the benign partial final line of an actively-written file). Parsed tail records share the existing byte-bounded tail state, so unchanged polls reuse objects and safe appends parse only new lines. A parsed tail keeps only its records, never the raw line text, and its byte estimate is a running per-record sum, so an append reads, parses and estimates only its own bytes (SV-1). On top of that, Claude memoizes each transcript's derived session fields (summary inputs, turn state, permission mode, edges, tool results, git events and the projection) on the file's identity: an unchanged transcript costs a stat per field, and only clock-derived output (dialogue freshness) is recomputed. Tool results and git events are memoized per tool call as well; a memoized git event is re-parsed when its repository was unresolved or a repository scan froze new state for its id (SV-2b). Counts plus the most recent skip (file, byte offset relative to the read window, line size) are exposed via `/api/perf` as `jsonlDiagnostics`; parsed-tail hit/reuse counters are under `tailCache.parsed`. The shared tail state holds 128 MiB (`CLAUDEVILLE_TAIL_STATE_CACHE_MAX_BYTES`); the server's 30-second reconciliation additionally prunes entries whose file has been quiet past the active window plus a 10-minute grace, so ended sessions release their windows (SV-2), and Claude's parsed-tail entries and transcript aggregates hold 32 MiB each (`CLAUDEVILLE_CLAUDE_PARSED_TAIL_CACHE_MAX_BYTES`, `CLAUDEVILLE_CLAUDE_TRANSCRIPT_CACHE_MAX_BYTES`). Each override is a byte count read at server start; `/api/perf` reports the shared limit as `tailCache.byteLimit`. Set `CLAUDEVILLE_DEBUG_JSONL=1` before starting the server to additionally log every skipped line with its offset and a snippet.
 
+v0.78 adds three warm-read paths that skip re-reading unchanged provider data. Claude keeps a bounded in-memory transcript aggregate per file and folds only appended bytes when dev/ino and its tail guard still match (an unchanged transcript costs a stat and zero reads; rotation, truncation, or a guard mismatch discards the aggregate and scans from the start). The shared MCP journal reader (`lib/mcpJournal.js`) keeps guarded byte-offset append cursors for the DeepSeek, GLM, and Codex journals, invalidated by rotation, truncation, or a rewritten prefix. T3 Code/Hobotnica (`lib/t3StateDb.js`) and OpenCode keep persistent read-only SQLite connections, prepared-statement pools, and in-memory change watermarks (event sequences or rowid/count and per-session clock marks) so unchanged polls reuse cached rows instead of re-reading tables.
+
 ### Runtime tuning and diagnostic overrides
 
 The remaining runtime environment variables the server and adapters read. Each is a diagnosis or tuning knob, not a supported configuration surface; unset behaviour is the tuned default, and byte/number caps clamp to the bounds shown.
@@ -79,18 +93,22 @@ The remaining runtime environment variables the server and adapters read. Each i
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `CLAUDEVILLE_CODEX_ROLLOUT_FILE_CAP` | `100000` | Stops a Codex rollout discovery sweep (and trims its discovery cache) after this many files |
+| `CLAUDEVILLE_CODEX_STATE_DIR` | `CODEX_CC_STATE_DIR`, else `~/.local/state/codex-cc-mcp` | codex-cc-mcp MCP state directory (its `journal.jsonl`) |
 | `CLAUDEVILLE_DIALOGUE_SOURCES` | all kinds | Comma-separated allowlist of dialogue kinds (`intent`, `plan`, `thinking`, `assistant`) extracted for the browser; an empty value disables dialogue entirely |
 | `CLAUDEVILLE_GIT_WORKER_CONCURRENCY` | `2` (1–8) | Concurrent git subprocesses in the enrichment worker |
 | `CLAUDEVILLE_GIT_WORKER_QUEUE_DEPTH` | `32` (1–256) | Queued git commands before new ones are shed |
 | `CLAUDEVILLE_GIT_WORKER_TIMEOUT_MS` | `750` (50–10000) | Timeout of one git subprocess command |
 | `CLAUDEVILLE_GIT_WORKER_RETRY_BASE_MS` | `1000` (100–60000) | Base delay of the doubling retry backoff |
 | `CLAUDEVILLE_GIT_WORKER_RETRY_MAX_MS` | `30000` (base–300000) | Cap of the retry backoff |
+| `CLAUDEVILLE_GLM_ACP_SESSION_DIR` | `~/.local/state/glm-acp-agent/sessions` | Directory of standalone ACP GLM session JSON files |
 | `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_BYTES` | 2 MiB (≥ 64 KiB) | Byte budget of one Kimi Code index fallback rescan (sessions the loaded index does not cover) |
 | `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_LINES` | `8192` | Line budget of the same rescan |
 | `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_MS` | `20` | Time budget of the same rescan |
 | `CLAUDEVILLE_OPENCODE_CONFIG_DIR` | `~/.config/opencode` | OpenCode config directory |
 | `CLAUDEVILLE_OPENCODE_STATE_DIR` | `~/.local/share/opencode` | OpenCode state directory |
 | `CLAUDEVILLE_OPENCODE_DB` | `<state dir>/opencode.db` | OpenCode SQLite database path |
+| `CLAUDEVILLE_REPOSITORY_SCAN_MAX` | `80` (≥ 1) | Maximum projects discovered from the repository scan root per refresh |
+| `CLAUDEVILLE_REPOSITORY_SCAN_ROOT` | `~/Documents/git` | Root directory scanned for Git repositories with a GitHub remote (cold repository fallback) |
 | `CLAUDEVILLE_REPOSITORY_UNPUSHED_EVENT_TTL_MS` | 7 days (≥ 1 h) | Unpushed-commit horizon: branches with a commit inside the window are scanned (checked-out and session-observed branches are scanned whatever their age), and commit events older than the window drop out of standalone Repo Watch sessions |
 | `CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES` | 8 MiB (≥ 64 KiB) | Claude transcript reads larger than this scan off the poll tick; the poll serves the cached aggregate until the scan lands |
 | `CLAUDEVILLE_WATCH_ZERO_CLIENT_GRACE_MS` | `15000` (≥ 50) | How long dynamic watchers stay up after the last WebSocket client leaves |
@@ -163,7 +181,7 @@ Registry metadata treats adapter-backed providers as detail-capable when `getSes
 | `compactions` | array \| null | Claude-only (Spec 04 §3.2). Oldest-first last 4 validated `system`/`compact_boundary` records in the scanned transcript window: `{ at, trigger, preTokens, postTokens, durationMs }` (`trigger` is `'manual' \| 'auto' \| 'unknown'`; `postTokens` and `durationMs` nullable; all other metadata redacted). Empty array `[]` means a scanned Claude session had zero boundaries in the window (never "never compacted"). `null` on all non-Claude providers or unsupported sessions. |
 | `compactionCount` | number \| null | Claude-only integer count of every valid, deduplicated `compact_boundary` seen in the scanned window (`0` when `compactions` is `[]`; `null` whenever `compactions` is `null`). |
 | `permissionMode` | string \| null | Claude-only. Latest `permissionMode` marker in the transcript tail window (`'default'` / `'plan'` / `'acceptEdits'` / `'bypassPermissions'`); `'plan'` means the session is in plan mode, anything else is act mode. Registry normalization sets this to null when adapters omit it. |
-| `turnState` | string | What the session is doing, from its transcript: `'working'`, `'tool_pending'` (a tool call with no result yet), `'awaiting_input'` (the turn closed and the next move is the user's), or `'unknown'` when the adapter cannot tell. Derived via `turnState.js`; Claude, Codex, DeepSeek, Kimi Code, OMP, and OpenCode populate it from their recorded lifecycle. Gemini tool calls/results and explicit finish markers, and Grok ACP tool calls/updates, provide narrower coverage; unrecognized records stay unknown. |
+| `turnState` | string | What the session is doing, from its transcript: `'working'`, `'tool_pending'` (a tool call with no result yet), `'awaiting_input'` (the turn closed and the next move is the user's), or `'unknown'` when the adapter cannot tell. Derived via `turnState.js`; Claude, Codex, DeepSeek, GLM, Antigravity, Kimi Code, OMP, and OpenCode populate it from their recorded lifecycle. Gemini tool calls/results and explicit finish markers, and Grok ACP tool calls/updates, provide narrower coverage; unrecognized records stay unknown. |
 | `backgroundPending` | object \| null | Claude and Antigravity (PV-2). `{ count, kinds, since }` of the background work the session started and has not heard back from: async `Agent` launches and `SendMessage` resumes (`'agent'`), teammates (`'teammate'`), `run_in_background` Bash (`'bash'`) and Monitor watches (`'monitor'`). Each start's ids (`backgroundTaskId`, `agentId`, the Monitor `taskId`, the tool-use id) end when a harness `<task-notification>` quotes them with a status (queued, delivered mid-turn, or as a user record) or a `TaskStop` names them; a Monitor `<event>` without a status is not an end. Folded over the whole transcript with the aggregate. An agent or teammate counts only while its own transcript is active; a shell or watch counts for at most 30 minutes. `since` is the oldest counted start. With `turnState: 'awaiting_input'` the client shows a WORKING-family "Waiting on crew", never COMPLETED and never an attention status, and after 60 s the lead takes a Tavern seat as a lead blocked on a pending `Agent` call does. Harness background MCP calls, which carry their task id only in free result text, are not tracked. Antigravity instead counts a lead's linked subagent and swarm conversations whose own turn has not closed, as `kinds: ['agent']`, and, while a live agy process holds the conversation, background `run_command` tasks whose `Task id "…" finished` / `was canceled` system message has not arrived, as `kinds: ['bash']` for at most 60 minutes. |
 | `script` | object \| null | While Claude has a pending wrapper, `{ tool, description, since }` carries `REPL` or `Poll`, a sanitized one-line description (up to 120 characters, or null), and the wrapper call time in epoch ms. Poll inherits the most recent REPL description from its turn. |
 | `pendingTool` | string \| null | Name of the unanswered tool call, when `turnState` is `'tool_pending'`. |
@@ -177,7 +195,7 @@ Registry metadata treats adapter-backed providers as detail-capable when `getSes
 | `lastTurnDurationMs` | number \| null | Duration of the last completed turn. Claude reads `system` `turn_duration` records; Codex reads `task_complete` `duration_ms`, else the span from that turn's own `task_started` to its completion. A Codex duration belongs to the turn `turnStartedAt` names (RG-4): a new `task_started` clears it and a `turn_aborted` has none, so a later turn never re-reports an earlier one's. A Claude duration does too: the prompt that moves `turnStartedAt` clears it until that turn's own `turn_duration` lands, so a turn paused on a question or aborted reports none. DeepSeek and GLM read the latest job's `finished` `duration_s`. Other providers default to null. |
 | `resident` | boolean | True when residency serves a retained observation after the provider stops reporting a session. A live registry-backed Claude main stays fresh with `resident: false` beyond the activity window. |
 | `dialogue` | object \| null | Provenance-tagged speech built by `dialogue.js`: `{ text, full, kind, source, authorship, fidelity, redacted, observedAt, actionId }`. `kind` is `intent`, `plan`, `thinking`, or `assistant`; `text` is capped at 80 characters and `full` at 400. Claude projects narration blocks at 200 characters and ends a cut block in `…`, so `full` never passes a cut sentence off as whole. Only model-written text qualifies; lines older than 90 seconds are dropped. Null when nothing qualifies — the world stays silent rather than inventing a line. |
-| `workingSet` | array | Up to 16 `{ path, op, at, source }` file observations (`op` is `read` or `write`, `source` is `transcript`, `hook`, or `push`), newest first. Claude, Codex, OMP, and Hobotnica push telemetry populate it; see the `omp.js` note above. `[]` when omitted. |
+| `workingSet` | array | Up to 16 `{ path, op, at, source }` file observations (`op` is `read` or `write`, `source` is `transcript`, `hook`, or `push`), newest first. Claude, Codex, OMP, Antigravity, GLM, and Hobotnica push telemetry populate it; see the `omp.js` note above. `[]` when omitted. |
 | `waveId` | string \| null | Optional Hobotnica wave identifier (`<= 128` chars) carried on pushed/overlaid sessions; `null` otherwise. |
 | `supersedes` | string \| null | Optional canonical `sessionId` of an earlier villager replaced by this successor session, so the client transfers selection, pins, and `#agent=` cleanly. |
 | `hobotnica` | object \| null | Optional bounded Hobotnica thread identity (`{ instanceId, threadId, childThreadId, subagentId, parentThreadId, waveId }`, never URLs) enabling `"Open in Hobotnica ↗"` focus relay. |
@@ -500,3 +518,45 @@ Topology discovery tracks at most 4,096 transcripts across 4,096 directories. It
 OMP retains verified detail id-to-path mappings for every collected session across appends and active-window expiry, and revalidates the selected file on use. Cold lookup discovers only header identities, stopping at the match or at 512 header files / 2 MiB (4 KiB per file); hitting the bound returns the ordinary missing-detail shape, never unrelated historical tails. Filename-matching parents are verified first; other candidates are ordered newest-mtime-first using the shared topology's file stats. A genuinely cold topology populates missing metadata once (bounded by the 4,096-transcript cap), while subsequent discovery reuses metadata already observed by active passes or earlier lookups. Unknown ids are cached against the shared discovery generation. Listings are cached by directory identity/mtime; ordinary passes stat known active and exact dirty paths, with a 30-second full reconciliation for missed events, removals, rotation, and new nested directories. The watcher footprint remains unchanged. Signature-keyed reduced state is bounded to 512 entries / 32 MiB and contains timeless facts; dialogue freshness, active-window membership, and turn presentation are derived on every collection. Changed files retain the shared guarded-append / partial-UTF-8 tail handling and the same bounded token/detail windows. `/api/perf` reports reduced-cache, header-discovery, and cold-metadata diagnostics plus actual per-pass bytes read (including head reads), rather than head-read estimates on cache hits.
 
 OMP transcript reads retry once when a concurrent append changes the file. Continued writes defer that transcript until the next pass without degrading the provider; uncertain detail reads retain the registry's stale cached detail.
+
+### Antigravity — `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (one JSON object per step)
+
+```jsonc
+// shape only — fields the adapter reads
+{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-11-20T19:45:00Z","content":"<USER_REQUEST>\nShip the fix.\n</USER_REQUEST>"}
+{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-20T19:45:05Z","model":"gemini-4-carbon-high","input_tokens":12000,"cache_read_tokens":4000,"output_tokens":600,"thinking":"Inspecting the repo.","tool_calls":[{"name":"read_file","args":{"Path":"\"/repo/README.md\"","StartLine":"1","EndLine":"80"}}]}
+{"step_index":2,"type":"GENERIC","status":"ERROR","created_at":"2026-11-20T19:45:09Z","content":"Command exited with code 1.\n\nCommand output:\nMissing script: lint"}
+```
+
+Compact `transcript.jsonl` serializes `tool_calls[].args` leaf values as JSON-quoted strings and the adapter unwraps them; `transcript_full.jsonl` is the fallback when `transcript.jsonl` is absent. `history.jsonl` carries `{ timestamp, workspace, conversationId, type, display }`; a `/rename` display opts into `annotations/<conversation-id>.pbtxt`, and `/exit` or `/quit` sets `sessionEndedAt`. `PLANNER_RESPONSE` supplies model, effort, tokens, thinking, and tool calls. The redacted parent/child fixtures are `scripts/adapters/fixtures/antigravity/carbon-parent.jsonl` and `neon-subagent.jsonl`.
+
+### DeepSeek MCP — `~/.local/state/deepseek-cc-mcp/` (state directory)
+
+```jsonc
+// journal.jsonl — one job event per line
+{"ts":1737567890000,"event":"started","job_id":"ds_fixture_00000001","session_id":"dsth_fixture_00000001","model":"deepseek-flash","effort":"high","cwd":"/repo/proj","label":"lane-a"}
+
+// jobs/<job_id>/transcript.jsonl — one model call or finished tool call per record
+{"t_ms":1000,"type":"model","turn":1,"finish":"tool_calls","prompt_tokens":600,"cache_hit":500,"output_tokens":30,"reasoning_tokens":10,"tools":["Read"],"cost_usd":0.005}
+{"t_ms":1100,"type":"tool","name":"Read","args":"/repo/proj/src/fixture.js","ok":true,"result_chars":120,"ms":4}
+
+// threads/<thread_id>.json — the rewritten conversation
+{"version":1,"thread_id":"dsth_fixture_00000001","model":"deepseek-flash","effort":"max","cwd":"/repo/proj","messages":[{"role":"user","content":"Summarize the fixture."},{"role":"assistant","content":"","reasoning_content":"…","tool_calls":[{"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"/repo/proj/src/fixture.js\"}"}}]}]}
+```
+
+`queued`, `started`, and `finished` journal records fold into threads; `finished` carries `status`, `duration_s`, `usage`, and `error_kind`. The latest job's transcript supplies tools, tokens, and the call in flight; `threads/<thread_id>.json` is read from its tail only for the last assistant message's `reasoning_content` or `content`, and `jobs/<job_id>/mission.txt` supplies a fallback prompt. The full state-directory fixture is `scripts/adapters/fixtures/deepseek/`.
+
+### GLM MCP / ACP — `~/.local/state/glm-cc-mcp/` and `~/.local/state/glm-acp-agent/sessions/<sessionId>.json`
+
+```jsonc
+// MCP state — journal.jsonl, threads/<thread_id>.json, and the per-thread Claude Code transcript
+{"ts":1737567890000,"event":"started","job_id":"glm_fixture_00000001","session_id":"glmth_fixture_00000001","model":"glm-5.3-flash","effort":"high","cwd":"/repo/proj","label":"lane-a"}
+{"thread_id":"glmth_fixture_00000001","claude_session":"11111111-1111-4111-8111-111111111111","cwd":"/repo/proj","model":"glm-5.3","effort":"max"}
+{"type":"user","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/repo/proj","timestamp":"2026-11-19T10:00:00Z","message":{"role":"user","content":"Read the README."}}
+{"type":"assistant","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/repo/proj","timestamp":"2026-11-19T10:00:01Z","message":{"id":"msg_a1","role":"assistant","model":"glm-5.3-flash","content":[{"type":"tool_use","id":"call_read","name":"Read","input":{"file_path":"/repo/proj/README.md"}}],"stop_reason":"tool_use","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":20}}}
+
+// standalone ACP session JSON
+{"sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","title":"Review the fixture","model":"glm-5.4","thoughtLevel":"high","cwd":"/repo/proj","updatedAt":"2026-11-19T10:00:00Z","messages":[{"role":"user","content":"Review the fixture."},{"role":"assistant","content":"Done.","reasoning_content":"Checking.","tool_calls":[{"id":"call-1","function":{"name":"run_command","arguments":{"command":"git status"}}}]},{"role":"tool","tool_call_id":"call-1","content":"Exit code: 0\nclean"}]}
+```
+
+MCP state places each thread's Claude Code transcript at `threads/<thread_id>/home/projects/<encoded-cwd>/<claude_session>.jsonl`; the journal's `queued`/`started`/`finished`/`cancelled` records decide lifecycle, while the transcript supplies tools, dialogue, tokens, working set, results, and git events. Standalone ACP JSON files are scanned from `CLAUDEVILLE_GLM_ACP_SESSION_DIR` (default `~/.local/state/glm-acp-agent/sessions/`); files with only system messages (empty capability probes) are skipped, and `thoughtLevel` supplies `reasoningEffort`. The state-directory fixture is `scripts/adapters/fixtures/glm/`.
