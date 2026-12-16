@@ -45,7 +45,7 @@ face). A metronome is a defect.
 
 ## `art:gate` Checks for Starred (★) Rules
 
-`scripts/sprites/art-analyze.mjs --gate` compares measured assets with `scripts/sprites/art-budget.json`. Per-asset legacy limits can override the defaults below.
+`art:gate` checks for the ★ rules: `scripts/sprites/art-analyze.mjs --gate` compares measured assets with `scripts/sprites/art-budget.json` (per-asset legacy limits can override the defaults below).
 
 ### Enforced today by `npm run art:gate`
 - **Grid (1).** Check missing and unreadable assets, integer display scales and a 0.2% semi-alpha cap outside atmosphere. For present `.surface.png` companions, check dimensions, zero height and clear validity outside albedo alpha, and normal IDs ≤ 63 on valid pixels.
@@ -56,7 +56,7 @@ face). A metronome is a defect.
 
 ### Planned (`Wave 1 bake export` / `Wave 2`)
 
-These are manual review targets until the corresponding checks ship. A passing gate supplies no evidence for them.
+These are manual review targets until the corresponding checks ship (`planned (Wave 1 bake export)` / `Wave 2`). A passing gate supplies no evidence for them.
 
 - **Grid (1).** Inspect alpha edges for off-lattice work and review world and sky source for forbidden drawing calls.
 - **Terrain bake (2).** Check rendered texels against ramp stops (target OKLab ΔE ≤ 0.02).
