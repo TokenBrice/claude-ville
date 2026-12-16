@@ -41,13 +41,13 @@ This prevents the metaphor from becoming decoration. Every visual element should
 
 ## 3. Separate Canvas And DOM Responsibilities
 
-Use canvas (2D or WebGL) for the embodied, spatial, animated layer:
+Use a canvas backed by WebGPU, WebGL or Canvas 2D for the animated world.
 
 - terrain
 - buildings
 - character sprites
 - motion
-- depth sorting
+- depth sorting that accounts for elevation
 - particles
 - camera overlays and off-screen attention markers
 - low-level hit testing
@@ -182,7 +182,7 @@ Tactics:
 - aggregate low-priority entities into clusters
 - let the user follow or pin one entity
 - show counts on landmarks at overview zoom and reserve names for selected, hovered, or recently active entities
-- sort by Y for depth
+- sort by the projected ground contact and supporting elevation so a walker can pass behind a terrace or stand on it
 - bake static terrain once and draw only the visible region
 - keep hit testing simple and predictable
 - use a detail panel instead of crowding text into the canvas
@@ -250,7 +250,7 @@ Functional validation:
 - DOM actions or filters update the world consistently.
 - Empty, small, normal, and overloaded datasets all render.
 - Unknown providers or types fall back gracefully.
-- Canvas hit targets match what the user sees.
+- Canvas hit targets follow the same elevation and front-to-back order as the visible surfaces.
 - Camera pan, zoom, and follow do not trap the user.
 
 Visual validation:

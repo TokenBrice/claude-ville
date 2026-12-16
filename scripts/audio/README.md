@@ -109,7 +109,6 @@ in audio time (`meta.awakens`), every `audio:cue-played` with `announceOnly` and
 call), each tool start a `status` action on the 2 s poll grid (phase 0.4 s) that also burns tokens (the
 Mine): the Town band's percussion densities follow them. Every state-log row carries
 `__claudevilleAudio().quietMix`.
-state-log row carries `__claudevilleAudio().quietMix`.
 
 Wave 6 (`page/music.js`, `page/virtual.js`): a scene's `musicProbe: { seatStems, countNodes,
 stopLint }` patches the one `Sequencer` (the harness's prototype pattern: the Town band starts its
@@ -404,9 +403,12 @@ dashed white line. Time axis in seconds.
 - `lib/probe-music.mjs` — Wave-6 measurements: seat stems and bands, the Isle/Chip arm (music + air), nodes per note, the stop lint, visits, breaths and renditions from the sequencer's marks, the workshop kit per bar against the density the band read
 - `lib/music-sim.mjs` — the shipped Sequencer headless in Node (a fake node-less graph, a stepped Transport): hours of score in seconds
 - `score-analyzer.mjs` — the score analyzer (MUS-18): parallels, cue clash, ranges, renditions, re-hearing and motif statements on rendered notes, and `node scripts/audio/score-analyzer.mjs` — the songbook's composition gate (exits 1 on a failure; `scripts/tests/audio-score-analyzer.test.mjs`)
+- `evensong-harness.mjs` — the manual 10-day Evensong listening harness (spec §5.5, not in CI): parses exported Chronicle CSV days (anonymizing repository and agent names to integer slots), composes and grammar-validates each day's score, renders offline (Chromium with a pure-Node fallback), gates each day's active loudness to −34.0 ± 1.0 LUFS-I, and writes per-day WAV/PNG plus `scorecard.md`
 - `lib/scenes.mjs` — the probe's named scenes and cue placements
 - `lib/virtual.mjs` — Node side of the virtual clock (one page per scene, stems out)
 - `lib/format.mjs` — number formatting for reports
+- `lib/evensong-grammar.mjs` — `validateEvensongGrammar`: Evensong grammar invariants (ranges, bar alignment, note density, leap limits, no percussion, −3 dB trim metadata)
+- `lib/png.mjs` — zero-dependency RGB PNG encoder (`encodeRgbPng`) for piano-roll and session-metric PNGs
 - `metrics/`, `fixtures/` — the ported metric libraries and scenario fixtures (table above)
 - `baselines/scenes.json` — the reviewed scene and margin baseline (`--update`); `baselines/soak.json`, the soak baseline, exists once a soak is recorded with `--soak --update` (until then the soak reports that it has nothing to agree with)
 - `audio-capture.mjs` — harness CLI, pool, capture orchestration, INDEX writer
@@ -417,6 +419,7 @@ dashed white line. Time axis in seconds.
 - `lib/plot.mjs` — PNG drawing on a Chromium canvas
 - `lib/server.mjs` — read-only static server (127.0.0.1, ephemeral port)
 - `page/init.js` — seed, focus guard, destination tap, envelope lint (`__harNoLint` skips its stack capture), voice log
+- `page/harness.html` — renderer-free harness page that loads the shipped audio modules through `page/runtime.js` for realtime captures
 - `page/runtime.js` — in-page scenario runner (realtime, offline cues, snippets)
 - `page/scene.js` — the scenario vocabulary both runners share (worlds, atmosphere, stored settings, actions)
 - `page/virtual-clock.js`, `page/virtual.html`, `page/virtual.js` — the virtual clock (timer attribution, source accounting) and its renderer (scenes, engine and Island Air units)

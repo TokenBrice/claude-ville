@@ -23,19 +23,25 @@ ClaudeVille documentation stays current, task-oriented, and close to the code it
 | [`docs/motion-budget.md`](motion-budget.md) | Current | Contract | Defines animation allocation gates, pulse bands, and reduced-motion fallbacks. |
 | [`docs/pixellab-reference.md`](pixellab-reference.md) | Current | Reference | Covers PixelLab capabilities, parameters, lifecycle, and API pitfalls; the generation runbook remains under `scripts/sprites/`. |
 | [`docs/rendering-baselines.md`](rendering-baselines.md) | Current | Reference | Defines deterministic renderer evidence, capture metadata, scenario matrix, and performance comparisons. |
-| [`docs/three-waters.md`](three-waters.md) | Reference | Art direction | Records the five Three Waters milestones, terrain and room contracts, and visual checks. |
+| [`docs/three-waters.md`](three-waters.md) | Current | Art direction | Records the five Three Waters milestones, terrain and room contracts, and visual checks. |
 | [`docs/troubleshooting.md`](troubleshooting.md) | Current | Runbook | Diagnoses first-hour setup, providers, APIs, graphics, sound, sprite tooling, and opt-in hook ingestion. |
 | [`docs/visual-experience-crafting.md`](visual-experience-crafting.md) | Current | Reference | Explains how to adapt ClaudeVille's world-metaphor method to other domains. |
 | [`docs/world-visual-qa-checklist.md`](world-visual-qa-checklist.md) | Current | Checklist | Reviews deterministic World scenes, visual hierarchy, effects, materials, and regressions. |
 
 ## Choosing Your Zoom
 
-The World's apparent size has two levers: the camera rungs (wheel, `+`/`-`) and the browser's own zoom, which changes the backing DPR the camera ladder is built on (`Camera.zoomTierLadder`, `CanvasBudget.effectiveCanvasDpr`); every rung stays pixel-exact. The authoritative ladder — the `{1, 2, 3}` tiers, the survey step at backing DPR 2 or more, and the half rungs at DPR 2 — lives in the [World mode README](../claudeville/src/presentation/character-mode/README.md) (`Camera.js` row) and [`claudeville/CLAUDE.md`](../claudeville/CLAUDE.md). For a screen watched from across the room, a browser zoom near 150 % doubles every body, plate and thought while trading the whole-island view; automatic framing follows whichever ladder the browser zoom produces.
+Use the wheel or `+`/`-` to change camera zoom. Browser zoom can also change the canvas backing DPR. [`Camera.js`](../claudeville/src/presentation/character-mode/Camera.js) scales logical tiers 1, 2 and 3 to whole backing pixels per world texel (`k`). When `Math.round(backingDpr) >= 2`, including DPR 1.5, the ladder adds a `k = 1` survey rung. At DPR 2, zooms 1.5 and 2.5 are manual stops. From DPR 1.5 up to but excluding 2, the extra `k = 3` rung (`3 / backingDpr`) also participates in automatic framing.
+
+Automatic shots depend on visible world area. The survey shot uses the highest eligible zoom showing at least 95% of the island. The opening uses wide if no survey fits. Auto normally rests at medium. On a non-mobile canvas at least 960 CSS pixels wide, it uses the first eligible zoom of 2 or more as a minimum if that still shows at least 240,000 square world pixels.
 
 ## Workflow Index
 
 | Workflow | Authoritative route |
 | --- | --- |
+| Hobotnica bridge | [Telemetry, authentication and focus](local-api.md#hobotnica-bridge) |
+| Illuminated Chronicle | [Opt-in Gemini key, scene details and local plates](local-api.md#chronicle-illuminator-opt-in-local-byok) |
+| Swarm benchmark | Run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity` on hardware WebGPU. The npm wrapper `npm run world:benchmark-fps` adds `--profile` for matrix mode. |
+| Optional swarm capture | Run `npm run visual:capture -- --out=<dir> --scenarios=dense-100-night-frontier` for the 00:49 pose outside the default references. |
 | Hook ingestion | [Permission prompts are inferred or arrive late](troubleshooting.md#permission-prompts-are-inferred-or-arrive-late) documents the payload schema and opt-in Claude Code dogfood setup. |
 | Sound | [Sound does not come back](troubleshooting.md#sound-does-not-come-back) diagnoses the sound control; audio changes are gated locally by `npm run audio:probe` ([`scripts/audio/README.md`](../scripts/audio/README.md)), with decisions in [`design-decisions.md`](design-decisions.md). |
 | Screenshot capture | Run `npm run verify:render` for UI screenshot and console evidence. On a hardware WebGPU host, run `npm run visual:capture -- --out=<dir>` and `npm run visual:gate -- --candidate-dir <dir>` to compare the frozen world frames against the goldens. For README images, follow the [GitHub image capture guide](assets/github/README.md): `node scripts/world/capture-marketing.mjs --write` uses the maintained server on port 4000 and a hardware GPU; without `--write` it writes previews to `output/playwright/`. |

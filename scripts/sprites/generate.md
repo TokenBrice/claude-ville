@@ -89,14 +89,18 @@ Every character may declare `animationGroups: { walk: { rows: [0, 5] }, breathin
 
 For a reviewed direction repair, add `--directions=north,north-east,north-west` to a named-group assembly. Other columns and groups remain untouched. If v3 exported an extra leading reference frame, explicitly pass `--skip-reference`; frame counts are still validated after that selection. When the repair's verified PNG canvas differs from the original rig metadata, pass `--source-size=<actual-size>`; this controls centering/cropping, not generation size. The ledger records `repairedDirections`, `skippedReference`, and `animationSourceSize` for this partial assembly. Keep the original and repair group IDs in the execution record so the mixed-source sheet can be reproduced.
 
-The planner quotes v3 animation generations as `ceil(width * height * frames / 65536)` per direction using the source generation size, and template animation as one generation per direction when a matching template exists. These animation costs are separate from the character rig's `generationMode`. It parses `.dev.vars` with the shared token loader (`PIXELLAB_API_TOKEN`, or `PIXELLAB_AUTHORIZATION`, quoted or bare, with an optional `Bearer ` prefix); never source that file or print credentials. Tier 1 / 2,000 generations was verified on 2026-09-05 with 1,403 remaining and a September 9 reset; only the live balance authorizes a new batch.
+The planner quotes v3 animation generations as `ceil(width * height * frames / 65536)` per direction using the source generation size, and template animation as one generation per direction when a matching template exists. These animation costs are separate from the character rig's `generationMode`. It parses `.dev.vars` with the shared token loader (`PIXELLAB_API_TOKEN`, or `PIXELLAB_AUTHORIZATION`, quoted or bare, with an optional `Bearer ` prefix); never source that file or print credentials. Tier 1 / 2,000 generations was verified on 2026-09-05; only the live balance authorizes a new batch.
 
 ## Add An Action Strip
 
 An action strip is the optional second PNG beside a character sheet
 (`characters/<id>/actions.png`, 8 direction columns × N rows of the 92px engine
-cell; the shipped `read`-only strips are 4 rows, 736×368) that carries authored poses the base sheet has no rows for. The full field
-contract is in [`docs/material-channel-contract.md`](../../docs/material-channel-contract.md)
+cell) that carries authored poses the base sheet has no rows for. Every current
+character ships one: strips carry up to 42 rows (rows 0–41, currently 27–42
+rows / 2484–3864 px tall) in 10 named groups. Across the 44-character roster the
+group totals are `read`, `wait`, `sit`, `strike`, `tinker`, and `run` on all 44;
+`gaze` on 38; `celebrate`, `think`, and `drink` on 33. The full field contract is
+in [`docs/material-channel-contract.md`](../../docs/material-channel-contract.md)
 §Action Strips (contract C2).
 
 1. Record the source rig once: `provenance: { characterId: <uuid> }` on the
@@ -160,12 +164,11 @@ the feet stay on the V7 anchor:
    `manifest.yaml`; then run step 5 above and `feet-audit.mjs --id=<id>` on
    the shipped strip.
 
-The Phase C roster ships `wait`, `strike` and `tinker` on all 26 profiles,
-plus `gaze` on the two pilots and eight most-seen profiles. The assembled
-strips preserve 20 existing `read` groups and include 24 approved `sit`
-groups. A work body and its downbeat share the cell-selection timestamp:
-do not resample the wall clock in the overlay, or a cycle-boundary contact
-flash can land on the previous wind-up frame.
+The current 44-character roster ships `read`, `wait`, `sit`, `strike`, `tinker`,
+and `run` on all 44 characters, `gaze` on 38, and `celebrate`, `think`, and
+`drink` on 33 (401 named groups total). A work body and its downbeat share the
+cell-selection timestamp: do not resample the wall clock in the overlay, or a
+cycle-boundary contact flash can land on the previous wind-up frame.
 
 The 7.1 rest seat uses the `sit-front` group on SE/SW only (settle + two held
 samples, 2 generations per facing): `seatFrontSkeleton` drops hips, head and
@@ -231,24 +234,21 @@ sheet) or `--strip-group=run` proposes them from one PixelLab skeleton
 estimate per cell (≈0.1 generation each, cached by cell hash). Review the
 overlay before pasting; fix outliers by hand.
 
-### Run gait strips (plan 7.5, deferred; recipe in OF-020)
+### Run gait strips (plan 7.5)
 
-W8.7 (2026-10-09) ships `run` on `agent.codex.gpt56sol` and
-`agent.codex.gpt56luna`. `agent.claude.opus` stays strip-less: its cycle
-passed the numbers in six facings but popped the staff in and out (S, SE, W)
-and blotted the north hem, so it walks byte-identically. Luna's stage needed
-two deterministic touch-ups (a 16 px stray island cleared in W#2, the SW#5
-silhouette outline restored, which also cleared its `flicker`). The recipe:
+All 44 characters ship an 8-direction, 6-frame `run` group in their action
+strip since v0.76 (15 new PixelLab `running-6-frames` cycles completed the
+roster, with measured `Codex*Grips.js` wrist anchors). The recipe:
 
 1. `node scripts/sprites/generate-pose-strip.mjs --id=<id> --groups=run-skel
    --directions=south,south-east,east,north-east,north,north-west,west,south-west
    --agent=<name> --item=7.5 --plan` quotes the `running-6-frames` template
    posed by `skeleton-v3` mode (≈ 3 generations per facing measured, 2–4
    documented). `--groups=run` is the plain `template` mode (1 per facing);
-   the pilot rejected it for robed and caped profiles (props popping in,
-   robes redrawn as trousers, capes coming and going). Both groups share the
-   rig's `running-6-frames` animation type, so each facing's record is pinned
-   by the animation group id in the stage json; a skeleton job can outlast
+   robe and cape pilots preferred `run-skel` to avoid props popping in, robes
+   redrawn as trousers, and capes coming and going. Both groups share the rig's
+   `running-6-frames` animation type, so each facing's record is pinned by the
+   animation group id in the stage json; a skeleton job can outlast
    `waitForCharacterAnimation`'s 6-minute stall guard, so rerun with
    `--assemble-only` once the record lands instead of requesting again.
 2. Staging seats the cycle (`seatGait`): each facing drops by one amount so
@@ -291,10 +291,18 @@ Material metadata is optional and must not change Canvas rendering. Read
 [`docs/material-channel-contract.md`](../../docs/material-channel-contract.md)
 before authoring a companion channel.
 
-The committed `world-pilot` atlas holds all nine landmarks, their overlay
-layers and the reviewed light and water assets. Terrain retains all 16 Wang
-masks. Characters use standalone sheets with eight directions and ten animation
-rows.
+The committed `world-pilot` atlas holds 18 reviewed IDs packed at `2048×1056`
+(maxWidth 2048, 2 px padding, nearest sampling): all nine landmarks with their
+overlay layers/frames, the lantern and brazier props, the two water terrain
+transitions (`terrain.shore-shallow`, `terrain.shallow-deep`), and the three
+light overlays. Terrain has 15 manifest entries: eight Wang tilesets
+(`terrain.grass-dirt`, `terrain.grass-cobble`, `terrain.grass-shore`,
+`terrain.shore-shallow`, `terrain.shallow-deep`, `terrain.cobble-square`,
+`terrain.sand-alt`, `terrain.marsh-reed`) and seven toroidal `128×128` grain
+plates (`terrain.grain.{meadow,dirt,sand,marsh,cobble,plaza,ashlar}`; the six
+ground plates plus dressed ashlar for walls and quays). Characters use
+standalone sheets with eight directions and ten animation rows, plus the
+separate action-strip PNG.
 
 ```bash
 # Deterministic dry-run; no files written.
@@ -338,9 +346,10 @@ thresholding as a substitute for authored emission.
 Nano Banana 3 produces `1024x1024` native-RGBA PNGs (alpha=0 background when prompted), often on an exact `4x`, `8x`, or `13x`–`16x` macro-pixel grid. Raw outputs carry diffusion softness and never pass `npm run art:gate` directly. Use `npm run sprites:finish-nb3` to convert them deterministically:
 
 ```bash
-# 1. Prepare a pixel-locked 1024x1024 input canvas (4x padded building or 2x2 character quad sheet)
+# 1. Prepare a pixel-locked 1024x1024 input canvas (4x padded building, 2x2 character quad sheet, or lifted-roof cutaway)
 npm run sprites:finish-nb3 -- --prepare-canvas=edit --in=claudeville/assets/sprites/buildings/building.forge/base.png --out=/tmp/forge_4x.png
 npm run sprites:finish-nb3 -- --prepare-canvas=quad-sheet --character=agent.claude.opus --dir=e --cell-pad=128 --out=/tmp/opus_e_quad.png
+npm run sprites:finish-nb3 -- --prepare-canvas=cutaway --building=command --out=/tmp/command_cutaway.png
 
 # 2. Finish a standalone landmark/prop (unzoom -> ART_RAMPS quantize -> #060402 outline)
 npm run sprites:finish-nb3 -- --mode=sprite --in=<raw.png> --palette=building --outline --out=<out.png>
@@ -354,9 +363,79 @@ npm run sprites:finish-nb3 -- --mode=portrait --in=<raw.png> --character=<sprite
 
 # 5. Slice a pre-padded 2x2 action sheet into foot-locked 92x92 cells
 npm run sprites:finish-nb3 -- --mode=action-strip --in=<sheet.png> --character=<sprite-id> --dir=e --pre-padded-cell=128 --out=/tmp/strip.png
+
+# 6. Lift-roof cutaway interior (masked to cutawayMask; ART_RAMPS + #060402, binary alpha)
+npm run sprites:finish-nb3 -- --mode=cutaway --in=<raw.png> --building=command --out=<source.png>
+
+# 7. Species-locked vegetation with optional bare-trunk pairing
+npm run sprites:finish-nb3 -- --mode=vegetation --in=<raw.png> --width=<w> --height=<h> --palette=vegetation-leafy --out=<out.png>
+
+# 8. Fauna sprite sheet (shared cell pitch) and UI medallion
+npm run sprites:finish-nb3 -- --mode=fauna-sheet --in=<raw.png> --cols=5 --rows=4 --cell-w=<w> --cell-h=<h> --out=<out.png>
+npm run sprites:finish-nb3 -- --mode=medallion --in=<raw.png> --size=64 --out=<medallion.png>
+
+# 9. Repeated-edge 9-slice UI chrome tile and seamless parallax horizon band
+npm run sprites:finish-nb3 -- --mode=nine-slice --in=<raw.png> --size=15 --slice=5 --out=<tile.png>
+npm run sprites:finish-nb3 -- --mode=horizon-band --in=<raw.png> --width=512 --height=64 --courses=3 --out=<band.png>
 ```
 
-Dedicated character portraits (`portrait: characters/<id>/portrait.png`) must be `64x64` binary-alpha PNGs; `manifest-validator.mjs` checks their path, dimensions, and alpha, and `AvatarCanvas.js` displays them bottom-aligned in `64px+` slots (`sheet`, `nicheRoomy`, `hero`) while keeping `portraitCrop` for compact `niche`/`chip` slots.
+`finish-nb3.mjs` modes are `sprite`, `overlay`, `portrait`, `action-strip`,
+`cutaway`, `vegetation`, `fauna-sheet`, `medallion`, `nine-slice`, and
+`horizon-band`. `cutaway` extracts an interior strictly inside `cutawayMask` on
+`ART_RAMPS` with binary alpha; `vegetation` fits a species palette (with
+`--pair-trunk` coupling); `fauna-sheet` slices `cols`×`rows` cells at a shared
+pitch; `medallion` centers a 64px emblem; `nine-slice` builds a symmetric
+repeated-edge UI tile; `horizon-band` chroma-keys and enforces a seamless
+`x=0`/`x=w-1` wrap with 2–4 stepped luminance courses. `--prepare-canvas` takes
+`edit` (padded/upscaled base sprite), `quad-sheet` (character cell), or
+`cutaway` (gold border immediately outside the cutaway mask; `--clear-interior`
+optional).
+
+Reactive character portraits ship as a trio of `64x64` binary-alpha PNGs:
+`portrait.png`, `portrait.alert.png`, and `portrait.celebrate.png` (manifest
+fields `portrait`, `portraitAlert`, `portraitCelebrate`, all 44 characters since
+v0.76; `portraitCrop` and optional `portraitFace` frame avatars). Finish each
+source with `--mode=portrait --character=<sprite-id> --size=64` so pixels
+quantize strictly onto that character's `sheet.png` palette (0 new colours).
+`manifest-validator.mjs` checks each declared portrait path, `64x64` dimensions,
+and binary alpha; `AvatarCanvas.js` swaps default/alert/celebrate busts in
+`64px+` slots (`sheet`, `nicheRoomy`, `hero`) while keeping `portraitCrop` for
+compact `niche`/`chip` slots.
+
+## Deterministic Bakers And Art Gates (v0.73–v0.78)
+
+- `scripts/sprites/bake-photometric-surface.mjs` solves four cardinal Nano
+  Banana 3 clay relights (`--left`, `--right`, `--top`, `--bottom`) against
+  `base.png` into tracked 1× `.relief.png` masters under
+  `scripts/sprites/sources/photometric/` (albedo-invariant gradients + crevice
+  AO; optional `surface-v1` bake and normal preview).
+- `scripts/sprites/bake-depth-channels.mjs` bakes WebGPU `surface-v1` pages
+  (16-bit height, oct64 normal, curvature/AO, relief materials) for buildings
+  and `PHOTOMETRIC_STANDING_TARGETS`; `--check` validates in memory and compares
+  against on-disk pages (currently 81 surface pages from 81 tracked relief
+  masters). `scripts/sprites/bake-surface-channel.mjs --check` verifies authored
+  landmark `base.occluder.png` surface codes.
+- `scripts/sprites/art-analyze.mjs` is the offline analyzer and ratcheted CI
+  gate; `scripts/sprites/art-budget.json` holds the global rules and legacy
+  allowlist (23 entries as of v0.78). `npm run art:gate` runs
+  `art-analyze.mjs --gate` in CI and fails on colour, semi-alpha, Tier-A,
+  terrain-ramp, grain, and feet-audit regressions; use `--json`/`--flagged` for
+  inspection, `--update-budget` to ratchet on reviewed improvements, and
+  `--allow-loosen` only with explicit review.
+- `scripts/sprites/emissive-sidecars.mjs` deterministically derives and ramps
+  emissive sidecars for world emitters that declare `emissiveSidecar`,
+  preserving `emissiveFamily: 'cool'` entries; `--check` fails if a run would
+  change a PNG.
+- `scripts/sprites/bake-thresholds.mjs` rebuilds the Command gate and Archive
+  lancet closed/ajar/open reveal strips from tracked sources inside the moving
+  doorway while preserving the graded interior; `--check` verifies shipped
+  bytes.
+- `scripts/sprites/paint-facade-materials.mjs` authors `base.material.png`
+  facade regions for Command, Tavern, Harbor, and Watchtower, upgrades
+  Forge/Mine timber masks, and retones plum-mauve oak to C1 `ART_RAMPS.timber`;
+  `--check` fails when stale and `sprites:audit-refresh` includes it.
+- `npm run sprites:check-bakers` runs `--check` for all 27 reviewed
+  deterministic bakers; it reads shipped inputs and writes nothing.
 
 ## Smoke Before Bulk Work
 
@@ -391,10 +470,24 @@ Do not treat `736x920` character sheets as suspicious by default. That is the ex
 Run after sprite changes:
 
 ```bash
-npm run sprites:validate
+npm run sprites:audit-refresh
+npm run sprites:check-bakers
+npm run art:gate
 ```
 
-The validator checks expected paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and unreferenced IDs in runtime inventory groups. The six `sourceOnly` interior kit props are kept for baking and exempt from the reference check. Dimension drift and the corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review regenerated assets in the browser or with `scripts/sprites/contact-sheet.mjs`.
+`sprites:audit-refresh` runs the ID audit, manifest/PNG/palette/character-sheet/
+channel validation, `author-roster-channels.mjs --check`, and
+`paint-facade-materials.mjs --check`. `sprites:check-bakers` runs `--check` for
+the 27 reviewed deterministic bakers. `art:gate` enforces the ratcheted
+`art-budget.json` budget.
+
+`npm run sprites:validate` (included in `sprites:audit-refresh`) checks expected
+paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet
+shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and
+unreferenced IDs in runtime inventory groups. The six `sourceOnly` interior kit
+props are kept for baking and exempt from the reference check. Dimension drift
+and the corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review
+regenerated assets in the browser or with `scripts/sprites/contact-sheet.mjs`.
 
 For visual regression checks:
 

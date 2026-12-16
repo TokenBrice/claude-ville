@@ -125,6 +125,7 @@ remains under `LightSourceRegistry`/building light records.
 | --- | --- | --- |
 | `buildings/building.command/base.png` | emissive | `base.emissive.png` |
 | `characters/agent.claude.opus/sheet.png` | material | `sheet.material.png` |
+| `buildings/building.command/base.png` | surface (`surfaceSidecar: true`) | `base.surface.png` |
 | `terrain/terrain.shore-shallow/sheet.png` | occluder | `sheet.occluder.png` |
 
 A string value is an explicit path. Absent/false means “use generated defaults,”
@@ -141,6 +142,31 @@ The committed pilot atlas has identical rectangles and padding in every channel:
 - `occluder`: R = authored height (zero in the flat default), G = occlusion
   strength, B = surface code on surface-coded landmarks (*Occluder channel
   contract*, below), A = albedo alpha. `mode: none` is transparent.
+
+**Photometric relief (`surface-v1`).** This separate RGBA8 data page augments
+the landmark occluder. `scripts/sprites/bake-depth-channels.mjs` writes the
+following bytes at albedo resolution. Clear all four bytes outside the silhouette.
+Read these values as data. Alpha contains flags and occlusion, never opacity.
+
+| Byte | Interpretation |
+| --- | --- |
+| R, G | Little-endian H16, `round(heightPx × 16)` in 0–65535. Decode as `(R + 256 × G) / 16` world px above the support. |
+| B | Octahedral normal ID 0–63 (`oct64`). Low three bits select x, next three y. Decode the 8×8 grid, unfold and normalize. |
+| A | Bit 7 valid, bit 6 `protectInk`, bits 5–4 curvature, bits 3–0 ambient occlusion (divide by 15). |
+
+`gpu/GpuSceneBuilder.js` resolves a page against the sprite bounds and
+registers its key, source, offset and support height. The 81 shipped pages
+fit within WebGPU's 96-page cap (512 px per side). The SurfaceDepth pipeline
+reuses group 0 binding 15 for this page. In `gpu/wgsl/scene.js`,
+`sampleSurfaceV1` requires the `surfacePage` flag and Frontier depth bit.
+It accounts for a paged albedo's origin and `batch.surfaceOffset`, then uses
+`textureLoad`. Out-of-range, invalid or malformed normal samples leave the
+terrain, occluder or foot-based depth fallback in place.
+
+A valid sample supplies `batch.supportH + heightPx` even with Surface Relief
+Off. Lighting uses the normal for sun and local lights, with AO and curvature
+modulating the relief. Protected ink retains its line. The display setting
+drives `frame.surfaceReliefStrength` (Off 0, Subtle 1, Rich 1.65).
 
 The baked terrain material map holds one RGBA texel per 4×4 world pixels.
 In mixed water blocks, bits 0–3 of G mark exposed 2×2 wet-sand cells in row
@@ -162,8 +188,12 @@ window/light anchors. The tooling does not infer emission from luminance.
 Every building ships an authored `base.emissive.png` (Command, Tavern,
 Archive, Forge, Mine, Task board, Harbor, Portal, and the Lighthouse
 `building.watchtower`); lit panes live only in the sidecar and the
-albedo keeps dark glass, so a building is never lit by day or by an empty
-night. Generated emission for a building without a sidecar
+albedo keeps dark glass. `BuildingSprite.roomGlassGate` admits warm amber at
+0.75 for arrived occupants by day, without bloom or street pools. Night
+targets are 1.0 for an arrived occupant, 0.6 for a routing session and 0.40
+for the keeper in room 0. Only a night gate above 0.5 qualifies for an
+aperture pool. See [Rooms](building-style-contract.md#rooms-per-room-light).
+Generated emission for a building without a sidecar
 (`scripts/sprites/atlas-bake.mjs`, `geometry: registry.windowRects`) reads each
 rect through `BuildingVisualRegistry.windowRectBounds`, the same glass-centre
 convention `BuildingSprite` and the window tests use.
@@ -217,11 +247,9 @@ packs bits 1-256, 1024, 4096 and 8192, and since Wave 0 bits 16384-2097152,
 from the record's booleans (the Wave 0 bits also from its own `flags`); the
 mark and cue producers set `flags` directly; `wgsl/common.js` generates the
 WGSL `RECORD_FLAG_*` constants from the same object. Bit 2048 is held for the
-2.8 lamp-shadow twin (look `nl3`). Of the Wave 0 bits only `recolorIndex`
-(16384) has a writer today; `faceKeyed` 32768, `goldenRim` 65536,
-`reliefMaterial` 131072, `surfacePage` 262144, `mirrorSource` 524288,
-`shaftReceiver` 1048576 and `surfaceRelative` 2097152 are named and packed but
-not yet written. Bits above 2097152 are free.
+2.8 lamp-shadow twin (look `nl3`). `GpuWorldPolicy.js` accepts `faceKeyed`
+as an alias of `faceGrade`. The following high bits include CPU pass
+selection as well as shader inputs.
 
 | Bit | Name | Writer | Reader |
 | ---: | --- | --- | --- |
@@ -239,6 +267,13 @@ not yet written. Bits above 2097152 are free.
 | 4096 | `sunSelf` | SD-2: `AgentGpuOverlayRenderer.getGroundRecords` on a villager's sun trail (its own `cast` ground mark while the resident path reads the shade field), and `GpuSceneBuilder.recordForProp` on a prop the field holds as a mass of its own (`config/landmarkMassing.js` `PROP_MASSING`: the windmill) | fragment (`gpu/SunShade.js`), only while the shade field is bound: a ground-self record is discarded wherever the field's ground rule already shades its texel (trail and shade never add, and a body crossing a shade edge hands its shadow over texel by texel); an upright record takes the massing's verdict at its drawn position instead of the ceiling at its foot, so it is never under its own mass |
 | 8192 | `shadeExempt` | SD-2: `AgentGpuOverlayRenderer.setFrameRecord` on the body of an action-needed villager (waiting on you, errored, rate-limited; not a departed tableau), `AgentSprite` on what lies on that body (the rate-limited frost tint, a snow course) and on a petitioner's floor candle | fragment (`gpu/SunShade.js`), only while the shade field is bound: the record is never stepped, so attention loses nothing in the sun's shade |
 | 16384 | `recolorIndex` | `GpuSceneBuilder` body and layer records that won an `agentPaletteLut` row (`record.recolorRow`, loc3.z; the crowd variant in loc6.y) | fragment (`indexedAlbedo`, WebGL2 and WGSL): reads the texel's 6-bit `recolorCode` from the packed geometry's B bits 1..6 and looks it up in that row of `u_paletteLut` (0 keeps the albedo, 1-31 a robe colour, 32-34 a trim shift) before any filtering or lighting; a recolour record never takes the 3.5 ramp response |
+| 32768 | `faceGrade` | Surface-coded building records | Face-dependent lighting |
+| 65536 | `goldenRim` | Surface-coded building bases | Golden-hour rim eligibility |
+| 131072 | `reliefMaterial` | Frontier terrain | Analytic ground relief |
+| 262144 | `surfacePage` | `registerSurface` | WGSL `RECORD_FLAG_SURFACE_DEPTH` enables registered page lookup |
+| 524288 | `mirrorSource` | Harbor mirror candidates | Planar water admission |
+| 1048576 | `shaftReceiver` | Forge and Archive | Volumetric shaft receiver selection |
+| 2097152 | `surfaceRelative` | Reserved by the packer | No active scene writer |
 
 - **T1 mark records** (Wave 10 S5, WebGPU contract §7.4): `AttentionPlates
   .attentionMarkRecords(layout, { scale })` turns an attention layout's
@@ -345,7 +380,7 @@ not yet written. Bits above 2097152 are free.
   source, no sidecar key, not screen-space nor `pageable: false` — the
   world-px field layers: ground haze, fog, `ground:semantics` — a whole-source rect of a source at
   most 1022 px a side): tree lean frames, tree and building ground casts, agent
-  ground stamps (contact shadows, 2.8 point casts, rings), static prop caches,
+  ground stamps (contact shadows and rings), static prop caches,
   and the agent frame atlas while it has no channel atlas. loc3.x carries the
   record's layer (0 for every unpaged record; its only earlier reader, the
   screen occlusion pass, was deleted by 2.2) and its uv rect addresses its
@@ -361,6 +396,10 @@ not yet written. Bits above 2097152 are free.
   thrashing. Every albedo read in `SCENE_FRAGMENT` goes through
   `albedoTexture(uv)`, `albedoTexel(ivec2)` and `albedoSize()`; a texel clamp
   is always the record rect (`v_uvClamp`), never the texture size.
+- **Point casts.** `AgentGroundMarks.js` uses a separate 32-slot canvas pool.
+  Each `pc-slot:` key is non-pageable and advances its revision on repaint.
+  A slot used earlier in this frame stays intact. `RakingLight.js` indexes
+  light reach in 128 px cells before choosing a source for a body.
 - **Painter depth** (0.6): `depthKey = round((clamp(sortY) + 2048) x 8)`, i.e.
   sortY clamped to [-2048, 6143.875] at 1/8 world px, exactly the 65,536 steps of
   the `DEPTH_COMPONENT16` attachment (`gpuDepthKey`). Shaders write
@@ -446,12 +485,18 @@ format, data, revision })` takes `r8`/`rg8`/`rgba8` (`Uint8Array`), `r16ui`
 a revision or size change (`texSubImage2D` when the size holds). The frame
 fields' bytes and revisions (light records and tile index, sea gust, footprint,
 puddle mask) come from `gpu/GpuFrameState.js` (below). Every cache
-entry counts its real bytes (`width x height x bytesPerTexel`), so the 160 MiB
-cached-source ceiling and Shift-D see an R8 field at a quarter of an RGBA
-canvas. The ceiling was 48 MiB until B.2; the measured frames then sampled
-105-137 MB of sources (terrain bake 25 MB, four world-pilot pages 64 MB,
-ground fields ~10.5 MB, agent atlases 6-30 MB), so a 48 MiB cap was
-permanently exceeded and only evicted what the camera had just left.
+entry counts its actual bytes (`width × height × bytesPerTexel`).
+
+**Residency.** `gpu/GpuWorldRendererShared.js` budgets 256 MiB on
+unconstrained desktop WebGPU and 160 MiB on WebGL2, mobile or constrained
+WebGPU. Fallback adapters and limits below 8192 for `maxTextureDimension2D`
+or 256 MiB for `maxBufferSize` count as constrained. The cache also trims
+above 768 texture keys. Its byte ceiling reserves 360,448 bytes for the 64×256
+RGBA8 palette LUT and two 256×144 RGBA8 fields. `worldMemoryBudgets` takes the smaller of that
+ceiling and the remaining budget after other textures and non-texture
+allocations, floored at zero. Desktop WebGPU trims to that target after two
+consecutive over-budget frames or immediately above 120% of target. The absolute
+ceiling and key limit still apply during grace. Other paths trim immediately.
 
 **Frame state** (`gpu/GpuFrameState.js`, pure: no GL, no DOM): every
 per-frame value a world backend uploads is resolved there once from the feed,
@@ -484,10 +529,12 @@ renderer computed inline before the extraction.
 `width x height` rect at `(sx, sy)` of a larger source (`UNPACK_ROW_LENGTH` /
 `SKIP_PIXELS` / `SKIP_ROWS`, reset after). Patches apply only when the
 revision moved and the texture's source and size are unchanged; anything else
-uploads whole. `ground:semantics` (B.2) redraws only the extent its previous
-redraw painted (tracked per paint call on a bounds-recording context) while
-the canvas size and camera transform hold, and uploads the union of the old
-extent, the new one and any rect a skipped upload left behind.
+uploads whole. For `ground:semantics`, `WorldFrameRenderer.js` clears the
+previous painted rectangles while size and transform hold. It coalesces
+old ink, new ink and outstanding erasures from skipped submissions, joining
+rectangles within 12 px and keeping distant patches disjoint. More than
+16 rectangles or at least 75% coverage triggers a full update. Partial
+uploads carry the base revision they require.
 
 **GPU-resident sources** (B.2): `{ width, height, gpuResident: true }` resolves
 only to a live texture of the same key, revision and size
@@ -559,8 +606,8 @@ three ways; the record's flags choose the reading:
 - **Deviation from plan B.2 (world-pilot stays unpacked).** B.2 asked for the
   world-pilot channel atlases to be packed like the agent atlas. They are not:
   `world-pilot` holds all nine landmarks, whose occluder page carries 2.3
-  surface codes in B, so it keeps four separate 2026 × 1801 RGBA8 pages for albedo,
-  material, emissive and occluder (13.92 MiB per GPU texture).
+  surface codes in B, so it keeps four separate 2048 × 1056 RGBA8 pages for albedo,
+  material, emissive and occluder (8.25 MiB per GPU texture, 33 MiB total).
 - B.2 memory rules (agents): `packGeometryPixels` (`GpuSceneBuilder.js`)
   packs one canvas per material + occluder sidecar pair
   (`AgentSprite` packed-geometry cache, 16 M px; a frame crop packs inline, a
@@ -652,7 +699,7 @@ stages). Group 0 is rebound per frame, group 1 per batch:
 | 0 / 12 | `nearestSampler` | sampler | nearest, clamp |
 | 0 / 13 | `radianceTex` | `texture_2d<f32>` | always the 1x1 stand-in: the 2.10 solve is not ported (`radianceGrid.w` 0) |
 | 0 / 14 | `radianceSampler` | sampler | linear, clamp |
-| 0 / 15 | `motifs` | `texture_2d<f32>` | particle motif masks, R8 |
+| 0 / 15 | `motifs` | `texture_2d<f32>` | particle motif masks, R8, or a registered RGBA8 `surface-v1` page on SurfaceDepth |
 | 0 / 16 | `linearSampler` | sampler | linear, clamp |
 | 0 / 17 | `shadeField` | `texture_2d<f32>` | SD-2 sun shade field, RGBA8 (`textureLoad`; `frame.shadeRect` / `frame.shade`), else the 1x1 stand-in |
 | 1 / 0 | `batch` | uniform buffer, dynamic offset (one 256-byte slot per batch) | `BatchUniforms` |
@@ -834,7 +881,7 @@ actionStrip:
   They author the work facings only and say so in `directions` (short keys);
   `resolveActionFrame` returns null for any other facing, so a body whose
   strip is due turns to the nearest authored facing first
-  (`AgentSprite._stripFacing`). `contactFrame` (group-relative) and `contact`
+  (`AgentMotionController._stripFacing`). `contactFrame` (group-relative) and `contact`
   (`{ <dir>: [x, y] }`, cell px, the contact frame's hand joint) are where the
   WorkDownbeat strikes. A work group animates only while RitualConductor has
   admitted a ritual of its tool class for that villager (`ritual.stripGroup`,

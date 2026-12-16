@@ -72,7 +72,7 @@ node scripts/smoke/adapters.mjs
 npm run verify:server
 ```
 
-The adapter smoke covers Claude fixture behavior only; `check:adapter-fixtures` covers registry normalization plus Codex, Kimi, and OpenCode synthetic state. Run `npm run check:git-events` when provider changes affect git command extraction.
+The adapter smoke covers Claude fixture behavior only; `check:adapter-fixtures` covers registry and git-detail normalization plus Claude (`repl-mode`), Codex, Kimi, OpenCode, and OMP fixture-backed adapter checks. Run `npm run check:git-events` when provider changes affect git command extraction.
 
 Model registry changes:
 

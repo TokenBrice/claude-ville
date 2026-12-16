@@ -11,7 +11,7 @@ For the complete character workflow and tactical validation commands, use [`scri
 
 ## Subscription budget
 
-Verified 2026-09-05: **Tier 1 (Pixel Apprentice)**, **2,000 generations per month**, **1,403 remaining**, resetting September 9. This is a dated observation, not a standing allowance. Before **any** bake, check `GET https://api.pixellab.ai/v2/balance` (the sprite planner does this read-only) and price the intended direction jobs. Never assume credit fallback or a higher subscription tier.
+Verified 2026-09-05: **Tier 1 (Pixel Apprentice)** provides **2,000 generations per month**. That is a dated tier observation, not a standing allowance or a current balance. Before **any** bake, check `GET https://api.pixellab.ai/v2/balance` (the sprite planner does this read-only) and price the intended direction jobs. Never assume credit fallback or a higher subscription tier.
 
 Character production identity is recorded in optional manifest `provenance` (`characterId`, `animationGroupId`, `generationSize`, `generationMode`), never credentials. Named `animationGroups` map inclusive base-sheet row ranges (`walk` 0–5, `breathingIdle` 6–9); explicit exported animation IDs select assembly inputs, not their frame counts. Unknown historical provenance stays absent. New action strips remain separate assets with their own named groups and provenance; see the character runbook.
 
@@ -32,7 +32,7 @@ Approximate cost per asset family (so an agent can sanity-check before kicking o
 | `create_map_object` | 1 generation |
 | REST `create-image-pixflux` | 1 generation |
 
-A full ClaudeVille character revamp (6 characters × create + 2 animations) lands around 100 generations. A full sprite refresh including buildings, overlays, and terrain is well under 500.
+A standard-mode character rig (`create_character` + two 8-direction `template` animations) costs 17 generations (1 create + 8 walk + 8 idle); the current 44-character roster would therefore be 748 generations at that rate before pro/v3/pixminimax/skeleton-v3 or action-strip extras. A full sprite refresh including buildings, overlays, and terrain has no fixed total; price the intended per-asset operations from the live manifest and `/v2/balance`.
 
 ## Authoritative external references
 
@@ -95,9 +95,9 @@ Per-tool quick reference. Inputs list the most-used parameters, not every option
 
 ### `animate_character`
 
-- Inputs: `character_id`, `template_animation_id` (template and skeleton-v3 modes), `action_description` + `frame_count` (v3 mode, 4-16 even), `mode` (`template` / `skeleton-v3` / `v3` / `pro`), `directions` (defaults to all character directions in template mode, south only in v3), `animation_group_id` + `animation_name` (append directions to an existing group; repeat the group's name), `keep_first_frame` (v3).
+- Inputs: `character_id`, `template_animation_id` (template and skeleton-v3 modes), `action_description` + `frame_count` (v3 mode, 4-16 even), `initial_pose` + `subject_description` + `frame_count` (pixminimax mode), `mode` (`template` / `skeleton-v3` / `v3` / `pixminimax` / `pro`), `directions` (defaults to all character directions in template mode, south only in v3), `animation_group_id` + `animation_name` (append directions to an existing group; repeat the group's name), `keep_first_frame` (v3).
 - Output: per-direction frame URLs attached to the character record. **Async.**
-- Repo usage: walking + idle animations applied to each character; assembly handled by `scripts/sprites/generate-character-mcp.mjs`.
+- Repo usage: `walking-6-frames` + `breathing-idle` form every character's base sheet (assembled by `scripts/sprites/generate-character-mcp.mjs`). `running-6-frames` ships as the 8-direction, 6-frame `run` action-strip group on all 44 characters since v0.76. Action-strip groups come from v3 (`scripts/sprites/generate-action-strip.mjs`), skeleton-v3/template pose strips (`scripts/sprites/generate-pose-strip.mjs`), or staged rig frames from v3/pixminimax/template (`scripts/sprites/stage-animation-strip.mjs`).
 
 ### `create_isometric_tile`
 
@@ -197,7 +197,7 @@ Exact enums and ranges. Source: `https://api.pixellab.ai/v2/llms.txt` and the `d
 | `seed` | integer; 0 = random | Reuse a seed to get a near-identical regeneration. |
 | `no_background` | bool | Transparent output. Saying "transparent background" in the prompt is redundant. |
 | `mode` (`create_character`) | `standard` (1 gen) \| `pro` (20–40 gens) \| `v3` (2–9 gens) | Pro ignores outline/shading/detail/proportions/text_guidance_scale; v3 ignores shading/proportions/text_guidance_scale. Pro and v3 are always 8 directions. |
-| `mode` (`animate_character`) | `template` (1 gen/dir) \| `skeleton-v3` (2–4 gen/dir, beta) \| `v3` (custom from `action_description`, `frame_count` 4–16) \| `pro` (20–40 gen/dir; frame count fixed by size, 4 frames above 64 px) | Auto-detected: template if `template_animation_id` provided, else v3. |
+| `mode` (`animate_character`) | `template` (1 gen/dir) \| `skeleton-v3` (2–4 gen/dir, beta) \| `v3` (custom from `action_description`, `frame_count` 4–16) \| `pixminimax` (per-facing custom animation from `initial_pose` + `subject_description`) \| `pro` (20–40 gen/dir; frame count fixed by size, 4 frames above 64 px) | Auto-detected: template if `template_animation_id` provided, else v3. |
 | `direction` (camera) | `north` \| `north-east` \| `east` \| `south-east` \| `south` \| `south-west` \| `west` \| `north-west` | Weak guidance; pair with init image for reliability. |
 
 ## Animation templates
@@ -207,7 +207,7 @@ Humanoid `template_animation_id` values are enumerated in the MCP `animate_chara
 | Group | Templates | ClaudeVille usage |
 | --- | --- | --- |
 | Idle | `breathing-idle`, `fight-stance-idle-8-frames` | `breathing-idle` active (rows 6–9 in character sheet) |
-| Walk / run | `walking-4-frames`, `walking-6-frames`, `walking-8-frames`, `crouched-walking`, `running-4-frames`, `running-6-frames`, `running-8-frames` | `walking-6-frames` active (rows 0–5) |
+| Walk / run | `walking-4-frames`, `walking-6-frames`, `walking-8-frames`, `crouched-walking`, `running-4-frames`, `running-6-frames`, `running-8-frames` | `walking-6-frames` active (base-sheet rows 0–5); `running-6-frames` active for the `run` action-strip group on all 44 characters since v0.76 (8 directions × 6 frames) |
 | Strike | `cross-punch`, `lead-jab`, `high-kick`, `roundhouse-kick`, `fireball`, `throw-object` | unused |
 | Work | `picking-up`, `pushing`, `pull-heavy-object`, `drinking` | unused |
 | Acrobatic | `backflip`, `front-flip`, `running-jump`, `two-footed-jump` | unused |
@@ -217,6 +217,7 @@ Humanoid `template_animation_id` values are enumerated in the MCP `animate_chara
 - `template` — skeleton-based from `template_animation_id`, 1 generation per direction, fastest path. **Default for ClaudeVille base-sheet walk and idle.**
 - `skeleton-v3` — the same template posed onto the character by the skeleton video model; steadier identity, 2–4 generations per direction, beta, Tier 1 or higher.
 - `v3` — custom animation from `action_description` text + `frame_count` (4–16, even). ClaudeVille action strips use it (`scripts/sprites/generate-action-strip.mjs`).
+- `pixminimax` — per-facing custom animation from `initial_pose` + `subject_description` (and `frame_count`); keeps a held staff or prop in hand better than v3 on robed/prop-holding rigs. ClaudeVille stages chosen frames with `scripts/sprites/stage-animation-strip.mjs`.
 - `pro` — generates directions sequentially using completed sides as reference, 20–40 generations per direction, highest quality; requires a cost confirmation call.
 
 ## Style anchor and prompt building
@@ -265,6 +266,18 @@ Keep negative descriptions short and concrete: `"no text, no logo, no UI"` works
 | `scripts/sprites/contact-sheet.mjs` | None (filesystem) | n/a | One montage PNG per sprite family in `output/sprite-contact-sheets/` for bake-review evidence. |
 | `scripts/sprites/key-out-bg.mjs` | None (filesystem) | n/a | Key out PNG mattes in place or with `--raw` and `--out`. Use `--dark` for near-black mattes. |
 | `scripts/sprites/generate-character-mcp.mjs` | MCP ZIP assembly only (you call MCP first) | Inherits from MCP server (token in MCP config) | After `mcp__pixellab__create_character` + `animate_character` complete, to assemble into the 736×920 sheet. |
+| `scripts/sprites/generate-action-strip.mjs` | REST `/characters/animations` (`mode: v3`, one named group at a time) | `.dev.vars` → `PIXELLAB_API_TOKEN` or `PIXELLAB_AUTHORIZATION` | Quote with `--plan`; generate and assemble v3 action-strip groups into `characters/<id>/actions.png` (`--assemble-only` re-assembles from cache without spending). |
+| `scripts/sprites/generate-pose-strip.mjs` | REST `/animate-with-skeleton-v3`, `/estimate-skeleton`, and `/characters/animations` (`template`/`skeleton-v3`) | same | Stage work/wait/sit/run pose groups (`--groups`, `--clip`, `--plan`, `--assemble-only`, `--seat-front`); writes only staged candidates, never the manifest or shipped strip. |
+| `scripts/sprites/stage-animation-strip.mjs` | REST readback only (the animation was requested beforehand through MCP) | same | Stage chosen frames from an existing v3, pixminimax, or template rig animation (`--animation`, `--frames`, `--directions`, `--seat`) into an action-strip group stage; merges facings and spends nothing. |
+| `scripts/sprites/assemble-action-strip.mjs` | None (filesystem) | n/a | Single writer of `characters/<id>/actions.png`; merges shipped groups with pose/sit stages, prints the manifest `actionStrip` record, and pairs with `feet-audit.mjs`. |
+| `scripts/sprites/feet-audit.mjs` | None (filesystem) | n/a | V7 feet, detached-fragment, identity, wait-clearance, and run-gait (`flicker`) audit for staged and shipped strips (`--strip`, `--groups`, `--directions`, `--contact-sheet`). |
+| `scripts/sprites/measure-wrists.mjs` | REST `/estimate-skeleton` | same | Propose `CodexCelestialGrips.js` wrist tables from the base sheet or `--strip-group=run` (`poseWrists.<group>`), cached by cell hash; review the overlay before pasting. |
+| `scripts/sprites/finish-nb3.mjs` | None (filesystem) | n/a | Deterministic Nano Banana 3 post-processor and canvas-prep baker: modes `sprite`, `overlay`, `portrait`, `action-strip`, `cutaway`, `vegetation`, `fauna-sheet`, `medallion`, `nine-slice`, `horizon-band`; `--prepare-canvas=edit\|quad-sheet\|cutaway`. |
+| `scripts/sprites/bake-photometric-surface.mjs` | None (filesystem, pure Node) | n/a | Solve four cardinal NB3 clay relights into a tracked `.relief.png` master (`--base`, `--left`, `--right`, `--top`, `--bottom`, `--out-relief`) and optionally bake `surface-v1`/preview. |
+| `scripts/sprites/bake-depth-channels.mjs` | None (filesystem) | n/a | Deterministic WebGPU `surface-v1` baker (16-bit height + oct64 normal + curvature/AO, plus relief materials) for buildings and `PHOTOMETRIC_STANDING_TARGETS`; `--check`, `--id`, `--out`. |
+| `scripts/sprites/bake-surface-channel.mjs` | None (filesystem) | n/a | Author landmark `base.occluder.png` surface-code sidecars (face + height); `--check` verifies on-disk bytes. |
+| `scripts/sprites/bake-harbor-hulls.mjs` | PixelLab REST pixflux / `generate-8-rotations-v3` for `generate`/`rotate`; filesystem for `legacy`/`author`/`rebake`/`normalize`/`composite`/`sheet`/`flowercart` | same | Author and rebake Harbor rolled hull strips, two-view SW/NW directional strips, mastheads, and emissive lamp sidecars. |
+| `scripts/sprites/art-analyze.mjs` | None (filesystem) | n/a | Offline art analyzer and ratcheted `art:gate` over manifest sprites and terrain PNGs; `--json`, `--ids`, `--flagged`, `--gate`, `--update-budget`; budget in `scripts/sprites/art-budget.json`. |
 | `scripts/sprites/manifest-validator.mjs` | None (filesystem) | n/a | After any sprite change. `npm run sprites:validate`. Also warns on dimension drift, block-cube fill heuristics, and unreferenced ids. |
 
 ## Smoke recipes
@@ -347,4 +360,4 @@ The runtime mirrors SW and NW for SE and NE by texel copy. Every fleet hull—bo
 - **Dual-grid 15-tileset** — alternative tileset packing exposed by `create-tileset`.
 - **Oblique projection** — non-isometric angled projection (Tibia-style); not used in ClaudeVille.
 - **Isometric (PixelLab semantics)** — true isometric (120° axes); set `view: 'low top-down', isometric: true` for the ClaudeVille look.
-- **Tier 1 / Pixel Apprentice** — verified 2026-09-05: 2,000 monthly generations, 1,403 remaining, resets September 9. Check `/v2/balance` before any bake.
+- **Tier 1 / Pixel Apprentice** — dated 2026-09-05 observation: 2,000 monthly generations. Check `/v2/balance` before any bake; never assume a standing remaining balance.

@@ -2,18 +2,18 @@
 
 - Work from the repository root (the directory containing this file).
 - ClaudeVille is a local, zero-build Node/vanilla-JS dashboard for watching AI coding CLI sessions as a browser village. Do not add a bundler, transpiler, TypeScript, framework, or runtime dependency.
-- Desktop first: `/` assumes viewports at least 1280px wide; do not add breakpoints or responsive shrinking there. The one exception is the mobile profile at `/m/` (same shell, `data-cv-profile="mobile"`): its layout lives only in `claudeville/css/mobile.css` under `:root[data-cv-profile="mobile"]`, and any mobile JS is gated on that profile. Touch/pen input is generic and must leave mouse behavior unchanged.
+- Desktop first. `/` assumes viewports at least 1280px wide. Do not add breakpoints or responsive shrinking there. The same shell serves `/m/` (`data-cv-profile="mobile"`, `claudeville/css/mobile.css`, `m.webmanifest`) and `/strip/` (`data-cv-profile="strip"`, `claudeville/css/strip.css`, `strip.webmanifest`). Keep each profile's layout in its own stylesheet under its `:root[data-cv-profile="…"]` selector and gate profile-specific JS accordingly. Touch/pen input is generic and must leave mouse behavior unchanged.
 - This is a shared checkout. Start with `git status --short`, preserve unrelated edits, and touch only task-owned files. Prefer `rg` and `rg --files` for discovery.
 - Use English for new or edited UI copy, docs, comments, and agent-facing text.
 
-Start the maintained local server with `npm run dev` at `http://localhost:4000`. Runtime needs no install; development scripts may require the existing dev dependencies.
+Start the maintained local server with `npm run dev` at `http://localhost:4000`. Node `>=22.13.0` is required. The runtime needs no install. Development scripts may require the existing dev dependencies.
 
 ## Project Map
 
 | Area | Path | Onboarding doc |
 | --- | --- | --- |
-| Server / APIs / WebSocket | `claudeville/server.js` | [`claudeville/CLAUDE.md`](claudeville/CLAUDE.md) |
-| Provider adapters | `claudeville/adapters/` | [`adapters/README.md`](claudeville/adapters/README.md) |
+| Server / APIs / WebSocket | `claudeville/server.js` + `claudeville/server/` | [`claudeville/CLAUDE.md`](claudeville/CLAUDE.md) |
+| Provider adapters | `claudeville/adapters/` + `claudeville/adapters/lib/` | [`adapters/README.md`](claudeville/adapters/README.md) |
 | Usage, quota, account | `claudeville/services/` | [`design-decisions.md`](docs/design-decisions.md), [`troubleshooting.md`](docs/troubleshooting.md) |
 | Frontend boot | `claudeville/src/presentation/App.js` | [`claudeville/CLAUDE.md`](claudeville/CLAUDE.md) |
 | World mode | `claudeville/src/presentation/character-mode/` | [`character-mode/README.md`](claudeville/src/presentation/character-mode/README.md) |
@@ -27,7 +27,7 @@ Start the maintained local server with `npm run dev` at `http://localhost:4000`.
 | Codex config | `.codex/config.toml` | Project-scoped PixelLab MCP |
 | Model registry | `claudeville/src/config/models.json` (+ generated `.js`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
 | Tests / smoke | `scripts/tests/`, `scripts/smoke/` | [test README](scripts/tests/README.md), [smoke README](scripts/smoke/README.md) |
-| CI | `.github/workflows/ci.yml` | `npm ci` + `validate:full`, then `art:gate` and browser-free `visual:gate` (golden integrity), on Node 22, 24 and 26 |
+| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26 |
 | Documentation | `docs/` | [`docs/README.md`](docs/README.md) |
 
 `/agents/` is gitignored local scratch for agent plans, research, and handovers: never commit it, and never link to it from tracked files.
@@ -46,6 +46,7 @@ Match the command to the change:
 | Integration replay | `npm run test:integration` |
 | Sprite assets / `manifest.yaml` | `npm run sprites:audit-refresh`; art budget: `npm run art:gate` (ratchets `scripts/sprites/art-budget.json`; CI); visuals: `npm run verify:render` and, on a hardware WebGPU host, `visual:capture` + `visual:gate` |
 | World visuals (frozen frames) | `npm run visual:gate` checks tracked golden integrity in CI. On a real WebGPU host, run `npm run visual:capture -- --out=<dir>` then `npm run visual:gate -- --candidate-dir <dir>` for OKLab ΔE and SSIM against `claudeville/visual/golden/`. |
+| Swarm (optional, hardware WebGPU) | Run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity` directly. `npm run world:benchmark-fps` adds the matrix-only `--profile` flag. Capture the optional pose with `npm run visual:capture -- --out=<dir> --scenarios=dense-100-night-frontier`. |
 | World buildings / terrain config | `npm run world:validate-buildings`; `npm run world:validate-terrain` |
 | Sound / audio | `npm run audio:probe` (local gate; not in CI) |
 | Broad regression | `npm run validate:quick` (fast); `npm run validate:full` (CI) |
