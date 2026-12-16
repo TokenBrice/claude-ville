@@ -15,16 +15,19 @@ Conditional files:
 
 - `claudeville/adapters/<provider>.js` — only if the adapter does not preserve the observed model string.
 - Focused `scripts/tests/*.test.mjs` — only for behavior not covered by registry completeness and resolver parity.
-- `claudeville/src/presentation/shared/ModelVisualIdentity.js` — only for a new `modelClass` needing bespoke effort policy; update `EFFORT_ACCESSORIES`, `EFFORT_FLOOR_RINGS`, or related class-keyed tables.
+- `claudeville/src/presentation/shared/ModelVisualIdentity.js` — only for a new `modelClass` needing bespoke effort/equipment policy; update `EFFORT_ACCESSORIES`, `EFFORT_FLOOR_RINGS`, `CODEX_EQUIPMENT_BY_CLASS` (class → equipment key), or related class-keyed tables.
 - `claudeville/src/presentation/shared/AvatarCanvas.js` — only when the new class needs a distinct procedural fallback in `_drawModelInsignia`.
-- `claudeville/src/presentation/character-mode/AgentSprite.js` — only for new Codex equipment/class mapping (`CODEX_EQUIPMENT_BY_CLASS`, `CODEX_WEAPON_ASSETS`, and `_runtimeCodexEquipment`), baked-weapon cleanup, or tier-specific effects.
+- `claudeville/src/presentation/character-mode/CodexEquipmentRenderer.js` — only for new Codex equipment assets or class mapping: update `CODEX_EQUIPMENT_BY_CLASS` and `CODEX_WEAPON_ASSETS` (asset id, pose, anchor, scale, hands).
+- `claudeville/src/presentation/character-mode/AgentSprite.js` — only for `_runtimeCodexEquipment` wiring (delegates to `CodexEquipmentRenderer.js`), baked-weapon cleanup, or tier-specific effects; it re-exports `CODEX_WEAPON_ASSETS`.
 
 ## New sprite
 
 All existing-sprite files above, plus:
 
-- `claudeville/assets/sprites/manifest.yaml` — add the `characters` entry and bump `style.assetVersion` only when PNG bytes change.
+- `claudeville/assets/sprites/manifest.yaml` — add the `characters` entry (including `animationGroups`, portrait fields, and `actionStrip`) and bump `style.assetVersion` only when PNG bytes change.
 - `claudeville/assets/sprites/characters/<spriteId>/sheet.png` — required 736x920 character sheet.
+- `claudeville/assets/sprites/characters/<spriteId>/portrait.png`, `portrait.alert.png`, `portrait.celebrate.png` — reactive 64x64 binary-alpha portrait trio declared as `portrait`, `portraitAlert`, `portraitCelebrate` (v0.76 roster parity; finish with `finish-nb3.mjs --mode=portrait`), plus `portraitCrop` and optional `portraitFace` for avatar framing.
+- `claudeville/assets/sprites/characters/<spriteId>/actions.png` — action strip declared as `actionStrip`; include the 8-direction, 6-frame `run` group (`running-6-frames` template; v0.76 roster parity) and the documented work/expression groups.
 - Optional declared sidecars beside `sheet.png`, `claudeville/assets/sprites/palettes.yaml`, `scripts/sprites/author-roster-channels.mjs`, and atlas outputs/config — only as described in [sprites.md](sprites.md).
 
 ## Pricing-only refresh

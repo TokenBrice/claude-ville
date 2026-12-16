@@ -1,6 +1,6 @@
 ---
 name: verify-server
-description: Route ClaudeVille server verification to isolated boot, security, and fatal-error smokes after server, adapter, service, API, or WebSocket changes. Never uses the maintained server or port 4000.
+description: Route ClaudeVille server verification to isolated boot, security, fatal-error, and scoped-invalidation smokes after server, adapter, service, API, or WebSocket changes. Never uses the maintained server or port 4000.
 ---
 
 # Server Verification
@@ -24,6 +24,8 @@ npm run verify:server
 ## Verification
 
 Exit 0 means every isolated smoke passed. On failure, the first command and named assertion identify the affected contract; inspect that output and rerun the router command after repair.
+
+`npm run verify:server` runs four smokes in order: `scripts/smoke/boot-contract.mjs`, `scripts/smoke/server-security.mjs`, `scripts/smoke/server-fatal.mjs`, and `scripts/smoke/scoped-invalidation.mjs` (provider/Git changes invalidate only their cache scope, warm polls launch no Git subprocess, and worktree/submodule gitlinks resolve their repository identity).
 
 ## Never
 
