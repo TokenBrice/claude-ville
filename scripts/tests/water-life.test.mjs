@@ -276,8 +276,17 @@ test('every duck step and lilypad stays clear of landmark bridges, buildings and
         return null;
     };
 
-    const duckArt = loadPng('props/prop.duck.png');
-    const duckAnchor = entries.get('prop.duck').anchor;
+    const duckEntry = entries.get('prop.duck');
+    const duckSheet = loadPng('props/prop.duck.png');
+    const duckArt = duckEntry.frameW && duckEntry.frameH ? (() => {
+        const fw = duckEntry.frameW, fh = duckEntry.frameH;
+        const data = Buffer.alloc(fw * fh * 4);
+        for (let y = 0; y < fh; y++) {
+            duckSheet.data.copy(data, y * fw * 4, y * duckSheet.width * 4, y * duckSheet.width * 4 + fw * 4);
+        }
+        return { width: fw, height: fh, data };
+    })() : duckSheet;
+    const duckAnchor = duckEntry.anchor;
     const point = { tileX: 0, tileY: 0 };
     CALM_WATER_FAUNA.forEach((duck, index) => {
         for (let lap = 0; lap < 1; lap += 0.02) {

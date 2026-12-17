@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v079-p2-parity"
+  assetVersion: "2026-12-17-v079-fauna"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -5230,97 +5230,149 @@ props:
 
   - id: prop.duck
     tool: map_object
-    prompt: "small mallard duck floating on calm water, green head and brown body, gentle wake, readable 32 pixel fantasy sprite, transparent background only, no water tile, no square base, empty transparent corners"
-    size: 32
-    anchor: [16, 18]
+    prompt: "small mallard duck floating on calm water, green head and brown body, 4-direction sheet (south/east/north/west) with stand, swim, dabble and sleep frames, transparent background only, no water tile, no square base"
+    width: 192
+    height: 128
+    frameW: 32
+    frameH: 32
+    anchor: [16, 22]
+    directions: [south, east, north, west]
+    states: { stand: [0, 0], swim: [1, 2], dabble: [3, 4], sleep: [5, 5] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.heron
     tool: map_object
-    prompt: "tall slender grey heron wading, long thin legs, curved neck, folded wings, readable fantasy sprite, transparent background only, no water tile, no ground tile, no square base, empty transparent corners"
-    width: 32
+    prompt: "tall slender grey heron wading facing east, long thin legs, curved neck, folded wings, 6-frame sheet (stand, idle, preen, stab), transparent background only, no water tile, no ground tile, no square base"
+    width: 288
     height: 48
-    anchor: [16, 42]
+    frameW: 48
+    frameH: 48
+    anchor: [24, 44]
+    states: { stand: [0, 0], idle: [1, 1], preen: [2, 3], stab: [4, 5] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
-  # W8.4a (AD-P11 / AW-P15) — land fauna drawn by WildlifeRenderer's
-  # livestock region. Each is a 4-direction PixelLab quadruped
-  # (`create_character` standard, `walk-4-frames` template) assembled into its
-  # own small sheet: rows south/east/north/west, column 0 the standing
-  # rotation, columns 1-4 the walk cycle; `frameW`/`frameH` is one cell and
-  # `anchor` the feet point inside a cell. Read by `faunaSheetFrame`
-  # (WildlifeRenderer), never SpriteSheet.js's 8x10 character contract, and
-  # never registered under `agent.*`.
+  # W8.4a / v0.79-P3 — land fauna drawn by WildlifeRenderer's livestock region.
+  # Each quadruped is an 8-direction sheet (FAUNA_SHEET_ROWS_8: S, SE, E, NE, N,
+  # NW, W, SW) × 10 columns (0 stand, 1–4 walk, 5–7 idle, 8–9 sleep); `frameW` /
+  # `frameH` is one cell and `anchor` the feet point inside a cell. Read by
+  # `faunaSheetFrame` (WildlifeRenderer), never SpriteSheet.js's 8x10 character
+  # contract, and never registered under `agent.*`.
   - id: prop.fauna.sheep
     tool: create_character
     prompt: "a woolly farm sheep, thick cream-white fleece, dark charcoal face and legs, small and round, earthy muted colours, no glow"
-    width: 250
-    height: 160
+    width: 500
+    height: 320
     frameW: 50
     frameH: 40
     anchor: [25, 39]
-    provenance: { item: 'W8.4a', characterId: f356da91-2cf9-4cd5-b2f8-5badc49ef8d5, bodyType: quadruped, template: bear, generationSize: 40, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fauna.goat
     tool: create_character
     prompt: "a small farm goat, tan and brown coat with a white belly, short curved horns, little beard, earthy muted colours, no glow"
-    width: 220
-    height: 152
+    width: 440
+    height: 304
     frameW: 44
     frameH: 38
     anchor: [22, 37]
-    provenance: { item: 'W8.4a', characterId: 7bcaee66-ff24-4bfc-97e9-7b9ae0f01ae9, bodyType: quadruped, template: dog, generationSize: 40, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fauna.cow
     tool: create_character
     prompt: "a stocky dairy cow, brown and white patched hide, short horns, pink muzzle, earthy muted colours, no glow"
-    width: 290
-    height: 188
+    width: 580
+    height: 376
     frameW: 58
     frameH: 47
     anchor: [29, 45]
-    provenance: { item: 'W8.4a', characterId: d2fe1bfe-4efc-4274-b653-b6006c8b2966, bodyType: quadruped, template: horse, generationSize: 48, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fauna.dog
     tool: create_character
     prompt: "a friendly village sheepdog, russet-brown and white coat, floppy ears, wagging tail, earthy muted colours, no glow"
-    width: 220
-    height: 136
+    width: 440
+    height: 272
     frameW: 44
     frameH: 34
     anchor: [22, 32]
-    provenance: { item: 'W8.4a', characterId: 55f2495a-5923-4905-b18a-5bd25d36b06f, bodyType: quadruped, template: dog, generationSize: 36, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fauna.cat
     tool: create_character
-    prompt: "a small grey tabby village cat with darker stripes, white paws, tail held up, earthy muted colours, no glow"
-    width: 220
-    height: 116
+    prompt: "a small dark-coated village cat with cream-white chest and paws, tail held up, earthy muted colours, no glow"
+    width: 440
+    height: 256
     frameW: 44
-    frameH: 29
-    anchor: [22, 28]
-    provenance: { item: 'W8.4a', characterId: 8be4a887-0b42-44a4-bb97-16bb21ba139e, bodyType: quadruped, template: cat, generationSize: 32, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    frameH: 32
+    anchor: [22, 31]
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fauna.deer
     tool: create_character
     prompt: "a slender red deer stag, warm russet-brown coat, pale rump, small branching antlers, graceful long legs, forest animal, earthy muted colours, no glow"
-    width: 270
-    height: 196
+    width: 540
+    height: 392
     frameW: 54
     frameH: 49
     anchor: [27, 48]
-    provenance: { item: 'W8.4a', characterId: f679835e-f09b-4071-b5c7-5ea1022e9404, bodyType: quadruped, template: horse, generationSize: 48, animation: walk-4-frames, generations: 5, generatedAt: '2026-10-09' }
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
+    states: { stand: [0, 0], walk: [1, 4], idle: [5, 7], sleep: [8, 9] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
-  # The hen is one side-view map object (the humanoid-rig attempt drew a
-  # bird-man and was rejected) facing east, mirrored to face west: column 0
-  # standing, 1 pecking (head rows sheared down by hand), 2 a one-texel hop.
+  # Farm fowl, night owl, and river otter: single east-facing row mirrored for west.
   - id: prop.fauna.chicken
     tool: map_object
-    prompt: "a single small plump farm hen seen from the side facing right, russet-brown feathers with darker wing and tail, small red comb and wattle, short yellow beak, two thin yellow legs, standing, natural colours, no glow, transparent background only, no ground, no grass, no shadow, no base, empty transparent corners"
-    width: 72
+    prompt: "a single small plump farm hen seen from the side facing right, russet-brown feathers with darker wing and tail, small red comb and wattle, short yellow beak, two thin yellow legs, 6-frame sheet (stand, peck, walk, peck), natural colours, no glow, transparent background only"
+    width: 156
+    height: 26
+    frameW: 26
+    frameH: 26
+    anchor: [13, 24]
+    states: { stand: [0, 0], peck: [1, 1], walk: [2, 4], peckAlt: [5, 5] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + animate-pixminimax', generatedAt: '2026-12-17' }
+
+  - id: prop.fauna.rooster
+    tool: map_object
+    prompt: "a small proud farm rooster seen from the side facing right, russet and deep teal plumage, arched tail feathers, bright red comb and wattle, 6-frame sheet (stand, peck, walk, peck), natural colours, no glow, transparent background only"
+    width: 180
+    height: 30
+    frameW: 30
+    frameH: 30
+    anchor: [15, 28]
+    states: { stand: [0, 0], peck: [1, 1], walk: [2, 4], peckAlt: [5, 5] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + animate-pixminimax', generatedAt: '2026-12-17' }
+
+  - id: prop.fauna.owl
+    tool: map_object
+    prompt: "a quiet barn owl with warm buff and speckled tawny feathers and heart-shaped pale face, facing right, 6-frame sheet (perch and silent wing glide), natural colours, no glow, transparent background only"
+    width: 288
+    height: 42
+    frameW: 48
+    frameH: 42
+    anchor: [24, 38]
+    states: { perch: [0, 1], glide: [2, 5] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + animate-pixminimax', generatedAt: '2026-12-17' }
+
+  - id: prop.fauna.otter
+    tool: map_object
+    prompt: "a slender brown river otter swimming calmly at the waterline facing right, 4-frame swim sheet, natural colours, no glow, transparent background only"
+    width: 168
     height: 24
-    frameW: 24
+    frameW: 42
     frameH: 24
-    anchor: [12, 23]
-    provenance: { item: 'W8.4a', objectId: 0ec97e79-e675-45f7-a5b7-0a6b4f96b1c1, generationSize: 32x32, generations: 1, rejected: 'humanoid-rig hen 51740774-d547-4b60-8514-cec5cc37210b (5 generations)', post: 'peck and hop frames authored from the standing frame', generatedAt: '2026-10-09' }
+    anchor: [21, 14]
+    states: { swim: [0, 3] }
+    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.runeFountain
     tool: isometric_tile

@@ -1212,7 +1212,7 @@ export const LIVESTOCK_ROUTES = [
             { tileX: 10.15, tileY: 21.0, face: 'west' },
             { tileX: 7.85, tileY: 21.3, face: 'west' },
         ] },
-    { id: 'hen-b', sprite: 'prop.fauna.chicken', speed: 0.44, holdS: [1.6, 3.8], phase: 0.66, kind: 'hen', night: 'away', wet: 'away',
+    { id: 'hen-b', sprite: 'prop.fauna.rooster', speed: 0.44, holdS: [1.6, 3.8], phase: 0.66, kind: 'hen', night: 'away', wet: 'away',
         points: [
             { tileX: 1.95, tileY: 3.25 },
             { tileX: 2.65, tileY: 3.15 },

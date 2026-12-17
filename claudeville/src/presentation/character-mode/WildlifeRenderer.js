@@ -280,6 +280,18 @@ const GULL_SHADOW = 'rgba(7, 18, 30, 0.22)';
 // the dog go in at night and in the wet, fading over LIVESTOCK_AWAY_MS.
 const LIVESTOCK_ZOOM_CAPS = Object.freeze([[0.9, 7], [0, 3]]);
 const FAUNA_SHEET_ROWS = Object.freeze(['south', 'east', 'north', 'west']);
+const FAUNA_SHEET_ROWS_8 = Object.freeze(['south', 'south-east', 'east', 'north-east', 'north', 'north-west', 'west', 'south-west']);
+const FAUNA_IDLE_DIRS = Object.freeze(new Set(['south-east', 'east', 'west', 'south-west']));
+const OWL_PERCHES = Object.freeze([
+    Object.freeze({ building: 'archive', at: [64, 6] }),
+    Object.freeze({ building: 'watchtower', at: [164, 43] }),
+]);
+const OTTER_ROUTE = Object.freeze([
+    Object.freeze({ tileX: 12.2, tileY: 9.0 }),
+    Object.freeze({ tileX: 14.2, tileY: 9.8 }),
+    Object.freeze({ tileX: 16.0, tileY: 9.1 }),
+    Object.freeze({ tileX: 13.8, tileY: 8.6 }),
+]);
 const LIVESTOCK_AWAY_MS = 8000;
 const RETREAT_SHARE = 0.75; // walk the first six seconds, fade over the last two
 const LIVESTOCK_SHADOW = 'rgba(0, 0, 0, 0.16)';
@@ -416,6 +428,7 @@ export class WildlifeRenderer {
         // W6.5 — each school's scatter (until, and the tile direction away).
         this._fishScatter = MARINE_FISH_SCHOOLS.map(() => ({ until: 0, awayX: 0, awayY: 0 }));
         this._point = { tileX: 0, tileY: 0 };
+        this._nextPoint = { tileX: 0, tileY: 0 };
         this._heronPose = { tileX: 0, tileY: 0, altitude: 0, flying: false, frame: 0, facing: -1, stab: -1 };
         // W0.2 — what the last frame drew, and the budgets it drew under.
         this._drawn = { songbirds: 0, fireflies: 0, ashMotes: 0, ducks: 0, herons: 0, fish: 0, dragonflies: 0, livestock: 0, deer: 0 };
@@ -462,6 +475,7 @@ export class WildlifeRenderer {
         if (overlay) this.drawFireflies(ctx);
         this.drawOpenSeaGulls(ctx);
         this.drawLandBirds(ctx);
+        this._drawOwl(ctx);
     }
 
     drawFishSchools(ctx) {
@@ -597,7 +611,27 @@ export class WildlifeRenderer {
             const x = tileWorldX(point.tileX, point.tileY);
             const y = tileWorldY(point.tileX, point.tileY);
             const dip = dabbling && dabbling.ducks.includes(index) ? dabbling.dip[dabbling.ducks.indexOf(index)] : 0;
-            if (onBank && sleeping) {
+            const duckEntry = this.host.assets?.getEntry?.(duck.id);
+            const duckImg = duckEntry?.frameW && duckEntry?.states ? this.host.assets?.get?.(duck.id) : null;
+            if (duckImg) {
+                let dir = 'east';
+                if (!onBank || ashore < 1) {
+                    const next = this._nextPoint;
+                    duckPoint(duck, index, { motionMs: motionMs + 250, cover, ashore }, next);
+                    if (Math.hypot(next.tileX - point.tileX, next.tileY - point.tileY) > 1e-4) {
+                        dir = faceToward(point, next);
+                    }
+                }
+                const frame = onBank && sleeping ? 5
+                    : onBank ? 0
+                        : dip > 0 ? (dip >= 2 ? 4 : 3)
+                            : this.host.motionScale ? (1 + (Math.floor(motionMs / 420 + index) & 1)) : 0;
+                const cell = faunaSheetFrame(duckEntry, dir, frame, duckImg, this._faunaCell);
+                if (cell) {
+                    const [ax, ay] = this.host.assets.getAnchor(duck.id);
+                    ctx.drawImage(this._tinted(duck.id, duckImg), cell.sx, cell.sy, cell.sw, cell.sh, Math.round(x - ax), Math.round(y - ay), cell.sw, cell.sh);
+                }
+            } else if (onBank && sleeping) {
                 // Asleep on the bank: body settled a texel, head on the back.
                 this._drawFaunaPart(ctx, duck.id, x, y, 0, DUCK_HEAD_ROW, 0, DUCK_WATERLINE_ROW - DUCK_HEAD_ROW, 0, 1);
                 this._drawFaunaPart(ctx, duck.id, x, y, 10, DUCK_HEAD_ROW - 4, 7, 4, 5, 4);
@@ -630,25 +664,155 @@ export class WildlifeRenderer {
             }
             if (!this._isHeronTile(bx, by)) continue;
             const bob = this.host.motionScale ? Math.round(Math.sin(this.host.waterFrame * 0.4 + heron.tileX) * 0.5) : 0;
-            // The authored heron faces west; facing east (upwind in a wind
-            // from the west) mirrors it about its foot column, stab and all.
-            const mirror = pose.facing > 0;
-            if (mirror) {
-                ctx.save();
-                ctx.translate(gx * 2, 0);
-                ctx.scale(-1, 1);
-            }
-            if (pose.stab >= 0) {
-                const [dx, dy] = HERON_STAB_DIP[pose.stab];
-                this._drawFaunaPart(ctx, heron.id, gx, gy + bob, 0, 0, 0, HERON_NECK_ROW, dx, dy);
-                this._drawFaunaPart(ctx, heron.id, gx, gy + bob, 0, HERON_NECK_ROW, 0, 0, 0, 0);
+            const heronEntry = this.host.assets?.getEntry?.(heron.id);
+            const heronImg = heronEntry?.frameW && heronEntry?.states ? this.host.assets?.get?.(heron.id) : null;
+            if (heronImg) {
+                // Upgraded heron sheet faces east (0=stand, 1=idle, 2..3=preen, 4..5=stab).
+                const dir = pose.facing < 0 ? 'west' : 'east';
+                const frame = pose.stab >= 0 ? (pose.stab === 1 ? 5 : 4)
+                    : this.host.motionScale
+                        ? (fract((motionMs / 1000 + index * 17) / 28) < 0.09
+                            ? (2 + (Math.floor(motionMs / 420) & 1))
+                            : (Math.floor(motionMs / 2400 + index) & 1))
+                        : 0;
+                const cell = faunaSheetFrame(heronEntry, dir, frame, heronImg, this._faunaCell);
+                if (cell) {
+                    const [ax, ay] = this.host.assets.getAnchor(heron.id);
+                    const src = this._tinted(heron.id, heronImg);
+                    if (cell.mirror) {
+                        ctx.save();
+                        ctx.translate(gx, 0);
+                        ctx.scale(-1, 1);
+                        ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, gy + bob - ay, cell.sw, cell.sh);
+                        ctx.restore();
+                    } else {
+                        ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, gx - ax, gy + bob - ay, cell.sw, cell.sh);
+                    }
+                }
             } else {
-                this._drawFauna(ctx, heron.id, gx, gy + bob);
+                // Legacy single-frame heron faces west; mirror when facing east.
+                const mirror = pose.facing > 0;
+                if (mirror) {
+                    ctx.save();
+                    ctx.translate(gx * 2, 0);
+                    ctx.scale(-1, 1);
+                }
+                if (pose.stab >= 0) {
+                    const [dx, dy] = HERON_STAB_DIP[pose.stab];
+                    this._drawFaunaPart(ctx, heron.id, gx, gy + bob, 0, 0, 0, HERON_NECK_ROW, dx, dy);
+                    this._drawFaunaPart(ctx, heron.id, gx, gy + bob, 0, HERON_NECK_ROW, 0, 0, 0, 0);
+                } else {
+                    this._drawFauna(ctx, heron.id, gx, gy + bob);
+                }
+                if (mirror) ctx.restore();
             }
-            if (mirror) ctx.restore();
             this._drawn.herons++;
         }
+        this._drawOtter(ctx, visible, motionMs);
         ctx.restore();
+    }
+
+    // Calm daytime river otter looping quietly across the NW lagoon.
+    _drawOtter(ctx, visible, motionMs) {
+        const assets = this.host.assets;
+        if (!assets || !this.host.waterTiles) return;
+        const weatherType = this._weatherType();
+        if (this._phase() !== 'day' || (weatherType !== 'clear' && weatherType !== 'partly-cloudy')) return;
+        const entry = assets.getEntry?.('prop.fauna.otter');
+        const img = entry?.frameW ? assets.get?.('prop.fauna.otter') : null;
+        if (!img) return;
+        const reduced = !(this.host.motionScale > 0);
+        const u = reduced ? 0.12 : fract(motionMs / 88000);
+        const pt = polylinePoint(OTTER_ROUTE, u, true, this._point);
+        const bx = Math.floor(pt.tileX);
+        const by = Math.floor(pt.tileY);
+        if (bx < visible.startX || bx > visible.endX || by < visible.startY || by > visible.endY) return;
+        if (!this._isFishTile(bx, by)) return;
+        const next = polylinePoint(OTTER_ROUTE, fract(u + 0.004), true, this._nextPoint);
+        const dir = faceToward(pt, next, true);
+        const frame = reduced ? 0 : (Math.floor(motionMs / 280) % 4);
+        const cell = faunaSheetFrame(entry, dir, frame, img, this._faunaCell);
+        if (!cell) return;
+        const [ax, ay] = assets.getAnchor('prop.fauna.otter');
+        const x = Math.round(tileWorldX(pt.tileX, pt.tileY));
+        const y = Math.round(tileWorldY(pt.tileX, pt.tileY));
+        const src = this._tinted('prop.fauna.otter', img);
+        const prev = ctx.globalAlpha;
+        ctx.globalAlpha = prev * 0.92;
+        if (cell.mirror) {
+            ctx.save();
+            ctx.translate(x, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, y - ay, cell.sw, cell.sh);
+            ctx.restore();
+        } else {
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
+        }
+        ctx.globalAlpha = prev;
+    }
+
+    // Night barn owl perched on the Archive spire, occasionally gliding to the Watchtower.
+    _drawOwl(ctx) {
+        const assets = this.host.assets;
+        if (!this.host.sprites || !assets) return;
+        const weatherType = this._weatherType();
+        if (this._phase() !== 'night' || (weatherType !== 'clear' && weatherType !== 'partly-cloudy')) return;
+        const entry = assets.getEntry?.('prop.fauna.owl');
+        const img = entry?.frameW ? assets.get?.('prop.fauna.owl') : null;
+        if (!img) return;
+        const resolvePerch = (spec) => {
+            const building = this.host.world?.buildings?.get?.(spec.building);
+            const id = `building.${spec.building}`;
+            if (!building || !assets.has?.(id)) return null;
+            const anchor = assets.getAnchor(id);
+            const center = buildingCenterToWorld(building);
+            return { x: Math.round(center.x - anchor[0] + spec.at[0]), y: Math.round(center.y - anchor[1] + spec.at[1]) };
+        };
+        const a = resolvePerch(OWL_PERCHES[0]);
+        if (!a) return;
+        const b = resolvePerch(OWL_PERCHES[1]) || a;
+        const reduced = !(this.host.motionScale > 0);
+        const motionMs = Number(this.host.motionTimeMs) || 0;
+        let x = a.x;
+        let y = a.y;
+        let dir = 'east';
+        let frame = 0;
+        if (!reduced) {
+            const u = fract(motionMs / 96000);
+            if (u < 0.72) {
+                frame = fract(motionMs / 6400) < 0.22 ? 1 : 0;
+            } else if (u < 0.80) {
+                const f = smoothstep((u - 0.72) / 0.08);
+                x = Math.round(a.x + (b.x - a.x) * f);
+                y = Math.round(a.y + (b.y - a.y) * f - Math.sin(f * Math.PI) * 34);
+                dir = b.x < a.x ? 'west' : 'east';
+                frame = 2 + (Math.floor(motionMs / 180) % 4);
+            } else if (u < 0.92) {
+                x = b.x;
+                y = b.y;
+                dir = 'west';
+                frame = fract(motionMs / 6400) < 0.22 ? 1 : 0;
+            } else {
+                const f = smoothstep((u - 0.92) / 0.08);
+                x = Math.round(b.x + (a.x - b.x) * f);
+                y = Math.round(b.y + (a.y - b.y) * f - Math.sin(f * Math.PI) * 34);
+                dir = a.x < b.x ? 'west' : 'east';
+                frame = 2 + (Math.floor(motionMs / 180) % 4);
+            }
+        }
+        const cell = faunaSheetFrame(entry, dir, frame, img, this._faunaCell);
+        if (!cell) return;
+        const [ax, ay] = assets.getAnchor('prop.fauna.owl');
+        const src = this._tinted('prop.fauna.owl', img);
+        if (cell.mirror) {
+            ctx.save();
+            ctx.translate(x, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, y - ay, cell.sw, cell.sh);
+            ctx.restore();
+        } else {
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
+        }
     }
 
     // A heron stands on a shore tile or shallow (not deep) water, never on
@@ -790,7 +954,14 @@ export class WildlifeRenderer {
             const alpha = Math.round((1 - away) * 4) / 4;
             if (alpha <= 0) continue;
             const pose = this._livestockPoses[index];
-            livestockPose(route, reduced ? 0 : this._livestockClocks[index], { still: !walks, tailWind }, pose);
+            const entry = assets.getEntry?.(route.sprite);
+            const eightWay = entry?.directions?.length === 8;
+            const authoredStates = Boolean(entry?.states);
+            const sleep = !walks && night && !reduced && !wet && authoredStates
+                && route.night !== 'roam' && route.night !== 'away'
+                ? (1 + (Math.floor(now / 1600 + index) & 1))
+                : 0;
+            livestockPose(route, reduced ? 0 : this._livestockClocks[index], { still: !walks, tailWind, sleep, eightWay, authoredStates }, pose);
             if (retreat) {
                 const cover = route.points[0];
                 const dx = cover.tileX - pose.tileX;
@@ -798,7 +969,7 @@ export class WildlifeRenderer {
                 const share = Math.min(1, this._refuge / RETREAT_SHARE);
                 const speed = Math.hypot(dx, dy) * 1000 / (LIVESTOCK_AWAY_MS * RETREAT_SHARE);
                 pose.walking = walks && speed > 0.01 && share < 1;
-                if (pose.walking) pose.dir = approach ? faceToward(pose, cover) : faceToward(cover, pose);
+                if (pose.walking) pose.dir = approach ? faceToward(pose, cover, route.kind === 'hen', eightWay) : faceToward(cover, pose, route.kind === 'hen', eightWay);
                 pose.frame = pose.walking ? 1 + Math.floor(now / 1000 * walkFps(speed)) % 4 : 0;
                 pose.tailDx = 0;
                 pose.tailDy = 0;
@@ -843,7 +1014,12 @@ export class WildlifeRenderer {
         const clock = this.host._lastAtmosphere?.effectiveDate?.getTime?.() ?? Date.now();
         const progress = ambientEventProgress(event, clock);
         if (progress < 0) return;
-        const pose = deerDawnPose(progress, (event.endMs - event.startMs) / 1000, this._deerPose);
+        const deerEntry = this.host.assets?.getEntry?.(DEER_DAWN_ROUTE.sprite);
+        const pose = deerDawnPose(progress, (event.endMs - event.startMs) / 1000, this._deerPose, {
+            eightWay: deerEntry?.directions?.length === 8,
+            authoredStates: Boolean(deerEntry?.states),
+            clockMs: this._sceneFrameNow || 0,
+        });
         const visible = this.host._getVisibleTileBounds(2);
         if (pose.tileX < visible.startX - 1 || pose.tileX > visible.endX + 1
             || pose.tileY < visible.startY - 1 || pose.tileY > visible.endY + 1) return;
@@ -857,18 +1033,19 @@ export class WildlifeRenderer {
     _drawFaunaCell(ctx, id, x, y, pose) {
         const assets = this.host.assets;
         const img = assets?.get?.(id);
-        const cell = img ? faunaSheetFrame(assets.getEntry(id), pose.dir, pose.frame, img, this._faunaCell) : null;
+        const entry = assets?.getEntry?.(id);
+        const cell = img ? faunaSheetFrame(entry, pose.dir, pose.frame, img, this._faunaCell) : null;
         if (!cell) return false;
         const [ax, ay] = assets.getAnchor(id);
         const prev = ctx.globalAlpha;
         ctx.globalAlpha = prev * pose.alpha;
-        const side = pose.dir === 'east' || pose.dir === 'west';
+        const side = pose.dir !== 'north' && pose.dir !== 'south';
         const w = Math.max(4, Math.round(cell.sw * (side ? 0.5 : 0.28)));
         ctx.fillStyle = LIVESTOCK_SHADOW;
         ctx.fillRect(x - (w >> 1), y, w, 1);
         ctx.fillRect(x - (w >> 1) + 2, y + 1, w - 4, 1);
         const src = this._faunaFrame(id, img);
-        const parts = !cell.mirror && pose.frame === 0 && (pose.tailDx || pose.tailDy || pose.headDx || pose.headDy)
+        const parts = !entry?.states && !cell.mirror && pose.frame === 0 && (pose.tailDx || pose.tailDy || pose.headDx || pose.headDy)
             ? FAUNA_IDLE_PARTS[id]?.[pose.dir]
             : null;
         if (cell.mirror) {
@@ -2403,21 +2580,37 @@ export function faunaSheetFrame(entry, dir = 'south', frame = 0, img = null, out
     const cols = Math.floor((Number(img?.width ?? entry.width) | 0) / sw);
     const rows = Math.floor((Number(img?.height ?? entry.height) | 0) / sh);
     if (cols <= 0 || rows <= 0) return null;
-    const fourWay = rows >= FAUNA_SHEET_ROWS.length;
+    const eightWay = rows >= FAUNA_SHEET_ROWS_8.length;
+    const fourWay = !eightWay && rows >= FAUNA_SHEET_ROWS.length;
     out.sx = clamp(frame | 0, 0, cols - 1) * sw;
-    out.sy = fourWay ? Math.max(0, FAUNA_SHEET_ROWS.indexOf(dir)) * sh : 0;
+    if (eightWay) {
+        out.sy = Math.max(0, FAUNA_SHEET_ROWS_8.indexOf(dir)) * sh;
+        out.mirror = false;
+    } else if (fourWay) {
+        const mapped = dir === 'south-east' || dir === 'north-east' ? 'east'
+            : dir === 'south-west' || dir === 'north-west' ? 'west' : dir;
+        out.sy = Math.max(0, FAUNA_SHEET_ROWS.indexOf(mapped)) * sh;
+        out.mirror = false;
+    } else {
+        out.sy = 0;
+        out.mirror = dir === 'west' || dir === 'south-west' || dir === 'north-west';
+    }
     out.sw = sw;
     out.sh = sh;
-    out.mirror = !fourWay && dir === 'west';
     return out;
 }
 
 // The screen facing from one tile point toward another (`sideOnly`: east
-// or west, for the one-row hen).
-function faceToward(from, to, sideOnly = false) {
+// or west, for single-row sheets; `eightWay`: full 8-direction compass).
+function faceToward(from, to, sideOnly = false, eightWay = false) {
     const sdx = (to.tileX - to.tileY) - (from.tileX - from.tileY);
     const sdy = ((to.tileX + to.tileY) - (from.tileX + from.tileY)) / 2;
-    if (sideOnly || Math.abs(sdx) >= Math.abs(sdy)) return sdx < 0 ? 'west' : 'east';
+    if (sideOnly) return sdx < 0 ? 'west' : 'east';
+    if (eightWay) {
+        const sector = (Math.round((Math.PI / 2 - Math.atan2(sdy, sdx)) / (Math.PI / 4)) % 8 + 8) % 8;
+        return FAUNA_SHEET_ROWS_8[sector];
+    }
+    if (Math.abs(sdx) >= Math.abs(sdy)) return sdx < 0 ? 'west' : 'east';
     return sdy < 0 ? 'north' : 'south';
 }
 
@@ -2439,7 +2632,7 @@ function walkFps(tilesPerS) {
  * facing downwind where its route's `tailFaces` allow (QW-3). Writes
  * `{ tileX, tileY, walking, dir, frame }` into `out`.
  */
-export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = {}, out = {}) {
+export function livestockPose(route, clockMs, { still = false, tailWind = 0, sleep = 0, eightWay = false, authoredStates = false } = {}, out = {}) {
     const points = route?.points;
     const n = points?.length || 0;
     out.walking = false;
@@ -2467,8 +2660,10 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
             out.tileX = from.tileX;
             out.tileY = from.tileY;
             const face = from.face && (!hen || from.face === 'east' || from.face === 'west') ? from.face : null;
-            let dir = downwind || face || (n > 1 ? faceToward(points[(i - 1 + n) % n], from, hen) : 'east');
-            if (!still) {
+            let dir = downwind || face || (n > 1 ? faceToward(points[(i - 1 + n) % n], from, hen, eightWay) : 'east');
+            if (still && sleep && !hen && !downwind) {
+                out.frame = sleep === 2 ? 9 : 8;
+            } else if (!still) {
                 // Mid-hold curious glance the opposite way on alternating stops.
                 if ((dir === 'east' || dir === 'west') && hold >= 2.2 && (i & 1) === 1
                     && t >= hold * 0.56 && t < hold * 0.84) {
@@ -2476,9 +2671,14 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
                 }
                 if (hen) {
                     const peckPhase = fract((t + 0.35 + i * 0.27) / HEN_PECK_EVERY_S) * HEN_PECK_EVERY_S;
-                    if (peckPhase < HEN_PECK_S || (peckPhase >= HEN_PECK_S + 0.16 && peckPhase < HEN_PECK_S * 2 + 0.16)) {
+                    if (peckPhase < HEN_PECK_S) {
                         out.frame = 1;
+                    } else if (peckPhase >= HEN_PECK_S + 0.16 && peckPhase < HEN_PECK_S * 2 + 0.16) {
+                        out.frame = authoredStates ? 5 : 1;
                     }
+                } else if (authoredStates && FAUNA_IDLE_DIRS.has(dir)) {
+                    const beat = fract((t + 0.4 + i * 0.5) / 3.2);
+                    if (beat < 0.68) out.frame = 5 + (Math.floor((t + i * 0.7) * 1.4) % 3);
                 } else if (dir === 'east' || dir === 'west') {
                     const id = route.id;
                     if (id === 'dog') {
@@ -2521,11 +2721,13 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
             const s = t / walk;
             out.tileX = from.tileX + (to.tileX - from.tileX) * s;
             out.tileY = from.tileY + (to.tileY - from.tileY) * s;
-            out.dir = downwind || faceToward(from, to, hen);
+            out.dir = downwind || faceToward(from, to, hen, eightWay);
             if (!still) {
                 const step = Math.floor(t * walkFps(speed));
                 out.walking = true;
-                out.frame = hen ? (step % 2 ? 2 : 0) : 1 + (step % 4);
+                out.frame = hen ? (authoredStates ? 2 + (step % 3) : (step % 2 ? 2 : 0)) : 1 + (step % 4);
+            } else if (sleep && !hen && !downwind) {
+                out.frame = sleep === 2 ? 9 : 8;
             }
             return out;
         }
@@ -2543,7 +2745,7 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0 } = 
  * DEER_WALK, grazing (turning to face the meadow halfway), back over the
  * last DEER_WALK; `alpha` steps in and out in DEER_FADE_STEPS quarters.
  */
-function deerDawnPose(progress, spanS = 100, out = {}) {
+function deerDawnPose(progress, spanS = 100, out = {}, { eightWay = false, authoredStates = false, clockMs = 0 } = {}) {
     const p = clamp(Number(progress) || 0, 0, 1);
     const { from, graze } = DEER_DAWN_ROUTE;
     const walkS = Math.max(1, DEER_WALK * (Number(spanS) || 100));
@@ -2560,15 +2762,17 @@ function deerDawnPose(progress, spanS = 100, out = {}) {
     if (s >= 0) {
         out.tileX = a.tileX + (b.tileX - a.tileX) * s;
         out.tileY = a.tileY + (b.tileY - a.tileY) * s;
-        out.dir = faceToward(a, b);
+        out.dir = faceToward(a, b, false, eightWay);
         out.walking = true;
         out.frame = 1 + (Math.floor(s * walkS * walkFps(speed)) % 4);
     } else {
         out.tileX = graze.tileX;
         out.tileY = graze.tileY;
-        out.dir = p < 0.5 ? faceToward(from, graze) : 'south';
+        out.dir = p < 0.5 ? faceToward(from, graze, false, eightWay) : (eightWay ? 'south-east' : 'south');
         out.walking = false;
-        out.frame = 0;
+        out.frame = authoredStates && FAUNA_IDLE_DIRS.has(out.dir)
+            ? 5 + (Math.floor((Number(clockMs) || 0) / 720) % 3)
+            : 0;
     }
     const edge = Math.min(p, 1 - p) / DEER_FADE;
     out.alpha = edge >= 1 ? 1 : Math.max(1, Math.ceil(edge * DEER_FADE_STEPS)) / DEER_FADE_STEPS;

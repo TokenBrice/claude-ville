@@ -47,9 +47,16 @@ const buildings = BUILDING_DEFS.map((def) => {
 function routePoses(route) {
     const poses = new Map();
     const pose = {};
-    for (const [still, tailWind] of [[false, 0], [true, 0], [true, 0.9], [true, -0.9]]) {
+    for (const [still, tailWind, sleep, eightWay, authoredStates] of [
+        [false, 0, 0, false, false],
+        [true, 0, 0, false, false],
+        [true, 0.9, 0, false, false],
+        [true, -0.9, 0, false, false],
+        [false, 0, 0, true, true],
+        [true, 0, 1, true, true],
+    ]) {
         for (let clockMs = 0; clockMs < 3600000; clockMs += 100) {
-            livestockPose(route, clockMs, { still, tailWind }, pose);
+            livestockPose(route, clockMs, { still, tailWind, sleep, eightWay, authoredStates }, pose);
             const world = tileToWorld(pose.tileX, pose.tileY);
             const x = Math.round(world.x);
             const y = Math.round(world.y);
@@ -207,4 +214,34 @@ test('farm doves animate year-round by day, perch under reduced motion, and shel
         wildlife.drawFarmLife(ctx);
         assert.equal(marks.length, 0, `farm life shelters during ${phase}/${type}`);
     }
+});
+
+test('8-direction fauna sheets index all 8 compass rows, authored idle/sleep cycles, and hold stand under still', () => {
+    const sheep = entries.get('prop.fauna.sheep');
+    const sheet = png('props/prop.fauna.sheep.png');
+    const dirs = ['south', 'south-east', 'east', 'north-east', 'north', 'north-west', 'west', 'south-west'];
+    dirs.forEach((dir, row) => {
+        const cell = faunaSheetFrame(sheep, dir, 5, sheet, {});
+        assert.equal(cell.sy, row * sheep.frameH, `sheep ${dir} row`);
+        assert.equal(cell.sx, 5 * sheep.frameW, `sheep ${dir} idle col`);
+        assert.equal(cell.mirror, false);
+    });
+    const route = LIVESTOCK_ROUTES.find((r) => r.id === 'sheep');
+    const idleFrames = new Set();
+    const walkDirs = new Set();
+    const pose = {};
+    for (let t = 0; t < 120000; t += 200) {
+        livestockPose(route, t, { still: false, eightWay: true, authoredStates: true }, pose);
+        if (pose.walking) walkDirs.add(pose.dir);
+        else if (pose.frame >= 5 && pose.frame <= 7) idleFrames.add(pose.frame);
+    }
+    assert.ok(idleFrames.size >= 2, 'authored idle frames 5..7 play while standing');
+    assert.ok(walkDirs.size >= 2, '8-way walk uses multiple headings');
+    // Still alone always holds frame 0; explicit sleep flag selects cols 8/9.
+    assert.equal(livestockPose(route, 5000, { still: true, eightWay: true, authoredStates: true }, pose).frame, 0);
+    assert.equal(livestockPose(route, 5000, { still: true, sleep: 1, eightWay: true, authoredStates: true }, pose).frame, 8);
+    assert.equal(livestockPose(route, 5000, { still: true, sleep: 2, eightWay: true, authoredStates: true }, pose).frame, 9);
+    // Rooster route uses its own 6-frame sheet.
+    const rooster = LIVESTOCK_ROUTES.find((r) => r.id === 'hen-b');
+    assert.equal(rooster.sprite, 'prop.fauna.rooster');
 });

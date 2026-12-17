@@ -77,10 +77,6 @@
       "minGrainRatio": 0,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.fauna.cat": {
-      "minGrainRatio": 0.5767,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "prop.interior.anvilBench": {
       "maxColours": 57,
       "minGrainRatio": 0.6809,
