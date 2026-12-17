@@ -12,7 +12,7 @@
             "id": "claude.fable-5-2", "provider": "claude", "match": ["fable-5-2"], "sample": "claude-fable-5-2",
             "label": "Claude Fable", "shortLabel": "Fable", "modelClass": "fable", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.claude.fable", "paletteKey": "claude", "color": "#ffd6f0",
-            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b"],
+            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b", "agent.claude.fable.c"],
             "trim": ["#ffd6f0", "#ffe7a8", "#c8a3ff"], "accent": ["#fff0fa", "#fff4cf", "#d8bcff"],
             "contextWindow": 1000000, "pricing": { "input": 8, "output": 40, "cacheRead": 0.2, "cacheCreate": 10 }
         },
@@ -34,7 +34,7 @@
             "id": "claude.fable-5-1", "provider": "claude", "match": ["fable-5-1"], "sample": "claude-fable-5-1",
             "label": "Claude Fable", "shortLabel": "Fable", "modelClass": "fable", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.claude.fable", "paletteKey": "claude", "color": "#ffd6f0",
-            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b"],
+            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b", "agent.claude.fable.c"],
             "trim": ["#ffd6f0", "#ffe7a8", "#c8a3ff"], "accent": ["#fff0fa", "#fff4cf", "#d8bcff"],
             "contextWindow": 1000000, "pricing": { "input": 10, "output": 50, "cacheRead": 0.25, "cacheCreate": 12.5 }
         },
@@ -42,7 +42,7 @@
             "id": "claude.fable-5", "provider": "claude", "match": ["fable-5"], "sample": "claude-fable-5",
             "label": "Claude Fable", "shortLabel": "Fable", "modelClass": "fable", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.claude.fable", "paletteKey": "claude", "color": "#ffd6f0",
-            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b"],
+            "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b", "agent.claude.fable.c"],
             "trim": ["#ffd6f0", "#ffe7a8", "#c8a3ff"], "accent": ["#fff0fa", "#fff4cf", "#d8bcff"],
             "contextWindow": 1000000, "pricing": { "input": 10, "output": 50, "cacheRead": 1, "cacheCreate": 12.5 }
         },
@@ -50,7 +50,7 @@
             "id": "claude.opus-5-5", "provider": "claude", "match": ["opus-5-5"], "sample": "claude-opus-5-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheCreate": 5 }
         },
@@ -58,7 +58,7 @@
             "id": "claude.opus-5", "provider": "claude", "match": ["opus-5"], "sample": "claude-opus-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -66,7 +66,7 @@
             "id": "claude.opus-4-8", "provider": "claude", "match": ["opus-4-8"], "sample": "claude-opus-4-8",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -74,7 +74,7 @@
             "id": "claude.opus-4-7", "provider": "claude", "match": ["opus-4-7"], "sample": "claude-opus-4-7",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -82,7 +82,7 @@
             "id": "claude.opus-4-6", "provider": "claude", "match": ["opus-4-6"], "sample": "claude-opus-4-6",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -90,7 +90,7 @@
             "id": "claude.opus-4-5", "provider": "claude", "match": ["opus-4-5"], "sample": "claude-opus-4-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 200000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -133,7 +133,7 @@
             "id": "claude.opus", "provider": "claude", "match": ["opus"], "sample": "claude-opus-4-1",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 200000, "pricing": { "input": 15, "output": 75, "cacheRead": 1.5, "cacheCreate": 18.75 }
         },
@@ -162,7 +162,7 @@
             "id": "codex.gpt-6-3-astra", "provider": "codex", "match": ["gpt-6-3-astra"], "sample": "gpt-6.3-astra",
             "label": "GPT-6.3 Astra", "shortLabel": "6.3 Astra", "modelClass": "gpt6astra", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt6astra", "paletteKey": "codex", "color": "#d8bcff",
-            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b"],
+            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b", "agent.codex.gpt6astra.c"],
             "trim": ["#d8bcff", "#e6f1ff", "#8be9f5"], "accent": ["#f3eaff", "#c6efff", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 8, "output": 40, "cacheRead": 0.4, "cacheCreate": 10 }
         },
@@ -170,7 +170,7 @@
             "id": "codex.gpt-6-2-astra", "provider": "codex", "match": ["gpt-6-2-astra"], "sample": "gpt-6.2-astra",
             "label": "GPT-6.2 Astra", "shortLabel": "6.2 Astra", "modelClass": "gpt6astra", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt6astra", "paletteKey": "codex", "color": "#d8bcff",
-            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b"],
+            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b", "agent.codex.gpt6astra.c"],
             "trim": ["#d8bcff", "#e6f1ff", "#8be9f5"], "accent": ["#f3eaff", "#c6efff", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 8, "output": 40, "cacheRead": 0.4, "cacheCreate": 10 }
         },
@@ -178,7 +178,7 @@
             "id": "codex.gpt-6-2-sol", "provider": "codex", "match": ["gpt-6-2-sol"], "sample": "gpt-6.2-sol",
             "label": "GPT-6.2 Sol", "shortLabel": "6.2 Sol", "modelClass": "gpt56sol", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt56sol", "paletteKey": "codex", "color": "#ffd76a",
-            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b"],
+            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b", "agent.codex.gpt56sol.c"],
             "trim": ["#ffd76a", "#ffedb3", "#7be3d7"], "accent": ["#fff6d8", "#ffd76a", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheCreate": 2.5 }
         },
@@ -186,7 +186,7 @@
             "id": "codex.gpt-6-astra", "provider": "codex", "match": ["gpt-6-astra"], "sample": "gpt-6-astra",
             "label": "GPT-6 Astra", "shortLabel": "6 Astra", "modelClass": "gpt6astra", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt6astra", "paletteKey": "codex", "color": "#d8bcff",
-            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b"],
+            "spriteVariants": ["agent.codex.gpt6astra", "agent.codex.gpt6astra.b", "agent.codex.gpt6astra.c"],
             "trim": ["#d8bcff", "#e6f1ff", "#8be9f5"], "accent": ["#f3eaff", "#c6efff", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 10, "output": 50, "cacheRead": 1, "cacheCreate": 12.5 }
         },
@@ -194,7 +194,7 @@
             "id": "codex.gpt-6-1-sol", "provider": "codex", "match": ["gpt-6-1-sol"], "sample": "gpt-6.1-sol",
             "label": "GPT-6.1 Sol", "shortLabel": "6.1 Sol", "modelClass": "gpt56sol", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt56sol", "paletteKey": "codex", "color": "#ffd76a",
-            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b"],
+            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b", "agent.codex.gpt56sol.c"],
             "trim": ["#ffd76a", "#ffedb3", "#7be3d7"], "accent": ["#fff6d8", "#ffd76a", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheCreate": 2.5 }
         },
@@ -209,7 +209,7 @@
             "id": "codex.gpt-6-sol", "provider": "codex", "match": ["gpt-6-sol"], "sample": "gpt-6-sol",
             "label": "GPT-6 Sol", "shortLabel": "6 Sol", "modelClass": "gpt56sol", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt56sol", "paletteKey": "codex", "color": "#ffd76a",
-            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b"],
+            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b", "agent.codex.gpt56sol.c"],
             "trim": ["#ffd76a", "#ffedb3", "#7be3d7"], "accent": ["#fff6d8", "#ffd76a", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 2, "output": 10, "cacheRead": 0.2, "cacheCreate": 2.5 }
         },
@@ -225,7 +225,7 @@
             "id": "codex.gpt-5-6-sol", "provider": "codex", "match": ["gpt-5-6-sol"], "sample": "gpt-5.6-sol",
             "label": "GPT-5.6 Sol", "shortLabel": "5.6 Sol", "modelClass": "gpt56sol", "modelTier": "mythic", "mood": "deliberate",
             "spriteId": "agent.codex.gpt56sol", "paletteKey": "codex", "color": "#ffd76a",
-            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b"],
+            "spriteVariants": ["agent.codex.gpt56sol", "agent.codex.gpt56sol.b", "agent.codex.gpt56sol.c"],
             "trim": ["#ffd76a", "#ffedb3", "#7be3d7"], "accent": ["#fff6d8", "#ffd76a", "#bff7ee"],
             "contextWindow": 1050000, "pricing": { "input": 5, "output": 30, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -324,7 +324,7 @@
             "id": "deepseek.flash", "provider": "deepseek", "match": ["deepseek-flash"], "sample": "deepseek/deepseek-flash",
             "label": "DeepSeek V4.1 Flash", "shortLabel": "DS Flash", "modelClass": "flash", "modelTier": "swift", "mood": "quick",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
-            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b", "agent.deepseek.flash.c"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 1000000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -340,7 +340,7 @@
             "id": "deepseek.v4-flash", "provider": "deepseek", "match": ["deepseek-v4-flash", "v4-flash"], "sample": "deepseek/deepseek-v4-flash",
             "label": "DeepSeek V4 Flash", "shortLabel": "DS Flash", "modelClass": "v4-flash", "modelTier": "swift", "mood": "quick",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
-            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b", "agent.deepseek.flash.c"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 1000000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -348,7 +348,7 @@
             "id": "deepseek.reasoner", "provider": "deepseek", "match": ["deepseek-reasoner", "reasoner"], "sample": "deepseek/deepseek-reasoner",
             "label": "DeepSeek Reasoner", "shortLabel": "DS Reasoner", "modelClass": "reasoner", "modelTier": "balanced", "mood": "deliberate",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
-            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b", "agent.deepseek.flash.c"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 128000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -498,7 +498,7 @@
             "id": "gemini.orchestrator-neon", "provider": "gemini", "match": ["orchestrator-neon"], "sample": "gemini-pro-orchestrator-neon",
             "label": "Neon Orchestrator", "shortLabel": "Orch·Neon", "modelClass": "neon", "modelTier": "apex", "mood": "balanced",
             "spriteId": "agent.gemini.neon", "paletteKey": "gemini", "color": "#4fd8ff",
-            "spriteVariants": ["agent.gemini.neon", "agent.gemini.neon.b"],
+            "spriteVariants": ["agent.gemini.neon", "agent.gemini.neon.b", "agent.gemini.neon.c"],
             "trim": ["#4fd8ff", "#d8e6f5", "#7ce8ff"], "accent": ["#eefbff", "#4fd8ff", "#b8dcff"],
             "contextWindow": 1000000, "pricing": { "input": 3, "output": 15, "cacheRead": 0.15, "cacheCreate": 0.5 }
         },
@@ -529,7 +529,7 @@
             "id": "gemini.4-neon", "provider": "gemini", "match": ["gemini-4-neon", "4-neon"], "sample": "gemini-4-neon",
             "label": "Gemini 4 Neon", "shortLabel": "Neon", "modelClass": "neon", "modelTier": "apex", "mood": "balanced",
             "spriteId": "agent.gemini.neon", "paletteKey": "gemini", "color": "#4fd8ff",
-            "spriteVariants": ["agent.gemini.neon", "agent.gemini.neon.b"],
+            "spriteVariants": ["agent.gemini.neon", "agent.gemini.neon.b", "agent.gemini.neon.c"],
             "trim": ["#4fd8ff", "#d8e6f5", "#7ce8ff"], "accent": ["#eefbff", "#4fd8ff", "#b8dcff"],
             "contextWindow": 1000000, "pricing": { "input": 3, "output": 15, "cacheRead": 0.15, "cacheCreate": 0.5 }
         },
@@ -622,7 +622,7 @@
             "pricingKey": "deepseek", "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }, "contextWindow": 1000000,
             "label": "DeepSeek", "shortLabel": "DeepSeek", "modelClass": "deepseek", "modelTier": null, "mood": "balanced",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
-            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b", "agent.deepseek.flash.c"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"]
         },
         "grok": {

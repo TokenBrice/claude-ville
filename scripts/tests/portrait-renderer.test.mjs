@@ -104,14 +104,14 @@ function httpRequest(port, {
   });
 }
 
-test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, and all 40 characters', () => {
+test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, and all 46 characters', () => {
   const rawYaml = fs.readFileSync(MANIFEST_PATH, 'utf8');
   const expected = yaml.load(rawYaml);
   const actual = portraitRenderer.parseSpriteManifest(rawYaml);
 
   assert.equal(actual.assetVersion, expected.style.assetVersion);
-  assert.equal(actual.characters.size, 40);
-  assert.equal(expected.characters.length, 40);
+  assert.equal(actual.characters.size, 46);
+  assert.equal(expected.characters.length, 46);
 
   for (const [provider, pal] of Object.entries(expected.palettes)) {
     assert.deepEqual(actual.palettes[provider]?.trim, pal.trim, `palette mismatch for ${provider}`);
@@ -131,11 +131,11 @@ test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, an
     ok: true,
     portraitApi: true,
     assetVersion: expected.style.assetVersion,
-    spriteCount: 40,
+    spriteCount: 46,
   });
 });
 
-test('pure-Node PNG decoder matches pngjs across all 40 character sheets and roundtrips filtered PNGs', () => {
+test('pure-Node PNG decoder matches pngjs across all 46 character sheets and roundtrips filtered PNGs', () => {
   const expected = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   for (const entry of expected.characters) {
     const filePath = path.join(SPRITES_ROOT, 'characters', entry.id, 'sheet.png');
@@ -272,10 +272,10 @@ test('agentColor and teamName trim accents match TeamColor + AgentLayerRecords w
   assert.notEqual(Buffer.compare(agentBlue.png, agentSolo.png), 0);
 });
 
-test('all 40 characters render valid 64x64 and 32x32 PNGs with opaque pixels', () => {
+test('all 46 characters render valid 64x64 and 32x32 PNGs with opaque pixels', () => {
   portraitRenderer.clearPortraitCache();
   const expected = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-  assert.equal(expected.characters.length, 40);
+  assert.equal(expected.characters.length, 46);
 
   for (const entry of expected.characters) {
     for (const size of [64, 32]) {
@@ -350,8 +350,8 @@ test('model identity, effort ladders, .a/.b variants, and OKLab robe shift match
 
   // Verify .a/.b variant split occurs across distinct agentIds for multi-body models.
   for (const [model, provider, expectedSet] of [
-    ['claude-opus-5-5', 'claude', ['agent.claude.opus', 'agent.claude.opus.b']],
-    ['gemini-4-neon', 'antigravity', ['agent.gemini.neon', 'agent.gemini.neon.b']],
+    ['claude-opus-5-5', 'claude', ['agent.claude.opus', 'agent.claude.opus.b', 'agent.claude.opus.c']],
+    ['gemini-4-neon', 'antigravity', ['agent.gemini.neon', 'agent.gemini.neon.b', 'agent.gemini.neon.c']],
     ['glm-5.4', 'zai', ['agent.zai.glm', 'agent.zai.glm.b']],
   ]) {
     const seen = new Set();
@@ -603,7 +603,7 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
     const statusJson = JSON.parse(statusRes.text);
     assert.equal(statusJson.ok, true);
     assert.equal(statusJson.portraitApi, true);
-    assert.equal(statusJson.spriteCount, 40);
+    assert.equal(statusJson.spriteCount, 46);
     assert.match(statusJson.claudevilleBootId, /^[0-9a-f]{16}$/);
     assert.ok(statusJson.assetVersion && statusJson.assetVersion !== 'unknown');
 

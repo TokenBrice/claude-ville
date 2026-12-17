@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v080-w2-actions"
+  assetVersion: "2026-12-17-v080-c-variants"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -2407,6 +2407,311 @@ characters:
 # Provider hue lives in trim (plan 2.6): the compositor recolours each sheet's
 # declared `paletteSource.trim` to this ramp; declared robes keep their family
 # and take the agent's crowd variant (value step + bounded hue turn, W2.3).
+  - id: agent.claude.opus.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.claude.opus.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [59,44], w: [33,44], se: [62,43], sw: [30,43] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [59,44], w: [33,44], se: [62,43], sw: [30,43] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: right, sheathe: true }
+      provenance:
+        characterId: "ff759f16-0baa-47db-8c19-0bda89cc1d27"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: ff759f16-0baa-47db-8c19-0bda89cc1d27, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, elder bearded Opus archmage sage, bareheaded silver hair with thin gold circlet, silver beard, navy-indigo mantle with gold trim, warm cream robe, holding wooden crystal-orb staff, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.claude.opus.c/portrait.png
+    portraitAlert: characters/agent.claude.opus.c/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.opus.c/portrait.celebrate.png
+    portraitCrop: { x: 29, y: 14, w: 34, h: 32 }
+    palette_layer: claude
+    paletteSource: { robe: ['#232544', '#17152a'], pants: '#e4d0aa', trim: '#a69181' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: fabric
+    materialSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources: []
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.claude.fable.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.claude.fable.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 61, south-west: 61 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58,44], w: [39,43], se: [66,41], sw: [25,41] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [60,44], w: [36,43], se: [65,41], sw: [25,41] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 61, south-west: 61 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 61, south-west: 61 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: right, sheathe: true }
+      provenance:
+        characterId: "5715152f-5ddd-46a1-9716-9ae2fbdcff25"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: 5715152f-5ddd-46a1-9716-9ae2fbdcff25, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, Fable mystic scholar woman, short pale lavender-silver hair, royal-purple beret cap with gold star, warm cream-ivory open longcoat over crimson gown, starry royal-purple shoulder capelet, slender star wand-staff, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.claude.fable.c/portrait.png
+    portraitAlert: characters/agent.claude.fable.c/portrait.alert.png
+    portraitCelebrate: characters/agent.claude.fable.c/portrait.celebrate.png
+    portraitCrop: { x: 29, y: 12, w: 34, h: 32 }
+    palette_layer: claude
+    paletteSource: { robe: ['#792933', '#452e67'], pants: '#e3ceae', trim: '#dcb683' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: fabric
+    materialSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources: []
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.codex.gpt6astra.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.codex.gpt6astra.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 61, south-west: 63 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [56,41], w: [32,42], se: [63,40], sw: [32,41] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [58,41], w: [30,42], se: [62,40], sw: [26,41] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 61, south-west: 63 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 61, south-west: 63 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "0c42d9c1-6074-43f0-8ee0-af2e734cba92"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: 0c42d9c1-6074-43f0-8ee0-af2e734cba92, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, Astra celestial knight woman sentinel, open-faced braided dark hair, dark steel brow-guard with tiny gold crescent, dark charcoal-indigo blackened steel full plate with gold star, royal-purple cape, empty gauntleted hands, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.codex.gpt6astra.c/portrait.png
+    portraitAlert: characters/agent.codex.gpt6astra.c/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt6astra.c/portrait.celebrate.png
+    portraitCrop: { x: 26, y: 8, w: 40, h: 36 }
+    palette_layer: codex
+    paletteSource: { robe: ['#4c2462', '#2d143d'], pants: '#252639', trim: '#60647a' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: metal
+    materialSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources: []
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.codex.gpt56sol.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.codex.gpt56sol.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 65 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [53,48], w: [41,50], se: [57,46], sw: [28,46] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [58,48], w: [37,50], se: [56,46], sw: [36,46] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 63, south-west: 65 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 63, south-west: 65 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "f48bde79-c267-4e2d-a997-a8f0d7f2f46c"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: f48bde79-c267-4e2d-a997-a8f0d7f2f46c, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, Sol solar templar knight, open-faced warm brown hair, pale cream-gold hood over gleaming gold sun-diadem, dark charcoal-navy and burnished gold full plate armor, pale cream-gold cloak, empty gauntleted hands, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.codex.gpt56sol.c/portrait.png
+    portraitAlert: characters/agent.codex.gpt56sol.c/portrait.alert.png
+    portraitCelebrate: characters/agent.codex.gpt56sol.c/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 18, w: 36, h: 34 }
+    palette_layer: codex
+    paletteSource: { robe: ['#262542', '#242034'], pants: '#d8d2a4', trim: '#dfc781' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: metal
+    materialSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources: []
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.gemini.neon.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.gemini.neon.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 62, south-west: 61 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [52,45], w: [41,44], se: [54,44], sw: [38,43] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [56,45], w: [37,44], se: [54,44], sw: [35,43] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 62, south-west: 61 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 62, south-west: 61 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "de8ded71-dd49-4bf5-8f08-9e4d1c6e86bd"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: de8ded71-dd49-4bf5-8f08-9e4d1c6e86bd, animationMode: pixminimax, generationSize: 80, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, Neon prismatic alchemist savant, tousled dark slate hair, brass-and-cyan goggles on forehead, charcoal-slate longcoat, pale icy-silver scarf collar, glowing cyan chest brooch and shoulder rings, empty gloved hands, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 80
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.gemini.neon.c/portrait.png
+    portraitAlert: characters/agent.gemini.neon.c/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.c/portrait.celebrate.png
+    portraitCrop: { x: 29, y: 14, w: 34, h: 32 }
+    palette_layer: gemini
+    paletteSource: { robe: ['#333642', '#20212e'], pants: '#161923', trim: '#657584' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.neon.c.lumen-core, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.deepseek.flash.c
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.deepseek.flash.c/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 63 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [54,41], w: [37,42], se: [61,41], sw: [28,42] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [56,41], w: [33,42], se: [57,41], sw: [35,41] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 63, south-west: 63 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 63, south-west: 63 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "f3a684a8-9912-402d-a5ab-c3743ff90a87"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: f3a684a8-9912-402d-a5ab-c3743ff90a87, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "epic high-fantasy pixel art, DeepSeek Flash forest tracker courier, tousled dark brown hair, tied emerald-green headband bandana, layered forest-green leather vest, dark green shoulder cloak with pale mint-teal trim, diagonal quiver/dagger across back, empty hands, 8-direction sprite sheet"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.deepseek.flash.c/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.c/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.c/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 10, w: 36, h: 34 }
+    palette_layer: deepseek
+    # Value-lifted ONCE at k=1.6 during master prep (2026-12-17); do not re-lift.
+    paletteSource: { robe: ['#356045', '#192c21'], pants: '#42342d', trim: '#296648' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: earth
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.deepseek.flash.c.rune-edging, kind: rune, geometry: sidecar, strength: 0.08 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
 palettes:
   claude:
     trim: ['#d97757', '#e08a64', '#c86a4a']

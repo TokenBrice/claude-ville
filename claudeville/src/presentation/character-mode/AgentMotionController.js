@@ -203,7 +203,7 @@ export const GROUND_SIT_SEAT_DY = 1;
 // sit clips at the seat line, on the ground, as a bench clips at its seat.
 // Robes hide the shins, so the robed sheets keep their whole strip.
 const GROUND_SIT_CLIPPED = new Set([
-    'agent.codex.gpt56luna', 'agent.codex.gpt56luna.b', 'agent.codex.gpt56sol', 'agent.codex.gpt56sol.b',
+    'agent.codex.gpt56luna', 'agent.codex.gpt56luna.b', 'agent.codex.gpt56sol', 'agent.codex.gpt56sol.b', 'agent.codex.gpt56sol.c',
 ]);
 
 const QUEUE_PLACE = Object.freeze({ type: 'command', commandQueue: true, visitTiles: Object.freeze([]) });

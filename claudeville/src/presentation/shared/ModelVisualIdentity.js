@@ -60,7 +60,7 @@ const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
 // shortbow archer at 'high', longbow ranger at 'xhigh'/'max' — each rung paired
 // with its `.b` sibling body and resolved deterministically per `agentId`.
 const DEEPSEEK_FLASH_SPRITES_BY_EFFORT = Object.freeze({
-    base: Object.freeze(['agent.deepseek.flash', 'agent.deepseek.flash.b']),
+    base: Object.freeze(['agent.deepseek.flash', 'agent.deepseek.flash.b', 'agent.deepseek.flash.c']),
     high: Object.freeze(['agent.deepseek.flash.high', 'agent.deepseek.flash.high.b']),
     xhigh: Object.freeze(['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']),
 });

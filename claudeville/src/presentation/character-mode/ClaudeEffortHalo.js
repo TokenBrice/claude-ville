@@ -15,8 +15,10 @@ export const CLAUDE_HALO_HEAD_Y = Object.freeze({
     'agent.claude.mythos': 29,
     'agent.claude.fable': 26,
     'agent.claude.fable.b': 28,
+    'agent.claude.fable.c': 25,
     'agent.claude.opus': 26,
     'agent.claude.opus.b': 28,
+    'agent.claude.opus.c': 27,
     'agent.claude.sonnet': 27,
 });
 

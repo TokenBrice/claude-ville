@@ -226,7 +226,7 @@ test('body variants: base body without an agent id, one stable body per agent, e
     assert.equal(getModelVisualIdentity('claude-mythos-5-2', 'high', 'claude', 'agent-1').spriteId, 'agent.claude.mythos');
 });
 
-test('Fable and Astra bodies: two per model, stable per agent, base body without an id (FK-6)', () => {
+test('Fable and Astra bodies: three per model, stable per agent, base body without an id (FK-6)', () => {
     for (const [model, provider, base] of [
         ['claude-fable-5-2', 'claude', 'agent.claude.fable'], ['claude-fable-5', 'claude', 'agent.claude.fable'],
         ['gpt-6.3-astra', 'codex', 'agent.codex.gpt6astra'], ['gpt-6.2-astra', 'codex', 'agent.codex.gpt6astra'], ['gpt-6-astra', 'codex', 'agent.codex.gpt6astra'],
@@ -239,7 +239,7 @@ test('Fable and Astra bodies: two per model, stable per agent, base body without
             assert.equal(getModelVisualIdentity(model, 'max', provider, id).spriteId, body, 'effort never changes the body');
             bodies.add(body);
         }
-        assert.deepEqual([...bodies].sort(), [base, `${base}.b`], model);
+        assert.deepEqual([...bodies].sort(), [base, `${base}.b`, `${base}.c`], model);
     }
 });
 
@@ -295,7 +295,7 @@ test('Gemini 4 periodic-element models resolve for Gemini and Antigravity, with 
         neonBodies.add(getModelVisualIdentity('gemini-4-neon', 'xhigh', 'antigravity', `agent-${i}`).spriteId);
     }
     assert.deepEqual([...carbonBodies].sort(), ['agent.gemini.carbon', 'agent.gemini.carbon.b']);
-    assert.deepEqual([...neonBodies].sort(), ['agent.gemini.neon', 'agent.gemini.neon.b']);
+    assert.deepEqual([...neonBodies].sort(), ['agent.gemini.neon', 'agent.gemini.neon.b', 'agent.gemini.neon.c']);
 });
 
 test('registry and defaults cover every manifest agent sprite in both directions', (t) => {
@@ -349,10 +349,10 @@ test('Phase 5A defaultSpriteIdForProvider and legacy sprite re-routing resolve t
 
 test('Phase 5B DeepSeek Flash off/low/high/max ladder pairs base and .b deterministically', () => {
     for (const [effort, expectedPair] of [
-        ['off', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
-        ['none', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
-        [null, ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
-        ['low', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
+        ['off', ['agent.deepseek.flash', 'agent.deepseek.flash.b', 'agent.deepseek.flash.c']],
+        ['none', ['agent.deepseek.flash', 'agent.deepseek.flash.b', 'agent.deepseek.flash.c']],
+        [null, ['agent.deepseek.flash', 'agent.deepseek.flash.b', 'agent.deepseek.flash.c']],
+        ['low', ['agent.deepseek.flash', 'agent.deepseek.flash.b', 'agent.deepseek.flash.c']],
         ['high', ['agent.deepseek.flash.high', 'agent.deepseek.flash.high.b']],
         ['max', ['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']],
         ['xhigh', ['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']],

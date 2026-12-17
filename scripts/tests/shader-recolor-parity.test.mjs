@@ -22,7 +22,7 @@ const trims = ['#e85d75', '#48b89f', '#d9a441', null];
 const manifest = JSON.parse(readFileSync(join(spritesRoot, 'characters/roster-palettes.json')));
 
 test('every sheet and strip texel matches the legacy palette swap for all variants and trims', t => {
-    assert.equal(roster.length, 40);
+    assert.equal(roster.length, 46);
     let pixels = 0, images = 0, overlap = 0;
     const lut = new AgentPaletteLutTable();
     const legacy = Object.create(Compositor.prototype);

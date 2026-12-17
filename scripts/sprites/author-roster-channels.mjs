@@ -35,10 +35,12 @@ const PROFILES = Object.freeze({
     'agent.claude.fable': character('fabric', 0.10, ['#f9c855', '#f9cc57', '#f6c658']),
     // Second Fable body: no shoulder motes, so no reviewed glow source.
     'agent.claude.fable.b': character('fabric'),
+    'agent.claude.fable.c': character('fabric'),
     // The rune tablet is pale stone: no reviewed glow source on this body.
     'agent.claude.mythos': character('fabric'),
     'agent.claude.opus': character('fabric'),
     'agent.claude.opus.b': character('fabric'),
+    'agent.claude.opus.c': character('fabric'),
     'agent.claude.sonnet': {
         ...character('fabric', 0.12, ['#d59cfb', '#c15df4', '#dba4f2']),
         // Reviewed source palette (pass 2 crescent-staff body): exposed face,
@@ -65,10 +67,12 @@ const PROFILES = Object.freeze({
     // Sampled 2026-10-13: the reactor core's oranges (chest height, front facings).
     'agent.codex.gpt56sol': character('metal', 0.18, ['#cb6728', '#d26e1b', '#9b3c0f']),
     'agent.codex.gpt56sol.b': character('metal'),
+    'agent.codex.gpt56sol.c': character('metal'),
     // Sampled 2026-10-13 from the sheet: the violet visor slit only (head rows).
     'agent.codex.gpt6astra': character('metal', 0.16, ['#9d73d4', '#8e6dc3']),
     // Second Astra body: open-faced, no visor slit, so no reviewed glow source.
     'agent.codex.gpt6astra.b': character('metal'),
+    'agent.codex.gpt6astra.c': character('metal'),
     'agent.gemini.base': character('glass-rune', 0.10, ['#9ab3d9', '#a5bef3', '#9eaae9']),
     'agent.gemini.carbon': character('glass-rune', 0.16, ['#e7fcfc', '#cbfbfb', '#a7f9f9', '#7bf1f0']),
     'agent.gemini.carbon.b': character('glass-rune', 0.16, ['#a9f5f7', '#76d2da', '#b9e3e8', '#cef2f2']),
@@ -79,6 +83,9 @@ const PROFILES = Object.freeze({
     ]),
     'agent.gemini.neon.b': character('glass-rune', 0.16, [
         '#d3ffff', '#9cf7f8', '#53e3e3', '#50ced1', '#40a9b3',
+    ]),
+    'agent.gemini.neon.c': character('glass-rune', 0.16, [
+        '#60dfdf', '#60bcbe',
     ]),
     'agent.gemini.hydrogen': character('glass-rune', 0.12, ['#c2feff', '#81f5f9', '#85d4f3', '#94e1f2']),
     'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),
@@ -91,6 +98,7 @@ const PROFILES = Object.freeze({
     // through the 2026-10-15 value lift (scripts/sprites/value-lift.mjs).
     'agent.deepseek.flash': character('earth', 0.08, ['#77dabf', '#72eac0', '#c1f0e9']),
     'agent.deepseek.flash.b': character('earth', 0.08, ['#41d08e', '#2cbb78']),
+    'agent.deepseek.flash.c': character('earth', 0.08, ['#48ca88', '#3ab578']),
     'agent.deepseek.flash.high': character('earth', 0.10, ['#b9eee2', '#2efad0']),
     'agent.deepseek.flash.high.b': character('earth', 0.10, ['#bcf5ef', '#38c7a1']),
     'agent.deepseek.flash.xhigh': character('earth', 0.12, ['#bbf6e7', '#b8fae8']),

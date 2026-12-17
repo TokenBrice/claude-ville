@@ -69,6 +69,7 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.deepseek.pro.b': 27,
     'agent.deepseek.flash': 28,
     'agent.deepseek.flash.b': 24,
+    'agent.deepseek.flash.c': 21,
     'agent.deepseek.flash.high': 27,
     'agent.deepseek.flash.high.b': 23,
     'agent.deepseek.flash.xhigh': 27,
@@ -88,8 +89,10 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     // Codex
     'agent.codex.gpt6astra': 26,
     'agent.codex.gpt6astra.b': 27,
+    'agent.codex.gpt6astra.c': 20,
     'agent.codex.gpt56sol': 26,
     'agent.codex.gpt56sol.b': 26,
+    'agent.codex.gpt56sol.c': 31,
     'agent.codex.gpt56terra': 27,
     'agent.codex.gpt56luna': 27,
     'agent.codex.gpt56luna.b': 27,
