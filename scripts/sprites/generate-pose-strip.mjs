@@ -306,8 +306,11 @@ const PROPS = Object.freeze({
     'agent.claude.haiku': { prop: 'a short wooden wand with a small green spark', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
     'agent.claude.sonnet': { prop: 'a tall slim wooden staff topped with a crescent-shaped violet crystal', hands: { south: 'left', 'south-east': 'right', east: 'right', 'north-east': 'right', north: 'right', 'north-west': 'left', west: 'left', 'south-west': 'left' } },
     'agent.deepseek.flash': { prop: 'a short dagger held low', hands: { west: 'right' } },
+    'agent.deepseek.flash.b': { prop: 'a short dagger sheathed at hip', hands: {} },
     'agent.deepseek.flash.high': { prop: 'a wooden longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
+    'agent.deepseek.flash.high.b': { prop: 'a wooden recurve shortbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
     'agent.deepseek.flash.xhigh': { prop: 'a wooden longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
+    'agent.deepseek.flash.xhigh.b': { prop: 'a wooden recurve longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
     'agent.deepseek.pro': { prop: 'a curved scimitar held low', hands: { 'south-east': 'left', east: 'left', west: 'right', 'south-west': 'right' } },
 });
 

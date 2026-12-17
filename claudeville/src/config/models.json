@@ -324,6 +324,7 @@
             "id": "deepseek.flash", "provider": "deepseek", "match": ["deepseek-flash"], "sample": "deepseek/deepseek-flash",
             "label": "DeepSeek V4.1 Flash", "shortLabel": "DS Flash", "modelClass": "flash", "modelTier": "swift", "mood": "quick",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 1000000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -339,6 +340,7 @@
             "id": "deepseek.v4-flash", "provider": "deepseek", "match": ["deepseek-v4-flash", "v4-flash"], "sample": "deepseek/deepseek-v4-flash",
             "label": "DeepSeek V4 Flash", "shortLabel": "DS Flash", "modelClass": "v4-flash", "modelTier": "swift", "mood": "quick",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 1000000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -346,6 +348,7 @@
             "id": "deepseek.reasoner", "provider": "deepseek", "match": ["deepseek-reasoner", "reasoner"], "sample": "deepseek/deepseek-reasoner",
             "label": "DeepSeek Reasoner", "shortLabel": "DS Reasoner", "modelClass": "reasoner", "modelTier": "balanced", "mood": "deliberate",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"],
             "contextWindow": 128000, "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }
         },
@@ -619,6 +622,7 @@
             "pricingKey": "deepseek", "pricing": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheCreate": 0 }, "contextWindow": 1000000,
             "label": "DeepSeek", "shortLabel": "DeepSeek", "modelClass": "deepseek", "modelTier": null, "mood": "balanced",
             "spriteId": "agent.deepseek.flash", "paletteKey": "deepseek", "color": "#7cf4c8",
+            "spriteVariants": ["agent.deepseek.flash", "agent.deepseek.flash.b"],
             "trim": ["#7cf4c8", "#45dca8", "#c8fff0"], "accent": ["#d8fff4", "#7cf4c8", "#6dd7ff"]
         },
         "grok": {

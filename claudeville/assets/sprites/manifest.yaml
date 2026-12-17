@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v079-roster"
+  assetVersion: "2026-12-17-v079-deepseek-b"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1818,6 +1818,153 @@ characters:
   # character_ids: base=831e8a22-50bc-4e45-985d-8c32b8e81f6b
   #                composer=f70b6f4c-b250-40bd-b1ad-fcb1a16a17a2
   # Reassemble: node scripts/sprites/generate-character-mcp.mjs --id=<id> --zip=...
+
+  - id: agent.deepseek.flash.b
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.deepseek.flash.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 64 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [51, 41], w: [38, 41], se: [59, 41], sw: [35, 40] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [55, 41], w: [35, 42], se: [57, 42], sw: [31, 42] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 63, south-west: 64 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "6741ddcd-f21d-4339-8d1c-a5b96726c58f"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: 6741ddcd-f21d-4339-8d1c-a5b96726c58f, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "DeepSeek Flash forest scout woman, deep forest-green fitted leather tunic with bronze trim, hood-down emerald scarf with glowing teal trim, braided dark brown hair, short green cloak with teal edging, curved dagger sheathed at hip, dark green leggings and boots, no bow, heroic high-fantasy RPG silhouette, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.deepseek.flash.b/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.b/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.b/portrait.celebrate.png
+    portraitCrop: { x: 31, y: 12, w: 32, h: 32 }
+    palette_layer: deepseek
+    # Value-lifted ONCE at k=1.6 during master prep (2026-12-17); do not re-lift.
+    paletteSource: { robe: ['#3a6247', '#192e21'], trim: '#41d08e' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: earth
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.deepseek.flash.b.rune-edging, kind: rune, geometry: sidecar, strength: 0.08 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.deepseek.flash.high.b
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.deepseek.flash.high.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 63 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 43], w: [34, 43], se: [56, 42], sw: [36, 42] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [58, 42], w: [34, 43], se: [56, 42], sw: [36, 42] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 63, south-west: 63 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "17e79538-f9ad-4b7f-ba61-4446a21f0748"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: 17e79538-f9ad-4b7f-ba61-4446a21f0748, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "DeepSeek Flash scout archer woman, forest-green leather armor, feathered emerald cap, green cloak with glowing teal rune, quiver on back, holding wooden recurve shortbow, heroic high-fantasy RPG silhouette, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.deepseek.flash.high.b/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.high.b/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.high.b/portrait.celebrate.png
+    portraitCrop: { x: 30, y: 10, w: 32, h: 32 }
+    palette_layer: deepseek
+    # Value-lifted ONCE at k=1.6 during master prep (2026-12-17); do not re-lift.
+    paletteSource: { robe: ['#396c4d', '#173a2d'], trim: '#38c7a1' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: earth
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.deepseek.flash.high.b.rune-edging, kind: rune, geometry: sidecar, strength: 0.10 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.deepseek.flash.xhigh.b
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.deepseek.flash.xhigh.b/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 64 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 44], w: [34, 44], se: [56, 42], sw: [36, 42] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [58, 44], w: [34, 44], se: [56, 42], sw: [36, 42] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 63, south-west: 64 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "6a1fb694-e199-414a-92ba-eae9413193b7"
+        generationSize: 92
+        generationMode: pixminimax
+    provenance: { characterId: 6a1fb694-e199-414a-92ba-eae9413193b7, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
+    tool: create_character
+    prompt: "DeepSeek Flash veteran ranger woman, layered forest-green leather armor, ornate bronze pauldron, dark green hood and mask, layered rune-trimmed cloak, full quiver, holding recurve longbow, apex heroic RPG silhouette, 8-direction pixel art"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.deepseek.flash.xhigh.b/portrait.png
+    portraitAlert: characters/agent.deepseek.flash.xhigh.b/portrait.alert.png
+    portraitCelebrate: characters/agent.deepseek.flash.xhigh.b/portrait.celebrate.png
+    portraitCrop: { x: 30, y: 12, w: 32, h: 32 }
+    palette_layer: deepseek
+    # Value-lifted ONCE at k=1.6 during master prep (2026-12-17); do not re-lift.
+    paletteSource: { robe: ['#38624a', '#193328'], trim: '#68bea4' }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: earth
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.deepseek.flash.xhigh.b.rune-edging, kind: rune, geometry: sidecar, strength: 0.12 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
   - id: agent.grok.base
     tool: create_character
     prompt: "Grok cosmic truthseeker herald, deep void-black traveler coat with glowing electric cyan constellation embroidery, short navy starfield cloak dusted with tiny white stars, confident irreverent smirk on a readable face, silver-white swept hair with one cyan lightning streak, small cyan star mote orbiting near the shoulder, brown leather satchel of cosmic charts at the hip, dark boots, open empty hands, lean upright heroic explorer stance, strong cyan rim light for a crisp readable silhouette, identical outfit and colors from every viewing angle, isolated character on transparent background, no scenery, no ground tile, no plate armor, no wizard hat, no staff, no bow, no daggers, no mask, no horns, 8-direction pixel art"

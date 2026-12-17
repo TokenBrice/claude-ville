@@ -90,8 +90,11 @@ const PROFILES = Object.freeze({
     // on the cloak's rune edging, not the leather body greens. Re-mapped
     // through the 2026-10-15 value lift (scripts/sprites/value-lift.mjs).
     'agent.deepseek.flash': character('earth', 0.08, ['#77dabf', '#72eac0', '#c1f0e9']),
+    'agent.deepseek.flash.b': character('earth', 0.08, ['#41d08e', '#2cbb78']),
     'agent.deepseek.flash.high': character('earth', 0.10, ['#b9eee2', '#2efad0']),
+    'agent.deepseek.flash.high.b': character('earth', 0.10, ['#bcf5ef', '#38c7a1']),
     'agent.deepseek.flash.xhigh': character('earth', 0.12, ['#bbf6e7', '#b8fae8']),
+    'agent.deepseek.flash.xhigh.b': character('earth', 0.12, ['#bff3e5', '#68bea4']),
     'agent.grok.base': character('fabric', 0.14, ['#46a9d1', '#59d3e4']),
     'agent.grok.base.b': character('fabric', 0.14, ['#f6b23e', '#ee7c24', '#4cc6d6']),
     'agent.zai.glm': character('fabric', 0.12, ['#40865d', '#569c77', '#70ca84']),

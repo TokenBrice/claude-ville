@@ -19,6 +19,7 @@ const DEFAULT_CODEX_IDENTITY = Object.freeze({
 });
 
 const EFFORT_LABELS = Object.freeze({
+    off: 'off',
     none: 'none',
     low: 'low',
     medium: 'med',
@@ -55,11 +56,13 @@ const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
     gpt6astra: 'worldsplitter',
 });
 
-// DeepSeek Flash's body upgrades with effort — shortbow archer at 'high',
-// longbow ranger at 'xhigh' — so the ladder tops out where Codex folds 'max'.
-const DEEPSEEK_FLASH_SPRITE_BY_EFFORT = Object.freeze({
-    high: 'agent.deepseek.flash.high',
-    xhigh: 'agent.deepseek.flash.xhigh',
+// DeepSeek Flash's body upgrades with effort — base scout at off/none/low/med,
+// shortbow archer at 'high', longbow ranger at 'xhigh'/'max' — each rung paired
+// with its `.b` sibling body and resolved deterministically per `agentId`.
+const DEEPSEEK_FLASH_SPRITES_BY_EFFORT = Object.freeze({
+    base: Object.freeze(['agent.deepseek.flash', 'agent.deepseek.flash.b']),
+    high: Object.freeze(['agent.deepseek.flash.high', 'agent.deepseek.flash.high.b']),
+    xhigh: Object.freeze(['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']),
 });
 
 const DEFAULT_EFFORT_RENDERING = Object.freeze({
@@ -82,9 +85,9 @@ export function defaultSpriteIdForProvider(provider) {
 // Sprite ids selected by rendering policy rather than by a registry row:
 // currently the DeepSeek Flash effort-ladder variants. The registry completeness
 // test accepts these alongside registry rows and provider defaults.
-export const POLICY_SPRITE_IDS = Object.freeze([
-    ...Object.values(DEEPSEEK_FLASH_SPRITE_BY_EFFORT),
-]);
+export const POLICY_SPRITE_IDS = Object.freeze(
+    Object.values(DEEPSEEK_FLASH_SPRITES_BY_EFFORT).flat(),
+);
 
 function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = false } = {}) {
     const equipment = CODEX_EQUIPMENT_BY_CLASS[modelClass] || null;
@@ -238,11 +241,15 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
 
     if (row.paletteKey !== 'codex') {
         // DeepSeek Flash is the one non-Codex row whose body upgrades with
-        // effort. Only the sheet lookup folds 'max' into 'xhigh'; the reported
-        // tier, crest, floor ring, and label all keep the literal tier.
-        const ladderSprite = row.spriteId === 'agent.deepseek.flash'
-            ? DEEPSEEK_FLASH_SPRITE_BY_EFFORT[normalizeCodexEffortTier(effortTier)]
+        // effort (off/low/high/max). Only the sheet lookup folds 'max' into
+        // 'xhigh'; each rung pairs base + `.b` via agentBodySpriteId so swarms
+        // keep visual variety at every reasoning tier.
+        const ladderPair = row.spriteId === 'agent.deepseek.flash'
+            ? (DEEPSEEK_FLASH_SPRITES_BY_EFFORT[normalizeCodexEffortTier(effortTier)] || DEEPSEEK_FLASH_SPRITES_BY_EFFORT.base)
             : null;
+        const resolvedSpriteId = ladderPair
+            ? agentBodySpriteId(ladderPair[0], ladderPair, agentId)
+            : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId);
         // Neon expresses effort natively through its prism-arc/lumen-core
         // emissive charge and floating crystal prism pip; Claude wizard models
         // (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex effort
@@ -263,7 +270,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             ...(isNeon || isClaudeWizard || hasProviderRegalia ? { allowRuntimeEffortAccessory: false } : null),
             effortAccessory,
             effortFloorRing,
-            spriteId: ladderSprite || agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
+            spriteId: resolvedSpriteId,
         };
     }
 
@@ -290,7 +297,7 @@ export function formatModelLabel(model, effort, provider = '') {
     const identity = getModelVisualIdentity(model, effort, provider);
     let label = identity.shortLabel || String(model || '?');
     const effortTier = identity.effortTier;
-    if (effortTier && effortTier !== 'none') {
+    if (effortTier && effortTier !== 'none' && effortTier !== 'off') {
         label += ` ${EFFORT_LABELS[effortTier] || effortTier}`;
     }
     return label

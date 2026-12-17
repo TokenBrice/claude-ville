@@ -249,10 +249,12 @@ test('GLM bodies: the grandmaster and the abbot, for omp-hosted and unknown z.AI
         for (let i = 0; i < 64; i++) bodies.add(getModelVisualIdentity(model, null, provider, `agent-${i}`).spriteId);
         assert.deepEqual([...bodies].sort(), ['agent.zai.glm', 'agent.zai.glm.b'], `${provider}/${model}`);
     }
-    // GLM Flash keeps its single body, and the DeepSeek effort ladder still
-    // wins over any body choice: max folds into the xhigh sheet.
+    // GLM Flash keeps its single body, and the DeepSeek effort ladder resolves
+    // the paired xhigh/.b rung for max.
     assert.equal(getModelVisualIdentity('glm-5.3-flash', null, 'zai', 'agent-1').spriteId, 'agent.zai.flash');
-    assert.equal(getModelVisualIdentity('deepseek-flash', 'max', 'omp', 'agent-1').spriteId, 'agent.deepseek.flash.xhigh');
+    assert.ok(['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b'].includes(
+        getModelVisualIdentity('deepseek-flash', 'max', 'omp', 'agent-1').spriteId,
+    ));
 });
 
 test('Gemini 4 periodic-element models resolve for Gemini and Antigravity, with two Carbon bodies', () => {
@@ -343,6 +345,29 @@ test('Phase 5A defaultSpriteIdForProvider and legacy sprite re-routing resolve t
     assert.deepEqual([...grokBodies].sort(), ['agent.grok.base', 'agent.grok.base.b']);
 
     assert.equal(getModelVisualIdentity('deepseek/deepseek-reasoner', null, 'deepseek').spriteId, 'agent.deepseek.flash');
+});
+
+test('Phase 5B DeepSeek Flash off/low/high/max ladder pairs base and .b deterministically', () => {
+    for (const [effort, expectedPair] of [
+        ['off', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
+        ['none', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
+        [null, ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
+        ['low', ['agent.deepseek.flash', 'agent.deepseek.flash.b']],
+        ['high', ['agent.deepseek.flash.high', 'agent.deepseek.flash.high.b']],
+        ['max', ['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']],
+        ['xhigh', ['agent.deepseek.flash.xhigh', 'agent.deepseek.flash.xhigh.b']],
+    ]) {
+        const noId = getModelVisualIdentity('deepseek-flash', effort, 'deepseek');
+        assert.equal(noId.spriteId, expectedPair[0], `effort=${effort} without agentId`);
+        const seen = new Set(Array.from({ length: 32 }, (_, i) => getModelVisualIdentity('deepseek-flash', effort, 'deepseek', `ds-${i}`).spriteId));
+        assert.deepEqual([...seen].sort(), expectedPair, `effort=${effort} splits across ${expectedPair}`);
+    }
+    assert.equal(getModelVisualIdentity('deepseek-flash', 'off', 'deepseek').effortFloorRing, null);
+    assert.equal(getModelVisualIdentity('deepseek-flash', 'off', 'deepseek').effortAccessory, null);
+    assert.equal(getModelVisualIdentity('deepseek-flash', 'low', 'deepseek').effortFloorRing, 'overlay.status.effortLow');
+    assert.equal(getModelVisualIdentity('deepseek-flash', 'high', 'deepseek').effortFloorRing, 'overlay.status.effortHigh');
+    assert.equal(getModelVisualIdentity('deepseek-flash', 'max', 'deepseek').effortAccessory, 'effortMax');
+    assert.equal(browserFormatModelLabel('deepseek-flash', 'off', 'deepseek'), 'DS Flash');
 });
 
 test('Gemini 4 tiers follow Google\'s lineup: Carbon on top, Neon with the flagship it replaced', () => {

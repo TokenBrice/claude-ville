@@ -68,8 +68,11 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.deepseek.pro': 27,
     'agent.deepseek.pro.b': 27,
     'agent.deepseek.flash': 28,
+    'agent.deepseek.flash.b': 24,
     'agent.deepseek.flash.high': 27,
+    'agent.deepseek.flash.high.b': 23,
     'agent.deepseek.flash.xhigh': 27,
+    'agent.deepseek.flash.xhigh.b': 23,
     // Gemini (non-Neon; Neon uses NeonEffortPrism)
     'agent.gemini.carbon': 28,
     'agent.gemini.carbon.b': 28,
