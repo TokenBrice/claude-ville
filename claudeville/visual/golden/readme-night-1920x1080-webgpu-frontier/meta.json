@@ -8,7 +8,7 @@
     "bodyOverlapPairs": 0,
     "hiddenHeads": 0,
     "intentional": {
-      "depthOverlapPairs": 4,
+      "depthOverlapPairs": 3,
       "xrayHeads": 0
     },
     "examples": {
@@ -18,7 +18,7 @@
     }
   },
   "caseId": "readme-night-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-12T01:45:29.671Z",
+  "capturedAt": "2026-12-17T12:18:30.149Z",
   "scenario": "readme-showcase",
   "hour": 22,
   "weather": "clear",
@@ -73,19 +73,19 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 22138,
+    "elapsedMs": 14647,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e1:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:12,|retry:0|props:0",
-    "presentGeneration": 14,
+    "presentGeneration": 15,
     "centerRgb": [
-      55,
-      59,
-      94
+      88,
+      101,
+      119
     ],
     "greenFillShare": 0,
-    "distinctInteriorColors": 162
+    "distinctInteriorColors": 161
   },
   "attributionFormat": "r32uint",
-  "recordsCount": 949,
+  "recordsCount": 946,
   "marksCount": 16,
   "records": [
     {
@@ -2208,3576 +2208,3558 @@
     },
     {
       "index": 353,
-      "id": "ground:terrain-surface:prop:veg.lilypad:16.15,20.95",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 354,
-      "id": "ground:terrain-surface:prop:veg.lilypad:16.6,20.8",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 355,
       "id": "ground:terrain-surface:prop:veg.flower.b:19.8,22.5",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 356,
+      "index": 354,
       "id": "ground:terrain-surface:prop:prop.well:12.5,27.5",
       "layer": 0,
       "flags": 262144
     },
     {
-      "index": 357,
+      "index": 355,
       "id": "ground:terrain-surface:prop:prop.fence.neSw:8,28",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 358,
+      "index": 356,
       "id": "ground:terrain-surface:prop:prop.marketStall:17,30",
       "layer": 0,
       "flags": 262144
     },
     {
-      "index": 359,
+      "index": 357,
       "id": "ground:terrain-surface:prop:prop.marketStall.ochre:16,37",
       "layer": 0,
       "flags": 262144
     },
     {
-      "index": 360,
+      "index": 358,
       "id": "ground:terrain-surface:prop:prop.marketStall.canvas:21,38",
       "layer": 0,
       "flags": 262144
     },
     {
-      "index": 361,
+      "index": 359,
       "id": "ground:terrain-surface:prop:prop.milestone:17,38",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 362,
+      "index": 360,
       "id": "ground:terrain-surface:prop:prop.wellTrough:11.3,27.8",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 363,
+      "index": 361,
       "id": "ground:terrain-surface:prop:prop.marketStall.bread:17,33",
       "layer": 0,
       "flags": 262144
     },
     {
-      "index": 364,
+      "index": 362,
       "id": "ground:terrain-surface:prop:prop.lantern:19,29",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 365,
+      "index": 363,
       "id": "ground:terrain-surface:prop:prop.lantern:18,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 366,
+      "index": 364,
       "id": "ground:terrain-surface:prop:prop.lantern:16.5,26.4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 367,
+      "index": 365,
       "id": "ground:terrain-surface:prop:prop.lantern:19.6,21.6",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 368,
+      "index": 366,
       "id": "ground:terrain-surface:prop:prop.wheelbarrow:15.4,36.5",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 369,
+      "index": 367,
       "id": "ground:offshore:limestoneArch",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 370,
+      "index": 368,
       "id": "ground:offshore:prop.farShore.b",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 371,
+      "index": 369,
       "id": "ground:offshore:west.farShore.b",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 372,
+      "index": 370,
       "id": "ground:offshore:prop.farShore.a",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 373,
+      "index": 371,
       "id": "ground:offshore:west.seaStack.a",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 374,
+      "index": 372,
       "id": "ground:offshore:west.farShore.a",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 375,
+      "index": 373,
       "id": "ground:offshore:west.seaStack.c",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 376,
+      "index": 374,
       "id": "ground:semantics",
       "layer": 0,
       "flags": 4
     },
     {
-      "index": 377,
+      "index": 375,
       "id": "ground:lampshade:0",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 378,
+      "index": 376,
       "id": "ground:lampshade:1",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 379,
+      "index": 377,
       "id": "ground:lampshade:2",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 380,
+      "index": 378,
       "id": "ground:lampshade:3",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 381,
+      "index": 379,
       "id": "ground:lampshade:4",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 382,
+      "index": 380,
       "id": "ground:lampshade:5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 383,
+      "index": 381,
       "id": "ground:lampshade:6",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 384,
+      "index": 382,
       "id": "ground:building:archive",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 385,
+      "index": 383,
       "id": "ground:readme-onyx:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 386,
+      "index": 384,
       "id": "ground:readme-onyx:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 387,
+      "index": 385,
       "id": "ground:readme-hazel:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 388,
+      "index": 386,
       "id": "ground:readme-hazel:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 389,
+      "index": 387,
       "id": "ground:readme-iris:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 390,
+      "index": 388,
       "id": "ground:readme-iris:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 391,
+      "index": 389,
       "id": "ground:readme-tomo:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 392,
+      "index": 390,
       "id": "ground:readme-tomo:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 393,
+      "index": 391,
       "id": "ground:readme-argos:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 394,
+      "index": 392,
       "id": "ground:readme-argos:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 395,
+      "index": 393,
       "id": "ground:readme-sol:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 396,
+      "index": 394,
       "id": "ground:readme-sol:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 397,
+      "index": 395,
       "id": "ground:readme-sybil:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 398,
+      "index": 396,
       "id": "ground:readme-sybil:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 399,
+      "index": 397,
       "id": "ground:readme-lumen:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 400,
+      "index": 398,
       "id": "ground:readme-lumen:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 401,
+      "index": 399,
       "id": "ground:readme-pip:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 402,
+      "index": 400,
       "id": "ground:readme-pip:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 403,
+      "index": 401,
       "id": "ground:readme-sage:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 404,
+      "index": 402,
       "id": "ground:readme-sage:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 405,
+      "index": 403,
       "id": "ground:zai-glmth_mpb63pdk_1e8b50af:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 406,
+      "index": 404,
       "id": "ground:zai-glmth_mpb63pdk_1e8b50af:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 407,
+      "index": 405,
       "id": "ground:building:command",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 408,
+      "index": 406,
       "id": "ground:readme-kestrel:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 409,
+      "index": 407,
       "id": "ground:readme-kestrel:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 410,
+      "index": 408,
       "id": "ground:readme-lark:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 411,
+      "index": 409,
       "id": "ground:readme-lark:status",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 412,
+      "index": 410,
       "id": "ground:readme-moss:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 413,
+      "index": 411,
       "id": "ground:readme-moss:status",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 414,
+      "index": 412,
       "id": "ground:building:tavern",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 415,
+      "index": 413,
       "id": "ground:readme-juniper:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 416,
+      "index": 414,
       "id": "ground:readme-juniper:status",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 417,
+      "index": 415,
       "id": "ground:readme-flint:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 418,
+      "index": 416,
       "id": "ground:readme-flint:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 419,
+      "index": 417,
       "id": "ground:readme-rowan:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 420,
+      "index": 418,
       "id": "ground:readme-rowan:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 421,
+      "index": 419,
       "id": "ground:readme-cinder:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 422,
+      "index": 420,
       "id": "ground:readme-quill:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 423,
+      "index": 421,
       "id": "ground:building:mine",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 424,
+      "index": 422,
       "id": "ground:tree:15.95,28.7",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 425,
+      "index": 423,
       "id": "ground:tree:16.7,28",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 426,
+      "index": 424,
       "id": "ground:tree:17.6,27.4",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 427,
+      "index": 425,
       "id": "ground:readme-spark:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 428,
+      "index": 426,
       "id": "ground:readme-spark:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 429,
+      "index": 427,
       "id": "ground:tree:22.854085365335923,27.079082055532762",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 430,
+      "index": 428,
       "id": "ground:readme-tansy:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 431,
+      "index": 429,
       "id": "ground:readme-tansy:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 432,
+      "index": 430,
       "id": "ground:readme-basalt:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 433,
+      "index": 431,
       "id": "ground:readme-basalt:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 434,
+      "index": 432,
       "id": "ground:readme-terra:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 435,
+      "index": 433,
       "id": "ground:readme-terra:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 436,
+      "index": 434,
       "id": "ground:readme-ember:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 437,
+      "index": 435,
       "id": "ground:readme-ember:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 438,
+      "index": 436,
       "id": "ground:building:forge",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 439,
+      "index": 437,
       "id": "ground:building:taskboard",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 440,
+      "index": 438,
       "id": "ground:reflect:agent:readme-spark",
       "layer": 2,
       "flags": 540706
     },
     {
-      "index": 441,
+      "index": 439,
       "id": "cache-water:prop.well:12.5,27.5",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 442,
+      "index": 440,
       "id": "cache-water:prop.archiveCistern:1,18",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 443,
+      "index": 441,
       "id": "bridge-emitter:west-river-plank",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 444,
+      "index": 442,
       "id": "bridge-emitter:central-river-bridge",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 445,
+      "index": 443,
       "id": "bridge-emitter:north-farm-bridge",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 446,
+      "index": 444,
       "id": "cache-emitter:prop.lantern:12.5,35.4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 447,
+      "index": 445,
       "id": "cache-emitter:prop.lantern:11.2,17.3",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 448,
+      "index": 446,
       "id": "cache-emitter:prop.lantern:22.5,19.75",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 449,
+      "index": 447,
       "id": "cache-emitter:prop.plazaBrazier.lit:12,18",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 450,
+      "index": 448,
       "id": "cache-emitter:prop.plazaBrazier.lit:26,32",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 451,
+      "index": 449,
       "id": "cache-emitter:prop.archiveCistern:1,18",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 452,
+      "index": 450,
       "id": "cache-emitter:prop.lantern:6,22",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 453,
+      "index": 451,
       "id": "cache-emitter:prop.lantern:14,30",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 454,
+      "index": 452,
       "id": "cache-emitter:prop.lantern:19,29",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 455,
+      "index": 453,
       "id": "cache-emitter:prop.lantern:20,32",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 456,
+      "index": 454,
       "id": "cache-emitter:prop.lantern:18,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 457,
+      "index": 455,
       "id": "cache-emitter:prop.lantern:18,37",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 458,
+      "index": 456,
       "id": "cache-emitter:prop.lantern:6,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 459,
+      "index": 457,
       "id": "cache-emitter:prop.lantern:9,36",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 460,
+      "index": 458,
       "id": "cache-emitter:prop.lantern:25,21",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 461,
+      "index": 459,
       "id": "cache-emitter:prop.lantern:10,12",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 462,
+      "index": 460,
       "id": "cache-emitter:prop.lantern:15,7",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 463,
+      "index": 461,
       "id": "cache-emitter:prop.lantern:23,13",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 464,
+      "index": 462,
       "id": "cache-emitter:prop.lantern:27,17",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 465,
+      "index": 463,
       "id": "cache-emitter:prop.lantern:30,30",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 466,
+      "index": 464,
       "id": "cache-emitter:prop.lantern:21,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 467,
+      "index": 465,
       "id": "cache-emitter:prop.lantern:16.5,26.4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 468,
+      "index": 466,
       "id": "cache-emitter:prop.lantern:19.6,21.6",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 469,
+      "index": 467,
       "id": "prop:veg.reedClump:whole",
       "layer": 0,
       "flags": 1
     },
     {
+      "index": 468,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 469,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
       "index": 470,
-      "id": "prop:veg.cattailClump:whole",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 471,
-      "id": "prop:veg.cattailClump:whole",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 472,
       "id": "mist-halo:16",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 473,
+      "index": 471,
       "id": "mist-halo:15",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 474,
+      "index": 472,
       "id": "mist-halo:17",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 475,
+      "index": 473,
       "id": "mist-halo:9",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 476,
+      "index": 474,
       "id": "building.archive:column:0",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 477,
+      "index": 475,
       "id": "building.archive:column:1",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 478,
+      "index": 476,
       "id": "building.archive:column:1:part:bellLouvre",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 479,
+      "index": 477,
       "id": "prop:veg.boulder.mossy.small:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 480,
+      "index": 478,
       "id": "building.archive:column:2",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 481,
+      "index": 479,
       "id": "building.archive:column:2:part:bellLouvre",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 482,
+      "index": 480,
       "id": "building.archive:column:3",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 483,
+      "index": 481,
       "id": "building.archive:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 484,
+      "index": 482,
       "id": "prop:civic.pine.9.69:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 485,
+      "index": 483,
       "id": "building.archive:column:16",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 486,
+      "index": 484,
       "id": "building.archive:column:4",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 487,
+      "index": 485,
       "id": "building.archive:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 488,
+      "index": 486,
       "id": "mist-halo:2",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 489,
+      "index": 487,
       "id": "prop:guild.archive.stacks:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 490,
+      "index": 488,
       "id": "building.archive:column:15",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 491,
+      "index": 489,
       "id": "building.archive:column:5",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 492,
+      "index": 490,
       "id": "building.archive:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 493,
+      "index": 491,
       "id": "prop:guild.archive.stacks:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 494,
+      "index": 492,
       "id": "building.archive:column:14",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 495,
+      "index": 493,
       "id": "building.archive:column:6",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 496,
+      "index": 494,
       "id": "building.archive:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 497,
+      "index": 495,
       "id": "prop:guild.archive.stacks:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 498,
+      "index": 496,
       "id": "building.archive:column:13",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 499,
+      "index": 497,
       "id": "building.archive:column:13:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 500,
+      "index": 498,
       "id": "building.archive:column:7",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 501,
+      "index": 499,
       "id": "building.archive:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 502,
+      "index": 500,
       "id": "prop:civic.lectern.4.73:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 503,
+      "index": 501,
       "id": "prop:guild.archive.stacks:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 504,
+      "index": 502,
       "id": "building.archive:column:12",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 505,
+      "index": 503,
       "id": "building.archive:column:12:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 506,
+      "index": 504,
       "id": "agent:readme-onyx",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 507,
+      "index": 505,
       "id": "carried-artifact:readme-onyx",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 508,
+      "index": 506,
       "id": "carried-lantern:readme-onyx",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 509,
+      "index": 507,
       "id": "building.archive:column:8",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 510,
+      "index": 508,
       "id": "building.archive:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 511,
+      "index": 509,
       "id": "prop:guild.archive.stacks:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 512,
+      "index": 510,
       "id": "building.archive:column:11",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 513,
+      "index": 511,
       "id": "building.archive:column:11:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 514,
+      "index": 512,
       "id": "building.archive:column:9",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 515,
+      "index": 513,
       "id": "building.archive:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 516,
+      "index": 514,
       "id": "prop:guild.archive.stacks:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 517,
+      "index": 515,
       "id": "building.archive:column:10",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 518,
+      "index": 516,
       "id": "building.archive:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 519,
+      "index": 517,
       "id": "agent:readme-hazel",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 520,
+      "index": 518,
       "id": "carried-artifact:readme-hazel",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 521,
+      "index": 519,
       "id": "carried-lantern:readme-hazel",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 522,
+      "index": 520,
       "id": "agent:readme-iris",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 523,
+      "index": 521,
       "id": "carried-artifact:readme-iris",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 524,
+      "index": 522,
       "id": "carried-lantern:readme-iris",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 525,
+      "index": 523,
       "id": "agent:readme-tomo",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 526,
+      "index": 524,
       "id": "agent:readme-tomo-head",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 527,
+      "index": 525,
       "id": "carried-artifact:readme-tomo",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 528,
+      "index": 526,
       "id": "carried-lantern:readme-tomo",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 529,
+      "index": 527,
       "id": "prop:guild.archive.stacks:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 530,
+      "index": 528,
       "id": "agent:readme-argos",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 531,
+      "index": 529,
       "id": "carried-artifact:readme-argos",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 532,
+      "index": 530,
       "id": "carried-lantern:readme-argos",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 533,
+      "index": 531,
       "id": "agent:readme-sol",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 534,
+      "index": 532,
       "id": "carried-lantern:readme-sol",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 535,
+      "index": 533,
       "id": "agent:readme-sybil",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 536,
+      "index": 534,
       "id": "guild-bench:readme-sybil",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 537,
+      "index": 535,
       "id": "carried-artifact:readme-sybil",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 538,
+      "index": 536,
       "id": "carried-lantern:readme-sybil",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 539,
+      "index": 537,
       "id": "prop:civic.cypress.8.24:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 540,
+      "index": 538,
       "id": "prop:civic.lectern.7.76:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 541,
+      "index": 539,
       "id": "prop:civic.lectern.10.25:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 542,
+      "index": 540,
       "id": "agent:readme-lumen",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 543,
+      "index": 541,
       "id": "neon-prism:readme-lumen",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 544,
+      "index": 542,
       "id": "carried-lantern:readme-lumen",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 545,
+      "index": 543,
       "id": "agent:readme-pip",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 546,
+      "index": 544,
       "id": "guild-bench:readme-pip",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 547,
+      "index": 545,
       "id": "carried-artifact:readme-pip",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 548,
+      "index": 546,
       "id": "carried-lantern:readme-pip",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 549,
+      "index": 547,
       "id": "agent:readme-sage",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 550,
+      "index": 548,
       "id": "carried-artifact:readme-sage",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 551,
+      "index": 549,
       "id": "carried-lantern:readme-sage",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 552,
+      "index": 550,
       "id": "provider-regalia:zai-glmth_mpb63pdk_1e8b50af",
       "layer": 1,
       "flags": 0
     },
     {
-      "index": 553,
+      "index": 551,
       "id": "agent:zai-glmth_mpb63pdk_1e8b50af",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 554,
+      "index": 552,
       "id": "agent:zai-glmth_mpb63pdk_1e8b50af-head",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 555,
+      "index": 553,
       "id": "carried-artifact:zai-glmth_mpb63pdk_1e8b50af",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 556,
+      "index": 554,
       "id": "carried-lantern:zai-glmth_mpb63pdk_1e8b50af",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 557,
+      "index": 555,
       "id": "building.command:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 558,
+      "index": 556,
       "id": "building.command:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 559,
+      "index": 557,
       "id": "building.command:column:1:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 560,
+      "index": 558,
       "id": "building.command:column:1:part:banner",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 561,
+      "index": 559,
       "id": "building.command:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 562,
+      "index": 560,
       "id": "building.command:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 563,
+      "index": 561,
       "id": "building.command:column:2:part:banner",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 564,
+      "index": 562,
       "id": "building.command:column:2:part:brazierFlames",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 565,
+      "index": 563,
       "id": "building.command:column:17",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 566,
+      "index": 564,
       "id": "building.command:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 567,
+      "index": 565,
       "id": "building.command:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 568,
+      "index": 566,
       "id": "building.command:column:3:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 569,
+      "index": 567,
       "id": "building.command:column:3:part:banner",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 570,
+      "index": 568,
       "id": "building.command:column:3:part:brazierFlames",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 571,
+      "index": 569,
       "id": "building.command:column:16",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 572,
+      "index": 570,
       "id": "building.command:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 573,
+      "index": 571,
       "id": "building.command:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 574,
+      "index": 572,
       "id": "building.command:column:4:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 575,
+      "index": 573,
       "id": "building.command:column:4:part:brazierFlames",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 576,
+      "index": 574,
       "id": "building.command:column:15",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 577,
+      "index": 575,
       "id": "building.command:column:15:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 578,
+      "index": 576,
       "id": "mist-halo:6",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 579,
+      "index": 577,
       "id": "building.command:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 580,
+      "index": 578,
       "id": "building.command:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 581,
+      "index": 579,
       "id": "building.command:column:5:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 582,
+      "index": 580,
       "id": "building.command:column:5:part:brazierFlames",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 583,
+      "index": 581,
       "id": "building.command:column:14",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 584,
+      "index": 582,
       "id": "building.command:column:14:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 585,
+      "index": 583,
       "id": "agent:readme-kestrel",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 586,
+      "index": 584,
       "id": "carried-artifact:readme-kestrel",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 587,
+      "index": 585,
       "id": "carried-lantern:readme-kestrel",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 588,
+      "index": 586,
       "id": "building.command:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 589,
+      "index": 587,
       "id": "building.command:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 590,
+      "index": 588,
       "id": "building.command:column:6:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 591,
+      "index": 589,
       "id": "building.command:column:6:part:brazierFlames",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 592,
+      "index": 590,
       "id": "mist-halo:10",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 593,
+      "index": 591,
       "id": "prop:guild.command.portico:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 594,
+      "index": 592,
       "id": "building.command:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 595,
+      "index": 593,
       "id": "building.command:column:13:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 596,
+      "index": 594,
       "id": "building.command:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 597,
+      "index": 595,
       "id": "building.command:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 598,
+      "index": 596,
       "id": "prop:guild.command.portico:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 599,
+      "index": 597,
       "id": "prop:calendar.harvest-pumpkins-civic:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 600,
+      "index": 598,
       "id": "building.command:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 601,
+      "index": 599,
       "id": "building.command:column:12:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 602,
+      "index": 600,
       "id": "building.command:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 603,
+      "index": 601,
       "id": "building.command:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 604,
+      "index": 602,
       "id": "prop:guild.command.portico:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 605,
+      "index": 603,
       "id": "mist-halo:8",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 606,
+      "index": 604,
       "id": "building.command:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 607,
+      "index": 605,
       "id": "building.command:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 608,
+      "index": 606,
       "id": "building.command:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 609,
+      "index": 607,
       "id": "building.command:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 610,
+      "index": 608,
       "id": "prop:guild.command.portico:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 611,
+      "index": 609,
       "id": "building.command:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 612,
+      "index": 610,
       "id": "building.command:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 613,
+      "index": 611,
       "id": "agent:readme-lark",
       "layer": 2,
       "flags": 24609
     },
     {
-      "index": 614,
+      "index": 612,
       "id": "agent:readme-lark:queue-candle",
       "layer": 6,
       "flags": 8193
     },
     {
-      "index": 615,
+      "index": 613,
       "id": "agent:readme-moss",
       "layer": 2,
       "flags": 24609
     },
     {
-      "index": 616,
+      "index": 614,
       "id": "agent:readme-moss:queue-candle",
       "layer": 6,
       "flags": 8193
     },
     {
-      "index": 617,
+      "index": 615,
       "id": "prop:guild.command.portico:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 618,
+      "index": 616,
       "id": "prop:guild.command.portico:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 619,
+      "index": 617,
       "id": "mist-halo:7",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 620,
+      "index": 618,
       "id": "building.tavern:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 621,
+      "index": 619,
       "id": "building.tavern:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 622,
+      "index": 620,
       "id": "building.tavern:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 623,
+      "index": 621,
       "id": "building.tavern:column:2:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 624,
+      "index": 622,
       "id": "building.tavern:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 625,
+      "index": 623,
       "id": "building.tavern:column:3:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 626,
+      "index": 624,
       "id": "building.tavern:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 627,
+      "index": 625,
       "id": "building.tavern:column:4:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 628,
+      "index": 626,
       "id": "building.tavern:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 629,
+      "index": 627,
       "id": "building.tavern:column:5:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 630,
+      "index": 628,
       "id": "prop:prop.plazaFountain:whole",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 631,
+      "index": 629,
       "id": "agent:readme-juniper",
       "layer": 2,
       "flags": 24609
     },
     {
-      "index": 632,
+      "index": 630,
       "id": "agent:readme-juniper:queue-candle",
       "layer": 6,
       "flags": 8193
     },
     {
-      "index": 633,
+      "index": 631,
       "id": "prop:prop.plazaFountainWater:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 634,
+      "index": 632,
       "id": "prop:guild.command.portico:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 635,
+      "index": 633,
       "id": "building.tavern:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 636,
+      "index": 634,
       "id": "building.tavern:column:6:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 637,
+      "index": 635,
       "id": "prop:civic.dispatch.17.35:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 638,
+      "index": 636,
       "id": "building.tavern:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 639,
+      "index": 637,
       "id": "building.tavern:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 640,
+      "index": 638,
       "id": "building.tavern:column:7:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 641,
+      "index": 639,
       "id": "prop:rest-seat.stool.tavern-bar-w.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 642,
+      "index": 640,
       "id": "prop:rest-seat.stool.tavern-bar-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 643,
+      "index": 641,
       "id": "building.tavern:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 644,
+      "index": 642,
       "id": "building.tavern:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 645,
+      "index": 643,
       "id": "building.tavern:column:8:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 646,
+      "index": 644,
       "id": "prop:civic.cypress.18.17:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 647,
+      "index": 645,
       "id": "building.tavern:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 648,
+      "index": 646,
       "id": "building.tavern:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 649,
+      "index": 647,
       "id": "building.tavern:column:9:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 650,
+      "index": 648,
       "id": "prop:guild.tavern.arbor:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 651,
+      "index": 649,
       "id": "prop:rest-seat.stool.tavern-bar-mid.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 652,
+      "index": 650,
       "id": "agent:readme-flint",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 653,
+      "index": 651,
       "id": "agent:readme-flint-head",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 654,
+      "index": 652,
       "id": "carried-artifact:readme-flint",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 655,
+      "index": 653,
       "id": "carried-lantern:readme-flint",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 656,
+      "index": 654,
       "id": "agent:readme-rowan",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 657,
+      "index": 655,
       "id": "carried-artifact:readme-rowan",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 658,
+      "index": 656,
       "id": "carried-lantern:readme-rowan",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 659,
+      "index": 657,
       "id": "report-cairn:readme-rowan",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 660,
+      "index": 658,
       "id": "mist-halo:20",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 661,
+      "index": 659,
       "id": "prop:rest-seat.stool.tavern-bar-mid.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 662,
+      "index": 660,
       "id": "mist-halo:11",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 663,
+      "index": 661,
       "id": "building.tavern:column:17",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 664,
+      "index": 662,
       "id": "prop:tavern-arcade:column:0",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 665,
+      "index": 663,
       "id": "building.tavern:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 666,
+      "index": 664,
       "id": "building.tavern:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 667,
+      "index": 665,
       "id": "building.tavern:column:10:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 668,
+      "index": 666,
       "id": "prop:guild.tavern.arbor:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 669,
+      "index": 667,
       "id": "prop:tavern-arcade:column:1",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 670,
+      "index": 668,
       "id": "building.tavern:column:16",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 671,
+      "index": 669,
       "id": "building.tavern:column:16:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 672,
+      "index": 670,
       "id": "prop:tavern-arcade:column:2",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 673,
+      "index": 671,
       "id": "prop:guild.tavern.arbor:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 674,
+      "index": 672,
       "id": "prop:tavern-arcade:column:3",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 675,
+      "index": 673,
       "id": "mist-halo:21",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 676,
+      "index": 674,
       "id": "building.tavern:column:15",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 677,
+      "index": 675,
       "id": "building.tavern:column:15:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 678,
+      "index": 676,
       "id": "prop:tavern-arcade:column:4",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 679,
+      "index": 677,
       "id": "prop:guild.tavern.arbor:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 680,
+      "index": 678,
       "id": "prop:tavern-arcade:column:5",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 681,
+      "index": 679,
       "id": "building.tavern:column:14",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 682,
+      "index": 680,
       "id": "building.tavern:column:14:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 683,
+      "index": 681,
       "id": "prop:tavern-arcade:column:6",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 684,
+      "index": 682,
       "id": "prop:guild.tavern.arbor:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 685,
+      "index": 683,
       "id": "mist-halo:12",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 686,
+      "index": 684,
       "id": "prop:tavern-arcade:column:7",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 687,
+      "index": 685,
       "id": "building.tavern:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 688,
+      "index": 686,
       "id": "building.tavern:column:13:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 689,
+      "index": 687,
       "id": "prop:tavern-arcade:column:8",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 690,
+      "index": 688,
       "id": "prop:guild.tavern.arbor:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 691,
+      "index": 689,
       "id": "prop:tavern-arcade:column:9",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 692,
+      "index": 690,
       "id": "building.tavern:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 693,
+      "index": 691,
       "id": "building.tavern:column:12:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 694,
+      "index": 692,
       "id": "prop:tavern-arcade:column:10",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 695,
+      "index": 693,
       "id": "prop:guild.tavern.arbor:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 696,
+      "index": 694,
       "id": "prop:tavern-arcade:column:11",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 697,
+      "index": 695,
       "id": "prop:bridge.rail.central-river-bridge:column:19",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 698,
+      "index": 696,
       "id": "prop:bridge.rail.central-river-bridge:column:20",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 699,
+      "index": 697,
       "id": "prop:bridge.rail.central-river-bridge:column:21",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 700,
+      "index": 698,
       "id": "prop:bridge.rail.central-river-bridge:column:22",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 701,
+      "index": 699,
       "id": "prop:bridge.rail.central-river-bridge:column:18",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 702,
+      "index": 700,
       "id": "building.tavern:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 703,
+      "index": 701,
       "id": "building.tavern:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 704,
+      "index": 702,
       "id": "prop:tavern-arcade:column:12",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 705,
+      "index": 703,
       "id": "mist-halo:5",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 706,
+      "index": 704,
       "id": "prop:guild.tavern.arbor:column:7",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 707,
+      "index": 705,
       "id": "prop:bridge.rail.central-river-bridge:column:17",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 708,
+      "index": 706,
       "id": "prop:tavern-arcade:column:13",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 709,
+      "index": 707,
       "id": "prop:bridge.rail.central-river-bridge:column:16",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 710,
+      "index": 708,
       "id": "prop:tavern-arcade:column:14",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 711,
+      "index": 709,
       "id": "prop:guild.tavern.arbor:column:8",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 712,
+      "index": 710,
       "id": "prop:bridge.rail.central-river-bridge:column:15",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 713,
+      "index": 711,
       "id": "prop:rest-seat.tavern.tavern-wall-w.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 714,
+      "index": 712,
       "id": "prop:tavern-arcade:column:15",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 715,
+      "index": 713,
       "id": "agent:readme-cinder",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 716,
+      "index": 714,
       "id": "agent:readme-cinder-head",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 717,
+      "index": 715,
       "id": "carried-lantern:readme-cinder",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 718,
+      "index": 716,
       "id": "prop:rest-seat.tavern.tavern-wall-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 719,
+      "index": 717,
       "id": "prop:bridge.rail.central-river-bridge:column:14",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 720,
+      "index": 718,
       "id": "prop:tavern-arcade:column:16",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 721,
+      "index": 719,
       "id": "prop:guild.tavern.arbor:column:9",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 722,
+      "index": 720,
       "id": "prop:bridge.rail.central-river-bridge:column:13",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 723,
+      "index": 721,
       "id": "prop:tavern-arcade:column:17",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 724,
+      "index": 722,
       "id": "mist-halo:13",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 725,
+      "index": 723,
       "id": "prop:bridge.rail.central-river-bridge:column:12",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 726,
+      "index": 724,
       "id": "prop:tavern-arcade:column:18",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 727,
+      "index": 725,
       "id": "mist-halo:4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 728,
+      "index": 726,
       "id": "prop:bridge.rail.central-river-bridge:column:11",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 729,
+      "index": 727,
       "id": "prop:tavern-arcade:column:19",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 730,
+      "index": 728,
       "id": "prop:rest-seat.tavern.tavern-wall-e.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 731,
+      "index": 729,
       "id": "prop:rest-seat.tavern.tavern-yard-w.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 732,
+      "index": 730,
       "id": "agent:readme-quill",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 733,
+      "index": 731,
       "id": "carried-lantern:readme-quill",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 734,
-      "id": "agent:readme-quill:tavern-tankard",
-      "layer": 6,
-      "flags": 1
-    },
-    {
-      "index": 735,
+      "index": 732,
       "id": "prop:prop.mangroveRoot.twisted:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 736,
+      "index": 733,
       "id": "prop:rest-seat.tavern.tavern-wall-e.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 737,
+      "index": 734,
       "id": "prop:rest-seat.tavern.tavern-yard-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 738,
+      "index": 735,
       "id": "prop:bridge.rail.central-river-bridge:column:10",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 739,
+      "index": 736,
       "id": "prop:bridge.rail.central-river-bridge:column:9",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 740,
+      "index": 737,
       "id": "prop:bridge.rail.central-river-bridge:column:8",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 741,
+      "index": 738,
       "id": "mist-halo:14",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 742,
+      "index": 739,
       "id": "prop:bridge.rail.central-river-bridge:column:7",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 743,
+      "index": 740,
       "id": "prop:rest-seat.tavern.tavern-yard-mid.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 744,
+      "index": 741,
       "id": "prop:rest-seat.tavern.tavern-yard-mid.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 745,
+      "index": 742,
       "id": "prop:bridge.rail.central-river-bridge:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 746,
+      "index": 743,
       "id": "building.mine:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 747,
+      "index": 744,
       "id": "prop:bridge.rail.central-river-bridge:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 748,
+      "index": 745,
       "id": "prop:bridge.rail.central-river-bridge:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 749,
+      "index": 746,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 750,
+      "index": 747,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 751,
+      "index": 748,
       "id": "building.mine:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 752,
+      "index": 749,
       "id": "prop:bridge.rail.central-river-bridge:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 753,
+      "index": 750,
       "id": "prop:bridge.rail.central-river-bridge:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 754,
+      "index": 751,
       "id": "prop:bridge.rail.central-river-bridge:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 755,
+      "index": 752,
       "id": "prop:bridge.rail.central-river-bridge:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 756,
+      "index": 753,
       "id": "prop:rest-seat.tavern.tavern-yard-e.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 757,
+      "index": 754,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 758,
+      "index": 755,
       "id": "prop:rest-seat.tavern.tavern-yard-e.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 759,
+      "index": 756,
       "id": "building.mine:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 760,
+      "index": 757,
       "id": "building.mine:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 761,
+      "index": 758,
       "id": "building.mine:column:2:part:roomGlassLit",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 762,
+      "index": 759,
       "id": "building.mine:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 763,
+      "index": 760,
       "id": "building.mine:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 764,
+      "index": 761,
       "id": "building.mine:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 765,
+      "index": 762,
       "id": "building.mine:column:3:part:roomGlassLit",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 766,
+      "index": 763,
       "id": "building.mine:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 767,
+      "index": 764,
       "id": "prop:prop.bridgeBannerRune:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 768,
+      "index": 765,
       "id": "building.mine:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 769,
+      "index": 766,
       "id": "building.mine:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 770,
+      "index": 767,
       "id": "building.mine:column:4:part:roomGlassLit",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 771,
+      "index": 768,
       "id": "building.mine:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 772,
+      "index": 769,
       "id": "building.mine:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 773,
+      "index": 770,
       "id": "building.mine:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 774,
+      "index": 771,
       "id": "prop:rest-seat.pier.harbor-pier.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 775,
+      "index": 772,
       "id": "prop:calendar.weekend-awning:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 776,
+      "index": 773,
       "id": "prop:rest-seat.pier.harbor-pier.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 777,
+      "index": 774,
       "id": "building.mine:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 778,
+      "index": 775,
       "id": "building.mine:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 779,
+      "index": 776,
       "id": "prop:tidal.harbor:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 780,
+      "index": 777,
       "id": "building.mine:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 781,
+      "index": 778,
       "id": "building.mine:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 782,
+      "index": 779,
       "id": "prop:tidal.harbor:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 783,
+      "index": 780,
       "id": "building.harbor:column:0",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 784,
+      "index": 781,
       "id": "building.harbor:column:1",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 785,
+      "index": 782,
       "id": "building.harbor:column:14",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 786,
+      "index": 783,
       "id": "building.harbor:column:15",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 787,
+      "index": 784,
       "id": "building.harbor:column:16",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 788,
+      "index": 785,
       "id": "building.harbor:column:17",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 789,
+      "index": 786,
       "id": "building.harbor:column:18",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 790,
+      "index": 787,
       "id": "building.harbor:column:19",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 791,
+      "index": 788,
       "id": "building.harbor:column:20",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 792,
+      "index": 789,
       "id": "building.harbor:column:21",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 793,
+      "index": 790,
       "id": "building.harbor:column:22",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 794,
+      "index": 791,
       "id": "building.harbor:column:23",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 795,
+      "index": 792,
       "id": "prop:tidal.harbor:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 796,
+      "index": 793,
       "id": "building.harbor:column:2",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 797,
+      "index": 794,
       "id": "building.harbor:column:13",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 798,
+      "index": 795,
       "id": "prop:tidal.harbor:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 799,
+      "index": 796,
       "id": "building.harbor:column:3",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 800,
+      "index": 797,
       "id": "building.harbor:column:12",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 801,
+      "index": 798,
       "id": "prop:tidal.harbor:column:4",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 802,
+      "index": 799,
       "id": "mist-halo:18",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 803,
+      "index": 800,
       "id": "agent:readme-spark",
       "layer": 2,
       "flags": 540705
     },
     {
-      "index": 804,
+      "index": 801,
       "id": "carried-lantern:readme-spark",
       "layer": 6,
       "flags": 524289
     },
     {
-      "index": 805,
+      "index": 802,
       "id": "building.harbor:column:4",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 806,
+      "index": 803,
       "id": "prop:tidal.harbor:column:5",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 807,
+      "index": 804,
       "id": "building.harbor:column:11",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 808,
+      "index": 805,
       "id": "building.harbor:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 809,
+      "index": 806,
       "id": "prop:tidal.harbor:column:6",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 810,
+      "index": 807,
       "id": "building.harbor:column:5",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 811,
+      "index": 808,
       "id": "building.harbor:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 812,
+      "index": 809,
       "id": "building.harbor:column:10",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 813,
+      "index": 810,
       "id": "building.harbor:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 814,
+      "index": 811,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 815,
+      "index": 812,
       "id": "prop:tidal.harbor:column:7",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 816,
+      "index": 813,
       "id": "building.harbor:column:6",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 817,
+      "index": 814,
       "id": "building.harbor:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 818,
+      "index": 815,
       "id": "building.harbor:column:9",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 819,
+      "index": 816,
       "id": "building.harbor:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 820,
+      "index": 817,
       "id": "building.harbor:column:7",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 821,
+      "index": 818,
       "id": "building.harbor:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 822,
+      "index": 819,
       "id": "building.harbor:column:8",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 823,
+      "index": 820,
       "id": "building.harbor:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 824,
+      "index": 821,
       "id": "building.harbor:column:8:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 825,
+      "index": 822,
       "id": "prop:prop.villageGate:column:0",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 826,
+      "index": 823,
       "id": "agent:readme-tansy",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 827,
+      "index": 824,
       "id": "carried-artifact:readme-tansy",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 828,
+      "index": 825,
       "id": "carried-lantern:readme-tansy",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 829,
+      "index": 826,
       "id": "mist-halo:1",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 830,
+      "index": 827,
       "id": "prop:prop.villageGate:column:1",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 831,
+      "index": 828,
       "id": "prop:prop.villageGate:column:2",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 832,
+      "index": 829,
       "id": "provider-regalia:readme-basalt",
       "layer": 1,
       "flags": 0
     },
     {
-      "index": 833,
+      "index": 830,
       "id": "agent:readme-basalt",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 834,
+      "index": 831,
       "id": "carried-artifact:readme-basalt",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 835,
+      "index": 832,
       "id": "carried-lantern:readme-basalt",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 836,
+      "index": 833,
       "id": "agent:readme-terra",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 837,
+      "index": 834,
       "id": "carried-artifact:readme-terra",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 838,
+      "index": 835,
       "id": "carried-lantern:readme-terra",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 839,
+      "index": 836,
       "id": "mist-halo:24",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 840,
+      "index": 837,
       "id": "prop:prop.villageGate:column:3",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 841,
+      "index": 838,
       "id": "prop:prop.villageGate:column:4",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 842,
+      "index": 839,
       "id": "agent:readme-ember",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 843,
+      "index": 840,
       "id": "agent:readme-ember-head",
       "layer": 3,
       "flags": 1
     },
     {
-      "index": 844,
+      "index": 841,
       "id": "carried-artifact:readme-ember",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 845,
+      "index": 842,
       "id": "carried-lantern:readme-ember",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 846,
+      "index": 843,
       "id": "prop:prop.villageGate:column:5",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 847,
+      "index": 844,
       "id": "building.forge:column:0",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 848,
+      "index": 845,
       "id": "prop:prop.villageGate:column:6",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 849,
+      "index": 846,
       "id": "building.forge:column:1",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 850,
+      "index": 847,
       "id": "mist-halo:22",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 851,
+      "index": 848,
       "id": "mist-halo:0",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 852,
+      "index": 849,
       "id": "prop:prop.villageGate:column:7",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 853,
+      "index": 850,
       "id": "mist-halo:26",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 854,
+      "index": 851,
       "id": "building.forge:column:2",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 855,
+      "index": 852,
       "id": "building.forge:column:2:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 856,
+      "index": 853,
       "id": "building.forge:column:2:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 857,
+      "index": 854,
       "id": "prop:prop.villageGate:column:8",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 858,
+      "index": 855,
       "id": "building.forge:column:3",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 859,
+      "index": 856,
       "id": "building.forge:column:3:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 860,
+      "index": 857,
       "id": "building.forge:column:3:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 861,
+      "index": 858,
       "id": "building.forge:column:14",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 862,
+      "index": 859,
       "id": "prop:forge-open-front:column:0",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 863,
+      "index": 860,
       "id": "prop:prop.villageGate:column:9",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 864,
+      "index": 861,
       "id": "mist-halo:25",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 865,
+      "index": 862,
       "id": "prop:forge-open-front:column:1",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 866,
+      "index": 863,
       "id": "building.forge:column:4",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 867,
+      "index": 864,
       "id": "building.forge:column:4:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 868,
+      "index": 865,
       "id": "building.forge:column:4:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 869,
+      "index": 866,
       "id": "building.forge:column:13",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 870,
+      "index": 867,
       "id": "prop:forge-open-front:column:2",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 871,
+      "index": 868,
       "id": "prop:prop.villageGate:column:10",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 872,
+      "index": 869,
       "id": "prop:forge-open-front:column:3",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 873,
+      "index": 870,
       "id": "building.forge:column:5",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 874,
+      "index": 871,
       "id": "building.forge:column:5:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 875,
+      "index": 872,
       "id": "building.forge:column:12",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 876,
+      "index": 873,
       "id": "mist-halo:23",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 877,
+      "index": 874,
       "id": "prop:forge-open-front:column:4",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 878,
+      "index": 875,
       "id": "prop:prop.villageGate:column:11",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 879,
+      "index": 876,
       "id": "prop:forge-open-front:column:5",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 880,
+      "index": 877,
       "id": "building.forge:column:6",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 881,
+      "index": 878,
       "id": "building.forge:column:11",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 882,
+      "index": 879,
       "id": "prop:forge-open-front:column:6",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 883,
+      "index": 880,
       "id": "prop:prop.villageGate:column:12",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 884,
+      "index": 881,
       "id": "prop:forge-open-front:column:7",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 885,
+      "index": 882,
       "id": "building.forge:column:7",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 886,
+      "index": 883,
       "id": "building.forge:column:7:forge-workload",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 887,
+      "index": 884,
       "id": "building.forge:column:10",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 888,
+      "index": 885,
       "id": "building.forge:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 889,
+      "index": 886,
       "id": "prop:forge-open-front:column:8",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 890,
+      "index": 887,
       "id": "prop:prop.villageGate:column:13",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 891,
+      "index": 888,
       "id": "prop:forge-open-front:column:9",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 892,
+      "index": 889,
       "id": "building.forge:column:8",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 893,
+      "index": 890,
       "id": "building.forge:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 894,
+      "index": 891,
       "id": "building.forge:column:8:forge-workload",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 895,
+      "index": 892,
       "id": "building.forge:column:9",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 896,
+      "index": 893,
       "id": "building.forge:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 897,
+      "index": 894,
       "id": "prop:forge-open-front:column:10",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 898,
+      "index": 895,
       "id": "prop:prop.villageGate:column:14",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 899,
+      "index": 896,
       "id": "prop:forge-open-front:column:11",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 900,
+      "index": 897,
       "id": "prop:forge-open-front:column:12",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 901,
+      "index": 898,
       "id": "prop:prop.villageGate:column:15",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 902,
+      "index": 899,
       "id": "building.taskboard:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 903,
+      "index": 900,
       "id": "building.taskboard:column:0:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 904,
+      "index": 901,
       "id": "prop:prop.villageGate:column:16",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 905,
+      "index": 902,
       "id": "building.taskboard:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 906,
+      "index": 903,
       "id": "building.taskboard:column:1:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 907,
+      "index": 904,
       "id": "prop:prop.villageGate:column:17",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 908,
+      "index": 905,
       "id": "building.taskboard:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 909,
+      "index": 906,
       "id": "building.taskboard:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 910,
+      "index": 907,
       "id": "building.taskboard:column:2:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 911,
+      "index": 908,
       "id": "building.taskboard:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 912,
+      "index": 909,
       "id": "building.taskboard:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 913,
+      "index": 910,
       "id": "prop:prop.villageGate:column:18",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 914,
+      "index": 911,
       "id": "mist-halo:3",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 915,
+      "index": 912,
       "id": "building.taskboard:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 916,
+      "index": 913,
       "id": "building.taskboard:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 917,
+      "index": 914,
       "id": "building.taskboard:column:3:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 918,
+      "index": 915,
       "id": "building.taskboard:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 919,
+      "index": 916,
       "id": "building.taskboard:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 920,
+      "index": 917,
       "id": "prop:prop.villageGate:column:19",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 921,
+      "index": 918,
       "id": "building.taskboard:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 922,
+      "index": 919,
       "id": "building.taskboard:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 923,
+      "index": 920,
       "id": "building.taskboard:column:4:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 924,
+      "index": 921,
       "id": "building.taskboard:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 925,
+      "index": 922,
       "id": "building.taskboard:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 926,
+      "index": 923,
       "id": "prop:prop.villageGate:column:20",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 927,
+      "index": 924,
       "id": "building.taskboard:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 928,
+      "index": 925,
       "id": "building.taskboard:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 929,
+      "index": 926,
       "id": "building.taskboard:column:5:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 930,
+      "index": 927,
       "id": "building.taskboard:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 931,
+      "index": 928,
       "id": "building.taskboard:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 932,
+      "index": 929,
       "id": "building.taskboard:column:8:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 933,
+      "index": 930,
       "id": "prop:prop.villageGate:column:21",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 934,
+      "index": 931,
       "id": "building.taskboard:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 935,
+      "index": 932,
       "id": "building.taskboard:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 936,
+      "index": 933,
       "id": "building.taskboard:column:6:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 937,
+      "index": 934,
       "id": "building.taskboard:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 938,
+      "index": 935,
       "id": "building.taskboard:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 939,
+      "index": 936,
       "id": "building.taskboard:column:7:part:interiorWall",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 940,
+      "index": 937,
       "id": "prop:prop.villageGate:column:22",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 941,
+      "index": 938,
       "id": "prop:prop.villageGate:column:23",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 942,
+      "index": 939,
       "id": "prop:prop.villageGate:column:24",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 943,
+      "index": 940,
       "id": "prop:prop.villageGate:column:25",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 944,
+      "index": 941,
       "id": "prop:prop.villageGate:column:26",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 945,
+      "index": 942,
       "id": "prop:prop.villageGate:column:27",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 946,
+      "index": 943,
       "id": "prop:prop.villageGate:column:28",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 947,
+      "index": 944,
       "id": "prop:prop.villageGate:column:29",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 948,
+      "index": 945,
       "id": "mist-halo:19",
       "layer": 0,
       "flags": 0
@@ -5831,12 +5813,12 @@
           "volatile": 3116732,
           "retained": 376832
         },
-        "canvasBytes": 158859084,
+        "canvasBytes": 158825228,
         "gpu": {
           "textures": {
-            "gpuWorld.pinnedSources": 85415646,
-            "gpuWorld.evictableSources": 35389860,
-            "gpuWorld.albedoPage": 8388608,
+            "gpuWorld.pinnedSources": 83955014,
+            "gpuWorld.evictableSources": 101764780,
+            "gpuWorld.albedoPage": 4194304,
             "gpuWorld.frontier": 7078280,
             "gpuWorld.radiance": 0
           },
@@ -5853,25 +5835,25 @@
             "gpuWorld.marks": 2048,
             "gpuWorld.particles": 6720,
             "gpuWorld.lights": 16384,
-            "gpuWorld.uniforms": 263680
+            "gpuWorld.uniforms": 132608
           },
           "groupTotals": {
-            "textures": 136272394,
+            "textures": 196992378,
             "attachments": 30228960,
-            "buffers": 419904
+            "buffers": 288832
           },
-          "totalBytes": 166921258,
-          "pinnedBytes": 131531398,
-          "evictableBytes": 35389860
+          "totalBytes": 227510170,
+          "pinnedBytes": 125745390,
+          "evictableBytes": 101764780
         },
-        "gpuBytes": 166921258,
+        "gpuBytes": 227510170,
         "ownershipLeaves": {
-          "cpuDecodedEstimateBytes": 654435508,
-          "cpuDerivedEstimateBytes": 144736332,
+          "cpuDecodedEstimateBytes": 646852084,
+          "cpuDerivedEstimateBytes": 144702476,
           "canvasVisibleEstimateBytes": 14122752,
-          "gpuOwnedBytes": 166921258
+          "gpuOwnedBytes": 227510170
         },
-        "totalBytes": 980215850,
+        "totalBytes": 1033187482,
         "budgetBytes": 378217728
       },
       "cacheCounts": {
@@ -5882,18 +5864,18 @@
       },
       "cacheStats": {
         "assets": {
-          "bitmaps": 370,
-          "bitmapPixels": 25580278,
+          "bitmaps": 366,
+          "bitmapPixels": 23616710,
           "masks": 9,
           "maskBytes": 732480,
           "outlines": 0,
           "outlinePixels": 0,
-          "companions": 277,
-          "companionPixels": 56587447,
+          "companions": 267,
+          "companionPixels": 49816247,
           "atlasImages": 4,
           "atlasPixels": 8650752,
           "atlasMetadata": 1,
-          "materialTextureBytes": 260952796,
+          "materialTextureBytes": 233867996,
           "missing": 0,
           "optionalMissing": 0,
           "decodedLoaded": true,
@@ -5917,13 +5899,13 @@
           "codexEquipmentAssets": 0,
           "codexEquipmentPixels": 0,
           "codexEquipmentEstimateBytes": 0,
-          "canvasCellBytes": 10664640,
-          "canvasCells": 315,
-          "modelSheetBytes": 61753344,
-          "modelBaseBytes": 19771904,
-          "layerCacheBytes": 76014608,
-          "activeCellModels": 7,
-          "sheetPressureActive": true,
+          "canvasCellBytes": 10089088,
+          "canvasCells": 298,
+          "modelSheetBytes": 52544512,
+          "modelBaseBytes": 7617600,
+          "layerCacheBytes": 64909840,
+          "activeCellModels": 0,
+          "sheetPressureActive": false,
           "gpuEquippedSheetPixelLimit": 0,
           "gpuEquippedSheets": 0,
           "gpuEquippedSheetEstimateBytes": 0,
@@ -5932,10 +5914,13 @@
           "packedGeometryEstimateBytes": 0,
           "processedSpriteEstimateBytes": 0,
           "compositorEstimateBytes": 0,
-          "privateDerivedEstimateBytes": 33856,
+          "privateDerivedEstimateBytes": 0,
+          "xraySilhouettes": 0,
+          "xrayMasked": 0,
+          "xrayEstimateBytes": 0,
           "gpuAgentMaterialAtlasEstimateBytes": 0,
           "gpuAgentEmissiveAtlasEstimateBytes": 0,
-          "cpuDerivedEstimateBytes": 76048464,
+          "cpuDerivedEstimateBytes": 64909840,
           "ownership": {
             "compositorSpriteSheets": {
               "ownershipClass": "CPU-derived",
@@ -5951,15 +5936,19 @@
             },
             "agentLayerSheets": {
               "ownershipClass": "CPU-derived",
-              "estimateBytes": 76014608
+              "estimateBytes": 64909840
             },
             "packedGeometrySheets": {
               "ownershipClass": "CPU-derived",
               "estimateBytes": 0
             },
+            "xrayCanvases": {
+              "ownershipClass": "CPU-derived",
+              "estimateBytes": 0
+            },
             "perSpriteEffectCells": {
               "ownershipClass": "CPU-derived",
-              "estimateBytes": 33856
+              "estimateBytes": 0
             },
             "gpuAgentMaterialAtlas": {
               "ownershipClass": "CPU-derived",
@@ -5977,20 +5966,20 @@
             "agent.claude.opus.b|claude|5|_|_|raw|_",
             "agent.claude.sonnet|claude|1|_|_|raw|#bb9587",
             "agent.claude.sonnet|claude|3|_|_|raw|_",
-            "agent.codex.gpt53spark|codex|7|_|multitool|raw|_",
-            "agent.codex.gpt54|codex|10|_|engineerWrench|raw|_",
-            "agent.codex.gpt55|codex|1|_|runeblade|raw|_",
-            "agent.codex.gpt55|codex|9|_|runeblade|raw|_",
+            "agent.codex.default|codex|10|_|runeblade|raw|_",
+            "agent.codex.default|codex|1|_|runeblade|raw|_",
+            "agent.codex.default|codex|7|_|runeblade|raw|_",
+            "agent.codex.default|codex|9|_|runeblade|raw|_",
             "agent.codex.gpt56sol.b|codex|3|_|dawnblade|raw|_",
             "agent.codex.gpt56terra|codex|6|_|earthbreaker|raw|_",
-            "agent.deepseek.flash.high|deepseek|2|_|_|raw|_",
+            "agent.deepseek.flash.high.b|deepseek|2|_|_|raw|_",
             "agent.deepseek.flash.xhigh|deepseek|3|_|_|raw|_",
             "agent.gemini.argon.b|gemini|0|_|_|raw|_",
             "agent.gemini.flash|gemini|1|_|_|raw|_",
             "agent.gemini.neon|gemini|8|_|_|raw|_",
+            "agent.grok.base|grok|11|laurelCrown|_|raw|_",
             "agent.grok.base|grok|4|biretta|_|raw|_",
             "agent.grok.base|grok|5|hornedHelm|_|raw|_",
-            "agent.grok.composer|grok|11|laurelCrown|_|raw|_",
             "agent.kimi.base|kimi|9|wingedHelm|_|raw|_",
             "agent.zai.flash|zai|11|_|_|raw|_",
             "agent.zai.glm.b|zai|7|_|_|raw|_",
@@ -5999,7 +5988,7 @@
           "selectedProfilePins": [],
           "primaryProfilePins": [
             "agent.claude.opus.b|claude|5|_|_|raw|_",
-            "agent.codex.gpt55|codex|1|_|runeblade|raw|_",
+            "agent.codex.default|codex|1|_|runeblade|raw|_",
             "agent.zai.flash|zai|11|_|_|raw|_"
           ],
           "sharedDerivedHighWaterEstimateBytes": 201326592,
@@ -6021,10 +6010,10 @@
               "depthBytes": 2097152,
               "totalBytes": 4194304,
               "allocatedBytes": 4194304,
-              "mirrorClearCount": 6,
+              "mirrorClearCount": 8,
               "mirrorStale": false,
               "admittedRecords": 26,
-              "rejectedRecords": 923,
+              "rejectedRecords": 920,
               "lastRect": [
                 150,
                 702,
@@ -6123,7 +6112,7 @@
               "lastShaftCount": 1,
               "lastArchiveCount": 0,
               "lastForgeCount": 1,
-              "drawCalls": 20,
+              "drawCalls": 6,
               "memoryBytes": {
                 "uniforms": 64,
                 "instances": 2560,
@@ -6140,7 +6129,7 @@
           "waterBedBytes": 1042848,
           "passOwnedBytes": 7078280,
           "logicalBytes": 15766980,
-          "gpuMsP95": 5.698048,
+          "gpuMsP95": 5.647808,
           "policy": {
             "frontierFlags": {
               "enabled": true,
@@ -6180,9 +6169,9 @@
           "pending": 0,
           "errors": 0,
           "dropped": 0,
-          "samples": 9,
-          "gpuMs": 4.14238815493216,
-          "gpuMsP25": 3.901888
+          "samples": 6,
+          "gpuMs": 3.74215870496,
+          "gpuMsP25": 3.684544
         },
         "supported": true,
         "active": true,
@@ -6190,10 +6179,10 @@
         "suspended": false,
         "width": 1704,
         "height": 1036,
-        "frames": 36,
-        "skippedFrames": 6,
-        "records": 949,
-        "batches": 456,
+        "frames": 24,
+        "skippedFrames": 319,
+        "records": 946,
+        "batches": 449,
         "markRecords": 16,
         "markRoleRecords": 7,
         "lateMarkRecords": 0,
@@ -6206,15 +6195,15 @@
         "gradeExposure": 0.6950620529108337,
         "cloudCourses": 3,
         "aerialHaze": 0.020679608373703452,
-        "uploads": 820,
-        "uploadBytes": 177360424,
+        "uploads": 688,
+        "uploadBytes": 254458264,
         "skippedOccluderUploads": 0,
-        "uploadMs": 9.197168680881134,
-        "cpuMs": 24.684439038756878,
-        "shaderCpuMs": 15.487270357875747,
-        "gpuMs": 4.14238815493216,
-        "gpuMsP25": 3.901888,
-        "gpuTimerSamples": 9,
+        "uploadMs": 11.932139152424886,
+        "cpuMs": 22.33974334285365,
+        "shaderCpuMs": 10.407604190428764,
+        "gpuMs": 3.74215870496,
+        "gpuMsP25": 3.684544,
+        "gpuTimerSamples": 6,
         "gpuTimerEvery": 4,
         "gpuDisjointDiscards": 0,
         "passSamplingEnabled": false,
@@ -6249,61 +6238,56 @@
           }
         },
         "qualityTimingSource": "gpu-timer",
-        "frameGapMs": 217.324564852298,
-        "textureBytes": 152361698,
-        "residentTextureBytes": 152361698,
-        "cachedTextureBytes": 120805506,
-        "cachedTextureCapBytes": 167411712,
+        "frameGapMs": 104.8209164225781,
+        "textureBytes": 213081682,
+        "residentTextureBytes": 213081682,
+        "gpuMemoryBudgetBytes": 268435456,
+        "sourceBudgetBytes": 226645080,
+        "maxCachedTextureBytes": 268075008,
+        "cachedTextureBytes": 185719794,
+        "cachedTextureCapBytes": 268075008,
         "cachedTextureCapExceeded": false,
-        "cachedTextures": 396,
+        "cachedTextures": 342,
         "albedoPage": {
-          "layers": 2,
-          "bytes": 8388608,
-          "entries": 74,
-          "liveEntries": 74,
-          "staleEntries": 0,
-          "pagedRecords": 122,
-          "overflowRecords": 0,
-          "overflowUniqueKeys": 0,
-          "overflowArea": 0,
-          "usedArea": 409686,
-          "liveArea": 409686,
-          "staleArea": 0,
-          "capacityArea": 2097152,
-          "fill": 0.195,
-          "occupancy": 0.195,
-          "staleShare": 0,
+          "layers": 1,
+          "bytes": 4194304,
+          "entries": 90,
+          "liveEntries": 83,
+          "staleEntries": 7,
+          "pagedRecords": 130,
+          "overflowRecords": 3,
+          "overflowUniqueKeys": 1,
+          "overflowArea": 56355,
+          "usedArea": 420817,
+          "liveArea": 418885,
+          "staleArea": 1932,
+          "capacityArea": 1048576,
+          "fill": 0.399,
+          "occupancy": 0.401,
+          "staleShare": 0.005,
           "recycledSlots": 0,
           "sameFrameReuploads": 0,
-          "repacks": 2,
-          "uploads": 226,
-          "uploadBytes": 4612716,
-          "uploadMs": 12
+          "repacks": 1,
+          "uploads": 161,
+          "uploadBytes": 3206644,
+          "uploadMs": 3
         },
         "textureCache": {
-          "cachedKeys": 396,
-          "uniqueBackings": 396,
+          "cachedKeys": 342,
+          "uniqueBackings": 342,
           "aliasedKeys": 0,
-          "cachedBytes": 120805506,
+          "cachedBytes": 185719794,
           "savedAliasBytes": 0,
           "sourceReuses": 1,
           "sameFrameReuploads": 0,
           "repeatEvictions": 0,
-          "liveEvictions": 5,
-          "topEvictedFamilies": [
-            {
-              "family": "agent-model-sheet",
-              "evictions": 17,
-              "repeatEvictions": 0,
-              "liveEvictions": 5,
-              "evictedBytes": 37377024
-            }
-          ],
+          "liveEvictions": 0,
+          "topEvictedFamilies": [],
           "families": {
             "albedo-page": {
-              "uploads": 226,
-              "uploadBytes": 4612716,
-              "uploadMs": 12,
+              "uploads": 161,
+              "uploadBytes": 3206644,
+              "uploadMs": 3,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6314,9 +6298,9 @@
               "residentBytes": 0
             },
             "terrain": {
-              "uploads": 30,
-              "uploadBytes": 37218272,
-              "uploadMs": 27,
+              "uploads": 33,
+              "uploadBytes": 37275620,
+              "uploadMs": 18,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6324,38 +6308,51 @@
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
               "residentCount": 12,
-              "residentBytes": 30847528
+              "residentBytes": 30847796
             },
             "other": {
-              "uploads": 108,
-              "uploadBytes": 3287904,
-              "uploadMs": 9,
+              "uploads": 86,
+              "uploadBytes": 2780764,
+              "uploadMs": 4,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 74,
-              "residentBytes": 1995684
+              "residentCount": 53,
+              "residentBytes": 1701536
             },
-            "agent-model-sheet": {
-              "uploads": 47,
-              "uploadBytes": 69878784,
-              "uploadMs": 73,
-              "evictions": 17,
-              "evictedBytes": 37377024,
-              "liveEvictions": 5,
+            "agent-layer": {
+              "uploads": 9,
+              "uploadBytes": 27500,
+              "uploadMs": 0,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 30,
-              "residentBytes": 32501760
+              "residentCount": 9,
+              "residentBytes": 27500
+            },
+            "agent-model-sheet": {
+              "uploads": 127,
+              "uploadBytes": 152758272,
+              "uploadMs": 39,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 83,
+              "residentBytes": 100213760
             },
             "world-pilot": {
               "uploads": 3,
               "uploadBytes": 25952256,
-              "uploadMs": 57,
+              "uploadMs": 27,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6366,35 +6363,35 @@
               "residentBytes": 25952256
             },
             "building": {
-              "uploads": 99,
-              "uploadBytes": 12070408,
-              "uploadMs": 27,
-              "evictions": 0,
-              "evictedBytes": 0,
-              "liveEvictions": 0,
-              "repeatEvictions": 0,
-              "sameFrameReuploads": 0,
-              "sourceReuses": 1,
-              "residentCount": 65,
-              "residentBytes": 10703964
-            },
-            "prop": {
-              "uploads": 86,
-              "uploadBytes": 7185644,
+              "uploads": 93,
+              "uploadBytes": 11512584,
               "uploadMs": 14,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
-              "sourceReuses": 0,
+              "sourceReuses": 1,
               "residentCount": 59,
-              "residentBytes": 3935148
+              "residentBytes": 10146140
+            },
+            "prop": {
+              "uploads": 54,
+              "uploadBytes": 6500992,
+              "uploadMs": 5,
+              "evictions": 0,
+              "evictedBytes": 0,
+              "liveEvictions": 0,
+              "repeatEvictions": 0,
+              "sameFrameReuploads": 0,
+              "sourceReuses": 0,
+              "residentCount": 27,
+              "residentBytes": 3250496
             },
             "agent-frame-atlas": {
               "uploads": 2,
               "uploadBytes": 450840,
-              "uploadMs": 0,
+              "uploadMs": 1,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6405,22 +6402,22 @@
               "residentBytes": 225420
             },
             "agent-model-cell": {
-              "uploads": 158,
-              "uploadBytes": 5349248,
-              "uploadMs": 12,
+              "uploads": 79,
+              "uploadBytes": 2674624,
+              "uploadMs": 1,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 99,
-              "residentBytes": 3351744
+              "residentCount": 62,
+              "residentBytes": 2099072
             },
             "field": {
               "uploads": 5,
               "uploadBytes": 6442112,
-              "uploadMs": 7,
+              "uploadMs": 3,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6472,7 +6469,7 @@
             "frontier": {
               "uploads": 23,
               "uploadBytes": 4721788,
-              "uploadMs": 61,
+              "uploadMs": 7,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6481,48 +6478,34 @@
               "sourceReuses": 0,
               "residentCount": 23,
               "residentBytes": 4721788
-            },
-            "agent-layer": {
-              "uploads": 20,
-              "uploadBytes": 36184,
-              "uploadMs": 1,
-              "evictions": 0,
-              "evictedBytes": 0,
-              "liveEvictions": 0,
-              "repeatEvictions": 0,
-              "sameFrameReuploads": 0,
-              "sourceReuses": 0,
-              "residentCount": 20,
-              "residentBytes": 36184
             }
           },
           "pageOccupancy": {
-            "layers": 2,
-            "bytes": 8388608,
-            "entries": 74,
-            "liveEntries": 74,
-            "staleEntries": 0,
-            "fill": 0.195,
-            "occupancy": 0.195,
-            "staleShare": 0,
-            "usedArea": 409686,
-            "liveArea": 409686,
-            "staleArea": 0,
-            "capacityArea": 2097152,
-            "overflowRecords": 0,
-            "overflowUniqueKeys": 0,
-            "overflowArea": 0,
+            "layers": 1,
+            "bytes": 4194304,
+            "entries": 90,
+            "liveEntries": 83,
+            "staleEntries": 7,
+            "fill": 0.399,
+            "occupancy": 0.401,
+            "staleShare": 0.005,
+            "usedArea": 420817,
+            "liveArea": 418885,
+            "staleArea": 1932,
+            "capacityArea": 1048576,
+            "overflowRecords": 3,
+            "overflowUniqueKeys": 1,
+            "overflowArea": 56355,
             "recycledSlots": 0,
-            "repacks": 2,
+            "repacks": 1,
             "sameFrameReuploads": 0,
-            "uploads": 226,
-            "uploadBytes": 4612716,
-            "uploadMs": 12
+            "uploads": 161,
+            "uploadBytes": 3206644,
+            "uploadMs": 3
           }
         },
-        "textureEvictions": 17,
-        "maxCachedTextureBytes": 167411712,
-        "maxCachedTextures": 512,
+        "textureEvictions": 0,
+        "maxCachedTextures": 768,
         "particleInstances": 0,
         "footprintMarchSteps": 8,
         "bloomScale": 0.375,
@@ -6547,7 +6530,7 @@
           "pacedLevel": 2,
           "coolDownUntilMs": null,
           "nextProbeAtMs": null,
-          "sampledAtMs": 29036
+          "sampledAtMs": 27249
         },
         "lightAdmission": {
           "cap": 128,
@@ -6563,9 +6546,9 @@
         },
         "debugLoad": null,
         "atlasRecords": 22,
-        "individualRecords": 927,
-        "sourceBatchCount": 456,
-        "sourceUploadBytes": 177360424,
+        "individualRecords": 924,
+        "sourceBatchCount": 449,
+        "sourceUploadBytes": 254458264,
         "hdrEnabled": false,
         "hdrMode": "subtle",
         "surfaceReliefMode": "subtle",
@@ -6587,20 +6570,20 @@
         "gpuTimerPendingQueries": 0,
         "gpuTimerErrors": 0,
         "uploadBytesByKind": {
-          "wholeImages": 164250132,
+          "wholeImages": 242754044,
           "imagePatches": 0,
-          "albedoPage": 4612716,
+          "albedoPage": 3206644,
           "typedFields": 8464808,
           "lightRecords": 32768
         },
         "sceneTextureBindings": {
-          "groupsBound": 456,
+          "groupsBound": 449,
           "records": {
-            "albedoPage": 122,
+            "albedoPage": 130,
             "pilotAtlas": 22,
-            "agentAtlas": 0,
+            "agentAtlas": 3,
             "cueAtlas": 346,
-            "other": 459
+            "other": 445
           }
         },
         "radiance": {
@@ -6612,15 +6595,18 @@
         "resources": {
           "frontierBytes": 7078280,
           "textures": {
-            "pinnedSources": 85415646,
-            "evictableSources": 35389860,
-            "albedoPage": 8388608,
+            "pinnedSources": 83955014,
+            "evictableSources": 101764780,
+            "albedoPage": 4194304,
             "frontier": 7078280,
             "radiance": 0
           },
-          "pinnedBytes": 131531398,
-          "evictableBytes": 35389860,
-          "totalBytes": 166921258,
+          "pinnedBytes": 125745390,
+          "evictableBytes": 101764780,
+          "totalBytes": 227510170,
+          "gpuMemoryBudgetBytes": 268435456,
+          "sourceBudgetBytes": 226645080,
+          "maxCachedTextureBytes": 268075008,
           "atlasPages": [
             {
               "name": "world-pilot",
@@ -6648,7 +6634,7 @@
               "width": 221,
               "height": 255,
               "bytes": 225420,
-              "pinned": false
+              "pinned": true
             }
           ],
           "liveBodyAtlas": {
@@ -6656,7 +6642,7 @@
             "width": 221,
             "height": 255,
             "bytes": 225420,
-            "pinned": false
+            "pinned": true
           },
           "cachedSourceOverageBytes": 0,
           "attachments": {
@@ -6672,7 +6658,7 @@
             "marks": 2048,
             "particles": 6720,
             "lights": 16384,
-            "uniforms": 263680
+            "uniforms": 132608
           }
         }
       },
@@ -6720,8 +6706,8 @@
           "lightColorRgbEvictions": 0,
           "nicknames": 1,
           "nicknameLimit": 256,
-          "liveSpriteCanvases": 21,
-          "liveSpriteCanvasPixels": 14219520
+          "liveSpriteCanvases": 18,
+          "liveSpriteCanvasPixels": 12188160
         },
         "waterDescriptors": {
           "total": 701,
@@ -6730,12 +6716,12 @@
         "harbor": {
           "stateVersion": 1,
           "stateReductions": 1,
-          "unchangedReconciliations": 57,
+          "unchangedReconciliations": 95,
           "nextTransitionAt": null,
           "sourceNormalizations": 1,
-          "sourceCacheHits": 57,
-          "animationAdvances": 438,
-          "semanticReconciliations": 58,
+          "sourceCacheHits": 95,
+          "animationAdvances": 702,
+          "semanticReconciliations": 96,
           "rawEventCount": 5,
           "normalizedEventCount": 5,
           "seenEventIds": 5,
@@ -6785,8 +6771,8 @@
           "oversizedCacheFallbacks": 0,
           "cameraMotion": {
             "stationary": {
-              "frames": 38,
-              "drawTimeMs": 4,
+              "frames": 339,
+              "drawTimeMs": 1,
               "repaintCount": 0,
               "repaintTimeMs": 0
             },
@@ -6878,7 +6864,7 @@
           "pendingGathers": 0,
           "pendingGatherLimit": 64,
           "disposed": false,
-          "gitReplayCacheHits": 57,
+          "gitReplayCacheHits": 95,
           "gitReplayCacheMisses": 1,
           "gitReplayNormalized": 5,
           "gitReplayRawDuplicates": 0
@@ -6889,7 +6875,7 @@
           "reservations": 36,
           "reservationAgents": 36,
           "agentMeta": 37,
-          "relatedCache": 10,
+          "relatedCache": 32,
           "occupancyEntries": 37,
           "occupancyBuckets": 37,
           "auction": {
@@ -6905,7 +6891,7 @@
           "disposed": false
         },
         "orca": {
-          "frames": 438,
+          "frames": 702,
           "agents": 37,
           "moving": 0,
           "planted": 37,
@@ -6923,7 +6909,7 @@
           "yScale": 0.64
         },
         "labelAuction": {
-          "frames": 38,
+          "frames": 339,
           "plaques": 1,
           "attention": 4,
           "speakers": 0,
@@ -7098,7 +7084,7 @@
             },
             "livestock": {
               "live": 1,
-              "cap": 6,
+              "cap": 7,
               "reason": "reduced-motion"
             },
             "deer": {
@@ -7210,11 +7196,11 @@
             "staleFieldFallbacks": 0,
             "sinkHitRate": 0,
             "traceHitRate": 0,
-            "rebuilds": 4,
-            "rebuildMs": 3,
-            "avgRebuildMs": 0.75,
+            "rebuilds": 2,
+            "rebuildMs": 0,
+            "avgRebuildMs": 0,
             "lastRebuildMs": 0,
-            "maxRebuildMs": 3,
+            "maxRebuildMs": 0,
             "deferredRebuilds": 0,
             "crowdIngests": 0,
             "crowdChanges": 0,
@@ -7237,10 +7223,10 @@
                 "depthBytes": 2097152,
                 "totalBytes": 4194304,
                 "allocatedBytes": 4194304,
-                "mirrorClearCount": 6,
+                "mirrorClearCount": 8,
                 "mirrorStale": false,
                 "admittedRecords": 26,
-                "rejectedRecords": 923,
+                "rejectedRecords": 920,
                 "lastRect": [
                   150,
                   702,
@@ -7339,7 +7325,7 @@
                 "lastShaftCount": 1,
                 "lastArchiveCount": 0,
                 "lastForgeCount": 1,
-                "drawCalls": 20,
+                "drawCalls": 6,
                 "memoryBytes": {
                   "uniforms": 64,
                   "instances": 2560,
@@ -7356,7 +7342,7 @@
             "waterBedBytes": 1042848,
             "passOwnedBytes": 7078280,
             "logicalBytes": 15766980,
-            "gpuMsP95": 5.698048,
+            "gpuMsP95": 5.647808,
             "policy": {
               "frontierFlags": {
                 "enabled": true,
@@ -7396,9 +7382,9 @@
             "pending": 0,
             "errors": 0,
             "dropped": 0,
-            "samples": 9,
-            "gpuMs": 4.14238815493216,
-            "gpuMsP25": 3.901888
+            "samples": 6,
+            "gpuMs": 3.74215870496,
+            "gpuMsP25": 3.684544
           },
           "supported": true,
           "active": true,
@@ -7406,10 +7392,10 @@
           "suspended": false,
           "width": 1704,
           "height": 1036,
-          "frames": 36,
-          "skippedFrames": 6,
-          "records": 949,
-          "batches": 456,
+          "frames": 24,
+          "skippedFrames": 319,
+          "records": 946,
+          "batches": 449,
           "markRecords": 16,
           "markRoleRecords": 7,
           "lateMarkRecords": 0,
@@ -7422,15 +7408,15 @@
           "gradeExposure": 0.6950620529108337,
           "cloudCourses": 3,
           "aerialHaze": 0.020679608373703452,
-          "uploads": 820,
-          "uploadBytes": 177360424,
+          "uploads": 688,
+          "uploadBytes": 254458264,
           "skippedOccluderUploads": 0,
-          "uploadMs": 9.197168680881134,
-          "cpuMs": 24.684439038756878,
-          "shaderCpuMs": 15.487270357875747,
-          "gpuMs": 4.14238815493216,
-          "gpuMsP25": 3.901888,
-          "gpuTimerSamples": 9,
+          "uploadMs": 11.932139152424886,
+          "cpuMs": 22.33974334285365,
+          "shaderCpuMs": 10.407604190428764,
+          "gpuMs": 3.74215870496,
+          "gpuMsP25": 3.684544,
+          "gpuTimerSamples": 6,
           "gpuTimerEvery": 4,
           "gpuDisjointDiscards": 0,
           "passSamplingEnabled": false,
@@ -7465,61 +7451,56 @@
             }
           },
           "qualityTimingSource": "gpu-timer",
-          "frameGapMs": 217.324564852298,
-          "textureBytes": 152361698,
-          "residentTextureBytes": 152361698,
-          "cachedTextureBytes": 120805506,
-          "cachedTextureCapBytes": 167411712,
+          "frameGapMs": 104.8209164225781,
+          "textureBytes": 213081682,
+          "residentTextureBytes": 213081682,
+          "gpuMemoryBudgetBytes": 268435456,
+          "sourceBudgetBytes": 226645080,
+          "maxCachedTextureBytes": 268075008,
+          "cachedTextureBytes": 185719794,
+          "cachedTextureCapBytes": 268075008,
           "cachedTextureCapExceeded": false,
-          "cachedTextures": 396,
+          "cachedTextures": 342,
           "albedoPage": {
-            "layers": 2,
-            "bytes": 8388608,
-            "entries": 74,
-            "liveEntries": 74,
-            "staleEntries": 0,
-            "pagedRecords": 122,
-            "overflowRecords": 0,
-            "overflowUniqueKeys": 0,
-            "overflowArea": 0,
-            "usedArea": 409686,
-            "liveArea": 409686,
-            "staleArea": 0,
-            "capacityArea": 2097152,
-            "fill": 0.195,
-            "occupancy": 0.195,
-            "staleShare": 0,
+            "layers": 1,
+            "bytes": 4194304,
+            "entries": 90,
+            "liveEntries": 83,
+            "staleEntries": 7,
+            "pagedRecords": 130,
+            "overflowRecords": 3,
+            "overflowUniqueKeys": 1,
+            "overflowArea": 56355,
+            "usedArea": 420817,
+            "liveArea": 418885,
+            "staleArea": 1932,
+            "capacityArea": 1048576,
+            "fill": 0.399,
+            "occupancy": 0.401,
+            "staleShare": 0.005,
             "recycledSlots": 0,
             "sameFrameReuploads": 0,
-            "repacks": 2,
-            "uploads": 226,
-            "uploadBytes": 4612716,
-            "uploadMs": 12
+            "repacks": 1,
+            "uploads": 161,
+            "uploadBytes": 3206644,
+            "uploadMs": 3
           },
           "textureCache": {
-            "cachedKeys": 396,
-            "uniqueBackings": 396,
+            "cachedKeys": 342,
+            "uniqueBackings": 342,
             "aliasedKeys": 0,
-            "cachedBytes": 120805506,
+            "cachedBytes": 185719794,
             "savedAliasBytes": 0,
             "sourceReuses": 1,
             "sameFrameReuploads": 0,
             "repeatEvictions": 0,
-            "liveEvictions": 5,
-            "topEvictedFamilies": [
-              {
-                "family": "agent-model-sheet",
-                "evictions": 17,
-                "repeatEvictions": 0,
-                "liveEvictions": 5,
-                "evictedBytes": 37377024
-              }
-            ],
+            "liveEvictions": 0,
+            "topEvictedFamilies": [],
             "families": {
               "albedo-page": {
-                "uploads": 226,
-                "uploadBytes": 4612716,
-                "uploadMs": 12,
+                "uploads": 161,
+                "uploadBytes": 3206644,
+                "uploadMs": 3,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7530,9 +7511,9 @@
                 "residentBytes": 0
               },
               "terrain": {
-                "uploads": 30,
-                "uploadBytes": 37218272,
-                "uploadMs": 27,
+                "uploads": 33,
+                "uploadBytes": 37275620,
+                "uploadMs": 18,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7540,38 +7521,51 @@
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
                 "residentCount": 12,
-                "residentBytes": 30847528
+                "residentBytes": 30847796
               },
               "other": {
-                "uploads": 108,
-                "uploadBytes": 3287904,
-                "uploadMs": 9,
+                "uploads": 86,
+                "uploadBytes": 2780764,
+                "uploadMs": 4,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 74,
-                "residentBytes": 1995684
+                "residentCount": 53,
+                "residentBytes": 1701536
               },
-              "agent-model-sheet": {
-                "uploads": 47,
-                "uploadBytes": 69878784,
-                "uploadMs": 73,
-                "evictions": 17,
-                "evictedBytes": 37377024,
-                "liveEvictions": 5,
+              "agent-layer": {
+                "uploads": 9,
+                "uploadBytes": 27500,
+                "uploadMs": 0,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 30,
-                "residentBytes": 32501760
+                "residentCount": 9,
+                "residentBytes": 27500
+              },
+              "agent-model-sheet": {
+                "uploads": 127,
+                "uploadBytes": 152758272,
+                "uploadMs": 39,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 83,
+                "residentBytes": 100213760
               },
               "world-pilot": {
                 "uploads": 3,
                 "uploadBytes": 25952256,
-                "uploadMs": 57,
+                "uploadMs": 27,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7582,35 +7576,35 @@
                 "residentBytes": 25952256
               },
               "building": {
-                "uploads": 99,
-                "uploadBytes": 12070408,
-                "uploadMs": 27,
-                "evictions": 0,
-                "evictedBytes": 0,
-                "liveEvictions": 0,
-                "repeatEvictions": 0,
-                "sameFrameReuploads": 0,
-                "sourceReuses": 1,
-                "residentCount": 65,
-                "residentBytes": 10703964
-              },
-              "prop": {
-                "uploads": 86,
-                "uploadBytes": 7185644,
+                "uploads": 93,
+                "uploadBytes": 11512584,
                 "uploadMs": 14,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
-                "sourceReuses": 0,
+                "sourceReuses": 1,
                 "residentCount": 59,
-                "residentBytes": 3935148
+                "residentBytes": 10146140
+              },
+              "prop": {
+                "uploads": 54,
+                "uploadBytes": 6500992,
+                "uploadMs": 5,
+                "evictions": 0,
+                "evictedBytes": 0,
+                "liveEvictions": 0,
+                "repeatEvictions": 0,
+                "sameFrameReuploads": 0,
+                "sourceReuses": 0,
+                "residentCount": 27,
+                "residentBytes": 3250496
               },
               "agent-frame-atlas": {
                 "uploads": 2,
                 "uploadBytes": 450840,
-                "uploadMs": 0,
+                "uploadMs": 1,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7621,22 +7615,22 @@
                 "residentBytes": 225420
               },
               "agent-model-cell": {
-                "uploads": 158,
-                "uploadBytes": 5349248,
-                "uploadMs": 12,
+                "uploads": 79,
+                "uploadBytes": 2674624,
+                "uploadMs": 1,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 99,
-                "residentBytes": 3351744
+                "residentCount": 62,
+                "residentBytes": 2099072
               },
               "field": {
                 "uploads": 5,
                 "uploadBytes": 6442112,
-                "uploadMs": 7,
+                "uploadMs": 3,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7688,7 +7682,7 @@
               "frontier": {
                 "uploads": 23,
                 "uploadBytes": 4721788,
-                "uploadMs": 61,
+                "uploadMs": 7,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7697,48 +7691,34 @@
                 "sourceReuses": 0,
                 "residentCount": 23,
                 "residentBytes": 4721788
-              },
-              "agent-layer": {
-                "uploads": 20,
-                "uploadBytes": 36184,
-                "uploadMs": 1,
-                "evictions": 0,
-                "evictedBytes": 0,
-                "liveEvictions": 0,
-                "repeatEvictions": 0,
-                "sameFrameReuploads": 0,
-                "sourceReuses": 0,
-                "residentCount": 20,
-                "residentBytes": 36184
               }
             },
             "pageOccupancy": {
-              "layers": 2,
-              "bytes": 8388608,
-              "entries": 74,
-              "liveEntries": 74,
-              "staleEntries": 0,
-              "fill": 0.195,
-              "occupancy": 0.195,
-              "staleShare": 0,
-              "usedArea": 409686,
-              "liveArea": 409686,
-              "staleArea": 0,
-              "capacityArea": 2097152,
-              "overflowRecords": 0,
-              "overflowUniqueKeys": 0,
-              "overflowArea": 0,
+              "layers": 1,
+              "bytes": 4194304,
+              "entries": 90,
+              "liveEntries": 83,
+              "staleEntries": 7,
+              "fill": 0.399,
+              "occupancy": 0.401,
+              "staleShare": 0.005,
+              "usedArea": 420817,
+              "liveArea": 418885,
+              "staleArea": 1932,
+              "capacityArea": 1048576,
+              "overflowRecords": 3,
+              "overflowUniqueKeys": 1,
+              "overflowArea": 56355,
               "recycledSlots": 0,
-              "repacks": 2,
+              "repacks": 1,
               "sameFrameReuploads": 0,
-              "uploads": 226,
-              "uploadBytes": 4612716,
-              "uploadMs": 12
+              "uploads": 161,
+              "uploadBytes": 3206644,
+              "uploadMs": 3
             }
           },
-          "textureEvictions": 17,
-          "maxCachedTextureBytes": 167411712,
-          "maxCachedTextures": 512,
+          "textureEvictions": 0,
+          "maxCachedTextures": 768,
           "particleInstances": 0,
           "footprintMarchSteps": 8,
           "bloomScale": 0.375,
@@ -7763,7 +7743,7 @@
             "pacedLevel": 2,
             "coolDownUntilMs": null,
             "nextProbeAtMs": null,
-            "sampledAtMs": 29036
+            "sampledAtMs": 27249
           },
           "lightAdmission": {
             "cap": 128,
@@ -7779,9 +7759,9 @@
           },
           "debugLoad": null,
           "atlasRecords": 22,
-          "individualRecords": 927,
-          "sourceBatchCount": 456,
-          "sourceUploadBytes": 177360424,
+          "individualRecords": 924,
+          "sourceBatchCount": 449,
+          "sourceUploadBytes": 254458264,
           "hdrEnabled": false,
           "hdrMode": "subtle",
           "surfaceReliefMode": "subtle",
@@ -7803,20 +7783,20 @@
           "gpuTimerPendingQueries": 0,
           "gpuTimerErrors": 0,
           "uploadBytesByKind": {
-            "wholeImages": 164250132,
+            "wholeImages": 242754044,
             "imagePatches": 0,
-            "albedoPage": 4612716,
+            "albedoPage": 3206644,
             "typedFields": 8464808,
             "lightRecords": 32768
           },
           "sceneTextureBindings": {
-            "groupsBound": 456,
+            "groupsBound": 449,
             "records": {
-              "albedoPage": 122,
+              "albedoPage": 130,
               "pilotAtlas": 22,
-              "agentAtlas": 0,
+              "agentAtlas": 3,
               "cueAtlas": 346,
-              "other": 459
+              "other": 445
             }
           },
           "radiance": {
@@ -7828,15 +7808,18 @@
           "resources": {
             "frontierBytes": 7078280,
             "textures": {
-              "pinnedSources": 85415646,
-              "evictableSources": 35389860,
-              "albedoPage": 8388608,
+              "pinnedSources": 83955014,
+              "evictableSources": 101764780,
+              "albedoPage": 4194304,
               "frontier": 7078280,
               "radiance": 0
             },
-            "pinnedBytes": 131531398,
-            "evictableBytes": 35389860,
-            "totalBytes": 166921258,
+            "pinnedBytes": 125745390,
+            "evictableBytes": 101764780,
+            "totalBytes": 227510170,
+            "gpuMemoryBudgetBytes": 268435456,
+            "sourceBudgetBytes": 226645080,
+            "maxCachedTextureBytes": 268075008,
             "atlasPages": [
               {
                 "name": "world-pilot",
@@ -7864,7 +7847,7 @@
                 "width": 221,
                 "height": 255,
                 "bytes": 225420,
-                "pinned": false
+                "pinned": true
               }
             ],
             "liveBodyAtlas": {
@@ -7872,7 +7855,7 @@
               "width": 221,
               "height": 255,
               "bytes": 225420,
-              "pinned": false
+              "pinned": true
             },
             "cachedSourceOverageBytes": 0,
             "attachments": {
@@ -7888,7 +7871,7 @@
               "marks": 2048,
               "particles": 6720,
               "lights": 16384,
-              "uniforms": 263680
+              "uniforms": 132608
             }
           }
         },
@@ -7898,18 +7881,18 @@
     },
     "cacheStats": {
       "assets": {
-        "bitmaps": 370,
-        "bitmapPixels": 25580278,
+        "bitmaps": 366,
+        "bitmapPixels": 23616710,
         "masks": 9,
         "maskBytes": 732480,
         "outlines": 0,
         "outlinePixels": 0,
-        "companions": 277,
-        "companionPixels": 56587447,
+        "companions": 267,
+        "companionPixels": 49816247,
         "atlasImages": 4,
         "atlasPixels": 8650752,
         "atlasMetadata": 1,
-        "materialTextureBytes": 260952796,
+        "materialTextureBytes": 233867996,
         "missing": 0,
         "optionalMissing": 0,
         "decodedLoaded": true,
@@ -7933,13 +7916,13 @@
         "codexEquipmentAssets": 0,
         "codexEquipmentPixels": 0,
         "codexEquipmentEstimateBytes": 0,
-        "canvasCellBytes": 10664640,
-        "canvasCells": 315,
-        "modelSheetBytes": 61753344,
-        "modelBaseBytes": 19771904,
-        "layerCacheBytes": 76014608,
-        "activeCellModels": 7,
-        "sheetPressureActive": true,
+        "canvasCellBytes": 10089088,
+        "canvasCells": 298,
+        "modelSheetBytes": 52544512,
+        "modelBaseBytes": 7617600,
+        "layerCacheBytes": 64909840,
+        "activeCellModels": 0,
+        "sheetPressureActive": false,
         "gpuEquippedSheetPixelLimit": 0,
         "gpuEquippedSheets": 0,
         "gpuEquippedSheetEstimateBytes": 0,
@@ -7948,10 +7931,13 @@
         "packedGeometryEstimateBytes": 0,
         "processedSpriteEstimateBytes": 0,
         "compositorEstimateBytes": 0,
-        "privateDerivedEstimateBytes": 33856,
+        "privateDerivedEstimateBytes": 0,
+        "xraySilhouettes": 0,
+        "xrayMasked": 0,
+        "xrayEstimateBytes": 0,
         "gpuAgentMaterialAtlasEstimateBytes": 0,
         "gpuAgentEmissiveAtlasEstimateBytes": 0,
-        "cpuDerivedEstimateBytes": 76048464,
+        "cpuDerivedEstimateBytes": 64909840,
         "ownership": {
           "compositorSpriteSheets": {
             "ownershipClass": "CPU-derived",
@@ -7967,15 +7953,19 @@
           },
           "agentLayerSheets": {
             "ownershipClass": "CPU-derived",
-            "estimateBytes": 76014608
+            "estimateBytes": 64909840
           },
           "packedGeometrySheets": {
             "ownershipClass": "CPU-derived",
             "estimateBytes": 0
           },
+          "xrayCanvases": {
+            "ownershipClass": "CPU-derived",
+            "estimateBytes": 0
+          },
           "perSpriteEffectCells": {
             "ownershipClass": "CPU-derived",
-            "estimateBytes": 33856
+            "estimateBytes": 0
           },
           "gpuAgentMaterialAtlas": {
             "ownershipClass": "CPU-derived",
@@ -7993,20 +7983,20 @@
           "agent.claude.opus.b|claude|5|_|_|raw|_",
           "agent.claude.sonnet|claude|1|_|_|raw|#bb9587",
           "agent.claude.sonnet|claude|3|_|_|raw|_",
-          "agent.codex.gpt53spark|codex|7|_|multitool|raw|_",
-          "agent.codex.gpt54|codex|10|_|engineerWrench|raw|_",
-          "agent.codex.gpt55|codex|1|_|runeblade|raw|_",
-          "agent.codex.gpt55|codex|9|_|runeblade|raw|_",
+          "agent.codex.default|codex|10|_|runeblade|raw|_",
+          "agent.codex.default|codex|1|_|runeblade|raw|_",
+          "agent.codex.default|codex|7|_|runeblade|raw|_",
+          "agent.codex.default|codex|9|_|runeblade|raw|_",
           "agent.codex.gpt56sol.b|codex|3|_|dawnblade|raw|_",
           "agent.codex.gpt56terra|codex|6|_|earthbreaker|raw|_",
-          "agent.deepseek.flash.high|deepseek|2|_|_|raw|_",
+          "agent.deepseek.flash.high.b|deepseek|2|_|_|raw|_",
           "agent.deepseek.flash.xhigh|deepseek|3|_|_|raw|_",
           "agent.gemini.argon.b|gemini|0|_|_|raw|_",
           "agent.gemini.flash|gemini|1|_|_|raw|_",
           "agent.gemini.neon|gemini|8|_|_|raw|_",
+          "agent.grok.base|grok|11|laurelCrown|_|raw|_",
           "agent.grok.base|grok|4|biretta|_|raw|_",
           "agent.grok.base|grok|5|hornedHelm|_|raw|_",
-          "agent.grok.composer|grok|11|laurelCrown|_|raw|_",
           "agent.kimi.base|kimi|9|wingedHelm|_|raw|_",
           "agent.zai.flash|zai|11|_|_|raw|_",
           "agent.zai.glm.b|zai|7|_|_|raw|_",
@@ -8015,7 +8005,7 @@
         "selectedProfilePins": [],
         "primaryProfilePins": [
           "agent.claude.opus.b|claude|5|_|_|raw|_",
-          "agent.codex.gpt55|codex|1|_|runeblade|raw|_",
+          "agent.codex.default|codex|1|_|runeblade|raw|_",
           "agent.zai.flash|zai|11|_|_|raw|_"
         ],
         "sharedDerivedHighWaterEstimateBytes": 201326592,
@@ -8037,10 +8027,10 @@
             "depthBytes": 2097152,
             "totalBytes": 4194304,
             "allocatedBytes": 4194304,
-            "mirrorClearCount": 6,
+            "mirrorClearCount": 8,
             "mirrorStale": false,
             "admittedRecords": 26,
-            "rejectedRecords": 923,
+            "rejectedRecords": 920,
             "lastRect": [
               150,
               702,
@@ -8139,7 +8129,7 @@
             "lastShaftCount": 1,
             "lastArchiveCount": 0,
             "lastForgeCount": 1,
-            "drawCalls": 20,
+            "drawCalls": 6,
             "memoryBytes": {
               "uniforms": 64,
               "instances": 2560,
@@ -8156,7 +8146,7 @@
         "waterBedBytes": 1042848,
         "passOwnedBytes": 7078280,
         "logicalBytes": 15766980,
-        "gpuMsP95": 5.698048,
+        "gpuMsP95": 5.647808,
         "policy": {
           "frontierFlags": {
             "enabled": true,
@@ -8196,9 +8186,9 @@
         "pending": 0,
         "errors": 0,
         "dropped": 0,
-        "samples": 9,
-        "gpuMs": 4.14238815493216,
-        "gpuMsP25": 3.901888
+        "samples": 6,
+        "gpuMs": 3.74215870496,
+        "gpuMsP25": 3.684544
       },
       "supported": true,
       "active": true,
@@ -8206,10 +8196,10 @@
       "suspended": false,
       "width": 1704,
       "height": 1036,
-      "frames": 36,
-      "skippedFrames": 6,
-      "records": 949,
-      "batches": 456,
+      "frames": 24,
+      "skippedFrames": 319,
+      "records": 946,
+      "batches": 449,
       "markRecords": 16,
       "markRoleRecords": 7,
       "lateMarkRecords": 0,
@@ -8222,15 +8212,15 @@
       "gradeExposure": 0.6950620529108337,
       "cloudCourses": 3,
       "aerialHaze": 0.020679608373703452,
-      "uploads": 820,
-      "uploadBytes": 177360424,
+      "uploads": 688,
+      "uploadBytes": 254458264,
       "skippedOccluderUploads": 0,
-      "uploadMs": 9.197168680881134,
-      "cpuMs": 24.684439038756878,
-      "shaderCpuMs": 15.487270357875747,
-      "gpuMs": 4.14238815493216,
-      "gpuMsP25": 3.901888,
-      "gpuTimerSamples": 9,
+      "uploadMs": 11.932139152424886,
+      "cpuMs": 22.33974334285365,
+      "shaderCpuMs": 10.407604190428764,
+      "gpuMs": 3.74215870496,
+      "gpuMsP25": 3.684544,
+      "gpuTimerSamples": 6,
       "gpuTimerEvery": 4,
       "gpuDisjointDiscards": 0,
       "passSamplingEnabled": false,
@@ -8265,61 +8255,56 @@
         }
       },
       "qualityTimingSource": "gpu-timer",
-      "frameGapMs": 217.324564852298,
-      "textureBytes": 152361698,
-      "residentTextureBytes": 152361698,
-      "cachedTextureBytes": 120805506,
-      "cachedTextureCapBytes": 167411712,
+      "frameGapMs": 104.8209164225781,
+      "textureBytes": 213081682,
+      "residentTextureBytes": 213081682,
+      "gpuMemoryBudgetBytes": 268435456,
+      "sourceBudgetBytes": 226645080,
+      "maxCachedTextureBytes": 268075008,
+      "cachedTextureBytes": 185719794,
+      "cachedTextureCapBytes": 268075008,
       "cachedTextureCapExceeded": false,
-      "cachedTextures": 396,
+      "cachedTextures": 342,
       "albedoPage": {
-        "layers": 2,
-        "bytes": 8388608,
-        "entries": 74,
-        "liveEntries": 74,
-        "staleEntries": 0,
-        "pagedRecords": 122,
-        "overflowRecords": 0,
-        "overflowUniqueKeys": 0,
-        "overflowArea": 0,
-        "usedArea": 409686,
-        "liveArea": 409686,
-        "staleArea": 0,
-        "capacityArea": 2097152,
-        "fill": 0.195,
-        "occupancy": 0.195,
-        "staleShare": 0,
+        "layers": 1,
+        "bytes": 4194304,
+        "entries": 90,
+        "liveEntries": 83,
+        "staleEntries": 7,
+        "pagedRecords": 130,
+        "overflowRecords": 3,
+        "overflowUniqueKeys": 1,
+        "overflowArea": 56355,
+        "usedArea": 420817,
+        "liveArea": 418885,
+        "staleArea": 1932,
+        "capacityArea": 1048576,
+        "fill": 0.399,
+        "occupancy": 0.401,
+        "staleShare": 0.005,
         "recycledSlots": 0,
         "sameFrameReuploads": 0,
-        "repacks": 2,
-        "uploads": 226,
-        "uploadBytes": 4612716,
-        "uploadMs": 12
+        "repacks": 1,
+        "uploads": 161,
+        "uploadBytes": 3206644,
+        "uploadMs": 3
       },
       "textureCache": {
-        "cachedKeys": 396,
-        "uniqueBackings": 396,
+        "cachedKeys": 342,
+        "uniqueBackings": 342,
         "aliasedKeys": 0,
-        "cachedBytes": 120805506,
+        "cachedBytes": 185719794,
         "savedAliasBytes": 0,
         "sourceReuses": 1,
         "sameFrameReuploads": 0,
         "repeatEvictions": 0,
-        "liveEvictions": 5,
-        "topEvictedFamilies": [
-          {
-            "family": "agent-model-sheet",
-            "evictions": 17,
-            "repeatEvictions": 0,
-            "liveEvictions": 5,
-            "evictedBytes": 37377024
-          }
-        ],
+        "liveEvictions": 0,
+        "topEvictedFamilies": [],
         "families": {
           "albedo-page": {
-            "uploads": 226,
-            "uploadBytes": 4612716,
-            "uploadMs": 12,
+            "uploads": 161,
+            "uploadBytes": 3206644,
+            "uploadMs": 3,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8330,9 +8315,9 @@
             "residentBytes": 0
           },
           "terrain": {
-            "uploads": 30,
-            "uploadBytes": 37218272,
-            "uploadMs": 27,
+            "uploads": 33,
+            "uploadBytes": 37275620,
+            "uploadMs": 18,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8340,38 +8325,51 @@
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
             "residentCount": 12,
-            "residentBytes": 30847528
+            "residentBytes": 30847796
           },
           "other": {
-            "uploads": 108,
-            "uploadBytes": 3287904,
-            "uploadMs": 9,
+            "uploads": 86,
+            "uploadBytes": 2780764,
+            "uploadMs": 4,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 74,
-            "residentBytes": 1995684
+            "residentCount": 53,
+            "residentBytes": 1701536
           },
-          "agent-model-sheet": {
-            "uploads": 47,
-            "uploadBytes": 69878784,
-            "uploadMs": 73,
-            "evictions": 17,
-            "evictedBytes": 37377024,
-            "liveEvictions": 5,
+          "agent-layer": {
+            "uploads": 9,
+            "uploadBytes": 27500,
+            "uploadMs": 0,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 30,
-            "residentBytes": 32501760
+            "residentCount": 9,
+            "residentBytes": 27500
+          },
+          "agent-model-sheet": {
+            "uploads": 127,
+            "uploadBytes": 152758272,
+            "uploadMs": 39,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 83,
+            "residentBytes": 100213760
           },
           "world-pilot": {
             "uploads": 3,
             "uploadBytes": 25952256,
-            "uploadMs": 57,
+            "uploadMs": 27,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8382,35 +8380,35 @@
             "residentBytes": 25952256
           },
           "building": {
-            "uploads": 99,
-            "uploadBytes": 12070408,
-            "uploadMs": 27,
-            "evictions": 0,
-            "evictedBytes": 0,
-            "liveEvictions": 0,
-            "repeatEvictions": 0,
-            "sameFrameReuploads": 0,
-            "sourceReuses": 1,
-            "residentCount": 65,
-            "residentBytes": 10703964
-          },
-          "prop": {
-            "uploads": 86,
-            "uploadBytes": 7185644,
+            "uploads": 93,
+            "uploadBytes": 11512584,
             "uploadMs": 14,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
-            "sourceReuses": 0,
+            "sourceReuses": 1,
             "residentCount": 59,
-            "residentBytes": 3935148
+            "residentBytes": 10146140
+          },
+          "prop": {
+            "uploads": 54,
+            "uploadBytes": 6500992,
+            "uploadMs": 5,
+            "evictions": 0,
+            "evictedBytes": 0,
+            "liveEvictions": 0,
+            "repeatEvictions": 0,
+            "sameFrameReuploads": 0,
+            "sourceReuses": 0,
+            "residentCount": 27,
+            "residentBytes": 3250496
           },
           "agent-frame-atlas": {
             "uploads": 2,
             "uploadBytes": 450840,
-            "uploadMs": 0,
+            "uploadMs": 1,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8421,22 +8419,22 @@
             "residentBytes": 225420
           },
           "agent-model-cell": {
-            "uploads": 158,
-            "uploadBytes": 5349248,
-            "uploadMs": 12,
+            "uploads": 79,
+            "uploadBytes": 2674624,
+            "uploadMs": 1,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 99,
-            "residentBytes": 3351744
+            "residentCount": 62,
+            "residentBytes": 2099072
           },
           "field": {
             "uploads": 5,
             "uploadBytes": 6442112,
-            "uploadMs": 7,
+            "uploadMs": 3,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8488,7 +8486,7 @@
           "frontier": {
             "uploads": 23,
             "uploadBytes": 4721788,
-            "uploadMs": 61,
+            "uploadMs": 7,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -8497,48 +8495,34 @@
             "sourceReuses": 0,
             "residentCount": 23,
             "residentBytes": 4721788
-          },
-          "agent-layer": {
-            "uploads": 20,
-            "uploadBytes": 36184,
-            "uploadMs": 1,
-            "evictions": 0,
-            "evictedBytes": 0,
-            "liveEvictions": 0,
-            "repeatEvictions": 0,
-            "sameFrameReuploads": 0,
-            "sourceReuses": 0,
-            "residentCount": 20,
-            "residentBytes": 36184
           }
         },
         "pageOccupancy": {
-          "layers": 2,
-          "bytes": 8388608,
-          "entries": 74,
-          "liveEntries": 74,
-          "staleEntries": 0,
-          "fill": 0.195,
-          "occupancy": 0.195,
-          "staleShare": 0,
-          "usedArea": 409686,
-          "liveArea": 409686,
-          "staleArea": 0,
-          "capacityArea": 2097152,
-          "overflowRecords": 0,
-          "overflowUniqueKeys": 0,
-          "overflowArea": 0,
+          "layers": 1,
+          "bytes": 4194304,
+          "entries": 90,
+          "liveEntries": 83,
+          "staleEntries": 7,
+          "fill": 0.399,
+          "occupancy": 0.401,
+          "staleShare": 0.005,
+          "usedArea": 420817,
+          "liveArea": 418885,
+          "staleArea": 1932,
+          "capacityArea": 1048576,
+          "overflowRecords": 3,
+          "overflowUniqueKeys": 1,
+          "overflowArea": 56355,
           "recycledSlots": 0,
-          "repacks": 2,
+          "repacks": 1,
           "sameFrameReuploads": 0,
-          "uploads": 226,
-          "uploadBytes": 4612716,
-          "uploadMs": 12
+          "uploads": 161,
+          "uploadBytes": 3206644,
+          "uploadMs": 3
         }
       },
-      "textureEvictions": 17,
-      "maxCachedTextureBytes": 167411712,
-      "maxCachedTextures": 512,
+      "textureEvictions": 0,
+      "maxCachedTextures": 768,
       "particleInstances": 0,
       "footprintMarchSteps": 8,
       "bloomScale": 0.375,
@@ -8563,7 +8547,7 @@
         "pacedLevel": 2,
         "coolDownUntilMs": null,
         "nextProbeAtMs": null,
-        "sampledAtMs": 29036
+        "sampledAtMs": 27249
       },
       "lightAdmission": {
         "cap": 128,
@@ -8579,9 +8563,9 @@
       },
       "debugLoad": null,
       "atlasRecords": 22,
-      "individualRecords": 927,
-      "sourceBatchCount": 456,
-      "sourceUploadBytes": 177360424,
+      "individualRecords": 924,
+      "sourceBatchCount": 449,
+      "sourceUploadBytes": 254458264,
       "hdrEnabled": false,
       "hdrMode": "subtle",
       "surfaceReliefMode": "subtle",
@@ -8603,20 +8587,20 @@
       "gpuTimerPendingQueries": 0,
       "gpuTimerErrors": 0,
       "uploadBytesByKind": {
-        "wholeImages": 164250132,
+        "wholeImages": 242754044,
         "imagePatches": 0,
-        "albedoPage": 4612716,
+        "albedoPage": 3206644,
         "typedFields": 8464808,
         "lightRecords": 32768
       },
       "sceneTextureBindings": {
-        "groupsBound": 456,
+        "groupsBound": 449,
         "records": {
-          "albedoPage": 122,
+          "albedoPage": 130,
           "pilotAtlas": 22,
-          "agentAtlas": 0,
+          "agentAtlas": 3,
           "cueAtlas": 346,
-          "other": 459
+          "other": 445
         }
       },
       "radiance": {
@@ -8628,15 +8612,18 @@
       "resources": {
         "frontierBytes": 7078280,
         "textures": {
-          "pinnedSources": 85415646,
-          "evictableSources": 35389860,
-          "albedoPage": 8388608,
+          "pinnedSources": 83955014,
+          "evictableSources": 101764780,
+          "albedoPage": 4194304,
           "frontier": 7078280,
           "radiance": 0
         },
-        "pinnedBytes": 131531398,
-        "evictableBytes": 35389860,
-        "totalBytes": 166921258,
+        "pinnedBytes": 125745390,
+        "evictableBytes": 101764780,
+        "totalBytes": 227510170,
+        "gpuMemoryBudgetBytes": 268435456,
+        "sourceBudgetBytes": 226645080,
+        "maxCachedTextureBytes": 268075008,
         "atlasPages": [
           {
             "name": "world-pilot",
@@ -8664,7 +8651,7 @@
             "width": 221,
             "height": 255,
             "bytes": 225420,
-            "pinned": false
+            "pinned": true
           }
         ],
         "liveBodyAtlas": {
@@ -8672,7 +8659,7 @@
           "width": 221,
           "height": 255,
           "bytes": 225420,
-          "pinned": false
+          "pinned": true
         },
         "cachedSourceOverageBytes": 0,
         "attachments": {
@@ -8688,7 +8675,7 @@
           "marks": 2048,
           "particles": 6720,
           "lights": 16384,
-          "uniforms": 263680
+          "uniforms": 132608
         }
       }
     },
@@ -8714,11 +8701,11 @@
         "staleFieldFallbacks": 0,
         "sinkHitRate": 0,
         "traceHitRate": 0,
-        "rebuilds": 4,
-        "rebuildMs": 3,
-        "avgRebuildMs": 0.75,
+        "rebuilds": 2,
+        "rebuildMs": 0,
+        "avgRebuildMs": 0,
         "lastRebuildMs": 0,
-        "maxRebuildMs": 3,
+        "maxRebuildMs": 0,
         "deferredRebuilds": 0,
         "crowdIngests": 0,
         "crowdChanges": 0,
