@@ -365,16 +365,11 @@ test('an empty-handed sprite carries its weapon in front, and tucks it away only
         assert.equal(backLayer(dawnblade, dir), true, `dawnblade should sit behind the body facing ${dir}`);
     }
 
-    // Sol/Luna/Terra sprites are all authored empty-handed, so none of them may
+    // Sol/Luna/Terra/Default sprites are all authored empty-handed, so none of them may
     // force its signature weapon behind the body.
-    for (const key of ['dawnblade', 'crescentSaber', 'earthbreaker']) {
+    for (const key of ['dawnblade', 'crescentSaber', 'earthbreaker', 'runeblade']) {
         assert.notEqual(CODEX_WEAPON_ASSETS[key].backLayer, 'always', `${key} must stay visible from the front`);
     }
-
-    // `greatsword` is the deliberate exception: it pairs with procedural heavy
-    // armour drawn on the front layer, so its blade has to stay behind.
-    assert.equal(CODEX_WEAPON_ASSETS.greatsword.backLayer, 'always');
-    assert.equal(backLayer(CODEX_WEAPON_ASSETS.greatsword, 's'), true);
 });
 
 test('AgentSprite renders provenance-tagged speech and never recomposes tool copy', () => {

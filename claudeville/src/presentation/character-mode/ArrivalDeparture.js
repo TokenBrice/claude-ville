@@ -1,7 +1,7 @@
 import { PORTAL_SPAWN_TILE } from '../../config/townPlan.js';
 import { tileToWorld } from './Projection.js';
 import { SpriteSheet } from './SpriteSheet.js';
-import { agentSignature, drawAgentSignature, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
+import { agentSignature, defaultSpriteIdForProvider, drawAgentSignature, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
 import {
     MAGIC_RAMP,
     PEAK,
@@ -159,7 +159,7 @@ export function formatCompactionChit(compaction) {
 function agentSignatureFor(agent) {
     if (!agent?.id) return null;
     const identity = getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id);
-    const family = identity.spriteId || `agent.${providerPaletteKey(agent)}.base`;
+    const family = identity.spriteId || defaultSpriteIdForProvider(providerPaletteKey(agent));
     return agentSignature(agent.id, family);
 }
 

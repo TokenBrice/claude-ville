@@ -15,9 +15,8 @@ import { pathToFileURL } from 'node:url';
 import { Compositor, HEAD_APEX_COLUMNS, STRIP_HEAD_MATCHED, sourceList } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { DIRECTIONS, WALK_FRAMES } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
 import { CODEX_CELESTIAL_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexCelestialGrips.js';
+import { CODEX_DEFAULT_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexDefaultGrips.js';
 import { ASTRA_WRIST_TABLES, ASTRA_POSE_WRIST_TABLES } from '../../claudeville/src/presentation/character-mode/AstraWeaponPose.js';
-import { CODEX_ENGINEER_GRIPS, clearDetachedCodexWrench } from '../../claudeville/src/presentation/character-mode/CodexEngineerGrips.js';
-import { CODEX_PALADIN_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexPaladinGrips.js';
 import { PNG } from 'pngjs';
 import { hexToRgb, rgbKey } from './lib/color.mjs';
 import { encodePng, readPng } from './lib/png.mjs';
@@ -50,9 +49,8 @@ const PROFILES = Object.freeze({
         },
     },
     'agent.claude.haiku': character('fabric'),
-    'agent.codex.gpt55': character('metal', 0.16, ['#56efc9', '#43e1ca']),
-    'agent.codex.gpt55.high': character('metal', 0.14, ['#70c0c7', '#68adba']),
-    'agent.codex.gpt55.xhigh': character('metal', 0.18, ['#55e0d8', '#44c9c6']),
+    'agent.codex.default': character('metal', 0.14, ['#27dae2', '#7ef4f7']),
+    'agent.codex.default.b': character('metal', 0.12, ['#3eedf5', '#3dacbc']),
     'agent.codex.gpt56terra': {
         ...character('metal', 0.14, ['#e69744', '#da8e43']),
         // Reviewed source palette: olive cloth, leather fittings and bare skin.
@@ -71,10 +69,6 @@ const PROFILES = Object.freeze({
     'agent.codex.gpt6astra': character('metal', 0.16, ['#9d73d4', '#8e6dc3']),
     // Second Astra body: open-faced, no visor slit, so no reviewed glow source.
     'agent.codex.gpt6astra.b': character('metal'),
-    'agent.codex.gpt54': character('metal'),
-    'agent.codex.gpt53spark': character('metal'),
-    'agent.claude.base': character('fabric'),
-    'agent.codex.base': character('metal', 0.14, ['#5ccfc1']),
     'agent.gemini.base': character('glass-rune', 0.10, ['#9ab3d9', '#a5bef3', '#9eaae9']),
     'agent.gemini.carbon': character('glass-rune', 0.16, ['#e7fcfc', '#cbfbfb', '#a7f9f9', '#7bf1f0']),
     'agent.gemini.carbon.b': character('glass-rune', 0.16, ['#a9f5f7', '#76d2da', '#b9e3e8', '#cef2f2']),
@@ -90,7 +84,6 @@ const PROFILES = Object.freeze({
     'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),
     'agent.gemini.flash': character('glass-rune', 0.12, ['#fbf0ad', '#fae981', '#fdea5a', '#f9de64', '#fad849']),
     'agent.kimi.base': character('fabric'),
-    'agent.deepseek.reasoner': character('earth', 0.12, ['#4ea68c', '#398e7b']),
     'agent.deepseek.pro': character('earth', 0.10, ['#61ab9d', '#319893']),
     'agent.deepseek.pro.b': character('earth', 0.12, ['#4ec6a6', '#309a86']),
     // Sampled 2026-09-10 from each regenerated sheet: the sparse bright teals
@@ -101,7 +94,6 @@ const PROFILES = Object.freeze({
     'agent.deepseek.flash.xhigh': character('earth', 0.12, ['#bbf6e7', '#b8fae8']),
     'agent.grok.base': character('fabric', 0.14, ['#46a9d1', '#59d3e4']),
     'agent.grok.base.b': character('fabric', 0.14, ['#f6b23e', '#ee7c24', '#4cc6d6']),
-    'agent.grok.composer': character('fabric', 0.12, ['#4ab9cf', '#47dce4']),
     'agent.zai.glm': character('fabric', 0.12, ['#40865d', '#569c77', '#70ca84']),
     'agent.zai.glm.b': character('fabric', 0.12, ['#3f906e']),
     'agent.zai.flash': character('fabric'),
@@ -264,12 +256,6 @@ function paletteFor(entry, images) {
 }
 
 function anchorsFor(entry, [base, actions]) {
-    if (entry.id === 'agent.codex.gpt54') {
-        base = { ...base, data: Buffer.from(base.data) };
-        clearDetachedCodexWrench({ clearRect(x, y, w, h) {
-            for (let row = y; row < y + h; row++) base.data.fill(0, (row * base.width + x) * 4, (row * base.width + x + w) * 4);
-        } }, base.width, base.height);
-    }
     const cell = base.width / DIRECTIONS.length;
     const scan = Compositor.prototype;
     const columns = HEAD_APEX_COLUMNS[entry.id];
@@ -291,7 +277,7 @@ function anchorsFor(entry, [base, actions]) {
             headApex[name][direction] = points;
         }
     }
-    const grip = CODEX_CELESTIAL_GRIPS[entry.id] || CODEX_ENGINEER_GRIPS[entry.id] || CODEX_PALADIN_GRIPS[entry.id];
+    const grip = CODEX_CELESTIAL_GRIPS[entry.id] || CODEX_DEFAULT_GRIPS[entry.id];
     const tracks = grip?.wrists || ASTRA_WRIST_TABLES[entry.id];
     if (!tracks) return { headApex };
     const wrists = { walk: {}, idle: {}, ...(grip?.poseWrists || ASTRA_POSE_WRIST_TABLES[entry.id]) };
@@ -299,7 +285,7 @@ function anchorsFor(entry, [base, actions]) {
         wrists.walk[dir] = frames.slice(0, WALK_FRAMES);
         wrists.idle[dir] = frames.slice(WALK_FRAMES);
     }
-    return { headApex, [CODEX_PALADIN_GRIPS[entry.id] ? 'wristL' : 'wristR']: wrists };
+    return { headApex, wristR: wrists };
 }
 
 function authorChannels(albedo, profile, codes) {

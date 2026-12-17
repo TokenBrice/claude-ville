@@ -205,7 +205,7 @@ test('layered crest bounds, frost and settled snow exclude both kinds of baked C
     const prev = globalThis.document;
     globalThis.document = { createElement: () => raster() };
     t.after(() => { globalThis.document = prev; clearLayerCaches(); });
-    for (const [modelClass, model, toolY] of [['gpt54','agent.codex.gpt54',8], ['spark','agent.codex.gpt53spark',50]]) {
+    for (const [modelClass, model, toolY] of [['spark','agent.codex.default',50]]) {
         const sheet = raster(736,92);
         sheet.getContext().fillRect(35,30,20,42);
         sheet.getContext().fillRect(72,toolY,7,3);

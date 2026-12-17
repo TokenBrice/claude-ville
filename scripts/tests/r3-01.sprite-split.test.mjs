@@ -101,7 +101,7 @@ test('departed GPU records are dim, non-emissive, and retain the same source geo
         dy: 20,
         drawScale: 1.25,
         profileKey: 'profile',
-        spriteId: 'agent.codex.base',
+        spriteId: 'agent.codex.default',
         alpha: 0.8,
     });
 

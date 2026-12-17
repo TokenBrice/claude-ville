@@ -341,11 +341,12 @@ test('model identity, effort ladders, .a/.b variants, and OKLab robe shift match
     );
   }
 
-  // Verify GPT-5.5 effort ladder resolves distinct sprites.
-  assert.equal(portraitRenderer.renderAgentPortrait({ model: 'gpt-5.5', provider: 'codex', effort: 'low', agentId: 'a' }).spriteId, 'agent.codex.gpt55');
-  assert.equal(portraitRenderer.renderAgentPortrait({ model: 'gpt-5.5', provider: 'codex', effort: 'high', agentId: 'a' }).spriteId, 'agent.codex.gpt55.high');
-  assert.equal(portraitRenderer.renderAgentPortrait({ model: 'gpt-5.5', provider: 'codex', effort: 'xhigh', agentId: 'a' }).spriteId, 'agent.codex.gpt55.xhigh');
-  assert.equal(portraitRenderer.renderAgentPortrait({ model: 'gpt-5.5', provider: 'codex', effort: 'max', agentId: 'a' }).spriteId, 'agent.codex.gpt55.xhigh');
+  // Verify GPT-5.5 routes to the Guild Vanguard default Codex pair across efforts.
+  for (const effort of ['low', 'high', 'xhigh', 'max']) {
+    assert.ok(['agent.codex.default', 'agent.codex.default.b'].includes(
+      portraitRenderer.renderAgentPortrait({ model: 'gpt-5.5', provider: 'codex', effort, agentId: 'a' }).spriteId,
+    ));
+  }
 
   // Verify .a/.b variant split occurs across distinct agentIds for multi-body models.
   for (const [model, provider, expectedSet] of [
@@ -377,7 +378,7 @@ test('model identity, effort ladders, .a/.b variants, and OKLab robe shift match
   }
 
   // Verify OKLab robe shift produces distinct rendered PNGs across variants.
-  for (const spriteId of ['agent.claude.sonnet', 'agent.claude.opus', 'agent.gemini.neon', 'agent.zai.glm', 'agent.codex.gpt55']) {
+  for (const spriteId of ['agent.claude.sonnet', 'agent.claude.opus', 'agent.gemini.neon', 'agent.zai.glm', 'agent.codex.default']) {
     const paletteKey = spriteId.split('.')[1];
     const v0 = portraitRenderer.renderSpritePortrait({ spriteId, paletteKey, variant: 0, size: 64 });
     const v5 = portraitRenderer.renderSpritePortrait({ spriteId, paletteKey, variant: 5, size: 64 });

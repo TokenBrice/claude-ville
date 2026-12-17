@@ -2,7 +2,6 @@ import { DIRECTIONS } from './SpriteSheet.js';
 import { equipmentLayer, layerRecord } from './AgentLayerRecords.js';
 import { codexWeaponPose, drawCodexGauntlet } from './CodexWeaponPose.js';
 import { bakeWeaponFrame, rasterWeaponSource } from './WeaponFrames.js';
-import { clearDetachedCodexWrench } from './CodexEngineerGrips.js';
 
 export const codexEquipmentCache = { frames: new Map(), pixels: 0 };
 // Baked weapon frames (3.8): one per (source, flip, scale, angle), shared by
@@ -11,9 +10,9 @@ const CODEX_EQUIPMENT_CACHE_ENTRY_LIMIT = 320;
 const CODEX_EQUIPMENT_CACHE_PIXEL_LIMIT = 2_000_000;
 
 const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
-    codex: 'engineerWrench',
-    spark: 'multitool',
-    gpt54: 'engineerWrench',
+    codex: 'runeblade',
+    spark: 'runeblade',
+    gpt54: 'runeblade',
     gpt55: 'runeblade',
     gpt56sol: 'dawnblade',
     gpt56terra: 'earthbreaker',
@@ -37,34 +36,6 @@ export const CODEX_WEAPON_ASSETS = Object.freeze({
         fallback: 'runeblade',
         pose: 'rightHand',
         anchor: [31, 70],
-        scale: 0.62,
-        hands: 'single',
-    },
-    greatsword: {
-        id: 'equipment.codex.greatsword',
-        fallback: 'greatsword',
-        pose: 'greatswordShoulder',
-        backLayer: 'always',
-        anchor: [36, 82],
-        scale: 0.56,
-        hands: 'single',
-    },
-    polearm: {
-        id: 'equipment.codex.polearm',
-        fallback: 'polearm',
-        pose: 'polearmUpright',
-        anchor: [44, 74],
-        scale: 0.70,
-        hands: 'double',
-        handSpacing: 13,
-        handVector: [-7, 12],
-    },
-    engineerWrench: {
-        id: 'equipment.codex.engineerWrench',
-        fallback: 'wrench',
-        pose: 'shoulderRest',
-        backPose: 'backCarry',
-        anchor: [34, 70],
         scale: 0.62,
         hands: 'single',
     },
@@ -110,10 +81,8 @@ export function equipmentRecordBuilder(body, layer, geometry) {
 export const CodexEquipmentRenderer = {
     _shouldScrubBakedCodexWeapon(identity) {
         if (!identity) return false;
-        // These sheets are empty-handed (GPT-5.4 is cleaned by Compositor
-        // before placing crests). Color-key scrubbing eats their real wrists.
-        if (['agent.codex.base', 'agent.codex.gpt53spark', 'agent.codex.gpt54', 'agent.codex.gpt55',
-            'agent.codex.gpt55.high', 'agent.codex.gpt55.xhigh'].includes(identity.spriteId)) return false;
+        // Empty-handed Codex Guild Vanguard default sheets; color-key scrubbing would eat real wrists.
+        if (identity.spriteId === 'agent.codex.default' || identity.spriteId === 'agent.codex.default.b') return false;
         // Explicit opt-out (GPT-5.6 triad): armor colors overlap the scrub
         // selectors, and the base sprites are generated empty-handed.
         if (identity.suppressBakedWeapon === false) return false;
@@ -125,16 +94,6 @@ export const CodexEquipmentRenderer = {
     _clearBakedCodexSidearmPixels(ctx, width, height, modelClass = 'codex', originX = 0, originY = 0, cellSize = Math.round(width / DIRECTIONS.length) || 92) {
         const rows = Math.floor(height / cellSize);
         if (!Number.isFinite(cellSize) || cellSize <= 0 || rows <= 0) return;
-
-        if (this._normalizedBakedWeaponClass(modelClass) === 'gpt54') {
-            if (originX || originY || width === cellSize) {
-                ctx.save();
-                ctx.translate(-originX, -originY);
-                clearDetachedCodexWrench(ctx, cellSize * DIRECTIONS.length, originY + height);
-                ctx.restore();
-            } else clearDetachedCodexWrench(ctx, width, height);
-            return;
-        }
 
         const image = ctx.getImageData(0, 0, width, height);
         const data = image.data;

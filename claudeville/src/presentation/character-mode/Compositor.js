@@ -2,8 +2,8 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import {
     applyPaletteSwap, paletteSwapColors, parseTrimColor, robeVariant, sourceList, trimIndex, variantIndex,
 } from '../../domain/utils/PaletteSwap.js';
-import { clearDetachedCodexWrench } from './CodexEngineerGrips.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES, IDLE_FRAMES } from './SpriteSheet.js';
+import { defaultSpriteIdForProvider } from '../shared/ModelVisualIdentity.js';
 
 export {
     agentPaletteVariant, robeHueTurn, robeVariant, shiftRobeColor, sourceList,
@@ -209,7 +209,7 @@ export class Compositor {
     spriteFor(baseSpriteId, paletteKey, paletteVariant, runtimeAccessory, teamTrim = null, { outline = false } = {}) {
         const baseId = baseSpriteId?.startsWith('agent.')
             ? baseSpriteId
-            : `agent.${baseSpriteId || 'claude'}.base`;
+            : defaultSpriteIdForProvider(baseSpriteId || 'claude');
         const palette = paletteKey || baseId.split('.')[1] || 'claude';
         // 4.14: include team trim accent in cache key so team-sashed sprites
         // cache independently from solo agents using the same palette variant.
@@ -258,8 +258,6 @@ export class Compositor {
         ctx.imageSmoothingEnabled = false;
 
         ctx.drawImage(baseImg, 0, 0);
-        // The detached tool must not become the head apex for effort crests.
-        if (baseId === 'agent.codex.gpt54') clearDetachedCodexWrench(ctx, canvas.width, canvas.height);
         this._applyPaletteSwap(ctx, canvas.width, canvas.height, palette, paletteVariant, teamTrim, sheetSource);
         if (runtimeAccessory) this._compositeAccessory(ctx, baseId, runtimeAccessory, palette);
         if (outline) bakeSpriteOutline(ctx, canvas.width, canvas.height, dims.w / DIRECTIONS.length || DEFAULT_CELL);
@@ -287,7 +285,7 @@ export class Compositor {
         outline = false,
     } = {}) {
         if (!stripImage) return null;
-        const baseId = baseSpriteId?.startsWith('agent.') ? baseSpriteId : `agent.${baseSpriteId || 'claude'}.base`;
+        const baseId = baseSpriteId?.startsWith('agent.') ? baseSpriteId : defaultSpriteIdForProvider(baseSpriteId || 'claude');
         const palette = paletteKey || baseId.split('.')[1] || 'claude';
         const teamHash = teamTrim ? String(teamTrim).toLowerCase() : '_';
         const variantKey = this._resolvedVariantKey(palette, paletteVariant, teamTrim, baseId);

@@ -485,8 +485,8 @@ test('tiered eviction demotes full model sheets before thrashing warm model cell
         ['stale-prop', { bytes: 1 * MiB, lastUsedFrame: protectedFrame - STALE_COLD_FRAMES - 5 }],
         ['agent-model:agent.claude.sonnet||false|1|2|3|4|false', { bytes: 4 * MiB, lastUsedFrame: 100 }],
         ['material:agent.claude.sonnet||false|1|2|3|4|false', { bytes: 4 * MiB, lastUsedFrame: 100 }],
-        ['agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:0,0', { bytes: 33 * 1024, lastUsedFrame: 99 }],
-        ['agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:92,0', { bytes: 33 * 1024, lastUsedFrame: 100 }],
+        ['agent-model:agent.codex.default||false|1|2|3|4|false|cell:0,0', { bytes: 33 * 1024, lastUsedFrame: 99 }],
+        ['agent-model:agent.codex.default||false|1|2|3|4|false|cell:92,0', { bytes: 33 * 1024, lastUsedFrame: 100 }],
         ['building.recent-cold', { bytes: 2 * MiB, lastUsedFrame: 95 }],
     ]);
     const ordered = selectEvictionCandidates(entries, { protectedFrame, overBytes: true }).map(c => c.key);
@@ -495,9 +495,9 @@ test('tiered eviction demotes full model sheets before thrashing warm model cell
         'agent-model:agent.claude.sonnet||false|1|2|3|4|false',
         'material:agent.claude.sonnet||false|1|2|3|4|false',
         'building.recent-cold',
-        'agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:0,0',
+        'agent-model:agent.codex.default||false|1|2|3|4|false|cell:0,0',
     ]);
-    assert.equal(ordered.includes('agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:92,0'), false, 'live cell is never evicted');
+    assert.equal(ordered.includes('agent-model:agent.codex.default||false|1|2|3|4|false|cell:92,0'), false, 'live cell is never evicted');
     assert.equal(ordered.includes('world-pilot'), false, 'live non-agent atlas is never evicted');
 });
 
@@ -524,8 +524,8 @@ test('both backends protect live model cells, demote full sheets under byte pres
             addFake('world-pilot', 110 * MiB, 11);
             addFake('agent-model:agent.claude.sonnet||false|1|2|3|4|false', 15 * MiB, 11);
             addFake('material:agent.claude.sonnet||false|1|2|3|4|false', 15 * MiB, 11);
-            addFake('agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:0,0', 64 * 1024, 10);
-            addFake('agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:92,0', 64 * 1024, 11);
+            addFake('agent-model:agent.codex.default||false|1|2|3|4|false|cell:0,0', 64 * 1024, 10);
+            addFake('agent-model:agent.codex.default||false|1|2|3|4|false|cell:92,0', 64 * 1024, 11);
             renderer.textureBytes = renderer._cachedTextureBytes + 35 * MiB;
             renderer._updateTextureBytes = () => { renderer.textureBytes = renderer._cachedTextureBytes + 35 * MiB; };
             renderer._trimTextureCache();
@@ -534,8 +534,8 @@ test('both backends protect live model cells, demote full sheets under byte pres
             // freeing the two 15 MiB sheets drops total below 160 MiB!
             assert.equal(renderer._textureEntries.has('agent-model:agent.claude.sonnet||false|1|2|3|4|false'), false);
             assert.equal(renderer._textureEntries.has('material:agent.claude.sonnet||false|1|2|3|4|false'), false);
-            assert.equal(renderer._textureEntries.has('agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:0,0'), true);
-            assert.equal(renderer._textureEntries.has('agent-model:agent.codex.gpt54||false|1|2|3|4|false|cell:92,0'), true);
+            assert.equal(renderer._textureEntries.has('agent-model:agent.codex.default||false|1|2|3|4|false|cell:0,0'), true);
+            assert.equal(renderer._textureEntries.has('agent-model:agent.codex.default||false|1|2|3|4|false|cell:92,0'), true);
             assert.ok(renderer.textureBytes <= 160 * MiB);
 
             const diag = renderer._textureCache().getDiagnostics({
@@ -718,7 +718,7 @@ test('preferAgentModelCells persists across brief pauses and resets cleanly on c
         assert.equal(layerCacheStats().activeCellModels, 0);
         assert.equal(layerCacheStats().sheetPressureActive, false);
 
-        preferAgentModelCells('material:agent.codex.gpt54||false|1|2|3|4|false', { pressure: true });
+        preferAgentModelCells('material:agent.codex.default||false|1|2|3|4|false', { pressure: true });
         assert.equal(layerCacheStats().activeCellModels, 1);
         clearLayerCaches();
         assert.equal(layerCacheStats().activeCellModels, 0);

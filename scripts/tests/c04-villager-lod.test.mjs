@@ -65,7 +65,7 @@ test('C-04: downsampleMajority keeps interior robe colours and attached crown ti
 
     // Real sheets: dark-robed DeepSeek bodies keep interior robe tones (no near-black collapse)
     // and Sol.b retains attached golden sunburst crown pixels.
-    for (const id of ['agent.deepseek.reasoner', 'agent.deepseek.pro']) {
+    for (const id of ['agent.deepseek.flash', 'agent.deepseek.pro']) {
         const png = PNG.sync.read(readFileSync(join(CHAR_DIR, id, 'sheet.png')));
         const w = png.width >> 1;
         const h = png.height >> 1;

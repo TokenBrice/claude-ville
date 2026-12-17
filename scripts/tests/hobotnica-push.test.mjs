@@ -2027,7 +2027,7 @@ test('diskless DeepSeek synthesizes root + delegates with model sprite resolutio
     assert.equal(pro.mood, 'reviewing');
 
     assert.equal(reasoner.model, 'deepseek-reasoner');
-    assert.equal(reasoner.spriteId, 'agent.deepseek.reasoner');
+    assert.equal(reasoner.spriteId, 'agent.deepseek.flash');
     assert.equal(reasoner.parentSessionId, 'deepseek-hbt-th-ds-root');
     assert.equal(reasoner.waitReason, 'approval');
     assert.equal(resolveAgentStatus(reasoner, { now }), AgentStatus.WAITING_ON_USER);
@@ -2086,7 +2086,7 @@ test('DeepSeek 55-seat cross-provider wave preserves lineage, sprites, TTL drop,
   });
 
   const models = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-reasoner', 'default'];
-  const expectedSprites = ['agent.deepseek.flash', 'agent.deepseek.pro', 'agent.deepseek.reasoner', 'agent.deepseek.flash'];
+  const expectedSprites = ['agent.deepseek.flash', 'agent.deepseek.pro', 'agent.deepseek.flash', 'agent.deepseek.flash'];
   const seatCount = 55;
   const allAgents = [
     makeAgent({

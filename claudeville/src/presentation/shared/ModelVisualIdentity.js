@@ -45,9 +45,9 @@ const EFFORT_FLOOR_RINGS = Object.freeze({
 });
 
 const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
-    codex: 'engineerWrench',
-    spark: 'multitool',
-    gpt54: 'engineerWrench',
+    codex: 'runeblade',
+    spark: 'runeblade',
+    gpt54: 'runeblade',
     gpt55: 'runeblade',
     gpt56sol: 'dawnblade',
     gpt56terra: 'earthbreaker',
@@ -55,17 +55,6 @@ const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
     gpt6astra: 'worldsplitter',
 });
 
-const CODEX_GPT55_EQUIPMENT_BY_EFFORT = Object.freeze({
-    none: 'runeblade',
-    low: 'runeblade',
-    medium: 'runeblade',
-    high: 'greatsword',
-    xhigh: 'polearm',
-});
-const CODEX_GPT55_SPRITE_BY_EFFORT = Object.freeze({
-    high: 'agent.codex.gpt55.high',
-    xhigh: 'agent.codex.gpt55.xhigh',
-});
 // DeepSeek Flash's body upgrades with effort — shortbow archer at 'high',
 // longbow ranger at 'xhigh' — so the ladder tops out where Codex folds 'max'.
 const DEEPSEEK_FLASH_SPRITE_BY_EFFORT = Object.freeze({
@@ -85,22 +74,20 @@ const PROVIDER_BASE_SPRITES = Object.freeze(Object.fromEntries(
     Object.entries(MODEL_DEFAULTS).map(([provider, identity]) => [provider, identity.spriteId]),
 ));
 
+export function defaultSpriteIdForProvider(provider) {
+    const key = String(provider || '').toLowerCase();
+    return PROVIDER_BASE_SPRITES[key] || MODEL_DEFAULTS.claude.spriteId;
+}
+
 // Sprite ids selected by rendering policy rather than by a registry row:
-// the per-provider `agent.<provider>.base` fallback (AgentSprite composes
-// `agent.${provider}.base` when an identity has no spriteId), the GPT-5.5
-// effort variants, and the DeepSeek Flash variants. The registry completeness
+// currently the DeepSeek Flash effort-ladder variants. The registry completeness
 // test accepts these alongside registry rows and provider defaults.
 export const POLICY_SPRITE_IDS = Object.freeze([
-    ...Object.keys(MODEL_DEFAULTS).map((provider) => `agent.${provider}.base`),
-    ...Object.values(CODEX_GPT55_SPRITE_BY_EFFORT),
     ...Object.values(DEEPSEEK_FLASH_SPRITE_BY_EFFORT),
 ]);
 
-function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = true, weaponTier = effortTier } = {}) {
-    // Astra's halberd identifies the model; rings and crests identify effort.
-    const equipment = modelClass === 'gpt55'
-        ? CODEX_GPT55_EQUIPMENT_BY_EFFORT[weaponTier || 'none'] || CODEX_EQUIPMENT_BY_CLASS.gpt55
-        : CODEX_EQUIPMENT_BY_CLASS[modelClass] || null;
+function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = false } = {}) {
+    const equipment = CODEX_EQUIPMENT_BY_CLASS[modelClass] || null;
     return {
         effortAccessory: EFFORT_ACCESSORIES[effortTier] || null,
         effortFloorRing: EFFORT_FLOOR_RINGS[effortTier] || null,
@@ -108,10 +95,6 @@ function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = true, we
         effortWeapon: equipment,
         suppressBakedWeapon,
     };
-}
-
-function codexGpt55Sprite(effortTier) {
-    return CODEX_GPT55_SPRITE_BY_EFFORT[effortTier] || 'agent.codex.gpt55';
 }
 
 function normalizeCodexEffortTier(effortTier) {
@@ -284,15 +267,10 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         };
     }
 
-    const isCelestial = row.modelClass === 'gpt6astra'
-        || row.modelClass === 'gpt56sol'
-        || row.modelClass === 'gpt56terra'
-        || row.modelClass === 'gpt56luna';
-    const codexSheetTier = isCelestial ? effortTier : normalizeCodexEffortTier(effortTier);
     const equipment = codexEquipment(
         effortTier,
         row.modelClass,
-        { suppressBakedWeapon: !isCelestial, weaponTier: codexSheetTier },
+        { suppressBakedWeapon: false },
     );
     const identity = {
         ...baseIdentity,
@@ -302,13 +280,8 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         // paladin solar-gear aureole (ProviderEffortRegalia) behind the helm.
         allowRuntimeEffortAccessory: false,
         ...equipment,
-        spriteId: row.modelClass === 'gpt55'
-            ? codexGpt55Sprite(codexSheetTier)
-            : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
+        spriteId: agentBodySpriteId(row.spriteId, row.spriteVariants, agentId),
     };
-    if (row.modelClass === 'gpt55') {
-        identity.codexHeavyGearBaked = codexSheetTier === 'high' || codexSheetTier === 'xhigh';
-    }
     if (row.modelClass === 'gpt6astra') identity.codexHeavyGearBaked = true;
     return identity;
 }

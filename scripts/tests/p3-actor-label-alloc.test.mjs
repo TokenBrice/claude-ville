@@ -583,7 +583,7 @@ test('releaseRenderResources clears pooled AgentSprite and AgentGpuOverlayRender
         dy: 20,
         drawScale: 1,
         profileKey: 'p1',
-        spriteId: 'agent.claude.base',
+        spriteId: 'agent.claude.sonnet',
         frameGeometry: sprite._frameGeometry,
         layer: sprite._layerDesc,
         pose: { source: sheetV1 },
@@ -596,7 +596,7 @@ test('releaseRenderResources clears pooled AgentSprite and AgentGpuOverlayRender
         dy: 20,
         drawScale: 1,
         profileKey: 'p1',
-        spriteId: 'agent.claude.base',
+        spriteId: 'agent.claude.sonnet',
     });
     assert.equal(overlayRenderer.getRecords().length, 1);
     assert.equal(overlayRenderer.getGroundRecords(0).length, 1);
@@ -640,7 +640,7 @@ test('releaseRenderResources clears pooled AgentSprite and AgentGpuOverlayRender
         dy: 50,
         drawScale: 1,
         profileKey: 'p1',
-        spriteId: 'agent.claude.base',
+        spriteId: 'agent.claude.sonnet',
     });
     const restoredRec = sprite._gpuFrameRecord;
     const restoredList = overlayRenderer.getRecords();
@@ -661,7 +661,7 @@ test('releaseRenderResources clears pooled AgentSprite and AgentGpuOverlayRender
         dy: 54,
         drawScale: 1,
         profileKey: 'p1',
-        spriteId: 'agent.claude.base',
+        spriteId: 'agent.claude.sonnet',
     });
     assert.equal(sprite._gpuFrameRecord, restoredRec);
     assert.equal(overlayRenderer.getRecords(), restoredList);

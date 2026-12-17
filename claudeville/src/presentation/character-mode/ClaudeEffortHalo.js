@@ -18,7 +18,6 @@ export const CLAUDE_HALO_HEAD_Y = Object.freeze({
     'agent.claude.opus': 26,
     'agent.claude.opus.b': 28,
     'agent.claude.sonnet': 27,
-    'agent.claude.base': 27,
 });
 
 const DEFAULT_HEAD_Y = 27;

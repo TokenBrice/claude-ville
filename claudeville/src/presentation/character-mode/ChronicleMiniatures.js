@@ -1,6 +1,6 @@
 import { chronicleDateKey } from '../../application/ChronicleLog.js';
 import { agentPaletteVariant, applyPaletteSwap, paletteSwapColors, parseTrimColor } from '../../domain/utils/PaletteSwap.js';
-import { getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
+import { defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
 import { Compositor, resolveHeadAccessory, sourceGeneration } from './Compositor.js';
 import { avatarIdleCell } from './AgentLayerRecords.js';
 import { DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
@@ -215,7 +215,7 @@ export function createLoomMiniatureResolver({
             || (providerKey !== 'default' ? providerKey : 'claude');
         const primarySpriteId = actor?.spriteId || identity?.spriteId || null;
         const fallbackBaseId = providerKey && providerKey !== 'default'
-            ? `agent.${providerKey}.base`
+            ? defaultSpriteIdForProvider(providerKey)
             : null;
 
         const readSheet = (id) => {

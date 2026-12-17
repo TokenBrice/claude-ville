@@ -10,7 +10,7 @@ import { modelBehaviorProfile, moodBehaviorMultiplier } from '../../domain/value
 import { THEME, STATUS_VISUALS, PROVIDER_HUES, WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { packGeometryPixels } from './gpu/GpuSceneBuilder.js';
-import { agentSignature, drawAgentSignature, clearAgentSignatureCache, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
+import { agentSignature, drawAgentSignature, clearAgentSignatureCache, defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
 import { agentTrimAccent } from '../shared/TeamColor.js';
 import { SpriteSheet, resolveActionFrame, WALK_FRAMES, IDLE_FRAMES, DIRECTIONS, DEFAULT_CELL } from './SpriteSheet.js';
 import { getActiveMarkGovernor, MarkTier, stillWorkState, formatComposingSliver } from './MarkGovernor.js';
@@ -2463,7 +2463,7 @@ export class AgentSprite {
             && cached.compositor === compositor && cached.assets === assets && cached.compositorAssets === compositorAssets;
         const providerKey = sameInputs ? cached.providerKey : this._providerKey();
         const identity = sameInputs ? cached.identity : getModelVisualIdentity(model, effort, provider, id);
-        const spriteId = sameInputs ? cached.spriteId : (identity.spriteId || `agent.${providerKey}.base`);
+        const spriteId = sameInputs ? cached.spriteId : (identity.spriteId || defaultSpriteIdForProvider(providerKey));
         const entry = compositorAssets?.getEntry?.(spriteId);
         const headBare = entry?.headBare === true;
         const headCovered = entry?.headCovered === true;
@@ -4001,7 +4001,7 @@ export class AgentSprite {
         // The effort crest always wins; otherwise a bare-head sheet wears a
         // cosmetic overlay chosen by hash(agent.id) (W8.2a). Sheets flagged
         // `headCovered` take none. Permanent — apply immediately (D2).
-        const spriteId = identity?.spriteId || `agent.${this._providerKey()}.base`;
+        const spriteId = identity?.spriteId || defaultSpriteIdForProvider(this._providerKey());
         const entry = this.compositor?.assets?.getEntry?.(spriteId) || null;
         return this._commitAccessoryImmediate(resolveHeadAccessory({
             effortAccessory: identity?.effortAccessory || null,
@@ -4335,7 +4335,7 @@ export class AgentSprite {
 
     _canonicalSpriteFamily() {
         const identity = getModelVisualIdentity(this.agent?.model, this.agent?.effort, this.agent?.provider, this.agent?.id);
-        return identity.spriteId || `agent.${this._providerKey()}.base`;
+        return identity.spriteId || defaultSpriteIdForProvider(this._providerKey());
     }
 
     /** Accent tone for the signature clasp: team trim first, then provider trim. */
@@ -4383,7 +4383,7 @@ export class AgentSprite {
         if (!portrait && !this.spriteCanvas && this.compositor?.accessoryImage) {
             const identity = getModelVisualIdentity(this.agent?.model, this.agent?.effort, this.agent?.provider, this.agent?.id);
             const provider = this._providerKey();
-            portrait = avatarIdleCell(this.compositor, identity.spriteId || `agent.${provider}.base`, identity.paletteKey || provider,
+            portrait = avatarIdleCell(this.compositor, identity.spriteId || defaultSpriteIdForProvider(provider), identity.paletteKey || provider,
                 this._hashVariant(), this._runtimeHeadAccessory(identity, this.agent), this._teamTrimAccent());
         }
         const source = portrait || this.spriteCanvas || (!this.compositor?.accessoryImage && this._composeBaseSheet());
@@ -4416,7 +4416,7 @@ export class AgentSprite {
         const identity = getModelVisualIdentity(this.agent?.model, this.agent?.effort, this.agent?.provider, this.agent?.id);
         const provider = this._providerKey();
         return this.compositor.spriteFor(
-            identity.spriteId || `agent.${provider}.base`,
+            identity.spriteId || defaultSpriteIdForProvider(provider),
             identity.paletteKey || provider,
             this._hashVariant(),
             this._runtimeHeadAccessory(identity, this.agent),

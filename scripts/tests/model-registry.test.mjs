@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as browserRegistry from '../../claudeville/src/config/models.generated.js';
 import {
     agentBodySpriteId,
+    defaultSpriteIdForProvider,
     formatModelLabel as browserFormatModelLabel,
     getModelVisualIdentity,
     POLICY_SPRITE_IDS,
@@ -327,6 +328,21 @@ test('registry and defaults cover every manifest agent sprite in both directions
     ]);
     const orphans = [...characterIds].filter((id) => !referencedIds.has(id)).sort();
     assert.deepEqual(orphans, [], `manifest agent sprites without a registry row, provider default, or rendering-policy reference: ${orphans.join(', ')}`);
+});
+
+test('Phase 5A defaultSpriteIdForProvider and legacy sprite re-routing resolve to surviving bodies', () => {
+    assert.equal(defaultSpriteIdForProvider('claude'), 'agent.claude.sonnet');
+    assert.equal(defaultSpriteIdForProvider('codex'), 'agent.codex.default');
+    assert.equal(defaultSpriteIdForProvider('unknown-provider'), 'agent.claude.sonnet');
+
+    assert.equal(getModelVisualIdentity('gpt-unknown-future', null, 'codex').spriteId, 'agent.codex.default');
+    const codexBodies = new Set(Array.from({ length: 24 }, (_, i) => getModelVisualIdentity('gpt-5.4', null, 'codex', `cx-${i}`).spriteId));
+    assert.deepEqual([...codexBodies].sort(), ['agent.codex.default', 'agent.codex.default.b']);
+
+    const grokBodies = new Set(Array.from({ length: 24 }, (_, i) => getModelVisualIdentity('grok-code-fast-1-composer', null, 'grok', `gk-${i}`).spriteId));
+    assert.deepEqual([...grokBodies].sort(), ['agent.grok.base', 'agent.grok.base.b']);
+
+    assert.equal(getModelVisualIdentity('deepseek/deepseek-reasoner', null, 'deepseek').spriteId, 'agent.deepseek.flash');
 });
 
 test('Gemini 4 tiers follow Google\'s lineup: Carbon on top, Neon with the flagship it replaced', () => {

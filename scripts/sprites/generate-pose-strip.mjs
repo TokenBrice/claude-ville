@@ -308,7 +308,6 @@ const PROPS = Object.freeze({
     'agent.deepseek.flash': { prop: 'a short dagger held low', hands: { west: 'right' } },
     'agent.deepseek.flash.high': { prop: 'a wooden longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
     'agent.deepseek.flash.xhigh': { prop: 'a wooden longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
-    'agent.deepseek.reasoner': { prop: 'a wooden longbow held low in front', hands: { 'south-east': 'right', east: 'right', west: 'left', 'south-west': 'left' } },
     'agent.deepseek.pro': { prop: 'a curved scimitar held low', hands: { 'south-east': 'left', east: 'left', west: 'right', 'south-west': 'right' } },
 });
 

@@ -13,8 +13,8 @@ const sprites = new URL('../../claudeville/assets/sprites/', import.meta.url);
 const manifest = yaml.load(fs.readFileSync(new URL('manifest.yaml', sprites), 'utf8'));
 const patched = new Set([
     'claude.fable', 'claude.fable.b', 'claude.haiku', 'claude.mythos', 'claude.opus.b',
-    'codex.base', 'codex.gpt55', 'codex.gpt55.high', 'deepseek.flash.high', 'deepseek.pro',
-    'gemini.flash', 'gemini.hydrogen.b', 'grok.base', 'grok.composer', 'kimi.base', 'zai.glm.b',
+    'deepseek.flash.high', 'deepseek.pro',
+    'gemini.flash', 'gemini.hydrogen.b', 'grok.base', 'kimi.base', 'zai.glm.b',
 ].map(name => 'agent.' + name));
 
 function installBustCanvas(t) {

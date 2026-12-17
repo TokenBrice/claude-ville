@@ -78,9 +78,9 @@ const REQUIRED_EQUIPMENT_MIN_PIXELS = Object.freeze({
 });
 const CHARACTER_GENERATION_MODES = new Set(['standard', 'pro']);
 const REQUIRED_PRO_CHARACTER_IDS = new Set([
-    'agent.codex.gpt53spark',
-    'agent.codex.gpt54',
-    'agent.codex.gpt55',
+    'agent.codex.default',
+    'agent.codex.default.b',
+    'agent.codex.gpt6astra',
 ]);
 
 function main() {

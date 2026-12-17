@@ -1,13 +1,11 @@
 import { ASTRA_POSE_WRIST_TABLES, ASTRA_WRIST_TABLES, astraWeaponPose } from './AstraWeaponPose.js';
 import { DEFAULT_CELL, DIRECTIONS } from './SpriteSheet.js';
 import { CODEX_CELESTIAL_GRIPS } from './CodexCelestialGrips.js';
-import { CODEX_PALADIN_GRIPS } from './CodexPaladinGrips.js';
-import { CODEX_ENGINEER_GRIPS } from './CodexEngineerGrips.js';
+import { CODEX_DEFAULT_GRIPS } from './CodexDefaultGrips.js';
 
 export const CODEX_GRIP_PROFILES = {
     ...CODEX_CELESTIAL_GRIPS,
-    ...CODEX_PALADIN_GRIPS,
-    ...CODEX_ENGINEER_GRIPS,
+    ...CODEX_DEFAULT_GRIPS,
 };
 const ASTRA_PALETTE = ['#151b2b', '#303c52', '#53627a', '#c49a52'];
 

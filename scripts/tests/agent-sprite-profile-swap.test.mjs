@@ -267,14 +267,14 @@ test('new compositor registration reuses live composed pixels but not changed so
         get: () => current, getDims: () => ({ w: 8, h: 10 }),
         getEntry: () => ({ paletteSource: { robe: '#646464' } }),
     };
-    const a = new Compositor(assets), first = a.spriteFor('agent.claude.base', 'claude', 1, null);
-    const b = new Compositor(assets), reused = b.spriteFor('agent.claude.base', 'claude', 1, null);
+    const a = new Compositor(assets), first = a.spriteFor('agent.claude.sonnet', 'claude', 1, null);
+    const b = new Compositor(assets), reused = b.spriteFor('agent.claude.sonnet', 'claude', 1, null);
     assert.equal(reused, first);
     assert.deepEqual([...reused.pixels.subarray(0, 4)], [110, 110, 110, 255]);
     a.dispose();
-    assert.deepEqual([...b.spriteFor('agent.claude.base', 'claude', 1, null).pixels.subarray(0, 4)], [110, 110, 110, 255]);
+    assert.deepEqual([...b.spriteFor('agent.claude.sonnet', 'claude', 1, null).pixels.subarray(0, 4)], [110, 110, 110, 255]);
     current = canvas(8, 10); current.sample = () => [50, 50, 50, 255];
-    const c = new Compositor(assets), replaced = c.spriteFor('agent.claude.base', 'claude', 1, null);
+    const c = new Compositor(assets), replaced = c.spriteFor('agent.claude.sonnet', 'claude', 1, null);
     assert.notEqual(replaced, first);
     assert.deepEqual([...replaced.pixels.subarray(0, 4)], [50, 50, 50, 255]);
     t.after(() => { a.dispose(); b.dispose(); c.dispose(); });

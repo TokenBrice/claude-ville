@@ -333,9 +333,9 @@ test('providerEffortRegaliaHeadCenterY tracks per-pose headApex delta for sit an
     assert.ok(sitDeepseekB > idleDeepseekB, `seated DeepSeek-B halo shifts down (${idleDeepseekB} -> ${sitDeepseekB})`);
 });
 
-test('non-celestial Codex models keep raw max/ultra effortTier for regalia while folding only the sheet ladder', () => {
+test('non-celestial Codex models keep raw max/ultra effortTier for regalia and use Guild Vanguard pair', () => {
     const gpt55Max = getModelVisualIdentity('gpt-5.5', 'max', 'codex', 'codex-max');
-    assert.equal(gpt55Max.spriteId, 'agent.codex.gpt55.xhigh');
+    assert.ok(['agent.codex.default', 'agent.codex.default.b'].includes(gpt55Max.spriteId));
     assert.equal(gpt55Max.effortTier, 'max');
     assert.equal(providerEffortRegaliaOverlayId(gpt55Max, gpt55Max.effortTier), 'overlay.effort.codex.max');
 

@@ -514,16 +514,6 @@ function isContainedPath(root, candidate) {
   return candidate === root || candidate.startsWith(root + path.sep);
 }
 
-function clearDetachedCodexWrenchSouthIdle(data, cellSize) {
-  // Matches CodexEngineerGrips.js for col 0 (south), row 6: starts[0][0] = 65, height = 34.
-  const startX = Math.floor((65 * cellSize) / 92);
-  const endY = Math.min(cellSize, Math.ceil((34 * cellSize) / 92));
-  for (let y = 0; y < endY; y++) {
-    const rowOffset = y * cellSize * 4;
-    data.fill(0, rowOffset + startX * 4, rowOffset + cellSize * 4);
-  }
-}
-
 function bakeCellOutlineInPlace(data, cellSize) {
   const solid = new Uint8Array(cellSize * cellSize);
   for (let i = 0; i < solid.length; i++) {
@@ -820,9 +810,6 @@ function loadIdleSouthCell(spriteId) {
   for (let y = 0; y < cellSize; y++) {
     const srcStart = ((sy + y) * decoded.width) * 4;
     cellData.set(decoded.data.subarray(srcStart, srcStart + cellSize * 4), y * cellSize * 4);
-  }
-  if (spriteId === 'agent.codex.gpt54') {
-    clearDetachedCodexWrenchSouthIdle(cellData, cellSize);
   }
 
   const record = { cellSize, data: cellData };

@@ -297,12 +297,12 @@ test('falling snow never darkens the shoulders nor sends idle villagers running 
     assert.equal(squallShelter(idle, { type: 'storm' }).visitRole, 'shelter');
 
     for (const fields of [{ _weatherDate: january }, { _weather: { ...authoredSnow, frozen: true } }, { getSnowBucket: () => 2 }]) {
-        const { sprite } = patinaSprite('agent.codex.gpt55', 2, 6, { _patina: null, _weather: authoredSnow, ...fields });
+        const { sprite } = patinaSprite('agent.codex.default', 2, 6, { _patina: null, _weather: authoredSnow, ...fields });
         const ctx = recordingContext();
         sprite._drawPatinaAndWeatherBody(ctx, GEOMETRY);
         assert.deepEqual(ctx.fills, [], `no rain glaze under snow (${Object.keys(fields)[0]})`);
     }
-    const { sprite } = patinaSprite('agent.codex.gpt55', 2, 6, { _patina: null, _weather: authoredSnow, _weatherDate: july });
+    const { sprite } = patinaSprite('agent.codex.default', 2, 6, { _patina: null, _weather: authoredSnow, _weatherDate: july });
     const ctx = recordingContext();
     sprite._drawPatinaAndWeatherBody(ctx, GEOMETRY);
     assert.ok(ctx.fills.length > 0 && ctx.fills.every(f => f.color === ART_RAMPS.slate[0]), 'summer rain glazes the shoulders');

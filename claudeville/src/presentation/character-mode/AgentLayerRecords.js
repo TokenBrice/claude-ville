@@ -6,7 +6,6 @@ import {
     STRIP_HEAD_MATCHED, overlayOpaqueBounds, sourceGeneration,
 } from './Compositor.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
-import { clearDetachedCodexWrench } from './CodexEngineerGrips.js';
 
 export const PALETTE_LUT_WIDTH = 64;
 export const PALETTE_LUT_HEIGHT = 256;
@@ -261,12 +260,6 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     const pixels = width * height * (lod ? 0.5 : cropped && emission ? 3 : 2);
     return cache.get(key, pixels, () => {
         const ctx = slice(image, y, width, height, x);
-        if (!strip && model === 'agent.codex.gpt54') {
-            ctx.save();
-            ctx.translate(-x, -y);
-            clearDetachedCodexWrench(ctx, image.width, image.height);
-            ctx.restore();
-        }
         if (scrub) scrub(ctx, width, height, x, y, cell);
         const body = ctx.getImageData(0, 0, width, height).data;
         const read = source => source && slice(source, y - channelY, width, height, x).getImageData(0, 0, width, height).data;
@@ -344,12 +337,6 @@ export function canvasPoseCell(assets, identity, source, cell, strip = null, scr
         // Outline the whole cell before clipping a sitter at the seat line.
         const raw = sh < size ? surface(size, size) : ctx;
         raw.drawImage(source, sx, sy, size, size, 0, 0, size, size);
-        if (!strip && model === 'agent.codex.gpt54') {
-            raw.save();
-            raw.translate(-sx, -sy);
-            clearDetachedCodexWrench(raw, source.width, source.height);
-            raw.restore();
-        }
         if (scrub) scrub(raw, size, size, sx, sy, size);
         bakeSpriteOutline(raw, size, size, size);
         if (raw !== ctx) ctx.drawImage(raw.canvas, 0, 0);

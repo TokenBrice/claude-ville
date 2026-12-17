@@ -70,7 +70,6 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.deepseek.flash': 28,
     'agent.deepseek.flash.high': 27,
     'agent.deepseek.flash.xhigh': 27,
-    'agent.deepseek.reasoner': 28,
     // Gemini (non-Neon; Neon uses NeonEffortPrism)
     'agent.gemini.carbon': 28,
     'agent.gemini.carbon.b': 28,
@@ -83,7 +82,6 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     // Grok
     'agent.grok.base': 27,
     'agent.grok.base.b': 27,
-    'agent.grok.composer': 28,
     // Codex
     'agent.codex.gpt6astra': 26,
     'agent.codex.gpt6astra.b': 27,
@@ -92,12 +90,8 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.codex.gpt56terra': 27,
     'agent.codex.gpt56luna': 27,
     'agent.codex.gpt56luna.b': 27,
-    'agent.codex.gpt55': 27,
-    'agent.codex.gpt55.high': 25,
-    'agent.codex.gpt55.xhigh': 26,
-    'agent.codex.gpt54': 28,
-    'agent.codex.gpt53spark': 29,
-    'agent.codex.base': 29,
+    'agent.codex.default': 28,
+    'agent.codex.default.b': 28,
     // Z.ai (GLM): bald sage, kasa-hat wanderer, cropped-hair flash runner
     'agent.zai.glm': 28,
     'agent.zai.glm.b': 27,

@@ -202,14 +202,9 @@ const RUN_MODELS = {
     'agent.codex.gpt56terra': 'gpt-5.6-terra',
     'agent.codex.gpt6astra': 'gpt-6-astra',
     'agent.codex.gpt6astra.b': 'gpt-6-astra',
-    // [model, effort]: the three GPT-5.5 bodies are keyed by reasoning effort.
-    'agent.codex.gpt55': ['gpt-5.5', 'medium'],
-    'agent.codex.gpt55.high': 'gpt-5.5',
-    'agent.codex.gpt55.xhigh': ['gpt-5.5', 'xhigh'],
-    'agent.codex.gpt54': 'gpt-5.4',
-    'agent.codex.gpt53spark': 'gpt-5.3-codex-spark',
-    // The provider fallback body: drawn for a Codex identity that names no sprite.
-    'agent.codex.base': 'gpt-5.4',
+    // Guild Vanguard default Codex pair (serves unrecognized Codex & GPT-5.x rows).
+    'agent.codex.default': 'gpt-5.4',
+    'agent.codex.default.b': 'gpt-5.4',
 };
 // Run profiles with no runtime weapon (empty-handed or baked-prop bodies): nothing to grip.
 const UNARMED_RUN_MODELS = {
@@ -220,14 +215,12 @@ const UNARMED_RUN_MODELS = {
     'agent.claude.opus.b': ['claude-opus-5-5', 'claude'],
     'agent.claude.sonnet': ['claude-sonnet-4-5', 'claude'],
     'agent.claude.haiku': ['claude-haiku-3-5', 'claude'],
-    'agent.claude.base': ['claude', 'claude'],
     'agent.zai.flash': ['glm-5.3-flash', 'zai'],
     'agent.zai.glm': ['glm-5.3', 'zai'],
     'agent.zai.glm.b': ['glm-5.3', 'zai'],
     'agent.deepseek.flash': ['deepseek-flash', 'deepseek'],
     'agent.deepseek.flash.high': ['deepseek-flash', 'deepseek'],
     'agent.deepseek.flash.xhigh': ['deepseek-flash', 'deepseek'],
-    'agent.deepseek.reasoner': ['deepseek-reasoner', 'deepseek'],
     'agent.deepseek.pro': ['deepseek/deepseek-v4-pro', 'deepseek'],
     'agent.deepseek.pro.b': ['deepseek/deepseek-v4-pro', 'deepseek'],
     'agent.gemini.base': ['gemini-3-pro', 'gemini'],
@@ -242,7 +235,6 @@ const UNARMED_RUN_MODELS = {
     'agent.gemini.neon.b': ['gemini-4-neon', 'antigravity'],
     'agent.grok.base': ['grok-4.7', 'grok'],
     'agent.grok.base.b': ['grok-4.7', 'grok'],
-    'agent.grok.composer': ['grok-composer', 'grok'],
     'agent.kimi.base': ['kimi-k3.1-pro', 'kimi'],
 };
 
