@@ -96,10 +96,10 @@ The planner quotes v3 animation generations as `ceil(width * height * frames / 6
 An action strip is the optional second PNG beside a character sheet
 (`characters/<id>/actions.png`, 8 direction columns × N rows of the 92px engine
 cell) that carries authored poses the base sheet has no rows for. Every current
-character ships one: strips carry 49 rows (rows 0–48 / 4508 px tall) in 12 named
-groups. Across the 40-character roster every character ships all 12 groups
+character ships one: strips carry 55 rows (rows 0–54 / 5060 px tall) in 14 named
+groups. Across the 46-character roster every character ships all 14 groups
 (`read`, `wait`, `sit`, `strike`, `tinker`, `gaze`, `celebrate`, `think`,
-`drink`, `run`, `talk`, and `errored` — 480 named groups total). The full field contract is
+`drink`, `run`, `talk`, `errored`, `doze`, and `plan` — 644 named groups total). The full field contract is
 in [`docs/material-channel-contract.md`](../../docs/material-channel-contract.md)
 §Action Strips (contract C2).
 
@@ -164,9 +164,9 @@ the feet stay on the V7 anchor:
    `manifest.yaml`; then run step 5 above and `feet-audit.mjs --id=<id>` on
    the shipped strip.
 
-The current 40-character roster ships all 12 named groups (`read`, `wait`,
+The current 46-character roster ships all 14 named groups (`read`, `wait`,
 `sit`, `strike`, `tinker`, `gaze`, `celebrate`, `think`, `drink`, `run`, `talk`,
-and `errored`) on all 40 characters (480 named groups total). A work body and its downbeat share the
+`errored`, `doze`, and `plan`) on all 46 characters (644 named groups total). A work body and its downbeat share the
 cell-selection timestamp: do not resample the wall clock in the overlay, or a
 cycle-boundary contact flash can land on the previous wind-up frame.
 

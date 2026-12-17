@@ -64,7 +64,7 @@ Villager status has one derivation: `resolveAgentStatus` in `src/domain/services
 
 ## Sprite Generation
 
-`assets/sprites/manifest.yaml` is the sprite source of truth: every runtime sprite must have a manifest entry, every PNG must live at its manifest-implied path, character `generationSize` is distinct from the 92px engine cell, palette mirrors must remain identical, and `style.assetVersion` changes only when PNG bytes change. Action strips live in separate PNGs beside the base sheet. Named groups include `read`, `strike`, `drink` and `run`. All 40 character profiles have six-frame `run` groups (40/40). Use the documented per-group generation and assembly workflows without widening the base sheet. Follow [`scripts/sprites/generate.md`](../scripts/sprites/generate.md), including its canonical “Add One Character” procedure and validation commands.
+`assets/sprites/manifest.yaml` is the sprite source of truth: every runtime sprite must have a manifest entry, every PNG must live at its manifest-implied path, character `generationSize` is distinct from the 92px engine cell, palette mirrors must remain identical, and `style.assetVersion` changes only when PNG bytes change. Action strips live in separate PNGs beside the base sheet. Named groups include `read`, `strike`, `drink` and `run`. All 46 character profiles have six-frame `run` groups (46/46) and 14 named action-strip groups (55 rows, 5060 px tall). Use the documented per-group generation and assembly workflows without widening the base sheet. Follow [`scripts/sprites/generate.md`](../scripts/sprites/generate.md), including its canonical “Add One Character” procedure and validation commands.
 
 ## Event Bus
 
