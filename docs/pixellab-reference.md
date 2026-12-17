@@ -32,7 +32,7 @@ Approximate cost per asset family (so an agent can sanity-check before kicking o
 | `create_map_object` | 1 generation |
 | REST `create-image-pixflux` | 1 generation |
 
-A standard-mode character rig (`create_character` + two 8-direction `template` animations) costs 17 generations (1 create + 8 walk + 8 idle); the current 44-character roster would therefore be 748 generations at that rate before pro/v3/pixminimax/skeleton-v3 or action-strip extras. A full sprite refresh including buildings, overlays, and terrain has no fixed total; price the intended per-asset operations from the live manifest and `/v2/balance`.
+A standard-mode character rig (`create_character` + two 8-direction `template` animations) costs 17 generations (1 create + 8 walk + 8 idle); the current 40-character roster would therefore be 680 generations at that rate before pro/v3/pixminimax/skeleton-v3 or action-strip extras. A full sprite refresh including buildings, overlays, and terrain has no fixed total; price the intended per-asset operations from the live manifest and `/v2/balance`.
 
 ## Authoritative external references
 
@@ -97,7 +97,7 @@ Per-tool quick reference. Inputs list the most-used parameters, not every option
 
 - Inputs: `character_id`, `template_animation_id` (template and skeleton-v3 modes), `action_description` + `frame_count` (v3 mode, 4-16 even), `initial_pose` + `subject_description` + `frame_count` (pixminimax mode), `mode` (`template` / `skeleton-v3` / `v3` / `pixminimax` / `pro`), `directions` (defaults to all character directions in template mode, south only in v3), `animation_group_id` + `animation_name` (append directions to an existing group; repeat the group's name), `keep_first_frame` (v3).
 - Output: per-direction frame URLs attached to the character record. **Async.**
-- Repo usage: `walking-6-frames` + `breathing-idle` form every character's base sheet (assembled by `scripts/sprites/generate-character-mcp.mjs`). `running-6-frames` ships as the 8-direction, 6-frame `run` action-strip group on all 44 characters since v0.76. Action-strip groups come from v3 (`scripts/sprites/generate-action-strip.mjs`), skeleton-v3/template pose strips (`scripts/sprites/generate-pose-strip.mjs`), or staged rig frames from v3/pixminimax/template (`scripts/sprites/stage-animation-strip.mjs`).
+- Repo usage: `walking-6-frames` + `breathing-idle` form every character's base sheet (assembled by `scripts/sprites/generate-character-mcp.mjs`). `running-6-frames` ships as the 8-direction, 6-frame `run` action-strip group on all 40 characters. Action-strip groups come from v3 (`scripts/sprites/generate-action-strip.mjs`), skeleton-v3/template pose strips (`scripts/sprites/generate-pose-strip.mjs`), or staged rig frames from v3/pixminimax/template (`scripts/sprites/stage-animation-strip.mjs`).
 
 ### `create_isometric_tile`
 
@@ -207,7 +207,7 @@ Humanoid `template_animation_id` values are enumerated in the MCP `animate_chara
 | Group | Templates | ClaudeVille usage |
 | --- | --- | --- |
 | Idle | `breathing-idle`, `fight-stance-idle-8-frames` | `breathing-idle` active (rows 6–9 in character sheet) |
-| Walk / run | `walking-4-frames`, `walking-6-frames`, `walking-8-frames`, `crouched-walking`, `running-4-frames`, `running-6-frames`, `running-8-frames` | `walking-6-frames` active (base-sheet rows 0–5); `running-6-frames` active for the `run` action-strip group on all 44 characters since v0.76 (8 directions × 6 frames) |
+| Walk / run | `walking-4-frames`, `walking-6-frames`, `walking-8-frames`, `crouched-walking`, `running-4-frames`, `running-6-frames`, `running-8-frames` | `walking-6-frames` active (base-sheet rows 0–5); `running-6-frames` active for the `run` action-strip group on all 40 characters (8 directions × 6 frames) |
 | Strike | `cross-punch`, `lead-jab`, `high-kick`, `roundhouse-kick`, `fireball`, `throw-object` | unused |
 | Work | `picking-up`, `pushing`, `pull-heavy-object`, `drinking` | unused |
 | Acrobatic | `backflip`, `front-flip`, `running-jump`, `two-footed-jump` | unused |

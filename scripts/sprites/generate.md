@@ -96,10 +96,10 @@ The planner quotes v3 animation generations as `ceil(width * height * frames / 6
 An action strip is the optional second PNG beside a character sheet
 (`characters/<id>/actions.png`, 8 direction columns × N rows of the 92px engine
 cell) that carries authored poses the base sheet has no rows for. Every current
-character ships one: strips carry up to 42 rows (rows 0–41, currently 27–42
-rows / 2484–3864 px tall) in 10 named groups. Across the 44-character roster the
-group totals are `read`, `wait`, `sit`, `strike`, `tinker`, and `run` on all 44;
-`gaze` on 38; `celebrate`, `think`, and `drink` on 33. The full field contract is
+character ships one: strips carry 49 rows (rows 0–48 / 4508 px tall) in 12 named
+groups. Across the 40-character roster every character ships all 12 groups
+(`read`, `wait`, `sit`, `strike`, `tinker`, `gaze`, `celebrate`, `think`,
+`drink`, `run`, `talk`, and `errored` — 480 named groups total). The full field contract is
 in [`docs/material-channel-contract.md`](../../docs/material-channel-contract.md)
 §Action Strips (contract C2).
 
@@ -164,9 +164,9 @@ the feet stay on the V7 anchor:
    `manifest.yaml`; then run step 5 above and `feet-audit.mjs --id=<id>` on
    the shipped strip.
 
-The current 44-character roster ships `read`, `wait`, `sit`, `strike`, `tinker`,
-and `run` on all 44 characters, `gaze` on 38, and `celebrate`, `think`, and
-`drink` on 33 (401 named groups total). A work body and its downbeat share the
+The current 40-character roster ships all 12 named groups (`read`, `wait`,
+`sit`, `strike`, `tinker`, `gaze`, `celebrate`, `think`, `drink`, `run`, `talk`,
+and `errored`) on all 40 characters (480 named groups total). A work body and its downbeat share the
 cell-selection timestamp: do not resample the wall clock in the overlay, or a
 cycle-boundary contact flash can land on the previous wind-up frame.
 
@@ -236,7 +236,7 @@ overlay before pasting; fix outliers by hand.
 
 ### Run gait strips (plan 7.5)
 
-All 44 characters ship an 8-direction, 6-frame `run` group in their action
+All 40 characters ship an 8-direction, 6-frame `run` group in their action
 strip since v0.76 (15 new PixelLab `running-6-frames` cycles completed the
 roster, with measured `Codex*Grips.js` wrist anchors). The recipe:
 
@@ -393,7 +393,7 @@ optional).
 
 Reactive character portraits ship as a trio of `64x64` binary-alpha PNGs:
 `portrait.png`, `portrait.alert.png`, and `portrait.celebrate.png` (manifest
-fields `portrait`, `portraitAlert`, `portraitCelebrate`, all 44 characters since
+fields `portrait`, `portraitAlert`, `portraitCelebrate`, all 40 characters;
 v0.76; `portraitCrop` and optional `portraitFace` frame avatars). Finish each
 source with `--mode=portrait --character=<sprite-id> --size=64` so pixels
 quantize strictly onto that character's `sheet.png` palette (0 new colours).
@@ -417,7 +417,7 @@ compact `niche`/`chip` slots.
   landmark `base.occluder.png` surface codes.
 - `scripts/sprites/art-analyze.mjs` is the offline analyzer and ratcheted CI
   gate; `scripts/sprites/art-budget.json` holds the global rules and legacy
-  allowlist (23 entries as of v0.78). `npm run art:gate` runs
+  allowlist (22 entries as of v0.79; `prop.fauna.cat` retired). `npm run art:gate` runs
   `art-analyze.mjs --gate` in CI and fails on colour, semi-alpha, Tier-A,
   terrain-ramp, grain, and feet-audit regressions; use `--json`/`--flagged` for
   inspection, `--update-budget` to ratchet on reviewed improvements, and

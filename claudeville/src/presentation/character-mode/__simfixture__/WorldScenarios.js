@@ -1590,8 +1590,8 @@ const MODEL_LINEUP_SCENARIO = {
         lineup('glm-b', 'GLM Abbot', 'omp', 'glm-5.3', 19, { underlyingProvider: 'zai' }),
         lineup('glm-flash', 'GLM Flash', 'omp', 'glm-5.3-flash', 20, { underlyingProvider: 'zai' }),
         lineup('ds-flash', 'DS Flash', 'omp', 'deepseek-flash', 21, { underlyingProvider: 'deepseek' }),
-        lineup('ds-flash-high', 'DS high', 'omp', 'deepseek-flash', 22, { underlyingProvider: 'deepseek', effort: 'high' }),
-        lineup('ds-flash-xhigh', 'DS xhigh', 'omp', 'deepseek-flash', 23, { underlyingProvider: 'deepseek', effort: 'xhigh' }),
+        lineup('ds-flash-high-2', 'DS high', 'omp', 'deepseek-flash', 22, { underlyingProvider: 'deepseek', effort: 'high' }),
+        lineup('ds-flash-xhigh-2', 'DS xhigh', 'omp', 'deepseek-flash', 23, { underlyingProvider: 'deepseek', effort: 'xhigh' }),
         lineup('luna', 'Luna', 'codex', 'gpt-6-luna', 24),
         lineup('mythos', 'Mythos', 'claude', 'claude-mythos-5-2', 25),
         // These ids hash to the second Fable body and to each Astra body.
