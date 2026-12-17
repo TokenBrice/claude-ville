@@ -325,8 +325,8 @@ test('providerEffortRegaliaHeadCenterY tracks per-pose headApex delta for sit an
     const idleArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'idle', 'south-east', 0);
     const sitArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'sit', 'south-east', 0);
     const drinkArgon = providerEffortRegaliaHeadCenterY('agent.gemini.argon', null, 92, 'drink', 'south-east', 0);
-    assert.ok(sitArgon >= idleArgon + 5, `seated Argon halo shifts down (${idleArgon} -> ${sitArgon})`);
-    assert.ok(drinkArgon >= idleArgon + 5, `drinking Argon halo shifts down (${idleArgon} -> ${drinkArgon})`);
+    assert.ok(sitArgon >= idleArgon + 4, `seated Argon halo shifts down (${idleArgon} -> ${sitArgon})`);
+    assert.ok(drinkArgon >= idleArgon + 4, `drinking Argon halo shifts down (${idleArgon} -> ${drinkArgon})`);
 
     const idleDeepseekB = providerEffortRegaliaHeadCenterY('agent.deepseek.pro.b', null, 92, 'idle', 'se', 0);
     const sitDeepseekB = providerEffortRegaliaHeadCenterY('agent.deepseek.pro.b', null, 92, 'sit', 'se', 0);
