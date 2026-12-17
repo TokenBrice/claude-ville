@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v079-p1-repairs"
+  assetVersion: "2026-12-17-v079-p2-parity"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -78,7 +78,7 @@ characters:
         sit: { rows: [3, 4], hold: 4, seatLine: { south-east: 64, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "d2ba5ede-849b-4322-b63d-34d0d95a1a08", sw: "09cb6f81-3412-4cc2-8e1a-f66cae520161" } }, directions: [se, sw] }
         strike: { rows: [5, 10], hold: 10, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [56, 47], w: [32, 44], se: [48, 50], sw: [43, 50] } }
         tinker: { rows: [11, 16], hold: 11, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [54, 48], w: [34, 45], se: [46, 51], sw: [45, 51] } }
-        read: { rows: [17, 20], hold: 20, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [17, 20], hold: 20 }
         gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [44, 28], w: [42, 26], se: [41, 31], sw: [50, 31] } }
         celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
         think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
@@ -197,7 +197,7 @@ characters:
       path: characters/agent.claude.mythos/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 64, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "e9e58719-c7c9-483b-84dd-988c643956ef", sw: "b26ed396-182b-49ba-8298-fea501a35e48" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [61, 47], w: [38, 48], se: [50, 52], sw: [41, 52] } }
@@ -244,7 +244,7 @@ characters:
       path: characters/agent.claude.opus/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "d32f466a-17ec-43f6-a0fe-fc1cc7cbdf34", sw: "bf08d6ab-1d4f-4b92-8879-ad2c361d285a" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [55, 49], w: [35, 49], se: [50, 52], sw: [43, 50] } }
@@ -293,7 +293,7 @@ characters:
       path: characters/agent.claude.opus.b/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, n, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         strike: { rows: [7, 12], hold: 12, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [57, 48], w: [37, 48], se: [50, 53], sw: [41, 54] } }
         tinker: { rows: [13, 18], hold: 13, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [55, 50], w: [38, 49], se: [48, 54], sw: [42, 54] } }
@@ -339,7 +339,7 @@ characters:
       path: characters/agent.claude.sonnet/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 67 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "2f1e288b-a17f-4bfa-a612-033b473ab99b", sw: "ec291b38-b1e0-4520-8864-eb16743bc2b1" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [59, 47], w: [36, 48], se: [52, 52], sw: [41, 52] } }
@@ -390,7 +390,7 @@ characters:
       path: characters/agent.claude.haiku/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 64, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "8c6e65ca-9a86-476f-841b-ee414461a2a0", sw: "e26e085d-e442-4d7c-bea8-5c73688221f0" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { se: [50, 52], e: [56, 45], w: [36, 49], sw: [42, 51] } }
@@ -689,6 +689,10 @@ characters:
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "7875318d-cf4d-4173-8801-e10669de3dfa", sw: "7a62500d-7125-4a42-a95f-e5e38a204155" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 48], w: [28, 46], se: [50, 52], sw: [25, 47] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [56, 50], w: [37, 50], se: [48, 54], sw: [45, 51] } }
+        celebrate: { rows: [27, 29], hold: 29, directions: [se, e, w, sw] }
+        think: { rows: [30, 32], hold: 32, directions: [se, e, w, sw] }
+        gaze: { rows: [33, 36], hold: 36, directions: [se, e, w, sw] }
+        drink: { rows: [37, 41], hold: 37, seatLine: { south-east: 65, south-west: 65 }, directions: [se, sw] }
         run: { rows: [21, 26], hold: 21 }
       grip: { hand: both, sheathe: true }
       provenance:
@@ -1278,7 +1282,7 @@ characters:
       path: characters/agent.gemini.neon.b/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 63, south-west: 64 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "a94d69e9-b621-4019-8c24-f406e32718af", sw: "062a2235-3fdc-4970-a376-17d577bdb6a9" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [57, 48], w: [33, 45], se: [50, 51], sw: [30, 50] } }
@@ -1521,6 +1525,10 @@ characters:
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 65, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "ea151ec1-01e0-4611-a777-483d5a1d7e02", sw: "800f486d-e9e5-4645-bfca-92a551551f22" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [56, 50], w: [32, 48], se: [51, 54], sw: [32, 51] } }
         tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [59, 49], w: [38, 50], se: [58, 51], sw: [43, 52] } }
+        celebrate: { rows: [27, 29], hold: 29, directions: [se, e, w, sw] }
+        think: { rows: [30, 32], hold: 32, directions: [se, e, w, sw] }
+        gaze: { rows: [33, 36], hold: 36, directions: [se, e, w, sw] }
+        drink: { rows: [37, 41], hold: 37, seatLine: { south-east: 65, south-west: 65 }, directions: [se, sw] }
         run: { rows: [21, 26], hold: 21 }
       grip: { hand: both, sheathe: true }
       provenance:
@@ -1667,6 +1675,7 @@ characters:
         celebrate: { rows: [21, 23], hold: 23, directions: [se, e, w, sw] }
         drink: { rows: [24, 28], hold: 24, seatLine: { south-east: 67, south-west: 67 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose + tankard, scripts/sprites/generate-pose-strip.mjs --groups=drink)", jobs: { se: "85695389-1170-4c78-bd27-68d3119472d7", sw: "38611580-eaff-414c-9153-a9a532456281" } }, directions: [se, sw] }
         think: { rows: [29, 31], hold: 31, directions: [se, e, w, sw] }
+        gaze: { rows: [38, 41], hold: 41, directions: [se, e, w, sw] }
         run: { rows: [32, 37], hold: 32 }
       grip: { hand: both, sheathe: true }
       provenance:
@@ -1711,7 +1720,7 @@ characters:
       path: characters/agent.deepseek.flash.high/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 66, south-west: 67 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "d9e90680-e138-4dc4-88a9-6bfdbbbaefb6", sw: "6013b008-3d10-4909-8e2e-f6bd981d69a8" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [57, 44], w: [34, 45], se: [50, 48], sw: [41, 46] } }
@@ -1766,7 +1775,7 @@ characters:
       path: characters/agent.deepseek.flash.xhigh/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         strike: { rows: [7, 12], hold: 12, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [57, 43], w: [33, 45], se: [51, 48], sw: [42, 48] } }
         tinker: { rows: [13, 18], hold: 13, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [55, 45], w: [35, 47], se: [49, 49], sw: [44, 49] } }
@@ -2078,7 +2087,7 @@ characters:
       path: characters/agent.zai.glm/actions.png
       cell: 92
       groups:
-        read: { rows: [0, 3], hold: 3, directions: [s, se, e, ne, nw, w, sw] }
+        read: { rows: [0, 3], hold: 3 }
         wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
         sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 67, south-west: 67 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "fd461345-f69e-4fb7-a2fb-551ec2978ad1", sw: "919b5b8a-6307-43c7-a5c1-410bf8d769b6" } }, directions: [se, sw] }
         strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [61, 48], w: [35, 47], se: [53, 53], sw: [24, 47] } }
