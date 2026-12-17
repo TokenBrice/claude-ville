@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v079-talk-errored"
+  assetVersion: "2026-12-17-v080-tiny-wildlife"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -5234,15 +5234,23 @@ props:
 
   - id: prop.fishSchoolTeal
     tool: isometric_tile
-    prompt: "small school of bright teal fish silhouettes just below clear tropical water surface, subtle sparkle, transparent background only, no water tile, no square base, empty transparent corners"
-    size: 32
+    prompt: "small school of bright teal fish silhouettes just below clear tropical water surface, subtle sparkle, 4-frame tail-swish strip, transparent background only, no water tile, no square base, empty transparent corners"
+    width: 128
+    height: 32
+    frameW: 32
+    frameH: 32
     anchor: [16, 18]
+    provenance: { item: 'v0.80-W2-tiny-wildlife', generator: 'animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.fishSchoolKoi
     tool: isometric_tile
-    prompt: "small school of orange and white koi fish silhouettes just below clear tropical water surface, subtle sparkle, transparent background only, no water tile, no square base, empty transparent corners"
-    size: 32
+    prompt: "small school of orange and white koi fish silhouettes just below clear tropical water surface, subtle sparkle, 4-frame tail-swish strip, transparent background only, no water tile, no square base, empty transparent corners"
+    width: 128
+    height: 32
+    frameW: 32
+    frameH: 32
     anchor: [16, 18]
+    provenance: { item: 'v0.80-W2-tiny-wildlife', generator: 'animate-pixminimax', generatedAt: '2026-12-17' }
 
   # W8.2b (AD-Q8) — gulls redrawn at 24 px (wingspan 24, about half a
   # villager; the 16 px set read as dust at z1) on one 11-colour ramp taken
@@ -5310,15 +5318,15 @@ props:
 
   - id: prop.duck
     tool: map_object
-    prompt: "small mallard duck floating on calm water, green head and brown body, 4-direction sheet (south/east/north/west) with stand, swim, dabble and sleep frames, transparent background only, no water tile, no square base"
+    prompt: "small mallard duck floating on calm water, green head and brown body, 8-direction sheet with stand, swim, dabble and sleep frames, transparent background only, no water tile, no square base"
     width: 192
-    height: 128
+    height: 256
     frameW: 32
     frameH: 32
     anchor: [16, 22]
-    directions: [south, east, north, west]
+    directions: [south, south-east, east, north-east, north, north-west, west, south-west]
     states: { stand: [0, 0], swim: [1, 2], dabble: [3, 4], sleep: [5, 5] }
-    provenance: { item: 'v0.79-P3-fauna', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
+    provenance: { item: 'v0.80-W2-tiny-wildlife', generator: 'nano-banana-3 + generate-8-rotations-v3 + animate-pixminimax', generatedAt: '2026-12-17' }
 
   - id: prop.heron
     tool: map_object

@@ -517,7 +517,29 @@ export class WildlifeRenderer {
             }
             const x = tileWorldX(tileX, tileY);
             const y = tileWorldY(tileX, tileY);
-            if (split > 0) {
+            const fishEntry = this.host.assets?.getEntry?.(fish.id);
+            const fishImg = fishEntry?.frameW && fishEntry?.frameH ? this.host.assets?.get?.(fish.id) : null;
+            if (fishImg && fishImg.width > fishEntry.frameW) {
+                const fw = fishEntry.frameW;
+                const fh = fishEntry.frameH;
+                const cols = Math.max(1, (fishImg.width / fw) | 0);
+                const frame = this.host.motionScale ? Math.floor(motionMs / 320 + index) % cols : 0;
+                const sx = frame * fw;
+                const [ax, ay] = this.host.assets.getAnchor(fish.id);
+                const dx = Math.round(x - ax);
+                const dy = Math.round(y - ay);
+                const src = this._tinted(fish.id, fishImg);
+                const prev = ctx.globalAlpha;
+                ctx.globalAlpha = prev * alpha;
+                if (split > 0) {
+                    const half = fw >> 1;
+                    ctx.drawImage(src, sx, 0, half, fh, dx - split, dy, half, fh);
+                    ctx.drawImage(src, sx + half, 0, fw - half, fh, dx + half + split, dy, fw - half, fh);
+                } else {
+                    ctx.drawImage(src, sx, 0, fw, fh, dx, dy, fw, fh);
+                }
+                ctx.globalAlpha = prev;
+            } else if (split > 0) {
                 // The school splits: its two halves part by `split` texels.
                 const half = (this.host.assets?.get?.(fish.id)?.width | 0) >> 1;
                 this._drawFaunaPart(ctx, fish.id, x, y, 0, 0, half, 0, -split, 0, alpha);
@@ -619,7 +641,7 @@ export class WildlifeRenderer {
                     const next = this._nextPoint;
                     duckPoint(duck, index, { motionMs: motionMs + 250, cover, ashore }, next);
                     if (Math.hypot(next.tileX - point.tileX, next.tileY - point.tileY) > 1e-4) {
-                        dir = faceToward(point, next);
+                        dir = faceToward(point, next, false, duckEntry.directions?.length === 8);
                     }
                 }
                 const frame = onBank && sleeping ? 5
