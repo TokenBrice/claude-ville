@@ -18,7 +18,7 @@
     }
   },
   "caseId": "harbor-blue-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-17T12:18:47.120Z",
+  "capturedAt": "2026-12-17T14:23:21.561Z",
   "scenario": "git-harbor",
   "hour": 19.75,
   "weather": "clear",
@@ -73,9 +73,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 9000,
+    "elapsedMs": 9312,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e1:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:12,|retry:0|props:0",
-    "presentGeneration": 1,
+    "presentGeneration": 2,
     "centerRgb": [
       50,
       51,
@@ -3736,12 +3736,12 @@
         },
         "gpuBytes": 143337498,
         "ownershipLeaves": {
-          "cpuDecodedEstimateBytes": 111385588,
+          "cpuDecodedEstimateBytes": 113133556,
           "cpuDerivedEstimateBytes": 34581856,
           "canvasVisibleEstimateBytes": 14122752,
           "gpuOwnedBytes": 143337498
         },
-        "totalBytes": 303427694,
+        "totalBytes": 305175662,
         "budgetBytes": 378217728
       },
       "cacheCounts": {
@@ -3753,7 +3753,7 @@
       "cacheStats": {
         "assets": {
           "bitmaps": 343,
-          "bitmapPixels": 8042950,
+          "bitmapPixels": 8073670,
           "masks": 9,
           "maskBytes": 732480,
           "outlines": 0,
@@ -3871,7 +3871,7 @@
               "depthBytes": 2097152,
               "totalBytes": 4194304,
               "allocatedBytes": 4194304,
-              "mirrorClearCount": 5,
+              "mirrorClearCount": 6,
               "mirrorStale": false,
               "admittedRecords": 30,
               "rejectedRecords": 564,
@@ -3973,7 +3973,7 @@
               "lastShaftCount": 5,
               "lastArchiveCount": 5,
               "lastForgeCount": 0,
-              "drawCalls": 7,
+              "drawCalls": 9,
               "memoryBytes": {
                 "uniforms": 64,
                 "instances": 2560,
@@ -3990,7 +3990,7 @@
           "waterBedBytes": 841728,
           "passOwnedBytes": 6877160,
           "logicalBytes": 17098856,
-          "gpuMsP95": 1.499392,
+          "gpuMsP95": 4.317504,
           "policy": {
             "frontierFlags": {
               "enabled": true,
@@ -4031,8 +4031,8 @@
           "errors": 0,
           "dropped": 0,
           "samples": 3,
-          "gpuMs": 1.3297052800000002,
-          "gpuMsP25": 1.300256
+          "gpuMs": 1.63434912,
+          "gpuMsP25": 1.32448
         },
         "supported": true,
         "active": true,
@@ -4040,8 +4040,8 @@
         "suspended": false,
         "width": 1704,
         "height": 1036,
-        "frames": 10,
-        "skippedFrames": 17,
+        "frames": 13,
+        "skippedFrames": 21,
         "records": 594,
         "batches": 460,
         "markRecords": 0,
@@ -4059,11 +4059,11 @@
         "uploads": 501,
         "uploadBytes": 120530558,
         "skippedOccluderUploads": 0,
-        "uploadMs": 38.5288605,
-        "cpuMs": 69.66637580000001,
-        "shaderCpuMs": 31.1375153,
-        "gpuMs": 1.3297052800000002,
-        "gpuMsP25": 1.300256,
+        "uploadMs": 30.4075798803,
+        "cpuMs": 53.12648844470001,
+        "shaderCpuMs": 22.718908564399996,
+        "gpuMs": 1.63434912,
+        "gpuMsP25": 1.32448,
         "gpuTimerSamples": 3,
         "gpuTimerEvery": 4,
         "gpuDisjointDiscards": 0,
@@ -4099,7 +4099,7 @@
           }
         },
         "qualityTimingSource": "gpu-timer",
-        "frameGapMs": 86.5103678,
+        "frameGapMs": 88.44127281160002,
         "textureBytes": 129177714,
         "residentTextureBytes": 129177714,
         "gpuMemoryBudgetBytes": 268435456,
@@ -4174,7 +4174,7 @@
             "other": {
               "uploads": 33,
               "uploadBytes": 3049872,
-              "uploadMs": 4,
+              "uploadMs": 1,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4187,7 +4187,7 @@
             "agent-model-sheet": {
               "uploads": 8,
               "uploadBytes": 13000704,
-              "uploadMs": 2,
+              "uploadMs": 6,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4200,7 +4200,7 @@
             "world-pilot": {
               "uploads": 3,
               "uploadBytes": 25952256,
-              "uploadMs": 28,
+              "uploadMs": 31,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4213,7 +4213,7 @@
             "prop": {
               "uploads": 91,
               "uploadBytes": 11523012,
-              "uploadMs": 9,
+              "uploadMs": 6,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4226,7 +4226,7 @@
             "building": {
               "uploads": 135,
               "uploadBytes": 14226912,
-              "uploadMs": 19,
+              "uploadMs": 25,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4239,7 +4239,7 @@
             "field": {
               "uploads": 5,
               "uploadBytes": 6442112,
-              "uploadMs": 4,
+              "uploadMs": 3,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4278,7 +4278,7 @@
             "frontier": {
               "uploads": 40,
               "uploadBytes": 6254784,
-              "uploadMs": 8,
+              "uploadMs": 9,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -4339,7 +4339,7 @@
           "pacedLevel": 2,
           "coolDownUntilMs": null,
           "nextProbeAtMs": null,
-          "sampledAtMs": 16139
+          "sampledAtMs": 16607
         },
         "lightAdmission": {
           "cap": 128,
@@ -4510,14 +4510,14 @@
           "canvasWater": null
         },
         "harbor": {
-          "stateVersion": 5,
-          "stateReductions": 5,
-          "unchangedReconciliations": 50,
+          "stateVersion": 4,
+          "stateReductions": 4,
+          "unchangedReconciliations": 53,
           "nextTransitionAt": 1784109620001,
-          "sourceNormalizations": 5,
-          "sourceCacheHits": 50,
-          "animationAdvances": 412,
-          "semanticReconciliations": 55,
+          "sourceNormalizations": 4,
+          "sourceCacheHits": 53,
+          "animationAdvances": 417,
+          "semanticReconciliations": 57,
           "rawEventCount": 4,
           "normalizedEventCount": 4,
           "seenEventIds": 3,
@@ -4567,7 +4567,7 @@
           "oversizedCacheFallbacks": 0,
           "cameraMotion": {
             "stationary": {
-              "frames": 23,
+              "frames": 30,
               "drawTimeMs": 1,
               "repaintCount": 0,
               "repaintTimeMs": 0
@@ -4619,7 +4619,7 @@
         "events": {
           "snapshots": 1,
           "chatPairs": 0,
-          "emittedToolKeys": 5,
+          "emittedToolKeys": 4,
           "emittedToolAgents": 1,
           "maxEmittedToolKeysPerAgent": 32,
           "maxEmittedToolKeysTotal": 2048,
@@ -4650,7 +4650,7 @@
         },
         "visits": {
           "agents": 1,
-          "intents": 9,
+          "intents": 8,
           "tokenSnapshots": 1,
           "seenGitEvents": 4,
           "seenGitEventLimit": 600,
@@ -4660,8 +4660,8 @@
           "pendingGathers": 0,
           "pendingGatherLimit": 64,
           "disposed": false,
-          "gitReplayCacheHits": 51,
-          "gitReplayCacheMisses": 5,
+          "gitReplayCacheHits": 53,
+          "gitReplayCacheMisses": 4,
           "gitReplayNormalized": 10,
           "gitReplayRawDuplicates": 0
         },
@@ -4675,10 +4675,10 @@
           "occupancyEntries": 1,
           "occupancyBuckets": 1,
           "auction": {
-            "batchSolves": 4,
-            "hungarianSolves": 4,
+            "batchSolves": 3,
+            "hungarianSolves": 3,
             "auctionSolves": 0,
-            "hysteresisHolds": 3,
+            "hysteresisHolds": 2,
             "hungarianThreshold": 12,
             "flowWeight": 4,
             "overflowPenalty": 35,
@@ -4687,7 +4687,7 @@
           "disposed": false
         },
         "orca": {
-          "frames": 412,
+          "frames": 417,
           "agents": 1,
           "moving": 0,
           "planted": 1,
@@ -4705,7 +4705,7 @@
           "yScale": 0.64
         },
         "labelAuction": {
-          "frames": 23,
+          "frames": 30,
           "plaques": 1,
           "attention": 0,
           "speakers": 0,
@@ -4957,10 +4957,10 @@
             "sinkHitRate": 0,
             "traceHitRate": 0,
             "rebuilds": 2,
-            "rebuildMs": 1,
-            "avgRebuildMs": 0.5,
+            "rebuildMs": 0,
+            "avgRebuildMs": 0,
             "lastRebuildMs": 0,
-            "maxRebuildMs": 1,
+            "maxRebuildMs": 0,
             "deferredRebuilds": 0,
             "crowdIngests": 0,
             "crowdChanges": 0,
@@ -4983,7 +4983,7 @@
                 "depthBytes": 2097152,
                 "totalBytes": 4194304,
                 "allocatedBytes": 4194304,
-                "mirrorClearCount": 5,
+                "mirrorClearCount": 6,
                 "mirrorStale": false,
                 "admittedRecords": 30,
                 "rejectedRecords": 564,
@@ -5085,7 +5085,7 @@
                 "lastShaftCount": 5,
                 "lastArchiveCount": 5,
                 "lastForgeCount": 0,
-                "drawCalls": 7,
+                "drawCalls": 9,
                 "memoryBytes": {
                   "uniforms": 64,
                   "instances": 2560,
@@ -5102,7 +5102,7 @@
             "waterBedBytes": 841728,
             "passOwnedBytes": 6877160,
             "logicalBytes": 17098856,
-            "gpuMsP95": 1.499392,
+            "gpuMsP95": 4.317504,
             "policy": {
               "frontierFlags": {
                 "enabled": true,
@@ -5143,8 +5143,8 @@
             "errors": 0,
             "dropped": 0,
             "samples": 3,
-            "gpuMs": 1.3297052800000002,
-            "gpuMsP25": 1.300256
+            "gpuMs": 1.63434912,
+            "gpuMsP25": 1.32448
           },
           "supported": true,
           "active": true,
@@ -5152,8 +5152,8 @@
           "suspended": false,
           "width": 1704,
           "height": 1036,
-          "frames": 10,
-          "skippedFrames": 17,
+          "frames": 13,
+          "skippedFrames": 21,
           "records": 594,
           "batches": 460,
           "markRecords": 0,
@@ -5171,11 +5171,11 @@
           "uploads": 501,
           "uploadBytes": 120530558,
           "skippedOccluderUploads": 0,
-          "uploadMs": 38.5288605,
-          "cpuMs": 69.66637580000001,
-          "shaderCpuMs": 31.1375153,
-          "gpuMs": 1.3297052800000002,
-          "gpuMsP25": 1.300256,
+          "uploadMs": 30.4075798803,
+          "cpuMs": 53.12648844470001,
+          "shaderCpuMs": 22.718908564399996,
+          "gpuMs": 1.63434912,
+          "gpuMsP25": 1.32448,
           "gpuTimerSamples": 3,
           "gpuTimerEvery": 4,
           "gpuDisjointDiscards": 0,
@@ -5211,7 +5211,7 @@
             }
           },
           "qualityTimingSource": "gpu-timer",
-          "frameGapMs": 86.5103678,
+          "frameGapMs": 88.44127281160002,
           "textureBytes": 129177714,
           "residentTextureBytes": 129177714,
           "gpuMemoryBudgetBytes": 268435456,
@@ -5286,7 +5286,7 @@
               "other": {
                 "uploads": 33,
                 "uploadBytes": 3049872,
-                "uploadMs": 4,
+                "uploadMs": 1,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5299,7 +5299,7 @@
               "agent-model-sheet": {
                 "uploads": 8,
                 "uploadBytes": 13000704,
-                "uploadMs": 2,
+                "uploadMs": 6,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5312,7 +5312,7 @@
               "world-pilot": {
                 "uploads": 3,
                 "uploadBytes": 25952256,
-                "uploadMs": 28,
+                "uploadMs": 31,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5325,7 +5325,7 @@
               "prop": {
                 "uploads": 91,
                 "uploadBytes": 11523012,
-                "uploadMs": 9,
+                "uploadMs": 6,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5338,7 +5338,7 @@
               "building": {
                 "uploads": 135,
                 "uploadBytes": 14226912,
-                "uploadMs": 19,
+                "uploadMs": 25,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5351,7 +5351,7 @@
               "field": {
                 "uploads": 5,
                 "uploadBytes": 6442112,
-                "uploadMs": 4,
+                "uploadMs": 3,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5390,7 +5390,7 @@
               "frontier": {
                 "uploads": 40,
                 "uploadBytes": 6254784,
-                "uploadMs": 8,
+                "uploadMs": 9,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -5451,7 +5451,7 @@
             "pacedLevel": 2,
             "coolDownUntilMs": null,
             "nextProbeAtMs": null,
-            "sampledAtMs": 16139
+            "sampledAtMs": 16607
           },
           "lightAdmission": {
             "cap": 128,
@@ -5577,7 +5577,7 @@
     "cacheStats": {
       "assets": {
         "bitmaps": 343,
-        "bitmapPixels": 8042950,
+        "bitmapPixels": 8073670,
         "masks": 9,
         "maskBytes": 732480,
         "outlines": 0,
@@ -5695,7 +5695,7 @@
             "depthBytes": 2097152,
             "totalBytes": 4194304,
             "allocatedBytes": 4194304,
-            "mirrorClearCount": 5,
+            "mirrorClearCount": 6,
             "mirrorStale": false,
             "admittedRecords": 30,
             "rejectedRecords": 564,
@@ -5797,7 +5797,7 @@
             "lastShaftCount": 5,
             "lastArchiveCount": 5,
             "lastForgeCount": 0,
-            "drawCalls": 7,
+            "drawCalls": 9,
             "memoryBytes": {
               "uniforms": 64,
               "instances": 2560,
@@ -5814,7 +5814,7 @@
         "waterBedBytes": 841728,
         "passOwnedBytes": 6877160,
         "logicalBytes": 17098856,
-        "gpuMsP95": 1.499392,
+        "gpuMsP95": 4.317504,
         "policy": {
           "frontierFlags": {
             "enabled": true,
@@ -5855,8 +5855,8 @@
         "errors": 0,
         "dropped": 0,
         "samples": 3,
-        "gpuMs": 1.3297052800000002,
-        "gpuMsP25": 1.300256
+        "gpuMs": 1.63434912,
+        "gpuMsP25": 1.32448
       },
       "supported": true,
       "active": true,
@@ -5864,8 +5864,8 @@
       "suspended": false,
       "width": 1704,
       "height": 1036,
-      "frames": 10,
-      "skippedFrames": 17,
+      "frames": 13,
+      "skippedFrames": 21,
       "records": 594,
       "batches": 460,
       "markRecords": 0,
@@ -5883,11 +5883,11 @@
       "uploads": 501,
       "uploadBytes": 120530558,
       "skippedOccluderUploads": 0,
-      "uploadMs": 38.5288605,
-      "cpuMs": 69.66637580000001,
-      "shaderCpuMs": 31.1375153,
-      "gpuMs": 1.3297052800000002,
-      "gpuMsP25": 1.300256,
+      "uploadMs": 30.4075798803,
+      "cpuMs": 53.12648844470001,
+      "shaderCpuMs": 22.718908564399996,
+      "gpuMs": 1.63434912,
+      "gpuMsP25": 1.32448,
       "gpuTimerSamples": 3,
       "gpuTimerEvery": 4,
       "gpuDisjointDiscards": 0,
@@ -5923,7 +5923,7 @@
         }
       },
       "qualityTimingSource": "gpu-timer",
-      "frameGapMs": 86.5103678,
+      "frameGapMs": 88.44127281160002,
       "textureBytes": 129177714,
       "residentTextureBytes": 129177714,
       "gpuMemoryBudgetBytes": 268435456,
@@ -5998,7 +5998,7 @@
           "other": {
             "uploads": 33,
             "uploadBytes": 3049872,
-            "uploadMs": 4,
+            "uploadMs": 1,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6011,7 +6011,7 @@
           "agent-model-sheet": {
             "uploads": 8,
             "uploadBytes": 13000704,
-            "uploadMs": 2,
+            "uploadMs": 6,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6024,7 +6024,7 @@
           "world-pilot": {
             "uploads": 3,
             "uploadBytes": 25952256,
-            "uploadMs": 28,
+            "uploadMs": 31,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6037,7 +6037,7 @@
           "prop": {
             "uploads": 91,
             "uploadBytes": 11523012,
-            "uploadMs": 9,
+            "uploadMs": 6,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6050,7 +6050,7 @@
           "building": {
             "uploads": 135,
             "uploadBytes": 14226912,
-            "uploadMs": 19,
+            "uploadMs": 25,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6063,7 +6063,7 @@
           "field": {
             "uploads": 5,
             "uploadBytes": 6442112,
-            "uploadMs": 4,
+            "uploadMs": 3,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6102,7 +6102,7 @@
           "frontier": {
             "uploads": 40,
             "uploadBytes": 6254784,
-            "uploadMs": 8,
+            "uploadMs": 9,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -6163,7 +6163,7 @@
         "pacedLevel": 2,
         "coolDownUntilMs": null,
         "nextProbeAtMs": null,
-        "sampledAtMs": 16139
+        "sampledAtMs": 16607
       },
       "lightAdmission": {
         "cap": 128,
@@ -6305,10 +6305,10 @@
         "sinkHitRate": 0,
         "traceHitRate": 0,
         "rebuilds": 2,
-        "rebuildMs": 1,
-        "avgRebuildMs": 0.5,
+        "rebuildMs": 0,
+        "avgRebuildMs": 0,
         "lastRebuildMs": 0,
-        "maxRebuildMs": 1,
+        "maxRebuildMs": 0,
         "deferredRebuilds": 0,
         "crowdIngests": 0,
         "crowdChanges": 0,
