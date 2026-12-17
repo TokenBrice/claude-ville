@@ -4178,8 +4178,8 @@ export class AgentSprite {
         // row too: the waiting villager keeps its raised hand (7.3).
         const travelling = this.moving && this.motionScale > 0;
         if (travelling) return this._running && this.animState === 'walk' ? this._runStripPose(identity, spriteId) : null;
-        if (this.chatting || departedTableau(this) || this.animState !== 'idle') return null;
-        let group = this.actionStripGroup();
+        if (departedTableau(this) || this.animState !== 'idle') return null;
+        let group = this.chatting ? 'talk' : this.actionStripGroup();
         if (!group) return null;
         const strip = this.assets?.getActionStrip?.(spriteId, { companions: this.gpuWorldEnabled && !this._layerProfile });
         if (!strip?.image || !strip.meta) return null;
@@ -5754,6 +5754,7 @@ export class AgentSprite {
         if ((action === AgentAction.READ || action === AgentAction.WORK)
             && (holdsWorkPose(poseGroup) || visibleToolRitual(this, frameGeometry))) return;
         if (poseGroup === 'think' && action === AgentAction.THINK) return;
+        if (poseGroup === 'talk' && action === AgentAction.TALK) return;
         if (poseGroup === 'celebrate' && action === AgentAction.CELEBRATE) return;
         const { dx, dy, bounds, drawScale } = frameGeometry || {};
         if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) return;

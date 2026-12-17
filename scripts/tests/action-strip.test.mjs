@@ -123,7 +123,8 @@ test('every declared action strip exists at the engine cell and covers its group
         assert.ok(Number.isInteger(rows), `${entry.id} strip height is not whole cells`);
         for (const [name, group] of Object.entries(strip.groups)) {
             assert.ok(group.rows[1] < rows, `${entry.id} group ${name} points past the strip`);
-            const frame = resolveActionFrame(strip, name, 7, 'hold');
+            const sampleDir = Array.isArray(group.directions) && group.directions.length ? group.directions[0] : 7;
+            const frame = resolveActionFrame(strip, name, sampleDir, 'hold');
             assert.ok(frame.sy + frame.sh <= height, `${entry.id} group ${name} hold row is outside the PNG`);
         }
     }

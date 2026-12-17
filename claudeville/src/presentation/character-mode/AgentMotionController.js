@@ -286,6 +286,7 @@ const ACTION_BEAT_MS = 600;
 const ACTION_STRIP_STEP_MS = Object.freeze({
     read: 420,
     think: 440,
+    talk: 360,
     celebrate: 320,
 });
 
@@ -327,6 +328,7 @@ const MID_WALK_LATCH_MAX_MS = 60_000;
 const ACTION_STRIP_GROUPS = Object.freeze({
     [AgentAction.READ]: 'read',
     [AgentAction.THINK]: 'think',
+    [AgentAction.TALK]: 'talk',
     [AgentAction.CELEBRATE]: 'celebrate',
 });
 
@@ -3085,9 +3087,10 @@ export const AgentMotionController = {
                 .filter((idx) => idx >= 0);
             return indices.length ? indices : null;
         }
-        if (group === 'wait' || WORK_STRIP_GROUPS.has(group) || group === 'celebrate' || group === 'think') {
+        if (group === 'wait' || WORK_STRIP_GROUPS.has(group) || group === 'celebrate' || group === 'think' || group === 'talk') {
             return STRIP_FACINGS;
         }
+        if (group === 'errored') return [DIR_N];
         return null;
     },
 
@@ -3409,9 +3412,10 @@ export const AgentMotionController = {
         // blocked child stands on the plain body.
         if (this._seatedSeat()) return this._risenForChild() ? null : 'sit';
         // AG-6 — the rate-limited body sits on the ground (held sit row);
-        // the errored one stands on the plain body, its back turned.
+        // the errored one turns its back (held north-only `errored` row,
+        // falling back to the plain north body when absent or while turning).
         const distress = this._distressPose();
-        if (distress) return distress === DISTRESS_LIMITED ? 'sit' : null;
+        if (distress) return distress === DISTRESS_LIMITED ? 'sit' : 'errored';
         if (this.agent?.status === AgentStatus.WAITING_ON_USER) return 'wait';
         const action = this._resolveAction();
         if (action === AgentAction.CELEBRATE) return 'celebrate';
@@ -3478,8 +3482,8 @@ export const AgentMotionController = {
             const step = tankardSipStep(this.agent?.id, now, this.motionScale > 0);
             return step < 0 ? 'hold' : DRINK_FRAME_BY_STEP[step];
         }
-        // Static band for reduced motion or a stale observation (C1).
-        if (this.motionScale <= 0 || this.observation?.state === 'stale') return 'hold';
+        // Static band for reduced motion, a stale observation (C1), or the held errored pose (AG-6).
+        if (this.motionScale <= 0 || this.observation?.state === 'stale' || group === 'errored') return 'hold';
         // W3-D — a settled still worker holds the think row's still frame.
         if (group === 'think' && this._stillWorkSettled()) return 'hold';
         const rows = meta?.groups?.[group]?.rows;

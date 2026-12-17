@@ -60,13 +60,53 @@ test('AG-6: the errored back faces N, the column no resting body holds; the sitt
     assert.equal(errored.direction, DIR.e, 'a walking body faces its path');
 });
 
-test('AG-6: the sitter holds the sit row, the errored back the plain body; waiting-on-you keeps its raised hand', () => {
+test('AG-6: the sitter holds sit, the errored back holds north-only errored, and waiting-on-you keeps wait', () => {
     assert.equal(planted(AgentStatus.RATE_LIMITED).actionStripGroup(), 'sit');
-    assert.equal(planted(AgentStatus.ERRORED, { currentTool: 'Read' }).actionStripGroup(), null);
+    const errored = planted(AgentStatus.ERRORED, { currentTool: 'Read' });
+    assert.equal(errored.actionStripGroup(), 'errored');
     assert.equal(planted(AgentStatus.WAITING_ON_USER).actionStripGroup(), 'wait');
     const sitter = planted(AgentStatus.RATE_LIMITED);
     sitter.motionScale = 1;
-    assert.equal(sitter._actionStripFrame({ groups: { sit: { rows: [7, 8], hold: 8 } } }, 'sit'), 'hold', 'static');
+    const meta = {
+        cell: 92,
+        groups: {
+            sit: { rows: [7, 8], hold: 8, directions: ['se', 'sw'] },
+            talk: { rows: [42, 45], hold: 42, directions: ['se', 'e', 'w', 'sw'] },
+            errored: { rows: [46, 48], hold: 48, directions: ['n'] },
+        },
+    };
+    assert.equal(sitter._actionStripFrame(meta, 'sit'), 'hold', 'static');
+    errored.motionScale = 1;
+    assert.equal(errored._actionStripFrame(meta, 'errored', 12345), 'hold', 'errored stays static');
+    errored.assets = { getActionStrip: () => ({ image: {}, meta }) };
+    errored.animState = 'idle';
+    errored.direction = DIR.se;
+    assert.equal(errored._actionStripPose(null, 'agent.claude.opus'), null, 'falls back to plain body until facing N');
+    errored.direction = DIR.n;
+    const errPose = errored._actionStripPose(null, 'agent.claude.opus');
+    assert.equal(errPose?.group, 'errored');
+    assert.equal(errPose?.cell.sx, DIR.n * 92);
+    assert.equal(errPose?.cell.sy, 48 * 92);
+    // Reduced motion keeps the same held errored row.
+    errored.motionScale = 0;
+    assert.equal(errored._actionStripPose(null, 'agent.claude.opus')?.cell.sy, 48 * 92);
+
+    // `talk` plays during chatting on se/e/w/sw, falls back on unauthored N, and holds under reduced motion.
+    const chatter = planted(AgentStatus.IDLE);
+    chatter.chatting = true;
+    chatter.animState = 'idle';
+    chatter.motionScale = 1;
+    chatter.observation = { state: 'fresh', observedAt: 0, ageMs: 0 };
+    chatter.assets = { getActionStrip: () => ({ image: {}, meta }) };
+    chatter.direction = DIR.e;
+    assert.equal(chatter._actionStripPose(null, 'agent.claude.opus')?.group, 'talk');
+    const talkFrames = new Set();
+    for (let t = 0; t < 4000; t += 100) talkFrames.add(chatter._actionStripFrame(meta, 'talk', t));
+    assert.ok(talkFrames.size >= 3, 'talk ping-pongs across authored rows');
+    chatter.motionScale = 0;
+    assert.equal(chatter._actionStripFrame(meta, 'talk', 1000), 'hold', 'talk holds under reduced motion');
+    chatter.direction = DIR.n;
+    assert.equal(chatter._actionStripPose(null, 'agent.claude.opus'), null, 'north chat falls back to plain idle facing partner');
 });
 
 test('AG-6: the ground sitter lands its seat line on the ground, else drops its idle body', () => {
