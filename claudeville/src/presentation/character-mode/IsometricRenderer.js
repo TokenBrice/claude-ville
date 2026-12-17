@@ -4534,9 +4534,11 @@ export class IsometricRenderer {
         const viewport = this._screenViewport();
         const frameMotionTimeMs = this.motionTimeMs;
         const frameLightGrade = this._lastAtmosphere?.lightGrade || null;
+        const frameNightPhase = this._lastAtmosphere?.phase === 'night';
         for (const sprite of this.agentSprites.values()) {
             sprite._motionTimeMs = frameMotionTimeMs;
             sprite.overlayLightGrade = frameLightGrade;
+            sprite.nightPhase = frameNightPhase;
             const particleSink = this._agentVisibleOnScreen(sprite, viewport)
                 ? this.particleSystem
                 : null;
@@ -5849,6 +5851,7 @@ export class IsometricRenderer {
             sprite._weather = weather;
             sprite._weatherDate = this._lastAtmosphere?.effectiveDate || null;
             sprite.overlayLightGrade = lightGrade;
+            sprite.nightPhase = this._lastAtmosphere?.phase === 'night';
             if (hasMotionTime) sprite._motionTimeMs = motionTimeMs;
             const seatId = sprite._seatedSeat?.()?.id || null;
             if (bellPoint && !seatId && !sprite.moving && !sprite.chatting

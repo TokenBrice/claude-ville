@@ -100,9 +100,9 @@ const flag = (name) => args.includes(`--${name}`);
 const list = (value) => (value || '').split(',').map((item) => item.trim()).filter(Boolean);
 
 const tolerance = Number(option('tolerance', '2'));
-// Shipped seat groups (the 7.1 sit, the Tavern drink) always audit against
+// Shipped seat groups (the 7.1 sit, Tavern drink, night doze) always audit against
 // their own first frame: the seat line is their foot line.
-const SEAT_GROUPS = new Set(['sit', 'drink']);
+const SEAT_GROUPS = new Set(['sit', 'drink', 'doze']);
 
 const reference = option('reference', 'anchor');
 const stripOption = option('strip');

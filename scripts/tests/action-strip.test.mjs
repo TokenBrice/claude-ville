@@ -327,3 +327,49 @@ test('celebrate preempts work strips, latches mid-walk until arrival, honors aut
     assert.equal(pushed._pushRecoilDrop(after + 3500), 0, 'recoil ends after 3 s');
     assert.ok(VERIFIED_CELEBRATION_MS === 5000);
 });
+
+test('doze plays for seated idle villagers at night and plan plays for plan-mode think with clean fallbacks', () => {
+    const extMeta = {
+        cell: 92,
+        groups: {
+            sit: { rows: [7, 8], hold: 8, directions: ['se', 'sw'] },
+            drink: { rows: [31, 35], hold: 31, directions: ['se', 'sw'] },
+            think: { rows: [28, 30], hold: 30, directions: ['se', 'e', 'w', 'sw'] },
+            talk: { rows: [42, 45], hold: 42 },
+            doze: { rows: [49, 51], hold: 51, directions: ['se', 'sw'] },
+            plan: { rows: [52, 54], hold: 54, directions: ['se', 'e', 'w', 'sw'] },
+        },
+    };
+    const patron = makeSprite('night-patron', { status: AgentStatus.IDLE });
+    patron._seatedSeat = () => ({ id: 't1', building: 'tavern' });
+    patron._risenForChild = () => false;
+    patron.nightPhase = false;
+    assert.equal(patron.actionStripGroup(), 'sit', 'daytime seated stays sit');
+    patron.nightPhase = true;
+    assert.equal(patron.actionStripGroup(), 'doze', 'nighttime seated idle chooses doze');
+    const dozeFrames = new Set(Array.from({ length: 30 }, (_, i) => patron._actionStripFrame(extMeta, 'doze', i * 300)));
+    assert.deepEqual([...dozeFrames].sort((a, b) => a - b), [1, 2], 'doze cycles nodded rows 1..2');
+    patron.motionScale = 0;
+    assert.equal(patron._actionStripFrame(extMeta, 'doze', 500), 'hold', 'doze holds on reduced motion');
+    patron.motionScale = 1;
+    patron.animState = 'idle';
+    patron.direction = 1;
+    patron.assets = { getActionStrip: () => ({ image: {}, meta: { cell: 92, groups: { sit: extMeta.groups.sit } } }) };
+    assert.equal(patron._actionStripPose(null, 'agent.claude.opus')?.group, 'sit', 'doze falls back to sit when absent');
+
+    const planner = makeSprite('planner-1', { status: AgentStatus.WORKING, permissionMode: 'plan', currentTool: 'EnterPlanMode' });
+    planner._lastBuildingType = 'taskboard';
+    assert.equal(planner.actionStripGroup(), 'plan', 'plan mode think selects plan');
+    planner.animState = 'idle';
+    planner.direction = 1;
+    planner.assets = { getActionStrip: () => ({ image: {}, meta: { cell: 92, groups: { think: extMeta.groups.think } } }) };
+    assert.equal(planner._actionStripPose(null, 'agent.claude.opus')?.group, 'think', 'plan falls back to think when absent');
+
+    // Full 8-dir talk allows all facings (including north).
+    const speaker = makeSprite('speaker-1', { status: AgentStatus.IDLE });
+    speaker.chatting = true;
+    speaker.animState = 'idle';
+    speaker.direction = 4; // N
+    speaker.assets = { getActionStrip: () => ({ image: {}, meta: extMeta }) };
+    assert.equal(speaker._actionStripPose(null, 'agent.claude.opus')?.group, 'talk', 'talk resolves facing north');
+});

@@ -1689,7 +1689,7 @@ export class AgentSprite {
     // lowered-body fallback drops the standing idle cell FALLBACK_SEAT_DROP
     // texels. The beer garden table occludes authored legs with its front slice.
     _seatedBodyY(seat, pose, anchor, drawY) {
-        if (pose?.group === 'sit' || pose?.group === 'drink') {
+        if (pose?.group === 'sit' || pose?.group === 'drink' || pose?.group === 'doze') {
             const lines = pose.strip?.meta?.groups?.[pose.group]?.seatLine;
             const short = DIRECTIONS[this.direction];
             const row = Number(lines?.[short] ?? lines?.[LONG_DIRECTION_NAMES[short]]);
@@ -2692,7 +2692,7 @@ export class AgentSprite {
         const seat = this._seatedSeat();
         if (seat?.building !== 'tavern' || departedTableau(this)) return null;
         // An authored drink strip carries its own tankard.
-        if (this._poseCell?.group === 'drink') return null;
+        if (this._poseCell?.group === 'drink' || this._poseCell?.group === 'doze') return null;
         const southWest = seat.facing === 'south-west';
         const stamp = tankardStamp(southWest);
         if (!stamp) return null;
@@ -2745,7 +2745,7 @@ export class AgentSprite {
     // authored sit and in front of the clipped standing fallback.
     _seatStoneStamps() {
         const seat = this._seatedSeat();
-        return seat ? seatStoneStamps(seat, this._poseCell?.group === 'sit' && !this._frameGeometry?.lod) : null;
+        return seat ? seatStoneStamps(seat, (this._poseCell?.group === 'sit' || this._poseCell?.group === 'doze') && !this._frameGeometry?.lod) : null;
     }
 
     _seatStoneRecord(stamp, part) {
@@ -4187,11 +4187,12 @@ export class AgentSprite {
         // A Tavern patron whose strip authors the drink drinks instead of
         // sitting (same seated body; the strip draws its own tankard).
         // AG-4 — between sips a long-waiting patron sets its tankard beside it.
+        if (group === 'doze' && !strip.meta.groups?.doze && strip.meta.groups?.sit) group = 'sit';
         if (group === 'sit' && this._seatedSeat()?.building === 'tavern' && this._stripAuthors(strip.meta, 'drink')
             && !this._tankardRestsBetweenSips(now)) group = 'drink';
-        // Profiles without an authored `gaze` group (8/40 older sheets) fall
-        // back to `read` for lookups instead of dropping to plain idle.
+        // Profiles without an authored `gaze` group fall back to `read`; `plan` falls back to `think`.
         if (group === 'gaze' && !strip.meta.groups?.gaze && strip.meta.groups?.read) group = 'read';
+        if (group === 'plan' && !strip.meta.groups?.plan && strip.meta.groups?.think) group = 'think';
         const frame = this._actionStripFrame(strip.meta, group, now);
         // The smith turns the billet in the raised recoil hand during a
         // whole-call breather. An admitted ritual always owns its contact.
@@ -5753,7 +5754,7 @@ export class AgentSprite {
         // and stale frames still keep their generic fallback.
         if ((action === AgentAction.READ || action === AgentAction.WORK)
             && (holdsWorkPose(poseGroup) || visibleToolRitual(this, frameGeometry))) return;
-        if (poseGroup === 'think' && action === AgentAction.THINK) return;
+        if ((poseGroup === 'think' || poseGroup === 'plan') && action === AgentAction.THINK) return;
         if (poseGroup === 'talk' && action === AgentAction.TALK) return;
         if (poseGroup === 'celebrate' && action === AgentAction.CELEBRATE) return;
         const { dx, dy, bounds, drawScale } = frameGeometry || {};

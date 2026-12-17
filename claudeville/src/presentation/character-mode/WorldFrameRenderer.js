@@ -674,9 +674,11 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
     // S12 — albedo marks agents paint on the ungraded overlay (the signature
     // clasp) take the frame's C2 grade.
     const overlayLightGrade = atmosphere?.lightGrade || null;
+    const nightPhase = atmosphere?.phase === 'night';
     const motionTimeMs = renderer.motionTimeMs;
     for (const sprite of renderer.agentSprites?.values?.() || []) {
         sprite.overlayLightGrade = overlayLightGrade;
+        sprite.nightPhase = nightPhase;
         sprite._motionTimeMs = motionTimeMs;
     }
     // #3 — grade authority: harbor anchorage glows lerp toward the time-of-day tint.

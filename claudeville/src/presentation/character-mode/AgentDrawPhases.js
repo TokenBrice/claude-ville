@@ -527,8 +527,8 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
         : distress === DISTRESS_LIMITED ? this._groundSitClipLine(pose, drawY) : null;
     // The Tavern table occludes only under its boards. A step sitter's
     // knees and boots hang over the limestone edge, clear of its front.
-    const showLegs = (seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink'))
-        || (seat?.occluder === 'step' && pose?.group === 'sit');
+    const showLegs = (seat?.occluder === 'tavern' && (pose?.group === 'sit' || pose?.group === 'drink' || pose?.group === 'doze'))
+        || (seat?.occluder === 'step' && (pose?.group === 'sit' || pose?.group === 'doze'));
     if (clipLine != null && !showLegs) {
         const rows = Math.max(1, clipLine - dy + 1);
         if (rows < bodyCell.sh) {

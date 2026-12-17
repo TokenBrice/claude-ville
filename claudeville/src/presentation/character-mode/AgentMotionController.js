@@ -10,7 +10,7 @@ import { tileToWorld, worldToTile } from './Projection.js';
 import { resolveUpdateRouteBuilding } from './MovementRouting.js';
 import { routePersonalityFor, ROUTE_PERSONALITIES } from './Pathfinder.js';
 import { bridgeCrossingTiles, bridgeLaneShift } from './MovementSteering.js';
-import { AgentAction, TravelGait, VERIFIED_CELEBRATION_MS, resolveAgentAction, resolveTravelGait } from './ActionVocabulary.js';
+import { AgentAction, TravelGait, VERIFIED_CELEBRATION_MS, isPlanMode, resolveAgentAction, resolveTravelGait } from './ActionVocabulary.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { departedTableau } from './AgentGpuOverlayRenderer.js';
 import { REF_DT_MS, SPEED_RUNGS, speedRungIndex } from './MotionClock.js';
@@ -286,6 +286,7 @@ const ACTION_BEAT_MS = 600;
 const ACTION_STRIP_STEP_MS = Object.freeze({
     read: 420,
     think: 440,
+    plan: 440,
     talk: 360,
     celebrate: 320,
 });
@@ -309,6 +310,8 @@ const WORK_BREATHER_RANGE_MS = 1001;
 // 2026-11-23, operator decision; reduced motion and stale state hold static).
 const SIT_CADENCE_MIN_MS = 1400;
 const SIT_CADENCE_RANGE_MS = 801;
+const DOZE_CADENCE_MIN_MS = 1800;
+const DOZE_CADENCE_RANGE_MS = 801;
 const WAIT_HOLD_MIN_MS = 3000;
 const WAIT_HOLD_RANGE_MS = 2001;
 const WAIT_BECKON_FRAME_MS = 220;
@@ -3065,7 +3068,7 @@ export const AgentMotionController = {
     _authoredStripFacings() {
         let group = null;
         const active = this.actionStripGroup();
-        if (active === 'sit' || active === 'drink') return null;
+        if (active === 'sit' || active === 'drink' || active === 'doze') return null;
         if (active) {
             group = active;
         } else {
@@ -3087,7 +3090,7 @@ export const AgentMotionController = {
                 .filter((idx) => idx >= 0);
             return indices.length ? indices : null;
         }
-        if (group === 'wait' || WORK_STRIP_GROUPS.has(group) || group === 'celebrate' || group === 'think' || group === 'talk') {
+        if (group === 'wait' || WORK_STRIP_GROUPS.has(group) || group === 'celebrate' || group === 'think' || group === 'plan') {
             return STRIP_FACINGS;
         }
         if (group === 'errored') return [DIR_N];
@@ -3410,7 +3413,11 @@ export const AgentMotionController = {
     actionStripGroup() {
         // 7.1 — a villager on its seat sits; AG-5 — a lead risen for its
         // blocked child stands on the plain body.
-        if (this._seatedSeat()) return this._risenForChild() ? null : 'sit';
+        if (this._seatedSeat()) {
+            if (this._risenForChild()) return null;
+            if (this.nightPhase === true && this.agent?.status === AgentStatus.IDLE) return 'doze';
+            return 'sit';
+        }
         // AG-6 — the rate-limited body sits on the ground (held sit row);
         // the errored one turns its back (held north-only `errored` row,
         // falling back to the plain north body when absent or while turning).
@@ -3419,15 +3426,17 @@ export const AgentMotionController = {
         if (this.agent?.status === AgentStatus.WAITING_ON_USER) return 'wait';
         const action = this._resolveAction();
         if (action === AgentAction.CELEBRATE) return 'celebrate';
+        const planning = isPlanMode(this.agent) || this.behavior?.planMode === true;
         // W3-D — two minutes into a think the still worker settles: it holds
-        // the thinking row's still frame at its station (`_actionStripFrame`).
-        if (this._stillWorkSettled()) return 'think';
+        // the thinking (or plan) row's still frame at its station.
+        if (this._stillWorkSettled()) return planning ? 'plan' : 'think';
         const building = this._lastBuildingType
             || this.agent?.targetBuildingType
             || this.agent?.lastKnownBuildingType
             || null;
         const admitted = this._admittedWorkStripGroup();
         if (admitted) return building === 'archive' && admitted === 'gaze' ? 'read' : admitted;
+        if (planning && action === AgentAction.THINK) return 'plan';
         const sustained = this._sustainedWorkStripGroup(building);
         if (sustained) return sustained;
         return ACTION_STRIP_GROUPS[action] || null;
@@ -3484,12 +3493,22 @@ export const AgentMotionController = {
         }
         // Static band for reduced motion, a stale observation (C1), or the held errored pose (AG-6).
         if (this.motionScale <= 0 || this.observation?.state === 'stale' || group === 'errored') return 'hold';
-        // W3-D — a settled still worker holds the think row's still frame.
-        if (group === 'think' && this._stillWorkSettled()) return 'hold';
+        // W3-D — a settled still worker holds the think/plan row's still frame.
+        if ((group === 'think' || group === 'plan') && this._stillWorkSettled()) return 'hold';
         const rows = meta?.groups?.[group]?.rows;
         const first = Number(rows?.[0]);
         const span = Number(rows?.[1]) - first + 1;
         if (!Number.isInteger(first) || !(span > 1)) return 'hold';
+        // Seated night-time nap gently cycles the settled nodded rows (1..2)
+        // on a seeded 1.8-2.6 s slow cadence (hold on reduced motion / stale).
+        if (group === 'doze') {
+            if (span < 3) return 'hold';
+            const seed = Math.abs(this._hash(`${this.agent?.id ?? ''}:doze`));
+            const stepMs = DOZE_CADENCE_MIN_MS + (seed % DOZE_CADENCE_RANGE_MS);
+            const cycleMs = stepMs * 2;
+            const offset = (seed >>> 3) % cycleMs;
+            return 1 + Math.floor((((now + offset) % cycleMs) + cycleMs) % cycleMs / stepMs);
+        }
         // 7.1 (relaxed 2026-11-23) — seated patrons breathe/shift across the
         // 2-row `sit` strip on a seeded 1.4-2.2 s cadence; AG-6 rate-limited
         // ground sitters stay static.
