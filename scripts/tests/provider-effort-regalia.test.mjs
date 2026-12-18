@@ -62,6 +62,7 @@ test('DeepSeek, Gemini (non-Neon), Grok, Codex, Z.ai, and Kimi suppress generic 
         ['deepseek/deepseek-reasoner', 'deepseek', 'deepseek'],
         ['gemini-4-carbon', 'antigravity', 'gemini'],
         ['gemini-4-argon', 'antigravity', 'gemini'],
+        ['gemini-helium', 'antigravity', 'gemini'],
         ['gemini-4-hydrogen', 'antigravity', 'gemini'],
         ['gemini-3.5-flash', 'gemini', 'gemini'],
         ['gemini-3.1-pro', 'gemini', 'gemini'],

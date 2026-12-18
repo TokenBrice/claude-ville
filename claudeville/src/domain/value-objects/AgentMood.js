@@ -58,6 +58,7 @@ export const MODEL_BEHAVIOR_PROFILES = Object.freeze({
 
 const EFFORT_WEIGHTS = Object.freeze({
     none: -0.6,
+    minimal: -0.8,
     low: -0.6,
     medium: 0,
     high: 0.6,

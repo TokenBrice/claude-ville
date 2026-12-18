@@ -48,10 +48,10 @@ function normalizeEffort(raw) {
   if (typeof raw !== 'string') return null;
   const lower = raw.trim().toLowerCase();
   if (!lower) return null;
-  if (lower === 'minimal') return 'low';
+  if (lower === 'min') return 'minimal';
   if (lower === 'extra-high' || lower === 'extra') return 'xhigh';
   if (lower === 'med') return 'medium';
-  if (['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(lower)) return lower;
+  if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(lower)) return lower;
   return lower;
 }
 

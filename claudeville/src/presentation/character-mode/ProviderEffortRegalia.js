@@ -79,6 +79,7 @@ export const PROVIDER_REGALIA_HEAD_Y = Object.freeze({
     'agent.gemini.carbon.b': 28,
     'agent.gemini.argon': 28,
     'agent.gemini.argon.b': 28,
+    'agent.gemini.helium': 28,
     'agent.gemini.hydrogen': 27,
     'agent.gemini.hydrogen.b': 27,
     'agent.gemini.flash': 28,

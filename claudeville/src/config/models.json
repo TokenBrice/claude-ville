@@ -1,5 +1,5 @@
 {
-    "revision": "2026-12-11",
+    "revision": "2026-12-18",
     "models": [
         {
             "id": "claude.mythos-5-2", "provider": "claude", "match": ["mythos-5-2"], "sample": "claude-mythos-5-2",
@@ -532,6 +532,13 @@
             "spriteVariants": ["agent.gemini.neon", "agent.gemini.neon.b", "agent.gemini.neon.c"],
             "trim": ["#4fd8ff", "#d8e6f5", "#7ce8ff"], "accent": ["#eefbff", "#4fd8ff", "#b8dcff"],
             "contextWindow": 1000000, "pricing": { "input": 3, "output": 15, "cacheRead": 0.15, "cacheCreate": 0.5 }
+        },
+        {
+            "id": "gemini.helium", "provider": "gemini", "match": ["gemini-helium", "gemini-4-helium", "4-helium"], "sample": "gemini-helium",
+            "label": "Gemini Helium", "shortLabel": "Helium", "modelClass": "helium", "modelTier": "swift", "mood": "quick",
+            "spriteId": "agent.gemini.helium", "paletteKey": "gemini", "color": "#ffd98a",
+            "trim": ["#ffd98a", "#a6e6ff", "#ffe9b8"], "accent": ["#fff6df", "#ffd98a", "#bfefff"],
+            "contextWindow": 1000000, "pricing": { "input": 1.5, "output": 7.5, "cacheRead": 0.075, "cacheCreate": 0.5 }
         },
         {
             "id": "gemini.4-hydrogen", "provider": "gemini", "match": ["gemini-4-hydrogen", "4-hydrogen"], "sample": "gemini-4-hydrogen",

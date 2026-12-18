@@ -445,6 +445,7 @@ const ARCHETYPE_BY_SPRITE_BASE = Object.freeze({
     'agent.gemini.neon': Object.freeze({ singular: 'Neon Alchemist', plural: 'Neon Alchemists', article: 'a' }),
     'agent.gemini.argon': Object.freeze({ singular: 'Argon Astrolabist', plural: 'Argon Astrolabists', article: 'an' }),
     'agent.gemini.carbon': Object.freeze({ singular: 'Carbon Forgemaster', plural: 'Carbon Forgemasters', article: 'a' }),
+    'agent.gemini.helium': Object.freeze({ singular: 'Helium Aeronaut', plural: 'Helium Aeronauts', article: 'a' }),
     'agent.gemini.hydrogen': Object.freeze({ singular: 'Hydrogen Courier', plural: 'Hydrogen Couriers', article: 'a' }),
     'agent.gemini.flash': Object.freeze({ singular: 'Swift Glassblower', plural: 'Swift Glassblowers', article: 'a' }),
     'agent.gemini.base': Object.freeze({ singular: 'Starlight Scribe', plural: 'Starlight Scribes', article: 'a' }),

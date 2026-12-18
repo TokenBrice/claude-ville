@@ -14,6 +14,7 @@ export const NEON_PRISM_GAP = 2;
 
 const NEON_EMISSIVE_GATE_BY_TIER = Object.freeze({
     none: 0.42,
+    minimal: 0.42,
     low: 0.42,
     medium: 0.64,
     high: 0.86,

@@ -237,6 +237,7 @@ const UNARMED_RUN_MODELS = {
     'agent.gemini.carbon.b': ['gemini-4-carbon', 'antigravity'],
     'agent.gemini.argon': ['gemini-4-argon', 'antigravity'],
     'agent.gemini.argon.b': ['gemini-4-argon', 'antigravity'],
+    'agent.gemini.helium': ['gemini-helium', 'antigravity'],
     'agent.gemini.hydrogen': ['gemini-4-hydrogen', 'antigravity'],
     'agent.gemini.hydrogen.b': ['gemini-4-hydrogen', 'antigravity'],
     'agent.gemini.neon': ['gemini-4-neon', 'antigravity'],

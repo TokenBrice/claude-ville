@@ -37,13 +37,50 @@ function writeFile(target, content, mtimeMs = Date.now()) {
 
 test('parseAntigravityModel and cleanUserPrompt extract model, effort, and prompt cleanly', () => {
   assert.deepEqual(parseAntigravityModel('gemini-4-carbon-high'), { model: 'gemini-4-carbon', effort: 'high' });
-  assert.deepEqual(parseAntigravityModel('gemini-4-neon-minimal'), { model: 'gemini-4-neon', effort: 'low' });
+  assert.deepEqual(parseAntigravityModel('gemini-4-neon-minimal'), { model: 'gemini-4-neon', effort: 'minimal' });
+  assert.deepEqual(parseAntigravityModel('gemini-helium-minimal'), { model: 'gemini-helium', effort: 'minimal' });
+  assert.deepEqual(parseAntigravityModel('Gemini Helium (Minimal)'), { model: 'gemini-helium', effort: 'minimal' });
+  assert.deepEqual(parseAntigravityModel('Gemini Helium (High)'), { model: 'gemini-helium', effort: 'high' });
+  assert.deepEqual(parseAntigravityModel('gemini-helium-xhigh'), { model: 'gemini-helium', effort: 'xhigh' });
   assert.deepEqual(parseAntigravityModel('Gemini 4 Carbon (High)'), { model: 'gemini-4-carbon', effort: 'high' });
   assert.deepEqual(parseAntigravityModel('Gemini 3.8 Flash (Medium)'), { model: 'gemini-3.8-flash', effort: 'medium' });
   assert.deepEqual(parseAntigravityModel('gemini-4-argon', 'xhigh'), { model: 'gemini-4-argon', effort: 'xhigh' });
 
   const wrapped = 'Error: The stream was interrupted. Please continue the task you were working on.<USER_REQUEST>\nShip Carbon sprites\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>';
   assert.equal(cleanUserPrompt(wrapped), 'Ship Carbon sprites');
+});
+
+test('AntigravityAdapter parses Gemini Helium minimal effort, 1M context window, and pricing', () => {
+  const tmp = makeTempDir('cv-antigravity-helium-');
+  try {
+    const rootDir = path.join(tmp, '.gemini', 'antigravity-cli');
+    const convId = '33333333-3333-4333-8333-333333333333';
+    const now = Date.parse('2026-12-18T19:00:10Z');
+    writeFile(
+      path.join(rootDir, 'history.jsonl'),
+      `${JSON.stringify({ timestamp: now - 10_000, workspace: PROJECT, conversationId: convId, display: 'Helium minimal check' })}\n`,
+      now,
+    );
+    writeFile(
+      path.join(rootDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl'),
+      fs.readFileSync(path.join(FIXTURE_DIR, 'helium-minimal.jsonl'), 'utf8'),
+      now,
+    );
+    const adapter = new AntigravityAdapter({ rootDir, now: () => now, readLocks: () => '' });
+    const sessions = adapter.getAllSessions();
+    assert.equal(sessions.length, 1);
+    const normalized = normalizeSession(sessions[0]);
+    assert.equal(normalized.model, 'gemini-helium');
+    assert.equal(normalized.reasoningEffort, 'minimal');
+    assert.equal(normalized.tokenUsage.contextWindow, 300_000);
+    assert.equal(normalized.tokenUsage.contextWindowMax, 1_000_000);
+    assert.equal(normalized.displayModel, 'Helium min');
+    assert.equal(normalized.spriteId, 'agent.gemini.helium');
+    assert.equal(normalized.cost.unknownModel, false);
+    assert.ok(Math.abs(normalized.estimatedCost - 0.24) < 1e-6, `expected $0.24, got ${normalized.estimatedCost}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('Antigravity scans prune missing transcripts and keep detail for older conversations', (t) => {

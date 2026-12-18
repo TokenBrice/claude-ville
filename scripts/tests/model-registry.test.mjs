@@ -268,6 +268,8 @@ test('Gemini 4 periodic-element models resolve for Gemini and Antigravity, with 
         ['gemini-4-carbon-high', 'gemini.4-carbon', 'agent.gemini.carbon', 4, 20, 0.2],
         ['gemini-4-argon', 'gemini.4-argon', 'agent.gemini.argon', 4, 20, 0.2],
         ['gemini-4-neon', 'gemini.4-neon', 'agent.gemini.neon', 3, 15, 0.15],
+        ['gemini-helium', 'gemini.helium', 'agent.gemini.helium', 1.5, 7.5, 0.075],
+        ['gemini-4-helium', 'gemini.helium', 'agent.gemini.helium', 1.5, 7.5, 0.075],
         ['gemini-4-hydrogen', 'gemini.4-hydrogen', 'agent.gemini.hydrogen', 1.5, 7.5, 0.075],
         ['gemini-3.8-flash', 'gemini.3-8-flash', 'agent.gemini.flash', 1.5, 7.5, 0.15],
         ['gemini-3.6-flash', 'gemini.3-8-flash', 'agent.gemini.flash', 1.5, 7.5, 0.15],
@@ -376,7 +378,25 @@ test('Gemini 4 tiers follow Google\'s lineup: Carbon on top, Neon with the flags
     assert.equal(tier('gemini-4-neon'), 'apex');
     assert.equal(tier('gemini-pro-orchestrator-neon'), 'apex');
     assert.equal(tier('gemini-4-argon'), 'apex');
+    assert.equal(tier('gemini-helium'), 'swift');
     assert.equal(tier('gemini-4-hydrogen'), 'swift');
+
+    // Gemini Helium five effort tiers (minimal, low, medium, high, xhigh)
+    const heliumEfforts = [
+        ['minimal', 'minimal', 'Helium min', null, null],
+        ['low', 'low', 'Helium low', 'overlay.status.effortLow', null],
+        ['medium', 'medium', 'Helium med', 'overlay.status.effortMedium', null],
+        ['high', 'high', 'Helium high', 'overlay.status.effortHigh', null],
+        ['xhigh', 'xhigh', 'Helium xhigh', null, 'effortXhigh'],
+    ];
+    for (const [effort, expectedTier, expectedLabel, expectedRing, expectedAcc] of heliumEfforts) {
+        const id = getModelVisualIdentity('gemini-helium', effort, 'antigravity');
+        assert.equal(id.effortTier, expectedTier, `Helium ${effort} effortTier`);
+        assert.equal(id.effortFloorRing, expectedRing, `Helium ${effort} floor ring`);
+        assert.equal(id.effortAccessory, expectedAcc, `Helium ${effort} accessory`);
+        assert.equal(id.allowRuntimeEffortAccessory, false, `Helium ${effort} uses provider regalia`);
+        assert.equal(browserFormatModelLabel('gemini-helium', effort, 'antigravity'), expectedLabel);
+    }
 });
 
 test('audited context windows resolve accurately across every provider and cross-provider harness', () => {

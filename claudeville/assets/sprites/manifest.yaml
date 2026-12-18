@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-17-v080-c-variants"
+  assetVersion: "2026-12-18-v080-helium"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1426,6 +1426,72 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.gemini.neon.b.lumen-core, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.gemini.helium
+    animationGroups:
+      walk:
+        rows:
+          - 0
+          - 5
+      breathingIdle:
+        rows:
+          - 6
+          - 9
+    actionStrip:
+      path: characters/agent.gemini.helium/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 66, south-west: 65 }, provenance: { route: "animate-with-skeleton-v3 (sit-front pose, scripts/sprites/generate-pose-strip.mjs --groups=sit-front)", jobs: { se: "50bda9df-b3da-4666-8bb7-05a81cba9466", sw: "b656978c-d1ed-45bb-b2fa-c0f2aed4de53" } }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [58, 47], w: [29, 44], se: [52, 51], sw: [27, 47] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [57, 48], w: [36, 47], se: [50, 52], sw: [44, 52] } }
+        gaze: { rows: [21, 24], hold: 22, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [49, 31], w: [38, 29], se: [44, 31], sw: [34, 28] } }
+        run: { rows: [25, 30], hold: 25 }
+        celebrate: { rows: [31, 33], hold: 32, directions: [se, e, w, sw] }
+        doze: { rows: [34, 36], hold: 36, seatLine: { south-east: 66, south-west: 65 }, directions: [se, sw] }
+        drink: { rows: [37, 41], hold: 37, seatLine: { south-east: 66, south-west: 65 }, directions: [se, sw] }
+        errored: { rows: [42, 44], hold: 44, directions: [n] }
+        plan: { rows: [45, 47], hold: 47, directions: [se, e, w, sw] }
+        talk: { rows: [48, 51], hold: 48 }
+        think: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "1610bfc8-e4da-42ff-9de3-d9b2979a1664"
+        generationSize: 128
+        poseStrips: { generationMode: skeleton-v3, jobs: { read: { s: "cb7691c9-bee1-4512-a3b6-14302f4941b0", se: "5bbaeef8-9316-476f-bef4-76281628f374", e: "f912a14e-c16a-4d23-8117-afd836e14ab6", ne: "ab1124f6-b025-46ac-aec1-691a12d43366", n: "743b9239-1692-4bb2-9de4-5480222cf508", nw: "852e57a8-cdb3-4e1e-bb83-ff149acfddbb", w: "1eae9fb7-4f0a-401f-a836-2d99bd355463", sw: "fd9c55a0-5659-44a3-a9b4-f4eb9d73d759" }, "strike+tinker+wait": { e: "5d463705-7a71-4600-86aa-b63d4f298955", w: "f3066d8e-2552-4d0b-8e15-581286fb3756", se: "cb29bc51-ded4-4ca7-8086-9460692e81be", sw: "a74c1ff1-b928-4d8c-9f2e-64c890ea40b8" }, "gaze+celebrate+think": { e: "c1ffc421-b86d-48b6-bfab-265063103403", w: "49355121-2f89-47e0-af28-babb68e89266", se: "03eddac4-7539-4013-ace8-3cac48a00b57", sw: "c5ed68db-4308-4a9c-a46c-36e04268e57c" }, drink: { se: "ad577e96-6b39-44ad-9148-65daf0a4bcc1", sw: "4a288f43-8ff8-4eba-8880-7da16a7cf052" }, talk: { s: "08dca80f-da98-46e4-9119-0c71af81e89f", se: "f935c309-e54f-468a-945c-b09f320315d5", e: "c2bf24f8-d60b-490d-b17d-e7edaddefe9e", ne: "d93dea75-d7b9-46e9-a2a3-e9709089c731", n: "dedac503-15f7-4494-babd-ac205f7f5926", nw: "c8413c4d-ba31-430a-a87d-b88266228e9a", w: "ba45de10-df0f-4914-b4cc-a1e63e823848", sw: "8d611a4a-1133-40a3-b023-9ebd31a05030" }, errored: { n: "2d3c2762-594e-4903-83f7-3bf2e99c1de2" }, doze: { se: "b120c774-d85a-47b8-bff0-9b365609a347", sw: "93eae1a6-a0d6-4b10-93db-c2f20a8cbf5b" }, plan: { se: "2e7d03bd-53a8-41f2-864c-902a313224d2", e: "e9096146-6d3b-4210-a4c1-08f5f77ca509", w: "d8d0fc67-e2be-4bf0-bb28-a89dcd827a9a", sw: "3664675e-bd17-4390-8a39-cbde4c218cb9" } } }
+        templateStrips: { generationMode: skeleton-v3, groups: { run: { s: "58c1bb2c-421f-4c32-b9ce-3bede2ccd162", se: "49100dc9-6afe-4d65-84e8-b06defcaa04f", e: "4c436e54-5086-4533-b0dd-d926da787b74", ne: "d7adab41-cf56-4257-97e9-aba804e6d5ab", n: "790e09db-acc6-404e-9f1b-d0d7aadb1a3a", nw: "b980f71a-adae-4b75-a464-d44298f3992f", w: "e532ab19-7a8b-4d7e-a88f-f2fa05c232f3", sw: "adfb31f5-d134-41e7-ab76-372b128044a1" } } }
+    provenance:
+      characterId: 1610bfc8-e4da-42ff-9de3-d9b2979a1664
+      generationSize: 80
+      generationMode: pro
+    tool: create_character
+    prompt: "Gemini Helium solar-aether aeronaut alchemist, sleek agile heroic proportions, swept sunlit-blonde hair crowned with a thin antique-gold brow circlet set with a bright warm golden-amber jewel, deep cerulean-teal aeronaut doublet jacket with crisp ivory lapels and gold filigree trim over an ivory tunic, neat pale cream-gold collar scarf, glowing warm golden-amber helium glass orb core clasped at the chest in gold rings, twin small glowing warm-gold glass gas vials mounted on the shoulder pauldrons, fitted dark slate-teal gloves with both empty hands visible at sides, dark slate-navy fitted trousers and tall gold-buckled dark boots, poised buoyant empty-handed stance, identical outfit and colors from every viewing angle, no hood, no mask, no handheld weapon, no staff, no sword, no shield, no wings, no floating objects, no pedestal, 8-direction character sprite"
+    n_directions: 8
+    size: 92
+    generationSize: 80
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    portrait: characters/agent.gemini.helium/portrait.png
+    portraitAlert: characters/agent.gemini.helium/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.helium/portrait.celebrate.png
+    portraitCrop: { x: 29, y: 15, w: 34, h: 32 }
+    palette_layer: gemini
+    # Sampled from sheet.png: cerulean-teal aeronaut doublet takes the crowd hue;
+    # sunlit hair, ivory lapels/scarf, and glowing solar-gold helium core stay authored.
+    paletteSource: { robe: ['#2b6779', '#194459'], pants: '#163242' }
+    headCovered: false
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.helium.solar-core, kind: rune, geometry: sidecar, strength: 0.14 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   - id: agent.gemini.hydrogen

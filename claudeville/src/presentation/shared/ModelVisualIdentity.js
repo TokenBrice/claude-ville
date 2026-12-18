@@ -21,6 +21,7 @@ const DEFAULT_CODEX_IDENTITY = Object.freeze({
 const EFFORT_LABELS = Object.freeze({
     off: 'off',
     none: 'none',
+    minimal: 'min',
     low: 'low',
     medium: 'med',
     high: 'high',
@@ -173,6 +174,7 @@ export function normalizeReasoningEffort(effort) {
     if (normalized.includes('high')) return 'high';
     if (normalized.includes('mid')) return 'medium';
     if (normalized.includes('medium')) return 'medium';
+    if (normalized === 'min' || normalized.includes('minimal')) return 'minimal';
     if (normalized.includes('low')) return 'low';
     return normalized;
 }

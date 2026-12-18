@@ -1607,7 +1607,8 @@ const MODEL_LINEUP_SCENARIO = {
         lineup('neon-b', 'Neon Inquisitor', 'antigravity', 'gemini-4-neon', 34, { effort: 'high' }),
         lineup('hydrogen', 'Hydrogen', 'antigravity', 'gemini-4-hydrogen', 35),
         lineup('hydrogen-b', 'Hydrogen Scout', 'antigravity', 'gemini-4-hydrogen', 36),
-        lineup('gemini-flash', 'Gemini Flash', 'antigravity', 'gemini-3.8-flash', 37),
+        lineup('helium', 'Helium', 'antigravity', 'gemini-helium', 37, { effort: 'high' }),
+        lineup('gemini-flash', 'Gemini Flash', 'antigravity', 'gemini-3.8-flash', 38),
     ],
     timeline: [],
     metadata: {

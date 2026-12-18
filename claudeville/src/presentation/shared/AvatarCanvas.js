@@ -952,6 +952,10 @@ export class AvatarCanvas {
         }
         if (identity.effortTier === 'low') {
             ctx.fillRect(cx - 2, cy - 1, 4, 3);
+            return;
+        }
+        if (identity.effortTier === 'minimal') {
+            ctx.fillRect(cx - 1, cy - 1, 2, 2);
         }
     }
 
@@ -1197,6 +1201,20 @@ export class AvatarCanvas {
             return;
         }
 
+        if (identity.modelClass === 'helium') {
+            // solar-aether orb with orbital ring — Gemini Helium aeronaut
+            ctx.fillStyle = accent;
+            ctx.beginPath();
+            ctx.arc(0, 4.5, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = trim;
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.ellipse(0, 4.5, 5.2, 2.1, -0.35, 0, Math.PI * 2);
+            ctx.stroke();
+            return;
+        }
+
         if (identity.modelClass === 'hydrogen' || identity.modelClass === 'gemini-flash') {
             // round spark alembic flask — Hydrogen / Gemini Flash
             ctx.fillStyle = accent;
@@ -1240,6 +1258,9 @@ export class AvatarCanvas {
         } else if (identity.effortTier === 'low') {
             ctx.fillStyle = trim;
             ctx.fillRect(-2, -13, 4, 2);
+        } else if (identity.effortTier === 'minimal') {
+            ctx.fillStyle = trim;
+            ctx.fillRect(-1, -13, 2, 2);
         }
 
         if (identity.modelClass === 'haiku') {
@@ -1301,7 +1322,7 @@ export class AvatarCanvas {
     auraColor() {
         const identity = getModelVisualIdentity(this.agent.model, this.agent.effort, this.agent.provider);
         const accent = identity.accent || [];
-        const byTier = { low: 0, medium: 0, high: 1, xhigh: 2, max: 2, ultra: 2 };
+        const byTier = { minimal: 0, low: 0, medium: 0, high: 1, xhigh: 2, max: 2, ultra: 2 };
         const idx = byTier[identity.effortTier] ?? 0;
         return accent[idx] || accent[0] || '#d6a951';
     }

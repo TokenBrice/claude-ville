@@ -87,6 +87,7 @@ const PROFILES = Object.freeze({
     'agent.gemini.neon.c': character('glass-rune', 0.16, [
         '#60dfdf', '#60bcbe',
     ]),
+    'agent.gemini.helium': character('glass-rune', 0.14, ['#f8e8a3', '#fdf782', '#cd983b', '#c48b34']),
     'agent.gemini.hydrogen': character('glass-rune', 0.12, ['#c2feff', '#81f5f9', '#85d4f3', '#94e1f2']),
     'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),
     'agent.gemini.flash': character('glass-rune', 0.12, ['#fbf0ad', '#fae981', '#fdea5a', '#f9de64', '#fad849']),

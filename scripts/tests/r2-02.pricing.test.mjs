@@ -46,6 +46,8 @@ const ADAPTER_FIXTURE_MODELS = [
   { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-4-carbon-high' },
   { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-4-argon' },
   { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-4-neon' },
+  { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-helium' },
+  { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-helium-minimal' },
   { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-4-hydrogen' },
   { adapter: 'Antigravity', provider: 'antigravity', model: 'gemini-3.8-flash' },
 ];
