@@ -2,6 +2,20 @@
 
 ---
 
+## v0.79.2 — *The Solar Ring* · Dec 18, 2026
+
+**Gemini Helium** (`agent.gemini.helium`) receives a focused solar-core emissive fix, a tilted orbital ring across all three reactive portraits, pixel-locked expression consistency, and a matching core glint in its UI insignia.
+
+- **Clean solar-core emissive channels (`0.14 → 0.18`).**
+  - Replaces the old global gold emissive keys (`#f8e8a3`, `#fdf782`, `#cd983b`, `#c48b34`) in `scripts/sprites/author-roster-channels.mjs`—which lit Helium's hair, nape, cuffs, and boots while leaving the `#d4a853` chest orb mostly dark—with three dedicated incandescent solar hues (`#fff9d6`, `#ffea6e`, `#f7bd38`, `48 → 51` colors, under the 64-color cap) applied strictly to the chest solar orb and twin shoulder gas vials across `sheet.png` and all 14 action groups in `actions.png` (`sheet.emissive.png`: `1749 → 1166` px; `actions.emissive.png`: `6187 → 3507` px; zero `y < 32` brow-jewel flicker on sheets).
+  - Raises Helium's `emissive` strength in `author-roster-channels.mjs` and `claudeville/assets/sprites/manifest.yaml` from `0.14` to `0.18` (alpha `46`, matching `agent.codex.gpt56sol` and below the `0.20` daylight restraint ceiling), and bumps `style.assetVersion` to `2026-12-18-v080-helium-r2`.
+- **Orbital-ring portraits & insignia glint.**
+  - Adds a crisp tilted antique-gold orbital ring across the chest helium orb and incandescent specular glints on the orb core, twin shoulder gas vials, and brow circlet jewel in `portrait.png`, `portrait.alert.png`, and `portrait.celebrate.png` (`44` colors, binary alpha).
+  - Locks all non-face pixels in `portrait.alert.png` and `portrait.celebrate.png` to `portrait.png` to eliminate scattered outfit/hair drift between expressions.
+  - Adds a matching `#fff9d6` core highlight dot inside Helium's orbital-orb chest insignia in `claudeville/src/presentation/shared/AvatarCanvas.js`.
+
+---
+
 ## v0.79.1 — *The Sunlit Brass* · Dec 18, 2026
 
 Google's **Gemini Helium** (`gemini-helium`) joins the village as a full-featured solar-aether aeronaut (`agent.gemini.helium`) with all 14 action-strip animations, 3 reactive portraits, verified pricing, a 1M context window, and first-class `minimal` effort support—paired with a five-phase walnut-and-brass UI unification across desktop, mobile, and strip profiles.
