@@ -1202,10 +1202,14 @@ export class AvatarCanvas {
         }
 
         if (identity.modelClass === 'helium') {
-            // solar-aether orb with orbital ring — Gemini Helium aeronaut
+            // solar-aether orb with incandescent glint and tilted orbital ring — Gemini Helium aeronaut
             ctx.fillStyle = accent;
             ctx.beginPath();
             ctx.arc(0, 4.5, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fff9d6';
+            ctx.beginPath();
+            ctx.arc(-0.85, 3.65, 0.95, 0, Math.PI * 2);
             ctx.fill();
             ctx.strokeStyle = trim;
             ctx.lineWidth = 0.9;
