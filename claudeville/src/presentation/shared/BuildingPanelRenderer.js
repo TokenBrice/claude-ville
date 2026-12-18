@@ -971,11 +971,11 @@ export class BuildingPanelRenderer {
         }
         if (projects.length) {
             children.push(truth('By project'), el('div', { className: 'activity-panel__kv-list' }, this._spendRows(projects, { swatch: true })));
-            if (section.hiddenProjects > 0) children.push(quiet(`+${plural(section.hiddenProjects, 'more project')}`));
+            if (section.hiddenProjects > 0) children.push(quiet(`Showing ${projects.length} of ${plural(projects.length + section.hiddenProjects, 'project')}`));
         }
         if (providers.length) {
             children.push(truth('By provider'), el('div', { className: 'activity-panel__kv-list' }, this._spendRows(providers)));
-            if (section.hiddenProviders > 0) children.push(quiet(`+${plural(section.hiddenProviders, 'more provider')}`));
+            if (section.hiddenProviders > 0) children.push(quiet(`Showing ${providers.length} of ${plural(providers.length + section.hiddenProviders, 'provider')}`));
         }
         return this._shell(section, children);
     }

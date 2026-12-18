@@ -56,6 +56,21 @@
     bottom: 24px;
 }
 
+/* The rail's attention pill already names who needs you, so attention and
+   summons notices fold away visually (as on the Dashboard) while staying
+   announced in the live region. */
+:root[data-cv-profile="strip"] .toast[data-cue-kind="attention"]:not(.toast--invite),
+:root[data-cv-profile="strip"] .toast[data-cue-kind="summons"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
 /* ── Bottom 18 px walnut & brass strip rail ──
    Contents, left to right:
      ● LIVE · 12 WORKING · [bell] 1 NEEDS YOU · spacer · SOUND · OPEN FULL ↗
@@ -252,7 +267,16 @@
     color: var(--gold);
 }
 
+/* A crisp 8x8 north-east arrow in place of the font's ↗. */
+:root[data-cv-profile="strip"] #stripRail .strip-rail__open > svg {
+    display: block;
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    shape-rendering: crispEdges;
+}
+
 :root[data-cv-profile="strip"] #stripRail :is(button, a):focus-visible {
-    outline: 1px solid var(--cv-focus);
-    outline-offset: -1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }

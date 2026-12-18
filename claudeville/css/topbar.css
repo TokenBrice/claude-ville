@@ -18,25 +18,6 @@
     font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
-/* The bar and roster share a slate shadow and pale stone ink. Keep these
-   local so status hues, the Dashboard and the mobile drawer stay independent. */
-:root:not([data-cv-profile]) :is(.topbar, .sidebar) {
-    --bg-0: #090e15;
-    --bg-1: #101720;
-    --bg-2: #17212d;
-    --bg-3: #1c2937;
-    --line-1: #293644;
-    --line-2: #415469;
-    --ink-1: #f1e9d8;
-    --ink-2: #c2c9c6;
-    --ink-3: #99aab6;
-    --ink-4: #788994;
-}
-
-:root:not([data-cv-profile]) .topbar {
-    box-shadow: inset 0 -1px var(--line-2), 0 1px var(--seam);
-}
-
 /* ── Fault rail ──
    A static 1px strip on the bevel whose red length is the errored share of
    the fleet (TopBar sets --cv-rail-errored). Calm fleets show nothing. */
@@ -60,6 +41,18 @@
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+}
+
+/* Desktop: three columns, so the instrument sits on the bar's true centre
+   whenever both side clusters fit; each side keeps its own max-content, and
+   the centre (min 0) still yields and scrolls before anything overflows. */
+:root:not([data-cv-profile]) .topbar {
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+}
+
+:root:not([data-cv-profile]) .topbar__right {
+    justify-self: end;
 }
 
 /* ── Left: wordmark over one quiet meta line ── */
@@ -102,7 +95,7 @@
 .topbar__clock { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--ink-2); }
 .topbar__clock[hidden] { display: none; }
 .topbar__clock-source { display: inline-flex; }
-.topbar__clock svg { width: 16px; height: 16px; shape-rendering: crispEdges; color: #96c7be; }
+.topbar__clock svg { width: 16px; height: 16px; shape-rendering: crispEdges; color: var(--ink-3); }
 .topbar__clock-source[href] svg { color: var(--gold-hi); }
 .topbar__clock-time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .topbar__clock-phase,
@@ -200,8 +193,9 @@
     box-shadow: inset 0 0 0 1px currentColor;
 }
 
-/* Stale data must be unmissable: a framed, tinted chip that blinks in two
-   hard steps (static under reduced motion). */
+/* Stale data must be unmissable: a framed chip on a steady tint (14% keeps
+   the errored ink at 4.90:1) whose frame thickens in two hard steps. The
+   inset shadow never moves the text (static under reduced motion). */
 .topbar__conn--stale {
     padding: 0 4px;
     color: var(--cv-status-errored);
@@ -211,8 +205,8 @@
 }
 
 @keyframes topbar-stale-warning {
-    0%, 100% { background: color-mix(in srgb, var(--cv-status-errored) 14%, var(--bg-1)); }
-    50% { background: color-mix(in srgb, var(--cv-status-errored) 30%, var(--bg-1)); }
+    0%, 100% { box-shadow: inset 0 0 0 1px currentColor; }
+    50% { box-shadow: inset 0 0 0 2px currentColor; }
 }
 
 .topbar__connection-live {
@@ -231,12 +225,12 @@
 .topbar__spend-panel,
 .topbar__sound-panel {
     position: fixed;
-    z-index: 1200;
-    padding: 12px;
+    /* Above the bar (100), below the modal scrim (1000). */
+    z-index: 900;
+    /* The frame kit (cv-frame cv-frame--bg2) owns face and 3px bevel:
+       9px + 3px = 12px inset. */
+    padding: 9px;
     color: var(--ink-2);
-    background: var(--bg-2);
-    border: 1px solid var(--line-2);
-    box-shadow: 0 0 0 1px var(--seam);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
@@ -244,6 +238,7 @@
     display: grid;
     gap: 8px;
     width: 320px;
+    overflow-y: auto;
 }
 
 .topbar__connection-panel > * + * {
@@ -276,6 +271,7 @@
     display: grid;
     gap: 8px;
     width: 308px;
+    overflow-y: auto;
 }
 
 .topbar__sound-panel[hidden] {
@@ -548,7 +544,15 @@ button.topbar__spend-session:hover {
 /* ── Connection-loss chrome (#48) ──
    While the link is down the bar desaturates, felt rather than alarmed. On
    reconnect one warm band sweeps across the bevel to restore colour. */
-.cv-offline .topbar {
+/* Exclude the stale chip itself so the ancestor desaturation/dimming never
+   pulls its 4.90:1 alert contrast down to 3.53:1 while the rest of the bar
+   still recedes. */
+.cv-offline .topbar:not(:has(.topbar__conn--stale)),
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__brand::before,
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__logo,
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__meta > :not(.topbar__conn--stale),
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__center,
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__right > * {
     filter: saturate(0.32) brightness(0.86);
 }
 
@@ -724,13 +728,15 @@ button.topbar__spend-session:hover {
 }
 
 /* Use the narrower 7px Departure Mono advance for instrument legends.
-   The 22px figures and the 11px captions share a 32px stack. */
+   The 22px figures and 11px captions on 12px leading form an even 34px stack
+   (y = 5px in the 44px bar), fitting cleanly inside the 40px attention slot
+   (34px inner box minus the 3px frame top and bottom) with zero clipping. */
 :root:not([data-cv-profile]) :is(.topbar__seg:not(.topbar__seg--attention), .topbar__seg-stat, .topbar__attn-part) {
     gap: 0;
 }
 
 :root:not([data-cv-profile]) :is(.topbar__kpi-cap, .topbar__stat-label) {
-    font: var(--fs-body)/10px var(--font-body);
+    font: var(--fs-body)/12px var(--font-body);
     letter-spacing: 0;
     margin: 0;
 }
@@ -739,8 +745,27 @@ button.topbar__spend-session:hover {
 :root:not([data-cv-profile]) .topbar__attn-count { gap: 2px; }
 
 :root:not([data-cv-profile]) .topbar__seg--attention {
+    height: 40px;
     gap: 8px;
     padding: 0 4px;
+}
+
+/* A lower-ranked bucket beside the lead wears its own face as a mini well,
+   so ERROR or LIMIT never reads as part of the lead's frame. Exclude OLDEST
+   (`--age`), which keeps its left divider and contrast lift on the lead face. */
+:root:not([data-cv-profile]) .topbar__seg--attention[data-lead="needsYou"] .topbar__attn-part--error:not(.topbar__attn-part--age),
+:root:not([data-cv-profile]) .topbar__seg--attention:is([data-lead="needsYou"], [data-lead="errors"]) .topbar__attn-part--limit:not(.topbar__attn-part--age) {
+    margin: 0 -2px;
+    padding: 0 4px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+}
+
+:root:not([data-cv-profile]) .topbar__seg--attention[data-lead="needsYou"] .topbar__attn-part--error:not(.topbar__attn-part--age) {
+    background: var(--cv-attn-fill-error);
+}
+
+:root:not([data-cv-profile]) .topbar__seg--attention:is([data-lead="needsYou"], [data-lead="errors"]) .topbar__attn-part--limit:not(.topbar__attn-part--age) {
+    background: var(--cv-attn-fill-limit);
 }
 
 :root:not([data-cv-profile]) .topbar__attn-part--age {
@@ -1043,7 +1068,7 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
 .topbar__mode-btn--active:hover {
     color: var(--cv-active-ink);
     border: 3px solid transparent;
-    border-image: url("../assets/ui/walnut.png") 3 / 3px / 0 stretch;
+    border-image: url("../assets/ui/walnut.png") 3 / 3px / 0 repeat;
     background: linear-gradient(180deg,
         var(--cv-active-top) 0 1px,
         var(--gold) 1px 50%,
@@ -1072,7 +1097,7 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
 .world-dock {
     position: absolute;
     top: 0;
-    right: 12px;
+    right: 8px;
     z-index: 5;
     display: flex;
     align-items: center;
@@ -1090,11 +1115,13 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
     margin-left: 0;
 }
 
-/* One segment pressed at a time: the camera's current owner. */
+/* One segment pressed at a time: the camera's current owner, on the tier-2
+   flat brass plate (the gold slab stays WORLD | DASHBOARD's alone). */
 .world-camera[aria-pressed="true"],
 .world-camera[aria-pressed="true"]:hover {
     color: var(--gold-hi);
     background: var(--bg-3);
+    box-shadow: inset 0 -2px 0 var(--gold);
 }
 
 /* Ambient handed back by an input: an invitation, not a broadcast. The

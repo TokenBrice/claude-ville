@@ -31,15 +31,17 @@
    top-left) and the bell lane spans them all. Multicol, not
    `display: grid-lanes` (unsupported in Chrome 153). Sticky headers do not
    work inside multicol and are not needed when nothing scrolls. Widening
-   only: below 2400 px the single column is unchanged. */
+   only: below 2400 px the single column is unchanged, and so is a 2400 px+
+   window whose content fits only one 1100 px column (DashboardRenderer adds
+   `dashboard__grid--lanes` from two columns), which keeps sticky headers. */
 @media (min-width: 2400px) {
-    #dashboardGrid.dashboard__grid {
+    #dashboardGrid.dashboard__grid--lanes {
         display: block;
         column-width: 1100px;
         column-gap: 16px;
     }
-    #dashboardGrid > .dashboard__bell,
-    #dashboardGrid > .dashboard__filtered-empty {
+    #dashboardGrid.dashboard__grid--lanes > .dashboard__bell,
+    #dashboardGrid.dashboard__grid--lanes > .dashboard__filtered-empty {
         column-span: all;
         margin-bottom: 12px;
     }
@@ -49,11 +51,19 @@
         grid-template-columns: repeat(var(--dash-lane-cols), minmax(0, 1fr));
         gap: 8px 16px;
     }
-    #dashboardGrid > .dashboard__section {
+    /* In compact mode the hero spans the full lane so row-1 compact cards
+       never stretch against it, and compact rows keep their own height. */
+    #dashboardGrid.dashboard__grid--lanes > .dashboard__bell--compact {
+        align-items: start;
+    }
+    #dashboardGrid.dashboard__grid--lanes > .dashboard__bell--compact > [data-featured="true"] {
+        grid-column: 1 / -1;
+    }
+    #dashboardGrid.dashboard__grid--lanes > .dashboard__section {
         break-inside: avoid;
         margin-bottom: 12px;
     }
-    #dashboardGrid .dashboard__section-header { position: static; }
+    #dashboardGrid.dashboard__grid--lanes .dashboard__section-header { position: static; }
     /* 9.9 — the roomy tier (DashboardRenderer._syncRoomy) while the columns
        leave room to spare: a 64 px face window at 2x in a 66 px row. */
     #dashboardGrid.dashboard__grid--roomy {
@@ -581,6 +591,11 @@
     display: block;
     image-rendering: pixelated;
 }
+.dash-card__hero-slot canvas,
+.dash-card__call-hero canvas {
+    width: 100%;
+    height: 100%;
+}
 
 .dash-card__identity {
     display: flex;
@@ -786,7 +801,7 @@
 /* ═══ 7.9 Bell lane: call cards for anything that needs a person ═══ */
 .dashboard__bell {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
     gap: 8px;
 }
 /* 9.5 — one ask, one frame: a lane card is `cv-frame cv-frame--attn`
@@ -817,6 +832,7 @@
     width: 68px;
     height: 68px;
     padding: 2px;
+    overflow: hidden;
     background: var(--bg-0);
     box-shadow: inset 0 0 0 1px var(--line-2), inset 0 0 0 2px var(--seam);
 }
@@ -854,18 +870,35 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+/* The provider hue rides a 2x6 pip (most hues fall under 4.5:1 on the attn
+   faces); the label keeps the meta ink. */
+.dash-card__call-provider { color: var(--ink-2); }
+.dash-card__call-provider-pip {
+    display: inline-block;
+    width: 2px;
+    height: 6px;
+    margin-right: 4px;
+    vertical-align: 1px;
+}
 .dash-card__call-blocker {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
     color: var(--spine);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+.dash-card__call-blocker-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 .dash-card__call-glyph { width: 8px; height: 8px; }
 .dash-card--rate_limited .dash-card__call-glyph { height: 6px; }
 .dash-card__call-quote {
     display: -webkit-box;
+    min-width: 0;
     overflow: hidden;
+    overflow-wrap: anywhere;
     color: var(--ink-2);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
     -webkit-box-orient: vertical;
@@ -873,6 +906,7 @@
 }
 .dash-card__call-gauge {
     display: flex;
+    flex-wrap: wrap;
     white-space: nowrap;
     align-items: center;
     gap: 10px;
@@ -932,11 +966,45 @@
 .dash-card__call-footer { display: none; }
 .dash-card--call > .dash-card__call-footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: 4px 8px;
     padding: 0 12px 8px 16px;
 }
+/* Cross-references on the left of the footer: a lead's crew summary (the
+   kid strip itself opens only while the card is selected) and a lane child's
+   parent. Ghost text in the meta ink, which holds 4.5:1 on the attn faces. */
+.dash-card__call-crew,
+.dash-card__call-parent {
+    min-width: 0;
+    overflow: hidden;
+    padding: 3px 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+/* The last shown cross-reference pushes the actions right. */
+.dash-card__call-parent,
+.dash-card__call-crew:has(+ .dash-card__call-parent[hidden]) { margin-right: auto; }
+.dash-card__call-crew:hover,
+.dash-card__call-parent:hover { color: var(--gold-hi); text-decoration: underline; text-underline-offset: 2px; }
+.dash-card__call-crew:focus-visible,
+.dash-card__call-parent:focus-visible {
+    color: var(--gold-hi);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 2px;
+}
+.dash-card--call.dash-card--selected .dash-card__call-crew { display: none; }
+.dash-card--call:not(.dash-card--selected) > .dash-card__kids { display: none; }
+.dash-card--call > .dash-card__kids { border-top: 1px solid var(--line-2); }
 .dash-card__call-external,
 .dash-card__open-external {
     display: inline-flex;
@@ -998,6 +1066,81 @@
 .dash-card--call .dash-card__strip-key,
 .dash-card--call .dash-card__strip-axis { width: 480px; }
 
+/* From four call cards the lane compacts (DashboardRenderer._syncAnswerFirst):
+   the featured card (the fleet leader, else the lane's first card) keeps the
+   full hero card across the lane, and every other card is a dense row: a
+   32 px face, name and meta on one line, the blocker on one truncated line,
+   the clock and the footer actions inline on the right. The footer wraps
+   under the row only when the card is too narrow to hold it (`/m/`); the kid
+   strip and the selected detail open below at full width. */
+.dashboard__bell--compact { grid-template-columns: minmax(0, 1fr); }
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) > .dash-card__row {
+    flex: 1 1 360px;
+    min-width: 0;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) > .dash-card__call-footer {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+    padding: 4px 12px 4px 8px;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) > .dash-card__kids,
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) > .dash-card__detail {
+    flex: 0 0 100%;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call {
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: center;
+    min-height: 0;
+    padding: 6px 12px 6px 16px;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-hero {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-body {
+    gap: 2px;
+    padding-top: 0;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-head {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin-bottom: 0;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-exception {
+    flex: 0 0 100%;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-name {
+    flex: 0 1 auto;
+    max-width: 50%;
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-meta { flex: 1 1 0; }
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-blocker { min-width: 0; }
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-glyph { flex: none; }
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]):not(.dash-card--selected) .dash-card__call-blocker-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]):not(.dash-card--selected) :is(.dash-card__call-quote, .dash-card__call-gauge, .dash-card__call-usage, .dash-card__call-prov, .dash-card__call-first) {
+    display: none;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]).dash-card--selected,
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]).dash-card--selected .dash-card__call {
+    align-items: start;
+}
+.dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) .dash-card__call-side { padding-top: 0; }
+
 /* ═══ Selected detail (the one diagnostic expansion) ═══ */
 .dash-card__detail {
     display: none;
@@ -1018,6 +1161,7 @@
     width: 68px;
     height: 68px;
     padding: 2px;
+    overflow: hidden;
     background: var(--bg-1);
     box-shadow: inset 0 0 0 1px var(--line-2), inset 0 0 0 2px var(--seam);
 }
@@ -1116,7 +1260,7 @@
     font: var(--fs-body)/var(--lh-body) var(--font-body);
     white-space: nowrap;
 }
-.dash-card__strip-axis { justify-content: space-between; color: var(--ink-4); }
+.dash-card__strip-axis { justify-content: space-between; color: var(--ink-3); }
 .dash-card__strip-label {
     display: inline-flex;
     align-items: center;

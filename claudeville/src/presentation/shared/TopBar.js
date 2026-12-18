@@ -155,6 +155,7 @@ export function readPersistedSettings(storage = globalThis.window?.localStorage)
 
 // ── Sound chip and popover helpers (plan 7.1–7.3, UX-2/UX-7 copy) ──
 const SOUND_PANEL_WIDTH = 308;
+const CONNECTION_LEAVE_GRACE_MS = 150;
 const SOUND_FIRST_TITLE = 'Sound off — click to choose what you hear';
 const SOUND_ARMED_TITLE = 'Sound not started — click anywhere to start it';
 const SOUND_ARMED_LINE = 'Waiting for a click — browsers start sound on your first click';
@@ -353,6 +354,7 @@ export class TopBar {
             fps: document.getElementById('statFps'),
         };
         this.els.center = this.els.root?.querySelector('.topbar__center') || null;
+        this._initPopoverCoordination();
         // The centre sits between the brand and the controls on
         // space-between, so an odd free width puts the lit slot (and every
         // tip anchored to it) on a half CSS pixel. One px of right padding,
@@ -602,17 +604,34 @@ export class TopBar {
         const wake = document.getElementById(this.stripProfile ? 'stripAttention' : 'theatreWake');
         if (wake) {
             wake.hidden = !oldest;
-            if (oldest) {
+            if (!oldest) {
+                delete wake.dataset.lead;
+                if (this.stripProfile) {
+                    wake.classList.remove('strip-rail__attention--error', 'strip-rail__attention--limit');
+                }
+            } else {
                 const age = waitAnchor(oldest);
                 const detail = this.stripProfile && age ? ' ' + formatWaitAge(Date.now() - age) : '';
-                const motif = ATTENTION_PARTS.find(part => part.key === bucketForStatus(oldest.status))?.motif || 'needs-you';
+                const bucket = bucketForStatus(oldest.status);
+                const part = ATTENTION_PARTS.find(({ key }) => key === bucket) || ATTENTION_PARTS[0];
+                const { motif } = part;
+                wake.dataset.lead = part.key;
+                if (this.stripProfile) {
+                    wake.classList.toggle('strip-rail__attention--error', part.key === 'errors');
+                    wake.classList.toggle('strip-rail__attention--limit', part.key === 'quota');
+                }
                 if (wake.dataset.motif !== motif) {
                     const glyph = attentionGlyph(motif);
                     glyph.setAttribute('class', this.stripProfile ? 'strip-rail__attention-icon' : 'topbar__attn-glyph');
                     wake.replaceChildren(glyph, el('span', { className: 'strip-rail__attention-detail' }));
                     wake.dataset.motif = motif;
                 }
-                setText(wake.lastElementChild, `${stats.attention} NEEDS YOU · ${name}${detail}${this.stripProfile ? '' : ' · [A] VIEW'}`);
+                const total = Number(stats?.attention) || 0;
+                const leadCount = Number(stats?.[part.key]) || 0;
+                const headline = leadCount > 0 && leadCount < total
+                    ? `${leadCount} ${part.word} (+${total - leadCount})`
+                    : `${leadCount || total} ${part.word}`;
+                setText(wake.lastElementChild, `${headline} · ${name}${detail}${this.stripProfile ? '' : ' · [A] VIEW'}`);
             }
         }
         if (this.stripProfile) {
@@ -673,6 +692,7 @@ export class TopBar {
         if (!btn) return;
         if (!this.chronicle) { btn.hidden = true; return; }
         this._onChronicleClick = () => {
+            this._closeAllPopovers();
             this.chronicle.open().catch((err) => {
                 console.warn('[TopBar] Chronicle unavailable:', err.message);
             });
@@ -702,8 +722,11 @@ export class TopBar {
 
     _openSettings({ section = null } = {}) {
         if (!this.modal || this._destroyed) return;
-        this._hideSoundPanel({ restoreFocus: false });
-        this._hideSpendPanel({ restoreFocus: false });
+        const fromSound = this._soundPanelOpen?.() === true;
+        this._closeAllPopovers();
+        // Restore focus to the Sound trigger before Modal.open() snapshots
+        // `_previousFocus`, so closing Settings does not drop focus to body.
+        if (fromSound && this.els?.soundMenu) focusWithoutScroll(this.els.soundMenu);
         this.modal.openContent('Settings', this._buildSettingsContent(), {
             wide: true,
             owner: SETTINGS_MODAL_OWNER,
@@ -1087,7 +1110,7 @@ export class TopBar {
     _buildSoundPanel() {
         const trigger = this.els.soundMenu;
         if (!trigger || !document.body) return;
-        const panel = el('div', { className: 'topbar__sound-panel' });
+        const panel = el('div', { className: 'topbar__sound-panel cv-frame cv-frame--bg2' });
         panel.id = 'soundPanel';
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', 'soundPanelHeading');
@@ -1236,13 +1259,12 @@ export class TopBar {
     _showSoundPanel() {
         if (this._destroyed || !this._soundEls || !this.els.soundMenu) return;
         this._closeSettings?.();
-        this._hideSpendPanel({ restoreFocus: false });
+        this._closeAllPopovers({ except: 'sound' });
         const { panel } = this._soundEls;
-        const rect = this.els.soundMenu.getBoundingClientRect();
-        panel.style.left = `${Math.round(Math.max(8, Math.min(rect.right - SOUND_PANEL_WIDTH, window.innerWidth - SOUND_PANEL_WIDTH - 8)))}px`;
-        panel.style.top = `${Math.round(rect.bottom + 7)}px`;
+        this._positionTopbarPopover(panel, this.els.soundMenu, { width: SOUND_PANEL_WIDTH, align: 'right', gap: 8, avoidDock: true });
         this._renderSoundPanel();
         panel.hidden = false;
+        panel.setAttribute?.('data-popover-open', 'true');
         this.els.soundMenu.setAttribute('aria-expanded', 'true');
         focusWithoutScroll(this._soundEls.radios[this._soundView.preset] || panel);
     }
@@ -1250,6 +1272,7 @@ export class TopBar {
     _hideSoundPanel({ restoreFocus = true } = {}) {
         if (!this._soundPanelOpen()) return;
         this._soundEls.panel.hidden = true;
+        this._soundEls.panel.removeAttribute?.('data-popover-open');
         this.els.soundMenu?.setAttribute('aria-expanded', 'false');
         if (restoreFocus) focusWithoutScroll(this.els.soundMenu);
     }
@@ -1540,7 +1563,7 @@ export class TopBar {
     _ensureSpendPanel() {
         if (this._spendPanelEl || !document.body) return;
         this._spendPanelEl = el('div', {
-            className: 'topbar__spend-panel',
+            className: 'topbar__spend-panel cv-frame cv-frame--bg2',
             ariaLabel: 'Spend by project, provider and session',
             style: { display: 'none' },
         });
@@ -1563,23 +1586,29 @@ export class TopBar {
     _showSpendPanel() {
         if (this._destroyed || !this.els.rateWrap) return;
         this._closeSettings?.();
-        this._hideSoundPanel({ restoreFocus: false });
+        this._closeAllPopovers({ except: 'spend' });
         this._ensureSpendPanel();
         this._renderSpendPanel();
         const panel = this._spendPanelEl;
-        const rect = this.els.rateWrap.getBoundingClientRect();
-        panel.style.left = `${Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - 516)))}px`;
-        panel.style.top = `${Math.round(rect.bottom + 7)}px`;
+        this._positionTopbarPopover(panel, this.els.rateWrap, { width: 500, align: 'left', gap: 8, avoidDock: true });
         panel.style.display = 'block';
+        panel.setAttribute?.('data-popover-open', 'true');
         this.els.rateWrap.setAttribute('aria-expanded', 'true');
         focusWithoutScroll(panel);
     }
 
+    _spendPanelOpen() {
+        return Boolean(this._spendPanelEl && this._spendPanelEl.style.display !== 'none');
+    }
+
     _hideSpendPanel({ restoreFocus = true } = {}) {
-        const wasOpen = this._spendPanelEl?.style.display !== 'none';
-        if (this._spendPanelEl) this._spendPanelEl.style.display = 'none';
-        this.els.rateWrap?.setAttribute('aria-expanded', 'false');
-        if (restoreFocus && wasOpen) focusWithoutScroll(this.els.rateWrap);
+        const wasOpen = this._spendPanelOpen();
+        if (this._spendPanelEl) {
+            this._spendPanelEl.style.display = 'none';
+            this._spendPanelEl.removeAttribute?.('data-popover-open');
+        }
+        this.els?.rateWrap?.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && wasOpen) focusWithoutScroll(this.els?.rateWrap);
     }
 
     _renderSpendPanel(now = Date.now()) {
@@ -1781,15 +1810,32 @@ export class TopBar {
         });
         this._connectionLiveEl.setAttribute('aria-live', 'polite');
         chip.insertAdjacentElement('afterend', this._connectionLiveEl);
+        this._connectionPinned = false;
+        this._connectionLeaveTimer = null;
+        // A hover-opened panel is pinned by a click (not dismissed); a pinned
+        // panel toggles closed on the next click.
         this._onConnectionClick = (event) => {
             event.stopPropagation();
-            this._toggleConnectionDetails();
+            this._ensureConnectionDetails();
+            const open = this._connectionPanelEl && this._connectionPanelEl.style.display !== 'none';
+            if (open && this._connectionPinned) {
+                this._hideConnectionDetails();
+                return;
+            }
+            this._connectionPinned = true;
+            this._showConnectionDetails({ focus: true });
         };
-        this._onConnectionEnter = () => this._showConnectionDetails({ focus: false });
+        this._onConnectionEnter = () => {
+            this._clearConnectionLeaveTimer();
+            // Do not dismiss an explicitly opened popover merely by brushing the chip.
+            if (this._soundPanelOpen() || this._spendPanelOpen() || this._worldGrammarOpen()) return;
+            this._showConnectionDetails({ focus: false });
+        };
         this._onConnectionLeave = (event) => {
+            if (this._connectionPinned) return;
             if (this._connectionPanelEl?.contains(document.activeElement)) return;
             if (this._connectionPanelEl?.contains(event.relatedTarget)) return;
-            this._hideConnectionDetails({ restoreFocus: false });
+            this._scheduleConnectionLeave();
         };
         this._onConnectionKeydown = (event) => {
             if (event.key === 'Escape') {
@@ -1799,6 +1845,7 @@ export class TopBar {
             } else if (event.target === chip && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();
                 // A pointer hover may have opened the panel without focusing it.
+                this._connectionPinned = true;
                 this._showConnectionDetails();
             }
         };
@@ -1811,6 +1858,10 @@ export class TopBar {
         chip.addEventListener('mouseleave', this._onConnectionLeave);
         chip.addEventListener('keydown', this._onConnectionKeydown);
         document.addEventListener('pointerdown', this._onConnectionOutside);
+        if (typeof window !== 'undefined') {
+            this._onConnectionResize = () => this._hideConnectionDetails({ restoreFocus: false });
+            window.addEventListener('resize', this._onConnectionResize);
+        }
         this._renderConnection();
     }
 
@@ -1871,7 +1922,7 @@ export class TopBar {
     _ensureConnectionDetails() {
         if (this._connectionPanelEl || !document.body) return;
         this._connectionPanelEl = el('div', {
-            className: 'topbar__connection-panel',
+            className: 'topbar__connection-panel cv-frame cv-frame--bg2',
             ariaLabel: 'Connection details',
             style: { display: 'none' },
         });
@@ -1879,24 +1930,21 @@ export class TopBar {
         this._connectionPanelEl.setAttribute('role', 'dialog');
         this._connectionPanelEl.tabIndex = -1;
         this._connectionPanelEl.addEventListener('keydown', this._onConnectionKeydown);
+        this._onConnectionPanelEnter = () => this._clearConnectionLeaveTimer();
         this._onConnectionPanelLeave = (event) => {
+            if (this._connectionPinned) return;
             if (this._connectionPanelEl.contains(document.activeElement)) return;
             if (this.els.connection?.contains(event.relatedTarget)) return;
-            this._hideConnectionDetails({ restoreFocus: false });
+            this._scheduleConnectionLeave();
         };
         this._onConnectionFocusOut = (event) => {
             if (this._connectionPanelEl.contains(event.relatedTarget) || this.els.connection?.contains(event.relatedTarget)) return;
             this._hideConnectionDetails({ restoreFocus: false });
         };
         this._connectionPanelEl.addEventListener('focusout', this._onConnectionFocusOut);
+        this._connectionPanelEl.addEventListener('mouseenter', this._onConnectionPanelEnter);
         this._connectionPanelEl.addEventListener('mouseleave', this._onConnectionPanelLeave);
         document.body.appendChild(this._connectionPanelEl);
-    }
-
-    _toggleConnectionDetails() {
-        this._ensureConnectionDetails();
-        if (this._connectionPanelEl?.style.display === 'none') this._showConnectionDetails();
-        else this._hideConnectionDetails();
     }
 
     _showConnectionDetails({ focus = true } = {}) {
@@ -1904,20 +1952,119 @@ export class TopBar {
         this._ensureConnectionDetails();
         const panel = this._connectionPanelEl;
         if (!panel) return;
+        this._clearConnectionLeaveTimer();
+        this._closeAllPopovers({ except: 'connection' });
         this._renderConnectionDetails(Date.now(), { force: true });
-        const rect = this.els.connection.getBoundingClientRect();
-        panel.style.left = `${Math.round(Math.max(8, rect.left))}px`;
-        panel.style.top = `${Math.round(rect.bottom)}px`;
+        this._positionTopbarPopover(panel, this.els.connection, { width: 320, align: 'left', gap: 0, avoidDock: true });
         panel.style.display = 'grid';
+        panel.setAttribute?.('data-popover-open', 'true');
         this.els.connection.setAttribute('aria-expanded', 'true');
         if (focus) focusWithoutScroll(panel);
     }
 
     _hideConnectionDetails({ restoreFocus = true } = {}) {
-        const wasOpen = this._connectionPanelEl?.style.display !== 'none';
-        if (this._connectionPanelEl) this._connectionPanelEl.style.display = 'none';
-        this.els.connection?.setAttribute('aria-expanded', 'false');
-        if (restoreFocus && wasOpen) focusWithoutScroll(this.els.connection);
+        this._clearConnectionLeaveTimer();
+        this._connectionPinned = false;
+        const wasOpen = Boolean(this._connectionPanelEl && this._connectionPanelEl.style.display !== 'none');
+        if (this._connectionPanelEl) {
+            this._connectionPanelEl.style.display = 'none';
+            this._connectionPanelEl.removeAttribute?.('data-popover-open');
+        }
+        this.els?.connection?.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && wasOpen) focusWithoutScroll(this.els?.connection);
+    }
+
+    // The panel sits flush at the bar's bottom (44px); a short grace lets the pointer cross
+    // the 6px gap from chip to panel without the hover closing it.
+    _scheduleConnectionLeave() {
+        this._clearConnectionLeaveTimer();
+        this._connectionLeaveTimer = setTimeout(() => {
+            this._connectionLeaveTimer = null;
+            this._hideConnectionDetails({ restoreFocus: false });
+        }, CONNECTION_LEAVE_GRACE_MS);
+    }
+
+    _clearConnectionLeaveTimer() {
+        if (this._connectionLeaveTimer === null || this._connectionLeaveTimer === undefined) return;
+        clearTimeout(this._connectionLeaveTimer);
+        this._connectionLeaveTimer = null;
+    }
+
+    // Drop panels hang from the bar's bottom edge (never inside it), clamp to
+    // the viewport and, in the World, drop below the dock they would cover.
+    _positionTopbarPopover(panel, triggerEl, { width, align = 'left', gap = 8, avoidDock = true } = {}) {
+        const doc = typeof document !== 'undefined' ? document : null;
+        const triggerRect = triggerEl.getBoundingClientRect();
+        const barRect = (this.els?.root || doc?.getElementById?.('topbar'))?.getBoundingClientRect?.();
+        const anchorBottom = barRect && barRect.height > 0 ? barRect.bottom : triggerRect.bottom;
+        const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+        const effectiveWidth = Math.min(width, Math.max(200, vw - 16));
+        const preferred = align === 'right' ? triggerRect.right - effectiveWidth : triggerRect.left;
+        const left = Math.min(Math.max(8, preferred), Math.max(8, vw - effectiveWidth - 8));
+        let top = anchorBottom + gap;
+        if (avoidDock) {
+            const dock = doc?.getElementById?.('worldDock');
+            const dockRect = dock?.getBoundingClientRect?.();
+            if (
+                dockRect && dockRect.width > 0 && dockRect.height > 0
+                && (dock.checkVisibility ? dock.checkVisibility() : true)
+                && left < dockRect.right && left + effectiveWidth > dockRect.left
+                && top < dockRect.bottom + 8
+                // Keep the bar-anchored fallback if dropping below the dock
+                // leaves insufficient height in a very short landscape window.
+                && vh - (dockRect.bottom + 8) - 8 >= 96
+            ) {
+                top = dockRect.bottom + 8;
+            }
+        }
+        panel.style.left = `${Math.round(left)}px`;
+        panel.style.top = `${Math.round(top)}px`;
+        panel.style.maxHeight = `${Math.max(0, Math.floor(vh - Math.round(top) - 8))}px`;
+    }
+
+    _isNativePopoverOpen(node) {
+        if (typeof node?.hidePopover !== 'function') return false;
+        if (typeof node.matches !== 'function') return false;
+        try {
+            return node.matches(':popover-open') === true;
+        } catch {
+            return false;
+        }
+    }
+
+    _worldGrammarOpen() {
+        const doc = typeof document !== 'undefined' ? document : null;
+        return this._isNativePopoverOpen(doc?.getElementById?.('worldGrammar'));
+    }
+
+    // One floating surface at a time: a modal or the World controls card
+    // closes the bar's drop panels (Modal.open dispatches cv:modal-open).
+    _initPopoverCoordination() {
+        this._onModalOpen = () => this._closeAllPopovers({ restoreFocus: false });
+        document.addEventListener?.('cv:modal-open', this._onModalOpen);
+        this._worldGrammarEl = document.getElementById?.('worldGrammar') || null;
+        this._onWorldGrammarToggle = (event) => {
+            if (event.newState === 'open') this._closeAllPopovers({ except: 'worldGrammar' });
+        };
+        this._worldGrammarEl?.addEventListener('toggle', this._onWorldGrammarToggle);
+    }
+
+    // Sound, Spend and Connection are mutually exclusive, and none of them
+    // stays open under the World controls card, the chrome tip or a modal.
+    _closeAllPopovers({ except = null, restoreFocus = false } = {}) {
+        if (except !== 'sound') this._hideSoundPanel({ restoreFocus });
+        if (except !== 'spend') this._hideSpendPanel({ restoreFocus });
+        if (except !== 'connection') this._hideConnectionDetails({ restoreFocus });
+        const doc = typeof document !== 'undefined' ? document : null;
+        for (const id of ['worldGrammar', 'cvTip']) {
+            if (id === except) continue;
+            const node = doc?.getElementById?.(id);
+            if (this._isNativePopoverOpen(node)) node.hidePopover();
+        }
+        if (except && typeof CustomEvent === 'function') {
+            doc?.dispatchEvent?.(new CustomEvent('cv:popover-open', { detail: { owner: except } }));
+        }
     }
 
     _renderConnectionDetails(now = Date.now(), { force = false } = {}) {
@@ -2015,6 +2162,7 @@ export class TopBar {
 
     async _openChangelog() {
         if (!this.modal || this._destroyed) return;
+        this._closeAllPopovers();
         const request = this.modal.beginRequest();
         if (request === null) return;
         if (!this._changelogHtml) {
@@ -2140,6 +2288,12 @@ export class TopBar {
             () => document.removeEventListener('pointerdown', this._onConnectionOutside),
             () => this._connectionPanelEl?.removeEventListener('focusout', this._onConnectionFocusOut),
             () => this._connectionPanelEl?.removeEventListener('mouseleave', this._onConnectionPanelLeave),
+            () => this._connectionPanelEl?.removeEventListener('mouseenter', this._onConnectionPanelEnter),
+            () => this._clearConnectionLeaveTimer(),
+            () => { if (typeof window !== 'undefined' && this._onConnectionResize) window.removeEventListener('resize', this._onConnectionResize); },
+            () => document.removeEventListener?.('cv:modal-open', this._onModalOpen),
+            () => this._worldGrammarEl?.removeEventListener('toggle', this._onWorldGrammarToggle),
+            () => { this._worldGrammarEl = null; },
             () => this._connectionPanelEl?.removeEventListener('keydown', this._onConnectionKeydown),
             () => this._connectionPanelEl?.remove(),
             () => this._connectionLiveEl?.remove(),

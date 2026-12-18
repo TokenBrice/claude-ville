@@ -1,3 +1,15 @@
+function hideNativePopover(node) {
+    if (typeof node?.hidePopover !== 'function') return;
+    if (typeof node.matches === 'function') {
+        try {
+            if (!node.matches(':popover-open')) return;
+        } catch {
+            return;
+        }
+    }
+    node.hidePopover();
+}
+
 export class Modal {
     constructor() {
         this.overlay = document.getElementById('modalOverlay');
@@ -25,8 +37,14 @@ export class Modal {
         this._requestVersion = 0;
         this._inertRecords = [];
         this._owner = null;
+        this._liveEl = null;
         // Element that had focus before the dialog opened; restored on close.
         this._previousFocus = null;
+        this._onModalToast = (event) => {
+            if (!this._isOpen || this._destroyed) return;
+            const live = this._ensureLiveRegion();
+            if (live) live.textContent = String(event?.detail?.message || '');
+        };
 
         this.closeBtn.addEventListener('click', this._onCloseClick);
         this.overlay.addEventListener('click', this._onOverlayClick);
@@ -51,6 +69,12 @@ export class Modal {
         if (this._destroyed) return false;
         const requestOwner = request ?? this.beginRequest();
         if (!this.isRequestCurrent(requestOwner)) return false;
+        // The dialog owns the top layer: native popovers (World controls, the
+        // chrome tip) close, and the top bar closes its drop panels.
+        for (const id of ['worldGrammar', 'cvTip']) {
+            hideNativePopover(document.getElementById?.(id));
+        }
+        if (typeof CustomEvent === 'function') document.dispatchEvent?.(new CustomEvent('cv:modal-open'));
         if (this._isOpen) {
             this._invokeOnClose();
         }
@@ -61,6 +85,8 @@ export class Modal {
         if (!this._isOpen) {
             this._previousFocus = document.activeElement;
             this._setBackgroundInert(true);
+            this._ensureLiveRegion();
+            if (this._onModalToast) document.addEventListener?.('cv:modal-toast', this._onModalToast);
         }
         this._isOpen = true;
         this._owner = owner;
@@ -110,6 +136,8 @@ export class Modal {
         this.overlay.setAttribute('aria-hidden', 'true');
         this._clearAfterExit();
         document.removeEventListener('keydown', this._onKeydown);
+        if (this._onModalToast) document.removeEventListener?.('cv:modal-toast', this._onModalToast);
+        if (this._liveEl) this._liveEl.textContent = '';
         this._setBackgroundInert(false);
         const previous = this._previousFocus;
         this._previousFocus = null;
@@ -179,6 +207,22 @@ export class Modal {
         this._inertRecords = [];
     }
 
+    // Text-only live region inside the aria-modal dialog so modal-scoped
+    // notices announce (including the very first warning) while `#toastContainer`
+    // stays inert behind the overlay.
+    _ensureLiveRegion() {
+        const host = this.box || this.overlay;
+        if (this._liveEl || !host || !document.createElement) return this._liveEl;
+        const live = document.createElement('div');
+        live.className = 'visually-hidden';
+        live.setAttribute('role', 'status');
+        live.setAttribute('aria-live', 'polite');
+        live.setAttribute('aria-atomic', 'true');
+        host.appendChild?.(live);
+        this._liveEl = live;
+        return live;
+    }
+
     // Public lifecycle hook for callers that mount/unmount shared UI primitives.
     destroy() {
         if (this._destroyed) return;
@@ -186,6 +230,9 @@ export class Modal {
         this.close();
         this.closeBtn?.removeEventListener('click', this._onCloseClick);
         this.overlay?.removeEventListener('click', this._onOverlayClick);
+        if (this._onModalToast) document.removeEventListener?.('cv:modal-toast', this._onModalToast);
+        this._liveEl?.remove?.();
+        this._liveEl = null;
         this.overlay = null;
         this.box = null;
         this.titleEl = null;

@@ -3,7 +3,7 @@
 .sidebar {
     width: 216px;
     background: var(--bg-1);
-    box-shadow: inset -1px 0 0 var(--line-2), 1px 0 0 var(--seam);
+    box-shadow: inset -1px 0 0 var(--seam-brass), 1px 0 0 var(--seam);
     display: flex;
     flex-direction: column;
     flex-shrink: 0;
@@ -59,9 +59,19 @@
 .attention-shelf[data-lead="errors"] { --shelf-hue: var(--cv-status-errored); }
 .attention-shelf[data-lead="quota"] { --shelf-hue: var(--cv-status-rate-limited); }
 .attention-shelf[hidden], .sidebar--collapsed .attention-shelf { display: none; }
+/* Dashboard mode already lists these calls in its bell lane. */
+body:has(#btnModeDashboard.topbar__mode-btn--active) .attention-shelf { display: none; }
 .attention-shelf__heading {
     color: var(--shelf-hue);
     text-wrap: balance;
+}
+/* One indivisible phrase per bucket, each in its own hue (the lead's red on
+   the amber face takes the same limestone lift as the top bar's slot). */
+.attention-shelf__phrase { white-space: nowrap; color: var(--cv-status-waiting-user); }
+.attention-shelf__phrase[data-bucket="errors"] { color: var(--cv-status-errored); }
+.attention-shelf__phrase[data-bucket="quota"] { color: var(--cv-status-rate-limited); }
+.attention-shelf[data-lead="needsYou"] .attention-shelf__phrase[data-bucket="errors"] {
+    color: color-mix(in srgb, var(--cv-status-errored) 84%, var(--ink-1));
 }
 .attention-shelf__list { max-height: 224px; overflow-y: auto; overscroll-behavior: contain; }
 .attention-shelf__agent {
@@ -94,7 +104,7 @@
 
 .attention-shelf__expand {
     margin-top: 2px;
-    padding: 0 4px;
+    padding: 0 4px 0 0;
     min-height: 24px;
     width: 100%;
     color: var(--ink-2);
@@ -104,7 +114,7 @@
 }
 
 .attention-shelf__expand:hover { color: var(--gold-hi); }
-.attention-shelf button:focus-visible { outline: 1px solid var(--cv-focus); outline-offset: -1px; }
+.attention-shelf button:focus-visible { outline: 2px solid var(--cv-focus); outline-offset: -2px; }
 .attention-shelf [hidden] { display: none; }
 
 /* Ghost 24px icon button: no plate until hover. */
@@ -127,8 +137,8 @@
 }
 
 .sidebar__toggle:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: 1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 2px;
 }
 
 .sidebar__body {
@@ -211,7 +221,7 @@
 }
 
 .sidebar__agent-select:focus-visible {
-    outline: 1px solid var(--gold-hi);
+    outline: 2px solid var(--cv-focus);
     outline-offset: 2px;
 }
 
@@ -596,8 +606,8 @@
 }
 
 .sidebar__workflow-toggle:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 1px var(--gold-hi);
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 .sidebar__workflow-caret {
@@ -709,7 +719,21 @@
     height: 36px;
     padding: 0 6px 0 8px;
     background: var(--bg-2);
-    box-shadow: inset -1px 0 var(--line-2);
+    box-shadow: inset -1px 0 var(--seam-brass);
+}
+
+/* Brass stud where the bar's bevel meets the roster's edge (top: 1px clears
+   the topbar's outer 1px black seam shadow at z-index 100). */
+:root:not([data-cv-profile]) .sidebar::before {
+    content: "";
+    position: absolute;
+    top: 1px;
+    right: 0;
+    width: 3px;
+    height: 3px;
+    background: var(--brass);
+    pointer-events: none;
+    z-index: 3;
 }
 
 :root:not([data-cv-profile]) .sidebar__heading {
@@ -758,6 +782,55 @@
     padding: 4px 6px 8px;
 }
 
+/* Collapsed rail incident: a pip over the actionable count on the lead
+   bucket's baked attn face (each hue clears 4.5:1 there). Expanded, the
+   shelf itself speaks, so the pip goes. */
+.sidebar__incident {
+    display: none;
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__incident:not([hidden]) {
+    --incident-hue: var(--cv-status-waiting-user);
+    --incident-face: var(--cv-attn-fill-needs-you);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 28px;
+    min-height: 28px;
+    padding: 3px 0 0;
+    color: var(--incident-hue);
+    background: var(--incident-face);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--incident-hue) 45%, transparent);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    font-variant-numeric: tabular-nums;
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__incident[data-lead="errors"] {
+    --incident-hue: var(--cv-status-errored);
+    --incident-face: var(--cv-attn-fill-error);
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__incident[data-lead="quota"] {
+    --incident-hue: var(--cv-status-rate-limited);
+    --incident-face: var(--cv-attn-fill-limit);
+}
+
+:root:not([data-cv-profile]) .sidebar--collapsed .sidebar__incident:hover {
+    box-shadow: inset 0 0 0 1px var(--incident-hue);
+}
+
+.sidebar__incident-pip {
+    width: 4px;
+    height: 4px;
+    background: currentColor;
+}
+
+.sidebar__incident:focus-visible {
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
+}
+
 :root:not([data-cv-profile]) .attention-shelf {
     margin: 4px;
     padding: 3px 5px 1px;
@@ -765,6 +838,8 @@
 
 :root:not([data-cv-profile]) .sidebar__body {
     scroll-padding-top: 40px;
+    /* Rows keep one width whether or not the roster scrolls. */
+    scrollbar-gutter: stable;
 }
 
 :root:not([data-cv-profile]) .sidebar__filter {
@@ -782,8 +857,8 @@
 }
 
 :root:not([data-cv-profile]) .sidebar__filter-input:focus-visible {
-    outline: 1px solid var(--cv-focus);
-    outline-offset: 0;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 :root:not([data-cv-profile]) .sidebar__project-group { padding-top: 4px; }

@@ -289,6 +289,8 @@ const ROW_STATUS_FILTERS = Object.freeze([
 ].map(filter => Object.freeze({ ...filter, label: bucketWord(filter.key) })));
 // 7.9 — buckets that leave their project list for the bell lane.
 const BELL_BUCKETS = new Set(['needsYou', 'errors', 'quota']);
+// From this many call cards the lane compacts to one hero card and dense rows.
+const COMPACT_LANE_CARDS = 4;
 const BELL_STATUS_WORD = Object.freeze(Object.fromEntries(
     ['waiting_on_user', 'errored', 'rate_limited'].map(status => [status, statusWord(status, 'upper')]),
 ));
@@ -650,6 +652,9 @@ export class DashboardRenderer {
         }
         this._tapeTimer = null;
         this._bellEl = null;
+        this._featuredCardEl = null;
+        this._pendingFocusTarget = null;
+        this._parentKeys = new Map();
         this._motionQuery = typeof window !== 'undefined'
             ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
             : null;
@@ -689,12 +694,36 @@ export class DashboardRenderer {
                 this._dirtyHoursProjects.add(project);
             }
             if (this.active) {
+                const selfId = String(agent?.id || '');
+                const parentId = String(agent?.parentSessionId || '');
+                const leadId = String(leadIdFor(agent) || '');
+                const nextParentKey = `${parentId}|${leadId}`;
+                const prevParentKey = selfId ? this._parentKeys.get(selfId) : undefined;
+                if (selfId) this._parentKeys.set(selfId, nextParentKey);
+                if (prevParentKey !== undefined && prevParentKey !== nextParentKey) {
+                    this._queueFlush({ render: true });
+                    return;
+                }
                 if (!this._flushRender) {
                     this._renderAgentUpdate(agent);
-                    const parentId = String(agent?.parentSessionId || '');
-                    const parent = parentId ? this.world.agents.get(parentId) : null;
-                    const parentCard = parentId ? this.cards.get(parentId) : null;
+                    const parent = parentId && parentId !== selfId ? this.world.agents.get(parentId) : null;
+                    const parentCard = parent ? this.cards.get(parentId) : null;
                     if (parent && parentCard) this._updateChildProgress(parentCard, parent);
+                    if (leadId && leadId !== parentId && leadId !== selfId) {
+                        const lead = this.world.agents.get(leadId);
+                        const leadCard = this.cards.get(leadId);
+                        if (lead && leadCard) this._updateChildProgress(leadCard, lead);
+                    }
+                    if (this._bellEl && selfId) {
+                        for (const childCard of this._bellEl.children) {
+                            const childId = childCard.dataset?.agentId;
+                            if (!childId || childId === selfId) continue;
+                            const child = this.world.agents.get(childId);
+                            if (child && String(child.parentSessionId || leadIdFor(child) || '') === selfId) {
+                                this._updateCallCrossRefs(childCard, child, null, { parentOnly: true });
+                            }
+                        }
+                    }
                 }
                 this._queueFlush();
             }
@@ -702,6 +731,7 @@ export class DashboardRenderer {
         this._onAgentRemoved = (agent) => {
             if (agent.id === this._attentionRevealId) this._attentionRevealId = null;
             this._executionChildIdsByParent.delete(String(agent.id));
+            this._parentKeys.delete(String(agent.id));
             this._tapes?.forget(agent.id);
             this._hours?.forget(agent.id);
             sessionDetailsService.deleteForAgent(agent);
@@ -819,6 +849,10 @@ export class DashboardRenderer {
 
     render() {
         const agents = Array.from(this.world.agents.values());
+        this._parentKeys.clear();
+        for (const agent of agents) {
+            this._parentKeys.set(String(agent.id), `${String(agent.parentSessionId || '')}|${String(leadIdFor(agent) || '')}`);
+        }
         this._rememberStableOrder(agents);
         this._renderAttentionQueue(agents);
         this._renderQuotaRail();
@@ -947,12 +981,13 @@ export class DashboardRenderer {
             }
         }
         this._syncGridColumns(allRowAgents);
+        this._syncAnswerFirst();
         this._syncUltrawide();
         this._finishLaneFlip(flip);
-        this._syncAnswerFirst();
         sessionDetailsService.sweep(agents);
         this._syncCardTabStops();
-        if (focused && focused !== document.activeElement && this.gridEl.contains(focused)) {
+        if (!this._applyPendingFocus({ inRender: true })
+            && focused && focused !== document.activeElement && this.gridEl.contains(focused)) {
             focused.focus({ preventScroll: true });
             focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         }
@@ -1252,14 +1287,35 @@ export class DashboardRenderer {
     // M18 — `ANSWER FIRST` under the clock of the lane card that `A` focuses
     // first (the longest-waiting, the order AttentionService uses), shown only
     // while the lane holds more than one card.
+    // From four cards the lane compacts: one featured hero card (the fleet
+    // leader, else the lane's first card when filters hide the leader) and
+    // dense rows for the rest. `data-featured` is an attribute, so the class
+    // rewrite in `_updateCard` never drops it.
     _syncAnswerFirst() {
         const cards = this._bellEl ? [...this._bellEl.children] : [];
         // A filtered lane may have no visible fleet leader.
-        const firstId = cards.length > 1 ? attentionAgentIds(this.world.agents)[0] : null;
+        const firstId = cards.length > 1 ? attentionAgentIds(this.world.agents)[0] ?? null : null;
         for (const card of cards) {
             const caption = card._elements?.call?.first;
             if (caption) caption.hidden = firstId === null || String(card.dataset.agentId) !== String(firstId);
         }
+        const compact = cards.length >= COMPACT_LANE_CARDS;
+        this._bellEl?.classList.toggle('dashboard__bell--compact', compact);
+        let featured = null;
+        if (compact) {
+            featured = (firstId !== null && cards.find(card => String(card.dataset.agentId) === String(firstId))) || cards[0];
+        }
+        if (this._featuredCardEl && this._featuredCardEl !== featured) delete this._featuredCardEl.dataset.featured;
+        if (featured) {
+            featured.dataset.featured = 'true';
+            // Keep the full-width featured hero at the start of the compact
+            // lane so ultrawide grid rows never split around a middle hero and
+            // DOM/keyboard order stays aligned with visual order.
+            if (this._bellEl && featured !== this._bellEl.firstChild) {
+                this._bellEl.insertBefore(featured, this._bellEl.firstChild);
+            }
+        }
+        this._featuredCardEl = featured;
     }
 
     // 0.9 / 9.9 — ultrawide layout state that CSS alone cannot derive.
@@ -1280,9 +1336,23 @@ export class DashboardRenderer {
             : 0;
         const laneSlots = columns * 2;
         const laneCards = this._bellEl?.children.length || 0;
-        const laneColumns = columns >= 2
-            ? String(laneCards > laneSlots ? Math.ceil(laneCards / Math.ceil(laneCards / laneSlots)) : laneSlots)
-            : '';
+        const compact = Boolean(this._bellEl?.classList.contains('dashboard__bell--compact')) && laneCards >= COMPACT_LANE_CARDS;
+        let laneColumns = '';
+        if (columns >= 2) {
+            if (compact) {
+                // In compact mode the featured card spans the full lane
+                // (`grid-column: 1 / -1`), so balance only the 1-slot compact
+                // cards across the available lane slots.
+                const otherCards = Math.max(1, laneCards - 1);
+                laneColumns = String(otherCards > laneSlots
+                    ? Math.ceil(otherCards / Math.ceil(otherCards / laneSlots))
+                    : Math.min(laneSlots, otherCards));
+            } else {
+                laneColumns = String(laneCards > laneSlots
+                    ? Math.ceil(laneCards / Math.ceil(laneCards / laneSlots))
+                    : laneSlots);
+            }
+        }
         this._setCustomProperty(this.gridEl, '--dash-lane-cols', laneColumns);
         this.gridEl.classList.toggle('dashboard__grid--lanes', Boolean(laneColumns));
         let roomy = false;
@@ -1972,7 +2042,14 @@ export class DashboardRenderer {
     _heroCanvasFor(cardEl, agent) {
         if (!cardEl._heroCanvas) {
             cardEl._heroCanvas = new AvatarCanvas(agent, 'hero');
-            cardEl._heroCanvas.canvas.setAttribute('aria-hidden', 'true');
+            const canvas = cardEl._heroCanvas.canvas;
+            // The stylesheet sizes the portrait (64 px full, 32 px compact).
+            canvas.removeAttribute?.('style');
+            if (canvas.style) {
+                canvas.style.width = '';
+                canvas.style.height = '';
+            }
+            canvas.setAttribute('aria-hidden', 'true');
         }
         return cardEl._heroCanvas;
     }
@@ -2016,6 +2093,33 @@ export class DashboardRenderer {
         // interactive `<button>` inside `<button>`.
         const footer = document.createElement('div');
         footer.className = 'dash-card__call-footer';
+        // Cross-references instead of the dark kid strip across the attn
+        // face: a lead's crew summary (a click selects the card, which opens
+        // the strip below) and a lane child's parent.
+        const crewBtn = document.createElement('button');
+        crewBtn.type = 'button';
+        crewBtn.className = 'dash-card__call-crew';
+        crewBtn.hidden = true;
+        crewBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            const current = this.world?.agents?.get?.(cardEl.dataset.agentId);
+            if (!current) return;
+            if (!this.selection.isSelected(current.id)) emitAgentSelected(current);
+            this._focusAgentAfterFlush(current.id, { preferKid: true });
+        });
+        footer.appendChild(crewBtn);
+        const parentBtn = document.createElement('button');
+        parentBtn.type = 'button';
+        parentBtn.className = 'dash-card__call-parent';
+        parentBtn.hidden = true;
+        parentBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            const parent = this.world?.agents?.get?.(parentBtn.dataset.parentId);
+            if (!parent) return;
+            emitAgentSelected(parent);
+            this._focusAgentAfterFlush(parent.id, { revealActionable: true, fallbackAgentId: cardEl.dataset.agentId });
+        });
+        footer.appendChild(parentBtn);
         const callOpenExternalBtn = document.createElement('button');
         callOpenExternalBtn.type = 'button';
         callOpenExternalBtn.className = 'dash-card__call-external';
@@ -2064,6 +2168,8 @@ export class DashboardRenderer {
         const refs = {
             root: call,
             footer,
+            crew: crewBtn,
+            parent: parentBtn,
             openExternal: callOpenExternalBtn,
             locate: locateBtn,
             hero: call.querySelector('.dash-card__call-hero'),
@@ -2093,10 +2199,15 @@ export class DashboardRenderer {
         const provider = providerPresentation(agent.provider, model.identity);
         const project = shortProjectName(projectKeyForAgent(agent), i18n.t('unknownProject'));
         this._setText(refs.name, agent.name || agent.id);
+        // Most provider hues fall under 4.5:1 on the attn faces, so the hue
+        // rides a 2x6 pip and the label stays in the meta ink.
         const providerEl = document.createElement('span');
         providerEl.className = 'dash-card__call-provider';
-        providerEl.textContent = provider.badge.label;
-        providerEl.style.color = provider.badge.color;
+        const providerPip = document.createElement('span');
+        providerPip.className = 'dash-card__call-provider-pip';
+        providerPip.setAttribute('aria-hidden', 'true');
+        providerPip.style.background = provider.badge.color;
+        providerEl.append(providerPip, provider.badge.label);
         refs.meta.replaceChildren(
             providerEl,
             document.createTextNode([model.label === provider.badge.label ? '' : model.label, mcpJobLabel(agent) || agent.role || '', project]
@@ -2984,7 +3095,7 @@ export class DashboardRenderer {
         const sourceEl = cardEl._elements?.childrenSource;
         const parentId = String(agent.id);
         const children = [...this.world.agents.values()]
-            .filter(candidate => String(candidate.parentSessionId || '') === parentId);
+            .filter(candidate => String(candidate.id) !== parentId && String(candidate.parentSessionId || '') === parentId);
         const previousChildIds = this._executionChildIdsByParent.get(parentId) || [];
         const progress = deriveChildProgress(agent, children, { previousChildIds });
         this._executionChildIdsByParent.set(
@@ -2997,6 +3108,7 @@ export class DashboardRenderer {
                 && Array.isArray(agent.tasks)
                 && agent.tasks.length > 0);
         this._renderKidStrip(cardEl, agent, children);
+        this._updateCallCrossRefs(cardEl, agent, children);
         if (!hasTaskProgress) {
             cardEl._inlineKidsText = '';
             cardEl._inlineKidsTitle = '';
@@ -3023,6 +3135,45 @@ export class DashboardRenderer {
             sourceEl.title = progress.source === 'exact'
                 ? 'Exact progress from the Claude task store'
                 : 'Inferred from observed child sessions; disappearance is unknown';
+        }
+    }
+
+    // A lane card keeps its silhouette: the kid strip opens only while the
+    // card is selected (CSS), so the footer states the crew in one line,
+    // `+2 crew (1 needs you, 1 error)`, and a lane child names its parent.
+    _updateCallCrossRefs(cardEl, agent, children, { parentOnly = false } = {}) {
+        const refs = cardEl._elements?.call;
+        if (!refs?.crew && !refs?.parent) return;
+        const inLane = Boolean(this._bellEl) && cardEl.parentElement === this._bellEl;
+        const selfId = String(agent.id);
+        if (refs.crew && !parentOnly) {
+            // Direct children (the strip) plus folded crew (the toggle).
+            const direct = Array.isArray(children)
+                ? children.filter(other => String(other.id) !== selfId)
+                : [];
+            const members = inLane
+                ? [...new Set([...direct, ...[...this.world.agents.values()].filter(other => String(other.id) !== selfId && leadIdFor(other) === selfId)])]
+                : [];
+            const calls = [['needsYou', 'needs you'], ['errors', 'error'], ['quota', 'limit']]
+                .map(([bucket, word]) => [members.filter(member => !member.isDeparted && bucketForStatus(member.status) === bucket).length, word])
+                .filter(([count]) => count > 0)
+                .map(([count, word]) => `${count} ${word}`);
+            const text = members.length
+                ? `+${members.length} crew${calls.length ? ` (${calls.join(', ')})` : ''}`
+                : '';
+            this._setText(refs.crew, text);
+            refs.crew.hidden = !text;
+            refs.crew.title = text ? `Select ${agent.name || agent.id} to list its crew` : '';
+        }
+        if (refs.parent) {
+            const rawParentId = String(agent.parentSessionId || leadIdFor(agent) || '');
+            const parentId = rawParentId && rawParentId !== selfId ? rawParentId : '';
+            const parent = inLane && parentId ? this.world?.agents?.get?.(parentId) : null;
+            this._setText(refs.parent, parent ? `child of ${parent.name || parent.id}` : '');
+            refs.parent.hidden = !parent;
+            refs.parent.title = parent ? `Select parent ${parent.name || parent.id}` : '';
+            if (parent) refs.parent.dataset.parentId = parentId;
+            else delete refs.parent.dataset.parentId;
         }
     }
 
@@ -3091,8 +3242,9 @@ export class DashboardRenderer {
                 const current = this.world.agents.get(id);
                 if (!current) return;
                 emitAgentSelected(current);
-                // After the queued render that unfolds a folded row (UI-16).
-                queueMicrotask(() => this.cards.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+                // Move focus once any queued render unfolds a folded row (UI-16)
+                // and before the deselected call card hides this kid strip.
+                this._focusAgentAfterFlush(id, { revealActionable: true, fallbackAgentId: leadId });
             });
             return row;
         });
@@ -3206,6 +3358,56 @@ export class DashboardRenderer {
         return this._focusCard(id);
     }
 
+    _focusAgentAfterFlush(agentId, { preferKid = false, revealActionable = false, fallbackAgentId = null } = {}) {
+        if (!agentId) return;
+        this._pendingFocusTarget = {
+            agentId: String(agentId),
+            preferKid,
+            revealActionable,
+            fallbackAgentId: fallbackAgentId ? String(fallbackAgentId) : null,
+        };
+        if (!this._flushQueued && this.active && !this._destroyed) {
+            this._applyPendingFocus();
+            return;
+        }
+        queueMicrotask(() => {
+            if (!this.active || this._destroyed) return;
+            this._applyPendingFocus();
+        });
+    }
+
+    _applyPendingFocus({ inRender = false } = {}) {
+        const pending = this._pendingFocusTarget;
+        if (!pending) return false;
+        const { agentId, preferKid, revealActionable, fallbackAgentId } = pending;
+        const card = this.cards.get(agentId);
+        if (!card) {
+            if (revealActionable) {
+                const agent = this.world?.agents?.get?.(agentId);
+                if (isActionableStatus(agent?.status)) {
+                    // Defer re-entrant render to the queued microtask.
+                    if (inRender) return false;
+                    this._pendingFocusTarget = null;
+                    return this._focusAttentionCard(agentId);
+                }
+            }
+            this._pendingFocusTarget = null;
+            if (fallbackAgentId && this.cards.has(fallbackAgentId)) return this._focusCard(fallbackAgentId);
+            return false;
+        }
+        this._pendingFocusTarget = null;
+        if (preferKid && card._elements?.kids && !card._elements.kids.hidden) {
+            const control = card._elements.kids.querySelector?.('button');
+            if (control && !control.hidden) {
+                this._syncCardTabStops(agentId);
+                control.focus?.({ preventScroll: true });
+                control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+                return true;
+            }
+        }
+        return this._focusCard(agentId);
+    }
+
     _handleDashboardKeyboardCommand(event) {
         if (!event || !this.active || this._destroyed) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -3236,8 +3438,13 @@ export class DashboardRenderer {
             // Dashboard owns Escape only while a dashboard card has focus. A
             // topbar popover, modal, or native popover gets the first chance to
             // close itself; it must not also clear the selected agent.
-            if (!this.gridEl?.contains?.(document.activeElement) || hasOpenSurface()) return;
+            const active = document.activeElement;
+            if (!this.gridEl?.contains?.(active) || hasOpenSurface()) return;
+            const kidStripOwnerId = active?.closest?.('.dash-card--call .dash-card__kids')
+                ? active.closest('.dash-card--call')?.dataset?.agentId
+                : null;
             emitAgentDeselected();
+            if (kidStripOwnerId) this._focusAgentAfterFlush(kidStripOwnerId);
             event.preventDefault();
             return;
         }
@@ -3482,6 +3689,13 @@ export class DashboardRenderer {
             sectionEl.remove();
         }
         this._sectionEls.clear();
+        if (this._featuredCardEl) {
+            delete this._featuredCardEl.dataset.featured;
+            this._featuredCardEl = null;
+        }
+        this._pendingFocusTarget = null;
+        this._parentKeys.clear();
+        this._bellEl?.classList.remove('dashboard__bell--compact');
     }
 
     _removeCard(agentId, { removeEmptySection = true } = {}) {
@@ -3492,6 +3706,10 @@ export class DashboardRenderer {
             ? this._cardIdsInVisualOrder()
             : null;
         if (cardEl) {
+            if (cardEl === this._featuredCardEl) {
+                delete cardEl.dataset.featured;
+                this._featuredCardEl = null;
+            }
             this._pendingAvatarDraws.delete(cardEl);
             if (cardEl._parentFlashTimer) clearTimeout(cardEl._parentFlashTimer);
             cardEl._elapsedUnsubscribe?.();

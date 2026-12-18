@@ -127,7 +127,7 @@
     </header>
 
     <aside id="firstRunHint" class="first-run-hint cv-frame cv-frame--bg2" aria-label="World controls hint" hidden>
-        <button id="firstRunHintDismiss" class="first-run-hint__dismiss" type="button" aria-label="Dismiss hint">×</button>
+        <button id="firstRunHintDismiss" class="first-run-hint__dismiss cv-close-btn" type="button" aria-label="Dismiss hint"><svg viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path fill="currentColor" d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z"/></svg></button>
         <span class="first-run-hint__title">WORLD CONTROLS</span>
         <span class="first-run-hint__copy">Open the compass for camera keys. Press <kbd>A</kbd> to frame agents needing attention.</span>
     </aside>
@@ -139,6 +139,7 @@
             <!-- Sidebar -->
             <aside id="sidebar" class="sidebar">
                 <div class="sidebar__header">
+                    <button id="sidebarIncident" class="sidebar__incident" type="button" hidden><span class="sidebar__incident-pip" aria-hidden="true"></span><span class="sidebar__incident-count">0</span></button>
                     <div class="sidebar__heading">
                         <span data-i18n="agents" class="sidebar__title">AGENTS</span>
                         <span id="agentCount" class="sidebar__count">0</span>
@@ -225,12 +226,60 @@
                     <div id="worldGrammar" class="world-grammar cv-frame cv-frame--bg2" popover>
                         <div class="world-grammar__header">
                             <span>WORLD CONTROLS</span>
-                            <button class="world-grammar__close" type="button" popovertarget="worldGrammar" popovertargetaction="hide" aria-label="Close World controls">×</button>
+                            <button class="world-grammar__close cv-close-btn" type="button" popovertarget="worldGrammar" popovertargetaction="hide" aria-label="Close World controls"><svg viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path fill="currentColor" d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z"/></svg></button>
                         </div>
-                        <div class="world-grammar__body"><b>/ or Ctrl/Cmd+K</b> search agents · <b>↑/↓/Home/End</b> move · <b>Enter</b> select and follow · <b>Esc</b> clear search / close panel · <b>A</b> frame attention · <b>F</b> frame village · <b>drag / arrows</b> pan · <b>wheel / +/-</b> zoom · <b>R</b> replay · <b>P</b> postcard (a PNG of this view with no names, speech or labels) · <b>M</b> sound on/off</div>
-                        <div class="world-grammar__body"><b>Hold B / READ</b> reveal work labels · <b>Shift+B</b> lock READ · <b>H</b> Theatre · <b>Hold G</b> inspect with The Glass · <b>C</b> Council Focus · <b>Shift+P</b> Postcard Studio.</div>
-                        <div class="world-grammar__body"><b>Touch</b> drag to pan · pinch to zoom · tap to select · long-press for details.</div>
-                        <div class="world-grammar__body"><b>FREE · AUTO · AMBIENT</b> who moves the camera: only you, the idle auto-framer, or the working-village broadcast. Any pan, zoom, key, or selection hands Ambient straight back; it waits as a lit pip on AMBIENT.</div>
+                        <div class="world-grammar__body">
+                            <section class="world-grammar__group" aria-label="Navigate">
+                                <h3 class="world-grammar__group-title">NAVIGATE</h3>
+                                <dl class="world-grammar__keys">
+                                    <dt><kbd>/</kbd> or <kbd>Ctrl/Cmd+K</kbd></dt><dd>search agents</dd>
+                                    <dt><kbd>↑</kbd><kbd>↓</kbd><kbd>Home</kbd><kbd>End</kbd></dt><dd>move</dd>
+                                    <dt><kbd>Enter</kbd></dt><dd>select and follow</dd>
+                                    <dt><kbd>Esc</kbd></dt><dd>clear search / close panel</dd>
+                                    <dt><kbd>M</kbd></dt><dd>sound on/off</dd>
+                                </dl>
+                            </section>
+                            <section class="world-grammar__group" aria-label="Camera">
+                                <h3 class="world-grammar__group-title">CAMERA</h3>
+                                <dl class="world-grammar__keys">
+                                    <dt>drag / <kbd>arrows</kbd></dt><dd>pan</dd>
+                                    <dt>wheel / <kbd>+</kbd><kbd>-</kbd></dt><dd>zoom</dd>
+                                    <dt><kbd>A</kbd></dt><dd>frame attention</dd>
+                                    <dt><kbd>F</kbd></dt><dd>frame village</dd>
+                                    <dt><kbd>R</kbd></dt><dd>replay</dd>
+                                    <dt><kbd>P</kbd></dt><dd>postcard (a PNG of this view with no names, speech or labels)</dd>
+                                    <dt><kbd>Shift+P</kbd></dt><dd>Postcard Studio</dd>
+                                </dl>
+                            </section>
+                            <section class="world-grammar__group" aria-label="Inspect">
+                                <h3 class="world-grammar__group-title">INSPECT</h3>
+                                <dl class="world-grammar__keys">
+                                    <dt>Hold <kbd>B</kbd> / READ</dt><dd>reveal work labels</dd>
+                                    <dt><kbd>Shift+B</kbd></dt><dd>lock READ</dd>
+                                    <dt><kbd>H</kbd></dt><dd>Theatre</dd>
+                                    <dt>Hold <kbd>G</kbd></dt><dd>inspect with The Glass</dd>
+                                    <dt><kbd>C</kbd></dt><dd>Council Focus</dd>
+                                </dl>
+                            </section>
+                            <section class="world-grammar__group" aria-label="Touch">
+                                <h3 class="world-grammar__group-title">TOUCH</h3>
+                                <dl class="world-grammar__keys">
+                                    <dt>drag</dt><dd>pan</dd>
+                                    <dt>pinch</dt><dd>zoom</dd>
+                                    <dt>tap</dt><dd>select</dd>
+                                    <dt>long-press</dt><dd>details</dd>
+                                </dl>
+                            </section>
+                            <section class="world-grammar__group" aria-label="Camera Modes">
+                                <h3 class="world-grammar__group-title">CAMERA MODES</h3>
+                                <dl class="world-grammar__keys">
+                                    <dt>FREE</dt><dd>only you move the camera</dd>
+                                    <dt>AUTO</dt><dd>the idle auto-framer</dd>
+                                    <dt>AMBIENT</dt><dd>the working-village broadcast</dd>
+                                </dl>
+                                <p class="world-grammar__note">Any pan, zoom, key, or selection hands Ambient straight back; it waits as a lit pip on AMBIENT.</p>
+                            </section>
+                        </div>
                     </div>
                     <div id="worldSemanticSummary" class="world-semantic-summary" role="status" aria-live="polite"></div>
                     <div id="theatreWhisper"><span></span></div>
@@ -241,7 +290,7 @@
                         <button class="strip-rail__attention" id="stripAttention" type="button" hidden></button>
                         <span class="strip-rail__spacer"></span>
                         <button class="strip-rail__sound" id="stripSound" type="button" aria-pressed="false">SOUND</button>
-                        <a class="strip-rail__open" href="/" target="_blank" rel="noopener">OPEN FULL ↗</a>
+                        <a class="strip-rail__open" href="/" target="_blank" rel="noopener">OPEN FULL <svg viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h5v5H6V3H5v1H4v1H3v1H2v1H1V6h1V5h1V4h1V3h1V2H2V1Z"/></svg></a>
                     </div>
                     <div id="worldDock" class="world-dock cv-frame" role="group" aria-label="World camera">
                         <div class="topbar__well world-dock__camera cv-frame cv-frame--well" role="group" aria-label="Camera">
@@ -282,7 +331,7 @@
                             <div class="activity-panel__name-row">
                                 <span id="panelAgentName" class="activity-panel__name"></span>
                                 <span class="activity-panel__actions">
-                                    <button id="panelClose" class="activity-panel__icon-btn activity-panel__close" type="button" aria-label="Close activity panel" title="Close"><svg class="activity-panel__icon" viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z" fill="currentColor"/></svg></button>
+                                    <button id="panelClose" class="activity-panel__icon-btn activity-panel__close cv-close-btn" type="button" aria-label="Close activity panel" title="Close"><svg class="activity-panel__icon" viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z" fill="currentColor"/></svg></button>
                                 </span>
                             </div>
                             <div class="activity-panel__status-line">
@@ -387,7 +436,7 @@
         <div class="modal cv-frame cv-frame--walnut cv-frame--ornate" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
             <div class="modal__header">
                 <span id="modalTitle" class="modal__title"></span>
-                <button id="modalClose" class="modal__close" type="button" aria-label="Close dialog">X</button>
+                <button id="modalClose" class="modal__close cv-close-btn" type="button" aria-label="Close dialog"><svg viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path fill="currentColor" d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z"/></svg></button>
             </div>
             <div id="modalContent" class="modal__content"></div>
         </div>

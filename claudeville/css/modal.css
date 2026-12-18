@@ -66,25 +66,24 @@
     font: var(--fs-display)/var(--lh-display) var(--font-display);
 }
 
+/* `.cv-close-btn` (reset.css) owns the pixel × and its states; the
+   dialog's close is the one 28px target. */
 .modal__close {
-    display: inline-grid;
-    place-items: center;
     width: 28px;
     height: 28px;
-    color: var(--ink-3);
-    font: var(--fs-label)/var(--lh-label) var(--font-display);
 }
 
-.modal__close:hover {
-    color: var(--ink-1);
-    background: var(--bg-2);
-}
-
+/* Scroll cue, no JS: a seam shade pinned to the viewport's foot (`scroll`)
+   under a face-coloured cover that rides the content's end (`local`), so
+   the shade shows only while more content waits below. */
 .modal__content {
     padding: 16px;
     overflow-y: auto;
     color: var(--ink-2);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
+    background:
+        linear-gradient(var(--bg-1), var(--bg-1)) center bottom / 100% 16px no-repeat local,
+        linear-gradient(to top, color-mix(in srgb, var(--seam) 55%, transparent), transparent) center bottom / 100% 12px no-repeat scroll;
 }
 
 /* Reduced motion: dialogs appear and vanish in one frame. */
@@ -283,14 +282,15 @@
 }
 
 .settings-section__summary::before {
-    content: '+' / '';
+    content: '▸' / '';
     display: inline-block;
     width: 1.5ch;
+    font: var(--fs-body)/1 var(--font-body);
     color: var(--gold);
 }
 
 .settings-section__details[open] > .settings-section__summary::before {
-    content: '−' / '';
+    content: '▾' / '';
 }
 
 .settings-section__summary:hover {
@@ -666,17 +666,17 @@
    A ledger of counts over a newest-first timeline. Deliberately quiet — the
    Chronicle is read on purpose, so it never competes with the live view. */
 
-/* XP-8 — Day book | Hall of Lives: text tabs, the active one in ink-1 over
-   a gold rule; nothing else in the modal is lit. */
+/* XP-8 — Day book | Hall of Lives: text tabs, the active one on the
+   tier-2 brass plate; nothing else in the modal is lit. */
 .chronicle__tabs {
     display: flex;
-    gap: 16px;
+    gap: 8px;
     margin: 0 0 16px;
     border-bottom: 1px solid var(--line-1);
 }
 
 .chronicle__tab {
-    padding: 0 0 8px;
+    padding: 4px 8px 8px;
     color: var(--ink-3);
     background: none;
     border: 0;
@@ -689,9 +689,13 @@
 
 .chronicle__tab:hover { color: var(--ink-1); }
 
-.chronicle__tab--active {
-    color: var(--ink-1);
-    box-shadow: inset 0 -1px 0 var(--gold);
+/* Tier-2 tab: the flat brass plate shared with the Activity Panel tabs and
+   the World dock camera (the gold slab is WORLD | DASHBOARD's alone). */
+.chronicle__tab--active,
+.chronicle__tab--active:hover {
+    color: var(--gold-hi);
+    background: var(--bg-3);
+    box-shadow: inset 0 -2px 0 var(--gold);
     cursor: default;
 }
 
@@ -1803,8 +1807,8 @@
 }
 
 .chronicle__illuminator-note-input:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 1px var(--gold);
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 .chronicle__illuminator-prompt-details {
@@ -1833,7 +1837,7 @@
     color: var(--ink-2);
     background: var(--bg-1);
     box-shadow: inset 0 0 0 1px var(--line-1);
-    font: 11px/1.4 var(--font-body);
+    font: var(--fs-body)/16px var(--font-body);
     white-space: pre-wrap;
     word-break: break-word;
 }
@@ -1888,7 +1892,7 @@
 .chronicle__illuminator-privacy {
     margin: 0;
     color: var(--ink-3);
-    font-size: 12px;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
 .chronicle__illuminator-actions {
@@ -1905,13 +1909,13 @@
 
 .chronicle__illuminator-hint {
     color: var(--ink-3);
-    font-size: 12px;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
 .chronicle__illuminator-status {
     margin: 0;
     color: var(--ink-2);
-    font-size: 12px;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
 .chronicle__illuminator-status--ok {
@@ -1970,8 +1974,7 @@
 .chronicle__illuminator-card-fable {
     margin: 0;
     color: var(--ink-2);
-    font-size: 12px;
-    line-height: 1.35;
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
 }
 
 .chronicle__illuminator-card-actions {

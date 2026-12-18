@@ -150,7 +150,7 @@ const SUN_ARC_INK = Object.freeze({
     seam: '#0b0908',
     grid: '#3a2c20',
     horizon: '#5a4330',
-    arcNight: '#97876e',
+    arcNight: '#a8987e',
     arcDay: '#f2c75c',
     brass: '#b8893f',
     gold: '#f2c75c',
@@ -1251,7 +1251,7 @@ export class ChroniclePanel {
 
     _reportFailure(eventName, message, details = {}) {
         if (this.toast?.show) {
-            this.toast.show(message, 'warning');
+            this.toast.show(message, 'warning', { scope: 'modal' });
             return;
         }
         eventBus.emit(eventName, { message, ...details });

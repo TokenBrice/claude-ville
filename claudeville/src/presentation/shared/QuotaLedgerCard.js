@@ -10,7 +10,7 @@
 
 import { isMobileProfile } from './ProfileMode.js';
 import { node } from './DomSafe.js';
-import { createProviderCrestNode } from './UiAssets.js';
+import { createProviderCrestNode, decorateCloseButton } from './UiAssets.js';
 import { QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import {
     formatCreditChange,
@@ -379,7 +379,7 @@ export class QuotaLedgerCard {
         const head = node('header', 'quota-ledger-card__head');
         const titleRow = node('div', 'quota-ledger-card__title-row');
         titleRow.append(node('h2', 'quota-ledger-card__title', model.title));
-        const closeBtn = node('button', 'quota-ledger-card__close', '×');
+        const closeBtn = decorateCloseButton(node('button', 'quota-ledger-card__close', '×'));
         closeBtn.type = 'button';
         closeBtn.setAttribute('aria-label', 'Close quota ledger');
         closeBtn.addEventListener('click', () => this.close({ restoreFocus: true }));

@@ -245,6 +245,10 @@ export class Sidebar {
         this.harborListEl = document.getElementById('harborList');
         this.harborCountEl = document.getElementById('harborCount');
         this.toggleEl = document.getElementById('sidebarToggle');
+        this.incidentEl = document.getElementById('sidebarIncident');
+        this._incidentBucketById = new Map();
+        this._incidentCounts = { needsYou: 0, errors: 0, quota: 0 };
+        this._railIncidentSignature = '';
         this.harborRepos = [];
         this._harborSignature = '';
         this._renderSignature = '';
@@ -279,6 +283,9 @@ export class Sidebar {
         this._mobileDrawer = isMobileProfile();
         this.isCollapsed = this._mobileDrawer || safeStorageGet(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
         this._indexDirty = this.isCollapsed && (this.world?.agents?.size ?? 0) > 0;
+        if (!this.isCollapsed && (this.world?.agents?.size ?? 0) > 0) {
+            this._syncIncidentsFromAgents(this.world.agents.values());
+        }
         this.selection = new AgentSelectionMirror({
             onChange: (nextId, previousId) => {
                 if (this.isCollapsed) {
@@ -367,13 +374,50 @@ export class Sidebar {
         this._queueAgentChange(agent, 'remove');
     }
 
+    _trackIncident(agent, type) {
+        const id = agent?.id;
+        if (id == null) return false;
+        const key = String(id);
+        const map = this._incidentBucketById || (this._incidentBucketById = new Map());
+        const counts = this._incidentCounts || (this._incidentCounts = { needsYou: 0, errors: 0, quota: 0 });
+        const prev = map.get(key) || null;
+        const raw = type === 'remove' ? null : bucketForStatus(agent.status);
+        const next = (raw === 'needsYou' || raw === 'errors' || raw === 'quota') ? raw : null;
+        if (prev === next) return false;
+        if (prev) counts[prev] = Math.max(0, counts[prev] - 1);
+        if (next) {
+            map.set(key, next);
+            counts[next] += 1;
+        } else {
+            map.delete(key);
+        }
+        return true;
+    }
+
+    _syncIncidentsFromAgents(agents) {
+        const map = this._incidentBucketById || (this._incidentBucketById = new Map());
+        map.clear();
+        const counts = { needsYou: 0, errors: 0, quota: 0 };
+        for (const agent of agents || []) {
+            if (!agent || agent.id == null) continue;
+            const raw = bucketForStatus(agent.status);
+            if (raw === 'needsYou' || raw === 'errors' || raw === 'quota') {
+                map.set(String(agent.id), raw);
+                counts[raw] += 1;
+            }
+        }
+        this._incidentCounts = counts;
+    }
+
     _queueAgentChange(agent, type) {
+        this._trackIncident?.(agent, type);
         if (this.isCollapsed) {
             const count = this.world.agents.size;
             if (count !== this._collapsedCount) {
                 this._collapsedCount = count;
                 this._setText(this.countEl, count);
             }
+            this._renderRailIncident();
             // Only a visible Dashboard with a live search needs index deltas.
             if (!this._dashboardActive || !this._filter) {
                 this._indexDirty = true;
@@ -592,6 +636,20 @@ export class Sidebar {
             if (!this.isCollapsed) this._renderExpanded();
         };
         this.toggleEl.addEventListener('click', this._onToggleClick);
+        // The collapsed rail's incident pip opens the roster onto its shelf.
+        this._onIncidentClick = () => {
+            if (!this.isCollapsed) return;
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            const hadFocus = Boolean(active && (active === this.incidentEl || this.incidentEl?.contains?.(active)));
+            this._onToggleClick();
+            if (hadFocus && !this.isCollapsed) {
+                const target = (!this._dashboardActive && !this.shelfEl?.hidden
+                    && this.shelfEl?.querySelector?.('.attention-shelf__agent'))
+                    || this.toggleEl;
+                target?.focus?.({ preventScroll: true });
+            }
+        };
+        this.incidentEl?.addEventListener('click', this._onIncidentClick);
         if (this._mobileDrawer && this.sidebarEl) {
             // The drawer's scrim is the aside's own ::after (mobile.css), so a
             // press on it targets the aside itself, never one of its children.
@@ -757,6 +815,38 @@ export class Sidebar {
             this.toggleEl.setAttribute('aria-expanded', String(!this.isCollapsed));
             this.toggleEl.dataset.tip = this.isCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
         }
+        this._renderRailIncident();
+    }
+
+    // The 40px rail keeps one honest signal: a pip and the count of agents
+    // needing you, erroring or quota-limited, in the lead bucket's hue.
+    // Reads incrementally maintained bucket counts so collapsed updates stay
+    // O(1) without enumerating or sorting the roster.
+    _renderRailIncident() {
+        const button = this.incidentEl;
+        if (!button) return;
+        const counts = this.isCollapsed && !this._mobileDrawer && this._incidentCounts
+            ? this._incidentCounts
+            : null;
+        const parts = counts
+            ? ['needsYou', 'errors', 'quota'].map(bucket => [bucket, counts[bucket] || 0]).filter(([, count]) => count > 0)
+            : [];
+        const total = parts.reduce((sum, [, count]) => sum + count, 0);
+        const signature = parts.map(([bucket, count]) => `${bucket}:${count}`).join(',');
+        if (button.hidden === (total === 0) && this._railIncidentSignature === signature) return;
+        this._railIncidentSignature = signature;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const hadFocus = Boolean(total === 0 && active && (active === button || button.contains?.(active)));
+        button.hidden = total === 0;
+        if (!total) {
+            if (hadFocus && this.isCollapsed) this.toggleEl?.focus?.({ preventScroll: true });
+            return;
+        }
+        const summary = parts.map(([bucket, count]) => `${count} ${bucketWord(bucket)}`).join(' · ');
+        button.dataset.lead = parts[0][0];
+        button.dataset.tip = `${summary} · expand sidebar`;
+        button.setAttribute('aria-label', `${summary}. Expand agent sidebar`);
+        this._setText(button.querySelector?.('.sidebar__incident-count'), total);
     }
 
     _renderExpanded() {
@@ -788,10 +878,19 @@ export class Sidebar {
         }
         // Only non-zero buckets speak (0.6: zeros dim or go), with the same
         // words as the World plates and the top bar's lit slot.
-        const heading = ['needsYou', 'errors', 'quota']
-            .map(bucket => [buckets[bucket].length, bucketWord(bucket, 'upper')])
-            .filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(' · ');
-        this._setText(this._shelfHeading, heading);
+        // Each phrase is one nowrap span in its bucket's hue, so a narrow
+        // shelf wraps between phrases, never inside `2 NEEDS YOU`.
+        const phrases = ['needsYou', 'errors', 'quota']
+            .map(bucket => [bucket, buckets[bucket].length, bucketWord(bucket, 'upper')])
+            .filter(([, count]) => count > 0);
+        const heading = phrases.map(([, count, word]) => `${count} ${word}`).join(' · ');
+        if (this._shelfHeadingText !== heading) {
+            this._shelfHeadingText = heading;
+            replaceChildren(this._shelfHeading, phrases.flatMap(([bucket, count, word], index) => [
+                index ? el('span', { className: 'attention-shelf__sep', text: ' · ' }) : null,
+                el('span', { className: 'attention-shelf__phrase', dataset: { bucket }, text: `${count} ${word}` }),
+            ]));
+        }
         const lead = buckets.needsYou.length ? 'needsYou' : buckets.errors.length ? 'errors' : 'quota';
         if (this.shelfEl.dataset) this.shelfEl.dataset.lead = lead;
         // 9.5 / one ask, one frame: the shelf wears the attn slice of its lead.
@@ -858,11 +957,13 @@ export class Sidebar {
         if (this.isCollapsed) {
             this._renderWhileHidden = true;
             this._collapsedCount = this.world.agents.size;
+            this._renderRailIncident?.();
             if (this._dashboardActive && this._filter) this._publishSharedFilter();
             return;
         }
         if (this._indexDirty) this._refreshDirtyIndex();
         const agents = Array.from(this.world.agents.values());
+        this._syncIncidentsFromAgents?.(agents);
         // The shelf runs before the suspended-render bail-out so the exception
         // list stays honest while row rendering is paused.
         this._renderAttentionShelf?.(agents);
@@ -1316,7 +1417,7 @@ export class Sidebar {
             className: 'sidebar__workflow-toggle',
             dataset: { workflowId },
         }, [
-            el('span', { className: 'sidebar__workflow-caret', text: '▶' }),
+            el('span', { className: 'sidebar__workflow-caret', text: '▸' }),
             el('span', { className: 'sidebar__workflow-icon', text: 'W' }),
             name,
             count,
@@ -1346,7 +1447,7 @@ export class Sidebar {
             className: ['sidebar__workflow-toggle', 'sidebar__crew-toggle'],
             dataset: { crewLead: leadId },
         }, [
-            el('span', { className: 'sidebar__workflow-caret', text: '▶' }),
+            el('span', { className: 'sidebar__workflow-caret', text: '▸' }),
             count,
         ]);
         toggle.type = 'button';
@@ -1818,6 +1919,17 @@ export class Sidebar {
         }
         this.selection?.destroy?.();
         if (this._onToggleClick) this.toggleEl?.removeEventListener('click', this._onToggleClick);
+        if (this._onIncidentClick) this.incidentEl?.removeEventListener('click', this._onIncidentClick);
+        if (this.incidentEl) {
+            this.incidentEl.hidden = true;
+            delete this.incidentEl.dataset?.lead;
+            delete this.incidentEl.dataset?.tip;
+            this.incidentEl.removeAttribute?.('aria-label');
+            this._setText(this.incidentEl.querySelector?.('.sidebar__incident-count'), '0');
+        }
+        this._incidentBucketById?.clear?.();
+        this._incidentCounts = { needsYou: 0, errors: 0, quota: 0 };
+        this._railIncidentSignature = '';
         if (this._onDrawerScrimClick) this.sidebarEl?.removeEventListener('click', this._onDrawerScrimClick);
         if (this._onListClick) this.listEl?.removeEventListener('click', this._onListClick);
         if (this._onListKeydown) this.listEl?.removeEventListener('keydown', this._onListKeydown);

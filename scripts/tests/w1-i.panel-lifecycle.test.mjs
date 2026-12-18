@@ -268,7 +268,7 @@ test('the attention shelf renders exceptions while rows are suspended and hides 
         Sidebar.prototype.render.call(sidebar);
         assert.equal(shelfEl.hidden, false);
         const [heading, list] = shelfEl.children;
-        assert.equal(heading.textContent, '1 NEEDS YOU · 1 ERROR');
+        assert.equal(heading.children.map(part => part.textContent).join(''), '1 NEEDS YOU · 1 ERROR');
         assert.deepEqual(list.children.map(row => row.children[0].textContent), ['One', 'Two']);
 
         agents.clear();

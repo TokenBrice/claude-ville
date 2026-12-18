@@ -36,11 +36,12 @@
     --brass: #b8893f;
     --ink-1: #eee3cb;   /* primary text */
     --ink-2: #bfae8f;   /* secondary text, counts */
-    --ink-3: #97876e;   /* labels, captions, meta (>= 4.5:1 on every --bg-*) */
-    --ink-4: #5f5344;   /* zeros, dashes, disabled (non-essential only) */
+    --ink-3: #a8987e;   /* labels, captions, meta (>= 4.5:1 on every --bg-*) */
+    --ink-4: #6e604f;   /* zeros, dashes, disabled (non-essential only) */
     --gold: #f2c75c;    /* light: wordmark, selected, active tab */
     --gold-hi: #ffe08a; /* light: hover on interactive text, focus */
-    --bevel-bottom: inset 0 -1px 0 var(--line-2), 0 1px 0 var(--seam);
+    --seam-brass: color-mix(in srgb, var(--brass) 50%, var(--line-2)); /* burnished hairline on the chrome's outer edges */
+    --bevel-bottom: inset 0 -1px 0 var(--seam-brass), 0 1px 0 var(--seam);
 
     /* Legacy names now resolve onto the ramp above; new code uses the ramp. */
     --cv-panel: var(--bg-1);
@@ -180,6 +181,27 @@ a {
     background: var(--ink-3);
 }
 
+/* Shared close control: one pixel × (8-unit grid drawn at 2x; the inline
+   copies in index.html and UiAssets.decorateCloseButton for JS-built cards), a
+   24px target, no plate at rest. One class of specificity (over the bare
+   `button` reset), so each surface's own rule still places and sizes it. */
+.cv-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    color: var(--ink-3);
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    cursor: pointer;
+}
+.cv-close-btn:hover { color: var(--gold-hi); background: var(--bg-3); }
+.cv-close-btn:focus-visible { color: var(--gold-hi); outline: 2px solid var(--cv-focus); outline-offset: -2px; }
+.cv-close-btn > svg { display: block; width: 16px; height: 16px; shape-rendering: crispEdges; }
+
 /* Shared native disclosures keep complete available details keyboard-accessible. */
 .cv-pixel-icon { width: 16px; height: 16px; display: inline-block; vertical-align: middle; flex-shrink: 0; shape-rendering: crispEdges; }
 .cv-inspection { display: block; min-width: 0; color: var(--ink-2); }
@@ -190,28 +212,46 @@ a {
 
 /* ─── 9.6 Stepped enter and exit for popovers ───
    Native popovers (the World controls; the chrome tooltip `#cvTip` stays
-   instant) and the top bar's drop panels step 12px down out of the bar and
-   back up on `--cv-step-in`; `display` and the top layer hold until the exit
-   has played. Closed-state hooks: `:popover-open`, `[hidden]` (SOUND), and
-   the inline `display: none` the connection and spend panels toggle.
+   instant) and the top bar's drop panels step 8px down out of the bar and
+   back up (2 × 4px whole steps so bitmap text never lands on a fractional
+   pixel). Connection sits flush against the bar so it fades opacity only
+   without crossing back over its chip; closed/exiting surfaces drop pointer
+   events immediately. `display` and the top layer hold until the exit plays.
    Zero specificity, so each surface's own rules still win. */
-:where([popover]:not(#cvTip), .topbar__connection-panel, .topbar__spend-panel, .topbar__sound-panel) {
+:where([popover]:not(#cvTip), .topbar__spend-panel, .topbar__sound-panel) {
+    transition:
+        opacity 120ms steps(2, end),
+        transform 120ms steps(2, end),
+        overlay 120ms steps(2, end) allow-discrete,
+        display 120ms steps(2, end) allow-discrete;
+}
+
+:where(.topbar__connection-panel) {
     transition:
         opacity var(--cv-step-in),
-        transform var(--cv-step-in),
         overlay var(--cv-step-in) allow-discrete,
         display var(--cv-step-in) allow-discrete;
 }
 
-:where([popover]:not(#cvTip):not(:popover-open), .topbar__sound-panel[hidden], .topbar__connection-panel[style*="display: none"], .topbar__spend-panel[style*="display: none"]) {
+:where([popover]:not(#cvTip):not(:popover-open), .topbar__sound-panel[hidden], .topbar__spend-panel[style*="display: none"]) {
     opacity: 0;
-    transform: translateY(-12px);
+    transform: translateY(-8px);
+    pointer-events: none;
+}
+
+:where(.topbar__connection-panel[style*="display: none"]) {
+    opacity: 0;
+    pointer-events: none;
 }
 
 @starting-style {
-    :where([popover]:not(#cvTip):popover-open, .topbar__connection-panel, .topbar__spend-panel, .topbar__sound-panel) {
+    :where([popover]:not(#cvTip):popover-open, .topbar__sound-panel, .topbar__spend-panel) {
         opacity: 0;
-        transform: translateY(-12px);
+        transform: translateY(-8px);
+    }
+
+    :where(.topbar__connection-panel) {
+        opacity: 0;
     }
 }
 

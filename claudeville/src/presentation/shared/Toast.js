@@ -401,14 +401,14 @@ export class Toast {
             }
         });
         on('chronicle:read-failed', payload => {
-            this.show(payload?.message || 'Could not load the Chronicle day.', 'warning');
+            this.show(payload?.message || 'Could not load the Chronicle day.', 'warning', { scope: 'modal' });
         });
         on('chronicle:export-failed', payload => {
-            this.show(payload?.message || 'Could not export the Chronicle.', 'warning');
+            this.show(payload?.message || 'Could not export the Chronicle.', 'warning', { scope: 'modal' });
         });
     }
 
-    show(message, type = 'info', { dismissMs = AUTO_DISMISS_MS } = {}) {
+    show(message, type = 'info', { dismissMs = AUTO_DISMISS_MS, scope = '' } = {}) {
         if (this._destroyed || !this.container) return;
 
         const cleanMessage = cleanLabel(message);
@@ -419,6 +419,7 @@ export class Toast {
         const agentId = isAttentionNotice(cleanMessage) ? this._agentIdForMessage(cleanMessage) : '';
         return this._show(message, type, {
             dismissMs,
+            scope,
             primary: dismissMs === null,
             attentionAgentId: agentId,
             attentionExpectedMessages: agentId ? [cleanMessage] : [],
@@ -531,7 +532,9 @@ export class Toast {
     _offerInvite(entry, payload) {
         if (!entry || entry.invite || !this._invite) return;
         const doc = this.documentRef;
-        const visible = doc?.visibilityState ? doc.visibilityState === 'visible' : doc?.hidden !== true;
+        const pageVisible = doc?.visibilityState ? doc.visibilityState === 'visible' : doc?.hidden !== true;
+        const containerInert = Boolean(this.container?.inert || this.container?.closest?.('[inert]'));
+        const visible = pageVisible && !containerInert;
         const trigger = this._invite.offer(payload, {
             soundOn: readStoredSoundEnabled(this._storage),
             visible,
@@ -816,6 +819,7 @@ export class Toast {
         dismissMs,
         cueKey = '',
         cueKind = '',
+        scope = '',
         primary = false,
         agentId = '',
         attentionAgentId = '',
@@ -824,7 +828,7 @@ export class Toast {
         status = false,
         frame = '',
     }) {
-        if (!this._makeRoom(primary)) return;
+        if (!this._makeRoom(primary, { modal: scope === 'modal' })) return;
 
         const el = this.documentRef?.createElement?.('div');
         if (!el) return;
@@ -836,6 +840,12 @@ export class Toast {
             el.classList.add('toast--cue');
             el.dataset.cueKind = cueKind;
         }
+        if (scope) {
+            el.dataset.toastScope = scope;
+            if (scope === 'modal' && typeof CustomEvent === 'function') {
+                this.documentRef?.dispatchEvent?.(new CustomEvent('cv:modal-toast', { detail: { message, type } }));
+            }
+        }
         this.container.appendChild(el);
 
         const entry = {
@@ -844,6 +854,7 @@ export class Toast {
             count: 1,
             cueKey,
             cueKind,
+            scope,
             primary,
             agentId,
             attentionAgentId,
@@ -873,10 +884,11 @@ export class Toast {
         this._unpublishReservedRect = publishReservedRect('toast-container', this.container, { frame });
     }
 
-    _makeRoom(incomingIsPrimary) {
+    _makeRoom(incomingIsPrimary, { modal = false } = {}) {
         while (this.toasts.length >= MAX_TOASTS) {
-            const routine = this.toasts.find(entry => !entry.primary);
+            const routine = this.toasts.find(entry => !entry.primary && entry.scope !== 'modal');
             if (routine) this._remove(routine);
+            else if (modal) break;
             else if (!incomingIsPrimary) return false;
             else break;
         }

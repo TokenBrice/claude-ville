@@ -262,15 +262,14 @@ test('the SOUND popover opens on the checked preset, closes the Spend Map, and r
     const panel = { hidden: true, style: {}, focus: () => { focused = 'panel'; } };
     let spendClosed = 0;
     try {
-        const topbar = {
+        const topbar = Object.assign(Object.create(TopBar.prototype), {
             _destroyed: false,
             els: { soundMenu: chevron },
             _soundEls: { panel, radios: { off: radio('off'), townBand: radio('townBand') } },
             _soundView: { preset: 'townBand' },
             _renderSoundPanel() {},
             _hideSpendPanel: () => { spendClosed++; },
-            _soundPanelOpen: TopBar.prototype._soundPanelOpen,
-        };
+        });
         TopBar.prototype._showSoundPanel.call(topbar);
         assert.equal(panel.hidden, false);
         assert.equal(spendClosed, 1, 'never shares the screen with the Spend Map');

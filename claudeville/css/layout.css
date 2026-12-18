@@ -91,7 +91,7 @@ body {
    weight. */
 .toast-container {
     position: fixed;
-    right: 16px;
+    right: 8px;
     bottom: 16px;
     z-index: 2000;
     display: flex;
@@ -101,16 +101,20 @@ body {
     pointer-events: none;
 }
 
+/* The open panel is 321px outside (a 1px seam on its 320px face). */
 body.cv-panel-open .toast-container {
-    right: calc(320px + 16px);
+    right: calc(321px + 8px);
 }
 
 /* The Dashboard bell lane already shows every needs-you, error and quota agent
-   as a call-card, so attention notices are not repeated on top of it. They
-   stay in the live region (screen readers still hear them); only the visual
-   duplicate folds away. */
+   as a call-card, so attention notices fold away visually there while staying
+   announced in the live region. While a modal is open, `#toastContainer` is
+   inert, so only allowlisted modal-scoped notices (e.g. Chronicle read/export
+   warnings, which also mirror into the dialog's own live region) stay visible
+   above the scrim; every other background/ambient toast hides visually. */
 body:has(#btnModeDashboard.topbar__mode-btn--active) .toast[data-cue-kind="attention"]:not(.toast--invite),
-body:has(#btnModeDashboard.topbar__mode-btn--active) .toast[data-cue-kind="summons"] {
+body:has(#btnModeDashboard.topbar__mode-btn--active) .toast[data-cue-kind="summons"],
+body:has(.modal-overlay[aria-hidden="false"]) .toast:not([data-toast-scope="modal"]) {
     position: absolute;
     width: 1px;
     height: 1px;

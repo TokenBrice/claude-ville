@@ -14,7 +14,7 @@
     flex-shrink: 0;
     background: var(--bg-1);
     border-left: 1px solid var(--seam);
-    box-shadow: inset 1px 0 0 var(--line-2);
+    box-shadow: inset 1px 0 0 var(--seam-brass);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -32,6 +32,21 @@
         opacity var(--cv-step-in),
         transform var(--cv-step-in),
         display var(--cv-step-in) allow-discrete;
+}
+
+/* Brass stud where the bar's bevel meets the panel's edge (top: 1px clears
+   the topbar's outer 1px black seam shadow at z-index 100; left: 0 already
+   starts inside border-left: 1px solid var(--seam)). */
+:root:not([data-cv-profile]) .activity-panel::before {
+    content: "";
+    position: absolute;
+    top: 1px;
+    left: 0;
+    width: 3px;
+    height: 3px;
+    background: var(--brass);
+    pointer-events: none;
+    z-index: 3;
 }
 
 .activity-panel[inert] {
@@ -83,6 +98,19 @@
 .activity-panel__tab {
     flex: 1 1 0;
     text-align: center;
+}
+
+/* Tier-2 tabs wear the flat brass plate (bg-3, gold-hi word, 2px gold foot);
+   the raised gold slab stays WORLD | DASHBOARD's alone. */
+.topbar__well > .activity-panel__tab.topbar__mode-btn--active,
+.topbar__well > .activity-panel__tab.topbar__mode-btn--active:hover {
+    padding: 0 8px;
+    color: var(--gold-hi);
+    border: 0;
+    border-image: none;
+    background: var(--bg-3);
+    box-shadow: inset 0 -2px 0 var(--gold);
+    image-rendering: auto;
 }
 
 /* Empty tab stays in place dimmed (tabs never jump or reorder). */
@@ -182,8 +210,8 @@
 }
 
 .activity-panel__list-more-summary:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 .activity-panel__list-more-body {
@@ -282,12 +310,18 @@
     cursor: pointer;
 }
 
-.activity-panel__external-btn:hover,
+.activity-panel__external-btn:hover {
+    border-color: var(--gold);
+    background: var(--bg-3);
+    color: var(--gold-hi);
+}
+
 .activity-panel__external-btn:focus-visible {
     border-color: var(--gold);
     background: var(--bg-3);
     color: var(--gold-hi);
-    outline: none;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 2px;
 }
 
 /* Status line: `■ Waiting for approval — Bash · 1m39s`, all in the status
@@ -377,7 +411,7 @@
     height: 16px;
 }
 
-.activity-panel__icon-btn:hover {
+.activity-panel__icon-btn:not(.cv-close-btn):hover {
     color: var(--gold-hi);
     background: var(--bg-3);
     border-color: var(--line-2);
@@ -390,9 +424,9 @@
     border-color: var(--line-2);
 }
 
-.activity-panel__icon-btn:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: 1px;
+.activity-panel__icon-btn:not(.cv-close-btn):focus-visible {
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 2px;
 }
 
 .activity-panel__copy-btn {
@@ -414,6 +448,7 @@
     padding: 8px 12px 8px 16px;
     border-bottom: 1px solid var(--line-1);
     background: var(--bg-0);
+    box-shadow: inset 1px 0 0 var(--seam-brass);
     flex-shrink: 0;
 }
 
@@ -440,8 +475,8 @@
 }
 
 .activity-panel__pin-cell:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 .activity-panel__pin-cell--missing {
@@ -1052,14 +1087,15 @@
 }
 
 .activity-panel__waterfall-summary::before {
-    content: '+';
+    content: '▸';
     display: inline-block;
     width: 13px;
+    font: var(--fs-body)/1 var(--font-body);
     color: var(--ink-1);
 }
 
 .activity-panel__waterfall-details[open] > .activity-panel__waterfall-summary::before {
-    content: '-';
+    content: '▾';
 }
 
 .activity-panel__waterfall-body {
@@ -1193,6 +1229,15 @@
 .activity-panel__crest {
     display: grid;
     place-items: center;
+    /* The ornate rim is 5px, so the 64px crest takes a content box (74px
+       outside) instead of losing 4px inside the walnut portrait's 70px. */
+    box-sizing: content-box;
+    width: 64px;
+    height: 64px;
+}
+
+.activity-panel[data-mode="building"] .activity-panel__agent-info {
+    grid-template-columns: 74px minmax(0, 1fr);
 }
 
 .activity-panel__crest .cv-pixel-icon {
@@ -1291,8 +1336,8 @@
 .activity-panel__kv-row--interactive:focus-visible,
 .activity-panel__plan-owner:focus-visible,
 .activity-panel__bench-writer:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 /* ─── KPI strip: DM 22 numerals over PS2P 8 labels ───
@@ -1364,8 +1409,8 @@
 }
 
 .activity-panel__kpi-hit:focus-visible::after {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: -1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: -2px;
 }
 
 .activity-panel__kpi-value--quiet { color: var(--ink-4); }
@@ -2105,8 +2150,8 @@
 }
 
 .activity-panel__harbor-link:focus-visible {
-    outline: 1px solid var(--gold-hi);
-    outline-offset: 1px;
+    outline: 2px solid var(--cv-focus);
+    outline-offset: 2px;
 }
 
 /* Phase 3 — PR and checks badges keep the tone the row sets inline; a
@@ -2160,6 +2205,7 @@
 .activity-panel__journey-summary::before {
     content: '▸';
     margin-right: 5px;
+    font: var(--fs-body)/1 var(--font-body);
 }
 
 .activity-panel__journey-details[open] .activity-panel__journey-summary::before {
@@ -2252,7 +2298,8 @@
 
 .activity-panel__context-bar-wrap {
     position: relative;
-    width: 100%;
+    /* Under the context column of the lead grid only, never the cost one. */
+    width: calc((100% - 16px) / 2);
     height: 4px;
     background: var(--bg-0);
     overflow: visible;

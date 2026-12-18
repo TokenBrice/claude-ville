@@ -6,7 +6,12 @@
 //      STATUS_VISUALS keys);
 //   2. another CSS file re-defines a --cv-status-* literal;
 //   3. a new private status hex table appears in src/ outside the allowlist;
-//   4. anything but the App.js boot bridge touches --cv-status-* from JS.
+//   4. anything but the App.js boot bridge touches --cv-status-* from JS;
+//   5. a CSS file other than reset.css re-scopes the chrome palette/seam ramp
+//      (--bg-0..3, --line-1..2, --ink-1..4, --seam, --seam-brass, --brass,
+//      --gold, --gold-hi, --bevel-bottom), as the retired slate shell did;
+//   6. --ink-1..3 or a bucket's own status hue drops below 4.5:1 on the
+//      baked attention faces (frame-kit.css --cv-attn-fill-*).
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,6 +24,7 @@ const SCRIPT_NAME = 'theme-tokens.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const RESET_CSS = path.join(REPO_ROOT, 'claudeville/css/reset.css');
 const TOPBAR_CSS = path.join(REPO_ROOT, 'claudeville/css/topbar.css');
+const FRAME_KIT_CSS = path.join(REPO_ROOT, 'claudeville/css/frame-kit.css');
 const CSS_DIR = path.join(REPO_ROOT, 'claudeville/css');
 const SRC_DIR = path.join(REPO_ROOT, 'claudeville/src');
 
@@ -108,6 +114,13 @@ function walk(dir, out = []) {
 }
 
 const normalizeHex = (value) => String(value || '').trim().toLowerCase();
+// Strip CSS comments and mask quoted string bodies in a single left-to-right
+// pass so `/*` inside strings is preserved and `content: "--ink-3: red"` or
+// comments mentioning tokens never trigger declaration scans.
+const maskCommentsAndStrings = (css) => css.replace(
+    /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
+    (m) => (m.startsWith('/*') ? ' ' : `${m[0]}${m[0]}`),
+);
 
 function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -248,8 +261,9 @@ function readSurfaceTokens(resetCss) {
 }
 
 function run() {
-    const resetCss = fs.readFileSync(RESET_CSS, 'utf8');
-    const topbarCss = fs.readFileSync(TOPBAR_CSS, 'utf8');
+    const resetCss = maskCommentsAndStrings(fs.readFileSync(RESET_CSS, 'utf8'));
+    const topbarCss = maskCommentsAndStrings(fs.readFileSync(TOPBAR_CSS, 'utf8'));
+    const frameKitCss = maskCommentsAndStrings(fs.readFileSync(FRAME_KIT_CSS, 'utf8'));
 
     check('STATUS_CSS_VARS covers exactly the STATUS_VISUALS keys', () => {
         assert.deepEqual(
@@ -316,6 +330,26 @@ function run() {
         }
     });
 
+    // The attention slot's baked faces: each bucket's own hue, and every
+    // readable ink step, must stay legible on them.
+    const attnFaces = [
+        ['--cv-attn-fill-needs-you', '--cv-status-waiting-user'],
+        ['--cv-attn-fill-error', '--cv-status-errored'],
+        ['--cv-attn-fill-limit', '--cv-status-rate-limited'],
+    ];
+    check('--ink-1..3 and each bucket hue meet 4.5:1 on the baked attention faces', () => {
+        for (const [face, hue] of attnFaces) {
+            const background = blendOver(
+                parseColor(resolveCustomProperty([frameKitCss, resetCss], face)),
+                surfaces.base,
+            );
+            for (const ink of ['--ink-1', '--ink-2', '--ink-3', hue]) {
+                const color = parseColor(resolveCustomProperty(resetCss, ink));
+                assertContrast(`${ink} on ${face}`, color, background);
+            }
+        }
+    });
+
     // Resting top-bar text sits on the bar (--bg-1), inside a tab well
     // (--bg-0) and on a hover plate (--bg-2); it must stay legible on all three.
     const topbarSurfaces = {
@@ -341,13 +375,141 @@ function run() {
 
     // No other CSS file may re-define a --cv-status-* literal (consumption via
     // var(--cv-status-*) is fine — that is the point of the tokens).
-    const cssDefinition = /--cv-status-[a-z-]+\s*:\s*(?!var\()[^;]+;/i;
+    const cssDefinition = /(?:^|[{;}])\s*(--cv-status-[a-z-]+)\s*:(?!\s*var\()([^;}]+)/gi;
     for (const file of walk(CSS_DIR).filter((f) => f.endsWith('.css'))) {
         if (CSS_DEFINITION_ALLOWLIST.has(file)) continue;
         check(`${path.relative(REPO_ROOT, file)} does not re-define --cv-status-*`, () => {
-            const text = fs.readFileSync(file, 'utf8');
-            const offenders = text.split('\n').filter((line) => cssDefinition.test(line));
+            const text = maskCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+            const offenders = [...text.matchAll(cssDefinition)].map((m) => m[1]);
             assert.deepEqual(offenders, []);
+        });
+    }
+
+    // Only reset.css owns the chrome palette & seam ramp. A scoped
+    // re-definition elsewhere (the retired slate top bar/roster) silently
+    // forks the palette. Scan the full masked stylesheet across line breaks
+    // so `--ink-3\n: red` is caught while `content: "--ink-3: red"` is ignored.
+    const rampDefinition = /(?:^|[{;}])\s*(--(?:bg-[0-3]|line-[1-2]|ink-[1-4]|seam(?:-brass)?|brass|gold(?:-hi)?|bevel-bottom))\s*:/g;
+    check('chrome ramp scanner catches multiline/nested overrides and ignores strings/comments/var()', () => {
+        const hit = [...maskCommentsAndStrings('.x { --ink-3\n  : red; & > i { color: red } --brass: #fff; }').matchAll(rampDefinition)].map((m) => m[1]);
+        const miss = [...maskCommentsAndStrings('.x { content: "--ink-3: red; /* --bg-0: #000 */"; /* --gold: #fff; */ color: var(--ink-3); }').matchAll(rampDefinition)].map((m) => m[1]);
+        const statusMiss = [...maskCommentsAndStrings('.x { --cv-status-working: var(--green); --cv-status-idle:var(--blue); --cv-status-waiting:\n  var(--amber); }').matchAll(cssDefinition)].map((m) => m[1]);
+        const statusHit = [...maskCommentsAndStrings('.x { & > i { color: red } --cv-status-working: #fff; }').matchAll(cssDefinition)].map((m) => m[1]);
+        assert.deepEqual(hit, ['--ink-3', '--brass']);
+        assert.deepEqual(miss, []);
+        assert.deepEqual(statusMiss, []);
+        assert.deepEqual(statusHit, ['--cv-status-working']);
+    });
+    for (const file of walk(CSS_DIR).filter((f) => f.endsWith('.css'))) {
+        if (file === RESET_CSS) continue;
+        check(`${path.relative(REPO_ROOT, file)} does not re-define the chrome ramp`, () => {
+            const text = maskCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+            const offenders = [...text.matchAll(rampDefinition)].map((m) => m[1]);
+            assert.deepEqual(offenders, []);
+        });
+    }
+
+    // C5 type grid: both faces are bitmap fonts, so a raw px size must be 0
+    // or a whole multiple of a face's em (PS2P 8, DM 11); relative units and
+    // CSS math functions are rejected on font-size/line-height (use a token).
+    // Line-height accepts tokens, whole px, whole unitless numbers or keywords
+    // — never fractional px (15.5px) or fractional multipliers (1.35).
+    const typeDeclaration = /(?:^|[{;\s])(font-size|font|line-height)\s*:\s*([^;{}]+)/g;
+    const gridSize = (px) => px === 0 || (Number.isInteger(px) && (px % 8 === 0 || px % 11 === 0));
+    const fractional = (value) => /^\d*\.\d+$/.test(value) && !Number.isInteger(Number(value));
+    const nonPixelUnit = /^\d*\.?\d+(?:em|rem|ex|rex|cap|rcap|ch|rch|ic|ric|lh|rlh|%|pt|pc|in|cm|mm|q|vw|vh|vi|vb|vmin|vmax|sv\w+|lv\w+|dv\w+|cq\w+)$/i;
+    const isOffGridSize = (token) => {
+        if (!token || /^(?:var\(|inherit$|initial$|unset$|revert$|revert-layer$)/i.test(token)) return false;
+        if (token === '0') return false;
+        const px = token.match(/^(\d*\.?\d+)px$/i);
+        if (px) return !gridSize(Number(px[1]));
+        if (/^(?:calc|min|max|clamp)\(/i.test(token)) return true;
+        return nonPixelUnit.test(token);
+    };
+    const isOffGridLeading = (token) => {
+        if (!token || /^(?:var\(|normal$|inherit$|initial$|unset$|revert$|revert-layer$)/i.test(token)) return false;
+        const px = token.match(/^(\d*\.?\d+)px$/i);
+        if (px) return fractional(px[1]);
+        if (/^\d*\.?\d+$/.test(token)) return fractional(token);
+        if (/^(?:calc|min|max|clamp)\(/i.test(token)) return true;
+        return nonPixelUnit.test(token);
+    };
+    function splitTopLevelFont(value) {
+        const tokens = [];
+        let depth = 0;
+        let current = '';
+        for (const ch of value) {
+            if (ch === '(') { depth += 1; current += ch; }
+            else if (ch === ')') { depth = Math.max(0, depth - 1); current += ch; }
+            else if (depth === 0 && ch === '/') {
+                if (current.trim()) tokens.push(current.trim());
+                tokens.push('/');
+                current = '';
+            } else if (depth === 0 && /\s/.test(ch)) {
+                if (current.trim()) tokens.push(current.trim());
+                current = '';
+            } else {
+                current += ch;
+            }
+        }
+        if (current.trim()) tokens.push(current.trim());
+        return tokens;
+    }
+    function c5TypeOffenders(css) {
+        const offenders = [];
+        for (const [, property, raw] of css.matchAll(typeDeclaration)) {
+            const value = raw.replace(/!important/i, '').trim();
+            const declaration = `${property}: ${value}`;
+            if (property === 'font-size') {
+                if (isOffGridSize(value)) offenders.push(declaration);
+            } else if (property === 'line-height') {
+                if (isOffGridLeading(value)) offenders.push(declaration);
+            } else {
+                const tokens = splitTopLevelFont(value);
+                const slash = tokens.indexOf('/');
+                if (slash !== -1) {
+                    if (isOffGridSize(tokens[slash - 1]) || isOffGridLeading(tokens[slash + 1])) {
+                        offenders.push(declaration);
+                    }
+                } else {
+                    // Check every explicit dimension/math token (not stopping at
+                    // an earlier `var(--weight)` prefix such as `font: var(--w) 13px x`).
+                    if (tokens.some((tok) => /^(?:0|\d*\.?\d+[a-z%]+|(?:calc|min|max|clamp)\()/i.test(tok) && isOffGridSize(tok))) {
+                        offenders.push(declaration);
+                    }
+                }
+            }
+        }
+        return offenders;
+    }
+    check('C5 type-grid scanner catches off-grid sizes, math functions, relative units, and fractional px/unitless leading', () => {
+        const hit = c5TypeOffenders(maskCommentsAndStrings(
+            '.a { font-size: 12px; } .b { font: 13px/16px x; } .c { line-height: 1.35; } .d { font: var(--fs-body)/1.4 x; } .e { font-size: 10px !important; } .f { line-height: 15.5px; } .g { font: 11px/15.5px x; } .h { font-size: calc(11px + 1px); } .i { font-size: 0.9rem; } .j { font: calc(33px / 1.5) x; } .k { line-height: 1vw; } .l { font: 11px/2vh x; } .m { font-size: 1lh; } .n { font: var(--weight) 13px x; }',
+        ));
+        const miss = c5TypeOffenders(maskCommentsAndStrings(
+            '.a { font: var(--fs-body)/var(--lh-body) x; font: var(--fs-body, calc(33px / 1.5))/16px x; font: var(--weight) 11px x; font-size: 0; font-size: 22px; font-size: 33px; line-height: 16px; line-height: 1; line-height: normal; font: 11px/14px x; font: 700 16px x; font: inherit; -webkit-font-smoothing: none; --lh-body: 1.5; content: "font-size: 12px"; } /* line-height: 1.35 */',
+        ));
+        assert.deepEqual(hit, [
+            'font-size: 12px',
+            'font: 13px/16px x',
+            'line-height: 1.35',
+            'font: var(--fs-body)/1.4 x',
+            'font-size: 10px',
+            'line-height: 15.5px',
+            'font: 11px/15.5px x',
+            'font-size: calc(11px + 1px)',
+            'font-size: 0.9rem',
+            'font: calc(33px / 1.5) x',
+            'line-height: 1vw',
+            'font: 11px/2vh x',
+            'font-size: 1lh',
+            'font: var(--weight) 13px x',
+        ]);
+        assert.deepEqual(miss, []);
+    });
+    for (const file of walk(CSS_DIR).filter((f) => f.endsWith('.css'))) {
+        check(`${path.relative(REPO_ROOT, file)} keeps type on the C5 bitmap grid`, () => {
+            assert.deepEqual(c5TypeOffenders(maskCommentsAndStrings(fs.readFileSync(file, 'utf8'))), []);
         });
     }
 

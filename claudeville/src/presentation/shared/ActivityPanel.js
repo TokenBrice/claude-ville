@@ -169,7 +169,7 @@ function promptPlanTodoNode(todo) {
     return el('div', {
         className: ['activity-panel__todo', `activity-panel__todo--${status}`],
     }, [
-        el('span', { className: 'activity-panel__todo-status', text: todo.status }),
+        el('span', { className: 'activity-panel__todo-status', text: String(todo.status || 'pending').replace(/_/g, ' ') }),
         el('span', { className: 'activity-panel__todo-subject', text: todo.subject }),
     ]);
 }
@@ -236,19 +236,6 @@ function marginaliaGlyph(shapeId, title = '') {
         title: title || undefined,
         dataset: { marginalia: shape },
     }, children);
-}
-
-function toolMarginaliaShape(entry) {
-    const exitCode = Number(entry?.toolExitCode);
-    if (Number.isFinite(exitCode) && exitCode !== 0) return 'incident-bracket';
-    const cat = toolCategory(entry?.tool);
-    return ({
-        read: 'read-page',
-        write: 'edit-strike',
-        exec: 'shell-slate',
-        search: 'search-lens',
-        task: 'task-slip',
-    })[cat] || 'read-page';
 }
 
 function narrationMarginaliaShape(entry) {
@@ -599,6 +586,8 @@ export class ActivityPanel {
         this._relationshipsSectionEl = null;
         this._relationshipsBodyEl = null;
         this._messageEdgesSectionEl = null;
+        this._hasTranscriptMessages = false;
+        this._hasMessageEdges = false;
         this._messageEdgesBodyEl = null;
         this._executionTreeSectionEl = null;
         this._executionTreeBodyEl = null;
@@ -1196,6 +1185,9 @@ export class ActivityPanel {
                 if (section.dataset?.section === 'cost-tokens') {
                     return !this.dom?.panelNoUsage || this.dom.panelNoUsage.style?.display === 'none';
                 }
+                if (section.dataset?.section === 'messages') {
+                    return Boolean(this._hasTranscriptMessages || this._hasMessageEdges);
+                }
                 return !section.querySelector?.('.activity-panel__empty');
             });
             if (btn) {
@@ -1665,6 +1657,7 @@ export class ActivityPanel {
         this._causalWaterfallToolHistory = [];
         this._currentBiographyIdentityKey = this._biographyIdentityKey(agent);
         this._renderSignatures = this._emptyRenderSignatures();
+        this._hasMessageEdges = false;
         this._setDetailState('Loading activity…', 'Loading usage…');
         if (this._detailFreshnessEl) this._detailFreshnessEl.hidden = true;
         this._setChronicleState('Loading biography…');
@@ -2012,6 +2005,7 @@ export class ActivityPanel {
         const tier = identity?.effortTier;
         if (!tier || tier === 'none') return '-';
         return {
+            minimal: 'Minimal',
             low: 'Low',
             medium: 'Medium',
             high: 'High',
@@ -2082,7 +2076,7 @@ export class ActivityPanel {
             }, [
                 el('span', {
                     className: `activity-panel__execution-status activity-panel__execution-status--${String(node.status || 'unknown')}`,
-                    text: String(node.status || 'unknown').toUpperCase(),
+                    text: String(node.status || 'unknown').replace(/_/g, ' ').toUpperCase(),
                 }),
                 el('span', {
                     className: 'activity-panel__execution-label',
@@ -2098,7 +2092,7 @@ export class ActivityPanel {
         const status = kind === 'subagent' ? String(node.status || 'unknown') : '';
         const heading = kind === 'workflow'
             ? `WORKFLOW · ${label}`
-            : [status.toUpperCase(), mcpJobLabel(node), label].filter(Boolean).join(' · ');
+            : [status.replace(/_/g, ' ').toUpperCase(), mcpJobLabel(node), label].filter(Boolean).join(' · ');
         return el('div', {
             className: [
                 'activity-panel__execution-node',
@@ -2704,10 +2698,6 @@ export class ActivityPanel {
             nodes.forEach((node, index) => {
                 const entry = reversed[index];
                 const summary = node.querySelector('summary');
-                if (summary) {
-                    const glyph = marginaliaGlyph(toolMarginaliaShape(entry), `${entry?.tool || 'Tool'} call`);
-                    summary.insertBefore(glyph, summary.firstChild);
-                }
                 const chip = toolExitChip(entry, 'activity-panel__tool', TOOL_EXIT_STYLE);
                 if (chip) summary?.appendChild(chip);
             });
@@ -2769,7 +2759,8 @@ export class ActivityPanel {
         this._renderSignatures.messages = signature;
 
         const container = this.dom.panelMessages;
-        container.closest('[data-section]')?.style.setProperty('display', limited.length ? '' : 'none');
+        this._hasTranscriptMessages = limited.length > 0;
+        this._syncMessagesSectionVisibility();
         if (!limited.length) {
             replaceChildren(container, [
                 this._emptyState('No messages'),
@@ -2966,15 +2957,36 @@ export class ActivityPanel {
         this.dom.panelContextSize.textContent = caption;
     }
 
-    _setDetailState(activityText, usageText) {
-        for (const node of [this.dom.panelToolHistory, this.dom.panelMessages]) {
-            node.closest('[data-section]')?.style.setProperty('display', '');
+    _syncMessagesSectionVisibility() {
+        const container = this.dom?.panelMessages;
+        const section = container?.closest?.('[data-section]');
+        if (!section) return;
+        const isAgent = this._mode !== 'building';
+        const showTranscript = isAgent && this._hasTranscriptMessages === true;
+        const showEdges = isAgent && Boolean(this._messageEdgesSectionEl) && this._hasMessageEdges === true;
+        if (this._messageEdgesSectionEl) {
+            this._messageEdgesSectionEl.style.display = showEdges ? '' : 'none';
         }
+        const firstChild = section.firstElementChild || section.children?.[0] || null;
+        const title = firstChild?.classList?.contains?.('activity-panel__section-title') ? firstChild : null;
+        if (title) title.style.display = showTranscript ? '' : 'none';
+        container.style.display = showTranscript ? '' : 'none';
+        section.style.display = (showTranscript || showEdges) ? '' : 'none';
+    }
+
+    _setDetailState(activityText, usageText) {
+        // One notice for the whole detail: Tool History carries it while the
+        // transcript part of Messages folds away (keeping live Team Messages
+        // visible whenever present).
+        this.dom.panelToolHistory.closest('[data-section]')?.style.setProperty('display', '');
+        this._hasTranscriptMessages = false;
+        this._syncMessagesSectionVisibility();
         this._renderSignatures.toolHistory = `state:${activityText}`;
         this._renderSignatures.messages = `state:${activityText}`;
         replaceChildren(this.dom.panelToolHistory, [this._emptyState(activityText)]);
-        replaceChildren(this.dom.panelMessages, [this._emptyState(activityText)]);
+        replaceChildren(this.dom.panelMessages, []);
         this._clearTokenUsage(usageText);
+        this._syncTabEmptyStates?.();
     }
 
     _clearTokenUsage(label = 'No usage data', { snapshot = true } = {}) {
@@ -3827,14 +3839,16 @@ export class ActivityPanel {
     _updateMessageEdges(agent) {
         if (!this._messageEdgesSectionEl || !this._messageEdgesBodyEl) return;
         if (this._mode !== 'agent' || !agent) {
-            this._messageEdgesSectionEl.style.display = 'none';
+            this._hasMessageEdges = false;
+            this._syncMessagesSectionVisibility();
             return;
         }
         const messages = (Array.isArray(agent.sendMessages) ? agent.sendMessages : [])
             .slice(-PANEL_INTER_AGENT_MESSAGE_LIMIT);
         if (!messages.length) {
-            this._messageEdgesSectionEl.style.display = 'none';
+            this._hasMessageEdges = false;
             this._renderSignatures.messageEdges = '';
+            this._syncMessagesSectionVisibility();
             return;
         }
         const signature = hashRows(messages, [
@@ -3842,7 +3856,8 @@ export class ActivityPanel {
             row => row?.recipient || row?.to || row?.recipientName || row?.recipient_name || row?.target || row?.targetAgentId || '',
             row => row?.summary || row?.text || row?.message || '',
         ]);
-        this._messageEdgesSectionEl.style.display = '';
+        this._hasMessageEdges = true;
+        this._syncMessagesSectionVisibility();
         if (signature === this._renderSignatures.messageEdges) return;
         this._renderSignatures.messageEdges = signature;
         replaceChildren(this._messageEdgesBodyEl, [...messages].reverse().map(message => this._messageEdgeRow(message)));
@@ -4230,6 +4245,7 @@ export class ActivityPanel {
         for (const node of this._agentSections) {
             if (node) node.style.display = '';
         }
+        this._syncMessagesSectionVisibility();
         this._applyActiveTab();
     }
 
@@ -4822,6 +4838,19 @@ export class ActivityPanel {
         this._directorFeedIds.clear();
         this._dependencies = null;
         if (this._ownsToast) new DisposerRegistry('ActivityPanel').add(() => this.toast?.destroy?.()).dispose();
+        if (this.dom?.panelMessages) {
+            this.dom.panelMessages.style.display = '';
+            const msgSection = this.dom.panelMessages.closest?.('[data-section]');
+            if (msgSection) {
+                msgSection.style.display = '';
+                const firstChild = msgSection.firstElementChild || msgSection.children?.[0] || null;
+                if (firstChild?.classList?.contains?.('activity-panel__section-title')) {
+                    firstChild.style.display = '';
+                }
+            }
+        }
+        this._hasTranscriptMessages = false;
+        this._hasMessageEdges = false;
         this.toast = null;
         this.dom = null;
         this._toolEls = null;
@@ -4850,6 +4879,8 @@ export class ActivityPanel {
         this._relationshipsSectionEl = null;
         this._relationshipsBodyEl = null;
         this._messageEdgesSectionEl = null;
+        this._hasTranscriptMessages = false;
+        this._hasMessageEdges = false;
         this._messageEdgesBodyEl = null;
         this._executionTreeSectionEl = null;
         this._executionTreeBodyEl = null;

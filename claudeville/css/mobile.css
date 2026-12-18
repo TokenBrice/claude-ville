@@ -133,7 +133,8 @@
     :root[data-cv-profile="mobile"] .topbar__center {
         grid-area: 2 / 1;
         height: 44px;
-        padding-top: 6px;
+        /* 3 + 38px NEEDS YOU slot + 3 = the 44px row, so its rim never clips. */
+        padding-top: 3px;
     }
 
     :root[data-cv-profile="mobile"] .topbar__badges,
@@ -158,6 +159,45 @@
     :root[data-cv-profile="mobile"] .topbar__right > .topbar__icon-btn--action:not(#topbarChronicle) {
         grid-area: 2 / 4;
     }
+
+    :root[data-cv-profile="mobile"] .world-dock {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        max-width: calc(100vw - 104px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    }
+
+    /* Settings on a phone: one column (including expanded Diagnostics), labels
+       wrap, button groups take their own full-width row below the label, and
+       no control pushes the dialog wider than the screen. */
+    :root[data-cv-profile="mobile"] .settings-controls,
+    :root[data-cv-profile="mobile"] .settings-diagnostics {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    :root[data-cv-profile="mobile"] .settings-control:has(.settings-control__buttons) {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto;
+    }
+
+    :root[data-cv-profile="mobile"] .settings-control__label {
+        white-space: normal;
+    }
+
+    :root[data-cv-profile="mobile"] .settings-control > :not(.settings-control__copy) {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    :root[data-cv-profile="mobile"] .settings-control__buttons {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-self: start;
+        flex-wrap: wrap;
+    }
+
+    :root[data-cv-profile="mobile"] .settings-control:has(.settings-control__buttons) .settings-control__detail {
+        grid-row: 3;
+    }
 }
 
 /* ── World dock: the same walnut tab, finger-sized ──
@@ -173,7 +213,9 @@
     padding: 0 6px;
 }
 
-:root[data-cv-profile="mobile"] .world-read {
+:root[data-cv-profile="mobile"] .world-read,
+:root[data-cv-profile="mobile"] #worldReadLock,
+:root[data-cv-profile="mobile"] #worldGlass {
     min-width: 44px;
     height: 44px;
 }
@@ -230,12 +272,12 @@
 }
 
 :root[data-cv-profile="mobile"] .sidebar:not([data-cv-drawer="open"]) {
-    left: max(12px, env(safe-area-inset-left));
+    left: max(8px, env(safe-area-inset-left));
     width: auto;
     padding: 3px 5px;
     border: 3px solid transparent;
     border-top-width: 0;
-    border-image: url("../assets/ui/walnut.png") 3 fill / 0 3px 3px / 0 stretch;
+    border-image: url("../assets/ui/walnut.png") 3 fill / 0 3px 3px / 0 repeat;
     background: transparent;
     box-shadow: none;
     image-rendering: pixelated;
@@ -255,6 +297,38 @@
     padding: 0 12px 0 34px;
     border-bottom: 0;
     animation: none;
+}
+
+/* Under 420px the closed drawer tab (8px in, a 3-digit count: 83px) and the
+   dock (295px) would meet: at 390px by 4px, at 360px by 34px. Both tabs and
+   the dock's keys give up side padding, never the 44px targets or the type:
+   tab 75px, dock 263px (well keys 44 | 44 | 67, READ 44, compass 44), which
+   leaves 36px between them at 390px and 6px at 360px. */
+@media (max-width: 419px) {
+    :root[data-cv-profile="mobile"] .world-dock {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        max-width: calc(100vw - 92px - env(safe-area-inset-left) - env(safe-area-inset-right));
+        gap: 2px;
+        padding-inline: 3px;
+    }
+
+    :root[data-cv-profile="mobile"] .world-dock .topbar__well > .topbar__sound-btn {
+        min-width: 44px;
+        padding: 0 2px;
+    }
+
+    :root[data-cv-profile="mobile"] .world-dock .world-read {
+        padding: 0 4px;
+    }
+
+    :root[data-cv-profile="mobile"] .sidebar:not([data-cv-drawer="open"]) {
+        padding-inline: 3px;
+    }
+
+    :root[data-cv-profile="mobile"] .sidebar:not([data-cv-drawer="open"]) .sidebar__header {
+        padding-right: 8px;
+    }
 }
 
 :root[data-cv-profile="mobile"] .sidebar:not([data-cv-drawer="open"]) .sidebar__count {
@@ -388,7 +462,11 @@
         padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
         border-top: 1px solid var(--seam);
         border-left: 0;
-        box-shadow: inset 0 1px 0 var(--line-2);
+        box-shadow: inset 0 1px 0 var(--seam-brass);
+    }
+
+    :root[data-cv-profile="mobile"] .activity-panel__pin-strip {
+        box-shadow: inset 0 1px 0 var(--seam-brass);
     }
 
     :root[data-cv-profile="mobile"] .activity-panel[inert] {
@@ -601,6 +679,11 @@
 
 :root[data-cv-profile="mobile"] .dashboard__bell {
     grid-template-columns: minmax(0, 1fr);
+}
+
+:root[data-cv-profile="mobile"] .dashboard__bell--compact > .dash-card--call:not([data-featured="true"]) > .dash-card__call-footer {
+    flex: 1 0 100%;
+    padding: 0 12px 8px 16px;
 }
 
 :root[data-cv-profile="mobile"] .dash-card__header {

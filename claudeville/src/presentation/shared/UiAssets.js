@@ -54,6 +54,30 @@ export const EVENSONG_EMBLEM_PATH = 'assets/ui/evensong-emblem.png';
 export const EMPTY_VILLAGE_VIGNETTE_PATH = 'assets/ui/empty-village.png';
 
 /** Return the relative `assets/ui/providers/<key>.png` path for a provider, or null. */
+// The one pixel × on the 8-unit grid (the same path as #panelClose and the
+// inline copies in index.html), drawn at 2x by `.cv-close-btn > svg`.
+const CLOSE_GLYPH_PATH = 'M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z';
+
+/** Dress a JS-built close button as the shared `.cv-close-btn` with the pixel ×. Without SVG support the button keeps its text. */
+export function decorateCloseButton(button) {
+    if (!button) return button;
+    button.classList?.add?.('cv-close-btn');
+    const doc = globalThis.document;
+    if (typeof doc?.createElementNS !== 'function' || typeof button.replaceChildren !== 'function') return button;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 8 8');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    const path = doc.createElementNS(ns, 'path');
+    path.setAttribute('fill', 'currentColor');
+    path.setAttribute('d', CLOSE_GLYPH_PATH);
+    svg.appendChild(path);
+    button.replaceChildren(svg);
+    return button;
+}
+
 export function providerCrestPath(provider) {
     const raw = String(provider || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     const key = PROVIDER_CREST_KEYS[raw] || null;

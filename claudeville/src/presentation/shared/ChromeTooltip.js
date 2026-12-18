@@ -37,9 +37,21 @@ export function installChromeTooltip(doc = document) {
         if (tip.matches(':popover-open')) tip.hidePopover();
         closedAt = performance.now();
     };
+    const hasBlockingSurface = () => {
+        if (doc.querySelector?.('.modal-overlay[aria-hidden="false"], [data-popover-open="true"]')) return true;
+        const grammar = doc.getElementById?.('worldGrammar');
+        if (typeof grammar?.hidePopover === 'function' && typeof grammar.matches === 'function') {
+            try {
+                if (grammar.matches(':popover-open')) return true;
+            } catch {
+                // Ignore unsupported :popover-open selector.
+            }
+        }
+        return false;
+    };
     const show = target => {
         pending = null;
-        if (!target.isConnected) return;
+        if (!target.isConnected || hasBlockingSurface()) return;
         if (anchor) hide();
         const names = getComputedStyle(target).anchorName;
         target.style.setProperty('anchor-name', names && names !== 'none' ? `${names}, ${ANCHOR}` : ANCHOR);
@@ -66,6 +78,7 @@ export function installChromeTooltip(doc = document) {
         if (target && (target === anchor || target === pending) && !target.contains(event.relatedTarget)) hide();
     };
 
+    const onTipToggle = event => { if (event.newState === 'closed') hide(); };
     const handlers = {
         pointerover: event => { if (event.pointerType !== 'touch') request(targetOf(event.target)); },
         pointerout: event => leave(event, targetOf(event.target)),
@@ -77,10 +90,14 @@ export function installChromeTooltip(doc = document) {
         focusout: event => leave(event, targetOf(event.target)),
         pointerdown: hide,
         keydown: event => { if (event.key === 'Escape') hide(); },
+        'cv:modal-open': hide,
+        'cv:popover-open': hide,
     };
+    tip.addEventListener?.('toggle', onTipToggle);
     for (const [type, handler] of Object.entries(handlers)) doc.addEventListener(type, handler, true);
     return () => {
         hide();
+        tip.removeEventListener?.('toggle', onTipToggle);
         for (const [type, handler] of Object.entries(handlers)) doc.removeEventListener(type, handler, true);
     };
 }

@@ -22,9 +22,13 @@ function village(size) {
 for (const size of [103, 150]) {
     test(`collapsed sidebar counts ${size} agents without enumerating them, then expands synchronously`, t => {
         const world = village(size);
+        const sidebarIncident = Object.assign(new MiniElement('button'), { hidden: true });
+        const incidentCount = Object.assign(new MiniElement('span'), { className: 'sidebar__incident-count', textContent: '0' });
+        sidebarIncident.append(incidentCount);
         const elements = {
             sidebar: new MiniElement(), agentList: new MiniElement(), agentCount: new MiniElement(),
             attentionShelf: new MiniElement(), sidebarToggle: new MiniElement('button'),
+            sidebarIncident,
         };
         elements.sidebar.append(elements.agentList);
         const document = Object.assign(new MiniElement(), {
@@ -50,6 +54,8 @@ for (const size of [103, 150]) {
         world.addAgent({ id: 'new', name: 'Newest', status: 'errored', projectPath: '/repo' });
         sidebar.render();
         assert.equal(elements.agentCount.textContent, String(size));
+        assert.equal(elements.sidebarIncident.hidden, false);
+        assert.equal(incidentCount.textContent, '1');
         assert.equal(reads.mock.callCount(), 0);
         assert.equal(search.mock.callCount(), 0);
         assert.equal(shelf.mock.callCount(), 0);

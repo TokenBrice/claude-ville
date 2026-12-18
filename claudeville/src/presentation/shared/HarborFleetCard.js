@@ -22,7 +22,7 @@ import {
     isForcePush,
     pullRequestIdentity,
 } from '../character-mode/HarborState.js';
-import { HARBOR_EMBLEM_CLASSES, harborEmblemPath } from './UiAssets.js';
+import { decorateCloseButton, HARBOR_EMBLEM_CLASSES, harborEmblemPath } from './UiAssets.js';
 
 const FLEET_SHIP_TIERS = Object.freeze([
     Object.freeze({ key: 'flagship', minCommits: 10 }),
@@ -681,7 +681,7 @@ export class HarborFleetCard {
         const title = node('h2', 'harbor-fleet-card__title', model.title);
         title.title = model.branch ? `${model.project} (${model.branch})` : model.project;
         titleRow.append(title);
-        const close = node('button', 'harbor-fleet-card__close', '×');
+        const close = decorateCloseButton(node('button', 'harbor-fleet-card__close', '×'));
         close.type = 'button';
         close.dataset.focusKey = 'close';
         close.setAttribute('aria-label', model.mode === 'pr-cutter' ? 'Close pull request card' : 'Close fleet card');
