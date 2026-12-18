@@ -2,6 +2,24 @@
 
 ---
 
+## v0.79.1 — *The Sunlit Brass* · Dec 18, 2026
+
+Google's **Gemini Helium** (`gemini-helium`) joins the village as a full-featured solar-aether aeronaut (`agent.gemini.helium`) with all 14 action-strip animations, 3 reactive portraits, verified pricing, a 1M context window, and first-class `minimal` effort support—paired with a five-phase walnut-and-brass UI unification across desktop, mobile, and strip profiles.
+
+- **Gemini Helium model, pricing, context & first-class `minimal` effort.**
+  - Adds `gemini.helium` (`claudeville/src/config/models.json`, revision `2026-12-18`, regenerated `models.generated.js`) matching normalized aliases `gemini-helium`, `gemini-4-helium`, and `4-helium` (covering Antigravity slugs like `gemini-helium-minimal` / `gemini-helium-xhigh` and display labels like `Gemini Helium (Minimal)`), labelled `Gemini Helium` / `Helium` (`modelClass: "helium"`, `modelTier: "swift"`, `mood: "quick"`, `paletteKey: "gemini"`).
+  - Priced at **$1.50 input / $7.50 output / $0.075 cache read** (95% discount) / **$0.50 cache write** per MTok with a **1,000,000-token** context window (verified Dec 18, 2026 against Artificial Analysis / Google DeepMind release specs; previously fell through to `default:gemini` at `$0.50/$3.00`, `agent.gemini.base`).
+  - Promotes **`minimal`** to a first-class reasoning effort level across `antigravity.js`, `t3Lineage.js`, `ModelVisualIdentity.js` (`min`, distinct from `low` with no floor ring), `ActivityPanel.js` (`Minimal`), `AgentMood.js`, `AvatarCanvas.js` (plus a solar-orb `helium` insignia), and `NeonEffortPrism.js`, with a synthetic fixture (`scripts/adapters/fixtures/antigravity/helium-minimal.jsonl`) and unit test coverage.
+- **Full Neon-parity `agent.gemini.helium` sprite suite (`46 → 47` roster).**
+  - Ships a PixelLab Pro 8-direction base sheet (`sheet.png`, `736×920`, 48 colors, binary alpha, `walk` + `breathingIdle`), a complete 14-group, 55-row `actions.png` (`736×5060`: `read`, `wait`, `sit`, `strike`, `tinker`, `gaze`, `run`, `celebrate`, `doze`, `drink`, `errored`, `plan`, `talk`, `think`), 3 reactive `64×64` portraits (`portrait{,.alert,.celebrate}.png`), authored `glass-rune` material/emissive/occluder sidecars (`author-roster-channels.mjs`), behind-head effort regalia calibration (`ProviderEffortRegalia.js`), Chronicle archetype (`Helium Aeronaut`), `model-lineup` slot (`WorldScenarios.js`), and updated `anchors.json`, `roster-palettes.json`, `identity-palette-parity.json`, and `assetVersion` (`2026-12-18-v080-helium`).
+- **Walnut chrome, popover coordination, dashboard density & profile parity.**
+  - Unifies desktop walnut-and-brass chrome tokens (`--bg-0..3`, `--seam-brass` hairlines, 3×3 corner studs, lifted `--ink-3`/`--ink-4`, stale-chip contrast, and chrome-ramp/attn-face contrast guards in `theme-tokens.mjs`).
+  - Coordinates Sound, Spend, and Connection popovers with unified `cv-frame--bg2` framing, mutual exclusion, hover-leave grace, keyboard/click pinning, tooltip/modal stacking, eager modal live regions, and modal-scoped toasts.
+  - Improves Dashboard density and legibility: provider hue pips in the bell lane, compact bell lane at ≥4 cards with featured hero and detail restoration, crew/parent cross-refs replacing exposed kid strips, centered desktop top bar with non-lead `ERROR`/`LIMIT` mini-wells, calmer sidebar incident shelf and scroll gutter, and `Chronicle` Illuminator C5 sizing.
+  - Tightens mobile (`/m/`) and strip (`/strip/`) profile parity: stacked mobile controls with 44px targets, centered portrait attention slot, aligned strip rail counts/oldest-bucket classes, duplicate toast suppression, crisp 8×8 SVG controls, and 4 new UI regression test suites (`chrome-polish-p4`, `dashboard-density`, `popover-coordination`, `profile-parity-p5`).
+
+---
+
 ## v0.79.0 — *The Waking Company* · Dec 17, 2026
 
 Every villager across the refreshed 46-character roster now moves with full 14-group `PixMiniMax` action strips (`55` rows, `736×5060`), complete 8-direction conversation, night-time bench dozing, Plan Mode scroll reading, and a held north-facing errored stance—joined by third-body swarm variety for flagship models, a rebuilt Guild Vanguard Codex default pair, a DeepSeek Flash `.b` reasoning ladder, and 8-direction animated village wildlife.
