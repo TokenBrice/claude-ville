@@ -53,9 +53,9 @@ test('terrain:static sets reliefMaterial flag iff frontierEnabled is true', () =
     assert.equal((noGpuTerrain.flags & GPU_RECORD_FLAGS.reliefMaterial) !== 0, false);
 });
 
-test('MAX_SURFACE_PAGES is 96 and FRAME_UNIFORM_BYTES stays 960 with 512px safety guard intact', () => {
+test('MAX_SURFACE_PAGES is 96 and FRAME_UNIFORM_BYTES stays 928 with 512px safety guard intact', () => {
     assert.equal(MAX_SURFACE_PAGES, 96);
-    assert.equal(FRAME_UNIFORM_BYTES, 960);
+    assert.equal(FRAME_UNIFORM_BYTES, 928);
 
     const world = new GpuWorldRendererWebGPU(null, { enabled: false });
     const emptyView = { id: 'empty' };

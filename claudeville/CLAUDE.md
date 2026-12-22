@@ -24,7 +24,7 @@ ClaudeVille uses static HTML/CSS, vanilla ES modules and Node `>=22.13.0` built-
 
 `services/villageWeather.js` fetches the timezone city’s Open-Meteo forecast at most hourly when a live browser opts in. See [the weather API contract](../docs/local-api.md#village-weather).
 
-Client session collection runs through `collectSessionsForClients()`, which folds unresolved `tool_pending` residents from `services/sessionResidency.js` into the live list. Completed turns get only the browser’s 90-second data grace after roster removal. `watchManager.js` passes `ACTIVE_THRESHOLD_MS` (two minutes) to ordinary discovery. Process evidence and active push-only sessions can outlive that window. Retention does not widen the watch topology.
+Client session collection runs through `collectSessionsForClients()`, which folds residents from `services/sessionResidency.js` into the live list: unresolved `tool_pending` calls and open questions, finished leads until they are answered or their Hobotnica/T3 Code thread is settled, and leads silent mid-turn for up to five minutes. Finished subagents and headless runs get only the browser’s 90-second data grace after roster removal. See [“A finished lead is your move”](../docs/design-decisions.md#a-finished-lead-is-your-move-not-idle). `watchManager.js` passes `ACTIVE_THRESHOLD_MS` (two minutes) to ordinary discovery. Process evidence and active push-only sessions can outlive that window. Retention does not widen the watch topology.
 
 Explicit `sessionEndedAt` evidence (OMP `session_exit`, or an opt-in Claude `SessionEnd` hook) bypasses roster-absence grace and removes village presence immediately via the existing gate departure. A completed turn is not a session end; a resumed session clears the marker and arrives normally.
 

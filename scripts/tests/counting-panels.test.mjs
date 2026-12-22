@@ -48,7 +48,7 @@ test('UI-1 (Q4): completed folds into idle, and rate-limited reads LIMIT everywh
     assert.equal(bucketWord('quiet', 'upper'), 'IDLE');
     assert.equal(statusWord(AgentStatus.RATE_LIMITED, 'upper'), 'LIMIT');
     assert.equal(bucketWord('quota'), 'Limit');
-    assert.equal(offFrameTallyText([AgentStatus.COMPLETED, AgentStatus.IDLE]), '2 idle');
+    assert.equal(offFrameTallyText([{ status: AgentStatus.COMPLETED }, { status: AgentStatus.IDLE }]), '2 idle');
     // Attention words keep the actionable states apart.
     const actionable = [AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED, AgentStatus.WAITING]
         .map(status => statusWord(status));

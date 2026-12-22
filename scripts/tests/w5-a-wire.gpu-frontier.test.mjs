@@ -51,16 +51,16 @@ test('HDR/P3 mark WGSL has only its entry points and shared frame and batch bind
 });
 
 test('the Frontier suffix round-trips its uint row and clears reused staging when disabled', () => {
-    assert.equal(FRAME_UNIFORM_BYTES, 960);
-    assert.deepEqual(['planarRect', 'basinParams', 'depthRange', 'frontier'].map(k => FRAME_UNIFORM_LAYOUT.byName[k].offset), [896, 912, 928, 944]);
+    assert.equal(FRAME_UNIFORM_BYTES, 928);
+    assert.deepEqual(['planarRect', 'basinParams', 'depthRange', 'frontier'].map(k => FRAME_UNIFORM_LAYOUT.byName[k].offset), [864, 880, 896, 912]);
     assert.deepEqual(['supportH', 'surfaceOffset'].map(k => BATCH_UNIFORM_LAYOUT.byName[k].offset), [52, 56]);
     const staging = createUniformViews(FRAME_UNIFORM_BYTES);
     const planarRect = [-33, 72, 256, 80];
     writeFrameUniforms(staging, resolveFrontierFrame(31, { planarRect, basinHandle: 2, waterH: -1, fieldRevision: 0xf0000001 }));
-    assert.deepEqual([...staging.f32.slice(224, 236)], [...planarRect, -1, 2, 8, 2, -2048, 6144, 1 / 8192, 8]);
-    assert.deepEqual([...staging.u32.slice(236)], [31, 2, 0xf0000001, 0]);
+    assert.deepEqual([...staging.f32.slice(216, 228)], [...planarRect, -1, 2, 8, 2, -2048, 6144, 1 / 8192, 8]);
+    assert.deepEqual([...staging.u32.slice(228)], [31, 2, 0xf0000001, 0]);
     writeFrameUniforms(staging, resolveFrontierFrame(0));
-    assert.ok(staging.u32.slice(224).every(v => v === 0));
+    assert.ok(staging.u32.slice(216).every(v => v === 0));
     for (const [name, bit] of Object.entries({ RELIEF: 131072, SURFACE_DEPTH: 262144, MIRROR_SOURCE: 524288, SHAFT_RECEIVER: 1048576 })) {
         assert.ok(RECORD_CONSTANTS_WGSL.includes('RECORD_FLAG_' + name + ': u32 = ' + bit + 'u;'));
     }

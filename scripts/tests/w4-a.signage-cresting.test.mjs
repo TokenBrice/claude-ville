@@ -29,7 +29,6 @@ import {
 } from '../../claudeville/src/presentation/character-mode/BuildingPlaques.js';
 import {
     CREST_CHIP,
-    CREST_FULL_AGE_MS,
     attentionKeyAt,
     attentionMarkRecords,
     attentionScreenRects,
@@ -41,6 +40,7 @@ import {
 import { drawCrowdClusterBadges } from '../../claudeville/src/presentation/character-mode/CrowdClusterOverlay.js';
 import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
+import { OverlayOccupancyGrid } from '../../claudeville/src/presentation/character-mode/SlotAuction.js';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { LABEL_INK } from '../../claudeville/src/presentation/character-mode/WorldLabelKit.js';
 import { buildingHoverLine, hoverPlateLines, placeHoverPlate } from '../../claudeville/src/presentation/shared/WorldHoverPlate.js';
@@ -556,9 +556,15 @@ const ctx7 = { font: '', measureText: text => ({ width: String(text).length * 7 
 const camera = { worldToScreen: (x, y) => ({ x, y: y + 300 }) };
 const viewport = { width: 1600, height: 900 };
 const NOW = 50_000_000;
+// A frame too narrow for a full plate: every plate falls back to its chip.
+const NARROW = { width: 120, height: 900 };
 
 function waiting(id, x, ageMs, extra = {}) {
     return { x, y: 0, agent: { id, name: `Agent ${id}`, status: AgentStatus.WAITING_ON_USER, statusSince: ageMs == null ? null : NOW - ageMs }, ...extra };
+}
+
+function finished(id, x, ageMs, extra = {}) {
+    return { x, y: 0, agent: { id, name: `Agent ${id}`, status: AgentStatus.COMPLETED, turnState: 'awaiting_input', awaitingSince: NOW - ageMs }, ...extra };
 }
 
 function plateFor(layout, id) {
@@ -572,7 +578,7 @@ test('crest chip geometry: 43 px single (age), 29 / 36 px group (count), 54 px e
     assert.equal(crestChipWidth(1), 29);
     assert.equal(crestChipWidth(2), 36);
     assert.deepEqual([45_000, 4 * 60_000, 12 * 60_000, 3_600_000, 26 * 3_600_000].map(crestAgeText), ['45s', '4m', '12m', '1h', '1d']);
-    const single = layoutAttentionPlates(ctx7, { sprites: [waiting('a', 400, 45_000)], camera, viewport, now: NOW });
+    const single = layoutAttentionPlates(ctx7, { sprites: [waiting('a', 60, 45_000)], camera, viewport: NARROW, now: NOW });
     const chip = single.plates[0];
     assert.equal(chip.compact, true);
     assert.equal(width(chip), 43);
@@ -580,39 +586,145 @@ test('crest chip geometry: 43 px single (age), 29 / 36 px group (count), 54 px e
     assert.equal(chip.chip.text, '45s');
     assert.equal(chip.text, 'Agent a', 'the plate keeps its full-plate fields');
 
-    const trio = layoutAttentionPlates(ctx7, { sprites: ['a', 'b', 'c'].map((id, i) => waiting(id, 400 + i * 30, 60_000 + i)), camera, viewport, now: NOW });
+    const trio = layoutAttentionPlates(ctx7, { sprites: ['a', 'b', 'c'].map((id, i) => waiting(id, 30 + i * 30, 60_000 + i)), camera, viewport: NARROW, now: NOW });
     assert.equal(trio.plates.length, 1);
     assert.equal(trio.plates[0].chip.text, '3');
     assert.equal(width(trio.plates[0]), 29);
     assert.equal(trio.beacons.length, 3, 'every member keeps its beacon');
     assert.equal(trio.plates[0].tier, 1, 'age notches for the oldest member');
 
-    const dozen = layoutAttentionPlates(ctx7, { sprites: Array.from({ length: 12 }, (_, i) => waiting(`g${i}`, 400 + i * 6, 10_000 + i)), camera, viewport, now: NOW });
+    const dozen = layoutAttentionPlates(ctx7, { sprites: Array.from({ length: 12 }, (_, i) => waiting(`g${i}`, 20 + i * 6, 10_000 + i)), camera, viewport: NARROW, now: NOW });
     assert.equal(dozen.plates[0].chip.text, '12');
     assert.equal(width(dozen.plates[0]), 36);
 
-    const edge = layoutAttentionPlates(ctx7, { sprites: [waiting('far', 2400, 45_000)], camera, viewport, now: NOW });
+    const edge = layoutAttentionPlates(ctx7, { sprites: [waiting('far', 2400, 45_000)], camera, viewport: NARROW, now: NOW });
     assert.equal(edge.plates[0].side, 'right');
     assert.equal(width(edge.plates[0]), 54, 'the arrow cell in front of the chip');
 });
 
-test('the full plate returns on hover, selection, A hold, READ, The Glass and a 5-minute wait', () => {
-    const base = { camera, viewport, now: NOW };
-    const sprites = () => [waiting('a', 400, 45_000), waiting('b', 1000, 30_000)];
+test('a wait is named from its first second: word, name, then the observed reason', () => {
+    const layout = layoutAttentionPlates(ctx7, {
+        sprites: [
+            waiting('a', 400, 0),
+            { x: 1000, y: 0, agent: { ...waiting('b', 0, 45_000).agent, waitReason: 'question' } },
+            { x: 2400, y: 0, agent: { ...waiting('far', 0, 45_000).agent, waitReason: 'plan_review' } },
+        ],
+        camera, viewport, now: NOW,
+    });
+    assert.ok(layout.plates.every(plate => plate.compact === false));
+    assert.equal(plateFor(layout, 'a').text, 'Agent a');
+    assert.equal(plateFor(layout, 'b').text, 'Agent b · Asked you a question');
+    assert.equal(plateFor(layout, 'far').text, 'Agent far · Plan needs review');
+});
+
+test('a plate gives up its reason, then its name, for a clear slot; it widens again only after the dwell', () => {
+    const agent = { ...waiting('b', 0, 45_000).agent, waitReason: 'question' };
+    const state = {};
+    // `wall`: how far each side of the beacon a neighbour's label leaves free.
+    const frame = (wall, dwellNow) => {
+        const occupancyGrid = new OverlayOccupancyGrid();
+        occupancyGrid.beginFrame();
+        if (wall) {
+            occupancyGrid.reserve(0, 0, 800 - wall, 900, 1, 0);
+            occupancyGrid.reserve(800 + wall, 0, 1600, 900, 1, 1);
+        }
+        return layoutAttentionPlates(ctx7, { sprites: [{ x: 800, y: 0, agent }], camera, viewport, now: NOW, occupancyGrid, state, dwellNow }).plates[0];
+    };
+    assert.equal(frame(0, 0).text, 'Agent b · Asked you a question');
+    assert.equal(frame(100, 100).text, 'Agent b', 'the name alone');
+    assert.equal(frame(30, 200).compact, true, 'the crest chip');
+    assert.equal(frame(0, 300).compact, true, 'room again: held for the dwell');
+    assert.equal(frame(0, 900).text, 'Agent b · Asked you a question');
+});
+
+test('many waits of every kind at once: no plate overlaps another, and every wait stays covered', () => {
+    const statuses = [AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED];
+    const sprites = Array.from({ length: 18 }, (_, i) => {
+        const sprite = waiting(`m${i}`, 300 + (i % 6) * 110, 30_000 + i * 1000, { y: Math.floor(i / 6) * 90 });
+        sprite.agent.status = statuses[i % 3];
+        sprite.agent.waitReason = i % 3 ? null : 'question';
+        return sprite;
+    });
+    for (const list of [sprites, sprites.map(sprite => ({ ...sprite, x: sprite.x + 1100 }))]) {
+        const { plates } = layoutAttentionPlates(ctx7, { sprites: list, camera, viewport, now: NOW });
+        assert.equal(new Set(plates.flatMap(plate => plate.ids)).size, 18);
+        for (const [i, a] of plates.entries()) {
+            assert.ok(a.rect.left >= 0 && a.rect.right <= viewport.width);
+            for (const b of plates.slice(i + 1)) {
+                assert.ok(a.rect.right <= b.rect.left || b.rect.right <= a.rect.left || a.rect.bottom <= b.rect.top || b.rect.bottom <= a.rect.top,
+                    `${a.key} and ${b.key} overlap`);
+            }
+        }
+    }
+});
+
+test('an edge too short for the full plates docks chips inside the frame', () => {
+    const phone = { width: 390, height: 700 };
+    const above = (id, x, status) => ({ x, y: -900, agent: { ...waiting(id, 0, 45_000).agent, status } });
+    const { plates } = layoutAttentionPlates(ctx7, {
+        sprites: [above('a', 300, AgentStatus.WAITING_ON_USER), above('b', 380, AgentStatus.ERRORED), above('c', 390, AgentStatus.RATE_LIMITED)],
+        camera, viewport: phone, now: NOW,
+    });
+    assert.deepEqual(plates.map(plate => plate.compact), [true, true, true]);
+    const [a, b, c] = plates.map(plate => plate.rect).sort((p, q) => p.left - q.left);
+    assert.ok(a.left >= 8 && a.right + 4 <= b.left && b.right + 4 <= c.left && c.right <= phone.width - 8);
+});
+
+test('your move: a calm named plate after every urgent one, without beacon, notch or count', () => {
+    const layout = layoutAttentionPlates(ctx7, {
+        sprites: [finished('lead', 400, 12 * 60_000), waiting('urgent', 1000, 20 * 60_000)],
+        camera, viewport, now: NOW,
+    });
+    assert.deepEqual(layout.plates.map(plate => plate.word), ['NEEDS YOU', 'YOUR MOVE']);
+    assert.equal(layout.count, 1, 'only the urgent agent counts');
+    assert.deepEqual(layout.beacons.map(beacon => beacon.id), ['urgent']);
+    const plate = plateFor(layout, 'lead');
+    assert.equal(plate.color, STATUS_VISUALS.completed.color);
+    assert.equal(plate.text, 'Agent lead');
+    assert.equal(plate.age, '12m', 'minute grain: nothing ticks');
+    assert.equal(plate.tier, null);
+    // A finished subagent, a headless run or a settled thread is nobody's move.
+    for (const extra of [{ isSubagent: true }, { headless: true }, { settledAt: NOW }]) {
+        const lead = finished('lead', 400, 0);
+        Object.assign(lead.agent, extra);
+        assert.equal(layoutAttentionPlates(ctx7, { sprites: [lead], camera, viewport, now: NOW }).plates.length, 0);
+    }
+    // Beyond the frame it is counted, never docked on the edge.
+    const away = layoutAttentionPlates(ctx7, { sprites: [finished('lead', 2400, 0)], camera, viewport, now: NOW });
+    assert.equal(away.plates.length, 0);
+    assert.equal(away.tallies[0].text, '1 your move');
+    // Theatre and postcards keep their silence.
+    assert.equal(layoutAttentionPlates(ctx7, { sprites: [finished('lead', 400, 0)], camera, viewport, now: NOW, theatreMode: true }).plates.length, 0);
+});
+
+test('ten finished leads: the four longest waits are named, the rest keep a check chip, a knot counts itself', () => {
+    const spread = Array.from({ length: 10 }, (_, i) => finished(`f${i}`, 200 + (i % 5) * 300, (i + 1) * 60_000, { y: i < 5 ? 0 : 300 }));
+    const { plates } = layoutAttentionPlates(ctx7, { sprites: spread, camera, viewport, now: NOW });
+    assert.equal(plates.length, 10);
+    assert.deepEqual(plates.filter(plate => !plate.compact).map(plate => plate.ids[0]), ['f9', 'f8', 'f7', 'f6']);
+    assert.ok(plates.filter(plate => plate.compact).every(plate => width(plate) === CREST_CHIP.single));
+
+    const knot = Array.from({ length: 10 }, (_, i) => finished(`f${i}`, 400 + i * 20, (i + 1) * 60_000));
+    const [group, ...rest] = layoutAttentionPlates(ctx7, { sprites: knot, camera, viewport, now: NOW }).plates;
+    assert.equal(rest.length, 0);
+    assert.equal(group.text, '10 · oldest Agent f9');
+});
+
+test('a hovered, selected, A-held or READ plate never shrinks to its chip', () => {
+    const base = { camera, viewport: NARROW, now: NOW };
+    const sprites = () => [waiting('a', 40, 45_000), waiting('b', 40, 30_000, { y: 200 })];
     const full = (options, id = 'a', list = sprites()) => {
         const plate = plateFor(layoutAttentionPlates(ctx7, { sprites: list, ...base, ...options }), id);
         return plate.compact === false && width(plate) === plate.widths.width;
     };
-    assert.equal(full({}), false, 'at rest: the chip');
+    assert.equal(full({}), false, 'no room: the chip');
     assert.equal(full({ hoveredAgentId: 'a' }), true, 'pointer over the body');
     assert.equal(full({ hoveredAgentId: 'a' }, 'b'), false, 'only the hovered agent');
-    assert.equal(full({}, 'a', [waiting('a', 400, 45_000, { hovered: true })]), true, 'the sprite\'s own hover flag');
+    assert.equal(full({}, 'a', [waiting('a', 40, 45_000, { hovered: true })]), true, 'the sprite\'s own hover flag');
     assert.equal(full({ selectedAgentId: 'a' }), true);
-    assert.equal(full({}, 'a', [waiting('a', 400, 45_000, { selected: true })]), true);
+    assert.equal(full({}, 'a', [waiting('a', 40, 45_000, { selected: true })]), true);
     assert.equal(full({ attentionHold: true }, 'b'), true, 'A holds every plate');
     assert.equal(full({ readMode: true }, 'b'), true);
-    assert.equal(full({}, 'a', [waiting('a', 400, CREST_FULL_AGE_MS - 1)]), false);
-    assert.equal(full({}, 'a', [waiting('a', 400, CREST_FULL_AGE_MS)]), true, '>= 5 min: the full plate at rest');
     assert.equal(full({ compact: false }), true, 'callers may keep the wide plates');
 
     // Pointer over the chip: the key it hands back brings the full plate.
@@ -626,7 +738,7 @@ test('the full plate returns on hover, selection, A hold, READ, The Glass and a 
     assert.equal(attentionKeyAt(rest, 5, 5), null);
 
     // A group expands as one when any member is hovered.
-    const trio = ['a', 'b', 'c'].map((id, i) => waiting(id, 400 + i * 30, 60_000));
+    const trio = ['a', 'b', 'c'].map((id, i) => waiting(id, 30 + i * 30, 60_000));
     const group = plateFor(layoutAttentionPlates(ctx7, { sprites: trio, ...base, hoveredAgentId: 'c' }), 'a');
     assert.equal(group.compact, false);
     assert.equal(group.members, 3, 'expanding never regroups the knot');
@@ -640,7 +752,7 @@ test('the full plate returns on hover, selection, A hold, READ, The Glass and a 
 test('a hovered plate holds full for the dwell after the pointer leaves, then rests as a chip', () => {
     const state = {};
     const frame = (clock, options = {}) => plateFor(layoutAttentionPlates(ctx7, {
-        sprites: [waiting('a', 400, 45_000)], camera, viewport, now: NOW, state, dwellNow: clock, ...options,
+        sprites: [waiting('a', 60, 45_000)], camera, viewport: NARROW, now: NOW, state, dwellNow: clock, ...options,
     }), 'a');
     assert.equal(frame(1000, { hoveredAgentId: 'a' }).compact, false);
     assert.equal(frame(1300).compact, false, 'held inside the 500 ms dwell');
@@ -649,9 +761,9 @@ test('a hovered plate holds full for the dwell after the pointer leaves, then re
 
 test('The Glass: a covered chip carries its full twin; the Glass pass draws only twins', () => {
     const layout = layoutAttentionPlates(ctx7, {
-        sprites: [waiting('a', 400, 45_000), waiting('b', 1000, 30_000)],
-        camera, viewport, now: NOW,
-        glassScreen: { cx: 400, cy: 300 },
+        sprites: [waiting('a', 60, 45_000), waiting('b', 60, 30_000, { y: 500 })],
+        camera, viewport: NARROW, now: NOW,
+        glassScreen: { cx: 60, cy: 300 },
     });
     const a = plateFor(layout, 'a');
     const b = plateFor(layout, 'b');
@@ -785,21 +897,29 @@ test('crest chips: the GPU mark records paint exactly the overlay chip pixels, i
     const previousDocument = globalThis.document;
     globalThis.document = { createElement: () => new RasterCanvas() };
     try {
-        const layout = layoutAttentionPlates(ctx7, {
+        const chips = layoutAttentionPlates(ctx7, {
             sprites: [
-                waiting('solo', 300, 90_000), // a notched single chip
-                ...['g1', 'g2', 'g3'].map((id, i) => waiting(id, 700 + i * 20, 20_000)), // a group chip
-                waiting('old', 1100, 6 * 60_000), // the full plate
+                waiting('solo', 60, 90_000), // a notched single chip
+                ...['g1', 'g2', 'g3'].map((id, i) => waiting(id, 30 + i * 20, 20_000, { y: 200 })), // a group chip
+                finished('calm', 60, 90_000, { y: 400 }), // a your-move chip
                 waiting('edge', 2400, 30_000), // an edge chip
+            ],
+            camera, viewport: NARROW, now: NOW,
+        });
+        assert.ok(chips.plates.every(plate => plate.compact) && chips.plates.length === 4);
+        const full = layoutAttentionPlates(ctx7, {
+            sprites: [
+                waiting('old', 1100, 6 * 60_000),
+                finished('calm', 500, 6 * 60_000),
+                waiting('edge', 2400, 30_000),
                 { ...waiting('up', 600, 10_000), y: -900 },
             ],
             camera, viewport, now: NOW,
         });
-        assert.ok(layout.plates.filter(plate => plate.compact).length >= 3);
-        assert.ok(layout.plates.some(plate => !plate.compact));
-        for (const scale of [1, 2]) {
-            const w = viewport.width * scale;
-            const h = viewport.height * scale;
+        assert.ok(full.plates.every(plate => !plate.compact) && full.plates.length === 4);
+        for (const [layout, frame, scale] of [[chips, NARROW, 1], [chips, NARROW, 2], [full, viewport, 1], [full, viewport, 2]]) {
+            const w = frame.width * scale;
+            const h = frame.height * scale;
             const overlay = new RasterCanvas(w, h);
             const overlayCtx = overlay.getContext('2d');
             overlayCtx.setTransform(scale, 0, 0, scale, 0, 0);
@@ -811,6 +931,7 @@ test('crest chips: the GPU mark records paint exactly the overlay chip pixels, i
             assert.deepEqual(gpu.px, overlay.px, `chip records match the overlay at scale ${scale}`);
             for (const record of records) {
                 if (!(record.flags & GPU_RECORD_FLAGS.actionMark)) continue;
+                assert.notEqual(record.source.at(record.sx, record.sy), STATUS_VISUALS.completed.color, 'your move takes no status gain');
                 for (let sy = record.sy; sy < record.sy + record.sh; sy++) {
                     for (let sx = record.sx; sx < record.sx + record.sw; sx++) {
                         const ink = record.source.at(sx, sy);
@@ -825,7 +946,7 @@ test('crest chips: the GPU mark records paint exactly the overlay chip pixels, i
             drawAttentionPlates(inkedCtx, layout, { inkOnly: true });
             assert.deepEqual(inked.px.map(ink => ink === ''), gpu.px.map(ink => ink !== ''));
             assert.deepEqual(inkedCtx.texts, overlayCtx.texts);
-            assert.ok(overlayCtx.texts.includes('1m') && overlayCtx.texts.includes('3'), 'chip ages and counts print');
+            if (layout === chips) assert.ok(overlayCtx.texts.includes('1m') && overlayCtx.texts.includes('3'), 'chip ages and counts print');
         }
     } finally {
         globalThis.document = previousDocument;

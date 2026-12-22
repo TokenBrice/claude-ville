@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const {
   getAllSessions, getCachedSessionsWithOverlays, getAllWatchPaths, getActiveProviders, getProviderHealth,
-  invalidateSessionCaches, normalizeDirtyDescriptor,
+  invalidateSessionCaches, normalizeDirtyDescriptor, orchestratedThreadState,
 } = require('../adapters');
 const { pruneTailStates } = require('../adapters/shared');
 const { compactGitEventsForWire, projectGitStateSignature } = require('../adapters/gitEvents');
@@ -85,7 +85,10 @@ function createWatchManager({
   const ACTIVE_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes
   // Sessions with unresolved tool calls are held past the active window so slow
   // work and prompts stay visible. Finished turns use the browser departure grace.
-  const sessionResidency = new SessionResidency({ registrySettled: session => claudeAdapter.registrySettled(session) });
+  const sessionResidency = new SessionResidency({
+    registrySettled: session => claudeAdapter.registrySettled(session),
+    threadState: orchestratedThreadState,
+  });
 
   let hookOverlayBroadcastTimer = null;
   let hookOverlayDelayed = false;

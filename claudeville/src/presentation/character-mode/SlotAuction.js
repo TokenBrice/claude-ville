@@ -760,6 +760,7 @@ const ATTENTION_WORD_WIDTHS = Object.freeze({
     'NEEDS YOU': precomputeWordCellWidths('NEEDS YOU'),
     ERROR: precomputeWordCellWidths('ERROR'),
     LIMIT: precomputeWordCellWidths('LIMIT'),
+    'YOUR MOVE': precomputeWordCellWidths('YOUR MOVE'),
     waiting_on_user: precomputeWordCellWidths('NEEDS YOU'),
     errored: precomputeWordCellWidths('ERROR'),
     rate_limited: precomputeWordCellWidths('LIMIT'),

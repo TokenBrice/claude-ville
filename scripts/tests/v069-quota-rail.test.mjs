@@ -801,6 +801,17 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     assert.match(stressedCards[3].allText(), /ANTIGRAVITY.*LIMIT.*3P 88% left/, 'Antigravity LIMIT badge sits cleanly on head with unclipped 3P fact');
     assert.match(stressedCards[3].title, /Gemini models 0% left/, 'Antigravity LIMIT tooltip carries explicit 0% left reading');
 
+    // A long badge moves the reading to the front of the second line, so the
+    // head row never overflows its card.
+    eventBus.emit('usage:updated', {
+        ...fullUsage,
+        quota: { ...fullUsage.quota, highestActiveLimit: { kind: 'weekly_all', usedPercent: 86, severity: 'warning', resetsAt: liveWeek } },
+    });
+    const warned = dash.quotaRailEl.querySelectorAll('.dashboard-quota')[0];
+    assert.match(warned.querySelector('.dashboard-quota__head').allText(), /WARNING/);
+    assert.doesNotMatch(warned.querySelector('.dashboard-quota__head').allText(), /left/);
+    assert.equal(warned.querySelector('.dashboard-quota__facts').children[0].textContent, '14% left');
+
     // Restore fullUsage for countdown ticker & signature checks.
     eventBus.emit('usage:updated', fullUsage);
 

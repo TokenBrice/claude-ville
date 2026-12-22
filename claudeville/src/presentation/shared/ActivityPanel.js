@@ -30,10 +30,12 @@ import {
 } from './Formatters.js';
 import { emitAgentDeselected, emitAgentSelected } from './AgentSelection.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
-import { bucketForStatus, isActionableStatus, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { bucketForAgent, isActionableStatus, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { TurnState } from '../../domain/services/StatusResolver.js';
 import { ATTENTION_PARTS } from './TopBar.js';
 import { Toast } from './Toast.js';
 import {
+    agentStatusWord,
     currentToolPresentation,
     DEPARTED_WORD,
     pixelIcon,
@@ -131,14 +133,6 @@ function chromeIcon(pathData) {
     return svg;
 }
 
-// i18n status labels arrive as `WORKING` or `Waiting for you`; the status
-// line reads in one voice, sentence case.
-function sentenceCase(text) {
-    const value = String(text || '');
-    if (!value || value !== value.toUpperCase()) return value;
-    return value.charAt(0) + value.slice(1).toLowerCase();
-}
-
 const ROMAN_NUMERALS = Object.freeze([
     [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
     [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
@@ -174,6 +168,7 @@ function promptPlanTodoNode(todo) {
     ]);
 }
 export const SECTION_ORDER = Object.freeze([
+    'final-message',
     'current-tool',
     'tool-history',
     'messages',
@@ -191,9 +186,10 @@ export const SECTION_ORDER = Object.freeze([
     'village-bonds',
 ]);
 
-// W4.4 (R10, §4.8) — exact 15-section mapping across the 3-tab Keep Folio:
-// LIVE (4), WORK (5), LIFE (6). `village` dissolves into the LIFE tab body.
+// W4.4 (R10, §4.8) — exact 16-section mapping across the 3-tab Keep Folio:
+// LIVE (5), WORK (5), LIFE (6). `village` dissolves into the LIFE tab body.
 export const TAB_OF_SECTION = Object.freeze({
+    'final-message': 'live',
     'current-tool': 'live',
     'tool-history': 'live',
     'messages': 'live',
@@ -624,15 +620,19 @@ export class ActivityPanel {
         this._workingDirectoryRowEl = null;
         this._workingDirectoryValueEl = null;
         this._workingDirectoryCopyBtn = null;
+        this._finalMessage = null;
+        this._resumeCommand = null;
         this._originalShellSections = [...(this.panelEl?.querySelectorAll?.('[data-section]') || [])]
             .filter(node => node?.parentNode)
             .map(node => ({ node, parent: node.parentNode }));
         this._ensurePinCompare();
         this._ensureOpenExternalAction();
         this._ensureWorkingDirectoryAction();
+        this._ensureResumeAction();
         this._ensureTabFolio();
         this._ensureCostLedgerDisclosure();
         this._mountExistingSections();
+        this._ensureFinalMessageSection();
         this._ensurePromptPlanSection();
         this._ensureExecutionTreeSection();
         this._ensureCausalWaterfallSection();
@@ -696,6 +696,8 @@ export class ActivityPanel {
             }
         };
         this._onWorkingDirectoryCopyClick = () => this._copyWorkingDirectory();
+        this._onResumeCopyClick = () => this._copyText(this._resumeCommand, 'resume command');
+        this._onFinalMessageCopyClick = () => this._copyText(this._finalMessage?.text, 'final message');
         this._onPinStripClick = (event) => {
             const cell = event.target?.closest?.('.activity-panel__pin-cell');
             const id = cell?.dataset?.agentId;
@@ -892,6 +894,8 @@ export class ActivityPanel {
         this._listeners.listen(this._pinToggleBtn, 'click', this._onPinToggleClick);
         this._listeners.listen(this._openHobotnicaBtn, 'click', this._onOpenHobotnicaClick);
         this._listeners.listen(this._workingDirectoryCopyBtn, 'click', this._onWorkingDirectoryCopyClick);
+        this._listeners.listen(this._resumeCopyBtn, 'click', this._onResumeCopyClick);
+        this._listeners.listen(this._finalMessageCopyBtn, 'click', this._onFinalMessageCopyClick);
         this._listeners.listen(document, 'click', this._onInteractionClick, true);
         this._listeners.listen(document, 'keydown', this._onInteractionKeydown, true);
         this._listeners.add(eventBus.on(EVENTS.AGENT_SELECTED, this._onAgentSelected));
@@ -1370,17 +1374,100 @@ export class ActivityPanel {
     }
 
     async _copyWorkingDirectory() {
-        if (this._destroyed) return;
-        const command = formatCdCommand(this.currentAgent?.projectPath);
-        if (!command) return;
+        await this._copyText(formatCdCommand(this.currentAgent?.projectPath), 'cd command');
+    }
+
+    async _copyText(text, noun) {
+        if (this._destroyed || !text) return;
         try {
-            await navigator.clipboard.writeText(command);
+            await navigator.clipboard.writeText(text);
             if (this._destroyed) return;
-            this.toast?.show('cd command copied to clipboard', 'success');
+            this.toast?.show(`${noun} copied to clipboard`, 'success');
         } catch {
             if (this._destroyed) return;
-            this.toast?.show('Could not copy cd command', 'warning');
+            this.toast?.show(`Could not copy ${noun}`, 'warning');
         }
+    }
+
+    // The provider's own way back into this session, under Workdir. The detail
+    // carries it; a session no CLI can resume shows no row.
+    _ensureResumeAction() {
+        if (this._resumeRowEl || !this._workingDirectoryRowEl) return;
+        const value = el('span', { className: 'activity-panel__value' });
+        const button = el('button', {
+            className: ['activity-panel__icon-btn', 'activity-panel__copy-btn'],
+            title: 'Copy resume command',
+            ariaLabel: 'Copy resume command',
+        }, [chromeIcon(COPY_ICON_PATH)]);
+        button.type = 'button';
+        const row = el('div', {
+            className: 'activity-panel__meta-row',
+            style: { display: 'none' },
+        }, [
+            el('span', { className: 'activity-panel__label', text: 'Resume' }),
+            value,
+            button,
+        ]);
+        this._workingDirectoryRowEl.after?.(row);
+        this._resumeRowEl = row;
+        this._resumeValueEl = value;
+        this._resumeCopyBtn = button;
+    }
+
+    // What the session said when it closed its turn, in full: the answer to
+    // read before the next prompt. Plain text, in the panel's one scroller.
+    _ensureFinalMessageSection() {
+        if (this._finalMessageSectionEl) return;
+        const button = el('button', {
+            className: ['activity-panel__icon-btn', 'activity-panel__copy-btn'],
+            title: 'Copy final message',
+            ariaLabel: 'Copy final message',
+        }, [chromeIcon(COPY_ICON_PATH)]);
+        button.type = 'button';
+        const text = el('div', { className: 'activity-panel__final-text' });
+        const note = el('div', { className: 'activity-panel__final-note', text: 'Cut at the size limit; the session holds the rest.' });
+        const section = el('div', {
+            className: 'activity-panel__section',
+            style: { display: 'none' },
+        }, [
+            el('div', { className: 'activity-panel__section-title activity-panel__final-title' }, [
+                el('span', { text: 'Final message' }),
+                button,
+            ]),
+            text,
+            note,
+        ]);
+        this._mountSection('final-message', section);
+        this._finalMessageSectionEl = section;
+        this._finalMessageTextEl = text;
+        this._finalMessageNoteEl = note;
+        this._finalMessageCopyBtn = button;
+        this._registerAgentSection(section);
+    }
+
+    _setClosedTurnDetail(detail) {
+        this._finalMessage = detail?.finalMessage?.text ? detail.finalMessage : null;
+        this._resumeCommand = detail?.resumeCommand || null;
+        this._renderClosedTurn(this.currentAgent);
+    }
+
+    _renderClosedTurn(agent) {
+        const command = agent ? this._resumeCommand : null;
+        if (this._resumeRowEl) {
+            this._resumeRowEl.style.display = command ? '' : 'none';
+            this._resumeValueEl.textContent = command || '';
+            this._resumeValueEl.title = command || '';
+        }
+        const section = this._finalMessageSectionEl;
+        if (!section) return;
+        // A new prompt reopens the turn: the old answer goes at once.
+        const message = agent?.turnState === TurnState.AWAITING_INPUT ? this._finalMessage : null;
+        section.style.display = message ? '' : 'none';
+        this._finalMessageNoteEl.hidden = !message?.truncated;
+        const text = message?.text || '';
+        // Rewriting the same text would drop the operator's selection.
+        if (this._finalMessageTextEl.textContent === text) return;
+        this._finalMessageTextEl.textContent = text;
     }
 
     _togglePinnedAgent(agent) {
@@ -1511,7 +1598,7 @@ export class ActivityPanel {
             const agent = world?.agents?.get?.(id) || null;
             const detail = this._pinnedDetails.get(id) || null;
             const tool = currentToolPresentation(agent);
-            const status = agent ? statusPresentation(agent.status) : null;
+            const status = agent ? { ...statusPresentation(agent.status), label: agentStatusWord(agent) } : null;
             const tokenUsage = this._tokenUsageForPin(agent, detail);
             const maxContext = tokenUsage.contextWindowMax || contextWindowLimitForModel(agent?.model, agent?.provider);
             const contextPct = maxContext ? Math.min(100, (tokenUsage.contextWindow / maxContext) * 100) : 0;
@@ -1659,6 +1746,7 @@ export class ActivityPanel {
         this._renderSignatures = this._emptyRenderSignatures();
         this._hasMessageEdges = false;
         this._setDetailState('Loading activity…', 'Loading usage…');
+        this._setClosedTurnDetail(null);
         if (this._detailFreshnessEl) this._detailFreshnessEl.hidden = true;
         this._setChronicleState('Loading biography…');
         this._showAgentSections();
@@ -1728,6 +1816,7 @@ export class ActivityPanel {
         this._updatePinToggle(null);
         this._updateOpenExternalBtn(null);
         this._updateWorkingDirectory(null);
+        this._renderClosedTurn(null);
         this._refreshPinCompare({ fetch: this._pinCompareDirty });
         this._ensureBuildingContentEl();
         this._revealPanel();
@@ -1842,7 +1931,7 @@ export class ActivityPanel {
         // UI-13 — a departed villager says so, aged from its departure.
         statusEl.textContent = agent.isDeparted ? DEPARTED_WORD : observation.state === 'stale'
             ? observation.ageMs === null ? 'Last observed time unknown' : `Last observed ${Math.floor(observation.ageMs / 1000)}s ago`
-            : (reason || sentenceCase(statusInfo.label));
+            : (reason || agentStatusWord(agent));
         // The whole status line (square, label, time) wears the status colour.
         const statusLine = statusEl.parentElement || statusEl;
         statusLine.style.color = statusInfo.color;
@@ -1877,6 +1966,7 @@ export class ActivityPanel {
         this.dom.panelLastActive.textContent = lastActive;
         this._setMetaRowVisible(this.dom.panelLastActiveRow, Boolean(lastActive) && lastActive !== '-');
         this._updateWorkingDirectory(agent);
+        this._renderClosedTurn(agent);
         const modeLabel = this._formatPermissionMode(agent.permissionMode);
         if (modeLabel) {
             this.dom.panelModeRow.style.display = '';
@@ -1930,7 +2020,7 @@ export class ActivityPanel {
     _updateCallCard(agent) {
         const card = this._callCardEl;
         if (!card) return;
-        if (!agent || bucketForStatus(agent.status) !== CALL_PART.key) {
+        if (!agent || bucketForAgent(agent) !== CALL_PART.key) {
             this._callAnchor = 0;
             this._callSignature = '';
             card.hidden = true;
@@ -2641,12 +2731,14 @@ export class ActivityPanel {
             this._causalWaterfallToolHistory = [];
             this._updateCausalWaterfall(this.currentAgent);
             this._setDetailState('Activity unavailable', 'Usage unavailable');
+            this._setClosedTurnDetail(null);
             return;
         }
         this._causalWaterfallToolHistory = Array.isArray(data.toolHistory) ? data.toolHistory : [];
         this._updateCausalWaterfall(this.currentAgent);
         this._renderToolHistory(this._causalWaterfallToolHistory);
         this._renderMessages(data.messages || []);
+        this._setClosedTurnDetail(data);
         this._renderTokenUsage(data.tokenUsage || data.tokens || data.usage);
         if (Object.prototype.hasOwnProperty.call(data, 'lastPrompt')
             || Object.prototype.hasOwnProperty.call(data, 'todos')) {
@@ -2842,7 +2934,7 @@ export class ActivityPanel {
         const compactionsSig = Array.isArray(this.currentAgent?.compactions)
             ? this.currentAgent.compactions.map(c => `${c?.at || 0}:${c?.preTokens || 0}:${c?.postTokens ?? ''}`).join(',')
             : '';
-        const usageSignature = `${fromSnapshot ? 'snapshot' : 'detail'}|${normalizedUsage.availability}|${normalizedUsage.totalInput}|${normalizedUsage.totalOutput}|${normalizedUsage.cacheRead}|${normalizedUsage.cacheCreate}|${normalizedUsage.contextWindow}|${normalizedUsage.contextWindowMax}|${normalizedUsage.turnCount}|${cost.usd}|${cost.source}|${cost.rateMatch}|${cost.rateRevision}|${cost.unknownModel}|${compactionsSig}`;
+        const usageSignature = `${fromSnapshot ? 'snapshot' : 'detail'}|${normalizedUsage.availability}|${normalizedUsage.totalInput}|${normalizedUsage.totalOutput}|${normalizedUsage.cacheRead}|${normalizedUsage.cacheCreate}|${normalizedUsage.contextWindow}|${normalizedUsage.contextWindowMax}|${normalizedUsage.turnCount}|${cost.usd}|${cost.source}|${cost.rateMatch}|${cost.rateRevision}|${cost.unknownModel}|${cost.includesSubagents}|${compactionsSig}`;
         if (usageSignature === this._renderSignatures.tokenUsage) return;
         this._renderSignatures.tokenUsage = usageSignature;
 
@@ -2907,6 +2999,7 @@ export class ActivityPanel {
                 rateMatch: supplied.rateMatch ?? null,
                 rateRevision: supplied.rateRevision || TokenUsage.rateRevision,
                 unknownModel: supplied.unknownModel === true,
+                includesSubagents: supplied.includesSubagents === true,
             };
         }
         const estimated = TokenUsage.estimateCost(
@@ -2944,6 +3037,7 @@ export class ActivityPanel {
             }),
             cost.unknownModel ? ' · ' : null,
             cost.unknownModel ? el('span', { className: 'activity-panel__cost-source', text: 'default rate' }) : null,
+            cost.includesSubagents ? ' · includes subagents' : null,
         ]);
     }
 
@@ -4801,6 +4895,8 @@ export class ActivityPanel {
             this._pinToggleBtn,
             this._openHobotnicaBtn,
             this._workingDirectoryRowEl,
+            this._resumeRowEl,
+            this._finalMessageSectionEl,
             this._statusElapsedEl,
             this._repoLineEl,
             this._detailFreshnessEl,
@@ -4863,6 +4959,13 @@ export class ActivityPanel {
         this._workingDirectoryRowEl = null;
         this._workingDirectoryValueEl = null;
         this._workingDirectoryCopyBtn = null;
+        this._resumeRowEl = null;
+        this._resumeValueEl = null;
+        this._resumeCopyBtn = null;
+        this._finalMessageSectionEl = null;
+        this._finalMessageTextEl = null;
+        this._finalMessageNoteEl = null;
+        this._finalMessageCopyBtn = null;
         this._journeySectionEl = null;
         this._journeyBodyEl = null;
         this._journeyWhyEl = null;

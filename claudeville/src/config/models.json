@@ -1,5 +1,5 @@
 {
-    "revision": "2026-12-18",
+    "revision": "2026-12-21",
     "models": [
         {
             "id": "claude.mythos-5-2", "provider": "claude", "match": ["mythos-5-2"], "sample": "claude-mythos-5-2",
@@ -45,6 +45,14 @@
             "spriteVariants": ["agent.claude.fable", "agent.claude.fable.b", "agent.claude.fable.c"],
             "trim": ["#ffd6f0", "#ffe7a8", "#c8a3ff"], "accent": ["#fff0fa", "#fff4cf", "#d8bcff"],
             "contextWindow": 1000000, "pricing": { "input": 10, "output": 50, "cacheRead": 1, "cacheCreate": 12.5 }
+        },
+        {
+            "id": "claude.opus-5-6", "provider": "claude", "match": ["opus-5-6"], "sample": "claude-opus-5-6",
+            "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
+            "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
+            "contextWindow": 1000000, "pricing": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheCreate": 5 }
         },
         {
             "id": "claude.opus-5-5", "provider": "claude", "match": ["opus-5-5"], "sample": "claude-opus-5-5",
@@ -93,6 +101,13 @@
             "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 200000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
+        },
+        {
+            "id": "claude.sonnet-5-6", "provider": "claude", "match": ["sonnet-5-6"], "sample": "claude-sonnet-5-6",
+            "label": "Claude Sonnet", "shortLabel": "Sonnet", "modelClass": "sonnet", "modelTier": "balanced", "mood": "balanced",
+            "spriteId": "agent.claude.sonnet", "paletteKey": "claude", "color": "#f2d36b",
+            "trim": ["#f2d36b", "#b7ccff", "#e9b85f"], "accent": ["#ffe39a", "#dfe8ff", "#f7bf6d"],
+            "contextWindow": 1000000, "pricing": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheCreate": 2.5 }
         },
         {
             "id": "claude.sonnet-5-5", "provider": "claude", "match": ["sonnet-5-5"], "sample": "claude-sonnet-5-5",

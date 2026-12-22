@@ -651,6 +651,7 @@ button.topbar__spend-session:hover {
     margin-right: -1px;
 }
 
+.topbar__seg--your-move .topbar__kpi-num { color: var(--cv-status-completed); }
 .topbar__seg--working .topbar__kpi-num { color: var(--cv-status-working); }
 .topbar__seg--idle .topbar__kpi-num { color: var(--cv-status-idle); }
 .topbar__seg--waiting .topbar__kpi-num { color: var(--cv-status-waiting); }
@@ -1173,7 +1174,8 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
     overflow: visible;
     color: var(--ink-1);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
-    white-space: normal;
+    /* A count's tip lists its agents one per line. */
+    white-space: pre-line;
     pointer-events: none;
     position-anchor: --cv-tip;
     position-area: bottom span-right;

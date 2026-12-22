@@ -7,7 +7,7 @@
 //
 // Include owners: common/grade/bloom/particle/debugLoad/composite (Core);
 // scene.js (SceneA: the vertex stage, the surface and light chain); fatTaps,
-// atmosphere, seam, water, beam, material, cueRun, openSea, radiance (SceneB).
+// atmosphere, seam, water, beam, material, cueRun, openSea (SceneB).
 // The `*_SCENE_WGSL` halves read scene-only bindings and scene.js's private
 // varyings, so only the scene module takes them.
 import {
@@ -27,7 +27,6 @@ import { ATMOSPHERE_SCENE_WGSL, ATMOSPHERE_WGSL } from './atmosphere.js';
 import { SEAM_WGSL } from './seam.js';
 import { WATER_SCENE_WGSL, WATER_WGSL } from './water.js';
 import { MATERIAL_WGSL } from './material.js';
-import { RADIANCE_WGSL } from './radiance.js';
 import { CUE_RUN_WGSL } from './cueRun.js';
 import { OPEN_SEA_WGSL } from './openSea.js';
 import { MARK_SCENE_VERTEX_WGSL, SCENE_WGSL } from './scene.js';
@@ -76,11 +75,8 @@ const MARK_ROLES_WGSL = /* wgsl */ `
 /**
  * The scene module: record vertex stage `sceneVs`, the MRT fragment `sceneFs`
  * and the mark fragment `markFs`, over group 0 (frame) and group 1 (batch).
- * `radiance: false` is the only mode Stage A ships (the 2.10 solve is not
- * ported; the reader stays bound to a 1x1 stand-in with radianceGrid.w 0).
  */
-export function assembleScene({ radiance = false } = {}) {
-    if (radiance) throw new Error('WebGPU radiance solve is not ported (declared exclusion)');
+export function assembleScene() {
     return [
         'diagnostic(off, derivative_uniformity);',
         WGSL_COMMON,
@@ -94,7 +90,6 @@ export function assembleScene({ radiance = false } = {}) {
         WATER_WGSL,
         WATER_SCENE_WGSL,
         MATERIAL_WGSL,
-        RADIANCE_WGSL,
         CUE_RUN_WGSL,
         SCENE_WGSL,
         MARK_WGSL,

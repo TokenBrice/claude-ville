@@ -10,8 +10,12 @@ import {
     buckets,
     bucketCounts,
     actionableAgents,
+    attentionQueue,
+    bucketForAgent,
     compareByWaitAge,
 } from '../../claudeville/src/domain/services/SignalLedger.js';
+import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { isAttentionStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
 import {
@@ -152,6 +156,43 @@ test('C2: lastSessionActivity is used when awaitingSince is absent', () => {
     const newer = { id: 'newer', status: AgentStatus.ERRORED, lastSessionActivity: 900 };
     assert.deepEqual(actionableAgents([newer, older]).map(a => a.id), ['older', 'newer']);
     assert.ok(compareByWaitAge(older, newer) < 0);
+});
+
+test('C2: a finished lead is your move; nobody waits on a finished helper, headless run or settled thread', () => {
+    const finished = (id, extra = {}) => new Agent({ id, name: id, status: AgentStatus.COMPLETED, turnState: 'awaiting_input', ...extra });
+    assert.equal(bucketForAgent(finished('lead')), 'yourMove');
+    for (const [why, extra] of [
+        ['a subagent answers to its lead', { parentSessionId: 'lead' }],
+        ['a headless run has nobody attached', { headless: true }],
+        ['a settled thread is finished business', { settledAt: 2 }],
+        ['a departed villager is gone', { departedAt: 2 }],
+        ['an ended session is gone', { sessionEndedAt: 2 }],
+        ['no turn state means no evidence of a closed turn', { turnState: 'unknown' }],
+        ['the next prompt reopens the turn', { status: AgentStatus.WORKING, turnState: 'working' }],
+    ]) assert.notEqual(bucketForAgent(finished('other', extra)), 'yourMove', why);
+});
+
+test('C2: your move is counted apart from idle, never rings, and follows the urgent agents on A', () => {
+    const at = (id, status, awaitingSince, extra = {}) => new Agent({ id, name: id, status, awaitingSince, ...extra });
+    const done = { turnState: 'awaiting_input' };
+    const world = new World();
+    for (const one of [
+        at('done-new', AgentStatus.COMPLETED, 900, done),
+        at('done-old', AgentStatus.COMPLETED, 100, done),
+        at('helper', AgentStatus.COMPLETED, 50, { ...done, parentSessionId: 'done-old' }),
+        at('idle', AgentStatus.IDLE),
+        at('busy', AgentStatus.WORKING),
+        at('asks', AgentStatus.WAITING_ON_USER, 500),
+    ]) world.addAgent(one);
+    const stats = world.getStats();
+    assert.deepEqual(
+        [stats.yourMove, stats.idle, stats.working, stats.waiting, stats.attention, stats.total],
+        [2, 2, 1, 0, 1, 6],
+    );
+    assert.equal(stats.working + stats.idle + stats.waiting + stats.yourMove + stats.attention, stats.total);
+    assert.deepEqual(actionableAgents(world).map(a => a.id), ['asks']);
+    assert.deepEqual(attentionQueue(world).map(a => a.id), ['asks', 'done-old', 'done-new']);
+    assert.deepEqual(attentionQueue(bucketAgents(world)).map(a => a.id), ['asks', 'done-old', 'done-new']);
 });
 
 test('C2: bucketing does not mutate the caller list', () => {

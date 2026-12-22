@@ -694,8 +694,8 @@ function withStampDom(run) {
 
 test('P2: a crest chip\'s age notch sits in the motif cell\'s right gutter, not after the digits', () => {
     withStampDom(() => {
-        // 2 minutes: rung 1 (one notch row), still a resting chip.
-        const layout = layoutAttentionPlates(ctx7, { sprites: [waiting('a', 400, 2 * 60_000)], camera, viewport, now: NOW });
+        // 2 minutes: rung 1 (one notch row), in a frame too narrow for the word.
+        const layout = layoutAttentionPlates(ctx7, { sprites: [waiting('a', 60, 2 * 60_000)], camera, viewport: { width: 120, height: 900 }, now: NOW });
         const plate = layout.plates[0];
         assert.equal(plate.compact, true);
         assert.equal(plate.tier, 1);

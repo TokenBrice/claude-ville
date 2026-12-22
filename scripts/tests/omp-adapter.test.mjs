@@ -218,6 +218,8 @@ test('OMP adapter discovers parent and nested agent transcripts with details and
     const detail = adapter.getSessionDetail(`omp-${parentId}`, '/workspace/fixture');
     assert.equal(detail.provider, 'omp');
     assert.equal(detail.sessionId, `omp-${parentId}`);
+    assert.equal(detail.resumeCommand, `cd '/workspace/fixture' && omp --resume=${parentId}`);
+    assert.equal(adapter.getSessionDetail(`omp-${childId}`).resumeCommand, null);
     assert.equal(detail.toolHistory.length, 1);
     assert.deepEqual(detail.toolHistory[0], {
       tool: 'task', detail: 'Review the fixture', ts: Date.parse('2026-08-12T10:00:20.000Z'),
@@ -361,7 +363,8 @@ test('OMP inactive nested details reduce only the selected transcript, not histo
     const before = adapter.getPerfStats();
     const measured = captureFileIo(() => adapter.getSessionDetail(`omp-${childId}`));
     const expected = parseOmpTranscript(records, { filePath: childPath, childAgentName: 'ReviewWorker', fileMtimeMs: old, now }).detail;
-    assert.deepEqual(measured.value, expected);
+    // A nested task agent is not reopened on its own; the bare parse knows no parent.
+    assert.deepEqual(measured.value, { ...expected, resumeCommand: null });
     const after = adapter.getPerfStats();
     assert.equal(after.reducedMisses - before.reducedMisses, 1);
     assert.ok(after.lastDetailHeaderFiles <= histories.length + 1);

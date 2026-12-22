@@ -19,7 +19,6 @@ import { buildEmitterCut, emitterNightCarry } from '../../claudeville/src/presen
 import { SOURCE_ENERGY_BUCKETS } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { FIRE_BREATH_QUANTA, fireBreathDepth } from '../../claudeville/src/presentation/character-mode/LightSourceRegistry.js';
 import { createPostFxFeed } from '../../claudeville/src/presentation/character-mode/postfx/PostFxFeed.js';
-import { buildRadianceEmitters, RADIANCE_MAX_EMITTERS } from '../../claudeville/src/presentation/character-mode/gpu/GroundRadiance.js';
 
 const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
 const squash = text => text.replace(/\s+/g, ' ');
@@ -372,28 +371,4 @@ test('PostFxFeed forwards fireBreath for fire sources and resets reused slots to
     const second = feedBuilder.build({ renderer: baseRenderer, atmosphere: { phase: 'night', lighting: { ambientLight: 0.1 } }, gpuWorldActive: true });
     assert.equal(second.lights.length, 1);
     assert.equal(second.lights[0].fireBreath, 1);
-});
-
-test('GroundRadiance divides out stored fireBreath cleanly even after reach scales radius', () => {
-    const out = new Float32Array(RADIANCE_MAX_EMITTERS * 4 * 4);
-    const breath = 0.901;
-    const steady = 1.05;
-    const res = buildRadianceEmitters({
-        sources: [{
-            id: 'building.command.point.94.180',
-            role: 'fixture',
-            x: 100,
-            y: 100,
-            ground: { x: 100, y: 100 },
-            radius: 75, // post-reach radius differs from pre-reach radius
-            intensity: steady * breath,
-            fire: true,
-            fireBreath: breath,
-            color: '#ffbc62',
-        }],
-        motionTimeMs: 140,
-        motionScale: 1,
-    }, 1, out);
-    assert.equal(res.count, 1);
-    assert.ok(Math.abs(out[3] - steady) < 0.02, `radiance emitter recovers steady ${steady}, got ${out[3]}`);
 });

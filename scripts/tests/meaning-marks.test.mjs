@@ -451,6 +451,13 @@ test('W7.4 + villager-look: action-needed rings win, WORKING/WAITING carry stati
     assert.ok(selected[0].pad < selected[1].pad, 'the working arc sits inside the selection ring');
     const withStatus = groundRingPlan({ status: AgentStatus.WAITING_ON_USER, repo: null })[0];
     assert.ok(groundRingPlan({ repo })[0].pad < withStatus.pad, 'the repo course sits inside the status ring');
+    // A teammate's Claude Code colour takes the repo course's place, whatever it does.
+    const crew = '#5f86b8';
+    for (const status of [AgentStatus.IDLE, AgentStatus.COMPLETED]) {
+        assert.deepEqual(groundRingPlan({ status, repo, crew }), [{ kind: 'crew', pad: 2, color: crew }]);
+    }
+    assert.deepEqual(groundRingPlan({ status: AgentStatus.WORKING, repo, crew }).map(ring => ring.kind), ['crew', 'working']);
+    assert.deepEqual(groundRingPlan({ status: AgentStatus.ERRORED, crew }).map(ring => ring.kind), ['crew', 'status']);
     // Labels under the feet clear the arcs and rings.
     assert.ok(groundMarkDepth({ contentWidth: 28, status: AgentStatus.WORKING }) > groundMarkDepth({ contentWidth: 28, status: AgentStatus.IDLE }));
     assert.ok(groundMarkDepth({ contentWidth: 28, repo }) > groundMarkDepth({ contentWidth: 28 }));

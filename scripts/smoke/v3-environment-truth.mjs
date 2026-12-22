@@ -155,9 +155,9 @@ const SCENES = [
 // the phase under reduced motion (`u_reducedMotion`), and the motion clock
 // itself is compared as `motionTimeMs`.
 const IGNORED_PATHS = [
-  /^feed\.(lights|haze|footprint|radiance|poolMask)\b/,
+  /^feed\.(lights|haze|footprint|poolMask)\b/,
   /^feed\.(timeMs|water\.maskRevision)$/,
-  /^frameState\.(light|lights|lightCount|tile|cluster|admission|wetReflectionCount|beamGround|footprint|radiance|mark|record)/i,
+  /^frameState\.(light|lights|lightCount|tile|cluster|admission|wetReflectionCount|beamGround|footprint|mark|record)/i,
   /^weatherRenderer\.sceneContext\.camera\./,
   /^skyRenderer\.(deckBakes|plateBakes|_frameCacheKey)$/,
   /^wildlife\.(_landBirdLastNow|_sceneFrameToken|_sceneFrameNow|_duckCoverAt|_livestockAt)$/,

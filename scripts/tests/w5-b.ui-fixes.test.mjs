@@ -504,6 +504,34 @@ test('attention shortcut candidates are actionable and longest-waiting first', (
     assert.deepEqual(ids, ['oldest', 'middle', 'newer']);
 });
 
+test('A in the World selects a lone agent, frames several, steps through them, then reaches your move', async t => {
+    globalThis.document = { hidden: false };
+    globalThis.window = Object.assign(new EventTarget(), { location: { origin: 'http://localhost' } });
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const urgent = (id, awaitingSince) => ({ id, status: 'waiting_on_user', awaitingSince });
+    const lead = (id, awaitingSince) => ({ id, status: 'completed', turnState: 'awaiting_input', awaitingSince });
+    const press = (agents) => {
+        const world = { agents: new Map(agents.map(agent => [agent.id, agent])) };
+        const director = { attentionFrame: null, frameAttention() { return (this.attentionFrame = {}); } };
+        const app = Object.assign(Object.create(App.prototype), {
+            world,
+            modeManager: { getCurrentMode: () => 'character' },
+            attentionService: { list: () => agents.filter(agent => agent.status !== 'completed') },
+            renderer: { cameraDirector: director, selectedAgent: null, agentSprites: new Map() },
+        });
+        const off = eventBus.on('agent:selected', agent => { app.renderer.selectedAgent = agent; });
+        t.after(off);
+        return () => (app._frameAttention() ? app.renderer.selectedAgent?.id ?? 'framed' : null);
+    };
+    assert.equal(press([{ id: 'w', status: 'working' }])(), null, 'nobody to go to');
+    assert.equal(press([urgent('a', 1)])(), 'a', 'one agent: selected, so its panel opens');
+    const crowd = press([urgent('b', 20), lead('done', 1), urgent('a', 10)]);
+    assert.deepEqual([crowd(), crowd(), crowd(), crowd(), crowd()], ['framed', 'a', 'b', 'done', 'a']);
+    const leads = press([lead('young', 20), lead('old', 10)]);
+    assert.deepEqual([leads(), leads(), leads()], ['old', 'young', 'old']);
+});
+
 test('keyboard commands ignore editing controls', () => {
     assert.equal(isKeyboardEditTarget({ tagName: 'INPUT' }), true);
     assert.equal(isKeyboardEditTarget({ tagName: 'textarea' }), true);

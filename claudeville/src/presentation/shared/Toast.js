@@ -8,8 +8,6 @@ const AUTO_DISMISS_MS = 3000;
 const MAX_CUE_CAPTIONS = 3;
 const ROUTINE_CUE_DISMISS_MS = 4800;
 const PRIMARY_CUE_DISMISS_MS = 8000;
-// A digest summarises a whole absence, so it needs longer than any single cue.
-const DIGEST_DISMISS_MS = 12000;
 const CUE_CONTEXT_MAX_AGE_MS = 1500;
 // A sound status (the M key) is a glance, not news.
 const SOUND_STATUS_DISMISS_MS = 1500;
@@ -18,6 +16,9 @@ const ATTENTION_NOTICE_GRACE_MS = 1500;
 // reconnect that finds the village already waiting) fold into one summary.
 const ATTENTION_BURST_MS = 1000;
 const ATTENTION_BURST_MAX = 2;
+// A burst summary says who and why up to three lines of a 360 px notice.
+const BURST_DETAIL_MAX_CHARS = 150;
+const BURST_NAME_LIMIT = 3;
 const PRIMARY_CUES = new Set(['distress', 'limit', 'summons', 'reminder']);
 // The cues a direct attention notice for the same agent folds into.
 const ATTENTION_CUES = new Set(['distress', 'limit', 'summons']);
@@ -351,8 +352,14 @@ export class Toast {
             const unsubscribe = eventTarget?.on?.(event, handler);
             if (typeof unsubscribe === 'function') this._eventUnsubscribes.push(unsubscribe);
         };
-        on('agent:added', agent => this._rememberAgentLabel(agent));
-        on('agent:updated', agent => this._rememberAgentLabel(agent));
+        on('agent:added', agent => {
+            this._rememberAgentLabel(agent);
+            this._retireDigestOnPrompt(agent);
+        });
+        on('agent:updated', agent => {
+            this._rememberAgentLabel(agent);
+            this._retireDigestOnPrompt(agent);
+        });
         // Keep the last label after removal so the ensuing departure cue can
         // still name its agent; the bounded cache prevents unbounded history.
         on('agent:removed', agent => this._rememberAgentLabel(agent));
@@ -474,7 +481,7 @@ export class Toast {
             burst.last = now;
             return burst;
         }
-        this._attentionBurst = { at: now, last: now, entries: [], summary: null, agentIds: new Set(), oldestMs: 0 };
+        this._attentionBurst = { at: now, last: now, entries: [], summary: null, notices: new Map(), agentIds: new Set(), oldestMs: 0 };
         return this._attentionBurst;
     }
 
@@ -485,7 +492,10 @@ export class Toast {
         const agentIds = new Set();
         const expected = new Set();
         for (const entry of burst.entries) {
-            if (entry.attentionAgentId) agentIds.add(entry.attentionAgentId);
+            if (entry.attentionAgentId) {
+                agentIds.add(entry.attentionAgentId);
+                burst.notices.set(entry.attentionAgentId, entry.message);
+            }
             for (const message of entry.attentionExpectedMessages || []) expected.add(message);
             this._remove(entry);
         }
@@ -512,7 +522,10 @@ export class Toast {
 
     _absorbIntoSummary(burst, agentId, message, payload) {
         const summary = burst.summary;
-        if (agentId) burst.agentIds.add(agentId);
+        if (agentId) {
+            burst.agentIds.add(agentId);
+            burst.notices.set(agentId, message);
+        }
         summary.attentionExpectedMessages.add(message);
         summary.attentionAt = Date.now();
         burst.oldestMs = Math.max(burst.oldestMs, Number(payload?.oldestWaitMs) || 0);
@@ -522,7 +535,14 @@ export class Toast {
 
     _burstSummaryText(burst) {
         const minutes = burst.oldestMs > 0 ? Math.max(1, Math.round(burst.oldestMs / 60_000)) : 0;
-        return `${burst.agentIds.size} agents need you${minutes ? ` · oldest ${minutes} min` : ''}`;
+        const age = minutes ? ` · oldest ${minutes} min` : '';
+        const head = `${burst.agentIds.size} agents need you`;
+        const detailed = `${head}: ${[...burst.notices.values()].join('; ')}${age}`;
+        if (burst.notices.size && detailed.length <= BURST_DETAIL_MAX_CHARS) return detailed;
+        const names = [...burst.agentIds].map(id => this._agentLabels.get(id)).filter(Boolean);
+        if (!names.length) return `${head}${age}`;
+        const more = burst.agentIds.size - Math.min(names.length, BURST_NAME_LIMIT);
+        return `${head}: ${names.slice(0, BURST_NAME_LIMIT).join(', ')}${more ? ` +${more}` : ''}${age}`;
     }
 
     // 7.5: sound off, the page open ≥ 2 min and visible, never invited → the
@@ -675,11 +695,33 @@ export class Toast {
         const existing = this.toasts.find(entry => entry.cueKind === 'unattended-digest');
         if (existing) this._remove(existing);
 
-        return this._show(message, type, {
-            dismissMs: DIGEST_DISMISS_MS,
+        // It stays until dismissed or the next prompt: an owner who comes back
+        // late still finds it.
+        const entry = this._show(message, type, {
+            dismissMs: null,
             cueKind: 'unattended-digest',
             primary: true,
         });
+        if (!entry) return;
+        entry.digestAt = Number(payload.until) || Date.now();
+        this._wrapText(entry);
+        const actions = this.documentRef.createElement('span');
+        actions.className = 'toast__actions';
+        const button = this.documentRef.createElement('button');
+        button.type = 'button';
+        button.className = 'toast__action';
+        button.textContent = 'Dismiss';
+        button.addEventListener('click', () => this._remove(entry));
+        actions.append(button);
+        entry.el.append(actions);
+        return entry;
+    }
+
+    // A prompt sent after the digest means the owner is back at work.
+    _retireDigestOnPrompt(agent) {
+        if (!agent || agent.isSubagent || agent.headless) return;
+        const digest = this.toasts.find(entry => entry.cueKind === 'unattended-digest');
+        if (digest && Number(agent.turnStartedAt) > digest.digestAt) this._remove(digest);
     }
 
     // A settings notice: plain, longer-lived than a transient toast, never an

@@ -10,7 +10,6 @@ import { LIGHT_ROLE_CODES, setGpuLightColor } from '../gpu/GpuWorldPolicy.js';
 import { groundCourseHeight, ownerSlotFor } from '../LightSourceRegistry.js';
 import { footprintFieldFor } from '../FootprintField.js';
 import { GPU_LANDMARK_IDS } from '../gpu/GpuSceneBuilder.js';
-import { radianceApertureSpans } from '../gpu/GroundRadiance.js';
 
 // 2.4 — the resident light texture holds 256 records (GpuWorldPolicy
 // MAX_LIGHT_RECORDS); the hybrid PostFx walks its own first 48.
@@ -123,10 +122,6 @@ export function createPostFxFeed() {
     const sunObj = { x: 0, y: 0, intensity: 0 };
     const viewportObj = { width: 0, height: 0, dpr: 1 };
     const waterObj = { mask: null, flowX: 0, flowY: 0, maskRevision: 0 };
-    // 2.10 — the island-wide light list for the ground radiance solve
-    // (GroundRadiance), never viewport-culled, with the motion clock that
-    // divides the fire breath back out; resident renderer only.
-    const radianceObj = { sources: null, spans: null, motionTimeMs: 0, motionScale: 1 };
     const lightSlotPool = [];
     const hazeSlotPool = [];
     const lightColorScratch = [0, 0, 0];
@@ -682,7 +677,6 @@ export function createPostFxFeed() {
                 feed.water = waterObj;
                 feed.wetness = 0;
                 feed.footprint = null;
-                feed.radiance = null;
                 return feed;
             }
 
@@ -723,15 +717,6 @@ export function createPostFxFeed() {
             feed.footprint = args.gpuWorldActive === true
                 ? footprintFieldFor(renderer, GPU_LANDMARK_IDS)
                 : null;
-            if (args.gpuWorldActive === true) {
-                radianceObj.sources = renderer._frameLightSources?.ambient || null;
-                radianceObj.spans = radianceApertureSpans(renderer.buildingRenderer);
-                radianceObj.motionTimeMs = finite(renderer.motionTimeMs, 0);
-                radianceObj.motionScale = finite(renderer.motionScale, 1);
-                feed.radiance = radianceObj;
-            } else {
-                feed.radiance = null;
-            }
             return feed;
         } catch {
             diagnostics.buildFailures++;

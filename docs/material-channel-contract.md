@@ -451,7 +451,6 @@ guarantees 16 fragment units). Terrain, water and sprites share one program,
 | 12 | `u_cloudTile` | cloud-course noise tile, 256² | RGBA8 (linear) | 1.4 cloud courses + 1.6 aerial haze, per record; 3.4 sunlit course on in-map open water |
 | 13 | `u_seaGust` | C-W3 sea gust field (the composite's own field, one upload per frame) | R8 (linear) | 3.4 cat's paws on in-map open water |
 | 14 | `u_albedoPage` | albedo page (`highp sampler2DArray`, also read by the vertex stage for the rect clamp) | RGBA8 `TEXTURE_2D_ARRAY` | B.1b: every paged record, layer at loc3.x |
-| 15 | `u_radiance` | ground radiance, 528 x 192: three 176 x 192 probe panels | RGBA16F (filtered) | 2.10 pilot, WebGL2 only (`GroundRadiance`, `radiance-bounce`, off at every level; `gpuWorld.setRadianceOverride`): panel 0 fluence, 1 light arriving from the SW, 2 from the SE, one texel per 16 ground units (world x, world y x 2) over the footprint rect; rgb everything (bounce + ground-level openings), a the openings' fans alone (luma). Read at the receiver's foot, only where no direct course lands; the empty texture and `u_radianceGrid.w` 0 when off. 4,071,424 B with its scene, cascade and emitter targets, released whenever off |
 
 The other WebGL2 programs:
 
@@ -463,12 +462,8 @@ The other WebGL2 programs:
 | Composite, P3 twin (`COMPOSITE_P3_FRAGMENT`) | the composite's units, plus 4 `u_emission` (`P3_EMISSION_UNIT`): the emission attachment, for role 1 |
 | Mark (`MARK_FRAGMENT`; P3 twin `MARK_P3_FRAGMENT`) | 0 `u_albedo`: the mark batch's texture (`mark:inks` or a beacon stamp); 14 `u_albedoPage`: declared by the shared vertex stage, kept on unit 14 so two sampler types never share a unit |
 | Debug load (`DEBUG_LOAD_FRAGMENT`) | 0 `u_scene`: the scene colour target the composite left bound |
-| Radiance emit (`GroundRadiance`) | 12 `u_emitters`: emitter list, 256 x 4 RGBA32F; 13 `u_footprint`; 14 `u_terrain`: the terrain bake; 15 `u_coast`: the coast field |
-| Radiance cascade | 12 `u_scene`: the radiance scene (352 x 384 RGBA16F); 13 `u_upper`: the cascade above |
-| Radiance resolve | 12 `u_cascade0` |
 
-The radiance solve saves and restores units 12-15 around itself, and the scene
-pass rebinds every unit it reads each frame. `uploadTypedTexture` restores the
+The scene pass rebinds every unit it reads each frame. `uploadTypedTexture` restores the
 active unit's binding, so an upload never blanks a sampler a caller already
 bound. `SCENE_FRAGMENT` stays one program: the table fits one unit budget, a
 terrain/water split would need a uniform buffer to avoid uploading the grade
@@ -556,7 +551,7 @@ three ways; the record's flags choose the reading:
   the height every reader uses. They are: the scene fragment (`SCENE_FRAGMENT`,
   `wgsl/scene.js`: face 1/2 is a wall receiver facing (∓0.7071, 0.7071), face 0
   faces up at its own height (apron, deck, stair), face 3 is roof and takes no
-  local light and no 2.10 bounce); `BuildingSprite._surfaceCodeAt`
+  local light); `BuildingSprite._surfaceCodeAt`
   (`{ height: R, face: B >> 6 }`), through which `_lightFootFor` stands a light
   source on a wall on its wall base as an `aperture` and one on steps or a
   deck as a `fixture`, for both backends; `RoofWeather.roofWeatherMap` (face 3,
@@ -697,8 +692,6 @@ stages). Group 0 is rebound per frame, group 1 per batch:
 | 0 / 10 | `puddleMask` | `texture_2d<f32>` | puddle mask, R8; the GW-1 / GW-2 ground weather field, RGBA8, while `frame.groundWeather.z` = 1 |
 | 0 / 11 | `paletteLut` | `texture_2d<f32>` | 3.5 ramp LUT |
 | 0 / 12 | `nearestSampler` | sampler | nearest, clamp |
-| 0 / 13 | `radianceTex` | `texture_2d<f32>` | always the 1x1 stand-in: the 2.10 solve is not ported (`radianceGrid.w` 0) |
-| 0 / 14 | `radianceSampler` | sampler | linear, clamp |
 | 0 / 15 | `motifs` | `texture_2d<f32>` | particle motif masks, R8, or a registered RGBA8 `surface-v1` page on SurfaceDepth |
 | 0 / 16 | `linearSampler` | sampler | linear, clamp |
 | 0 / 17 | `shadeField` | `texture_2d<f32>` | SD-2 sun shade field, RGBA8 (`textureLoad`; `frame.shadeRect` / `frame.shade`), else the 1x1 stand-in |

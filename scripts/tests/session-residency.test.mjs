@@ -15,17 +15,64 @@ const T = 1_700_000_000_000;
 const session = (sessionId, turnState, extra = {}) => ({ sessionId, turnState, ...extra });
 const ids = (list) => list.map((s) => s.sessionId).sort().join(',');
 
-test('only unresolved tool calls survive the active window', () => {
+test('only sessions quiet for a reason survive the active window', () => {
     const residency = new SessionResidency({ ttlMs: 60_000 });
     residency.merge([
-        session('done', 'awaiting_input'),
+        session('done-lead', 'awaiting_input', { agentType: 'main', awaitingSince: T - 1 }),
+        session('done-child', 'awaiting_input', { agentType: 'sub-agent', parentSessionId: 'done-lead' }),
+        session('done-headless', 'awaiting_input', { headless: true }),
         session('blocked', 'tool_pending', { pendingTool: 'Edit', pendingSince: T - 60_000 }),
+        session('asking', 'working', { openQuestion: { since: T, count: 1 } }),
+        session('thinking', 'working', { turnStartedAt: T - 1 }),
         session('busy', 'working'),
     ], T);
 
     const after = residency.merge([], T + 1000);
-    assert.equal(ids(after), 'blocked');
-    assert.ok(after.every((s) => s.resident === true));
+    assert.equal(ids(after), 'asking,blocked,done-lead,thinking');
+    const uncertain = after.filter((s) => s.sessionId !== 'done-lead');
+    assert.ok(uncertain.every((s) => s.resident === true && s.signalStale === true));
+    const lead = after.find((s) => s.sessionId === 'done-lead');
+    assert.equal(lead.awaitingSince, T - 1);
+    assert.equal(lead.signalStale, undefined, 'silence does not make a closed turn uncertain');
+});
+
+test('a silent open turn is held for a long think, not for the full residency', () => {
+    const residency = new SessionResidency();
+    residency.merge([session('thinking', 'working', { turnStartedAt: T - 1 })], T);
+    assert.equal(residency.merge([], T + 5 * 60_000).length, 1);
+    assert.equal(residency.merge([], T + 5 * 60_000 + 1).length, 0);
+});
+
+test('a finished lead waits while its thread is open and leaves when it is settled', () => {
+    let thread = { isSubagent: false, settledAt: null };
+    const residency = new SessionResidency({ threadState: () => thread });
+    const lead = session('lead', 'awaiting_input', { turnStartedAt: T - 60_000, awaitingSince: T });
+    residency.merge([lead], T);
+    assert.equal(residency.merge([], T + 3 * 60 * 60_000).length, 1, 'an open thread outlasts the default TTL');
+
+    thread = { isSubagent: false, settledAt: T - 120_000 };
+    assert.equal(residency.merge([], T + 3 * 60 * 60_000).length, 1, 'a settle from before this turn is history');
+    thread = { isSubagent: false, settledAt: T + 5_000 };
+    assert.equal(residency.merge([], T + 3 * 60 * 60_000).length, 0);
+
+    // Still inside the active window: listed, but no longer the operator's move.
+    const [live] = residency.merge([lead], T + 6_000);
+    assert.equal(live.settledAt, T + 5_000);
+    assert.equal(residency.size, 0);
+});
+
+test('a finished delegate thread without a parent link has nobody attached', () => {
+    const residency = new SessionResidency({ threadState: () => ({ isSubagent: true, settledAt: null }) });
+    const [live] = residency.merge([session('delegate', 'awaiting_input')], T);
+    assert.equal(live.headless, true);
+    assert.deepEqual(residency.merge([], T + 1000), []);
+});
+
+test('without orchestrator evidence a finished lead waits for the default TTL', () => {
+    const residency = new SessionResidency({ ttlMs: 60_000 });
+    residency.merge([session('lead', 'awaiting_input', { awaitingSince: T })], T);
+    assert.equal(residency.merge([], T + 60_000).length, 1);
+    assert.equal(residency.merge([], T + 60_001).length, 0);
 });
 
 test('providers with no turn state are not retained', () => {

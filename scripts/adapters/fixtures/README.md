@@ -27,6 +27,8 @@ These synthetic JSONL transcripts test parser contracts without reading real pro
 | Codex | `codex/item-completed.jsonl` | Ordered file changes and a failed argv command (`bash -lc` behind a `cd` hop) with duration, stderr, and exit status; every summary is the bare script. |
 | Codex | `codex/long-running-turn.jsonl` | Old active turn with token events remains running rather than decaying idle. |
 | Codex | `codex/turn-durations.jsonl` | A completed turn with `duration_ms`, an aborted turn (no duration of its own, RG-4), then a completed turn without one: the last completed turn's span is the duration. |
+| Codex | `codex/turn-error.jsonl` | A clean turn, then one whose `task_complete` carries `error: { message, codex_error_info }`: `awaiting_input` plus `apiError`, and no final message. |
+| Codex | `codex/final-message.jsonl` | A finished turn with a multi-line `last_agent_message`, then a running one: the detail keeps the finished turn's whole text, redacted, and offers `codex resume`. |
 | Codex | `codex/tool-results.jsonl` | Command completions with exit 0, exit 1, an unknown exit, and one invocation that never completes. |
 | Codex | `codex/rate-limits.jsonl` | Account quota on `token_count` with a private account and limit, a weekly window that moves from 99 % to 100 %, and a falling decimal-string credit balance one minute apart. |
 | Codex | `codex/git-commit-push.jsonl` | Current rollout shape: `custom_tool_call` plus `item_completed` `CommandExecution` (command array, `file://` cwd) for a commit, a nothing-to-commit failure, a `push -u origin HEAD \| tail` and a `git -C` commit in a nested repository. |

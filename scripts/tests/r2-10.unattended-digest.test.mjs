@@ -92,7 +92,11 @@ test('a meaningful return emits one priority-ordered Chronicle digest', async ()
     const reads = [];
     const messages = [];
     const digests = [];
-    const service = new AttentionService(emptyWorld(), {
+    const done = (id, name, awaitingSince) => [id, { id, name, status: 'completed', turnState: 'awaiting_input', awaitingSince }];
+    const world = { agents: new Map([
+        done('late', 'Dorn', 150_000), done('first', 'Builder', 100_001), done('before', 'Yesterday', 50_000),
+    ]) };
+    const service = new AttentionService(world, {
         document: view.document,
         window: view.window,
         now: () => now,
@@ -125,14 +129,14 @@ test('a meaningful return emits one priority-ordered Chronicle digest', async ()
 
     assert.deepEqual(reads, [{ since: 100_000, until: 160_001 }]);
     assert.equal(digests.length, 1);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].type, 'warning');
-    const message = messages[0].message;
+    assert.deepEqual(messages, [], 'Toast renders the event itself: no second copy');
+    assert.equal(digests[0].type, 'warning');
+    const message = digests[0].message;
     assert.ok(message.startsWith('While you were away: 1 agent needs attention'));
     assert.ok(message.indexOf('1 agent needs attention') < message.indexOf('1 error'));
     assert.ok(message.indexOf('1 error') < message.indexOf('1 rate limit'));
-    assert.ok(message.indexOf('1 rate limit') < message.indexOf('1 completion'));
-    assert.ok(message.indexOf('1 completion') < message.indexOf('1 commit'));
+    assert.ok(message.indexOf('1 rate limit') < message.indexOf('2 completions (Builder, Dorn)'), message);
+    assert.ok(message.indexOf('2 completions') < message.indexOf('1 commit'));
     assert.deepEqual(
         {
             kind: digests[0].kind,

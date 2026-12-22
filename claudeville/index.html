@@ -72,6 +72,10 @@
         <div class="topbar__center topbar--pending">
             <div class="topbar__badges">
                 <div class="topbar__status">
+                    <span class="topbar__seg topbar__seg--your-move">
+                        <span id="badgeYourMove" class="topbar__kpi-num">–</span>
+                        <span class="topbar__kpi-cap">YOUR MOVE</span>
+                    </span>
                     <span class="topbar__seg topbar__seg--working">
                         <span id="badgeWorking" class="topbar__kpi-num">–</span>
                         <span class="topbar__kpi-cap" data-i18n="working">WORKING</span>
@@ -129,7 +133,7 @@
     <aside id="firstRunHint" class="first-run-hint cv-frame cv-frame--bg2" aria-label="World controls hint" hidden>
         <button id="firstRunHintDismiss" class="first-run-hint__dismiss cv-close-btn" type="button" aria-label="Dismiss hint"><svg viewBox="0 0 8 8" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path fill="currentColor" d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z"/></svg></button>
         <span class="first-run-hint__title">WORLD CONTROLS</span>
-        <span class="first-run-hint__copy">Open the compass for camera keys. Press <kbd>A</kbd> to frame agents needing attention.</span>
+        <span class="first-run-hint__copy">Open the compass for camera keys. Press <kbd>A</kbd> to go to agents that need you, then finished ones.</span>
     </aside>
 
     <!-- Main area -->
@@ -147,6 +151,7 @@
                     <button id="sidebarToggle" class="sidebar__toggle" type="button" aria-label="Collapse agent sidebar" aria-expanded="true" data-tip="Collapse sidebar">&lt;</button>
                 </div>
                 <section id="attentionShelf" class="attention-shelf" aria-label="Agents needing you, reporting errors, or quota limited" hidden></section>
+                <section id="yourMoveShelf" class="attention-shelf attention-shelf--your-move cv-frame cv-frame--bg2" aria-label="Finished sessions waiting for your next prompt" hidden></section>
                 <div class="sidebar__body">
                     <div id="agentList" class="sidebar__list">
                         <!-- Agent items are added dynamically -->
@@ -244,7 +249,7 @@
                                 <dl class="world-grammar__keys">
                                     <dt>drag / <kbd>arrows</kbd></dt><dd>pan</dd>
                                     <dt>wheel / <kbd>+</kbd><kbd>-</kbd></dt><dd>zoom</dd>
-                                    <dt><kbd>A</kbd></dt><dd>frame attention</dd>
+                                    <dt><kbd>A</kbd></dt><dd>frame attention, then your move</dd>
                                     <dt><kbd>F</kbd></dt><dd>frame village</dd>
                                     <dt><kbd>R</kbd></dt><dd>replay</dd>
                                     <dt><kbd>P</kbd></dt><dd>postcard (a PNG of this view with no names, speech or labels)</dd>
@@ -287,6 +292,7 @@
                     <div id="stripRail" hidden>
                         <span class="strip-rail__live"><i class="strip-rail__dot"></i><b class="strip-rail__label" id="stripLive">SYNCING</b></span>
                         <span class="strip-rail__working"><span class="strip-rail__count" id="stripWorking">–</span><b class="strip-rail__label">WORKING</b></span>
+                        <span class="strip-rail__working strip-rail__your-move" hidden><span class="strip-rail__count" id="stripYourMove">0</span><b class="strip-rail__label">YOUR MOVE</b></span>
                         <button class="strip-rail__attention" id="stripAttention" type="button" hidden></button>
                         <span class="strip-rail__spacer"></span>
                         <button class="strip-rail__sound" id="stripSound" type="button" aria-pressed="false">SOUND</button>

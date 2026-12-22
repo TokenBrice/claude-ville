@@ -8,13 +8,14 @@ import { AgentSearchIndex } from './SearchIndex.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { publishReservedRect } from './ReservedRects.js';
-import { bucketAgents, bucketForStatus, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { bucketAgents, bucketForAgent, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { linkDown, VillagePhase } from '../../application/VillageState.js';
 import {
     formatElapsed,
     formatRelative,
     formatStatusElapsed,
     hashRows,
+    safePromptDetail,
     shortProjectName,
     statusClass,
     subscribeElapsedText,
@@ -26,6 +27,8 @@ import {
 } from './AgentSelection.js';
 import { shortToolName } from '../../domain/services/ToolIdentity.js';
 import {
+    agentStatusWord,
+    attentionReason,
     bucketWord,
     currentToolPresentation,
     DEPARTED_WORD,
@@ -36,7 +39,6 @@ import {
     projectProfile,
     providerPresentation,
     silentSignal,
-    statusWord,
     waitReasonLabel,
 } from './AgentPresentation.js';
 import { AvatarCanvas } from './AvatarCanvas.js';
@@ -79,6 +81,7 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.id,
         agent.name,
         agent.status,
+        bucketForAgent(agent),
         agent.waitReason,
         agent.pendingTool,
         agent.currentTool,
@@ -242,6 +245,16 @@ export class Sidebar {
         this.shelfEl = document.getElementById('attentionShelf');
         this._shelfRows = new Map();
         this._shelfExpanded = false;
+        const yourMoveEl = document.getElementById('yourMoveShelf');
+        this._yourMoveShelf = yourMoveEl && {
+            el: yourMoveEl,
+            rows: new Map(),
+            expanded: false,
+            visible: 4,
+            fewerLabel: 'Show first four',
+            lineOf: agent => shortProjectName(projectKeyForAgent(agent)),
+            tipOf: () => bucketWord('yourMove'),
+        };
         this.harborListEl = document.getElementById('harborList');
         this.harborCountEl = document.getElementById('harborCount');
         this.toggleEl = document.getElementById('sidebarToggle');
@@ -381,7 +394,7 @@ export class Sidebar {
         const map = this._incidentBucketById || (this._incidentBucketById = new Map());
         const counts = this._incidentCounts || (this._incidentCounts = { needsYou: 0, errors: 0, quota: 0 });
         const prev = map.get(key) || null;
-        const raw = type === 'remove' ? null : bucketForStatus(agent.status);
+        const raw = type === 'remove' ? null : bucketForAgent(agent);
         const next = (raw === 'needsYou' || raw === 'errors' || raw === 'quota') ? raw : null;
         if (prev === next) return false;
         if (prev) counts[prev] = Math.max(0, counts[prev] - 1);
@@ -400,7 +413,7 @@ export class Sidebar {
         const counts = { needsYou: 0, errors: 0, quota: 0 };
         for (const agent of agents || []) {
             if (!agent || agent.id == null) continue;
-            const raw = bucketForStatus(agent.status);
+            const raw = bucketForAgent(agent);
             if (raw === 'needsYou' || raw === 'errors' || raw === 'quota') {
                 map.set(String(agent.id), raw);
                 counts[raw] += 1;
@@ -627,7 +640,7 @@ export class Sidebar {
         const body = this.listEl?.parentElement;
         if (body) {
             body.id = 'sidebarBody';
-            this.toggleEl.setAttribute('aria-controls', 'attentionShelf sidebarBody');
+            this.toggleEl.setAttribute('aria-controls', 'attentionShelf yourMoveShelf sidebarBody');
         }
         this._onToggleClick = () => {
             this.isCollapsed = !this.isCollapsed;
@@ -793,7 +806,7 @@ export class Sidebar {
             this._renderWhileHidden = true;
             this._collapsedCount = this.world.agents.size;
             this._setText(this.countEl, this._collapsedCount);
-            for (const row of this._shelfRows.values()) {
+            for (const row of [...this._shelfRows.values(), ...(this._yourMoveShelf?.rows.values() || [])]) {
                 row.unsubscribe?.();
                 row.unsubscribe = null;
             }
@@ -859,9 +872,9 @@ export class Sidebar {
     _renderAttentionShelf(agents) {
         if (!this.shelfEl) return;
         const buckets = bucketAgents(agents);
+        this._renderYourMoveShelf(buckets.yourMove);
         const exceptions = [...buckets.needsYou, ...buckets.errors, ...buckets.quota];
         const previousFocus = document.activeElement;
-        const hadFocus = this.shelfEl.contains(previousFocus);
         this.shelfEl.hidden = exceptions.length === 0;
         if (!this._shelfList) {
             this._shelfHeading = el('div', { className: 'attention-shelf__heading' });
@@ -896,18 +909,57 @@ export class Sidebar {
         // 9.5 / one ask, one frame: the shelf wears the attn slice of its lead.
         const shelfClass = `attention-shelf cv-frame ${SHELF_FRAME[lead]}`;
         if (this.shelfEl.className !== shelfClass) this.shelfEl.className = shelfClass;
-        const liveIds = new Set(exceptions.map(agent => agent.id));
-        for (const [id, row] of this._shelfRows) {
+        this._syncShelfRows({
+            el: this.shelfEl,
+            list: this._shelfList,
+            expand: this._shelfExpand,
+            rows: this._shelfRows,
+            expanded: this._shelfExpanded,
+            visible: 2,
+            fewerLabel: 'Show first two',
+            // Why it needs you; the tip adds the request itself.
+            lineOf: attentionReason,
+            tipOf: safePromptDetail,
+        }, exceptions, previousFocus);
+    }
+
+    // The leads whose next prompt is yours, right under the exceptions: a
+    // quiet frame in the completed stone hue, never the attention one.
+    _renderYourMoveShelf(leads) {
+        const shelf = this._yourMoveShelf;
+        if (!shelf) return;
+        shelf.el.hidden = leads.length === 0;
+        if (!shelf.list) {
+            shelf.heading = el('div', { className: 'attention-shelf__heading' });
+            shelf.list = el('div', { className: 'attention-shelf__list' });
+            shelf.list.id = 'yourMoveShelfList';
+            shelf.expand = el('button', { className: 'attention-shelf__expand' });
+            shelf.expand.type = 'button';
+            shelf.expand.setAttribute('aria-controls', shelf.list.id);
+            shelf.expand.onclick = () => {
+                shelf.expanded = !shelf.expanded;
+                this._renderYourMoveShelf(bucketAgents(this.world.agents).yourMove);
+            };
+            shelf.el.append(shelf.heading, shelf.list, shelf.expand);
+        }
+        this._setText(shelf.heading, `${leads.length} ${bucketWord('yourMove', 'upper')}`);
+        this._syncShelfRows(shelf, leads, document.activeElement);
+    }
+
+    _syncShelfRows(shelf, agents, previousFocus) {
+        const hadFocus = shelf.el.contains(previousFocus);
+        const liveIds = new Set(agents.map(agent => agent.id));
+        for (const [id, row] of shelf.rows) {
             if (liveIds.has(id)) continue;
             row.unsubscribe?.();
             row.button.remove();
-            this._shelfRows.delete(id);
+            shelf.rows.delete(id);
         }
         // A focused row keeps its place across polls; other updates use the same
         // oldest-first ordering as the Dashboard's shared SignalLedger buckets.
-        const focused = this._shelfList.contains(previousFocus);
-        const buttons = exceptions.map(agent => {
-            let row = this._shelfRows.get(agent.id);
+        const focused = shelf.list.contains(previousFocus);
+        const buttons = agents.map(agent => {
+            let row = shelf.rows.get(agent.id);
             if (!row) {
                 const name = el('span', { className: 'attention-shelf__name' });
                 const age = el('span', { className: 'attention-shelf__age' });
@@ -921,32 +973,32 @@ export class Sidebar {
                     emitAgentSelected(row.agent);
                     if (scroller) scroller.scrollTop = top;
                 };
-                this._shelfRows.set(agent.id, row);
-                if (focused) this._shelfList.append(button);
+                shelf.rows.set(agent.id, row);
+                if (focused) shelf.list.append(button);
             }
             row.agent = agent;
             row.unsubscribe ??= subscribeElapsedText(row.age, now => waitAnchor(row.agent) ? formatElapsed(now - waitAnchor(row.agent)) : '');
             this._setText(row.name, agent.name || agent.id);
             this._setText(row.age, waitAnchor(agent) ? formatElapsed(Date.now() - waitAnchor(agent)) : '');
-            const bucket = bucketForStatus(agent.status);
-            const signal = bucketWord(bucket);
+            const bucket = bucketForAgent(agent);
+            const signal = shelf.lineOf(agent);
             this._setText(row.signal, signal);
             if (row.button.dataset.bucket !== bucket) row.button.dataset.bucket = bucket;
-            row.button.dataset.tip = `${agent.name || agent.id} · ${signal}`;
+            row.button.dataset.tip = [agent.name || agent.id, signal, shelf.tipOf(agent)].filter(Boolean).join(' · ');
             return row.button;
         });
-        if (!focused && !this._childrenInOrder(this._shelfList, buttons)) this._shelfList.append(...buttons);
+        if (!focused && !this._childrenInOrder(shelf.list, buttons)) shelf.list.append(...buttons);
         // While a row has focus, preserve its position and cap new arrivals
         // too. An overflowing shelf must never push the filter off screen.
-        const ordered = this._shelfList.children;
+        const ordered = shelf.list.children;
         for (let i = 0; i < ordered.length; i++) {
-            const hidden = !this._shelfExpanded && i >= 2;
+            const hidden = !shelf.expanded && i >= shelf.visible;
             if (ordered[i].hidden !== hidden) ordered[i].hidden = hidden;
         }
-        this._shelfExpand.hidden = exceptions.length <= 2;
-        this._setText(this._shelfExpand, this._shelfExpanded ? 'Show first two' : `Show all · +${Math.max(0, exceptions.length - 2)}`);
-        this._shelfExpand.setAttribute('aria-expanded', String(this._shelfExpanded));
-        if (hadFocus && (!this.shelfEl.contains(previousFocus) || previousFocus.hidden || this.shelfEl.hidden)) {
+        shelf.expand.hidden = agents.length <= shelf.visible;
+        this._setText(shelf.expand, shelf.expanded ? shelf.fewerLabel : `Show all · +${Math.max(0, agents.length - shelf.visible)}`);
+        shelf.expand.setAttribute('aria-expanded', String(Boolean(shelf.expanded)));
+        if (hadFocus && (!shelf.el.contains(previousFocus) || previousFocus.hidden || shelf.el.hidden)) {
             (ordered[0] || this.toggleEl)?.focus();
         }
     }
@@ -1624,8 +1676,8 @@ export class Sidebar {
             : '';
         const stateText = agent.isDeparted ? DEPARTED_WORD.toLowerCase()
             : reason ? lowerFirst(reason)
-            : activeTool || statusWord(agent.status, 'lower');
-        const statusLabel = agent.isDeparted ? stateText : statusWord(agent.status, 'lower');
+            : activeTool || agentStatusWord(agent, 'lower');
+        const statusLabel = agent.isDeparted ? stateText : agentStatusWord(agent, 'lower');
         const worktree = worktreeLabel(agent);
         const jobLabel = mcpJobLabel(agent);
         this._setNodeText(refs.modelText, [jobLabel, model.label, worktree].filter(Boolean).map(label => ` · ${label}`).join(''));
@@ -1899,8 +1951,11 @@ export class Sidebar {
     destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
-        for (const row of this._shelfRows?.values() || []) row.unsubscribe?.();
+        for (const row of [...(this._shelfRows?.values() || []), ...(this._yourMoveShelf?.rows.values() || [])]) row.unsubscribe?.();
         this._shelfRows?.clear();
+        this._yourMoveShelf?.el.replaceChildren();
+        if (this._yourMoveShelf) this._yourMoveShelf.el.hidden = true;
+        this._yourMoveShelf = null;
         this._unpublishReservedRect?.();
         this.shelfEl?.replaceChildren();
         if (this.shelfEl) this.shelfEl.hidden = true;

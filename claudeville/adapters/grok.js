@@ -33,7 +33,9 @@ const {
   sessionFromFiles,
   stripSessionIdPrefix,
 } = require('./shared');
-const { makeDialogue, pickDialogue } = require('./dialogue');
+const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
+const { readT3Lineage } = require('./t3code');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const MAX_DIALOGUE_CANDIDATES_PER_KIND = 8;
@@ -388,6 +390,7 @@ function parseLiveDetail(entry, project = null) {
     lastMessage: null,
     contextTokens: 0,
     lifecycle: deriveTurnState({ known: false }),
+    finalMessage: null,
     dialogueCandidates: [],
   };
   const dialogueCounts = { thinking: 0, assistant: 0 };
@@ -415,18 +418,37 @@ function parseLiveDetail(entry, project = null) {
     const records = readJsonLines(entry.updatesPath, { from: 'end', count: DETAIL_SCAN_LINES });
     const pending = new Map();
     let known = false;
+    let turnEnded = false;
+    let turnEndedAt = null;
+    let turnText = null;
+    let finalText = null;
+    let previousKind = null;
     for (const record of records) {
       const update = record?.params?.update || record?.update;
       const kind = update?.sessionUpdate;
-      if (kind === 'user_message_chunk') { known = true; pending.clear(); }
-      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') known = true;
+      if (kind === 'user_message_chunk') { known = true; turnEnded = false; turnText = null; pending.clear(); }
+      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') { known = true; turnEnded = false; }
+      if (kind === 'agent_message_chunk') {
+        const text = typeof update.content?.text === 'string' ? update.content.text : extractTextContent(update.content);
+        turnText = previousKind === kind ? `${turnText || ''}${text || ''}` : text;
+      }
+      if (kind === 'turn_completed') {
+        known = true;
+        turnEnded = true;
+        turnEndedAt = recordTimestampMs(record, { includeMeta: true }) || null;
+        finalText = turnText;
+        pending.clear();
+      }
+      previousKind = kind;
       if (kind === 'tool_call' && update.toolCallId) {
         known = true;
+        turnEnded = false;
         pending.set(update.toolCallId, { pendingTool: toolNameFromUpdate(update) || 'tool', pendingSince: recordTimestampMs(record, { includeMeta: true }) });
       }
       if (kind === 'tool_call_update' && ['completed', 'failed'].includes(update.status)) pending.delete(update.toolCallId);
     }
-    detail.lifecycle = deriveTurnState({ known, ...[...pending.values()].at(-1) });
+    detail.lifecycle = deriveTurnState({ known, turnEnded, turnEndedAt, ...[...pending.values()].at(-1) });
+    detail.finalMessage = finalMessage(finalText, { project });
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
       if (!record || typeof record !== 'object') continue;
@@ -818,6 +840,8 @@ class GrokAdapter {
       ))
       .map(({ entry, summary }) => summary?.info?.id || entry.sessionUuid);
     const subagentParents = buildSubagentParentIndex(entries, unresolvedChildIds);
+    // Grok's files name no parent for a run Hobotnica or T3 Code started.
+    const lineage = readT3Lineage('grok', activeEntries.map(({ entry, summary }) => summary.info?.id || entry.sessionUuid));
     _discoveryPerf.lastActiveSessions = activeEntries.length;
 
     for (const { entry, summary, lastActivity } of activeEntries) {
@@ -836,13 +860,16 @@ class GrokAdapter {
         || summary.parent_session_id
         || summary.parentSessionId
         || null;
+      const link = parentUuid ? null : lineage.get(sessionUuid.toLowerCase());
 
       sessions.push(sessionFromFiles({
         sessionId: prefixedId,
         provider: 'grok',
         agentId: sessionUuid,
-        agentType: isSubagent ? 'sub-agent' : 'main',
-        agentName,
+        agentType: isSubagent || link ? 'sub-agent' : 'main',
+        ...(link ? { subagentKind: 'delegate' } : {}),
+        // `agent_name` is the CLI profile, the same for every run.
+        agentName: link?.title || agentName,
         project: projectClean,
         model,
         status: 'active',
@@ -853,7 +880,7 @@ class GrokAdapter {
         dialogue: pickDialogue(live.dialogueCandidates, { now: Date.now() }),
         ...live.lifecycle,
         tokenUsage: buildTokenUsage(summary, live),
-        parentSessionId: parentUuid ? `grok-${parentUuid}` : null,
+        parentSessionId: parentUuid ? `grok-${parentUuid}` : link?.parentSessionId || null,
         reasoningEffort: summary.reasoning_effort || null,
         gitEvents: events.slice(),
       }, entry.summaryPath, entry.updatesPath, entry.chatPath, entry.eventsPath));
@@ -903,6 +930,10 @@ class GrokAdapter {
       tokenUsage: buildTokenUsage(summary, live),
       sessionId: prefixed,
       agentName: summary?.agent_name || summary?.generated_title || null,
+      finalMessage: live.finalMessage,
+      resumeCommand: summary && summary.session_kind !== 'subagent'
+        ? resumeCommand('grok', summary.info?.id || entry.sessionUuid, projectClean)
+        : null,
     });
   }
 

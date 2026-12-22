@@ -110,6 +110,77 @@ test('Antigravity scans prune missing transcripts and keep detail for older conv
   assert.equal(adapter.getPerfStats().indexedConversations, 0);
 });
 
+test('Antigravity sums usage over the whole transcript, once per appended byte', (t) => {
+  const rootDir = makeTempDir('cv-antigravity-usage-');
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  let index = 0;
+  const steps = (count, pad = '') => Array.from({ length: count }, () => JSON.stringify({
+    step_index: index++, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 10, cache_read_tokens: 100, output_tokens: 1, content: `é${pad}`,
+  })).join('\n');
+  const totals = () => {
+    const read = usage => usage && [usage.input, usage.cacheRead, usage.output, usage.turnCount, usage.contextWindow];
+    const list = read(adapter.getActiveSessions(60_000)[0].tokenUsage);
+    assert.deepEqual(read(adapter.getSessionDetail(`antigravity-${PARENT_ID}`).tokenUsage), list, 'list and detail agree');
+    return list;
+  };
+  const expected = count => [10 * count, 100 * count, count, count, 110];
+
+  writeFile(file, `${steps(5_000)}\n`);
+  assert.deepEqual(totals(), expected(5_000));
+  adapter.invalidateCaches();
+  assert.deepEqual(totals(), expected(5_000));
+  fs.appendFileSync(file, steps(1));
+  assert.deepEqual(totals(), expected(5_001), 'a last step still without its newline counts');
+  fs.appendFileSync(file, `\n${steps(2)}\n`);
+  assert.deepEqual(totals(), expected(5_003));
+
+  // Same inode, rewritten: longer than before, then shorter.
+  fs.writeFileSync(file, `${steps(6_000)}\n`);
+  assert.deepEqual(totals(), expected(6_000));
+  fs.writeFileSync(file, `${steps(3)}\n`);
+  assert.deepEqual(totals(), expected(3));
+
+  // More than one read behind: the last complete sum stands until it catches up.
+  const list = () => adapter.getActiveSessions(60_000)[0].tokenUsage?.turnCount ?? null;
+  fs.appendFileSync(file, `${steps(20, 'x'.repeat(500_000))}\n`);
+  assert.equal(list(), 3);
+  assert.equal(list(), 23);
+  const cold = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  assert.equal(cold.getActiveSessions(60_000)[0].tokenUsage, null);
+  assert.equal(cold.getActiveSessions(60_000)[0].tokenUsage.turnCount, 23);
+});
+
+test('Antigravity details carry the last closed turn\'s message and a resume command for main conversations', (t) => {
+  const rootDir = makeTempDir('cv-antigravity-final-');
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const now = Date.now();
+  let index = 0;
+  const step = (type, fields) => `${JSON.stringify({ step_index: index++, created_at: new Date(now - 60_000 + index).toISOString(), type, status: 'DONE', ...fields })}\n`;
+  const transcript = id => path.join(rootDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+  const turn = step('USER_INPUT', { content: 'go' })
+    + step('PLANNER_RESPONSE', { content: 'Looking.', tool_calls: [{ name: 'read_file', args: { Path: `${PROJECT}/a.js` } }] })
+    + step('READ_FILE', { content: 'x' })
+    + step('PLANNER_RESPONSE', { content: `Done.\n\n- see ${PROJECT}/a.js` });
+  writeFile(transcript(PARENT_ID), turn);
+  writeFile(transcript(CHILD_ID), turn);
+  writeFile(path.join(rootDir, 'cache', 'last_conversations.json'), JSON.stringify({ [PROJECT]: PARENT_ID }));
+  writeFile(path.join(rootDir, 'cache', 'conversation_metadata.json'), JSON.stringify({ conversations: {
+    [PARENT_ID]: { is_internal: false }, [CHILD_ID]: { is_internal: true },
+  } }));
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  const detail = id => adapter.getSessionDetail(`antigravity-${id}`, PROJECT);
+  const done = { text: 'Done.\n\n- see $PROJECT/a.js', truncated: false };
+  assert.deepEqual(detail(PARENT_ID).finalMessage, done);
+  assert.equal(detail(PARENT_ID).resumeCommand, `cd '${PROJECT}' && agy --conversation ${PARENT_ID}`);
+  assert.equal(detail(CHILD_ID).resumeCommand, null);
+
+  fs.appendFileSync(transcript(PARENT_ID), step('USER_INPUT', { content: 'more' })
+    + step('PLANNER_RESPONSE', { content: 'On it.', tool_calls: [{ name: 'read_file', args: { Path: `${PROJECT}/b.js` } }] }));
+  assert.deepEqual(detail(PARENT_ID).finalMessage, done);
+});
+
 test('AntigravityAdapter parses transcripts, compact args, tokens, workingSet, gitEvents, and subagent lineage', () => {
   const tmp = makeTempDir('cv-antigravity-test-');
   try {

@@ -111,6 +111,72 @@ test('a counter that goes backwards re-baselines instead of banking a negative',
     assert.equal(ledger.today.tokens, 300);
 });
 
+test('a new session\'s first request is priced from zero, not left unpriced', () => {
+    const fresh = { id: 'a', tokens: null, cost: { usd: null } };
+    const ledger = new SpendLedger(worldOf([fresh]));
+    ledger.sample(T);
+    fresh.tokens = { input: 1200, output: 300, turnCount: 1 };
+    fresh.cost = { usd: 0.4 };
+    ledger.sample(T + 1000);
+    assert.deepEqual({ ...ledger.today }, { tokens: 1500, cacheRead: 0, cost: 0.4 });
+});
+
+test('usage that goes missing and comes back banks only its growth', () => {
+    const one = agent('a', { input: 5_000_000, cost: 40 });
+    // First seen while its long transcript was still being read.
+    const late = { id: 'late', tokens: null, cost: null };
+    const ledger = new SpendLedger(worldOf([one, late]));
+    ledger.sample(T);
+    one.tokens = null;
+    one.cost = null;
+    late.tokens = { input: 9_000_000, turnCount: 400 };
+    late.cost = 70;
+    ledger.sample(T + 1000);
+    assert.equal(ledger.today.tokens, 0);
+    one.tokens = { input: 5_000_100 };
+    one.cost = 40.5;
+    late.tokens = { input: 9_000_050, turnCount: 401 };
+    late.cost = 70.25;
+    ledger.sample(T + 2000);
+    assert.deepEqual({ ...ledger.today }, { tokens: 150, cacheRead: 0, cost: 0.75 });
+});
+
+test('a job holds its lead and whole crew, and a lead total that repeats the crew counts once', async () => {
+    const lead = { ...agent('lead', { input: 10 }), name: 'Astra', projectPath: '/work/town', provider: 'claude' };
+    const child = { ...agent('child', { input: 10 }), parentSessionId: 'lead', provider: 'claude', projectPath: '/work/town' };
+    const nested = { ...agent('nested', { input: 10 }), parentSessionId: 'child', rootSessionId: 'lead', provider: 'claude', projectPath: '/work/town' };
+    const job = { ...agent('job', { input: 10 }), parentSessionId: 'nested', subagentKind: 'mcp', provider: 'codex', projectPath: '/work/town' };
+    const all = [lead, child, nested, job];
+    const store = countingStore();
+    const world = worldOf(all);
+    const ledger = new SpendLedger(world, { store });
+    ledger.sample(T);
+    for (const one of all) { one.tokens.input += 100; one.cost = 1; }
+    ledger.sample(T + 1000);
+    const [row] = ledger.rollups(T + 1000).jobs;
+    assert.deepEqual([row.key, row.name, row.cost, row.tokens, row.crew, row.crewCost, row.live], ['lead', 'Astra', 4, 400, 3, 3, true]);
+
+    // Claude Code reports the session: its own $1.50 plus its two subagents' $2.
+    lead.tokens.input += 10;
+    lead.cost = { usd: 3.5, includesSubagents: true };
+    ledger.sample(T + 2000);
+    assert.equal(ledger.today.cost, 4.5);
+    assert.equal(ledger.rollups(T + 2000).jobs[0].cost, 4.5);
+
+    // The crew outlives the lead's row; the job keeps its name.
+    world.agents.delete('lead');
+    child.tokens.input += 5;
+    child.cost = 1.25;
+    ledger.sample(T + 3000);
+    await ledger.flush();
+    const restored = new SpendLedger(worldOf([]), { store: { async get() { return { value: store.records.at(-1).value }; }, async put() {} } });
+    restored.date = ledger.date;
+    await restored._load(T);
+    assert.deepEqual([...restored._todayByJob], [...ledger._todayByJob]);
+    assert.equal(restored._todayByJob.get('lead').name, 'Astra');
+    assert.equal(restored._todayByJob.get('lead').cost, 4.75);
+});
+
 test('the burn rate says nothing until the window is wide enough', () => {
     const one = agent('a', { input: 1000 });
     const world = worldOf([one]);
@@ -194,6 +260,7 @@ test('synchronous World updates persist once per microtask cohort', async (t) =>
         project: '/work/shared',
         provider: 'claude',
     })).reverse();
+    const jobsAfter = cohorts => sessionsAfter(cohorts).map(row => ({ ...row, crew: 0, crewCost: 0, crewCostDue: 0 }));
     fanOut(1);
     assert.deepEqual(ledger.today, { tokens: 144, cacheRead: 180, cost: 4.5 });
     assert.equal(store.records.length, 0, 'writes wait until the fan-out has finished');
@@ -205,6 +272,7 @@ test('synchronous World updates persist once per microtask cohort', async (t) =>
         projects: [{ key: '/work/shared', tokens: 144, cacheRead: 180, cost: 4.5 }],
         providers: [{ key: 'claude', tokens: 144, cacheRead: 180, cost: 4.5 }],
         sessions: sessionsAfter(1),
+        jobs: jobsAfter(1),
     });
 
     fanOut(2);
@@ -217,6 +285,7 @@ test('synchronous World updates persist once per microtask cohort', async (t) =>
         projects: [{ key: '/work/shared', tokens: 288, cacheRead: 360, cost: 9 }],
         providers: [{ key: 'claude', tokens: 288, cacheRead: 360, cost: 9 }],
         sessions: sessionsAfter(2),
+        jobs: jobsAfter(2),
     });
 });
 
@@ -254,6 +323,11 @@ test('World events across midnight persist the old day before banking the new da
                 key: 'a', tokens: 30, cacheRead: 200, cost: 0.5,
                 name: one.displayName, project: '/work/shared', provider: 'claude',
             }],
+            jobs: [{
+                key: 'a', tokens: 30, cacheRead: 200, cost: 0.5,
+                name: one.displayName, project: '/work/shared', provider: 'claude',
+                crew: 0, crewCost: 0, crewCostDue: 0,
+            }],
         },
     }, {
         key: 'usageLedger:2025-01-03',
@@ -266,6 +340,11 @@ test('World events across midnight persist the old day before banking the new da
             sessions: [{
                 key: 'a', tokens: 10, cacheRead: 50, cost: 0.25,
                 name: one.displayName, project: '/work/shared', provider: 'claude',
+            }],
+            jobs: [{
+                key: 'a', tokens: 10, cacheRead: 50, cost: 0.25,
+                name: one.displayName, project: '/work/shared', provider: 'claude',
+                crew: 0, crewCost: 0, crewCostDue: 0,
             }],
         },
     }]);
@@ -368,6 +447,11 @@ test('World events baseline identities and recounts while splitting tokens, cach
             key: 'a', tokens: 275, cacheRead: 775, cost: 2,
             name: one.displayName, project: '/work/new', provider: 'codex', live: true,
         }],
+        jobs: [{
+            key: 'a', tokens: 275, cacheRead: 775, cost: 2,
+            name: one.displayName, project: '/work/new', provider: 'codex', live: true,
+            crew: 0, crewCost: 0, crewCostDue: 0,
+        }],
     });
     await settleEvents();
     assert.deepEqual(store.records[0].value, {
@@ -384,6 +468,11 @@ test('World events baseline identities and recounts while splitting tokens, cach
         sessions: [{
             key: 'a', tokens: 275, cacheRead: 775, cost: 2,
             name: one.displayName, project: '/work/new', provider: 'codex',
+        }],
+        jobs: [{
+            key: 'a', tokens: 275, cacheRead: 775, cost: 2,
+            name: one.displayName, project: '/work/new', provider: 'codex',
+            crew: 0, crewCost: 0, crewCostDue: 0,
         }],
     });
 });

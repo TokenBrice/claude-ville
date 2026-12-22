@@ -1,6 +1,6 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
-import { actionableAgents, waitAnchor } from '../domain/services/SignalLedger.js';
+import { actionableAgents, attentionQueue, isYourMove, waitAnchor } from '../domain/services/SignalLedger.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { getActiveChronicleLog } from './ChronicleLog.js';
 
@@ -163,13 +163,18 @@ export function formatUnattendedDigest(digest) {
         sections.push(appendNames(label, rateLimits));
     }
 
-    const completed = digestCount(digest, 'completed', 'routine');
+    // The finished leads still waiting for a prompt are named; the Chronicle
+    // also counts subagents and turns that were answered since.
+    const completedAgents = digest?.completedAgents || [];
+    const completed = Math.max(digestCount(digest, 'completed', 'routine'), completedAgents.length);
     const commits = digestCount(digest, 'commits', 'routine');
     const pushes = digestCount(digest, 'pushes', 'routine');
     const arrivals = digestCount(digest, 'arrivals', 'routine');
     const departures = digestCount(digest, 'departures', 'routine');
     const resolved = digestCount(digest, 'resolved', 'routine');
-    if (completed > 0) sections.push(`${completed} ${completed === 1 ? 'completion' : 'completions'}`);
+    if (completed > 0) {
+        sections.push(appendNames(`${completed} ${completed === 1 ? 'completion' : 'completions'}`, completedAgents));
+    }
     if (commits > 0) {
         let text = `${commits} ${commits === 1 ? 'commit' : 'commits'}`;
         const labels = (digest?.commitDetails || [])
@@ -358,11 +363,12 @@ export class AttentionService {
     }
 
     /**
-     * Select and follow the next agent needing attention. Returns the agent it
-     * moved to, or null when the village is calm.
+     * Select and follow the next agent needing attention, then the finished
+     * leads whose next move is yours. Returns the agent it moved to, or null
+     * when neither exists.
      */
     focusNext() {
-        const agents = this.list();
+        const agents = attentionQueue(this.world);
         if (!agents.length) return null;
         const agent = agents[this._cursor % agents.length];
         this._cursor = (this._cursor + 1) % agents.length;
@@ -408,11 +414,8 @@ export class AttentionService {
                 awayMs,
                 summary,
             };
+            // Toast renders the event; showing it here too doubled the notice.
             eventBus.emit(UNATTENDED_DIGEST_EVENT, payload);
-            // Keep the feature visible with the current Toast implementation;
-            // the event above is the presentation contract for richer toast
-            // renderers and test harnesses.
-            this.toast?.show?.(message, payload.type);
         } catch {
             // A missing/closed Chronicle must never interfere with attention.
         }
@@ -436,6 +439,10 @@ export class AttentionService {
             ? digestItems(digest, 'rateLimitAgents', 'rateLimits')
                 .map(item => this._decorateDigestItem(item, since, until))
             : [];
+        const completedAgents = Array.from(this.world?.agents?.values?.() || [])
+            .filter(agent => isYourMove(agent) && waitAnchor(agent) >= since && waitAnchor(agent) <= until)
+            .sort((a, b) => waitAnchor(a) - waitAnchor(b))
+            .map(agent => ({ agentId: agent.id, agentName: agent.name }));
         const desktopNotifiedCount = [...waiting, ...errors, ...rateLimits]
             .filter(item => item.desktopNotified).length;
         const hasUrgent = waitingCount > 0 || errorCount > 0 || rateLimitCount > 0;
@@ -444,6 +451,7 @@ export class AttentionService {
             waiting,
             errorAgents: errors,
             rateLimitAgents: rateLimits,
+            completedAgents,
             waitingAgents: waitingCount,
             errorAgentCount: errorCount,
             rateLimitAgentCount: rateLimitCount,

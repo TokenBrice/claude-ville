@@ -60,6 +60,7 @@ export const worldInput = {
         // FP-1b — any pointer input holds 60 fps for a second.
         this._onPointerInputMain = event => {
             this._pointerInputAt = performance.now();
+            this._wakeLoop();
             const glass = this.inspectionGlass;
             if (event.type === 'wheel') return;
             const mouseMove = event.type === 'pointermove' && event.pointerType === 'mouse';

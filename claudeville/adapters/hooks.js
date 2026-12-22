@@ -189,6 +189,12 @@ class HookOverlay {
     const detail = promptDetailFrom(event.input) || previous?.promptDetail || null;
     let next;
 
+    // Claude Code sends a child's stop under its lead's session id, and the
+    // lead's own turn goes on.
+    if (provider === 'claude' && kind === 'subagentstop') {
+      return this.overlayFor(sessionId, now, provider) || { provider, sessionId };
+    }
+
     if (APPROVAL_KINDS.has(kind)) {
       next = {
         turnState: 'tool_pending',

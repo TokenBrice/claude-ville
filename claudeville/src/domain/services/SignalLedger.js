@@ -1,4 +1,5 @@
 import { AgentStatus, normalizeAgentStatus } from '../value-objects/AgentStatus.js';
+import { TurnState } from './StatusResolver.js';
 
 /**
  * C2 — the single attention/status vocabulary for ClaudeVille.
@@ -32,6 +33,7 @@ export const SIGNAL_BUCKETS = Object.freeze([
     'needsYou',
     'errors',
     'quota',
+    'yourMove',
     'watchlist',
     'working',
     'quiet',
@@ -39,7 +41,9 @@ export const SIGNAL_BUCKETS = Object.freeze([
 
 /**
  * Buckets a person has to act on. `watchlist` is deliberately absent: a quiet
- * generic wait is not an emergency and never enters `A` traversal.
+ * generic wait is not an emergency and never enters `A` traversal. `yourMove`
+ * is absent too: a finished lead rings nothing and marks no title or favicon,
+ * it only follows the urgent agents in `attentionQueue()`.
  */
 export const ACTIONABLE_BUCKETS = Object.freeze(['needsYou', 'errors', 'quota']);
 
@@ -52,11 +56,32 @@ const BUCKET_BY_STATUS = Object.freeze({
 });
 
 /**
- * The bucket a single status belongs to. `idle`, `completed`, and anything
- * unrecognized fall to `quiet`.
+ * The bucket a bare status belongs to. `idle`, `completed`, and anything
+ * unrecognized fall to `quiet`. A status alone cannot say whose turn it is:
+ * with an agent in hand, use `bucketForAgent`.
  */
 export function bucketForStatus(status) {
     return BUCKET_BY_STATUS[normalizeAgentStatus(status)] || 'quiet';
+}
+
+/**
+ * Your move: a lead closed its turn and the next prompt is yours. Subagents
+ * answer to their lead, a headless run has nobody attached, and a thread you
+ * settled in Hobotnica is finished business.
+ */
+export function isYourMove(agent) {
+    return normalizeAgentStatus(agent?.status) === AgentStatus.COMPLETED
+        && agent.turnState === TurnState.AWAITING_INPUT
+        && !agent.isSubagent
+        && !agent.isDeparted
+        && !agent.headless
+        && !agent.settledAt
+        && !agent.sessionEndedAt;
+}
+
+/** The bucket an agent belongs to. */
+export function bucketForAgent(agent) {
+    return isYourMove(agent) ? 'yourMove' : bucketForStatus(agent?.status);
 }
 
 /** True when a bucket name requires operator action. */
@@ -132,12 +157,12 @@ function isBucketed(value) {
  * Sort every agent into its bucket, each bucket ordered longest-waiting first.
  *
  * @param {Iterable|Array|Map|{agents:Map}} source agents, a Map, or a World
- * @returns {{needsYou:Array,errors:Array,quota:Array,watchlist:Array,working:Array,quiet:Array}}
+ * @returns {{needsYou:Array,errors:Array,quota:Array,yourMove:Array,watchlist:Array,working:Array,quiet:Array}}
  */
 export function bucketAgents(source) {
     const out = emptyBuckets();
     for (const agent of agentValues(source)) {
-        if (agent) out[bucketForStatus(agent.status)].push(agent);
+        if (agent) out[bucketForAgent(agent)].push(agent);
     }
     for (const name of SIGNAL_BUCKETS) out[name].sort(compareByWaitAge);
     return out;
@@ -155,7 +180,7 @@ export function bucketCounts(source) {
     for (const name of SIGNAL_BUCKETS) counts[name] = bucketed ? source[name].length : 0;
     if (!bucketed) {
         for (const agent of agentValues(source)) {
-            if (agent) counts[bucketForStatus(agent.status)]++;
+            if (agent) counts[bucketForAgent(agent)]++;
         }
     }
     counts.total = SIGNAL_BUCKETS.reduce((sum, name) => sum + counts[name], 0);
@@ -182,6 +207,17 @@ export function actionableAgents(source) {
         }
     }
     return out.length > 1 ? out.sort(compareByWaitAge) : out;
+}
+
+/**
+ * The `A` key's order: every actionable agent, then the leads whose next move
+ * is yours, each group longest-waiting first.
+ */
+export function attentionQueue(source) {
+    const yourMove = isBucketed(source)
+        ? source.yourMove.slice()
+        : [...agentValues(source)].filter(agent => agent && isYourMove(agent));
+    return [...actionableAgents(source), ...yourMove.sort(compareByWaitAge)];
 }
 
 /**

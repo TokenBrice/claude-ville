@@ -86,6 +86,21 @@ test('a scoped Claude notification retains preceding tool detail', () => {
   assert.equal(value.promptDetail, '/workspace/app.js');
 });
 
+test("a Claude subagent stop leaves its lead's turn as it was", () => {
+  const { overlay, advance } = fixture();
+  const event = { provider: 'claude', sessionId: 'lead' };
+  assert.deepEqual(overlay.ingest({ ...event, kind: 'SubagentStop' }), event);
+  assert.equal(overlay.overlayFor('lead'), null);
+
+  overlay.ingest({ ...event, kind: 'PreToolUse', tool: 'Agent' });
+  const before = overlay.overlayFor('lead');
+  advance(10);
+  assert.deepEqual(overlay.ingest({ ...event, kind: 'SubagentStop' }), before);
+  assert.deepEqual(overlay.overlayFor('lead'), before);
+  overlay.ingest({ ...event, kind: 'Stop' });
+  assert.equal(overlay.overlayFor('lead').turnState, 'awaiting_input');
+});
+
 test('Gemini BeforeTool starts a pending tool and AfterTool clears it', () => {
   const clock = fixture();
   clock.overlay.ingest({

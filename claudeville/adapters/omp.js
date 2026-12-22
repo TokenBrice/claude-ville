@@ -23,6 +23,7 @@ const {
   buildWorkingSet,
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
 const { deriveTurnState } = require('./turnState');
 const { normalizeToolResults, toolResultId, TOOL_RESULT_LIMIT } = require('./toolResults');
 
@@ -516,6 +517,7 @@ function reduceOmpTranscript(records, {
       tokenUsage,
       agentName: childAgentName || title || null,
       underlyingProvider: resolvedProvider,
+      resumeCommand: detail && !parentSessionId ? resumeCommand('omp', String(session.id), project) : null,
     }),
   };
 }

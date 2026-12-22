@@ -1,6 +1,6 @@
 // GENERATED FROM models.json + scripts/models/resolver.template.js — DO NOT EDIT
 
-const MODEL_REVISION = "2026-12-18";
+const MODEL_REVISION = "2026-12-21";
 const MODEL_REGISTRY = [
     {"accent":["#ffe3d8","#fff4cf","#cdeeff"],"color":"#ffb8a0","contextWindow":1000000,"id":"claude.mythos-5-2","label":"Claude Mythos","match":["mythos-5-2"],"modelClass":"mythos","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":10,"cacheRead":0.2,"input":8,"output":40},"provider":"claude","sample":"claude-mythos-5-2","shortLabel":"Mythos","spriteId":"agent.claude.mythos","trim":["#ffb8a0","#ffe7a8","#9fd8ff"]},
     {"accent":["#fff0fa","#fff4cf","#d8bcff"],"color":"#ffd6f0","contextWindow":1000000,"id":"claude.fable-5-2","label":"Claude Fable","match":["fable-5-2"],"modelClass":"fable","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":10,"cacheRead":0.2,"input":8,"output":40},"provider":"claude","sample":"claude-fable-5-2","shortLabel":"Fable","spriteId":"agent.claude.fable","spriteVariants":["agent.claude.fable","agent.claude.fable.b","agent.claude.fable.c"],"trim":["#ffd6f0","#ffe7a8","#c8a3ff"]},
@@ -8,12 +8,14 @@ const MODEL_REGISTRY = [
     {"accent":["#ffe3d8","#fff4cf","#cdeeff"],"color":"#ffb8a0","contextWindow":1000000,"id":"claude.mythos-5","label":"Claude Mythos","match":["mythos-5"],"modelClass":"mythos","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":12.5,"cacheRead":1,"input":10,"output":50},"provider":"claude","sample":"claude-mythos-5","shortLabel":"Mythos","spriteId":"agent.claude.mythos","trim":["#ffb8a0","#ffe7a8","#9fd8ff"]},
     {"accent":["#fff0fa","#fff4cf","#d8bcff"],"color":"#ffd6f0","contextWindow":1000000,"id":"claude.fable-5-1","label":"Claude Fable","match":["fable-5-1"],"modelClass":"fable","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":12.5,"cacheRead":0.25,"input":10,"output":50},"provider":"claude","sample":"claude-fable-5-1","shortLabel":"Fable","spriteId":"agent.claude.fable","spriteVariants":["agent.claude.fable","agent.claude.fable.b","agent.claude.fable.c"],"trim":["#ffd6f0","#ffe7a8","#c8a3ff"]},
     {"accent":["#fff0fa","#fff4cf","#d8bcff"],"color":"#ffd6f0","contextWindow":1000000,"id":"claude.fable-5","label":"Claude Fable","match":["fable-5"],"modelClass":"fable","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":12.5,"cacheRead":1,"input":10,"output":50},"provider":"claude","sample":"claude-fable-5","shortLabel":"Fable","spriteId":"agent.claude.fable","spriteVariants":["agent.claude.fable","agent.claude.fable.b","agent.claude.fable.c"],"trim":["#ffd6f0","#ffe7a8","#c8a3ff"]},
+    {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-5-6","label":"Claude Opus","match":["opus-5-6"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":5,"cacheRead":0.2,"input":4,"output":20},"provider":"claude","sample":"claude-opus-5-6","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-5-5","label":"Claude Opus","match":["opus-5-5"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":5,"cacheRead":0.2,"input":4,"output":20},"provider":"claude","sample":"claude-opus-5-5","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-5","label":"Claude Opus","match":["opus-5"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":6.25,"cacheRead":0.5,"input":5,"output":25},"provider":"claude","sample":"claude-opus-5","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-4-8","label":"Claude Opus","match":["opus-4-8"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":6.25,"cacheRead":0.5,"input":5,"output":25},"provider":"claude","sample":"claude-opus-4-8","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-4-7","label":"Claude Opus","match":["opus-4-7"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":6.25,"cacheRead":0.5,"input":5,"output":25},"provider":"claude","sample":"claude-opus-4-7","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":1000000,"id":"claude.opus-4-6","label":"Claude Opus","match":["opus-4-6"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":6.25,"cacheRead":0.5,"input":5,"output":25},"provider":"claude","sample":"claude-opus-4-6","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
     {"accent":["#fff4cf","#d8bcff","#ffca7a"],"color":"#ffe7a8","contextWindow":200000,"id":"claude.opus-4-5","label":"Claude Opus","match":["opus-4-5"],"modelClass":"opus","modelTier":"apex","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":6.25,"cacheRead":0.5,"input":5,"output":25},"provider":"claude","sample":"claude-opus-4-5","shortLabel":"Opus","spriteId":"agent.claude.opus","spriteVariants":["agent.claude.opus","agent.claude.opus.b","agent.claude.opus.c"],"trim":["#ffe7a8","#c8a3ff","#f4b15f"]},
+    {"accent":["#ffe39a","#dfe8ff","#f7bf6d"],"color":"#f2d36b","contextWindow":1000000,"id":"claude.sonnet-5-6","label":"Claude Sonnet","match":["sonnet-5-6"],"modelClass":"sonnet","modelTier":"balanced","mood":"balanced","paletteKey":"claude","pricing":{"cacheCreate":2.5,"cacheRead":0.1,"input":2,"output":10},"provider":"claude","sample":"claude-sonnet-5-6","shortLabel":"Sonnet","spriteId":"agent.claude.sonnet","trim":["#f2d36b","#b7ccff","#e9b85f"]},
     {"accent":["#ffe39a","#dfe8ff","#f7bf6d"],"color":"#f2d36b","contextWindow":1000000,"id":"claude.sonnet-5-5","label":"Claude Sonnet","match":["sonnet-5-5"],"modelClass":"sonnet","modelTier":"balanced","mood":"balanced","paletteKey":"claude","pricing":{"cacheCreate":2.5,"cacheRead":0.1,"input":2,"output":10},"provider":"claude","sample":"claude-sonnet-5-5","shortLabel":"Sonnet","spriteId":"agent.claude.sonnet","trim":["#f2d36b","#b7ccff","#e9b85f"]},
     {"accent":["#ffe39a","#dfe8ff","#f7bf6d"],"color":"#f2d36b","contextWindow":1000000,"id":"claude.sonnet-5","label":"Claude Sonnet","match":["sonnet-5"],"modelClass":"sonnet","modelTier":"balanced","mood":"balanced","paletteKey":"claude","pricing":{"cacheCreate":2.5,"cacheRead":0.2,"input":2,"output":10},"provider":"claude","sample":"claude-sonnet-5","shortLabel":"Sonnet","spriteId":"agent.claude.sonnet","trim":["#f2d36b","#b7ccff","#e9b85f"]},
     {"accent":["#ffe39a","#dfe8ff","#f7bf6d"],"color":"#f2d36b","contextWindow":1000000,"id":"claude.sonnet-4-6","label":"Claude Sonnet","match":["sonnet-4-6"],"modelClass":"sonnet","modelTier":"balanced","mood":"balanced","paletteKey":"claude","pricing":{"cacheCreate":3.75,"cacheRead":0.3,"input":3,"output":15},"provider":"claude","sample":"claude-sonnet-4-6","shortLabel":"Sonnet","spriteId":"agent.claude.sonnet","trim":["#f2d36b","#b7ccff","#e9b85f"]},
@@ -134,6 +136,22 @@ function findModelRow(model, provider = '') {
     return { row, isDefault: true, match: `default:${pricingKey}` };
 }
 
+function versionAfter(text, alias) {
+    const [tail = ''] = text.slice(text.indexOf(alias) + alias.length).match(/^(?:-\d{1,3}(?!\d))+/) || [];
+    return tail.split('-').filter(Boolean).map(Number);
+}
+
+// `opus-5` also matches a later `opus-5-7` that has no row of its own. The
+// match gives it a body, but its price is only the older version's.
+function isNewerThanRow(model, row, alias) {
+    const seen = versionAfter(normalizeModel(model), alias);
+    const known = versionAfter(normalizeModel(row.sample), alias);
+    for (let i = 0; i < seen.length; i++) {
+        if (seen[i] !== known[i]) return seen[i] > (known[i] ?? -1);
+    }
+    return false;
+}
+
 function pricingProvider(model, provider) {
     const candidates = pricingModelCandidates(model);
     const normalizedProvider = registryProvider(provider);
@@ -161,6 +179,7 @@ function ratesForModel(model, provider = '') {
             : selected.row?.pricing || null,
         match: selected.match,
         isDefault: selected.isDefault,
+        ...(!selected.isDefault && isNewerThanRow(model, selected.row, selected.match) ? { isGuess: true } : {}),
     };
 }
 

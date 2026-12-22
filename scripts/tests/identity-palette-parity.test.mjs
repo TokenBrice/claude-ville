@@ -48,7 +48,8 @@ function matrix() {
     }));
 }
 
-// One digest per registry row captures the exact pre-refactor output at 06712344.
+// One digest per registry row captures the exact pre-refactor output at 06712344;
+// a row added since then records its first output.
 test('session identity and robe RGB match the pre-refactor matrix', () => {
     assert.deepEqual(matrix(), golden);
 });

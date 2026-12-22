@@ -5,8 +5,9 @@
 //   - a beacon: the authored 8×8 EventShapes motif at 2× over its head, in the
 //     status colour on a dark, cut-corner mount (T1b);
 //   - a square plate above the beacon: the status word in 8 px Press Start 2P
-//     on the status colour, then name and time-in-state in 11 px Departure
-//     Mono on dark walnut, with a three-row notch pointing at the beacon.
+//     on the status colour, then name, observed wait reason and time-in-state
+//     in 11 px Departure Mono on dark walnut, with a three-row notch pointing
+//     at the beacon.
 //
 // Truth rules. The plate is drawn from the sprite's LIVE status every frame
 // at full strength for as long as the state holds — never from a Director
@@ -33,31 +34,39 @@
 // carved notch row per rung above the first. An unknown age claims no rung.
 // State changes only — nothing blinks, so reduced motion is identical.
 //
-// Crest chip (W4-A, Spec 04 §4.3). At rest the wide plate is one 17 px
-// chip: a 1 px rim, a status-colour motif cell (4 + 8 + 4) and a text cell
-// (w + 4 + 1) in plate ink — a single shows its age (`45s`, `4m`, `12m`,
-// `1h`, always 3 glyph cells: 43 px), a group its exact count (29 px for one
-// digit, 36 for two). Age notches, the notch to the beacon and the beacon
-// ladder are the shipped ones; every member keeps its own beacon. The full
-// plate (unchanged geometry) returns while the pointer is over the chip, its
-// beacon or its body, while the agent is selected, while `A` holds the
-// attention frame, in READ, inside The Glass, and for a wait of 5 minutes or
-// more — so an old wait reads louder than today, by contrast. Edge plates are
-// the same chip behind the arrow cell (54 px), under the same triggers.
-// Grouping is decided on the full plates' natural rects, so a chip expanding
-// under the pointer never regroups its knot. A plate keeps its full-plate
-// fields (`word`, `text`, `age`, `widths`); `compact` and `chip` describe
-// what is drawn. Layer 0 (Theatre) draws the beacons only; The Glass pass
-// draws each covered chip's full twin (`plate.glass`) under its clip.
+// Forms. A wait is named from its first second (the median question is
+// answered in two minutes): a plate takes the widest form that finds a clear
+// slot within LEADER_MAX — name and reason, then the name alone, then the
+// crest chip — and leads further before it gives up a clear wide one. The chip (W4-A, Spec 04 §4.3) is 17 px tall: a 1 px rim, a
+// status-colour motif cell (4 + 8 + 4) and a text cell (w + 4 + 1) in plate
+// ink — a single shows its age (`45s`, `4m`, `12m`, `1h`, always 3 glyph
+// cells: 43 px), a group its exact count (29 px for one digit, 36 for two).
+// Age notches, the notch to the beacon and the beacon ladder are the shipped
+// ones; every member keeps its own beacon. A plate under the pointer (on the
+// plate, its beacon or its body), selected, held by `A` or in READ never
+// shrinks to a chip. Edge plates are the same forms behind the arrow cell
+// (54 px as a chip), chips only where one edge cannot hold the full plates.
+// Grouping is decided on the name plates' natural rects, so a changing form
+// never regroups a knot. A chip keeps its full-plate fields (`word`, `text`,
+// `age`, `widths`); `compact` and `chip` describe what is drawn. Layer 0
+// (Theatre) draws the beacons only; The Glass pass draws each covered chip's
+// full twin (`plate.glass`) under its clip.
+//
+// Your move. A finished lead whose next prompt is the owner's
+// (SignalLedger `isYourMove`) wears the same plate in the completed stone hue,
+// with its name and minute-grain age, and nothing that calls: no beacon, no
+// age notch, no status gain, no edge plate. These plates are placed after
+// every urgent one and at most QUIET_FULL_MAX are full, longest waits first;
+// the rest are check chips. `layout.count` counts action-needed agents only.
 //
 // Off-frame tally (W5.6). When a live, silent (not action-needed) agent
 // stands wholly beyond the frame, one walnut tab docks on that side with a
-// stepped arrow and the exact per-status counts (`4 working · 2 idle`):
+// stepped arrow and the exact counts (`4 working · 2 your move · 1 idle`):
 // counts only, no names, no text from the agents. T1 plates take their slots
 // first; a tab slides along its edge to a clear slot, or is not drawn.
 //
-// Cost: layout is O(n²) over on-screen action-needed agents only (usually
-// 0–10); drawing is ≤ 8 fills + 2 fillText per plate and one cached stamp
+// Cost: layout is O(n²) over on-screen action-needed and your-move agents
+// only (usually 0–10); drawing is ≤ 8 fills + 2 fillText per plate and one cached stamp
 // blit per beacon. Static: no motion, so reduced motion is identical.
 //
 // Resident WebGL2 path (Wave 10 S5, contract §7.4): the mark's graphical
@@ -74,12 +83,12 @@
 // edge arrow (plate ink) are role 0. Canvas and non-integer DPR keep the
 // overlay plates.
 
-import { AgentStatus, normalizeAgentStatus } from '../../domain/value-objects/AgentStatus.js';
-import { waitAgeTier, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
+import { isYourMove, waitAgeTier, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { EFFECT_COLORS } from '../../config/artPalette.js';
-import { elapsedTickNow, formatElapsed } from '../shared/Formatters.js';
-import { statusWord } from '../shared/AgentPresentation.js';
+import { elapsedTickNow, formatElapsed, formatWaitAge } from '../shared/Formatters.js';
+import { agentStatusWord, bucketWord, statusWord, waitReasonLabel } from '../shared/AgentPresentation.js';
 import { LABEL_INK, WALNUT, drawOutlinedMotif, fitLabelText, measureLabelText, outlinedMotifStamp, paintWalnutBoard } from './WorldLabelKit.js';
 import { GPU_RECORD_FLAGS } from './gpu/GpuWorldPolicy.js';
 import { inGlass } from './InspectionGlass.js';
@@ -96,6 +105,10 @@ const KIND = Object.freeze({
     [AgentStatus.ERRORED]: { word: statusWord(AgentStatus.ERRORED, 'upper'), motif: 'alert', color: STATUS_VISUALS.errored.color, rank: 0 },
     [AgentStatus.RATE_LIMITED]: { word: statusWord(AgentStatus.RATE_LIMITED, 'upper'), motif: 'limit-gate', color: STATUS_VISUALS.rate_limited.color, rank: 2 },
 });
+const YOUR_MOVE = Object.freeze({ word: bucketWord('yourMove', 'upper'), motif: 'check', color: STATUS_VISUALS.completed.color, quiet: true });
+// Full your-move plates at once; later leads keep a chip so a day's finished
+// work never buries the village.
+const QUIET_FULL_MAX = 4;
 
 const BEACON_STEP = 2;
 // The two-row foot is inside the hit and reservation box, above BEACON_GAP.
@@ -117,6 +130,7 @@ const PLATE_GAP = 1;           // notch tip → beacon top
 const WORD_PAD = 4;
 const TEXT_PAD = 5;
 const NAME_MAX = 132;
+const REASON_MAX = 200;
 const STACK_STEP = 20;
 const EDGE_MARGIN = 8;
 const GROUP_MIN = 3;
@@ -147,10 +161,14 @@ const STATE_PRUNE_MS = 5000;
 // the T1 plates.
 const TALLY_PAD = 5;
 const TALLY_SLIDE = 24;
-// UI-1 (Q4) — the tally speaks the shared status words, so COMPLETED counts
-// as idle, exactly as the top bar's IDLE does.
-const TALLY_WORDS = Object.freeze([AgentStatus.WORKING, AgentStatus.WAITING, AgentStatus.IDLE]
-    .map(status => statusWord(status, 'lower')));
+// UI-1 (Q4) — the tally speaks the shared words: a finished lead counts as
+// your move and every other COMPLETED as idle, exactly as the top bar does.
+const TALLY_WORDS = Object.freeze([
+    statusWord(AgentStatus.WORKING, 'lower'),
+    statusWord(AgentStatus.WAITING, 'lower'),
+    bucketWord('yourMove', 'lower'),
+    statusWord(AgentStatus.IDLE, 'lower'),
+]);
 // W4-A (§4.3) — the crest chip: rim 1, motif cell 4 + 8 + 4, text w, pad 4,
 // rim 1. Departure Mono 11 px advances 7 px a glyph; a single always holds
 // three glyph cells so its width never jumps as the age ticks.
@@ -163,8 +181,6 @@ const CHIP_FIXED_W = 1 + CHIP_MOTIF_CELL + CHIP_TEXT_PAD + 1;
 // 8 px motif, one pixel clear of it, so the 3 px notch ends at the cell's
 // last column, flush against the text cell's glyph side bearing.
 const CHIP_NOTCH_X = 4 + 8 + 1;
-// A wait this old (or older) shows the full plate at rest.
-export const CREST_FULL_AGE_MS = 5 * 60_000;
 export const CREST_CHIP = Object.freeze({
     height: PLATE_H,
     fixed: CHIP_FIXED_W,
@@ -206,7 +222,7 @@ function spriteName(sprite) {
 // sidebar) sorts by, so "oldest" means the same agent everywhere.
 function statusSince(sprite) {
     const agent = sprite.agent;
-    const since = agent?.status === AgentStatus.WAITING_ON_USER
+    const since = agent?.status === AgentStatus.WAITING_ON_USER || isYourMove(agent)
         ? waitAnchor(agent) || Number(agent?.statusSince)
         : Number(agent?.statusSince);
     return Number.isFinite(since) && since > 0 ? since : null;
@@ -252,10 +268,8 @@ function ensureClusterIdScratch(count) {
 
 function plateWidths(ctx, word, text, tier = null) {
     // W5-C — O(1) precomputed status word cell width via SlotAuction lookup
-    // (zero per-frame measureText for NEEDS YOU / ERROR / LIMIT), adjusted from
-    // 8 px display advance to AttentionPlates' 7 px word cell advance (CHIP_GLYPH_W).
-    const wordStr = String(word || '');
-    const wordCell = getAttentionWordWidth(wordStr, notchRows(tier)) - wordStr.length;
+    // (zero per-frame measureText): 8 px a glyph, the display face's advance.
+    const wordCell = getAttentionWordWidth(word, notchRows(tier));
     ctx.font = WORLD_BODY_FONT_11;
     const textCell = (typeof ctx?.measureText === 'function'
         ? measureLabelText(ctx, text)
@@ -272,6 +286,7 @@ function ensureState(state) {
     if (!state.edgePair) state.edgePair = new Map();
     if (!state.plateSlots) state.plateSlots = new Map();
     if (!state.hoverHold) state.hoverHold = new Map();
+    if (!state.plateForms) state.plateForms = new Map();
     return state;
 }
 
@@ -280,7 +295,7 @@ function pruneState(state, clock) {
     if (clock - (state._lastPrune || 0) < STATE_PRUNE_MS) return;
     state._lastPrune = clock;
     const cutoff = clock - STATE_PRUNE_MS;
-    for (const map of [state.sides, state.tallySides, state.pairNear, state.componentGrouped, state.edgePair, state.plateSlots, state.hoverHold]) {
+    for (const map of [state.sides, state.tallySides, state.pairNear, state.componentGrouped, state.edgePair, state.plateSlots, state.hoverHold, state.plateForms]) {
         for (const [key, entry] of map) {
             if ((entry.seenAt ?? -Infinity) < cutoff) map.delete(key);
         }
@@ -368,7 +383,8 @@ function componentKeyFor(members) {
 }
 
 /**
- * Screen-space layout of every action-needed agent. An agent whose beacon
+ * Screen-space layout of every action-needed agent, then of the leads whose
+ * next move is the owner's (`quiet` plates). An action-needed agent whose beacon
  * would not be fully in view is not clamped onto the frame: it gets an edge
  * plate docked on the side it lies beyond, with an arrow pointing there.
  * Edge plates on one side that would collide merge into one exact group.
@@ -409,24 +425,25 @@ export function layoutAttentionPlates(ctx, {
     const items = [];
     const edgeItems = [];
     const silent = [];
+    const quietItems = [];
     for (const sprite of sprites || []) {
         const status = sprite?.agent?.status;
-        const kind = KIND[status];
+        const kind = KIND[status] || (isYourMove(sprite?.agent) ? YOUR_MOVE : null);
         if (sprite?.isArrivalPending?.() || sprite?.agent?.isDeparted || sprite?._archiveAnim) continue;
         if (!sprite?.agent || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
         const headY = typeof sprite._labelTopY === 'function' && typeof sprite._headTopY === 'function'
             ? sprite._labelTopY(sprite._headTopY())
             : sprite.y - 64;
         const head = camera.worldToScreen(sprite.x, headY);
-        if (!kind) {
+        if (!kind || kind.quiet) {
             const tally = offFrameTallyItem(sprite, head, camera, viewport, mem?.tallySides, clock);
             if (tally) silent.push(tally);
-            continue;
+            if (tally || !kind || theatreMode) continue;
         }
         const x = Math.round(head.x);
         const beaconBottom = Math.round(head.y) - BEACON_GAP;
         const since = statusSince(sprite);
-        const tier = ageTier(since, now);
+        const tier = kind.quiet ? null : ageTier(since, now);
         const form = beaconForm(tier);
         const beacon = {
             kind,
@@ -454,6 +471,10 @@ export function layoutAttentionPlates(ctx, {
             selected: sprite.selected === true,
         };
         beacon.id = item.id;
+        if (kind.quiet) {
+            quietItems.push(item);
+            continue;
+        }
         const side = offscreenSide(beacon, head.y, viewport, mem?.sides, item.id, clock);
         if (side) {
             item.side = side;
@@ -464,7 +485,7 @@ export function layoutAttentionPlates(ctx, {
     }
     layout.count = items.length + edgeItems.length;
     layout.offscreen = edgeItems.length;
-    if (!layout.count) {
+    if (!layout.count && !quietItems.length) {
         layout.tallies = theatreMode ? [] : layoutTallies(ctx, silent, viewport, tallyAvoid);
         pruneState(mem, clock);
         return layout;
@@ -474,21 +495,23 @@ export function layoutAttentionPlates(ctx, {
     const byAge = (a, b) => ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.id.localeCompare(b.id);
     items.sort(byAge);
     edgeItems.sort(byAge);
+    quietItems.sort(byAge);
 
-    // §4.3 — the full plate returns for a hovered (pointer on chip, beacon or
-    // body), selected, `A`-held, READ or old (>= 5 min) wait; a hover holds
-    // it DWELL_MS after the pointer leaves so a widening plate cannot
-    // flicker under a resting pointer.
+    // §4.3 — a hovered (pointer on plate, beacon or body), selected, `A`-held
+    // or READ plate never shrinks to a chip; a hover holds it DWELL_MS after
+    // the pointer leaves so a widening plate cannot flicker under a resting
+    // pointer.
     const hoverIds = new Set();
     if (hoveredAgentId != null && hoveredAgentId !== '') hoverIds.add(String(hoveredAgentId));
     if (hoveredAttentionKey != null && hoveredAttentionKey !== '') {
         for (const id of String(hoveredAttentionKey).split('\0')) if (id) hoverIds.add(id);
     }
     const selectedId = selectedAgentId != null && selectedAgentId !== '' ? String(selectedAgentId) : null;
-    for (const item of [...items, ...edgeItems]) {
-        item.text = fitName(ctx, item.name);
-        item.age = ageText(item.since, now);
-        item.widths = plateWidths(ctx, item.kind.word, item.age ? `${item.text} ${item.age}` : item.text, item.tier);
+    for (const item of [...items, ...edgeItems, ...quietItems]) {
+        const { quiet, word } = item.kind;
+        const name = fitName(ctx, item.name);
+        // A quiet age changes once a minute: nothing ticks beside a calm mark.
+        item.age = quiet ? (item.since ? formatWaitAge(now - item.since) : '') : ageText(item.since, now);
         let hovered = item.hovered || hoverIds.has(item.id);
         if (mem && item.id) {
             if (hovered) mem.hoverHold.set(item.id, { at: clock, seenAt: clock });
@@ -497,16 +520,23 @@ export function layoutAttentionPlates(ctx, {
                 if (held && clock - held.at < DWELL_MS) hovered = true;
             }
         }
-        const old = item.since != null && now - item.since >= CREST_FULL_AGE_MS;
-        item.full = !compact || Boolean(attentionHold) || Boolean(readMode) || hovered
-            || item.selected || (selectedId !== null && item.id === selectedId) || old;
-        item.chipText = crestAgeText(item.since != null ? now - item.since : NaN);
+        item.full = !compact || Boolean(attentionHold && !quiet) || Boolean(readMode) || hovered
+            || item.selected || (selectedId !== null && item.id === selectedId);
+        const reason = quiet ? null : waitReasonLabel(item.sprite.agent);
+        const named = fullForm(ctx, word, name, item.age, item.tier);
+        item.widths = named.widths;
+        item.forms = [named];
+        if (reason) {
+            ctx.font = WORLD_BODY_FONT_11;
+            item.forms.unshift(fullForm(ctx, word, `${name} · ${fitLabelText(ctx, reason, REASON_MAX)}`, item.age, item.tier));
+        }
+        if (!item.full) item.forms.push(chipForm(item.forms[0], crestAgeText(item.since != null ? now - item.since : NaN), CHIP_SINGLE_GLYPHS));
     }
 
     // Edge plates are placed first: their slots are fixed by the frame, and
     // the in-view plates then avoid them.
     const placed = [];
-    for (const plate of layoutEdgePlates(ctx, edgeItems, viewport, now, byAge, mem?.edgePair, clock)) {
+    for (const plate of layoutEdgePlates(ctx, edgeItems, viewport, byAge, mem?.edgePair, clock)) {
         placed.push(plate);
         layout.plates.push(plate);
     }
@@ -516,7 +546,26 @@ export function layoutAttentionPlates(ctx, {
         item.natural = naturalRect(item.x, item.tip, item.widths.width);
         layout.beacons.push(item.beacon);
     }
+    layout.plates.push(...placeKnots(ctx, items, placed, layout.beacons, viewport, byAge, mem, clock, occupancyGrid));
+    // Your move yields to every urgent plate, and points at the head itself.
+    for (const item of quietItems) {
+        item.tip = item.beacon.bottom;
+        item.natural = naturalRect(item.x, item.tip, item.widths.width);
+    }
+    layout.plates.push(...placeKnots(ctx, quietItems, [...layout.plates], layout.beacons, viewport, byAge, mem, clock, occupancyGrid));
+    if (occupancyGrid) reserveAttentionLayoutInGrid(occupancyGrid, layout);
+    layout.tallies = theatreMode ? [] : layoutTallies(ctx, silent, viewport, [...layout.plates, ...layout.beacons, ...tallyAvoid]);
+    if (glassScreen && Number.isFinite(glassScreen.cx) && Number.isFinite(glassScreen.cy)) {
+        markGlassTwins(layout, [...items, ...edgeItems, ...quietItems], glassScreen, viewport);
+    }
+    pruneState(mem, clock);
+    return layout;
+}
 
+// The plates of one urgency class, grouped into knots and placed clear of
+// `placed`.
+function placeKnots(ctx, items, placed, beacons, viewport, byAge, mem, clock, occupancyGrid) {
+    if (!items.length) return [];
     // Collapse: union same-kind items whose natural plates collide or whose
     // beacons stand within GROUP_RADIUS; components of three or more become
     // one group plate. Every petitioner holding a place in the Command queue
@@ -585,7 +634,7 @@ export function layoutAttentionPlates(ctx, {
             grouped: entry.grouped,
             key: entry.key,
         }));
-        const probePlates = placeComponents(ctx, probeComponents, placed, layout.beacons, viewport, now, null, clock, occupancyGrid);
+        const probePlates = placeComponents(ctx, probeComponents, placed, beacons, viewport, null, clock, occupancyGrid);
         for (const component of components) {
             if (component.members.length <= 1 || component.grouped) continue;
             const prev = mem.componentGrouped.get(component.key);
@@ -597,7 +646,7 @@ export function layoutAttentionPlates(ctx, {
     }
     let placedPlates = [];
     for (let pass = 0; pass <= items.length * 2; pass++) {
-        placedPlates = placeComponents(ctx, components, placed, layout.beacons, viewport, now, mem?.plateSlots, clock, occupancyGrid);
+        placedPlates = placeComponents(ctx, components, placed, beacons, viewport, mem, clock, occupancyGrid);
         let changed = false;
         for (const plate of placedPlates) {
             if (leaderLength(plate) <= LEADER_MAX) continue;
@@ -628,14 +677,7 @@ export function layoutAttentionPlates(ctx, {
         }
         if (!changed) break;
     }
-    for (const plate of placedPlates) layout.plates.push(plate);
-    if (occupancyGrid) reserveAttentionLayoutInGrid(occupancyGrid, layout);
-    layout.tallies = theatreMode ? [] : layoutTallies(ctx, silent, viewport, [...layout.plates, ...layout.beacons, ...tallyAvoid]);
-    if (glassScreen && Number.isFinite(glassScreen.cx) && Number.isFinite(glassScreen.cy)) {
-        markGlassTwins(layout, [...items, ...edgeItems], glassScreen, viewport);
-    }
-    pruneState(mem, clock);
-    return layout;
+    return placedPlates;
 }
 
 // §4.7 — a plate whose anchor The Glass covers carries `glass`: its full
@@ -719,15 +761,15 @@ function offFrameTallyItem(sprite, head, camera, viewport, sideState = null, clo
     const id = String(sprite.agent?.id || '');
     const side = stabilizeSide(sideState, id, over, false, false, rawSide, clock);
     if (!side) return null;
-    return { side, status: normalizeAgentStatus(sprite.agent.status), x: feet.x, y: (top + bottom) / 2 };
+    return { side, agent: sprite.agent, x: feet.x, y: (top + bottom) / 2 };
 }
 
-// The exact per-status count text of one side's members, in a fixed order;
-// every silent status has a word, so the parts always sum to the members.
-export function offFrameTallyText(statuses) {
+// The exact per-word count text of one side's agents, in a fixed order; every
+// silent agent has a word, so the parts always sum to the members.
+export function offFrameTallyText(agents) {
     const counts = new Map();
-    for (const status of statuses) {
-        const word = statusWord(normalizeAgentStatus(status), 'lower');
+    for (const agent of agents) {
+        const word = agentStatusWord(agent, 'lower');
         counts.set(word, (counts.get(word) || 0) + 1);
     }
     const parts = [];
@@ -756,7 +798,7 @@ function layoutTallies(ctx, silent, viewport, taken) {
             sumX += item.x;
             sumY += item.y;
         }
-        const text = offFrameTallyText(members.map(item => item.status));
+        const text = offFrameTallyText(members.map(item => item.agent));
         const width = 1 + TALLY_PAD + 7 + TALLY_PAD + 1 + TALLY_PAD + measureLabelText(ctx, text) + TALLY_PAD + 1;
         const anchorX = sumX / members.length;
         const anchorY = sumY / members.length;
@@ -800,10 +842,10 @@ function nearestComponent(component, components) {
     return best;
 }
 
-function placeComponents(ctx, components, edgePlates, beacons, viewport, now, slotState = null, clock = 0, occupancyGrid = null) {
+function placeComponents(ctx, components, edgePlates, beacons, viewport, mem = null, clock = 0, occupancyGrid = null) {
     const requests = [];
     for (const { members, grouped } of components) {
-        if (grouped) requests.push(groupPlate(ctx, members, now));
+        if (grouped) requests.push(groupPlate(ctx, members));
         else for (const item of members) requests.push(singlePlate(item));
     }
     // Groups first (they speak for the most agents), then oldest singles,
@@ -813,12 +855,43 @@ function placeComponents(ctx, components, edgePlates, beacons, viewport, now, sl
         || String(a.ids[0] || '').localeCompare(String(b.ids[0] || '')));
     const placed = [...edgePlates];
     const out = [];
+    let quietFull = 0;
     for (const request of requests) {
-        const plate = placePlate(request, placed, beacons, viewport, slotState, clock, occupancyGrid);
+        const plate = placeWidestForm(request, request.quiet && quietFull >= QUIET_FULL_MAX,
+            placed, beacons, viewport, mem, clock, occupancyGrid);
+        if (plate.quiet && !plate.compact) quietFull++;
         placed.push(plate);
         out.push(plate);
     }
     return out;
+}
+
+// The first form (widest first) with a clear slot within LEADER_MAX, else the
+// first with any clear slot, else the last. A plate shrinks at once and widens only after DWELL_MS, so a passing
+// body never makes it flicker.
+function placeWidestForm(request, chipOnly, placed, beacons, viewport, mem, clock, occupancyGrid) {
+    const { forms } = request;
+    const last = forms.length - 1;
+    let index = last;
+    if (!chipOnly) {
+        let clear = -1;
+        const near = forms.findIndex((form, i) => {
+            const plate = placePlate({ ...request, ...form }, placed, beacons, viewport, null, clock, occupancyGrid);
+            if (plate.hits || drawnWidth(plate) > viewport.width - EDGE_MARGIN * 2) return false;
+            if (clear < 0) clear = i;
+            return leaderLength(plate) <= LEADER_MAX;
+        });
+        index = near >= 0 ? near : clear >= 0 ? clear : last;
+    }
+    const held = mem?.plateForms.get(request.key);
+    if (held) {
+        const wider = index < held.index && held.index <= last;
+        if (wider && clock - (held.widerSince ??= clock) < DWELL_MS) index = held.index;
+        else held.widerSince = null;
+        held.index = index;
+        held.seenAt = clock;
+    } else mem?.plateForms.set(request.key, { index, widerSince: null, seenAt: clock });
+    return placePlate({ ...request, ...forms[index] }, placed, beacons, viewport, mem?.plateSlots, clock, occupancyGrid);
 }
 
 // Pixel length of the elbow drawLeader would draw for an in-view plate.
@@ -891,21 +964,50 @@ function edgeRect(side, x, y, width, viewport) {
 // An edge plate carries its direction inside the status cell — an arrow in
 // front of the word — and has no notch, so it can never be read as a plate
 // pointing at a body standing under it.
-function edgePlate(ctx, members, side, viewport, now, byAge) {
+function edgePlate(ctx, members, side, viewport, byAge) {
     const ordered = [...members].sort(byAge);
-    const base = ordered.length === 1 ? singlePlate(ordered[0]) : groupPlate(ctx, ordered, now);
+    const base = ordered.length === 1 ? singlePlate(ordered[0]) : groupPlate(ctx, ordered);
     let sumY = 0;
     for (const item of ordered) sumY += item.y;
     const anchorY = Math.round(sumY / ordered.length);
+    const room = viewport.width - EDGE_MARGIN * 2 - EDGE_ARROW_CELL;
+    const form = base.forms.find(entry => entry.widths.width <= room) || base.forms.at(-1);
+    return dockEdge({ ...base, side, anchorY, wordOffset: EDGE_ARROW_CELL }, form, viewport);
+}
+
+function dockEdge(plate, form, viewport) {
     const widths = {
-        ...base.widths,
-        wordCell: base.widths.wordCell + EDGE_ARROW_CELL,
-        width: base.widths.width + EDGE_ARROW_CELL,
+        ...form.widths,
+        wordCell: form.widths.wordCell + EDGE_ARROW_CELL,
+        width: form.widths.width + EDGE_ARROW_CELL,
     };
     // §4.3 — an edge chip is the chip behind the arrow cell (54 px single).
-    const chip = base.compact ? { ...base.chip, width: base.chip.width + EDGE_ARROW_CELL } : null;
-    const rect = edgeRect(side, base.anchorX, anchorY, chip ? chip.width : widths.width, viewport);
-    return { ...base, widths, chip, side, anchorY, rect, wordOffset: EDGE_ARROW_CELL };
+    const chip = form.compact ? { ...form.chip, width: form.chip.width + EDGE_ARROW_CELL } : null;
+    const rect = edgeRect(plate.side, plate.anchorX, plate.anchorY, chip ? chip.width : widths.width, viewport);
+    return { ...plate, ...form, widths, chip, rect };
+}
+
+// Different kinds on one side: step apart along the edge, never overlap. A
+// horizontal run that passes the frame's right end slides back whole.
+function stepApart(sidePlates, horizontal, viewport) {
+    sidePlates.sort((a, b) => (horizontal ? a.rect.left - b.rect.left : a.rect.top - b.rect.top));
+    for (let i = 1; i < sidePlates.length; i++) {
+        const prev = sidePlates[i - 1].rect;
+        const rect = sidePlates[i].rect;
+        const shift = horizontal ? prev.right + 4 - rect.left : prev.bottom + 4 - rect.top;
+        if (shift <= 0) continue;
+        sidePlates[i].rect = clearReserved(horizontal
+            ? { ...rect, left: rect.left + shift, right: rect.right + shift }
+            : { ...rect, top: rect.top + shift, bottom: rect.bottom + shift }, viewport);
+    }
+    if (!horizontal) return;
+    let limit = viewport.width - EDGE_MARGIN;
+    for (let i = sidePlates.length - 1; i >= 0; i--) {
+        const { rect } = sidePlates[i];
+        const over = rect.right - limit;
+        if (over > 0) sidePlates[i].rect = { ...rect, left: rect.left - over, right: rect.right - over };
+        limit = sidePlates[i].rect.left - 4;
+    }
 }
 
 // Per side and kind, sweep along the edge: agents whose anchors lie within
@@ -914,7 +1016,7 @@ function edgePlate(ctx, members, side, viewport, now, byAge) {
 // exact member count — off-view agents have no beacons to tell apart, so a
 // ladder of near-identical edge plates would only be noise. Kinds never mix;
 // plates of different kinds on one side step apart along the edge.
-function layoutEdgePlates(ctx, edgeItems, viewport, now, byAge, edgePairState = null, clock = 0) {
+function layoutEdgePlates(ctx, edgeItems, viewport, byAge, edgePairState = null, clock = 0) {
     const plates = [];
     for (const side of EDGE_SIDE_ORDER) {
         const horizontal = side === 'top' || side === 'bottom';
@@ -938,9 +1040,9 @@ function layoutEdgePlates(ctx, edgeItems, viewport, now, byAge, edgePairState = 
                 }
                 if (last && joinLast) {
                     last.members.push(item);
-                    last.plate = edgePlate(ctx, last.members, side, viewport, now, byAge);
+                    last.plate = edgePlate(ctx, last.members, side, viewport, byAge);
                 } else {
-                    clusters.push({ start: along(item), members: [item], plate: edgePlate(ctx, [item], side, viewport, now, byAge) });
+                    clusters.push({ start: along(item), members: [item], plate: edgePlate(ctx, [item], side, viewport, byAge) });
                 }
                 while (clusters.length > 1) {
                     const prev = clusters[clusters.length - 2];
@@ -952,21 +1054,16 @@ function layoutEdgePlates(ctx, edgeItems, viewport, now, byAge, edgePairState = 
                     if (!stabilizeBool(edgePairState, pKey, rawOverlap, clock)) break;
                     clusters.pop();
                     prev.members.push(...tail.members);
-                    prev.plate = edgePlate(ctx, prev.members, side, viewport, now, byAge);
+                    prev.plate = edgePlate(ctx, prev.members, side, viewport, byAge);
                 }
             }
             for (const cluster of clusters) sidePlates.push(cluster.plate);
         }
-        // Different kinds on one side: step apart along the edge, never overlap.
-        sidePlates.sort((a, b) => (horizontal ? a.rect.left - b.rect.left : a.rect.top - b.rect.top));
-        for (let i = 1; i < sidePlates.length; i++) {
-            const prev = sidePlates[i - 1].rect;
-            const rect = sidePlates[i].rect;
-            if (!rectsOverlap(prev, rect, 4)) continue;
-            const shift = horizontal ? prev.right + 4 - rect.left : prev.bottom + 4 - rect.top;
-            sidePlates[i].rect = clearReserved(horizontal
-                ? { ...rect, left: rect.left + shift, right: rect.right + shift }
-                : { ...rect, top: rect.top + shift, bottom: rect.bottom + shift }, viewport);
+        stepApart(sidePlates, horizontal, viewport);
+        // One edge too short for the full plates: chips, still exact.
+        if (horizontal && sidePlates[0]?.rect.left < EDGE_MARGIN) {
+            sidePlates.forEach((plate, i) => { sidePlates[i] = dockEdge(plate, plate.forms.at(-1), viewport); });
+            stepApart(sidePlates, horizontal, viewport);
         }
         plates.push(...sidePlates);
     }
@@ -984,15 +1081,23 @@ function naturalRect(x, tip, width) {
     return { left, top: bottom - PLATE_H, right: left + width, bottom };
 }
 
+// What a plate may draw, widest first: `text` and `widths` are its full
+// fields, `chip` the crest chip's when `compact`.
+function fullForm(ctx, word, text, age, tier) {
+    return { text, widths: plateWidths(ctx, word, age ? `${text} ${age}` : text, tier), compact: false, chip: null };
+}
+
+function chipForm(full, text, glyphs) {
+    return { ...full, compact: true, chip: { text, width: crestChipWidth(glyphs) } };
+}
+
 function singlePlate(item) {
-    const compact = item.full === false;
     return {
         word: item.kind.word,
         color: item.kind.color,
         motif: item.kind.motif,
-        text: item.text,
+        quiet: item.kind.quiet === true,
         age: item.age,
-        widths: item.widths,
         anchorX: item.x,
         tip: item.tip,
         members: 1,
@@ -1000,34 +1105,31 @@ function singlePlate(item) {
         tier: item.tier,
         ids: [item.id],
         key: attentionPlateKey([item.id]),
-        compact,
-        chip: compact ? { text: item.chipText || '', width: crestChipWidth(CHIP_SINGLE_GLYPHS) } : null,
+        forms: item.forms,
     };
 }
 
-function groupPlate(ctx, members, now) {
+function groupPlate(ctx, members) {
     // Groups are single-kind (layout never unions across kinds).
     const kind = members[0].kind;
     const oldest = members[0];
-    const age = ageText(oldest.since, now);
-    const text = `${members.length} · oldest ${fitName(ctx, oldest.name)}`;
+    const count = String(members.length);
+    const forms = [fullForm(ctx, kind.word, `${count} · oldest ${fitName(ctx, oldest.name)}`, oldest.age, oldest.tier)];
+    // §4.3 — a group chip shows the exact count; any member that calls for
+    // the full plate (hovered, selected, ...) keeps the group's.
+    if (members.every(item => item.full === false)) forms.push(chipForm(forms[0], count, count.length));
     let sumX = 0;
     let tip = Infinity;
     for (const item of members) {
         sumX += item.x;
         tip = Math.min(tip, item.tip);
     }
-    // §4.3 — a group chip shows the exact count; any member that calls for
-    // the full plate (hovered, selected, old, ...) brings the group's.
-    const compact = members.every(item => item.full === false);
-    const count = String(members.length);
     return {
         word: kind.word,
         color: kind.color,
         motif: kind.motif,
-        text,
-        age,
-        widths: plateWidths(ctx, kind.word, age ? `${text} ${age}` : text, oldest.tier),
+        quiet: kind.quiet === true,
+        age: oldest.age,
         anchorX: Math.round(sumX / members.length),
         tip,
         members: members.length,
@@ -1035,8 +1137,7 @@ function groupPlate(ctx, members, now) {
         tier: oldest.tier,
         ids: members.map(item => item.id),
         key: attentionPlateKey(members.map(item => item.id)),
-        compact,
-        chip: compact ? { text: count, width: crestChipWidth(count.length) } : null,
+        forms,
     };
 }
 
@@ -1099,7 +1200,7 @@ function placePlate(request, placed, beacons, viewport, slotState = null, clock 
             }
         }
     }
-    return { ...request, rect: best.rect };
+    return { ...request, rect: best.rect, hits: best.hits };
 }
 
 function clampRect(rect, viewport) {
@@ -1173,7 +1274,7 @@ export function drawAttentionPlates(ctx, layout, {
     theatreMode = false,
     glassPass = false,
 } = {}) {
-    if (!ctx || !(layout?.count || layout?.tallies?.length)) return;
+    if (!ctx || !(layout?.count || layout?.plates?.length || layout?.tallies?.length)) return;
     if (glassPass) {
         drawGlassTwins(ctx, layout);
         return;
@@ -1271,6 +1372,7 @@ const MARK_INKS = Object.freeze([
     LABEL_INK.plateOutline,
     LABEL_INK.plate,
     ...Object.values(KIND).map(kind => kind.color),
+    YOUR_MOVE.color,
     EFFECT_COLORS.peak,
 ]);
 let markInkAtlas = null;
@@ -1336,7 +1438,7 @@ function markRecord(index, source, textureKey, pool = MARK_RECORD_POOL) {
  */
 export function attentionMarkRecords(layout, { scale = 1, out = [], beaconsOnly: beaconsOnlyOption = false } = {}) {
     out.length = 0;
-    if (!layout?.count) return out;
+    if (!layout?.plates.length && !layout?.beacons.length) return out;
     const beaconsOnly = beaconsOnlyOption || layout.theatre === true;
     const inks = markInks();
     if (!inks) return null;
@@ -1469,6 +1571,11 @@ export function elbowLeaderFills(fill, x, fromY, anchorX, toY, ink) {
     }
 }
 
+// Only a plate that needs action takes the status gain.
+function statusRole(plate) {
+    return plate.quiet ? ROLE_RIM : ROLE_MARK;
+}
+
 // §4.3 — the crest chip: rim, one status-colour field, the motif in plate
 // ink (an edge chip's behind its arrow cell), the age notches in the motif
 // cell's right gutter (one pixel clear of the motif, ending at the cell's
@@ -1481,7 +1588,7 @@ function chipFills(plate, fill, stamp) {
     const width = rect.right - rect.left;
     const offset = plate.wordOffset || 0;
     fill(LABEL_INK.plateOutline, left, top, width, PLATE_H, ROLE_RIM);
-    fill(plate.color, left + 1, top + 1, width - 2, PLATE_H - 2, ROLE_MARK);
+    fill(plate.color, left + 1, top + 1, width - 2, PLATE_H - 2, statusRole(plate));
     if (stamp && plate.motif) stamp(plate.motif, left + 1 + offset + 4, top + 4);
     const notchLeft = left + 1 + offset + CHIP_NOTCH_X;
     for (let row = 0; row < notchRows(plate.tier); row++) {
@@ -1500,7 +1607,7 @@ function plateFills(plate, fill, stamp = null) {
     const top = rect.top;
     const width = rect.right - rect.left;
     fill(LABEL_INK.plateOutline, left, top, width, PLATE_H, ROLE_RIM);
-    fill(plate.color, left + 1, top + 1, widths.wordCell, PLATE_H - 2, ROLE_MARK);
+    fill(plate.color, left + 1, top + 1, widths.wordCell, PLATE_H - 2, statusRole(plate));
     fill(LABEL_INK.plate, left + 1 + widths.wordCell, top + 1, widths.textCell, PLATE_H - 2, ROLE_RIM);
     // W5.4 — age notches: one carved 3×2 row per wait-age rung above the
     // first, in plate ink at the status cell's right end, stacked up from
@@ -1527,9 +1634,10 @@ function plateTailFills(plate, fill) {
         fill(LABEL_INK.plateOutline, nx - 3, bottom, 7, 1, ROLE_RIM);
         fill(LABEL_INK.plateOutline, nx - 2, bottom + 1, 5, 1, ROLE_RIM);
         fill(LABEL_INK.plateOutline, nx - 1, bottom + 2, 3, 1, ROLE_RIM);
-        fill(plate.color, nx - 2, bottom - 1, 5, 1, ROLE_MARK);
-        fill(plate.color, nx - 1, bottom, 3, 1, ROLE_MARK);
-        fill(plate.color, nx, bottom + 1, 1, 1, ROLE_MARK);
+        const role = statusRole(plate);
+        fill(plate.color, nx - 2, bottom - 1, 5, 1, role);
+        fill(plate.color, nx - 1, bottom, 3, 1, role);
+        fill(plate.color, nx, bottom + 1, 1, 1, role);
     }
 }
 

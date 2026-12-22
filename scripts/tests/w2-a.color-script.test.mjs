@@ -167,9 +167,9 @@ test('both record halves and all four diurnal vectors fit the published ABI', ()
     const state = resolveDiurnalFrame({}, gradeAt(1080));
     const views = createUniformViews(FRAME_UNIFORM_LAYOUT.size);
     writeFrameUniforms(views, state);
-    assert.equal(FRAME_UNIFORM_LAYOUT.size, 960);
+    assert.equal(FRAME_UNIFORM_LAYOUT.size, 928);
     for (const [i, name] of ['skyFar', 'skyNear', 'faceKey', 'faceExtra'].entries()) {
-        const offset = 832 + i * 16;
+        const offset = 800 + i * 16;
         assert.equal(FRAME_UNIFORM_LAYOUT.byName[name].offset, offset);
         assert.deepEqual(views.f32.slice(offset / 4, offset / 4 + 4), Float32Array.from(state[name]));
     }

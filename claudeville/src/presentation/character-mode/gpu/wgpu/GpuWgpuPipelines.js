@@ -93,7 +93,6 @@ function createWorldLayouts(device) {
             texture(F.lightTiles, 'uint'),
             texture(F.footprint), texture(F.cycleOffset), texture(F.coastField), texture(F.puddleMask),
             texture(F.paletteLut), sampler(F.nearestSampler),
-            texture(F.radianceTex), sampler(F.radianceSampler),
             texture(F.motifs), sampler(F.linearSampler),
             texture(F.shadeField),
         ],
@@ -345,7 +344,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
     try {
         const layouts = createWorldLayouts(device);
         const [scene, particle, composite, bloom, debugLoad] = await Promise.all([
-            compileModule(device, assembleScene({ radiance: false }), 'scene.wgsl'),
+            compileModule(device, assembleScene(), 'scene.wgsl'),
             compileModule(device, assembleParticle(), 'particle.wgsl'),
             compileModule(device, assembleComposite(), 'composite.wgsl'),
             compileModule(device, BLOOM_WGSL, 'bloom.wgsl'),

@@ -278,6 +278,29 @@ test('Codex turn duration prefers the provider duration_ms and belongs to its ow
     assert.equal(orphan.lastTurnDurationMs, null);
 });
 
+test('a Codex turn that ends on a provider error is errored until the next turn', () => {
+    const { _test: codex } = require('../../claudeville/adapters/codex.js');
+    const event = (offsetMs, payload) => ({ timestamp: new Date(NOW + offsetMs).toISOString(), type: 'event_msg', payload });
+    const errored = info => codex.deriveCodexTurnState([
+        event(0, { type: 'task_started' }),
+        event(1_000, { type: 'task_complete', last_agent_message: null, error: { message: 'x', codex_error_info: info } }),
+    ]);
+    assert.equal(errored('cyber_policy').turnState, TurnState.AWAITING_INPUT);
+    assert.deepEqual(errored('cyber_policy').apiError, { kind: 'cyber_policy', status: null, at: NOW + 1_000 });
+    assert.deepEqual(errored({ http_connection_failed: { http_status_code: 502 } }).apiError,
+        { kind: 'http_connection_failed', status: 502, at: NOW + 1_000 });
+    assert.equal(errored(null).apiError.kind, 'api_error');
+
+    // Out of the tail window, the carried boundary still says so.
+    const { boundary } = codex.foldTurnTracker({ boundary: null, question: null },
+        event(1_000, { type: 'task_complete', error: { codex_error_info: 'server_overloaded' } }));
+    assert.equal(codex.deriveCodexTurnState([], NOW, boundary).apiError.kind, 'server_overloaded');
+    const next = [event(2_000, { type: 'task_started' })];
+    assert.equal(codex.deriveCodexTurnState(next, NOW, boundary).apiError, null);
+    next.push(event(3_000, { type: 'task_complete', error: null }));
+    assert.equal(codex.deriveCodexTurnState(next, NOW, boundary).apiError, null);
+});
+
 test('timestamps parse from ISO strings and numbers alike', () => {
     assert.equal(toEpochMs('2026-07-25T07:39:20.959Z'), Date.parse('2026-07-25T07:39:20.959Z'));
     assert.equal(toEpochMs(NOW), NOW);
@@ -354,6 +377,19 @@ test('Codex transcript fixtures preserve turn truth and project item_completed f
     assert.equal(execNormalized.openQuestion, null);
     assert.equal(execNormalized.awaitingSince, null);
     assert.equal(normalizeSession(asking).waitReason, 'question');
+
+    const errored = byId.get('codex-turn-error');
+    assert.equal(errored.turnState, TurnState.AWAITING_INPUT);
+    assert.deepEqual(errored.apiError, { kind: 'cyber_policy', status: null, at: now - 3 * 60_000 });
+    assert.equal(durations.apiError, null);
+
+    // The detail carries the last finished turn's whole message, not the
+    // running turn's text nor an older turn's when the last one failed.
+    const { finalMessage, resumeCommand } = details['codex-final-message'];
+    assert.deepEqual(finalMessage, { text: '## Done\n\n- wrote `$PROJECT/src/a.js`\n- told [redacted]', truncated: false });
+    assert.equal(resumeCommand, `cd '${project}' && codex resume final-message`);
+    assert.equal(details['codex-turn-error'].finalMessage, null);
+    assert.equal(details['codex-exec-question'].resumeCommand, null);
 
     const longRunning = byId.get('codex-long-running-turn');
     assert.ok(longRunning);

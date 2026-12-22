@@ -32,7 +32,10 @@ export const AMBIENT_INPUT_HOLD_MS = 1000;
 export const FAST_VESSEL_PX_PER_FRAME = 0.5625;
 
 export function createFramePacing() {
-    return { lastRenderMs: null, lastTickMs: null, carryMs: 0, intervalMs: null, ambient: false };
+    return {
+        lastRenderMs: null, lastTickMs: null, carryMs: 0, intervalMs: null, ambient: false,
+        heldTickMs: null, refreshMs: null, slept: false,
+    };
 }
 
 /**
@@ -70,7 +73,36 @@ export function resetFramePacing(pacing) {
     pacing.carryMs = 0;
     pacing.intervalMs = null;
     pacing.ambient = false;
+    pacing.heldTickMs = null;
+    pacing.refreshMs = null;
+    pacing.slept = false;
     return pacing;
+}
+
+/**
+ * How long the loop may sleep before it arms the next rAF (0: arm it now), so
+ * a 240 Hz panel does not wake the page for every refresh it will hold. The
+ * sleep ends half a refresh before the next due tick, in whole ms (a timer
+ * truncates a fraction and would fire early). Chrome answers a rAF armed from
+ * idle at once with the last vsync's time, so that wake is a held tick and the
+ * due one follows. An ambient sleep stops at the 60 fps slot first, so a
+ * camera flight or an input since the last frame is still seen there. A sleep
+ * too short to skip a tick is not taken (a 60 Hz panel at 60 fps never sleeps).
+ */
+export function frameSleepMs(pacing, nowMs, ambient = false) {
+    const { lastRenderMs, refreshMs } = pacing;
+    if (lastRenderMs === null || refreshMs === null) return 0;
+    const armFromMs = lastRenderMs - pacing.carryMs - refreshMs / 2;
+    let sleepMs = armFromMs + FRAME_PACING_INTERVAL_MS - nowMs;
+    if (sleepMs <= 0 && ambient) sleepMs = armFromMs + AMBIENT_FRAME_PACING_INTERVAL_MS - nowMs;
+    if (!(sleepMs > refreshMs / 2)) return 0;
+    sleepMs = Math.ceil(sleepMs);
+    // The planned wake stands in for the ticks slept through: a paced sleep
+    // is not a missed frame, a timer that fires late still is.
+    pacing.lastTickMs = nowMs + sleepMs;
+    pacing.heldTickMs = null;
+    pacing.slept = true;
+    return sleepMs;
 }
 
 /**
@@ -88,6 +120,9 @@ export function admitFrame(pacing, tickMs, ambient = false) {
     const lastRender = pacing.lastRenderMs;
     pacing.lastTickMs = tickMs;
     pacing.ambient = Boolean(ambient && AMBIENT_FRAME_PACING);
+    // Two ticks in a row, the first held, measure the panel's refresh.
+    if (pacing.heldTickMs !== null) pacing.refreshMs = Math.max(0, tickMs - pacing.heldTickMs);
+    pacing.heldTickMs = null;
     if (lastRender === null || !(tickMs >= lastRender)) {
         pacing.lastRenderMs = tickMs;
         pacing.carryMs = 0;
@@ -97,7 +132,15 @@ export function admitFrame(pacing, tickMs, ambient = false) {
     const targetMs = pacing.ambient ? AMBIENT_FRAME_PACING_INTERVAL_MS : FRAME_PACING_INTERVAL_MS;
     const elapsed = tickMs - lastRender;
     const owedMs = elapsed + Math.min(pacing.carryMs, targetMs);
-    if (owedMs < targetMs - FRAME_PACING_TOLERANCE_MS) return false;
+    if (owedMs < targetMs - FRAME_PACING_TOLERANCE_MS) {
+        pacing.heldTickMs = tickMs;
+        pacing.slept = false;
+        return false;
+    }
+    // Rendered straight out of a sleep: no spare tick was left, so the panel
+    // may have changed. Measure it again before the next sleep.
+    if (pacing.slept) pacing.refreshMs = null;
+    pacing.slept = false;
     const carryMs = owedMs - targetMs;
     // After a paced skip, the next vsync may land almost a full period
     // late. Truncating that remainder to half loses frames around 72 Hz.

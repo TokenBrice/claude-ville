@@ -1345,6 +1345,7 @@ module.exports = {
   statCacheKey,
   stripShellLocationPrefix,
   summarizeToolInput,
+  readByteRangeText,
   tailGuard,
   trimCache,
 };

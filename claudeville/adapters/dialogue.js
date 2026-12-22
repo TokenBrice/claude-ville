@@ -29,6 +29,9 @@ const DIALOGUE_TEXT_CAP = 80;
 // summaries run to ~850 chars at p90, so this bounds the tail without
 // discarding typical entries.
 const DIALOGUE_FULL_CAP = 400;
+const FINAL_MESSAGE_MAX_CHARS = 12_000;
+// Twice the cap: redaction can shorten the text before it is cut.
+const FINAL_MESSAGE_SOURCE_CHARS = 24_000;
 // Dialogue older than this is not current work and must not be presented as
 // what the agent is doing now.
 const DIALOGUE_MAX_AGE_MS = 90_000;
@@ -158,24 +161,7 @@ function escapeRegExp(value) {
  * name. Redaction cannot recognize customer names or private prompt content,
  * so this reduces exposure — it does not guarantee a safe screenshare.
  */
-function sanitizeDialogueText(text, { project = null, home = os.homedir() } = {}) {
-  let value = String(text || '');
-  if (!value) return { text: '', redacted: false };
-
-  // Markup removal runs first and is deliberately NOT counted as redaction.
-  // Reasoning text is written as Markdown ("**Confirming safe filename
-  // handling**"), and the emphasis characters are formatting, not words. Every
-  // word survives, so the line stays verbatim; only the syntax goes.
-  value = value
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*|__)(.*?)\1/g, '$2')
-    .replace(/(^|\s)[*_]([^*_\s][^*_]*?)[*_](?=\s|$)/g, '$1$2')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s{0,3}[-*+]\s+/gm, '')
-    .replace(/^\s{0,3}>\s?/gm, '');
-
-  const before = value;
+function redactText(value, { project = null, home = os.homedir() } = {}) {
   value = value.replace(PEM_BLOCK, REDACTED);
   value = value.replace(CONTROL_CHARS, ' ').replace(BIDI_CONTROLS, '');
   for (const pattern of SECRET_TOKENS) value = value.replace(pattern, REDACTED);
@@ -200,9 +186,50 @@ function sanitizeDialogueText(text, { project = null, home = os.homedir() } = {}
     }
     value = value.replace(pattern, token);
   }
+  return value;
+}
 
-  value = value.replace(/\s+/g, ' ').trim();
+/** One line of redacted, markup-free text for a bubble or chip. */
+function sanitizeDialogueText(text, { project = null, home = os.homedir() } = {}) {
+  let value = String(text || '');
+  if (!value) return { text: '', redacted: false };
+
+  // Markup removal runs first and is deliberately NOT counted as redaction.
+  // Reasoning text is written as Markdown ("**Confirming safe filename
+  // handling**"), and the emphasis characters are formatting, not words. Every
+  // word survives, so the line stays verbatim; only the syntax goes.
+  value = value
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(^|\s)[*_]([^*_\s][^*_]*?)[*_](?=\s|$)/g, '$1$2')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}[-*+]\s+/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '');
+
+  const before = value;
+  value = redactText(value, { project, home }).replace(/\s+/g, ' ').trim();
   return { text: value, redacted: value !== before.replace(/\s+/g, ' ').trim() };
+}
+
+/** What a reader keeps of a closing message until `finalMessage` redacts it. */
+function boundFinalText(text) {
+  return text.slice(0, FINAL_MESSAGE_SOURCE_CHARS + 1);
+}
+
+/**
+ * The closing message of a turn for the detail panel: whole, with its Markdown
+ * and newlines, under the same redaction and source gate as dialogue.
+ */
+function finalMessage(text, { project = null } = {}) {
+  if (typeof text !== 'string' || !isKindEnabled('assistant')) return null;
+  // Redact before cutting, so a secret on the cut is never half shown.
+  const value = redactText(text.slice(0, FINAL_MESSAGE_SOURCE_CHARS).replace(/\r\n?/g, '\n'), { project }).trim();
+  if (!value) return null;
+  return {
+    text: value.slice(0, FINAL_MESSAGE_MAX_CHARS).replace(/[\ud800-\udbff]$/, ''),
+    truncated: value.length > FINAL_MESSAGE_MAX_CHARS || text.length > FINAL_MESSAGE_SOURCE_CHARS,
+  };
 }
 
 /**
@@ -315,8 +342,11 @@ module.exports = {
   DIALOGUE_TEXT_CAP,
   DIALOGUE_TIE_WINDOW_MS,
   FIDELITY,
+  FINAL_MESSAGE_MAX_CHARS,
   KIND_RANK,
+  boundFinalText,
   enabledKinds,
+  finalMessage,
   isKindEnabled,
   makeDialogue,
   normalizeDialogue,

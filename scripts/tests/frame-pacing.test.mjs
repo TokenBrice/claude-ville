@@ -8,6 +8,7 @@ import {
     admitFrame,
     ambientFrame,
     createFramePacing,
+    frameSleepMs,
     resetFramePacing,
 } from '../../claudeville/src/presentation/character-mode/FramePacing.js';
 import { createPostFxLadder, POST_FX_LEVELS } from '../../claudeville/src/presentation/character-mode/postfx/PostFxLadder.js';
@@ -72,7 +73,7 @@ test('a skipped tick changes nothing but the tick clock', () => {
     admitFrame(pacing, 0);
     const before = { ...pacing };
     assert.equal(admitFrame(pacing, 4.2), false);
-    assert.deepEqual({ ...pacing, lastTickMs: before.lastTickMs }, before);
+    assert.deepEqual({ ...pacing, lastTickMs: before.lastTickMs, heldTickMs: before.heldTickMs }, before);
     assert.equal(pacing.lastTickMs, 4.2);
 });
 
@@ -207,4 +208,74 @@ test('a reset forgets the ambient cadence', () => {
     assert.equal(pacing.ambient, true);
     resetFramePacing(pacing);
     assert.equal(pacing.ambient, false);
+});
+
+// The loop on a `hz` panel. A rAF armed from idle answers at once with the
+// last vsync's time (`missed`, Chrome) or waits for the next vsync; a sleep
+// ends up to `lateMs` late, and an admitted frame works for `busyMs`.
+function sleepLoop(hz, seconds, { sleeps = true, missed = true, ambientAt = () => false, lateMs = 1, busyMs = 5 } = {}) {
+    const vsync = 1000 / hz;
+    const pacing = createFramePacing();
+    const renderedAt = [];
+    const intervals = [];
+    let state = 7;
+    const random = () => ((state = (state * 16807) % 2147483647) / 2147483647);
+    let ticks = 0;
+    let now = 0;
+    let idle = false;
+    while (now < seconds * 1000) {
+        const sleepMs = sleeps ? frameSleepMs(pacing, now, ambientAt(now)) : 0;
+        if (sleepMs > 0) {
+            now += sleepMs + random() * lateMs;
+            idle = true;
+            continue;
+        }
+        const last = Math.floor(now / vsync + 1e-6) * vsync;
+        const tick = idle && missed ? last : last + vsync;
+        idle = false;
+        ticks++;
+        now = Math.max(now, tick) + 0.05;
+        if (!admitFrame(pacing, tick, ambientAt(tick))) continue;
+        renderedAt.push(tick);
+        if (pacing.intervalMs !== null) intervals.push(pacing.intervalMs);
+        now += busyMs;
+    }
+    return { rendered: renderedAt.length, renderedAt, intervals, ticks };
+}
+
+test('sleeping between frames renders the same frames from half the 240 Hz ticks or fewer', () => {
+    for (const ambient of [false, true]) {
+        const ambientAt = () => ambient;
+        const awake = sleepLoop(240, 10, { sleeps: false, ambientAt });
+        const slept = sleepLoop(240, 10, { ambientAt });
+        assert.deepEqual(slept.renderedAt, awake.renderedAt);
+        assert.ok(slept.ticks <= slept.rendered * 2.1, `${slept.ticks} of ${awake.ticks} ticks for ${slept.rendered} frames`);
+        for (const interval of slept.intervals) assert.ok(Math.abs(interval - FRAME_PACING_INTERVAL_MS) < 1e-6);
+    }
+});
+
+test('a sleep never costs a frame at any refresh rate, and a 60 Hz panel at 60 fps never sleeps', () => {
+    for (const hz of [60, 75, 90, 100, 120, 144, 165, 240, 360]) {
+        for (const ambient of [false, true]) for (const missed of [true, false]) {
+            const ambientAt = () => ambient;
+            const awake = sleepLoop(hz, 10, { sleeps: false, ambientAt });
+            const slept = sleepLoop(hz, 10, { ambientAt, missed });
+            assert.ok(Math.abs(slept.rendered - awake.rendered) <= 1, `${hz} Hz: ${slept.rendered} of ${awake.rendered}`);
+            if (hz === 60 && !ambient) assert.equal(slept.ticks, awake.ticks);
+        }
+    }
+});
+
+test('timers that wake too late to leave a held tick stop the sleeping until the panel is measured again', () => {
+    const pacing = createFramePacing();
+    for (const tick of [0, 1, 2, 3, 4]) admitFrame(pacing, tick * 1000 / 240);
+    assert.ok(frameSleepMs(pacing, 17, false) > 0);
+    admitFrame(pacing, 8 * 1000 / 240);
+    assert.equal(frameSleepMs(pacing, 34, false), 0);
+});
+
+test('an ambient sleep still sees a flight or an input at the 60 fps slot', () => {
+    const { renderedAt } = sleepLoop(240, 2, { ambientAt: now => now < 1000 });
+    const first = renderedAt.find(tick => tick >= 1000);
+    assert.ok(first - 1000 <= FRAME_PACING_INTERVAL_MS, `first 60 fps frame after ${first - 1000} ms`);
 });

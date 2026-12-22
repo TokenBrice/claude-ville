@@ -284,6 +284,27 @@ test('a finished session winds down at a stop, then waits inside the gate; resum
     assert.equal(sprite._restPlaceForState(), null, 'a resumed session drops the wind-down at once');
 });
 
+test('a finished lead whose next prompt is yours keeps a seat for hours; settling it starts the wind-down', t => {
+    let now = NOW;
+    t.mock.method(Date, 'now', () => now);
+    const agent = { id: 'lead-9', status: AgentStatus.COMPLETED, turnState: 'awaiting_input', provider: 'claude', model: 'claude-opus-5-5' };
+    const sprite = new AgentSprite(agent, {});
+    for (const motionScale of [1, 0]) {
+        sprite.motionScale = motionScale;
+        for (let minute = 0; minute < 180; minute += 5) {
+            now += 5 * 60_000;
+            sprite._advanceCrowdRoutine(now);
+            const place = sprite._restPlaceForState();
+            assert.equal(place?.restSeats, true, 'a rest seat, never the gate');
+            assert.equal(sprite._restAtFor(place), null, 'the nearest seat: the Tavern stays open to waiting leads');
+        }
+    }
+    sprite.motionScale = 1;
+    agent.settledAt = now;
+    sprite._advanceCrowdRoutine(now);
+    assert.equal(sprite._crowd.phase, 'winddown-stop');
+});
+
 // VB-6 — a quay stop the allocator or the router refuses (both quay places
 // taken, no route) rests at the Tavern instead of roaming, where the body
 // could stand on a Harbor dispatch slot and read as git work.

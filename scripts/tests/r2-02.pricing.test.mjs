@@ -96,6 +96,23 @@ test('unknown Claude ids disclose use of the default rate', () => {
   assert.equal(browser.rateMatch, 'default:claude');
 });
 
+test('a version newer than its matched row discloses that the rate is a guess', () => {
+  const unknown = (model, provider) => {
+    const server = estimateServerCost(SAMPLE_USAGE, model, provider).unknownModel;
+    assert.equal(TokenUsage.estimateCost(SAMPLE_USAGE, model, provider).unknownModel, server, model);
+    return server;
+  };
+  for (const [model, provider] of [
+    ['claude-opus-5-9', 'claude'], ['anthropic/claude-sonnet-5.9-20270101', 'claude'], ['claude-opus-7', 'claude'],
+    ['gpt-5.9', 'codex'], ['kimi-k3.2', 'kimi'],
+  ]) assert.equal(unknown(model, provider), true, model);
+  for (const [model, provider] of [
+    ['claude-opus-5-20260401', 'claude'], ['claude-opus-5-6[1m]', 'claude'], ['claude-opus-4-1-20250805', 'claude'],
+    ['claude-opus-4-20250514', 'claude'], ['claude-3-5-haiku-20241022', 'claude'], ['gpt-5.1', 'codex'],
+    ['grok-4.20-0309-reasoning', 'grok'], ['grok-4', 'grok'], ['glm-5.4[1m]', 'zai'],
+  ]) assert.equal(unknown(model, provider), false, model);
+});
+
 test('unregistered OMP and OpenCode models have usage without a cost estimate', () => {
   for (const session of [
     { provider: 'omp', model: 'openrouter/qwen/qwen3-coder', tokenUsage: { input: 1200, output: 300 } },

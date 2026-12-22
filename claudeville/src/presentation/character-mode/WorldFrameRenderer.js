@@ -1076,7 +1076,7 @@ function renderAtmospherePass(renderer, {
         // device scale and the same backing size (a fractional DPR edge is the
         // overlay's antialiased fill, which the plates keep drawing).
         const markScale = renderer._screenDpr();
-        gpuRenderContext.marks = renderer._attentionLayout?.count
+        gpuRenderContext.marks = (renderer._attentionLayout?.count || renderer._attentionLayout?.plates.length)
             && !theatreMode
             && Number.isInteger(markScale)
             && overlayCtx.canvas?.width === renderer.gpuWorld.width

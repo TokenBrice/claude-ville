@@ -8,7 +8,8 @@
 // decision). Selected villagers carry a 2-texel Tier-A palette-gold ring with
 // a #140e0a keyline (brighter than the 1-texel cream hover ring). Under
 // non-idle states without a status ring, W7.4 keeps the quiet 1-texel repo
-// course hugging the contact shadow.
+// course hugging the contact shadow. A teammate Claude Code gave a colour
+// wears that colour there instead, at full strength and in every state.
 //
 // All marks are cached stamps rasterised on the world texel grid (hard 1-texel
 // edges, no anti-aliasing, no gradients). The Canvas fallback blits them with
@@ -575,23 +576,26 @@ export function statusArcStamp(kind, width, color, alpha = 235) {
 // is testable without a canvas). Action-needed rings always win; static
 // WORKING split arcs and WAITING dashed arcs sit below them (when admitted by
 // MarkGovernor WORKING tier), IDLE carries nothing, and the W7.4 repo course
-// stays available for non-idle states without a status mark. Selection and
-// hover sit outside all of them.
+// stays available for non-idle states without a status mark. A crew colour
+// takes the course's place under every state: who a teammate is does not
+// change with what it does. Selection and hover sit outside all of them.
 export function groundRingPlan({
     status = null,
     selected = false,
     hovered = false,
     repo = null,
+    crew = null,
     routineStatus = true,
 } = {}) {
     const plan = [];
     const statusColor = actionNeededRingColor(status);
     const routine = routineStatus ? routineStatusRing(status) : null;
+    if (crew) plan.push({ kind: 'crew', pad: REPO_RING_PAD, color: crew });
     if (statusColor) {
         plan.push({ kind: 'status', pad: STATUS_RING_PAD, color: statusColor });
     } else if (routine) {
         plan.push({ kind: routine.kind, pad: STATUS_RING_PAD, color: routine.color });
-    } else if (repo && status !== AgentStatus.IDLE) {
+    } else if (repo && !crew && status !== AgentStatus.IDLE) {
         plan.push({ kind: 'repo', pad: REPO_RING_PAD, color: repo });
     }
     if (selected) plan.push({ kind: 'selected', pad: SELECTED_RING_PAD });
@@ -603,8 +607,9 @@ export function groundRingPlan({
 // for this frame (V7 `snapBodyPx`: a whole texel at rest, the backing-pixel
 // grid while walking), taken as is so shadow, rings and body never part.
 // `owner` (the body) keeps its 2.8 lamp choice between frames. `repo` is the
-// admitted repo accent or null. Returns stamps plus top-left positions in
-// world texels; callers paint them in order.
+// admitted repo accent or null, `crew` the teammate's harness hue or null.
+// Returns stamps plus top-left positions in world texels; callers paint them
+// in order.
 export function resolveGroundMarks({
     x,
     y,
@@ -615,6 +620,7 @@ export function resolveGroundMarks({
     memo = null,
     stillWork = null,
     repo = null,
+    crew = null,
     routineStatus = true,
     routineAlpha = null,
     owner = null,
@@ -635,7 +641,7 @@ export function resolveGroundMarks({
     if (stillWork) routineStatus = true;
     const previous = owner?._groundMarks;
     if (memo && previous?.length && memo.x === x && memo.y === y && memo.contentWidth === contentWidth
-        && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo
+        && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo && memo.crew === crew
         && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.moving === moving
         && memo.castKey === cast?.key && memo.clipTrail === clipTrail
         && memo.trail === trail && memo.revision === trail?.__cvRevision
@@ -643,7 +649,7 @@ export function resolveGroundMarks({
         && previous[0].stamp.width && (!clipTrail || previous[1]?.stamp.width)) return previous;
     if (memo) {
         Object.assign(memo, {
-            x, y, contentWidth, status, selected, hovered, repo, routineStatus, arcAlpha, moving,
+            x, y, contentWidth, status, selected, hovered, repo, crew, routineStatus, arcAlpha, moving,
             castKey: cast?.key, clipTrail, trail, revision: trail?.__cvRevision, wake, wakeFrame: wake?.frame,
         });
     }
@@ -666,12 +672,12 @@ export function resolveGroundMarks({
         const stamp = bootStamp(wake);
         if (stamp) marks.push({ kind: 'boot', stamp, x: wake.x - (stamp.width >> 1), y: wake.y - (stamp.height >> 1) });
     }
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, routineStatus })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus })) {
         const width = shadowW + ring.pad;
         if (ring.kind === 'repo') {
             push(ringStamp('repo', width, ring.color, REPO_RING_ALPHA, REPO_KEYLINE_ALPHA), 'repo');
-        } else if (ring.kind === 'status') {
-            push(ringStamp('status', width, ring.color), 'status');
+        } else if (ring.kind === 'status' || ring.kind === 'crew') {
+            push(ringStamp(ring.kind, width, ring.color), ring.kind);
         } else if (ring.kind === 'working' || ring.kind === 'waiting') {
             push(statusArcStamp(ring.kind, width, ring.color, arcAlpha), ring.kind);
         } else if (ring.kind === 'selected') {
@@ -692,12 +698,13 @@ export function groundMarkDepth({
     selected = false,
     hovered = false,
     repo = null,
+    crew = null,
     routineStatus = true,
 } = {}) {
     const shadowW = contactShadowWidth(contentWidth);
     const shadowH = Math.max(5, Math.round(evenWidth(shadowW) * SHADOW_ASPECT) | 1);
     let depth = Math.ceil(shadowH / 2);
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, routineStatus })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus })) {
         const w = Math.max(8, Math.round((shadowW + ring.pad) / 2) * 2);
         const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
         const extra = (ring.kind === 'selected' || ring.kind === 'working' || ring.kind === 'waiting') ? 2 : 1;

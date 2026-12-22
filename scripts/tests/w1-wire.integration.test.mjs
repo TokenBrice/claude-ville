@@ -207,13 +207,13 @@ test('SignalLedger bucket totals reconcile with the World population', () => {
 
     assert.equal(
         SIGNAL_BUCKETS.length,
-        6,
-        'bucket-reconciliation invariant: the canonical partition must contain all six buckets',
+        7,
+        'bucket-reconciliation invariant: the canonical partition must contain all seven buckets',
     );
     assert.equal(
         bucketTotal,
         FIXTURE.length,
-        'bucket-reconciliation invariant: six bucket totals must equal the agent population',
+        'bucket-reconciliation invariant: the bucket totals must equal the agent population',
     );
     assert.equal(
         ledger.total,
@@ -288,6 +288,7 @@ test('Wave 1 consumers agree on one seven-status partition', () => {
         errors: ledger.errors,
         needsYou: ledger.needsYou,
         quota: ledger.quota,
+        yourMove: ledger.yourMove,
         working: ledger.working,
         watchlist: ledger.watchlist,
         idle: ledger.quiet,
@@ -337,6 +338,7 @@ test('generic waiting remains watchlist-only on every classification surface', (
         errors: 0,
         needsYou: 0,
         quota: 0,
+        yourMove: 0,
         working: 0,
         watchlist: 1,
         idle: 0,

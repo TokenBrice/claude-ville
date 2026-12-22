@@ -5,7 +5,7 @@ The server is hardcoded to port `4000` and the IPv4 loopback interface. Requests
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/sessions` | Live sessions and retained observations from available providers, with a shared git-event table and scan state. `force=1`, `force=true`, or `force=yes` bypasses the session-list cache only with `X-ClaudeVille-Request: 1`. Without that header, the normal cache policy applies. |
-| `GET /api/session-detail?sessionId=&project=&provider=` | Tool history, recent messages, and token usage where available. |
+| `GET /api/session-detail?sessionId=&project=&provider=` | Tool history, recent messages, token usage, [`finalMessage` and `resumeCommand`](#session-detail-fields) where available. |
 | `POST /api/session-details` | Batch detail fetch. Body: `{ "items": [{ "key", "sessionId", "project", "provider" }] }`; max 256 KiB, first 100 items, invalid providers skipped; `count` is the number of returned detail payloads. |
 | `POST /api/ingest/hook` | Opt-in lifecycle events from local CLI hooks (loopback, in memory, expiring). Set `CLAUDEVILLE_INGEST_TOKEN` to require a matching `X-ClaudeVille-Ingest-Token` header. Hook stanzas: [docs/troubleshooting.md](troubleshooting.md#permission-prompts-are-inferred-or-arrive-late). |
 | `POST /api/ingest/hobotnica` | Authenticated [Hobotnica telemetry](#hobotnica-bridge) for one instance and boot. |
@@ -28,7 +28,7 @@ A Linux Claude main can report `signalSource: 'registry'` and `signalCertainty: 
 
 Codex, GLM and DeepSeek fleet threads carry `subagentKind: 'mcp'`, their recorded job label in `agentName`, and `parentSessionId` when launch evidence identifies a lead. For GLM and DeepSeek, both detail endpoints return `jobs`, newest first, capped at three. Each row has `kind` (ask or continue), `model`, `effort`, `startedAt`, `endedAt`, `status` and `durationMs`. Times are epoch milliseconds and missing fields are null. Duration covers only the recorded job.
 
-Claude's `turnStartedAt`, `model`, `reasoningEffort`, and `tokenUsage.contextWindow` survive virtual tool bursts. `cost.source` is `estimate` before a provider total, `provider` at that total, and `mixed` when `cost.usd` and `estimatedCost` both include the provider total plus estimated usage after resume. One-hour cache writes cost twice the model's input rate.
+Claude's `turnStartedAt`, `model`, `reasoningEffort`, and `tokenUsage.contextWindow` survive virtual tool bursts. `cost.source` is `estimate` before a provider total, `provider` at that total, and `mixed` when `cost.usd` and `estimatedCost` both include the provider total plus estimated usage after resume. `cost.includesSubagents: true` marks a provider total that already covers the subagents listed as their own sessions, so do not add their cost to it; the key is absent otherwise. One-hour cache writes cost twice the model's input rate.
 
 Git identity on `/api/sessions` (all fields optional; a client keys a repository on `repoRoot || project`, so older servers still work):
 
@@ -37,6 +37,13 @@ Git identity on `/api/sessions` (all fields optional; a client keys a repository
 - `type: 'rewritten'` events (`oldShas`, optional `replacements: [{ oldSha, newSha }]`) report commits that left a branch without reaching a remote: an amend, a rebase or a reset.
 
 The adapter contract has the extraction rules: [git event extraction](../claudeville/adapters/README.md#git-event-extraction).
+
+## Session detail fields
+
+Both detail endpoints also return two fields that `/api/sessions` does not carry. Each is null when unavailable.
+
+- `finalMessage: { text, truncated }` is the model's last message of the last closed turn, with line breaks and Markdown kept. Secrets are redacted, home and project paths are shortened, and the text is cut at 12,000 characters (`truncated: true`). A newer running turn does not clear it. Claude, Codex, Antigravity, Grok, DeepSeek and GLM fleet threads supply it.
+- `resumeCommand` is a shell-safe line that reopens the session in its own CLI, such as `cd '/repo' && claude --resume <id>`. Claude, Codex, Antigravity, Grok, OpenCode and OMP supply it. It is null for subagents, headless runs, and T3 Code or Hobotnica delegates.
 
 ## Hobotnica bridge
 

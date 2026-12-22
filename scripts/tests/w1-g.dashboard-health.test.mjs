@@ -202,7 +202,7 @@ test('checkout and file-search text refresh on the same Dashboard row', async (t
     assert.equal(globalThis.document.activeElement, select);
 });
 
-test('section health keeps all six SignalLedger buckets distinct', () => {
+test('section health keeps all seven SignalLedger buckets distinct', () => {
     const agents = [
         { id: 'error', status: 'errored' },
         { id: 'blocked', status: 'waiting_on_user' },
@@ -210,6 +210,7 @@ test('section health keeps all six SignalLedger buckets distinct', () => {
         { id: 'working', status: 'working' },
         { id: 'waiting', status: 'waiting' },
         { id: 'completed', status: 'completed' },
+        { id: 'your-move', status: 'completed', turnState: 'awaiting_input' },
     ];
 
     const counts = sectionHealthCounts(agents);
@@ -218,6 +219,7 @@ test('section health keeps all six SignalLedger buckets distinct', () => {
         errors: 1,
         needsYou: 1,
         quota: 1,
+        yourMove: 1,
         working: 1,
         watchlist: 1,
         idle: 1,
@@ -236,6 +238,7 @@ test('health buckets retain stable order and omit zero counts', () => {
         'errors',
         'needsYou',
         'quota',
+        'yourMove',
         'working',
         'watchlist',
         'idle',

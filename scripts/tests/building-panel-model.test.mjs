@@ -128,29 +128,31 @@ test('petitioner rank 0 reads #1 and reservation-only agents resolve against the
     assert.deepEqual(forge.roster.entries.map(entry => [entry.agentId, entry.tag]), [['slot', 'queued']]);
 });
 
-test('roster orders needs-you, error, limit, working here, working away, inbound, queued, quiet', () => {
+test('roster orders needs-you, error, limit, your move, working here, working away, inbound, queued, quiet', () => {
     const agents = [
         { id: 'quiet', status: 'idle', lastSessionActivity: NOW - 10 },
         { id: 'queued', status: 'waiting' },
         { id: 'inbound', status: 'working', currentTool: 'Read', currentToolInput: { file_path: 'x.md' } },
         { id: 'away', status: 'working', currentTool: 'Edit', currentToolInput: { file_path: 'y.js' } },
         { id: 'here', status: 'working', currentTool: 'Edit', currentToolInput: { file_path: 'z.js' } },
+        { id: 'move', status: 'completed', turnState: 'awaiting_input', awaitingSince: NOW - 180_000 },
         { id: 'limit', status: 'rate_limited' },
         { id: 'error', status: 'errored' },
         { id: 'needs-old', status: 'waiting_on_user', awaitingSince: NOW - 9000 },
         { id: 'needs-new', status: 'waiting_on_user', awaitingSince: NOW - 10 },
     ];
-    const occupants = agents.filter(agent => ['quiet', 'here', 'limit', 'error', 'needs-old', 'needs-new'].includes(agent.id));
+    const occupants = agents.filter(agent => ['quiet', 'here', 'move', 'limit', 'error', 'needs-old', 'needs-new'].includes(agent.id));
     const m = model('forge', {
         agents,
         occupants,
         routeAgents: [agents[2]],
         reservations: [{ agentId: 'queued', buildingType: 'forge', queueIndex: 2 }],
     });
-    assert.deepEqual(rosterIds(m), ['needs-old', 'needs-new', 'error', 'limit', 'here', 'away', 'inbound', 'queued', 'quiet']);
-    assert.deepEqual(m.roster.entries.map(entry => entry.tag), ['here', 'here', 'here', 'here', 'here', 'away', 'inbound', 'queued', 'here']);
+    assert.deepEqual(rosterIds(m), ['needs-old', 'needs-new', 'error', 'limit', 'move', 'here', 'away', 'inbound', 'queued', 'quiet']);
+    assert.deepEqual(m.roster.entries.map(entry => entry.tag), ['here', 'here', 'here', 'here', 'here', 'here', 'away', 'inbound', 'queued', 'here']);
+    assert.match(m.roster.entries.find(entry => entry.agentId === 'move').detail, /your move/i);
     assert.equal(m.roster.visible.length, BUILDING_ROSTER_VISIBLE_LIMIT);
-    assert.equal(m.roster.hiddenCount, 3);
+    assert.equal(m.roster.hiddenCount, 4);
     assert.deepEqual([...m.roster.visible, ...m.roster.overflow].map(entry => entry.agentId), rosterIds(m));
 });
 

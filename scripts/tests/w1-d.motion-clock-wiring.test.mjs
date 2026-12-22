@@ -63,16 +63,16 @@ test('C3: equal elapsed time yields equal water at 30, 60 and paced 120 Hz', t =
 test('C2: the live semantic summary keeps errors and quota as separate buckets', () => {
     const statuses = [
         AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED,
-        AgentStatus.WAITING, AgentStatus.WORKING, AgentStatus.IDLE,
+        AgentStatus.WAITING, AgentStatus.WORKING, AgentStatus.IDLE, AgentStatus.COMPLETED,
     ];
     const summary = { isConnected: true };
     const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
         _semanticSummaryEl: summary,
-        agentSprites: new Map(statuses.map((status, id) => [id, { agent: { id, status } }])),
+        agentSprites: new Map(statuses.map((status, id) => [id, { agent: { id, status, turnState: status === AgentStatus.COMPLETED ? 'awaiting_input' : null } }])),
     });
     renderer._syncSemanticSummary();
-    assert.equal(summary.textContent, 'Village: 6 agents. 1 need you, 1 errored, 1 quota-limited, 1 waiting, 1 working.');
+    assert.equal(summary.textContent, 'Village: 7 agents. 1 need you, 1 errored, 1 quota-limited, 1 your move, 1 waiting, 1 working.');
     renderer.agentSprites.delete(2);
     renderer._syncSemanticSummary();
-    assert.equal(summary.textContent, 'Village: 5 agents. 1 need you, 1 errored, 0 quota-limited, 1 waiting, 1 working.');
+    assert.equal(summary.textContent, 'Village: 6 agents. 1 need you, 1 errored, 0 quota-limited, 1 your move, 1 waiting, 1 working.');
 });

@@ -24,7 +24,7 @@ import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import {
     actionableAgents,
     bucketAgents,
-    bucketForStatus,
+    bucketForAgent,
     compareByWaitAge,
     waitAnchor,
 } from '../../domain/services/SignalLedger.js';
@@ -59,7 +59,7 @@ import {
 } from './Formatters.js';
 import { repoDisplayName, repoProfile } from './RepoColor.js';
 import { isImplicitSessionTeam } from './TeamColor.js';
-import { waitReasonLabel } from './AgentPresentation.js';
+import { agentStatusWord, waitReasonLabel } from './AgentPresentation.js';
 
 export const BUILDING_ROSTER_VISIBLE_LIMIT = 6;
 export const BUILDING_HARBOR_VISIBLE_GROUPS = 6;
@@ -88,11 +88,12 @@ const ORDER = Object.freeze({
     needsYou: 0,
     errors: 1,
     quota: 2,
-    workingHere: 3,
-    workingAway: 4,
-    inbound: 5,
-    queued: 6,
-    quiet: 7,
+    yourMove: 3,
+    workingHere: 4,
+    workingAway: 5,
+    inbound: 6,
+    queued: 7,
+    quiet: 8,
 });
 
 const ROSTER_TITLES = Object.freeze({
@@ -208,8 +209,9 @@ function isWorkingStatus(agent) {
     return statusOf(agent) === AgentStatus.WORKING;
 }
 
+// Not at work: idle, or a finished lead waiting for your next prompt.
 function isQuietStatus(agent) {
-    return bucketForStatus(agent?.status) === 'quiet';
+    return ['quiet', 'yourMove'].includes(bucketForAgent(agent));
 }
 
 function liveTool(agent) {
@@ -259,8 +261,8 @@ function statusSinceOf(agent) {
 }
 
 function anchorOf(agent) {
-    const bucket = bucketForStatus(agent?.status);
-    if (bucket === 'needsYou' || bucket === 'errors' || bucket === 'quota') {
+    const bucket = bucketForAgent(agent);
+    if (bucket === 'needsYou' || bucket === 'errors' || bucket === 'quota' || bucket === 'yourMove') {
         return positiveTime(waitAnchor(agent)) || statusSinceOf(agent);
     }
     return statusSinceOf(agent);
@@ -429,7 +431,7 @@ function agentDetailPhrase(agent, { behavior = null, tavernEntry = null, buildin
     if (isQuietStatus(agent)) {
         const lastTurn = nonNegativeCount(agent?.lastTurnDurationMs);
         return {
-            text: lastTurn ? `idle · last turn ${formatElapsed(lastTurn)}` : 'idle',
+            text: [agentStatusWord(agent, 'lower'), lastTurn ? `last turn ${formatElapsed(lastTurn)}` : ''].filter(Boolean).join(' · '),
             category: null,
             kind: 'quiet',
         };
@@ -497,10 +499,11 @@ function isQueuedReservation(reservation) {
 }
 
 function orderGroup(agent, tag) {
-    const bucket = bucketForStatus(agent?.status);
+    const bucket = bucketForAgent(agent);
     if (bucket === 'needsYou') return ORDER.needsYou;
     if (bucket === 'errors') return ORDER.errors;
     if (bucket === 'quota') return ORDER.quota;
+    if (bucket === 'yourMove') return ORDER.yourMove;
     if (tag === 'inbound') return ORDER.inbound;
     if (tag === 'queued') return ORDER.queued;
     if (bucket === 'working') return tag === 'away' ? ORDER.workingAway : ORDER.workingHere;
@@ -636,7 +639,7 @@ function rosterEntry(candidate, ctx, type) {
         agentId: agentIdOf(agent),
         name: agentName(agent),
         status: statusOf(agent),
-        bucket: bucketForStatus(agent?.status),
+        bucket: bucketForAgent(agent),
         tag,
         rank: Number.isInteger(candidate.rank) ? candidate.rank : null,
         badge: candidate.badge || null,
@@ -832,7 +835,7 @@ function buildCommand(input, ctx, roster) {
     const waiting = actionableAgents(ctx.live).map((agent) => {
         const id = agentIdOf(agent);
         const rank = ranks.has(id) ? ranks.get(id) : null;
-        const bucket = bucketForStatus(agent.status);
+        const bucket = bucketForAgent(agent);
         return {
             ...agentRef(agent),
             bucket,
@@ -908,7 +911,7 @@ function tavernPatronSince(entry, agent) {
 function buildTavern(input, ctx, roster) {
     const tavern = roster.tavern;
     const seatedCount = tavern.available ? tavern.seated.length : null;
-    const quiet = ctx.live.filter(isQuietStatus).length;
+    const quiet = ctx.live.filter(agent => bucketForAgent(agent) === 'quiet').length;
     let oldest = null;
     for (const entry of [...tavern.seated, ...tavern.standing]) {
         const since = tavernPatronSince(entry, entry.agent);
@@ -1792,8 +1795,8 @@ function buildWatchtower(input, ctx, roster) {
     const lit = distressed.length > 0 || lanes.length > 0;
     const distressRows = distressed.map(agent => ({
         ...agentRef(agent),
-        bucket: bucketForStatus(agent.status),
-        reason: bucketForStatus(agent.status) === 'errors' ? 'error' : 'rate limited',
+        bucket: bucketForAgent(agent),
+        reason: bucketForAgent(agent) === 'errors' ? 'error' : 'rate limited',
         anchor: anchorOf(agent),
     }));
     const distressSplit = splitVisible(distressRows, BUILDING_ROSTER_VISIBLE_LIMIT);

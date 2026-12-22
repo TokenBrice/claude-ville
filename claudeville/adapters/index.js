@@ -21,6 +21,7 @@ const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue } = require('./dialogue');
 const { hookOverlay, mergeOverlay, HOOK_MERGE_WINDOW_MS } = require('./hooks');
 const { foldHobotnicaPush, getHobotnicaDetail } = require('./hobotnicaPush');
+const { parseTs, readT3RootThreadState } = require('./lib/t3Lineage');
 const { normalizeToolResults } = require('./toolResults');
 const {
   getGitEnrichmentPerfStats,
@@ -435,6 +436,8 @@ function normalizeDetail(detail, context = {}) {
     tokenUsage: value.tokenUsage ?? value.tokens ?? value.usage ?? null,
     gitEvents: Array.isArray(value.gitEvents) ? value.gitEvents : [],
     agentName: value.agentName ?? value.name ?? null,
+    finalMessage: value.finalMessage ?? null,
+    resumeCommand: value.resumeCommand ?? null,
   };
 }
 
@@ -568,13 +571,31 @@ function linkMcpSession(session) {
   return { ...session, ...link };
 }
 
+function sessionAliases(session) {
+  const prefix = `${session.provider}-`;
+  return [session.sessionId, session.sourceSessionId, session.agentId,
+    session.sessionId.startsWith(prefix) ? session.sessionId.slice(prefix.length) : session.sessionId].filter(Boolean);
+}
+
+const THREAD_PROVIDERS = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity', grok: 'grok', zai: 'glm-acp' };
+
+// The Hobotnica or T3 Code thread that runs a session: whether it is a delegate
+// and when the operator settled, archived or deleted it. Null when neither runs it.
+function orchestratedThreadState(session) {
+  const provider = THREAD_PROVIDERS[session?.provider];
+  if (!provider) return null;
+  const [state] = readT3RootThreadState(provider, sessionAliases(session)).values();
+  if (!state) return null;
+  return {
+    isSubagent: state.isSubagent,
+    settledAt: parseTs(state.settledAt || state.archivedAt || state.deletedAt) || null,
+  };
+}
+
 function foldSessionOverlays(sessions, now, activeThresholdMs = undefined) {
   hookOverlay.prune(now);
   const hookFolded = sessions.map((normalized) => {
-    const prefix = `${normalized.provider}-`;
-    const aliases = [normalized.sessionId, normalized.sourceSessionId, normalized.agentId,
-      normalized.sessionId.startsWith(prefix) ? normalized.sessionId.slice(prefix.length) : normalized.sessionId].filter(Boolean);
-    const overlay = aliases.map(id => hookOverlay.overlayFor(id, now, normalized.provider)).filter(Boolean)
+    const overlay = sessionAliases(normalized).map(id => hookOverlay.overlayFor(id, now, normalized.provider)).filter(Boolean)
       .sort((a, b) => b.eventAt - a.eventAt)[0];
     if (normalized.signalSource === 'registry' && overlay?.eventAt < normalized.signalObservedAt) {
       // The registry dates the lifecycle. A hook can still describe the pending call.
@@ -992,6 +1013,7 @@ module.exports = {
   normalizeDirtyDescriptor,
   normalizeDetail,
   normalizeSession,
+  orchestratedThreadState,
   setAdapterDataReadyCallback,
   _test: { hasGitHubRemote },
 };

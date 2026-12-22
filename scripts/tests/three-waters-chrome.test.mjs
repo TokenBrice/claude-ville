@@ -117,6 +117,31 @@ test('shelf identifies each incident, keeps two visible while focused and recove
     assert.equal(document.activeElement, toggle);
 });
 
+test('the shelf says why an agent waits, and finished leads get their own list, oldest first', t => {
+    const body = installChrome(t);
+    const [shelf, moves, toggle] = [new MiniElement(), new MiniElement(), new MiniElement('button')];
+    body.append(toggle, shelf, moves);
+    const sidebar = Object.assign(Object.create(Sidebar.prototype), {
+        shelfEl: shelf, toggleEl: toggle, _shelfRows: new Map(), _shelfExpanded: false,
+        _yourMoveShelf: {
+            el: moves, rows: new Map(), expanded: false, visible: 4, fewerLabel: 'Show first four',
+            lineOf: agent => agent.projectPath, tipOf: () => 'Your move',
+        },
+    });
+    t.after(() => {
+        for (const rows of [sidebar._shelfRows, sidebar._yourMoveShelf.rows]) for (const row of rows.values()) row.unsubscribe();
+    });
+    const lead = (id, awaitingSince) => ({ id, name: id, status: 'completed', turnState: 'awaiting_input', projectPath: `/work/${id}`, awaitingSince });
+    const ask = { id: 'ask', name: 'Juniper', status: 'waiting_on_user', waitReason: 'question', awaitingSince: 30 };
+    sidebar._renderAttentionShelf([lead('new', 20), ask, lead('old', 10), { ...lead('kid', 5), isSubagent: true }]);
+    const signals = el => el.querySelectorAll('.attention-shelf__signal').map(node => node.textContent);
+    assert.deepEqual(signals(shelf), ['Asked you a question']);
+    assert.deepEqual(signals(moves), ['/work/old', '/work/new']);
+    assert.equal(moves.hidden, false);
+    sidebar._renderAttentionShelf([ask]);
+    assert.equal(moves.hidden, true);
+});
+
 test('a tool-only change refreshes the accessible row without replacing the button', t => {
     installChrome(t);
     const agent = { id: 'a', name: 'Rowan', status: 'working', currentTool: 'Read' };

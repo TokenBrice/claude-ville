@@ -9,7 +9,7 @@ import {
 } from '../../claudeville/src/domain/services/SignalLedger.js';
 import { formatWaitAge } from '../../claudeville/src/presentation/shared/Formatters.js';
 import { candleWaxTexels } from '../../claudeville/src/presentation/character-mode/RestSeats.js';
-import { attentionKeyAt, attentionScreenRects, layoutAttentionPlates, offFrameTallyText } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { attentionKeyAt, attentionScreenRects, drawAttentionPlates, layoutAttentionPlates, offFrameTallyText } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
 // Living Isle W5.4–W5.6: one wait-age ladder, the Command plaque's attention
@@ -88,7 +88,7 @@ test('T1 beacons grow by rung: mounted 2×, then a ringed 2× medallion from 5 m
     assert.equal(plates.five.tier, 2);
     assert.equal(plates.fifteen.tier, 3);
     assert.equal(plates.unknown.tier, null);
-    const wordCell = id => plates[id].widths.wordCell - 7 * plates[id].word.length;
+    const wordCell = id => plates[id].widths.wordCell - 8 * plates[id].word.length;
     assert.equal(wordCell('one') - wordCell('fresh'), 6);
     assert.equal(wordCell('unknown'), wordCell('fresh'));
 });
@@ -152,12 +152,50 @@ test('the Command plaque attention cell is absent at zero and carries the exact 
     assert.equal(errorsOnly.attention.count, 2);
 });
 
-test('off-frame tally text counts each silent status truthfully', () => {
-    assert.equal(offFrameTallyText([AgentStatus.WORKING, AgentStatus.IDLE, AgentStatus.WORKING]), '2 working · 1 idle');
-    // UI-1 (Q4): completed folds into idle, the word the top bar counts it under.
-    assert.equal(offFrameTallyText([AgentStatus.COMPLETED, AgentStatus.WAITING]), '1 waiting · 1 idle');
-    assert.equal(offFrameTallyText([AgentStatus.IDLE, AgentStatus.COMPLETED, AgentStatus.WORKING]), '1 working · 2 idle');
-    assert.equal(offFrameTallyText(['active', 'bogus']), '1 working · 1 idle');
+// Press Start 2P advances 8 px a glyph at 8 px: the cell has to hold the whole
+// word clear of its age notch and of the name beside it.
+test('every plate word prints whole: clear of its age notches and its cell end, at every rung', () => {
+    const now = 10_000_000;
+    const finished = (id, x, since) => ({ x, y: 0, agent: { id, name: id, status: AgentStatus.COMPLETED, turnState: 'awaiting_input', awaitingSince: since } });
+    for (const age of [0, 2 * MIN, 6 * MIN, 20 * MIN]) {
+        const layout = layoutAttentionPlates(ctx, {
+            sprites: [
+                sprite('n', AgentStatus.WAITING_ON_USER, 200, now - age),
+                sprite('e', AgentStatus.ERRORED, 600, now - age),
+                sprite('q', AgentStatus.RATE_LIMITED, 1000, now - age),
+                finished('y', 1400, now - age),
+            ],
+            camera, viewport, now,
+        });
+        assert.deepEqual(layout.plates.map(plate => plate.word).sort(), ['ERROR', 'LIMIT', 'NEEDS YOU', 'YOUR MOVE']);
+        const fills = [];
+        const words = [];
+        drawAttentionPlates({
+            ...ctx, fillStyle: '',
+            fillRect: (left, top, width, height) => fills.push({ left, top, width, height }),
+            fillText: (text, x) => words.push({ text, x }),
+        }, { ...layout, beacons: [] });
+        for (const plate of layout.plates) {
+            const end = words.find(entry => entry.text === plate.word).x + 8 * plate.word.length;
+            const cellEnd = plate.rect.left + 1 + plate.widths.wordCell;
+            assert.ok(end <= cellEnd - 4, `${plate.word} ends inside its cell at age ${age}`);
+            const notches = fills.filter(fill => fill.width === 3 && fill.height === 2 && fill.left > plate.rect.left && fill.left < cellEnd);
+            assert.equal(notches.length, plate.quiet ? 0 : waitAgeTier(age));
+            for (const notch of notches) assert.ok(notch.left >= end, `${plate.word} clears its notch`);
+        }
+    }
+});
+
+test('off-frame tally text counts each silent agent truthfully, a finished lead as your move', () => {
+    const tally = (...statuses) => offFrameTallyText(statuses.map(status => ({ status })));
+    const finished = { status: AgentStatus.COMPLETED, turnState: 'awaiting_input' };
+    assert.equal(tally(AgentStatus.WORKING, AgentStatus.IDLE, AgentStatus.WORKING), '2 working · 1 idle');
+    // UI-1 (Q4): a completed agent whose next prompt is nobody's reads idle.
+    assert.equal(tally(AgentStatus.COMPLETED, AgentStatus.WAITING), '1 waiting · 1 idle');
+    assert.equal(tally(AgentStatus.IDLE, AgentStatus.COMPLETED, AgentStatus.WORKING), '1 working · 2 idle');
+    assert.equal(tally('active', 'bogus'), '1 working · 1 idle');
+    assert.equal(offFrameTallyText([finished, { status: AgentStatus.IDLE }, { status: AgentStatus.WORKING }, finished, { ...finished, isSubagent: true }]),
+        '1 working · 2 your move · 2 idle');
 });
 
 test('one tally tab per side for silent agents wholly beyond the frame; T1 keeps its slot', () => {

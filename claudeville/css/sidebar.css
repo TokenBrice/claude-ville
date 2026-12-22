@@ -58,9 +58,12 @@
 }
 .attention-shelf[data-lead="errors"] { --shelf-hue: var(--cv-status-errored); }
 .attention-shelf[data-lead="quota"] { --shelf-hue: var(--cv-status-rate-limited); }
+.attention-shelf--your-move { --shelf-hue: var(--cv-status-completed); }
 .attention-shelf[hidden], .sidebar--collapsed .attention-shelf { display: none; }
 /* Dashboard mode already lists these calls in its bell lane. */
 body:has(#btnModeDashboard.topbar__mode-btn--active) .attention-shelf { display: none; }
+/* The bell lane never holds your-move leads, so their list stays. */
+body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--collapsed) .attention-shelf--your-move:not([hidden]) { display: block; }
 .attention-shelf__heading {
     color: var(--shelf-hue);
     text-wrap: balance;
@@ -76,11 +79,11 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .attention-shelf { display:
 .attention-shelf__list { max-height: 224px; overflow-y: auto; overscroll-behavior: contain; }
 .attention-shelf__agent {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: 6px;
+    column-gap: 6px;
     width: 100%;
-    min-height: 24px;
+    min-height: 34px;
     text-align: left;
     color: var(--ink-1);
     font: inherit;
@@ -93,9 +96,17 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .attention-shelf { display:
 }
 
 .attention-shelf__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attention-shelf__signal { color: var(--cv-status-waiting-user); }
+/* The second line: why it needs you, or the finished lead's project. */
+.attention-shelf__signal {
+    grid-area: 2 / 1 / 3 / 3;
+    overflow: hidden;
+    color: var(--cv-status-waiting-user);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 [data-bucket="errors"] .attention-shelf__signal { color: var(--cv-status-errored); }
 [data-bucket="quota"] .attention-shelf__signal { color: var(--cv-status-rate-limited); }
+[data-bucket="yourMove"] .attention-shelf__signal { color: var(--ink-3); }
 .attention-shelf__age {
     color: var(--ink-1);
     text-align: right;

@@ -194,10 +194,10 @@ test('upload accounting charges bytes per format/type, not a flat 4 per texel', 
     checkUpload('RGBA8 texImage2D short', 'texImage2D', [3553, 0, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, { width: 10, height: 20 }], 800);
     checkUpload('RGBA8 texSubImage2D long', 'texSubImage2D', [3553, 0, 7, 9, 10, 20, GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array(800)], 800);
     checkUpload('RGBA8 texSubImage2D short', 'texSubImage2D', [3553, 0, 7, 9, GL.RGBA, GL.UNSIGNED_BYTE, { width: 10, height: 20 }], 800);
-    // The float radiance path (GroundRadiance.js): 16 B per texel.
+    // Float textures (the light records): 16 B per texel.
     checkUpload('RGBA32F texSubImage2D', 'texSubImage2D', [3553, 0, 0, 0, 10, 20, GL.RGBA, GL.FLOAT, new Float32Array(800)], 3200);
     checkUpload('RGBA32F texImage2D', 'texImage2D', [3553, 0, 0x881F, 10, 20, 0, GL.RGBA, GL.FLOAT, new Float32Array(800)], 3200);
-    // RGBA16F (GroundRadiance's offscreen radiance texture): 8 B per texel.
+    // RGBA16F: 8 B per texel.
     checkUpload('RGBA16F texImage2D', 'texImage2D', [3553, 0, 0x881A, 10, 20, 0, GL.RGBA, GL.HALF_FLOAT, null], 1600);
     // Single/dual-channel texture pages (GpuWorldRenderer TEXTURE_FORMATS).
     checkUpload('R8 texImage2D', 'texImage2D', [3553, 0, 0x8229, 10, 20, 0, GL.RED, GL.UNSIGNED_BYTE, new Uint8Array(200)], 200);

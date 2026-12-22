@@ -615,6 +615,12 @@ export const overlaySlotPlanner = {
             }
         }
 
+        // A finished lead's own full plate already names it; a group plate or a
+        // chip does not.
+        const quietlyNamed = new Set();
+        for (const plate of this._attentionLayout.plates) {
+            if (plate.quiet && !plate.compact && plate.members === 1) quietlyNamed.add(plate.ids[0]);
+        }
         for (const tab of this._attentionLayout.tallies) {
             const rect = this._screenRectToWorld(tab.rect);
             if (rect) reserve(rect);
@@ -638,6 +644,7 @@ export const overlaySlotPlanner = {
             const attention = isAttentionStatus(sprite.agent.status);
             const focused = sprite.selected || sprite.agent.id === focusId;
             const primary = focused || attention;
+            const plateNamed = attention || quietlyNamed.has(sprite.agent.id);
             sprite.theatreMode = effectiveTheatre;
             sprite._thoughtBubblesDrawn = speechPlan.drawBubbles;
             sprite.decisionFocusMuted = Boolean(focusId && sprite.agent.id !== focusId);
@@ -657,8 +664,8 @@ export const overlaySlotPlanner = {
             else bubbleSprites.push(sprite);
 
             // T2 — selected, camera-focused and hovered agents wear the plate.
-            // A hovered action-needed agent is already named by its T1 plate.
-            if (focused || (sprite.hovered && !attention)) {
+            // A hovered agent under its own T1 plate is already named.
+            if (focused || (sprite.hovered && !plateNamed)) {
                 sprite.labelPlate = true;
                 sprite.overlaySlot = 0;
                 sprite.nameTagSlot = 0;
@@ -678,8 +685,8 @@ export const overlaySlotPlanner = {
                 reserve(t2Rect);
                 continue;
             }
-            // T1 owns the identity of every action-needed agent.
-            if (attention || effectiveTheatre) continue;
+            // T1 owns the identity of every agent it names.
+            if (plateNamed || effectiveTheatre) continue;
             // A name the operator gave the session (Claude Code `/rename`)
             // always shows: past decision focus, the zoom gate, the region
             // cap and the crowd fold, offset rather than dropped on overlap.

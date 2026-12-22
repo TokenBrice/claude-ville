@@ -125,6 +125,8 @@ export class Agent {
         awaitingSince,
         turnStartedAt,
         sessionEndedAt,
+        headless,
+        settledAt,
         lastTurnDurationMs,
         signalSource,
         promptDetail,
@@ -217,6 +219,9 @@ export class Agent {
         this.awaitingSince = optionalNumber(awaitingSince);
         this.turnStartedAt = optionalNumber(turnStartedAt);
         this.sessionEndedAt = optionalNumber(sessionEndedAt);
+        // A run nobody is attached to, and when the operator settled its thread.
+        this.headless = headless === true;
+        this.settledAt = optionalNumber(settledAt);
         this.lastTurnDurationMs = optionalNumber(lastTurnDurationMs, { nonnegative: true });
         this.signalSource = normalizeSignalSource(signalSource);
         this.promptDetail = promptDetail || null;
@@ -306,7 +311,12 @@ export class Agent {
                 this.lastActive,
             );
         }
-        return finite(this.lastSessionActivity, this.lastActive);
+        // A closed turn is aged from its close, the anchor `waitAnchor` reads.
+        return finite(
+            this.status === AgentStatus.COMPLETED ? this.awaitingSince : null,
+            this.lastSessionActivity,
+            this.lastActive,
+        );
     }
 
     get isSubagent() {
@@ -345,6 +355,8 @@ export class Agent {
             rateMatch: value.rateMatch == null ? null : String(value.rateMatch),
             rateRevision: String(value.rateRevision || TokenUsage.rateRevision),
             unknownModel: value.unknownModel === true,
+            // The total also covers this session's subagents, which have rows of their own.
+            ...(value.includesSubagents === true ? { includesSubagents: true } : {}),
         };
         Object.defineProperty(normalized, 'valueOf', {
             value: () => normalized.usd,

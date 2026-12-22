@@ -41,6 +41,7 @@ const {
   readT3AcpGlmSessionDetail,
   readT3AcpGlmSessions,
   readT3ActiveDelegates,
+  readT3Lineage,
   t3StateDbExists,
 } = require('./t3code');
 const {
@@ -69,6 +70,8 @@ const STATE_DIR = process.env.CLAUDEVILLE_GLM_STATE_DIR
 const JOURNAL_FILE = path.join(STATE_DIR, 'journal.jsonl');
 const JOBS_DIR = path.join(STATE_DIR, 'jobs');
 const THREADS_DIR = path.join(STATE_DIR, 'threads');
+// What Hobotnica calls the GLM agent whose session files are read below.
+const HOBOTNICA_GLM_PROVIDER = 'glm-acp';
 const ACP_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const ACP_EXIT_CODE_RE = /(?:^|\n)Exit code:\s*(\d+)\b/i;
 
@@ -643,6 +646,17 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
       todos: record.session.todos.map(item => ({ ...item })),
     }, filePath));
   }
+  // The files name no parent. Hobotnica knows which lead started each one.
+  const lineage = readT3Lineage(HOBOTNICA_GLM_PROVIDER, sessions.map(session => session.agentId));
+  for (const session of sessions) {
+    const link = lineage.get(session.agentId.toLowerCase());
+    if (!link) continue;
+    session.parentSessionId = link.parentSessionId;
+    session.agentType = 'sub-agent';
+    session.subagentKind = 'delegate';
+    session.headless = true;
+    session.agentName = link.title || session.agentName;
+  }
   return sessions;
 }
 
@@ -750,6 +764,7 @@ class GlmAdapter {
         jobs: recentMcpJobs(jobs),
         toolHistory: readTranscript(target, claudeTranscript.toolHistory),
         messages: readTranscript(target, claudeTranscript.recentMessages),
+        finalMessage: readTranscript(target, f => claudeTranscript.finalMessage(f, project)),
         tokenUsage: readTranscript(target, f => claudeTranscript.tokenUsage(f, latestJob?.model || null, 'zai')),
       });
     }

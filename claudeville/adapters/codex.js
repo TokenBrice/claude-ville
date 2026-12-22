@@ -37,7 +37,8 @@ const {
   buildWorkingSet,
 } = require('./shared');
 const { WaitReason, deriveTurnState, toEpochMs } = require('./turnState');
-const { makeDialogue, pickDialogue } = require('./dialogue');
+const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
 const { TOOL_RESULT_LIMIT, toolResultId, toolResultLocation } = require('./toolResults');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
 
@@ -536,9 +537,25 @@ function boundaryFromEntry(entry, previous = null) {
       lastTurnDurationMs: payload.type === 'turn_aborted'
         ? null
         : codexTurnDurationMs(payload, turnStartedAt, at),
+      apiError: codexTurnError(payload, at),
     };
   }
   return previous;
+}
+
+// A turn that died on a provider error also ends in `task_complete`, with
+// `error: { message, codex_error_info }`. The info is a name, or an object
+// keyed by that name for errors that carry an HTTP status.
+function codexTurnError(payload, at) {
+  if (!payload.error) return null;
+  const info = payload.error.codex_error_info;
+  const kind = info && typeof info === 'object' ? Object.keys(info)[0] : info;
+  const status = info?.[kind]?.http_status_code;
+  return {
+    kind: typeof kind === 'string' && kind ? kind.slice(0, 64) : 'api_error',
+    status: Number.isFinite(status) ? status : null,
+    at,
+  };
 }
 
 // A completed Codex turn's duration: the provider's own `duration_ms` on
@@ -1301,6 +1318,7 @@ function deriveCodexTurnState(
   let turnEndedAt = turnEnded ? priorBoundary?.at || null : null;
   let turnStartedAt = priorBoundary?.turnStartedAt || null;
   let lastTurnDurationMs = priorBoundary?.lastTurnDurationMs ?? null;
+  let apiError = priorBoundary?.apiError ?? null;
   let sawTurnBoundary = Boolean(priorBoundary);
 
   for (const entry of entries) {
@@ -1314,6 +1332,7 @@ function deriveCodexTurnState(
       turnStartedAt = toEpochMs(entry.timestamp);
       // RG-4 — the new turn has no duration yet; the last one's is not its.
       lastTurnDurationMs = null;
+      apiError = null;
       pendingCalls.clear();
     }
     if (
@@ -1326,6 +1345,7 @@ function deriveCodexTurnState(
       lastTurnDurationMs = payload.type === 'turn_aborted'
         ? null
         : codexTurnDurationMs(payload, turnStartedAt, turnEndedAt);
+      apiError = codexTurnError(payload, turnEndedAt);
       pendingCalls.clear();
     }
 
@@ -1350,7 +1370,7 @@ function deriveCodexTurnState(
   const pendingTool = pending?.tool || null;
   const pendingSince = pending?.since || null;
   if (!sawTurnBoundary && !pendingTool) {
-    return { ...deriveTurnState({ known: false }, now), turnStartedAt: null, lastTurnDurationMs: null };
+    return { ...deriveTurnState({ known: false }, now), turnStartedAt: null, lastTurnDurationMs: null, apiError: null };
   }
 
   return {
@@ -1363,6 +1383,7 @@ function deriveCodexTurnState(
     }, now),
     turnStartedAt,
     lastTurnDurationMs,
+    apiError: pendingTool ? null : apiError,
   };
 }
 
@@ -2335,6 +2356,26 @@ function recordRolloutDiscoveryStats(startedAt, activeThresholdMs, counters, res
   };
 }
 
+// The newest finished turn's own closing message. An aborted turn has none.
+function getFinalMessage(filePath, project) {
+  const done = readJsonLines(filePath, { from: 'end', count: PROMPT_PLAN_SCAN_LINES })
+    .findLast(entry => entry.type === 'event_msg' && ['task_complete', 'turn_complete'].includes(entry.payload?.type));
+  return finalMessage(done?.payload.last_agent_message, { project });
+}
+
+function rolloutDetail(filePath, sessionId) {
+  const meta = readEarlyMetadata(filePath);
+  const interactive = meta && !meta.headless && !meta.parentThreadId && meta.agentType === 'main';
+  return createDetailResponse({
+    toolHistory: getToolHistory(filePath),
+    messages: getRecentMessages(filePath),
+    tokenUsage: withBorrowedContextWindow(getTokenUsage(filePath), filePath),
+    sessionId,
+    finalMessage: getFinalMessage(filePath, meta?.project),
+    resumeCommand: interactive ? resumeCommand('codex', meta.agentId, meta.project) : null,
+  });
+}
+
 // ─── Adapter class ────────────────────────────────────
 
 class CodexAdapter {
@@ -2472,6 +2513,7 @@ class CodexAdapter {
         awaitingSince: detail.awaitingSince,
         waitReason: detail.waitReason,
         openQuestion: detail.openQuestion ?? null,
+        apiError: detail.apiError,
         status: 'active',
         lastActivity: mtime,
         project: detail.project || null,
@@ -2514,14 +2556,7 @@ class CodexAdapter {
     // sessionIdto find the file
     const cleanId = sessionId.replace('codex-', '');
     const indexedPath = _rolloutFileBySessionId.get(sessionId);
-    if (indexedPath && fs.existsSync(indexedPath)) {
-      return createDetailResponse({
-        toolHistory: getToolHistory(indexedPath),
-        messages: getRecentMessages(indexedPath),
-        tokenUsage: withBorrowedContextWindow(getTokenUsage(indexedPath), indexedPath),
-        sessionId,
-      });
-    }
+    if (indexedPath && fs.existsSync(indexedPath)) return rolloutDetail(indexedPath, sessionId);
 
     const rollouts = scanRecentRollouts(30 * 60 * 1000); // expand to a 30-minute range
 
@@ -2529,12 +2564,7 @@ class CodexAdapter {
       const fileId = fileName.replace('rollout-', '').replace('.jsonl', '');
       if (fileId === cleanId) {
         _rolloutFileBySessionId.set(sessionId, filePath);
-        return createDetailResponse({
-          toolHistory: getToolHistory(filePath),
-          messages: getRecentMessages(filePath),
-          tokenUsage: withBorrowedContextWindow(getTokenUsage(filePath), filePath),
-          sessionId,
-        });
+        return rolloutDetail(filePath, sessionId);
       }
     }
 

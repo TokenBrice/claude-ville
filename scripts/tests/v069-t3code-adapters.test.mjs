@@ -781,6 +781,47 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
 
 // ─── 3. Antigravity .db lock root-vs-subagent, T3 delegates, update_steps ─
 
+test('a GLM helper Hobotnica started belongs to its lead, though its session file names no parent', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  withTempHome('cv-glm-hobotnica-', (tmp) => {
+    process.env.HOBOTNICA_HOME = path.join(tmp, 'hobotnica');
+    fs.mkdirSync(path.join(tmp, 'hobotnica', 'userdata'), { recursive: true });
+    const db = new nodeSqlite.DatabaseSync(path.join(tmp, 'hobotnica', 'userdata', 'statev2.sqlite'));
+    // Hobotnica's threads carry `provider_instance_id`, not T3 Code's `default_provider`.
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, provider_instance_id TEXT, payload_json TEXT NOT NULL);
+      CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider TEXT NOT NULL, payload_json TEXT NOT NULL);
+    `);
+    const helper = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const own = 'aaaaaaaa-0000-4000-8000-000000000002';
+    const lead = 'bbbbbbbb-0000-4000-8000-000000000001';
+    const add = (id, provider, title, lineage = null) => {
+      db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)').run(`thread-${id}`, title, provider, JSON.stringify({ lineage }));
+      db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?)').run(`attempt-${id}`, `thread-${id}`, provider, JSON.stringify({ nativeThreadId: id }));
+    };
+    add(lead, 'antigravity', 'Lead');
+    add(helper, 'glm-acp', 'code-health', { parentThreadId: `thread-${lead}`, relationshipToParent: 'subagent' });
+    add(own, 'glm-acp', 'My own GLM thread');
+    db.close();
+    for (const id of [helper, own]) {
+      writeFile(path.join(tmp, '.local', 'state', 'glm-acp-agent', 'sessions', `${id}.json`), JSON.stringify({
+        sessionId: id, cwd: '/work/town', model: 'glm-5.4', updatedAt: new Date().toISOString(),
+        messages: [{ role: 'user', content: 'Check the code' }, { role: 'assistant', content: 'Done.' }],
+      }));
+    }
+    t3code.clearT3Cache();
+    const { GlmAdapter } = require('../../claudeville/adapters/glm.js');
+    const byId = new Map(new GlmAdapter().getActiveSessions(120_000).map(session => [session.agentId, session]));
+    const view = ({ parentSessionId, agentType, subagentKind, headless }) => ({ parentSessionId, agentType, subagentKind, headless });
+    assert.deepEqual(view(byId.get(helper)), {
+      parentSessionId: `antigravity-${lead}`, agentType: 'sub-agent', subagentKind: 'delegate', headless: true,
+    });
+    assert.equal(byId.get(helper).agentName, 'code-health');
+    assert.deepEqual(view(byId.get(own)), { parentSessionId: null, agentType: 'main', subagentKind: null, headless: false });
+  });
+});
+
 test('Antigravity .db lock holds only unsettled non-archived root threads, never finished subagents, and tracks cross-provider T3 delegates', {
   skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
 }, () => {

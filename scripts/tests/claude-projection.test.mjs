@@ -103,6 +103,60 @@ test('Claude projects provider records, turn timing, and a canonical working set
 // RG-4, the Claude half: a turn reports only its own duration. A new prompt
 // clears the last turn's, so a turn paused on a question (or aborted) never
 // re-reports it as its own; its own turn_duration record brings one back.
+test('Claude marks a session total that repeats its subagents, and details carry the closing message', (t) => {
+  const root = makeTempDir('claudeville-claude-crew-cost-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'work');
+  const projectDir = path.join(root, '.claude', 'projects', project.replaceAll('/', '-'));
+  const now = Date.now();
+  const ids = ['crewed', 'alone', 'unpriced', 'print', 'running'];
+  writeJsonLines(path.join(root, '.claude', 'history.jsonl'), ids.map(sessionId => ({ sessionId, project, timestamp: now, display: 'go' })));
+  const at = offset => new Date(now - 60_000 + offset).toISOString();
+  const user = (offset, content, fields) => ({ type: 'user', timestamp: at(offset), message: { role: 'user', content }, ...fields });
+  const said = (offset, id, stop_reason, ...content) => ({
+    type: 'assistant', timestamp: at(offset), message: { id, role: 'assistant', model: 'claude-opus-5-6', stop_reason, content, usage: { input_tokens: 10, output_tokens: 10 } },
+  });
+  const text = value => ({ type: 'text', text: value });
+  const turn = [
+    user(0, 'go'),
+    said(1, 'a', 'tool_use', text('Looking.'), { type: 'tool_use', id: 'read', name: 'Read', input: {} }),
+    user(2, [{ type: 'tool_result', tool_use_id: 'read', content: 'ok' }]),
+    said(3, 'b', 'end_turn', text(`## Done\n\n- wrote ${project}/a.js\n- API_TOKEN=abcdefgh`)),
+  ];
+  const cost = { type: 'cost-state', totalCostUSD: 2 };
+  const file = id => path.join(projectDir, `${id}.jsonl`);
+  writeJsonLines(file('crewed'), [...turn, cost]);
+  writeJsonLines(path.join(projectDir, 'crewed', 'subagents', 'agent-one.jsonl'), turn.map(row => ({ ...row, isSidechain: true })));
+  writeJsonLines(file('alone'), [...turn, cost]);
+  writeJsonLines(path.join(projectDir, 'alone', 'subagents', 'model-calls', 'call.jsonl'), [{}]);
+  writeJsonLines(file('unpriced'), turn);
+  writeJsonLines(path.join(projectDir, 'unpriced', 'subagents', 'agent-two.jsonl'), turn.map(row => ({ ...row, isSidechain: true })));
+  writeJsonLines(file('print'), turn.map(row => ({ ...row, entrypoint: 'sdk-cli' })));
+  writeJsonLines(file('running'), [...turn, user(4, 'more'), said(5, 'c', 'tool_use', text('On it.'), { type: 'tool_use', id: 'x', name: 'Read', input: {} })]);
+
+  const { sessions, details } = JSON.parse(execFileSync(process.execPath, ['-e', `
+    const { ClaudeAdapter } = require('./claudeville/adapters/claude');
+    const { normalizeSession, normalizeDetail } = require('./claudeville/adapters/index');
+    const adapter = new ClaudeAdapter();
+    const sessions = Object.fromEntries(adapter.getActiveSessions(3_600_000).map(session => [session.sessionId, normalizeSession(session)]));
+    const details = Object.fromEntries(Object.values(sessions).map(session => [session.sessionId,
+      normalizeDetail(adapter.getSessionDetail(session.sessionId, ${JSON.stringify(project)}))]));
+    process.stdout.write(JSON.stringify({ sessions, details }));
+  `], { cwd: REPO_ROOT, env: { ...process.env, HOME: root, USERPROFILE: root, CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1' }, encoding: 'utf8' }));
+
+  assert.equal(sessions.crewed.cost.usd, 2);
+  assert.equal(sessions.crewed.cost.includesSubagents, true);
+  // Neither a session without subagents nor an estimate of its own tokens.
+  for (const id of ['alone', 'unpriced', 'subagent-one']) assert.equal('includesSubagents' in sessions[id].cost, false, id);
+
+  const done = { text: '## Done\n\n- wrote $PROJECT/a.js\n- API_TOKEN=[redacted]', truncated: false };
+  for (const id of ['crewed', 'print', 'running', 'subagent-one']) assert.deepEqual(details[id].finalMessage, done, id);
+  assert.equal('finalMessage' in sessions.crewed, false);
+  assert.equal(details.crewed.resumeCommand, `cd '${project}' && claude --resume crewed`);
+  assert.equal(details.print.resumeCommand, null);
+  assert.equal(details['subagent-one'].resumeCommand, null);
+});
+
 test('RG-4: a Claude turn never re-reports the previous turn\'s duration', () => {
   const root = makeTempDir('claudeville-claude-turn-duration-');
   try {

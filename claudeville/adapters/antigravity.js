@@ -26,10 +26,13 @@ const {
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
+  readByteRangeText,
   readHeadText,
   readJsonLines,
+  safeJsonParse,
   stripShellLocationPrefix,
   summarizeToolInput,
+  tailGuard,
   trimCache,
   hobotnicaHomeDir,
   parseEpochMsScalingSeconds,
@@ -37,7 +40,8 @@ const {
   stripSessionIdPrefix,
   buildWorkingSet,
 } = require('./shared');
-const { makeDialogue, pickDialogue } = require('./dialogue');
+const { boundFinalText, finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
 const { deriveTurnState } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
@@ -66,6 +70,9 @@ const ORCHESTRATOR_WORKER_RE = /flash-worker/;
 const HEAD_LINES = 32;
 const TAIL_LINES = 2000;
 const DETAIL_TAIL_LINES = 4000;
+// Read per transcript and scan when summing usage, so a huge cold file is
+// caught up over several scans instead of blocking one.
+const USAGE_SCAN_BYTES = 8 * 1024 * 1024;
 const HISTORY_TAIL_LINES = 1500;
 const MAX_BRAIN_CONVERSATIONS = 2048;
 const PARSED_CACHE_MAX = 256;
@@ -373,6 +380,28 @@ function readAnnotationTitle(rootDir, convId) {
   return unescaped || null;
 }
 
+function emptyUsage() {
+  return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turnCount: 0, latestContextTokens: 0 };
+}
+
+function addUsageLine(usage, line) {
+  if (!line.includes('PLANNER_RESPONSE')) return;
+  const step = safeJsonParse(line);
+  if (step?.type !== 'PLANNER_RESPONSE') return;
+  const inTok = Math.max(0, Number(step.input_tokens) || 0);
+  const cacheTok = Math.max(0, Number(step.cache_read_tokens) || 0);
+  const cacheCreateTok = Math.max(0, Number(step.cache_creation_tokens || step.cache_write_tokens) || 0);
+  const outTok = Math.max(0, Number(step.output_tokens) || 0);
+  if (inTok > 0 || cacheTok > 0 || cacheCreateTok > 0 || outTok > 0) {
+    usage.input += inTok;
+    usage.cacheRead += cacheTok;
+    usage.cacheCreate += cacheCreateTok;
+    usage.output += outTok;
+    usage.turnCount += 1;
+    usage.latestContextTokens = inTok + cacheTok + cacheCreateTok;
+  }
+}
+
 function reduceAntigravityTranscript(steps, {
   convId,
   fallbackProject = null,
@@ -384,6 +413,8 @@ function reduceAntigravityTranscript(steps, {
   exitedAt = 0,
   fileMtimeMs = 0,
   geminiRoot = null,
+  // Summed over the whole transcript; `steps` are only its head and tail.
+  usage = null,
 } = {}) {
   const sessionId = sessionIdFor(convId);
   const dialogueRaw = [];
@@ -414,14 +445,9 @@ function reduceAntigravityTranscript(steps, {
   let apiError = null;
   let resultSeq = 0;
 
-  const usage = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheCreate: 0,
-    turnCount: 0,
-    latestContextTokens: 0,
-  };
+  // The running turn's newest message, and the one the last closed turn ended on.
+  let turnText = null;
+  let finalText = null;
 
   let pendingQueue = [];
   // The newest step is a swarm_wait result: a crew member that reported and now idles.
@@ -430,6 +456,7 @@ function reduceAntigravityTranscript(steps, {
   const openTasks = new Map();
 
   for (const step of steps) {
+    if (turnEnded) finalText = turnText;
     parked = false;
     const stepTs = parseEpochMsScalingSeconds(step.created_at);
     if (stepTs > latestActivity) latestActivity = stepTs;
@@ -452,6 +479,7 @@ function reduceAntigravityTranscript(steps, {
       turnStartedAt = stepTs || turnStartedAt;
       turnEnded = false;
       turnEndedAt = null;
+      turnText = null;
       apiError = null;
       promptDetail = null;
       pendingQueue = [];
@@ -474,19 +502,6 @@ function reduceAntigravityTranscript(steps, {
         }
       }
 
-      const inTok = Math.max(0, Number(step.input_tokens) || 0);
-      const cacheTok = Math.max(0, Number(step.cache_read_tokens) || 0);
-      const cacheCreateTok = Math.max(0, Number(step.cache_creation_tokens || step.cache_write_tokens) || 0);
-      const outTok = Math.max(0, Number(step.output_tokens) || 0);
-      if (inTok > 0 || cacheTok > 0 || cacheCreateTok > 0 || outTok > 0) {
-        usage.input += inTok;
-        usage.cacheRead += cacheTok;
-        usage.cacheCreate += cacheCreateTok;
-        usage.output += outTok;
-        usage.turnCount += 1;
-        usage.latestContextTokens = inTok + cacheTok + cacheCreateTok;
-      }
-
       if (typeof step.thinking === 'string' && step.thinking.trim()) {
         dialogueRaw.push({
           kind: 'thinking',
@@ -499,6 +514,7 @@ function reduceAntigravityTranscript(steps, {
 
       if (typeof step.content === 'string' && step.content.trim()) {
         lastMessage = step.content.trim().slice(0, 400);
+        turnText = boundFinalText(step.content);
         messages.push({
           role: 'assistant',
           text: step.content.trim().slice(0, 1600),
@@ -774,6 +790,8 @@ function reduceAntigravityTranscript(steps, {
     }
   }
 
+  if (turnEnded) finalText = turnText;
+
   let project = normalizeProjectPath(fallbackProject) || null;
   if (!project) {
     for (let i = observedPaths.length - 1; i >= 0; i--) {
@@ -829,7 +847,7 @@ function reduceAntigravityTranscript(steps, {
     if (candidate) dialogueCandidates.push(candidate);
   }
 
-  const tokenUsage = usage.turnCount > 0 ? {
+  const tokenUsage = usage?.turnCount > 0 ? {
     availability: 'observed',
     input: usage.input,
     output: usage.output,
@@ -908,6 +926,7 @@ function reduceAntigravityTranscript(steps, {
       tokenUsage,
       gitEvents: dedupedGitEvents,
       underlyingProvider,
+      finalMessage: finalMessage(finalText, { project }),
     }),
   };
 }
@@ -1031,6 +1050,7 @@ class AntigravityAdapter {
     this.now = options.now || (() => Date.now());
     this.readLocks = options.readLocks || readProcLocks;
     this._parsedCache = new Map();
+    this._usageTotals = new Map();
     this._convFileIndex = new Map();
     this._metadataCache = new Map();
     this._t3Links = new Map();
@@ -1106,6 +1126,7 @@ class AntigravityAdapter {
           renameTs: 0,
           agentName: null,
           exitedAt: 0,
+          internal: false,
         });
       }
       return byConvId.get(key);
@@ -1195,6 +1216,7 @@ class AntigravityAdapter {
             if (!rec || !meta || typeof meta !== 'object') continue;
             const modTs = parseEpochMsScalingSeconds(meta.last_modified_time);
             if (modTs > rec.metaModifiedMs) rec.metaModifiedMs = modTs;
+            rec.internal = meta.is_internal === true;
           }
         }
       } catch {
@@ -1302,6 +1324,45 @@ class AntigravityAdapter {
     return null;
   }
 
+  // The transcript only grows, so its usage is summed once per appended byte
+  // and survives cache invalidation. A replaced or shortened file starts over.
+  // While the sum is behind the file it answers with the last complete one
+  // (null at first): a growing partial total would read as new spend.
+  _readUsage(transcriptPath, stat) {
+    const fresh = () => ({ dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: emptyUsage(), usage: null });
+    const read = ({ offset, guard }) => readByteRangeText(transcriptPath, offset - guard.length,
+      Math.min(stat.size - offset, USAGE_SCAN_BYTES) + guard.length).buffer;
+    let state = this._usageTotals.get(transcriptPath);
+    if (state?.dev !== stat.dev || state.ino !== stat.ino || stat.size < state.offset) state = fresh();
+    let complete = false;
+    try {
+      let bytes = read(state);
+      if (!bytes.subarray(0, state.guard.length).equals(state.guard)) {
+        state = fresh();
+        bytes = read(state);
+      }
+      const from = state.guard.length;
+      complete = state.offset + bytes.length - from >= stat.size;
+      // Without a newline in the whole window, skip it: no step is that long.
+      const newline = bytes.lastIndexOf(10) + 1;
+      const end = newline > from ? newline : complete ? from : bytes.length;
+      for (const line of bytes.toString('utf8', from, end).split('\n')) addUsageLine(state.sum, line);
+      state.offset += end - from;
+      state.guard = tailGuard(bytes.subarray(0, end));
+      if (complete) {
+        state.usage = { ...state.sum };
+        // A last step still without its newline counts, but is read again.
+        addUsageLine(state.usage, bytes.toString('utf8', end));
+      }
+    } catch (error) {
+      noteReadFailure(error, transcriptPath);
+    }
+    this._usageTotals.delete(transcriptPath);
+    this._usageTotals.set(transcriptPath, state);
+    trimCache(this._usageTotals, MAX_BRAIN_CONVERSATIONS);
+    return { usage: state.usage, complete };
+  }
+
   _readConversation(convId, transcriptPath, meta, { detail = false } = {}) {
     let stat;
     try {
@@ -1345,6 +1406,7 @@ class AntigravityAdapter {
       source: 'antigravity',
       withByteOffsets: true,
     });
+    const { usage, complete } = this._readUsage(transcriptPath, stat);
     if (sessionFileReadFailed(transcriptPath)) return null;
     const steps = mergeStepWindows({ head, tail });
     const reduced = reduceAntigravityTranscript(steps, {
@@ -1358,10 +1420,11 @@ class AntigravityAdapter {
       exitedAt: meta?.exitedAt || 0,
       fileMtimeMs: Math.max(stat.mtimeMs, meta?.metaModifiedMs || 0),
       geminiRoot: this._geminiRoot,
+      usage,
     });
 
     trimCache(this._parsedCache, PARSED_CACHE_MAX);
-    this._parsedCache.set(cacheKey, { sig, reduced });
+    if (complete) this._parsedCache.set(cacheKey, { sig, reduced });
     return reduced;
   }
 
@@ -1737,6 +1800,11 @@ class AntigravityAdapter {
       : null;
     const presented = presentReducedEntry(reduced, { now: this.now(), t3Title });
     if (project && !presented.detail.project) presented.detail.project = project;
+    // `agy --conversation` opens only the CLI's own conversations, and those it
+    // marks internal belong to a subagent.
+    presented.detail.resumeCommand = !detailSource && indexed.rootDir === this.homeDir && convMeta && !convMeta.internal
+      ? resumeCommand('antigravity', convId, presented.detail.project)
+      : null;
     return presented.detail;
   }
 

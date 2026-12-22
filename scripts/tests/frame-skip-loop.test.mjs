@@ -107,6 +107,31 @@ test('under reduced motion the live clock is timeless within the painted second'
     assert.equal(renderer._hasTimedIdleTransition(1_001_000), true, 'the next second renders');
 });
 
+test('a villager standing or chatting repaints once per slow interval, a moving one every frame', () => {
+    const now = 1_000_000;
+    const renderer = staticSceneFixture(now);
+    const sprite = { agent: { isDeparted: false }, moving: false, chatting: false, chatPartner: null };
+    renderer.agentSprites.set('a', sprite);
+    assert.equal(renderer._hasTimedIdleTransition(now), true, 'never painted yet');
+    renderer._idleLastRenderAtMs = now;
+    for (const chatting of [false, true]) {
+        Object.assign(sprite, { chatting, chatPartner: chatting ? {} : null });
+        assert.equal(renderer._hasTimedIdleTransition(now + 249), false);
+        assert.equal(renderer._canSkipIdleFrame(now + 249), true);
+        assert.equal(renderer._hasTimedIdleTransition(now + 250), true, 'its own timers show within the interval');
+    }
+    for (const key of ['moving', '_archiveAnim']) {
+        sprite[key] = true;
+        assert.equal(renderer._hasTimedIdleTransition(now + 1), true, key);
+        sprite[key] = false;
+    }
+    renderer.agentSprites.clear();
+    assert.equal(renderer._hasTimedIdleTransition(now + 400), false, 'an empty village stays still');
+    renderer.villageDirector.toolEvents.push({ ts: now });
+    assert.equal(renderer._hasTimedIdleTransition(now + 249), false, 'recent tool events are history, not motion');
+    assert.equal(renderer._hasTimedIdleTransition(now + 250), true);
+});
+
 for (const key of ['_firstFrameReason', '_revealSnapshotPending', '_idleFrameDirty', '_forceFreshGpuOutput', '_worldSwap', '_contextLost']) {
     test(`${key} always requires fresh GPU output`, () => {
         const renderer = fixture();
@@ -303,4 +328,34 @@ test('a stopped loop forgets its cadence: the first tick after a restart renders
     renderer._stopLoop();
     renderer._loop(1008);
     assert.equal(renderer.updates, 2);
+});
+
+test('the loop sleeps between frames, wakes for input, and a stop cancels the sleep', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let nowMs = 0;
+    let rafs = 0;
+    t.mock.method(performance, 'now', () => nowMs);
+    const raf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = () => ++rafs;
+    t.after(() => { globalThis.requestAnimationFrame = raf; });
+    const renderer = ambientFixture();
+    delete renderer._startLoop;
+    renderer.frameId = null;
+    const tick = index => { nowMs = index * VSYNC_240; renderer.frameId = null; renderer._loop(nowMs); };
+    for (let index = 0; index <= 8; index++) tick(index);
+    const armed = rafs;
+    assert.notEqual(renderer.frameId, null, 'a sleeping loop still reads as pending');
+    assert.equal(renderer.frameId, -1);
+    renderer._pointerInputAt = nowMs += 14;
+    renderer._wakeLoop();
+    assert.equal(rafs, armed + 1, 'input arms the next tick at once');
+    t.mock.timers.tick(100);
+    assert.equal(rafs, armed + 1, 'the cancelled sleep arms nothing');
+    for (let index = 13; index <= 40 && renderer.frameId !== -1; index++) tick(index);
+    assert.equal(renderer.frameId, -1);
+    const before = rafs;
+    renderer._stopLoop();
+    t.mock.timers.tick(100);
+    assert.equal(renderer.frameId, null);
+    assert.equal(rafs, before);
 });

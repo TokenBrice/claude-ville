@@ -556,6 +556,16 @@
 
 :root[data-cv-profile="mobile"] .dashboard__section-header {
     top: calc(var(--dash-attention-height, 57px) - 12px);
+    /* The health words wrap under the name instead of leaving the screen. */
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    height: auto;
+    min-height: 32px;
+    padding-block: 6px;
+}
+
+:root[data-cv-profile="mobile"] .dashboard__hours-strip {
+    display: none;
 }
 
 :root[data-cv-profile="mobile"] .dashboard__cols {

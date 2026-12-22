@@ -9,6 +9,8 @@ const require = createRequire(import.meta.url);
 const {
     DIALOGUE_MAX_AGE_MS,
     DIALOGUE_TIE_WINDOW_MS,
+    FINAL_MESSAGE_MAX_CHARS,
+    finalMessage,
     makeDialogue,
     normalizeDialogue,
     pickDialogue,
@@ -58,6 +60,25 @@ test('markdown markup is stripped without counting as redaction', () => {
 test('bidi overrides and control characters cannot survive', () => {
     const result = sanitizeDialogueText('Deleting\u202Etxt.exe\u202C file');
     assert.doesNotMatch(result.text, /[\u202a-\u202e]/);
+});
+
+test('a final message keeps its Markdown and lines, redacted before it is cut', () => {
+    const project = '/srv/work/app';
+    assert.deepEqual(finalMessage(`## Done\r\n\n- wrote \`${project}/a.js\`\n  - mail someone@example.com\n`, { project }), {
+        text: '## Done\n\n- wrote `$PROJECT/a.js`\n  - mail [redacted]',
+        truncated: false,
+    });
+    assert.equal(finalMessage(' \n'), null);
+    assert.equal(finalMessage(null), null);
+
+    const exact = 'x'.repeat(FINAL_MESSAGE_MAX_CHARS);
+    assert.deepEqual(finalMessage(exact), { text: exact, truncated: false });
+    assert.deepEqual(finalMessage(`${exact}y`), { text: exact, truncated: true });
+
+    // A token across the cut never leaves its first half, nor a split emoji.
+    const secret = finalMessage(`${'x '.repeat(FINAL_MESSAGE_MAX_CHARS / 2 - 5)}ghp_abcdefghijklmnopqrstuvwxyz012345 tail`);
+    assert.doesNotMatch(secret.text, /ghp_/);
+    assert.equal(finalMessage(`${exact.slice(1)}🏰`).text, exact.slice(1));
 });
 
 test('trimming stops at a word boundary and reports that it cut', () => {

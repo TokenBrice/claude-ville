@@ -19,7 +19,6 @@ import {
     MAX_LIGHT_RECORDS,
     WATER_COLUMN_REACH,
     effectBudgetMode,
-    localLightPhaseForLighting,
     selectGpuTimingMetrics,
     GRADE_GLSL,
     GRADE_UNIFORM_NAMES,
@@ -50,7 +49,6 @@ import {
     createPuddleUniforms,
     createSeaWeather,
     createWaterFx,
-    LOCAL_LIGHT_VISIBILITY_FLOOR,
     MIST,
     agentPaletteLut,
     resolveAtmosphereCourses,
@@ -89,7 +87,6 @@ import {
     isImmutableTextureSource,
 } from './GpuTextureCache.js';
 import { FIRELIGHT_DARK_SHARE, FIRELIGHT_PILOT_LANDMARK, resolveFirelight } from './Firelight.js';
-import { buildRadianceEmitters, GroundRadiance, RADIANCE_MIN_SOLVE_MS, RADIANCE_SCENE_GLSL } from './GroundRadiance.js';
 import { SUN_SHADE_GLSL, resolveSunShade } from './SunShade.js';
 import { offshorePlacements } from '../OffshoreScenery.js';
 import { capSaturation, NEUTRAL_GRADE } from '../GradeEvaluator.js';
@@ -394,9 +391,6 @@ export const SCENE_SAMPLER_UNITS = Object.freeze({
     // B.1b — the albedo texture-array page (GpuAlbedoPage): a paged batch's
     // albedo, a record's layer at loc3.x.
     albedoPage: 14,
-    // 2.10 — the ground radiance field (GroundRadiance result panels,
-    // RGBA16F, filtered): fluence and the light arriving from SW and SE.
-    radiance: 15,
 });
 const PARTICLE_SAMPLER_UNITS = Object.freeze({ motifs: 0, cloudTile: 1 });
 // 3.3 / 3.4 — the composite's open sea reads the cloud tile and the C-W3
@@ -1675,10 +1669,6 @@ uniform int u_lightCount;
 uniform highp sampler2D u_lightData;
 uniform highp usampler2D u_lightTiles;
 uniform ivec3 u_lightTileGrid;
-// 2.10 — the ground radiance field on unit 15 (GroundRadiance): the one warm
-// bounce off the lit ground and the lit openings' soft fans, read at the
-// receiver's foot; u_radianceGrid.w 0 = off (day, shed, not yet solved).
-${RADIANCE_SCENE_GLSL}
 // 3.1 — the emissive-core share of the shared source-energy envelope. The
 // spill/reflection share rides each light's own alpha channel (staged on the
 // CPU) so action-needed overlays stay outside this budget, and the bloom share
@@ -3531,37 +3521,6 @@ void main() {
             }
         }
     }
-    // 2.10 — the one warm bounce (GroundRadiance, unit 15): the lit ground's
-    // albedo re-emitted across the plane and each lit opening's light leaving
-    // its wall as a fan, with 2.2's footprints opaque. A ground receiver reads
-    // the openings' soft fans at its foot (the ground's own bounce would only
-    // widen every pool); a landmark wall reads the bounce arriving from the
-    // direction its face looks, just in front of its foot, at its base only
-    // (never an opening's fan: no light round a window). It lands only where
-    // no direct light lays a course, and at most as course 1
-    // (radianceShape is capped under course 2's threshold before
-    // poolSteps, on the pools' own Bayer order), so bounce never outshines
-    // direct light and every edge is a dithered step. A 3.5 ramp pixel that
-    // no direct light reaches takes it through the same pool landing (the
-    // authored ramp stays the direct light's). Roofs, water, reflection
-    // twins, lit authored emitters (a source is never its own receiver),
-    // bodies and props take none.
-    bool bounceOnly = false;
-    if (u_radianceGrid.w > 0.5 && (recvClass == 0 || recvClass == 1) && !roofFace && !reflectRecord && emitterWeight < 0.05
-        && !waterMaterial && waterReceiver < 0.5 && (rampPixel ? admitted <= 0.0 : poolDepth < 0.5)) {
-        vec3 bounceLight;
-        float bounceShape = radianceShape(recvGround, recvNormal, recvH, recvClass == 1, bounceLight);
-        if (poolSteps(bounceShape, poolOrder) > 0.5) {
-            poolLight += bounceLight * poolWeight(1.0);
-            poolDepth = 1.0;
-            bounceOnly = true;
-            for (int t = 0; t < 4; t++) {
-                if (!poolTaps || poolTapDepth[t] > 0.5) continue;
-                poolTapLight[t] += bounceLight * poolWeight(1.0);
-                poolTapDepth[t] = 1.0;
-            }
-        }
-    }
     // 2.9 — the columns land once, emissive-exempt: a column texel takes the
     // value \`lift\` stops above its local water stop on the water ramp
     // (columnRampLuma; never under the graded water plus 0.03 a stop), in
@@ -3647,9 +3606,7 @@ void main() {
         ? poolLight * min((0.15 + 0.15 * u_firelight.x) * u_poolGain,
             (0.045 + 0.055 * u_firelight.x) / max(dot(poolLight, GRADE_LUMA), 0.01)) * inkKeep
         : vec3(0.0)) + poolLight * (darkShare * darkness);
-    // 2.10 — a pixel lit only by the bounce keeps more of its own colour
-    // (RADIANCE_LAND of the warm landing): a warm cast, never a painted band.
-    float poolLand = recvClass == 2 ? 0.24 + 0.16 * u_firelight.x : (bounceOnly ? RADIANCE_LAND : 1.0);
+    float poolLand = recvClass == 2 ? 0.24 + 0.16 * u_firelight.x : 1.0;
     float poolInkGuard = recvClass == 2 ? 1.0 : 0.0;
     if (poolTaps) {
         // 4.6 — each covered cell's pools land on this pixel's colour and
@@ -4493,7 +4450,7 @@ function createProgram(gl, vertexSource, fragmentSource, pendingPrograms = null)
     if (pendingPrograms) {
         pendingPrograms.push({ program, vertex, fragment });
     } else {
-        // On-demand P3, debug-load and radiance programs remain synchronous.
+        // On-demand P3 and debug-load programs remain synchronous.
         validateProgram(gl, program, vertex, fragment);
     }
     return program;
@@ -4548,12 +4505,6 @@ export class GpuWorldRenderer {
             this._pendingPresentIntervalMs = null;
             this.qualityLadder.clearPacing();
         };
-        // 2.10 — the Phase 5 A/B switch for the ground radiance pilot: true
-        // / false forces it on or off at any level; null follows EFFECT_BUDGET
-        // `radiance-bounce`.
-        this._radiance = null;
-        this._radianceFeedKey = 0;
-        this._radianceCheckMs = -Infinity;
         const debugParams = new URLSearchParams(globalThis.location?.search || '');
         const debugLoadPasses = Number(debugParams.get('gpuLoad'));
         if (debugLoadPasses > 0) {
@@ -4669,7 +4620,6 @@ export class GpuWorldRenderer {
             'u_fogColor', 'u_weather', 'u_time', 'u_motionScale',
             'u_sun', 'u_overcast', 'u_additive',
             'u_lightCount', 'u_lightData', 'u_lightTiles', 'u_lightTileGrid',
-            'u_radiance', 'u_radianceGrid', 'u_radianceGain', 'u_radianceStrength',
             'u_footprint', 'u_footprintRect', 'u_footprintSize', 'u_marchSteps',
             'u_shadeField', 'u_shadeRect', 'u_shade',
             'u_coreEnergy', 'u_skyFar', 'u_skyNear', 'u_faceKey', 'u_faceExtra', 'u_dawnShare', 'u_crestFlash',
@@ -4772,13 +4722,6 @@ export class GpuWorldRenderer {
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        // 2.10 — the ground radiance pilot: programs and targets are made on
-        // its first solve and released whenever `radiance-bounce` is off.
-        this._radiance = new GroundRadiance(gl, {
-            createProgram,
-            unit: SCENE_SAMPLER_UNITS.radiance,
-            apertureSpill: APERTURE_SPILL,
-        });
         gl.activeTexture(gl.TEXTURE0);
         this._textureEntries.clear();
         this._textureCacheState?.clearResident();
@@ -4821,16 +4764,6 @@ export class GpuWorldRenderer {
     setLightClusterOverride(value = null) {
         this.lightClusterOverride = value == null ? null : Boolean(value);
         return this.lightClusterOverride;
-    }
-
-    /**
-     * 2.10 — the Phase 5 A/B switch for the ground radiance pilot: true forces
-     * the bounce on at any level, false off, null follows EFFECT_BUDGET
-     * `radiance-bounce`. Returns the override now in force.
-     */
-    setRadianceOverride(value = null) {
-        this.radianceOverride = value == null ? null : Boolean(value);
-        return this.radianceOverride;
     }
 
     /**
@@ -5002,8 +4935,6 @@ export class GpuWorldRenderer {
         this._textureCacheState?.clearResident();
         this._albedoPage?.release();
         this._albedoPage = null;
-        this._radiance?.release();
-        this._radiance = null;
         if (this.emptyAlbedoPage) gl.deleteTexture(this.emptyAlbedoPage);
         this.emptyAlbedoPage = null;
         this._cachedTextureBytes = 0;
@@ -5062,8 +4993,6 @@ export class GpuWorldRenderer {
         this._textureCacheState?.clearResident();
         this._albedoPage?.abandon();
         this._albedoPage = null;
-        this._radiance?.abandon();
-        this._radiance = null;
         this.emptyAlbedoPage = null;
         this.emptyMaterialTexture = null;
         this.cloudTileTexture = null;
@@ -5153,7 +5082,7 @@ export class GpuWorldRenderer {
         const bloomBytes = (this.bloomA ? this.bloomA.width * this.bloomA.height * 4 : 0)
             + (this.bloomB ? this.bloomB.width * this.bloomB.height * 4 : 0);
         this.textureBytes = sceneBytes + sceneDepthBytes + bloomBytes + this._cachedTextureBytes
-            + (this._albedoPage?.bytes || 0) + (this._radiance?.bytes || 0);
+            + (this._albedoPage?.bytes || 0);
     }
 
     resize(width, height) {
@@ -5955,75 +5884,6 @@ export class GpuWorldRenderer {
         gl.uniform1i(uniforms.u_shadeField, SCENE_SAMPLER_UNITS.shadeField);
         gl.uniform4f(uniforms.u_shadeRect, sunShade.rect[0], sunShade.rect[1], sunShade.rect[2], shadeTexture ? sunShade.rect[3] : 0);
         gl.uniform4fv(uniforms.u_shade, sunShade.steps);
-        // 2.10 — the ground radiance field on unit 15 (off: the empty texture
-        // and u_radianceGrid.w 0, so the branch never runs by day).
-        this._radiance?.bind(uniforms, this.emptyMaterialTexture);
-    }
-
-    // 2.10 — the ground radiance pilot (GroundRadiance): on at the levels
-    // EFFECT_BUDGET `radiance-bounce` names (or by `setRadianceOverride`),
-    // at night only (the same daylight gate that empties the light list).
-    // The light state is read every RADIANCE_MIN_SOLVE_MS: the island-wide
-    // emitter list (PostFxFeed `feed.radiance`, never viewport-culled, so a
-    // pan never re-solves), the 2.2 footprint field, the terrain bake (the
-    // bounce's albedo) and the coast field (water bounces nothing). The solve
-    // re-runs only when that state's key moves.
-    _updateRadiance(records, feed, qualityLevel) {
-        const radiance = this._radiance;
-        if (!radiance) return;
-        const on = this.radianceOverride ?? effectBudgetMode('radiance-bounce', qualityLevel) === 'on';
-        const night = localLightPhaseForLighting(feed.lighting) > LOCAL_LIGHT_VISIBILITY_FLOOR;
-        const field = feed.footprint;
-        const bytes = radiance.bytes;
-        if (!on || !night || !field?.data || !feed.radiance?.sources || !radiance.supported) {
-            radiance.update({ enabled: false });
-            if (radiance.bytes !== bytes) this._updateTextureBytes();
-            return;
-        }
-        const nowMs = performance.now();
-        if (radiance.ready && nowMs - this._radianceCheckMs < RADIANCE_MIN_SOLVE_MS) return;
-        this._radianceCheckMs = nowMs;
-        const spill = clamp(finite(sourceEnergyFor(feed.lighting).spill, 1), 0, 2);
-        const emitters = buildRadianceEmitters(feed.radiance, spill, radiance.emitters);
-        radiance.emitterCount = emitters.count;
-        const footprint = this.uploadTypedTexture('field:footprint', {
-            width: field.width,
-            height: field.height,
-            format: 'rg8',
-            data: field.data,
-            revision: field.revision ?? null,
-        });
-        let terrain = null;
-        for (let index = 0; index < records.length; index++) {
-            const record = records[index];
-            if (record?.id !== 'terrain:static') continue;
-            const texture = this._textureEntries.get(record.textureKey)?.texture || null;
-            if (texture) {
-                terrain = {
-                    texture,
-                    rect: { x: record.x, y: record.y, w: record.width, h: record.height },
-                    revision: record.textureRevision,
-                };
-            }
-            break;
-        }
-        const water = feed.coastWater;
-        const coast = water?.cols > 0 && water?.rows > 0
-            ? {
-                texture: this.uploadTypedTexture('field:coast', {
-                    width: water.cols, height: water.rows, format: 'rgba8', data: coastFieldTexels(water), revision: water.revision,
-                }),
-                rect: { x: water.x, y: water.y, cols: water.cols, rows: water.rows },
-            }
-            : null;
-        radiance.update({
-            enabled: true,
-            key: `${emitters.key}|${field.revision}|${terrain?.revision ?? ''}|${coast ? water.revision : ''}`,
-            count: emitters.count,
-            nowMs,
-            inputs: { footprint: { texture: footprint, rect: field }, terrain, coast },
-        });
-        if (radiance.bytes !== bytes) this._updateTextureBytes();
     }
 
     _renderScene(batches, camera, feed, qualityLevel = POST_FX_LEVELS.FULL) {
@@ -6827,7 +6687,6 @@ export class GpuWorldRenderer {
         try {
             const stagingGl = direct ? this._bindMirror.gl : scene.gl;
             this._uniformGl = stagingGl;
-            if (this._radiance) this._radiance.gl = stagingGl;
             stagingGl.useProgram(this.sceneProgram);
             this._setSceneUniforms(feed, camera, qualityLevel, batches);
             this._bindSceneSamplers(stagingGl, this.sceneUniforms);
@@ -6874,7 +6733,6 @@ export class GpuWorldRenderer {
             this._setCompositeUniforms(qualityLevel, camera, feed);
         } finally {
             this._uniformGl = null;
-            if (this._radiance) this._radiance.gl = gl;
         }
     }
 
@@ -6959,9 +6817,6 @@ export class GpuWorldRenderer {
             }
             this._prepareRain(feed, camera, qualityLevel);
             this._endPass('upload', 0, this._vertexScratchUsed * 4);
-            // 2.10 — the radiance solve renders into its own targets, so it
-            // runs before the scene pass binds anything.
-            this._updateRadiance(records, feed, qualityLevel);
             let atlasRecords = 0;
             let individualRecords = 0;
             for (let index = 0; index < records.length; index++) {
@@ -7002,8 +6857,8 @@ export class GpuWorldRenderer {
                 && !Object.is(shaderTimeMs, this._stagedShaderTimeMs);
             this._stagedShaderTimeMs = shaderTimeMs;
             // PF-5 — everything above this point (page uploads, batch texture
-            // uploads, the radiance solve) binds on its own; from here the
-            // staged binds go through the mirror.
+            // uploads) binds on its own; from here the staged binds go
+            // through the mirror.
             this._bindMirror?.invalidate();
             this._stageGlUniforms(feed, camera, qualityLevel, batches, marks, this._directFrame);
             const markBatches = this._directFrame ? null : this._stageMarkInputs(marks);
@@ -7028,10 +6883,6 @@ export class GpuWorldRenderer {
                 this._markCommands.track(reuse);
                 for (let index = 0; index < batches.length; index++) this._batchCommands[index].track(reuse);
                 stageGpuFrameBindings(reuse, this, batches, markBatches);
-                // The radiance sampler is recorded above, but its cached texture
-                // is rewritten in place on each solve. Treat that solve count as
-                // a content revision, not "ready" as an unconditional repaint.
-                reuse.scalar(this._radiance?.solves);
                 const fresh = forceFreshOutput || timerWasPending || this.hasPendingGpuQueries()
                     || this._debugLoad || this.passSamplingEnabled;
                 if (!fresh && reuse.unchanged()) {
@@ -7138,7 +6989,6 @@ export class GpuWorldRenderer {
             gpuTimerExtension: this.timerExtension ? 'EXT_disjoint_timer_query_webgl2' : null,
             gpuTimerPendingQueries: this.pendingGpuQueries.length,
             gpuTimerErrors: this.gpuTimerErrors,
-            radiance: this._radiance ? { ...this._radiance.getDiagnostics(), override: this.radianceOverride } : null,
             materialAttachments: this.sceneTarget?.textures.length || 0,
             resources: this.getResourceAccounting(),
         };
@@ -7158,14 +7008,12 @@ export class GpuWorldRenderer {
             + targetBytes(this.bloomA) + targetBytes(this.bloomB);
         const bufferBytes = (this.vertexBufferBytes || 0) + (this.particleBuffer ? this._particleBytes.byteLength : 0);
         const pageBytes = this._albedoPage?.bytes || 0;
-        const radianceBytes = this._radiance?.bytes || 0;
-        const pinnedBytes = pinnedSourceBytes + pageBytes + radianceBytes + attachmentBytes + bufferBytes;
+        const pinnedBytes = pinnedSourceBytes + pageBytes + attachmentBytes + bufferBytes;
         return {
             textures: {
                 pinnedSources: pinnedSourceBytes,
                 evictableSources: evictableSourceBytes,
                 albedoPage: pageBytes,
-                radiance: radianceBytes,
             },
             pinnedBytes,
             evictableBytes: evictableSourceBytes,

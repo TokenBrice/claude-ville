@@ -1,0 +1,5 @@
+{"type":"session_meta","payload":{"id":"turn-error","cwd":"__PROJECT__","model":"gpt-5.6-sol","source":"cli"}}
+{"timestamp":"__FIVE_MINUTES_AGO__","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"__FOUR_MINUTES_AGO__","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"First turn done."}}
+{"timestamp":"__FOUR_MINUTES_AGO__","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"__THREE_MINUTES_AGO__","type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"Stopped by the provider","codex_error_info":"cyber_policy"}}}

@@ -104,6 +104,13 @@
     background: transparent;
     border-block: 1px solid currentColor;
 }
+.dashboard-attention__pip--your-move,
+.dashboard__health-stat--your-move::before {
+    /* stepped check */
+    clip-path: polygon(0 3px, 1px 3px, 1px 4px, 2px 4px, 2px 5px, 3px 5px, 3px 4px, 4px 4px, 4px 3px, 5px 3px,
+        5px 2px, 6px 2px, 6px 1px, 7px 1px, 7px 3px, 6px 3px, 6px 4px, 5px 4px, 5px 5px, 4px 5px, 4px 6px,
+        3px 6px, 3px 7px, 2px 7px, 2px 6px, 1px 6px, 1px 5px, 0 5px);
+}
 .dashboard-attention__pip--watchlist,
 .dashboard__health-stat--watchlist::before {
     /* stepped diamond */
@@ -175,6 +182,7 @@
 .dashboard-attention__item--needs-you .dashboard-attention__pip { color: var(--cv-status-waiting-user); }
 .dashboard-attention__item--errored .dashboard-attention__pip { color: var(--cv-status-errored); }
 .dashboard-attention__item--quota .dashboard-attention__pip { color: var(--cv-status-rate-limited); }
+.dashboard-attention__item--your-move .dashboard-attention__pip { color: var(--cv-status-completed); }
 .dashboard-attention__item--working .dashboard-attention__pip { color: var(--cv-status-working); }
 .dashboard-attention__item--watchlist .dashboard-attention__pip { color: var(--cv-status-waiting); }
 .dashboard-attention__item--idle .dashboard-attention__pip { color: var(--cv-status-idle); }
@@ -324,6 +332,7 @@
 .dashboard__health-stat--errored { color: var(--cv-status-errored); }
 .dashboard__health-stat--needs-you { color: var(--cv-status-waiting-user); }
 .dashboard__health-stat--quota { color: var(--cv-status-rate-limited); }
+.dashboard__health-stat--your-move { color: var(--cv-status-completed); }
 .dashboard__health-stat--working { color: var(--cv-status-working); }
 .dashboard__health-stat--watchlist { color: var(--cv-status-waiting); }
 .dashboard__health-stat--idle { color: var(--cv-status-idle); }
@@ -392,6 +401,7 @@
 .dashboard__healthbar-seg--quota {
     background: repeating-linear-gradient(90deg, var(--cv-status-rate-limited) 0 2px, transparent 2px 3px);
 }
+.dashboard__healthbar-seg--your-move { background: var(--cv-status-completed); }
 .dashboard__healthbar-seg--working { background: var(--cv-status-working); }
 .dashboard__healthbar-seg--watchlist {
     background: repeating-linear-gradient(90deg, var(--cv-status-waiting) 0 3px, transparent 3px 5px);
@@ -425,7 +435,35 @@
     letter-spacing: 1px;
     white-space: nowrap;
 }
-.dashboard__cols > span { min-width: 0; overflow: hidden; }
+/* The row only carries the table semantics; its cells sit on the grid. */
+.dashboard__cols-row { display: contents; }
+.dashboard__cols-row > span { min-width: 0; overflow: hidden; }
+.dashboard__cols-row > [role="columnheader"] { overflow: visible; }
+.dashboard__col-sort {
+    margin: -4px 0;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+}
+.dashboard__col-sort:hover { color: var(--gold-hi); }
+.dashboard__col-sort:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 0; }
+[role="columnheader"]:not([aria-sort="none"]) > .dashboard__col-sort { color: var(--gold); }
+/* A stepped 5x3 arrow before the sorted word: down for most first. */
+[role="columnheader"]:not([aria-sort="none"]) > .dashboard__col-sort::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 3px;
+    margin-right: 3px;
+    background: currentColor;
+    vertical-align: middle;
+    clip-path: polygon(0 0, 5px 0, 5px 1px, 4px 1px, 4px 2px, 3px 2px, 3px 3px, 2px 3px, 2px 2px, 1px 2px, 1px 1px, 0 1px);
+}
+[role="columnheader"][aria-sort="ascending"] > .dashboard__col-sort::before { transform: scaleY(-1); }
 .dashboard__col--num { text-align: right; }
 .dashboard__col--tape { letter-spacing: 0; }
 .dashboard__col--tape,
@@ -641,6 +679,8 @@
     text-overflow: ellipsis;
 }
 .dash-card__now--status .dash-card__phase { color: var(--ink-2); }
+.dash-card--your-move .dash-card__now--status .dash-card__phase,
+.dash-card--your-move .dash-card__for { color: var(--cv-status-completed); }
 .dash-card--waiting .dash-card__now--status .dash-card__phase { color: var(--cv-status-waiting); }
 .dash-card__now--blocker .dash-card__phase { color: var(--spine); }
 .dash-card__now--blocker .dash-card__phase-detail { color: var(--ink-2); }
@@ -902,8 +942,10 @@
     color: var(--ink-2);
     font: var(--fs-body)/var(--lh-body) var(--font-body);
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 4;
 }
+/* Four cards or more: the featured card trims its request again. */
+.dashboard__bell--compact .dash-card__call-quote { -webkit-line-clamp: 2; }
 .dash-card__call-gauge {
     display: flex;
     flex-wrap: wrap;
@@ -1438,7 +1480,9 @@
    with each provider's painted accent rule. */
 .dashboard-quota-rail {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    /* One track per provider: the full-width eyebrow kept every auto-fit track
+       alive, so four cards stayed 229px wide on any screen. */
+    grid-template-columns: repeat(4, minmax(0, 360px));
     gap: 4px 8px;
     margin: 0 0 12px;
 }

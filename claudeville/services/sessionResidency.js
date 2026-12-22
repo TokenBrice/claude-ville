@@ -2,15 +2,19 @@
  * Session residency.
  *
  * Adapters only report sessions touched inside ACTIVE_THRESHOLD_MS, which is
- * right for discovery but can hide a silent unresolved tool call. Completed
- * turns already have a shorter presentation-layer departure grace.
+ * right for discovery but hides sessions that are quiet for a reason. Residency
+ * keeps three of them listed after they leave the active window:
  *
- * Residency keeps unresolved tool calls after they leave the active window.
- * Completed turns use the browser's shorter departed-villager grace instead;
- * retaining them here as well stacked both lifecycles and filled the village
- * with finished sessions for nearly an hour. A session that vanished mid-work,
- * completed normally, or comes from a provider with no turn state is dropped:
- * silence there does not mean an unresolved tool still needs observation.
+ *   - an unresolved tool call or an open question, up to `ttlMs`;
+ *   - a finished lead whose next prompt is the operator's, up to `ttlMs`, or
+ *     up to OPEN_THREAD_TTL_MS while Hobotnica or T3 Code still lists its
+ *     thread as unsettled. Settling the thread releases it;
+ *   - a lead that opened a turn and went silent, up to OPEN_TURN_TTL_MS, long
+ *     enough for a long think.
+ *
+ * Everything else is dropped: a finished subagent answered its lead, a headless
+ * run has nobody attached, and silence from a provider with no turn state says
+ * nothing. Those leave through the browser's shorter departed-villager grace.
  */
 
 const { classifyPendingTool } = require('../adapters/turnState');
@@ -20,12 +24,24 @@ const { TurnState } = require('../src/domain/services/StatusResolver.js');
 
 const DEFAULT_TTL_MS = 45 * 60 * 1000;
 const DEFAULT_MAX_RESIDENTS = 24;
+const OPEN_THREAD_TTL_MS = 12 * 60 * 60 * 1000;
+const OPEN_TURN_TTL_MS = 5 * 60 * 1000;
 
-const RETAINED_TURN_STATES = new Set([TurnState.TOOL_PENDING]);
+function isLead(session) {
+  return !session.parentSessionId && (!session.agentType || session.agentType === 'main') && !session.headless;
+}
+
+function isFinishedLead(session) {
+  return session.turnState === TurnState.AWAITING_INPUT && isLead(session) && !session.settledAt;
+}
 
 class SessionResidency {
-  constructor({ ttlMs = DEFAULT_TTL_MS, maxResidents = DEFAULT_MAX_RESIDENTS, registrySettled = () => false } = {}) {
+  constructor({
+    ttlMs = DEFAULT_TTL_MS, maxResidents = DEFAULT_MAX_RESIDENTS,
+    registrySettled = () => false, threadState = () => null,
+  } = {}) {
     this.registrySettled = registrySettled;
+    this.threadState = threadState;
     this.ttlMs = ttlMs;
     this.maxResidents = maxResidents;
     this._residents = new Map(); // sessionId → { session, lastLiveAt, absent }
@@ -38,7 +54,7 @@ class SessionResidency {
    * @returns {Array<object>} live sessions followed by still-valid residents
    */
   merge(liveSessions, now = Date.now()) {
-    const live = Array.isArray(liveSessions) ? liveSessions : [];
+    const live = (Array.isArray(liveSessions) ? liveSessions : []).map(session => this._withThreadState(session));
     const liveIds = new Set();
 
     for (const session of live) {
@@ -55,7 +71,7 @@ class SessionResidency {
       // Registry presence is checked live on each scan; push-only synthetic
       // villagers own their own 30s stale / 60s drop lifecycle. Overlaid
       // disk-backed sessions retain normal residency while awaiting approval.
-      if (RETAINED_TURN_STATES.has(session.turnState)
+      if (this._retentionMs(session) > 0
         && session.signalSource !== 'registry'
         && !isPushOnly
         && !session.sessionEndedAt && session.freshness?.state !== 'stale') {
@@ -74,14 +90,16 @@ class SessionResidency {
       if (liveIds.has(id)) continue;
       const hookExpired = record.session.signalSource === 'hook' && record.session.waitReason
         && record.session.signalObservedAt != null && now - record.session.signalObservedAt >= HOOK_WAIT_RETENTION_MS;
-      if (hookExpired || this.registrySettled(record.session) || now - record.lastLiveAt > this.ttlMs) {
+      record.session = this._withThreadState(record.session);
+      if (hookExpired || this.registrySettled(record.session)
+        || now - record.lastLiveAt > this._retentionMs(record.session)) {
         this._residents.delete(id);
         this._stats.expired++;
       }
     }
     this._enforceCap(liveIds);
 
-    const out = live.slice();
+    const out = live;
     for (const [id, record] of this._residents) {
       if (liveIds.has(id)) continue; // still live; the resident copy is only a backup
       record.absent = true;
@@ -90,8 +108,29 @@ class SessionResidency {
     return out;
   }
 
+  // Hobotnica and T3 Code know what a transcript cannot: whether the operator
+  // settled a finished thread, and whether it is a delegate nobody types into.
+  _withThreadState(session) {
+    if (!session || !isFinishedLead(session)) return session;
+    const thread = this.threadState(session);
+    if (thread?.isSubagent) return { ...session, headless: true };
+    if (thread?.settledAt && thread.settledAt >= (session.turnStartedAt || 0)) {
+      return { ...session, settledAt: thread.settledAt };
+    }
+    return session;
+  }
+
+  _retentionMs(session) {
+    if (session.turnState === TurnState.TOOL_PENDING || session.openQuestion) return this.ttlMs;
+    if (isFinishedLead(session)) return this.threadState(session) ? OPEN_THREAD_TTL_MS : this.ttlMs;
+    if (session.turnState === TurnState.WORKING && session.turnStartedAt && isLead(session)) return OPEN_TURN_TTL_MS;
+    return 0;
+  }
+
   // A retained transcript is a last observation, never a new approval signal.
+  // A closed turn is a fact that silence cannot age, so it is not marked stale.
   _presentResident(record, now) {
+    if (record.session.turnState === TurnState.AWAITING_INPUT) return record.session;
     const session = {
       waitReason: null,
       awaitingSince: null,

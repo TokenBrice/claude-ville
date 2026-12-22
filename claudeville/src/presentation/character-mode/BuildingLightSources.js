@@ -286,7 +286,7 @@ export function getLightSources(lightingState = this.lightingState) {
     const energy = sourceEnergyFor(lightingState ?? this.atmosphereState?.lighting);
     const windowWarmth = this.atmosphereState?.reactions?.windowWarmth || 0;
     // A wet sill picks up one extra course of reflected light. Hold three
-    // widths so the Canvas stamps and resident radiance cache stay stable.
+    // widths so the Canvas stamps stay stable.
     const wetRim = Math.round(liquidPrecipitation(this.atmosphereState) * 2) * 2;
     const staticSources = this._staticLightSources();
     const apertures = this._apertureSources();

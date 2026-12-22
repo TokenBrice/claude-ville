@@ -323,12 +323,14 @@ test('Promenade Rail overrides to oldest attention agent with 0.12*rows ground l
 
     // Two agents need attention: moss (older) and reed (newer).
     const moss = makeSprite('moss', { x: 110, y: 710, status: AgentStatus.WAITING_ON_USER, building: 'command', awaitingSince: 1_000 });
+    moss.agent.name = 'Moss';
     const reed = makeSprite('reed', { x: -320, y: 520, status: AgentStatus.ERRORED, building: 'archive', awaitingSince: 5_000 });
 
     now += 1_000;
     director.update({ now, dt: 16, agentSprites: [worker, reed, moss], snapshot: { workCohorts: [] } });
     assert.equal(director.getPromenadeState().mode, 'attention');
     assert.equal(director.getPromenadeState().attentionAgentId, 'moss', 'oldest attention agent goes first');
+    assert.equal(director._ambient.caption.text, 'Attention · Moss', 'the caption speaks the villager, never its id');
     finishGlide(camera);
     const mossCenter = camera.currentCenterWorld();
     assert.equal(Math.round(mossCenter.x), 110);

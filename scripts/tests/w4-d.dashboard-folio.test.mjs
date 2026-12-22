@@ -50,7 +50,7 @@ import {
     TAB_OF_SECTION,
 } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 import { annotateMendBrackets, findMendPairs } from '../../claudeville/src/presentation/shared/ToolHistoryView.js';
-import { formatCompactionLabel, formatCompactionTokens } from '../../claudeville/src/presentation/shared/Formatters.js';
+import { costSourceTitle, formatCompactionLabel, formatCompactionTokens } from '../../claudeville/src/presentation/shared/Formatters.js';
 
 const activityCssUrl = new URL('../../claudeville/css/activity-panel.css', import.meta.url);
 const dashboardCssUrl = new URL('../../claudeville/css/dashboard.css', import.meta.url);
@@ -371,8 +371,8 @@ test('W4-D: Provider pips render 2x6 color bars and Bell Lane LOCATE IN WORLD bu
 
 // ─── 4. Activity Panel 3-Tab Keep Folio, Persistence & Compaction Ticks ──────
 
-test('W4-D: TAB_OF_SECTION covers all 15 SECTION_ORDER keys (LIVE: 4, WORK: 5, LIFE: 6)', () => {
-    assert.equal(SECTION_ORDER.length, 15);
+test('W4-D: TAB_OF_SECTION covers all 16 SECTION_ORDER keys (LIVE: 5, WORK: 5, LIFE: 6)', () => {
+    assert.equal(SECTION_ORDER.length, 16);
     assert.deepEqual(Object.keys(TAB_OF_SECTION).sort(), [...SECTION_ORDER].sort());
     const counts = { live: 0, work: 0, life: 0 };
     for (const key of SECTION_ORDER) {
@@ -380,7 +380,7 @@ test('W4-D: TAB_OF_SECTION covers all 15 SECTION_ORDER keys (LIVE: 4, WORK: 5, L
         assert.ok(ACTIVITY_PANEL_TABS.includes(tab), `invalid tab '${tab}' for ${key}`);
         counts[tab]++;
     }
-    assert.deepEqual(counts, { live: 4, work: 5, life: 6 });
+    assert.deepEqual(counts, { live: 5, work: 5, life: 6 });
     assert.equal(TAB_OF_SECTION.village, 'life');
     assert.equal(TAB_OF_SECTION['harbor-log'], 'work');
     assert.equal(TAB_OF_SECTION['cost-tokens'], 'live');
@@ -499,6 +499,31 @@ test('W4-D: ActivityPanel 3-tab folio persists claudeville.activityPanel.tab, su
         const mounted = panel._tabPanels[tab].querySelector(`[data-section="${key}"]`);
         assert.ok(mounted, `section '${key}' is mounted inside tab '${tab}'`);
     }
+
+    // A closed turn shows its whole final message and the way back in; both go
+    // when the next prompt opens a turn or the detail has neither.
+    const copied = [];
+    const lead = { id: 'lead', status: 'completed', turnState: 'awaiting_input' };
+    panel._copyText = async (text, noun) => { copied.push([noun, text]); };
+    panel.currentAgent = lead;
+    panel._setClosedTurnDetail({ finalMessage: { text: 'Line one\nLine two', truncated: true }, resumeCommand: 'claude --resume abc' });
+    assert.equal(panel._finalMessageSectionEl.style.display, '');
+    assert.equal(panel._finalMessageTextEl.textContent, 'Line one\nLine two');
+    assert.equal(panel._finalMessageNoteEl.hidden, false);
+    assert.equal(panel._resumeRowEl.style.display, '');
+    panel._onResumeCopyClick();
+    panel._onFinalMessageCopyClick();
+    assert.deepEqual(copied, [['resume command', 'claude --resume abc'], ['final message', 'Line one\nLine two']]);
+    panel._renderClosedTurn({ ...lead, turnState: 'working' });
+    assert.equal(panel._finalMessageSectionEl.style.display, 'none');
+    panel._setClosedTurnDetail({ finalMessage: null, resumeCommand: null });
+    assert.equal(panel._resumeRowEl.style.display, 'none');
+    assert.equal(panel._finalMessageSectionEl.style.display, 'none');
+    panel.currentAgent = { id: 'x', cost: { usd: 2, source: 'provider', includesSubagents: true } };
+    const cost = panel._costForUsage({});
+    panel.currentAgent = null;
+    assert.equal(cost.includesSubagents, true);
+    assert.match(costSourceTitle(cost), /includes subagents$/);
 
     // ArrowRight / ArrowLeft / Home / End navigation updates tab, roving tabindex & persistence.
     let prevented = 0;

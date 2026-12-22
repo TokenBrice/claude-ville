@@ -29,7 +29,8 @@ const { deriveTurnState, toEpochMs } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const { estimateCost } = require('./sessionPresentation');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
-const { makeDialogue, pickDialogue, sanitizeDialogueText } = require('./dialogue');
+const { boundFinalText, finalMessage, makeDialogue, pickDialogue, sanitizeDialogueText } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
@@ -1142,6 +1143,12 @@ function readSessionRegistry(previousFiles, previousSessions, readProcess, now, 
   } catch (error) { noteReadFailure(error, SESSIONS_DIR); }
   finally { dir?.closeSync(); }
   return { files, byId };
+}
+
+// Hobotnica and T3 Code stop an idle provider process between turns. Once the
+// turn has closed, that exit ends the process, not the conversation.
+function keepsThreadOpen(record, session) {
+  return (record.hobotnica || record.t3) && session.turnState === 'awaiting_input';
 }
 
 // A live process keeps its session present, idle at the prompt too.
@@ -2767,12 +2774,20 @@ function recordMcpLaunch(turn, fleet, ids) {
   }
 }
 
+function turnClosed(turn) {
+  return turn?.stopReason === 'end_turn' || Boolean(turn?.apiError);
+}
+
 function foldClaudeTurn(turn, entry, msg) {
+  // The newest process decides: a `claude -p` run someone reopened is theirs.
+  if (entry.entrypoint) turn.headless = entry.entrypoint === 'sdk-cli';
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
   if (at != null) turn.lastMessageAt = Math.max(turn.lastMessageAt || 0, at);
   if (msg.role === 'user') {
     if (!isToolResultOnly(msg.content)) {
       if (entry.isMeta && at !== null && turn.assistantAt != null && at < turn.assistantAt) return false;
+      if (turnClosed(turn)) turn.finalText = turn.text;
+      turn.text = null;
       turn.startedAt = at;
       turn.stopReason = null;
       turn.apiError = null;
@@ -2806,7 +2821,12 @@ function foldClaudeTurn(turn, entry, msg) {
     status: Number.isFinite(entry.apiErrorStatus) ? entry.apiErrorStatus : null,
     at,
   } : null;
-  if (turn.stopReason === 'end_turn' || turn.apiError) {
+  if (!entry.isVirtual && !entry.isApiErrorMessage && !isClaudeModelStub(msg.model)) {
+    const text = typeof msg.content === 'string' ? msg.content
+      : (Array.isArray(msg.content) ? msg.content : []).flatMap(block => (block?.type === 'text' && block.text) || []).join('\n\n');
+    if (text.trim()) turn.text = boundFinalText(text);
+  }
+  if (turnClosed(turn)) {
     turn.pending.length = 0;
     turn.replDescription = null;
   }
@@ -2887,6 +2907,12 @@ function getClaudeTurnState(sessionFilePath, permissionMode = null, now = Date.n
     script: isClaudeWrapper(pending?.name) && pending.at != null
       ? { tool: pending.name, description: pending.description, since: pending.at } : null,
   };
+}
+
+// The last closed turn's own closing message; a running turn keeps the previous one.
+function getFinalMessage(filePath, project = null) {
+  const turn = getTranscriptTurn(filePath);
+  return finalMessage(turnClosed(turn) ? turn.text : turn?.finalText, { project });
 }
 
 function getPermissionMode(filePath) {
@@ -3495,6 +3521,27 @@ function readSubAgentMeta(transcriptPath) {
   return meta;
 }
 
+// Claude Code's own session total also counts its subagents, which the village
+// prices as rows of their own.
+const _crewedSessions = new Set();
+
+function withCrewCost(projection, sessionFilePath) {
+  if (!projection.cost || !hasSubagentTranscripts(sessionFilePath.replace(/\.jsonl$/, ''))) return projection;
+  return { ...projection, cost: { ...projection.cost, includesSubagents: true } };
+}
+
+function hasSubagentTranscripts(sessionDir) {
+  if (_crewedSessions.has(sessionDir)) return true;
+  let names;
+  try {
+    names = fs.readdirSync(path.join(sessionDir, 'subagents'));
+  } catch { return false; }
+  if (!names.some(name => name === 'workflows' || (name.startsWith('agent-') && name.endsWith('.jsonl')))) return false;
+  _crewedSessions.add(sessionDir);
+  trimCache(_crewedSessions, 1024);
+  return true;
+}
+
 // A main transcript's subagents live in `<session>/subagents/`.
 function mainSubagentsDir(sessionFilePath) {
   if (!sessionFilePath || (_scan && !_scan.aggregates.get(sessionFilePath)?.displayBackground?.length)) return null;
@@ -3663,7 +3710,7 @@ class ClaudeAdapter {
     if (session.provider !== 'claude' || session.agentType !== 'main') return false;
     const record = this.registry.get(session.sessionId);
     const since = session.pendingSince || session.turnStartedAt || 0;
-    if (record?.endedAt) return record.endEvidenceAt >= since;
+    if (record?.endedAt) return !keepsThreadOpen(record, session) && record.endEvidenceAt >= since;
     return record?.status === 'idle' && record.at >= since;
   }
 
@@ -3675,6 +3722,7 @@ class ClaudeAdapter {
     if (!record) return state;
     const observed = { signalSource: 'registry', signalCertainty: 'observed', signalObservedAt: record.at };
     if (record.endedAt && record.endEvidenceAt >= (turn?.startedAt || 0)) {
+      if (keepsThreadOpen(record, state)) return state;
       return {
         ...state, ...deriveTurnState({ known: false }), ...observed,
         script: null, sessionEndedAt: record.endedAt, signalObservedAt: record.endedAt,
@@ -3809,7 +3857,7 @@ class ClaudeAdapter {
       mainSessions.push(sessionFromFiles({
         ...session,
         ...state,
-        ...getTranscriptProjection(sessionFilePath, session.project, model),
+        ...withCrewCost(getTranscriptProjection(sessionFilePath, session.project, model), sessionFilePath),
         backgroundPending: mergeT3BackgroundPending(
           readBackgroundPending(sessionFilePath, {
             subagentsDir: mainSubagentsDir(sessionFilePath),
@@ -4066,7 +4114,7 @@ class ClaudeAdapter {
           if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates) continue;
           results.push(sessionFromFiles({
             ...state,
-            ...getTranscriptProjection(filePath, project, model),
+            ...withCrewCost(getTranscriptProjection(filePath, project, model), filePath),
             backgroundPending: mergeT3BackgroundPending(
               readBackgroundPending(filePath, {
                 subagentsDir: mainSubagentsDir(filePath),
@@ -4117,6 +4165,9 @@ class ClaudeAdapter {
       messages: getRecentMessages(filePath),
       tokenUsage: getTokenUsage(filePath),
       sessionId,
+      finalMessage: getFinalMessage(filePath, project),
+      resumeCommand: isSubagentTranscriptPath(filePath) || getTranscriptTurn(filePath)?.headless
+        ? null : resumeCommand('claude', sessionId, project),
     });
   }
 
@@ -4389,6 +4440,7 @@ module.exports = {
   // ~/.claude (glm.js: one CLAUDE_CONFIG_DIR per glm-cc-mcp thread).
   claudeTranscript: {
     encodeProjectDir: encodeClaudeProjectDir,
+    finalMessage: getFinalMessage,
     gitEvents: getGitEvents,
     invalidate: invalidateTranscriptPath,
     recentMessages: getRecentMessages,

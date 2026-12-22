@@ -84,7 +84,6 @@ export function initializeWorldRenderer(renderer, canvas) {
     renderer._lightFrame = createLightFrameState();
     renderer.lightAdmission = renderer._lightFrame.admission;
     renderer.lightClusterOverride = null;
-    renderer.radianceOverride = null;
     renderer._debugLoad = null;
     renderer._frameLoadPasses = 0;
     renderer._frameLoadArm = null;

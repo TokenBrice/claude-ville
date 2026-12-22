@@ -24,6 +24,9 @@ const LEDGER_KEY_PREFIX = 'usageLedger:';
 // UI-12: the stored day keeps its costliest sessions; the rest stay in the
 // day's totals.
 const SESSION_PERSIST_LIMIT = 50;
+// Usage that first appears with more turns than this is an old session whose
+// transcript was still being read, not a new session's first requests.
+const FIRST_USAGE_TURNS = 3;
 
 // Cache reads are the same prompt being re-read every turn, so they dominate
 // any raw token count — a busy hour can "spend" hundreds of millions of them
@@ -54,6 +57,11 @@ function localDateKey(ts = Date.now()) {
 function projectKey(agent) {
     const path = String(agent?.projectPath || '').trim();
     return path || 'unattributed';
+}
+
+function isClaudeSubagent(agent) {
+    return agent.parentSessionId && providerKey(agent) === 'claude'
+        && agent.subagentKind !== 'mcp' && agent.subagentKind !== 'delegate';
 }
 
 function providerKey(agent) {
@@ -125,6 +133,15 @@ function addTo(map, key, { tokens = 0, cacheRead = 0, cost = 0, unpricedTokens =
     map.set(key, total);
 }
 
+// `crew` counts the sessions that worked for the lead, `crewCost` is their part
+// of the job's cost, and `crewCostDue` the part a Claude lead's own reported
+// total will repeat (see `_countCrewOnce`).
+const JOB_FIELDS = Object.freeze(['crew', 'crewCost', 'crewCostDue']);
+
+function emptyJob() {
+    return { ...emptyTotal(), name: null, project: 'unattributed', provider: 'unknown', crew: 0, crewCost: 0, crewCostDue: 0 };
+}
+
 function restoreTotal(row) {
     const total = {
         tokens: Number(row.tokens) || 0,
@@ -135,7 +152,7 @@ function restoreTotal(row) {
     return total;
 }
 
-function restoreTotals(value, { session = false } = {}) {
+function restoreTotals(value, { session = false, job = false } = {}) {
     const totals = new Map();
     if (!Array.isArray(value)) return totals;
     for (const row of value) {
@@ -147,6 +164,7 @@ function restoreTotals(value, { session = false } = {}) {
             total.project = String(row.project || '').trim() || 'unattributed';
             total.provider = String(row.provider || '').trim() || 'unknown';
         }
+        if (job) for (const field of JOB_FIELDS) total[field] = Math.max(0, Number(row[field]) || 0);
         totals.set(key, total);
     }
     return totals;
@@ -184,6 +202,7 @@ export class SpendLedger {
         // UI-12: session id → today's totals and the label it last wore, so
         // a session that left, or a reload, still reads by name.
         this._todayBySession = new Map();
+        this._todayByJob = new Map();
         this._lastSeen = new Map();   // agentId → counters + attribution keys
         this._samples = [];           // timestamp-exact attributed rate buckets
         this._sampleHead = 0;
@@ -302,10 +321,15 @@ export class SpendLedger {
         const project = projectKey(agent);
         const provider = providerKey(agent);
         const previous = this._lastSeen.get(agent.id);
+        // Usage that goes missing (a transcript being re-read) is no
+        // observation. Keep the baseline, or its return would bank a lifetime.
+        if (!tokens && !cacheRead && (previous?.tokens || previous?.cacheRead)) return null;
         this._lastSeen.set(agent.id, { tokens, cacheRead, cost, priced, project, provider });
         this._updateActive(agent.id, { project, provider });
         // First sight and identity changes are baselines, never backfill.
         if (!previous || previous.project !== project || previous.provider !== provider) return null;
+        const firstUsage = !previous.tokens && !previous.cacheRead;
+        if (firstUsage && TokenUsage.normalize(agent.tokens).turnCount > FIRST_USAGE_TURNS) return null;
         // A recount re-baselines each counter independently, as before.
         const observed = {
             tokens: tokens > previous.tokens ? tokens - previous.tokens : 0,
@@ -315,14 +339,37 @@ export class SpendLedger {
             project,
             provider,
         };
-        if (priced && previous.priced) {
-            observed.cost = cost > previous.cost ? cost - previous.cost : 0;
+        if (priced && (previous.priced || firstUsage)) {
+            // Before its first request a session had cost nothing.
+            observed.cost = this._countCrewOnce(agent, Math.max(0, cost - previous.cost));
         } else if (observed.tokens > 0 || observed.cacheRead > 0) {
             // Growth across an unknown cost (now or at the baseline) is
             // unpriced: no cost delta, never a lifetime cost jump.
             observed.unpricedTokens = observed.tokens + observed.cacheRead;
         }
         return observed.tokens > 0 || observed.cacheRead > 0 || observed.cost > 0 ? observed : null;
+    }
+
+    // A job is a lead and everyone who works for it, helpers of helpers
+    // included, under the lead's id.
+    _jobKey(agent) {
+        let one = agent;
+        for (let depth = 0; depth < 8; depth++) {
+            const above = this.world?.agents?.get?.(one.rootSessionId || one.parentSessionId);
+            if (!above || above === one) break;
+            one = above;
+        }
+        return one.rootSessionId || one.parentSessionId || one.id;
+    }
+
+    // Claude Code's reported session total (`includesSubagents`) repeats what the
+    // lead's own subagents cost, and their rows banked that as it happened.
+    _countCrewOnce(agent, cost) {
+        const job = this._todayByJob.get(this._jobKey(agent));
+        if (!agent.cost?.includesSubagents || !job?.crewCostDue) return cost;
+        const repeated = Math.min(job.crewCostDue, cost);
+        job.crewCostDue -= repeated;
+        return cost - repeated;
     }
 
     _updateActive(id, identity) {
@@ -347,6 +394,7 @@ export class SpendLedger {
     }
 
     _bankSession(agent, observed) {
+        this._bankJob(agent, observed);
         const row = this._todayBySession.get(agent.id) || { ...emptyTotal(), name: null };
         row.tokens += observed.tokens;
         row.cacheRead += observed.cacheRead;
@@ -356,6 +404,27 @@ export class SpendLedger {
         row.project = observed.project;
         row.provider = observed.provider;
         this._todayBySession.set(agent.id, row);
+    }
+
+    _bankJob(agent, observed) {
+        const key = this._jobKey(agent);
+        const job = this._todayByJob.get(key) || emptyJob();
+        const lead = key === agent.id ? agent : this.world?.agents?.get?.(key);
+        job.tokens += observed.tokens;
+        job.cacheRead += observed.cacheRead;
+        job.cost += observed.cost;
+        addUnpriced(job, observed.unpricedTokens);
+        if (key !== agent.id) {
+            if (!this._todayBySession.has(agent.id)) job.crew++;
+            job.crewCost += observed.cost;
+            if (isClaudeSubagent(agent)) job.crewCostDue += observed.cost;
+        }
+        if (lead || !this._todayByJob.has(key)) {
+            job.name = String(lead?.displayName || lead?.name || '').trim() || job.name;
+            job.project = projectKey(lead || agent);
+            job.provider = providerKey(lead || agent);
+        }
+        this._todayByJob.set(key, job);
     }
 
     _bank(delta, projects, providers, now) {
@@ -484,6 +553,10 @@ export class SpendLedger {
             sessions: [...this._todayBySession]
                 .map(([key, row]) => withCostState({ key, ...row, live: this._activeAgents.has(key) }, spendCostState(row)))
                 .sort(bySpend),
+            // The same spend per job: each lead with its whole crew.
+            jobs: [...this._todayByJob]
+                .map(([key, row]) => withCostState({ key, ...row, live: this._activeAgents.has(key) }, spendCostState(row)))
+                .sort(bySpend),
         };
     }
 
@@ -563,6 +636,7 @@ export class SpendLedger {
         this._todayByProject.clear();
         this._todayByProvider.clear();
         this._todayBySession.clear();
+        this._todayByJob.clear();
         this._samples = [];
         this._sampleHead = 0;
         this._rates.clear();
@@ -588,6 +662,7 @@ export class SpendLedger {
                 this._todayByProject = restoreTotals(value.projects);
                 this._todayByProvider = restoreTotals(value.providers);
                 this._todayBySession = restoreTotals(value.sessions, { session: true });
+                this._todayByJob = restoreTotals(value.jobs, { session: true, job: true });
                 since = coverageStart(value.coverageSince);
             }
         } catch { /* a missing ledger just starts the day at zero */ }
@@ -604,6 +679,9 @@ export class SpendLedger {
             projects: serialize(this._todayByProject),
             providers: serialize(this._todayByProvider),
             sessions: serialize(this._todayBySession)
+                .sort(bySpend)
+                .slice(0, SESSION_PERSIST_LIMIT),
+            jobs: serialize(this._todayByJob)
                 .sort(bySpend)
                 .slice(0, SESSION_PERSIST_LIMIT),
         };

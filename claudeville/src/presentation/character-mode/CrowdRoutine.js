@@ -17,8 +17,11 @@
 //              background crew (PV-2, `backgroundPending`) as long, or a
 //              COMPLETED lead whose subagents still run, at once.
 //   winddown — a COMPLETED agent walks to the harbour quay or the Tavern
-//              for a last pint, then waits inside the gate. Removal is never
-//              delayed: the departure sigil lands wherever the body stands.
+//              for a last pint, then waits inside the gate. A finished lead
+//              whose next prompt is yours (`isYourMove`) does not start it:
+//              it keeps the nearest rest seat until you answer or settle it.
+//              Removal is never delayed: the departure sigil lands wherever
+//              the body stands.
 
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { REST_SEATS, REST_STANDS, VILLAGE_GATE } from '../../config/townPlan.js';

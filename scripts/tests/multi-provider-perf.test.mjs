@@ -126,6 +126,9 @@ test('OpenCode only projects dirty parts, refreshes streamed output, and release
     assert.equal(list()[0].lastMessage, 'streamed');
     assert.equal(stats.rows, 109);
     assert.equal(stats.prepares, 1);
+    db.exec("UPDATE session SET directory='/srv/app', parent_id=iif(id='s3','s1',NULL) WHERE id IN ('s1','s3')");
+    assert.equal(adapter.getSessionDetail('opencode-s1').resumeCommand, "cd '/srv/app' && opencode --session s1");
+    assert.equal(adapter.getSessionDetail('opencode-s3').resumeCommand, null);
     db.exec("DELETE FROM part WHERE id='new'; DELETE FROM session WHERE id='s2'");
     assert.equal(list().find(row => row.agentId === 's1').lastMessage, 'first');
     assert.equal(list().length, 104);

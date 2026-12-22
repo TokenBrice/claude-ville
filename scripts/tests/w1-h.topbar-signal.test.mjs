@@ -10,6 +10,31 @@ import {
     LinkState,
     linkStatusText,
 } from '../../claudeville/src/application/VillageState.js';
+test('the Spend Map lists jobs: a lead with its crew and what the crew cost', t => {
+    const previous = { document: globalThis.document, Node: globalThis.Node };
+    globalThis.Node = class {
+        constructor(tag) { Object.assign(this, { tag, textContent: '', title: '', dataset: {}, children: [], classList: { add() {} } }); }
+        appendChild(child) { this.children.push(child); return child; }
+        append(child) { this.children.push(child); }
+    };
+    globalThis.document = { createElement: tag => new globalThis.Node(tag) };
+    t.after(() => Object.assign(globalThis, previous));
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        world: { agents: new Map([['lead', { id: 'lead', displayName: 'Astra' }]]) },
+    });
+    const job = { key: 'lead', name: 'Astra', project: '/work/town', provider: 'claude', tokens: 400, cacheRead: 0, cost: 4, live: true };
+    const [, withCrew, solo] = bar._spendJobsSection([
+        { ...job, crew: 3, crewCost: 2.5 },
+        { ...job, key: 'gone', name: 'Moss', live: false, crew: 0, crewCost: 0 },
+    ]).children;
+    assert.equal(withCrew.tag, 'button');
+    assert.equal(withCrew.children[1].textContent, 'town · Claude · crew of 3');
+    assert.match(withCrew.title, /of which the crew ~\$2\.50 · click to select$/);
+    assert.equal(solo.tag, 'div');
+    assert.equal(solo.children[1].textContent, 'town · Claude');
+    assert.doesNotMatch(solo.title, /crew/);
+});
+
 test('connection reasons expose only bounded operator copy', () => {
     const codes = [
         'connection-refused',

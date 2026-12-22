@@ -25,12 +25,15 @@ test('manifest validation allows cube warnings and fails on an unreferenced ID',
 
     const effort = manifest.statusOverlays.find(({ id }) => id === 'overlay.status.effortLow');
     assert.ok(effort);
+    // One character keeps this second pass short; the dropped ones' files read as orphans.
+    manifest.characters = manifest.characters.slice(0, 1);
     manifest.statusOverlays.push({ ...effort, id: 'overlay.unusedTest', assetPath: pathForEntry(effort) });
     assert.equal(validateManifest(manifest), 1);
-    assert.deepEqual(error.mock.calls.map(({ arguments: args }) => args), [
+    const errors = error.mock.calls.map(({ arguments: args }) => args);
+    assert.deepEqual(errors.filter(([message]) => !message.startsWith('ORPHAN: characters/')), [
         ['UNREFERENCED: overlay.unusedTest has no code reference'],
     ]);
-    assert.match(summary.mock.calls[1].arguments[0], /unreferenced IDs: 1\s+warnings: [1-9]/);
+    assert.match(summary.mock.calls[1].arguments[0], /unreferenced IDs: 1\s/);
 });
 
 test('atlas packing fails loudly when the power-of-two page exceeds max height', () => {
@@ -85,6 +88,8 @@ test('manifest validation rejects malformed character portrait paths', (t) => {
     t.mock.method(console, 'log', () => {});
     const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
     assert.ok(fable);
+    // The first test validates the whole roster; one character is enough here.
+    manifest.characters = [fable];
     fable.portrait = 'characters/other/portrait.png';
     assert.equal(validateManifest(manifest), 1);
     assert.ok(
@@ -107,6 +112,7 @@ test('manifest validation validates optional portraitAlert and portraitCelebrate
         manifest.characters.length,
     );
 
+    manifest.characters = [fable];
     fable.portraitAlert = 'characters/other/portrait.alert.png';
     fable.portraitCelebrate = 'characters/agent.claude.fable/sheet.png';
     assert.equal(validateManifest(manifest), 1);

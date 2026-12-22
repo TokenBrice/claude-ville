@@ -89,6 +89,8 @@ const AGENT_SIGNATURE_FIELDS = Object.freeze([
     'awaitingSince',
     'turnStartedAt',
     'sessionEndedAt',
+    'headless',
+    'settledAt',
     'lastTurnDurationMs',
     'signalSource',
     'promptDetail',
@@ -940,6 +942,8 @@ export class AgentManager {
                 && Number(session.sessionEndedAt) > 0
                 ? Number(session.sessionEndedAt)
                 : null,
+            headless: session.headless === true,
+            settledAt: Number(session.settledAt) > 0 ? Number(session.settledAt) : null,
             lastTurnDurationMs: session.lastTurnDurationMs !== null
                 && session.lastTurnDurationMs !== undefined
                 && Number.isFinite(Number(session.lastTurnDurationMs))

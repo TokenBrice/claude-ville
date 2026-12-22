@@ -133,7 +133,7 @@ export class TokenUsage {
 
     static estimateCost(rawUsage, model, provider) {
         const usage = rawUsage instanceof TokenUsage ? rawUsage : TokenUsage.normalize(rawUsage);
-        const { rate, match, isDefault } = TokenUsage.pricingForModel(model, provider);
+        const { rate, match, isDefault, isGuess } = TokenUsage.pricingForModel(model, provider);
         // Reasoning tokens are billed at the output rate. Skip them when the
         // provider already counts them inside output (e.g. Codex) to avoid
         // double pricing.
@@ -147,7 +147,7 @@ export class TokenUsage {
                 usage.cacheCreate * rate.cacheCreate
             ) / 1000000,
             rateMatch: match || null,
-            unknownModel: !rate || isDefault,
+            unknownModel: !rate || isDefault || isGuess === true,
         };
         Object.defineProperty(estimate, 'valueOf', {
             value: () => estimate.usd,

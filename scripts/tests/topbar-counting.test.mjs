@@ -11,7 +11,7 @@ import {
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { shortcutBlocked } from '../../claudeville/src/presentation/shared/ShortcutGuard.js';
-import { connectionChip } from '../../claudeville/src/presentation/shared/TopBar.js';
+import { connectionChip, TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
 
 function villageAfter(actions) {
     return actions.reduce((state, action) => reduceVillageState(state, action), initialVillageState());
@@ -29,13 +29,14 @@ function worldOf(agents) {
     return world;
 }
 
-test('the top-bar KPIs sum to the agent count, completed counted as idle (UI-1, Q4)', () => {
+test('the top-bar KPIs sum to the agent count, a finished lead on its own count (UI-1, Q4)', () => {
     const world = worldOf([
         agent('w1', AgentStatus.WORKING),
         agent('w2', AgentStatus.WORKING),
         agent('i1', AgentStatus.IDLE),
         agent('c1', AgentStatus.COMPLETED),
         agent('c2', AgentStatus.COMPLETED),
+        { ...agent('m1', AgentStatus.COMPLETED), turnState: 'awaiting_input' },
         agent('q1', AgentStatus.WAITING),
         agent('n1', AgentStatus.WAITING_ON_USER),
         agent('e1', AgentStatus.ERRORED),
@@ -43,10 +44,31 @@ test('the top-bar KPIs sum to the agent count, completed counted as idle (UI-1, 
     ]);
     const stats = world.getStats();
     assert.deepEqual(
-        { working: stats.working, idle: stats.idle, waiting: stats.waiting, attention: stats.attention, total: stats.total },
-        { working: 2, idle: 3, waiting: 1, attention: 3, total: 9 },
+        { working: stats.working, idle: stats.idle, waiting: stats.waiting, yourMove: stats.yourMove, attention: stats.attention, total: stats.total },
+        { working: 2, idle: 3, waiting: 1, yourMove: 1, attention: 3, total: 10 },
     );
-    assert.equal(stats.working + stats.idle + stats.waiting + stats.attention, stats.total);
+    assert.equal(stats.working + stats.idle + stats.waiting + stats.yourMove + stats.attention, stats.total);
+});
+
+test('the attention tip says who and why, the your-move tip who, how long and where, oldest first', () => {
+    const ago = minutes => Date.now() - minutes * 60_000;
+    const done = (id, name, minutes, projectPath) => ({ id, name, projectPath, status: AgentStatus.COMPLETED, turnState: 'awaiting_input', awaitingSince: ago(minutes) });
+    const world = worldOf([
+        done('new', 'Cinder', 6, '/work/quarry'),
+        done('old', 'Bramble', 47, '/work/orchard'),
+        { id: 'ask', name: 'Juniper', status: AgentStatus.WAITING_ON_USER, waitReason: 'question', awaitingSince: ago(4) },
+        { id: 'err', name: 'Quill', status: AgentStatus.ERRORED, awaitingSince: ago(2) },
+    ]);
+    const segment = { dataset: {}, setAttribute() {}, removeAttribute() {} };
+    const badge = { dataset: {}, setAttribute() {}, removeAttribute() {} };
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        world,
+        els: { attention: badge, yourMove: { parentElement: segment, closest: () => segment } },
+    });
+    bar._renderCountTips();
+    const move = segment.dataset.tip.split('\n');
+    assert.deepEqual(move.slice(1), ['Bramble · 47m · orchard', 'Cinder · 6m · quarry']);
+    assert.match(badge.dataset.tip, /Juniper · 4m · Asked you a question\nQuill · 2m · Error/);
 });
 
 test('a departed villager is in neither the idle count nor the total', () => {

@@ -21,6 +21,7 @@ const {
 } = require('./shared');
 const { createSqliteReader } = require('./lib/t3StateDb');
 const { makeDialogue, pickDialogue } = require('./dialogue');
+const { resumeCommand } = require('./lib/resumeCommand');
 const { deriveTurnState } = require('./turnState');
 const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
 
@@ -847,6 +848,7 @@ class OpenCodeAdapter {
           sessionId,
           project: row.directory || row.worktree || project || null,
         }),
+        resumeCommand: row.parent_id ? null : resumeCommand('opencode', cleanId, row.directory || row.worktree || project),
       });
     }, empty);
   }

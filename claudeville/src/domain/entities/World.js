@@ -55,9 +55,9 @@ export class World {
         }
     }
 
-    // The top bar's KPIs (UI-1, Q4): `completed` folds into `idle` with every
-    // other quiet status, so working + idle + waiting + attention is the
-    // agent count. A departed villager (projected as completed while it walks
+    // The top bar's KPIs: working + idle + waiting + yourMove + attention is the
+    // agent count. A finished lead is `yourMove`; every other closed turn folds
+    // into `idle` with the quiet statuses. A departed villager (projected as completed while it walks
     // out) is no longer an agent: it is in neither the counts nor the total.
     getStats() {
         const buckets = bucketAgents(this.agents);
@@ -73,6 +73,7 @@ export class World {
             needsYou: counts.needsYou,
             errors: counts.errors,
             quota: counts.quota,
+            yourMove: counts.yourMove,
             watchlist: counts.watchlist,
         };
     }

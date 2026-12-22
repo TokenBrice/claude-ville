@@ -40,6 +40,22 @@ function findModelRow(model, provider = '') {
     return { row, isDefault: true, match: `default:${pricingKey}` };
 }
 
+function versionAfter(text, alias) {
+    const [tail = ''] = text.slice(text.indexOf(alias) + alias.length).match(/^(?:-\d{1,3}(?!\d))+/) || [];
+    return tail.split('-').filter(Boolean).map(Number);
+}
+
+// `opus-5` also matches a later `opus-5-7` that has no row of its own. The
+// match gives it a body, but its price is only the older version's.
+function isNewerThanRow(model, row, alias) {
+    const seen = versionAfter(normalizeModel(model), alias);
+    const known = versionAfter(normalizeModel(row.sample), alias);
+    for (let i = 0; i < seen.length; i++) {
+        if (seen[i] !== known[i]) return seen[i] > (known[i] ?? -1);
+    }
+    return false;
+}
+
 function pricingProvider(model, provider) {
     const candidates = pricingModelCandidates(model);
     const normalizedProvider = registryProvider(provider);
@@ -67,6 +83,7 @@ function ratesForModel(model, provider = '') {
             : selected.row?.pricing || null,
         match: selected.match,
         isDefault: selected.isDefault,
+        ...(!selected.isDefault && isNewerThanRow(model, selected.row, selected.match) ? { isGuess: true } : {}),
     };
 }
 

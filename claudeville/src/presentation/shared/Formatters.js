@@ -2,7 +2,7 @@ import { AgentStatus, normalizeAgentStatus } from '../../domain/value-objects/Ag
 import { TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 // A cycle (AgentPresentation imports this module); both use the other's
 // bindings only inside functions, never while evaluating.
-import { DEPARTED_WORD, statusWord } from './AgentPresentation.js';
+import { agentStatusWord, DEPARTED_WORD } from './AgentPresentation.js';
 
 const HOME_ROOTS = Object.freeze(['users', 'home']);
 const ABSOLUTE_PATH_TOKEN_RE = /(^|[\s"'`=(\[{])((?:\/|[A-Za-z]:[\\/])[^"'`\s;&|<>()[\]{}]*)/g;
@@ -539,7 +539,7 @@ export function formatStatusElapsed(agent, now = Date.now()) {
     }
     const since = Number(agent?.statusSince);
     if (!Number.isFinite(since) || since <= 0) return '';
-    return `${statusWord(agent?.status)} for ${formatElapsed(Math.max(0, now - since))}`;
+    return `${agentStatusWord(agent)} for ${formatElapsed(Math.max(0, now - since))}`;
 }
 
 function patchElapsedTargets() {
@@ -594,10 +594,11 @@ export function formatCost(cost) {
 
 export function costSourceTitle(cost, provider) {
     if (!cost || cost.usd == null || !Number.isFinite(Number(cost.usd))) return 'Cost unavailable';
-    if (cost.source === 'provider') return provider ? `Reported by ${provider}` : 'Provider-reported cost';
+    const scope = cost.includesSubagents ? ' · includes subagents' : '';
+    if (cost.source === 'provider') return `${provider ? `Reported by ${provider}` : 'Provider-reported cost'}${scope}`;
     const rates = `${cost.rateMatch || 'default'} rates, revision ${cost.rateRevision || TokenUsage.rateRevision}`;
-    if (cost.source === 'mixed') return `Provider total + estimated usage (${rates})`;
-    return `Estimated using ${rates}`;
+    if (cost.source === 'mixed') return `Provider total + estimated usage (${rates})${scope}`;
+    return `Estimated using ${rates}${scope}`;
 }
 
 export function shortenHomePath(path) {

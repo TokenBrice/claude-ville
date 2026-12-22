@@ -85,7 +85,7 @@ function normalizeTokenUsage(raw = null) {
 
 function estimateCost(rawUsage, model, provider) {
   const usage = normalizeTokenUsage(rawUsage);
-  const { rate, match, isDefault } = ratesForModel(model, provider);
+  const { rate, match, isDefault, isGuess } = ratesForModel(model, provider);
   // Reasoning tokens are billed at the output rate. Skip them when the
   // provider already counts them inside output (e.g. Codex) to avoid
   // double pricing.
@@ -101,7 +101,7 @@ function estimateCost(rawUsage, model, provider) {
       (usage.cacheCreate - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input
     ) / 1000000,
     rateMatch: match || null,
-    unknownModel: !rate || isDefault,
+    unknownModel: !rate || isDefault || isGuess === true,
   };
 }
 

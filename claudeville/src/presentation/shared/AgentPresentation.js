@@ -6,7 +6,7 @@ import { formatModelLabel, getModelVisualIdentity } from './ModelVisualIdentity.
 import { repoProfile } from './RepoColor.js';
 import { el } from './DomSafe.js';
 import { formatToolDetail, hashRows, formatRelative, formatElapsed, formatWaitAge, normalizeStatus } from './Formatters.js';
-import { bucketForStatus } from '../../domain/services/SignalLedger.js';
+import { bucketForAgent, isYourMove } from '../../domain/services/SignalLedger.js';
 import { EVENT_SHAPES, eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
 
 const UNKNOWN_PROJECT_KEY = '_unknown';
@@ -99,11 +99,16 @@ export function waitReasonLabel(agent) {
         : label;
 }
 
+/** Why an agent needs you, in one phrase: the wait reason, else its status word. */
+export function attentionReason(agent) {
+    return (bucketForAgent(agent) === 'needsYou' && waitReasonLabel(agent)) || agentStatusWord(agent);
+}
+
 // UI-1 (Q4) — one word per status on every surface; a surface picks only the
 // case (`NEEDS YOU` on a plate, `Needs you` on a chip, `needs you` on a
-// sub-line). COMPLETED, a closed turn whose next move is yours, folds into
-// IDLE, the count that holds it; its ✓ and stone hue stay its second cue.
-// Rate-limited is LIMIT everywhere.
+// sub-line). COMPLETED alone reads IDLE; a finished lead reads YOUR MOVE
+// (`agentStatusWord`, SignalLedger's `isYourMove`). Its ✓ and stone hue stay
+// the second cue. Rate-limited is LIMIT everywhere.
 export const STATUS_WORDS = Object.freeze({
     working: 'Working',
     waiting: 'Waiting',
@@ -113,6 +118,8 @@ export const STATUS_WORDS = Object.freeze({
     errored: 'Error',
     rate_limited: 'Limit',
 });
+
+const YOUR_MOVE_WORD = 'Your move';
 
 // The status whose word names each SignalLedger bucket (`bucketForStatus`).
 const BUCKET_STATUS = Object.freeze({
@@ -139,7 +146,13 @@ export function statusWord(status, form = 'title') {
     return (WORD_FORMS[form] || WORD_FORMS.title)(word);
 }
 
+/** The word for an agent, which knows whose turn it is; a bare status does not. */
+export function agentStatusWord(agent, form = 'title') {
+    return isYourMove(agent) ? bucketWord('yourMove', form) : statusWord(agent?.status, form);
+}
+
 export function bucketWord(bucket, form = 'title') {
+    if (bucket === 'yourMove') return (WORD_FORMS[form] || WORD_FORMS.title)(YOUR_MOVE_WORD);
     return statusWord(BUCKET_STATUS[bucket] || bucket, form);
 }
 
@@ -158,11 +171,12 @@ export function silentSignal(agent, now = Date.now()) {
     return tier ? { tier, ms, text: `silent ${formatWaitAge(ms)}` } : null;
 }
 
-// Only a quiet row (idle, completed, unknown) dims with age; a working agent
-// gone silent is raised by its silent mark instead.
+// Only a quiet row (idle, completed, unknown) dims with age: a working agent
+// gone silent is raised by its silent mark, and a lead awaiting your prompt
+// matters more the longer it waits.
 export function isAgedQuietRow(agent) {
     const ageMs = Number(agent?.activityAgeMs);
-    return bucketForStatus(agent?.status) === 'quiet' && Number.isFinite(ageMs) && ageMs > AGED_QUIET_MS;
+    return bucketForAgent(agent) === 'quiet' && Number.isFinite(ageMs) && ageMs > AGED_QUIET_MS;
 }
 
 export function statusPresentation(status) {
@@ -224,15 +238,15 @@ export function currentToolPresentation(agent, translator = i18n) {
             detail: agent.currentToolInput || '',
         };
     }
-    // Tool-less fallback: terminal statuses read as their word (idle and
-    // completed both "Idle", told apart by the glyph); only genuinely
+    // Tool-less fallback: terminal statuses read as their word (a completed
+    // agent that is not your move reads "Idle", told apart by the glyph); only genuinely
     // in-flight tool-less statuses read as waiting.
     const readsAsSelf = statusInfo.status === 'idle' || statusInfo.status === 'completed';
     return {
         isIdle: true,
         icon: statusInfo.status === 'idle' ? '\u{1F4A4}' : (statusInfo.status === 'completed' ? '✓' : '\u23F3'),
         name: readsAsSelf
-            ? statusInfo.label
+            ? agentStatusWord(agent)
             : `${translator?.t?.('statusWaiting') || 'Waiting'}...`,
         detail: '',
     };

@@ -1910,6 +1910,67 @@ const COUNCIL_FLEET_SCENARIO = {
     },
 };
 
+// Minutes since each lead's turn closed.
+const YOUR_MOVE_LEADS = [
+    { name: 'Ledger', minutes: 190, tile: [16, 21] },
+    { name: 'Compass', minutes: 74, tile: [23, 18] },
+    { name: 'Quarry', minutes: 41, tile: [12, 34] },
+    { name: 'Lantern', minutes: 26, tile: [30, 19] },
+    { name: 'Harrow', minutes: 12, tile: [27, 35] },
+    { name: 'Sparrow', minutes: 4, tile: [9, 18] },
+    { name: 'Thimble', minutes: 0.5, tile: [20, 27] },
+];
+
+const YOUR_MOVE_SCENARIO = {
+    id: 'your-move',
+    label: 'Your move',
+    description: 'Seven finished leads wait for the next prompt while one asks a question, one errors and three work (two of them coloured teammates).',
+    timeBase: SCENARIO_TIME_BASE,
+    agents: [
+        ...YOUR_MOVE_LEADS.map(({ name, minutes, tile: [tileX, tileY] }, index) => agentSpec({
+            id: `sim-move-${index + 1}`,
+            name,
+            status: AgentStatus.COMPLETED,
+            turnState: 'awaiting_input',
+            awaitingSince: SCENARIO_TIME_BASE - minutes * 60_000,
+            position: { tileX, tileY },
+            projectPath: '/sim/repos/your-move',
+        })),
+        agentSpec({
+            id: 'sim-move-question',
+            name: 'Bellkeep',
+            status: AgentStatus.WAITING_ON_USER,
+            waitReason: 'question',
+            awaitingSince: SCENARIO_TIME_BASE - 2 * 60_000,
+            position: { tileX: 18, tileY: 24 },
+            projectPath: '/sim/repos/your-move',
+        }),
+        agentSpec({
+            id: 'sim-move-error',
+            name: 'Anvil',
+            status: AgentStatus.ERRORED,
+            position: { tileX: 10, tileY: 27 },
+            projectPath: '/sim/repos/your-move',
+        }),
+        ...['blue', 'orange', null].map((agentColor, index) => agentSpec({
+            id: `sim-move-worker-${index + 1}`,
+            name: ['Scribe', 'Mason', 'Weaver'][index],
+            model: index === 0 ? 'claude-sonnet-4-6' : CLAUDE_MODEL,
+            agentColor,
+            status: AgentStatus.WORKING,
+            currentTool: ['Read', 'Edit', 'Bash'][index],
+            currentToolInput: ['file_path=docs/plan.md', 'file_path=src/kiln.js', 'command=npm test'][index],
+            position: [{ tileX: 9, tileY: 20 }, { tileX: 10, tileY: 25 }, { tileX: 21, tileY: 21 }][index],
+            projectPath: '/sim/repos/your-move',
+        })),
+    ],
+    timeline: [],
+    metadata: {
+        qaTags: ['your-move', 'attention', 'crew-colour'],
+        camera: { centerTile: { tileX: 19, tileY: 24 }, zoom: 1 },
+    },
+};
+
 const LIGHTHOUSE_WATCH_SCENARIO = {
     id: 'lighthouse-watch',
     label: 'Lighthouse watch',
@@ -1968,6 +2029,7 @@ const WORLD_SCENARIOS = [
     TASKBOARD_LIVE_SCENARIO,
     STALE_CARGO_SCENARIO,
     COUNCIL_FLEET_SCENARIO,
+    YOUR_MOVE_SCENARIO,
     ...[50, 100, 150].map(buildLiveParityScenario),
 ];
 

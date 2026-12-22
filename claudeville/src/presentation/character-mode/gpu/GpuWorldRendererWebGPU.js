@@ -25,8 +25,7 @@ import {
 // firstInstance), and every per-frame value resolved by GpuFrameState — this
 // file uploads, it never re-derives frame state. Shaders are the WGSL twins in
 // gpu/wgsl/ (index.js). Uploads land the bytes WebGL2 uploads (wgpu/
-// GpuWgpuTextures.js). Declared exclusion: the 2.10 radiance solve is not
-// ported (off at every ladder level; `radianceBounce: false`).
+// GpuWgpuTextures.js).
 import {
     buildStableGpuBatches,
     CLOUD_TILE_SIZE,
@@ -1266,16 +1265,6 @@ export class GpuWorldRendererWebGPU {
         return this.lightClusterOverride;
     }
 
-    /**
-     * 2.10 — the ground radiance pilot is not ported to WebGPU (a declared
-     * Stage A exclusion; it is off at every ladder level). The request is
-     * recorded; forcing it on is unsupported and returns false.
-     */
-    setRadianceOverride(value = null) {
-        this.radianceOverride = value == null ? null : Boolean(value);
-        return this.radianceOverride === true ? false : this.radianceOverride;
-    }
-
     suspend() {
         if (this.disposed || this.suspended) return;
         this.suspended = true;
@@ -1818,8 +1807,6 @@ export class GpuWorldRendererWebGPU {
         const shadeField = sunShade.texture ? this.uploadTypedTexture('field:shade', sunShade.texture) : null;
         s.shadeRect = shadeField ? sunShade.rect : ZERO4;
         s.shade = sunShade.steps;
-        // 2.10 — declared exclusion: the reader stays off (w = 0).
-        s.radianceGrid = ZERO4;
         // The composite's open sea and present terms.
         s.seaOn = true;
         s.seaSunBand = clamp(finite(grade.sunBand, 1), 0, 1);
@@ -1885,7 +1872,6 @@ export class GpuWorldRendererWebGPU {
             [F.coastField, views.coastField || empty],
             [F.puddleMask, views.puddleMask || empty],
             [F.paletteLut, views.paletteLut || empty],
-            [F.radianceTex, empty],
             [F.motifs, views.motifs || empty],
             [F.shadeField, views.shadeField || empty],
         ];
@@ -1912,7 +1898,6 @@ export class GpuWorldRendererWebGPU {
                 { binding: F.cloudSampler, resource: this._samplers.cloud },
                 { binding: F.seaGustSampler, resource: this._samplers.linear },
                 { binding: F.nearestSampler, resource: this._samplers.nearest },
-                { binding: F.radianceSampler, resource: this._samplers.linear },
                 { binding: F.linearSampler, resource: this._samplers.linear },
             ],
         };
@@ -3212,7 +3197,6 @@ export class GpuWorldRendererWebGPU {
             deviceRebuilds: this.deviceRebuilds,
             deviceRebuildError: this.deviceRebuildError,
             initError: this.initError,
-            radianceBounce: false,
             timestamps: {
                 supported: this.timerSupported,
                 pending: this._timer?.pending ?? 0,
@@ -3246,7 +3230,6 @@ export class GpuWorldRendererWebGPU {
             gpuTimerErrors: this.gpuTimerErrors + (this._timer?.errors ?? 0),
             uploadBytesByKind: { ...this._uploadByteKinds },
             sceneTextureBindings: this._sceneTextureBindings,
-            radiance: { supported: false, override: this.radianceOverride, reason: 'not ported to WebGPU (Stage A declared exclusion)' },
             materialAttachments: this.sceneTarget ? (this.sceneTarget.emission ? 2 : 1) : 0,
             get resources() { return renderer.getResourceAccounting(); },
         };
@@ -3274,7 +3257,7 @@ export class GpuWorldRendererWebGPU {
         const budgets = worldMemoryBudgets(this);
         return {
             frontierBytes,
-            textures: { pinnedSources: pinnedSourceBytes, evictableSources: evictableSourceBytes, albedoPage: pageBytes, frontier: frontierBytes, radiance: 0 },
+            textures: { pinnedSources: pinnedSourceBytes, evictableSources: evictableSourceBytes, albedoPage: pageBytes, frontier: frontierBytes },
             pinnedBytes,
             evictableBytes: evictableSourceBytes,
             totalBytes: pinnedBytes + evictableSourceBytes,

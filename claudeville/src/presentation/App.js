@@ -2,6 +2,7 @@ import { World } from '../domain/entities/World.js';
 import { Building } from '../domain/entities/Building.js';
 import { BUILDING_DEFS } from '../config/buildings.js';
 import { BUILDING_EVENTS, createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
+import { attentionQueue } from '../domain/services/SignalLedger.js';
 import { QUOTA_THROTTLE_RATIO } from '../config/constants.js';
 import { i18n } from '../config/i18n.js';
 import { STATUS_VISUALS, STATUS_CSS_VARS } from '../config/theme.js';
@@ -734,14 +735,7 @@ export class App {
                         return (await this.chronicleLog.readDay?.(day)) ?? [];
                     });
                 },
-                frameAttention: () => {
-                    if (this.modeManager?.getCurrentMode() === 'dashboard') return false;
-                    if (this.renderer?.theatreMode || this.renderer?.stripProfile) {
-                        return this.renderer.frameWorldAgent(this.attentionService.list()[0]?.id);
-                    }
-                    this.renderer?.cameraDirector?.frameAttention(this.renderer.agentSprites);
-                    return true;
-                },
+                frameAttention: () => this._frameAttention(),
             });
         }
         if (!this.sidebar) this.sidebar = new Sidebar(this.world);
@@ -1325,6 +1319,23 @@ export class App {
         if (!node) return;
         const next = text == null ? '' : String(text);
         if (node.textContent !== next) node.textContent = next;
+    }
+
+    // `A` in the World: urgent agents first, then the leads whose next move is
+    // yours, oldest first. Several urgent ones are framed together; the next
+    // presses, like the first one otherwise, select one at a time.
+    _frameAttention() {
+        if (this.modeManager?.getCurrentMode() === 'dashboard') return false;
+        const queue = attentionQueue(this.world);
+        const renderer = this.renderer;
+        if (!renderer || !queue.length) return false;
+        if (renderer.theatreMode || renderer.stripProfile) return renderer.frameWorldAgent(queue[0].id);
+        const at = queue.findIndex(agent => agent.id === renderer.selectedAgent?.id);
+        const director = renderer.cameraDirector;
+        if (this.attentionService.list().length > 1 && at < 0 && !director?.attentionFrame
+            && director?.frameAttention(renderer.agentSprites)) return true;
+        emitAgentSelected(queue[(at + 1) % queue.length]);
+        return true;
     }
 
     _bindWorldEmptyState() {

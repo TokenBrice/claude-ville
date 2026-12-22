@@ -587,7 +587,7 @@ test('read → wait → selected → resume updates the same actor, pose, plate 
         return [sprite.actionStripGroup(), r._attentionLayout.plates[0]?.compact, structural.labels, structural.criticalBodies];
     }
     assert.deepEqual(frame(null, false), ['read', undefined, 0, 0]);
-    assert.deepEqual(frame('approval', false), ['wait', true, 1, 1]);
+    assert.deepEqual(frame('approval', false), ['wait', false, 1, 1]);
     assert.deepEqual(frame('approval', true), ['wait', false, 2, 1]);
     assert.deepEqual(frame(null, false), ['read', undefined, 0, 0]);
 });

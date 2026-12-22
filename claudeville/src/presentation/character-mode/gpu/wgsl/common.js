@@ -8,8 +8,7 @@
 //
 // Naming: a uniform field is its GLSL uniform without `u_` (u_gradeGain ->
 // frame.gradeGain), except the few the WebGPU twins spell by meaning
-// (cameraXy/cameraScale for u_camera, timeMs for u_time, radianceTex for
-// u_radiance). GLSL bools are u32 (0/1): `u_seaOn` reads `frame.seaOn != 0u`.
+// (cameraXy/cameraScale for u_camera, timeMs for u_time). GLSL bools are u32 (0/1): `u_seaOn` reads `frame.seaOn != 0u`.
 import { diurnalConstants, GPU_RECORD_FLAGS } from '../GpuWorldPolicy.js';
 import { RECORD_LAYOUT, RECORD_INSTANCE_BYTES, RECEIVER_BIAS } from '../GpuRecordLayout.js';
 
@@ -144,9 +143,7 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     ['seaOn', 'u32'], ['squallFall', 'f32'],
     ['puddleRect', 'vec4f'],
     ['puddleSky', 'array<vec4f, 2>'],
-    ['radianceGrid', 'vec4f'],
-    ['radianceGain', 'vec4f'],
-    ['radianceStrength', 'vec2f'], ['bloomStrength', 'f32'], ['hdrEnabled', 'u32'],
+    ['bloomStrength', 'f32'], ['hdrEnabled', 'u32'],
     ['seaHaze', 'vec4f'],
     ['seaSky', 'vec3f'], ['hdrMode', 'u32'],
     ['squall', 'vec4f'],
@@ -156,8 +153,7 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     // W6.11 — `grassGust` (GpuFrameState.resolveSeaWeather) takes the pad
     // before `cloudLone`, so the block's size is unchanged.
     // v0.74 — `surfaceReliefStrength` (0 off, 1.0 subtle, 1.65 rich) fills the
-    // remaining pad before `cloudLone`, keeping FRAME_UNIFORM_BYTES at 960 and
-    // every existing uniform offset unchanged.
+    // remaining pad before `cloudLone`, so the block's size is unchanged.
     ['hdrEmitterCap', 'f32'], ['grassGust', 'f32'], ['surfaceReliefStrength', 'f32'],
     // W6.3 — the lone fair-weather cumulus (GpuFrameState courses.lone).
     ['cloudLone', 'vec4f'],
@@ -292,7 +288,7 @@ export const RECORD_CONSTANTS_WGSL = [
 export const FRAME_BINDING = Object.freeze({
     frame: 0, cloudTile: 1, cloudSampler: 2, seaGust: 3, seaGustSampler: 4,
     lightData: 5, lightTiles: 6, footprint: 7, cycleOffset: 8, coastField: 9,
-    puddleMask: 10, paletteLut: 11, nearestSampler: 12, radianceTex: 13, radianceSampler: 14,
+    puddleMask: 10, paletteLut: 11, nearestSampler: 12,
     motifs: 15, linearSampler: 16,
     // SD-2 — the sun's shade field (RGBA8, textureLoad).
     shadeField: 17,
@@ -314,8 +310,6 @@ export const FRAME_BINDINGS_WGSL = `${FRAME_UNIFORM_BINDING_WGSL}
 @group(0) @binding(${FRAME_BINDING.puddleMask}) var puddleMask: texture_2d<f32>;
 @group(0) @binding(${FRAME_BINDING.paletteLut}) var paletteLut: texture_2d<f32>;
 @group(0) @binding(${FRAME_BINDING.nearestSampler}) var nearestSampler: sampler;
-@group(0) @binding(${FRAME_BINDING.radianceTex}) var radianceTex: texture_2d<f32>;
-@group(0) @binding(${FRAME_BINDING.radianceSampler}) var radianceSampler: sampler;
 @group(0) @binding(${FRAME_BINDING.motifs}) var motifs: texture_2d<f32>;
 @group(0) @binding(${FRAME_BINDING.linearSampler}) var linearSampler: sampler;
 @group(0) @binding(${FRAME_BINDING.shadeField}) var shadeField: texture_2d<f32>;

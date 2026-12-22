@@ -4,7 +4,7 @@ import { GpuWorldRenderer } from '../../claudeville/src/presentation/character-m
 import { NEUTRAL_GRADE } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 
-function fixture({ radiance = false, timers = false } = {}) {
+function fixture({ timers = false } = {}) {
     const work = { draws: 0, writes: 0, binds: 0, units: 0, queryReady: false };
     let id = 0;
     const constants = new Map();
@@ -21,7 +21,6 @@ function fixture({ radiance = false, timers = false } = {}) {
                 if (key === 'getShaderParameter' || key === 'getProgramParameter') return true;
                 if (key === 'checkFramebufferStatus') return gl.FRAMEBUFFER_COMPLETE;
                 if (key === 'getExtension') {
-                    if (radiance && args[0] === 'EXT_color_buffer_float') return {};
                     if (timers && args[0] === 'EXT_disjoint_timer_query_webgl2') {
                         return { TIME_ELAPSED_EXT: -1, GPU_DISJOINT_EXT: -2 };
                     }
@@ -109,39 +108,6 @@ test('late marks cannot draw onto reused or previous-task output', async () => {
     assert.equal(f.renderer.render(f.input), true);
     assert.ok(f.work.draws > draws, 'next frame must clear the late marks');
     f.renderer.dispose();
-});
-
-test('a settled radiance field reuses output, but an in-place solve repaints', t => {
-    let now = 1000;
-    t.mock.method(performance, 'now', () => now);
-    const f = fixture({ radiance: true });
-    t.after(() => f.renderer.dispose());
-    // The ladder keeps radiance off at every level; the public pilot
-    // override enables the real solve path without changing other effects.
-    f.renderer.setRadianceOverride(true);
-    f.input.feed.lighting = { ambientLight: 0 };
-    f.input.feed.footprint = {
-        width: 1, height: 1, originX: 0, originY: 0, cell: 4,
-        data: new Uint8Array([0, 0]), revision: 1,
-    };
-    f.input.feed.radiance = { sources: [{ id: 'lamp', role: 'fixture', x: 0, y: 0, radius: 64, intensity: 1 }] };
-    baseline(f);
-    const settled = f.renderer.getDiagnostics();
-    assert.equal(settled.radiance.ready, true);
-    assert.equal(settled.radiance.solves, 1);
-    now += 1000;
-    assert.equal(f.renderer.render(f.input), true);
-    assert.equal(f.renderer.getDiagnostics().skippedFrames, settled.skippedFrames + 1);
-    const retained = f.renderer.getDiagnostics();
-    // Only the island-wide bounce emitter changes; the staged direct-light
-    // uniforms and the radiance texture identity remain the same.
-    f.input.feed.radiance.sources[0].x = 20;
-    now += 1000;
-    assert.equal(f.renderer.render(f.input), true);
-    const repainted = f.renderer.getDiagnostics();
-    assert.equal(repainted.radiance.solves, 2);
-    assert.equal(repainted.frames, retained.frames + 1, 'new radiance texels reach the presented output');
-    assert.equal(repainted.skippedFrames, retained.skippedFrames);
 });
 
 test('WebGL query readiness is exposed without leaking backend timer state', t => {

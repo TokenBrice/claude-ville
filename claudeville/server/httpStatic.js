@@ -96,13 +96,13 @@ function sendApiPayload(res, label, buildPayload, errorMessage) {
 
 function readJsonBody(req, res, callback) {
   const parsed = new Promise((resolve, reject) => {
-    let body = '';
+    const chunks = [];
     let byteLength = 0;
 
     req.on('data', (chunk) => {
       byteLength += chunk.length;
-      if (byteLength > JSON_BODY_LIMIT_BYTES) body = '';
-      else body += chunk;
+      if (byteLength > JSON_BODY_LIMIT_BYTES) chunks.length = 0;
+      else chunks.push(chunk);
     });
     req.on('end', () => {
       if (byteLength > JSON_BODY_LIMIT_BYTES) {
@@ -111,6 +111,8 @@ function readJsonBody(req, res, callback) {
         return reject(err);
       }
       try {
+        // Decode once: a UTF-8 character can be split across two chunks.
+        const body = Buffer.concat(chunks).toString('utf8');
         resolve(body ? JSON.parse(body) : {});
       } catch (err) {
         reject(err);

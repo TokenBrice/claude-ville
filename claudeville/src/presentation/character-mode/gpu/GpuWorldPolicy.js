@@ -117,8 +117,7 @@ export function resolveFrontierPolicy({
 // `palette-ramp`, `particle-depth`) cannot be priced this way; their bands
 // stand. The rig's own K8 (one composite-sized pass per K, one context per
 // run): 0.164 ms at WebGPU 4880, 0.123 at DPR 2, 0.191 at WebGL2 4880;
-// 0.066 at WebGPU 1680 is unresolved (A/A 0.041). `radiance-bounce` on:
-// +0.09 ms at WebGL2 4880 (1680 unresolved).
+// 0.066 at WebGPU 1680 is unresolved (A/A 0.041).
 export const EFFECT_BUDGET = Object.freeze({
     bloom: Object.freeze({
         id: 'bloom',
@@ -450,27 +449,6 @@ export const EFFECT_BUDGET = Object.freeze({
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
         cost: Object.freeze({ gpuMsSavedBand: [1.28, 16.96], cpuMsBand: [0, 0.1], bytes: 84700, scope: 'shared-scene-envelope' }),
         staticFallback: 'flat-light-walk',
-        canvas: 'none',
-    }),
-    // 2.10 (M6 pilot, V2 bend: RGBA16F cascades) — ground-plane radiance
-    // cascades and one warm bounce (gpu/GroundRadiance.js): a 176x192-probe,
-    // 4-cascade solve over the island's ground plane, re-run only when the
-    // light state moves (<= 4 Hz; 6 draws: emit, 4 cascades, resolve), read
-    // once per lit-candidate fragment on unit 15. OFF AT EVERY LEVEL (pilot
-    // verdict, 2026-09-28: at z2 the wall-base course and the door fans do
-    // not clearly improve the night frame; see the character-mode README).
-    // `gpuWorld.setRadianceOverride(true | false | null)` forces it for the
-    // Phase 5 A/B; to land it, set FULL 'on' and `bytes` to RADIANCE_BYTES
-    // (4,071,424: scene 352x384 + 2 cascades 352x384 + result 528x192,
-    // RGBA16F, and the 256x4 RGBA32F emitter rows; released whenever off, so
-    // 0 resident as shipped). Band [INFERENCE] (LGI-8: ~0.3-1 ms per solve,
-    // amortized; one filtered fetch per candidate fragment); the K8 receipt
-    // lands with the Phase 5 A/B, 60 Hz assumed.
-    'radiance-bounce': Object.freeze({
-        id: 'radiance-bounce',
-        levels: Object.freeze({ FULL: 'off', REDUCED: 'off', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.25], cpuMsBand: [0, 0.05], bytes: 0, scope: 'shared-scene-envelope' }),
-        staticFallback: 'direct-light',
         canvas: 'none',
     }),
     // 0.6 — painter's depth and one instanced particle draw. Opaque sprite

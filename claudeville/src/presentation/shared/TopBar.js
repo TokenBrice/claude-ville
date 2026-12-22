@@ -20,7 +20,8 @@ import {
     VillagePhase,
 } from '../../application/VillageState.js';
 import { TokenUsage } from '../../domain/value-objects/TokenUsage.js';
-import { bucketForStatus, oldestActionable, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { actionableAgents, bucketAgents, bucketForAgent, oldestActionable, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { attentionReason } from './AgentPresentation.js';
 import { eventShapeSvgPath } from './EventShapes.js';
 import { publishReservedRect } from './ReservedRects.js';
 import { shortcutBlocked } from './ShortcutGuard.js';
@@ -189,6 +190,21 @@ function shortVersion(version) {
     return `v${parts.join('.')}`;
 }
 
+// The agents behind a count, one tip line each; ChromeTooltip keeps newlines.
+const TIP_AGENT_LIMIT = 8;
+function agentTipLines(agents, factsOf) {
+    const lines = agents.slice(0, TIP_AGENT_LIMIT).map(agent => {
+        const anchor = waitAnchor(agent);
+        return [
+            agent.displayName || agent.name || agent.id,
+            anchor ? formatWaitAge(Math.max(0, Date.now() - anchor)) : '',
+            factsOf(agent),
+        ].filter(Boolean).join(' · ');
+    });
+    if (agents.length > TIP_AGENT_LIMIT) lines.push(`+${agents.length - TIP_AGENT_LIMIT} more`);
+    return lines;
+}
+
 function attentionGlyph(motif) {
     const glyph = document.createElementNS(SVG_NS, 'svg');
     glyph.setAttribute('class', 'topbar__attn-glyph');
@@ -341,6 +357,7 @@ export class TopBar {
             working: document.getElementById('badgeWorking'),
             idle: document.getElementById('badgeIdle'),
             waiting: document.getElementById('badgeWaiting'),
+            yourMove: document.getElementById('badgeYourMove'),
             connection: document.getElementById('topbarConnection'),
             version: document.querySelector('.topbar__version'),
             soundGroup: document.querySelector('.topbar__sound'),
@@ -397,6 +414,9 @@ export class TopBar {
         this.els.attention.id = 'badgeAttention';
         this.els.attention.hidden = true;
         this.els.waiting?.parentElement?.parentElement?.prepend(this.els.attention);
+        // The tips carry minute-grain ages, so a hover reads them fresh.
+        this._onCountsEnter = () => this._renderCountTips();
+        this.els.center?.addEventListener('pointerenter', this._onCountsEnter);
         this._serverChange = null;
         this.timeInterval = null;
         this._lastFps = null;
@@ -612,7 +632,7 @@ export class TopBar {
             } else {
                 const age = waitAnchor(oldest);
                 const detail = this.stripProfile && age ? ' ' + formatWaitAge(Date.now() - age) : '';
-                const bucket = bucketForStatus(oldest.status);
+                const bucket = bucketForAgent(oldest);
                 const part = ATTENTION_PARTS.find(({ key }) => key === bucket) || ATTENTION_PARTS[0];
                 const { motif } = part;
                 wake.dataset.lead = part.key;
@@ -636,9 +656,13 @@ export class TopBar {
         }
         if (this.stripProfile) {
             setText(document.getElementById('stripWorking'), String(stats.working));
+            const yourMove = document.getElementById('stripYourMove');
+            setText(yourMove, String(stats.yourMove || 0));
+            if (yourMove?.parentElement) yourMove.parentElement.hidden = !stats.yourMove;
         } else {
             const clock = clockLabel(Date.now());
-            setText(document.querySelector('#theatreWhisper span'), `${clock} · ${stats.working} WORKING · PRESS H TO RESTORE`);
+            const yourMove = stats.yourMove ? ` · ${stats.yourMove} YOUR MOVE` : '';
+            setText(document.querySelector('#theatreWhisper span'), `${clock} · ${stats.working} WORKING${yourMove} · PRESS H TO RESTORE`);
         }
     }
 
@@ -1422,10 +1446,12 @@ export class TopBar {
         this._countsPending = pending;
         this.els.center?.classList.toggle('topbar--pending', pending);
         this._renderSpend(pending);
+        this._renderCount(this.els.yourMove, stats.yourMove, pending);
         this._renderCount(this.els.working, stats.working, pending);
         this._renderCount(this.els.idle, stats.idle, pending);
         this._renderCount(this.els.waiting, stats.waiting, pending);
         this._renderAttention(stats, pending);
+        this._renderCountTips();
         this._renderWorldRail(stats);
 
         this._renderActivityRail(stats);
@@ -1454,8 +1480,33 @@ export class TopBar {
             for (const { frame: slice } of ATTENTION_PARTS) frame.classList.toggle(slice, slice === lead.frame);
             frame.dataset.lead = lead.key;
         }
-        frame.dataset.tip = `Needs action: ${lit.map(({ count, noun }) => `${count} ${noun}`).join(' · ')} · frame them`;
         frame.dataset.tipKey = 'A';
+    }
+
+    // Who the lit slot and the Your-move count hold, longest-waiting first.
+    // The counts are exact; the lines say which session to open and why.
+    _renderCountTips() {
+        const agents = this._countsPending ? [] : this.world?.agents;
+        const frame = this.els.attention;
+        const urgent = actionableAgents(agents);
+        if (frame?.dataset) {
+            frame.dataset.tip = [
+                `Needs action: ${ATTENTION_PARTS
+                    .map(({ key, noun }) => [urgent.filter(agent => bucketForAgent(agent) === key).length, noun])
+                    .filter(([count]) => count > 0)
+                    .map(([count, noun]) => `${count} ${noun}`)
+                    .join(' · ')}`,
+                ...agentTipLines(urgent, attentionReason),
+                'Frame them',
+            ].join('\n');
+        }
+        const segment = this.els.yourMove?.parentElement;
+        if (!segment?.dataset) return;
+        const { yourMove } = bucketAgents(agents);
+        segment.dataset.tip = [
+            yourMove.length ? 'Finished · the next prompt is yours' : 'No finished lead waits for your next prompt',
+            ...agentTipLines(yourMove, agent => shortProjectName(agent.repoRoot || agent.projectPath, '')),
+        ].join('\n');
     }
 
     // EN-4 — static, no blink: the version becomes `UPDATED v0.59 · RELOAD`
@@ -1487,7 +1538,7 @@ export class TopBar {
             this._unsubscribeOldestWait = null;
             return;
         }
-        const modifier = ATTENTION_PARTS.find(({ key }) => key === bucketForStatus(agent.status))?.modifier || '';
+        const modifier = ATTENTION_PARTS.find(({ key }) => key === bucketForAgent(agent))?.modifier || '';
         if (refs.modifier !== modifier) {
             if (refs.modifier) refs.part.classList.remove(`topbar__attn-part--${refs.modifier}`);
             if (modifier) refs.part.classList.add(`topbar__attn-part--${modifier}`);
@@ -1635,7 +1686,7 @@ export class TopBar {
         }, [
             this._spendSection('PROJECTS', rollups.projects, true),
             this._spendSection('PROVIDERS', rollups.providers, false),
-            this._spendSessionsSection(rollups.sessions || []),
+            this._spendJobsSection(rollups.jobs || []),
         ]);
         replaceChildren(panel, [heading, note, columns]);
     }
@@ -1706,21 +1757,21 @@ export class TopBar {
         return section;
     }
 
-    // UI-12: today's spend per session, costliest first, then by new tokens.
-    // A live session's row is a button that selects it; one that left keeps
-    // its banked row, read-only, under the name it last wore.
-    _spendSessionsSection(rows) {
+    // UI-12: today's spend per job, a lead with its whole crew, costliest first,
+    // then by new tokens. A live lead's row is a button that selects it; one
+    // that left keeps its banked row, read-only, under the name it last wore.
+    _spendJobsSection(rows) {
         const section = el('section', {
             className: 'topbar__spend-section topbar__spend-section--sessions',
         });
         section.appendChild(el('div', {
-            text: 'SESSIONS',
+            text: 'JOBS',
             className: 'topbar__spend-section-heading',
         }));
         const visible = rows.slice(0, 5);
         if (visible.length === 0) {
             section.appendChild(el('div', {
-                text: 'No session spend observed',
+                text: 'No job spend observed',
                 className: 'topbar__spend-empty',
             }));
             return section;
@@ -1729,7 +1780,7 @@ export class TopBar {
             const agent = row.live ? this.world?.agents?.get?.(row.key) || null : null;
             const name = agent?.displayName || row.name || 'Unnamed session';
             const project = row.project === 'unattributed' ? 'Unattributed' : shortProjectName(row.project, 'Unattributed');
-            const where = `${project} · ${this._providerLabel(row.provider)}`;
+            const where = `${project} · ${this._providerLabel(row.provider)}${row.crew > 0 ? ` · crew of ${row.crew}` : ''}`;
             const children = [
                 el('span', {
                     text: `${agent ? '◆' : '·'} ${name}`,
@@ -1743,7 +1794,9 @@ export class TopBar {
             ];
             const title = `${name} · ${where} · today ${formatNumber(row.tokens)} new tokens, `
                 + `+${formatNumber(row.cacheRead)} cache reads, ~${formatCost(row.cost)} at estimated API rates `
-                + `(revision ${TokenUsage.rateRevision}) · ${agent ? 'click to select' : 'left the village'}`;
+                + `(revision ${TokenUsage.rateRevision})`
+                + (row.crew > 0 ? `, of which the crew ~${formatCost(row.crewCost)}` : '')
+                + ` · ${agent ? 'click to select' : 'left the village'}`;
             const node = el(agent ? 'button' : 'div', {
                 className: 'topbar__spend-session',
                 title,
@@ -1754,7 +1807,7 @@ export class TopBar {
         }
         if (rows.length > visible.length) {
             section.appendChild(el('div', {
-                text: `+${rows.length - visible.length} quieter sessions`,
+                text: `+${rows.length - visible.length} quieter jobs`,
                 className: 'topbar__spend-more',
             }));
         }
@@ -2279,6 +2332,7 @@ export class TopBar {
             () => eventBus.off(EVENTS.FPS_UPDATED, this._onFps),
             () => eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState),
             () => eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus),
+            () => this.els.center?.removeEventListener('pointerenter', this._onCountsEnter),
             () => this.els.connection?.removeEventListener('click', this._onConnectionClick),
             () => this.els.connection?.removeEventListener('mouseenter', this._onConnectionEnter),
             () => this.els.connection?.removeEventListener('mouseleave', this._onConnectionLeave),

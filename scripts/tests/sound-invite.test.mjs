@@ -318,12 +318,38 @@ test('more than two attention notices in one second collapse into one summary th
     raise('c', 'Cedar');
     assert.equal(h.container.children.length, 1);
     const [summary] = h.container.children;
-    assert.equal(summary.textContent, '3 agents need you · oldest 9 min');
+    assert.equal(summary.textContent, '3 agents need you: Aurora asked you a question; Birch asked you a question; Cedar asked you a question · oldest 9 min');
     assert.equal(summary.attributes.get('role'), 'alert');
     raise('d', 'Dune');
     h.eventTarget.emit('audio:cue-played', { kind: 'summons', agentId: 'd', label: 'Dune' });
     assert.equal(h.container.children.length, 1, 'later notices, direct copies and summons fold into the summary');
-    assert.equal(summary.textContent, '4 agents need you · oldest 9 min');
+    assert.equal(summary.textContent, '4 agents need you: Aurora asked you a question; Birch asked you a question; Cedar asked you a question; Dune asked you a question · oldest 9 min');
+    raise('e', 'Elm');
+    assert.equal(summary.textContent, '5 agents need you: Aurora, Birch, Cedar +2 · oldest 9 min', 'names alone once the reasons stop fitting');
+    h.toast.destroy();
+});
+
+test('the return digest stays until it is dismissed or a lead gets its next prompt', () => {
+    const h = harness();
+    const digest = () => h.eventTarget.emit('attention:digest', { message: 'While you were away: 2 completions (Ada, Bram).', type: 'info', until: 1_000 });
+    digest();
+    const [notice] = h.container.children;
+    assert.equal(h.toast.toasts[0].dismissTimer, null, 'no timer takes it away');
+    assert.match(notice.textContent, /2 completions \(Ada, Bram\)\./);
+    for (const agent of [
+        { id: 'a', name: 'Ada', turnStartedAt: 900 },
+        { id: 'kid', name: 'Pip', turnStartedAt: 1_100, isSubagent: true },
+        { id: 'job', name: 'Cron', turnStartedAt: 1_100, headless: true },
+    ]) h.eventTarget.emit('agent:updated', agent);
+    assert.equal(h.container.children.length, 1, 'an old turn, a subagent and a headless run are not your prompt');
+    h.eventTarget.emit('agent:updated', { id: 'a', name: 'Ada', turnStartedAt: 1_100 });
+    assert.equal(h.container.children.length, 0);
+
+    digest();
+    const actions = h.container.children[0].children.find(child => child.className === 'toast__actions');
+    assert.equal(actions.children[0].textContent, 'Dismiss');
+    for (const listener of [].concat(actions.children[0].listeners.get('click'))) listener();
+    assert.equal(h.container.children.length, 0);
     h.toast.destroy();
 });
 

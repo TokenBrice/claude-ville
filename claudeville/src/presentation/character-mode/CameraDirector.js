@@ -274,6 +274,7 @@ function collectLiveAgents(agentSprites, { includePending = false } = {}) {
             id,
             x,
             y,
+            name: source?.name || '',
             status: source?.status || '',
             awaitingSince: source?.awaitingSince ?? null,
             currentTool: source?.currentTool || null,
@@ -634,6 +635,7 @@ function collectPromenadeAttentionAgents(agentSprites, snapshot) {
                 id: String(agent.id),
                 x: Number(agent.x),
                 y: Number(agent.y),
+                name: agent.name || '',
                 status: agent.status,
                 awaitingSince: agent.awaitingSince ?? null,
             }));
@@ -1546,7 +1548,7 @@ export class CameraDirector {
         state.subjectType = null;
         state.subjectIds = [target.id];
         state.shotKey = `promenade:attention:${target.id}`;
-        state.caption = { text: `Attention · ${target.id}`, kind: 'attention', agentId: target.id };
+        state.caption = { text: `Attention · ${target.name || 'Agent'}`, kind: 'attention', agentId: target.id };
         state.lastMoveAt = now;
         state.settled = !gliding;
         state.holdUntil = now + PROMENADE_ATTENTION_CYCLE_MS;

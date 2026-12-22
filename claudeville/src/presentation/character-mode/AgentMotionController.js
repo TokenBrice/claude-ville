@@ -12,6 +12,7 @@ import { routePersonalityFor, ROUTE_PERSONALITIES } from './Pathfinder.js';
 import { bridgeCrossingTiles, bridgeLaneShift } from './MovementSteering.js';
 import { AgentAction, TravelGait, VERIFIED_CELEBRATION_MS, isPlanMode, resolveAgentAction, resolveTravelGait } from './ActionVocabulary.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
+import { isYourMove } from '../../domain/services/SignalLedger.js';
 import { departedTableau } from './AgentGpuOverlayRenderer.js';
 import { REF_DT_MS, SPEED_RUNGS, speedRungIndex } from './MotionClock.js';
 import { DRINK_FRAME_BY_STEP, SEAT_FACING_DIR, tankardSipStep } from './RestSeats.js';
@@ -628,8 +629,8 @@ export const AgentMotionController = {
         return true;
     },
 
-    // 7.1 / 7.2 — the place this status waits at, or null: IDLE rests on a
-    // seat, WAITING_ON_USER stands in the Command queue. W4.3 / W4.4 / W4.8 —
+    // 7.1 / 7.2 — the place this status waits at, or null: IDLE and a finished
+    // lead waiting for your next prompt rest on a seat, WAITING_ON_USER stands in the Command queue. W4.3 / W4.4 / W4.8 —
     // a living-crowd leg of the current status (a stroll, an errand, a
     // wind-down stop) is a place too: `{ role, building }`. A long wait on
     // subagents rests on a seat as IDLE does (_waitsForPint).
@@ -639,7 +640,7 @@ export const AgentMotionController = {
         if (this._waitsForPint(Date.now())) return REST_PLACE;
         const leg = this._crowd.status === status ? this._crowd.place : null;
         if (leg) return leg;
-        if (status === AgentStatus.IDLE) return REST_PLACE;
+        if (status === AgentStatus.IDLE || isYourMove(this.agent)) return REST_PLACE;
         return null;
     },
 
@@ -941,7 +942,8 @@ export const AgentMotionController = {
     // W4.3 / W4.4 / W4.8 — the living crowd (CrowdRoutine). An IDLE villager
     // alternates its seat with a scenic stroll; a WORKING agent between
     // intents runs a short errand; a COMPLETED one winds down at the quay or
-    // the Tavern, then waits inside the gate. Each leg is a place
+    // the Tavern, then waits inside the gate, but not while its next move is
+    // yours (it keeps its seat). Each leg is a place
     // (_restPlaceForState), so _syncRestPlace walks it, and a status change or
     // a real intent ends it the same frame. No leg starts under reduced
     // motion: every body then holds its place on its static frame.
@@ -1198,6 +1200,13 @@ export const AgentMotionController = {
     // where it waits for removal. Subagents return to their parent instead.
     _advanceWindDown(now) {
         const crowd = this._crowd;
+        // Your next prompt can be hours away: a lead that waits for it sits
+        // still, and only a settled one heads for the gate.
+        if (isYourMove(this.agent)) {
+            crowd.phase = null;
+            crowd.place = null;
+            return;
+        }
         if (this.agent.isSubagent || this.motionScale <= 0) return;
         const id = this.agent.id;
         if (crowd.phase == null) {

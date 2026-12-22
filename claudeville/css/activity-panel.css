@@ -679,6 +679,36 @@
     color: var(--ink-2);
 }
 
+/* ─── Final message ───────────────────────────────── */
+
+.activity-panel__final-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.activity-panel__final-text {
+    padding: 6px 8px;
+    background: var(--bg-2);
+    border-left: 2px solid var(--cv-status-completed);
+    color: var(--ink-1);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.activity-panel__final-note {
+    margin-top: 4px;
+    color: var(--ink-3);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+}
+
+.activity-panel__final-note[hidden] {
+    display: none;
+}
+
 /* ─── Current tool ────────────────────────────────── */
 
 .activity-panel__current-tool {

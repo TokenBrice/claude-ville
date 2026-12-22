@@ -2,7 +2,7 @@ import { BUILDING_DEFS } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { LABEL_INK, WALNUT, fitLabelText, labelFontRevision, measureLabelText, paintWalnutBoard, snapScreenOrigin } from './WorldLabelKit.js';
-import { ACTIONABLE_BUCKETS, bucketForStatus, isActionableBucket } from '../../domain/services/SignalLedger.js';
+import { ACTIONABLE_BUCKETS, bucketForAgent, isActionableBucket } from '../../domain/services/SignalLedger.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { formatWaitAge } from '../shared/Formatters.js';
 import { ledgerPlaqueRows } from '../shared/HarborLedger.js';
@@ -699,7 +699,7 @@ export function plaqueCountsByType(now = Date.now()) {
     for (const sprite of this.agentSprites || []) {
         const agent = sprite?.agent;
         if (!agent || agent.isDeparted || sprite._archiveAnim || sprite.isArrivalPending?.()) continue;
-        const bucket = bucketForStatus(agent.status);
+        const bucket = bucketForAgent(agent);
         if (isActionableBucket(bucket)) {
             actionable[bucket]++;
             actionableTotal++;

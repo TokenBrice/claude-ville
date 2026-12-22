@@ -30,14 +30,15 @@ try {
     manifestImportError = error;
 }
 
-test('Claude 5.5 rates and context resolve for bare and qualified IDs', () => {
+test('Claude 5.5 and 5.6 rates and context resolve for bare and qualified IDs', () => {
     const models = [
-        ['opus', 4, 20, 0.20, 5],
-        ['sonnet', 2, 10, 0.10, 2.50],
-        ['haiku', 0.10, 0.50, 0.01, 0.125],
+        ['opus-5-6', 4, 20, 0.20, 5],
+        ['sonnet-5-6', 2, 10, 0.10, 2.50],
+        ['opus-5-5', 4, 20, 0.20, 5],
+        ['sonnet-5-5', 2, 10, 0.10, 2.50],
+        ['haiku-5-5', 0.10, 0.50, 0.01, 0.125],
     ];
-    for (const [family, input, output, cacheRead, cacheCreate] of models) {
-        const match = `${family}-5-5`;
+    for (const [match, input, output, cacheRead, cacheCreate] of models) {
         for (const raw of [`claude-${match}`, `anthropic/claude-${match}`]) {
             for (const registry of [browserRegistry, serverRegistry]) {
                 assert.equal(registry.findModelRow(raw, 'claude').row.id, `claude.${match}`);

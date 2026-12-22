@@ -12,7 +12,7 @@ import { patinaFor } from '../../application/AgentBiographyService.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
 import { createMotionClock, advanceMotionClock, virtualFramesFor, SPEED_RUNGS } from './MotionClock.js';
-import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, admitFrame, ambientFrame, createFramePacing, resetFramePacing } from './FramePacing.js';
+import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, admitFrame, ambientFrame, createFramePacing, frameSleepMs, resetFramePacing } from './FramePacing.js';
 import { takeLiveMoment } from './EffectStamps.js';
 import {
     createFrameEnvelope,
@@ -155,6 +155,8 @@ const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
 const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
 const WORLD_FRAME_RETRY_INITIAL_MS = 1000;
 const WORLD_FRAME_RETRY_MAX_MS = 8000;
+// `frameId` while the loop sleeps between frames: a frame is still pending.
+const FRAME_SLEEPING = -1;
 const DEBUG_GLOBAL_OWNERS = new WeakMap();
 
 function snapshotWorldAgents(world, target) {
@@ -507,6 +509,7 @@ export class IsometricRenderer {
         this._disposed = false;
         this.running = false;
         this.frameId = null;
+        this._frameTimer = null;
         this._framePacing = createFramePacing();
         // FP-1b — the ambient (30 fps) cadence: the last frame's verdict, the
         // camera it was judged on, and the last pointer input (rAF timebase).
@@ -1749,13 +1752,29 @@ export class IsometricRenderer {
             || this._frameFailureStats.paused
         ) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const nowMs = performance.now();
+        const sleepMs = frameSleepMs(this._framePacing, nowMs, this._ambientTick(nowMs));
+        if (sleepMs > 0) {
+            this.frameId = FRAME_SLEEPING;
+            this._frameTimer = setTimeout(() => this._wakeLoop(), sleepMs);
+            return;
+        }
         this.frameId = requestAnimationFrame(frameTime => this._loop(frameTime));
+    }
+
+    // The sleep between frames is over, or input arrived during it.
+    _wakeLoop() {
+        if (this.frameId !== FRAME_SLEEPING) return;
+        clearTimeout(this._frameTimer);
+        this.frameId = null;
+        this._startLoop();
     }
 
     _stopLoop() {
         this._cancelFrameFailureRecovery();
         if (this.frameId !== null) {
-            cancelAnimationFrame(this.frameId);
+            if (this.frameId === FRAME_SLEEPING) clearTimeout(this._frameTimer);
+            else cancelAnimationFrame(this.frameId);
             this.frameId = null;
         }
         resetFramePacing(this._framePacing);
@@ -3558,13 +3577,16 @@ export class IsometricRenderer {
 
     _hasTimedIdleTransition(now = Date.now()) {
         if (this.debugOverlay?.enabled || this.debugOverlay?.pathDebugEnabled) return true;
-        // AgentSprite.update owns routing, dwelling, reservation renewal, chat
-        // convergence and movement even under reduced motion. Only departed
-        // tableaux are truly static enough to stop advancing.
+        // AgentSprite.update (routing, dwelling, chat, movement) runs on a
+        // skipped frame too, so a villager standing or chatting needs a paint
+        // only for its own timers (pose, bubble, label), and the director's
+        // recent tool events only for theirs: one per slow interval.
+        let slowTimers = Boolean(this.villageDirector?.toolEvents?.length);
         for (const sprite of this.agentSprites.values()) {
-            if (!sprite.agent?.isDeparted) return true;
-            if (sprite._archiveAnim || sprite.moving || sprite.chatting || sprite.chatPartner) return true;
+            if (sprite._archiveAnim || sprite.moving) return true;
+            if (!sprite.agent?.isDeparted || sprite.chatting || sprite.chatPartner) slowTimers = true;
         }
+        if (slowTimers && !(now - this._idleLastRenderAtMs < SLOW_SYSTEMS_INTERVAL_MS)) return true;
         if (this.gateTransits.size || this.gateDoorsOpen || now < this._gateDoorsOpenUntilMs) return true;
         const arrival = this.arrivalDeparture;
         if (
@@ -3586,7 +3608,6 @@ export class IsometricRenderer {
             || director?._recoveries?.size
             || director?._pendingBiographyBanners?.length
             || director?.presenceExpiryDue?.(now)
-            || director?.toolEvents?.length
         ) return true;
         const harbor = this.harborTraffic;
         if (
@@ -3646,6 +3667,7 @@ export class IsometricRenderer {
     _recordIdleRenderState() {
         this._worldFramePresented = true;
         this._idleLastRenderClockMs = this._atmosphereClockMs;
+        this._idleLastRenderAtMs = Date.now();
         const camera = this.camera;
         if (camera) {
             this._idleLastRenderCamera.x = camera.x;
@@ -5037,7 +5059,7 @@ export class IsometricRenderer {
         }
         const counts = bucketCounts(agents);
         const selected = this.selectedAgent?.name ? ` Selected ${this.selectedAgent.name}.` : '';
-        const text = `Village: ${agents.length} agents. ${counts.needsYou} need you, ${counts.errors} errored, ${counts.quota} quota-limited, ${counts.watchlist} waiting, ${counts.working} working.${selected}`;
+        const text = `Village: ${agents.length} agents. ${counts.needsYou} need you, ${counts.errors} errored, ${counts.quota} quota-limited, ${counts.yourMove} your move, ${counts.watchlist} waiting, ${counts.working} working.${selected}`;
         if (text !== this._semanticSummaryText) { this._semanticSummaryText = text; el.textContent = text; }
     }
 

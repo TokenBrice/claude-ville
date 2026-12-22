@@ -15,7 +15,7 @@ process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
 const state = name => path.join(home, '.local', 'state', name + '-cc-mcp');
 for (const name of ['codex', 'glm', 'deepseek']) process.env['CLAUDEVILLE_' + name.toUpperCase() + '_STATE_DIR'] = state(name);
 const require = createRequire(import.meta.url);
-const { adapters, getAllSessions, invalidateSessionCaches } = require('../../claudeville/adapters');
+const { adapters, getAllSessions, invalidateSessionCaches, orchestratedThreadState } = require('../../claudeville/adapters');
 const { mcpProcessParent, readLinuxProcess } = require('../../claudeville/adapters/shared');
 const { hookOverlay } = require('../../claudeville/adapters/hooks');
 const { SessionResidency } = require('../../claudeville/services/sessionResidency');
@@ -120,6 +120,27 @@ test('a registry exit survives pid file removal until resume or the active windo
   clock++;
   scan();
   assert.equal(claude.registry.has(id), false);
+});
+
+test('Hobotnica stopping an idle process leaves its finished lead waiting for you', () => {
+  const lead = { sessionId: 'hbt-finished', pid: 4131, procStart: '30', status: 'idle', statusUpdatedAt: now, entrypoint: 'hobotnica' };
+  const cli = { sessionId: 'cli-finished', pid: 4132, procStart: '31', status: 'idle', statusUpdatedAt: now };
+  const closed = [source[0], { type: 'assistant', timestamp: old + 1, cwd: project,
+    message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }];
+  for (const rec of [lead, cli]) {
+    write(transcript(rec.sessionId), closed);
+    write(registry(rec.pid), [rec]);
+    proc.set(rec.pid, { start: rec.procStart });
+  }
+  const residency = new SessionResidency({ registrySettled: session => claude.registrySettled(session) });
+  residency.merge(scan());
+  for (const rec of [lead, cli]) proc.set(rec.pid, { dead: true });
+  const all = scan();
+  assert.ok(find(all, 'cli-finished').sessionEndedAt >= now, 'quitting the CLI ends its session');
+  assert.equal(find(all, 'hbt-finished').sessionEndedAt, null);
+  assert.equal(find(all, 'hbt-finished').turnState, 'awaiting_input');
+  residency.merge(all);
+  assert.deepEqual(residency.merge([]).map(s => s.sessionId).filter(id => id.endsWith('-finished')), ['hbt-finished']);
 });
 
 test('a newer registry observation keeps pending hook details for the same turn', () => {
@@ -474,12 +495,13 @@ test('a Hobotnica thread the operator renamed names its Claude session like /ren
     const attempt = db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?)');
     const cases = [
       { id: 'hbt-renamed', pid: 4160, history: true, launch: 'Old Launch Title', title: 'Hobotnica-Custom', renamed: true, hbt: true },
-      { id: 'hbt-auto', pid: 4161, history: true, launch: 'Auto Generated', title: 'Auto Generated', renamed: false, hbt: true },
+      { id: 'hbt-auto', pid: 4161, history: true, launch: 'Auto Generated', title: 'Auto Generated', renamed: false, hbt: true,
+        thread: { settledAt: '2026-12-21T06:31:31.545Z', lineage: { parentThreadId: 'thread-hbt-renamed', relationshipToParent: 'subagent' } } },
       { id: 'hbt-cli-match', pid: 4162, history: true, launch: 'fixture-hbt', title: 'NOT-THIS-ONE', renamed: true, hbt: false },
     ];
     const historyFile = path.join(home, '.claude', 'history.jsonl');
     for (const c of cases) {
-      thread.run('thread-' + c.id, c.title, JSON.stringify({ titleRenamed: c.renamed }));
+      thread.run('thread-' + c.id, c.title, JSON.stringify({ titleRenamed: c.renamed, ...c.thread }));
       attempt.run('attempt-' + c.id, 'thread-' + c.id, 'claudeAgent', JSON.stringify({ nativeThreadId: c.id }));
       if (c.history) fs.appendFileSync(historyFile, JSON.stringify({ sessionId: c.id, project, timestamp: old }) + '\n');
       const rec = { sessionId: c.id, pid: c.pid, procStart: String(c.pid), status: 'busy', statusUpdatedAt: now,
@@ -495,6 +517,9 @@ test('a Hobotnica thread the operator renamed names its Claude session like /ren
     assert.deepEqual(named('hbt-renamed'), { name: 'Hobotnica-Custom', userNamed: true }, 'Hobotnica renamed title overrides launch name');
     assert.deepEqual(named('hbt-auto'), { name: 'Auto Generated', userNamed: false }, 'auto Hobotnica title keeps userNamed: false');
     assert.deepEqual(named('hbt-cli-match'), { name: 'fixture-hbt', userNamed: false }, 'only sessions Hobotnica runs read its titles');
+    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-renamed')), { isSubagent: false, settledAt: null });
+    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-auto')), { isSubagent: true, settledAt: Date.parse('2026-12-21T06:31:31.545Z') });
+    assert.equal(orchestratedThreadState({ provider: 'claude', sessionId: 'unknown-thread' }), null);
   } finally {
     if (savedHobotnicaHome === undefined) delete process.env.HOBOTNICA_HOME;
     else process.env.HOBOTNICA_HOME = savedHobotnicaHome;

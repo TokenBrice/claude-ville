@@ -1,6 +1,6 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
-import { bucketAgents, bucketCounts, bucketForStatus, isActionableStatus } from '../../domain/services/SignalLedger.js';
+import { bucketAgents, bucketCounts, bucketForAgent, bucketForStatus, isActionableStatus, isYourMove, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
@@ -59,6 +59,7 @@ import { normalizeRepoBranch } from '../shared/GitEventIdentity.js';
 import { getTeamColor, shortTeamName } from '../shared/TeamColor.js';
 import { attentionAgentIds, isKeyboardEditTarget, nextCardId, recoveryCardId } from './DashboardKeyboardNavigation.js';
 import {
+    agentStatusWord,
     pixelIcon,
     inspectableText,
     replaceDetailRows,
@@ -77,7 +78,6 @@ import {
     projectProfile,
     providerPresentation,
     bucketWord,
-    statusPresentation,
     statusWord,
     waitReasonLabel,
     toolHistoryNodes,
@@ -283,6 +283,7 @@ const ROW_STATUS_FILTERS = Object.freeze([
     { key: 'needsYou', shape: 'needs-you' },
     { key: 'errors', shape: 'errored' },
     { key: 'quota', shape: 'quota' },
+    { key: 'yourMove', shape: 'your-move' },
     { key: 'working', shape: 'working' },
     { key: 'watchlist', shape: 'watchlist' },
     { key: 'quiet', shape: 'idle' },
@@ -319,6 +320,26 @@ const ROW_STATUS_RANK = Object.freeze({
     idle: 5,
     completed: 6,
 });
+// The TOKENS and COST heads sort each project's rows. The choice lasts for the
+// browser session; without one the exception-first order stands.
+const COLUMN_SORT_STORAGE_KEY = 'claudeville.dashboard.columnSort';
+const COLUMN_SORTS = Object.freeze([
+    { key: 'tokens', label: 'TOKENS', title: 'New tokens (input, output, cache writes), as the top bar counts them; cache reads below' },
+    { key: 'cost', label: 'COST', title: '≈ cost includes estimated usage (token counts x published rates); — no usage reported' },
+]);
+const NEXT_SORT_DIRECTION = Object.freeze({ none: 'descending', descending: 'ascending', ascending: 'none' });
+
+function readColumnSort() {
+    try {
+        const [key, direction] = String(sessionStorage.getItem(COLUMN_SORT_STORAGE_KEY) || '').split(':');
+        return COLUMN_SORTS.some(sort => sort.key === key) && ['descending', 'ascending'].includes(direction)
+            ? { key, direction }
+            : null;
+    } catch {
+        return null;
+    }
+}
+
 const TURN_STATE_LABELS = Object.freeze({
     tool_pending: 'Tool pending',
     awaiting_input: 'Awaiting input',
@@ -332,6 +353,7 @@ function boundedPromptDetail(agent) {
 }
 
 function rowWaitAnchor(agent) {
+    if (isYourMove(agent)) return waitAnchor(agent);
     return Number(agent?.awaitingSince
         || agent?.pendingSince
         || agent?.turnStartedAt
@@ -342,7 +364,7 @@ function rowWaitAnchor(agent) {
 function rowPhase(agent) {
     if (agent?.currentTool) return agent.currentTool;
     const status = normalizeStatus(agent?.status);
-    if (status === 'idle' || status === 'completed') return statusWord(status);
+    if (status === 'idle' || status === 'completed') return agentStatusWord(agent);
     return TURN_STATE_LABELS[agent?.turnState]
         || statusWord(status);
 }
@@ -422,18 +444,21 @@ function rowExceptionRank(agent) {
     const statusRank = ROW_STATUS_RANK[normalizeStatus(agent?.status)] ?? 7;
     if (statusRank <= 2) return statusRank;
     if (collisionsForAgent(agent).length) return 3;
-    return statusRank + 1;
+    // A finished lead waits on you: after every alarm, before the live work.
+    if (isYourMove(agent)) return 4;
+    return statusRank + 2;
 }
 
 function rowHasWork(agent) {
     return Boolean(workingSetForAgent(agent).length || collisionsForAgent(agent).length);
 }
 
-/** Dashboard health display precedence: error, blocked, quota, working, waiting, idle. */
+/** Dashboard health display precedence: error, blocked, quota, your move, working, waiting, idle. */
 export const SECTION_HEALTH_ORDER = Object.freeze([
     'errors',
     'needsYou',
     'quota',
+    'yourMove',
     'working',
     'watchlist',
     'idle',
@@ -443,6 +468,7 @@ const SECTION_HEALTH_PRESENTATION = Object.freeze({
     errors: Object.freeze({ className: 'errored', label: bucketWord('errors', 'lower') }),
     needsYou: Object.freeze({ className: 'needs-you', label: bucketWord('needsYou', 'lower') }),
     quota: Object.freeze({ className: 'quota', label: bucketWord('quota', 'lower') }),
+    yourMove: Object.freeze({ className: 'your-move', label: bucketWord('yourMove', 'lower') }),
     working: Object.freeze({ className: 'working', label: bucketWord('working', 'lower') }),
     watchlist: Object.freeze({ className: 'watchlist', label: bucketWord('watchlist', 'lower') }),
     idle: Object.freeze({ className: 'idle', label: bucketWord('quiet', 'lower') }),
@@ -450,8 +476,8 @@ const SECTION_HEALTH_PRESENTATION = Object.freeze({
 
 /**
  * Project-header counts derived from the shared SignalLedger vocabulary.
- * `quiet` combines idle, completed, and unknown statuses for the compact
- * header readout and is presented as `idle`.
+ * `quiet` combines idle, unknown and the completed sessions that are not your
+ * move for the compact header readout and is presented as `idle`.
  */
 export function sectionHealthCounts(agents) {
     const counts = bucketCounts(agents);
@@ -459,6 +485,7 @@ export function sectionHealthCounts(agents) {
         errors: counts.errors,
         needsYou: counts.needsYou,
         quota: counts.quota,
+        yourMove: counts.yourMove,
         working: counts.working,
         watchlist: counts.watchlist,
         idle: counts.quiet,
@@ -485,7 +512,7 @@ export function childRowVisible(agent, { selectedId = null, filtered = false, ex
     const lead = leadIdFor(agent);
     if (!lead || !liveIds.has(lead)) return true;
     if (String(agent.id) === String(selectedId) || filtered) return true;
-    if (BELL_BUCKETS.has(bucketForStatus(agent.status))) return true;
+    if (BELL_BUCKETS.has(bucketForAgent(agent))) return true;
     return expandedLeads.has(lead);
 }
 
@@ -509,6 +536,12 @@ export function rowTokenCells(rawUsage) {
         cacheShort: cache ? `+${cache}` : '',
         title: `${fresh} new tokens (input, output, cache writes)${cache ? ` · ${cache} cache reads` : ''}${usage.availability === 'partial' ? ' · partial' : ''}`,
     };
+}
+
+// CLAUDE LIMIT is the longest pair that leaves the head row room for the gauge
+// and the `N% left` reading.
+function quotaReadingOnHead(label, limitWord) {
+    return !limitWord || `${label}${limitWord}`.length <= 11;
 }
 
 // A quota-rail account card holds two lines: the reading on top, its facts
@@ -563,9 +596,10 @@ function healthDescription(bucket, count) {
         errors: `${count} errored ${agentNoun}`,
         needsYou: `${count} blocked ${agentNoun} waiting for your input`,
         quota: `${count} rate-limited ${agentNoun}`,
+        yourMove: `${count} finished ${agentNoun} waiting for your next prompt`,
         working: `${count} working ${agentNoun}`,
         watchlist: `${count} waiting ${agentNoun} on the watchlist`,
-        idle: `${count} idle or completed ${agentNoun}`,
+        idle: `${count} idle ${agentNoun}`,
     };
     return descriptions[bucket];
 }
@@ -623,6 +657,7 @@ export class DashboardRenderer {
         this._searchQuery = '';
         this._searchMatches = null;
         this._searchContexts = new Map();
+        this._columnSort = readColumnSort();
         this._stableAgentOrder = new Map();
         this._stableProjectOrder = new Map();
         this._expandedLeads = new Set();
@@ -884,7 +919,7 @@ export class DashboardRenderer {
         // 7.9 — needs-you, error and quota agents leave their project list
         // for the bell lane; each project header keeps an honest `+N` count.
         const laneAgents = this._sortAgentsExceptionFirst(
-            visibleAgents.filter(agent => BELL_BUCKETS.has(bucketForStatus(agent.status))),
+            visibleAgents.filter(agent => BELL_BUCKETS.has(bucketForAgent(agent))),
         );
         const laneIds = new Set(laneAgents.map(agent => agent.id));
         const laneByProject = new Map();
@@ -939,7 +974,7 @@ export class DashboardRenderer {
         const allRowAgents = [];
         for (const [index, [projectPath, groupAgents]] of groups.entries()) {
             existingSections.add(projectPath);
-            this._sortAgentsExceptionFirst(groupAgents);
+            this._sortRows(groupAgents);
             const sectionEl = orderedSections[index];
             this._updateSectionHeader(sectionEl, projectPath, groupAgents, laneByProject.get(projectPath) || []);
 
@@ -1392,7 +1427,7 @@ export class DashboardRenderer {
         return agents.filter(agent => {
             if (this._searchMatches && !this._searchMatches.has(String(agent.id))) return false;
             if (this._statusFilters.size) {
-                const bucket = bucketForStatus(agent.status);
+                const bucket = bucketForAgent(agent);
                 if (!this._statusFilters.has(bucket)) return false;
             }
             if (this._providerFilters.size
@@ -1411,6 +1446,48 @@ export class DashboardRenderer {
                 - (this._stableAgentOrder.get(String(b.id)) ?? 0);
         });
         return agents;
+    }
+
+    // A chosen column reorders the rows inside each project; the lane and the
+    // projects keep their urgency order, and an unknown value sorts last.
+    _sortRows(agents) {
+        this._sortAgentsExceptionFirst(agents);
+        if (!this._columnSort) return;
+        const values = new Map(agents.map(agent => [agent, this._columnSortValue(agent)]));
+        const sign = this._columnSort.direction === 'ascending' ? 1 : -1;
+        agents.sort((a, b) => {
+            const [x, y] = [values.get(a), values.get(b)];
+            if (x === null || y === null) return (x === null) - (y === null);
+            return sign * (x - y);
+        });
+    }
+
+    _columnSortValue(agent) {
+        const detailUsage = this.selection?.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
+        return this._usageFooterFor(agent, detailUsage).sortValues[this._columnSort.key];
+    }
+
+    _cycleColumnSort(key) {
+        const current = this._columnSort?.key === key ? this._columnSort.direction : 'none';
+        const direction = NEXT_SORT_DIRECTION[current];
+        this._columnSort = direction === 'none' ? null : { key, direction };
+        try {
+            if (this._columnSort) sessionStorage.setItem(COLUMN_SORT_STORAGE_KEY, `${key}:${direction}`);
+            else sessionStorage.removeItem(COLUMN_SORT_STORAGE_KEY);
+        } catch {
+            // Blocked storage: the order still holds until the page reloads.
+        }
+        for (const sectionEl of this._sectionEls.values()) this._syncColumnSort(sectionEl);
+        this.render();
+    }
+
+    _syncColumnSort(sectionEl) {
+        for (const { key } of COLUMN_SORTS) {
+            sectionEl._sectionRefs.sortHeads[key]?.setAttribute(
+                'aria-sort',
+                this._columnSort?.key === key ? this._columnSort.direction : 'none',
+            );
+        }
     }
 
     _sortProjectGroups(groups) {
@@ -1457,7 +1534,8 @@ export class DashboardRenderer {
         const projectPath = this._projectKeyFor(agent);
         const status = normalizeStatus(agent.status);
         return !cardEl || cardEl._projectPath !== projectPath || cardEl._status !== status
-            || cardEl._exceptionRank !== rowExceptionRank(agent) || cardEl._hasWork !== rowHasWork(agent);
+            || cardEl._exceptionRank !== rowExceptionRank(agent) || cardEl._hasWork !== rowHasWork(agent)
+            || Boolean(this._columnSort && cardEl._sortValue !== this._columnSortValue(agent));
     }
 
     _renderAgentUpdate(agent) {
@@ -1580,16 +1658,20 @@ export class DashboardRenderer {
                     return `<span class="dashboard__healthbar-seg dashboard__healthbar-seg--${className}" style="display: none"></span>`;
                 }).join('')}
             </div>
-            <div class="dashboard__cols" aria-hidden="true">
-                <span></span>
-                <span>AGENT</span>
-                <span>NOW</span>
-                <span class="dashboard__col--tape" title="${this._tapes?.title() || ''}">${initialTapeHeader}</span>
-                <span class="dashboard__col--num">FOR</span>
-                <span class="dashboard__col--num" title="New tokens (input, output, cache writes), as the top bar counts them; cache reads below">TOKENS</span>
-                <span class="dashboard__col--num" title="≈ cost includes estimated usage (token counts x published rates); — no usage reported">COST</span>
-                <span class="dashboard__col--work">WORKING SET</span>
-                <span class="dashboard__col--kids">CHILDREN</span>
+            <div class="dashboard__cols" role="table" aria-label="Row order">
+                <div class="dashboard__cols-row" role="row">
+                    <span aria-hidden="true"></span>
+                    <span aria-hidden="true">AGENT</span>
+                    <span aria-hidden="true">NOW</span>
+                    <span class="dashboard__col--tape" aria-hidden="true" title="${this._tapes?.title() || ''}">${initialTapeHeader}</span>
+                    <span class="dashboard__col--num" aria-hidden="true">FOR</span>
+                    ${COLUMN_SORTS.map(({ key, label, title }) => `
+                        <span class="dashboard__col--num" role="columnheader" data-sort-head="${key}">
+                            <button type="button" class="dashboard__col-sort" title="${title} · click to sort the rows of each project">${label}</button>
+                        </span>`).join('')}
+                    <span class="dashboard__col--work" aria-hidden="true">WORKING SET</span>
+                    <span class="dashboard__col--kids" aria-hidden="true">CHILDREN</span>
+                </div>
             </div>
             <div class="dashboard__section-grid"></div>
         `;
@@ -1603,6 +1685,7 @@ export class DashboardRenderer {
             lift: section.querySelector('.dashboard__section-lift'),
             harbor: section.querySelector('.dashboard__section-harbor'),
             grid: section.querySelector('.dashboard__section-grid'),
+            sortHeads: Object.fromEntries(COLUMN_SORTS.map(({ key }) => [key, section.querySelector(`[data-sort-head="${key}"]`)])),
             health,
             healthStats: Object.fromEntries(SECTION_HEALTH_ORDER.map(bucket => {
                 const className = SECTION_HEALTH_PRESENTATION[bucket].className;
@@ -1619,6 +1702,10 @@ export class DashboardRenderer {
             })),
         };
         section._trueErrorCount = 0;
+        for (const { key } of COLUMN_SORTS) {
+            section._sectionRefs.sortHeads[key]?.querySelector('button')?.addEventListener('click', () => this._cycleColumnSort(key));
+        }
+        this._syncColumnSort(section);
         section._sectionRefs.harbor.addEventListener('click', (event) => {
             event.stopPropagation();
             const target = section._harborTarget;
@@ -1717,7 +1804,7 @@ export class DashboardRenderer {
                 && Array.isArray(agent?.tasks) && agent.tasks.length > 0);
     }
 
-    // Health rollup: six SignalLedger buckets for the section's agents.
+    // Health rollup: the seven SignalLedger buckets for the section's agents.
     _updateSectionHealth(sectionEl, refs, agents) {
         const counts = sectionHealthCounts(agents);
         const orderedBuckets = nonZeroSectionHealthBuckets(counts);
@@ -1750,7 +1837,7 @@ export class DashboardRenderer {
         }
 
         // #44 — composite health pulse-bar: 2px segments sized by the same
-        // six counts, with a one-shot red edge-flash only for a new true error.
+        // same counts, with a one-shot red edge-flash only for a new true error.
         for (const bucket of SECTION_HEALTH_ORDER) {
             const segment = refs.healthBars[bucket];
             if (!segment) continue;
@@ -2216,7 +2303,7 @@ export class DashboardRenderer {
         refs.meta.title = `${provider.badge.label} · ${model.title || agent.model || ''} · ${agent.projectPath || ''}`;
 
         const status = normalizeStatus(agent.status);
-        this._setText(refs.blocker, `${BELL_STATUS_WORD[status] || statusWord(status)} — ${blockerText(agent)}`);
+        this._setText(refs.blocker, `${BELL_STATUS_WORD[status] || agentStatusWord(agent)} — ${blockerText(agent)}`);
         const quote = boundedPromptDetail(agent);
         this._setText(refs.quote, quote ? `“${quote}”` : '');
         refs.quote.hidden = !quote;
@@ -2597,9 +2684,9 @@ export class DashboardRenderer {
         const gauge = part('dashboard-quota__gauge');
         for (let index = 0; index < GAUGE_SEGMENTS; index++) gauge.appendChild(part(index < lit ? 'on' : ''));
         head.push(gauge);
-        // When LIMIT already sits on the head row, keep `0% left` as the leading
-        // subline fact so `ANTIGRAVITY LIMIT [gauge]` never overflows at 1280px.
-        if (!limitWord || label.length <= 6) {
+        // A long badge pushes the reading off the head row, so neither
+        // `ANTIGRAVITY LIMIT` nor `CLAUDE WARNING` overflows a card at 1280px.
+        if (quotaReadingOnHead(label, limitWord)) {
             head.push(part('dashboard-quota__used', leftText));
         }
         return head;
@@ -2684,6 +2771,7 @@ export class DashboardRenderer {
         const facts2 = [];
         const errorText = formatQuotaErrorStatus(facts.errorStatus);
         if (errorText) facts2.push(part('dashboard-quota__fact dashboard-quota__fact--error', errorText));
+        if (!quotaReadingOnHead(label, facts.badgeWord)) facts2.push(part('dashboard-quota__used', facts.leftText));
         if (facts.muted && !errorText) facts2.push(part('dashboard-quota__fact', 'Unavailable'));
         if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
         if (!errorText && facts.fiveHourText) facts2.push(part('dashboard-quota__fact', facts.fiveHourText));
@@ -2801,7 +2889,6 @@ export class DashboardRenderer {
         const status = normalizeStatus(agent.status);
         const model = modelPresentation(agent);
         const provider = providerPresentation(agent.provider, model.identity);
-        const statusInfo = statusPresentation(status);
         const building = buildingClassForAgent(agent);
         const inLane = Boolean(this._bellEl) && cardEl.parentElement === this._bellEl;
         const outsideFilters = agent.id === this._attentionRevealId;
@@ -2820,6 +2907,7 @@ export class DashboardRenderer {
             agent.departedAt || '',
             agent.teamName || '',
             status,
+            bucketForAgent(agent),
             agent.waitReason || '',
             agent.signalSource || '',
             agent.signalCertainty || '',
@@ -2840,6 +2928,7 @@ export class DashboardRenderer {
         cardEl._status = status;
         cardEl._exceptionRank = rowExceptionRank(agent);
         cardEl._hasWork = rowHasWork(agent);
+        cardEl._sortValue = this._columnSort ? this._columnSortValue(agent) : null;
         // U-P8 — checkout labels and search matches can change on their own.
         const branch = normalizeRepoBranch(agent.gitBranch);
         const worktree = worktreeLabel(agent);
@@ -2858,11 +2947,11 @@ export class DashboardRenderer {
             // slice in its status hue instead of the row's status spine.
             const frame = inLane ? ` cv-frame ${CALL_FRAME_BY_STATUS[status] || 'cv-frame--attn'} cv-frame--ornate` : '';
             const departed = agent.isDeparted ? ' dash-card--departed' : '';
-            const nextClass = `dash-card dash-card--${status}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}`;
+            const nextClass = `dash-card dash-card--${status}${isYourMove(agent) ? ' dash-card--your-move' : ''}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}`;
             if (cardEl.className !== nextClass) cardEl.className = nextClass;
             const now = rowNow(agent);
             const exception = outsideFilters ? 'Selected outside filters. ' : '';
-            refs.select.setAttribute('aria-label', `${exception}Select agent ${agent.name || agent.id}, ${statusInfo.label}: ${now.lead} ${now.detail}`.trim());
+            refs.select.setAttribute('aria-label', `${exception}Select agent ${agent.name || agent.id}, ${agentStatusWord(agent)}: ${now.lead} ${now.detail}`.trim());
             refs.select.setAttribute('aria-pressed', String(selected));
             refs.select.setAttribute('aria-expanded', String(selected));
             refs.select.title = signalProvenance(agent);
@@ -2909,7 +2998,7 @@ export class DashboardRenderer {
             }
 
             const reason = waitReasonLabel(agent);
-            this._setText(refs.detailStatus, inLane ? '' : `${statusWord(status)}${reason ? ` — ${reason}` : ''}`);
+            this._setText(refs.detailStatus, inLane ? '' : `${agentStatusWord(agent)}${reason ? ` — ${reason}` : ''}`);
             this._setStyle(refs.detailStatus, 'display', inLane ? 'none' : '');
             refs.detailStatus.dataset.status = status;
 
@@ -3126,7 +3215,7 @@ export class DashboardRenderer {
         this._syncRowInlineChips(cardEl);
         this._setText(target, `${progress.done}/${progress.total} done`);
         target.title = children.length
-            ? children.map(child => `${child.name || child.id}: ${child.isDeparted ? 'Unknown' : statusWord(child.status)}`).join('; ')
+            ? children.map(child => `${child.name || child.id}: ${child.isDeparted ? 'Unknown' : agentStatusWord(child)}`).join('; ')
             : 'Task-store progress';
         this._setText(sourceEl, String(progress.source || 'inferred').toUpperCase());
         sourceEl?.classList.remove('dash-card__children-source--exact', 'dash-card__children-source--inferred');
@@ -3155,7 +3244,7 @@ export class DashboardRenderer {
                 ? [...new Set([...direct, ...[...this.world.agents.values()].filter(other => String(other.id) !== selfId && leadIdFor(other) === selfId)])]
                 : [];
             const calls = [['needsYou', 'needs you'], ['errors', 'error'], ['quota', 'limit']]
-                .map(([bucket, word]) => [members.filter(member => !member.isDeparted && bucketForStatus(member.status) === bucket).length, word])
+                .map(([bucket, word]) => [members.filter(member => !member.isDeparted && bucketForAgent(member) === bucket).length, word])
                 .filter(([count]) => count > 0)
                 .map(([count, word]) => `${count} ${word}`);
             const text = members.length
@@ -3233,7 +3322,7 @@ export class DashboardRenderer {
             const detail = Object.assign(document.createElement('span'), { className: 'dash-card__kid-detail', textContent: facts });
             const state = Object.assign(document.createElement('span'), {
                 className: 'dash-card__kid-status',
-                textContent: child.isDeparted ? 'unknown' : statusWord(child.status, 'lower'),
+                textContent: child.isDeparted ? 'unknown' : agentStatusWord(child, 'lower'),
             });
             row.append(hook, face, name, detail, state);
             row.title = `Select ${child.name || id}`;
@@ -3508,7 +3597,10 @@ export class DashboardRenderer {
         const cells = rowTokenCells(usage);
         const supplied = agent?.cost;
         const source = normalizeCostSource(supplied?.source);
-        const cost = source === 'estimate' ? TokenUsage.estimateCost(usage, agent.model, agent.provider) : supplied;
+        // A re-estimate from this session's own counts would drop its subagents.
+        const cost = source === 'estimate' && !supplied?.includesSubagents
+            ? TokenUsage.estimateCost(usage, agent.model, agent.provider)
+            : supplied;
         const approximate = source !== 'provider';
         const costUnavailable = !cost || cost.usd == null;
         return {
@@ -3521,6 +3613,10 @@ export class DashboardRenderer {
             costTitle: costUnavailable ? 'Cost unavailable' : costSourceTitle(cost, agent.provider || 'provider'),
             source: costUnavailable ? 'unavailable' : source,
             unknownModel: !costUnavailable && cost.unknownModel === true,
+            sortValues: {
+                tokens: usage.availability === 'unavailable' ? null : TokenUsage.newTokens(usage),
+                cost: costUnavailable ? null : Number(cost.usd),
+            },
         };
     }
 

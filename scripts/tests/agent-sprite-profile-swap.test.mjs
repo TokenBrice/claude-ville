@@ -36,6 +36,7 @@ function canvas(width = 0, height = 0) {
             }
             return { data, width: w, height: h };
         },
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
         putImageData(image) { result.pixels = image.data.slice(); result.sample = null; },
         measureText(text) { return { width: String(text).length * 6 }; },
         save() {}, restore() {}, fillRect() {}, clearRect() {}, translate() {}, scale() {},

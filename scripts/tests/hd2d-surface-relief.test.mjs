@@ -265,14 +265,14 @@ test('MAX_SURFACE_PAGES is 96 and _surfaceGroup enforces both the 96-page cap an
 });
 
 test('FrameUniforms packs surfaceReliefStrength into existing pad without shifting ABI size or offsets', () => {
-    assert.equal(FRAME_UNIFORM_BYTES, 960);
+    assert.equal(FRAME_UNIFORM_BYTES, 928);
     const field = FRAME_UNIFORM_LAYOUT.byName.surfaceReliefStrength;
     assert.ok(field, 'surfaceReliefStrength present in FrameUniforms');
     assert.equal(field.type, 'f32');
-    assert.equal(field.offset, 600);
-    assert.equal(FRAME_UNIFORM_LAYOUT.byName.cloudLone.offset, 608);
-    assert.equal(FRAME_UNIFORM_LAYOUT.byName.planarRect.offset, 896);
-    assert.equal(FRAME_UNIFORM_LAYOUT.byName.frontier.offset, 944);
+    assert.equal(field.offset, 568);
+    assert.equal(FRAME_UNIFORM_LAYOUT.byName.cloudLone.offset, 576);
+    assert.equal(FRAME_UNIFORM_LAYOUT.byName.planarRect.offset, 864);
+    assert.equal(FRAME_UNIFORM_LAYOUT.byName.frontier.offset, 912);
 
     const views = createUniformViews(FRAME_UNIFORM_BYTES);
     for (const [mode, expected] of [['off', 0], ['subtle', 1], ['rich', 1.65]]) {

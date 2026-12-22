@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -133,6 +133,28 @@ test('local HTTP route contracts', async (t) => {
       server.off('request', injectError);
     }
     assert.equal((await get(port, '/api/weather')).status, 200);
+  });
+
+  await t.test('a JSON body keeps characters split across chunks and is limited in bytes', async () => {
+    const { readJsonBody } = require('../../claudeville/server/httpStatic.js');
+    const read = (chunks) => {
+      const req = new EventEmitter();
+      const res = { setHeader() {}, writeHead(status) { this.status = status; }, end() {} };
+      let value;
+      const done = readJsonBody(req, res, (body) => { value = body; });
+      for (const chunk of chunks) req.emit('data', chunk);
+      req.emit('end');
+      return done.then(() => ({ status: res.status, value }));
+    };
+    const body = Buffer.from(JSON.stringify({ text: 'é€🏰' }));
+    assert.deepEqual((await read([...body].map(byte => Buffer.from([byte])))).value, { text: 'é€🏰' });
+    assert.deepEqual((await read([])).value, {});
+
+    const limit = 256 * 1024;
+    const sized = bytes => Buffer.from(`"${'é'.repeat((bytes - 2) / 2)}"`);
+    assert.equal((await read([sized(limit)])).value.length, (limit - 2) / 2);
+    assert.equal((await read([sized(limit), Buffer.from(' ')])).status, 413);
+    assert.equal((await read([Buffer.from('{')])).status, 400);
   });
 
   await t.test('a throw in the focus JSON callback returns a 500 without stopping the server', async (tt) => {

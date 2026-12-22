@@ -11,10 +11,9 @@
 // evaluates one arm). The water-state helpers (coastFieldAt, applyWaterState,
 // applyCoastSwash, mirrorStormColour, reflectionRippleUv, the water palette,
 // `seaOpenWater`, `seaSkyTake`, `surfGlowTexel`), the fat-pixel taps, the atmosphere courses, the cue-run
-// vertex and the radiance reader are the other includes' (wgsl/water.js,
-// fatTaps.js, atmosphere.js, cueRun.js, radiance.js); the grade and pool
-// landings are grade.js; bindings, uniform blocks and the record struct are
-// common.js. `assembleScene` (wgsl/index.js) concatenates them.
+// vertex are the other includes' (wgsl/water.js, fatTaps.js, atmosphere.js,
+// cueRun.js); the grade and pool landings are grade.js; bindings, uniform
+// blocks and the record struct are common.js. `assembleScene` (wgsl/index.js) concatenates them.
 //
 // Parity hazards (contract §3.2) handled here:
 // - P2: every derivative is taken at the top of the fragment entry, in
@@ -990,8 +989,8 @@ fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> Groun
   return GroundReliefSample(n, matWeight, crevice, true);
 }
 
-// main() from the receiver classification on: the light loop, the radiance,
-// column, ramp, pool and rim landings, fog, emission and the atmosphere
+// main() from the receiver classification on: the light loop, the column,
+// ramp, pool and rim landings, fog, emission and the atmosphere
 // courses. Returns the lit colour; the baked rim's night alpha is written
 // back into the sample.
 fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
@@ -1514,26 +1513,6 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       }
     }
   }
-  // 2.10 — the one warm bounce lands only where no direct light lays a
-  // course, and at most as course 1.
-  var bounceOnly = false;
-  var directCourse = poolDepth < 0.5;
-  if (rampPixel) { directCourse = admitted <= 0.0; }
-  if (frame.radianceGrid.w > 0.5 && (recvClass == 0 || recvClass == 1) && !roofFace && !reflectRecord && (*surf).emitterWeight < 0.05
-    && !waterMaterial && waterReceiver < 0.5 && directCourse) {
-    var bounceLight = vec3f(0.0);
-    let bounceShape = radianceShape(recvGround, recvNormal, recvH, recvClass == 1, &bounceLight);
-    if (poolSteps(bounceShape, poolOrder) > 0.5) {
-      poolLight += bounceLight * poolWeight(1.0);
-      poolDepth = 1.0;
-      bounceOnly = true;
-      for (var t = 0; t < 4; t++) {
-        if (!poolTaps || poolTapDepth[t] > 0.5) { continue; }
-        poolTapLight[t] += bounceLight * poolWeight(1.0);
-        poolTapDepth[t] = 1.0;
-      }
-    }
-  }
   // 2.9 — the columns land once, emissive-exempt, on the water ramp.
   if (max(max(columnTap.x, columnTap.y), max(columnTap.z, columnTap.w)) > 0.5) {
     let columnHue = columnLight / max(dot(columnLight, GRADE_LUMA), 0.001);
@@ -1599,8 +1578,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       (0.045 + 0.055 * frame.firelight.x) / max(dot(poolLight, GRADE_LUMA), 0.01)) * inkKeep;
   }
   bodyLift += poolLight * (darkShare * darkness);
-  // 2.10 — a pixel lit only by the bounce keeps more of its own colour.
-  let poolLand = select(select(1.0, RADIANCE_LAND, bounceOnly), 0.24 + 0.16 * frame.firelight.x, recvClass == 2);
+  let poolLand = select(1.0, 0.24 + 0.16 * frame.firelight.x, recvClass == 2);
   let poolInkGuard = select(0.0, 1.0, recvClass == 2);
   if (poolTaps) {
     // 4.6 — each covered cell's pools land and blend by coverage; a cell

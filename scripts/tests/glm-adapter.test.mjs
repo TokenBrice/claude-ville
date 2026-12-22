@@ -351,6 +351,7 @@ test('detail reads the thread transcript', () => {
     assert.ok(detail.messages.some(item => item.role === 'assistant' && item.text === 'The README describes the fixture.'));
     assert.equal(detail.tokenUsage.input, 230);
     assert.equal(detail.tokenUsage.contextWindowMax, 1_000_000);
+    assert.deepEqual(detail.finalMessage, { text: 'The README describes the fixture.', truncated: false });
     const missing = adapter.getSessionDetail('zai-glmth_mvt0zzzz_000000ff', PROJECT);
     assert.deepEqual(missing.toolHistory, []);
 });

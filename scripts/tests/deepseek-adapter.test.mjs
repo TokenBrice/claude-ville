@@ -195,6 +195,7 @@ test('detail lists calls across the thread with workspace-relative paths', () =>
         ['user', 'Now run the fixture tests.'],
     ]);
     assert.equal(detail.tokenUsage.turnCount, 3);
+    assert.deepEqual(detail.finalMessage, { text: 'Fixture summary.', truncated: false });
 
     const worktreeDetail = adapter.getSessionDetail('deepseek-dsth_mvt0bbbb_0000000c', PROJECT);
     assert.deepEqual(worktreeDetail.toolHistory.map(row => row.detail), ['src/fixture.js', 'npm test']);

@@ -68,6 +68,53 @@ const laneCards = dash => [...dash._bellEl.children];
 const featuredIds = dash => laneCards(dash).filter(card => card.dataset.featured === 'true').map(card => card.dataset.agentId);
 const answerFirstIds = dash => laneCards(dash).filter(card => !card._elements.call.first.hidden).map(card => card.dataset.agentId);
 
+test('a finished lead ranks after the alarms and before live work, longest wait first', t => {
+    const agents = [
+        { id: 'idle', status: 'idle' },
+        { id: 'work', status: 'working' },
+        { id: 'new', status: 'completed', turnState: 'awaiting_input', awaitingSince: 90 },
+        { id: 'old', status: 'completed', turnState: 'awaiting_input', awaitingSince: 10 },
+        { id: 'ask', status: 'waiting_on_user', awaitingSince: 50 },
+    ];
+    const dash = dashboard(t, agents);
+    dash._sortRows(agents);
+    assert.deepEqual(agents.map(agent => agent.id), ['ask', 'old', 'new', 'work', 'idle']);
+    const card = dash._createCard(agents[1]);
+    dash._updateCard(card, agents[1]);
+    assert.equal(card.classList.contains('dash-card--your-move'), true);
+    assert.equal(card._elements.detailStatus.textContent, 'Your move');
+});
+
+test('TOKENS and COST heads cycle most, least, default; unknown sorts last and the choice is kept', t => {
+    const saved = new Map();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+        getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
+    } });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous); else delete globalThis.sessionStorage; });
+    const agent = (id, input, usd) => ({
+        id, status: 'working', provider: 'claude', tokens: { input, output: 0, availability: input === null ? 'unavailable' : 'complete' },
+        cost: { usd, source: 'provider' },
+    });
+    const agents = [agent('mid', 200, 9), agent('none', null, null), agent('low', 100, 5), agent('high', 300, 1)];
+    const dash = dashboard(t, agents);
+    dash.render = () => {};
+    const order = () => { const rows = [...agents]; dash._sortRows(rows); return rows.map(row => row.id); };
+    const standing = order();
+    dash._cycleColumnSort('tokens');
+    assert.deepEqual(order(), ['high', 'mid', 'low', 'none']);
+    assert.equal(saved.get('claudeville.dashboard.columnSort'), 'tokens:descending');
+    dash._cycleColumnSort('tokens');
+    assert.deepEqual(order(), ['low', 'mid', 'high', 'none']);
+    dash._cycleColumnSort('cost');
+    assert.deepEqual(order(), ['mid', 'low', 'high', 'none']);
+    assert.deepEqual(new DashboardRenderer({ agents: new Map() })._columnSort, { key: 'cost', direction: 'descending' });
+    dash._cycleColumnSort('cost');
+    dash._cycleColumnSort('cost');
+    assert.deepEqual(order(), standing);
+    assert.equal(saved.size, 0);
+});
+
 test('lane provider label stays in meta ink and its hue moves to a 2x6 pip', t => {
     const agent = { id: 'moss', name: 'Moss', status: 'waiting_on_user', provider: 'codex', awaitingSince: 10 };
     const dash = dashboard(t, [agent]);

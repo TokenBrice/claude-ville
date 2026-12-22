@@ -11,7 +11,7 @@ import { THEME, STATUS_VISUALS, PROVIDER_HUES, WORLD_BODY_FONT_11, WORLD_DISPLAY
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { packGeometryPixels } from './gpu/GpuSceneBuilder.js';
 import { agentSignature, drawAgentSignature, clearAgentSignatureCache, defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
-import { agentTrimAccent } from '../shared/TeamColor.js';
+import { agentTrimAccent, harnessAccent } from '../shared/TeamColor.js';
 import { SpriteSheet, resolveActionFrame, WALK_FRAMES, IDLE_FRAMES, DIRECTIONS, DEFAULT_CELL } from './SpriteSheet.js';
 import { getActiveMarkGovernor, MarkTier, stillWorkState, formatComposingSliver } from './MarkGovernor.js';
 import { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE, ritualPhaseOffset } from './RitualConductor.js';
@@ -2645,6 +2645,7 @@ export class AgentSprite {
         this._repoRingColor = (routineGate || status === AgentStatus.IDLE || actionNeededRingColor(status))
             ? null
             : this._repoRingAccent();
+        this._crewRingColor = departedTableau(this) ? null : harnessAccent(this.agent?.agentColor);
         this._groundMarks = resolveGroundMarks({
             x: this._placeX,
             y: this._placeY,
@@ -2653,6 +2654,7 @@ export class AgentSprite {
             selected: this.selected,
             hovered: this.hovered,
             repo: this._repoRingColor,
+            crew: this._crewRingColor,
             routineStatus: this._routineStatusAdmitted,
             routineAlpha: routineGate?.alpha ?? null,
             stillWork: routineGate?.unconditional === true,
@@ -4855,6 +4857,7 @@ export class AgentSprite {
             selected: this.selected,
             hovered: this.hovered,
             repo: this._repoRingColor || null,
+            crew: this._crewRingColor || null,
             routineStatus: this._routineStatusAdmitted !== false,
         }));
     }

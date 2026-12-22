@@ -24,7 +24,7 @@ const path = require('path');
 const os = require('os');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
 const { deriveTurnState } = require('./turnState');
-const { makeDialogue, pickDialogue } = require('./dialogue');
+const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const {
   createDetailResponse,
   finiteOrNull,
@@ -62,6 +62,7 @@ const THREAD_TAIL_BYTES = 512 * 1024;
 // Anything larger is not a thread file, and the scan must not even open it.
 const THREAD_MAX_BYTES = 64 * 1024 * 1024;
 const MISSION_HEAD_BYTES = 4096;
+const FINAL_MESSAGE_BYTES = 96 * 1024;
 const CACHE_MAX = 256;
 const DETAIL_TOOL_LIMIT = 15;
 const DETAIL_MESSAGE_LIMIT = 5;
@@ -346,9 +347,9 @@ function readThreadTail(threadId) {
   return tail;
 }
 
-function readJobHead(jobId, name) {
+function readJobHead(jobId, name, maxBytes = MISSION_HEAD_BYTES) {
   const filePath = jobFile(jobId, name);
-  return regularFileStat(filePath) ? readHeadText(filePath, MISSION_HEAD_BYTES).trim() : '';
+  return regularFileStat(filePath) ? readHeadText(filePath, maxBytes).trim() : '';
 }
 
 function readMission(jobId) {
@@ -521,9 +522,11 @@ class DeepSeekAdapter {
     }
 
     const latest = jobs[jobs.length - 1];
+    const done = jobs.findLast(job => job.endedAt);
     return createDetailResponse({
       sessionId,
       project,
+      finalMessage: done ? finalMessage(readJobHead(done.jobId, 'msg.txt', FINAL_MESSAGE_BYTES), { project }) : null,
       jobs: recentMcpJobs(jobs),
       toolHistory: toolHistory.slice(-DETAIL_TOOL_LIMIT),
       messages: messages.slice(-DETAIL_MESSAGE_LIMIT),

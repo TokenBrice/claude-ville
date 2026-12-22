@@ -114,7 +114,7 @@ export function installCensus(scope = window) {
         // short overloads format/type are GL enums, not sizes — take the dims
         // from the source there. Bytes per texel come from that pair (the GL
         // enum values read off the context interface): the renderer uploads
-        // RGBA8 (4 B), float RGBA32F radiance (16 B), RGBA16F (8 B) and the
+        // RGBA8 (4 B), float RGBA32F light records (16 B), RGBA16F (8 B) and the
         // single/dual-channel R8/RG8/R16UI texture pages, so a flat 4 B per
         // texel under-counts the float paths fourfold. Unknown pairs keep
         // the RGBA8 assumption.

@@ -49,7 +49,7 @@ import { baseWindX, cloudCourseDrift, gustinessFor, WIND_SPEED_BY_TYPE, windAt }
 // Shared crest density: a leaf export, also used by the WGSL beacon twin.
 export const DEEP_DASH_DENSITY = 0.5;
 // Local lights (and the occluder companions) come up past this phase.
-export const LOCAL_LIGHT_VISIBILITY_FLOOR = 0.04;
+const LOCAL_LIGHT_VISIBILITY_FLOOR = 0.04;
 // 2.2 — the footprint march step count per ladder mode (the Canvas column
 // march in CanvasWaterState reads it too).
 export const FOOTPRINT_MARCH_STEPS = Object.freeze({ on: 8, 'four-steps': 4, off: 0 });

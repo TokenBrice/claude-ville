@@ -43,7 +43,7 @@
 
 import {
     ACTIONABLE_BUCKETS,
-    bucketForStatus,
+    bucketForAgent,
     isActionableBucket,
     waitAgeTier,
     waitAnchor,
@@ -92,7 +92,7 @@ export function attentionBannerState(agents, now = Date.now()) {
     let total = 0;
     let oldest = 0;
     for (const agent of agents || EMPTY) {
-        const bucket = bucketForStatus(agent?.status);
+        const bucket = bucketForAgent(agent);
         if (!isActionableBucket(bucket)) continue;
         counts[bucket]++;
         total++;
