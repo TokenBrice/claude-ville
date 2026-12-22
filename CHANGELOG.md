@@ -2,6 +2,16 @@
 
 ---
 
+## v0.80.2 — *The Archmage's Brim* · Dec 22, 2026
+
+Claude Opus villagers return to the two female archmage bodies—the pointed wizard hat and the dark hood—and no longer pick up cosmetic crowd helmets or caps.
+
+- **Retire `agent.claude.opus.c` (`47 → 46` roster).** Removes the bareheaded male elder Opus variant from `claudeville/src/config/models.json` (`spriteVariants` across all 8 Opus rows), `models.generated.js`, `manifest.yaml` (`assetVersion: 2026-12-22-retire-opus-c`), `ClaudeEffortHalo.js`, `author-roster-channels.mjs`, `anchors.json`, `roster-palettes.json`, and its 9 sprite/portrait files under `claudeville/assets/sprites/characters/agent.claude.opus.c/`.
+- **No cosmetic headgear on Opus.** Both surviving Opus bodies (`agent.claude.opus` and `agent.claude.opus.b`) declare `headCovered: true` and keep their authored wizard hat or hood cleanly without cosmetic overlays (`biretta`, `featherCap`, `strawHat`, `pinnedHood`, etc.).
+- **Tests and parity.** Adds regression assertions verifying Opus resolves strictly to `agent.claude.opus` and `agent.claude.opus.b` with `headCovered: true` and `null` head accessories, updates the 46-character roster counts across the sprite/portrait/LOD/material suites, and refreshes the 8 Opus digests in `identity-palette-parity.json`.
+
+---
+
 ## v0.80.1 — *The Dyer's Lantern* · Dec 22, 2026
 
 A pass over the look of the village. Robes, lamp posts and flowers keep their colour after dark, raised terraces catch the sun, the dusk sea turns violet, and snow lies where it used to miss. The World also starts and runs more smoothly, and a lead that is waiting on its subagents no longer shows as **YOUR MOVE**.
