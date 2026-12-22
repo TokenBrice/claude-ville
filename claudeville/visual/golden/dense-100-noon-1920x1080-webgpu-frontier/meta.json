@@ -18,7 +18,7 @@
     }
   },
   "caseId": "dense-100-noon-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-17T14:23:38.628Z",
+  "capturedAt": "2026-12-22T12:06:15.631Z",
   "scenario": "dense-100-agents",
   "hour": 12,
   "weather": "clear",
@@ -73,19 +73,19 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 12886,
-    "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e1:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:12,|retry:0|props:0",
-    "presentGeneration": 8,
+    "elapsedMs": 12461,
+    "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e2:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:10,|retry:0|props:0",
+    "presentGeneration": 9,
     "centerRgb": [
       62,
       95,
       111
     ],
     "greenFillShare": 0,
-    "distinctInteriorColors": 152
+    "distinctInteriorColors": 151
   },
   "attributionFormat": "r32uint",
-  "recordsCount": 1432,
+  "recordsCount": 1430,
   "marksCount": 0,
   "records": [
     {
@@ -2916,549 +2916,549 @@
     },
     {
       "index": 471,
-      "id": "ground:offshore:west.farShore.b",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 472,
       "id": "ground:offshore:prop.farShore.a",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 473,
+      "index": 472,
       "id": "ground:offshore:west.seaStack.a",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 474,
-      "id": "ground:offshore:west.farShore.a",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 475,
+      "index": 473,
       "id": "ground:offshore:west.seaStack.c",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 476,
+      "index": 474,
       "id": "ground:semantics",
       "layer": 0,
       "flags": 4
     },
     {
-      "index": 477,
+      "index": 475,
       "id": "ground:tree:1.5,4.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 478,
+      "index": 476,
       "id": "ground:tree:0.20583856413661672,6.862783565611549",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 479,
+      "index": 477,
       "id": "ground:tree:1.2407342159969907,9.074060076347912",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 480,
+      "index": 478,
       "id": "ground:tree:0.23072933281250751,11.101744227876585",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 481,
+      "index": 479,
       "id": "ground:tree:1.2418066934710466,10.274961804159545",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 482,
+      "index": 480,
       "id": "ground:tree:12.5,0.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 483,
+      "index": 481,
       "id": "ground:tree:2.378670951623222,10.71486245735281",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 484,
+      "index": 482,
       "id": "ground:tree:12.402744948023049,1.9367120292059088",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 485,
+      "index": 483,
       "id": "ground:tree:14.242454723495692,0.7724913513628512",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 486,
+      "index": 484,
       "id": "ground:tree:15.632516851272685,0.3078069291242167",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 487,
+      "index": 485,
       "id": "ground:building:archive",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 488,
+      "index": 486,
       "id": "ground:tree:2.558521970574645,20.709237116599063",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 489,
+      "index": 487,
       "id": "ground:claude-dense-72:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 490,
+      "index": 488,
       "id": "ground:claude-dense-72:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 491,
+      "index": 489,
       "id": "ground:claude-dense-89:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 492,
+      "index": 490,
       "id": "ground:claude-dense-89:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 493,
+      "index": 491,
       "id": "ground:codex-dense-49:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 494,
+      "index": 492,
       "id": "ground:codex-dense-49:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 495,
+      "index": 493,
       "id": "ground:codex-dense-97:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 496,
+      "index": 494,
       "id": "ground:codex-dense-97:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 497,
+      "index": 495,
       "id": "ground:tree:3.2,21.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 498,
+      "index": 496,
       "id": "ground:claude-dense-17:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 499,
+      "index": 497,
       "id": "ground:claude-dense-17:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 500,
+      "index": 498,
       "id": "ground:claude-dense-48:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 501,
+      "index": 499,
       "id": "ground:claude-dense-48:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 502,
+      "index": 500,
       "id": "ground:codex-dense-40:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 503,
+      "index": 501,
       "id": "ground:codex-dense-40:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 504,
+      "index": 502,
       "id": "ground:codex-dense-88:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 505,
+      "index": 503,
       "id": "ground:codex-dense-88:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 506,
+      "index": 504,
       "id": "ground:claude-dense-24:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 507,
+      "index": 505,
       "id": "ground:claude-dense-24:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 508,
+      "index": 506,
       "id": "ground:claude-dense-33:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 509,
+      "index": 507,
       "id": "ground:claude-dense-33:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 510,
+      "index": 508,
       "id": "ground:claude-dense-80:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 511,
+      "index": 509,
       "id": "ground:claude-dense-80:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 512,
+      "index": 510,
       "id": "ground:codex-dense-25:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 513,
+      "index": 511,
       "id": "ground:codex-dense-25:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 514,
+      "index": 512,
       "id": "ground:tree:4.4335123149254265,21.68343219163308",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 515,
+      "index": 513,
       "id": "ground:claude-dense-08:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 516,
+      "index": 514,
       "id": "ground:claude-dense-08:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 517,
+      "index": 515,
       "id": "ground:claude-dense-09:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 518,
+      "index": 516,
       "id": "ground:claude-dense-09:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 519,
+      "index": 517,
       "id": "ground:claude-dense-32:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 520,
+      "index": 518,
       "id": "ground:claude-dense-32:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 521,
+      "index": 519,
       "id": "ground:claude-dense-54:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 522,
+      "index": 520,
       "id": "ground:claude-dense-54:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 523,
+      "index": 521,
       "id": "ground:codex-dense-73:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 524,
+      "index": 522,
       "id": "ground:codex-dense-73:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 525,
+      "index": 523,
       "id": "ground:claude-dense-57:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 526,
+      "index": 524,
       "id": "ground:claude-dense-57:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 527,
+      "index": 525,
       "id": "ground:claude-dense-62:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 528,
+      "index": 526,
       "id": "ground:claude-dense-62:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 529,
+      "index": 527,
       "id": "ground:codex-dense-64:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 530,
+      "index": 528,
       "id": "ground:codex-dense-64:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 531,
+      "index": 529,
       "id": "ground:tree:21.16,7.69",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 532,
+      "index": 530,
       "id": "ground:claude-dense-51:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 533,
+      "index": 531,
       "id": "ground:claude-dense-65:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 534,
+      "index": 532,
       "id": "ground:claude-dense-65:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 535,
+      "index": 533,
       "id": "ground:codex-dense-70:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 536,
+      "index": 534,
       "id": "ground:codex-dense-70:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 537,
+      "index": 535,
       "id": "ground:building:command",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 538,
+      "index": 536,
       "id": "ground:claude-dense-45:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 539,
+      "index": 537,
       "id": "ground:claude-dense-45:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 540,
+      "index": 538,
       "id": "ground:claude-dense-38:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 541,
+      "index": 539,
       "id": "ground:claude-dense-38:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 542,
+      "index": 540,
       "id": "ground:claude-dense-14:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 543,
+      "index": 541,
       "id": "ground:claude-dense-14:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 544,
+      "index": 542,
       "id": "ground:codex-dense-37:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 545,
+      "index": 543,
       "id": "ground:codex-dense-37:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 546,
+      "index": 544,
       "id": "ground:claude-dense-30:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 547,
+      "index": 545,
       "id": "ground:claude-dense-30:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 548,
+      "index": 546,
       "id": "ground:claude-dense-53:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 549,
+      "index": 547,
       "id": "ground:claude-dense-53:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 550,
+      "index": 548,
       "id": "ground:claude-dense-60:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 551,
+      "index": 549,
       "id": "ground:claude-dense-60:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 552,
+      "index": 550,
       "id": "ground:codex-dense-22:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 553,
+      "index": 551,
       "id": "ground:codex-dense-22:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 554,
+      "index": 552,
       "id": "ground:codex-dense-85:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 555,
+      "index": 553,
       "id": "ground:codex-dense-85:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 556,
+      "index": 554,
       "id": "ground:building:portal",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 557,
+      "index": 555,
       "id": "ground:claude-dense-69:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 558,
+      "index": 556,
       "id": "ground:claude-dense-69:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 559,
+      "index": 557,
       "id": "ground:codex-dense-94:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 560,
+      "index": 558,
       "id": "ground:codex-dense-94:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 561,
+      "index": 559,
       "id": "ground:building:tavern",
       "layer": 0,
       "flags": 256
+    },
+    {
+      "index": 560,
+      "id": "ground:claude-dense-29:shadow",
+      "layer": 0,
+      "flags": 0
+    },
+    {
+      "index": 561,
+      "id": "ground:claude-dense-29:repo",
+      "layer": 0,
+      "flags": 0
     },
     {
       "index": 562,
@@ -3528,987 +3528,987 @@
     },
     {
       "index": 573,
-      "id": "ground:claude-dense-29:shadow",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 574,
-      "id": "ground:claude-dense-29:repo",
-      "layer": 0,
-      "flags": 0
-    },
-    {
-      "index": 575,
       "id": "ground:claude-dense-36:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 576,
+      "index": 574,
       "id": "ground:claude-dense-92:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 577,
+      "index": 575,
       "id": "ground:claude-dense-92:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 578,
+      "index": 576,
       "id": "ground:claude-dense-93:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 579,
+      "index": 577,
       "id": "ground:claude-dense-93:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 580,
+      "index": 578,
       "id": "ground:claude-dense-99:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 581,
+      "index": 579,
       "id": "ground:claude-dense-99:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 582,
+      "index": 580,
       "id": "ground:codex-dense-100:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 583,
+      "index": 581,
       "id": "ground:codex-dense-100:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 584,
+      "index": 582,
       "id": "ground:codex-dense-19:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 585,
+      "index": 583,
       "id": "ground:codex-dense-19:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 586,
+      "index": 584,
       "id": "ground:claude-dense-12:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 587,
+      "index": 585,
       "id": "ground:claude-dense-12:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 588,
+      "index": 586,
       "id": "ground:claude-dense-26:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 589,
+      "index": 587,
       "id": "ground:claude-dense-35:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 590,
+      "index": 588,
       "id": "ground:claude-dense-35:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 591,
+      "index": 589,
       "id": "ground:claude-dense-41:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 592,
+      "index": 590,
       "id": "ground:claude-dense-68:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 593,
+      "index": 591,
       "id": "ground:claude-dense-68:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 594,
+      "index": 592,
       "id": "ground:claude-dense-84:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 595,
+      "index": 593,
       "id": "ground:claude-dense-84:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 596,
+      "index": 594,
       "id": "ground:codex-dense-13:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 597,
+      "index": 595,
       "id": "ground:codex-dense-13:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 598,
+      "index": 596,
       "id": "ground:codex-dense-43:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 599,
+      "index": 597,
       "id": "ground:codex-dense-43:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 600,
+      "index": 598,
       "id": "ground:codex-dense-61:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 601,
+      "index": 599,
       "id": "ground:tree:2.5,36.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 602,
+      "index": 600,
       "id": "ground:claude-dense-11:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 603,
+      "index": 601,
       "id": "ground:claude-dense-59:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 604,
+      "index": 602,
       "id": "ground:claude-dense-59:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 605,
+      "index": 603,
       "id": "ground:claude-dense-66:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 606,
+      "index": 604,
       "id": "ground:codex-dense-28:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 607,
+      "index": 605,
       "id": "ground:codex-dense-28:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 608,
+      "index": 606,
       "id": "ground:codex-dense-91:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 609,
+      "index": 607,
       "id": "ground:tree:3.517650719810401,36.033640341226025",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 610,
+      "index": 608,
       "id": "ground:claude-dense-03:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 611,
+      "index": 609,
       "id": "ground:claude-dense-03:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 612,
+      "index": 610,
       "id": "ground:claude-dense-27:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 613,
+      "index": 611,
       "id": "ground:claude-dense-27:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 614,
+      "index": 612,
       "id": "ground:claude-dense-71:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 615,
+      "index": 613,
       "id": "ground:claude-dense-83:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 616,
+      "index": 614,
       "id": "ground:claude-dense-83:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 617,
+      "index": 615,
       "id": "ground:claude-dense-86:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 618,
+      "index": 616,
       "id": "ground:claude-dense-96:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 619,
+      "index": 617,
       "id": "ground:tree:4.629016934624382,35.60748193305184",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 620,
+      "index": 618,
       "id": "ground:building:watchtower",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 621,
+      "index": 619,
       "id": "ground:claude-dense-20:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 622,
+      "index": 620,
       "id": "ground:claude-dense-20:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 623,
+      "index": 621,
       "id": "ground:claude-dense-44:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 624,
+      "index": 622,
       "id": "ground:claude-dense-44:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 625,
+      "index": 623,
       "id": "ground:claude-dense-81:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 626,
+      "index": 624,
       "id": "ground:tree:4.171256151554371,37.68305018502724",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 627,
+      "index": 625,
       "id": "ground:tree:5.5,36.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 628,
+      "index": 626,
       "id": "ground:claude-dense-06:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 629,
+      "index": 627,
       "id": "ground:codex-dense-67:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 630,
+      "index": 628,
       "id": "ground:codex-dense-67:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 631,
+      "index": 629,
       "id": "ground:codex-dense-76:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 632,
+      "index": 630,
       "id": "ground:claude-dense-05:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 633,
+      "index": 631,
       "id": "ground:claude-dense-05:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 634,
+      "index": 632,
       "id": "ground:codex-dense-01:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 635,
+      "index": 633,
       "id": "ground:codex-dense-31:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 636,
+      "index": 634,
       "id": "ground:tree:4.790714324433066,38.7627454680276",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 637,
+      "index": 635,
       "id": "ground:tree:6.308589793250885,37.55125277035672",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 638,
+      "index": 636,
       "id": "ground:claude-dense-21:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 639,
+      "index": 637,
       "id": "ground:building:mine",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 640,
+      "index": 638,
       "id": "ground:tree:7.510496027725653,37.040108946238355",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 641,
+      "index": 639,
       "id": "ground:tree:15.95,28.7",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 642,
+      "index": 640,
       "id": "ground:tree:16.7,28",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 643,
+      "index": 641,
       "id": "ground:tree:17.6,27.4",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 644,
+      "index": 642,
       "id": "ground:codex-dense-16:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 645,
+      "index": 643,
       "id": "ground:tree:6.781732215193188,38.77678164171448",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 646,
+      "index": 644,
       "id": "ground:tree:8.517597457590902,37.16066260302196",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 647,
+      "index": 645,
       "id": "ground:tree:8.5,38.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 648,
+      "index": 646,
       "id": "ground:claude-dense-56:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 649,
+      "index": 647,
       "id": "ground:tree:9.616798380330811,37.59095578892417",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 650,
+      "index": 648,
       "id": "ground:tree:10.881756971041002,37.309058438645565",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 651,
+      "index": 649,
       "id": "ground:tree:9.647900225090051,38.718378405879776",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 652,
+      "index": 650,
       "id": "ground:tree:11.901777653131038,36.89362500136775",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 653,
+      "index": 651,
       "id": "ground:tree:22.854085365335923,27.079082055532762",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 654,
+      "index": 652,
       "id": "ground:tree:11.19980984040303,38.73894739084062",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 655,
+      "index": 653,
       "id": "ground:codex-dense-58:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 656,
+      "index": 654,
       "id": "ground:codex-dense-58:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 657,
+      "index": 655,
       "id": "ground:tree:21.773645968240494,28.89492773863286",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 658,
+      "index": 656,
       "id": "ground:tree:13.344345155722863,37.37907989539897",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 659,
+      "index": 657,
       "id": "ground:claude-dense-39:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 660,
+      "index": 658,
       "id": "ground:claude-dense-39:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 661,
+      "index": 659,
       "id": "ground:claude-dense-63:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 662,
+      "index": 660,
       "id": "ground:claude-dense-63:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 663,
+      "index": 661,
       "id": "ground:tree:12.739442147671344,38.70445871786906",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 664,
+      "index": 662,
       "id": "ground:tree:23.315023307251163,28.384508402467517",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 665,
+      "index": 663,
       "id": "ground:claude-dense-15:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 666,
+      "index": 664,
       "id": "ground:claude-dense-15:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 667,
+      "index": 665,
       "id": "ground:codex-dense-34:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 668,
+      "index": 666,
       "id": "ground:codex-dense-34:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 669,
+      "index": 667,
       "id": "ground:tree:15.286675873035422,37.53235281699167",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 670,
+      "index": 668,
       "id": "ground:claude-dense-23:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 671,
+      "index": 669,
       "id": "ground:claude-dense-23:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 672,
+      "index": 670,
       "id": "ground:building:forge",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 673,
+      "index": 671,
       "id": "ground:claude-dense-18:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 674,
+      "index": 672,
       "id": "ground:claude-dense-18:working",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 675,
+      "index": 673,
       "id": "ground:tree:16.262915781232003,38.55027870606093",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 676,
+      "index": 674,
       "id": "ground:codex-dense-07:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 677,
+      "index": 675,
       "id": "ground:codex-dense-07:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 678,
+      "index": 676,
       "id": "ground:claude-dense-74:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 679,
+      "index": 677,
       "id": "ground:claude-dense-74:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 680,
+      "index": 678,
       "id": "ground:claude-dense-98:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 681,
+      "index": 679,
       "id": "ground:claude-dense-98:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 682,
+      "index": 680,
       "id": "ground:codex-dense-10:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 683,
+      "index": 681,
       "id": "ground:codex-dense-10:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 684,
+      "index": 682,
       "id": "ground:claude-dense-02:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 685,
+      "index": 683,
       "id": "ground:claude-dense-02:repo",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 686,
+      "index": 684,
       "id": "ground:claude-dense-90:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 687,
+      "index": 685,
       "id": "ground:tree:20.775193776607594,36.94274888185559",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 688,
+      "index": 686,
       "id": "ground:codex-dense-82:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 689,
+      "index": 687,
       "id": "ground:building:taskboard",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 690,
+      "index": 688,
       "id": "ground:claude-dense-95:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 691,
+      "index": 689,
       "id": "ground:codex-dense-55:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 692,
+      "index": 690,
       "id": "ground:codex-dense-79:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 693,
+      "index": 691,
       "id": "ground:claude-dense-42:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 694,
+      "index": 692,
       "id": "ground:tree:29.8,31",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 695,
+      "index": 693,
       "id": "ground:tree:22.27331636103648,38.72460465244339",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 696,
+      "index": 694,
       "id": "ground:claude-dense-47:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 697,
+      "index": 695,
       "id": "ground:claude-dense-87:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 698,
+      "index": 696,
       "id": "ground:tree:29.79960291672329,32.01823368748283",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 699,
+      "index": 697,
       "id": "ground:tree:23.5,38.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 700,
+      "index": 698,
       "id": "ground:claude-dense-50:shadow",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 701,
+      "index": 699,
       "id": "ground:tree:24.39559614391898,38.03926504544447",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 702,
+      "index": 700,
       "id": "ground:tree:30.419107861952973,32.73822349260691",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 703,
+      "index": 701,
       "id": "ground:tree:29.47655833693041,33.78742217106245",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 704,
+      "index": 702,
       "id": "ground:tree:25.404906447070566,38.488535798807305",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 705,
+      "index": 703,
       "id": "ground:tree:30.5,34.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 706,
+      "index": 704,
       "id": "ground:tree:29.468076473357367,35.73577256611459",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 707,
+      "index": 705,
       "id": "ground:tree:30.723160455624054,35.4934784401514",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 708,
+      "index": 706,
       "id": "ground:tree:29.27054032333483,37.79715793847736",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 709,
+      "index": 707,
       "id": "ground:tree:30.35371274528404,37.36950208771721",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 710,
+      "index": 708,
       "id": "ground:tree:31.752625863216213,36.4792624679998",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 711,
+      "index": 709,
       "id": "ground:tree:30.287475396886222,38.42266364532769",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 712,
+      "index": 710,
       "id": "ground:tree:32.294700774276414,37.53893253131507",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 713,
+      "index": 711,
       "id": "ground:tree:31.5,38.5",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 714,
+      "index": 712,
       "id": "ground:tree:33.26243635652725,38.56494681817405",
       "layer": 0,
       "flags": 256
     },
     {
-      "index": 715,
+      "index": 713,
       "id": "cache-water:prop.well:12.5,27.5",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 716,
+      "index": 714,
       "id": "cache-water:prop.archiveCistern:1,18",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 717,
+      "index": 715,
       "id": "cache-emitter:prop.lantern:12.5,35.4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 718,
+      "index": 716,
       "id": "cache-emitter:prop.lantern:11.2,17.3",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 719,
+      "index": 717,
       "id": "cache-emitter:prop.lantern:22.5,19.75",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 720,
+      "index": 718,
       "id": "cache-emitter:prop.lantern:6,22",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 721,
+      "index": 719,
       "id": "cache-emitter:prop.lantern:14,30",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 722,
+      "index": 720,
       "id": "cache-emitter:prop.lantern:19,29",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 723,
+      "index": 721,
       "id": "cache-emitter:prop.lantern:20,32",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 724,
+      "index": 722,
       "id": "cache-emitter:prop.lantern:18,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 725,
+      "index": 723,
       "id": "cache-emitter:prop.lantern:18,37",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 726,
+      "index": 724,
       "id": "cache-emitter:prop.lantern:6,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 727,
+      "index": 725,
       "id": "cache-emitter:prop.lantern:9,36",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 728,
+      "index": 726,
       "id": "cache-emitter:prop.lantern:25,21",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 729,
+      "index": 727,
       "id": "cache-emitter:prop.lantern:10,12",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 730,
+      "index": 728,
       "id": "cache-emitter:prop.lantern:15,7",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 731,
+      "index": 729,
       "id": "cache-emitter:prop.lantern:23,13",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 732,
+      "index": 730,
       "id": "cache-emitter:prop.lantern:27,17",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 733,
+      "index": 731,
       "id": "cache-emitter:prop.lantern:30,30",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 734,
+      "index": 732,
       "id": "cache-emitter:prop.lantern:21,35",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 735,
+      "index": 733,
       "id": "cache-emitter:prop.lantern:16.5,26.4",
       "layer": 0,
       "flags": 0
     },
     {
-      "index": 736,
+      "index": 734,
       "id": "cache-emitter:prop.lantern:19.6,21.6",
       "layer": 0,
       "flags": 0
+    },
+    {
+      "index": 735,
+      "id": "prop:veg.cattailClump:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 736,
+      "id": "prop:veg.reedClump:whole",
+      "layer": 0,
+      "flags": 1
     },
     {
       "index": 737,
@@ -4518,7 +4518,7 @@
     },
     {
       "index": 738,
-      "id": "prop:veg.reedClump:whole",
+      "id": "prop:veg.cattailClump:whole",
       "layer": 0,
       "flags": 1
     },
@@ -4530,15 +4530,15 @@
     },
     {
       "index": 740,
-      "id": "prop:veg.cattailClump:whole",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
-      "flags": 1
+      "flags": 262145
     },
     {
       "index": 741,
-      "id": "prop:veg.cattailClump:whole",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
-      "flags": 1
+      "flags": 262145
     },
     {
       "index": 742,
@@ -4548,9 +4548,9 @@
     },
     {
       "index": 743,
-      "id": "prop:fantasy.tree:whole",
+      "id": "prop:prop.windmill:whole",
       "layer": 0,
-      "flags": 262145
+      "flags": 266241
     },
     {
       "index": 744,
@@ -4560,63 +4560,63 @@
     },
     {
       "index": 745,
-      "id": "prop:prop.windmill:whole",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
-      "flags": 266241
+      "flags": 262145
     },
     {
       "index": 746,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 747,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 748,
       "id": "prop:prop.quotaTerraceApron:whole",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 749,
+      "index": 747,
       "id": "prop:prop.quotaPillar:whole",
       "layer": 0,
       "flags": 262161
+    },
+    {
+      "index": 748,
+      "id": "prop:prop.quotaPillar:whole",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 749,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
     },
     {
       "index": 750,
-      "id": "prop:prop.quotaPillar:whole",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
-      "flags": 262161
+      "flags": 262145
     },
     {
       "index": 751,
-      "id": "prop:fantasy.tree:whole",
+      "id": "prop:prop.quotaPillar:whole",
       "layer": 0,
-      "flags": 262145
+      "flags": 262161
     },
     {
       "index": 752,
+      "id": "prop:prop.quotaPillar:whole",
+      "layer": 0,
+      "flags": 262161
+    },
+    {
+      "index": 753,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 753,
-      "id": "prop:prop.quotaPillar:whole",
-      "layer": 0,
-      "flags": 262161
-    },
-    {
       "index": 754,
-      "id": "prop:prop.quotaPillar:whole",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
-      "flags": 262161
+      "flags": 262145
     },
     {
       "index": 755,
@@ -4626,2227 +4626,2227 @@
     },
     {
       "index": 756,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 757,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 758,
       "id": "prop:veg.boulder.mossy.small:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 759,
+      "index": 757,
       "id": "prop:civic.pine.1.26:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 760,
+      "index": 758,
       "id": "building.archive:column:0",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 761,
+      "index": 759,
       "id": "prop.lagoonSpillway:1,19.5",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 762,
+      "index": 760,
       "id": "building.archive:column:1",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 763,
+      "index": 761,
       "id": "building.archive:column:1:part:bellLouvre",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 764,
+      "index": 762,
       "id": "prop:veg.boulder.mossy.small:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 765,
+      "index": 763,
       "id": "prop:civic.cypress.2.64:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 766,
+      "index": 764,
       "id": "building.archive:column:2",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 767,
+      "index": 765,
       "id": "building.archive:column:2:part:bellLouvre",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 768,
+      "index": 766,
       "id": "prop.lagoonSpillway:1,20.5",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 769,
+      "index": 767,
       "id": "building.archive:column:3",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 770,
+      "index": 768,
       "id": "building.archive:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 771,
+      "index": 769,
       "id": "prop:civic.pine.9.69:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 772,
+      "index": 770,
       "id": "building.archive:column:16",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 773,
+      "index": 771,
       "id": "building.archive:column:4",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 774,
+      "index": 772,
       "id": "building.archive:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 775,
+      "index": 773,
       "id": "prop:guild.archive.stacks:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 776,
+      "index": 774,
       "id": "building.archive:column:15",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 777,
+      "index": 775,
       "id": "prop.lagoonSpillway:1,21.5",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 778,
+      "index": 776,
       "id": "building.archive:column:5",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 779,
+      "index": 777,
       "id": "building.archive:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 780,
+      "index": 778,
       "id": "prop:guild.archive.stacks:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 781,
+      "index": 779,
       "id": "building.archive:column:14",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 782,
+      "index": 780,
       "id": "building.archive:column:6",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 783,
+      "index": 781,
       "id": "building.archive:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 784,
+      "index": 782,
       "id": "prop:guild.archive.stacks:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 785,
+      "index": 783,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 786,
+      "index": 784,
       "id": "building.archive:column:13",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 787,
+      "index": 785,
       "id": "building.archive:column:13:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 788,
+      "index": 786,
       "id": "building.archive:column:7",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 789,
+      "index": 787,
       "id": "building.archive:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 790,
+      "index": 788,
       "id": "prop:civic.lectern.4.73:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 791,
+      "index": 789,
       "id": "prop:guild.archive.stacks:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 792,
+      "index": 790,
       "id": "building.archive:column:12",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 793,
+      "index": 791,
       "id": "building.archive:column:12:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 794,
+      "index": 792,
       "id": "agent:claude-dense-72",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 795,
+      "index": 793,
       "id": "agent:claude-dense-89",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 796,
+      "index": 794,
       "id": "agent:codex-dense-49",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 797,
+      "index": 795,
       "id": "agent:codex-dense-49-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 798,
+      "index": 796,
       "id": "agent:codex-dense-97-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 799,
+      "index": 797,
       "id": "agent:codex-dense-97",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 800,
+      "index": 798,
       "id": "building.archive:column:8",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 801,
+      "index": 799,
       "id": "building.archive:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 802,
+      "index": 800,
       "id": "prop:guild.archive.stacks:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 803,
+      "index": 801,
       "id": "building.archive:column:11",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 804,
+      "index": 802,
       "id": "building.archive:column:11:part:door",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 805,
+      "index": 803,
       "id": "building.archive:column:9",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 806,
+      "index": 804,
       "id": "building.archive:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 807,
+      "index": 805,
       "id": "prop:guild.archive.stacks:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 808,
+      "index": 806,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 809,
+      "index": 807,
       "id": "building.archive:column:10",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 810,
+      "index": 808,
       "id": "building.archive:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 811,
+      "index": 809,
       "id": "agent:claude-dense-17",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 812,
+      "index": 810,
       "id": "agent:claude-dense-48",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 813,
+      "index": 811,
       "id": "agent:codex-dense-40",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 814,
+      "index": 812,
       "id": "agent:codex-dense-40-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 815,
+      "index": 813,
       "id": "agent:codex-dense-88",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 816,
+      "index": 814,
       "id": "agent:codex-dense-88-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 817,
+      "index": 815,
       "id": "prop:guild.archive.stacks:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 818,
+      "index": 816,
       "id": "agent:claude-dense-24",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 819,
+      "index": 817,
       "id": "agent:claude-dense-33",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 820,
+      "index": 818,
       "id": "agent:claude-dense-80",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 821,
+      "index": 819,
       "id": "agent:codex-dense-25",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 822,
+      "index": 820,
       "id": "agent:codex-dense-25-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 823,
+      "index": 821,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 824,
+      "index": 822,
       "id": "prop:civic.cypress.8.24:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 825,
+      "index": 823,
       "id": "prop:civic.lectern.7.76:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 826,
+      "index": 824,
       "id": "prop:civic.lectern.10.25:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 827,
+      "index": 825,
       "id": "agent:claude-dense-08",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 828,
+      "index": 826,
       "id": "agent:claude-dense-09",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 829,
+      "index": 827,
       "id": "agent:claude-dense-32",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 830,
+      "index": 828,
       "id": "agent:claude-dense-54",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 831,
+      "index": 829,
       "id": "agent:codex-dense-73-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 832,
+      "index": 830,
       "id": "agent:codex-dense-73",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 833,
+      "index": 831,
       "id": "agent:claude-dense-57",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 834,
+      "index": 832,
       "id": "agent:claude-dense-62",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 835,
+      "index": 833,
       "id": "agent:codex-dense-64-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 836,
+      "index": 834,
       "id": "agent:codex-dense-64",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 837,
+      "index": 835,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 838,
+      "index": 836,
       "id": "agent:claude-dense-51:seat-stone:back",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 839,
+      "index": 837,
       "id": "agent:claude-dense-51",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 840,
+      "index": 838,
       "id": "agent:claude-dense-51:seat-stone:front",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 841,
+      "index": 839,
       "id": "agent:claude-dense-65",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 842,
+      "index": 840,
       "id": "agent:codex-dense-70-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 843,
+      "index": 841,
       "id": "agent:codex-dense-70",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 844,
+      "index": 842,
       "id": "building.command:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 845,
+      "index": 843,
       "id": "building.command:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 846,
+      "index": 844,
       "id": "building.command:column:1:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 847,
+      "index": 845,
       "id": "prop:bridge.rail.west-river-plank.0:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 848,
+      "index": 846,
       "id": "agent:claude-dense-45",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 849,
+      "index": 847,
       "id": "building.command:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 850,
+      "index": 848,
       "id": "building.command:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 851,
+      "index": 849,
       "id": "prop:bridge.rail.west-river-plank.1:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 852,
+      "index": 850,
       "id": "building.command:column:17",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 853,
+      "index": 851,
       "id": "building.command:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 854,
+      "index": 852,
       "id": "building.command:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 855,
+      "index": 853,
       "id": "building.command:column:3:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 856,
+      "index": 854,
       "id": "prop:bridge.rail.west-river-plank.2:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 857,
+      "index": 855,
       "id": "prop:quarry.aqueduct:whole",
       "layer": 0,
-      "flags": 17
+      "flags": 4113
     },
     {
-      "index": 858,
+      "index": 856,
       "id": "prop:veg.boulder.mossy.small:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 859,
+      "index": 857,
       "id": "building.command:column:16",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 860,
+      "index": 858,
       "id": "agent:claude-dense-38",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 861,
+      "index": 859,
       "id": "building.command:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 862,
+      "index": 860,
       "id": "building.command:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 863,
+      "index": 861,
       "id": "building.command:column:4:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 864,
+      "index": 862,
       "id": "prop:bridge.rail.west-river-plank.3:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 865,
+      "index": 863,
       "id": "building.command:column:15",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 866,
+      "index": 864,
       "id": "building.command:column:15:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 867,
+      "index": 865,
       "id": "building.command:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 868,
+      "index": 866,
       "id": "building.command:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 869,
+      "index": 867,
       "id": "building.command:column:5:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 870,
+      "index": 868,
       "id": "prop:bridge.rail.west-river-plank.4:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 871,
+      "index": 869,
       "id": "building.command:column:14",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 872,
+      "index": 870,
       "id": "building.command:column:14:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 873,
+      "index": 871,
       "id": "agent:claude-dense-14",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 874,
+      "index": 872,
       "id": "agent:codex-dense-37",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 875,
+      "index": 873,
       "id": "agent:codex-dense-37-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 876,
+      "index": 874,
       "id": "building.command:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 877,
+      "index": 875,
       "id": "building.command:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 878,
+      "index": 876,
       "id": "building.command:column:6:part:gate",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 879,
+      "index": 877,
       "id": "prop:bridge.rail.west-river-plank.5:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 880,
+      "index": 878,
       "id": "prop:guild.command.portico:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 881,
+      "index": 879,
       "id": "building.command:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 882,
+      "index": 880,
       "id": "building.command:column:13:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 883,
+      "index": 881,
       "id": "building.command:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 884,
+      "index": 882,
       "id": "building.command:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 885,
+      "index": 883,
       "id": "prop:guild.command.portico:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 886,
+      "index": 884,
       "id": "prop:bridge.rail.west-river-plank.6:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 887,
+      "index": 885,
       "id": "prop:calendar.harvest-pumpkins-civic:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 888,
+      "index": 886,
       "id": "building.command:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 889,
+      "index": 887,
       "id": "building.command:column:12:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 890,
+      "index": 888,
       "id": "agent:claude-dense-30",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 891,
+      "index": 889,
       "id": "agent:claude-dense-53",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 892,
+      "index": 890,
       "id": "agent:claude-dense-60",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 893,
+      "index": 891,
       "id": "agent:codex-dense-22",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 894,
+      "index": 892,
       "id": "agent:codex-dense-22-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 895,
+      "index": 893,
       "id": "agent:codex-dense-85",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 896,
+      "index": 894,
       "id": "agent:codex-dense-85-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 897,
+      "index": 895,
       "id": "building.command:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 898,
+      "index": 896,
       "id": "building.command:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 899,
+      "index": 897,
       "id": "prop:guild.command.portico:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 900,
+      "index": 898,
       "id": "building.portal:column:15",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 901,
+      "index": 899,
       "id": "prop:bridge.rail.west-river-plank.7:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 902,
+      "index": 900,
       "id": "building.portal:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 903,
+      "index": 901,
       "id": "building.command:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 904,
+      "index": 902,
       "id": "building.command:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 905,
+      "index": 903,
       "id": "building.command:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 906,
+      "index": 904,
       "id": "building.command:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 907,
+      "index": 905,
       "id": "prop:guild.command.portico:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 908,
+      "index": 906,
       "id": "building.portal:column:14",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 909,
+      "index": 907,
       "id": "building.portal:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 910,
+      "index": 908,
       "id": "prop:guild.portal.westWing:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 911,
+      "index": 909,
       "id": "building.command:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 912,
+      "index": 910,
       "id": "building.command:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 913,
+      "index": 911,
       "id": "agent:claude-dense-69",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 914,
+      "index": 912,
       "id": "agent:codex-dense-94",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 915,
+      "index": 913,
       "id": "agent:codex-dense-94-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 916,
+      "index": 914,
       "id": "prop:guild.command.portico:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 917,
+      "index": 915,
       "id": "building.portal:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 918,
+      "index": 916,
       "id": "building.portal:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 919,
+      "index": 917,
       "id": "prop:guild.portal.westWing:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 920,
+      "index": 918,
       "id": "prop:guild.command.portico:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 921,
+      "index": 919,
       "id": "building.portal:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 922,
+      "index": 920,
       "id": "building.portal:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 923,
+      "index": 921,
       "id": "prop:guild.portal.westWing:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 924,
+      "index": 922,
       "id": "building.tavern:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 925,
+      "index": 923,
       "id": "building.tavern:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 926,
+      "index": 924,
       "id": "building.tavern:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 927,
+      "index": 925,
       "id": "building.tavern:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 928,
+      "index": 926,
       "id": "building.tavern:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 929,
+      "index": 927,
       "id": "building.tavern:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 930,
+      "index": 928,
       "id": "prop:prop.plazaFountain:whole",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 931,
-      "id": "agent:claude-dense-75",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 932,
-      "id": "agent:claude-dense-77",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 933,
-      "id": "agent:claude-dense-78",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 934,
-      "id": "agent:codex-dense-04",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 935,
-      "id": "agent:codex-dense-04-weapon-front",
-      "layer": 5,
-      "flags": 1
-    },
-    {
-      "index": 936,
-      "id": "agent:codex-dense-46:seat-stone:back",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 937,
-      "id": "agent:codex-dense-46",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 938,
-      "id": "agent:codex-dense-46-weapon-front",
-      "layer": 5,
-      "flags": 1
-    },
-    {
-      "index": 939,
-      "id": "agent:codex-dense-46:seat-stone:front",
-      "layer": 6,
-      "flags": 1
-    },
-    {
-      "index": 940,
-      "id": "agent:codex-dense-52-weapon-back",
-      "layer": 1,
-      "flags": 1
-    },
-    {
-      "index": 941,
-      "id": "agent:codex-dense-52",
-      "layer": 2,
-      "flags": 16417
-    },
-    {
-      "index": 942,
-      "id": "prop:prop.plazaFountainWater:whole",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 943,
-      "id": "prop:guild.command.portico:column:0",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 944,
-      "id": "building.portal:column:11",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 945,
-      "id": "building.tavern:column:6",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 946,
-      "id": "building.portal:column:4",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 947,
-      "id": "prop:guild.portal.westWing:column:3",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 948,
-      "id": "prop:civic.dispatch.17.35:whole",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 949,
-      "id": "prop:guild.portal.eastWing:column:4",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 950,
-      "id": "building.portal:column:10",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 951,
-      "id": "prop:guild.portal.westWing:column:4",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 952,
-      "id": "building.tavern:column:7",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 953,
-      "id": "building.tavern:column:7:glass",
-      "layer": 0,
-      "flags": 294929
-    },
-    {
-      "index": 954,
-      "id": "prop:guild.portal.eastWing:column:3",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 955,
-      "id": "building.portal:column:5",
-      "layer": 0,
-      "flags": 360465
-    },
-    {
-      "index": 956,
-      "id": "prop:rest-seat.stool.tavern-bar-w.back:whole",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 957,
+      "index": 929,
       "id": "agent:claude-dense-29",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 958,
+      "index": 930,
+      "id": "agent:claude-dense-75",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 931,
+      "id": "agent:claude-dense-77",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 932,
+      "id": "agent:claude-dense-78",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 933,
+      "id": "agent:codex-dense-04",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 934,
+      "id": "agent:codex-dense-04-weapon-front",
+      "layer": 5,
+      "flags": 1
+    },
+    {
+      "index": 935,
+      "id": "agent:codex-dense-46:seat-stone:back",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 936,
+      "id": "agent:codex-dense-46",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 937,
+      "id": "agent:codex-dense-46-weapon-front",
+      "layer": 5,
+      "flags": 1
+    },
+    {
+      "index": 938,
+      "id": "agent:codex-dense-46:seat-stone:front",
+      "layer": 6,
+      "flags": 1
+    },
+    {
+      "index": 939,
+      "id": "agent:codex-dense-52-weapon-back",
+      "layer": 1,
+      "flags": 1
+    },
+    {
+      "index": 940,
+      "id": "agent:codex-dense-52",
+      "layer": 2,
+      "flags": 16417
+    },
+    {
+      "index": 941,
+      "id": "prop:prop.plazaFountainWater:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 942,
+      "id": "prop:guild.command.portico:column:0",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 943,
+      "id": "building.portal:column:11",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 944,
+      "id": "building.tavern:column:6",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 945,
+      "id": "building.portal:column:4",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 946,
+      "id": "prop:guild.portal.westWing:column:3",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 947,
+      "id": "prop:civic.dispatch.17.35:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 948,
+      "id": "prop:guild.portal.eastWing:column:4",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 949,
+      "id": "building.portal:column:10",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 950,
+      "id": "prop:guild.portal.westWing:column:4",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 951,
+      "id": "building.tavern:column:7",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 952,
+      "id": "building.tavern:column:7:glass",
+      "layer": 0,
+      "flags": 294929
+    },
+    {
+      "index": 953,
+      "id": "prop:guild.portal.eastWing:column:3",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 954,
+      "id": "building.portal:column:5",
+      "layer": 0,
+      "flags": 360465
+    },
+    {
+      "index": 955,
+      "id": "prop:rest-seat.stool.tavern-bar-w.back:whole",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 956,
       "id": "agent:claude-dense-36",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 959,
+      "index": 957,
       "id": "agent:claude-dense-36:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 960,
+      "index": 958,
       "id": "agent:claude-dense-92",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 961,
+      "index": 959,
       "id": "agent:claude-dense-93",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 962,
+      "index": 960,
       "id": "agent:claude-dense-99",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 963,
+      "index": 961,
       "id": "agent:codex-dense-100",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 964,
+      "index": 962,
       "id": "agent:codex-dense-100-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 965,
+      "index": 963,
       "id": "agent:codex-dense-19",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 966,
+      "index": 964,
       "id": "agent:codex-dense-19-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 967,
+      "index": 965,
       "id": "building.portal:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 968,
+      "index": 966,
       "id": "building.portal:column:9:part:portalGlow",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 969,
+      "index": 967,
       "id": "prop:rest-seat.stool.tavern-bar-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 970,
+      "index": 968,
       "id": "building.tavern:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 971,
+      "index": 969,
       "id": "building.tavern:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 972,
+      "index": 970,
       "id": "prop:civic.cypress.18.17:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 973,
+      "index": 971,
       "id": "prop:guild.portal.eastWing:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 974,
+      "index": 972,
       "id": "building.portal:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 975,
+      "index": 973,
       "id": "building.portal:column:6:part:portalGlow",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 976,
+      "index": 974,
       "id": "building.portal:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 977,
+      "index": 975,
       "id": "building.portal:column:8:part:portalGlow",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 978,
+      "index": 976,
       "id": "building.tavern:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 979,
+      "index": 977,
       "id": "building.tavern:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 980,
+      "index": 978,
       "id": "prop:guild.portal.eastWing:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 981,
+      "index": 979,
       "id": "building.portal:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 982,
+      "index": 980,
       "id": "building.portal:column:7:part:portalGlow",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 983,
+      "index": 981,
       "id": "prop:guild.tavern.arbor:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 984,
+      "index": 982,
       "id": "prop:rest-seat.stool.tavern-bar-mid.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 985,
+      "index": 983,
       "id": "prop:prop.harborBeaconBuoy:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 986,
+      "index": 984,
       "id": "agent:claude-dense-12",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 987,
+      "index": 985,
       "id": "agent:claude-dense-26",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 988,
+      "index": 986,
       "id": "agent:claude-dense-26:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 989,
+      "index": 987,
       "id": "agent:claude-dense-35",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 990,
+      "index": 988,
       "id": "agent:claude-dense-41:seat-stone:back",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 991,
+      "index": 989,
       "id": "agent:claude-dense-41",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 992,
+      "index": 990,
       "id": "agent:claude-dense-41:seat-stone:front",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 993,
+      "index": 991,
       "id": "agent:claude-dense-68",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 994,
+      "index": 992,
       "id": "agent:claude-dense-84",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 995,
+      "index": 993,
       "id": "agent:codex-dense-13",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 996,
+      "index": 994,
       "id": "agent:codex-dense-13-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 997,
+      "index": 995,
       "id": "agent:codex-dense-43",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 998,
+      "index": 996,
       "id": "agent:codex-dense-43-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 999,
+      "index": 997,
       "id": "agent:codex-dense-61-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1000,
+      "index": 998,
       "id": "agent:codex-dense-61",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1001,
+      "index": 999,
       "id": "prop:rest-seat.stool.tavern-bar-mid.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1002,
+      "index": 1000,
       "id": "building.tavern:column:17",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1003,
+      "index": 1001,
       "id": "prop:tavern-arcade:column:0",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1004,
+      "index": 1002,
       "id": "building.tavern:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1005,
+      "index": 1003,
       "id": "building.tavern:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1006,
+      "index": 1004,
       "id": "prop:guild.portal.eastWing:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1007,
+      "index": 1005,
       "id": "prop:guild.tavern.arbor:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1008,
+      "index": 1006,
       "id": "prop:tavern-arcade:column:1",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1009,
+      "index": 1007,
       "id": "building.tavern:column:16",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1010,
+      "index": 1008,
       "id": "building.tavern:column:16:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1011,
+      "index": 1009,
       "id": "prop:tavern-arcade:column:2",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1012,
+      "index": 1010,
       "id": "prop:guild.tavern.arbor:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1013,
+      "index": 1011,
       "id": "prop:rest-seat.stool.tavern-bar-e.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1014,
+      "index": 1012,
       "id": "prop:tavern-arcade:column:3",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1015,
+      "index": 1013,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1016,
+      "index": 1014,
       "id": "agent:claude-dense-11",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1017,
+      "index": 1015,
       "id": "agent:claude-dense-11:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 1018,
+      "index": 1016,
       "id": "agent:claude-dense-59",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1019,
+      "index": 1017,
       "id": "agent:claude-dense-66",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1020,
+      "index": 1018,
       "id": "agent:codex-dense-28",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1021,
+      "index": 1019,
       "id": "agent:codex-dense-28-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1022,
+      "index": 1020,
       "id": "agent:codex-dense-91-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1023,
+      "index": 1021,
       "id": "agent:codex-dense-91",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1024,
+      "index": 1022,
       "id": "prop:rest-seat.stool.tavern-bar-e.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1025,
+      "index": 1023,
       "id": "building.tavern:column:15",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1026,
+      "index": 1024,
       "id": "building.tavern:column:15:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1027,
+      "index": 1025,
       "id": "prop:tavern-arcade:column:4",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1028,
+      "index": 1026,
       "id": "building.watchtower:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1029,
+      "index": 1027,
       "id": "prop:guild.tavern.arbor:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1030,
+      "index": 1028,
       "id": "prop:guild.watchtower.glass:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1031,
+      "index": 1029,
       "id": "prop:tavern-arcade:column:5",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1032,
+      "index": 1030,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1033,
+      "index": 1031,
       "id": "building.tavern:column:14",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1034,
+      "index": 1032,
       "id": "building.tavern:column:14:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1035,
+      "index": 1033,
       "id": "prop:tavern-arcade:column:6",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1036,
+      "index": 1034,
       "id": "building.watchtower:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1037,
+      "index": 1035,
       "id": "building.watchtower:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1038,
+      "index": 1036,
       "id": "prop:guild.tavern.arbor:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1039,
+      "index": 1037,
       "id": "prop:guild.watchtower.glass:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1040,
+      "index": 1038,
       "id": "prop:tavern-arcade:column:7",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1041,
+      "index": 1039,
       "id": "agent:claude-dense-03",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1042,
+      "index": 1040,
       "id": "agent:claude-dense-27",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1043,
+      "index": 1041,
       "id": "agent:claude-dense-71",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1044,
+      "index": 1042,
       "id": "agent:claude-dense-83",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1045,
+      "index": 1043,
       "id": "agent:claude-dense-86",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1046,
+      "index": 1044,
       "id": "agent:claude-dense-96",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1047,
+      "index": 1045,
       "id": "building.tavern:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1048,
+      "index": 1046,
       "id": "building.tavern:column:13:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1049,
+      "index": 1047,
       "id": "prop:tavern-arcade:column:8",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1050,
+      "index": 1048,
       "id": "building.watchtower:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1051,
+      "index": 1049,
       "id": "building.watchtower:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1052,
+      "index": 1050,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1053,
+      "index": 1051,
       "id": "prop:guild.watchtower.glass:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1054,
+      "index": 1052,
       "id": "prop:guild.tavern.arbor:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1055,
+      "index": 1053,
       "id": "prop:tavern-arcade:column:9",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1056,
+      "index": 1054,
       "id": "prop:guild.tavern.bench:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1057,
+      "index": 1055,
       "id": "building.tavern:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1058,
+      "index": 1056,
       "id": "building.tavern:column:12:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1059,
+      "index": 1057,
       "id": "prop:tavern-arcade:column:10",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1060,
+      "index": 1058,
       "id": "building.watchtower:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1061,
+      "index": 1059,
       "id": "building.watchtower:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1062,
+      "index": 1060,
       "id": "building.watchtower:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1063,
+      "index": 1061,
       "id": "prop:guild.tavern.arbor:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1064,
+      "index": 1062,
       "id": "prop:tavern-arcade:column:11",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1065,
+      "index": 1063,
       "id": "prop:prop.harborBeaconBuoy:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1066,
+      "index": 1064,
       "id": "agent:claude-dense-20",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1067,
+      "index": 1065,
       "id": "agent:claude-dense-44",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1068,
+      "index": 1066,
       "id": "agent:claude-dense-81",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1069,
+      "index": 1067,
       "id": "prop:bridge.rail.central-river-bridge:column:19",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1070,
+      "index": 1068,
       "id": "prop:bridge.rail.central-river-bridge:column:20",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1071,
+      "index": 1069,
       "id": "prop:bridge.rail.central-river-bridge:column:21",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1072,
+      "index": 1070,
       "id": "prop:bridge.rail.central-river-bridge:column:22",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1073,
+      "index": 1071,
       "id": "prop:guild.tavern.bench:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1074,
+      "index": 1072,
       "id": "prop:bridge.rail.central-river-bridge:column:18",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1075,
+      "index": 1073,
       "id": "building.tavern:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1076,
+      "index": 1074,
       "id": "building.tavern:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1077,
+      "index": 1075,
       "id": "prop:tavern-arcade:column:12",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1078,
+      "index": 1076,
       "id": "building.watchtower:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1079,
+      "index": 1077,
       "id": "building.watchtower:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1080,
+      "index": 1078,
       "id": "building.watchtower:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1081,
+      "index": 1079,
       "id": "prop:calendar.plaza-pine:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1082,
+      "index": 1080,
       "id": "prop:guild.tavern.arbor:column:7",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1083,
+      "index": 1081,
       "id": "prop:bridge.rail.central-river-bridge:column:17",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1084,
+      "index": 1082,
       "id": "prop:tavern-arcade:column:13",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1085,
+      "index": 1083,
       "id": "prop:guild.tavern.bench:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1086,
+      "index": 1084,
       "id": "prop:bridge.rail.central-river-bridge:column:16",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1087,
+      "index": 1085,
       "id": "prop:tavern-arcade:column:14",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1088,
+      "index": 1086,
       "id": "building.watchtower:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1089,
+      "index": 1087,
       "id": "building.watchtower:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1090,
+      "index": 1088,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1091,
+      "index": 1089,
       "id": "prop:guild.tavern.arbor:column:8",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1092,
+      "index": 1090,
       "id": "prop:bridge.rail.central-river-bridge:column:15",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1093,
+      "index": 1091,
       "id": "prop:rest-seat.tavern.tavern-wall-w.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1094,
+      "index": 1092,
       "id": "prop:tavern-arcade:column:15",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1095,
+      "index": 1093,
       "id": "offshore:standing:prop.seaStack.b",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1096,
+      "index": 1094,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1097,
+      "index": 1095,
       "id": "agent:claude-dense-06",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1098,
+      "index": 1096,
       "id": "agent:claude-dense-06:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 1099,
+      "index": 1097,
       "id": "agent:codex-dense-67",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1100,
+      "index": 1098,
       "id": "agent:codex-dense-67-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1101,
+      "index": 1099,
       "id": "agent:codex-dense-76-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1102,
+      "index": 1100,
       "id": "agent:codex-dense-76",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1103,
+      "index": 1101,
       "id": "agent:claude-dense-05",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1104,
+      "index": 1102,
       "id": "prop:rest-seat.tavern.tavern-wall-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1105,
+      "index": 1103,
       "id": "prop:guild.tavern.bench:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1106,
+      "index": 1104,
       "id": "prop:bridge.rail.central-river-bridge:column:14",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1107,
+      "index": 1105,
       "id": "prop:tavern-arcade:column:16",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1108,
+      "index": 1106,
       "id": "prop:guild.tavern.arbor:column:9",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1109,
+      "index": 1107,
       "id": "prop:bridge.rail.central-river-bridge:column:13",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1110,
+      "index": 1108,
       "id": "prop:tavern-arcade:column:17",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1111,
+      "index": 1109,
       "id": "prop:bridge.rail.central-river-bridge:column:12",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1112,
+      "index": 1110,
       "id": "prop:tavern-arcade:column:18",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1113,
+      "index": 1111,
       "id": "prop:bridge.rail.central-river-bridge:column:11",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1114,
+      "index": 1112,
       "id": "prop:tavern-arcade:column:19",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1115,
+      "index": 1113,
       "id": "prop:rest-seat.tavern.tavern-wall-e.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1116,
+      "index": 1114,
       "id": "prop:rest-seat.tavern.tavern-yard-w.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1117,
+      "index": 1115,
       "id": "agent:codex-dense-01",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1118,
+      "index": 1116,
       "id": "agent:codex-dense-01-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1119,
+      "index": 1117,
       "id": "agent:codex-dense-31",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1120,
+      "index": 1118,
       "id": "agent:codex-dense-31-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1121,
+      "index": 1119,
       "id": "agent:codex-dense-31:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 1122,
+      "index": 1120,
       "id": "prop:prop.mangroveRoot.twisted:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1123,
+      "index": 1121,
       "id": "prop:rest-seat.tavern.tavern-wall-e.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1124,
+      "index": 1122,
       "id": "prop:rest-seat.tavern.tavern-yard-w.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1125,
+      "index": 1123,
       "id": "prop:bridge.rail.central-river-bridge:column:10",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1126,
+      "index": 1124,
       "id": "prop:bridge.rail.central-river-bridge:column:9",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1125,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1126,
+      "id": "prop:bridge.rail.central-river-bridge:column:8",
       "layer": 0,
       "flags": 262145
     },
@@ -6858,61 +6858,61 @@
     },
     {
       "index": 1128,
-      "id": "prop:bridge.rail.central-river-bridge:column:8",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1129,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1130,
       "id": "prop:bridge.rail.central-river-bridge:column:7",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1131,
+      "index": 1129,
       "id": "prop:rest-seat.tavern.tavern-yard-mid.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1132,
+      "index": 1130,
       "id": "agent:claude-dense-21",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1133,
+      "index": 1131,
       "id": "agent:claude-dense-21:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 1134,
+      "index": 1132,
       "id": "prop:rest-seat.tavern.tavern-yard-mid.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1135,
+      "index": 1133,
       "id": "prop:bridge.rail.central-river-bridge:column:6",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1136,
+      "index": 1134,
       "id": "building.mine:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1137,
+      "index": 1135,
       "id": "prop:bridge.rail.central-river-bridge:column:5",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1136,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1137,
+      "id": "prop:bridge.rail.central-river-bridge:column:4",
       "layer": 0,
       "flags": 262145
     },
@@ -6924,495 +6924,495 @@
     },
     {
       "index": 1139,
-      "id": "prop:bridge.rail.central-river-bridge:column:4",
+      "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
       "index": 1140,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1141,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1142,
       "id": "building.mine:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1143,
+      "index": 1141,
       "id": "prop:bridge.rail.central-river-bridge:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1144,
+      "index": 1142,
       "id": "prop:bridge.rail.central-river-bridge:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1145,
+      "index": 1143,
       "id": "prop:bridge.rail.central-river-bridge:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1146,
+      "index": 1144,
       "id": "prop:bridge.rail.central-river-bridge:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1147,
+      "index": 1145,
       "id": "prop:rest-seat.tavern.tavern-yard-e.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1148,
+      "index": 1146,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1149,
+      "index": 1147,
       "id": "agent:codex-dense-16",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1150,
+      "index": 1148,
       "id": "agent:codex-dense-16-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1151,
+      "index": 1149,
       "id": "agent:codex-dense-16:tavern-tankard",
       "layer": 6,
       "flags": 1
     },
     {
-      "index": 1152,
+      "index": 1150,
       "id": "prop:rest-seat.tavern.tavern-yard-e.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1153,
+      "index": 1151,
       "id": "building.mine:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1154,
+      "index": 1152,
       "id": "building.mine:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1155,
+      "index": 1153,
       "id": "building.mine:column:13",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1156,
+      "index": 1154,
       "id": "prop:guild.mine.copper:column:3",
       "layer": 0,
       "flags": 1
     },
     {
+      "index": 1155,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1156,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
       "index": 1157,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1158,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1159,
       "id": "building.mine:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1160,
+      "index": 1158,
       "id": "building.mine:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1161,
+      "index": 1159,
       "id": "building.mine:column:12",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1162,
+      "index": 1160,
       "id": "prop:prop.bridgeBannerRune:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1163,
+      "index": 1161,
       "id": "prop:guild.mine.copper:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1164,
+      "index": 1162,
       "id": "building.mine:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1165,
+      "index": 1163,
       "id": "building.mine:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1166,
+      "index": 1164,
       "id": "building.mine:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1167,
+      "index": 1165,
       "id": "prop:guild.mine.copper:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1168,
+      "index": 1166,
       "id": "building.mine:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1169,
+      "index": 1167,
       "id": "building.mine:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1170,
+      "index": 1168,
       "id": "prop:guild.mine.crystal:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1171,
+      "index": 1169,
       "id": "prop:guild.mine.copper:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1172,
+      "index": 1170,
       "id": "prop:rest-seat.pier.harbor-pier.back:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1173,
+      "index": 1171,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1174,
+      "index": 1172,
       "id": "agent:claude-dense-56",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1175,
+      "index": 1173,
       "id": "prop:calendar.weekend-awning:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1176,
+      "index": 1174,
       "id": "prop:rest-seat.pier.harbor-pier.front:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1177,
+      "index": 1175,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1178,
+      "index": 1176,
       "id": "prop:guild.mine.crystal:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1179,
+      "index": 1177,
       "id": "building.mine:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1180,
+      "index": 1178,
       "id": "building.mine:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1181,
+      "index": 1179,
       "id": "prop:calendar.harvest-pumpkins-avenue:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1182,
+      "index": 1180,
       "id": "prop:tidal.harbor:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1183,
+      "index": 1181,
       "id": "prop:guild.mine.crystal:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1184,
+      "index": 1182,
       "id": "building.mine:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1185,
+      "index": 1183,
       "id": "building.mine:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1186,
+      "index": 1184,
       "id": "prop:tidal.harbor:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1187,
+      "index": 1185,
       "id": "prop:calendar.harvest-stook:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1188,
+      "index": 1186,
       "id": "building.harbor:column:0",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1189,
+      "index": 1187,
       "id": "building.harbor:column:1",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1190,
+      "index": 1188,
       "id": "building.harbor:column:14",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1191,
+      "index": 1189,
       "id": "building.harbor:column:15",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1192,
+      "index": 1190,
       "id": "building.harbor:column:16",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1193,
+      "index": 1191,
       "id": "building.harbor:column:17",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1194,
+      "index": 1192,
       "id": "building.harbor:column:18",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1195,
+      "index": 1193,
       "id": "building.harbor:column:19",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1196,
+      "index": 1194,
       "id": "building.harbor:column:20",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1197,
+      "index": 1195,
       "id": "building.harbor:column:21",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1198,
+      "index": 1196,
       "id": "building.harbor:column:22",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1199,
+      "index": 1197,
       "id": "building.harbor:column:23",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1200,
+      "index": 1198,
       "id": "prop:tidal.harbor:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1201,
+      "index": 1199,
       "id": "building.harbor:column:2",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1202,
+      "index": 1200,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1203,
+      "index": 1201,
       "id": "prop:guild.mine.crystal:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1204,
+      "index": 1202,
       "id": "building.harbor:column:13",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1205,
+      "index": 1203,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1206,
+      "index": 1204,
       "id": "prop:tidal.harbor:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1207,
+      "index": 1205,
       "id": "building.harbor:column:3",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1208,
+      "index": 1206,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1209,
+      "index": 1207,
       "id": "building.harbor:column:12",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1210,
+      "index": 1208,
       "id": "prop:tidal.harbor:column:4",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1211,
+      "index": 1209,
       "id": "building.harbor:column:4",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1212,
+      "index": 1210,
       "id": "prop:tidal.harbor:column:5",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1213,
+      "index": 1211,
       "id": "prop:calendar.midsummer-bonfire:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1214,
+      "index": 1212,
       "id": "building.harbor:column:11",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1215,
+      "index": 1213,
       "id": "building.harbor:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1216,
+      "index": 1214,
       "id": "prop:tidal.harbor:column:6",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1217,
+      "index": 1215,
       "id": "building.harbor:column:5",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1218,
+      "index": 1216,
       "id": "building.harbor:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1219,
+      "index": 1217,
       "id": "building.harbor:column:10",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1220,
+      "index": 1218,
       "id": "building.harbor:column:10:glass",
       "layer": 0,
       "flags": 294929
+    },
+    {
+      "index": 1219,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1220,
+      "id": "prop:tidal.harbor:column:7",
+      "layer": 0,
+      "flags": 1
     },
     {
       "index": 1221,
@@ -7422,123 +7422,123 @@
     },
     {
       "index": 1222,
-      "id": "prop:tidal.harbor:column:7",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 1223,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1224,
       "id": "agent:codex-dense-58",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1225,
+      "index": 1223,
       "id": "agent:codex-dense-58-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1226,
+      "index": 1224,
       "id": "building.harbor:column:6",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1227,
+      "index": 1225,
       "id": "building.harbor:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1228,
+      "index": 1226,
       "id": "building.harbor:column:9",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1229,
+      "index": 1227,
       "id": "building.harbor:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1230,
+      "index": 1228,
       "id": "prop:veg.boulder.granite.small:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1231,
+      "index": 1229,
       "id": "building.harbor:column:7",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1232,
+      "index": 1230,
       "id": "building.harbor:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
+      "index": 1231,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1232,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
       "index": 1233,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1234,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1235,
       "id": "building.harbor:column:8",
       "layer": 0,
       "flags": 884753
     },
     {
-      "index": 1236,
+      "index": 1234,
       "id": "building.harbor:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1237,
+      "index": 1235,
       "id": "prop:guild.harbor.canvas:column:2",
       "layer": 0,
       "flags": 524289
     },
     {
-      "index": 1238,
+      "index": 1236,
       "id": "prop:prop.villageGate:column:0",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1239,
+      "index": 1237,
       "id": "agent:claude-dense-39",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1240,
+      "index": 1238,
       "id": "agent:claude-dense-63",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1241,
+      "index": 1239,
       "id": "prop:guild.harbor.canvas:column:1",
       "layer": 0,
       "flags": 524289
+    },
+    {
+      "index": 1240,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1241,
+      "id": "prop:prop.villageGate:column:1",
+      "layer": 0,
+      "flags": 262161
     },
     {
       "index": 1242,
@@ -7548,867 +7548,867 @@
     },
     {
       "index": 1243,
-      "id": "prop:prop.villageGate:column:1",
-      "layer": 0,
-      "flags": 262161
-    },
-    {
-      "index": 1244,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1245,
       "id": "prop:quarry.benches:whole",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1246,
+      "index": 1244,
       "id": "prop:guild.harbor.canvas:column:0",
       "layer": 0,
       "flags": 524289
     },
     {
-      "index": 1247,
+      "index": 1245,
       "id": "prop:prop.villageGate:column:2",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1248,
+      "index": 1246,
       "id": "agent:claude-dense-15",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1249,
+      "index": 1247,
       "id": "agent:codex-dense-34",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1250,
+      "index": 1248,
       "id": "agent:codex-dense-34-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1251,
+      "index": 1249,
       "id": "prop:prop.villageGate:column:3",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1252,
+      "index": 1250,
       "id": "prop:village.wall.west.0:whole",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1253,
+      "index": 1251,
       "id": "prop:village.wallLantern.west.0.1:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1254,
+      "index": 1252,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1255,
+      "index": 1253,
       "id": "prop:prop.villageGate:column:4",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1256,
+      "index": 1254,
       "id": "agent:claude-dense-23",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1257,
+      "index": 1255,
       "id": "prop:prop.villageGate:column:5",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1258,
+      "index": 1256,
       "id": "building.forge:column:0",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1259,
+      "index": 1257,
       "id": "prop:prop.villageGate:column:6",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1260,
+      "index": 1258,
       "id": "agent:claude-dense-18",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1261,
+      "index": 1259,
       "id": "building.forge:column:1",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1262,
+      "index": 1260,
       "id": "prop:prop.villageGate:column:7",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1263,
+      "index": 1261,
       "id": "offshore:standing:prop.reefWreck",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1264,
+      "index": 1262,
       "id": "building.forge:column:2",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1265,
+      "index": 1263,
       "id": "building.forge:column:2:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1266,
+      "index": 1264,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1267,
+      "index": 1265,
       "id": "prop:prop.villageGate:column:8",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1268,
+      "index": 1266,
       "id": "agent:codex-dense-07-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1269,
+      "index": 1267,
       "id": "agent:codex-dense-07",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1270,
+      "index": 1268,
       "id": "building.forge:column:3",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1271,
+      "index": 1269,
       "id": "building.forge:column:3:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1272,
+      "index": 1270,
       "id": "building.forge:column:14",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1273,
+      "index": 1271,
       "id": "prop:forge-open-front:column:0",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1274,
+      "index": 1272,
       "id": "prop:prop.villageGate:column:9",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1275,
+      "index": 1273,
       "id": "prop:forge-open-front:column:1",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1276,
+      "index": 1274,
       "id": "building.forge:column:4",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1277,
+      "index": 1275,
       "id": "building.forge:column:4:part:bellows",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1278,
+      "index": 1276,
       "id": "building.forge:column:13",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1279,
+      "index": 1277,
       "id": "prop:forge-open-front:column:2",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1280,
+      "index": 1278,
       "id": "prop:prop.villageGate:column:10",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1281,
+      "index": 1279,
       "id": "agent:claude-dense-74",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1282,
+      "index": 1280,
       "id": "agent:claude-dense-98",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1283,
+      "index": 1281,
       "id": "agent:codex-dense-10",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1284,
+      "index": 1282,
       "id": "agent:codex-dense-10-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1285,
+      "index": 1283,
       "id": "prop:forge-open-front:column:3",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1286,
+      "index": 1284,
       "id": "building.forge:column:5",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1287,
+      "index": 1285,
       "id": "building.forge:column:12",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1288,
+      "index": 1286,
       "id": "prop:forge-open-front:column:4",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1289,
+      "index": 1287,
       "id": "prop:guild.forge.awning:column:5",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1290,
+      "index": 1288,
       "id": "prop:prop.villageGate:column:11",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1291,
+      "index": 1289,
       "id": "prop:forge-open-front:column:5",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1292,
+      "index": 1290,
       "id": "building.forge:column:6",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1293,
+      "index": 1291,
       "id": "building.forge:column:11",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1294,
+      "index": 1292,
       "id": "prop:guild.forge.awning:column:4",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1295,
+      "index": 1293,
       "id": "prop:calendar.gate-garland-lights:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1296,
+      "index": 1294,
       "id": "prop:calendar.gate-garland-blossom:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1297,
+      "index": 1295,
       "id": "prop:forge-open-front:column:6",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1298,
+      "index": 1296,
       "id": "prop:prop.villageGate:column:12",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1299,
+      "index": 1297,
       "id": "agent:claude-dense-02",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1300,
+      "index": 1298,
       "id": "agent:claude-dense-90",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1301,
+      "index": 1299,
       "id": "prop:village.gateLantern.0:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1302,
+      "index": 1300,
       "id": "prop:forge-open-front:column:7",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1303,
+      "index": 1301,
       "id": "building.forge:column:7",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1304,
+      "index": 1302,
       "id": "building.forge:column:7:forge-workload",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1305,
+      "index": 1303,
       "id": "building.forge:column:10",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1306,
+      "index": 1304,
       "id": "building.forge:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1307,
+      "index": 1305,
       "id": "prop:guild.forge.awning:column:3",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1308,
+      "index": 1306,
       "id": "prop:calendar.gate-garland-lights:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1309,
+      "index": 1307,
       "id": "prop:calendar.gate-garland-blossom:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1310,
+      "index": 1308,
       "id": "prop:forge-open-front:column:8",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1311,
+      "index": 1309,
       "id": "prop:prop.villageGate:column:13",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1312,
+      "index": 1310,
       "id": "prop:forge-open-front:column:9",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1313,
+      "index": 1311,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1314,
+      "index": 1312,
       "id": "building.forge:column:8",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1315,
+      "index": 1313,
       "id": "building.forge:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1316,
+      "index": 1314,
       "id": "building.forge:column:8:forge-workload",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1317,
+      "index": 1315,
       "id": "building.forge:column:9",
       "layer": 0,
       "flags": 1409041
     },
     {
-      "index": 1318,
+      "index": 1316,
       "id": "building.forge:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1319,
+      "index": 1317,
       "id": "prop:guild.forge.awning:column:2",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1320,
+      "index": 1318,
       "id": "prop:calendar.gate-garland-lights:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1321,
+      "index": 1319,
       "id": "prop:calendar.gate-garland-blossom:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1322,
+      "index": 1320,
       "id": "prop:forge-open-front:column:10",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1323,
+      "index": 1321,
       "id": "prop:prop.villageGate:column:14",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1324,
+      "index": 1322,
       "id": "agent:codex-dense-82-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1325,
+      "index": 1323,
       "id": "agent:codex-dense-82",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1326,
+      "index": 1324,
       "id": "prop:forge-open-front:column:11",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1327,
+      "index": 1325,
       "id": "prop:guild.forge.awning:column:1",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1328,
+      "index": 1326,
       "id": "prop:calendar.gate-garland-lights:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1329,
+      "index": 1327,
       "id": "prop:calendar.gate-garland-blossom:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1330,
+      "index": 1328,
       "id": "prop:forge-open-front:column:12",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1331,
+      "index": 1329,
       "id": "prop:prop.villageGate:column:15",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1332,
+      "index": 1330,
       "id": "building.taskboard:column:0",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1333,
+      "index": 1331,
       "id": "building.taskboard:column:0:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1334,
+      "index": 1332,
       "id": "prop:guild.forge.awning:column:0",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1335,
+      "index": 1333,
       "id": "prop:calendar.gate-garland-lights:column:4",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1336,
+      "index": 1334,
       "id": "prop:calendar.gate-garland-blossom:column:4",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1337,
+      "index": 1335,
       "id": "prop:prop.villageGate:column:16",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1338,
+      "index": 1336,
       "id": "agent:claude-dense-95",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1339,
+      "index": 1337,
       "id": "agent:codex-dense-55",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1340,
+      "index": 1338,
       "id": "agent:codex-dense-55-weapon-front",
       "layer": 5,
       "flags": 1
     },
     {
-      "index": 1341,
+      "index": 1339,
       "id": "agent:codex-dense-79-weapon-back",
       "layer": 1,
       "flags": 1
     },
     {
-      "index": 1342,
+      "index": 1340,
       "id": "agent:codex-dense-79",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1343,
+      "index": 1341,
       "id": "building.taskboard:column:1",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1344,
+      "index": 1342,
       "id": "building.taskboard:column:1:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1345,
+      "index": 1343,
       "id": "prop:calendar.gate-garland-lights:column:5",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1346,
+      "index": 1344,
       "id": "prop:calendar.gate-garland-blossom:column:5",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1347,
+      "index": 1345,
       "id": "prop:prop.villageGate:column:17",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1348,
+      "index": 1346,
       "id": "building.taskboard:column:2",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1349,
+      "index": 1347,
       "id": "building.taskboard:column:2:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1350,
+      "index": 1348,
       "id": "building.taskboard:column:11",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1351,
+      "index": 1349,
       "id": "building.taskboard:column:11:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1352,
+      "index": 1350,
       "id": "prop:village.gateLantern.1:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1353,
+      "index": 1351,
       "id": "prop:guild.taskboard.rail:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1354,
+      "index": 1352,
       "id": "prop:calendar.gate-garland-lights:column:6",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1355,
+      "index": 1353,
       "id": "prop:calendar.gate-garland-blossom:column:6",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1356,
+      "index": 1354,
       "id": "prop:prop.villageGate:column:18",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1357,
+      "index": 1355,
       "id": "agent:claude-dense-42",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1358,
+      "index": 1356,
       "id": "building.taskboard:column:3",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1359,
+      "index": 1357,
       "id": "building.taskboard:column:3:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1360,
+      "index": 1358,
       "id": "building.taskboard:column:10",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1361,
+      "index": 1359,
       "id": "building.taskboard:column:10:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1362,
+      "index": 1360,
       "id": "prop:guild.taskboard.westSeat:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1363,
+      "index": 1361,
       "id": "prop:guild.taskboard.rail:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1364,
+      "index": 1362,
       "id": "prop:prop.villageGate:column:19",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1365,
+      "index": 1363,
       "id": "prop:guild.taskboard.westSeat:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1366,
+      "index": 1364,
       "id": "building.taskboard:column:4",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1367,
+      "index": 1365,
       "id": "building.taskboard:column:4:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1368,
+      "index": 1366,
       "id": "building.taskboard:column:9",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1369,
+      "index": 1367,
       "id": "building.taskboard:column:9:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1370,
+      "index": 1368,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1371,
+      "index": 1369,
       "id": "prop:guild.taskboard.rail:column:2",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1372,
+      "index": 1370,
       "id": "prop:prop.villageGate:column:20",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1373,
+      "index": 1371,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1374,
+      "index": 1372,
       "id": "agent:claude-dense-47",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1375,
+      "index": 1373,
       "id": "agent:claude-dense-87",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1376,
+      "index": 1374,
       "id": "building.taskboard:column:5",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1377,
+      "index": 1375,
       "id": "building.taskboard:column:5:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1378,
+      "index": 1376,
       "id": "building.taskboard:column:8",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1379,
+      "index": 1377,
       "id": "building.taskboard:column:8:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1380,
+      "index": 1378,
       "id": "prop:guild.taskboard.rail:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1381,
+      "index": 1379,
       "id": "prop:prop.villageGate:column:21",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1382,
+      "index": 1380,
       "id": "building.taskboard:column:6",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1383,
+      "index": 1381,
       "id": "building.taskboard:column:6:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1384,
+      "index": 1382,
       "id": "building.taskboard:column:7",
       "layer": 0,
       "flags": 360465
     },
     {
-      "index": 1385,
+      "index": 1383,
       "id": "building.taskboard:column:7:glass",
       "layer": 0,
       "flags": 294929
     },
     {
-      "index": 1386,
+      "index": 1384,
       "id": "prop:guild.taskboard.rail:column:4",
       "layer": 0,
       "flags": 1
+    },
+    {
+      "index": 1385,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1386,
+      "id": "prop:prop.villageGate:column:22",
+      "layer": 0,
+      "flags": 262161
     },
     {
       "index": 1387,
@@ -8418,69 +8418,69 @@
     },
     {
       "index": 1388,
-      "id": "prop:prop.villageGate:column:22",
-      "layer": 0,
-      "flags": 262161
-    },
-    {
-      "index": 1389,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1390,
       "id": "agent:claude-dense-50",
       "layer": 2,
       "flags": 16417
     },
     {
-      "index": 1391,
+      "index": 1389,
       "id": "prop:guild.taskboard.eastSeat:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1392,
+      "index": 1390,
       "id": "prop:guild.taskboard.rail:column:5",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1393,
+      "index": 1391,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1394,
+      "index": 1392,
       "id": "prop:prop.villageGate:column:23",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1395,
+      "index": 1393,
       "id": "prop:guild.taskboard.eastSeat:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1396,
+      "index": 1394,
       "id": "prop:veg.boulder.granite.large:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1397,
+      "index": 1395,
       "id": "prop:prop.villageGate:column:24",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1398,
+      "index": 1396,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
+    },
+    {
+      "index": 1397,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1398,
+      "id": "prop:prop.villageGate:column:25",
+      "layer": 0,
+      "flags": 262161
     },
     {
       "index": 1399,
@@ -8490,45 +8490,45 @@
     },
     {
       "index": 1400,
-      "id": "prop:prop.villageGate:column:25",
-      "layer": 0,
-      "flags": 262161
-    },
-    {
-      "index": 1401,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1402,
       "id": "prop:prop.villageGate:column:26",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1403,
+      "index": 1401,
       "id": "prop:prop.villageGate:column:27",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1404,
+      "index": 1402,
       "id": "offshore:standing:prop.beaconRock",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1405,
+      "index": 1403,
       "id": "prop:prop.villageGate:column:28",
       "layer": 0,
       "flags": 262161
     },
     {
-      "index": 1406,
+      "index": 1404,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
+    },
+    {
+      "index": 1405,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1406,
+      "id": "prop:prop.villageGate:column:29",
+      "layer": 0,
+      "flags": 262161
     },
     {
       "index": 1407,
@@ -8538,9 +8538,9 @@
     },
     {
       "index": 1408,
-      "id": "prop:prop.villageGate:column:29",
+      "id": "prop:veg.boulder.granite.large:whole",
       "layer": 0,
-      "flags": 262161
+      "flags": 262145
     },
     {
       "index": 1409,
@@ -8550,9 +8550,9 @@
     },
     {
       "index": 1410,
-      "id": "prop:veg.boulder.granite.large:whole",
+      "id": "prop:tidal.strand:column:8",
       "layer": 0,
-      "flags": 262145
+      "flags": 1
     },
     {
       "index": 1411,
@@ -8562,25 +8562,25 @@
     },
     {
       "index": 1412,
-      "id": "prop:tidal.strand:column:8",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 1413,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1414,
       "id": "prop:tidal.strand:column:7",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1415,
+      "index": 1413,
       "id": "prop:tidal.strand:column:6",
+      "layer": 0,
+      "flags": 1
+    },
+    {
+      "index": 1414,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1415,
+      "id": "prop:tidal.strand:column:5",
       "layer": 0,
       "flags": 1
     },
@@ -8592,90 +8592,78 @@
     },
     {
       "index": 1417,
-      "id": "prop:tidal.strand:column:5",
-      "layer": 0,
-      "flags": 1
-    },
-    {
-      "index": 1418,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1419,
       "id": "prop:tidal.strand:column:4",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1420,
+      "index": 1418,
       "id": "prop:tidal.strand:column:3",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1421,
+      "index": 1419,
       "id": "prop:tidal.strand:column:2",
       "layer": 0,
       "flags": 1
     },
     {
+      "index": 1420,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
+      "index": 1421,
+      "id": "prop:fantasy.tree:whole",
+      "layer": 0,
+      "flags": 262145
+    },
+    {
       "index": 1422,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1423,
-      "id": "prop:fantasy.tree:whole",
-      "layer": 0,
-      "flags": 262145
-    },
-    {
-      "index": 1424,
       "id": "prop:tidal.strand:column:1",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1425,
+      "index": 1423,
       "id": "prop:tidal.strand:column:0",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1426,
+      "index": 1424,
       "id": "prop:fantasy.tree:whole",
       "layer": 0,
       "flags": 262145
     },
     {
-      "index": 1427,
+      "index": 1425,
       "id": "prop:village.wall.east.0:whole",
       "layer": 0,
       "flags": 17
     },
     {
-      "index": 1428,
+      "index": 1426,
       "id": "prop:village.wallStore.east.0:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1429,
+      "index": 1427,
       "id": "prop:village.wallLantern.east.0.0:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1430,
+      "index": 1428,
       "id": "prop:village.wallBrazier.east.0.1:whole",
       "layer": 0,
       "flags": 1
     },
     {
-      "index": 1431,
+      "index": 1429,
       "id": "prop:prop.villageWallSeaTower:whole",
       "layer": 0,
       "flags": 262161
@@ -8733,10 +8721,9 @@
         "gpu": {
           "textures": {
             "gpuWorld.pinnedSources": 93015766,
-            "gpuWorld.evictableSources": 10254624,
+            "gpuWorld.evictableSources": 4062720,
             "gpuWorld.albedoPage": 12582912,
-            "gpuWorld.frontier": 6877160,
-            "gpuWorld.radiance": 0
+            "gpuWorld.frontier": 7073768
           },
           "attachments": {
             "gpuWorld.presentation": 7061376,
@@ -8751,25 +8738,25 @@
             "gpuWorld.marks": 0,
             "gpuWorld.particles": 6720,
             "gpuWorld.lights": 16384,
-            "gpuWorld.uniforms": 263680
+            "gpuWorld.uniforms": 263648
           },
           "groupTotals": {
-            "textures": 122730462,
+            "textures": 116735166,
             "attachments": 30228960,
-            "buffers": 417856
+            "buffers": 417824
           },
-          "totalBytes": 153377278,
-          "pinnedBytes": 143122654,
-          "evictableBytes": 10254624
+          "totalBytes": 147381950,
+          "pinnedBytes": 143319230,
+          "evictableBytes": 4062720
         },
-        "gpuBytes": 153377278,
+        "gpuBytes": 147381950,
         "ownershipLeaves": {
           "cpuDecodedEstimateBytes": 164594676,
           "cpuDerivedEstimateBytes": 32594856,
           "canvasVisibleEstimateBytes": 14122752,
-          "gpuOwnedBytes": 153377278
+          "gpuOwnedBytes": 147381950
         },
-        "totalBytes": 364689562,
+        "totalBytes": 358694234,
         "budgetBytes": 378217728
       },
       "cacheCounts": {
@@ -8977,7 +8964,7 @@
               "mirrorClearCount": 6,
               "mirrorStale": false,
               "admittedRecords": 27,
-              "rejectedRecords": 1405,
+              "rejectedRecords": 1403,
               "lastRect": [
                 150,
                 702,
@@ -9076,7 +9063,7 @@
               "lastShaftCount": 6,
               "lastArchiveCount": 5,
               "lastForgeCount": 1,
-              "drawCalls": 8,
+              "drawCalls": 7,
               "memoryBytes": {
                 "uniforms": 64,
                 "instances": 2560,
@@ -9091,9 +9078,9 @@
             }
           },
           "waterBedBytes": 841728,
-          "passOwnedBytes": 6877160,
-          "logicalBytes": 17261116,
-          "gpuMsP95": 3.811712,
+          "passOwnedBytes": 7073768,
+          "logicalBytes": 17457724,
+          "gpuMsP95": 2.086784,
           "policy": {
             "frontierFlags": {
               "enabled": true,
@@ -9127,15 +9114,14 @@
         "deviceRebuilds": 0,
         "deviceRebuildError": null,
         "initError": null,
-        "radianceBounce": false,
         "timestamps": {
           "supported": true,
           "pending": 0,
           "errors": 0,
           "dropped": 0,
-          "samples": 4,
-          "gpuMs": 1.859814464,
-          "gpuMsP25": 1.616192
+          "samples": 3,
+          "gpuMs": 1.70235296,
+          "gpuMsP25": 1.648608
         },
         "supported": true,
         "active": true,
@@ -9143,10 +9129,10 @@
         "suspended": false,
         "width": 1704,
         "height": 1036,
-        "frames": 16,
-        "skippedFrames": 28,
-        "records": 1432,
-        "batches": 627,
+        "frames": 15,
+        "skippedFrames": 24,
+        "records": 1430,
+        "batches": 628,
         "markRecords": 0,
         "markRoleRecords": 0,
         "lateMarkRecords": 0,
@@ -9159,15 +9145,15 @@
         "gradeExposure": 1.0791254236439274,
         "cloudCourses": 3,
         "aerialHaze": 0.06,
-        "uploads": 758,
-        "uploadBytes": 137224574,
+        "uploads": 630,
+        "uploadBytes": 131032670,
         "skippedOccluderUploads": 0,
-        "uploadMs": 24.438220037793908,
-        "cpuMs": 47.9189687605753,
-        "shaderCpuMs": 23.480748722781403,
-        "gpuMs": 1.859814464,
-        "gpuMsP25": 1.616192,
-        "gpuTimerSamples": 4,
+        "uploadMs": 25.667659673846998,
+        "cpuMs": 49.367838048174,
+        "shaderCpuMs": 23.700178374327002,
+        "gpuMs": 1.70235296,
+        "gpuMsP25": 1.648608,
+        "gpuTimerSamples": 3,
         "gpuTimerEvery": 4,
         "gpuDisjointDiscards": 0,
         "passSamplingEnabled": false,
@@ -9202,23 +9188,23 @@
           }
         },
         "qualityTimingSource": "gpu-timer",
-        "frameGapMs": 89.1650699433441,
-        "textureBytes": 139020886,
-        "residentTextureBytes": 139020886,
+        "frameGapMs": 78.322023592042,
+        "textureBytes": 132828982,
+        "residentTextureBytes": 132828982,
         "gpuMemoryBudgetBytes": 268435456,
-        "sourceBudgetBytes": 218328568,
+        "sourceBudgetBytes": 218131992,
         "maxCachedTextureBytes": 268075008,
-        "cachedTextureBytes": 103270390,
+        "cachedTextureBytes": 97078486,
         "cachedTextureCapBytes": 268075008,
         "cachedTextureCapExceeded": false,
-        "cachedTextures": 360,
+        "cachedTextures": 232,
         "albedoPage": {
           "layers": 3,
           "bytes": 12582912,
           "entries": 141,
           "liveEntries": 141,
           "staleEntries": 0,
-          "pagedRecords": 458,
+          "pagedRecords": 456,
           "overflowRecords": 0,
           "overflowUniqueKeys": 0,
           "overflowArea": 0,
@@ -9234,13 +9220,13 @@
           "repacks": 1,
           "uploads": 270,
           "uploadBytes": 12575652,
-          "uploadMs": 10
+          "uploadMs": 9
         },
         "textureCache": {
-          "cachedKeys": 360,
-          "uniqueBackings": 360,
+          "cachedKeys": 232,
+          "uniqueBackings": 232,
           "aliasedKeys": 0,
-          "cachedBytes": 103270390,
+          "cachedBytes": 97078486,
           "savedAliasBytes": 0,
           "sourceReuses": 0,
           "sameFrameReuploads": 0,
@@ -9251,7 +9237,7 @@
             "albedo-page": {
               "uploads": 270,
               "uploadBytes": 12575652,
-              "uploadMs": 10,
+              "uploadMs": 9,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -9275,22 +9261,22 @@
               "residentBytes": 30741280
             },
             "other": {
-              "uploads": 44,
-              "uploadBytes": 1072156,
-              "uploadMs": 1,
+              "uploads": 33,
+              "uploadBytes": 842796,
+              "uploadMs": 3,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 33,
-              "residentBytes": 762496
+              "residentCount": 22,
+              "residentBytes": 533136
             },
             "world-pilot": {
               "uploads": 3,
               "uploadBytes": 25952256,
-              "uploadMs": 30,
+              "uploadMs": 29,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -9301,21 +9287,21 @@
               "residentBytes": 25952256
             },
             "prop": {
-              "uploads": 260,
-              "uploadBytes": 21998624,
-              "uploadMs": 17,
+              "uploads": 164,
+              "uploadBytes": 20031752,
+              "uploadMs": 10,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 181,
-              "residentBytes": 12181488
+              "residentCount": 85,
+              "residentBytes": 10214616
             },
             "building": {
-              "uploads": 97,
-              "uploadBytes": 14951936,
+              "uploads": 89,
+              "uploadBytes": 14228208,
               "uploadMs": 19,
               "evictions": 0,
               "evictedBytes": 0,
@@ -9323,13 +9309,13 @@
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 71,
-              "residentBytes": 13915784
+              "residentCount": 63,
+              "residentBytes": 13192056
             },
             "agent-model-sheet": {
               "uploads": 12,
               "uploadBytes": 8125440,
-              "uploadMs": 3,
+              "uploadMs": 2,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -9342,7 +9328,7 @@
             "field": {
               "uploads": 4,
               "uploadBytes": 5901440,
-              "uploadMs": 3,
+              "uploadMs": 2,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -9381,7 +9367,7 @@
             "frontier": {
               "uploads": 43,
               "uploadBytes": 6417044,
-              "uploadMs": 10,
+              "uploadMs": 11,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -9390,32 +9376,6 @@
               "sourceReuses": 0,
               "residentCount": 43,
               "residentBytes": 6417044
-            },
-            "agent-layer": {
-              "uploads": 12,
-              "uploadBytes": 12072,
-              "uploadMs": 0,
-              "evictions": 0,
-              "evictedBytes": 0,
-              "liveEvictions": 0,
-              "repeatEvictions": 0,
-              "sameFrameReuploads": 0,
-              "sourceReuses": 0,
-              "residentCount": 12,
-              "residentBytes": 12072
-            },
-            "agent-frame-atlas": {
-              "uploads": 1,
-              "uploadBytes": 3259872,
-              "uploadMs": 1,
-              "evictions": 0,
-              "evictedBytes": 0,
-              "liveEvictions": 0,
-              "repeatEvictions": 0,
-              "sameFrameReuploads": 0,
-              "sourceReuses": 0,
-              "residentCount": 1,
-              "residentBytes": 3259872
             }
           },
           "pageOccupancy": {
@@ -9439,7 +9399,7 @@
             "sameFrameReuploads": 0,
             "uploads": 270,
             "uploadBytes": 12575652,
-            "uploadMs": 10
+            "uploadMs": 9
           }
         },
         "textureEvictions": 0,
@@ -9468,7 +9428,7 @@
           "pacedLevel": 2,
           "coolDownUntilMs": null,
           "nextProbeAtMs": null,
-          "sampledAtMs": 16070
+          "sampledAtMs": 15353
         },
         "lightAdmission": {
           "cap": 0,
@@ -9484,9 +9444,9 @@
         },
         "debugLoad": null,
         "atlasRecords": 20,
-        "individualRecords": 1412,
-        "sourceBatchCount": 627,
-        "sourceUploadBytes": 137224574,
+        "individualRecords": 1410,
+        "sourceBatchCount": 628,
+        "sourceUploadBytes": 131032670,
         "hdrEnabled": false,
         "hdrMode": "subtle",
         "surfaceReliefMode": "subtle",
@@ -9508,42 +9468,36 @@
         "gpuTimerPendingQueries": 0,
         "gpuTimerErrors": 0,
         "uploadBytesByKind": {
-          "wholeImages": 116754300,
+          "wholeImages": 110562396,
           "imagePatches": 0,
           "albedoPage": 12575652,
           "typedFields": 7878238,
           "lightRecords": 16384
         },
         "sceneTextureBindings": {
-          "groupsBound": 627,
+          "groupsBound": 628,
           "records": {
-            "albedoPage": 458,
+            "albedoPage": 456,
             "pilotAtlas": 20,
             "agentAtlas": 0,
             "cueAtlas": 448,
             "other": 506
           }
         },
-        "radiance": {
-          "supported": false,
-          "override": null,
-          "reason": "not ported to WebGPU (Stage A declared exclusion)"
-        },
         "materialAttachments": 2,
         "resources": {
-          "frontierBytes": 6877160,
+          "frontierBytes": 7073768,
           "textures": {
             "pinnedSources": 93015766,
-            "evictableSources": 10254624,
+            "evictableSources": 4062720,
             "albedoPage": 12582912,
-            "frontier": 6877160,
-            "radiance": 0
+            "frontier": 7073768
           },
-          "pinnedBytes": 143122654,
-          "evictableBytes": 10254624,
-          "totalBytes": 153377278,
+          "pinnedBytes": 143319230,
+          "evictableBytes": 4062720,
+          "totalBytes": 147381950,
           "gpuMemoryBudgetBytes": 268435456,
-          "sourceBudgetBytes": 218328568,
+          "sourceBudgetBytes": 218131992,
           "maxCachedTextureBytes": 268075008,
           "atlasPages": [
             {
@@ -9566,22 +9520,9 @@
               "height": 1056,
               "bytes": 8650752,
               "pinned": true
-            },
-            {
-              "name": "agent-frame-atlas",
-              "width": 924,
-              "height": 882,
-              "bytes": 3259872,
-              "pinned": false
             }
           ],
-          "liveBodyAtlas": {
-            "name": "agent-frame-atlas",
-            "width": 924,
-            "height": 882,
-            "bytes": 3259872,
-            "pinned": false
-          },
+          "liveBodyAtlas": null,
           "cachedSourceOverageBytes": 0,
           "attachments": {
             "presentation": 7061376,
@@ -9596,7 +9537,7 @@
             "marks": 0,
             "particles": 6720,
             "lights": 16384,
-            "uniforms": 263680
+            "uniforms": 263648
           }
         }
       },
@@ -9654,12 +9595,12 @@
         "harbor": {
           "stateVersion": 1,
           "stateReductions": 1,
-          "unchangedReconciliations": 54,
+          "unchangedReconciliations": 51,
           "nextTransitionAt": null,
           "sourceNormalizations": 1,
-          "sourceCacheHits": 54,
-          "animationAdvances": 400,
-          "semanticReconciliations": 55,
+          "sourceCacheHits": 51,
+          "animationAdvances": 384,
+          "semanticReconciliations": 52,
           "rawEventCount": 0,
           "normalizedEventCount": 0,
           "seenEventIds": 0,
@@ -9709,8 +9650,8 @@
           "oversizedCacheFallbacks": 0,
           "cameraMotion": {
             "stationary": {
-              "frames": 40,
-              "drawTimeMs": 1,
+              "frames": 35,
+              "drawTimeMs": 0,
               "repaintCount": 0,
               "repaintTimeMs": 0
             },
@@ -9802,7 +9743,7 @@
           "pendingGathers": 0,
           "pendingGatherLimit": 64,
           "disposed": false,
-          "gitReplayCacheHits": 54,
+          "gitReplayCacheHits": 52,
           "gitReplayCacheMisses": 1,
           "gitReplayNormalized": 0,
           "gitReplayRawDuplicates": 0
@@ -9829,7 +9770,7 @@
           "disposed": false
         },
         "orca": {
-          "frames": 400,
+          "frames": 384,
           "agents": 100,
           "moving": 0,
           "planted": 100,
@@ -9847,7 +9788,7 @@
           "yScale": 0.64
         },
         "labelAuction": {
-          "frames": 40,
+          "frames": 35,
           "plaques": 5,
           "attention": 0,
           "speakers": 0,
@@ -10200,7 +10141,7 @@
             "rebuilds": 3,
             "rebuildMs": 1,
             "avgRebuildMs": 0.3333333333333333,
-            "lastRebuildMs": 1,
+            "lastRebuildMs": 0,
             "maxRebuildMs": 1,
             "deferredRebuilds": 0,
             "crowdIngests": 0,
@@ -10227,7 +10168,7 @@
                 "mirrorClearCount": 6,
                 "mirrorStale": false,
                 "admittedRecords": 27,
-                "rejectedRecords": 1405,
+                "rejectedRecords": 1403,
                 "lastRect": [
                   150,
                   702,
@@ -10326,7 +10267,7 @@
                 "lastShaftCount": 6,
                 "lastArchiveCount": 5,
                 "lastForgeCount": 1,
-                "drawCalls": 8,
+                "drawCalls": 7,
                 "memoryBytes": {
                   "uniforms": 64,
                   "instances": 2560,
@@ -10341,9 +10282,9 @@
               }
             },
             "waterBedBytes": 841728,
-            "passOwnedBytes": 6877160,
-            "logicalBytes": 17261116,
-            "gpuMsP95": 3.811712,
+            "passOwnedBytes": 7073768,
+            "logicalBytes": 17457724,
+            "gpuMsP95": 2.086784,
             "policy": {
               "frontierFlags": {
                 "enabled": true,
@@ -10377,15 +10318,14 @@
           "deviceRebuilds": 0,
           "deviceRebuildError": null,
           "initError": null,
-          "radianceBounce": false,
           "timestamps": {
             "supported": true,
             "pending": 0,
             "errors": 0,
             "dropped": 0,
-            "samples": 4,
-            "gpuMs": 1.859814464,
-            "gpuMsP25": 1.616192
+            "samples": 3,
+            "gpuMs": 1.70235296,
+            "gpuMsP25": 1.648608
           },
           "supported": true,
           "active": true,
@@ -10393,10 +10333,10 @@
           "suspended": false,
           "width": 1704,
           "height": 1036,
-          "frames": 16,
-          "skippedFrames": 28,
-          "records": 1432,
-          "batches": 627,
+          "frames": 15,
+          "skippedFrames": 24,
+          "records": 1430,
+          "batches": 628,
           "markRecords": 0,
           "markRoleRecords": 0,
           "lateMarkRecords": 0,
@@ -10409,15 +10349,15 @@
           "gradeExposure": 1.0791254236439274,
           "cloudCourses": 3,
           "aerialHaze": 0.06,
-          "uploads": 758,
-          "uploadBytes": 137224574,
+          "uploads": 630,
+          "uploadBytes": 131032670,
           "skippedOccluderUploads": 0,
-          "uploadMs": 24.438220037793908,
-          "cpuMs": 47.9189687605753,
-          "shaderCpuMs": 23.480748722781403,
-          "gpuMs": 1.859814464,
-          "gpuMsP25": 1.616192,
-          "gpuTimerSamples": 4,
+          "uploadMs": 25.667659673846998,
+          "cpuMs": 49.367838048174,
+          "shaderCpuMs": 23.700178374327002,
+          "gpuMs": 1.70235296,
+          "gpuMsP25": 1.648608,
+          "gpuTimerSamples": 3,
           "gpuTimerEvery": 4,
           "gpuDisjointDiscards": 0,
           "passSamplingEnabled": false,
@@ -10452,23 +10392,23 @@
             }
           },
           "qualityTimingSource": "gpu-timer",
-          "frameGapMs": 89.1650699433441,
-          "textureBytes": 139020886,
-          "residentTextureBytes": 139020886,
+          "frameGapMs": 78.322023592042,
+          "textureBytes": 132828982,
+          "residentTextureBytes": 132828982,
           "gpuMemoryBudgetBytes": 268435456,
-          "sourceBudgetBytes": 218328568,
+          "sourceBudgetBytes": 218131992,
           "maxCachedTextureBytes": 268075008,
-          "cachedTextureBytes": 103270390,
+          "cachedTextureBytes": 97078486,
           "cachedTextureCapBytes": 268075008,
           "cachedTextureCapExceeded": false,
-          "cachedTextures": 360,
+          "cachedTextures": 232,
           "albedoPage": {
             "layers": 3,
             "bytes": 12582912,
             "entries": 141,
             "liveEntries": 141,
             "staleEntries": 0,
-            "pagedRecords": 458,
+            "pagedRecords": 456,
             "overflowRecords": 0,
             "overflowUniqueKeys": 0,
             "overflowArea": 0,
@@ -10484,13 +10424,13 @@
             "repacks": 1,
             "uploads": 270,
             "uploadBytes": 12575652,
-            "uploadMs": 10
+            "uploadMs": 9
           },
           "textureCache": {
-            "cachedKeys": 360,
-            "uniqueBackings": 360,
+            "cachedKeys": 232,
+            "uniqueBackings": 232,
             "aliasedKeys": 0,
-            "cachedBytes": 103270390,
+            "cachedBytes": 97078486,
             "savedAliasBytes": 0,
             "sourceReuses": 0,
             "sameFrameReuploads": 0,
@@ -10501,7 +10441,7 @@
               "albedo-page": {
                 "uploads": 270,
                 "uploadBytes": 12575652,
-                "uploadMs": 10,
+                "uploadMs": 9,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -10525,22 +10465,22 @@
                 "residentBytes": 30741280
               },
               "other": {
-                "uploads": 44,
-                "uploadBytes": 1072156,
-                "uploadMs": 1,
+                "uploads": 33,
+                "uploadBytes": 842796,
+                "uploadMs": 3,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 33,
-                "residentBytes": 762496
+                "residentCount": 22,
+                "residentBytes": 533136
               },
               "world-pilot": {
                 "uploads": 3,
                 "uploadBytes": 25952256,
-                "uploadMs": 30,
+                "uploadMs": 29,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -10551,21 +10491,21 @@
                 "residentBytes": 25952256
               },
               "prop": {
-                "uploads": 260,
-                "uploadBytes": 21998624,
-                "uploadMs": 17,
+                "uploads": 164,
+                "uploadBytes": 20031752,
+                "uploadMs": 10,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 181,
-                "residentBytes": 12181488
+                "residentCount": 85,
+                "residentBytes": 10214616
               },
               "building": {
-                "uploads": 97,
-                "uploadBytes": 14951936,
+                "uploads": 89,
+                "uploadBytes": 14228208,
                 "uploadMs": 19,
                 "evictions": 0,
                 "evictedBytes": 0,
@@ -10573,13 +10513,13 @@
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 71,
-                "residentBytes": 13915784
+                "residentCount": 63,
+                "residentBytes": 13192056
               },
               "agent-model-sheet": {
                 "uploads": 12,
                 "uploadBytes": 8125440,
-                "uploadMs": 3,
+                "uploadMs": 2,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -10592,7 +10532,7 @@
               "field": {
                 "uploads": 4,
                 "uploadBytes": 5901440,
-                "uploadMs": 3,
+                "uploadMs": 2,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -10631,7 +10571,7 @@
               "frontier": {
                 "uploads": 43,
                 "uploadBytes": 6417044,
-                "uploadMs": 10,
+                "uploadMs": 11,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -10640,32 +10580,6 @@
                 "sourceReuses": 0,
                 "residentCount": 43,
                 "residentBytes": 6417044
-              },
-              "agent-layer": {
-                "uploads": 12,
-                "uploadBytes": 12072,
-                "uploadMs": 0,
-                "evictions": 0,
-                "evictedBytes": 0,
-                "liveEvictions": 0,
-                "repeatEvictions": 0,
-                "sameFrameReuploads": 0,
-                "sourceReuses": 0,
-                "residentCount": 12,
-                "residentBytes": 12072
-              },
-              "agent-frame-atlas": {
-                "uploads": 1,
-                "uploadBytes": 3259872,
-                "uploadMs": 1,
-                "evictions": 0,
-                "evictedBytes": 0,
-                "liveEvictions": 0,
-                "repeatEvictions": 0,
-                "sameFrameReuploads": 0,
-                "sourceReuses": 0,
-                "residentCount": 1,
-                "residentBytes": 3259872
               }
             },
             "pageOccupancy": {
@@ -10689,7 +10603,7 @@
               "sameFrameReuploads": 0,
               "uploads": 270,
               "uploadBytes": 12575652,
-              "uploadMs": 10
+              "uploadMs": 9
             }
           },
           "textureEvictions": 0,
@@ -10718,7 +10632,7 @@
             "pacedLevel": 2,
             "coolDownUntilMs": null,
             "nextProbeAtMs": null,
-            "sampledAtMs": 16070
+            "sampledAtMs": 15353
           },
           "lightAdmission": {
             "cap": 0,
@@ -10734,9 +10648,9 @@
           },
           "debugLoad": null,
           "atlasRecords": 20,
-          "individualRecords": 1412,
-          "sourceBatchCount": 627,
-          "sourceUploadBytes": 137224574,
+          "individualRecords": 1410,
+          "sourceBatchCount": 628,
+          "sourceUploadBytes": 131032670,
           "hdrEnabled": false,
           "hdrMode": "subtle",
           "surfaceReliefMode": "subtle",
@@ -10758,42 +10672,36 @@
           "gpuTimerPendingQueries": 0,
           "gpuTimerErrors": 0,
           "uploadBytesByKind": {
-            "wholeImages": 116754300,
+            "wholeImages": 110562396,
             "imagePatches": 0,
             "albedoPage": 12575652,
             "typedFields": 7878238,
             "lightRecords": 16384
           },
           "sceneTextureBindings": {
-            "groupsBound": 627,
+            "groupsBound": 628,
             "records": {
-              "albedoPage": 458,
+              "albedoPage": 456,
               "pilotAtlas": 20,
               "agentAtlas": 0,
               "cueAtlas": 448,
               "other": 506
             }
           },
-          "radiance": {
-            "supported": false,
-            "override": null,
-            "reason": "not ported to WebGPU (Stage A declared exclusion)"
-          },
           "materialAttachments": 2,
           "resources": {
-            "frontierBytes": 6877160,
+            "frontierBytes": 7073768,
             "textures": {
               "pinnedSources": 93015766,
-              "evictableSources": 10254624,
+              "evictableSources": 4062720,
               "albedoPage": 12582912,
-              "frontier": 6877160,
-              "radiance": 0
+              "frontier": 7073768
             },
-            "pinnedBytes": 143122654,
-            "evictableBytes": 10254624,
-            "totalBytes": 153377278,
+            "pinnedBytes": 143319230,
+            "evictableBytes": 4062720,
+            "totalBytes": 147381950,
             "gpuMemoryBudgetBytes": 268435456,
-            "sourceBudgetBytes": 218328568,
+            "sourceBudgetBytes": 218131992,
             "maxCachedTextureBytes": 268075008,
             "atlasPages": [
               {
@@ -10816,22 +10724,9 @@
                 "height": 1056,
                 "bytes": 8650752,
                 "pinned": true
-              },
-              {
-                "name": "agent-frame-atlas",
-                "width": 924,
-                "height": 882,
-                "bytes": 3259872,
-                "pinned": false
               }
             ],
-            "liveBodyAtlas": {
-              "name": "agent-frame-atlas",
-              "width": 924,
-              "height": 882,
-              "bytes": 3259872,
-              "pinned": false
-            },
+            "liveBodyAtlas": null,
             "cachedSourceOverageBytes": 0,
             "attachments": {
               "presentation": 7061376,
@@ -10846,7 +10741,7 @@
               "marks": 0,
               "particles": 6720,
               "lights": 16384,
-              "uniforms": 263680
+              "uniforms": 263648
             }
           }
         },
@@ -11053,7 +10948,7 @@
             "mirrorClearCount": 6,
             "mirrorStale": false,
             "admittedRecords": 27,
-            "rejectedRecords": 1405,
+            "rejectedRecords": 1403,
             "lastRect": [
               150,
               702,
@@ -11152,7 +11047,7 @@
             "lastShaftCount": 6,
             "lastArchiveCount": 5,
             "lastForgeCount": 1,
-            "drawCalls": 8,
+            "drawCalls": 7,
             "memoryBytes": {
               "uniforms": 64,
               "instances": 2560,
@@ -11167,9 +11062,9 @@
           }
         },
         "waterBedBytes": 841728,
-        "passOwnedBytes": 6877160,
-        "logicalBytes": 17261116,
-        "gpuMsP95": 3.811712,
+        "passOwnedBytes": 7073768,
+        "logicalBytes": 17457724,
+        "gpuMsP95": 2.086784,
         "policy": {
           "frontierFlags": {
             "enabled": true,
@@ -11203,15 +11098,14 @@
       "deviceRebuilds": 0,
       "deviceRebuildError": null,
       "initError": null,
-      "radianceBounce": false,
       "timestamps": {
         "supported": true,
         "pending": 0,
         "errors": 0,
         "dropped": 0,
-        "samples": 4,
-        "gpuMs": 1.859814464,
-        "gpuMsP25": 1.616192
+        "samples": 3,
+        "gpuMs": 1.70235296,
+        "gpuMsP25": 1.648608
       },
       "supported": true,
       "active": true,
@@ -11219,10 +11113,10 @@
       "suspended": false,
       "width": 1704,
       "height": 1036,
-      "frames": 16,
-      "skippedFrames": 28,
-      "records": 1432,
-      "batches": 627,
+      "frames": 15,
+      "skippedFrames": 24,
+      "records": 1430,
+      "batches": 628,
       "markRecords": 0,
       "markRoleRecords": 0,
       "lateMarkRecords": 0,
@@ -11235,15 +11129,15 @@
       "gradeExposure": 1.0791254236439274,
       "cloudCourses": 3,
       "aerialHaze": 0.06,
-      "uploads": 758,
-      "uploadBytes": 137224574,
+      "uploads": 630,
+      "uploadBytes": 131032670,
       "skippedOccluderUploads": 0,
-      "uploadMs": 24.438220037793908,
-      "cpuMs": 47.9189687605753,
-      "shaderCpuMs": 23.480748722781403,
-      "gpuMs": 1.859814464,
-      "gpuMsP25": 1.616192,
-      "gpuTimerSamples": 4,
+      "uploadMs": 25.667659673846998,
+      "cpuMs": 49.367838048174,
+      "shaderCpuMs": 23.700178374327002,
+      "gpuMs": 1.70235296,
+      "gpuMsP25": 1.648608,
+      "gpuTimerSamples": 3,
       "gpuTimerEvery": 4,
       "gpuDisjointDiscards": 0,
       "passSamplingEnabled": false,
@@ -11278,23 +11172,23 @@
         }
       },
       "qualityTimingSource": "gpu-timer",
-      "frameGapMs": 89.1650699433441,
-      "textureBytes": 139020886,
-      "residentTextureBytes": 139020886,
+      "frameGapMs": 78.322023592042,
+      "textureBytes": 132828982,
+      "residentTextureBytes": 132828982,
       "gpuMemoryBudgetBytes": 268435456,
-      "sourceBudgetBytes": 218328568,
+      "sourceBudgetBytes": 218131992,
       "maxCachedTextureBytes": 268075008,
-      "cachedTextureBytes": 103270390,
+      "cachedTextureBytes": 97078486,
       "cachedTextureCapBytes": 268075008,
       "cachedTextureCapExceeded": false,
-      "cachedTextures": 360,
+      "cachedTextures": 232,
       "albedoPage": {
         "layers": 3,
         "bytes": 12582912,
         "entries": 141,
         "liveEntries": 141,
         "staleEntries": 0,
-        "pagedRecords": 458,
+        "pagedRecords": 456,
         "overflowRecords": 0,
         "overflowUniqueKeys": 0,
         "overflowArea": 0,
@@ -11310,13 +11204,13 @@
         "repacks": 1,
         "uploads": 270,
         "uploadBytes": 12575652,
-        "uploadMs": 10
+        "uploadMs": 9
       },
       "textureCache": {
-        "cachedKeys": 360,
-        "uniqueBackings": 360,
+        "cachedKeys": 232,
+        "uniqueBackings": 232,
         "aliasedKeys": 0,
-        "cachedBytes": 103270390,
+        "cachedBytes": 97078486,
         "savedAliasBytes": 0,
         "sourceReuses": 0,
         "sameFrameReuploads": 0,
@@ -11327,7 +11221,7 @@
           "albedo-page": {
             "uploads": 270,
             "uploadBytes": 12575652,
-            "uploadMs": 10,
+            "uploadMs": 9,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -11351,22 +11245,22 @@
             "residentBytes": 30741280
           },
           "other": {
-            "uploads": 44,
-            "uploadBytes": 1072156,
-            "uploadMs": 1,
+            "uploads": 33,
+            "uploadBytes": 842796,
+            "uploadMs": 3,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 33,
-            "residentBytes": 762496
+            "residentCount": 22,
+            "residentBytes": 533136
           },
           "world-pilot": {
             "uploads": 3,
             "uploadBytes": 25952256,
-            "uploadMs": 30,
+            "uploadMs": 29,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -11377,21 +11271,21 @@
             "residentBytes": 25952256
           },
           "prop": {
-            "uploads": 260,
-            "uploadBytes": 21998624,
-            "uploadMs": 17,
+            "uploads": 164,
+            "uploadBytes": 20031752,
+            "uploadMs": 10,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 181,
-            "residentBytes": 12181488
+            "residentCount": 85,
+            "residentBytes": 10214616
           },
           "building": {
-            "uploads": 97,
-            "uploadBytes": 14951936,
+            "uploads": 89,
+            "uploadBytes": 14228208,
             "uploadMs": 19,
             "evictions": 0,
             "evictedBytes": 0,
@@ -11399,13 +11293,13 @@
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 71,
-            "residentBytes": 13915784
+            "residentCount": 63,
+            "residentBytes": 13192056
           },
           "agent-model-sheet": {
             "uploads": 12,
             "uploadBytes": 8125440,
-            "uploadMs": 3,
+            "uploadMs": 2,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -11418,7 +11312,7 @@
           "field": {
             "uploads": 4,
             "uploadBytes": 5901440,
-            "uploadMs": 3,
+            "uploadMs": 2,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -11457,7 +11351,7 @@
           "frontier": {
             "uploads": 43,
             "uploadBytes": 6417044,
-            "uploadMs": 10,
+            "uploadMs": 11,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -11466,32 +11360,6 @@
             "sourceReuses": 0,
             "residentCount": 43,
             "residentBytes": 6417044
-          },
-          "agent-layer": {
-            "uploads": 12,
-            "uploadBytes": 12072,
-            "uploadMs": 0,
-            "evictions": 0,
-            "evictedBytes": 0,
-            "liveEvictions": 0,
-            "repeatEvictions": 0,
-            "sameFrameReuploads": 0,
-            "sourceReuses": 0,
-            "residentCount": 12,
-            "residentBytes": 12072
-          },
-          "agent-frame-atlas": {
-            "uploads": 1,
-            "uploadBytes": 3259872,
-            "uploadMs": 1,
-            "evictions": 0,
-            "evictedBytes": 0,
-            "liveEvictions": 0,
-            "repeatEvictions": 0,
-            "sameFrameReuploads": 0,
-            "sourceReuses": 0,
-            "residentCount": 1,
-            "residentBytes": 3259872
           }
         },
         "pageOccupancy": {
@@ -11515,7 +11383,7 @@
           "sameFrameReuploads": 0,
           "uploads": 270,
           "uploadBytes": 12575652,
-          "uploadMs": 10
+          "uploadMs": 9
         }
       },
       "textureEvictions": 0,
@@ -11544,7 +11412,7 @@
         "pacedLevel": 2,
         "coolDownUntilMs": null,
         "nextProbeAtMs": null,
-        "sampledAtMs": 16070
+        "sampledAtMs": 15353
       },
       "lightAdmission": {
         "cap": 0,
@@ -11560,9 +11428,9 @@
       },
       "debugLoad": null,
       "atlasRecords": 20,
-      "individualRecords": 1412,
-      "sourceBatchCount": 627,
-      "sourceUploadBytes": 137224574,
+      "individualRecords": 1410,
+      "sourceBatchCount": 628,
+      "sourceUploadBytes": 131032670,
       "hdrEnabled": false,
       "hdrMode": "subtle",
       "surfaceReliefMode": "subtle",
@@ -11584,42 +11452,36 @@
       "gpuTimerPendingQueries": 0,
       "gpuTimerErrors": 0,
       "uploadBytesByKind": {
-        "wholeImages": 116754300,
+        "wholeImages": 110562396,
         "imagePatches": 0,
         "albedoPage": 12575652,
         "typedFields": 7878238,
         "lightRecords": 16384
       },
       "sceneTextureBindings": {
-        "groupsBound": 627,
+        "groupsBound": 628,
         "records": {
-          "albedoPage": 458,
+          "albedoPage": 456,
           "pilotAtlas": 20,
           "agentAtlas": 0,
           "cueAtlas": 448,
           "other": 506
         }
       },
-      "radiance": {
-        "supported": false,
-        "override": null,
-        "reason": "not ported to WebGPU (Stage A declared exclusion)"
-      },
       "materialAttachments": 2,
       "resources": {
-        "frontierBytes": 6877160,
+        "frontierBytes": 7073768,
         "textures": {
           "pinnedSources": 93015766,
-          "evictableSources": 10254624,
+          "evictableSources": 4062720,
           "albedoPage": 12582912,
-          "frontier": 6877160,
-          "radiance": 0
+          "frontier": 7073768
         },
-        "pinnedBytes": 143122654,
-        "evictableBytes": 10254624,
-        "totalBytes": 153377278,
+        "pinnedBytes": 143319230,
+        "evictableBytes": 4062720,
+        "totalBytes": 147381950,
         "gpuMemoryBudgetBytes": 268435456,
-        "sourceBudgetBytes": 218328568,
+        "sourceBudgetBytes": 218131992,
         "maxCachedTextureBytes": 268075008,
         "atlasPages": [
           {
@@ -11642,22 +11504,9 @@
             "height": 1056,
             "bytes": 8650752,
             "pinned": true
-          },
-          {
-            "name": "agent-frame-atlas",
-            "width": 924,
-            "height": 882,
-            "bytes": 3259872,
-            "pinned": false
           }
         ],
-        "liveBodyAtlas": {
-          "name": "agent-frame-atlas",
-          "width": 924,
-          "height": 882,
-          "bytes": 3259872,
-          "pinned": false
-        },
+        "liveBodyAtlas": null,
         "cachedSourceOverageBytes": 0,
         "attachments": {
           "presentation": 7061376,
@@ -11672,7 +11521,7 @@
           "marks": 0,
           "particles": 6720,
           "lights": 16384,
-          "uniforms": 263680
+          "uniforms": 263648
         }
       }
     },
@@ -11701,7 +11550,7 @@
         "rebuilds": 3,
         "rebuildMs": 1,
         "avgRebuildMs": 0.3333333333333333,
-        "lastRebuildMs": 1,
+        "lastRebuildMs": 0,
         "maxRebuildMs": 1,
         "deferredRebuilds": 0,
         "crowdIngests": 0,
