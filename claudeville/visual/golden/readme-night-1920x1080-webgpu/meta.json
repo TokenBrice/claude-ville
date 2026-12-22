@@ -18,7 +18,7 @@
     }
   },
   "caseId": "readme-night-1920x1080-webgpu",
-  "capturedAt": "2026-12-17T14:22:34.429Z",
+  "capturedAt": "2026-12-22T00:33:36.226Z",
   "scenario": "readme-showcase",
   "hour": 22,
   "weather": "clear",
@@ -73,9 +73,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 14936,
+    "elapsedMs": 16602,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e1:0:723:9:136:24:332|s0,coast-reflections:1:9:9:5:12,|retry:0|props:0",
-    "presentGeneration": 23,
+    "presentGeneration": 14,
     "centerRgb": [
       88,
       101,
@@ -5708,11 +5708,10 @@
         "canvasBytes": 155876140,
         "gpu": {
           "textures": {
-            "gpuWorld.pinnedSources": 78555658,
+            "gpuWorld.pinnedSources": 78555262,
             "gpuWorld.evictableSources": 101866348,
             "gpuWorld.albedoPage": 4194304,
-            "gpuWorld.frontier": 0,
-            "gpuWorld.radiance": 0
+            "gpuWorld.frontier": 0
           },
           "attachments": {
             "gpuWorld.presentation": 7061376,
@@ -5727,25 +5726,25 @@
             "gpuWorld.marks": 2048,
             "gpuWorld.particles": 6720,
             "gpuWorld.lights": 16384,
-            "gpuWorld.uniforms": 132608
+            "gpuWorld.uniforms": 132576
           },
           "groupTotals": {
-            "textures": 184616310,
+            "textures": 184615914,
             "attachments": 26698272,
-            "buffers": 288832
+            "buffers": 288800
           },
-          "totalBytes": 211603414,
-          "pinnedBytes": 109737066,
+          "totalBytes": 211602986,
+          "pinnedBytes": 109736638,
           "evictableBytes": 101866348
         },
-        "gpuBytes": 211603414,
+        "gpuBytes": 211602986,
         "ownershipLeaves": {
           "cpuDecodedEstimateBytes": 757751796,
           "cpuDerivedEstimateBytes": 141753388,
           "canvasVisibleEstimateBytes": 14122752,
-          "gpuOwnedBytes": 211603414
+          "gpuOwnedBytes": 211602986
         },
-        "totalBytes": 1125231350,
+        "totalBytes": 1125230922,
         "budgetBytes": 378217728
       },
       "cacheCounts": {
@@ -5920,7 +5919,7 @@
           "waterBedBytes": 0,
           "passOwnedBytes": 0,
           "logicalBytes": 0,
-          "gpuMsP95": 5.841568,
+          "gpuMsP95": 3.761152,
           "policy": null
         },
         "backend": "webgpu",
@@ -5937,15 +5936,14 @@
         "deviceRebuilds": 0,
         "deviceRebuildError": null,
         "initError": null,
-        "radianceBounce": false,
         "timestamps": {
           "supported": true,
           "pending": 0,
           "errors": 0,
           "dropped": 0,
-          "samples": 6,
-          "gpuMs": 4.08054863296,
-          "gpuMsP25": 3.63712
+          "samples": 5,
+          "gpuMs": 3.278550592,
+          "gpuMsP25": 3.470624
         },
         "supported": true,
         "active": true,
@@ -5953,8 +5951,8 @@
         "suspended": false,
         "width": 1704,
         "height": 1036,
-        "frames": 27,
-        "skippedFrames": 1,
+        "frames": 20,
+        "skippedFrames": 0,
         "records": 928,
         "batches": 438,
         "markRecords": 16,
@@ -5969,15 +5967,15 @@
         "gradeExposure": 0.6950620529108337,
         "cloudCourses": 3,
         "aerialHaze": 0.020679608373703452,
-        "uploads": 632,
-        "uploadBytes": 247888852,
+        "uploads": 630,
+        "uploadBytes": 247888060,
         "skippedOccluderUploads": 0,
-        "uploadMs": 9.470870491203586,
-        "cpuMs": 13.353732299682182,
-        "shaderCpuMs": 3.8828618084785984,
-        "gpuMs": 4.08054863296,
-        "gpuMsP25": 3.63712,
-        "gpuTimerSamples": 6,
+        "uploadMs": 20.006691878584466,
+        "cpuMs": 25.62676913576005,
+        "shaderCpuMs": 5.620077257175587,
+        "gpuMs": 3.278550592,
+        "gpuMsP25": 3.470624,
+        "gpuTimerSamples": 5,
         "gpuTimerEvery": 4,
         "gpuDisjointDiscards": 0,
         "passSamplingEnabled": false,
@@ -6012,16 +6010,16 @@
           }
         },
         "qualityTimingSource": "gpu-timer",
-        "frameGapMs": 103.12504422920992,
-        "textureBytes": 204253206,
-        "residentTextureBytes": 204253206,
+        "frameGapMs": 115.8912336187222,
+        "textureBytes": 204252810,
+        "residentTextureBytes": 204252810,
         "gpuMemoryBudgetBytes": 268435456,
-        "sourceBudgetBytes": 237254048,
+        "sourceBudgetBytes": 237254080,
         "maxCachedTextureBytes": 268075008,
-        "cachedTextureBytes": 180422006,
+        "cachedTextureBytes": 180421610,
         "cachedTextureCapBytes": 268075008,
         "cachedTextureCapExceeded": false,
-        "cachedTextures": 286,
+        "cachedTextures": 285,
         "albedoPage": {
           "layers": 1,
           "bytes": 4194304,
@@ -6047,10 +6045,10 @@
           "uploadMs": 5
         },
         "textureCache": {
-          "cachedKeys": 286,
-          "uniqueBackings": 286,
+          "cachedKeys": 285,
+          "uniqueBackings": 285,
           "aliasedKeys": 0,
-          "cachedBytes": 180422006,
+          "cachedBytes": 180421610,
           "savedAliasBytes": 0,
           "sourceReuses": 1,
           "sameFrameReuploads": 0,
@@ -6074,7 +6072,7 @@
             "terrain": {
               "uploads": 35,
               "uploadBytes": 37324156,
-              "uploadMs": 19,
+              "uploadMs": 20,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6087,7 +6085,7 @@
             "agent-layer": {
               "uploads": 9,
               "uploadBytes": 27500,
-              "uploadMs": 0,
+              "uploadMs": 1,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6113,7 +6111,7 @@
             "other": {
               "uploads": 79,
               "uploadBytes": 2671212,
-              "uploadMs": 5,
+              "uploadMs": 4,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6126,7 +6124,7 @@
             "world-pilot": {
               "uploads": 4,
               "uploadBytes": 34603008,
-              "uploadMs": 40,
+              "uploadMs": 44,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6139,7 +6137,7 @@
             "building": {
               "uploads": 62,
               "uploadBytes": 2442440,
-              "uploadMs": 0,
+              "uploadMs": 8,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6178,7 +6176,7 @@
             "agent-model-cell": {
               "uploads": 84,
               "uploadBytes": 2843904,
-              "uploadMs": 2,
+              "uploadMs": 0,
               "evictions": 0,
               "evictedBytes": 0,
               "liveEvictions": 0,
@@ -6228,8 +6226,8 @@
               "residentBytes": 22950
             },
             "mark": {
-              "uploads": 8,
-              "uploadBytes": 10064,
+              "uploads": 6,
+              "uploadBytes": 9272,
               "uploadMs": 0,
               "evictions": 0,
               "evictedBytes": 0,
@@ -6237,8 +6235,8 @@
               "repeatEvictions": 0,
               "sameFrameReuploads": 0,
               "sourceReuses": 0,
-              "residentCount": 4,
-              "residentBytes": 5032
+              "residentCount": 3,
+              "residentBytes": 4636
             }
           },
           "pageOccupancy": {
@@ -6291,7 +6289,7 @@
           "pacedLevel": 2,
           "coolDownUntilMs": null,
           "nextProbeAtMs": null,
-          "sampledAtMs": 16999
+          "sampledAtMs": 18894
         },
         "lightAdmission": {
           "cap": 128,
@@ -6309,7 +6307,7 @@
         "atlasRecords": 140,
         "individualRecords": 788,
         "sourceBatchCount": 438,
-        "sourceUploadBytes": 247888852,
+        "sourceUploadBytes": 247888060,
         "hdrEnabled": false,
         "hdrMode": "subtle",
         "surfaceReliefMode": "subtle",
@@ -6331,7 +6329,7 @@
         "gpuTimerPendingQueries": 0,
         "gpuTimerErrors": 0,
         "uploadBytesByKind": {
-          "wholeImages": 238175156,
+          "wholeImages": 238174364,
           "imagePatches": 0,
           "albedoPage": 3122580,
           "typedFields": 6558348,
@@ -6347,26 +6345,20 @@
             "other": 293
           }
         },
-        "radiance": {
-          "supported": false,
-          "override": null,
-          "reason": "not ported to WebGPU (Stage A declared exclusion)"
-        },
         "materialAttachments": 2,
         "resources": {
           "frontierBytes": 0,
           "textures": {
-            "pinnedSources": 78555658,
+            "pinnedSources": 78555262,
             "evictableSources": 101866348,
             "albedoPage": 4194304,
-            "frontier": 0,
-            "radiance": 0
+            "frontier": 0
           },
-          "pinnedBytes": 109737066,
+          "pinnedBytes": 109736638,
           "evictableBytes": 101866348,
-          "totalBytes": 211603414,
+          "totalBytes": 211602986,
           "gpuMemoryBudgetBytes": 268435456,
-          "sourceBudgetBytes": 237254048,
+          "sourceBudgetBytes": 237254080,
           "maxCachedTextureBytes": 268075008,
           "atlasPages": [
             {
@@ -6426,7 +6418,7 @@
             "marks": 2048,
             "particles": 6720,
             "lights": 16384,
-            "uniforms": 132608
+            "uniforms": 132576
           }
         }
       },
@@ -6484,12 +6476,12 @@
         "harbor": {
           "stateVersion": 1,
           "stateReductions": 1,
-          "unchangedReconciliations": 53,
+          "unchangedReconciliations": 58,
           "nextTransitionAt": null,
           "sourceNormalizations": 1,
-          "sourceCacheHits": 53,
-          "animationAdvances": 390,
-          "semanticReconciliations": 54,
+          "sourceCacheHits": 58,
+          "animationAdvances": 431,
+          "semanticReconciliations": 59,
           "rawEventCount": 5,
           "normalizedEventCount": 5,
           "seenEventIds": 5,
@@ -6539,7 +6531,7 @@
           "oversizedCacheFallbacks": 0,
           "cameraMotion": {
             "stationary": {
-              "frames": 24,
+              "frames": 16,
               "drawTimeMs": 0,
               "repaintCount": 0,
               "repaintTimeMs": 0
@@ -6632,7 +6624,7 @@
           "pendingGathers": 0,
           "pendingGatherLimit": 64,
           "disposed": false,
-          "gitReplayCacheHits": 53,
+          "gitReplayCacheHits": 59,
           "gitReplayCacheMisses": 1,
           "gitReplayNormalized": 5,
           "gitReplayRawDuplicates": 0
@@ -6659,7 +6651,7 @@
           "disposed": false
         },
         "orca": {
-          "frames": 390,
+          "frames": 431,
           "agents": 37,
           "moving": 0,
           "planted": 37,
@@ -6677,7 +6669,7 @@
           "yScale": 0.64
         },
         "labelAuction": {
-          "frames": 24,
+          "frames": 16,
           "plaques": 1,
           "attention": 4,
           "speakers": 0,
@@ -6965,9 +6957,9 @@
             "sinkHitRate": 0,
             "traceHitRate": 0,
             "rebuilds": 2,
-            "rebuildMs": 2,
-            "avgRebuildMs": 1,
-            "lastRebuildMs": 1,
+            "rebuildMs": 1,
+            "avgRebuildMs": 0.5,
+            "lastRebuildMs": 0,
             "maxRebuildMs": 1,
             "deferredRebuilds": 0,
             "crowdIngests": 0,
@@ -7009,7 +7001,7 @@
             "waterBedBytes": 0,
             "passOwnedBytes": 0,
             "logicalBytes": 0,
-            "gpuMsP95": 5.841568,
+            "gpuMsP95": 3.761152,
             "policy": null
           },
           "backend": "webgpu",
@@ -7026,15 +7018,14 @@
           "deviceRebuilds": 0,
           "deviceRebuildError": null,
           "initError": null,
-          "radianceBounce": false,
           "timestamps": {
             "supported": true,
             "pending": 0,
             "errors": 0,
             "dropped": 0,
-            "samples": 6,
-            "gpuMs": 4.08054863296,
-            "gpuMsP25": 3.63712
+            "samples": 5,
+            "gpuMs": 3.278550592,
+            "gpuMsP25": 3.470624
           },
           "supported": true,
           "active": true,
@@ -7042,8 +7033,8 @@
           "suspended": false,
           "width": 1704,
           "height": 1036,
-          "frames": 27,
-          "skippedFrames": 1,
+          "frames": 20,
+          "skippedFrames": 0,
           "records": 928,
           "batches": 438,
           "markRecords": 16,
@@ -7058,15 +7049,15 @@
           "gradeExposure": 0.6950620529108337,
           "cloudCourses": 3,
           "aerialHaze": 0.020679608373703452,
-          "uploads": 632,
-          "uploadBytes": 247888852,
+          "uploads": 630,
+          "uploadBytes": 247888060,
           "skippedOccluderUploads": 0,
-          "uploadMs": 9.470870491203586,
-          "cpuMs": 13.353732299682182,
-          "shaderCpuMs": 3.8828618084785984,
-          "gpuMs": 4.08054863296,
-          "gpuMsP25": 3.63712,
-          "gpuTimerSamples": 6,
+          "uploadMs": 20.006691878584466,
+          "cpuMs": 25.62676913576005,
+          "shaderCpuMs": 5.620077257175587,
+          "gpuMs": 3.278550592,
+          "gpuMsP25": 3.470624,
+          "gpuTimerSamples": 5,
           "gpuTimerEvery": 4,
           "gpuDisjointDiscards": 0,
           "passSamplingEnabled": false,
@@ -7101,16 +7092,16 @@
             }
           },
           "qualityTimingSource": "gpu-timer",
-          "frameGapMs": 103.12504422920992,
-          "textureBytes": 204253206,
-          "residentTextureBytes": 204253206,
+          "frameGapMs": 115.8912336187222,
+          "textureBytes": 204252810,
+          "residentTextureBytes": 204252810,
           "gpuMemoryBudgetBytes": 268435456,
-          "sourceBudgetBytes": 237254048,
+          "sourceBudgetBytes": 237254080,
           "maxCachedTextureBytes": 268075008,
-          "cachedTextureBytes": 180422006,
+          "cachedTextureBytes": 180421610,
           "cachedTextureCapBytes": 268075008,
           "cachedTextureCapExceeded": false,
-          "cachedTextures": 286,
+          "cachedTextures": 285,
           "albedoPage": {
             "layers": 1,
             "bytes": 4194304,
@@ -7136,10 +7127,10 @@
             "uploadMs": 5
           },
           "textureCache": {
-            "cachedKeys": 286,
-            "uniqueBackings": 286,
+            "cachedKeys": 285,
+            "uniqueBackings": 285,
             "aliasedKeys": 0,
-            "cachedBytes": 180422006,
+            "cachedBytes": 180421610,
             "savedAliasBytes": 0,
             "sourceReuses": 1,
             "sameFrameReuploads": 0,
@@ -7163,7 +7154,7 @@
               "terrain": {
                 "uploads": 35,
                 "uploadBytes": 37324156,
-                "uploadMs": 19,
+                "uploadMs": 20,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7176,7 +7167,7 @@
               "agent-layer": {
                 "uploads": 9,
                 "uploadBytes": 27500,
-                "uploadMs": 0,
+                "uploadMs": 1,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7202,7 +7193,7 @@
               "other": {
                 "uploads": 79,
                 "uploadBytes": 2671212,
-                "uploadMs": 5,
+                "uploadMs": 4,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7215,7 +7206,7 @@
               "world-pilot": {
                 "uploads": 4,
                 "uploadBytes": 34603008,
-                "uploadMs": 40,
+                "uploadMs": 44,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7228,7 +7219,7 @@
               "building": {
                 "uploads": 62,
                 "uploadBytes": 2442440,
-                "uploadMs": 0,
+                "uploadMs": 8,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7267,7 +7258,7 @@
               "agent-model-cell": {
                 "uploads": 84,
                 "uploadBytes": 2843904,
-                "uploadMs": 2,
+                "uploadMs": 0,
                 "evictions": 0,
                 "evictedBytes": 0,
                 "liveEvictions": 0,
@@ -7317,8 +7308,8 @@
                 "residentBytes": 22950
               },
               "mark": {
-                "uploads": 8,
-                "uploadBytes": 10064,
+                "uploads": 6,
+                "uploadBytes": 9272,
                 "uploadMs": 0,
                 "evictions": 0,
                 "evictedBytes": 0,
@@ -7326,8 +7317,8 @@
                 "repeatEvictions": 0,
                 "sameFrameReuploads": 0,
                 "sourceReuses": 0,
-                "residentCount": 4,
-                "residentBytes": 5032
+                "residentCount": 3,
+                "residentBytes": 4636
               }
             },
             "pageOccupancy": {
@@ -7380,7 +7371,7 @@
             "pacedLevel": 2,
             "coolDownUntilMs": null,
             "nextProbeAtMs": null,
-            "sampledAtMs": 16999
+            "sampledAtMs": 18894
           },
           "lightAdmission": {
             "cap": 128,
@@ -7398,7 +7389,7 @@
           "atlasRecords": 140,
           "individualRecords": 788,
           "sourceBatchCount": 438,
-          "sourceUploadBytes": 247888852,
+          "sourceUploadBytes": 247888060,
           "hdrEnabled": false,
           "hdrMode": "subtle",
           "surfaceReliefMode": "subtle",
@@ -7420,7 +7411,7 @@
           "gpuTimerPendingQueries": 0,
           "gpuTimerErrors": 0,
           "uploadBytesByKind": {
-            "wholeImages": 238175156,
+            "wholeImages": 238174364,
             "imagePatches": 0,
             "albedoPage": 3122580,
             "typedFields": 6558348,
@@ -7436,26 +7427,20 @@
               "other": 293
             }
           },
-          "radiance": {
-            "supported": false,
-            "override": null,
-            "reason": "not ported to WebGPU (Stage A declared exclusion)"
-          },
           "materialAttachments": 2,
           "resources": {
             "frontierBytes": 0,
             "textures": {
-              "pinnedSources": 78555658,
+              "pinnedSources": 78555262,
               "evictableSources": 101866348,
               "albedoPage": 4194304,
-              "frontier": 0,
-              "radiance": 0
+              "frontier": 0
             },
-            "pinnedBytes": 109737066,
+            "pinnedBytes": 109736638,
             "evictableBytes": 101866348,
-            "totalBytes": 211603414,
+            "totalBytes": 211602986,
             "gpuMemoryBudgetBytes": 268435456,
-            "sourceBudgetBytes": 237254048,
+            "sourceBudgetBytes": 237254080,
             "maxCachedTextureBytes": 268075008,
             "atlasPages": [
               {
@@ -7515,7 +7500,7 @@
               "marks": 2048,
               "particles": 6720,
               "lights": 16384,
-              "uniforms": 132608
+              "uniforms": 132576
             }
           }
         },
@@ -7689,7 +7674,7 @@
         "waterBedBytes": 0,
         "passOwnedBytes": 0,
         "logicalBytes": 0,
-        "gpuMsP95": 5.841568,
+        "gpuMsP95": 3.761152,
         "policy": null
       },
       "backend": "webgpu",
@@ -7706,15 +7691,14 @@
       "deviceRebuilds": 0,
       "deviceRebuildError": null,
       "initError": null,
-      "radianceBounce": false,
       "timestamps": {
         "supported": true,
         "pending": 0,
         "errors": 0,
         "dropped": 0,
-        "samples": 6,
-        "gpuMs": 4.08054863296,
-        "gpuMsP25": 3.63712
+        "samples": 5,
+        "gpuMs": 3.278550592,
+        "gpuMsP25": 3.470624
       },
       "supported": true,
       "active": true,
@@ -7722,8 +7706,8 @@
       "suspended": false,
       "width": 1704,
       "height": 1036,
-      "frames": 27,
-      "skippedFrames": 1,
+      "frames": 20,
+      "skippedFrames": 0,
       "records": 928,
       "batches": 438,
       "markRecords": 16,
@@ -7738,15 +7722,15 @@
       "gradeExposure": 0.6950620529108337,
       "cloudCourses": 3,
       "aerialHaze": 0.020679608373703452,
-      "uploads": 632,
-      "uploadBytes": 247888852,
+      "uploads": 630,
+      "uploadBytes": 247888060,
       "skippedOccluderUploads": 0,
-      "uploadMs": 9.470870491203586,
-      "cpuMs": 13.353732299682182,
-      "shaderCpuMs": 3.8828618084785984,
-      "gpuMs": 4.08054863296,
-      "gpuMsP25": 3.63712,
-      "gpuTimerSamples": 6,
+      "uploadMs": 20.006691878584466,
+      "cpuMs": 25.62676913576005,
+      "shaderCpuMs": 5.620077257175587,
+      "gpuMs": 3.278550592,
+      "gpuMsP25": 3.470624,
+      "gpuTimerSamples": 5,
       "gpuTimerEvery": 4,
       "gpuDisjointDiscards": 0,
       "passSamplingEnabled": false,
@@ -7781,16 +7765,16 @@
         }
       },
       "qualityTimingSource": "gpu-timer",
-      "frameGapMs": 103.12504422920992,
-      "textureBytes": 204253206,
-      "residentTextureBytes": 204253206,
+      "frameGapMs": 115.8912336187222,
+      "textureBytes": 204252810,
+      "residentTextureBytes": 204252810,
       "gpuMemoryBudgetBytes": 268435456,
-      "sourceBudgetBytes": 237254048,
+      "sourceBudgetBytes": 237254080,
       "maxCachedTextureBytes": 268075008,
-      "cachedTextureBytes": 180422006,
+      "cachedTextureBytes": 180421610,
       "cachedTextureCapBytes": 268075008,
       "cachedTextureCapExceeded": false,
-      "cachedTextures": 286,
+      "cachedTextures": 285,
       "albedoPage": {
         "layers": 1,
         "bytes": 4194304,
@@ -7816,10 +7800,10 @@
         "uploadMs": 5
       },
       "textureCache": {
-        "cachedKeys": 286,
-        "uniqueBackings": 286,
+        "cachedKeys": 285,
+        "uniqueBackings": 285,
         "aliasedKeys": 0,
-        "cachedBytes": 180422006,
+        "cachedBytes": 180421610,
         "savedAliasBytes": 0,
         "sourceReuses": 1,
         "sameFrameReuploads": 0,
@@ -7843,7 +7827,7 @@
           "terrain": {
             "uploads": 35,
             "uploadBytes": 37324156,
-            "uploadMs": 19,
+            "uploadMs": 20,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7856,7 +7840,7 @@
           "agent-layer": {
             "uploads": 9,
             "uploadBytes": 27500,
-            "uploadMs": 0,
+            "uploadMs": 1,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7882,7 +7866,7 @@
           "other": {
             "uploads": 79,
             "uploadBytes": 2671212,
-            "uploadMs": 5,
+            "uploadMs": 4,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7895,7 +7879,7 @@
           "world-pilot": {
             "uploads": 4,
             "uploadBytes": 34603008,
-            "uploadMs": 40,
+            "uploadMs": 44,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7908,7 +7892,7 @@
           "building": {
             "uploads": 62,
             "uploadBytes": 2442440,
-            "uploadMs": 0,
+            "uploadMs": 8,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7947,7 +7931,7 @@
           "agent-model-cell": {
             "uploads": 84,
             "uploadBytes": 2843904,
-            "uploadMs": 2,
+            "uploadMs": 0,
             "evictions": 0,
             "evictedBytes": 0,
             "liveEvictions": 0,
@@ -7997,8 +7981,8 @@
             "residentBytes": 22950
           },
           "mark": {
-            "uploads": 8,
-            "uploadBytes": 10064,
+            "uploads": 6,
+            "uploadBytes": 9272,
             "uploadMs": 0,
             "evictions": 0,
             "evictedBytes": 0,
@@ -8006,8 +7990,8 @@
             "repeatEvictions": 0,
             "sameFrameReuploads": 0,
             "sourceReuses": 0,
-            "residentCount": 4,
-            "residentBytes": 5032
+            "residentCount": 3,
+            "residentBytes": 4636
           }
         },
         "pageOccupancy": {
@@ -8060,7 +8044,7 @@
         "pacedLevel": 2,
         "coolDownUntilMs": null,
         "nextProbeAtMs": null,
-        "sampledAtMs": 16999
+        "sampledAtMs": 18894
       },
       "lightAdmission": {
         "cap": 128,
@@ -8078,7 +8062,7 @@
       "atlasRecords": 140,
       "individualRecords": 788,
       "sourceBatchCount": 438,
-      "sourceUploadBytes": 247888852,
+      "sourceUploadBytes": 247888060,
       "hdrEnabled": false,
       "hdrMode": "subtle",
       "surfaceReliefMode": "subtle",
@@ -8100,7 +8084,7 @@
       "gpuTimerPendingQueries": 0,
       "gpuTimerErrors": 0,
       "uploadBytesByKind": {
-        "wholeImages": 238175156,
+        "wholeImages": 238174364,
         "imagePatches": 0,
         "albedoPage": 3122580,
         "typedFields": 6558348,
@@ -8116,26 +8100,20 @@
           "other": 293
         }
       },
-      "radiance": {
-        "supported": false,
-        "override": null,
-        "reason": "not ported to WebGPU (Stage A declared exclusion)"
-      },
       "materialAttachments": 2,
       "resources": {
         "frontierBytes": 0,
         "textures": {
-          "pinnedSources": 78555658,
+          "pinnedSources": 78555262,
           "evictableSources": 101866348,
           "albedoPage": 4194304,
-          "frontier": 0,
-          "radiance": 0
+          "frontier": 0
         },
-        "pinnedBytes": 109737066,
+        "pinnedBytes": 109736638,
         "evictableBytes": 101866348,
-        "totalBytes": 211603414,
+        "totalBytes": 211602986,
         "gpuMemoryBudgetBytes": 268435456,
-        "sourceBudgetBytes": 237254048,
+        "sourceBudgetBytes": 237254080,
         "maxCachedTextureBytes": 268075008,
         "atlasPages": [
           {
@@ -8195,7 +8173,7 @@
           "marks": 2048,
           "particles": 6720,
           "lights": 16384,
-          "uniforms": 132608
+          "uniforms": 132576
         }
       }
     },
@@ -8222,9 +8200,9 @@
         "sinkHitRate": 0,
         "traceHitRate": 0,
         "rebuilds": 2,
-        "rebuildMs": 2,
-        "avgRebuildMs": 1,
-        "lastRebuildMs": 1,
+        "rebuildMs": 1,
+        "avgRebuildMs": 0.5,
+        "lastRebuildMs": 0,
         "maxRebuildMs": 1,
         "deferredRebuilds": 0,
         "crowdIngests": 0,
