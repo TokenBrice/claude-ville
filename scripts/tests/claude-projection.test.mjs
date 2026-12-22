@@ -342,7 +342,15 @@ test('PV-2: a closed turn waits on its own background crew until the crew report
     const mainFile = path.join(projectDir, 'crew-main.jsonl');
     const childFile = path.join(projectDir, 'crew-main', 'subagents', 'agent-crewchild.jsonl');
     fs.mkdirSync(path.dirname(childFile), { recursive: true });
-    fs.copyFileSync(path.join(FIXTURE_ROOT, 'background-crew-child.jsonl'), childFile);
+    // The child's last line is an open tool call; two more records answer it
+    // and close its turn.
+    const childLines = [
+      ...fs.readFileSync(path.join(FIXTURE_ROOT, 'background-crew-child.jsonl'), 'utf8').trimEnd().split('\n'),
+      JSON.stringify({ type: 'user', uuid: 'k3', timestamp: '2026-09-01T14:00:31.000Z', isSidechain: true, agentId: 'crewchild', sessionId: 'crew-main',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_k1', content: 'No matches.' }] } }),
+      JSON.stringify({ type: 'assistant', uuid: 'k4', timestamp: '2026-09-01T14:00:40.000Z', isSidechain: true, agentId: 'crewchild', sessionId: 'crew-main',
+        message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Nothing left to do.' }] } }),
+    ];
     const now = Date.parse('2026-09-01T14:02:10.000Z');
     writeJsonLines(path.join(root, '.claude', 'history.jsonl'), [
       { sessionId: 'crew-main', project, timestamp: now, display: 'Crew fixture' },
@@ -354,8 +362,10 @@ test('PV-2: a closed turn waits on its own background crew until the crew report
       const { ClaudeAdapter } = require('./claudeville/adapters/claude');
       const lines = ${JSON.stringify(lines)};
       const adapter = new ClaudeAdapter();
-      const at = (count, childAgeMs = 0) => {
+      const childLines = ${JSON.stringify(childLines)};
+      const at = (count, childAgeMs = 0, childCount = 2) => {
         fs.writeFileSync(${JSON.stringify(mainFile)}, lines.slice(0, count).join('\\n') + '\\n');
+        fs.writeFileSync(${JSON.stringify(childFile)}, childLines.slice(0, childCount).join('\\n') + '\\n');
         const childAt = (${now} - childAgeMs) / 1000;
         fs.utimesSync(${JSON.stringify(childFile)}, childAt, childAt);
         const main = adapter.getActiveSessions(2 * 60 * 1000).find(session => session.sessionId === 'crew-main');
@@ -363,7 +373,11 @@ test('PV-2: a closed turn waits on its own background crew until the crew report
       };
       const cuts = {
         closed: at(10),
-        childQuiet: at(10, 10 * 60 * 1000),
+        childInTool: at(10, 10 * 60 * 1000),
+        childLost: at(10, 31 * 60 * 1000),
+        childThinking: at(10, 4 * 60 * 1000, 3),
+        childSilent: at(10, 6 * 60 * 1000, 3),
+        childDone: at(10, 10 * 60 * 1000, 4),
         queuedNotice: at(11),
         crewHome: at(15),
       };
@@ -383,10 +397,17 @@ test('PV-2: a closed turn waits on its own background crew until the crew report
       count: 2, kinds: ['agent', 'bash'], since: Date.parse('2026-09-01T14:00:02.000Z'),
     });
     assert.equal(status(cuts.closed), 'working', 'waiting on crew is working-family, never COMPLETED');
-    // An agent counts only while its own transcript is active.
-    assert.deepEqual(cuts.childQuiet.backgroundPending, {
-      count: 1, kinds: ['bash'], since: Date.parse('2026-09-01T14:00:04.000Z'),
-    });
+    // A long tool call writes nothing until it returns, so silence with the
+    // child's turn open is work, for a bounded time. A closed turn is not.
+    for (const cut of ['childInTool', 'childThinking']) {
+      assert.deepEqual(cuts[cut].backgroundPending?.kinds, ['agent', 'bash'], cut);
+      assert.equal(status(cuts[cut]), 'working', `${cut}: never your move while the crew works`);
+    }
+    for (const cut of ['childLost', 'childSilent', 'childDone']) {
+      assert.deepEqual(cuts[cut].backgroundPending, {
+        count: 1, kinds: ['bash'], since: Date.parse('2026-09-01T14:00:04.000Z'),
+      }, cut);
+    }
     // The queued notice already ends the build, before the lead reads it.
     assert.equal(cuts.queuedNotice.turnState, 'awaiting_input');
     assert.deepEqual(cuts.queuedNotice.backgroundPending?.kinds, ['agent']);

@@ -1479,8 +1479,11 @@ function emptyTokenUsage() {
 // behind the tail window still counts. The list is replaced, never mutated,
 // so clones and provisional folds share it safely.
 const BACKGROUND_ITEM_LIMIT = 64;
-// A background shell with no notification counts at most this long.
+// A background shell with no notification counts at most this long, and so
+// does a crew member silent inside one tool call.
 const BACKGROUND_SHELL_MAX_MS = 30 * 60 * 1000;
+// A crew member silent between calls may be in a long think.
+const CREW_THINK_MAX_MS = 5 * 60 * 1000;
 const TASK_NOTIFICATION_PATTERN = /<task-notification>([\s\S]*?)(?:<\/task-notification>|$)/g;
 const TASK_STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 
@@ -2366,13 +2369,20 @@ function getAgentLaunches(sessionFilePath) {
   }
 }
 
-// A crew member's transcript is active on the same window as
-// `latestSubAgentActivity`. Stat the one file: that cache rescans its
-// directory only every 30 s, so it can miss a child launched just now.
-function childTranscriptActive(subagentsDir, agentId, activeThresholdMs, now) {
+// A crew member works while its transcript is active, on the same window as
+// `latestSubAgentActivity`, and through the silence of an open turn: a long
+// build or render writes nothing until it returns. Stat the one file: that
+// cache rescans its directory only every 30 s, so it can miss a child
+// launched just now.
+function crewMemberWorking(subagentsDir, agentId, activeThresholdMs, now) {
   if (!subagentsDir || !agentId || path.basename(agentId) !== agentId) return false;
   try {
-    return now - transcriptStat(path.join(subagentsDir, `agent-${agentId}.jsonl`))?.mtimeMs <= activeThresholdMs;
+    const filePath = path.join(subagentsDir, `agent-${agentId}.jsonl`);
+    const quietMs = now - transcriptStat(filePath)?.mtimeMs;
+    if (quietMs <= activeThresholdMs) return true;
+    if (!(quietMs < BACKGROUND_SHELL_MAX_MS)) return false;
+    const { turnState } = getClaudeTurnState(filePath, null, now);
+    return turnState === 'tool_pending' || (turnState === 'working' && quietMs < CREW_THINK_MAX_MS);
   } catch {
     return false;
   }
@@ -2380,8 +2390,8 @@ function childTranscriptActive(subagentsDir, agentId, activeThresholdMs, now) {
 
 /**
  * PV-2 — `{ count, kinds, since }` for the background work this session
- * still waits on, else null. An agent or teammate counts while its own
- * transcript is active; a shell or watch counts for at most 30 minutes.
+ * still waits on, else null. An agent or teammate counts while it works
+ * (`crewMemberWorking`); a shell or watch counts for at most 30 minutes.
  * `since` is when the oldest counted item started.
  */
 function readBackgroundPending(sessionFilePath, { subagentsDir = null, activeThresholdMs = 0, now = Date.now() } = {}) {
@@ -2394,7 +2404,7 @@ function readBackgroundPending(sessionFilePath, { subagentsDir = null, activeThr
     return null;
   }
   const counted = items.filter(item => (item.agentId
-    ? childTranscriptActive(subagentsDir, item.agentId, activeThresholdMs, now)
+    ? crewMemberWorking(subagentsDir, item.agentId, activeThresholdMs, now)
     : Number.isFinite(item.at) && now - item.at < BACKGROUND_SHELL_MAX_MS));
   if (!counted.length) return null;
   const starts = counted.map(item => item.at).filter(Number.isFinite);
