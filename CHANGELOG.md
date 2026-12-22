@@ -2,6 +2,30 @@
 
 ---
 
+## v0.80.0 — *The Waiting Bench* · Dec 22, 2026
+
+A lead that finishes its turn is no longer "idle": it takes a seat, shows **YOUR MOVE**, and waits for you. The top bar, sidebar, Dashboard and World now separate agents that need an answer from agents that are done and ready for your next prompt, and the Activity Panel shows what they finished with.
+
+- **Your move.** A lead whose turn has closed gets its own count in the top bar, its own sidebar shelf, and its own Dashboard rank and filter. It never rings, notifies or blinks. It stays until you answer it or settle its Hobotnica or T3 Code thread, for at most 45 minutes, or 12 hours while that thread is still open. Finished subagents and headless runs are not listed.
+- **Clearer attention in the World.**
+  - NEEDS YOU plates show the name and reason from the first second, and no longer clip their last letter. They shrink only when space runs out.
+  - Finished leads carry a quiet stone YOUR MOVE plate with their wait and keep their rest seat instead of walking to the gate. Close neighbours share one plate.
+  - `A` selects one urgent agent or frames several, then steps through finished leads.
+  - A crew's repo colour also shows as a ground ring.
+- **Final message and resume.** The Activity Panel shows a lead's full closing message with a copy button, and the command that resumes the session. Threads started by Hobotnica or T3 Code have no resume command, and sessions known only through Hobotnica's live feed have neither.
+- **Spend by job.** The Spend Map lists today's cost per job, with each crew added to its lead. A new session's first usage now counts toward today, and Claude costs that already include subagents say so and are not counted twice.
+- **Calmer Dashboard and digest.** The away digest names finished leads and stays until dismissed. TOKENS and COST headers sort rows, approval cards show up to four lines, and the quota card no longer overflows.
+- **Provider fixes.**
+  - Grok turns close properly, and Grok and GLM helpers started by Hobotnica stay linked to their lead.
+  - Codex turns that end in an error show as errors.
+  - Antigravity usage covers the whole transcript.
+  - A Claude subagent stopping no longer changes its lead's state.
+- **Claude Opus 5.6 and Sonnet 5.6** have their own registry rows, pricing and 1M context window.
+- **Leaner render loop.** On fast panels the World sleeps between frames, waking about 80 times a second instead of 240 on a 240 Hz display, at the same frame rate. Under reduced motion, still frames are skipped with villagers present. The unused ground radiance pilot is removed from both GPU backends.
+- **Tests and baselines.** Adds coverage for retention, job spend, resume commands and the Grok adapter, speeds up the sprite manifest validator test, and refreshes four WebGPU golden baselines for the new plates.
+
+---
+
 ## v0.79.2 — *The Solar Ring* · Dec 18, 2026
 
 **Gemini Helium** (`agent.gemini.helium`) receives a focused solar-core emissive fix, a tilted orbital ring across all three reactive portraits, pixel-locked expression consistency, and a matching core glint in its UI insignia.
