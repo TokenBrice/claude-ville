@@ -36,7 +36,7 @@ function matrix() {
                     const trim = accent?.slice(1).match(/../g).map(byte => parseInt(byte, 16)) ?? null;
                     const palette = palettes.models[body];
                     const robe = palette?.robeColors.map(([r, g, b, anchor]) =>
-                        portrait.shiftRobeColor([r, g, b], variant, palette.robeAnchors[anchor])) ?? [];
+                        portrait.shiftRobeColor([r, g, b], variant, palette.robeAnchors[anchor], palette.robeTurns)) ?? [];
                     hash.update(JSON.stringify([teamName, body, variant, trim, robe]));
                     const row = new Uint8Array(PALETTE_LUT_WIDTH * 4);
                     writePaletteRow(row, { model: body, variant, trim });
@@ -49,7 +49,8 @@ function matrix() {
 }
 
 // One digest per registry row captures the exact pre-refactor output at 06712344;
-// a row added since then records its first output.
+// a row added since then records its first output. The claude.sonnet body rows
+// were re-recorded for the owner-approved authored cloak hues (robeTurns).
 test('session identity and robe RGB match the pre-refactor matrix', () => {
     assert.deepEqual(matrix(), golden);
 });

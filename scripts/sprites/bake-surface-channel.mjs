@@ -109,8 +109,10 @@ export const SURFACE_SPECS = Object.freeze({
         regions: [],
     },
     mine: {
+        // A crag has no front corner: its walls turn with the painted facets.
         base: { left: [20, 188], bottom: [150, 224], right: [230, 206] },
         roof: [],
+        facets: true,
         regions: [],
     },
     harbor: {
@@ -364,6 +366,56 @@ function regionMasks(spec, albedo) {
     });
 }
 
+// A crag's painted facets: which wall texels stand on a side turned from the
+// light. The artist keys that side by hue, not by value: its slate stops lean
+// blue-violet (B - G of 12 and more: #2c3650, #4f576c, #3e4252) where the lit
+// side's stay grey-teal. A texel takes the majority of the bare stone in the
+// 7x7 round it, and a patch under FACET_MIN_PX joins its surroundings, so a
+// crack, a crystal or a lantern never turns the facet it lies on.
+const FACET_SHADE_LEAN = 12;
+const FACET_REACH = 3;
+const FACET_MIN_PX = 80;
+
+export function paintedShadeFacets({ width, height, data }) {
+    const lean = new Int8Array(width * height);
+    for (let p = 0; p < width * height; p++) {
+        const [r, g, b, a] = data.subarray(p * 4, p * 4 + 4);
+        const max = Math.max(r, g, b);
+        if (a < 128 || b < r || max <= 50 || max - Math.min(r, g, b) >= max * 0.5) continue;
+        lean[p] = b - g >= FACET_SHADE_LEAN ? 1 : -1;
+    }
+    const shade = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            let vote = 0;
+            for (let ny = Math.max(0, y - FACET_REACH); ny <= Math.min(height - 1, y + FACET_REACH); ny++) {
+                for (let nx = Math.max(0, x - FACET_REACH); nx <= Math.min(width - 1, x + FACET_REACH); nx++) vote += lean[ny * width + nx];
+            }
+            shade[y * width + x] = vote > 0 ? 1 : 0;
+        }
+    }
+    const seen = new Uint8Array(width * height);
+    for (let start = 0; start < seen.length; start++) {
+        if (seen[start] || data[start * 4 + 3] === 0) continue;
+        seen[start] = 1;
+        const patch = [start];
+        for (let i = 0; i < patch.length; i++) {
+            const p = patch[i];
+            const x = p % width;
+            for (const q of [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]) {
+                if (q < 0 || q >= seen.length || seen[q] || data[q * 4 + 3] === 0 || shade[q] !== shade[start]) continue;
+                seen[q] = 1;
+                patch.push(q);
+            }
+        }
+        if (patch.length < FACET_MIN_PX) {
+            const other = 1 - shade[start];
+            for (const p of patch) shade[p] = other;
+        }
+    }
+    return shade;
+}
+
 export function classifySurfacePixel(spec, base, x, y, rgb, masks = [], width = 0, glass = false) {
     const px = x + 0.5;
     const py = y + 0.5;
@@ -418,6 +470,7 @@ export function bakeSurfaceChannel({ def, entry, albedo, emissive = null, spec }
     const heights = new Float32Array(width * rows);
     const hardGroups = new Int8Array(width * rows).fill(-1);
     const ink = new Uint8Array(width * rows);
+    const shadeFacets = spec.facets ? paintedShadeFacets(albedo) : null;
     for (let y = 0; y < rows; y++) {
         for (let x = 0; x < width; x++) {
             const p = y * width + x;
@@ -426,7 +479,8 @@ export function bakeSurfaceChannel({ def, entry, albedo, emissive = null, spec }
             const rgb = [data[i], data[i + 1], data[i + 2]];
             const glass = Boolean(emissive && emissive.data[i + 3] > 0);
             const surface = classifySurfacePixel(spec, base, x, y, rgb, masks, width, glass);
-            faces[p] = surface.face;
+            const wall = surface.face === SURFACE_FACE.left || surface.face === SURFACE_FACE.right;
+            faces[p] = shadeFacets && wall ? (shadeFacets[p] ? SURFACE_FACE.right : SURFACE_FACE.left) : surface.face;
             heights[p] = surface.height;
             hardGroups[p] = surface.hardGroup ?? -1;
             ink[p] = !surface.exactInk && Math.max(...rgb) / 255 < INK_VALUE ? 1 : 0;

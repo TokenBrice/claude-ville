@@ -8,6 +8,7 @@
 // u_gradeX -> frame.gradeX, u_edgeAlpha -> frame.edgeAlpha, u_poolGain ->
 // frame.poolGain. GLSL `out` parameters are `ptr<function, f32>`.
 import { GRADE_CONSTANTS, gradeLiteral } from '../GpuWorldPolicy.js';
+import { SNOW_ALBEDOS } from '../../../../config/artPalette.js';
 
 /** GRADE_WGSL from a constants table (the shipped one is `GRADE_CONSTANTS`). */
 export const TIME_GRADE_WGSL = /* wgsl */ `
@@ -118,6 +119,18 @@ fn onStop(stop: vec3f, y: f32) -> vec3f {
 const RECEIVER_LUMA_CEILING: f32 = ${k('RECEIVER_LUMA_CEILING')};
 const RECEIVER_HEADROOM: f32 = ${k('RECEIVER_HEADROOM')};
 const NO_FACE: f32 = 9.0;
+// C-W2 — the snow split tone and its exact albedo test (GLSL twin).
+const SNOW_ALBEDO = array<vec3f, ${SNOW_ALBEDOS.length}>(
+    ${SNOW_ALBEDOS.map(c => `vec3f(${c.map(v => `${v}.0`).join(', ')})`).join(',\n    ')});
+fn isSnowAlbedo(albedo: vec3f) -> bool {
+    let texel = albedo * 255.0;
+    if (texel.b < texel.r) { return false; }
+    for (var i = 0; i < ${SNOW_ALBEDOS.length}; i++) {
+        let d = abs(texel - SNOW_ALBEDO[i]);
+        if (max(d.r, max(d.g, d.b)) < 1.6) { return true; }
+    }
+    return false;
+}
 fn faceTint(k: f32) -> vec3f {
     return select(mix(vec3f(1.0), frame.gradeShadow, -k), mix(vec3f(1.0), frame.gradeHighlight, k), k >= 0.0);
 }
@@ -131,13 +144,17 @@ fn faceGuard(f: vec3f, refN: vec3f) -> vec3f {
     if (y > cap) { return c * (cap / y); }
     return c;
 }
-fn applyTimeGradeFaced(albedo: vec3f, lift: bool, k: f32, refN: ptr<function, vec3f>) -> vec3f {
+fn applyTimeGradeFaced(albedo: vec3f, lift: bool, k: f32, snow: bool, refN: ptr<function, vec3f>) -> vec3f {
     let base = timeGradeBase(albedo, lift);
-    let tint = lumaTint(dot(albedo, GRADE_LUMA));
+    let lin = dot(albedo, GRADE_LUMA);
+    var tint = lumaTint(lin);
+    if (snow) { tint = mix(mix(vec3f(1.0), frame.gradeShadow, 0.45), mix(vec3f(1.0), frame.gradeHighlight, 0.25), smoothstep(0.62, 0.80, lin)); }
     let r = base * tint;
     *refN = r / max(1.0, max(r.r, max(r.g, r.b)));
     if (k > 1.5 || frame.faceExtra.y <= 0.0) { return *refN; }
-    let c = base * mix(tint, faceTint(k), frame.faceExtra.y);
+    var face = faceTint(k);
+    if (snow) { face = mix(vec3f(1.0), face, select(0.70, 0.40, k >= 0.0)); }
+    let c = base * mix(tint, face, frame.faceExtra.y);
     return faceGuard(c / max(1.0, max(c.r, max(c.g, c.b))), *refN);
 }
 fn kneeValue(lit: vec3f, y: f32, ceilY: f32) -> vec3f {
@@ -157,6 +174,8 @@ fn lumaKnee(lit: vec3f, floorLuma: f32) -> vec3f {
     return kneeValue(lit, y, ceilY);
 }
 const RECEIVER_OKL_CEILING: f32 = ${k('RECEIVER_OKL_CEILING')};
+const BODY_POOL_LAND: f32 = ${k('BODY_POOL_LAND')};
+const PROP_POOL_LAND: f32 = ${k('PROP_POOL_LAND')};
 const ATTENTION_OKL_CEILING: f32 = ${k('ATTENTION_OKL_CEILING')};
 fn decodeSrgb(c0: vec3f) -> vec3f {
     let c = max(c0, vec3f(0.0));
@@ -189,13 +208,18 @@ fn receiverKnee(lit: vec3f, floorLuma: f32) -> vec3f {
     return okCeiling(lumaKnee(lit, floorLuma), vec3f(floorLuma), RECEIVER_OKL_CEILING);
 }
 
+fn bodyNightHue(graded: vec3f, albedo: vec3f, night: f32) -> vec3f {
+    let own = albedo * (dot(graded, GRADE_LUMA) / max(dot(albedo, GRADE_LUMA), 0.02));
+    return mix(graded, clamp(own, vec3f(0.0), vec3f(1.0)), ${k('BODY_NIGHT_HUE')} * night);
+}
+
 fn stepPool(graded: vec3f, ambient: vec3f, ambientSteps: f32, attention: vec3f, attentionSteps: f32, albedo: vec3f, reflection: vec3f, land: f32, inkGuard: f32) -> vec3f {
     let lit = ambientSteps > 0.5 && dot(ambient, GRADE_LUMA) > 0.01;
     let marked = attentionSteps > 0.5 && dot(attention, GRADE_LUMA) > 0.01;
     if (!lit && !marked && all(reflection == vec3f(0.0))) { return graded; }
     let gradedLuma = dot(graded, GRADE_LUMA);
     let albedoLuma = dot(albedo, GRADE_LUMA);
-    let base = mix(vec3f(albedoLuma), albedo, 0.55);
+    let base = mix(vec3f(albedoLuma), albedo, mix(0.55, 1.0, inkGuard));
     let inkKeep = mix(1.0, smoothstep(0.05, 0.14, albedoLuma), inkGuard);
     let carry = clamp((frame.poolGain - 0.15) / 1.05, 0.0, 1.0);
     var strength: f32;
@@ -242,7 +266,10 @@ fn applyGradeVignette(color: vec3f, topLeftPx: vec2f, resolution: vec2f) -> vec3
     let centre = vec2f(resolution.x * 0.5, resolution.y * 0.46);
     let inner = min(resolution.x, resolution.y) * 0.18;
     let outer = max(resolution.x, resolution.y) * 0.72;
-    let t = clamp((distance(topLeftPx, centre) - inner) / max(1.0, outer - inner), 0.0, 1.0);
+    let cell = floor(topLeftPx / ${k('VIGNETTE_CELL')});
+    let pair = floor(cell * 0.5);
+    let order = fract(dot(pair, vec2f(0.5, pair.y * 0.75))) * 0.25 + fract(dot(cell, vec2f(0.5, cell.y * 0.75)));
+    let t = clamp((distance((cell + 0.5) * ${k('VIGNETTE_CELL')}, centre) - inner) / max(1.0, outer - inner) + (order - 0.5) * ${k('VIGNETTE_DITHER')}, 0.0, 1.0);
     let edge = frame.edgeAlpha * (step(0.62, t) * 0.4 + step(0.84, t) * 0.6);
     return color * mix(vec3f(1.0), frame.gradeEdge, edge);
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { registerCoastBake } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { getCoastField, registerCoastBake } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { selectLanternCarriers } from '../../claudeville/src/presentation/character-mode/CarriedLantern.js';
 import { lampSilhouetteRecords, releaseLampSilhouettes } from '../../claudeville/src/presentation/character-mode/LampSilhouette.js';
@@ -207,4 +207,26 @@ test('rotating casts and nearby bodies read a source cell once until its atlas c
     source.__cvImmutable = true;
     render(cast(0, -1, 60, 'different-agent'));
     assert.equal(reads, 2);
+});
+
+test('depth contours round a land corner instead of cutting straight chevrons', () => {
+    const r = river();
+    r.waterTiles.clear();
+    r.waterMeta.clear();
+    for (let x = 0; x < 40; x++) for (let y = 0; y < 40; y++) {
+        if (x < 16 && y < 16) continue;
+        r.waterTiles.add(`${x},${y}`);
+        r.waterMeta.set(`${x},${y}`, { region: 'openSea' });
+    }
+    const field = getCoastField(r);
+    // Where each ray out of the corner crosses the 6-tile contour.
+    const reach = [];
+    for (let degrees = 10; degrees <= 80; degrees += 5) {
+        const a = degrees * Math.PI / 180;
+        let d = 3;
+        while (field.signedDistance(16 + Math.cos(a) * d, 16 + Math.sin(a) * d) < 6) d += 0.02;
+        reach.push(d);
+    }
+    const spread = (Math.max(...reach) - Math.min(...reach)) / Math.min(...reach);
+    assert.ok(spread < 0.05, `contour radius varies ${(spread * 100).toFixed(1)}%`);
 });

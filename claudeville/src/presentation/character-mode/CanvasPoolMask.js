@@ -262,6 +262,7 @@ let staticFields = null;
 let staticLandmarkEntries = [];
 let staticPendingLandmarkIds = [];
 let staticPropArray = null;
+let staticBakedProps = null;
 let staticPropCount = 0;
 let staticPropState = [];
 let rect = { x0: 0, y0: 0, x1: 0, y1: 0 };
@@ -291,7 +292,7 @@ export function releasePoolReceiverMask(renderer) {
     maskCanvas = backupCanvas = null;
     staticDocument = null;
     maskCtx = backupCtx = null;
-    staticRenderer = staticFields = staticPropArray = null;
+    staticRenderer = staticFields = staticPropArray = staticBakedProps = null;
     staticKey = '';
     staticLandmarkEntries.length = staticPendingLandmarkIds.length = staticPropState.length = 0;
     ops.length = opPool.length = prevBodies.length = prevSavedSlots.length = 0;
@@ -333,6 +334,14 @@ function rebuildStatic(renderer, assets) {
     drawGroundMask(ctx, fields, rect);
 
     ops.length = 0;
+    // The props standing in the terrain bake (lamp posts, planters, the ore
+    // cart) lie under every sprite but are no more ground than a sorted prop.
+    staticBakedProps = renderer._terrainSurfaceOverlays?.() ?? null;
+    for (const item of staticBakedProps || []) {
+        if (item.standing && inRect(item.x, item.y, item.w, item.h)) {
+            pushOp(-Infinity, 'cut', item.image, item.x, item.y, 0, 0, item.w, item.h);
+        }
+    }
     staticLandmarkEntries = [];
     staticPendingLandmarkIds = [];
     const seen = new Map();
@@ -467,6 +476,7 @@ function staticSourcesChanged(renderer, assets) {
         const companion = entry?.surfaceCode === true ? (assets.getCompanion?.(item.id, 'occluder') || null) : null;
         if (companion !== item.companion) return true;
     }
+    if ((renderer._terrainSurfaceOverlays?.() ?? null) !== staticBakedProps) return true;
     const props = renderer._staticPropSprites || [];
     if (props !== staticPropArray || props.length !== staticPropCount) return true;
     for (let i = 0; i < props.length; i++) {

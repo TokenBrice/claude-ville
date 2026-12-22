@@ -4,7 +4,7 @@ import test from 'node:test';
 import { ART_RAMPS, GROUND_RAMP_KEYS, RECEIVER_LUMA_CEILING } from '../../claudeville/src/config/artPalette.js';
 import { THEME } from '../../claudeville/src/config/theme.js';
 import { solarStateForDate } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
-import { applySeaFresnel, applyWaterSky, buildCanvasOverlayStamp, canvasFrameGradeRgb, canvasWaterPreimage, seaFresnelCourse } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
+import { applySeaFresnel, applyWaterSky, buildCanvasOverlayStamp, canvasFrameGradeRgb, canvasWaterPreimage, paintVignetteCells, seaFresnelCourse } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
 import { drawCanvasWaterState } from '../../claudeville/src/presentation/character-mode/CanvasWaterState.js';
 import { drawCanvasGradeOverlays } from '../../claudeville/src/presentation/character-mode/EmitterCuts.js';
 import { GroundCueRecorder, SWATCH_X } from '../../claudeville/src/presentation/character-mode/GroundCueRecords.js';
@@ -13,7 +13,7 @@ import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, OPEN_SEA_DEEPEST, OPEN_SEA_ST
     canvasSeaMarkRgb, drawCanvasWaterMood, drawOuterOcean, openSeaDepthAt, openSeaStopAt, seaBandBend,
     seaFresnelCourseAt, waterMoodFor, waterSurfaceRgb, waterSunBandFor } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import {
-    AFTERGLOW, GRADE_KEYFRAMES, SEA_FRESNEL_Y, afterglowWeight, applyGradeToRgb, applyGradeToRgbFaced,
+    AFTERGLOW, GRADE_KEYFRAMES, SEA_FRESNEL_REACH, SEA_FRESNEL_SEAM, SEA_FRESNEL_Y, afterglowWeight, applyGradeToRgb, applyGradeToRgbFaced,
     capSaturation, evaluateGrade, gradeKeyMinute, lampSettlingWindows, waterMaxSaturation,
 } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 import { arrangementKeyframeAt } from '../../claudeville/src/presentation/shared/audio/DayArc.js';
@@ -137,9 +137,66 @@ test('far sea keeps its distance from status colours, near and deep-night water 
         for (const other of status) assert.ok(Math.hypot(...swatch.map((v, i) => v - other[i])) >= 0.15, String(minute));
         if (minute === 1110) {
             const [r, g, b] = far.map(v => Math.round(v * 255));
-            assert.ok(r >= b && b > g, `afterglow far water in the 300–360° band: ${[r, g, b]}`);
+            assert.ok(b > r && r > g, `afterglow far water is violet: ${[r, g, b]}`);
         }
     }
+});
+
+test('the far sea stays cool, never brown, and never jumps through the day', () => {
+    for (const [type, cloudCover, intensity] of [['clear', 0.08, 0], ['overcast', 0.94, 0.6], ['rain', 0.94, 0.84], ['storm', 0.94, 0.84], ['fog', 0.94, 0.84]]) {
+        const weather = { type, cloudCover, intensity };
+        let previous = null;
+        for (let minuteOfDay = 0; minuteOfDay < 1440; minuteOfDay++) {
+            const grade = evaluateGrade({ minuteOfDay, weather });
+            const atmosphere = { lightGrade: grade, weather };
+            const mood = waterMoodFor(atmosphere);
+            const bed = applyGradeToRgb(waterSurfaceRgb(OPEN_SEA_STOPS[3].map(v => v / 255), mood, waterSunBandFor(atmosphere)), grade);
+            for (const course of [0, 1, 2]) {
+                const [r, , b] = applySeaFresnel(bed, mood, grade, course);
+                assert.ok(r < b, `${type} ${minuteOfDay} course ${course}: R-B ${((r - b) * 255).toFixed(1)}`);
+            }
+            // The painted ladder swaps hue route in one minute (45 levels on the sea); the sea must not.
+            const far = applySeaFresnel(bed, mood, grade, 0);
+            if (previous) assert.ok(Math.max(...far.map((v, i) => Math.abs(v - previous[i]))) <= 8 / 255, `${type} ${minuteOfDay}: far sea jumps`);
+            previous = far;
+        }
+    }
+    // Rose at golden hour, blue at noon; glints and dawn mist keep the amber horizon.
+    const [r, g, b] = rgb(gradeAt(1080).seaFar);
+    assert.ok(r > g && b > g);
+    const noon = rgb(gradeAt(750).seaFar);
+    assert.ok(noon[2] > noon[1] && noon[1] > noon[0]);
+    const golden = gradeAt(1080);
+    assert.deepEqual(resolveDiurnalFrame({}, golden).skyFar.slice(0, 3), rgb(golden.skyHorizon));
+});
+
+test('the vignette courses cross on the shader Bayer order, a texel a cell', () => {
+    const cols = 480, rows = 270, width = cols * 4, height = rows * 4;
+    let image;
+    paintVignetteCells({
+        canvas: { width: cols, height: rows },
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: value => { image = value; },
+    }, width, height, { vignetteEdge: [0.5, 0.5, 0.5], vignetteAlpha: 1 });
+    const fract = v => v - Math.floor(v);
+    const seen = new Set();
+    for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+            // The expression in GRADE_GLSL / GRADE_WGSL applyGradeVignette.
+            const px = Math.floor(x / 2), py = Math.floor(y / 2);
+            const order = fract(px * 0.5 + py * py * 0.75) * 0.25 + fract(x * 0.5 + y * y * 0.75);
+            const inner = height * 0.18;
+            const t = (Math.hypot(x * 4 + 2 - width * 0.5, y * 4 + 2 - height * 0.46) - inner) / (width * 0.72 - inner) + (order - 0.5) * 0.16;
+            const want = t >= 0.84 ? 128 : t >= 0.62 ? 204 : 255;
+            assert.equal(image.data[(y * cols + x) * 4], want);
+            seen.add(want);
+        }
+    }
+    assert.equal(seen.size, 3);
+    // Along one row the first course arrives as scattered cells, not one edge.
+    let crossings = 0;
+    for (let x = 1; x < cols / 2; x++) if (image.data[(124 * cols + x) * 4] !== image.data[(124 * cols + x - 1) * 4]) crossings++;
+    assert.ok(crossings > 8, `dithered crossings ${crossings}`);
 });
 
 test('Fresnel seams wrap at 1280 world pixels and use the three authored bend bands', () => {
@@ -150,8 +207,8 @@ test('Fresnel seams wrap at 1280 world pixels and use the three authored bend ba
         let straight = 0;
         for (let x = 0; x < 2560; x++) {
             const boundary = y + seaBandBend(x, i + 4);
-            assert.equal(seaFresnelCourse(x, boundary - 3, seaBandBend), i);
-            assert.equal(seaFresnelCourse(x, boundary + 3, seaBandBend), i + 1);
+            assert.equal(seaFresnelCourse(x, boundary - SEA_FRESNEL_SEAM, seaBandBend), i);
+            assert.equal(seaFresnelCourse(x, boundary + SEA_FRESNEL_SEAM, seaBandBend), i + 1);
             assert.equal(seaFresnelCourse(x - 1280, y, seaBandBend), seaFresnelCourse(x, y, seaBandBend));
             straight = boundary === previous ? straight + 1 : 1;
             assert.ok(straight <= 200, `straight horizon at band ${i}, world x ${x}`);
@@ -316,7 +373,7 @@ test('Canvas coast, tiled ocean and water marks agree across every Fresnel bound
     const renderer = {};
     drawOuterOcean(target, renderer, atmosphere);
     const { strip, stripRows } = renderer._outerOcean;
-    assert.ok(stripRows >= SEA_FRESNEL_Y[2] + 16 - OCEAN_HORIZON_WORLD_Y);
+    assert.ok(stripRows >= SEA_FRESNEL_Y[2] + SEA_FRESNEL_REACH - OCEAN_HORIZON_WORLD_Y);
     // Independent expression from waterBayer2 / waterBayer4 in both shaders.
     function bayer2(x, y) {
         const v = Math.floor(x) * 0.5 + Math.floor(y) ** 2 * 0.75;
@@ -325,10 +382,10 @@ test('Canvas coast, tiled ocean and water marks agree across every Fresnel bound
     for (const [i, boundary] of SEA_FRESNEL_Y.entries()) {
         for (let x = 0; x < 1280; x++) {
             const bend = seaBandBend(x, i + 4);
-            for (let dy = -16; dy <= 16; dy++) {
+            for (let dy = -SEA_FRESNEL_REACH; dy <= SEA_FRESNEL_REACH; dy++) {
                 const y = boundary + dy;
                 const order = bayer2(x / 2, y / 2) * 0.25 + bayer2(x, y);
-                const course = (dy - bend + 2) / 4 <= order ? i : i + 1;
+                const course = dy - bend + SEA_FRESNEL_SEAM <= order * 2 * SEA_FRESNEL_SEAM ? i : i + 1;
                 assert.equal(seaFresnelCourseAt(x - 1280, y), course);
                 if (y >= OCEAN_HORIZON_WORLD_Y + stripRows) continue;
                 const stop = openSeaStopAt(openSeaDepthAt(x, y), order);
@@ -380,21 +437,22 @@ test('Canvas coast, tiled ocean and water marks agree across every Fresnel bound
     assert.ok(painted > 0);
 });
 
-test('all seven peak Afterglow sea beds land at 316–323 degrees', () => {
+test('all seven peak Afterglow sea beds land violet, at 260–285 degrees', () => {
     const weather = { type: 'clear', cloudCover: 0.08 };
     const grade = evaluateGrade({ minuteOfDay: gradeKeyMinute('golden-hour') + 30, weather });
     const mood = waterMoodFor({ lightGrade: grade, weather });
     assert.equal(grade.afterglow, 1);
-    const hue = ([r, g, b]) => 360 + 60 * (g - b) / (r - g);
+    const hue = ([r, g, b]) => 240 + 60 * (r - g) / (b - g);
     for (const stop of [...OPEN_SEA_STOPS, SEA_TROUGH]) {
         const bed = waterSurfaceRgb(stop.map(v => v / 255), mood);
         const far = applySeaFresnel(applyGradeToRgb(bed, grade), mood, grade, 0);
-        assert.ok(far[0] > far[2] && far[2] > far[1]);
-        assert.ok(hue(far) >= 316 && hue(far) <= 323);
+        assert.ok(far[2] > far[0] && far[0] > far[1]);
+        assert.ok(hue(far) >= 260 && hue(far) <= 285, String(hue(far)));
         for (const postFx of [false, true]) {
             const pre = canvasWaterPreimage(bed, grade, { sky: mood, course: 0, postFx });
             const painted = canvasFrameGradeRgb(pre.map(v => Math.round(v * 255) / 255), grade, { postFx });
-            assert.deepEqual(painted.map(v => Math.round(v * 255)), far.map(v => Math.round(v * 255)));
+            // Within one level: the preimage is stored in 8 bits, then graded.
+            painted.forEach((v, i) => assert.ok(Math.abs(Math.round(v * 255) - Math.round(far[i] * 255)) <= 1));
         }
     }
 });

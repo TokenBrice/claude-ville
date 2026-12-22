@@ -149,6 +149,7 @@ function createRenderFixture({ mode = 'webgl', gpuWorld = null } = {}) {
             applyTransform() {},
             latchGpuFrame() {},
             screenToWorld: (sx, sy) => ({ x: sx, y: sy }),
+            worldToScreen: (x, y) => ({ x, y }),
             getViewportWorldBounds: () => ({ left: -200, top: -200, right: 600, bottom: 600 }),
         },
         skyRenderer: {

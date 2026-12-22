@@ -575,7 +575,7 @@
     "albedo": "b1db6fe2d653a1b74c99dfb19219801fdb600e6a36aa3600694851084c23adcb",
     "emissive": "a2c48fdc7050df968d3c47dcdb917aac83543a8515dffb5ad30ce1fcf6b82b6d",
     "material": "3cd5ef2d4b83ec8daa34bacc5b441fce9bf76dba7536dba97e52bf96812366cb",
-    "occluder": "1020487266f9f77ded4b0d2956f121becf511b561ab5963704894923db80fbdd"
+    "occluder": "49413eb029b60691691852ee812fa185ad8c51fa19c9b13a9a2061e90db94590"
   },
   "channels": {
     "albedo": "assets/sprites/atlases/world-pilot.albedo.png",

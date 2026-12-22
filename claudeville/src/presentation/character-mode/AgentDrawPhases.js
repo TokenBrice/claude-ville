@@ -1,5 +1,5 @@
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
-import { paletteIdentity } from './AgentLayerRecords.js';
+import { nightBodyCell, paletteIdentity } from './AgentLayerRecords.js';
 import { drawGroundMarks } from './AgentGroundMarks.js';
 import { departedTableau } from './AgentGpuOverlayRenderer.js';
 import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
@@ -637,12 +637,15 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
         // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
         // tagged half-alpha rim to match the GPU daytime opaque floor.
         const layer = this._layerFrame;
-        if (layer?.canvas) ctx.drawImage(layer.canvas, dx, dy);
+        const night = this.canvasBodyNight;
+        if (layer?.canvas) ctx.drawImage(night ? nightBodyCell(layer.canvas, night) : layer.canvas, dx, dy);
+        else if (night) ctx.drawImage(nightBodyCell(bodySource, night, bodyCell), dx, dy);
         else ctx.drawImage(bodySource, bodyCell.sx, bodyCell.sy, bodyCell.sw, bodyCell.sh, dx, dy, bodyCell.sw, bodyCell.sh);
     }
     if (canvasBody && this._layerFrame?.hat) {
         const hat = this._layerFrame.hat;
-        ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, dx + hat.x, dy + hat.y, hat.sw, hat.sh);
+        if (this.canvasBodyNight) ctx.drawImage(nightBodyCell(hat.source, this.canvasBodyNight, hat), dx + hat.x, dy + hat.y);
+        else ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, dx + hat.x, dy + hat.y, hat.sw, hat.sh);
     }
     if (canvasBody && this._neonPrismMark) {
         ctx.drawImage(this._neonPrismMark.stamp, this._neonPrismMark.x, this._neonPrismMark.y);

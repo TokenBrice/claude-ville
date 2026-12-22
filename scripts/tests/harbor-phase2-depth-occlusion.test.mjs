@@ -74,7 +74,7 @@ test('the east-channel rocks are flagged depth-sorted; far shores and western st
         if (expected) assert.ok(isOffshoreStandingRecordId(placement.recordId), placement.recordId);
         else assert.ok(isOffshoreRecordId(placement.recordId), placement.recordId);
     }
-    for (const key of ['prop.farShore.a', 'prop.farShore.b', 'west.farShore.a', 'west.farShore.b', 'west.seaStack.a', 'west.seaStack.c']) {
+    for (const key of ['prop.farShore.a', 'prop.farShore.b', 'west.seaStack.a', 'west.seaStack.c']) {
         assert.equal(placements.find(p => p.key === key)?.depthSorted, false, `${key} stays in the ground layer`);
     }
 });

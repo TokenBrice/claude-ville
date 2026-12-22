@@ -3,8 +3,8 @@
 // Drawn first thing in IsometricRenderer._render() before the camera
 // transform — viewport-fixed.
 
-import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01 } from '../../domain/utils/ColorMath.js';
-import { AtmosphereState, sampleSkyLadder } from './AtmosphereState.js';
+import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
+import { AtmosphereState } from './AtmosphereState.js';
 import { NightSky } from './NightSky.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { canvasPixelCount, releaseCanvasBackingStore, canvasDpr } from './CanvasBudget.js';

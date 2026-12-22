@@ -1,9 +1,10 @@
+import { isMobileProfile } from '../../shared/ProfileMode.js';
 import { finite } from '../../../domain/utils/ColorMath.js';
 import {
     MATERIAL_CLASS_IDS,
     materialClassId as registryMaterialClassId,
 } from '../MaterialRegistry.js';
-import { RECEIVER_LUMA_CEILING } from '../../../config/artPalette.js';
+import { RECEIVER_LUMA_CEILING, SNOW_ALBEDOS } from '../../../config/artPalette.js';
 import { AFTERGLOW, SEA_FRESNEL_Y, SEA_FRESNEL_BANDS, SEA_FRESNEL_WEIGHT, SEA_FRESNEL_FAR, WATER_DAY_MAX_SATURATION, WATER_MAX_SATURATION, WATER_NIGHT_MAX_SATURATION } from '../GradeEvaluator.js';
 import { footprintFieldRect } from '../FootprintField.js';
 
@@ -24,11 +25,21 @@ const GPU_WORLD_RENDERER_MODES = Object.freeze({
     WEBGPU: 'webgpu',
 });
 
+// Whether a WebGPU world on this canvas starts with Frontier, asked before it exists too (`_queueWebGpuSwitch`).
+export function defaultFrontier(canvas, option) {
+    const query = new URLSearchParams(globalThis.location?.search);
+    if (query.get('frontier') === '0' || query.has('debugCaptureTargets')) return false;
+    if (isMobileProfile()) return false;
+    return option ?? (query.get('frontier') === '1' || (Boolean(canvas?.ownerDocument) && !query.has('sim')));
+}
+
 export const FRONTIER_SHED_ORDER = Object.freeze(['shafts', 'gi', 'mirrorCadence', 'windRippleDensity']);
 
 /**
- * Shed one active control per over-budget p95 window. Feed the returned flags
- * into the next measurement; start from requested flags when the tier or gate changes.
+ * Shed one active control per window whose GPU timer p25 (the quality ladder's
+ * reading) is over the ceiling: most of the window ran long, so a few spikes
+ * never shed. Feed the returned flags into the next measurement; start from
+ * requested flags when the tier or gate changes.
  */
 export function resolveFrontierPolicy({
     backend, qualityTier = 'FULL', frontierFlags = {}, frameTimeMs = 0,
@@ -688,6 +699,17 @@ export const GRADE_CONSTANTS = Object.freeze({
     RECEIVER_HEADROOM: Object.freeze({ value: 0.018, digits: 3 }),
     RECEIVER_OKL_CEILING: Object.freeze({ value: 0.836, digits: 3 }),
     ATTENTION_OKL_CEILING: Object.freeze({ value: 0.852, digits: 3 }),
+    // The vignette's dither: the cell in screen px and the share of its radius
+    // over which each course crosses.
+    VIGNETTE_CELL: Object.freeze({ value: 4, digits: 1 }),
+    VIGNETTE_DITHER: Object.freeze({ value: 0.16, digits: 2 }),
+    // Hue and light are separate on a standing sprite. The night grade turns a
+    // villager's value down but hands back this share of the costume's own
+    // colour at that value, and a warm pool lays only this share of its own
+    // hue on a body or a prop (1 on ground and walls).
+    BODY_NIGHT_HUE: Object.freeze({ value: 0.75, digits: 2 }),
+    BODY_POOL_LAND: Object.freeze({ value: 0.12, digits: 2 }),
+    PROP_POOL_LAND: Object.freeze({ value: 0.4, digits: 2 }),
 });
 
 /** One GRADE_CONSTANTS entry as shader literal text (`1.484, 0.914, 0.430` for a triple). */
@@ -861,6 +883,20 @@ vec3 onStop(vec3 stop, float y) {
 const float RECEIVER_LUMA_CEILING = ${k('RECEIVER_LUMA_CEILING')};
 const float RECEIVER_HEADROOM = ${k('RECEIVER_HEADROOM')};
 const float NO_FACE = 9.0;
+// C-W2 — lying snow is white paper to the key light: the frame's split tone
+// turns it pink at sunrise and sand at golden hour. Texels painted in the
+// snow ramp take a gentler one (blue-violet shade, cream light).
+const vec3 SNOW_ALBEDO[${SNOW_ALBEDOS.length}] = vec3[${SNOW_ALBEDOS.length}](
+    ${SNOW_ALBEDOS.map(c => `vec3(${c.map(v => `${v}.0`).join(', ')})`).join(',\n    ')});
+bool isSnowAlbedo(vec3 albedo) {
+    vec3 texel = albedo * 255.0;
+    if (texel.b < texel.r) return false;
+    for (int i = 0; i < ${SNOW_ALBEDOS.length}; i++) {
+        vec3 d = abs(texel - SNOW_ALBEDO[i]);
+        if (max(d.r, max(d.g, d.b)) < 1.6) return true;
+    }
+    return false;
+}
 vec3 faceTint(float k) {
     return k >= 0.0 ? mix(vec3(1.0), u_gradeHighlight, k) : mix(vec3(1.0), u_gradeShadow, -k);
 }
@@ -874,13 +910,17 @@ vec3 faceGuard(vec3 f, vec3 refN) {
     if (y > cap) return c * (cap / y);
     return c;
 }
-vec3 applyTimeGradeFaced(vec3 albedo, bool lift, float k, out vec3 refN) {
+vec3 applyTimeGradeFaced(vec3 albedo, bool lift, float k, bool snow, out vec3 refN) {
     vec3 base = timeGradeBase(albedo, lift);
-    vec3 tint = lumaTint(dot(albedo, GRADE_LUMA));
+    float lin = dot(albedo, GRADE_LUMA);
+    vec3 tint = lumaTint(lin);
+    if (snow) tint = mix(mix(vec3(1.0), u_gradeShadow, 0.45), mix(vec3(1.0), u_gradeHighlight, 0.25), smoothstep(0.62, 0.80, lin));
     vec3 r = base * tint;
     refN = r / max(1.0, max(r.r, max(r.g, r.b)));
     if (k > 1.5 || u_faceExtra.y <= 0.0) return refN;
-    vec3 c = base * mix(tint, faceTint(k), u_faceExtra.y);
+    vec3 face = faceTint(k);
+    if (snow) face = mix(vec3(1.0), face, k >= 0.0 ? 0.40 : 0.70);
+    vec3 c = base * mix(tint, face, u_faceExtra.y);
     return faceGuard(c / max(1.0, max(c.r, max(c.g, c.b))), refN);
 }
 vec3 kneeValue(vec3 lit, float y, float ceilY) {
@@ -906,6 +946,8 @@ vec3 lumaKnee(vec3 lit, float floorLuma) {
 // the cap is exact and keeps hue. Only a pixel with a channel above 0.74 can
 // reach it (grey 0.74 is okL 0.79).
 const float RECEIVER_OKL_CEILING = ${k('RECEIVER_OKL_CEILING')};
+const float BODY_POOL_LAND = ${k('BODY_POOL_LAND')};
+const float PROP_POOL_LAND = ${k('PROP_POOL_LAND')};
 const float ATTENTION_OKL_CEILING = ${k('ATTENTION_OKL_CEILING')};
 vec3 decodeSrgb(vec3 c) {
     c = max(c, vec3(0.0));
@@ -938,11 +980,20 @@ vec3 receiverKnee(vec3 lit, float floorLuma) {
     return okCeiling(lumaKnee(lit, floorLuma), vec3(floorLuma), RECEIVER_OKL_CEILING);
 }
 
+// A villager's costume names the agent, so the night grade takes a body's value
+// and most of its hue stays: the graded luma in the albedo's own colour, by
+// BODY_NIGHT_HUE of the night mood.
+vec3 bodyNightHue(vec3 graded, vec3 albedo, float night) {
+    vec3 own = albedo * (dot(graded, GRADE_LUMA) / max(dot(albedo, GRADE_LUMA), 0.02));
+    return mix(graded, clamp(own, vec3(0.0), vec3(1.0)), ${k('BODY_NIGHT_HUE')} * night);
+}
+
 // V5 — the single landing function for local light. \`ambient\` is the summed
 // ambient pool light and \`ambientSteps\` its deepest course; \`attention\` the
 // strongest action-needed light at the pixel (max, never summed) and its
 // course; \`reflection\` the summed water and wet-ground reflection adds. The
-// light multiplies the albedo's luminance with 55 % of its chroma (AD-5).
+// light multiplies the albedo's luminance with 55 % of its chroma (AD-5; all
+// of it on a body).
 // Once the pools carry the frame (poolGain rises as the ambient falls), a
 // warm course trades part of the graded ambient's blue night cast for its own
 // hue (blue + amber would grey the pool into peach), and lands on its C1 stop
@@ -954,9 +1005,10 @@ vec3 receiverKnee(vec3 lit, float floorLuma) {
 // always the brightest pool, and eases into its own ceiling one headroom
 // above the receivers' (okL <= 0.852): the T1 plate fill (okL 0.862) stays
 // brighter than every lit world pixel. \`land\` scales the hue landing (1 on
-// the ground and walls; a body passes less, so a figure in a warm pool reads
-// as warm light on its own costume colour, which names the agent, instead of
-// an amber silhouette). \`inkGuard\` (1 on villager bodies, 0 on ground/walls)
+// the ground and walls; BODY_POOL_LAND and PROP_POOL_LAND pass less, so a
+// figure in a warm pool reads as warm light on its own costume colour, which
+// names the agent, instead of an amber silhouette, and a flower box or a
+// brazier's stone keeps its own). \`inkGuard\` (1 on villager bodies, 0 on ground/walls)
 // suppresses the 0.035 albedo-free ambient pool lift on dark sprite ink so
 // visors, eyes and outlines keep contrast without dimming ground/wall pools.
 // Returns the lit colour.
@@ -966,7 +1018,7 @@ vec3 stepPool(vec3 graded, vec3 ambient, float ambientSteps, vec3 attention, flo
     if (!lit && !marked && reflection == vec3(0.0)) return graded;
     float gradedLuma = dot(graded, GRADE_LUMA);
     float albedoLuma = dot(albedo, GRADE_LUMA);
-    vec3 base = mix(vec3(albedoLuma), albedo, 0.55);
+    vec3 base = mix(vec3(albedoLuma), albedo, mix(0.55, 1.0, inkGuard));
     float inkKeep = mix(1.0, smoothstep(0.05, 0.14, albedoLuma), inkGuard);
     float carry = clamp((u_poolGain - 0.15) / 1.05, 0.0, 1.0);
     float strength;
@@ -1009,12 +1061,17 @@ vec3 stepPool(vec3 graded, vec3 ambient, float ambientSteps, vec3 attention, flo
     return result;
 }
 
-// The stepped edge darkening. \`topLeftPx\` is in top-left screen pixels.
+// The stepped edge darkening. \`topLeftPx\` is in top-left screen pixels. The
+// two courses cross on a 4x4 Bayer order, so no contour rings the frame (CPU
+// twin: CanvasGrade.paintVignetteCells).
 vec3 applyGradeVignette(vec3 color, vec2 topLeftPx, vec2 resolution) {
     vec2 centre = vec2(resolution.x * 0.5, resolution.y * 0.46);
     float inner = min(resolution.x, resolution.y) * 0.18;
     float outer = max(resolution.x, resolution.y) * 0.72;
-    float t = clamp((distance(topLeftPx, centre) - inner) / max(1.0, outer - inner), 0.0, 1.0);
+    vec2 cell = floor(topLeftPx / ${k('VIGNETTE_CELL')});
+    vec2 pair = floor(cell * 0.5);
+    float order = fract(dot(pair, vec2(0.5, pair.y * 0.75))) * 0.25 + fract(dot(cell, vec2(0.5, cell.y * 0.75)));
+    float t = clamp((distance((cell + 0.5) * ${k('VIGNETTE_CELL')}, centre) - inner) / max(1.0, outer - inner) + (order - 0.5) * ${k('VIGNETTE_DITHER')}, 0.0, 1.0);
     float edge = u_edgeAlpha * (step(0.62, t) * 0.4 + step(0.84, t) * 0.6);
     return color * mix(vec3(1.0), u_gradeEdge, edge);
 }

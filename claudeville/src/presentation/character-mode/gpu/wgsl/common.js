@@ -185,6 +185,8 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     // MS-2 — the mist's burn-off shares (land, sea)
     // (GpuFrameState.resolveMistBurn); appended likewise.
     ['mistBurn', 'vec2f'],
+    // C-W2 — 1 while snow lies (grade.js snow tone); in mistBurn's row padding.
+    ['snowLit', 'f32'],
     // SD-2 — the sun's shade field (gpu/SunShade.js resolveSunShade): its
     // rect (origin xy, cell wh; cell h 0 = none) and (cast step, SD-3 lift
     // (a gain over 1, 0 = off), sweep xy); appended likewise.

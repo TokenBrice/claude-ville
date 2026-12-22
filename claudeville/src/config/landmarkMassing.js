@@ -158,7 +158,8 @@ export const LANDMARK_MASSING = Object.freeze({
 // tiles from the prop's foot (its sprite anchor: 0, 0) and world px of
 // height. A prop listed here casts from these instead of from its own
 // silhouette (the windmill's cached image carries its turning sails) and is
-// checked by the same validator (`--ids=prop.windmill`).
+// checked by the same validator (`--ids=prop.windmill`); an entry marked
+// `painted` is drawn in code (QuarryCoast) and has no sprite to check against.
 export const PROP_MASSING = Object.freeze({
     // The tower tapers: stacked drums, the widest lowest, under its cap.
     'prop.windmill': Object.freeze({
@@ -171,6 +172,24 @@ export const PROP_MASSING = Object.freeze({
             { kind: 'cylinder', name: 'drum 5', centre: [-0.09, -0.09], radius: 0.59, top: 98 },
             { kind: 'cylinder', name: 'eave', centre: [-0.09, -0.09], radius: 0.674, top: 101 },
             { kind: 'cone', name: 'cap', centre: [-0.09, -0.09], radius: 0.52, eave: 101, apex: 152 },
+        ]),
+    }),
+    // The broken aqueduct off the quarry: two piers under the standing arch,
+    // the pier beyond the gap, and the stacks they stand on. Its silhouette
+    // turned on an axis cast one solid drum over the open water.
+    'quarry.aqueduct': Object.freeze({
+        painted: true,
+        solids: Object.freeze([
+            { kind: 'box', name: 'near pier', at: [-0.41, 2.09, 0.06, 2.78], top: 128 },
+            { kind: 'box', name: 'far pier', at: [-0.41, -1.16, 0.06, -0.47], top: 128 },
+            { kind: 'box', name: 'near haunch', at: [-0.41, 1.6, 0.06, 2.09], base: 80, top: 128 },
+            { kind: 'box', name: 'crown', at: [-0.41, 0, 0.06, 1.6], base: 104, top: 128 },
+            { kind: 'box', name: 'far haunch', at: [-0.41, -0.47, 0.06, 0], base: 80, top: 128 },
+            { kind: 'box', name: 'lone pier', at: [-0.41, -4.41, 0.06, -3.72], top: 105 },
+            { kind: 'box', name: 'lone stack', at: [-0.69, -4.84, 0.34, -3.91], top: 35 },
+            { kind: 'box', name: 'far stack', at: [-0.81, -1.81, 0.31, -0.5], top: 41 },
+            { kind: 'box', name: 'near stack', at: [-1.13, 1.53, 0.44, 3.5], top: 48 },
+            { kind: 'box', name: 'shore stack', at: [0.28, 1.84, 1.31, 3.13], top: 44 },
         ]),
     }),
 });

@@ -12,6 +12,12 @@ export function grain(x, y) {
     return (k ^ (k >>> 16)) & 255;
 }
 
+// Snow on a sky-facing texel: world-anchored 2:1 patches that cover a
+// quarter more of the surface at each snow bucket, all of it at 4.
+export function snowCovers(bucket, x, y) {
+    return bucket > 0 && grain((x + 2 * y) >> 4, (x - 2 * y) >> 4) < bucket * 64;
+}
+
 // Integer stamp clipped in its own bounds. Packing in native byte order keeps
 // ImageData portable and makes the thousands of joints a single upload.
 export function stamp(left, top, width, height) {

@@ -31,7 +31,7 @@ import {
     solidFacets,
 } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
-import { LANDMARK_MASSING } from '../../claudeville/src/config/landmarkMassing.js';
+import { LANDMARK_MASSING, PROP_MASSING } from '../../claudeville/src/config/landmarkMassing.js';
 import { VILLAGE_WALL_ROUTES } from '../../claudeville/src/config/townPlan.js';
 import { footprintFieldRect } from '../../claudeville/src/presentation/character-mode/FootprintField.js';
 import { buildingCenterToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
@@ -193,6 +193,96 @@ test('a lathe profile reads a silhouette as stacked discs; a thin crown is porou
     const bare = latheProfile(alpha, width, height, 11, { axis: 10, footCol: 10 });
     const twigs = bare.slabs[bare.slabs.length - 1];
     assert.ok(twigs.cov > 0.2 && twigs.cov < 0.5, `a bare crown thins, got ${twigs.cov}`);
+    // A leafy crown with chinks (two texels in three) shades solid: a coverage
+    // just under 1 left a lattice of lit dots in the middle of its shadow.
+    for (let row = 0; row < 6; row++) for (let col = 4; col < 16; col++) alpha[row * width + col] = (row + col) % 3 ? 255 : 0;
+    const leafy = latheProfile(alpha, width, height, 11, { axis: 10, footCol: 10 });
+    assert.ok(leafy.slabs.slice(-3).every(slab => slab.cov === 1), 'a crown at least half filled is solid');
+});
+
+test('the quarry aqueduct shades its piers and its arch, and the sun passes under the arch', () => {
+    const at = (tx, ty) => [200 + tx * 32, 100 + ty * 16];
+    const rect = { originX: 0, originY: 0, cellW: SHADE_CELL_W, cellH: SHADE_CELL_H, cols: 400, rows: 220 };
+    const facets = PROP_MASSING['quarry.aqueduct'].solids.flatMap(solid => solidFacets(solid, at));
+    const field = buildShadeField({ rect, sweep: { sx: 1, sy: 0 }, facets });
+    const cover = (tx, ty) => shadeCoverageAt(field, ...at(tx, ty));
+    for (const tx of [0.5, 1, 2]) {
+        assert.equal(cover(tx, -0.8), 1, 'the far pier shades the ground beside it');
+        assert.equal(cover(tx, 2.4), 1, 'so does the near pier');
+        assert.equal(cover(tx, 0.8), 0, 'light comes through the opening');
+        assert.equal(cover(tx, -2.8), 0, 'and through the gap to the lone pier');
+    }
+    // One px of shadow per px of height: the crown's underside is 104 px up.
+    assert.ok(cover(3.6, 0.8) > 0, 'the crown\'s own shadow lies farther out');
+});
+
+test('a raised deck takes only the shade that falls on it, at its own height', () => {
+    // A 24-px deck, drawn 24 px up the screen from its plan (y 100-140).
+    const deck = (x0, x1, top) => facet([[x0, 100, top], [x1, 100, top], [x1, 140, top], [x0, 140, top]], { deck: true });
+    const sweep = { sx: 1, sy: 0 };
+    const drawn = (field, x, y, top) => shadeCoverageAt(field, x, y - top);
+    const bare = buildShadeField({ rect: RECT, sweep, facets: [deck(40, 160, 24)] });
+    for (const x of [42, 100, 158]) for (const y of [102, 120, 138]) assert.equal(drawn(bare, x, y, 24), 0, `a bare deck is lit at ${x}, ${y}`);
+    assert.equal(shadeCoverageAt(bare, 100, 139), 0, 'and so is its cliff');
+    assert.equal(shadeCoverageAt(bare, 165, 130), 1, 'the ground in its lee is shaded');
+    assert.equal(shadeCoverageAt(bare, 160 + 26, 130), 0, 'as far as its top throws');
+    const away = buildShadeField({ rect: RECT, sweep: { sx: 0, sy: 1 }, facets: [deck(40, 160, 24)] });
+    assert.equal(drawn(away, 100, 120, 24), 0, 'lit from behind the deck is lit');
+    assert.equal(shadeCoverageAt(away, 100, 130), 1, 'and the cliff turned from the sun is not');
+
+    // Two tiles of one deck, in either order: the cliff is one face across
+    // their seam, from its rim to its foot.
+    const tile = (x, y) => facet([[x, y - 16, 24], [x + 32, y, 24], [x, y + 16, 24], [x - 32, y, 24]], { deck: true });
+    const pair = [tile(100, 100), tile(132, 84)];
+    const cliff = buildShadeField({ rect: RECT, sweep: { sx: 1, sy: 0.3 }, facets: pair });
+    assert.deepEqual(buildShadeField({ rect: RECT, sweep: { sx: 1, sy: 0.3 }, facets: pair.slice().reverse() }).data, cliff.data);
+    for (let x = 101; x < 163; x += SHADE_CELL_W) {
+        const foot = 116 - (x - 100) / 2;
+        for (let y = Math.ceil(foot - 23); y < Math.floor(foot); y++) assert.equal(shadeCoverageAt(cliff, x, y), 1, `turned from the sun at ${x}, ${y}`);
+    }
+    for (let x = 71; x < 100; x += SHADE_CELL_W) {
+        const foot = 116 - (100 - x) / 2;
+        for (let y = Math.ceil(foot - 23); y < Math.floor(foot); y++) assert.equal(shadeCoverageAt(cliff, x, y), 0, `sunlit at ${x}, ${y}`);
+    }
+
+    // A 40-px mass standing on it shades the deck from its foot, over its own
+    // reach, and the ground past the rim from the full height.
+    const keep = solidFacets({ kind: 'box', at: [60, 110, 80, 130], top: 40 }, plain, 24);
+    const built = buildShadeField({ rect: RECT, sweep, facets: [deck(40, 160, 24), ...keep] });
+    assert.equal(drawn(built, 82, 120, 24), 1, 'joined to the foot');
+    assert.equal(drawn(built, 57, 120, 24), 0, 'up-sun of the foot');
+    assert.equal(drawn(built, 82, 105, 24), 0, 'beside the mass');
+    const tip = drawn(built, 80 + 36, 120, 24);
+    assert.ok(tip > 0 && tip < 1, `the tip dissolves on the deck too, got ${tip}`);
+    assert.equal(drawn(built, 80 + 43, 120, 24), 0, 'past the tip');
+
+    // A mass on the ground reaches the deck only with what stands above it.
+    const beside = top => buildShadeField({ rect: RECT, sweep, facets: [deck(40, 160, 24), ...box(20, 110, 38, 130, top)] });
+    assert.equal(drawn(beside(60), 50, 120, 24), 1, 'taller than the deck');
+    assert.equal(drawn(beside(20), 42, 120, 24), 0, 'lower than the deck');
+    const past = buildShadeField({ rect: RECT, sweep, facets: [deck(40, 160, 24), ...box(164, 110, 180, 130, 20)] });
+    assert.equal(drawn(past, 150, 120, 24), 0, 'down-sun of the deck');
+
+    // A tree on the deck, and one on the ground just down-sun of it.
+    const slabs = Array.from({ length: 20 }, (_, i) => ({ z0: i * 2, z1: i * 2 + 2, r: 4, cx: 0, cov: 1 }));
+    const tree = (x, supportH) => ({ x, y: 120, supportH, key: 't', canopy: true, profile: { height: 40, slabs } });
+    const planted = buildShadeField({ rect: RECT, sweep, facets: [deck(40, 160, 24)], lathes: [tree(80, 24), tree(168, 0)] });
+    assert.equal(drawn(planted, 82, 120, 24), 1, 'a tree on the deck shades it from its foot');
+    assert.equal(drawn(planted, 70, 120, 24), 0);
+    assert.equal(drawn(planted, 150, 120, 24), 0, 'a tree beyond the rim leaves it lit');
+
+    // A higher deck shades the lower one beside it, and neither shades itself.
+    const steps = buildShadeField({ rect: RECT, sweep, facets: [deck(40, 80, 48), deck(80, 160, 24)] });
+    assert.equal(drawn(steps, 60, 120, 48), 0);
+    assert.equal(drawn(steps, 90, 120, 24), 1, 'in the higher deck\'s lee');
+    assert.equal(drawn(steps, 80 + 26, 120, 24), 0, 'as far as the step between them throws');
+
+    const facets = [deck(40, 80, 48), deck(80, 160, 24), ...keep];
+    const lathes = [tree(120, 24)];
+    const whole = buildShadeField({ rect: RECT, sweep, facets, lathes });
+    const job = createShadeFieldBuild({ rect: RECT, sweep, facets, lathes });
+    while (!job.step(0)) { /* the smallest slices */ }
+    assert.deepEqual(job.field.data, whole.data, 'sliced as at once');
 });
 
 test('lathes write coverage only, along the sweep, and share one stamp per shape', () => {
@@ -389,6 +479,67 @@ test('shadeFieldPending reads a queued or running build, never a no-op poll', t 
     assert.ok(renderer._shadeFieldState.job, 'B is in flight');
     shadeFieldFor(renderer, null);
     assert.equal(shadeFieldPending(renderer), false, 'an abandoned build nobody wants');
+});
+
+test('leaves a gust has turned are the same caster: a build in flight carries on', t => {
+    const queue = [];
+    let now = 0;
+    t.mock.method(performance, 'now', () => now += 0.3);
+    globalThis.requestIdleCallback = callback => queue.push(callback);
+    globalThis.document = {
+        createElement: () => {
+            const canvas = {};
+            canvas.getContext = () => ({
+                createImageData: (w, h) => ({ height: h, data: new Uint8ClampedArray(w * h * 4) }),
+                getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+                putImageData() {},
+                drawImage() {},
+            });
+            return canvas;
+        },
+    };
+    const image = globalThis.document.createElement();
+    Object.assign(image, { width: 24, height: 48 });
+    let tail = '|0';
+    const tree = {
+        id: 'fantasy.tree', x: 0, y: 900, bounds: { top: -48 },
+        _getCachedCanvas: () => ({ canvas: image, textureKey: `veg.tree.oak:gust-test${tail}`, x: -12, y: 853 }),
+    };
+    const renderer = { _staticPropSprites: [tree] };
+    t.after(() => {
+        releaseShadeField(renderer);
+        delete globalThis.document;
+        delete globalThis.requestIdleCallback;
+    });
+    const step = () => queue.shift()({ didTimeout: false, timeRemaining: () => 2 });
+    const shade = { key: 'A', sx: 1, sy: 0, color: [20, 30, 40] };
+    const options = { atomic: false, receivers: true };
+    shadeFieldFor(renderer, shade, options);
+    step();
+    const { job } = renderer._shadeFieldState;
+    assert.ok(job, 'the build is in flight');
+    // Every scene check finds the tree on another lean frame, its leaves turned
+    // to the light and back.
+    for (let n = 0; queue.length || !renderer._shadeFieldState.ready; n++) {
+        assert.ok(n < 2000, 'the build completes');
+        tail = n % 2 ? '|3' : '|lit|2';
+        if (n % 4 === 0) now += 600;
+        shadeFieldFor(renderer, shade, options);
+        if (queue.length) step();
+        if (renderer._shadeFieldState.job) assert.equal(renderer._shadeFieldState.job, job, 'a gust never restarts it');
+        else if (renderer._shadeFieldState.ready) break;
+    }
+    assert.ok(renderer._shadeFieldState.ready);
+    // Snow or a season on the tree is a new caster.
+    const { key } = renderer._shadeFieldState.ready;
+    tail = ':snow|0';
+    now += 600;
+    shadeFieldFor(renderer, shade, options);
+    for (let n = 0; queue.length; n++) {
+        assert.ok(n < 2000);
+        step();
+    }
+    assert.notEqual(renderer._shadeFieldState.ready.key, key);
 });
 
 test('visibility pauses shade builds and expiry releases the field and frame references', t => {

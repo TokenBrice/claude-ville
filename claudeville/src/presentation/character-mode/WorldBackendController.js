@@ -10,6 +10,7 @@ import { createPostFx } from './postfx/PostFx.js';
 import { createPostFxFeed } from './postfx/PostFxFeed.js';
 import { createGpuWorldRenderer, probeWebgl2Raster } from './gpu/GpuWorldRenderer.js';
 import {
+    defaultFrontier,
     forcedGpuWorldRendererMode,
     isChromiumBrowser,
     resolveGpuWorldRendererMode,
@@ -282,7 +283,10 @@ export const worldBackendController = {
     // Stage B — the WebGPU world finished compiling after a WebGL2 mount:
     // build it on a fresh fx canvas (off the document) and hand it to the
     // loop, which swaps it in at a frame boundary (`_beginWorldSwap`).
+    // Until then WebGL2 bakes the substrate that world will read
+    // (`terrainSubstrateRevision`), so the switch keeps the terrain.
     _queueWebGpuSwitch(entry) {
+        entry.substrateRevision = defaultFrontier(this.fxCanvas) ? 1 : 0;
         this._pendingWebGpu = entry;
         return entry.promise.then((prepared) => {
             if (this._pendingWebGpu !== entry) return;

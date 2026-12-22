@@ -723,7 +723,7 @@ test('every far-sea station sweep clears the Tide-Terrace, the offshore props, t
     const props = offshorePropRects();
     assert.equal(props.length, OFFSHORE_SCENERY.length);
     for (const key of ['prop.seaStack.a', 'prop.seaStack.b', 'prop.seaStack.c', 'west.seaStack.a', 'west.seaStack.c',
-        'prop.reefWreck', 'prop.beaconRock', 'prop.farShore.a', 'prop.farShore.b', 'west.farShore.a', 'west.farShore.b']) {
+        'prop.reefWreck', 'prop.beaconRock', 'prop.farShore.a', 'prop.farShore.b']) {
         assert.ok(props.some(prop => prop.key === key), `${key} is checked`);
     }
     const lanes = harborLaneSegments();

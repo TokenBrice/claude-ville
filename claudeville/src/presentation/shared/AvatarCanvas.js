@@ -5,7 +5,7 @@ import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
  */
 import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
 import { agentTrimAccent } from './TeamColor.js';
-import { applyPaletteSwap, paletteSwapColors, robeVariant, variantIndex } from '../../domain/utils/PaletteSwap.js';
+import { applyPaletteSwap, paletteSwapColors, robeShifts, variantIndex } from '../../domain/utils/PaletteSwap.js';
 import { Compositor, agentPaletteVariant, resolveHeadAccessory } from '../character-mode/Compositor.js';
 
 let SPRITE_METADATA_PROMISE = null;
@@ -218,9 +218,8 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         || null;
     const variant = agentPaletteVariant(agent?.id, agent?.model, providerKey);
     const index = variantIndex(variant);
-    const style = robeVariant(index);
     const teamTrim = agentTrimAccent(agent);
-    const activeSource = style.value !== 1 || style.hue !== 0
+    const activeSource = robeShifts(index, sheetSource.robeTurns)
         ? sheetSource
         : { trim: sheetSource?.trim };
     const colors = paletteSwapColors(activeSource, trimRamp, index, teamTrim);

@@ -28,9 +28,27 @@ const ROBE_VARIANTS = Object.freeze(Array.from({ length: ROBE_VARIANT_COUNT }, (
 })));
 // 0.5 — normalize a manifest paletteSource role (string or short string list)
 // to a source color list. A role the sheet does not declare swaps nothing.
-export function sourceList(value) {
+export function sourceList(value, max = 3) {
     const list = Array.isArray(value) ? value : [value];
-    return list.filter((v) => /^#[0-9a-fA-F]{6}$/.test(String(v || ''))).slice(0, 3);
+    return list.filter((v) => /^#[0-9a-fA-F]{6}$/.test(String(v || ''))).slice(0, max);
+}
+
+// A sheet that declares `paletteSource.robeTurns` names every shade of the
+// garment it turns, so its source list is not cut to three.
+export function robeSourceList(paletteSource) {
+    return sourceList(paletteSource?.robe, paletteSource?.robeTurns ? 31 : 3);
+}
+
+// Authored hue turns (`[degrees, chromaScale, lightnessScale]` in OKLab) replace
+// the bounded band for one sheet: claude.sonnet's mantle, hatband and crescent,
+// an owner-approved exception to ROBE_HUE_LIMIT_DEG.
+export function robeTurn(variant, turns) {
+    return turns?.length ? turns[variantIndex(variant) % turns.length] : null;
+}
+
+export function robeShifts(variant, turns = null) {
+    const { value, hue } = robeVariant(variant);
+    return Boolean(turns?.length) || value !== 1 || hue !== 0;
 }
 
 // W2.3 — the agent's crowd variant, 0..ROBE_VARIANT_COUNT-1, deterministic
@@ -78,10 +96,20 @@ export function robeHueTurn(variant, source) {
 // the rotated hue of its declared source colour (so its texels move together
 // instead of scattering by their own noisy hue), then take the historical
 // sRGB value step.
-export function shiftRobeColor(rgb, variant, source = rgb) {
+export function shiftRobeColor(rgb, variant, source = rgb, turns = null) {
     const { value, hue } = robeVariant(variant);
     let [r, g, b] = rgb;
-    if (hue !== 0) {
+    const turn = robeTurn(variant, turns);
+    if (turn) {
+        const [degrees, chroma, light] = turn;
+        if (degrees !== 0 || chroma !== 1 || light !== 1) {
+            const [L, A, B] = srgbToOklab(r, g, b);
+            const theta = (degrees * Math.PI) / 180;
+            const cos = Math.cos(theta);
+            const sin = Math.sin(theta);
+            [r, g, b] = oklabToSrgb(L * light, (A * cos - B * sin) * chroma, (A * sin + B * cos) * chroma);
+        }
+    } else if (hue !== 0) {
         const [L, A, B] = srgbToOklab(r, g, b);
         const theta = (robeHueTurn(variant, source) * Math.PI) / 180;
         const cos = Math.cos(theta);
@@ -175,13 +203,14 @@ export function paletteSwapColors(paletteSource, trimRamp, variant, teamTrim) {
     const targetTrim = parseTrimColor(teamTrim)
         || parseTrimColor(trimRamp?.[trimIndex(variant, trimRamp.length)]);
     return {
-        robe: sourceList(paletteSource?.robe).map(parseTrimColor),
+        robe: robeSourceList(paletteSource).map(parseTrimColor),
+        turns: paletteSource?.robeTurns || null,
         trim: targetTrim ? sourceList(paletteSource?.trim).map(parseTrimColor) : [],
         targetTrim,
     };
 }
 
-export function applyPaletteSwap(rgba, variant, { robe, trim, targetTrim }) {
+export function applyPaletteSwap(rgba, variant, { robe, turns, trim, targetTrim }) {
     if (!robe.length && !trim.length) return;
     // One OKLab shift per distinct garment colour.
     const shifted = new Map();
@@ -194,7 +223,7 @@ export function applyPaletteSwap(rgba, variant, { robe, trim, targetTrim }) {
             const key = (r << 16) | (g << 8) | b;
             out = shifted.get(key);
             if (!out) {
-                out = shiftRobeColor([r, g, b], variant, robeSource);
+                out = shiftRobeColor([r, g, b], variant, robeSource, turns);
                 shifted.set(key, out);
             }
         } else {

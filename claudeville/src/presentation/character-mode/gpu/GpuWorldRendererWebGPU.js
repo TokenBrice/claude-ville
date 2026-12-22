@@ -1,4 +1,3 @@
-import { isMobileProfile } from '../../shared/ProfileMode.js';
 import {
     SURFACE_RELIEF_DEFAULT,
     normalizeSurfaceRelief,
@@ -38,6 +37,7 @@ import {
     hasActiveBloomEmitters,
     LIGHT_TILE_STRIDE,
     selectGpuTimingMetrics,
+    defaultFrontier,
     resolveFrontierPolicy,
 } from './GpuWorldPolicy.js';
 import {
@@ -180,6 +180,11 @@ const TEXEL_BYTES = Object.freeze({ rgba8unorm: 4, bgra8unorm: 4, 'rgba8unorm-sr
 const texelBytes = format => TEXEL_BYTES[format] ?? 4;
 
 const FRONTIER_BITS = Object.freeze({ mirror: 1, ripples: 2, surfaceDepth: 4, wind: 8, shafts: 16, gi: 32 });
+// Shed features come back after this many calm timer windows (a window is 2 to
+// 3 s of a moving scene); every new overload doubles the wait, so a machine that
+// cannot hold them does not flicker. Calm is a p25 under this share of the ceiling.
+const FRONTIER_CALM_WINDOWS = Object.freeze({ first: 8, max: 256 });
+const FRONTIER_CALM_SHARE = 0.6;
 const FRONTIER_PASSES = { mirror: PlanarWaterPass, ripples: WaterRippleCompute, wind: WindFieldCompute, shafts: VolumetricShaftsPass };
 
 function sceneUniformBytes(renderer) {
@@ -191,13 +196,6 @@ function frontierOwnedBytes(renderer) {
     const bed = renderer._waterBed;
     return (renderer._frontierPreparedBytes || 0) + (renderer._mirrorBufferBytes || 0)
         + (bed ? bed.width * bed.height * 4 : 0);
-}
-
-function defaultFrontier(canvas, option) {
-    const query = new URLSearchParams(globalThis.location?.search);
-    if (query.get('frontier') === '0' || query.has('debugCaptureTargets')) return false;
-    if (isMobileProfile()) return false;
-    return option ?? (query.get('frontier') === '1' || (Boolean(canvas?.ownerDocument) && !query.has('sim')));
 }
 
 export function planarMirrorFoot(record, waterZ) {
@@ -1231,9 +1229,21 @@ export class GpuWorldRendererWebGPU {
         this._frontierPolicyKey = policyKey;
         const measured = this._frontierWindow >= GPU_TIMER_RING;
         this._frontierPolicy = resolveFrontierPolicy({ backend: 'webgpu', qualityTier: tier, reducedMotion: feed.reducedMotion,
-            frontierFlags: previous?.frontierFlags || this.frontierConfig, frameTimeMs: measured ? this.gpuMsP95 : 0,
+            frontierFlags: previous?.frontierFlags || this.frontierConfig, frameTimeMs: measured ? this.gpuMsP25 : 0,
             ultrawide: this.width >= 3840 });
-        if (measured) this._frontierWindow = 0;
+        if (measured) {
+            this._frontierWindow = 0;
+            const { shed, frameCeilingMs } = this._frontierPolicy;
+            if (shed) {
+                if (!this._frontierShed) this._frontierCalmNeeded = Math.min(FRONTIER_CALM_WINDOWS.max, this._frontierCalmNeeded * 2 || FRONTIER_CALM_WINDOWS.first);
+                this._frontierShed = true;
+                this._frontierCalm = 0;
+            } else if (this._frontierShed && this.gpuMsP25 < frameCeilingMs * FRONTIER_CALM_SHARE && ++this._frontierCalm >= this._frontierCalmNeeded) {
+                // The load has passed: start again from the requested flags.
+                this._frontierShed = false;
+                this._frontierPolicyKey = null;
+            }
+        }
         if (!this._frontierPolicy.frontierFlags.shafts) mask &= ~FRONTIER_BITS.shafts;
         if (!(mask & FRONTIER_BITS.surfaceDepth)) mask &= ~FRONTIER_BITS.shafts;
         if (mask & 1) {
@@ -2267,7 +2277,7 @@ export class GpuWorldRendererWebGPU {
         const mirrorBatches = this._mirrorBatches;
         let count = 0, batchCount = 0;
         let admittedCount = null;
-        const add = (rx, ry, rw, rh, u0, v0, u1, v1, foot, proxy) => {
+        const add = (rx, ry, rw, rh, u0, v0, u1, v1, foot, proxy, flat = false) => {
             const offset = count++ * 12;
             if (!this._mirrorStaging || offset + 12 > this._mirrorStaging.length) {
                 const larger = new Float32Array(Math.max(768, offset * 2));
@@ -2277,7 +2287,7 @@ export class GpuWorldRendererWebGPU {
             const data = this._mirrorStaging;
             data[offset] = rx; data[offset + 1] = ry; data[offset + 2] = rw; data[offset + 3] = rh;
             data[offset + 4] = u0; data[offset + 5] = v0; data[offset + 6] = u1; data[offset + 7] = v1;
-            data[offset + 8] = foot - ry - rh; data[offset + 9] = foot - ry;
+            data[offset + 8] = foot - ry - rh; data[offset + 9] = foot - ry - (flat ? rh : 0);
             data[offset + 10] = 2 * foot + (proxy ? 1 / 32 : 0);
         };
         const append = r => {
@@ -2289,11 +2299,13 @@ export class GpuWorldRendererWebGPU {
             if (r.mirrorColumns) {
                 for (let col = sx; col < sx + sw; col++) for (const span of r.mirrorColumns[col]) {
                     const start = Math.max(sy, span.start), end = Math.min(sy + sh, span.end);
-                    if (start >= end) continue;
+                    // Only a deck's underside (the proxy) faces the water, never its boards.
+                    if (start >= end || (span.flat && !r.mirrorOnly)) continue;
+                    const foot = span.flat ? span.foot - span.end + end : span.foot;
                     // The art ends at the piling tip. Falling water cannot expose a missing lower texel.
                     const lowWater = span.foot === span.end ? Math.min(0, waterZ) : 0;
                     add(r.x + col - sx, r.y + start - sy, 1, end - start, col / r.sourceWidth, start / r.sourceHeight,
-                        (col + 1) / r.sourceWidth, end / r.sourceHeight, r.y + span.foot - sy + lowWater, r.mirrorOnly);
+                        (col + 1) / r.sourceWidth, end / r.sourceHeight, r.y + foot - sy + lowWater, r.mirrorOnly, span.flat);
                 }
             } else {
                 const u0 = sx / r.sourceWidth, u1 = (sx + sw) / r.sourceWidth;

@@ -1,12 +1,13 @@
 // Static terrain at one art pixel per texel. Paint each promontory separately
 // so a restage only needs one small patch of the island in memory at a time.
-import { ramp, stamp } from './WorldPixelStamp.js';
+import { ramp, snowCovers, stamp } from './WorldPixelStamp.js';
 import { HIGHLAND_ROUTES, VILLAGE_TERRAIN_REVISION, planeHeight, projectSurface, tileCoords } from './SurfaceProjection.js';
 
 export const isHighland = route => HIGHLAND_ROUTES.includes(route);
 
 const stone = ramp('ashlar'), cliff = ramp('cliff'), slate = ramp('slate'), gold = ramp('trimGold');
 const paving = ramp('plaza'), cool = ramp('plazaCool'), green = ramp('foliageDeep'), leaf = ramp('foliageSun');
+const snow = ramp('snow'), dormant = ramp('grassDormant');
 const flower = ramp('blossom'), ivory = ramp('blossomIvory'), oak = ramp('timber'), jade = ramp('shallowWater');
 
 function grain(x, y) {
@@ -60,6 +61,8 @@ function coping(x, row, east) {
     return stone[tone];
 }
 
+const lawnAt = (a, b, site) => site === 'windmillKnoll' && (b < 25 || a < 258 || (a > 388 && b > 64));
+
 function pavingStone(a, b, site) {
     const course = b >> 3;
     const run = a + (course & 1) * 8;
@@ -76,8 +79,8 @@ function pavingStone(a, b, site) {
             return seam ? gold[0] : slate[2];
         }
     }
-    if (site === 'windmillKnoll' && (b < 25 || a < 258 || (a > 388 && b > 64))) {
-        const tuft = grain(a >> 2, b >> 2);
+    if (lawnAt(a, b, site)) {
+        const tuft = grain(a >> 1, b >> 1);
         if (tuft < 240) return leaf[tuft < 45 ? 2 : 3 + (tuft >> 7)];
     }
     if (seam) return palette[n < 54 ? 1 : 2];
@@ -106,8 +109,13 @@ function tile(p, registry, { x, y, tx, ty, surface }) {
     const plane = surface.plane16;
     const stair = surface.kind === 'stair';
     const away = plane[1] > 0 || plane[2] > 0;
+    // A raised block's side corner is a bare vertical cut against the ground
+    // beside it: without an arris it reads as a colour seam, not a corner.
+    const corner = (nx, ny, a, b) => nx >= 0 && ny >= 0 && registry.aggregateHeightAt(nx, ny, 1, 1) < planeHeight(plane, a, b);
+    const westCorner = !stair && corner(tx - 1, ty, 0, 1), eastCorner = !stair && corner(tx, ty - 1, 1, 0);
     for (let dx = -32; dx < 32; dx++) {
         const column = x + dx;
+        const arris = (westCorner && dx < -30) || (eastCorner && dx > 29);
         const q = (dx + 0.5) / 32;
         const east = q > 0;
         const span = 16 * (1 - Math.abs(q));
@@ -124,11 +132,20 @@ function tile(p, registry, { x, y, tx, ty, surface }) {
             const a = 32 * (a0 + (a1 - a0) * t), b = 32 * (b0 + (b1 - b0) * t);
             let color;
             if (stair) color = plane[1] ? tread(a, b, away, true) : tread(b, a, away, false);
-            else if (surface.walk) color = pavingStone(tx * 32 + a, ty * 32 + b, surface.route);
-            else {
+            else if (surface.walk) {
+                // Paving is swept; only the lawn takes snow, over dormant turf.
+                color = pavingStone(tx * 32 + a, ty * 32 + b, surface.route);
+                if (p.snow && lawnAt(tx * 32 + a, ty * 32 + b, surface.route)) {
+                    const tuft = leaf.indexOf(color);
+                    if (snowCovers(p.snow, column, row)) color = snow[tuft >= 0 && tuft < 3 ? 2 : 3];
+                    else if (tuft >= 0) color = dormant[Math.min(4, tuft)];
+                }
+            } else {
                 const n = grain((column + 2 * row) >> 4, (row - (column >> 2)) >> 2);
                 color = n < 51 ? green[3 + (n & 1)] : cliff[n < 112 ? 3 : 4];
                 if (row === lip - 1 && bottom > lip) color = cliff[5];
+                if (snowCovers(p.snow, column, row)) color = snow[row === lip - 1 ? 4 : n < 51 ? 2 : 3];
+                else if (p.snow && n < 51) color = dormant[1 + (n & 1)];
             }
             p.dot(column, row, color);
         }
@@ -143,13 +160,15 @@ function tile(p, registry, { x, y, tx, ty, surface }) {
                 const tone = (east ? 4 : 5) - Number(grain(stagger >> 4, h >> 3) < 74);
                 color = stone[d === 6 || h < 3 ? 2 : joint ? tone - 1 : (h & 7) === 7 ? tone + 1 : tone];
             } else if (surface.walk && d < (surface.route === 'windmillKnoll' ? 6 : 13)) {
-                color = coping(column, d, east);
-            } else color = rock(column, row, east, d, bottom - row);
-            p.dot(column, row, color);
+                color = d === 0 && p.snow > 1 ? snow[east ? 3 : 4] : coping(column, d, east);
+            } else color = d === 0 && p.snow > 1 ? snow[east ? 2 : 3] : rock(column, row, east, d, bottom - row);
+            p.dot(column, row, arris ? cliff[0] : color);
         }
     }
 }
 
+// Planting is evergreen: snow caps each mass from its top, a row more per
+// snow bucket (`p.snow`), and buries the flowers.
 function vine(p, x, y, length, blossoms = flower) {
     for (let j = 0; j < length; j++) {
         const n = grain(x, j), w = Math.floor((length - j) / 6);
@@ -157,7 +176,8 @@ function vine(p, x, y, length, blossoms = flower) {
         p.block(left - 1, y + j, 4, 3, green[1]);
         p.block(left, y + j, 3, 2, green[3 + (n >> 6)]);
         p.dot(left, y + j, leaf[6]);
-        if (n < 37) {
+        if (j < p.snow) p.block(left - 1, y + j, 4, j ? 2 : 1, snow[j ? 2 : 4]);
+        else if (n < 37 && !p.snow) {
             p.block(left + 1, y + j, 2, 2, blossoms[1]);
             p.dot(left + 1, y + j, blossoms[3]);
         }
@@ -175,9 +195,10 @@ function shrub(p, x, y, radius, blossoms = ivory) {
         for (let j = bottom; j <= top; j++) {
             const m = grain(x + i, y - (j >> 1));
             const tone = j < 0 ? 1 : j < top - 2 ? 2 + (m >> 7) : 4 + (m >> 7);
-            p.dot(x + i, y - j, j === top ? leaf[5] : green[tone]);
+            const depth = top - j;
+            p.dot(x + i, y - j, depth < p.snow ? snow[depth === 0 ? 4 : depth === p.snow - 1 ? 0 : i < 0 ? 3 : 2] : j === top ? leaf[5] : green[tone]);
         }
-        if (n < 32 && !(i & 1)) {
+        if (n < 32 && !(i & 1) && !p.snow) {
             p.block(x + i, y - top - 4, 1, 5, green[3]);
             p.block(x + i - 1, y - top - 6, 3, 3, blossoms[1]);
             p.block(x + i, y - top - 6, 2, 2, blossoms[3]);
@@ -196,7 +217,7 @@ function pier(p, x, y, h, half, broken = false) {
             if (rise === 0 || edge || rise === 4 || rise === h - 5) tone = 2;
             else if (rise === 3 || rise === h - 2 || rise >= h - chip) tone = 8;
             else if (rise === h - 4 || rise % 8 === 0) tone--;
-            p.dot(x + i, y - j, stone[tone]);
+            p.dot(x + i, y - j, p.snow > 1 && j === h + half - dy - chip ? snow[i < 0 ? 4 : 3] : stone[tone]);
         }
     }
 }
@@ -284,7 +305,9 @@ function pine(p, x, y) {
             for (let j = cap; j <= halfway; j++) {
                 const n = grain((dx + i) >> 2, (dy + j + (i >> 2)) >> 1);
                 const tone = j <= cap + 1 ? 6 : j > 3 ? 1 : j > 0 ? 2 : 4;
-                p.dot(x + dx + i, y + dy + j, green[tone + Number(n < 100)]);
+                const depth = j - cap;
+                p.dot(x + dx + i, y + dy + j, depth < p.snow + Number(p.snow > 0)
+                    ? snow[depth < 2 ? (i < 0 ? 4 : 3) : 2] : green[tone + Number(n < 100)]);
             }
         }
     }
@@ -300,7 +323,7 @@ function parapet(p, x, y, sign, length, planted = true) {
         p.dot(px, py - 2, stone[7]);
         if ((i & 7) < 3) p.block(px, py - 8, 1, 6, stone[(i & 7) === 0 ? 6 : 4]);
         p.block(px, py - 10, 1, 3, stone[3]);
-        p.dot(px, py - 10, stone[chip ? 6 : 8]);
+        p.dot(px, py - 10, p.snow > 1 ? snow[sign > 0 ? 4 : 3] : stone[chip ? 6 : 8]);
         if (planted && i % 43 === 9) vine(p, px, py - 3, 13 + (i % 14));
     }
     for (let i = 0; i <= length; i += 32) pier(p, x + sign * i, y + (i >> 1) + 1, 13, 4);
@@ -350,7 +373,7 @@ function details(p, registry, site, tiles) {
     for (const t of tiles) if (t.surface.kind === 'stair') rails(p, t);
 }
 
-export function highlandSteps(registry, blit) {
+export function highlandSteps(registry, blit, snowBucket = 0) {
     if (registry?.revision !== VILLAGE_TERRAIN_REVISION) return [];
     const steps = [];
     for (const site of HIGHLAND_ROUTES) {
@@ -360,7 +383,7 @@ export function highlandSteps(registry, blit) {
         }).sort((a, b) => a.y - b.y);
         if (!tiles.length) continue;
         let layer;
-        steps.push(() => { layer = patch(tiles); });
+        steps.push(() => { layer = patch(tiles); layer.snow = snowBucket; });
         for (let first = 0; first < tiles.length; first += 6) {
             steps.push(() => {
                 for (let i = first; i < Math.min(tiles.length, first + 6); i++) tile(layer, registry, tiles[i]);

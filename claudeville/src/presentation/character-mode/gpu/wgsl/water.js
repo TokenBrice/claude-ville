@@ -17,6 +17,9 @@ import {
     OPEN_SEA_DEEPEST,
     OPEN_SEA_LIGHT_REACH,
     OPEN_SEA_STOP_SEAM,
+    SEA_FRESNEL_LIFT,
+    SEA_FRESNEL_REACH,
+    SEA_FRESNEL_SEAM,
     WATER_CAST,
     WATER_FOAM_NIGHT_DIM,
     WATER_SKY_LIFT,
@@ -333,10 +336,10 @@ fn seaReceiver(color: vec3f) -> vec3f {
 fn fresnelCourse(cell: vec2f) -> i32 {
     for (var i = 0; i < 3; i++) {
         let distanceY = cell.y - SEA_FRESNEL_Y[i];
-        if (distanceY < -16.0) { return i; }
-        if (distanceY < 16.0) {
+        if (distanceY < -${SEA_FRESNEL_REACH.toFixed(1)}) { return i; }
+        if (distanceY < ${SEA_FRESNEL_REACH.toFixed(1)}) {
             let bend = seaBodyBend(cell.x, SEA_FRESNEL_BANDS[i]);
-            if ((distanceY - bend + 2.0) * 0.25 <= waterBayer4(cell)) { return i; }
+            if (distanceY - bend + ${SEA_FRESNEL_SEAM.toFixed(1)} <= waterBayer4(cell) * ${(2 * SEA_FRESNEL_SEAM).toFixed(1)}) { return i; }
         }
     }
     return 3;
@@ -345,10 +348,10 @@ fn applyWaterSky(baseColor: vec3f, course: i32) -> vec3f {
     if (course == 3) { return applyFlatWaterSky(baseColor); }
     let color = capSaturation(baseColor, mix(waterMaxSat(), 0.28, frame.faceExtra.w * SEA_FRESNEL_FAR[course]));
     let weight = max(frame.waterSky.w, SEA_FRESNEL_WEIGHT[course] * frame.skyFar.w);
-    let sky = mix(frame.waterSky.rgb, frame.skyFar.rgb, SEA_FRESNEL_FAR[course]);
+    let sky = mix(frame.waterSky.rgb, frame.seaSky, SEA_FRESNEL_FAR[course]);
     let y = dot(color, GRADE_LUMA);
     let skyY = max(1e-4, dot(sky, GRADE_LUMA));
-    let targetSky = clamp(sky * (min(max(skyY, y), y * ${WATER_SKY_LIFT.toFixed(2)}) / skyY), vec3f(0.0), vec3f(1.0));
+    let targetSky = clamp(sky * (min(max(skyY, y), y * ${SEA_FRESNEL_LIFT.toFixed(2)}) / skyY), vec3f(0.0), vec3f(1.0));
     let bed = vec3u(floor(decodeSrgb(color) * 65535.0 + 0.5));
     let ray = vec3u(floor(decodeSrgb(targetSky) * 65535.0 + 0.5));
     let f = u32(floor(weight * 256.0 + 0.5));

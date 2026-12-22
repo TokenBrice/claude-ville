@@ -130,6 +130,25 @@ test('an individual cistern emitter is admitted before the atlas', t => {
     assert.ok(cacheEmitterRecords(renderer).some(record => record.id.startsWith('cache-emitter:' + id)));
 });
 
+test('a lit lamp post is redrawn as a standing prop at its own foot, by day as part of the terrain', () => {
+    const atlas = { width: 64, height: 64 };
+    const renderer = { _gpuAtlasResident: true, villageLampsLit: () => true, assets: {
+        get: () => null, getEntry: name => ({ emissiveSidecar: name === 'prop.lantern' }), getAnchor: () => [4, 20],
+        getAtlasFrame: name => (name === 'prop.lantern' ? { atlas: 'pilot', rect: { x: 0, y: 0, w: 8, h: 24 } } : null),
+        getAtlas: () => atlas,
+    } };
+    const posts = () => cacheEmitterRecords(renderer, () => 0).filter(record => record.id.startsWith('cache-emitter:prop.lantern'));
+    const lit = posts();
+    assert.ok(lit.length > 0);
+    // Without a foot the post was class 0, flat paving: its own pool bleached it.
+    for (const record of lit) {
+        assert.equal(record.footY, record.y + 20);
+        assert.ok(record.supportH > 0, 'the terrace corner behind it never cuts it');
+    }
+    renderer.villageLampsLit = () => false;
+    assert.ok(posts().every(record => record.footY === undefined && !record.supportH));
+});
+
 test('fountain overlay bakes each frame once, sorts on its basin, and stops under snow', t => {
     const painted = [];
     canvasDocument(t, (_sheet, sx) => painted.push(sx));

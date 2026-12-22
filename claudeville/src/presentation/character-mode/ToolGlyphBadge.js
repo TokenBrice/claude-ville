@@ -1,5 +1,5 @@
 // Overview trade glyph (plan 5.6): the tool an agent is working, drawn from
-// the authored 8×8 EventShapes motifs in the status colour with a one-pixel
+// the authored 8×8 EventShapes motifs in one parchment ink with a one-pixel
 // dark outline — the same pixel grammar the rest of the world's icons use, no
 // anti-aliased vector strokes, no backplate, no glow.
 //
@@ -56,11 +56,14 @@ export function toolGlyphKey(tool, building = null) {
 // plan mode carries the same mark its plan tool would. Static.
 export const PLAN_MODE_GLYPH = toolGlyphKey('EnterPlanMode');
 export const PLAN_MODE_GLYPH_COLOR = '#8fc4ff';
+// Parchment, not the working green: every busy villager wears a glyph, and a
+// status hue on all of them outshouted the few NEEDS YOU bells.
+export const TOOL_GLYPH_COLOR = '#cdbf9c';
 
 /**
  * Draw a tool glyph with its 8×8 motif's top-left at (x, y) in the caller's
  * screen-space frame. `step` 1 below zoom 3, 2 at close range.
  */
-export function drawToolGlyphBadge(ctx, { glyph = 'dot', color = '#f2d36b', x = -4, y = 0, step = 1 } = {}) {
+export function drawToolGlyphBadge(ctx, { glyph = 'dot', color = TOOL_GLYPH_COLOR, x = -4, y = 0, step = 1 } = {}) {
     drawOutlinedMotif(ctx, GLYPH_MOTIF[glyph] || GLYPH_MOTIF.dot, x, y, { step, color });
 }

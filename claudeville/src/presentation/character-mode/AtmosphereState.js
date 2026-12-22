@@ -27,7 +27,7 @@
 // renderer consumers; the nested aliases are for downstream tooling (HUDs,
 // debug overlays) that already destructure `atmosphere.clock`.
 
-import { clamp, rgbLuma } from '../../domain/utils/ColorMath.js';
+import { clamp, rgbLuma, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
 import { applyGradeToRgb, evaluateGrade, lampCourseAt } from './GradeEvaluator.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
@@ -877,59 +877,6 @@ function capSaturation(rgb, cap = SKY_SATURATION_CAP) {
         else lo = mid;
     }
     return toward(lo);
-}
-
-function rgbToHsv(rgb) {
-    const max = Math.max(rgb[0], rgb[1], rgb[2]);
-    const min = Math.min(rgb[0], rgb[1], rgb[2]);
-    const d = max - min;
-    let h = 0;
-    if (d > 1e-6) {
-        if (max === rgb[0]) h = ((rgb[1] - rgb[2]) / d) % 6;
-        else if (max === rgb[1]) h = (rgb[2] - rgb[0]) / d + 2;
-        else h = (rgb[0] - rgb[1]) / d + 4;
-        h = ((h * 60) + 360) % 360;
-    }
-    return [h, max <= 0 ? 0 : d / max, max];
-}
-
-function hsvToRgb([h, s, v]) {
-    const c = v * s;
-    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    const m = v - c;
-    const sector = Math.floor((((h % 360) + 360) % 360) / 60);
-    const [r, g, b] = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][sector];
-    return [r + m, g + m, b + m];
-}
-
-/**
- * A colour at `t` (0..1) along a ladder of 0..1 RGB stops, interpolated in
- * HSV. A straight RGB mix of a blue zenith and a warm horizon falls through
- * grey; when the ends are far apart in hue the ramp goes the way that passes
- * through violet and rose (never through green), as a real dusk sky does.
- */
-export function sampleSkyLadder(ladder, t) {
-    const span = (ladder.length - 1) * clamp(t);
-    const index = Math.min(ladder.length - 2, Math.floor(span));
-    const local = span - index;
-    const a = rgbToHsv(ladder[index]);
-    const b = rgbToHsv(ladder[index + 1]);
-    // A near-grey end has no hue of its own: borrow the other end's.
-    if (a[1] < 0.04) a[0] = b[0];
-    if (b[1] < 0.04) b[0] = a[0];
-    let dh = ((b[0] - a[0] + 540) % 360) - 180;
-    const long = Math.abs(dh) > 110;
-    if (long) {
-        const mid = (((a[0] + dh / 2) % 360) + 360) % 360;
-        if (mid < 200 && mid > 60) dh = dh > 0 ? dh - 360 : dh + 360;
-    }
-    // The long way round stays dusty (lilac and rose, not neon violet).
-    const dust = long ? 1 - 0.45 * Math.sin(Math.PI * local) : 1;
-    return hsvToRgb([
-        a[0] + dh * local,
-        (a[1] + (b[1] - a[1]) * local) * dust,
-        a[2] + (b[2] - a[2]) * local,
-    ]).map(channel => clamp(channel));
 }
 
 function skyPaletteFor(grade) {

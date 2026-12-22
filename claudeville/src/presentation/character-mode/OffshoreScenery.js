@@ -47,7 +47,7 @@ export const OFFSHORE_STANDING_KIND = 'offshore-prop';
 
 // The OFFSHORE_SCENERY keys drawn as depth-sorted standing drawables: the
 // east-channel rocks and wreck every eastern route bends round. The western
-// stacks and the four far shores stay in the ground layer: no hull or hull
+// stacks and the two far shores stay in the ground layer: no hull or hull
 // reflection rect ever reaches them (harbor-water-bounds.test.mjs).
 export const DEPTH_SORTED_OFFSHORE_KEYS = Object.freeze([
     'prop.seaStack.a',
@@ -84,9 +84,10 @@ const arch = Object.freeze({
 });
 const scenery = [arch, ...PLACEMENTS];
 let archSprite;
+let archBucket = 0;
 
-function seaArchSprite() {
-    if (archSprite) return archSprite;
+function seaArchSprite(bucket = 0) {
+    if (archSprite && archBucket === bucket) return archSprite;
     const image = globalThis.document?.createElement?.('canvas');
     if (!image?.getContext) return null;
     const w = 232, h = 116;
@@ -101,9 +102,10 @@ function seaArchSprite() {
         pixels.data[i + 1] = rgb[1];
         pixels.data[i + 2] = rgb[2];
         pixels.data[i + 3] = 255;
-    });
+    }, bucket);
     ctx.putImageData(pixels, 0, 0);
     image.__cvImmutable = true;
+    archBucket = bucket;
     archSprite = { image, x: arch.worldX - w / 2, y: arch.worldY - h, w, h };
     return archSprite;
 }
@@ -125,15 +127,16 @@ export function isOffshoreStandingRecordId(id) {
 
 // One placed sprite: its loaded image and integer world rect, or null while
 // the PNG is missing (nothing draws; no checkerboard reaches the sea).
-function placedSprite(assets, placement) {
-    if (placement === arch) return seaArchSprite();
+// `winter` (the renderer's PropWinter) swaps in the snow-capped image.
+function placedSprite(assets, placement, winter = null) {
+    if (placement === arch) return seaArchSprite(winter?.bucket || 0);
     if (!assets?.has?.(placement.id, { request: false })) return null;
     const image = assets.get(placement.id, { request: false });
     const dims = assets.getDims?.(placement.id);
     if (!image || !dims?.w || !dims?.h) return null;
     const [ax, ay] = assets.getAnchor?.(placement.id) ?? [dims.w / 2, dims.h];
     return {
-        image,
+        image: winter?.image?.(placement.id) || image,
         x: placement.worldX - Math.round(ax),
         y: placement.worldY - Math.round(ay),
         w: dims.w,
@@ -163,7 +166,7 @@ export function drawOffshoreScenery(ctx, renderer) {
     for (const placement of scenery) {
         // A standing rock draws in the depth pass (DrawablePass).
         if (placement.depthSorted) continue;
-        const sprite = placedSprite(assets, placement);
+        const sprite = placedSprite(assets, placement, renderer.propWinter);
         if (!sprite) continue;
         if (view && (sprite.x > view.x1 || sprite.x + sprite.w < view.x0
             || sprite.y > view.y1 || sprite.y + sprite.h < view.y0)) continue;
@@ -200,7 +203,7 @@ export function offshoreSceneryRecords(renderer, out = []) {
         // A standing rock is a depth-sorted drawable, never a ground record:
         // drawn once, over the hull reflections, under a hull in front of it.
         if (placement.depthSorted) continue;
-        const sprite = placedSprite(assets, placement);
+        const sprite = placedSprite(assets, placement, renderer.propWinter);
         if (!sprite) continue;
         let record = pool.get(placement.key);
         if (!record) {
@@ -252,7 +255,7 @@ export function offshoreSceneryReflectionSources(renderer, out = []) {
     if (!assets) return out;
     const pool = renderer._offshoreReflectionSources || (renderer._offshoreReflectionSources = new Map());
     for (const placement of scenery) {
-        const sprite = placedSprite(assets, placement);
+        const sprite = placedSprite(assets, placement, renderer.propWinter);
         if (!sprite) continue;
         let source = pool.get(placement.key);
         if (!source) {
@@ -317,7 +320,7 @@ const standingPools = new WeakMap();
  * `x`/`y` are the waterline foot (the painter sortY), so a hull north of the
  * foot sorts behind the rock.
  */
-export function offshoreStandingProps(assets, out = []) {
+export function offshoreStandingProps(assets, out = [], winter = null) {
     if (!assets?.has) return out;
     let pool = standingPools.get(assets);
     if (!pool) {
@@ -326,7 +329,7 @@ export function offshoreStandingProps(assets, out = []) {
     }
     for (const placement of PLACEMENTS) {
         if (!placement.depthSorted) continue;
-        const sprite = placedSprite(assets, placement);
+        const sprite = placedSprite(assets, placement, winter);
         if (!sprite) continue;
         let payload = pool.get(placement.key);
         if (!payload) {

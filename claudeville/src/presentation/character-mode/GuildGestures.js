@@ -31,7 +31,7 @@ function paint(ctx, rows, x, y, grade = null) {
     }
 }
 
-// The upper corner hangs from the near hand. The small hollow wax ring
+// The slip stands on the raised fist, clear of the face. The small hollow wax ring
 // stays empty for the entire wait. A seal belongs only to the exit beat.
 const requests = {
     approval: [
@@ -77,40 +77,31 @@ const requests = {
     ],
 };
 
-// Most overhead fists clear the head and are the apex of the strip.
-// Some profiles track only the crown, or wave to the other side of a staff.
-// Those grips are registered directly on the 92 px cells, by facing and
-// group-relative frame. A third wait frame repeats the second when omitted.
-const raisedGrips = {
-    'agent.claude.fable.b': {
-        wait: { se: [[61, 10], [51, 8]], e: [[53, 10], [41, 8]], w: [[31, 8], [42, 7]], sw: [[41, 7], [50, 6]] },
-        strike: { se: [[50, 11], [45, 12]], e: [[42, 12], [34, 12]], w: [[44, 10], [53, 9]], sw: [[50, 11], [57, 10]] },
-    },
-    'agent.claude.mythos': {
-        wait: { se: [[48, 9], [39, 9]], e: [[58, 9], [47, 8]], w: [[42, 9], [51, 8]], sw: [[47, 6], [55, 6]] },
-        strike: { se: [[39, 13], [34, 11]], e: [[46, 12], [40, 13]], w: [[51, 12], [57, 12]], sw: [[55, 8], [63, 8]] },
-    },
-    'agent.codex.gpt6astra.b': {
-        wait: { se: [[65, 3], [56, 1]], e: [[59, 3], [46, 1]], w: [[32, 3], [43, 2]], sw: [[24, 0], [34, 0]] },
-        strike: { se: [[36, 5], [30, 6]], e: [[43, 5], [36, 5]], w: [[43, 5], [51, 5]], sw: [[33, 3], [41, 3]] },
-    },
-    'agent.claude.sonnet': { wait: { se: [[22, 26]] } },
-    'agent.claude.opus.b': { wait: { e: [[31, 22]] } },
-    'agent.deepseek.flash': { wait: { sw: [[67, 13]] } },
-    'agent.deepseek.flash.high': { wait: { se: [[28, 16]] } },
-    'agent.deepseek.flash.xhigh': { wait: { se: [[62, 15]], sw: [[28, 15]] } },
-    'agent.gemini.hydrogen.b': {
-        strike: { se: [[40, 52], [40, 47]], e: [[41, 52], [40, 48]], w: [[51, 52], [52, 48]], sw: [[36, 52], [26, 30]] },
-    },
+// Smith strike frames. Most overhead fists clear the head and are the apex of
+// the strip; profiles that track only the crown, or wave to the other side of
+// a staff, are registered here on the 92 px cells, by facing and
+// group-relative frame. The wait pose's fists are generated data
+// (`waitGrip` in anchors.json, scripts/sprites/author-roster-channels.mjs).
+const strikeGrips = {
+    'agent.claude.fable.b': { se: [[50, 11], [45, 12]], e: [[42, 12], [34, 12]], w: [[44, 10], [53, 9]], sw: [[50, 11], [57, 10]] },
+    'agent.claude.mythos': { se: [[39, 13], [34, 11]], e: [[46, 12], [40, 13]], w: [[51, 12], [57, 12]], sw: [[55, 8], [63, 8]] },
+    'agent.codex.gpt6astra.b': { se: [[36, 5], [30, 6]], e: [[43, 5], [36, 5]], w: [[43, 5], [51, 5]], sw: [[33, 3], [41, 3]] },
+    'agent.gemini.hydrogen.b': { se: [[40, 52], [40, 47]], e: [[41, 52], [40, 48]], w: [[51, 52], [52, 48]], sw: [[36, 52], [26, 30]] },
 };
 
-function raisedHand(spriteId, group, dir, index) {
-    const track = raisedGrips[spriteId]?.[group]?.[dir];
+function strikeHand(spriteId, dir, index) {
+    const track = strikeGrips[spriteId]?.[dir];
     if (track) return track[Math.min(index, track.length - 1)];
     const apex = anchors.models[spriteId]?.headApex;
-    const point = apex?.[group]?.[dir]?.[index];
+    const point = apex?.strike?.[dir]?.[index];
     const idle = apex?.idle?.[dir]?.[0];
     return point && idle && point[1] < idle[1] - 2 ? point : null;
+}
+
+// The raised fist of a wait frame, in 92 px cell coordinates.
+export function waitHand(spriteId, dir, index) {
+    const track = anchors.models[spriteId]?.waitGrip?.[dir];
+    return track?.[Math.min(index, track.length - 1)] ?? null;
 }
 
 export function observedRequest(sprite) {
@@ -134,15 +125,19 @@ export function drawRequest(ctx, sprite, geometry, sealed) {
     const dir = DIRECTIONS[sprite.direction];
     const rows = requests[reason];
     const hand = markPose?.group === 'wait'
-        ? raisedHand(sprite._spriteIdentity?.spriteId, 'wait', dir, markPose.frameIndex) : null;
+        ? waitHand(sprite._spriteIdentity?.spriteId, dir, markPose.frameIndex) : null;
     // Hang away from the face, including sheets with a raised far hand.
     const fromCenter = hand ? hand[0] - 46 : 0;
     const side = Math.abs(fromCenter) > 4 ? Math.sign(fromCenter) : /w$/.test(dir) ? -1 : 1;
     const { minX, maxX, minY, maxY } = bounds;
     const x = hand ? hand[0] : (minX + maxX) / 2 + side * (maxX - minX) * 0.23;
-    const y = hand ? hand[1] + 2 : minY + (maxY - minY) * 0.55;
+    // The slip's foot overlaps the top three rows of the fist.
+    const y = hand ? hand[1] - rows.length + 3 : minY + (maxY - minY) * 0.55;
     ctx.save();
-    paint(ctx, rows, Math.round(dx + x) - (side < 0 ? rows[0].length - 2 : 2), Math.round(dy + y), sprite._lightGrade);
+    // An open wait keeps its authored parchment: graded with the night it
+    // turned into a blue visor. The sealed exit beat is resolved and grades.
+    paint(ctx, rows, Math.round(dx + x) - (side < 0 ? rows[0].length - 2 : 2), Math.round(dy + y),
+        waiting ? null : sprite._lightGrade);
     ctx.restore();
 }
 
@@ -314,7 +309,7 @@ export function guildWork(sprite, geometry) {
     const height = Math.round(sprite._placeY - contact.y);
     if (height < 11 || height > 42) return null;
     const bench = prop(pose.inspecting ? 'bare' : 'anvil', side, height, contact.x, contact.y, 10);
-    const overhead = frame < 2 && raisedHand(sprite._spriteIdentity?.spriteId, 'strike', dir, frame);
+    const overhead = frame < 2 && strikeHand(sprite._spriteIdentity?.spriteId, dir, frame);
     const [, , gripX, gripY] = swing[frame];
     const handX = overhead ? dx + overhead[0] : x + side * gripX;
     const handY = overhead ? dy + overhead[1] + 3 : y + gripY;

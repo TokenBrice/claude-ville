@@ -918,14 +918,12 @@ export const SCENIC_POINT_PROPS = [
 // placement clears ship departure lanes, pier berths and anchorages.
 export const OFFSHORE_SCENERY = Object.freeze([
     Object.freeze({ id: 'prop.farShore.b', tileX: 16.5, tileY: -7.5 }),
-    Object.freeze({ key: 'west.farShore.b', id: 'prop.farShore.b', tileX: -9.5, tileY: 19.5 }),
     Object.freeze({ id: 'prop.farShore.a', tileX: 21.5, tileY: -9.5 }),
     Object.freeze({ key: 'west.seaStack.a', id: 'prop.seaStack.a', tileX: -3.5, tileY: 20.5 }),
     Object.freeze({ id: 'prop.seaStack.a', tileX: 35.0, tileY: 0.5 }),
     Object.freeze({ id: 'prop.seaStack.c', tileX: 37.5, tileY: 1.0 }),
     Object.freeze({ id: 'prop.seaStack.b', tileX: 37.5, tileY: 4.5 }),
     Object.freeze({ id: 'prop.reefWreck', tileX: 43.2, tileY: 11.5 }),
-    Object.freeze({ key: 'west.farShore.a', id: 'prop.farShore.a', tileX: 12.5, tileY: 44.5 }),
     Object.freeze({ key: 'west.seaStack.c', id: 'prop.seaStack.c', tileX: 16.5, tileY: 42.5 }),
     Object.freeze({ id: 'prop.beaconRock', tileX: 44.5, tileY: 20.0 }),
 ]);

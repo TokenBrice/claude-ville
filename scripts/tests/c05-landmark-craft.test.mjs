@@ -253,3 +253,34 @@ test('C-05 assets: Harbor & Watchtower material sidecars, Command surface channe
     assert.equal(Buffer.compare(baked.data, existing.data), 0,
         'bakeSurfaceChannel(command) must match building.command/base.occluder.png byte-for-byte');
 });
+
+test('the Mine\'s crag turns with its painted facets, not at one column', () => {
+    const entries = new Map(collectSpriteEntries(loadSpriteManifest()).map(entry => [entry.id, entry]));
+    const read = name => PNG.sync.read(readFileSync(new URL(`../../claudeville/assets/sprites/buildings/building.mine/${name}`, import.meta.url)));
+    const existing = read('base.occluder.png');
+    const { png: baked } = bakeSurfaceChannel({
+        def: BUILDING_DEFS.find(def => def.type === 'mine'),
+        entry: entries.get('building.mine'),
+        albedo: read('base.png'),
+        emissive: read('base.emissive.png'),
+        spec: SURFACE_SPECS.mine,
+    });
+    assert.equal(Buffer.compare(baked.data, existing.data), 0, 'the shipped sidecar is the bake');
+    // Split at the footprint's front corner, every column left of x 150 faced
+    // SW and every one right of it SE: a vertical seam down one rock face.
+    const [corner] = SURFACE_SPECS.mine.base.bottom;
+    const share = (x0, x1) => {
+        const count = [0, 0, 0, 0];
+        for (let y = 0; y < existing.height; y++) {
+            for (let x = x0; x < x1; x++) {
+                const i = (y * existing.width + x) * 4;
+                if (existing.data[i + 3]) count[existing.data[i + 2] >> 6]++;
+            }
+        }
+        return count[2] / (count[1] + count[2]);
+    };
+    const left = share(corner - 40, corner);
+    const right = share(corner, corner + 40);
+    assert.ok(left > 0.1, `some rock left of the corner faces SE, got ${left.toFixed(2)}`);
+    assert.ok(right < 0.9, `some rock right of the corner faces SW, got ${right.toFixed(2)}`);
+});

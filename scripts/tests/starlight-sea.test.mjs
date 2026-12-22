@@ -117,7 +117,7 @@ test('the appended WebGPU scalar stages without shifting the existing frame fiel
     // BI-8's surf glow, MS-1's mist and SEA-1's lift are appended after it,
     // so starlight keeps its slot.
     const names = FRAME_UNIFORM_LAYOUT.fields.map(f => f.name);
-    assert.deepEqual(names.slice(names.indexOf('starlight')), ['starlight', 'waterSky', 'swellDrift', 'stillWater', 'surfGlow', 'mist', 'seaLift', 'firelight', 'seaState', 'groundWeather', 'mistBurn', 'shadeRect', 'shade', 'mirrorRect', 'mirrorBreak', 'hazeStart', 'dawnShare', 'crestFlash', 'skyFar', 'skyNear', 'faceKey', 'faceExtra', 'planarRect', 'basinParams', 'depthRange', 'frontier']);
+    assert.deepEqual(names.slice(names.indexOf('starlight')), ['starlight', 'waterSky', 'swellDrift', 'stillWater', 'surfGlow', 'mist', 'seaLift', 'firelight', 'seaState', 'groundWeather', 'mistBurn', 'snowLit', 'shadeRect', 'shade', 'mirrorRect', 'mirrorBreak', 'hazeStart', 'dawnShare', 'crestFlash', 'skyFar', 'skyNear', 'faceKey', 'faceExtra', 'planarRect', 'basinParams', 'depthRange', 'frontier']);
     const sky = FRAME_UNIFORM_LAYOUT.fields.find(f => f.name === 'waterSky');
     const drift = FRAME_UNIFORM_LAYOUT.fields.find(f => f.name === 'swellDrift');
     const still = FRAME_UNIFORM_LAYOUT.fields.find(f => f.name === 'stillWater');
@@ -310,8 +310,8 @@ test('NE v0.67.1 F: night dims shoreline foam (k=0.22) and unlit dry sand (s=0.8
     assertShaderUses(composite, 'if (starlightAt(cell, cap, u_starlight, tick)) albedo = WATER_FOAM_CREST');
     assertShaderUses(OPEN_SEA_WGSL, 'if (starlightAt(cell, cap, frame.starlight, tick)) albedo = WATER_FOAM_CREST');
     for (const [source, pool, mood, grade] of [
-        [scene, 'vec3 poolAlbedo = sunBase', 'u_waterMood.x', 'applyTimeGradeFaced(color, !u_additive, k, refN)'],
-        [SCENE_WGSL, 'let poolAlbedo = sunBase', 'frame.waterMood.x', 'applyTimeGradeFaced(color, batch.additive == 0u, k, &refN)'],
+        [scene, 'vec3 poolAlbedo = sunBase', 'u_waterMood.x', 'applyTimeGradeFaced(color, !u_additive, k, snow, refN)'],
+        [SCENE_WGSL, 'let poolAlbedo = sunBase', 'frame.waterMood.x', 'applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN)'],
     ]) {
         assertShaderUses(source, 'if (color.r < color.g || color.r <= color.b + 0.08) return false');
         assertShaderUses(source, 'if (hasCoast && (sd > 0.0 || sd < -0.75)) return false');

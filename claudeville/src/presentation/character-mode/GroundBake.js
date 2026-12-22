@@ -97,7 +97,7 @@
 // and `renderer.groundPuddleMask` (5.2: the R8 puddle-site mask, one byte
 // per 2×1 texel) for the puddle courses.
 
-import { ART_RAMPS } from '../../config/artPalette.js';
+import { ART_RAMPS, TERRAIN_HAZE_COURSES } from '../../config/artPalette.js';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { DISTRICT_PROPS, FOREST_FLOOR_REGIONS, WORLD_TREE } from '../../config/scenery.js';
 import { COMMAND_QUEUE, REST_SEATS, TOWN_ROAD_ROUTES, YARD_MATERIALS } from '../../config/townPlan.js';
@@ -303,15 +303,7 @@ function turfAtTexel(turf, x0, y0, col, row) {
 // multiplied over the baked ground (half-strength cool tint toward white),
 // so no land texel keeps its raw ramp colour. Exported so the cache-matching
 // palette steps below can name the colours the cache really holds.
-const HAZE_PROFILE = [[0, [196, 214, 232]], [0.5, [232, 240, 248]], [1, [255, 255, 255]]];
-export const TERRAIN_HAZE_COURSES = Object.freeze(Array.from({ length: 6 }, (_, course) => {
-    const t = (course + 0.5) / 6;
-    const k = t < 0.5 ? 0 : 1;
-    const [t0, c0] = HAZE_PROFILE[k];
-    const [t1, c1] = HAZE_PROFILE[k + 1];
-    const f = (t - t0) / (t1 - t0);
-    return Object.freeze(c0.map((c, i) => Math.round(255 - (255 - (c + (c1[i] - c) * f)) * 0.5)));
-}));
+export { TERRAIN_HAZE_COURSES };
 // W6.11 — the grass gust course's palette step: [from, to] pairs, a grass
 // ramp's stop 3 (the verge stems and the meadow's upper course) to its stop
 // 4, under each haze course (the canvas multiply rounds a·h/255). The GPU

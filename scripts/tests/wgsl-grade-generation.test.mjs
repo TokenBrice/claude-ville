@@ -38,6 +38,7 @@ test('changing a grade constant in JS changes both dialects identically', () => 
     ['AMBIENT_POOL_SHARE', [0.31, 0.46, 0.59, 0.73, 0.85, 0.93], '0.31'],
     ['LAND_SHARE', [0.81, 0.86, 0.93], '0.93'],
     ['RECEIVER_HEADROOM', 0.021, '0.021'],
+    ['VIGNETTE_DITHER', 0.23, '0.23'],
   ];
   for (const [name, value, marker] of cases) {
     const constants = withConstant(name, value);

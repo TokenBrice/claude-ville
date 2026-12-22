@@ -12,7 +12,7 @@ const {
 } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
 const {
-  agentPaletteVariant, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeVariant,
+  agentPaletteVariant, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
   ROBE_VARIANT_COUNT, shiftRobeColor, shiftTrimColor, srgbToOklab, trimIndex, variantIndex,
 } = require('../src/domain/utils/PaletteSwap.js');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
@@ -539,8 +539,7 @@ function bakeCellOutlineInPlace(data, cellSize) {
 
 function recolorCellInPlace(data, modelPalette, robeColorMap, trimRgb, variant) {
   const idx = variantIndex(variant);
-  const style = robeVariant(idx);
-  const robeChanges = style.value !== 1 || style.hue !== 0;
+  const robeChanges = robeShifts(idx, modelPalette?.robeTurns);
 
   // Build shifted robe table (1-indexed to match AgentLayerRecords.writePaletteRow).
   let shiftedRobe = null;
@@ -549,7 +548,7 @@ function recolorCellInPlace(data, modelPalette, robeColorMap, trimRgb, variant) 
     for (let i = 0; i < modelPalette.robeColors.length; i++) {
       const [r, g, b, robeAnchorIdx, trimAnchorIdx] = modelPalette.robeColors[i];
       if (robeChanges) {
-        shiftedRobe[i + 1] = shiftRobeColor([r, g, b], idx, modelPalette.robeAnchors[robeAnchorIdx]);
+        shiftedRobe[i + 1] = shiftRobeColor([r, g, b], idx, modelPalette.robeAnchors[robeAnchorIdx], modelPalette.robeTurns);
       } else if (trimAnchorIdx >= 0 && trimRgb) {
         shiftedRobe[i + 1] = shiftTrimColor(r, g, b, modelPalette.trimAnchors[trimAnchorIdx], trimRgb);
       } else {

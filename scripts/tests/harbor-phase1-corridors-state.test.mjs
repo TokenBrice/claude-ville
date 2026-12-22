@@ -113,7 +113,7 @@ test('1.1: the obstacle field holds the Terrace oval, every offshore prop and ev
     assert.deepEqual({ ...RUNIC_TIDE_TERRACE_OVAL }, { centerX: 784, centerY: 252, radiusX: 162, radiusY: 99 });
     const ids = HARBOR_OFFSHORE_OBSTACLES.map(obstacle => obstacle.id);
     for (const id of ['prop.seaStack.a', 'prop.seaStack.b', 'prop.seaStack.c', 'prop.reefWreck', 'prop.beaconRock']) assert.ok(ids.includes(id), id);
-    assert.equal(HARBOR_OFFSHORE_OBSTACLES.filter(obstacle => obstacle.id.startsWith('prop.farShore.')).length, 4);
+    assert.equal(HARBOR_OFFSHORE_OBSTACLES.filter(obstacle => obstacle.id.startsWith('prop.farShore.')).length, 2);
     assert.equal(HARBOR_SEA_STACK_OBSTACLES.length, OFFSHORE_SCENERY.filter(prop => prop.id.startsWith('prop.seaStack.')).length);
     const half = (id) => {
         const rect = HARBOR_OFFSHORE_OBSTACLES.find(obstacle => obstacle.id === id);

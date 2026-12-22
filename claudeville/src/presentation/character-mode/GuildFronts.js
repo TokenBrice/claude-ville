@@ -7,7 +7,7 @@ import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js
 
 const { timber: oak, ashlar: stone, trimGold: gold, clothCrimson: red, slate,
     roofSlate: blue, sand, foliageDeep: leaf, blossom, shallowWater: jade,
-    canopyOchre: honey, wetSlate: steel } = ART_RAMPS;
+    canopyOchre: honey, wetSlate: steel, snow } = ART_RAMPS;
 const ink = stone[1];
 
 function contact(p, x, y, half) {
@@ -131,7 +131,7 @@ function smithy(p) {
     p(23, -5, gold[1], 2, 1);
 }
 
-function arbor(p) {
+function arbor(p, bucket) {
     // Lash the trellis to the upper eave. The lower beam crosses the heads
     // of standing patrons one tile inside the arcade, so it stays bare.
     for (let i = -64; i <= 64; i += 8) {
@@ -151,7 +151,11 @@ function arbor(p) {
             p(x - 2, y + j, leaf[1], 6, 4);
             p(x - 1, y + j - 1, leaf[j <= 0 ? 5 : 3], 4, 4);
             p(x - 2, y + j, leaf[j <= 0 ? 7 : 5], 3, 2);
-            if (n < 5) {
+            // Snow caps the head of each strand, a leaf course per bucket.
+            if (j < 3 * bucket - 6) {
+                p(x - 1, y + j - 1, snow[2], 4, 3);
+                p(x - 2, y + j - 1, snow[j <= -6 ? 4 : 3], 3, 2);
+            } else if (n < 5 && !bucket) {
                 p(x, y + j + 2, blossom[0], 3, 3);
                 p(x, y + j + 1, blossom[3], 2, 2);
             }
@@ -348,7 +352,7 @@ const fronts = [
     ['harbor', 'canvas', 2.25, 3.125, -1, [-23, -53, 23, 11], pierRail],
 ];
 
-export function buildGuildFrontSprites(buildings) {
+export function buildGuildFrontSprites(buildings, snowBucket = () => 0) {
     const sprites = [];
     for (const [type, name, dx, dy, direction, box, paint, materialClass = 'timber'] of fronts) {
         const position = buildings?.get?.(type)?.position;
@@ -368,7 +372,7 @@ export function buildGuildFrontSprites(buildings) {
                 paint((u, v, color, width = 1, height = 1) => {
                     ctx.fillStyle = color;
                     ctx.fillRect(ox + (direction > 0 ? u : 1 - u - width), oy + v, width, height);
-                });
+                }, snowBucket());
             },
         });
         // Use the host wall's exact per-pixel depth for attached joinery.

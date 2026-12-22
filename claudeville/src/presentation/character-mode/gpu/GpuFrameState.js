@@ -42,7 +42,7 @@ import { ART_RAMPS } from '../../../config/artPalette.js';
 import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { localDateKey, sourceEnergyFor } from '../AtmosphereState.js';
 import { lookStrength } from '../LookStrengths.js';
-import { GROUND_BUCKET_MINUTES, groundOptionsFor, groundStateAt, liquidPrecipitation } from '../GroundState.js';
+import { GROUND_BUCKET_MINUTES, groundOptionsFor, groundStateAt, liquidPrecipitation, snowBucketOf } from '../GroundState.js';
 import { LANTERN_ID_PREFIX } from '../CarriedLantern.js';
 import { baseWindX, cloudCourseDrift, gustinessFor, WIND_SPEED_BY_TYPE, windAt } from '../Wind.js';
 
@@ -130,7 +130,9 @@ export function resolveDiurnalFrame(feed, grade = resolveFrameGrade(feed)) {
     return {
         dawnShare: Number.isFinite(minute) ? clamp(1 - Math.abs(minute - sunrise) / 60, 0, 1) : 0,
         crestFlash,
-        skyFar: [...hexRgb01(grade.seaFar ?? grade.skyHorizon, [0, 0, 0]), grade.seaFresnelGate ?? 0],
+        snowLit: snowBucketOf(feed.snowCover) > 0 ? 1 : 0,
+        // The horizon itself (window glints, dawn mist). The sea mirrors `openSeaSky`.
+        skyFar: [...hexRgb01(grade.skyHorizon, [0, 0, 0]), grade.seaFresnelGate ?? 0],
         skyNear: [...hexRgb01(grade.skyTop, [0, 0, 0]), grade.windowGlint ?? 0],
         faceKey: grade.faceKey ?? [0, 0, 0, 0],
         faceExtra: [grade.faceShade ?? 0, grade.faceMix ?? 0, grade.rimStrength ?? 0, grade.afterglow ?? 0],
@@ -185,8 +187,9 @@ export function resolveOccluderChannel(feed = {}) {
 // waterline, 0 two tiles inland) and `swell` two stretched reads of the cloud
 // tile (scales in world px, the drift's wrap period their common multiple).
 // A fragment takes up to three solid courses of `coursePx` by how far its own
-// height above ground lies below the top, mixed `courseMix` toward the C2 fog
-// colour; the luma rise never passes `riseShare` of the way to the fog colour
+// height above ground lies below the top (a top under `thin` of a course lays
+// none), mixed `courseMix` toward the C2 fog colour; the luma rise never
+// passes `riseShare` of the way to the fog colour
 // plus `riseFloor` (today's top bank course under the old veil's cap). A body
 // takes at most course 1. The density (fog weather or the daily dawn mist)
 // comes from WeatherRenderer.mistDensity.
@@ -206,6 +209,8 @@ export const MIST = Object.freeze({
     // keeps `inland` (0.3) (relaxed 2026-11-23, operator decision).
     fogInland: 0.75,
     coursePx: 12,
+    // The share of a course a thin top must reach before the first course lies.
+    thin: 0.25,
     seamMin: 0.04,
     courseMix: Object.freeze([0.14, 0.26, 0.38]),
     riseShare: 0.31,

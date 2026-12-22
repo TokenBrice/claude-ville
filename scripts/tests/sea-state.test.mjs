@@ -33,8 +33,8 @@ test('SEA-2 / SEA-3: the GLSL and WGSL twins take the sky and set the sea state 
     // Only lit slopes, static caps and calm lanes take it; never foam.
     assert.ok(glsl.includes('float take = !whitecap && (litSlope || cap > 0.0) ? u_seaState.x : 0.0;'));
     assert.ok(openSea.includes('if (!whitecap && (litSlope || cap > 0.0)) { take = frame.seaState.x; }'));
-    assert.ok(glsl.includes('vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_seaSky : u_waterSky.rgb;'));
-    assert.ok(openSea.includes('if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale)) { sky = frame.seaSky; }'));
+    assert.ok(glsl.includes('vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_skyFar.rgb : u_waterSky.rgb;'));
+    assert.ok(openSea.includes('if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale)) { sky = frame.skyFar.rgb; }'));
     // In-map open water: the cool sky only, laid after the grade under the dynamic V6 cap.
     assert.ok(glsl.includes('color = capSaturation(seaSkyHue(color, u_waterSky.rgb, seaSkyTake), waterMaxSat());'));
     assert.ok(scene.includes('color = capSaturation(seaSkyHue(color, frame.waterSky.rgb, seaSkyTake), waterMaxSat());'));

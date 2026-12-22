@@ -120,7 +120,7 @@ test('a software rasterizer defaults to the Canvas world unless WebGL is forced'
   ]) assert.equal(isSoftwareRasterizer(name), false, name);
 });
 
-test('each over-budget p95 sample sheds exactly one enabled feature in order', () => {
+test('each over-budget timer window sheds exactly one enabled feature in order', () => {
   assert.deepEqual(FRONTIER_SHED_ORDER, ['shafts', 'gi', 'mirrorCadence', 'windRippleDensity']);
   assert.ok(Object.isFrozen(FRONTIER_SHED_ORDER));
   for (const [ultrawide, frameCeilingMs] of [[false, 8.50], [true, 12.90]]) {
@@ -150,6 +150,40 @@ test('each over-budget p95 sample sheds exactly one enabled feature in order', (
   }
   assert.equal(resolveFrontierPolicy({ ...webgpu, qualityTier: 'REDUCED', giEvidencePromoted: true }).frontierFlags.gi, false);
   assert.equal(resolveFrontierPolicy({ ...webgpu, reducedMotion: true }).frontierFlags.mirrorCadence, false);
+});
+
+test('Frontier keeps its features through brief GPU spikes and sheds them in a sustained overload', async () => {
+  const { GpuWorldRendererWebGPU } = await import('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js');
+  const world = Object.assign(Object.create(GpuWorldRendererWebGPU.prototype), {
+    frontierConfig: { enabled: true, mirror: false, ripples: false, surfaceDepth: true, wind: false, shafts: true, gi: false },
+    _frontierPasses: new Map([['surfaceDepth', { ready: true }], ['shafts', { ready: true }]]),
+    _frontierFormat: null, _frontierMask: 4, _frontierWindow: 0, qualityLadder: { getLevel: () => 0 }, width: 1920,
+  });
+  const window = sample => {
+    for (let i = 0; i < 30; i++) world._recordFrameTimerSample(sample(i));
+    world._prepareFrontier(null, {});
+    return world._frontierPolicy;
+  };
+  for (let i = 0; i < 6; i++) {
+    const { shed, frontierFlags } = window(n => n % 6 === 0 ? 14 : 5);
+    assert.ok(world.gpuMsP95 > 8.5, 'the spikes reach the p95');
+    assert.equal(shed, null);
+    assert.ok(frontierFlags.shafts && frontierFlags.mirrorCadence && frontierFlags.windRippleDensity);
+  }
+  assert.deepEqual(['shafts', 'mirrorCadence', 'windRippleDensity', null], [0, 1, 2, 3].map(() => window(n => n % 6 === 0 ? 5 : 11).shed));
+  assert.equal(world._frontierMask, 4, 'shafts leave the frame');
+  // The load passes: a calm stretch brings the features back, and each new shed doubles the wait.
+  const calmWindows = () => {
+    for (let n = 1; n <= 40; n++) if (window(() => 4).frontierFlags.shafts) return n;
+    return Infinity;
+  };
+  const wait = calmWindows();
+  assert.ok(wait >= 4 && wait <= 10, `back after ${wait} calm windows`);
+  assert.ok(world._frontierPolicy.frontierFlags.mirrorCadence && world._frontierPolicy.frontierFlags.windRippleDensity);
+  assert.equal(world._frontierMask, 20);
+  assert.equal(window(() => 11).shed, 'shafts');
+  for (let i = 0; i < 40; i++) assert.equal(window(() => 7).frontierFlags.shafts, false, 'near the ceiling is not calm');
+  assert.ok(calmWindows() >= wait * 2 - 1);
 });
 
 test('stable GPU batches merge only consecutive compatible records', () => {

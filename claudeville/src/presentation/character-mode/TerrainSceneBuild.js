@@ -13,6 +13,7 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, paintWallRun, wallRunLayout } from './VillageWall.js';
 import { phenologyForAtmosphere } from './SeasonalAmbience.js';
 import { TERRAIN_HAZE_COURSES, drawRaisedCoast, groundWeatherWanted } from './GroundBake.js';
+import { terrainSubstrateRevision } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
 import {
     TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash,
@@ -27,7 +28,7 @@ import { buildOpenFrontSprites } from './OpenFront.js';
 import { ashSkerry, PINE_BOUNDS, STONE_PINES, stonePine } from './CoastalGardens.js';
 import { buildGuildFrontSprites } from './GuildFronts.js';
 import { highlandSteps, isHighland } from './HighlandMasonry.js';
-import { CIVIC_FURNITURE, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
+import { CIVIC_FURNITURE, civicGardenImages, civicSpanImage, civicMasonrySteps, drawCivicFurniture, hasCivicMasonry } from './CivicMasonry.js';
 import { buildTidalRails, tidalQuarterSteps } from './TidalQuarter.js';
 import { buildQuarryCoastSprites, drawQuarryRoad, quarryCoastSteps } from './QuarryCoast.js';
 import { buildCentralBridgeParapetSprite } from './BridgeParapet.js';
@@ -1114,7 +1115,7 @@ export const terrainSceneBuild = {
         return { assetVersion: this.assets?.assetVersion, bounds, dpr, season,
             elevationRevision: this.surfaceRegistry?.revision,
             sceneryRevision: this._terrainSceneryRevision || 0,
-            substrateRevision: this.gpuWorld?.substrateRevision ?? 0,
+            substrateRevision: terrainSubstrateRevision(this),
             snowBucket: snowBucketOf(ground?.snowCover), frost: frostQuarterOf(ground),
             frostRising: frostRisingOf(ground),
             phenology: phenologyForAtmosphere(atmosphere).id,
@@ -1419,7 +1420,7 @@ export const terrainSceneBuild = {
             // edge tiles only (the sea meets the cached outer ocean).
             ...passSteps('coast'),
             // The Archive spring crosses in front of the lower western ledges.
-            ...highlandSteps(this.surfaceRegistry, layer => layer.draw(ctx)),
+            ...highlandSteps(this.surfaceRegistry, layer => layer.draw(ctx), this.propWinter?.bucket ?? 0),
             () => drawRaisedCoast(ctx, this.surfaceRegistry),
             () => this._drawTerrainOverlayTiles(ctx),
             ...civicMasonrySteps(this.surfaceRegistry, layer => layer.draw(ctx), this.propWinter?.season, this.propWinter?.bucket),
@@ -1569,7 +1570,7 @@ export const terrainSceneBuild = {
         const tidalRails = buildTidalRails(this.surfaceRegistry, () => this._wallLanternsLit === true);
         (this._wallLanternSprites ||= []).push(...tidalRails);
         sprites.push(...tidalRails);
-        sprites.push(...buildQuarryCoastSprites(this.surfaceRegistry));
+        sprites.push(...buildQuarryCoastSprites(this.surfaceRegistry, () => this.propWinter?.bucket ?? 0));
         if (hasCivicMasonry(this.surfaceRegistry)) {
             for (const { tileX, tileY, mirror } of STONE_PINES) {
                 sprites.push(new StaticPropSprite({
@@ -1689,7 +1690,7 @@ export const terrainSceneBuild = {
         }
         // The Tavern's arches and beam, over the drinkers on its floor.
         sprites.push(...buildOpenFrontSprites({ buildingId: 'tavern', building: this.world?.buildings?.get?.('tavern'), assets: this.assets }));
-        sprites.push(...buildGuildFrontSprites(this.world?.buildings));
+        sprites.push(...buildGuildFrontSprites(this.world?.buildings, () => this.propWinter?.bucket ?? 0));
         return sprites;
     },
 
@@ -2792,24 +2793,35 @@ export const terrainSceneBuild = {
     // (its seasonal sheet), at the same rounded placement, with its page.
     // Listed in bake order (plank tiles, landmark spans, then the cache-layer
     // props); a later-baked sprite overlapping a listed one is listed too,
-    // without a page, so their overlap keeps the bake's painter order. Pure
-    // over the scene config and the loaded assets; memoized per terrain key.
+    // without a page, so their overlap keeps the bake's painter order.
+    // While the village's lamps burn, every baked prop that stands up from the
+    // ground (and the civic gardens' blooms) is listed as well (`standing`), on
+    // both GPU backends and for Canvas's pool mask: as terrain texels they took
+    // a lamp's pool like paving and bleached to its cream. Flat crop rows and
+    // props on the water stay ground. Pure over the scene config, the loaded
+    // assets and the lamp clock; memoized per terrain key.
     _terrainSurfaceOverlays() {
         const assets = this.assets;
         if (!assets?.get) return [];
-        const memoKey = `${this.terrainCacheKey || ''}|${this.propWinter?.key ?? ''}|${assets.assetVersion || 0}`;
+        const lampsLit = this.villageLampsLit?.() === true;
+        const memoKey = `${this.terrainCacheKey || ''}|${this.propWinter?.key ?? ''}|${assets.assetVersion || 0}|${lampsLit}`;
         // A released seasonal canvas (PropWinter `release`, which can run
         // without a key step) invalidates the memo.
         const memo = this._terrainSurfaceOverlayMemo;
         if (memo?.key === memoKey && memo.list.every(o => (o.image?.naturalWidth || o.image?.width || 0) === o.w)) return memo.list;
         const surfaced = (id) => TERRAIN_SURFACE_PROP_IDS.has(id) && Boolean(assets.getEntry?.(id)?.surfaceSidecar);
         const baked = [];
-        const push = (key, id, image, x, y, footY, surface) => {
+        const push = (key, id, image, x, y, footY, surface, standing = false) => {
             const w = image?.naturalWidth || image?.width || 0;
             const h = image?.naturalHeight || image?.height || 0;
             if (!(w > 0) || !(h > 0)) return;
-            baked.push({ key, id, image, x, y, w, h, footY: Math.round(footY), surface });
+            baked.push({ key, id, image, x, y, w, h, footY: Math.round(footY), surface, standing });
         };
+        if (lampsLit) {
+            for (const garden of civicGardenImages(this.surfaceRegistry, this.propWinter?.season, this.propWinter?.bucket)) {
+                push(`garden:${garden.x},${garden.y}`, 'civic.garden', garden.image, garden.x, garden.y, garden.footY, false, true);
+            }
+        }
         // 1. Plank tiles, row-major as `_drawTerrainOverlayTiles` draws them
         // (unmirrored sprites only: a mirrored plank's page would need its
         // normals mirrored too).
@@ -2847,14 +2859,16 @@ export const terrainSceneBuild = {
             const anchor = assets.getAnchor?.(prop.id);
             if (!image || !anchor) continue;
             const { x, y } = tileToWorldElevated(prop.tileX, prop.tileY);
+            const standing = lampsLit && !/^prop\.farm\.cropRows\./.test(prop.id)
+                && !this.waterTiles?.has(`${Math.floor(prop.tileX)},${Math.floor(prop.tileY)}`);
             push(`prop:${prop.id}:${prop.tileX},${prop.tileY}`, prop.id, image,
-                Math.round(x - anchor[0]), Math.round(y - anchor[1]), y, surfaced(prop.id));
+                Math.round(x - anchor[0]), Math.round(y - anchor[1]), y, surfaced(prop.id), standing);
         }
         const list = [];
         for (const item of baked) {
             const overlaps = !item.surface && list.some(o => item.x < o.x + o.w && o.x < item.x + item.w
                 && item.y < o.y + o.h && o.y < item.y + item.h);
-            if (item.surface || overlaps) list.push(item);
+            if (item.surface || item.standing || overlaps) list.push(item);
         }
         this._terrainSurfaceOverlayMemo = { key: memoKey, list };
         return list;

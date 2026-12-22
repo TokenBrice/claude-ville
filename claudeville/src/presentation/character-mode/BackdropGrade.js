@@ -17,13 +17,13 @@
 // before that grade, in the preimage of the haze colour (CanvasGrade
 // `ungradeRgb`), so after the grade it lands on the resident path's colour.
 
-import { buildAerialHazeStrip, ungradeRgb } from './CanvasGrade.js';
+import { buildAerialHazeStrip, paintVignetteCells, ungradeRgb } from './CanvasGrade.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
-import { aerialHazeStart, aerialPerspectiveStrength, clearDayHazeWeight, clearNightHazeWeight, effectBudgetMode } from './gpu/GpuWorldPolicy.js';
+import { aerialHazeStart, aerialPerspectiveStrength, clearDayHazeWeight, clearNightHazeWeight, effectBudgetMode, GRADE_CONSTANTS } from './gpu/GpuWorldPolicy.js';
 
 // The vignette layer is baked at quarter resolution and blitted 4x nearest:
-// its two course edges step on a 4 px grid (0.5 MB at 1080p).
-const VIGNETTE_SCALE = 4;
+// its two dithered course edges step on a 4 px grid (0.5 MB at 1080p).
+const VIGNETTE_SCALE = GRADE_CONSTANTS.VIGNETTE_CELL.value;
 
 let _vignette = null;
 let _vignetteKey = '';
@@ -34,42 +34,17 @@ function bucket(values, steps = 64) {
     return values.map(value => Math.round((Number(value) || 0) * steps)).join(',');
 }
 
-// Mirrors GpuWorldPolicy `applyGradeVignette`: centre (0.5, 0.46), inner
-// 0.18 x min side, outer 0.72 x max side, courses at t >= 0.62 (0.4 of the
-// edge alpha) and t >= 0.84 (all of it), multiplied toward `vignetteEdge`.
+// The resident vignette (GpuWorldPolicy `applyGradeVignette`), a texel a cell.
 function vignetteLayer(width, height, grade) {
     const edge = grade?.vignetteEdge || [1, 1, 1];
     const alpha = Number(grade?.vignetteAlpha) || 0;
     const key = `${width}x${height}|${bucket(edge)}|${Math.round(alpha * 64)}`;
     if (_vignette && _vignetteKey === key) return _vignette;
     releaseCanvasBackingStore(_vignette);
-    const w = Math.max(1, Math.ceil(width / VIGNETTE_SCALE));
-    const h = Math.max(1, Math.ceil(height / VIGNETTE_SCALE));
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    const image = ctx.createImageData(w, h);
-    const cx = width * 0.5;
-    const cy = height * 0.46;
-    const inner = Math.min(width, height) * 0.18;
-    const outer = Math.max(width, height) * 0.72;
-    const courses = [0.4, 1].map(share => [0, 1, 2].map(channel => 1 + (edge[channel] - 1) * alpha * share));
-    for (let y = 0; y < h; y++) {
-        const py = (y + 0.5) * VIGNETTE_SCALE;
-        for (let x = 0; x < w; x++) {
-            const px = (x + 0.5) * VIGNETTE_SCALE;
-            const t = (Math.hypot(px - cx, py - cy) - inner) / Math.max(1, outer - inner);
-            const course = t >= 0.84 ? courses[1] : t >= 0.62 ? courses[0] : null;
-            if (!course) continue;
-            const offset = (y * w + x) * 4;
-            image.data[offset] = Math.round(course[0] * 255);
-            image.data[offset + 1] = Math.round(course[1] * 255);
-            image.data[offset + 2] = Math.round(course[2] * 255);
-            image.data[offset + 3] = 255;
-        }
-    }
-    ctx.putImageData(image, 0, 0);
+    canvas.width = Math.max(1, Math.ceil(width / VIGNETTE_SCALE));
+    canvas.height = Math.max(1, Math.ceil(height / VIGNETTE_SCALE));
+    paintVignetteCells(canvas.getContext('2d'), width, height, grade);
     _vignette = canvas;
     _vignetteKey = key;
     return canvas;

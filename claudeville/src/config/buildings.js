@@ -127,7 +127,7 @@ export const BUILDING_DEFS = [
         visitTiles: [
             workSlot(15, 19, { x: 15.5, y: 16.0 }, { queueGroup: 'command-briefing', stance: 'briefing' }),
             workSlot(14, 19, { x: 15.5, y: 16.0 }, { queueGroup: 'command-briefing', stance: 'briefing' }),
-            workSlot(18, 19, { x: 15.5, y: 16.0 }, { queueGroup: 'command-briefing', stance: 'briefing' }),
+            workSlot(17, 19, { x: 15.5, y: 16.0 }, { queueGroup: 'command-briefing', stance: 'briefing' }),
             queueSlot(15, 20, { x: 15.5, y: 16.0 }, { queueGroup: 'command-plaza', reason: 'plaza' }),
             queueSlot(18, 20, { x: 15.5, y: 16.0 }, { queueGroup: 'command-plaza', reason: 'plaza' }),
             scenicSlot(12, 17, { x: 15.5, y: 16.0 }, { queueGroup: 'command-wing', stance: 'watch' }),

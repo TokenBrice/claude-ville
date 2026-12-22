@@ -28,6 +28,7 @@ import {
     COAST_FIELD_FLAGS,
     OCEAN_HORIZON_WORLD_Y,
     OPEN_SEA_STOPS,
+    harborMirrorProfile,
     openSeaDepthAt,
     openSeaStopAt,
     registerCoastBake,
@@ -820,5 +821,39 @@ test('2.1 Canvas: a full night harbor of mixed-coverage hulls reuses its gated c
         assert.equal(mock.created.length, warm, 'a second cycle builds no new canvas');
     } finally {
         mock.restore();
+    }
+});
+
+test('the harbor mirror reflects each surface of a column about its own waterline', () => {
+    // One column, top down: a wall (rows 10-39, one ground line at y = 60)
+    // behind a deck of height 12 (rows 40-59); another ends in a thin piling.
+    const w = 24, h = 100;
+    const art = new Uint8ClampedArray(w * h * 4);
+    const heights = new Uint8ClampedArray(w * h * 4);
+    const put = (x, y, height) => {
+        art[(y * w + x) * 4 + 3] = 255;
+        heights[(y * w + x) * 4] = height;
+    };
+    for (let y = 10; y < 40; y++) put(2, y, 60 - y);
+    for (let y = 40; y < 60; y++) put(2, y, 12);
+    for (let x = 12; x < 16; x++) for (let y = 20; y < 70; y++) put(x, y, 12);
+    const image = data => ({ width: w, height: h, getContext: () => ({ getImageData: () => ({ data }) }) });
+    const columns = harborMirrorProfile(image(art), image(heights));
+
+    const [deck, wall] = [...columns[2]].sort((a, b) => b.start - a.start);
+    assert.equal(columns[2].length, 2, 'the wall and the deck are separate runs');
+    assert.deepEqual([deck.start, deck.end, deck.flat], [40, 60, true]);
+    assert.equal(deck.foot, 72, 'the deck edge stands 12 rows over the water');
+    assert.deepEqual([wall.start, wall.end, wall.flat], [10, 40, false]);
+    // Every row of the wall shares one ground line, so its mirror is whole.
+    for (let y = wall.start; y < wall.end; y++) assert.ok(Math.abs(y + 1 + heights[(y * w + 2) * 4] - wall.foot) <= 1);
+
+    // The piling touches the water at its tip; the deck above keeps its height.
+    for (let x = 12; x < 16; x++) {
+        const shaft = columns[x].find(run => run.end === 70);
+        assert.deepEqual([shaft.foot, shaft.flat], [70, false]);
+        const above = columns[x].find(run => run.end === shaft.start);
+        assert.equal(above.foot, above.end + 12);
+        assert.ok(columns[x].every(run => run.start < run.end));
     }
 });

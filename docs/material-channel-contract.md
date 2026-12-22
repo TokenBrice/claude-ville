@@ -266,7 +266,7 @@ selection as well as shader inputs.
 | 1024 | `seaFret` | `WorldFrameRenderer.groundFogRecords` (LA-7), set while the `la7` land share is below 1; the record's alpha is that share | fragment (`seaFretAlpha`): over coast flag `water` and not `covered`, and off the coast lattice, the bank keeps alpha 1; elsewhere the record alpha |
 | 4096 | `sunSelf` | SD-2: `AgentGpuOverlayRenderer.getGroundRecords` on a villager's sun trail (its own `cast` ground mark while the resident path reads the shade field), and `GpuSceneBuilder.recordForProp` on a prop the field holds as a mass of its own (`config/landmarkMassing.js` `PROP_MASSING`: the windmill) | fragment (`gpu/SunShade.js`), only while the shade field is bound: a ground-self record is discarded wherever the field's ground rule already shades its texel (trail and shade never add, and a body crossing a shade edge hands its shadow over texel by texel); an upright record takes the massing's verdict at its drawn position instead of the ceiling at its foot, so it is never under its own mass |
 | 8192 | `shadeExempt` | SD-2: `AgentGpuOverlayRenderer.setFrameRecord` on the body of an action-needed villager (waiting on you, errored, rate-limited; not a departed tableau), `AgentSprite` on what lies on that body (the rate-limited frost tint, a snow course) and on a petitioner's floor candle | fragment (`gpu/SunShade.js`), only while the shade field is bound: the record is never stepped, so attention loses nothing in the sun's shade |
-| 16384 | `recolorIndex` | `GpuSceneBuilder` body and layer records that won an `agentPaletteLut` row (`record.recolorRow`, loc3.z; the crowd variant in loc6.y) | fragment (`indexedAlbedo`, WebGL2 and WGSL): reads the texel's 6-bit `recolorCode` from the packed geometry's B bits 1..6 and looks it up in that row of `u_paletteLut` (0 keeps the albedo, 1-31 a robe colour, 32-34 a trim shift) before any filtering or lighting; a recolour record never takes the 3.5 ramp response |
+| 16384 | `recolorIndex` | `GpuSceneBuilder` body and layer records that won an `agentPaletteLut` row (`record.recolorRow`, loc3.z; the crowd variant in loc6.y) | fragment (`indexedAlbedo`, WebGL2 and WGSL): reads the texel's 6-bit `recolorCode` from the packed geometry's B bits 1..6 and looks it up in that row of `u_paletteLut` (0 keeps the albedo, 1-31 a robe colour, 32-34 a trim shift) before any filtering or lighting; a robe entry with LUT alpha 254 (moved by an authored `robeTurns` turn) also supplies the emission colour of its emissive texels; a recolour record never takes the 3.5 ramp response |
 | 32768 | `faceGrade` | Surface-coded building records | Face-dependent lighting |
 | 65536 | `goldenRim` | Surface-coded building bases | Golden-hour rim eligibility |
 | 131072 | `reliefMaterial` | Frontier terrain | Analytic ground relief |
@@ -577,7 +577,9 @@ three ways; the record's flags choose the reading:
   baked sidecar). Only cast shade is stepped: a turned verdict takes nothing,
   and face 2 (turned all day) is left without a read. Face 1, face 3 and a
   raised face 0 take the verdict; a ground-level face 0 takes the ground's
-  own Bayer rule (G), so an apron joins the SD-1 layer around it. A landmark
+  own Bayer rule (G), so an apron joins the SD-1 layer around it. Where raised
+  ground is drawn (a terrace, its steps, its cliff), G answers for that deck at
+  its own height, not for the ground it hides. A landmark
   part drawn over its base (`BuildingSprite.partChannelsFor`: a door, a
   cycled strip) carries the base's surface code and is read the same way
   although its record has no flag 16; an added part (a lamp, a pennant, the
@@ -734,7 +736,13 @@ sidecar, `--out=<dir>` writes previews.
   centre). A wall texel's foot is the base edge under its column, so
   `h = footY(x) - y`; face 1 (SW-facing, on the left->bottom edge) left of
   the front corner, face 2 (SE-facing) right of it. Texels in front of the
-  edge are apron (face 0, h 0).
+  edge are apron (face 0, h 0). The Mine is a crag with no front corner: its
+  spec sets `facets`, and each wall texel takes face 1 or 2 from the painted
+  facet it lies on (`paintedShadeFacets`: majority of the blue-leaning shade
+  slate in 7x7, patches under 80 px joined to their surroundings). Split at
+  one column, the face grade drew a vertical seam down the rock at dawn and
+  golden hour. Its heights are unchanged; `base.surface.png` derives from the
+  face, so rebake it too (`bake-depth-channels.mjs --id=mine`).
 - **Roofs** (face 3) are the landmark's slate colours (HSV hue 186-242,
   S >= 0.2); window glass lit in the emissive sidecar is never roof.
 - **Authored regions** (polygons, first match wins) cover what the colour and

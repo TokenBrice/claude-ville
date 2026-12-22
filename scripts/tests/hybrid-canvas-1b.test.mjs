@@ -318,7 +318,12 @@ test('PostFx skips unchanged poolMask/emission revisions, patches dirty sub-rect
     // Fragment shaders must read top-down source/water/emission with (1.0 - c.y) and poolMask with local.y.
     const mainFrag = calls.shaders.find(s => s.includes('poolReceiver'));
     assert.match(mainFrag, /texture\(u_source,\s*vec2\(c\.x,\s*1\.0\s*-\s*c\.y\)\)/);
-    assert.match(mainFrag, /texture\(u_poolMask,\s*local\)\.a/);
+    assert.match(mainFrag, /texture\(u_poolMask,\s*local\)/);
+    // The mask's alpha is the receiver; its colour tells a villager's own cell
+    // from the white ground, so a pool leaves the costume its hue.
+    assert.match(mainFrag, /float receiver = mask\.a;/);
+    assert.match(mainFrag, /bool body = min\(mask\.r, min\(mask\.g, mask\.b\)\) < 0\.99;/);
+    assert.match(mainFrag, /body \? BODY_POOL_LAND : 1\.0, body \? 1\.0 : 0\.0\)/);
 
     const src = { width: 512, height: 512 };
     const pmCanvas = { width: 512, height: 512 };

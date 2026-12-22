@@ -23,7 +23,7 @@ import {
     RITUAL_FX_ID_PREFIX,
 } from './WorkDownbeats.js';
 import { pulseAlpha, pulseBand01Frame } from './PulsePolicy.js';
-import { drawToolGlyphBadge, PLAN_MODE_GLYPH, PLAN_MODE_GLYPH_COLOR, toolGlyphKey } from './ToolGlyphBadge.js';
+import { drawToolGlyphBadge, PLAN_MODE_GLYPH, PLAN_MODE_GLYPH_COLOR, TOOL_GLYPH_COLOR, toolGlyphKey } from './ToolGlyphBadge.js';
 import { elbowLeaderFills, isAttentionStatus } from './AttentionPlates.js';
 import {
     THOUGHT_CHAR_ADVANCE,
@@ -4967,7 +4967,7 @@ export class AgentSprite {
             snapScreenOrigin(ctx);
             drawToolGlyphBadge(ctx, {
                 glyph: planMode ? PLAN_MODE_GLYPH : toolGlyphKey(tool, building),
-                color: planMode ? PLAN_MODE_GLYPH_COLOR : (this._statusVisual()?.color || LABEL_INK.text),
+                color: planMode ? PLAN_MODE_GLYPH_COLOR : TOOL_GLYPH_COLOR,
                 x: glyphX,
                 y: glyphY,
                 step,
@@ -4985,7 +4985,7 @@ export class AgentSprite {
         snapScreenOrigin(ctx);
         drawToolGlyphBadge(ctx, {
             glyph: planMode ? PLAN_MODE_GLYPH : toolGlyphKey(tool, building),
-            color: planMode ? PLAN_MODE_GLYPH_COLOR : (this._statusVisual()?.color || LABEL_INK.text),
+            color: planMode ? PLAN_MODE_GLYPH_COLOR : TOOL_GLYPH_COLOR,
             x: -4,
             y: this.identityLabelTopPx(zoom),
         });

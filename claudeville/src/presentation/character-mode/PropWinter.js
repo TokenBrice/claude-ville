@@ -40,6 +40,12 @@ export const WINTER_PROPS = Object.freeze({
     'bridge.landmark.civic.ns': { dormancy: 'turf', surface: 'pad' },
     'prop.lakeShrine': { dormancy: 'evergreen', surface: 'flat' },
     'veg.hedge': { dormancy: 'evergreen', surface: 'round' },
+    // The offshore stacks' green crowns (OffshoreScenery) and the village
+    // wall's hanging ivy sheet (VillageWall).
+    'prop.seaStack.a': { dormancy: 'evergreen', surface: 'round' },
+    'prop.seaStack.b': { dormancy: 'evergreen', surface: 'round' },
+    'prop.seaStack.c': { dormancy: 'evergreen', surface: 'round' },
+    'prop.wallIvyCurtain': { dormancy: 'evergreen', surface: 'round' },
     'veg.boulder.mossy.large': { dormancy: 'evergreen', surface: 'round' },
     'veg.boulder.mossy.small': { dormancy: 'evergreen', surface: 'round' },
     'veg.standingStone.mossy': { dormancy: 'evergreen', surface: 'round' },

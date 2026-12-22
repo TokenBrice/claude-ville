@@ -74,6 +74,8 @@ import {
     openSeaHazeRows,
     openSeaStopAt,
     SEA_FRESNEL_BANDS,
+    SEA_FRESNEL_REACH,
+    SEA_FRESNEL_SEAM,
     SEA_FRESNEL_Y,
     SEA_SEAM_ROWS,
     WATER_SUN_BAND,
@@ -2367,15 +2369,20 @@ function resolveSeaColorLut(state, renderer, palette, seaCanvasKey) {
 }
 
 // Constant Fresnel course `0..3` for row `y`, or `-1/-2/-3` if `y` falls inside
-// one of the three 32-row Fresnel seam bands `[SEA_FRESNEL_Y[i]-16, +16)`.
+// one of the three Fresnel seam bands `SEA_FRESNEL_Y[i] ± SEA_FRESNEL_REACH`.
 function fresnelRowKind(y) {
-    if (y < FRESNEL_Y0 - 16) return 0;
-    if (y < FRESNEL_Y0 + 16) return -1;
-    if (y < FRESNEL_Y1 - 16) return 1;
-    if (y < FRESNEL_Y1 + 16) return -2;
-    if (y < FRESNEL_Y2 - 16) return 2;
-    if (y < FRESNEL_Y2 + 16) return -3;
+    if (y < FRESNEL_Y0 - SEA_FRESNEL_REACH) return 0;
+    if (y < FRESNEL_Y0 + SEA_FRESNEL_REACH) return -1;
+    if (y < FRESNEL_Y1 - SEA_FRESNEL_REACH) return 1;
+    if (y < FRESNEL_Y1 + SEA_FRESNEL_REACH) return -2;
+    if (y < FRESNEL_Y2 - SEA_FRESNEL_REACH) return 2;
+    if (y < FRESNEL_Y2 + SEA_FRESNEL_REACH) return -3;
     return 3;
+}
+
+// The seam's Bayer crossing in integers: d + seam <= order / 16 x 2 seam.
+function beforeFresnelSeam(d, order) {
+    return (d + SEA_FRESNEL_SEAM) * 8 <= order * SEA_FRESNEL_SEAM;
 }
 
 function fresnelCourseAtPoint(x, y, rk) {
@@ -2383,7 +2390,7 @@ function fresnelCourseAtPoint(x, y, rk) {
     const bandIdx = -rk - 1;
     const dist = y - SEA_FRESNEL_Y[bandIdx];
     const bend = seaBandBend(x, SEA_FRESNEL_BANDS[bandIdx]);
-    return ((dist - bend + 2) << 2) <= CB_BAYER4[((y & 3) << 2) | (x & 3)] ? bandIdx : bandIdx + 1;
+    return beforeFresnelSeam(dist - bend, CB_BAYER4[((y & 3) << 2) | (x & 3)]) ? bandIdx : bandIdx + 1;
 }
 
 function markColourLut(state, renderer, base, palette, v, x, y, lighter) {
@@ -3842,7 +3849,7 @@ function chunkSeaCanvas(state, chunk, cx, cy, palette, key, renderer, lift) {
                                 continue;
                             }
                         }
-                        const courseBase = ((dist - _chunkFresnelBend[lx] + 2) << 2) <= CB_BAYER4[bayerRow | ((X0 + lx) & 3)] ? c0Base : c1Base;
+                        const courseBase = beforeFresnelSeam(dist - _chunkFresnelBend[lx], CB_BAYER4[bayerRow | ((X0 + lx) & 3)]) ? c0Base : c1Base;
                         u32[rowOff + lx] = lut[courseBase + stop];
                     }
                     continue;

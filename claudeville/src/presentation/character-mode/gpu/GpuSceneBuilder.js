@@ -28,7 +28,7 @@ import { paintCoastWaterMaterial } from '../CoastBake.js';
 import { GROUND_CLASS, paintGroundMaterial } from '../GroundBake.js';
 import { castLightingFor, frameShadeLayer, stampCastFor, structureCast, treeCast, TREE_CAST_ALPHA } from '../RakingLight.js';
 import { shadeSelfProp } from '../ShadeField.js';
-import { cacheEmitterRecords } from '../EmitterCuts.js';
+import { BAKED_REDRAW_SUPPORT_H, cacheEmitterRecords } from '../EmitterCuts.js';
 import { roomGlintMask } from '../RoomGlass.js';
 import { TREE_SPRITES, treeSpriteKey } from '../FoliageRenderer.js';
 import { IDLE_FRAMES, WALK_FRAMES } from '../SpriteSheet.js';
@@ -2596,14 +2596,16 @@ function imageSerial(image) {
 // albedo is the texels it covers, now carrying its `.surface.png` normals
 // and AO. Ground band: no painter depth, the bake's ground contact; listed
 // overlap partners redraw without a page to keep the bake's painter order.
-export function terrainSurfaceRecords(renderer, records = []) {
+// While the lamps burn the list also holds every standing baked prop, so each
+// takes lamplight at its own foot (`footY`), as a sorted prop does.
+export function terrainSurfaceRecords(renderer, records = [], frontier = true) {
     const overlays = renderer?._terrainSurfaceOverlays?.();
     if (!overlays?.length) return records;
     const assets = renderer.assets;
     for (let index = 0; index < overlays.length; index++) {
         const overlay = overlays[index];
-        const resolved = overlay.surface ? resolveSurfacePage(assets, overlay.id, overlay.w, overlay.h) : null;
-        if (overlay.surface && !resolved) continue;
+        const resolved = overlay.surface && frontier ? resolveSurfacePage(assets, overlay.id, overlay.w, overlay.h) : null;
+        if (overlay.surface && !resolved && !overlay.standing) continue;
         const id = `ground:terrain-surface:${overlay.key}`;
         const serial = imageSerial(overlay.image);
         const record = {
@@ -2626,7 +2628,10 @@ export function terrainSurfaceRecords(renderer, records = []) {
             y: overlay.y,
             width: overlay.w,
             height: overlay.h,
-            footY: overlay.footY,
+            // Off the frontier an overlap partner (the river bridge) is still
+            // the paving its deck was in the bake.
+            footY: frontier || overlay.standing ? overlay.footY : undefined,
+            supportH: BAKED_REDRAW_SUPPORT_H,
             alpha: 1,
             material: materialClassId(assets?.getMaterialMetadata?.(overlay.id)?.materialClass
                 || assets?.getEntry?.(overlay.id)?.materialClass || materialForProp({ id: overlay.id })),
@@ -2643,7 +2648,7 @@ export function terrainSurfaceRecords(renderer, records = []) {
             sequence: -0.9,
             sourceKind: 'individual',
         };
-        if (resolved) registerSurface(record, overlay.id, resolved.page, resolved.dx, resolved.dy, 0, 0);
+        if (resolved) registerSurface(record, overlay.id, resolved.page, resolved.dx, resolved.dy, 0, BAKED_REDRAW_SUPPORT_H);
         records.push(record);
     }
     return records;
@@ -2684,8 +2689,9 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     const terrain = recordForTerrain(renderer);
     if (terrain) records.push(terrain);
     // Surface-v1 — the terrain-baked props and plank tiles that carry a
-    // relief page redraw in the ground band right over their own baked texels.
-    if (terrain && frontier) terrainSurfaceRecords(renderer, records);
+    // relief page redraw in the ground band right over their own baked texels;
+    // by lamplight every standing one does, on WebGL2 too.
+    if (terrain && (frontier || renderer.villageLampsLit?.() === true)) terrainSurfaceRecords(renderer, records, frontier);
     // 1.3 — terrain-baked emitter props (plaza braziers, street lanterns)
     // redraw over the terrain with their emissive sidecars.
     const emitters = cacheEmitterRecords(renderer, atlasChannelRevision);

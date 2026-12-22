@@ -23,7 +23,7 @@
 // Local light pools and authored emission are added after the grade, so lit
 // pixels keep their real colour at night (the emissive exemption).
 
-import { clamp, finite, rgbLuma as luma } from '../../domain/utils/ColorMath.js';
+import { clamp, finite, rgbLuma as luma, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
 import { RECEIVER_LUMA_CEILING } from '../../config/artPalette.js';
 
 const DAY_MINUTES = 24 * 60;
@@ -268,8 +268,25 @@ export function afterglowWeight(minuteOfDay, shift) {
 
 export const SEA_FRESNEL_Y = Object.freeze([96, 352, 640]);              // world y course boundaries
 export const SEA_FRESNEL_WEIGHT = Object.freeze([0.62, 0.46, 0.30, 0.0]); // course 0 (far) .. 3 (near)
-export const SEA_FRESNEL_FAR = Object.freeze([1.0, 0.75, 0.40, 0.0]);     // share of skyHorizon in the sky colour
+export const SEA_FRESNEL_FAR = Object.freeze([1.0, 0.75, 0.40, 0.0]);     // share of seaFar in the sky colour
 export const SEA_FRESNEL_BANDS = Object.freeze([4, 5, 6]);                // seamTable bands bending each boundary
+export const SEA_FRESNEL_SEAM = 12;                                       // rows each side of a bent boundary its Bayer crossing takes
+export const SEA_FRESNEL_REACH = 14 + SEA_FRESNEL_SEAM;                   // most rows a crossing sits from its boundary (bend + seam)
+
+// The far sea mirrors the sky half way up from the horizon: rose and violet at
+// golden hour, clean blue at noon. The horizon itself is amber, and amber at
+// the water's dark value is brown. The painted ladder changes hue route in one
+// step, so it eases in with the horizon's warmth; a cool horizon mixes straight.
+// Nightfall eases it back to the horizon, violet at blue hour, indigo at night.
+function seaSkyRgb(top, horizon, night) {
+    const warm = clamp((horizon[0] - horizon[2] - 0.06) / 0.3);
+    return sampleSkyLadder([top, horizon], 0.5).map((rose, i) => {
+        const straight = (top[i] + horizon[i]) / 2;
+        const sky = straight + (rose - straight) * warm;
+        return sky + (horizon[i] - sky) * clamp(night);
+    });
+}
+
 // gate: 1 by day, fades out between night 0.5 and 0.85 (night key night = 1 -> 0)
 export const seaFresnelGate = (night) => Math.max(0, Math.min(1, (0.85 - night) / 0.35));
 
@@ -549,7 +566,7 @@ export function evaluateGrade({
         * smoothstep((glintEnd - minute) / 15)) / 8;
     const goldenMix = from.name === 'golden-hour' || to.name === 'golden-hour' ? faceMix : 0;
     const rimStrength = goldenMix * clamp((rake - 0.70) / 0.30) * clamp(daylight / 0.9) * (1 - afterglow);
-    const seaFar = rgb01ToHex(skyHorizon);
+    const seaFar = rgb01ToHex(seaSkyRgb(skyTop, skyHorizon, night));
     const fresnel = seaFresnelGate(night);
     const alpenglow = [...AFTERGLOW.alpenglowTint, AFTERGLOW.alpenglowGain];
     const grade = {
@@ -590,7 +607,7 @@ export function evaluateGrade({
         vignetteAlpha: clamp(vignetteAlpha),
         fogColor: horizonHaze.map(channel => clamp(channel)),
         skyTop: rgb01ToHex(skyTop),
-        skyHorizon: seaFar,
+        skyHorizon: rgb01ToHex(skyHorizon),
         voidColor: rgb01ToHex(voidColor),
         horizonHaze: rgb01ToHex(horizonHaze),
     };

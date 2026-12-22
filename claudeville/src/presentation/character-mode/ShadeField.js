@@ -28,6 +28,12 @@
 //                (`shadeGroundAt`), so a tip dissolves and a bare tree casts
 //                a broken shade, never a translucent one.
 //
+// Raised ground (a terrace, its steps) is drawn its height up the screen, over
+// cells its own plan covers. Coverage there answers for the deck as drawn: a
+// deck never shades itself, takes what stands on it from the foot, and lies in
+// a higher deck's lee; a cliff or steps turned from the sweep are shaded. The
+// ceiling keeps to the ground point.
+//
 // Both channels take the maximum over casters, so overlapping shadows never
 // darken twice. Trees and props write coverage only (their own sprite pixels
 // must not read as shaded by themselves in the receiver test).
@@ -58,13 +64,14 @@
 // Casters.
 //   facets   a convex plan polygon under a planar top (`facet`), from the
 //            landmark massing (`massingFacets` over
-//            config/landmarkMassing.js), the wall runs and the gatehouse.
+//            config/landmarkMassing.js), the wall runs, the gatehouse and
+//            the terraces (`deck`).
 //            Exact: for a sweep S (world px of shadow per px of height) the
 //            ceiling at p is max over t of top(p - t S) - t, taken at an end
 //            of the ray's span over the plan polygon. A standing prop with a
-//            mass of its own casts the same way (PROP_MASSING: the windmill),
-//            and a solid may stand off the ground (`base`: a board on posts
-//            shades only the ground its shadow reaches).
+//            mass of its own casts the same way (PROP_MASSING: the windmill, the
+//            quarry's aqueduct), and a solid may stand off the ground (`base`:
+//            a board on posts shades only the ground its shadow reaches).
 //   lathes   a sprite silhouette turned round its axis (`latheProfile`): per
 //            2-px slab a disc as wide as the row's opaque span, its coverage
 //            the span's fill, so a leafy crown is solid, a bare one thin and
@@ -109,9 +116,12 @@ const SHADE_POINT_BIAS = 2;
 // Sides of a round solid's plan polygon, and rings of a dome.
 const ROUND_SIDES = 12;
 const DOME_RINGS = 4;
-// Lathe slabs are this many sprite rows; a span filled this far is solid.
+// Lathe slabs are this many sprite rows. A span at least half filled is solid
+// (a leafy crown's chinks are its own shading, and a coverage near 1 only
+// punched a lattice of lit dots through its shadow); a thinner one is porous.
 const LATHE_SLAB_ROWS = 2;
-const LATHE_SOLID_FILL = 0.75;
+const LATHE_SOLID_FILL = 0.5;
+const LATHE_POROUS_FILL = 0.75;
 const LATHE_MIN_RADIUS = 1.6;
 const LATHE_ALPHA_MIN = 128;
 // SD-2 — a wall counts as turned from the sun by the sweep's ground angle
@@ -151,8 +161,9 @@ const VIEW_EDGE_MAX = 31;
 // A short stamp of the massing config: what is baked from a field (the frost)
 // keys on it, so a refitted landmark retires the persisted bake.
 export const SHADE_MASSING_REVISION = (() => {
-    // The longer low-sun sweep changes which frost persists in the lee.
-    let hash = 1;
+    // The longer low-sun sweep changes which frost persists in the lee, and
+    // decks read at their own height which frost persists on them.
+    let hash = 2;
     for (const char of JSON.stringify([LANDMARK_MASSING, PROP_MASSING])) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) | 0;
     return (hash >>> 0).toString(36);
 })();
@@ -184,9 +195,10 @@ export function shadeFieldRect(mapSize = MAP_SIZE) {
  * solid's height (its tip is measured on it); `ceiling: false` keeps it out
  * of the receiver channel. `base` (world px) lifts the solid's underside off
  * the ground (a board on posts): the sun then passes under it, and it shades
- * only the ground its shadow reaches.
+ * only the ground its shadow reaches. `deck: true` is raised ground (a
+ * terrace, its steps): where it is drawn, coverage answers for its own height.
  */
-export function facet(points, { height = null, ceiling = true, coverage = 1, base = 0 } = {}) {
+export function facet(points, { height = null, ceiling = true, coverage = 1, base = 0, deck = false } = {}) {
     const n = points.length;
     const x = new Float64Array(n);
     const y = new Float64Array(n);
@@ -219,7 +231,7 @@ export function facet(points, { height = null, ceiling = true, coverage = 1, bas
         gx = (uz * vy - uy * vz) / det;
         gy = (ux * vz - uz * vx) / det;
     }
-    return { n, x, y, z, top, sign: area >= 0 ? 1 : -1, gx, gy, height: height ?? top, ceiling, coverage, base: Math.max(0, base) };
+    return { n, x, y, z, top, sign: area >= 0 ? 1 : -1, gx, gy, height: height ?? top, ceiling, coverage, base: Math.max(0, base), deck };
 }
 
 // A round plan as a polygon with corners on the two screen axes (tile
@@ -448,7 +460,7 @@ export function latheProfile(alpha, width, height, footRow, { axis = null, footC
             z1,
             r: Math.max(LATHE_MIN_RADIUS, span / 2),
             cx: axis == null ? (min + max + 1) / 2 - column : axis - column,
-            cov: Math.min(1, fill / LATHE_SOLID_FILL),
+            cov: fill >= LATHE_SOLID_FILL ? 1 : fill / LATHE_POROUS_FILL,
         });
         top = Math.max(top, z1);
     }
@@ -485,13 +497,15 @@ export function latheStamp(profile, sweep, tipShare = SHADE_TIP_SHARE, canopyMin
         minY = Math.min(minY, ay - rad, by - rad);
         maxY = Math.max(maxY, ay + rad, by + rad);
         const fade = Math.min(1, Math.max(0, (height - slab.z0) / tip));
-        return { ax, ay, bx, by, rad, cov: Math.round(255 * slab.cov * fade), high: slab.z0 >= canopyMin };
+        return { ax, ay, bx, by, rad, cov: Math.round(255 * slab.cov * fade), high: slab.z0 >= canopyMin, top: slab.z1 };
     });
     const ox = Math.floor(minX);
     const oy = Math.floor(minY);
     const cols = Math.ceil(maxX) - ox + 1;
     const rows = Math.ceil(maxY) - oy + 1;
     const cov = new Uint8Array(cols * rows);
+    // How high the caster stands over its foot on the ray to each cell.
+    const rise = new Uint16Array(cols * rows);
     const canopy = capsules.some(capsule => capsule.high && capsule.cov > 0) ? new Uint8Array(cols * rows) : null;
     for (const capsule of capsules) {
         if (capsule.cov <= 0) continue;
@@ -514,11 +528,12 @@ export function latheStamp(profile, sweep, tipShare = SHADE_TIP_SHARE, canopyMin
                 if (ex * ex + ey * ey > rad2) continue;
                 const index = row * cols + col;
                 if (cov[index] < capsule.cov) cov[index] = capsule.cov;
+                if (rise[index] < capsule.top) rise[index] = capsule.top;
                 if (capsule.high && canopy[index] < capsule.cov) canopy[index] = capsule.cov;
             }
         }
     }
-    return { cols, rows, ox, oy, cov, canopy };
+    return { cols, rows, ox, oy, cov, rise, canopy };
 }
 
 // ----------------------------------------------------------------- build
@@ -586,11 +601,26 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
         if (row > bounds.r1) bounds.r1 = row;
     };
     const stamps = new Map();
+    // Raised ground is drawn over cells its own plan covers. Those cells are
+    // read again at the deck's height, from what the other casters left on
+    // the ground: per cell their coverage, and how high up the cell's ray the
+    // last of them stands (SHADE_CEILING_STEP px).
+    // Nearest first: where two tiles of one cliff meet within a step, the view
+    // keeps the first.
+    const decks = seen ? [] : facets.filter(f => f.deck).sort((a, b) => Math.max(...b.y) - Math.max(...a.y));
+    const deckView = decks.length ? createShadeViewBuild({ rect, facets: decks }) : null;
+    const casts = deckView ? new Uint8Array(size) : null;
+    const cast = (index, cover, height) => {
+        if (cover > casts[index]) casts[index] = cover;
+        const step = Math.min(255, Math.ceil(height / SHADE_CEILING_STEP));
+        if (step > casts[index + 1]) casts[index + 1] = step;
+    };
+    let deckRow = 0;
     let facetIndex = 0;
     let facetRow = -1;
     let facetPlan = null;
     let latheIndex = 0;
-    const job = { field: null, done: false, cells: 0, backing: [out, seen?.height, seen?.facet] };
+    const job = { field: null, done: false, cells: 0, backing: [out, seen?.height, seen?.facet, casts, ...(deckView?.backing || [])] };
 
     const planFacet = (f) => {
         let minX = Infinity;
@@ -701,7 +731,8 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
                     height = zp / k;
                     top = true;
                 } else continue;
-                const byte = Math.min(255, Math.round(height / SHADE_CEILING_STEP));
+                // A deck shows down to its cliff's lowest row, under half a step.
+                const byte = Math.min(255, Math.max(f.deck ? 1 : 0, Math.round(height / SHADE_CEILING_STEP)));
                 const cell = row * cols + col;
                 // Nearest wins; level, a top wins over a wall (two facets of
                 // one roof meet over the wall between their plans).
@@ -721,6 +752,7 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
             }
             const cover = Math.max(1, Math.round(255 * plan.cov * (c >= tip ? 1 : c / tip)));
             if (cover > out[index + 1]) out[index + 1] = cover;
+            if (casts && !f.deck) cast(index, cover, k > 0 ? Math.min(t1, zp / k) : t1);
             touch(col, row);
             job.cells++;
         }
@@ -746,6 +778,7 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
                 if (col < 0 || col >= cols) continue;
                 const index = (row * cols + col) * 2 + 1;
                 if (cover > out[index]) out[index] = cover;
+                if (casts) cast(index - 1, cover, (lathe.supportH || 0) + stamp.rise[r * stamp.cols + c]);
                 if (stamp.canopy) {
                     // Texel B, written here; the texel pass fills the rest.
                     const over = stamp.canopy[r * stamp.cols + c];
@@ -753,6 +786,37 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
                 }
                 touch(col, row);
             }
+        }
+    };
+
+    // One row of the decks as drawn. A deck point `h` px over ground point p
+    // lies on the sun's ray to p + h * sweep: it takes the coverage there of
+    // the casters that stand higher than it on that ray. A higher deck, or
+    // steps' own slope turned from the sun, shades it by the ceiling over p;
+    // a cliff turned from the sun is in its own shade.
+    const deckRowPass = (row) => {
+        const { height, facet: codes, bounds: drawn } = deckView.view;
+        for (let col = drawn.c0; col <= drawn.c1; col++) {
+            const cell = row * cols + col;
+            if (!height[cell]) continue;
+            const f = decks[(codes[cell] & VIEW_FACET_MASK) - 1];
+            const edge = codes[cell] >> VIEW_EDGE_SHIFT;
+            // A wall's height in steps will do; a top's is its plane's own.
+            const h = edge ? height[cell] * SHADE_CEILING_STEP
+                : (f.z[0] + f.gx * (originX + (col + 0.5) * cellW - f.x[0]) + f.gy * (originY + (row + 0.5) * cellH - f.y[0])) / (1 - f.gy);
+            const castCol = Math.floor(col + 0.5 + h * sx / cellW);
+            const castRow = Math.floor(row + 0.5 + h * (1 + sy) / cellH);
+            const at = castCol < 0 || castRow < 0 || castCol >= cols || castRow >= rows ? -1 : (castRow * cols + castCol) * 2;
+            let cover = at >= 0 && casts[at + 1] * SHADE_CEILING_STEP > h ? casts[at] : 0;
+            if (edge) {
+                const i = edge - 1;
+                const j = edge % f.n;
+                if (f.sign * ((f.x[j] - f.x[i]) * sy - (f.y[j] - f.y[i]) * sx) < 0) cover = 255;
+            } else if (!cover && out[(cell + Math.round(h / cellH) * cols) * 2] * SHADE_CEILING_STEP > h + SHADE_RECEIVER_BIAS) {
+                cover = 255;
+            }
+            out[cell * 2 + 1] = cover;
+            if (cover) touch(col, row);
         }
     };
 
@@ -780,6 +844,14 @@ export function createShadeFieldBuild({ rect = shadeFieldRect(), sweep, facets =
         while (latheIndex < lathes.length) {
             stampLathe(lathes[latheIndex++]);
             if (limited && (latheIndex & 3) === 0 && performance.now() >= deadline) return false;
+        }
+        if (deckView && !deckView.done) {
+            if (!deckView.step(limited ? Math.max(0, deadline - performance.now()) : Infinity)) return false;
+            deckRow = deckView.view.bounds?.r0 ?? 0;
+        }
+        while (deckRow <= (deckView?.view.bounds?.r1 ?? -1)) {
+            deckRowPass(deckRow++);
+            if (limited && (deckRow & 31) === 0 && performance.now() >= deadline) return false;
         }
         if (seen) {
             job.view = { height: seen.height, facet: seen.facet, bounds: bounds.c1 >= bounds.c0 ? { ...bounds } : null };
@@ -1106,7 +1178,8 @@ export function paintLitCells(field, out, rgb, water = null) {
 // the Tavern's own front, and the offshore Runic Tide-Island (its summit-anchored
 // rocky island and elevated pillars) sits out in the open sea like the other
 // offshore islets. (A prop in PROP_MASSING casts from its solids instead: the
-// windmill, whose cache carries its turning sails.)
+// windmill, whose cache carries its turning sails, and the quarry's aqueduct,
+// whose arch a lathe would fill.)
 const LATHE_SKIP = /^(?:village\.wall\.|prop\.villageGate|prop\.quotaTerraceApron$|prop\.quotaPillar$|bridge\.|calendar\.gate-garland|rest-seat\.|veg\.(?:cattail|reed)|tavern-arcade$)/;
 
 /**
@@ -1180,7 +1253,7 @@ function gatherCasters(renderer) {
                 const a = pa / 256, b = pb / 256;
                 const { x, y } = tileToWorld(tx + a - 0.5, ty + b - 0.5);
                 return [x, y, planeHeight(s.plane16, a, b)];
-            }));
+            }), { deck: true });
         }));
     }
     const facets = registry ? terraceCasters.get(registry).slice() : [];
@@ -1216,8 +1289,8 @@ function gatherCasters(renderer) {
     const zoom = renderer?.camera?.zoom || 1;
     for (const sprite of sprites) {
         const id = sprite?.id || '';
-        // A prop with a mass of its own (config PROP_MASSING: the windmill)
-        // casts from its solids, in tiles from its foot.
+        // A prop with a mass of its own (config PROP_MASSING: the windmill,
+        // the quarry's aqueduct) casts from its solids, in tiles from its foot.
         const massing = PROP_MASSING[id];
         if (massing) {
             const h = sprite.supportH || 0;
@@ -1231,11 +1304,13 @@ function gatherCasters(renderer) {
         if (!frame?.canvas?.width) continue;
         const tree = id === 'fantasy.tree';
         // A tree's lean frames share one profile (the frame is the key's
-        // tail); its season, stage and snow are in the key. A prop keeps the
-        // profile it was first seen with: a repaint (a quota pillar's gauge strip, a
-        // dusting of snow) leaves its outline alone.
+        // tail, after the `|lit` of leaves a gust has turned: every gust would
+        // otherwise be a new caster and drop the build in flight); its season,
+        // stage and snow are in the key. A prop keeps the profile it was first
+        // seen with: a repaint (a quota pillar's gauge strip, a dusting of
+        // snow) leaves its outline alone.
         const shape = tree && frame.textureKey
-            ? frame.textureKey.slice(0, frame.textureKey.lastIndexOf('|'))
+            ? frame.textureKey.slice(0, frame.textureKey.lastIndexOf('|')).replace(/\|lit$/, '')
             : `${id}|${frame.canvas.width}x${frame.canvas.height}|${Math.round(sprite.x) - frame.x},${Math.round(sprite.y) - frame.y}`;
         const profile = profileFor(shape, frame, sprite, tree);
         if (!profile?.slabs.length) continue;

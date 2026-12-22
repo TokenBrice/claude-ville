@@ -252,3 +252,23 @@ export const WEATHER_SNOW_COLORS = Object.freeze({
     body: '#eef6ff',
     shadow: '#6e8296',
 });
+
+// The terrain cache's far-row haze (GroundBake): six flat multiply courses,
+// far apex first, half-strength cool tint toward white.
+const HAZE_PROFILE = [[0, [196, 214, 232]], [0.5, [232, 240, 248]], [1, [255, 255, 255]]];
+export const TERRAIN_HAZE_COURSES = Object.freeze(Array.from({ length: 6 }, (_, course) => {
+    const t = (course + 0.5) / 6;
+    const k = t < 0.5 ? 0 : 1;
+    const [t0, c0] = HAZE_PROFILE[k];
+    const [t1, c1] = HAZE_PROFILE[k + 1];
+    const f = (t - t0) / (t1 - t0);
+    return Object.freeze(c0.map((c, i) => Math.round(255 - (255 - (c + (c1[i] - c) * f)) * 0.5)));
+}));
+
+// Every colour a snow texel can hold in the albedo: the snow ramp, bare or
+// under a haze course. The GPU grade matches these exactly (only while snow
+// lies) to give snow its own light: no pale cloth, foam or limestone does.
+export const SNOW_ALBEDOS = Object.freeze([...new Map(ART_RAMPS.snow.flatMap((hex) => {
+    const rgb = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+    return [rgb, ...TERRAIN_HAZE_COURSES.map((h) => rgb.map((c, i) => Math.round(c * h[i] / 255)))];
+}).map((rgb) => [rgb.join(), Object.freeze(rgb)])).values()]);

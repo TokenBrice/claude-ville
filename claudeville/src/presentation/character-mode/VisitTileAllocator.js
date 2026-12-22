@@ -1,3 +1,5 @@
+import { CIVIC_FURNITURE } from './CivicMasonry.js';
+import { STONE_PINES } from './CoastalGardens.js';
 import { activeAt, levelSite, samePlace, workTogether, WORKTABLE_SITES } from './GuildWork.js';
 import { tileKey } from './TileKey.js';
 import { normalizeBuildingType, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
@@ -134,16 +136,21 @@ const FIXTURE_PARTS = Object.freeze({
     'prop.fishRack': [22, 0], 'prop.firewoodStack': [22, 0], 'prop.bellowsBench': [19, 0], 'prop.barrelStack': [15, 0],
     'prop.grindstone': [15, 0], 'prop.toolRack': [20, 0], 'prop.wheelbarrow': [17, 0], 'prop.slagHeap': [18, 0],
     'prop.oreSacks': [18, 0],
+    // The handcart by the mine road and the plaza fountain's basin.
+    'prop.handcart': [22, 0], 'prop.plazaFountain': [29, 0],
     // A Tavern seat's bench and the trestle table in front of it: centred
     // TAVERN_TABLE_SHIFT_PX toward the sitter's facing side.
     tavern: [22, 0],
 });
 const TAVERN_TABLE_SHIFT_PX = Object.freeze({ 'south-east': 13, 'south-west': -13 });
-const fixtureFoot = (tileX, tileY, [half, rise], seatId = null, shiftPx = 0) => Object.freeze({
+// A tree's planter or root: authored places stand right in front of the civic
+// cypresses, so only the foot itself is closed.
+const TREE_FRONT_PX = 8;
+const fixtureFoot = (tileX, tileY, [half, rise], seatId = null, shiftPx = 0, frontPx = FIXTURE_BODY.heightPx - rise) => Object.freeze({
     x: (tileX - tileY) * TILE_WIDTH / 2 + shiftPx,
     y: (tileX + tileY) * TILE_HEIGHT / 2,
     xPx: half + FIXTURE_BODY.halfPx,
-    frontPx: FIXTURE_BODY.heightPx - rise,
+    frontPx,
     seatId,
 });
 export const FIXTURE_FEET = Object.freeze([
@@ -152,6 +159,12 @@ export const FIXTURE_FEET = Object.freeze([
     ...AMBIENT_GROUND_PROPS.map(prop => [prop, `prop.${prop.type}`]),
 ].filter(([, id]) => FIXTURE_PARTS[id])
     .map(([prop, id]) => fixtureFoot(prop.tileX, prop.tileY, FIXTURE_PARTS[id]))
+    // Procedural civic standees outside the prop tables: the clipped cypress
+    // planters and the stone pines, footprint only (`TREE_FRONT_PX`), so no
+    // body stands in one. Lecterns are reading places.
+    .concat(CIVIC_FURNITURE.filter(([kind]) => kind === 'cypress')
+        .map(([, tileX, tileY]) => fixtureFoot(tileX, tileY, [10, 0], null, 0, TREE_FRONT_PX)))
+    .concat(STONE_PINES.map(({ tileX, tileY }) => fixtureFoot(tileX, tileY, [12, 0], null, 0, TREE_FRONT_PX)))
     .concat(REST_SEATS.filter(seat => seat.occluder === 'tavern')
         .map(seat => fixtureFoot(seat.tileX, seat.tileY, FIXTURE_PARTS.tavern, seat.id, TAVERN_TABLE_SHIFT_PX[seat.facing] || 0))));
 

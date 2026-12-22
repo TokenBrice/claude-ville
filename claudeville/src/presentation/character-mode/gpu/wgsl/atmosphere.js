@@ -41,9 +41,9 @@ fn mistCourse(ground: vec2f, h: f32, near: f32, upright: bool, order: f32) -> f3
         slope += max(abs(mistTopAt(ground + vec2f(2.0, 0.0), near) - top), abs(mistTopAt(ground + vec2f(0.0, 2.0), near) - top));
     }
     var k = mistCourseAt(top - h, slope, order);
-    // r6 — under one course of top, the first course through the ordered
-    // dither (GLSL mistCourse).
-    if (top < ${mistNumber(MIST.coursePx)} && top / ${mistNumber(MIST.coursePx)} <= order) { k = 0.0; }
+    // r6 — under one course of top, the first course only where the top
+    // reaches MIST.thin of it, dithered along that edge alone (GLSL mistCourse).
+    if (top < ${mistNumber(MIST.coursePx)} && (top / ${mistNumber(MIST.coursePx)} - ${mistNumber(MIST.thin)}) / ${mistNumber(MIST.seamMin)} <= order) { k = 0.0; }
     return k;
 }
 fn applyMist(color: vec3f, course: f32, fogColor: vec3f, additive: bool) -> vec3f {

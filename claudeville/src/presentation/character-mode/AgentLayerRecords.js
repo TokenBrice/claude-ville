@@ -1,10 +1,11 @@
 import palettes from '../../../assets/sprites/characters/roster-palettes.json' with { type: 'json' };
 import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
-import { parseTrimColor, robeVariant, shiftRobeColor, shiftTrimColor, trimIndex } from '../../domain/utils/PaletteSwap.js';
+import { parseTrimColor, robeShifts, robeTurn, shiftRobeColor, shiftTrimColor, trimIndex } from '../../domain/utils/PaletteSwap.js';
 import {
     bakeSpriteOutline, DAY_RIM_ALPHA, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA, OUTLINE_ALPHA,
     STRIP_HEAD_MATCHED, overlayOpaqueBounds, sourceGeneration,
 } from './Compositor.js';
+import { bodyNightPreimage } from './CanvasGrade.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
 
 export const PALETTE_LUT_WIDTH = 64;
@@ -18,15 +19,18 @@ export function writePaletteRow(row, { model, variant, trim }) {
     const palette = palettes.models[model];
     row.fill(0);
     if (!palette) return;
-    const style = robeVariant(variant);
+    // Alpha 254 marks a slot an authored turn moved: the shaders then light an
+    // emissive texel of it in the turned colour, not the authored sidecar's.
+    const turn = robeTurn(variant, palette.robeTurns);
+    const alpha = turn && (turn[0] !== 0 || turn[1] !== 1) ? 254 : 255;
     palette.robeColors.forEach(([r, g, b, robeAnchor, trimAnchor], i) => {
         let rgb = [r, g, b];
-        if (style.value !== 1 || style.hue !== 0) {
-            rgb = shiftRobeColor(rgb, variant, palette.robeAnchors[robeAnchor]);
+        if (robeShifts(variant, palette.robeTurns)) {
+            rgb = shiftRobeColor(rgb, variant, palette.robeAnchors[robeAnchor], palette.robeTurns);
         } else if (trimAnchor >= 0 && trim) {
             rgb = shiftTrimColor(r, g, b, palette.trimAnchors[trimAnchor], trim);
         }
-        row.set([...rgb, 255], 4 * (1 + i));
+        row.set([...rgb, alpha], 4 * (1 + i));
     });
     palette.trimAnchors.forEach((rgb, i) => row.set([...rgb, 255], 4 * (32 + i)));
     if (trim) row.set([...trim, 255], 35 * 4);
@@ -169,7 +173,7 @@ class RasterCache {
     }
 }
 const MODEL_BASE_CACHE = new RasterCache(24, 16_000_000);
-const MODEL_TILE_CACHE = new RasterCache(256, 2_000_000);
+const MODEL_TILE_CACHE = new RasterCache(256, 6_000_000);
 const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000);
 const MODEL_LOD_CACHE = new RasterCache(40, 7_000_000);
 export const CANVAS_CELL_CACHE = new RasterCache(512, 16.5 * 1024 * 1024 / 4);
@@ -591,6 +595,35 @@ export function bodyWithHead(body, hat) {
         const ctx = surface(body.width, body.height);
         ctx.drawImage(body,0,0);
         ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, hat.x, hat.y, hat.sw, hat.sh);
+        return markImmutable(ctx.canvas);
+    });
+}
+
+// Canvas bodies at night: the cell repainted so the frame grade over the
+// finished 2D frame leaves the costume its own hue (`bodyNightPreimage`), as
+// the resident scene pass does. The colour memo lasts one grade key.
+const nightColors = { key: '', map: new Map() };
+export function nightBodyCell(source, bodyNight, { sx, sy, sw, sh } = { sx: 0, sy: 0, sw: source.width, sh: source.height }) {
+    const key = ['night', sourceGeneration(source), sx, sy, sw, sh, bodyNight.key].join('|');
+    return CANVAS_CELL_CACHE.get(key, sw * sh, () => {
+        if (nightColors.key !== bodyNight.key) {
+            nightColors.key = bodyNight.key;
+            nightColors.map.clear();
+        }
+        const ctx = slice(source, sy, sw, sh, sx);
+        const image = ctx.getImageData(0, 0, sw, sh);
+        const { data } = image;
+        for (let i = 0; i < data.length; i += 4) {
+            if (!data[i + 3]) continue;
+            const packed = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+            let rgb = nightColors.map.get(packed);
+            if (!rgb) {
+                rgb = bodyNightPreimage([data[i] / 255, data[i + 1] / 255, data[i + 2] / 255], bodyNight).map(c => Math.round(c * 255));
+                nightColors.map.set(packed, rgb);
+            }
+            data.set(rgb, i);
+        }
+        ctx.putImageData(image, 0, 0);
         return markImmutable(ctx.canvas);
     });
 }

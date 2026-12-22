@@ -9,7 +9,7 @@
 //
 //   visual water tiles (8 samples/tile, the map edge is open sea for sea and
 //   harbor) -> two box blurs (~0.5 tile) + low-frequency value noise ->
-//   threshold 0.5 -> chamfer distance to that contour = `signedDistance`
+//   threshold 0.5 -> Euclidean distance to that contour = `signedDistance`
 //   (tiles; > 0 water, < 0 land).
 //
 // The terrain bake classifies every 2x2 world-px lattice cell near water from
@@ -63,6 +63,8 @@ import {
     SEA_FRESNEL_WEIGHT,
     SEA_FRESNEL_FAR,
     SEA_FRESNEL_BANDS,
+    SEA_FRESNEL_REACH,
+    SEA_FRESNEL_SEAM,
     seaFresnelGate,
 } from './GradeEvaluator.js';
 
@@ -74,7 +76,7 @@ const SUB = 8;
 const PAD = 6;
 const GRID = (MAP_SIZE + PAD * 2) * SUB;
 // Invalidate stored coast fields as well as the in-memory terrain pass.
-const SHORE_REVISION = 1;
+const SHORE_REVISION = 2;
 const BLUR_RADIUS = 4;
 const NOISE_PERIOD = 3;
 const NOISE_AMPLITUDE = 0.10;
@@ -177,18 +179,20 @@ const GOLDEN_SEA_SPLIT = Object.freeze([0.3, 0.7]);
 // horizon), so the bright cover reaches the water (`overcastSeaShare`).
 const OVERCAST_SEA_WEIGHT = 0.15;
 const OVERCAST_SEA_COVER = Object.freeze([0.6, 0.85]);
-export { WATER_SKY_LIFT } from './CanvasGrade.js';
+export { SEA_FRESNEL_LIFT, WATER_SKY_LIFT } from './CanvasGrade.js';
 // Canvas rebake buckets: the weight in 1/32, the sky in 1/32 a channel.
 const WATER_SKY_STEPS = 32;
 
 // W2 OA-W4 (spec 02 §4.9) — the sky in the sea, on world-anchored courses
 // (never the river or a lagoon): course boundaries at world y, each bent
-// +-14 rows by its seam band (`seaBandBend`) and crossed on a +-2-row 4x4
-// Bayer order; per course (0 far .. 3 near) the sky weight floor and the
-// share of the far sky (`grade.seaFar`, else `skyHorizon`) in the sky colour.
+// +-14 rows by its seam band (`seaBandBend`) and crossed over +-12 rows
+// (SEA_FRESNEL_SEAM) on a 4x4 Bayer order; per course (0 far .. 3 near) the
+// sky weight floor and the share of the far sky (`grade.seaFar`, the painted
+// sky's rose or blue above the horizon, else `skyHorizon`) in the sky colour,
+// at the water's value lifted at most SEA_FRESNEL_LIFT.
 // Course 3 is today's water exactly, and the gate (1 by day, 0 from night
 // 0.85) keeps the night bit-exact.
-export { SEA_FRESNEL_Y, SEA_FRESNEL_WEIGHT, SEA_FRESNEL_FAR, SEA_FRESNEL_BANDS, seaFresnelGate };
+export { SEA_FRESNEL_Y, SEA_FRESNEL_WEIGHT, SEA_FRESNEL_FAR, SEA_FRESNEL_BANDS, SEA_FRESNEL_REACH, SEA_FRESNEL_SEAM, seaFresnelGate };
 export const SEA_FRESNEL_NEAR = SEA_FRESNEL_Y.length;
 
 // W2.4 (spec 02 §4.13) — calm-lagoon rim ice by snow bucket (tiles of signed
@@ -706,9 +710,12 @@ function* buildCoastField(renderer, now = coastNow) {
         }
     }
     // Signed distance: seed each sample next to the 0.5 contour with its
-    // sub-sample distance to the crossing, then a two-pass chamfer.
+    // sub-sample distance to the crossing, then carry the nearest seed out in
+    // two passes. The distance to it is Euclidean in tile space, so the depth
+    // contours round every corner (a chamfer's octagons read as chevrons).
     const dist = blurred;
     dist.fill(1e6);
+    const near = new Int32Array(n * n).fill(-1);
     for (let gy = 0; gy < n; gy++) {
         if ((gy & 3) === 0) yield;
         for (let gx = 0; gx < n; gx++) {
@@ -732,35 +739,43 @@ function* buildCoastField(renderer, now = coastNow) {
                 if ((f > 0) !== (g > 0)) best = Math.min(best, f / (f - g));
             }
             dist[index] = best;
+            if (best < 1e6) near[index] = index;
         }
     }
-    const D = Math.SQRT2;
+    const crossing = tmp;
+    crossing.set(dist);
+    const carry = (index, gx, gy, from) => {
+        const seedAt = near[from];
+        if (seedAt < 0 || seedAt === near[index]) return;
+        const dx = gx - seedAt % n;
+        const dy = gy - Math.floor(seedAt / n);
+        const d = Math.sqrt(dx * dx + dy * dy) + crossing[seedAt];
+        if (d >= dist[index]) return;
+        dist[index] = d;
+        near[index] = seedAt;
+    };
     for (let gy = 0; gy < n; gy++) {
         if ((gy & 3) === 0) yield;
         for (let gx = 0; gx < n; gx++) {
             const index = gy * n + gx;
-            let d = dist[index];
-            if (gx > 0) d = Math.min(d, dist[index - 1] + 1);
+            if (gx > 0) carry(index, gx, gy, index - 1);
             if (gy > 0) {
-                d = Math.min(d, dist[index - n] + 1);
-                if (gx > 0) d = Math.min(d, dist[index - n - 1] + D);
-                if (gx + 1 < n) d = Math.min(d, dist[index - n + 1] + D);
+                carry(index, gx, gy, index - n);
+                if (gx > 0) carry(index, gx, gy, index - n - 1);
+                if (gx + 1 < n) carry(index, gx, gy, index - n + 1);
             }
-            dist[index] = d;
         }
     }
     for (let gy = n - 1; gy >= 0; gy--) {
-        if ((gy & 7) === 0) yield;
+        if ((gy & 3) === 0) yield;
         for (let gx = n - 1; gx >= 0; gx--) {
             const index = gy * n + gx;
-            let d = dist[index];
-            if (gx + 1 < n) d = Math.min(d, dist[index + 1] + 1);
+            if (gx + 1 < n) carry(index, gx, gy, index + 1);
             if (gy + 1 < n) {
-                d = Math.min(d, dist[index + n] + 1);
-                if (gx + 1 < n) d = Math.min(d, dist[index + n + 1] + D);
-                if (gx > 0) d = Math.min(d, dist[index + n - 1] + D);
+                carry(index, gx, gy, index + n);
+                if (gx + 1 < n) carry(index, gx, gy, index + n + 1);
+                if (gx > 0) carry(index, gx, gy, index + n - 1);
             }
-            dist[index] = d;
         }
     }
     const signed = new Float32Array(n * n);
@@ -2407,7 +2422,8 @@ function* paintCoast(ctx, coast, field, renderer, staged) {
         image = new ImageData(w, h);
     }
     const buf = { data: image.data, w, h, x: coast.x, y: coast.y, role: new Uint8Array(w * h) };
-    yield* paintCoastTexels(buf, coast, snowBucketOf(renderer?._groundState?.snowCover) / 4);
+    const bucket = snowBucketOf(renderer?._groundState?.snowCover);
+    yield* paintCoastTexels(buf, coast, bucket / 4);
     yield* paintBanks(buf, coast, field, renderer);
     yield FRESH_SLICE;
     paintCapeRocks((x, y, rgb) => {
@@ -2416,7 +2432,7 @@ function* paintCoast(ctx, coast, field, renderer, staged) {
         buf.role[at] = TEXEL_LAND;
         putRgb(buf.data, at * 4, rgb);
         markCell(coast, x, y, { land: true });
-    });
+    }, bucket);
     yield* paintStratifiedCliff(buf, coast, field, renderer);
     if (pure) {
         yield* writeCoastImage(ctx, image, px, py);
@@ -2761,8 +2777,29 @@ function imagePixels(source, cache) {
     return pixels;
 }
 
-// A single screen column can cross all three piers. Each opaque span has a
-// distinct waterline, given by its last texel and the authored height there.
+// Split one opaque column span, bottom up, where the authored height says the
+// surface changes. A wall keeps one ground line (y + height) and flips about
+// it; a deck keeps one height, and its underside reflects unflipped (`flat`).
+function heightRuns(out, heights, x, start, end) {
+    const lift = y => heights?.data[(y * heights.w + x) * 4] || 0;
+    for (let y = end - 1; y >= start;) {
+        const h = lift(y);
+        let wall = y;
+        let deck = y;
+        while (wall > start && Math.abs(wall - 1 + lift(wall - 1) - y - h) <= 1) wall--;
+        while (deck > start && Math.abs(lift(deck - 1) - h) <= 1) deck--;
+        const flat = deck < wall;
+        const top = flat ? deck : wall;
+        out.push({ start: top, end: y + 1, foot: y + 1 + h, flat });
+        y = top - 1;
+    }
+}
+
+// Rows of a piling above its tip that stand in the water below any deck.
+const PILING_SHAFT_ROWS = 12;
+
+// A single screen column can cross the house, the quay and all three piers.
+// Each run of it (`heightRuns`) reflects about its own waterline.
 export function harborMirrorProfile(base, occluder) {
     if (!base?.width || base.complete === false) return null;
     const cache = new Map();
@@ -2777,8 +2814,7 @@ export function harborMirrorProfile(base, occluder) {
             if (y < h && data[(y * w + x) * 4 + 3] >= 128) {
                 if (start < 0) start = y;
             } else if (start >= 0) {
-                const lift = heights?.data[((y - 1) * w + x) * 4] || 0;
-                columns[x].push({ start, end: y, foot: y + lift });
+                heightRuns(columns[x], heights, x, start, y);
                 start = -1;
             }
         }
@@ -2786,8 +2822,14 @@ export function harborMirrorProfile(base, occluder) {
     // Even when a deck crosses the same column, its piling touches water at
     // the first transparent row, independently of the adjacent raised deck.
     for (const tip of detectPilingTips(pixels)) for (let k = 0; k < tip.run; k++) {
-        const span = columns[tip.sx + k].find(span => span.end === tip.colY[k]);
-        if (span) span.foot = span.end;
+        const x = tip.sx + k;
+        const end = tip.colY[k];
+        const shaft = end - PILING_SHAFT_ROWS;
+        const runs = columns[x].filter(run => run.end <= shaft || run.start >= end);
+        const cut = columns[x].find(run => run.start < shaft && run.end > shaft && run.end <= end);
+        if (cut) runs.push({ ...cut, end: shaft, foot: cut.flat ? cut.foot - cut.end + shaft : cut.foot });
+        runs.push({ start: shaft, end, foot: end, flat: false });
+        columns[x] = runs;
     }
     return columns;
 }
@@ -3661,15 +3703,19 @@ export function mirrorAccentRainCut(layer, drop, share = 1) {
     return result;
 }
 
-function coastSubstrateRevision(renderer) {
-    return renderer.substrateRevision ?? renderer.gpuWorld?.substrateRevision ?? 0;
+// 1 bakes a clean water bed with its reflection contacts kept apart, for the
+// planar mirror. An incoming WebGPU world decides before it draws: a bake for
+// the interim WebGL2 world would be thrown away and the mirror wait for a second.
+export function terrainSubstrateRevision(renderer) {
+    const world = renderer._worldSwap?.gpuWorld ?? renderer._pendingWebGpu ?? renderer.gpuWorld;
+    return renderer.substrateRevision ?? world?.substrateRevision ?? 0;
 }
 
 function* bakeCoastSurface(ctx, r, staged, now = coastNow) {
     const started = now();
     const field = yield* prepareCoastField(r, now);
     const coast = yield* classifyCoast(r, field);
-    const clean = coastSubstrateRevision(r) === 1;
+    const clean = terrainSubstrateRevision(r) === 1;
     if (clean && coast) coast.contactSamples = new Map();
     if (coast) yield* paintCoast(ctx, coast, field, r, staged);
     r._coastBake = {
@@ -3718,7 +3764,7 @@ export function registerCoastBake(renderer) {
         id: 'coast-field',
         stage: 'coast',
         // The snow bucket keys the outer spits' winter sand (outerSpitSandRgb).
-        revision: r => `e${SHORE_REVISION}:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${coastSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
+        revision: r => `e${SHORE_REVISION}:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${terrainSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
         prepareInputs: r => r._coastField?.key === coastFieldKey(r) ? null
             : coastStepper((_, now) => prepareCoastField(r, now)),
         ...surfacePass(bakeCoastSurface),
@@ -4151,8 +4197,9 @@ const FRESNEL_KEY_UNIT = 1 << 27;
 /**
  * W2 OA-W4 — the Fresnel course (0 far .. 2, SEA_FRESNEL_NEAR = none) of a
  * sea texel at world (x, y): course boundary b lies at SEA_FRESNEL_Y[b] bent
- * by `seaBandBend(x, SEA_FRESNEL_BANDS[b])` (+-14 rows), crossed within +-2
- * rows on the 4x4 Bayer order. Pure, world-anchored (pans never swim).
+ * by `seaBandBend(x, SEA_FRESNEL_BANDS[b])` (+-14 rows), crossed within
+ * +-SEA_FRESNEL_SEAM rows on the 4x4 Bayer order. Pure, world-anchored (pans
+ * never swim).
  */
 export function seaFresnelCourseAt(x, y) {
     return CanvasGrade.seaFresnelCourse(x, y, seaBandBend);
@@ -4578,9 +4625,9 @@ export const OCEAN_HORIZON_WORLD_Y = -HALF_H - HORIZON_MARGIN_TILES * TILE_HEIGH
 export const OPEN_SEA_LIGHT_REACH = 360;
 export const OPEN_SEA_DEEPEST = OPEN_SEA_STOPS.length - 1;
 // 3.3 (d) / WS-11 — the sky-reflection band under the haze courses: four
-// courses mixing the sky's horizon colour into the graded sea, heavy enough
-// that all four keep the golden-hour horizon's warmth (R-B > 0 over a sea
-// at R-B -15) as they fade into the sea.
+// courses mixing the sky the sea mirrors (`openSeaSky`) into the graded sea,
+// heavy enough that the golden-hour sky's rose carries down all four as they
+// fade into the sea.
 export const OPEN_SEA_BAND_DEPTH = 128;
 export const OPEN_SEA_BAND_WEIGHTS = Object.freeze([0.60, 0.46, 0.34, 0.24]);
 // The haze courses at the very top step from the sky plate's haze into the sea.
@@ -4710,18 +4757,23 @@ function colourTo01(value) {
  * The sky colours the sea takes at the horizon, 0..1, as the sky plate paints
  * them on the resident path: `haze` (the plate's horizon course, which the
  * top haze courses meet) and `horizon` (the sky just above it, which the
- * reflection band mirrors). The band is the sky's reflection as the path is
- * the sun's (3.3 (d), orchestrator decision a): it keeps the horizon's own
- * colour, warm at golden hour, fading into the sea over four courses; V6's
- * cool rule holds the sea body below it.
+ * reflection band and the Fresnel courses mirror). The band is the sky's
+ * reflection as the path is the sun's (3.3 (d), orchestrator decision a): it
+ * takes the far sea's sky (`grade.seaFar`), rose at golden hour, and the
+ * painted horizon at night (`seaFresnelGate`), fading into the sea over four
+ * courses; V6's cool rule holds the sea body below it.
  */
 export function openSeaSky(atmosphere) {
     const palette = atmosphere?.sky?.palette;
+    const grade = atmosphere?.lightGrade;
     const haze = colourTo01(palette?.haze)
-        || colourTo01(atmosphere?.lightGrade?.horizonHaze)
+        || colourTo01(grade?.horizonHaze)
         || colourTo01(palette?.horizon)
         || hexTo01('#8fb9cf');
-    return { haze, horizon: colourTo01(palette?.horizon) || haze };
+    const horizon = colourTo01(palette?.horizon) || haze;
+    const far = colourTo01(grade?.seaFar) || horizon;
+    const gate = grade?.seaFresnelGate || 0;
+    return { haze, horizon: horizon.map((v, i) => v + (far[i] - v) * gate) };
 }
 
 /**
@@ -5002,7 +5054,7 @@ function canvasSeaTexel(i, j, spec) {
 
 function stripRowsFor(spec) {
     const rows = Math.max(OPEN_SEA_LIGHT_REACH + SEA_SEAM_ROWS, spec.hazeRows + OPEN_SEA_BAND_DEPTH + CANVAS_BAND_CONTOUR_ROWS) + 4;
-    return spec.fresnel ? Math.max(rows, SEA_FRESNEL_Y[2] + 16 - OCEAN_HORIZON_WORLD_Y) : rows;
+    return spec.fresnel ? Math.max(rows, SEA_FRESNEL_Y[2] + SEA_FRESNEL_REACH - OCEAN_HORIZON_WORLD_Y) : rows;
 }
 
 // The horizon strip: every row whose stop or sky mix still varies, one seam

@@ -70,6 +70,12 @@ function hasEmissiveSidecar(assets, id) {
     return assets?.getEntry?.(id)?.emissiveSidecar === true;
 }
 
+// A record that redraws the terrain's own baked texels must cover them, but its
+// foot (`footY`) puts it in the depth test, where the corner of a terrace
+// behind the art cut a plaza brazier's base in two. This support height (world
+// px, read by the depth alone) stands it in front of every terrace.
+export const BAKED_REDRAW_SUPPORT_H = 4096;
+
 /**
  * GPU records for the terrain-baked emitter props. Plain records (the policy
  * normalizer fills the V9 fields): no painter depth, sequence between the
@@ -80,6 +86,10 @@ function hasEmissiveSidecar(assets, id) {
 export function cacheEmitterRecords(renderer, channelRevision) {
     const assets = renderer?.assets;
     if (!assets) return [];
+    // While the lamps burn, a lamp post or brazier takes light as a standing
+    // prop at its own foot, not as the flat paving it is baked into (which
+    // bleached it to the pool's cream). By day it stays part of the terrain.
+    const standing = renderer.villageLampsLit?.() === true;
     const records = cacheWaterRecords(renderer);
     mirrorAccentRecords(renderer, records);
     bridgeEmitterRecords(renderer, records);
@@ -126,6 +136,8 @@ export function cacheEmitterRecords(renderer, channelRevision) {
                 emissive: 0,
                 emissiveGate: gate,
                 occluder: 0,
+                footY: standing ? Math.round(prop.y) : undefined,
+                supportH: standing ? BAKED_REDRAW_SUPPORT_H : 0,
                 textureRevision: assets.assetVersion || 0,
                 sidecarRevision: channelRevision(assets, atlasId),
                 sequence: -0.5,
@@ -166,6 +178,8 @@ export function cacheEmitterRecords(renderer, channelRevision) {
             emissive: 0,
             emissiveGate: gate,
             occluder: 0,
+            footY: standing ? Math.round(prop.y) : undefined,
+            supportH: standing ? BAKED_REDRAW_SUPPORT_H : 0,
             textureRevision: textureKey,
             sidecarRevision: textureKey,
             sequence: -0.5,

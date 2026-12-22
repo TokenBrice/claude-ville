@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Compositor, HEAD_APEX_COLUMNS, STRIP_HEAD_MATCHED, sourceList } from '../../claudeville/src/presentation/character-mode/Compositor.js';
+import { robeSourceList } from '../../claudeville/src/domain/utils/PaletteSwap.js';
 import { DIRECTIONS, WALK_FRAMES } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
 import { CODEX_CELESTIAL_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexCelestialGrips.js';
 import { CODEX_DEFAULT_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexDefaultGrips.js';
@@ -245,7 +246,7 @@ function terrain(material) {
 }
 
 function paletteFor(entry, images) {
-    const robeAnchors = sourceList(entry.paletteSource?.robe).map(hexToRgb);
+    const robeAnchors = robeSourceList(entry.paletteSource).map(hexToRgb);
     const trimAnchors = sourceList(entry.paletteSource?.trim).map(hexToRgb);
     const codes = new Map();
     const robeColors = [];
@@ -264,7 +265,86 @@ function paletteFor(entry, images) {
     if (robeColors.length > 31) throw new Error(entry.id + ' exceeds 31 robe slots');
     robeColors.sort((a, b) => a[3]-b[3] || a[0]-b[0] || a[1]-b[1] || a[2]-b[2]);
     robeColors.forEach(([r,g,b], i) => codes.set((r << 16) | (g << 8) | b, i + 1));
-    return { model: { robeAnchors, robeColors, trimAnchors }, codes };
+    const robeTurns = entry.paletteSource?.robeTurns;
+    return { model: { robeAnchors, robeColors, trimAnchors, ...(robeTurns && { robeTurns }) }, codes };
+}
+
+// Where a raised fist is, per wait frame: the top of the largest silhouette
+// region the wait cell adds over the standing idle cell. The request slip is
+// held there (GuildGestures.js). `headApex` cannot say this: the top of the
+// head art is as often a hat, crown or wing.
+const WAIT_GRIP_MAX_Y = 50;
+const WAIT_GRIP_MIN_TEXELS = 8;
+const WAIT_GRIP_IDLE_MARGIN = 2;
+// Reviewed cells where another part moves more than the arm does.
+const WAIT_GRIP_OVERRIDES = Object.freeze({
+    // Facing se this opus lifts the staff: the fist is on the shaft, and the
+    // added silhouette tops out at the finial.
+    'agent.claude.opus': { se: [[62, 39], [64, 33], [63, 26]] },
+});
+
+// The margin comes first; an arm raised in front of the head lies wholly
+// inside it, so a cell with nothing outside is measured without the margin.
+export function waitGripAt(base, actions, cell, column, row) {
+    return gripOutsideIdle(base, actions, cell, column, row, WAIT_GRIP_IDLE_MARGIN)
+        ?? gripOutsideIdle(base, actions, cell, column, row, 0);
+}
+
+function gripOutsideIdle(base, actions, cell, column, row, margin) {
+    const x0 = column * cell, y0 = row * cell, idleY = WALK_FRAMES * cell;
+    const opaque = (image, x, y) => image.data[(y * image.width + x) * 4 + 3] > 24;
+    // A head that only bobs or turns leaves a sliver beside its idle outline;
+    // ignoring that margin keeps the sliver from joining the arm.
+    const nearIdle = (x, y) => {
+        for (let dy = -margin; dy <= margin; dy++) {
+            for (let dx = -margin; dx <= margin; dx++) {
+                const nx = x + dx, ny = y + dy;
+                if (nx >= 0 && nx < cell && ny >= 0 && opaque(base, x0 + nx, idleY + ny)) return true;
+            }
+        }
+        return false;
+    };
+    const added = (x, y) => x >= 0 && x < cell && y >= 0 && y < WAIT_GRIP_MAX_Y
+        && opaque(actions, x0 + x, y0 + y) && !nearIdle(x, y);
+    const seen = new Set();
+    let largest = [];
+    for (let y = 0; y < WAIT_GRIP_MAX_Y; y++) {
+        for (let x = 0; x < cell; x++) {
+            if (seen.has(y * cell + x) || !added(x, y)) continue;
+            const region = [[x, y]];
+            seen.add(y * cell + x);
+            for (let i = 0; i < region.length; i++) {
+                const [cx, cy] = region[i];
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const nx = cx + dx, ny = cy + dy;
+                        if (!added(nx, ny) || seen.has(ny * cell + nx)) continue;
+                        seen.add(ny * cell + nx);
+                        region.push([nx, ny]);
+                    }
+                }
+            }
+            if (region.length > largest.length) largest = region;
+        }
+    }
+    if (largest.length < WAIT_GRIP_MIN_TEXELS) return null;
+    const top = Math.min(...largest.map(point => point[1]));
+    const tip = largest.filter(point => point[1] <= top + 3);
+    return [Math.round(tip.reduce((sum, point) => sum + point[0], 0) / tip.length), top];
+}
+
+function waitGripFor(entry, base, actions, cell) {
+    const wait = entry.actionStrip?.groups?.wait;
+    if (!wait) return null;
+    const [first, last] = wait.rows;
+    const grips = {};
+    for (const direction of wait.directions || DIRECTIONS) {
+        const column = DIRECTIONS.indexOf(direction);
+        grips[direction] = Array.from({ length: last - first + 1 }, (_, frame) =>
+            WAIT_GRIP_OVERRIDES[entry.id]?.[direction]?.[frame]
+                ?? waitGripAt(base, actions, cell, column, first + frame));
+    }
+    return grips;
 }
 
 function anchorsFor(entry, [base, actions]) {
@@ -289,15 +369,17 @@ function anchorsFor(entry, [base, actions]) {
             headApex[name][direction] = points;
         }
     }
+    const waitGrip = waitGripFor(entry, base, actions, cell);
+    const held = waitGrip ? { headApex, waitGrip } : { headApex };
     const grip = CODEX_CELESTIAL_GRIPS[entry.id] || CODEX_DEFAULT_GRIPS[entry.id];
     const tracks = grip?.wrists || ASTRA_WRIST_TABLES[entry.id];
-    if (!tracks) return { headApex };
+    if (!tracks) return held;
     const wrists = { walk: {}, idle: {}, ...(grip?.poseWrists || ASTRA_POSE_WRIST_TABLES[entry.id]) };
     for (const [dir, frames] of Object.entries(tracks)) {
         wrists.walk[dir] = frames.slice(0, WALK_FRAMES);
         wrists.idle[dir] = frames.slice(WALK_FRAMES);
     }
-    return { headApex, wristR: wrists };
+    return { ...held, wristR: wrists };
 }
 
 function authorChannels(albedo, profile, codes) {

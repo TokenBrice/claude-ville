@@ -1,13 +1,14 @@
 // The old limestone workings. The walk is a flat inlay on production row.
 // Everything with relief stands beyond the walk grid, on the sea side of
 // the Portal or below the west curtain. All coordinates are world pixels.
-import { ramp } from './WorldPixelStamp.js';
+import { ramp, snowCovers } from './WorldPixelStamp.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { VILLAGE_TERRAIN_REVISION } from './SurfaceProjection.js';
 import { latticeHash } from './TerrainTileset.js';
 
 const lime = ramp('ashlar'), rock = ramp('cliff'), wet = ramp('tideline'), slate = ramp('slate');
+const snow = ramp('snow'), dormant = ramp('grassDormant');
 const flags = ramp('plaza'), road = ramp('road'), oak = ramp('timber'), sand = ramp('sand');
 const leaf = ramp('foliageDeep'), flowers = ramp('blossomIvory'), sea = ramp('shallowWater');
 const ink = lime[1];
@@ -148,13 +149,15 @@ function thrift(p, x, y, h, length) {
             const n = latticeHash(x + strand, j, 12);
             const u = x + strand * 4 + (j >> 3) + Math.floor(n * 4) - 2;
             const v = y + j + Math.abs(strand);
+            // Snow caps the head of the strand, a leaf course per two buckets.
+            const capped = p.snow && j < 2 * p.snow - 3;
             for (let dx = -2; dx <= 2; dx++) {
                 const tip = v + (Math.abs(dx) >> 1);
                 p.dot(u + dx, tip + 2, leaf[1], h - j, 2);
-                p.dot(u + dx, tip + 1, leaf[3 + (n > 0.6)], h - j, 2);
-                p.dot(u + dx, tip, leaf[dx < 1 ? 5 + (n > 0.4) : 3], h - j, 2);
+                p.dot(u + dx, tip + 1, capped ? snow[2] : leaf[3 + (n > 0.6)], h - j, 2);
+                p.dot(u + dx, tip, capped ? snow[dx < 1 ? 4 : 3] : leaf[dx < 1 ? 5 + (n > 0.4) : 3], h - j, 2);
             }
-            if (n < 0.22) {
+            if (n < 0.22 && !p.snow) {
                 p.dot(u, v, flowers[3], h - j);
                 p.dot(u + 1, v, flowers[1], h - j);
             }
@@ -179,11 +182,15 @@ function ledge(p, x, y, left, right, rise, lean, turf = false) {
         for (let j = 0; j <= depth; j++) {
             const v = top - j;
             const u = x + i + Math.round(lean * (y - v) / rise);
-            const grain = latticeHash(u >> 1, v >> 1, 37);
-            let c = rock[chip < 0.35 || grain < 0.16 ? 4 : 5];
-            if (turf && grain + chip * 0.25 > 0.31) c = leaf[5 + (grain > 0.5) + (grain > 0.85)];
+            const grain = latticeHash(u, v >> 1, 37) * 0.45 + latticeHash(u >> 2, v >> 1, 38) * 0.55;
+            // Tone by 2:1 patches on the two ground axes, not by column.
+            const patch = latticeHash((u + 2 * v) >> 4, (u - 2 * v) >> 4, 73);
+            const grass = turf && grain + patch * 0.25 > 0.31;
+            let c = rock[patch < 0.35 || grain < 0.16 ? 4 : 5];
+            if (grass) c = p.snow ? dormant[2 + (grain > 0.5)] : leaf[5 + (grain > 0.5) + (grain > 0.85)];
             if (j === 0) c = chip < 0.25 ? rock[3] : lime[7];
             if (j === depth) c = rock[0];
+            if (snowCovers(p.snow, u, v)) c = snow[j === depth ? 1 : j === 0 ? 4 : 3];
             p.dot(u, v, c, height);
         }
         for (let j = 1; j <= height; j++) {
@@ -207,7 +214,8 @@ function ledge(p, x, y, left, right, rise, lean, turf = false) {
                 if (j > 13 && chip < 0.21 && crack > 11) c = rock[tone - 1];
                 if (bed === 3 && crack < 7 && chip > 0.48) c = rock[tone + 1];
             }
-            if (j < 4 && turf && chip > 0.38) c = leaf[j === 1 ? 4 : 2];
+            if (j < 4 && turf && chip > 0.38) c = p.snow ? dormant[j === 1 ? 2 : 1] : leaf[j === 1 ? 4 : 2];
+            if (j <= p.snow >> 1 && snowCovers(p.snow, u, top)) c = snow[i < 0 ? 3 : 2];
             if (j >= height - 4) c = wet[chip > 0.6 ? 2 : 1];
             if (j === height || d === side) c = slate[0];
             p.dot(u, v, c, height - j, i < 0 ? 1 : 2);
@@ -255,7 +263,7 @@ function aqueduct(p) {
                 if (j === from && to > from) j = to;
                 const seam = !(j & 7) || (depth + 7 * (j >> 3)) % 14 === 0;
                 let c = left ? lime[seam ? 4 : depth < 8 ? 7 : 6] : slate[1];
-                if (j === cap) c = trim ? lime[8] : lime[3];
+                if (j === cap) c = p.snow > 1 && trim ? snow[4] : snowCovers(p.snow, rear, base - j) ? snow[2] : trim ? lime[8] : lime[3];
                 else if (j > cap - 3) c = trim ? lime[6] : lime[4];
                 else if (j === low || depth === 15) c = ink;
                 else if (d > 11 && (depth < 4 || (i + 52) % 9 === 0)) c = lime[2];
@@ -289,7 +297,7 @@ function aqueduct(p) {
             if (variation < 0.22 && (j & 7) === 1 && (bond & 15) < 7) color = lime[3];
             if (d > 7 && j < 28 && (j & 7) === 7) color = lime[6];
             if (j > 40 && j < crown && i === 207 + ((j - 43) >> 2) - ((j >> 3) & 1) * 3) color = lime[2];
-            if (j === crown) color = lime[8];
+            if (j === crown) color = p.snow > 1 ? snow[d < 12 ? 4 : 3] : lime[8];
             if (j === low || (d === 11 && j < 38) || i === 224) color = ink;
             p.dot(x, y - j, color, j + 34, 2);
         }
@@ -345,7 +353,9 @@ function pine(p, x, y) {
                 const rim = crown - j;
                 const clump = latticeHash(i >> 2, (j + dx) >> 1, dy);
                 const tone = j <= low + 1 ? 0 : j < 0 ? 1 : rim < 3 ? (i < 2 ? 6 : 4) : i < -2 ? 4 : 2;
-                p.dot(x + dx + i, y - dy - j, leaf[tone + (clump > 0.48)], 68 + dy + j);
+                const capped = rim <= p.snow + Number(p.snow > 0);
+                p.dot(x + dx + i, y - dy - j, capped ? snow[rim < 3 ? (i < 2 ? 4 : 3) : 2]
+                    : leaf[tone + (clump > 0.48)], 68 + dy + j);
             }
         }
     }
@@ -387,6 +397,7 @@ function quarry(p) {
                 let c = rock[cut === 0 || notch ? 1 : cut === 1 ? 5 : j < base - 7 ? 4 : 2];
                 if (i >= width) c = rock[i === width ? 0 : 2];
                 if (j <= front) c = j === back ? rock[1] : j === front ? lime[8] : cut === 0 ? rock[3] : rock[5];
+                if (j <= front && snowCovers(p.snow, x + i, j)) c = snow[j === back ? 1 : j === front ? 4 : 3];
                 if (j > front && i < width && (cut === 6 || cut === 8) && j < front + 13) c = rock[3];
                 if (j >= base - 3) c = wet[1];
                 p.dot(x + i, j, c, Math.min(height, base - j), j <= front ? 0 : i >= width ? 2 : 1);
@@ -420,6 +431,7 @@ class Outcrop extends StaticPropSprite {
         const x = this.x + left, y = this.y + top;
         const width = right - left, height = bottom - top;
         const p = raster(x, y, width, height, true);
+        p.snow = this.snowBucket();
         this.paint(p);
         this._cacheCanvas = {
             x, y, canvas: canvasFor(new Uint8ClampedArray(p.pixels.buffer), width, height),
@@ -439,11 +451,13 @@ class Outcrop extends StaticPropSprite {
     }
 }
 
-export function buildQuarryCoastSprites(registry) {
+export function buildQuarryCoastSprites(registry, snowBucket = () => 0) {
     if (registry?.revision !== VILLAGE_TERRAIN_REVISION) return [];
-    return [
+    const outcrops = [
         new Outcrop('quarry.aqueduct', -2.25, 34, -164, -190, 364, 282, promontory),
         new Outcrop('quarry.cape', 0.5, 41, -90, -164, 254, 218, cape),
         new Outcrop('quarry.benches', 10, 41.75, -122, -145, 250, 198, quarry),
     ];
+    for (const outcrop of outcrops) outcrop.snowBucket = snowBucket;
+    return outcrops;
 }

@@ -336,6 +336,43 @@ test('CanvasPoolMask single-mask + packed backup matches full two-canvas referen
     });
 });
 
+test('a prop standing in the terrain bake takes no ground pool while it is listed, and a villager keeps its colours on the mask', () => {
+    withSoftwareDocument((doc) => {
+        const coastField = new Uint8Array(140 * 140 * 2);
+        const post = doc.makeSprite(8, 24, (data) => data.fill(255));
+        const body = doc.makeSprite(6, 6, (data) => { for (let i = 0; i < data.length; i += 4) data.set([200, 80, 40, 255], i); });
+        const agent = {
+            x: 104, y: 60, _placeX: 104, _placeY: 60, _bodyBox: { left: 0, top: 0, right: 6, bottom: 6 },
+            currentPoseCell: () => ({ canvas: body, dx: 104, dy: 60, sx: 0, sy: 0, sw: 6, sh: 6 }),
+        };
+        const at = { image: post, y: 50, w: 8, h: 24 };
+        const lit = [{ ...at, x: 100, standing: true }, { ...at, x: 140, standing: false }];
+        let overlays = lit;
+        const renderer = {
+            _coastBake: { waterFields: { cols: 140, rows: 140, x: 0, y: 0, coastField, revision: 1 } },
+            terrainCacheKey: 't-standing',
+            assets: { assetVersion: 'v1', get: () => null, getEntry: () => null, getCompanion: () => null, getAnchor: () => [0, 0] },
+            _terrainSurfaceOverlays: () => overlays,
+            agentSprites: new Map([['a', agent]]),
+        };
+        const texel = (x, y) => {
+            const { canvas, x: x0, y: y0 } = poolReceiverMask(renderer, { x0: 0, y0: 0, x1: 240, y1: 240 });
+            return [...canvas.getContext('2d').getImageData(x - x0, y - y0, 1, 1).data];
+        };
+        try {
+            assert.equal(texel(101, 55)[3], 0, 'the post is cut from the ground');
+            assert.deepEqual(texel(90, 55), [255, 255, 255, 255], 'the ground round it is white');
+            assert.deepEqual(texel(141, 55), [255, 255, 255, 255], 'a flat redraw stays ground');
+            assert.deepEqual(texel(105, 62), [200, 80, 40, 255], 'a body receives, in its own colours');
+            // The lamps go out: the list is rebuilt and the post is paving again.
+            overlays = [];
+            assert.equal(texel(101, 55)[3], 255);
+        } finally {
+            releasePoolReceiverMask(renderer);
+        }
+    });
+});
+
 test('CanvasPoolMask backup canvas stays bounded under many scattered bodies and shrinks after burst subsides', () => {
     withSoftwareDocument((doc) => {
         const cols = 512;

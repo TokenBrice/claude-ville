@@ -183,14 +183,17 @@ function wall(p, x0, y0, width, height, east, bays = 0) {
     }
 }
 
-function ivy(p, x, y, length) {
+// Evergreen: snow caps the strand's head, two leaf courses per snow bucket.
+function ivy(p, x, y, length, bucket) {
     for (let i = 0; i < length; i++) {
         const h = grain(i, x);
         const dx = x + ((h & 7) - 3) + (i >> 3);
         p.block(dx - 1, y + i, 4, 3, green[1]);
         p.block(dx, y + i, 3, 2, green[3 + (h >> 6)]);
         p.dot(dx, y + i, green[7]);
-        if (h % 6 === 1) {
+        if (i < bucket * 2) {
+            p.block(dx, y + i, 3, 1, snow[i ? 2 : 3]);
+        } else if (!bucket && h % 6 === 1) {
             p.block(dx + 1, y + i, 2, 2, bloom[0]);
             p.dot(dx + 1, y + i, bloom[3]);
         }
@@ -241,7 +244,7 @@ export const CIVIC_LAMPS = Object.freeze([
     { x: -488, y: 322 }, { x: -392, y: 370 }, { x: -200, y: 410 }, ...QUAY_LAMPS,
 ]);
 
-function spring(p) {
+function spring(p, bucket) {
     // Cut-water buttresses descend with the three sluices. Leave the middle
     // of the spill faces free for the animated water and its wet cheeks.
     landing(p, 16, 560, 32, 32, 50);
@@ -284,10 +287,10 @@ function spring(p) {
                 }
             }
         }
-        ivy(p, x + 7, y - 6, 13 + i);
+        ivy(p, x + 7, y - 6, 13 + i, bucket);
     }
-    ivy(p, -554, 271, 22);
-    ivy(p, -578, 304, 12);
+    ivy(p, -554, 271, 22, bucket);
+    ivy(p, -578, 304, 12, bucket);
 }
 
 function embankment(p) {
@@ -318,9 +321,9 @@ function archiveTerrace(p, bucket) {
     embankment(p);
     for (const { x, y } of QUAY_LAMPS) {
         p.block(x - 2, y + 4, 5, 12, ink);
-        ivy(p, x + 6, y + 19, 10);
+        ivy(p, x + 6, y + 19, 10, bucket);
     }
-    spring(p);
+    spring(p, bucket);
     landing(p, 80, 464, 192, 128, archive, bucket);
     landing(p, 272, 464, 64, 96, archive, bucket);
     wall(p, -512, 336 - archive, 192, archive, false, 4);
@@ -329,8 +332,36 @@ function archiveTerrace(p, bucket) {
     stairs(p, -288, 416 - archive, 64, archive, bucket);
     for (const lamp of CIVIC_LAMPS) sconce(p, lamp.x, lamp.y);
     for (const [x, length] of [[-509, 25], [-502, 12], [-464, 18], [-457, 9], [-418, 30], [-369, 14], [-326, 18]]) {
-        ivy(p, x, 332 - archive + ((x + 512) >> 1), length);
+        ivy(p, x, 332 - archive + ((x + 512) >> 1), length, bucket);
     }
+}
+
+// Plant the arcade piers, keeping the lamps and stair openings clear.
+const GARDENS = [
+    [-504,286,12,31], [-463,306,12,28], [-414,331,14,35], [-365,356,8,23],
+    [-325,376,13,28], [-101,543,8,14], [-41,573,12,18],
+    [-604,315,8,15], [-549,264,12,21], [-422,492,9,17], [-317,543,13,16],
+];
+
+// The gardens once more, each as an image of its own, for the lamplit redraw
+// (`_terrainSurfaceOverlays`): blooms painted into the paving take a lamp's
+// pool as paving and lose their colour. One set is kept per season and snow.
+let gardenSet = null;
+export function civicGardenImages(registry, season = 'summer', bucket = 0) {
+    if (!hasCivicMasonry(registry) || typeof document === 'undefined') return [];
+    const key = season + bucket;
+    if (gardenSet?.key !== key) {
+        gardenSet = { key, images: GARDENS.map(([x, y, w, d]) => {
+            const layer = stamp(x - w - 6, y - w - 6, 2 * w + 14, 2 * w + d + 14);
+            hangingGarden(layer, x, y, w, d, season, bucket);
+            const image = document.createElement('canvas');
+            image.width = layer.width;
+            image.height = layer.height;
+            layer.draw(image.getContext('2d'), -layer.left, -layer.top);
+            return { image, x: layer.left, y: layer.top, footY: y + d };
+        }) };
+    }
+    return gardenSet.images;
 }
 
 function commandTerrace(p, season, bucket) {
@@ -339,12 +370,7 @@ function commandTerrace(p, season, bucket) {
     wall(p, -32, 608 - command, 192, command, true);
     stairs(p, -224, 512 - command, 96, command, bucket);
     stairs(p, 0, 592 - command, 32, command, bucket, true);
-    // Plant the arcade piers, keeping the lamps and stair openings clear.
-    for (const [x, y, w, d] of [
-        [-504,286,12,31], [-463,306,12,28], [-414,331,14,35], [-365,356,8,23],
-        [-325,376,13,28], [-101,543,8,14], [-41,573,12,18],
-        [-604,315,8,15], [-549,264,12,21], [-422,492,9,17], [-317,543,13,16],
-    ]) hangingGarden(p, x, y, w, d, season, bucket);
+    for (const [x, y, w, d] of GARDENS) hangingGarden(p, x, y, w, d, season, bucket);
 }
 
 // The maintenance bake takes one operation per idle turn. A cold build and

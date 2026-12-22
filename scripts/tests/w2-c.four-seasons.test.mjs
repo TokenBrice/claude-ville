@@ -1029,21 +1029,22 @@ test('§4.9: world-anchored sea Fresnel courses — bent seams, Bayer crossings,
     for (let x = -1200; x < 1200; x += 17) {
         const bends = [4, 5, 6].map((band) => seaBandBend(x, band));
         assert.ok(bends.every((b) => Math.abs(b) <= 14));
-        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[0] + bends[0] - 3), 0);
-        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[0] + bends[0] + 2), 1);
-        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[2] + bends[2] + 2), SEA_FRESNEL_NEAR);
+        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[0] + bends[0] - 12), 0);
+        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[0] + bends[0] + 12), 1);
+        assert.equal(seaFresnelCourseAt(x, SEA_FRESNEL_Y[2] + bends[2] + 12), SEA_FRESNEL_NEAR);
         assert.equal(seaFresnelCourseAt(x, -100), 0);
         assert.equal(seaFresnelCourseAt(x, 1000), SEA_FRESNEL_NEAR);
     }
-    // A boundary is crossed on the Bayer order within ±2 rows, never ruled.
+    // A boundary is crossed on the Bayer order within ±12 rows, never ruled:
+    // wide enough that the step between two courses reads as no line.
     let mixed = 0;
     for (let x = 0; x < 64; x++) {
         const row = SEA_FRESNEL_Y[1] + seaBandBend(x, 5);
         const seen = new Set();
-        for (let dy = -2; dy <= 1; dy++) seen.add(seaFresnelCourseAt(x, row + dy));
+        for (let dy = -8; dy <= 8; dy++) seen.add(seaFresnelCourseAt(x, row + dy));
         if (seen.size === 2) mixed++;
-        assert.equal(seaFresnelCourseAt(x, row - 3), 1);
-        assert.equal(seaFresnelCourseAt(x, row + 2), 2);
+        assert.equal(seaFresnelCourseAt(x, row - 12), 1);
+        assert.equal(seaFresnelCourseAt(x, row + 12), 2);
     }
     assert.ok(mixed > 40, `dithered crossings ${mixed}`);
     // Moods: the far course takes the far sky, the near three the mood's.

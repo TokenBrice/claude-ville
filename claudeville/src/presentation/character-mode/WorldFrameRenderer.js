@@ -38,7 +38,7 @@ import { drawFlashExposure, mistBurnFor, stormStrikeAt, weatherPressureLevel } f
 import { insertMistHaloRecords, mistHaloRecords } from './MistHalos.js';
 import { seaSunLift, slewSeaLift } from './gpu/GpuFrameState.js';
 import { lookStrength } from './LookStrengths.js';
-import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
+import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, waterMoodFor } from './CoastBake.js';
 import { drawOffshoreScenery, isOffshoreRecordId } from './OffshoreScenery.js';
 import { poolMaskRect, poolReceiverMask } from './CanvasPoolMask.js';
 import { drawCanvasWaterColumns } from './CanvasWaterState.js';
@@ -47,7 +47,7 @@ import { roofLightningSheen } from './RoofWeather.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
 import { skyKeyPalette, skyKeyToken } from './SkyRenderer.js';
 import { groundOptionsFor, groundStateAt, liquidPrecipitation } from './GroundState.js';
-import { ungradeRgb } from './CanvasGrade.js';
+import { canvasBodyNight, ungradeRgb } from './CanvasGrade.js';
 import { PEAK, armPeakMarks, drawMomentEdgePlates, setMomentStage, takePeakMarks } from './EffectStamps.js';
 import { drawCouncilScrim, RETOLD_SCRUBBER_RESERVED_NAME, COUNCIL_RIBBON_RESERVED_NAME } from './CouncilRibbon.js';
 import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, THOUGHT_PAINT } from './ThoughtColumn.js';
@@ -537,13 +537,29 @@ export function collectDampMarks({
     return marks.slice(0, limit);
 }
 
+// The resident composite is opaque from the sea horizon down, so with the
+// horizon off the top edge no texel of the 2D backdrop shows. One world row and
+// one pixel clear: a flight frame blends across a row, at an unrounded offset.
+export function residentCoversBackdrop(camera) {
+    return camera.worldToScreen(0, OCEAN_HORIZON_WORLD_Y + 1).y < -1;
+}
+
 // Follow-up after layer extraction: move private renderer calls used here into
 // explicit layer/context methods so this module stays a frame orchestrator.
 export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = false, options = null) {
     const frame = prepareFrame(renderer, dt, allowTerrainArtifactWait, options);
     if (frame === false) return false;
+    const backdropHidden = frame.gpuWorldActive && residentCoversBackdrop(renderer.camera);
+    if (backdropHidden) {
+        // An empty clip: the passes keep their clocks and caches, and an
+        // untouched canvas gives the browser nothing to upload.
+        frame.ctx.save();
+        frame.ctx.beginPath();
+        frame.ctx.clip();
+    }
     renderTerrainPass(renderer, frame);
     const entities = renderEntitiesPass(renderer, frame);
+    if (backdropHidden) frame.ctx.restore();
     const composition = renderAtmospherePass(renderer, frame, entities);
     // A deferred GPU fallback or a completed Canvas rescue ends this frame here.
     if (typeof composition === 'boolean') return composition;
@@ -674,10 +690,14 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
     // S12 — albedo marks agents paint on the ungraded overlay (the signature
     // clasp) take the frame's C2 grade.
     const overlayLightGrade = atmosphere?.lightGrade || null;
+    // A Canvas body keeps its own hue at night in front of whichever grade
+    // runs over this frame (`nightBodyCell`); the resident pass does it itself.
+    const bodyNight = gpuWorldActive ? null : canvasBodyNight(overlayLightGrade, waterMoodFor(atmosphere).night, { postFx: postFxActive });
     const nightPhase = atmosphere?.phase === 'night';
     const motionTimeMs = renderer.motionTimeMs;
     for (const sprite of renderer.agentSprites?.values?.() || []) {
         sprite.overlayLightGrade = overlayLightGrade;
+        sprite.canvasBodyNight = bodyNight;
         sprite.nightPhase = nightPhase;
         sprite._motionTimeMs = motionTimeMs;
     }
@@ -699,6 +719,7 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
         sceneCategoryFrame,
         sprites: renderer.sprites || null,
         assets: renderer.assets || null,
+        propWinter: renderer.propWinter || null,
     });
     renderer.harborTraffic?.resolveHullOcclusion?.();
     const perfNow = performance.now();
@@ -884,6 +905,7 @@ function renderEntitiesPass(renderer, {
     drawableAssembly.familiarDrawables = familiarDrawables;
     drawableAssembly.sprites = renderer.sprites || null;
     drawableAssembly.assets = renderer.assets || null;
+    drawableAssembly.propWinter = renderer.propWinter || null;
     drawableAssembly.zoom = zoom;
     drawableAssembly.occlusion = frameOcclusion;
     // 0.6 — Canvas paints world particles as small depth drawables at their
@@ -998,6 +1020,7 @@ function renderAtmospherePass(renderer, {
         gpuFeed.wetness = renderer._surfaceWetness || 0;
         // 5.2 — puddles: the level from the ground history over GroundBake's
         // baked site mask, reflecting the graded sky palette.
+        gpuFeed.snowCover = renderer._groundState?.snowCover || 0;
         gpuFeed.puddles = renderer._groundState?.puddles || 0;
         gpuFeed.puddleMask = renderer.groundPuddleMask || null;
         // W6.3 — the puddles mirror the keyed sky (Lantern Night, the

@@ -475,7 +475,7 @@ test('Harbor mirror, clean bed, two-step ripple and shaft occlusion on hardware'
                         p95Ms: d.frontier.gpuMsP95, samples: d.timestamps.samples, mask: d.frontier.featureMask });
                 }
                 const emberCapacity = w._frontierPasses.get('wind').pass.getEmberBuffer().size / 32;
-                w.gpuMsP95 = 20;
+                w.gpuMsP25 = 20;
                 w._frontierWindow = 30;
                 w.render({ ...frame, forceFreshOutput: true });
                 const shed = w.getDiagnostics().frontier;

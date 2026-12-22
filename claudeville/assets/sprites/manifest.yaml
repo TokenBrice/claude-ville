@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-18-v080-helium-r2"
+  assetVersion: "2026-12-22-sonnet-cloaks"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -387,7 +387,14 @@ characters:
     palette_layer: claude
     # Sampled from sheet.png (pass 2, 2026-10-15 crescent-staff body): the
     # violet mantle takes the crowd hue, the cobalt robe is informational.
-    paletteSource: { robe: ['#623082', '#472164'], pants: '#3a5bab' }
+    # Six mantle, hatband and crescent hues (violet as authored, teal, wine,
+    # ink, silver, umber): `[degrees, chroma, lightness]` in OKLab, an
+    # owner-approved exception to ROBE_HUE_LIMIT_DEG. No gold, green or
+    # status hue; the cobalt robe is not a source.
+    paletteSource:
+      robe: ['#44185b', '#5d267d', '#d59cfb', '#4e1d76', '#6f2f81', '#8152ae', '#924ac6', '#a04793', '#a464dc', '#a973b8', '#bc5bda', '#c15df4', '#c484f0', '#d385ed']
+      robeTurns: [[0, 1, 1], [-105, 0.95, 0.78], [40, 1, 0.85], [0, 0.1, 0.55], [30, 0.1, 1.15], [125, 0.45, 0.74]]
+      pants: '#3a5bab'
     headCovered: true
     anchor: [46, 80]
     materialClass: fabric

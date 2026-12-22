@@ -107,6 +107,9 @@ import {
     OPEN_SEA_DEEPEST,
     OPEN_SEA_LIGHT_REACH,
     OPEN_SEA_STOP_SEAM,
+    SEA_FRESNEL_LIFT,
+    SEA_FRESNEL_REACH,
+    SEA_FRESNEL_SEAM,
     SEA_SEAM_BAND,
     SEA_SEAM_OCTAVES,
     SEA_SEAM_PERIOD,
@@ -606,10 +609,11 @@ float mistCourse(vec2 ground, float h, float near, bool upright, float order) {
         slope += max(abs(mistTopAt(ground + vec2(2.0, 0.0), near) - top), abs(mistTopAt(ground + vec2(0.0, 2.0), near) - top));
     }
     float k = mistCourseAt(top - h, slope, order);
-    // r6 — while the top is under one course, the first course is admitted
-    // through the world-anchored ordered dither (top / course > order), so
-    // the mist grows in and thins out texel by texel, never in one frame.
-    if (top < ${mistNumber(MIST.coursePx)} && top / ${mistNumber(MIST.coursePx)} <= order) k = 0.0;
+    // r6 — under one course of top, the first course lies only where the top
+    // reaches ${MIST.thin} of a course; the ordered dither breaks that edge
+    // and nothing else. (As a fill of top / course > order it set one texel
+    // in sixteen over the whole land for as long as a thin mist lay.)
+    if (top < ${mistNumber(MIST.coursePx)} && (top / ${mistNumber(MIST.coursePx)} - ${mistNumber(MIST.thin)}) / ${mistNumber(MIST.seamMin)} <= order) k = 0.0;
     return k;
 }
 // Toward the C2 fog colour by course; the luma rise held under
@@ -762,8 +766,11 @@ const WATER_MOOD_GLSL = `
 uniform vec2 u_waterMood;
 uniform vec4 u_waterSky;
 uniform vec4 u_skyFar;
+// The sky the sea mirrors (CoastBake.openSeaSky).
+uniform vec3 u_seaSky;
 uniform vec4 u_skyNear;
 uniform float u_dawnShare;
+uniform float u_snowLit;
 uniform float u_crestFlash;
 ${diurnalConstants(false)}
 // E2-01 — the sky on the sea (CoastBake.waterMoodFor, CPU twin
@@ -1152,10 +1159,10 @@ vec3 seaReceiver(vec3 color) {
 int fresnelCourse(vec2 cell) {
     for (int i = 0; i < 3; i++) {
         float distanceY = cell.y - SEA_FRESNEL_Y[i];
-        if (distanceY < -16.0) { return i; }
-        if (distanceY < 16.0) {
+        if (distanceY < -${SEA_FRESNEL_REACH.toFixed(1)}) { return i; }
+        if (distanceY < ${SEA_FRESNEL_REACH.toFixed(1)}) {
             float bend = seaBodyBend(cell.x, SEA_FRESNEL_BANDS[i]);
-            if ((distanceY - bend + 2.0) * 0.25 <= waterBayer4(cell)) { return i; }
+            if (distanceY - bend + ${SEA_FRESNEL_SEAM.toFixed(1)} <= waterBayer4(cell) * ${(2 * SEA_FRESNEL_SEAM).toFixed(1)}) { return i; }
         }
     }
     return 3;
@@ -1164,10 +1171,10 @@ vec3 applyWaterSky(vec3 baseColor, int course) {
     if (course == 3) { return applyFlatWaterSky(baseColor); }
     vec3 color = capSaturation(baseColor, mix(waterMaxSat(), 0.28, u_faceExtra.w * SEA_FRESNEL_FAR[course]));
     float weight = max(u_waterSky.w, SEA_FRESNEL_WEIGHT[course] * u_skyFar.w);
-    vec3 sky = mix(u_waterSky.rgb, u_skyFar.rgb, SEA_FRESNEL_FAR[course]);
+    vec3 sky = mix(u_waterSky.rgb, u_seaSky, SEA_FRESNEL_FAR[course]);
     float y = dot(color, GRADE_LUMA);
     float skyY = max(1e-4, dot(sky, GRADE_LUMA));
-    vec3 targetSky = clamp(sky * (min(max(skyY, y), y * ${WATER_SKY_LIFT.toFixed(2)}) / skyY), vec3(0.0), vec3(1.0));
+    vec3 targetSky = clamp(sky * (min(max(skyY, y), y * ${SEA_FRESNEL_LIFT.toFixed(2)}) / skyY), vec3(0.0), vec3(1.0));
     uvec3 bed = uvec3(floor(decodeSrgb(color) * 65535.0 + 0.5));
     uvec3 ray = uvec3(floor(decodeSrgb(targetSky) * 65535.0 + 0.5));
     uint f = uint(floor(weight * 256.0 + 0.5));
@@ -2814,6 +2821,14 @@ void main() {
         // The emissive channel owns both hue (RGB) and contribution (A). Do
         // not reconstruct authored emission from the albedo texture.
         emissionColor = authoredEmission.rgb;
+        // A garment slot an authored turn moved (LUT alpha 254) glows in its new hue.
+        if (recolorRecord && u_hasMaterialMap) {
+            int code = (int(texelFetch(u_materialMap, ivec2(uv * vec2(albedoSize())), 0).b * 255.0 + 0.5) >> 1) & 63;
+            if (code > 0 && code < 32) {
+                vec4 entry = texelFetch(u_paletteLut, ivec2(code, int(v_ramp)), 0);
+                if (entry.a < 0.999) emissionColor = entry.rgb;
+            }
+        }
         unlitPane = authoredEmission.a > 0.0 && v_gate == 0.0 && v_emissive == 0.0;
         emissive = authoredEmission.a * 2.0 * clamp(v_gate, 0.0, 1.0);
     } else if (u_hasMaterialMap) {
@@ -2909,8 +2924,10 @@ void main() {
       k = shadeStep < 0.995 ? u_faceExtra.x : u_faceKey.x;
     }
     vec3 refN;
-    color = applyTimeGradeFaced(color, !u_additive, k, refN);
+    bool snow = u_snowLit > 0.0 && !waterMaterial && !u_additive && isSnowAlbedo(albedo.rgb);
+    color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);
     if (sunLifted) color = sunLiftGraded(color, applyTimeGrade(sunBase, true));
+    if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) color = bodyNightHue(color, sunBase, u_waterMood.x);
     if (faced && (v_flags & ${GPU_RECORD_FLAGS.goldenRim}u) != 0u && u_faceExtra.z > 0.0 && (face == 1 || face == 3) && albedo.a >= 0.5) {
       vec2 delta = 1.0 / vec2(albedoSize());
       vec2 left = clamp(uv - vec2(delta.x, 0.0), v_uvClamp.xy, v_uvClamp.zw);
@@ -3591,9 +3608,9 @@ void main() {
     // albedo: ambient pools and reflections under the receiver knee, the
     // strongest action-needed course added outside it.
     // LM-02 — diminishing-returns multi-light accumulation on bodies + ink-gated
-    // lift (bodies only, so ground/wall pools keep full lift) and tempered warm
-    // stop replacement (0.24 + 0.16 * u_firelight.x) so visors, eyes and blades
-    // keep their contrast under overlapping pools.
+    // lift in the costume's own hue (bodies only, so ground/wall pools keep
+    // full lift) and a small share of the warm stop (BODY_POOL_LAND) so
+    // visors, eyes, blades and cloth colours stay apart in overlapping pools.
     if (recvClass == 2 && bodyMaxLuma > 0.0) {
         poolLight = bodyMaxLight + 0.22 * (poolLight - bodyMaxLight);
     }
@@ -3605,8 +3622,9 @@ void main() {
     vec3 bodyLift = (recvClass == 2
         ? poolLight * min((0.15 + 0.15 * u_firelight.x) * u_poolGain,
             (0.045 + 0.055 * u_firelight.x) / max(dot(poolLight, GRADE_LUMA), 0.01)) * inkKeep
+            * mix(vec3(1.0), poolAlbedo / max(albedoLuma, 0.05), 0.7)
         : vec3(0.0)) + poolLight * (darkShare * darkness);
-    float poolLand = recvClass == 2 ? 0.24 + 0.16 * u_firelight.x : 1.0;
+    float poolLand = recvClass == 2 ? BODY_POOL_LAND : recvClass == 3 ? PROP_POOL_LAND : 1.0;
     float poolInkGuard = recvClass == 2 ? 1.0 : 0.0;
     if (poolTaps) {
         // 4.6 — each covered cell's pools land on this pixel's colour and
@@ -3822,8 +3840,6 @@ uniform float u_seaSunBand;
 uniform vec3 u_fogColor;
 // rgb: the sky plate's haze course, a: haze rows below the horizon (world px).
 uniform vec4 u_seaHaze;
-// The sky just above the horizon, which the reflection band mirrors.
-uniform vec3 u_seaSky;
 const float OPEN_SEA_BAND = ${OPEN_SEA_BAND_DEPTH.toFixed(1)};
 vec3 shadeOpenSea(vec2 cell) {
     float order = waterBayer4(cell);
@@ -3910,7 +3926,7 @@ vec3 shadeOpenSea(vec2 cell) {
         float take = !whitecap && (litSlope || cap > 0.0) ? u_seaState.x : 0.0;
         if (calm && seaCalmLane(cell)) take = max(take, ${SEA_STATE.laneWeight.toFixed(2)});
         if (take > 0.0 && skyCourse == 3) {
-            vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_seaSky : u_waterSky.rgb;
+            vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_skyFar.rgb : u_waterSky.rgb;
             c = capSaturation(seaSkyHue(c, sky, take), waterMaxSat());
         }
     }
@@ -4622,8 +4638,8 @@ export class GpuWorldRenderer {
             'u_lightCount', 'u_lightData', 'u_lightTiles', 'u_lightTileGrid',
             'u_footprint', 'u_footprintRect', 'u_footprintSize', 'u_marchSteps',
             'u_shadeField', 'u_shadeRect', 'u_shade',
-            'u_coreEnergy', 'u_skyFar', 'u_skyNear', 'u_faceKey', 'u_faceExtra', 'u_dawnShare', 'u_crestFlash',
-            'u_waterMood', 'u_waterSky', 'u_swellDrift',
+            'u_coreEnergy', 'u_skyFar', 'u_skyNear', 'u_faceKey', 'u_faceExtra', 'u_dawnShare', 'u_crestFlash', 'u_snowLit',
+            'u_waterMood', 'u_waterSky', 'u_seaSky', 'u_swellDrift',
             'u_cycleOffset', 'u_coastField', 'u_coastRect', 'u_mirrorRect', 'u_mirrorBreak', 'u_waterFx', 'u_glint', 'u_glintStops[0]',
             'u_starlight',
             'u_terrainBatch', 'u_cueRuns',
@@ -5786,11 +5802,13 @@ export class GpuWorldRenderer {
         gl.uniform1f(uniforms.u_mirrorBreak, mirrorStormDrop(feed.weather || atmosphere?.weather, atmosphere));
         const mood = waterMoodFor({ lightGrade: grade, weather: feed.weather || feed.atmosphere?.weather });
         const diurnal = resolveDiurnalFrame(feed, grade);
+        gl.uniform3fv(uniforms.u_seaSky, openSeaSky(atmosphere).horizon);
         gl.uniform4fv(uniforms.u_skyFar, diurnal.skyFar);
         gl.uniform4fv(uniforms.u_skyNear, diurnal.skyNear);
         gl.uniform4fv(uniforms.u_faceKey, diurnal.faceKey);
         gl.uniform4fv(uniforms.u_faceExtra, diurnal.faceExtra);
         gl.uniform1f(uniforms.u_dawnShare, diurnal.dawnShare);
+        gl.uniform1f(uniforms.u_snowLit, diurnal.snowLit);
         gl.uniform1f(uniforms.u_crestFlash, diurnal.crestFlash);
         gl.uniform2f(uniforms.u_waterMood, mood.night, mood.storm);
         gl.uniform4f(uniforms.u_waterSky, mood.sky[0], mood.sky[1], mood.sky[2], mood.skyWeight);

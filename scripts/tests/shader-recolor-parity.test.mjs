@@ -212,6 +212,34 @@ test('hard cache ceilings hold across five hot frames at 100 agents', t => {
     t.diagnostic(`100 mixed poses, 11 base models and 29 six-row groups: ${AgentSprite.sharedCacheStats().layerCacheBytes} bytes`);
 });
 
+test('a varied walking crowd keeps every pose tile through its stride', t => {
+    clearLayerCaches();
+    const prev = globalThis.document, prevImageData = globalThis.ImageData;
+    t.after(() => { globalThis.document = prev; globalThis.ImageData = prevImageData; clearLayerCaches(); });
+    globalThis.ImageData = class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
+    let reads = 0;
+    globalThis.document = { createElement() {
+        const result = { width: 0, height: 0 };
+        const blank = (w, h) => new ImageData(new Uint8ClampedArray(w * h * 4), w, h);
+        const ctx = { canvas: result, drawImage() {}, putImageData() {}, createImageData: blank,
+            getImageData(_x, _y, w, h) { reads++; return blank(w, h); } };
+        return Object.assign(result, { getContext: () => ctx });
+    } };
+    const strips = roster.map(() => ({ image: { width: 736, height: 920 }, channels: { emissive: { width: 736, height: 920 } },
+        meta: { groups: { run: { rows: [1, 6] } } } }));
+    const frame = pose => {
+        finishAgentLayerFrame();
+        reads = 0;
+        return roster.filter(({ id }, i) => modelLayerSheet({}, id, strips[i], 'run', null, packGeometryPixels,
+            { sx: 0, sy: (1 + pose) * 92, sw: 92, sh: 92 }).source.width === 92).length;
+    };
+    for (let pose = 0; pose < 6; pose++) assert.ok(frame(pose) > 30, 'most models draw from single pose tiles');
+    for (let pose = 0; pose < 6; pose++) {
+        frame(pose);
+        assert.equal(reads, 0, `pose ${pose} was read back again on the second stride`);
+    }
+});
+
 test('the 72-byte scalar record preserves all eight extended flags and both adjacent metadata values', () => {
     const names = ['recolorIndex','faceKeyed','goldenRim','reliefMaterial','surfacePage','mirrorSource','shaftReceiver','surfaceRelative'];
     const properties = Object.fromEntries(names.map((name,i) => {

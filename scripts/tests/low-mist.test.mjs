@@ -22,6 +22,19 @@ test('both shaders use the same ordered mist courses, including the seam and bod
     ]) {
         assert.deepEqual(probes.map(probe => probe(depth, slope, order)), [expected, expected]);
     }
+    // A thin mist lays no first course, never a lattice of dots over the land:
+    // the dither lives only in the narrow edge just above MIST.thin.
+    for (const source of [MIST_GLSL, MIST_WGSL]) {
+        const course = (share, order) => scalarShaderFunction(source, 'mistCourse', ['ground', 'h', 'near', 'upright', 'order'], {
+            mistTopAt: () => share * step, vec2: () => 0, vec2f: () => 0,
+            mistCourseAt: scalarShaderFunction(source, 'mistCourseAt', ['depth', 'slope', 'order']),
+        })(0, 0, 1, false, order);
+        const orders = Array.from({ length: 16 }, (_, i) => i / 16);
+        for (const share of [0.02, 0.1, 0.2, MIST.thin]) assert.deepEqual(orders.filter(order => course(share, order) > 0), [], `top ${share}`);
+        for (const share of [MIST.thin + MIST.seamMin, 0.5, 0.9]) assert.ok(orders.every(order => course(share, order) >= 1), `top ${share}`);
+        const edge = orders.filter(order => course(MIST.thin + MIST.seamMin / 2, order) > 0).length;
+        assert.ok(edge > 0 && edge < 16, 'the seam itself is dithered');
+    }
     const { renderer, scene, composite } = captureWebGlPrograms();
     for (const source of [scene, SCENE_WGSL]) {
         assertShaderUses(source, 'mistCourse(recvGround, mistH, mistNear, mistH > 0.5, bayer4(floor(artCell * 0.5)))');

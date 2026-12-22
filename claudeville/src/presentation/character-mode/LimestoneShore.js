@@ -1,6 +1,7 @@
 // The exposed beds of the north capes, the southern tide steps and the
 // wind-carved arch offshore. All coordinates are integer world pixels.
 import { ART_RAMPS } from '../../config/artPalette.js';
+import { snowCovers } from './WorldPixelStamp.js';
 
 const ramp = name => ART_RAMPS[name].map(hex => {
     const n = parseInt(hex.slice(1), 16);
@@ -8,6 +9,7 @@ const ramp = name => ART_RAMPS[name].map(hex => {
 });
 const rock = ramp('cliff'), lime = ramp('ashlar'), wet = ramp('tideline');
 const slate = ramp('slate'), pine = ramp('foliageDeep'), sand = ramp('sand');
+const snow = ramp('snow'), dormant = ramp('grassDormant');
 
 function grain(x, y) {
     let h = Math.imul(x, 214013) ^ Math.imul(y, 2531011);
@@ -39,7 +41,7 @@ export function capeReach(along, westFacing) {
 
 // A broken prism. The crown follows the two ground axes. Separate bedding
 // planes and inclined joints break the faces into warm and cool facets.
-function crag(dot, cx, foot, radius, rise, lean, distant = false) {
+function crag(dot, cx, foot, radius, rise, lean, distant = false, bucket = 0) {
     const shape = grain(cx, rise);
     const top = Math.floor(radius * (0.45 + (shape & 7) * 0.05));
     const nose = Math.floor((shape / 255 - 0.5) * top);
@@ -77,6 +79,13 @@ function crag(dot, cx, foot, radius, rise, lean, distant = false) {
                 if (k === seam + 1 && grit > 72) color = rock[lit ? 4 : 2];
                 if (turf && k < 3 && grit < 67) color = pine[4];
             }
+            // Snow lies on the crown's plane and the lit lip below it; grass
+            // still showing under it has gone dormant.
+            if (y < base - 1) {
+                if (k < 0 && snowCovers(bucket, x, y)) color = snow[y === head - cap ? 2 : k === -1 ? 4 : 3];
+                else if (k >= 0 && k < bucket >> 1 && snowCovers(bucket, x, y - k)) color = snow[k ? 2 : 4];
+                else if (bucket && turf && (color === pine[6] || color === pine[4])) color = dormant[color === pine[6] ? 3 : 1];
+            }
             dot(x, y, color);
         }
     }
@@ -84,7 +93,7 @@ function crag(dot, cx, foot, radius, rise, lean, distant = false) {
 
 // Rock teeth on either side of the beaches. The last two runs skirt the
 // eastern spring and the windmill. The inlet and the river mouth stay open.
-export function paintCapeRocks(dot) {
+export function paintCapeRocks(dot, bucket = 0) {
     for (const stone of [
         [-145, 24, 16, 32, 3], [-126, 27, 23, 48, 6], [-104, 35, 14, 18, 2],
         [-150, 35, 9, 10, 0], [-178, 53, 6, 8, 1],
@@ -92,7 +101,7 @@ export function paintCapeRocks(dot) {
         [-583, 265, 18, 20, 2], [-562, 270, 9, 10, 1],
         [165, 46, 17, 25, 2], [189, 53, 23, 37, -4], [208, 64, 15, 15, 0],
         [491, 206, 14, 22, 1], [515, 212, 18, 42, -6], [529, 214, 9, 16, -1],
-    ]) crag(dot, ...stone);
+    ]) crag(dot, ...stone, false, bucket);
 }
 
 // Distances from the cliff lip, in projected vertical pixels. Flat incisions
@@ -159,7 +168,7 @@ const ridge = [[31, 98], [44, 70], [58, 65], [67, 43], [87, 39], [105, 46],
 const opening = [[104, 111], [108, 93], [110, 83], [118, 74], [128, 71],
     [139, 76], [146, 85], [148, 103], [152, 112]];
 
-function umbrellaPine(dot) {
+function umbrellaPine(dot, bucket) {
     for (let i = 0; i <= 22; i++) dot(86 + i, 30 - (i >> 2), slate[0]);
     for (let y = 14; y <= 42; y++) {
         const trunk = 84 + Math.floor((42 - y) * 0.28) - (y > 31 ? 0 : 3);
@@ -178,15 +187,15 @@ function umbrellaPine(dot) {
             const top = -h + (grain(dx >> 1, y) >> 7);
             for (let k = top; k <= (h >> 1) + (grain(dx >> 1, x) >> 7); k++) {
                 const tone = k === top && dx < rx / 2 ? 6 : k < top + 3 ? 5 : k < 0 ? 3 : 1;
-                dot(x + dx, y + k, pine[tone]);
+                dot(x + dx, y + k, k < top + bucket ? snow[k === top ? 4 : dx < rx / 2 ? 3 : 2] : pine[tone]);
             }
         }
     }
 }
 
-export function paintSeaArch(dot) {
-    crag(dot, 33, 104, 13, 51, -6, true);
-    crag(dot, 195, 106, 15, 40, -3, true);
+export function paintSeaArch(dot, bucket = 0) {
+    crag(dot, 33, 104, 13, 51, -6, true, bucket);
+    crag(dot, 195, 106, 15, 40, -3, true, bucket);
     for (let x = 31; x <= 201; x++) {
         const top = Math.round(profile(ridge, x)) + (grain(x >> 1, 10) >> 7);
         const hollow = x >= 104 && x <= 152;
@@ -200,7 +209,8 @@ export function paintSeaArch(dot) {
             let color;
             if (hollow && y >= base - 5) color = slate[y >= base - 2 ? 0 : 1];
             else if (y >= 102) color = wet[grit > 150 ? 1 : 0];
-            else if (y <= top + 3) color = turf ? pine[y === top ? 6 : 4] : rock[4];
+            else if (y < top + bucket + Number(bucket > 0)) color = snow[y === top ? 4 : x < 100 ? 3 : 2];
+            else if (y <= top + 3) color = turf ? (bucket ? dormant[2] : pine[y === top ? 6 : 4]) : rock[4];
             else if (y <= top + 5) color = rock[5];
             else if (crack === 0 || y === seam) color = slate[0];
             else {
@@ -212,11 +222,11 @@ export function paintSeaArch(dot) {
             dot(x, y, color);
         }
     }
-    umbrellaPine(dot);
+    umbrellaPine(dot, bucket);
     for (const stone of [
         [49, 107, 19, 42, 4], [67, 108, 16, 31, -3], [96, 110, 14, 28, 1],
         [176, 108, 19, 36, -5], [13, 108, 10, 9, 0], [39, 112, 22, 18, 0],
         [71, 115, 27, 13, 2], [94, 113, 12, 9, -2], [154, 111, 11, 13, 1],
         [173, 114, 19, 12, 2], [198, 110, 16, 17, 1], [222, 107, 7, 8, -1],
-    ]) crag(dot, ...stone, true);
+    ]) crag(dot, ...stone, true, bucket);
 }

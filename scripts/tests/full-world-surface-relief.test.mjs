@@ -971,6 +971,45 @@ test('terrain-baked well, market stalls, lake shrine and the pond plank redraw o
     assert.equal(frame(false).some((r) => String(r.id).startsWith('ground:terrain-surface:')), false);
 });
 
+test('while the lamps burn every standing baked prop takes light at its own foot, on WebGL2 too; by day the terrain keeps it', () => {
+    const assets = manifestPngAssets();
+    const renderer = Object.create(IsometricRenderer.prototype);
+    let lit = false;
+    Object.assign(renderer, {
+        assets, terrainCacheKey: 'terrain-key', motionScale: 1, bridgeSpans: [], bridgeTiles: new Map(),
+        propWinter: { image: () => null, key: '0' }, waterTiles: new Set(), villageLampsLit: () => lit,
+        _gpuAtlasResident: true,
+    });
+    const day = renderer._terrainSurfaceOverlays();
+    assert.equal(day.some((o) => o.standing), false, 'by day no prop is listed for lamplight');
+    lit = true;
+    const night = renderer._terrainSurfaceOverlays();
+    const listed = (id) => night.filter((o) => o.id === id && o.standing);
+    for (const id of ['prop.lantern', 'prop.flowerCart', 'prop.marketStall']) assert.ok(listed(id).length > 0, `${id} stands`);
+    assert.equal(night.some((o) => o.standing && o.id.startsWith('prop.farm.cropRows')), false, 'crop rows lie flat');
+    assert.ok(day.every((o) => night.some((n) => n.key === o.key)), 'nothing drops out at night');
+
+    // The flat path (WebGL2) redraws them without a relief page.
+    const flat = terrainSurfaceRecords(renderer, [], false);
+    for (const record of flat) assert.notEqual(record.surfacePage, true);
+    for (const overlay of night.filter((o) => o.standing)) {
+        const record = flat.find((r) => r.id === `ground:terrain-surface:${overlay.key}`);
+        assert.equal(record?.footY, overlay.footY, `${overlay.key} is a prop, not paving`);
+        assert.ok(record.supportH > 0, 'no terrace corner behind the art cuts it');
+    }
+    // A redraw that only keeps the bake's painter order (the river bridge) is
+    // still paving off the frontier, so its deck keeps the lamps' pools.
+    const span = { key: 'span:x', id: 'prop.well', image: assets.get('prop.well'), x: 0, y: 0, w: 8, h: 8, footY: 5, surface: false, standing: false };
+    const feet = [false, true].map((frontier) => terrainSurfaceRecords({ assets, _terrainSurfaceOverlays: () => [span] }, [], frontier)[0].footY);
+    assert.deepEqual(feet, [undefined, 5]);
+    // One standing on the water is the water's.
+    const [wet] = listed('prop.marketStall');
+    const [, , place] = wet.key.split(':');
+    renderer.waterTiles = new Set([place.split(',').map((v) => Math.floor(Number(v))).join(',')]);
+    renderer.terrainCacheKey = 'terrain-key-2';
+    assert.equal(renderer._terrainSurfaceOverlays().some((o) => o.key === wet.key && o.standing), false);
+});
+
 test('the windmill sails never inherit the tower masonry normals: each sail frame reads a masked tower page', (t) => {
     installSoftCanvas(t);
     const assets = manifestPngAssets();

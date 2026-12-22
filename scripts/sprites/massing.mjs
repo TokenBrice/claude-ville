@@ -310,6 +310,10 @@ function main() {
             console.log(`[massing] ${def.type}: no entry`);
             continue;
         }
+        if (massingOf(def.type).painted) {
+            console.log(`[massing] ${def.type}: painted in code, no sprite to check`);
+            continue;
+        }
         const report = massingReport(def.type, { manifest });
         const n = report.numbers;
         const line = `cover ${n.cover.toFixed(3)}  overhang ${n.overhang.toFixed(3)}  skyline ${n.skylineMean.toFixed(1)} / p90 ${n.skylineP90}  base p75 ${n.baseP75}  spill ${n.spill.toFixed(1)}`;

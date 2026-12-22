@@ -1,6 +1,6 @@
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
-    applyPaletteSwap, paletteSwapColors, parseTrimColor, robeVariant, sourceList, trimIndex, variantIndex,
+    applyPaletteSwap, paletteSwapColors, parseTrimColor, robeShifts, robeTurn, robeVariant, sourceList, trimIndex, variantIndex,
 } from '../../domain/utils/PaletteSwap.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES, IDLE_FRAMES } from './SpriteSheet.js';
 import { defaultSpriteIdForProvider } from '../shared/ModelVisualIdentity.js';
@@ -329,7 +329,8 @@ export class Compositor {
         const index = variantIndex(variant);
         const robe = robeVariant(index);
         const sheetSource = this.assets.getEntry?.(baseId)?.paletteSource || null;
-        const robeKey = sourceList(sheetSource?.robe).length ? `${robe.value},${robe.hue}` : '_';
+        const hueKey = robeTurn(index, sheetSource?.robeTurns) ?? robe.hue;
+        const robeKey = sourceList(sheetSource?.robe).length ? `${robe.value},${hueKey}` : '_';
         const trimRamp = this.assets.palettes?.[paletteKey]?.trim || [];
         const trim = !sourceList(sheetSource?.trim).length
             ? '_'
@@ -379,8 +380,7 @@ export class Compositor {
     // could catch skin or hair.
     _applyPaletteSwap(ctx, w, h, provider, variant, teamTrim = null, sheetSource = null) {
         const index = variantIndex(variant);
-        const style = robeVariant(index);
-        const paletteSource = style.value !== 1 || style.hue !== 0
+        const paletteSource = robeShifts(index, sheetSource?.robeTurns)
             ? sheetSource
             : { trim: sheetSource?.trim };
         const colors = paletteSwapColors(paletteSource, this.assets.palettes?.[provider]?.trim, index, teamTrim);

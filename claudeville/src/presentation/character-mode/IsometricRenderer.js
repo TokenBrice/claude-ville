@@ -126,6 +126,7 @@ import {
     drawCanvasGradeGamma,
     drawCanvasGradeLift,
     drawCanvasGradeSaturation,
+    paintVignetteCells,
 } from './CanvasGrade.js';
 import { createLoneCloudPose, drawCloudShadowCourses, loneCloudPose } from './CloudShadowCourses.js';
 import {
@@ -277,29 +278,15 @@ const AGENT_SCREEN_CULL_MARGIN = 420;
 function canvasGradeFor(atmosphere = null) {
     const grade = atmosphere?.lightGrade || NEUTRAL_GRADE;
     const base = canvasGradeMultiply(grade);
-    return { grade, base, edge: grade.vignetteEdge, edgeAlpha: grade.vignetteAlpha };
+    return { grade, base };
 }
 
 // The overlay is rebuilt only when its visible colours move a 1/64 step.
 function canvasGradeOverlayKey(atmosphere = null) {
-    const { base, edge, edgeAlpha } = canvasGradeFor(atmosphere);
-    return [...base, ...edge, edgeAlpha].map(value => Math.round(value * 64)).join(',');
+    const { grade, base } = canvasGradeFor(atmosphere);
+    return [...base, ...grade.vignetteEdge, grade.vignetteAlpha].map(value => Math.round(value * 64)).join(',');
 }
 
-// The resident vignette's two hard courses (t >= 0.62 at 40 %, t >= 0.84 at
-// 100 %), as duplicate gradient stops: stepped, never a smooth ramp.
-function addSteppedVignetteStops(gradient, colorAt, edgeAlpha) {
-    gradient.addColorStop(0, colorAt(0));
-    gradient.addColorStop(0.619, colorAt(0));
-    gradient.addColorStop(0.62, colorAt(edgeAlpha * 0.4));
-    gradient.addColorStop(0.839, colorAt(edgeAlpha * 0.4));
-    gradient.addColorStop(0.84, colorAt(edgeAlpha));
-    gradient.addColorStop(1, colorAt(edgeAlpha));
-}
-
-function gradeColorForCanvas(channels = []) {
-    return `rgb(${channels.map(channel => Math.round(channel * 255)).join(', ')})`;
-}
 // Archive fade: keep the sprite in the draw loop for this many ms after
 // `agent:removed` so the sibling AgentSprite fade/sparkle animation can play.
 const ARCHIVE_FADE_DURATION_MS = 800;
@@ -793,6 +780,8 @@ export class IsometricRenderer {
         this._winterPropSprites = this._staticPropSprites.filter((sprite) => WINTER_PROPS[sprite.id]
             || sprite.id === VILLAGE_GATE.id
             || sprite.id?.startsWith?.('civic.pine.')
+            || sprite.id?.startsWith?.('quarry.')
+            || sprite.id === 'guild.tavern.arbor'
             || sprite.id?.startsWith?.('bridge.rail.')
             || sprite.id?.startsWith?.('village.wall.'));
         this._staticPropDrawables = this._buildStaticPropDrawables();
@@ -6794,9 +6783,8 @@ export class IsometricRenderer {
     }
 
     // 5.1 — quarter-size cached multiply overlay for the fast atmosphere path.
-    // The radial vignette uses the same formulas as _getAtmosphereVignette in
-    // the stamp's own coordinate space, so the stretched blit matches the
-    // full-size overlay's shape at a fraction of the blit cost.
+    // The base grade times the resident vignette's dithered courses, a texel per
+    // vignette cell; _getAtmosphereVignette is its full-size copy.
     _getFastVignetteStamp(canvas, atmosphere = null) {
         const width = Math.max(1, Math.round(canvas.width / 4));
         const height = Math.max(1, Math.round(canvas.height / 4));
@@ -6809,23 +6797,8 @@ export class IsometricRenderer {
         const stamp = document.createElement('canvas');
         stamp.width = width;
         stamp.height = height;
-        const stampCtx = stamp.getContext('2d');
-        const grade = canvasGradeFor(atmosphere);
-        const gradeBase = gradeColorForCanvas(grade.base);
-        const gradeEdge = gradeColorForCanvas(grade.edge);
-        stampCtx.fillStyle = gradeBase;
-        stampCtx.fillRect(0, 0, width, height);
-        const vignette = stampCtx.createRadialGradient(
-            width * 0.5,
-            height * 0.46,
-            Math.min(width, height) * 0.18,
-            width * 0.5,
-            height * 0.5,
-            Math.max(width, height) * 0.72,
-        );
-        addSteppedVignetteStops(vignette, (alpha) => this._withAlpha(gradeEdge, this._quantizedAlpha(alpha)), grade.edgeAlpha);
-        stampCtx.fillStyle = vignette;
-        stampCtx.fillRect(0, 0, width, height);
+        const { grade, base } = canvasGradeFor(atmosphere);
+        paintVignetteCells(stamp.getContext('2d'), canvas.width, canvas.height, grade, base);
 
         this._fastVignetteStamp = stamp;
         this._fastVignetteStampKey = cacheKey;
@@ -6886,26 +6859,9 @@ export class IsometricRenderer {
         // E1 — the overlay is a brightness *multiplier*, blitted with a
         // `multiply` composite in _drawAtmosphere. Every pixel is an opaque
         // multiplier colour: near-white leaves the scene untouched, darker/warm
-        // values grade it. Painting the opaque base first, then a
-        // transparent→dark radial, keeps the whole overlay opaque while
-        // darkening toward the edges (the vignette).
-        const grade = canvasGradeFor(atmosphere);
-        const gradeBase = gradeColorForCanvas(grade.base);
-        const gradeEdge = gradeColorForCanvas(grade.edge);
-        overlayCtx.fillStyle = gradeBase;
-        overlayCtx.fillRect(0, 0, canvas.width, canvas.height);
-
-        const vignette = overlayCtx.createRadialGradient(
-            canvas.width * 0.5,
-            canvas.height * 0.46,
-            Math.min(canvas.width, canvas.height) * 0.18,
-            canvas.width * 0.5,
-            canvas.height * 0.5,
-            Math.max(canvas.width, canvas.height) * 0.72,
-        );
-        addSteppedVignetteStops(vignette, (alpha) => this._withAlpha(gradeEdge, this._quantizedAlpha(alpha)), grade.edgeAlpha);
-        overlayCtx.fillStyle = vignette;
-        overlayCtx.fillRect(0, 0, canvas.width, canvas.height);
+        // values grade it, darkening toward the edges (the vignette).
+        overlayCtx.imageSmoothingEnabled = false;
+        overlayCtx.drawImage(this._getFastVignetteStamp(canvas, atmosphere), 0, 0, canvas.width, canvas.height);
 
         this.atmosphereVignetteCache = overlay;
         this.atmosphereVignetteCacheKey = cacheKey;

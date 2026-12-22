@@ -19,7 +19,7 @@
 // Everything here is cached by the caller; nothing runs a smooth gradient.
 
 import { BAYER4, clamp, hexToRgb01 } from '../../domain/utils/ColorMath.js';
-import { AFTERGLOW, SEA_FRESNEL_Y, SEA_FRESNEL_BANDS, SEA_FRESNEL_FAR, SEA_FRESNEL_WEIGHT, applyGradeToRgb, faceGuard, capSaturation, WATER_MAX_SATURATION, waterMaxSaturation } from './GradeEvaluator.js';
+import { AFTERGLOW, SEA_FRESNEL_Y, SEA_FRESNEL_BANDS, SEA_FRESNEL_FAR, SEA_FRESNEL_REACH, SEA_FRESNEL_SEAM, SEA_FRESNEL_WEIGHT, applyGradeToRgb, faceGuard, capSaturation, WATER_MAX_SATURATION, waterMaxSaturation } from './GradeEvaluator.js';
 import { GRADE_CONSTANTS, LAND_FULL_STRENGTH } from './gpu/GpuWorldPolicy.js';
 import { ART_RAMPS, RECEIVER_LUMA_CEILING } from '../../config/artPalette.js';
 
@@ -72,6 +72,37 @@ export function canvasGradeMultiply(grade) {
         Math.min(1, canvasGradeFullChannel(grade, 1)),
         Math.min(1, canvasGradeFullChannel(grade, 2)),
     ];
+}
+
+/**
+ * CPU twin of `applyGradeVignette`: the vignette's multiplier over `base`,
+ * one texel per VIGNETTE_CELL screen px of a `width` x `height` frame.
+ */
+export function paintVignetteCells(ctx, width, height, grade, base = [1, 1, 1]) {
+    const cell = GRADE_CONSTANTS.VIGNETTE_CELL.value;
+    const dither = GRADE_CONSTANTS.VIGNETTE_DITHER.value;
+    const edge = grade?.vignetteEdge || [1, 1, 1];
+    const alpha = Number(grade?.vignetteAlpha) || 0;
+    const courses = [0, 0.4, 1].map(share => base.map((channel, i) => Math.round(channel * (1 + (edge[i] - 1) * alpha * share) * 255)));
+    const cx = width * 0.5;
+    const cy = height * 0.46;
+    const inner = Math.min(width, height) * 0.18;
+    const span = Math.max(1, Math.max(width, height) * 0.72 - inner);
+    const { width: cols, height: rows } = ctx.canvas;
+    const image = ctx.createImageData(cols, rows);
+    for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+            const order = BAYER4[(y & 3) * 4 + (x & 3)] / 16;
+            const t = (Math.hypot((x + 0.5) * cell - cx, (y + 0.5) * cell - cy) - inner) / span + (order - 0.5) * dither;
+            const course = courses[t >= 0.84 ? 2 : t >= 0.62 ? 1 : 0];
+            const offset = (y * cols + x) * 4;
+            image.data[offset] = course[0];
+            image.data[offset + 1] = course[1];
+            image.data[offset + 2] = course[2];
+            image.data[offset + 3] = 255;
+        }
+    }
+    ctx.putImageData(image, 0, 0);
 }
 
 /**
@@ -277,13 +308,16 @@ export function canvasWaterPreimage(rgb, grade, { postFx = false, maxS = null, s
  * run at the same point (after V6's cap; the caller caps again).
  */
 export const WATER_SKY_LIFT = 1.3;
-export function applyWaterSky(rgb, mood) {
+// The Fresnel courses mirror more of the sky, so its light lifts them further:
+// as far as the noon sea stays 0.15 OKLab clear of the idle status blue.
+export const SEA_FRESNEL_LIFT = 1.45;
+export function applyWaterSky(rgb, mood, lift = WATER_SKY_LIFT) {
     const w = mood?.skyWeight || 0;
     if (!(w > 0)) return rgb;
     const sky = mood.sky;
     const l = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
     const ls = Math.max(1e-4, sky[0] * 0.2126 + sky[1] * 0.7152 + sky[2] * 0.0722);
-    const k = Math.min(Math.max(ls, l), l * WATER_SKY_LIFT) / ls;
+    const k = Math.min(Math.max(ls, l), l * lift) / ls;
     return [0, 1, 2].map(i => Math.max(0, Math.min(1, rgb[i] + (sky[i] * k - rgb[i]) * w)));
 }
 
@@ -294,8 +328,9 @@ export function seaFresnelCourse(x, y, seaBandBend) {
     const order = BAYER4[(y & 3) * 4 + (x & 3)] / 16;
     for (let i = 0; i < SEA_FRESNEL_Y.length; i++) {
         const distance = y - SEA_FRESNEL_Y[i];
-        if (distance < -16) return i;
-        if (distance < 16 && (distance - seaBandBend(x, SEA_FRESNEL_BANDS[i]) + 2) / 4 <= order) return i;
+        if (distance < -SEA_FRESNEL_REACH) return i;
+        if (distance < SEA_FRESNEL_REACH
+            && distance - seaBandBend(x, SEA_FRESNEL_BANDS[i]) + SEA_FRESNEL_SEAM <= order * 2 * SEA_FRESNEL_SEAM) return i;
     }
     return 3;
 }
@@ -316,7 +351,7 @@ export function applySeaFresnel(rgb, mood, grade, course) {
     const far = hexToRgb01(grade.seaFar ?? grade.skyHorizon);
     const { sky, skyWeight } = seaCourseSky(mood, far, gate, course);
     const weight = Math.round(skyWeight * 256);
-    const target = applyWaterSky(rgb, { sky, skyWeight: 1 });
+    const target = applyWaterSky(rgb, { sky, skyWeight: 1 }, SEA_FRESNEL_LIFT);
     const linear16 = v => Math.round((v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * 65535);
     const mixed = rgb.map((v, i) => {
         const lin = Math.floor(((256 - weight) * linear16(v) + weight * linear16(target[i]) + 128) / 256) / 65535;
@@ -404,6 +439,29 @@ export function statusClothPreimage(rgb, grade, { postFx = false } = {}) {
         }
     }
     return kept(best);
+}
+
+/**
+ * The villagers' night colour off the resident path: what `bodyNightHue` needs
+ * to repaint a body cell this frame (`night` the shaders' `waterMoodFor`
+ * night), null by day. `key` moves when a repainted cell would.
+ */
+export function canvasBodyNight(grade, night, { postFx = false } = {}) {
+    if (!grade || !(night > 0)) return null;
+    return { grade, night, postFx, key: `${canvasGradeKey(grade, { postFx })}|${night}` };
+}
+
+/**
+ * CPU twin of `bodyNightHue` (GRADE_GLSL, wgsl/grade.js) in front of the frame
+ * grade: the colour to paint so the finished frame lands on the body's own hue
+ * at the graded luma, BODY_NIGHT_HUE of the way. Colour, never light.
+ */
+export function bodyNightPreimage(rgb, { grade, night, postFx }) {
+    const graded = canvasFrameGradeRgb(rgb, grade, { postFx });
+    const luma = c => c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
+    const scale = luma(graded) / Math.max(luma(rgb), 0.02);
+    const share = GRADE_CONSTANTS.BODY_NIGHT_HUE.value * night;
+    return canvasFramePreimage(graded.map((c, i) => c + (clamp(rgb[i] * scale) - c) * share), grade, { postFx });
 }
 
 /**

@@ -741,6 +741,14 @@ fn sceneSurface() -> SurfaceSample {
     let authoredEmission = sampleEmission(uv, albedoRgba.a);
     // The emissive channel owns both hue (RGB) and contribution (A).
     emissionColor = authoredEmission.rgb;
+    // A garment slot an authored turn moved (LUT alpha 254) glows in its new hue.
+    if (recolorRecord && batch.hasMaterialMap != 0u) {
+      let code = (i32(textureLoad(materialMap, vec2i(uv * vec2f(albedoSize())), 0).b * 255.0 + 0.5) >> 1u) & 63;
+      if (code > 0 && code < 32) {
+        let entry = textureLoad(paletteLut, vec2i(code, i32(v_ramp)), 0);
+        if (entry.a < 0.999) { emissionColor = entry.rgb; }
+      }
+    }
     unlitPane = authoredEmission.a > 0.0 && v_gate == 0.0 && v_emissive == 0.0;
     emissive = authoredEmission.a * 2.0 * clamp(v_gate, 0.0, 1.0);
   } else if (batch.hasMaterialMap != 0u) {
@@ -823,8 +831,10 @@ fn sceneSurface() -> SurfaceSample {
     k = select(frame.faceKey.x, frame.faceExtra.x, shadeStep < 0.995);
   }
   var refN: vec3f;
-  color = applyTimeGradeFaced(color, batch.additive == 0u, k, &refN);
+  let snow = frame.snowLit > 0.0 && !waterMaterial && batch.additive == 0u && isSnowAlbedo(albedoRgba.rgb);
+  color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);
   if (sunLifted) { color = sunLiftGraded(color, applyTimeGrade(sunBase, true)); }
+  if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) { color = bodyNightHue(color, sunBase, frame.waterMood.x); }
   if (faced && (v_flags & RECORD_FLAG_GOLDEN_RIM) != 0u && frame.faceExtra.z > 0.0 && (face == 1 || face == 3) && albedoRgba.a >= 0.5) {
     let delta = 1.0 / vec2f(albedoSize());
     let left = clamp(uv - vec2f(delta.x, 0.0), v_uvClamp.xy, v_uvClamp.zw);
@@ -1562,8 +1572,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   }
   // 1.2 / V5 — the pools land once, stepped (stepPool, grade.js).
   // LM-02 — diminishing-returns multi-light accumulation on bodies + ink-gated
-  // lift (bodies only, so ground/wall pools keep full lift) and tempered warm
-  // stop replacement so visors, eyes and blades stay crisp.
+  // lift in the costume's own hue (bodies only, so ground/wall pools keep full
+  // lift) and a small share of the warm stop so visors, eyes, blades and cloth
+  // colours stay apart.
   if (recvClass == 2 && bodyMaxLuma > 0.0) {
     poolLight = bodyMaxLight + 0.22 * (poolLight - bodyMaxLight);
   }
@@ -1575,10 +1586,11 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var bodyLift = vec3f(0.0);
   if (recvClass == 2) {
     bodyLift = poolLight * min((0.15 + 0.15 * frame.firelight.x) * frame.poolGain,
-      (0.045 + 0.055 * frame.firelight.x) / max(dot(poolLight, GRADE_LUMA), 0.01)) * inkKeep;
+      (0.045 + 0.055 * frame.firelight.x) / max(dot(poolLight, GRADE_LUMA), 0.01)) * inkKeep
+      * mix(vec3f(1.0), poolAlbedo / max(albedoLuma, 0.05), 0.7);
   }
   bodyLift += poolLight * (darkShare * darkness);
-  let poolLand = select(1.0, 0.24 + 0.16 * frame.firelight.x, recvClass == 2);
+  let poolLand = select(select(1.0, PROP_POOL_LAND, recvClass == 3), BODY_POOL_LAND, recvClass == 2);
   let poolInkGuard = select(0.0, 1.0, recvClass == 2);
   if (poolTaps) {
     // 4.6 — each covered cell's pools land and blend by coverage; a cell

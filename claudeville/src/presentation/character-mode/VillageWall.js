@@ -979,7 +979,8 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
         for (let h = 0; h < tall; h++) {
             const y = yb(c) + S.plinthProject - h;
             const crown = h === tall - 1;
-            R.set(c, y, crown ? (noise1(u, 3, seed + 6) > 0.5 ? GR + 2 : GR + 1) : FO + 1, h, FACE_SW, P_GREEN);
+            const capped = crown && snow >= 2;
+            R.set(c, y, capped ? SN + 3 : crown ? (noise1(u, 3, seed + 6) > 0.5 ? GR + 2 : GR + 1) : FO + 1, h, FACE_SW, capped ? P_TRIM : P_GREEN);
         }
         if (hash(u, seed, 29) < 0.14) {
             const y = yb(c) + S.plinthProject - tall;
@@ -1028,7 +1029,9 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
         }
         for (const [u, h, t] of list) {
             if (h > S.walk - 1 || h < S.plinthTop + 1) continue;
-            R.set(u, faceY(u, h), t, h, FACE_SW, P_GREEN);
+            // Snow caps the curtain's head, a row deeper per bucket.
+            const capped = snow && h > S.walk - 3 - snow;
+            R.set(u, faceY(u, h), capped ? SN + (h >= S.walk - 2 ? 4 : 2) : t, h, FACE_SW, capped ? P_TRIM : P_GREEN);
         }
         // W1-D 1.9 — the drape over the parapet: above the curtain the ivy
         // climbs the merlons' faces a few leaves high and spills over the
@@ -1040,12 +1043,14 @@ function rasterWallRun({ x1, y1, x2, y2, seed = 0, piers = false, ivy = false, e
             if (reach < 1) continue;
             const m = layout.merlons.find((mm) => u >= mm.u0 && u < mm.u1);
             if (m) {
-                for (let h = S.walk; h < Math.min(m.top - 1, S.walk + reach); h++) {
+                const top = Math.min(m.top - 1, S.walk + reach);
+                for (let h = S.walk; h < top; h++) {
                     const r = hash(u >> 1, h >> 1, curtain.salt + 9);
                     if (r < 0.18) continue;
                     let t = r < 0.45 ? FO + 3 : r < 0.85 ? FO + 2 : FO + 1;
                     if ((u & 1) === 0 && (h & 1) === 1) t += 1;
-                    R.set(u, faceY(u, h), Math.min(FO + 4, t), h, FACE_SW, P_GREEN);
+                    const capped = snow && h >= top - 1 - (snow >> 2);
+                    R.set(u, faceY(u, h), capped ? SN + 4 : Math.min(FO + 4, t), h, FACE_SW, capped ? P_TRIM : P_GREEN);
                 }
             } else if (snow < 2) {
                 for (let d = 0; d < Math.min(2, reach); d++) {

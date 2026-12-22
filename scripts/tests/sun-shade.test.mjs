@@ -277,7 +277,7 @@ test('both scene shaders wire the step the same way: after the sun band, before 
     assert.equal(new Set(Object.values(FRAME_BINDING)).size, Object.keys(FRAME_BINDING).length);
     assert.ok(FRAME_BINDINGS_WGSL.includes('@group(0) @binding(17) var shadeField: texture_2d<f32>;'));
     const fields = FRAME_UNIFORM_LAYOUT.fields.map(field => field.name);
-    assert.deepEqual(fields.slice(fields.indexOf('mistBurn') + 1, fields.indexOf('mistBurn') + 3), ['shadeRect', 'shade']);
+    assert.deepEqual(fields.slice(fields.indexOf('mistBurn') + 1, fields.indexOf('mistBurn') + 4), ['snowLit', 'shadeRect', 'shade']);
     assert.ok(glsl.includes("'u_shadeField', 'u_shadeRect', 'u_shade',"));
 });
 
@@ -385,7 +385,10 @@ test('a melting frost keys on the sundial only while that look is on', () => {
 });
 
 test('a prop with a mass of its own passes the same fitting check as a landmark', () => {
-    for (const type of Object.keys(PROP_MASSING)) {
+    // A `painted` prop is drawn in code: it has no manifest sprite to fit against.
+    const sprites = Object.keys(PROP_MASSING).filter(type => !PROP_MASSING[type].painted);
+    assert.ok(sprites.includes('prop.windmill'));
+    for (const type of sprites) {
         const report = massingReport(type);
         assert.equal(report.fitted, true);
         assert.equal(report.pass, true, `${type}: ${report.failures.join('; ')}`);
@@ -577,8 +580,8 @@ test('the lit mask is the sea fret\'s land: an unclassified cell off the map gri
 test('both scene shaders hold a lifted texel after the grade, and a bright one keeps its unlifted value', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
     for (const [source, grade, hold] of [
-        [read('gpu/GpuWorldRenderer.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, refN);', 'if (sunLifted) color = sunLiftGraded(color, applyTimeGrade(sunBase, true));'],
-        [read('gpu/wgsl/scene.js'), 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, &refN);', 'if (sunLifted) { color = sunLiftGraded(color, applyTimeGrade(sunBase, true)); }'],
+        [read('gpu/GpuWorldRenderer.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);', 'if (sunLifted) color = sunLiftGraded(color, applyTimeGrade(sunBase, true));'],
+        [read('gpu/wgsl/scene.js'), 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);', 'if (sunLifted) { color = sunLiftGraded(color, applyTimeGrade(sunBase, true)); }'],
     ]) {
         const at = source.indexOf(grade);
         assert.ok(at > 0 && source.indexOf(hold) > at && source.indexOf(hold) - at < 200, 'right after the grade');

@@ -271,6 +271,7 @@ export function appendDepthSortedDrawables(target, {
     assets = null,
     zoom = 1,
     occlusion = null,
+    propWinter = null,
 } = {}) {
     const pool = framePool(target);
     const hasPrefix = target.length > 0;
@@ -287,7 +288,7 @@ export function appendDepthSortedDrawables(target, {
     // prepared earlier this frame for these drawables (so the hull verdicts
     // the lamp light read hold here, with no second pass), else a fresh one.
     const frame = preparedOcclusionFrame(occlusion, buildingDrawables, propDrawables, sprites, assets)
-        || prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets);
+        || prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets, propWinter);
     frame.consumed = true;
     const resolvedAssets = frame.resolvedAssets;
     const splitBuildings = frame.splitBuildings;
@@ -439,7 +440,7 @@ const _occlusionFrame = {
     offshoreProps: null,
 };
 
-function prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets) {
+function prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets, propWinter) {
     const frame = _occlusionFrame;
     const resolvedAssets = assets || sprites?.assets || null;
     frame.token += 1;
@@ -452,7 +453,7 @@ function prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets
     frame.allBuildings = collectAllBuildings(buildingDrawables);
     frame.columnBuildings = collectColumnBuildings(buildingDrawables, resolvedAssets);
     _offshoreStandingScratch.length = 0;
-    frame.offshoreProps = offshoreStandingProps(resolvedAssets, _offshoreStandingScratch);
+    frame.offshoreProps = offshoreStandingProps(resolvedAssets, _offshoreStandingScratch, propWinter);
     return frame;
 }
 
@@ -502,8 +503,9 @@ export function resolveSceneCategoryOcclusion({
     sceneCategoryFrame = null,
     sprites = null,
     assets = null,
+    propWinter = null,
 } = {}) {
-    const frame = prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets);
+    const frame = prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets, propWinter);
     let occludingProps = null;
     for (const entry of sceneCategoryFrame?.entries || []) {
         if (entry.category?.behindSplitBuildings !== true) continue;

@@ -107,6 +107,25 @@ test('head tool glyph draws at zoom 1–2 for working villagers (including while
     }
 }));
 
+test('tool glyphs are parchment, not the working green, so NEEDS YOU stays the loudest mark', () => {
+    const inks = [];
+    const previous = globalThis.document;
+    const recorder = () => ({ set fillStyle(value) { inks.push(value); }, fillRect() {}, drawImage() {} });
+    globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: recorder }) };
+    try {
+        // Both paths: above the head, and under the feet for the overview.
+        const ctx = Object.defineProperty(fakeCanvasCtx(), 'fillStyle', { set: value => inks.push(value), get: () => '' });
+        makeSprite({ agent: { id: 'g', status: 'working', currentTool: 'Grep' } })._drawToolGlyphBadge(ctx, 140);
+        makeSprite({ _zoom: 0.8, agent: { id: 'h', status: 'working', currentTool: 'WebFetch' }, identityLabelTopPx: () => 4 })
+            ._drawToolGlyphBadge(ctx);
+    } finally {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    }
+    assert.ok(inks.includes('#cdbf9c'), inks.join());
+    assert.ok(!inks.includes('#79d975'), inks.join());
+});
+
 test('head tool glyph yields to T1 plates reserved as PRIMARY in MarkGovernor', () => withStubDocument(() => {
     const governor = new MarkGovernor();
     setActiveMarkGovernor(governor);

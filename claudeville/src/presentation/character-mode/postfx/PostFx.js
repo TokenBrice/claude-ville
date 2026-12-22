@@ -184,22 +184,26 @@ vec3 applyGrade(vec3 color) {
 // ungraded source colour on the C1 ramp. Action-needed lights take the same
 // courses, but the strongest one at the pixel wins (no sum), and land outside
 // V5's receiver knee, as on the resident path. No water or wet reflection.
-// V5 — the receiver mask at one art cell: 1 where a pool may land. A cell
-// outside the mask rect is a receiver (the mask only covers the frame's pool
-// reach), so a missing or unbounded mask changes nothing.
-float poolReceiver(vec2 cellPx) {
-    if (u_poolMaskSize.x < 1.0 || u_poolMaskSize.y < 1.0) return 1.0;
+// V5 — the receiver mask at one art cell: alpha 1 where a pool may land. The
+// ground is white in it and a villager keeps the body cell's own colours, which
+// tells the two apart. A cell outside the mask rect is a receiver (the mask
+// only covers the frame's pool reach), so a missing or unbounded mask changes
+// nothing.
+vec4 poolReceiver(vec2 cellPx) {
+    if (u_poolMaskSize.x < 1.0 || u_poolMaskSize.y < 1.0) return vec4(1.0);
     vec2 local = (cellPx - u_poolMaskOrigin) / u_poolMaskSize;
-    if (local.x < 0.0 || local.y < 0.0 || local.x >= 1.0 || local.y >= 1.0) return 1.0;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= 1.0 || local.y >= 1.0) return vec4(1.0);
     // Uploaded top-down (UNPACK_FLIP_Y = false): local.y matches canvas row order.
-    return texture(u_poolMask, local).a;
+    return texture(u_poolMask, local);
 }
 
 vec3 applyPools(vec3 graded, vec3 albedo) {
     vec2 cell = artCell();
     vec2 p = artCellPixels();
-    float receiver = poolReceiver(p);
+    vec4 mask = poolReceiver(p);
+    float receiver = mask.a;
     if (receiver <= 0.0) return graded;
+    bool body = min(mask.r, min(mask.g, mask.b)) < 0.99;
     float order = bayer4(cell);
     vec3 acc = vec3(0.0);
     float depth = 0.0;
@@ -239,7 +243,7 @@ vec3 applyPools(vec3 graded, vec3 albedo) {
             depth = max(depth, steps);
         }
     }
-    return stepPool(graded, acc * receiver, depth, attention * receiver, attentionDepth, albedo, vec3(0.0), 1.0, 0.0);
+    return stepPool(graded, acc * receiver, depth, attention * receiver, attentionDepth, albedo, vec3(0.0), body ? BODY_POOL_LAND : 1.0, body ? 1.0 : 0.0);
 }
 
 vec3 applyGodRays(vec3 color, vec2 uv) {
