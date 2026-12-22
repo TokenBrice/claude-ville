@@ -104,7 +104,7 @@ test('manifest validation validates optional portraitAlert and portraitCelebrate
     t.mock.method(console, 'log', () => {});
     const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
     assert.ok(fable);
-    // All 47 roster characters now ship reactive alert and celebrate portraits.
+    // All 46 roster characters now ship reactive alert and celebrate portraits.
     assert.equal(fable.portraitAlert, 'characters/agent.claude.fable/portrait.alert.png');
     assert.equal(fable.portraitCelebrate, 'characters/agent.claude.fable/portrait.celebrate.png');
     assert.equal(

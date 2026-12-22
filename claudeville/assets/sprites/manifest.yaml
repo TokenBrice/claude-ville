@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-22-sonnet-cloaks"
+  assetVersion: "2026-12-22-retire-opus-c"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -2480,56 +2480,6 @@ characters:
 # Provider hue lives in trim (plan 2.6): the compositor recolours each sheet's
 # declared `paletteSource.trim` to this ramp; declared robes keep their family
 # and take the agent's crowd variant (value step + bounded hue turn, W2.3).
-  - id: agent.claude.opus.c
-    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
-    actionStrip:
-      path: characters/agent.claude.opus.c/actions.png
-      cell: 92
-      groups:
-        read: { rows: [0, 3], hold: 3 }
-        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
-        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
-        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { e: [59,44], w: [33,44], se: [62,43], sw: [30,43] } }
-        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { e: [59,44], w: [33,44], se: [62,43], sw: [30,43] } }
-        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
-        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
-        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
-        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
-        run: { rows: [36, 41], hold: 36 }
-        talk: { rows: [42, 45], hold: 42 }
-        errored: { rows: [46, 48], hold: 48, directions: [n] }
-        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 60, south-west: 60 }, directions: [se, sw] }
-        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
-      grip: { hand: right, sheathe: true }
-      provenance:
-        characterId: "ff759f16-0baa-47db-8c19-0bda89cc1d27"
-        generationSize: 92
-        generationMode: pixminimax
-    provenance: { characterId: ff759f16-0baa-47db-8c19-0bda89cc1d27, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-17' }
-    tool: create_character
-    prompt: "epic high-fantasy pixel art, elder bearded Opus archmage sage, bareheaded silver hair with thin gold circlet, silver beard, navy-indigo mantle with gold trim, warm cream robe, holding wooden crystal-orb staff, 8-direction sprite sheet"
-    n_directions: 8
-    size: 92
-    generationSize: 76
-    generationMode: pro
-    animations: [walk, breathing-idle]
-    portrait: characters/agent.claude.opus.c/portrait.png
-    portraitAlert: characters/agent.claude.opus.c/portrait.alert.png
-    portraitCelebrate: characters/agent.claude.opus.c/portrait.celebrate.png
-    portraitCrop: { x: 29, y: 14, w: 34, h: 32 }
-    palette_layer: claude
-    paletteSource: { robe: ['#232544', '#17152a'], pants: '#e4d0aa', trim: '#a69181' }
-    headCovered: false
-    anchor: [46, 80]
-    materialClass: fabric
-    materialSidecar: true
-    occluderSidecar: true
-    elevation: { base: 0, top: 80, unit: sprite-px }
-    emissive:
-      strength: 0
-      sources: []
-    occluder: { mode: alpha-silhouette, strength: 1 }
-
   - id: agent.claude.fable.c
     animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
     actionStrip:

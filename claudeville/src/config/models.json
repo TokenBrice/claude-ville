@@ -50,7 +50,7 @@
             "id": "claude.opus-5-6", "provider": "claude", "match": ["opus-5-6"], "sample": "claude-opus-5-6",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheCreate": 5 }
         },
@@ -58,7 +58,7 @@
             "id": "claude.opus-5-5", "provider": "claude", "match": ["opus-5-5"], "sample": "claude-opus-5-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheCreate": 5 }
         },
@@ -66,7 +66,7 @@
             "id": "claude.opus-5", "provider": "claude", "match": ["opus-5"], "sample": "claude-opus-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -74,7 +74,7 @@
             "id": "claude.opus-4-8", "provider": "claude", "match": ["opus-4-8"], "sample": "claude-opus-4-8",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -82,7 +82,7 @@
             "id": "claude.opus-4-7", "provider": "claude", "match": ["opus-4-7"], "sample": "claude-opus-4-7",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -90,7 +90,7 @@
             "id": "claude.opus-4-6", "provider": "claude", "match": ["opus-4-6"], "sample": "claude-opus-4-6",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 1000000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -98,7 +98,7 @@
             "id": "claude.opus-4-5", "provider": "claude", "match": ["opus-4-5"], "sample": "claude-opus-4-5",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 200000, "pricing": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheCreate": 6.25 }
         },
@@ -148,7 +148,7 @@
             "id": "claude.opus", "provider": "claude", "match": ["opus"], "sample": "claude-opus-4-1",
             "label": "Claude Opus", "shortLabel": "Opus", "modelClass": "opus", "modelTier": "apex", "mood": "deliberate",
             "spriteId": "agent.claude.opus", "paletteKey": "claude", "color": "#ffe7a8",
-            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b", "agent.claude.opus.c"],
+            "spriteVariants": ["agent.claude.opus", "agent.claude.opus.b"],
             "trim": ["#ffe7a8", "#c8a3ff", "#f4b15f"], "accent": ["#fff4cf", "#d8bcff", "#ffca7a"],
             "contextWindow": 200000, "pricing": { "input": 15, "output": 75, "cacheRead": 1.5, "cacheCreate": 18.75 }
         },

@@ -225,6 +225,11 @@ test('body variants: base body without an agent id, one stable body per agent, e
     assert.equal(agentBodySpriteId('agent.x', null, 'a'), 'agent.x');
     // Rows without variants keep their single body for every agent.
     assert.equal(getModelVisualIdentity('claude-mythos-5-2', 'high', 'claude', 'agent-1').spriteId, 'agent.claude.mythos');
+    // Opus keeps only its two hatted/hooded female bodies.
+    const opusBodies = new Set(Array.from({ length: 64 }, (_, i) => (
+        getModelVisualIdentity('claude-opus-5-5', 'high', 'claude', `opus-${i}`).spriteId
+    )));
+    assert.deepEqual([...opusBodies].sort(), ['agent.claude.opus', 'agent.claude.opus.b']);
 });
 
 test('Fable and Astra bodies: three per model, stable per agent, base body without an id (FK-6)', () => {

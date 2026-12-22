@@ -270,7 +270,7 @@ test('AssetManager optional material misses never enter the albedo placeholder s
 test('AssetManager skips omitted character and terrain sidecars and loads Sonnet emission', async t => {
     const unlitIds = [
         'agent.claude.fable.b', 'agent.claude.fable.c', 'agent.claude.haiku', 'agent.claude.mythos',
-        'agent.claude.opus', 'agent.claude.opus.b', 'agent.claude.opus.c',
+        'agent.claude.opus', 'agent.claude.opus.b',
         'agent.codex.gpt56luna', 'agent.codex.gpt56luna.b', 'agent.codex.gpt56sol.b', 'agent.codex.gpt56sol.c',
         'agent.codex.gpt6astra.b', 'agent.codex.gpt6astra.c', 'agent.kimi.base', 'agent.zai.flash',
     ];

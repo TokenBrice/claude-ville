@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { existsSync, readFileSync } from 'node:fs';
 
+import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 import {
     COSMETIC_HEAD_ACCESSORIES,
     Compositor,
@@ -148,8 +149,8 @@ test('every cosmetic overlay is registered with a PNG, and the manifest flags co
         assert.match(manifest, new RegExp(`- id: ${id.replace(/\./g, '\\.')}\\n`), `${id} in manifest`);
         assert.ok(existsSync(new URL(`../../claudeville/assets/sprites/overlays/${id}.png`, import.meta.url)), `${id}.png on disk`);
     }
-    // Hatted sheets keep their authored headgear (Opus archmage hat, Luna helm).
-    for (const id of ['agent.claude.opus', 'agent.claude.sonnet', 'agent.codex.gpt56luna', 'agent.codex.gpt56sol']) {
+    // Hatted/hooded sheets keep their authored headgear (Opus archmage hat and hood, Luna helm).
+    for (const id of ['agent.claude.opus', 'agent.claude.opus.b', 'agent.claude.sonnet', 'agent.codex.gpt56luna', 'agent.codex.gpt56sol']) {
         const block = manifest.split(`  - id: ${id}\n`)[1]?.split('\n  - id: ')[0] || '';
         assert.match(block, /\n {4}headCovered: true\n/, `${id} is headCovered`);
     }
@@ -164,4 +165,32 @@ test('a hood back stamp closes its face opening with the cloth colour', () => {
     assert.deepEqual([...data.subarray(8, 12)], cloth);
     assert.deepEqual([...data.subarray(12, 16)], cloth);
     assert.deepEqual([...data.subarray(0, 4)], outline);
+});
+
+test('Opus bodies stay headCovered and never receive cosmetic headgear', () => {
+    const manifestUrl = new URL('../../claudeville/assets/sprites/manifest.yaml', import.meta.url);
+    const manifest = readFileSync(manifestUrl, 'utf8');
+    const seen = new Set();
+    for (const agentId of AGENT_IDS.slice(0, 60)) {
+        for (const effort of [null, 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+            const identity = getModelVisualIdentity('claude-opus-5-5', effort, 'claude', agentId);
+            seen.add(identity.spriteId);
+            const block = manifest.split(`  - id: ${identity.spriteId}\n`)[1]?.split('\n  - id: ')[0] || '';
+            const headCovered = /\n {4}headCovered: true\n/.test(block);
+            const headBare = /\n {4}headBare: true\n/.test(block);
+            assert.equal(headCovered, true, `${identity.spriteId} is headCovered`);
+            assert.equal(
+                resolveHeadAccessory({
+                    effortAccessory: identity.effortAccessory,
+                    allowEffort: identity.allowRuntimeEffortAccessory !== false,
+                    agentId,
+                    headCovered,
+                    headBare,
+                }),
+                null,
+                `${identity.spriteId} (${effort ?? 'none'}) receives no head overlay`,
+            );
+        }
+    }
+    assert.deepEqual([...seen].sort(), ['agent.claude.opus', 'agent.claude.opus.b']);
 });

@@ -216,7 +216,6 @@ const UNARMED_RUN_MODELS = {
     'agent.claude.mythos': ['claude-mythos-5-2', 'claude'],
     'agent.claude.opus': ['claude-opus-5-5', 'claude'],
     'agent.claude.opus.b': ['claude-opus-5-5', 'claude'],
-    'agent.claude.opus.c': ['claude-opus-5-5', 'claude'],
     'agent.claude.sonnet': ['claude-sonnet-4-5', 'claude'],
     'agent.claude.haiku': ['claude-haiku-3-5', 'claude'],
     'agent.zai.flash': ['glm-5.3-flash', 'zai'],

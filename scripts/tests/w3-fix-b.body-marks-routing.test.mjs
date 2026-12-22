@@ -134,11 +134,11 @@ function spriteStub(fields = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Body marks on all 47 real sheets: 0 % off-body pixels.
+// 1. Body marks on all 46 real sheets: 0 % off-body pixels.
 // ---------------------------------------------------------------------------
 
-test('rain shoulders, hem stitches and salt cuff land 100% on opaque body pixels on all 47 real sheets', () => {
-    assert.equal(SHEET_IDS.length, 47, 'forty-seven manifest character sheets');
+test('rain shoulders, hem stitches and salt cuff land 100% on opaque body pixels on all 46 real sheets', () => {
+    assert.equal(SHEET_IDS.length, 46, 'forty-six manifest character sheets');
     let cells = 0;
     let shoulderCells = 0;
     let stitchCells = 0;
@@ -186,7 +186,7 @@ test('rain shoulders, hem stitches and salt cuff land 100% on opaque body pixels
         }
     }
     assert.deepEqual(off.slice(0, 10), [], `${off.length} of ${markPixels} mark texels off the body`);
-    assert.ok(cells >= 47 * 80 * 0.95, `measured ${cells} body cells`);
+    assert.ok(cells >= 46 * 80 * 0.95, `measured ${cells} body cells`);
     assert.ok(shoulderCells / cells >= 0.98, `shoulders found on ${shoulderCells}/${cells}`);
     assert.ok(stitchCells / cells >= 0.95, `hem found on ${stitchCells}/${cells}`);
     assert.ok(cuffCells / cells >= 0.9, `cuff found on ${cuffCells}/${cells}`);

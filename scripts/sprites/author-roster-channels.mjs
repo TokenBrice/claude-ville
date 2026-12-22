@@ -41,7 +41,6 @@ const PROFILES = Object.freeze({
     'agent.claude.mythos': character('fabric'),
     'agent.claude.opus': character('fabric'),
     'agent.claude.opus.b': character('fabric'),
-    'agent.claude.opus.c': character('fabric'),
     'agent.claude.sonnet': {
         ...character('fabric', 0.12, ['#d59cfb', '#c15df4', '#dba4f2']),
         // Reviewed source palette (pass 2 crescent-staff body): exposed face,
