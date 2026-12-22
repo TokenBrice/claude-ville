@@ -2,6 +2,29 @@
 
 ---
 
+## v0.80.1 — *The Dyer's Lantern* · Dec 22, 2026
+
+A pass over the look of the village. Robes, lamp posts and flowers keep their colour after dark, raised terraces catch the sun, the dusk sea turns violet, and snow lies where it used to miss. The World also starts and runs more smoothly, and a lead that is waiting on its subagents no longer shows as **YOUR MOVE**.
+
+- **"Your move" waits for the crew.** A Claude lead whose turn has closed stays working while a subagent is still busy, including one that is quiet inside a long tool call (up to 30 minutes) or thinking (up to 5).
+- **Colour after dark.** Villagers keep the hue of their costume at night on all three renderers. Lamp posts, braziers, planters, flowers and benches take lamplight as standing objects instead of bleaching to the colour of the paving.
+- **Sunlight and shade.**
+  - The Lighthouse, Command, Archive and north-east terraces no longer lie in their own shadow all day. What stands on them still casts shade, and so do higher decks on lower ones.
+  - Wind in the trees no longer restarts the shade build, so shadows settle after a change of hour.
+  - Leafy crowns cast solid shade, the quarry aqueduct casts an open arch, and the Mine's rock is lit by its own facets.
+- **Sea.** The far sea mirrors the sky above the horizon, rose and violet at dusk instead of a grey band. Depth contours round the corners of the coast, the edge vignette no longer draws rings, and on WebGPU each part of the Harbor reflects from its own waterline.
+- **Winter.** Lying snow now covers the highland terraces, western outcrops, cape rocks, sea arch and offshore stacks, and caps the Archive, wall and Tavern greenery. On the GPU renderers snow has a gentler tone, with blue-violet shade and cream light.
+- **Villagers.**
+  - Claude Sonnet villagers wear one of six distinct cloaks: violet, teal, wine, ink, silver or umber.
+  - Tool glyphs are parchment instead of the working green, so NEEDS YOU bells stand out.
+  - Villagers hold their request letters in the raised fist, and no longer stand inside planters.
+- **Smoother World.**
+  - The hidden 2D backdrop is not painted while the GPU frame covers it, and the switch from WebGL2 to WebGPU at startup reuses the baked terrain.
+  - WebGPU extras such as light shafts switch off only under sustained GPU load, and return once it has passed.
+- **Tests and baselines.** Adds coverage for night colour, snow cover, cloaks, letter grips, standing room, backdrop skipping and deck shade, and refreshes all six WebGPU golden baselines for the new look.
+
+---
+
 ## v0.80.0 — *The Waiting Bench* · Dec 22, 2026
 
 A lead that finishes its turn is no longer "idle": it takes a seat, shows **YOUR MOVE**, and waits for you. The top bar, sidebar, Dashboard and World now separate agents that need an answer from agents that are done and ready for your next prompt, and the Activity Panel shows what they finished with.
