@@ -87,6 +87,10 @@ test('the Spend Map trigger names the rate, observation start and partial covera
     assert.equal(els.tokens.textContent, '234.0M');
     assert.equal(els.rate.textContent, '98.7K/h\npartial');
     assert.match(els.rateWrap.getAttribute('aria-label'), /234.0M TOKENS SINCE 18:45 98.7K\/h, partial.*Open Spend Map/);
+    assert.match(els.rateWrap.dataset.tip, /while ClaudeVille was open in this browser, since 18:45/);
+    bar.spendLedger.coverage = () => ({ since, dayStart: since - 120_000, fromServer: true });
+    bar._renderSpend(false);
+    assert.match(els.rateWrap.dataset.tip, /counted by the ClaudeVille server whether or not a page was open, since 18:45/);
     bar._renderSpend(true);
     assert.equal(els.rate.textContent, '');
     assert.doesNotMatch(els.rateWrap.getAttribute('aria-label'), /234|98.7/);

@@ -261,8 +261,10 @@ test('council-fleet folds its crew behind one toggle naming all 20, attention ou
 
     // The rendered toggle.
     const sidebar = Object.create(Sidebar.prototype);
-    const group = { className: '', style: { setProperty() {} }, _sidebarRefs: { toggle: fakeNode(), count: fakeNode() } };
-    sidebar._patchCrewGroup(group, plan, { accent: '#4c9a4c' });
+    const group = { className: '', style: { setProperty() {} }, _sidebarRefs: { toggle: fakeNode(), count: fakeNode(), progress: fakeNode() } };
+    sidebar._patchCrewGroup(group, plan, { accent: '#4c9a4c' }, '57/71 done · 2 failed\nReview');
+    assert.equal(group._sidebarRefs.progress.textContent, '57/71 done · 2 failed\nReview');
+    assert.equal(group._sidebarRefs.progress.getAttribute('data-tip'), '57/71 done · 2 failed · Review');
     assert.equal(group._sidebarRefs.count.textContent, '20 crew');
     assert.equal(group._sidebarRefs.toggle.hidden, false);
     assert.equal(group._sidebarRefs.toggle.getAttribute('aria-expanded'), 'false');

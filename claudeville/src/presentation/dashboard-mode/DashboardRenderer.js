@@ -4,7 +4,7 @@ import { bucketAgents, bucketCounts, bucketForAgent, bucketForStatus, isActionab
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
-import { annotateMendBrackets, deriveChildProgress, executionChildId, toolExitChip } from '../shared/ToolHistoryView.js';
+import { annotateMendBrackets, childProgressTitle, deriveChildProgress, toolExitChip } from '../shared/ToolHistoryView.js';
 import { AvatarCanvas } from '../shared/AvatarCanvas.js';
 import { EMPTY_VILLAGE_VIGNETTE_PATH, createProviderCrestNode } from '../shared/UiAssets.js';
 import {
@@ -24,10 +24,11 @@ import {
     tapeSpanForAge,
 } from './ObservedCallTape.js';
 import { i18n } from '../../config/i18n.js';
+import { isClaudeSubagent } from '../../application/SpendLedger.js';
 import { sessionDetailsService } from '../shared/SessionDetailsService.js';
 import { SESSION_DETAIL_REFRESH_INTERVAL } from '../../config/constants.js';
 import { replaceChildren } from '../shared/DomSafe.js';
-import { normalizeCostSource, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
+import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import {
     antigravityQuotaFacts,
     claudeQuotaFacts,
@@ -78,6 +79,7 @@ import {
     projectProfile,
     providerPresentation,
     bucketWord,
+    crewProgressText,
     statusWord,
     waitReasonLabel,
     toolHistoryNodes,
@@ -393,9 +395,9 @@ function blockerText(agent, reason = waitReasonLabel(agent)) {
 }
 
 /**
- * 7.7 — the NOW column: the blocker for an exception, else the live tool
- * call, else the status word with the last observed message (labelled
- * `last:` so it never reads as current work).
+ * 7.7 — the NOW column: the blocker for an exception, else the running
+ * script or live tool call, else the status word with the last observed
+ * message (labelled `last:` so it never reads as current work).
  */
 function rowNow(agent) {
     const status = normalizeStatus(agent?.status);
@@ -406,6 +408,11 @@ function rowNow(agent) {
     }
     if (BELL_STATUS_WORD[status]) {
         return { kind: 'blocker', lead: BELL_STATUS_WORD[status], detail: blockerText(agent) };
+    }
+    // A script's own description, not the wrapper it runs through.
+    if (agent?.script && status === 'working') {
+        const { name, detail } = currentToolPresentation(agent);
+        return { kind: 'tool', lead: name, detail: cleanMessage(detail, 96), title: [name, detail].filter(Boolean).join(': ') };
     }
     if (agent?.currentTool) {
         return {
@@ -440,10 +447,16 @@ function statusSinceMs(agent, now = Date.now()) {
     return Number.isFinite(since) && since > 0 ? Math.max(0, now - since) : null;
 }
 
+// Two agents editing one file in one checkout. A lead's file read by its
+// helper, or one file edited in two worktrees, is routine and stays muted.
+function isEditClash(collision) {
+    return collision?.kind === 'write-write';
+}
+
 function rowExceptionRank(agent) {
     const statusRank = ROW_STATUS_RANK[normalizeStatus(agent?.status)] ?? 7;
     if (statusRank <= 2) return statusRank;
-    if (collisionsForAgent(agent).length) return 3;
+    if (collisionsForAgent(agent).some(isEditClash)) return 3;
     // A finished lead waits on you: after every alarm, before the live work.
     if (isYourMove(agent)) return 4;
     return statusRank + 2;
@@ -500,6 +513,74 @@ export function sectionHealthCounts(agents) {
 export function leadIdFor(agent) {
     const lead = String(agent?.rootSessionId || agent?.parentSessionId || '');
     return lead && lead !== String(agent?.id || '') ? lead : '';
+}
+
+function ownCost(agent, usage) {
+    const cost = sessionCost(agent, usage);
+    const source = normalizeCostSource(cost.source);
+    if (cost.usd === null) return { usd: null, source, unknownModel: false, short: '—', title: 'Cost unavailable' };
+    return {
+        usd: cost.usd,
+        source,
+        unknownModel: cost.unknownModel === true,
+        short: `${source === 'provider' ? '' : '≈'}${formatCost(cost.usd)}`,
+        title: costSourceTitle(cost, agent.provider || 'provider'),
+    };
+}
+
+// A Claude session's own total, or its `crewCost`, holds every subagent that ran
+// inside it, but no MCP job or delegate.
+function inSessionFigure(agent, agents) {
+    let one = agent;
+    for (let depth = 0; one && isClaudeSubagent(one) && depth < 8; depth++) {
+        one = agents.get(leadIdFor(one));
+        if (one?.cost?.includesSubagents || one?.crewCost) return true;
+    }
+    return false;
+}
+
+/**
+ * What a lead's crew cost beyond the lead's own figure, helpers of helpers
+ * included: the server's figure for its own subagents, those that left included
+ * (`agent.crewCost`), else the listed ones, unless the lead's total covers them,
+ * plus every listed job and delegate. Null without a priced helper to add.
+ */
+function crewCost(lead, agents) {
+    if (!agents) return null;
+    const leadId = String(lead?.id || '');
+    const crew = { usd: 0, helpers: 0, unpriced: 0, estimated: false, partial: false };
+    const addServed = ({ usd, agents: helpers, availability }) => {
+        crew.usd += usd;
+        crew.helpers += helpers;
+        crew.estimated = true;
+        crew.partial ||= availability === 'partial';
+    };
+    if (lead?.crewCost && !lead.cost?.includesSubagents) addServed(lead.crewCost);
+    for (const member of agents.values()) {
+        if (String(member.id) === leadId) continue;
+        let above = leadIdFor(member);
+        for (let depth = 0; above && above !== leadId && depth < 8; depth++) above = leadIdFor(agents.get(above));
+        if (above !== leadId || inSessionFigure(member, agents)) continue;
+        const cost = sessionCost(member);
+        if (cost.usd === null) {
+            crew.unpriced++;
+            continue;
+        }
+        crew.helpers++;
+        crew.estimated ||= cost.source !== 'provider';
+        if (member.crewCost && !cost.includesSubagents) {
+            crew.usd += ownShare(member, cost.usd);
+            addServed(member.crewCost);
+        } else crew.usd += cost.usd;
+    }
+    return crew.helpers ? crew : null;
+}
+
+// A `partial` total holds an unknown part of what the crew spent: only what the
+// session's own tokens cost is surely its own.
+function ownShare(agent, usd) {
+    if (agent.cost?.availability !== 'partial') return usd;
+    return Math.min(usd, TokenUsage.estimateCost(agent.tokens, agent.model, agent.provider).usd ?? usd);
 }
 
 /**
@@ -643,7 +724,6 @@ export class DashboardRenderer {
         this.detailUsage = new Map();
         this.toolHistoryRenderSignatures = new Map();
         this._cardRenderSignatures = new Map();
-        this._executionChildIdsByParent = new Map();
         this._selectedAgentId = null;
         this._renderedSelectedAgentId = null;
         this._selectionDirty = false;
@@ -741,14 +821,8 @@ export class DashboardRenderer {
                 }
                 if (!this._flushRender) {
                     this._renderAgentUpdate(agent);
-                    const parent = parentId && parentId !== selfId ? this.world.agents.get(parentId) : null;
-                    const parentCard = parent ? this.cards.get(parentId) : null;
-                    if (parent && parentCard) this._updateChildProgress(parentCard, parent);
-                    if (leadId && leadId !== parentId && leadId !== selfId) {
-                        const lead = this.world.agents.get(leadId);
-                        const leadCard = this.cards.get(leadId);
-                        if (lead && leadCard) this._updateChildProgress(leadCard, lead);
-                    }
+                    if (parentId && parentId !== selfId) this._updateLead(parentId);
+                    if (leadId && leadId !== parentId && leadId !== selfId) this._updateLead(leadId);
                     if (this._bellEl && selfId) {
                         for (const childCard of this._bellEl.children) {
                             const childId = childCard.dataset?.agentId;
@@ -765,7 +839,6 @@ export class DashboardRenderer {
         };
         this._onAgentRemoved = (agent) => {
             if (agent.id === this._attentionRevealId) this._attentionRevealId = null;
-            this._executionChildIdsByParent.delete(String(agent.id));
             this._parentKeys.delete(String(agent.id));
             this._tapes?.forget(agent.id);
             this._hours?.forget(agent.id);
@@ -1547,6 +1620,16 @@ export class DashboardRenderer {
         this._updateCard(cardEl, agent);
     }
 
+    // A helper changed: its lead's count and with-crew cost follow.
+    _updateLead(leadId) {
+        const lead = this.world.agents.get(leadId);
+        const card = this.cards.get(leadId);
+        if (!lead || !card) return;
+        this._updateChildProgress(card, lead);
+        this._renderUsageFooter(card, this._usageFooterFor(lead, this.selection.isSelected(leadId) ? this.detailUsage.get(leadId) : null));
+        if (this._columnSort && card._sortValue !== this._columnSortValue(lead)) this._queueFlush({ render: true });
+    }
+
     // UI-3 — one render per message. A WebSocket message upserts every
     // changed agent synchronously, so the work queued here runs once, after
     // the last of them: a full render when a card must move, else only the
@@ -1799,7 +1882,8 @@ export class DashboardRenderer {
             if (String(candidate.parentSessionId || '') === id) return true;
         }
         const supplied = Number(agent?.taskProgress?.total);
-        return (Number.isFinite(supplied) && supplied > 0)
+        return agent?.crewProgress?.started > 0
+            || (Number.isFinite(supplied) && supplied > 0)
             || (String(agent?.provider || 'claude').toLowerCase() === 'claude'
                 && Array.isArray(agent?.tasks) && agent.tasks.length > 0);
     }
@@ -1896,7 +1980,7 @@ export class DashboardRenderer {
                 <span class="dash-card__tape"></span>
                 <span class="dash-card__for"></span>
                 <span class="dash-card__usage-tokens"><span class="dash-card__usage-new"></span><span class="dash-card__usage-cache"></span></span>
-                <span class="dash-card__usage-cost"></span>
+                <span class="dash-card__usage-cost"><span class="dash-card__usage-total"></span><span class="dash-card__usage-crew"></span></span>
                 <span class="dash-card__work-cell"><span class="dash-card__work-summary"></span></span>
                 <span class="dash-card__children-cell">
                     <span class="dash-card__children"></span>
@@ -2056,6 +2140,8 @@ export class DashboardRenderer {
             silent: card.querySelector('.dash-card__silent'),
             usageCache: card.querySelector('.dash-card__usage-cache'),
             usageCost: card.querySelector('.dash-card__usage-cost'),
+            usageTotal: card.querySelector('.dash-card__usage-total'),
+            usageCrew: card.querySelector('.dash-card__usage-crew'),
             buildingEmblem: card.querySelector('.dash-card__building-emblem'),
             strip: card.querySelector('.dash-card__strip'),
             stripCount: card.querySelector('.dash-card__strip-count'),
@@ -2323,7 +2409,7 @@ export class DashboardRenderer {
         }
         const footer = this._usageFooterFor(agent, null);
         const usageText = status === 'rate_limited' && footer.tokensShort !== '—'
-            ? `${footer.tokensShort} tokens · ${footer.costShort} this session`
+            ? `${footer.tokensShort} tokens · ${footer.ownCostShort} this session`
             : '';
         this._setText(refs.usage, usageText);
         refs.usage.hidden = !usageText;
@@ -2917,6 +3003,8 @@ export class DashboardRenderer {
             agent.pendingTool || '',
             agent.currentTool || '',
             agent.currentToolInput || '',
+            agent.script?.tool || '',
+            agent.script?.description || '',
             agent.lastMessage || '',
             agent.projectPath || '',
             agent.hobotnica?.threadId || '',
@@ -3010,7 +3098,7 @@ export class DashboardRenderer {
 
             // 7.7 — NOW merges the old PHASE / BLOCKER / message cells.
             refs.now.className = `dash-card__now dash-card__now--${now.kind}`;
-            refs.nowIcon.replaceChildren(...(now.kind === 'tool' ? [pixelIcon(toolCategory(agent.currentTool))] : []));
+            refs.nowIcon.replaceChildren(...(now.kind === 'tool' ? [pixelIcon(toolCategory(agent.currentTool || agent.script?.tool))] : []));
             this._setText(refs.phase, now.lead);
             this._setText(refs.phaseDetail, now.detail);
             refs.now.title = now.title || `${now.lead} ${now.detail}`.trim();
@@ -3121,23 +3209,29 @@ export class DashboardRenderer {
         const summary = cardEl._elements?.workSummary;
         const writes = workingSet.filter(item => item.op === 'write').length;
         const reads = workingSet.filter(item => item.op === 'read').length;
-        const leadPath = collisions[0]?.path || workingSet[0]?.path || '';
+        // The row names its loudest kind: an edit clash, a shared file, then
+        // one that only meets at merge.
+        const clashes = collisions.filter(isEditClash);
+        const shared = collisions.filter(collision => collision.kind !== 'write-write-worktree');
+        const loudest = [clashes, shared, collisions].find(group => group.length) || [];
+        const overlapText = !loudest.length ? '' : `${loudest.length} ${shared.length ? 'overlap' : 'at merge'}`;
+        const leadPath = loudest[0]?.path || workingSet[0]?.path || '';
         const counts = [writes ? `${writes} write` : '', reads ? `${reads} read` : ''].filter(Boolean);
-        const prefix = collisions.length ? `${collisions.length} overlap` : counts.join(' · ');
+        const prefix = overlapText || counts.join(' · ');
         const summaryText = leadPath
             ? `${prefix}${prefix ? ' · ' : ''}${formatToolDetail(leadPath, { max: 38, projectPath: agent.projectPath || '' })}`
             : '—';
         this._setText(summary, summaryText);
         if (summary) summary.title = leadPath;
-        summary?.parentElement?.classList.toggle('dash-card__work-cell--collision', collisions.length > 0);
+        summary?.parentElement?.classList.toggle('dash-card__work-cell--collision', clashes.length > 0);
         // W4.4 (F4/R11) — compact inline chip in NOW whenever the wide WORKING SET
         // column is below the 30 % grid allocation threshold.
         const uniqueFiles = new Set(workingSet.map(item => item?.path).filter(Boolean)).size;
         const inlineWork = uniqueFiles > 0
             ? `${uniqueFiles} ${uniqueFiles === 1 ? 'file' : 'files'}`
-            : (collisions.length > 0 ? `${collisions.length} overlap` : '');
+            : overlapText;
         cardEl._inlineWorkText = inlineWork;
-        cardEl._inlineWorkCollision = collisions.length > 0;
+        cardEl._inlineWorkCollision = clashes.length > 0;
         cardEl._inlineWorkTitle = summaryText;
         this._syncRowInlineChips(cardEl);
         const signature = JSON.stringify([workingSet, collisions]);
@@ -3169,8 +3263,10 @@ export class DashboardRenderer {
                 .map(id => this.world.agents.get(String(id))?.name || String(id));
             const row = document.createElement('div');
             row.className = 'dash-card__tool-detail';
-            row.textContent = `OVERLAP: ${collision.path} with ${others.join(', ')}`;
-            row.style.color = collision.kind === 'write-write'
+            row.textContent = collision.kind === 'write-write-worktree'
+                ? `MEETS AT MERGE: ${collision.path} with ${others.join(', ')} in another worktree`
+                : `OVERLAP: ${collision.path} with ${others.join(', ')}`;
+            row.style.color = isEditClash(collision)
                 ? 'var(--cv-status-errored, #e06c5b)'
                 : 'var(--cv-text-muted, #8b8b9e)';
             rows.appendChild(row);
@@ -3185,12 +3281,7 @@ export class DashboardRenderer {
         const parentId = String(agent.id);
         const children = [...this.world.agents.values()]
             .filter(candidate => String(candidate.id) !== parentId && String(candidate.parentSessionId || '') === parentId);
-        const previousChildIds = this._executionChildIdsByParent.get(parentId) || [];
-        const progress = deriveChildProgress(agent, children, { previousChildIds });
-        this._executionChildIdsByParent.set(
-            parentId,
-            children.map((child, index) => executionChildId(child, index)),
-        );
+        const progress = deriveChildProgress(agent, children);
         const hasTaskProgress = progress.total > 0
             || children.length > 0
             || (String(agent.provider || 'claude').toLowerCase() === 'claude'
@@ -3206,25 +3297,26 @@ export class DashboardRenderer {
             target.title = agent.parentSessionId ? `Parent ${agent.parentSessionId}` : 'No child agents';
             this._setText(sourceEl, '');
             sourceEl?.removeAttribute('title');
-            sourceEl?.classList.remove('dash-card__children-source--exact', 'dash-card__children-source--inferred');
+            sourceEl?.classList.remove('dash-card__children-source--exact', 'dash-card__children-source--inferred', 'dash-card__children-source--crew');
             return;
         }
         const kidCount = Math.max(children.length, Number(progress.total) || 0);
-        cardEl._inlineKidsText = kidCount > 0 ? `▸ ${kidCount}` : '';
-        cardEl._inlineKidsTitle = `${progress.done}/${progress.total} done`;
+        const doneText = `${progress.done}/${progress.total} done`;
+        const text = progress.countedBy ? crewProgressText(agent.crewProgress) : doneText;
+        // A counted crew's failures and phase say more than the word EXACT, on a line of their own.
+        const crewNote = [progress.failed ? `${progress.failed} failed` : '', progress.phase].filter(Boolean).join(' · ');
+        const sourceTitle = childProgressTitle(progress);
+        cardEl._inlineKidsText = progress.countedBy ? `▸ ${text}` : (kidCount > 0 ? `▸ ${kidCount}` : '');
+        cardEl._inlineKidsTitle = [text, progress.phase, sourceTitle].filter(Boolean).join(' · ');
         this._syncRowInlineChips(cardEl);
-        this._setText(target, `${progress.done}/${progress.total} done`);
+        this._setText(target, doneText);
         target.title = children.length
             ? children.map(child => `${child.name || child.id}: ${child.isDeparted ? 'Unknown' : agentStatusWord(child)}`).join('; ')
-            : 'Task-store progress';
-        this._setText(sourceEl, String(progress.source || 'inferred').toUpperCase());
-        sourceEl?.classList.remove('dash-card__children-source--exact', 'dash-card__children-source--inferred');
-        sourceEl?.classList.add(`dash-card__children-source--${progress.source || 'inferred'}`);
-        if (sourceEl) {
-            sourceEl.title = progress.source === 'exact'
-                ? 'Exact progress from the Claude task store'
-                : 'Inferred from observed child sessions; disappearance is unknown';
-        }
+            : sourceTitle;
+        this._setText(sourceEl, crewNote || String(progress.source || 'inferred').toUpperCase());
+        sourceEl?.classList.remove('dash-card__children-source--exact', 'dash-card__children-source--inferred', 'dash-card__children-source--crew');
+        sourceEl?.classList.add(`dash-card__children-source--${crewNote ? 'crew' : progress.source || 'inferred'}`);
+        if (sourceEl) sourceEl.title = [crewNote, sourceTitle].filter(Boolean).join(' · ');
     }
 
     // A lane card keeps its silhouette: the kid strip opens only while the
@@ -3273,7 +3365,8 @@ export class DashboardRenderer {
         if (!strip) return;
         const signature = JSON.stringify(children.map(child => [
             child.id, child.name, mcpJobLabel(child) || child.role, child.agentType, normalizeStatus(child.status), child.isDeparted === true,
-            child.currentTool || '', child.currentToolInput || '', child.projectPath || '',
+            child.currentTool || '', child.currentToolInput || '', child.script?.description || '', child.projectPath || '',
+            ownCost(child).short,
         ]).concat([[agent.projectPath || '', this._crewSize(String(agent.id)), this._expandedLeads.has(String(agent.id))]]));
         if (strip._kidSignature === signature) return;
         strip._kidSignature = signature;
@@ -3324,7 +3417,9 @@ export class DashboardRenderer {
                 className: 'dash-card__kid-status',
                 textContent: child.isDeparted ? 'unknown' : agentStatusWord(child, 'lower'),
             });
-            row.append(hook, face, name, detail, state);
+            const { short, title } = ownCost(child);
+            const cost = Object.assign(document.createElement('span'), { className: 'dash-card__kid-cost', textContent: short, title });
+            row.append(hook, face, name, detail, cost, state);
             row.title = `Select ${child.name || id}`;
             row.addEventListener('click', (event) => {
                 event.stopPropagation();
@@ -3595,27 +3690,29 @@ export class DashboardRenderer {
     _usageFooterFor(agent, detailUsage) {
         const usage = TokenUsage.normalize(detailUsage || agent?.tokens || null);
         const cells = rowTokenCells(usage);
-        const supplied = agent?.cost;
-        const source = normalizeCostSource(supplied?.source);
-        // A re-estimate from this session's own counts would drop its subagents.
-        const cost = source === 'estimate' && !supplied?.includesSubagents
-            ? TokenUsage.estimateCost(usage, agent.model, agent.provider)
-            : supplied;
-        const approximate = source !== 'provider';
-        const costUnavailable = !cost || cost.usd == null;
+        const own = ownCost(agent, usage);
+        const crew = crewCost(agent, this.world?.agents);
+        const total = crew ? Math.max(own.usd || 0, ownShare(agent, own.usd || 0) + crew.usd) : own.usd;
+        const approximate = own.source !== 'provider' || crew?.estimated === true;
+        const served = Boolean(agent?.crewCost || agent?.cost?.includesSubagents);
+        const crewTitle = crew
+            ? `${agent.cost?.availability === 'partial' ? `≈${formatCost(total - crew.usd)}` : own.short} for this session + ${crew.estimated ? '≈' : ''}${formatCost(crew.usd)} for ${crew.helpers} ${served ? '' : 'listed '}${crew.helpers === 1 ? 'helper' : 'helpers'}${crew.unpriced ? ` (${crew.unpriced} more without a cost)` : ''}; ${served ? 'subagents that have left are counted' : 'helpers that have left are not counted'}${crew.partial ? ', but some are not read yet' : ''} · `
+            : '';
         return {
             tokens: cells.title,
-            cost: costUnavailable ? 'Cost unavailable' : `${approximate ? '~' : ''}${formatCost(cost.usd)}`,
+            cost: total === null ? 'Cost unavailable' : `${approximate ? '~' : ''}${formatCost(total)}`,
             tokensShort: cells.newShort,
             cacheShort: cells.cacheShort,
             partial: usage.availability === 'partial',
-            costShort: costUnavailable ? '—' : `${approximate ? '≈' : ''}${formatCost(cost.usd)}`,
-            costTitle: costUnavailable ? 'Cost unavailable' : costSourceTitle(cost, agent.provider || 'provider'),
-            source: costUnavailable ? 'unavailable' : source,
-            unknownModel: !costUnavailable && cost.unknownModel === true,
+            costShort: total === null ? '—' : `${approximate ? '≈' : ''}${formatCost(total)}`,
+            crewShort: !crew ? '' : crew.partial ? 'some crew' : 'with crew',
+            ownCostShort: own.short,
+            costTitle: `${crewTitle}${own.title}`,
+            source: total === null ? 'unavailable' : own.source,
+            unknownModel: own.unknownModel,
             sortValues: {
                 tokens: usage.availability === 'unavailable' ? null : TokenUsage.newTokens(usage),
-                cost: costUnavailable ? null : Number(cost.usd),
+                cost: total,
             },
         };
     }
@@ -3627,7 +3724,8 @@ export class DashboardRenderer {
         this._setText(refs.usageCache, footer.cacheShort || '');
         refs.usageTokens.classList.toggle('dash-card__usage-tokens--partial', footer.partial === true);
         refs.usageTokens.title = footer.tokens;
-        this._setText(refs.usageCost, footer.costShort ?? footer.cost);
+        this._setText(refs.usageTotal, footer.costShort ?? footer.cost);
+        this._setText(refs.usageCrew, footer.crewShort);
         const unavailable = footer.source === 'unavailable';
         refs.usageCost.classList.toggle('dash-card__usage-cost--default-rate', !unavailable && footer.unknownModel === true);
         refs.usageCost.title = unavailable

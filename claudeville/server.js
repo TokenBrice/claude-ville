@@ -13,6 +13,7 @@ const {
 } = require('./adapters/gitEvents');
 const usageQuota = require('./services/usageQuota');
 const villageWeather = require('./services/villageWeather');
+const { createSpendJournal, DATE_KEY } = require('./services/spendJournal');
 const {
   createHttpStatic, isClientStaticPath, normalizedHeader, readJsonBody, sendApiPayload, sendError, sendJson,
 } = require('./server/httpStatic');
@@ -87,6 +88,7 @@ const perf = createPerfRoutes({
   WATCH_DYNAMIC_CAP,
   WATCH_ACTIVE_PROBE_CAP,
 });
+const spend = createSpendJournal({ adapters });
 const watch = createWatchManager({
   SERVER_IDENTITY,
   claudeAdapter,
@@ -98,6 +100,7 @@ const watch = createWatchManager({
   recordBroadcast: perf.recordBroadcast,
   recordWatchFailureDetail: perf.recordWatchFailureDetail,
   sampleLinuxWatcherCount: perf.sampleLinuxWatcherCount,
+  onSessionsCollected: sessions => spend.observe(sessions),
 });
 const portraits = createPortraitRoutes({
   bootId: SERVER_IDENTITY.bootId,
@@ -250,6 +253,16 @@ function handleGetUsage(req, res) {
   sendApiPayload(res, 'Failed to fetch usage', () => usageQuota.fetchUsage(), 'Unable to load usage information.');
 }
 
+/**
+ * GET /api/spend?date=YYYY-MM-DD
+ * One day's spend by provider, project and job; today without a date
+ */
+function handleGetSpend(req, res, parsedUrl) {
+  const date = parsedUrl.searchParams.get('date');
+  if (date !== null && !DATE_KEY.test(date)) return sendError(res, 400, 'date must be YYYY-MM-DD');
+  sendApiPayload(res, 'Failed to read spend', () => spend.read(date), 'Unable to load spend information.');
+}
+
 async function handleGetWeather(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   // A custom header keeps a cross-site navigation or embed from opting in.
@@ -274,6 +287,7 @@ const API_ROUTES = {
     ['/api/session-detail', handleGetSessionDetail],
     ['/api/providers', handleGetProviders],
     ['/api/usage', handleGetUsage],
+    ['/api/spend', handleGetSpend],
     ['/api/weather', handleGetWeather],
     ['/api/perf', perf.handleGetPerf],
     ['/api/changelog', staticFiles.handleGetChangelog],
@@ -309,6 +323,7 @@ const POST_ONLY_API_ROUTES = new Set([
 ]);
 
 const GET_ONLY_API_ROUTES = new Set([
+  '/api/spend',
   '/api/portrait',
   '/api/portrait/status',
   '/api/illuminator/status',
@@ -423,6 +438,7 @@ function startServer() {
         onChange: () => watch.markProviderDataDirty({ kind: 'overlay', reason: 'usage-quota' }, null, { coalesce: false }),
         codexRateLimits: () => codexAdapter?.getRateLimitObservation?.() || null,
       });
+      void spend.start();
       watch.startFileWatcher(watchPaths);
       ws.startWebSocketHeartbeat();
     }, STARTUP_BOOTSTRAP_DELAY_MS);
@@ -453,6 +469,7 @@ function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess = true
   startupTimer = null;
   shutdownGitEnrichmentWorker();
   usageQuota.shutdown?.();
+  void spend.stop();
 
   watch.clearWatchers();
   staticFiles.clearStaticEtagCache();

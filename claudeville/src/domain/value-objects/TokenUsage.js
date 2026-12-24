@@ -9,6 +9,8 @@ const DEFAULT_TOKEN_USAGE = {
     cacheRead: 0,
     cacheCreate: 0,
     cacheWrite: 0,
+    // The one-hour part of cacheCreate, which Claude bills at twice the input rate.
+    cacheCreate1h: 0,
     totalInput: 0,
     totalOutput: 0,
     reasoningTokens: 0,
@@ -83,6 +85,7 @@ export class TokenUsage {
                 contextWindowMax: normalizeNumber(raw.contextWindowMax ?? raw.contextWindowLimit ?? raw.context_window_max ?? raw.context_window_limit ?? raw.context_max),
                 turnCount: normalizeNumber(raw.turnCount ?? raw.turn_count ?? raw.numTurns),
                 cacheWrite: normalizeNumber(raw.cacheWrite ?? raw.cache_create ?? raw.cacheCreate),
+                cacheCreate1h: normalizeNumber(raw.cacheCreate1h),
                 reasoningTokens: normalizeNumber(raw.reasoningTokens ?? raw.reasoning),
                 reasoningInOutput: raw.reasoningInOutput === true,
             };
@@ -100,6 +103,7 @@ export class TokenUsage {
             cacheRead,
             cacheCreate,
             cacheWrite: coerceTokenField(raw, FIELD_ALIASES.cacheWrite) || cacheCreate,
+            cacheCreate1h: normalizeNumber(raw.cacheCreate1h),
             totalInput: coerceTokenField(raw, FIELD_ALIASES.totalInput) || input,
             totalOutput: coerceTokenField(raw, FIELD_ALIASES.totalOutput) || output,
             contextWindow: coerceTokenField(raw, FIELD_ALIASES.contextWindow),
@@ -138,13 +142,15 @@ export class TokenUsage {
         // provider already counts them inside output (e.g. Codex) to avoid
         // double pricing.
         const billableReasoning = usage.reasoningInOutput ? 0 : usage.reasoningTokens;
+        // As the server prices them (adapters/sessionPresentation.js).
+        const longWrites = provider === 'claude' ? usage.cacheCreate1h : 0;
         const estimate = {
             availability: usage.availability,
             usd: !rate || usage.availability === 'unavailable' ? null : (
                 usage.input * rate.input +
                 (usage.output + billableReasoning) * rate.output +
                 usage.cacheRead * rate.cacheRead +
-                usage.cacheCreate * rate.cacheCreate
+                (usage.cacheCreate - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input
             ) / 1000000,
             rateMatch: match || null,
             unknownModel: !rate || isDefault || isGuess === true,
@@ -155,4 +161,30 @@ export class TokenUsage {
         });
         return estimate;
     }
+}
+
+/**
+ * What a session cost: the server's figure whenever there is one, else an
+ * estimate from `usage`. The Dashboard row, the Activity Panel and the pin
+ * comparison all read this, so they cannot disagree. `usd: null` is unavailable.
+ */
+export function sessionCost(agent, usage = agent?.tokens) {
+    const supplied = agent?.cost;
+    if (supplied?.usd === null || supplied?.availability === 'unavailable') return { ...supplied, usd: null };
+    if (supplied && Number.isFinite(Number(supplied.usd))) {
+        return {
+            usd: Math.max(0, Number(supplied.usd)),
+            availability: supplied.availability,
+            source: normalizeCostSource(supplied.source),
+            rateMatch: supplied.rateMatch ?? null,
+            rateRevision: supplied.rateRevision || TokenUsage.rateRevision,
+            unknownModel: supplied.unknownModel === true,
+            includesSubagents: supplied.includesSubagents === true,
+        };
+    }
+    return {
+        ...TokenUsage.estimateCost(usage, agent?.model, agent?.provider),
+        source: 'estimate',
+        rateRevision: TokenUsage.rateRevision,
+    };
 }

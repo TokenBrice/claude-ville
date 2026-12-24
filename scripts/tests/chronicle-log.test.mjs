@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { ChronicleLog, commitSubject, summarizeDay, ChronicleEventKind } from '../../claudeville/src/application/ChronicleLog.js';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
 test('a plain subject line passes through', () => {
     assert.equal(commitSubject({ label: 'feat: harbor lights' }), 'feat: harbor lights');
@@ -120,6 +121,48 @@ test('a reload does not re-announce agents already in town', async () => {
 
     const arrivals = store.rows.filter((r) => r.kind === 'arrived');
     assert.equal(arrivals.length, 1);
+});
+
+test('two open tabs write one day book, and the other takes over when the writer closes', async (t) => {
+    const rows = new Map();
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: key => rows.get(key) ?? null,
+        setItem: (key, value) => rows.set(key, value),
+        removeItem: key => rows.delete(key),
+    } });
+    t.after(() => {
+        if (original) Object.defineProperty(globalThis, 'localStorage', original);
+        else delete globalThis.localStorage;
+    });
+    const store = fakeStore();
+    const tabs = [new ChronicleLog({ store }).start(), new ChronicleLog({ store }).start()];
+    t.after(() => Promise.all(tabs.map(tab => tab.stop())));
+    await Promise.all(tabs.map(tab => tab.flush()));
+    const kinds = () => store.rows.map(row => row.kind);
+
+    const announced = [];
+    t.after(eventBus.on('chronicle:recorded', record => announced.push(record.kind)));
+    // The other tab can hear of an event first; it still leaves the writing.
+    for (const tab of [...tabs].reverse()) tab._onAdded(agent('a'));
+    await Promise.all(tabs.map(tab => tab.flush()));
+    assert.deepEqual(kinds(), ['arrived']);
+    assert.deepEqual(announced, ['arrived', 'arrived'], 'each page still hears its own events');
+
+    // Only a tab in World mode sees a mend, so it stores it without the lease.
+    const mend = { resultId: 'result-1', agent: agent('a'), signature: 'npm test', failedExit: 1, at: Date.now() };
+    tabs[1]._onMended(mend);
+    await tabs[1].flush();
+    assert.deepEqual(kinds(), ['arrived', 'mended']);
+    tabs[0]._onMended(mend);
+    await tabs[0].flush();
+    assert.equal(new Set(store.rows.filter(row => row.kind === 'mended').map(row => row.id)).size, 1, 'a second tab overwrites it');
+    store.rows.length = 1;
+
+    void tabs[0].stop();
+    tabs[1]._onRemoved(agent('a'));
+    await tabs[1].flush();
+    assert.deepEqual(kinds(), ['arrived', 'departed']);
 });
 
 test('arrivals landing before the replay resolves are still recorded once', async () => {

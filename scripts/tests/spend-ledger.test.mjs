@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { SpendLedger } from '../../claudeville/src/application/SpendLedger.js';
 import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
 const T = 1_700_000_000_000;
 
@@ -157,7 +158,8 @@ test('a job holds its lead and whole crew, and a lead total that repeats the cre
     assert.deepEqual([row.key, row.name, row.cost, row.tokens, row.crew, row.crewCost, row.live], ['lead', 'Astra', 4, 400, 3, 3, true]);
 
     // Claude Code reports the session: its own $1.50 plus its two subagents' $2.
-    lead.tokens.input += 10;
+    lead.model = 'claude-opus-5-6';
+    lead.tokens.input += 125_000;
     lead.cost = { usd: 3.5, includesSubagents: true };
     ledger.sample(T + 2000);
     assert.equal(ledger.today.cost, 4.5);
@@ -175,6 +177,173 @@ test('a job holds its lead and whole crew, and a lead total that repeats the cre
     assert.deepEqual([...restored._todayByJob], [...ledger._todayByJob]);
     assert.equal(restored._todayByJob.get('lead').name, 'Astra');
     assert.equal(restored._todayByJob.get('lead').cost, 4.75);
+});
+
+// $1 of output at this model's rate.
+const DOLLAR = 50_000;
+
+function crewLead(cost, includesSubagents = false) {
+    return {
+        ...agent('lead', { input: 10 }), model: 'claude-opus-5-6', provider: 'claude', projectPath: '/work/town',
+        cost: { usd: cost, source: includesSubagents ? 'mixed' : 'estimate', includesSubagents },
+    };
+}
+
+function crewChild() {
+    return { ...agent('child', { input: 10 }), parentSessionId: 'lead', provider: 'claude', projectPath: '/work/town' };
+}
+
+for (const reportedBefore of [false, true]) {
+    test(`a crew that ran before the page opened stays out of today (${reportedBefore ? 'later' : 'first'} total)`, () => {
+        const lead = crewLead(10, reportedBefore);
+        const ledger = new SpendLedger(worldOf([lead]));
+        ledger.sample(T);
+        // The lead's own $1, and a total that also holds $100 of earlier crew.
+        lead.tokens.output += DOLLAR;
+        lead.cost = { usd: 111, source: 'mixed', includesSubagents: true };
+        ledger.sample(T + 1000);
+        assert.equal(ledger.today.cost, 1);
+        // Growth between totals, then a second total, count as they come.
+        lead.tokens.output += DOLLAR;
+        lead.cost = { usd: 112, source: 'mixed', includesSubagents: true };
+        ledger.sample(T + 2000);
+        assert.equal(ledger.today.cost, 2);
+    });
+}
+
+test('a lead total that crosses midnight leaves yesterday\'s crew in yesterday', () => {
+    const lead = crewLead(10, true);
+    const child = crewChild();
+    const ledger = new SpendLedger(worldOf([lead, child]));
+    const evening = new Date(2026, 11, 23, 23, 50).getTime();
+    ledger.sample(evening);
+    lead.tokens.output += DOLLAR;
+    lead.cost = { usd: 11, source: 'provider', includesSubagents: true };
+    ledger.sample(evening + 1000);
+    child.tokens.input += 100;
+    child.cost = 100;
+    ledger.sample(evening + 2000);
+    assert.equal(ledger.today.cost, 101);
+
+    const morning = new Date(2026, 11, 24, 0, 10).getTime();
+    child.tokens.input += 100;
+    child.cost = 103;
+    ledger.sample(morning);
+    assert.equal(ledger.today.cost, 3);
+    lead.tokens.output += DOLLAR;
+    lead.cost = { usd: 115, source: 'mixed', includesSubagents: true };
+    ledger.sample(morning + 1000);
+    assert.equal(ledger.today.cost, 4, 'the lead\'s $1 beside today\'s $3 of crew');
+
+    // From here on the crew's part of each total is deducted exactly.
+    child.cost = 105;
+    child.tokens.input += 100;
+    ledger.sample(morning + 2000);
+    lead.tokens.output += DOLLAR;
+    lead.cost = { usd: 118, source: 'mixed', includesSubagents: true };
+    ledger.sample(morning + 3000);
+    assert.equal(ledger.today.cost, 7);
+    assert.equal(ledger.rollups(morning + 3000).jobs[0].crewCostDue, 0);
+});
+
+test('a lead total that missed part of its crew repeats the rest only once', () => {
+    const lead = crewLead(10);
+    const child = crewChild();
+    const ledger = new SpendLedger(worldOf([lead, child]));
+    let now = T;
+    const step = ({ own = 0, crew = 0, total, availability = 'partial' }) => {
+        lead.tokens.output += own * DOLLAR;
+        lead.cost = availability === 'partial'
+            ? { usd: total, source: 'mixed', availability }
+            : { usd: total, source: 'mixed', includesSubagents: true };
+        child.tokens.input += crew;
+        child.cost += crew;
+        // What the lead sends about its crew is never spend of its own.
+        lead.crewCost = { usd: child.cost, agents: 1, availability: 'observed' };
+        ledger.sample(now += 1000);
+        return Math.round(ledger.today.cost * 1e6) / 1e6;
+    };
+    ledger.sample(now);
+    // The first total is a baseline, also when it is partial.
+    assert.equal(step({ own: 1, total: 60 }), 1);
+    assert.equal(step({ crew: 20, total: 60 }), 21);
+    // $1 of its own, and $15 of the crew's $20: five are still due.
+    assert.equal(step({ own: 1, total: 76 }), 22);
+    // What is due must not swallow the lead's own next requests.
+    assert.equal(step({ own: 2, total: 78 }), 24);
+    // The next total, whole again, brings the missing $5 and the lead's $1.
+    assert.equal(step({ own: 1, total: 84, availability: 'whole' }), 25);
+    assert.equal(step({ own: 1, total: 85, availability: 'whole' }), 26);
+});
+
+test('a delegate\'s first total leaves what its lead\'s own total will repeat', () => {
+    const lead = crewLead(10, true);
+    const child = crewChild();
+    const delegate = { ...crewLead(5), id: 'delegate', parentSessionId: 'lead', subagentKind: 'delegate' };
+    const helper = { ...crewChild(), id: 'helper', parentSessionId: 'delegate' };
+    const ledger = new SpendLedger(worldOf([lead, child, delegate, helper]));
+    ledger.sample(T);
+    lead.tokens.output += DOLLAR;
+    lead.cost = { usd: 11, source: 'provider', includesSubagents: true };
+    ledger.sample(T + 1000);
+    for (const [one, usd] of [[child, 20], [helper, 5]]) { one.tokens.input += 1; one.cost = usd; }
+    ledger.sample(T + 2000);
+    assert.equal(ledger.today.cost, 26);
+    delegate.tokens.output += DOLLAR;
+    delegate.cost = { usd: 11, source: 'provider', includesSubagents: true };
+    ledger.sample(T + 3000);
+    assert.equal(ledger.today.cost, 27);
+    lead.tokens.output += DOLLAR;
+    lead.cost = { usd: 32, source: 'provider', includesSubagents: true };
+    ledger.sample(T + 4000);
+    assert.equal(ledger.today.cost, 28);
+});
+
+test('crew growth that arrives with the lead\'s next total counts once, whoever is listed first', async (t) => {
+    const lead = crewLead(10, true);
+    const child = crewChild();
+    const world = worldOf([lead, child]);
+    const spend = (own, crew) => {
+        lead.tokens.output += own * DOLLAR;
+        lead.cost = { usd: lead.cost.usd + own + crew, source: 'provider', includesSubagents: true };
+        child.tokens.input += crew;
+        child.cost += crew;
+    };
+    const polled = new SpendLedger(world);
+    const live = await new SpendLedger(world).start();
+    t.after(() => live.stop());
+    const update = () => {
+        polled.sample();
+        // The page hears of each session in turn, inside one batch.
+        eventBus.runBatch(() => { for (const one of [lead, child]) eventBus.emit('agent:updated', one); });
+    };
+    update();
+    for (const [own, crew, total] of [[1, 0, 1], [1, 40, 42], [2, 5, 49], [1, 0, 50]]) {
+        spend(own, crew);
+        update();
+        assert.deepEqual([polled.today.cost, live.today.cost], [total, total]);
+    }
+});
+
+test('a job\'s helper count survives reloads that drop its cheaper helpers', async () => {
+    const records = new Map();
+    const store = {
+        async get(_table, key) { return records.has(key) ? { value: records.get(key) } : null; },
+        async put(_table, { key, value }) { records.set(key, structuredClone(value)); },
+    };
+    const lead = crewLead(1);
+    const crew = Array.from({ length: 71 }, (_, index) => ({ ...crewChild(), id: `helper-${index}` }));
+    const now = Date.now();
+    const work = () => crew.forEach((one, index) => { one.tokens.input += 100; one.cost += index + 1; });
+    for (let load = 0; load < 3; load++) {
+        const ledger = new SpendLedger(worldOf([lead, ...crew]), { store });
+        await ledger._load(now);
+        ledger.sample(now);
+        work();
+        ledger.sample(now + 1000);
+        assert.equal(ledger.rollups(now + 1000).jobs[0].crew, 71, `load ${load}`);
+        await ledger.flush();
+    }
 });
 
 test('the burn rate says nothing until the window is wide enough', () => {
@@ -351,6 +520,12 @@ test('World events across midnight persist the old day before banking the new da
     assert.deepEqual(await yesterday, {
         tokens: 30, cacheRead: 200, cost: 0.5,
         coverageSince: new Date(2025, 0, 2, 23, 59, 59, 998).getTime(),
+        fromServer: false,
+        jobs: [{
+            key: 'a', tokens: 30, cacheRead: 200, cost: 0.5,
+            name: one.displayName, project: '/work/shared', provider: 'claude',
+            crew: 0, crewCost: 0, crewCostDue: 0,
+        }],
         largest: { kind: 'project', key: '/work/shared' },
     });
     assert.equal((await ledger.readDay('2025-01-03')).tokens, 10);
@@ -368,7 +543,7 @@ test('SG-4: reads use the exact local date key and distinguish an older zero fro
     } });
     const ledger = new SpendLedger(null, { store });
     assert.deepEqual(await ledger.readDay('2026-03-29'), {
-        tokens: 0, cacheRead: 0, cost: 0, coverageSince: null, largest: null,
+        tokens: 0, cacheRead: 0, cost: 0, coverageSince: null, fromServer: false, jobs: [], largest: null,
     });
     assert.equal(await ledger.readDay('2026-03-30'), null);
     assert.deepEqual((await ledger.readDay('2026-03-28')).largest, { kind: 'project', key: '/repo/two/shared' });

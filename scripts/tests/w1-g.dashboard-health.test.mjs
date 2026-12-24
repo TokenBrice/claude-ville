@@ -27,7 +27,73 @@ test('Dashboard parent cards track progress from child agents', t => {
 
     assert.doesNotThrow(() => dash._updateChildProgress(card, parent));
     assert.equal(card._elements.children.textContent, '0/1 done');
-    assert.deepEqual(dash._executionChildIdsByParent.get(parent.id), [child.id]);
+
+    parent.crewProgress = { started: 71, done: 57, failed: 2, phase: 'Review', source: 'workflow' };
+    card._elements.childrenSource = document.createElement('span');
+    dash._updateChildProgress(card, parent);
+    assert.equal(card._elements.children.textContent, '57/71 done');
+    assert.equal(card._elements.childrenSource.textContent, '2 failed · Review');
+    assert.equal(card._elements.nowKidsChip.textContent, '▸ 57/71 done · 2 failed');
+    assert.match(card._elements.childrenSource.title, /Exact count from the workflow run/);
+});
+
+test('only an edit clash is red and lifts its row; a merge meeting says so', t => {
+    const at = Date.now();
+    const file = kind => ({ path: '/fixture/shared.js', kind, agents: ['b', 'c'], observations: [] });
+    const row = (id, extra) => ({ id, name: id, status: 'working', projectPath: '/fixture', workingSet: [{ path: '/fixture/shared.js', op: 'write', at }], ...extra });
+    const agents = [row('a'), row('b'), row('c')];
+    const { dash, section, render } = dashboardRows(t, agents);
+    const red = [];
+    for (const agent of agents) {
+        const cell = document.createElement('span');
+        cell.classList.toggle = (name, on) => { if (on) red.push(agent.id); };
+        dash.cards.get(agent.id)._elements.workSummary.parentElement = cell;
+    }
+    const show = kind => {
+        red.length = 0;
+        agents[1].collisions = agents[2].collisions = [file(kind)];
+        render();
+        return [section.order.join(''), red.join(''), dash.cards.get('b')._elements.workSummary.textContent];
+    };
+    assert.deepEqual(show('read-write'), ['abc', '', '1 overlap · shared.js']);
+    assert.deepEqual(show('write-write-worktree'), ['abc', '', '1 at merge · shared.js']);
+    assert.equal(dash.cards.get('b')._elements.workingSet.children[1].children.at(-1).textContent, 'MEETS AT MERGE: /fixture/shared.js with c in another worktree');
+    assert.deepEqual(show('write-write'), ['bca', 'bc', '1 overlap · shared.js']);
+});
+
+test('a row running a script shows its description, not the wrapper state', t => {
+    const agent = {
+        id: 'a', name: 'a', status: 'working', turnState: 'tool_pending', projectPath: '/fixture',
+        currentTool: null, script: { tool: 'REPL', description: 'Check the raised key cap' },
+    };
+    const { dash } = dashboardRows(t, [agent]);
+    const { phase, phaseDetail } = dash.cards.get('a')._elements;
+    assert.equal(phase.textContent, 'Running a script');
+    assert.equal(phaseDetail.textContent, 'Check the raised key cap');
+    agent.script = { tool: 'REPL', description: 'Read the frame times' };
+    eventBus.emit('agent:updated', agent);
+    assert.equal(phaseDetail.textContent, 'Read the frame times');
+});
+
+test('a helper that changes updates its lead\'s cost and COST order', async t => {
+    const cost = usd => ({ usd, source: 'estimate', availability: 'observed' });
+    const agents = [
+        { id: 'lead', name: 'lead', status: 'working', projectPath: '/fixture', cost: cost(1) },
+        { id: 'solo', name: 'solo', status: 'working', projectPath: '/fixture', cost: cost(5) },
+        { id: 'kid', name: 'kid', status: 'working', projectPath: '/fixture', parentSessionId: 'lead', cost: cost(2) },
+    ];
+    const { dash, render } = dashboardRows(t, agents);
+    const refs = dash.cards.get('lead')._elements;
+    for (const name of ['usageTokens', 'usageNew', 'usageCache', 'usageCost', 'usageTotal', 'usageCrew']) refs[name] = document.createElement('span');
+    dash._columnSort = { key: 'cost', direction: 'descending' };
+    dash.render();
+    render.mock.resetCalls();
+    agents[2].cost = cost(9);
+    eventBus.emit('agent:updated', agents[2]);
+    await Promise.resolve();
+    assert.equal(refs.usageTotal.textContent, '≈$10.00');
+    assert.equal(refs.usageCrew.textContent, 'with crew');
+    assert.equal(render.mock.callCount(), 1);
 });
 
 function dashboardRows(t, agents) {
@@ -38,6 +104,8 @@ function dashboardRows(t, agents) {
         classList = { contains: () => false, toggle() {}, add() {}, remove() {} };
         setAttribute() {}
         appendChild(child) { this.children.push(child); }
+        insertBefore(child) { this.children.push(child); }
+        remove() {}
         append(child) { this.appendChild(child); }
         replaceChildren(...children) { this.children = children; }
         contains(child) { return this.children.includes(child); }

@@ -1580,15 +1580,19 @@ export class TopBar {
         const spendPanelOpen = Boolean(this._spendPanelEl && this._spendPanelEl.style.display !== 'none');
         const rateText = rate ? `${formatNumber(Math.round(rate.tokensPerHour))}/h` : '';
         setText(this.els.rate, pending ? '' : [rateText, incomplete ? 'partial' : ''].filter(Boolean).join('\n'));
-        // UI-15: the ledger counts only while a page is open in this browser,
-        // so a day it began watching late says when (`TOKENS SINCE 18:45`).
+        // UI-15: a day whose count began late says when (`TOKENS SINCE 18:45`),
+        // and the tooltip who counted: the server, page open or not, or without
+        // it this browser alone.
         const observed = this.spendLedger?.coverage?.(now);
         const since = Number(observed?.since);
         const sinceText = Number.isFinite(since) && since > (Number(observed?.dayStart) || 0) + 60_000
             ? clockLabel(since) : '';
         setText(this.els.tokensLabel, sinceText ? `TOKENS SINCE ${sinceText}` : 'TOKENS SEEN TODAY');
         if (this.els.rateWrap) {
-            const seen = `Tokens seen today while ClaudeVille was open in this browser${sinceText ? `, since ${sinceText}` : ''}`;
+            const counted = observed?.fromServer
+                ? 'New tokens today (cache reads excluded), counted by the ClaudeVille server whether or not a page was open'
+                : 'New tokens seen today (cache reads excluded) while ClaudeVille was open in this browser';
+            const seen = `${counted}${sinceText ? `, since ${sinceText}` : ''}`;
             this.els.rateWrap.dataset.tip = rate
                 ? `${seen}, now running at about ~${formatCost(rate.costPerHour)}/hour at estimated API rates, each session priced at its own model's rates (revision ${TokenUsage.rateRevision}). Click for project, provider and session detail.`
                 : `${seen}. A burn rate appears after a couple of minutes of activity. Click for project, provider and session detail.`;

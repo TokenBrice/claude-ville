@@ -16,6 +16,7 @@ import {
     setCoverageQuarter,
     skyMetaKey,
 } from '../infrastructure/ChronicleStore.js';
+import { TabWriteLease } from './TabWriteLease.js';
 
 export {
     hasCoverageQuarter,
@@ -47,6 +48,12 @@ export const ChronicleEventKind = Object.freeze({
     COMPACTED: 'compacted',
     RELEASE: 'release',
 });
+
+// One tab writes the day book, whatever the profile. The renewal keeps a quiet
+// writer in place, and the lease outlasts a hidden tab's once-a-minute timers.
+const WRITE_LEASE_KEY = 'claudeville.chronicle.eventLease';
+const WRITE_LEASE_TTL_MS = 90_000;
+const WRITE_LEASE_RENEW_MS = 30_000;
 
 // D2 — one Chronicle line per mend; mends repeat for the same result id only
 // if the stream replays it, which this set absorbs.
@@ -174,6 +181,13 @@ export class ChronicleLog {
         this._metaTimer = null;
         this._metaSample = null;
         this._lastSkyHourKey = null;
+        this._writeLease = new TabWriteLease({
+            key: WRITE_LEASE_KEY + (store?.storageNamespace || ''),
+            ttlMs: WRITE_LEASE_TTL_MS,
+            getStorage: () => globalThis.localStorage,
+            failOpen: true,
+        });
+        this._leaseTimer = null;
     }
 
     start() {
@@ -239,6 +253,9 @@ export class ChronicleLog {
         eventBus.on(EVENTS.REPOSITORY_GIT_UPDATED, this._onRepositoryGit);
         eventBus.on(EVENTS.OUTCOME_MENDED, this._onMended);
         eventBus.on(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
+        this._writeLease.acquire();
+        this._leaseTimer = setInterval(() => this._writeLease.acquire(), WRITE_LEASE_RENEW_MS);
+        this._leaseTimer.unref?.();
         return this;
     }
 
@@ -253,6 +270,9 @@ export class ChronicleLog {
             eventBus.off(EVENTS.REPOSITORY_GIT_UPDATED, this._onRepositoryGit);
             eventBus.off(EVENTS.OUTCOME_MENDED, this._onMended);
             eventBus.off(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
+            // At once, not after the flush: a closing page may never get that far.
+            clearInterval(this._leaseTimer);
+            this._writeLease.release();
             if (activeChronicleLog === this) {
                 activeChronicleLog = null;
                 eventBus.emit(EVENTS.CHRONICLE_LOG_STOPPED, this);
@@ -441,13 +461,15 @@ export class ChronicleLog {
         const key = String(mend?.resultId || '');
         if (!key || !mend?.agent || this._mendSeen.has(key)) return;
         this._mendSeen.add(key);
+        // Only a tab in World mode sees a mend, and another tab may hold the
+        // lease: the id of the result makes every tab write the same row.
         while (this._mendSeen.size > MEND_SEEN_LIMIT) this._mendSeen.delete(this._mendSeen.values().next().value);
         this.record(ChronicleEventKind.MENDED, mend.agent, {
             label: mend.signature || null,
             tool: mend.tool || null,
             failedExit: Number.isFinite(Number(mend.failedExit)) ? Number(mend.failedExit) : null,
             ts: Number(mend.at) || Date.now(),
-        });
+        }, `${ChronicleEventKind.MENDED}-${key}`);
     }
 
     // Spec 04 §3.2 — live-watched Claude compaction records (`{ pre, post }`).
@@ -632,11 +654,11 @@ export class ChronicleLog {
         return score;
     }
 
-    record(kind, agent, extra = {}) {
+    record(kind, agent, extra = {}, sharedId = null) {
         if (!this.store || !this.running) return;
         const ts = Number(extra.ts) || Date.now();
         const record = {
-            id: `${ts}-${this._seq++}-${kind}`,
+            id: sharedId || `${ts}-${this._seq++}-${kind}`,
             ts,
             localDate: chronicleDateKey(ts),
             kind,
@@ -656,6 +678,8 @@ export class ChronicleLog {
             record[key] = boundedText(record[key]);
         }
         eventBus.emit(EVENTS.CHRONICLE_RECORDED, record);
+        // Every tab sees the same event; only the one holding the lease stores it.
+        if (!sharedId && !this._writeLease.acquire().acquired) return;
         this._writeTail = this._writeTail
             .then(() => this.store.put('events', record))
             .catch(() => { /* the day book is best effort; never break the app */ });

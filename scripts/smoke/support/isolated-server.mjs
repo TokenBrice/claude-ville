@@ -99,6 +99,7 @@ export async function startIsolatedServer({ home, env } = {}) {
     'HOBOTNICA_HOME',
     'CLAUDEVILLE_HOBOTNICA_TOKEN_FILE',
     'CLAUDEVILLE_HOBOTNICA_PORT',
+    'CLAUDEVILLE_SPEND_DIR',
   ]) {
     delete childEnv[key];
   }

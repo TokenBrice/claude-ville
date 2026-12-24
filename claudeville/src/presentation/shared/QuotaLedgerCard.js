@@ -48,6 +48,30 @@ function sourceLabel(source) {
     return source || '';
 }
 
+const HOUR_MS = 3_600_000;
+const WEEK_MS = 168 * HOUR_MS;
+
+function paceDuration(ms) {
+    const hours = Math.round(ms / HOUR_MS);
+    if (hours < 1) return '<1 h';
+    return hours < 48 ? `~${hours} h` : `~${Math.round(hours / 24)} d`;
+}
+
+/**
+ * When a window's average pace spends it before its reset: `dry in ~9 h, 5 d
+ * before reset`. '' while the pace is safe, and for the first seventh of the
+ * window (a weekly one's first day), when the average says little.
+ */
+function quotaPaceText({ used, resetsAt, windowMinutes }, now) {
+    const windowMs = windowMinutes > 0 ? windowMinutes * 60_000 : WEEK_MS;
+    const elapsed = windowMs - (resetsAt - now);
+    if (!resetsAt || !(used > 0 && used < 1) || elapsed < windowMs / 7) return '';
+    const dryIn = elapsed * (1 - used) / used;
+    const dryBefore = resetsAt - now - dryIn;
+    if (dryBefore < HOUR_MS) return '';
+    return `dry in ${paceDuration(dryIn)}, ${paceDuration(dryBefore).replace('~', '')} before reset`;
+}
+
 function buildProviderRow(provider, usage, { now, activeProvider }) {
     const r = quotaPillarReading(provider, usage, now);
     const meta = QUOTA_PROVIDER_META[provider] || {
@@ -61,6 +85,8 @@ function buildProviderRow(provider, usage, { now, activeProvider }) {
     const lit = unknown || limited ? 0 : segmentsForLeft(r.leftPercent);
     const resetText = r.resetsAt ? `Resets in ${formatQuotaCountdown(r.resetsAt, now)}` : '';
     const subRows = [];
+    const paceText = quotaPaceText(r, now);
+    if (paceText) subRows.push({ kind: 'warn', label: 'Pace', text: paceText, resetsAt: null });
 
     if (provider === 'claude') {
         if (r.fiveHourLeftPercent !== null) {

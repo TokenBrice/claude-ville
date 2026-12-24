@@ -12,6 +12,7 @@ import {
 } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
 import { ChronicleEventKind, chronicleDateKey, summarizeDay } from '../../claudeville/src/application/ChronicleLog.js';
 import { SpendLedger } from '../../claudeville/src/application/SpendLedger.js';
+import { MiniElement } from './support/dashboard-folio-dom.mjs';
 
 const DAY = chronicleDateKey();
 
@@ -73,6 +74,37 @@ test('SG-4: both historical exports disclose coverage, missing days and recorded
         assert.match(missing, /No spend record was saved for this day/);
         assert.doesNotMatch(missing, /New tokens|Recorded cost/);
     }
+});
+
+test('a past day lists its jobs with name, project, helpers and cost, on the page and in both exports', t => {
+    const spend = {
+        tokens: 900, cacheRead: 0, cost: 13, costLabel: 'Recorded cost', historical: true, fromServer: true,
+        jobs: [
+            { key: 'a', name: 'Rebuild the h…', fullName: 'Rebuild the harbour | wall', project: '/repo/two/shared', provider: 'claude', crew: 12, cost: 12.5 },
+            { key: 'b', name: null, project: 'unattributed', provider: 'codex', crew: 0, cost: 0, costState: 'unavailable' },
+        ],
+    };
+    const markdown = buildChronicleMarkdown({ dateKey: DAY, spend });
+    assert.ok(markdown.includes('| Rebuild the harbour \\| wall | shared | 12 | $12.50 |'), markdown);
+    assert.match(markdown, /\| Unnamed session \| Unattributed \| 0 \| cost unavailable \|/);
+    assert.match(markdown, /Counted by the ClaudeVille server/);
+    assert.doesNotMatch(markdown, /this browser/);
+    const csv = buildChronicleCsv({ dateKey: DAY, spend });
+    assert.match(csv, new RegExp(`job,${DAY},,,,,Rebuild the harbour \\| wall,claude,shared,,,,Cost,12.5`));
+
+    const { document, Node } = globalThis;
+    t.after(() => Object.assign(globalThis, { document, Node }));
+    globalThis.Node = MiniElement;
+    globalThis.document = {
+        createElement: tag => new MiniElement(tag),
+        createTextNode: text => ({ nodeType: 3, textContent: text }),
+    };
+    const panel = new ChroniclePanel({ modal: {}, chronicleLog: {} });
+    const text = panel._spendNodes(spend, DAY).at(-1).textContent;
+    assert.match(text, /JOBS OF THE DAY · RECORDED COST/);
+    assert.match(text, /Rebuild the harbour \| wall.*shared · 12 helpers · \$12\.50/);
+    assert.match(text, /Unnamed session.*Unattributed · cost unavailable/);
+    assert.doesNotMatch(panel._spendNodes({ ...spend, jobs: [] }, DAY).map(node => node.textContent).join(' '), /JOBS OF THE DAY/);
 });
 
 test('CSV quotes special cells and neutralizes formula-leading cells', () => {

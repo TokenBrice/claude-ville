@@ -1,7 +1,7 @@
 import { resolveObservation } from '../character-mode/ObservationCertainty.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
-import { normalizeCostSource, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
+import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
 import { isMobileProfile } from './ProfileMode.js';
@@ -56,7 +56,7 @@ import { middleTruncate } from './HarborLedger.js';
 import { repoDisplayName, repoProfile } from './RepoColor.js';
 import { contextWindowLimitForModel } from './ModelVisualIdentity.js';
 import { AvatarCanvas } from './AvatarCanvas.js';
-import { annotateMendBrackets, buildExecutionTree, toolExitChip } from './ToolHistoryView.js';
+import { annotateMendBrackets, buildExecutionTree, childProgressTitle, toolExitChip } from './ToolHistoryView.js';
 import { buildBookOfLivesViewModel } from './BookOfLivesModel.js';
 import { eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
 import { narrativeFeedEntries } from '../character-mode/VillageDirector.js';
@@ -587,7 +587,6 @@ export class ActivityPanel {
         this._messageEdgesBodyEl = null;
         this._executionTreeSectionEl = null;
         this._executionTreeBodyEl = null;
-        this._executionChildIdsByParent = new Map();
         this._causalWaterfallSectionEl = null;
         this._causalWaterfallSummaryEl = null;
         this._causalWaterfallBodyEl = null;
@@ -1602,16 +1601,7 @@ export class ActivityPanel {
             const tokenUsage = this._tokenUsageForPin(agent, detail);
             const maxContext = tokenUsage.contextWindowMax || contextWindowLimitForModel(agent?.model, agent?.provider);
             const contextPct = maxContext ? Math.min(100, (tokenUsage.contextWindow / maxContext) * 100) : 0;
-            const suppliedCost = agent?.cost;
-            const cost = suppliedCost && (suppliedCost.usd === null || Number.isFinite(Number(suppliedCost.usd)))
-                ? suppliedCost
-                : agent
-                    ? {
-                        ...TokenUsage.estimateCost(tokenUsage, agent.model, agent.provider),
-                        source: 'estimate',
-                        rateRevision: TokenUsage.rateRevision,
-                    }
-                    : { usd: 0, source: 'estimate', rateMatch: null, unknownModel: false };
+            const cost = sessionCost(agent, tokenUsage);
             // The live tool, or the pending one while it waits on the user;
             // none renders no icon (never a `?`).
             const pinTool = agent
@@ -2202,12 +2192,7 @@ export class ActivityPanel {
         if (!parentId) return;
         const worldAgents = this._getWorld()?.agents;
         const agents = [...worldAgents?.values?.() || []];
-        const previousChildIds = this._executionChildIdsByParent.get(parentId) || [];
-        const tree = buildExecutionTree(agent, agents, { previousChildIds });
-        const currentChildIds = agents
-            .filter(child => String(child?.parentSessionId || '') === parentId)
-            .map((child, index) => String(child?.id ?? child?.sessionId ?? child?.agentId ?? `child-${index}`));
-        this._executionChildIdsByParent.set(parentId, currentChildIds);
+        const tree = buildExecutionTree(agent, agents);
 
         if (!tree.hasChildren) {
             this._executionTreeSectionEl.style.display = 'none';
@@ -2222,16 +2207,10 @@ export class ActivityPanel {
         this._renderSignatures.executionTree = signature;
         const progress = tree.progress || { done: 0, total: 0, source: 'inferred', unknown: 0 };
         const source = progress.source === 'exact' ? 'EXACT' : 'INFERRED';
-        const unknown = Number(progress.unknown) || 0;
-        const provenanceTitle = progress.source === 'exact'
-            ? 'Progress from the Claude task store'
-            : unknown
-                ? `${unknown} child${unknown === 1 ? '' : 'ren'} unknown; disappeared children are not counted as done`
-                : 'Progress inferred from observed child sessions';
         const summary = el('div', { className: 'activity-panel__execution-summary' }, [
             el('span', {
                 className: 'activity-panel__execution-progress',
-                text: `${Number(progress.done) || 0}/${Number(progress.total) || 0} children done`,
+                text: `${Number(progress.done) || 0}/${Number(progress.total) || 0} children done${progress.failed ? ` · ${progress.failed} failed` : ''}`,
             }),
             el('span', {
                 className: [
@@ -2239,7 +2218,7 @@ export class ActivityPanel {
                     `activity-panel__execution-provenance--${progress.source === 'exact' ? 'exact' : 'inferred'}`,
                 ],
                 text: source,
-                title: provenanceTitle,
+                title: childProgressTitle(progress),
             }),
         ]);
         const nodes = tree.kind === 'counts'
@@ -2536,7 +2515,7 @@ export class ActivityPanel {
         const overlapByPath = new Map();
         for (const collision of collisions) {
             const path = typeof collision?.path === 'string' ? collision.path : '';
-            if (path && !overlapByPath.has(path)) overlapByPath.set(path, collision);
+            if (path && (!overlapByPath.has(path) || collision.kind === 'write-write')) overlapByPath.set(path, collision);
         }
 
         const entries = [];
@@ -2580,9 +2559,10 @@ export class ActivityPanel {
         const writers = observations.length
             ? observations.filter(entry => entry?.op === 'write').length
             : null;
-        const parts = ['overlap'];
+        const atMerge = collision?.kind === 'write-write-worktree';
+        const parts = [atMerge ? 'meets at merge' : 'overlap'];
         if (writers === null) parts.push(`${(collision?.agents || []).length} agents`);
-        else if (collision.kind === 'write-write') parts.push(`${writers} writers`);
+        else if (atMerge || collision.kind === 'write-write') parts.push(`${writers} writers`);
         else parts.push(`${writers} writer`);
         if (others.length) {
             parts.push(others.length > 2
@@ -2593,7 +2573,8 @@ export class ActivityPanel {
             text: parts.join(' · '),
             // Overlapping working sets prove a shared file, not simultaneous
             // editing. Only matching observation times inside one minute do.
-            note: collision?.overlapKind === 'concurrent' ? 'both observed within 60s' : 'recent shared file',
+            note: atMerge ? 'same file, different worktrees'
+                : collision?.overlapKind === 'concurrent' ? 'both observed within 60s' : 'recent shared file',
             kind: collision?.kind === 'write-write' ? 'write-write' : 'read-write',
         };
     }
@@ -2989,29 +2970,7 @@ export class ActivityPanel {
     }
 
     _costForUsage(usage) {
-        const supplied = this.currentAgent?.cost;
-        if (supplied?.usd === null || supplied?.availability === 'unavailable') return { ...supplied, usd: null };
-        if (supplied && Number.isFinite(Number(supplied.usd))) {
-            return {
-                usd: Math.max(0, Number(supplied.usd)),
-                availability: supplied.availability,
-                source: normalizeCostSource(supplied.source),
-                rateMatch: supplied.rateMatch ?? null,
-                rateRevision: supplied.rateRevision || TokenUsage.rateRevision,
-                unknownModel: supplied.unknownModel === true,
-                includesSubagents: supplied.includesSubagents === true,
-            };
-        }
-        const estimated = TokenUsage.estimateCost(
-            usage,
-            this.currentAgent?.model,
-            this.currentAgent?.provider,
-        );
-        return {
-            ...estimated,
-            source: 'estimate',
-            rateRevision: TokenUsage.rateRevision,
-        };
+        return sessionCost(this.currentAgent, usage);
     }
 
     // The cost numeral leads, with provenance and coverage in its caption.
@@ -4917,7 +4876,6 @@ export class ActivityPanel {
             this._messageEdgesSectionEl,
         ];
         for (const node of ownedNodes) node?.remove?.();
-        this._executionChildIdsByParent.clear();
         this._causalWaterfallRows = [];
         this._causalWaterfallToolHistory = [];
         this._agentSections = [];

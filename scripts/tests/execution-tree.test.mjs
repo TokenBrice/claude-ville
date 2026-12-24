@@ -52,15 +52,17 @@ test('Claude task progress is exact, bounded, and projected server-side', () => 
 });
 
 test('inferred progress never counts a departed or disappeared child as done', () => {
-  const parent = { id: 'main', provider: 'codex' };
+  const parent = {
+    id: 'main',
+    provider: 'codex',
+    seenChildren: new Map([['done', true], ['working', false], ['departed', false], ['vanished', false]]),
+  };
   const children = [
     { id: 'done', status: 'completed' },
     { id: 'working', status: 'working' },
     { id: 'departed', status: 'completed', isDeparted: true },
   ];
-  const progress = deriveChildProgress(parent, children, {
-    previousChildIds: ['vanished'],
-  });
+  const progress = deriveChildProgress(parent, children);
   assert.deepEqual(progress, {
     done: 1,
     total: 4,

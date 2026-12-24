@@ -99,7 +99,7 @@
 }
 
 :root[data-cv-profile="strip"] #stripRail [hidden] {
-    display: none;
+    display: none !important;
 }
 
 :root[data-cv-profile="strip"] #stripRail .strip-rail__label {

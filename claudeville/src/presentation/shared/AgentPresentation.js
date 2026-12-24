@@ -202,6 +202,12 @@ export function mcpJobLabel(agent) {
     return agent?.subagentKind === 'mcp' ? 'MCP job' : '';
 }
 
+/** How far a lead's helpers are, as its backend counted them: `57/71 done · 2 failed`; '' without a count. */
+export function crewProgressText(progress) {
+    if (!progress || !(progress.started > 0)) return '';
+    return `${progress.done}/${progress.started} done${progress.failed ? ` · ${progress.failed} failed` : ''}`;
+}
+
 export function currentToolPresentation(agent, translator = i18n) {
     const statusInfo = statusPresentation(agent?.status);
     const working = statusInfo.status === 'working';

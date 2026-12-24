@@ -30,6 +30,7 @@ import {
     agentStatusWord,
     attentionReason,
     bucketWord,
+    crewProgressText,
     currentToolPresentation,
     DEPARTED_WORD,
     projectKeyForAgent,
@@ -93,6 +94,8 @@ export function sidebarListRowKey(agent, extras = {}) {
         worktreeLabel(agent),
         agent.teamName,
         agent.workflowName,
+        crewProgressText(agent.crewProgress),
+        agent.crewProgress?.phase,
         agent.agentType,
         mcpJobLabel(agent),
         agent.workflowId,
@@ -262,7 +265,8 @@ export class Sidebar {
         this._incidentBucketById = new Map();
         this._incidentCounts = { needsYou: 0, errors: 0, quota: 0 };
         this._railIncidentSignature = '';
-        this.harborRepos = [];
+        // Null until the World has published its first Harbor state.
+        this.harborRepos = null;
         this._harborSignature = '';
         this._renderSignature = '';
         this._filter = '';
@@ -1144,8 +1148,10 @@ export class Sidebar {
 
             for (const agent of topLevel) {
                 groupNodes.push(this._getAgentRow(agent, profile, rowExtras.get(agent.id)));
-                const crew = crews.get(agent.id);
-                if (!crew) continue;
+                const crew = crews.get(agent.id) || [];
+                // The count outlives its rows: finished helpers leave the list.
+                const progressText = crewProgressText(agent.crewProgress);
+                if (!crew.length && !progressText) continue;
                 visibleCrewLeads.add(agent.id);
                 const plan = crewFoldPlan(crew, {
                     filter: this._filter,
@@ -1172,7 +1178,7 @@ export class Sidebar {
                     crewEl = this._createCrewGroup(agent.id);
                     this._crewGroups.set(agent.id, crewEl);
                 }
-                this._patchCrewGroup(crewEl, plan, profile);
+                this._patchCrewGroup(crewEl, plan, profile, [progressText, progressText && agent.crewProgress.phase].filter(Boolean).join('\n'));
                 place(crewEl._sidebarRefs.pinned, pinned);
                 place(crewEl._sidebarRefs.members, rows);
                 groupNodes.push(crewEl);
@@ -1503,15 +1509,16 @@ export class Sidebar {
             count,
         ]);
         toggle.type = 'button';
+        const progress = el('div', { className: 'sidebar__crew-progress' });
         // Members that need attention stay outside a folded crew.
         const pinned = el('div', { className: 'sidebar__crew-members sidebar__crew-pinned' });
         const members = el('div', { className: 'sidebar__crew-members' });
-        const group = el('div', { className: 'sidebar__crew' }, [pinned, toggle, members]);
-        group._sidebarRefs = { toggle, count, pinned, members };
+        const group = el('div', { className: 'sidebar__crew' }, [progress, pinned, toggle, members]);
+        group._sidebarRefs = { toggle, count, progress, pinned, members };
         return group;
     }
 
-    _patchCrewGroup(group, { foldable, collapsed, label }, profile) {
+    _patchCrewGroup(group, { foldable, collapsed, label }, profile, progressText = '') {
         const refs = group._sidebarRefs;
         const className = collapsed ? 'sidebar__crew sidebar__crew--collapsed' : 'sidebar__crew';
         if (group.className !== className) group.className = className;
@@ -1521,6 +1528,8 @@ export class Sidebar {
         }
         if (refs.toggle.hidden !== !foldable) refs.toggle.hidden = !foldable;
         this._setText(refs.count, label);
+        this._setText(refs.progress, progressText);
+        this._setAttribute(refs.progress, 'data-tip', progressText.replace('\n', ' · '));
         this._setAttribute(refs.toggle, 'aria-expanded', String(!collapsed));
     }
 
@@ -1865,12 +1874,12 @@ export class Sidebar {
         }
 
         const now = Date.now();
-        const ledger = harborLedger(this.harborRepos, { now });
-        this.harborCountEl.textContent = ledger.total;
+        const ledger = harborLedger(this.harborRepos || [], { now });
+        this.harborCountEl.textContent = this.harborRepos ? ledger.total : '–';
 
         if (ledger.groups.length === 0) {
             replaceChildren(this.harborListEl, [
-                el('div', { className: 'sidebar__harbor-empty', text: 'No pending commits' }),
+                el('div', { className: 'sidebar__harbor-empty', text: this.harborRepos ? 'No pending commits' : 'Checking for commits…' }),
             ]);
             return;
         }

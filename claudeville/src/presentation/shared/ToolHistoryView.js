@@ -137,7 +137,7 @@ function executionStatus(value) {
         .replace(/^-+|-+$/g, '') || 'unknown';
 }
 
-export function executionChildId(child, index) {
+function executionChildId(child, index) {
     return String(child?.id ?? child?.sessionId ?? child?.agentId ?? `child-${index}`);
 }
 
@@ -169,11 +169,24 @@ function executionChildIsUnknown(child) {
 }
 
 /**
- * Progress is exact only when a Claude task-store projection supplied it.
- * Otherwise count observed children, retaining prior IDs as unknown when a
- * child disappears. A departed child is not a completed child.
+ * Progress is exact when the backend counted the lead's helpers
+ * (`crewProgress`) or a Claude task-store projection supplied it. Otherwise
+ * count the children seen: one that has left (`agent.seenChildren`) stays in
+ * the total, done if it was finished when last seen, else unknown. A departed
+ * child is not a completed child.
  */
-export function deriveChildProgress(agent, children = [], { previousChildIds = [] } = {}) {
+export function deriveChildProgress(agent, children = []) {
+    const crew = agent?.crewProgress;
+    if (crew?.started > 0) {
+        return {
+            done: crew.done,
+            total: crew.started,
+            failed: crew.failed,
+            phase: crew.phase,
+            source: 'exact',
+            countedBy: crew.source,
+        };
+    }
     const provider = String(agent?.provider || 'claude').toLowerCase();
     const supplied = agent?.taskProgress;
     const suppliedDone = Number(supplied?.done);
@@ -195,23 +208,34 @@ export function deriveChildProgress(agent, children = [], { previousChildIds = [
 
     const current = Array.isArray(children) ? children : [];
     const currentIds = new Set(current.map(executionChildId));
-    const previousIds = new Set(
-        (Array.isArray(previousChildIds) ? previousChildIds : [])
-            .map(id => String(id || '').trim())
-            .filter(Boolean),
-    );
-    const disappeared = [...previousIds].filter(id => !currentIds.has(id)).length;
+    const seen = agent?.seenChildren || new Map();
+    const disappeared = [...seen.keys()].filter(id => !currentIds.has(id));
+    const finishedThenLeft = [
+        ...disappeared,
+        ...current.filter(child => child?.isDeparted).map(executionChildId),
+    ].filter(id => seen.get(id)).length;
     const hintedTotal = provider === 'claude' && supplied?.source === 'inferred'
         ? Math.max(0, Math.trunc(Number(supplied.total) || 0))
         : 0;
-    const total = Math.max(current.length, currentIds.size + disappeared, hintedTotal);
-    const done = Math.min(total, current.filter(executionChildIsDone).length);
+    const total = Math.max(current.length, currentIds.size + disappeared.length, hintedTotal);
+    const done = Math.min(total, current.filter(executionChildIsDone).length + finishedThenLeft);
     return {
         done,
         total,
         source: 'inferred',
-        unknown: disappeared + current.filter(executionChildIsUnknown).length,
+        unknown: disappeared.length + current.filter(executionChildIsUnknown).length - finishedThenLeft,
     };
+}
+
+/** Where a `deriveChildProgress` count comes from, for its tooltip. */
+export function childProgressTitle(progress) {
+    if (progress.countedBy === 'workflow') return 'Exact count from the workflow run';
+    if (progress.countedBy === 'hobotnica') return 'Exact count from Hobotnica';
+    if (progress.source === 'exact') return 'Exact progress from the Claude task store';
+    const unknown = Number(progress.unknown) || 0;
+    return unknown
+        ? `Counted from the child sessions seen; ${unknown} left before finishing in view and ${unknown === 1 ? 'is' : 'are'} not counted as done`
+        : 'Counted from the child sessions seen';
 }
 
 function executionNodeAgent(child) {
@@ -244,7 +268,7 @@ function executionOwnerMatches(node, owner) {
  * Claude gets subagent/workflow/task nodes; other providers intentionally
  * receive a counts-only shape.
  */
-export function buildExecutionTree(agent, agents = [], options = {}) {
+export function buildExecutionTree(agent, agents = []) {
     const provider = String(agent?.provider || 'claude').toLowerCase();
     const rootId = String(agent?.id ?? agent?.sessionId ?? '');
     // A lead's whole crew, nested children included (PV-15 `rootSessionId`).
@@ -255,7 +279,7 @@ export function buildExecutionTree(agent, agents = [], options = {}) {
             || Boolean(candidate.parentSessionId)
             || (candidate.agentType && candidate.agentType !== 'main'))
     ));
-    const progress = deriveChildProgress(agent, children, options);
+    const progress = deriveChildProgress(agent, children);
     if (provider !== 'claude') {
         return {
             kind: 'counts',

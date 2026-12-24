@@ -54,6 +54,7 @@ test('cold live frames advance the pass stepper and publish the key and fields t
     t.mock.method(performance, 'now', () => (clock += 5));
     let bands = 0;
     const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        _worldFramePresented: true, // a later cold bake keeps the small slice
         foliageRenderer: { setSeason() {} },
         _terrainCacheBounds: () => ({ x: 0, y: 0, w: 2, h: 2 }),
         _getTerrainCacheMeta: () => ({ singleSurfaceWithinBudget: true }),
@@ -221,6 +222,7 @@ test('idle cold bands stay private, stop at the budget, and yield to terrain rep
     let clock = 0, bands = 0, fail = false;
     t.mock.method(performance, 'now', () => (clock += 5));
     const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        _worldFramePresented: true, // a later cold bake keeps the small slice
         foliageRenderer: { setSeason() {} },
         _terrainCacheBounds: () => ({ x: 0, y: 0, w: 3, h: 3 }),
         _getTerrainCacheMeta: () => ({ singleSurfaceWithinBudget: true }),

@@ -109,6 +109,9 @@ export class Agent {
         rootSessionId,
         workflowId,
         workflowName,
+        workflowPhase,
+        crewProgress,
+        crewCost,
         waveId,
         hobotnica,
         supersedes,
@@ -154,6 +157,14 @@ export class Agent {
         this.rootSessionId = rootSessionId || null;
         this.workflowId = workflowId || null;
         this.workflowName = workflowName || null;
+        this.workflowPhase = workflowPhase || null;
+        // A lead's helpers as its backend counted them (adapters/README.md), or null.
+        this.crewProgress = crewProgress || null;
+        // What a Claude lead's own subagents cost so far, those that left included, or null.
+        this.crewCost = crewCost || null;
+        // Every helper seen under this lead, by id, and whether it was finished
+        // when last seen live: a count must not forget one that has left.
+        this.seenChildren = new Map();
         this.waveId = waveId || null;
         this.hobotnica = hobotnica && typeof hobotnica === 'object' ? { ...hobotnica } : null;
         this.supersedes = supersedes || null;

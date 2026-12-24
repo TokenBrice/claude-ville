@@ -52,6 +52,9 @@ const AGENT_SIGNATURE_FIELDS = Object.freeze([
     'rootSessionId',
     'workflowId',
     'workflowName',
+    'workflowPhase',
+    'crewProgress',
+    'crewCost',
     'waveId',
     'hobotnica',
     'supersedes',
@@ -183,6 +186,23 @@ function normalizeExecutionTaskProgress(value) {
         total: normalizedTotal,
         source,
     };
+}
+
+function shortText(value, max) {
+    return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+}
+
+function normalizeCrewProgress(value) {
+    const { started, done, failed, source } = value || {};
+    if (![started, done, failed].every(count => Number.isInteger(count) && count >= 0) || done + failed > started) return null;
+    if (source !== 'workflow' && source !== 'hobotnica') return null;
+    return { started, done, failed, phase: shortText(value.phase, 80), source };
+}
+
+function normalizeCrewCost(value) {
+    const { usd, agents } = value || {};
+    if (!Number.isFinite(usd) || usd < 0 || !Number.isInteger(agents) || agents < 1) return null;
+    return { usd, agents, availability: value.availability === 'observed' ? 'observed' : 'partial' };
 }
 
 function mixDigestCode(state, code) {
@@ -522,7 +542,15 @@ export class AgentManager {
             eventBus.emit(EVENTS.AGENT_SUPERSEDED, { fromId, toId, agent: successor });
         }
 
+        this._rememberChildren();
         this._sweepDepartedAgents(currentIds);
+    }
+
+    _rememberChildren() {
+        for (const child of this.world.agents.values()) {
+            if (child.isDeparted || !child.parentSessionId) continue;
+            this.world.agents.get(child.parentSessionId)?.seenChildren?.set(child.id, child.status === AgentStatus.COMPLETED);
+        }
     }
 
     // Counted for diagnostics; warned at most once a minute so a session that
@@ -844,6 +872,9 @@ export class AgentManager {
             rootSessionId: session.rootSessionId || null,
             workflowId: session.workflowId || null,
             workflowName: session.workflowName || null,
+            workflowPhase: shortText(session.workflowPhase, 80),
+            crewProgress: normalizeCrewProgress(session.crewProgress),
+            crewCost: normalizeCrewCost(session.crewCost),
             waveId: typeof session.waveId === 'string' && session.waveId.trim()
                 ? session.waveId.trim().slice(0, 128)
                 : null,

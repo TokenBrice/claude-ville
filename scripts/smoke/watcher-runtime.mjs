@@ -174,6 +174,7 @@ try {
     env: {
       ...process.env,
       HOME: tmpHome,
+      CLAUDEVILLE_SPEND_DIR: undefined,
       CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '0',
       CLAUDEVILLE_REPOSITORY_SCAN_ROOT: path.join(tmpHome, 'missing-repository-scan-root'),
       CLAUDEVILLE_SMOKE_PORT: String(runtimePort),

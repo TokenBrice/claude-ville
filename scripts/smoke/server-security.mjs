@@ -346,6 +346,7 @@ try {
   };
   delete childEnv.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
   delete childEnv.HOBOTNICA_HOME;
+  delete childEnv.CLAUDEVILLE_SPEND_DIR;
   child = spawn(process.execPath, ['-e', bootstrap], {
     cwd: tmpHome,
     env: childEnv,

@@ -695,7 +695,19 @@ export class App {
             }
         }
         if (!this.spendLedger) {
-            this.spendLedger = new SpendLedger(this.world, { store: this.chronicleStore });
+            // A simulated or retold village has no server behind it, and an
+            // older server has no such route: it is not asked again.
+            let served = !this.simMode;
+            this.spendLedger = new SpendLedger(this.world, {
+                store: this.chronicleStore,
+                readServerDay: async (date) => {
+                    if (!served) return null;
+                    const res = await fetch(`/api/spend${date ? `?date=${date}` : ''}`, { signal: AbortSignal.timeout(4000) });
+                    served = res.status !== 404;
+                    return res.ok ? res.json() : null;
+                },
+                onServerDay: () => this.topBar?._scheduleReactiveRender?.(),
+            });
             this._trackChronicleTask(this.spendLedger.start().catch((err) => {
                 console.warn('[App] SpendLedger unavailable:', err.message);
             }));

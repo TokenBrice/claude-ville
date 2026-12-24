@@ -384,6 +384,7 @@ function startIsolatedServer(fixtures) {
       'GEMINI_HOME',
       'HOBOTNICA_HOME',
       'CLAUDEVILLE_HOBOTNICA_TOKEN_FILE',
+      'CLAUDEVILLE_SPEND_DIR',
     ]) {
       delete childEnv[key];
     }

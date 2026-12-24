@@ -39,7 +39,7 @@ import {
     weaveDay,
 } from './ChronicleLoom.js';
 import { el, replaceChildren } from './DomSafe.js';
-import { formatCost, formatNumber } from './Formatters.js';
+import { formatCost, formatNumber, shortProjectName } from './Formatters.js';
 import { getModelVisualIdentity } from './ModelVisualIdentity.js';
 import { createProviderCrestNode, milestoneSealPath } from './UiAssets.js';
 
@@ -821,7 +821,9 @@ function spendRows(spend, dateKey) {
     ];
     if (spend.largest) rows.push([`Largest ${spend.largest.kind} by new tokens`, spend.largest.key]);
     if (spend.coverageSince) rows.push(['Coverage began', spend.coverageSince, clockTime(spend.coverageSince)]);
-    rows.push(['Coverage', 'Activity ClaudeVille observed while open in this browser.']);
+    rows.push(['Coverage', spend.fromServer
+        ? 'Counted by the ClaudeVille server, whether or not a page was open.'
+        : 'Activity ClaudeVille observed while open in this browser.']);
     if (spend.historical) {
         rows.push(['Cost basis', 'Recorded cost can include provider-reported costs and API estimates.']);
         rows.push(['Model detail', 'Per-model totals are unavailable for past days.']);
@@ -829,6 +831,20 @@ function spendRows(spend, dateKey) {
         rows.push(['Cost basis', `Your ${spend.subscription} plan bills on quota. API equivalent shows what the observed tokens would cost at API rates.`]);
     }
     return rows;
+}
+
+// The day's jobs, a lead with its whole crew, costliest first (SpendLedger.readDay).
+function jobRows(spend) {
+    return (spend?.jobs || []).map(job => ({
+        key: job.key,
+        name: job.fullName || job.name || 'Unnamed session',
+        path: job.project,
+        project: job.project === 'unattributed' ? 'Unattributed' : shortProjectName(job.project, 'Unattributed'),
+        provider: job.provider,
+        helpers: job.crew,
+        cost: job.costState === 'unavailable' ? null : job.cost,
+        costText: job.costState === 'unavailable' ? 'cost unavailable' : `${formatCost(job.cost)}${job.costState === 'partial' ? '+' : ''}`,
+    }));
 }
 
 /** Build paste-ready prose and tables for one retained Chronicle day. */
@@ -862,6 +878,18 @@ export function buildChronicleMarkdown({
             '| Metric | Value |',
             '| --- | ---: |',
             ...spending.map(([label, value, display = value]) => `| ${markdownCell(label)} | ${markdownCell(display)} |`),
+        );
+    }
+
+    const jobs = jobRows(spend);
+    if (jobs.length) {
+        lines.push(
+            '',
+            '## Jobs',
+            '',
+            '| Job | Project | Helpers | Cost |',
+            '| --- | --- | ---: | ---: |',
+            ...jobs.map(job => `| ${[job.name, job.project, job.helpers, job.costText].map(markdownCell).join(' | ')} |`),
         );
     }
 
@@ -911,6 +939,11 @@ export function buildChronicleCsv({
     }
     for (const [metric, value] of spendRows(spend, dateKey)) {
         rows.push(['spend', dateKey, '', '', '', '', '', '', '', '', '', '', metric, value]);
+    }
+    for (const job of jobRows(spend)) {
+        for (const [metric, value] of [['Helpers', job.helpers], ['Cost', job.cost]]) {
+            rows.push(['job', dateKey, '', '', '', '', job.name, job.provider, job.project, '', '', '', metric, value]);
+        }
     }
     for (const event of dayEvents) {
         rows.push([
@@ -2153,6 +2186,20 @@ export class ChroniclePanel {
         ))] : [];
         for (const [label, value, display = value] of rows) {
             nodes.push(el('p', { className: 'chronicle__note' }, `${label} · ${display}`));
+        }
+        const jobs = jobRows(spend);
+        if (jobs.length) {
+            nodes.push(el('div', { className: 'chronicle__project-subtotals' }, [
+                el('div', { className: 'chronicle__project-heading' }, `JOBS OF THE DAY · ${(spend.costLabel || 'Est. cost').toUpperCase()}`),
+                ...jobs.map(job => el('div', { className: 'chronicle__project-row', title: `${job.name} · ${job.path}` }, [
+                    el('span', { className: 'chronicle__project-name' }, job.name),
+                    el('span', { className: 'chronicle__project-count' }, [
+                        job.project,
+                        job.helpers > 0 && `${job.helpers} ${job.helpers === 1 ? 'helper' : 'helpers'}`,
+                        job.costText,
+                    ].filter(Boolean).join(' · ')),
+                ])),
+            ]));
         }
         return nodes;
     }

@@ -42,7 +42,7 @@ test('REST-only readers reconcile on demand without renewing provider age on hoo
 
   now += 3_600_000;
   t.mock.timers.tick(3_600_000);
-  assert.equal(scans, 2, 'idle scheduler must not scan providers');
+  assert.equal(scans, 3, 'the idle scheduler scans once per reconciliation');
   assert.equal(read(), '3');
   assert.equal(read(), '3');
   assert.equal(invalidate.mock.callCount(), 2);

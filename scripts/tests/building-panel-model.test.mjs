@@ -760,6 +760,28 @@ test('Forge OVERLAPS always equals the anvil overlap tiles and names a read-writ
     assert.deepEqual(tile.peers.map(ref => ref.agentId), ['reader', 'w']);
 });
 
+test('Forge names a file written in two worktrees in each checkout, without counting it as an overlap', () => {
+    const collisions = [{ path: 'src/shared.js', project: '/r/a', kind: 'write-write-worktree', overlapKind: 'recent', agents: ['main', 'linked'] }];
+    const writer = (id, projectPath, path, extra = {}) => ({
+        id, name: id, status: 'working', projectPath, worktree: { path: projectPath }, workingSet: [{ path, op: 'write', at: NOW - 100 }], collisions, ...extra,
+    });
+    // The second session works in a subdirectory of its checkout.
+    const agents = [writer('main', '/r/a', 'src/shared.js'), writer('linked', '/r/a-wt/src', 'shared.js', { worktree: { path: '/r/a-wt' } })];
+    const m = model('forge', { agents, occupants: agents });
+    const anvil = section(m, 'forge-anvil').entries;
+    assert.deepEqual(anvil.map(entry => [entry.project, entry.overlap?.kind]).sort(), [['/r/a', 'write-write-worktree'], ['/r/a-wt/src', 'write-write-worktree']]);
+    for (const entry of anvil) assert.deepEqual(entry.peers.map(ref => ref.agentId), ['linked', 'main']);
+    assert.equal(kpi(m, 'overlaps').value, '0');
+
+    // A real overlap on the same file wins, whichever comes first.
+    const clash = { ...collisions[0], kind: 'write-write', overlapKind: 'concurrent' };
+    for (const both of [[collisions[0], clash], [clash, collisions[0]]]) {
+        const mixed = model('forge', { agents: [{ ...agents[0], collisions: both }], occupants: agents });
+        assert.equal(section(mixed, 'forge-anvil').entries[0].overlap.kind, 'write-write');
+        assert.equal(kpi(mixed, 'overlaps').value, '1');
+    }
+});
+
 test('Portal counts working calls only, groups full hosts, and never counts a missing host', () => {
     const left = `${'a'.repeat(30)}-left-${'b'.repeat(30)}.example.com`;
     const right = `${'a'.repeat(30)}-right-${'b'.repeat(30)}.example.com`;

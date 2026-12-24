@@ -1101,25 +1101,28 @@ function fileKey(project, path) {
 /**
  * Collisions keyed like the server's detector (services/workingSet.js):
  * `${project}\u0000${path}`, never a bare relative path, so `src/index.js`
- * in two repositories never reads as one overlap. Values are
+ * in two repositories never reads as one overlap. One file written in two
+ * worktrees keeps a key per checkout. Values are
  * `{ overlap: { path, kind, overlapKind }, agentIds: Set }`.
  */
 function collisionPathsFor(agents) {
     const byKey = new Map();
     for (const agent of agents) {
         for (const collision of Array.isArray(agent?.collisions) ? agent.collisions : []) {
-            const path = typeof collision?.path === 'string' ? canonicalFilePath(collision.path, agent?.projectPath) : '';
+            const atMerge = collision?.kind === 'write-write-worktree';
+            const rawPath = typeof collision?.path === 'string' ? collision.path : '';
+            const path = canonicalFilePath(atMerge && agent.worktree?.path ? `${agent.worktree.path}/${rawPath}` : rawPath, agent?.projectPath);
             if (!path) continue;
-            const project = String(collision.project || '').trim() || canonicalProjectKey(agent);
+            const project = (!atMerge && String(collision.project || '').trim()) || canonicalProjectKey(agent);
             const key = fileKey(project, path);
-            const kind = collision.kind === 'write-write' ? 'write-write' : 'read-write';
+            const kind = atMerge || collision.kind === 'write-write' ? collision.kind : 'read-write';
             const overlapKind = collision.overlapKind === 'concurrent' ? 'concurrent' : 'recent';
             let known = byKey.get(key);
             if (!known) {
                 known = { overlap: { path, kind, overlapKind }, agentIds: new Set() };
                 byKey.set(key, known);
             } else {
-                if (kind === 'write-write') known.overlap.kind = 'write-write';
+                if (!atMerge && known.overlap.kind !== 'write-write') known.overlap.kind = kind;
                 if (overlapKind === 'concurrent') known.overlap.overlapKind = 'concurrent';
             }
             known.agentIds.add(agentIdOf(agent));
@@ -1230,7 +1233,7 @@ function buildForge(input, ctx, roster) {
             for (const peer of peers) if (!writers.some(ref => ref.agentId === peer.agentId)) writers.push(peer);
             return { ...entry, writers, peers };
         });
-    const overlaps = anvil.filter(entry => entry.overlap).length;
+    const overlaps = anvil.filter(entry => entry.overlap && entry.overlap.kind !== 'write-write-worktree').length;
     const kpis = [
         kpi('editing', 'EDITING', editing, { title: 'Live sessions editing files now' }),
         kpi('edits-60s', 'EDITS 60S', editCalls, { unavailable: editCalls === null, title: editCalls === null ? 'Forge workload unavailable' : 'Edit calls observed in the last 60 s' }),

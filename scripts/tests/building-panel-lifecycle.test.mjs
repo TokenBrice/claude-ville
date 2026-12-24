@@ -795,6 +795,17 @@ test('rows select agents, lanes focus the fleet, and only http(s) links open', (
     assert.equal(container.children.length, 0);
 });
 
+test('the anvil words a file written in two worktrees as meeting at merge', (t) => {
+    installDom(t);
+    const renderer = new BuildingPanelRenderer({ getWorld: () => null });
+    const tile = kind => renderer._benchTile({ key: kind, displayPath: 'src/a.js', writers: [], overlap: { path: 'src/a.js', kind, overlapKind: 'recent' } }, 'write');
+    const row = node => [node.className, node.querySelector('.activity-panel__bench-overlap').textContent];
+    assert.deepEqual(row(tile('write-write-worktree')),
+        ['activity-panel__bench-tile activity-panel__bench-tile--read-write', 'meets at mergesame file, different worktrees']);
+    assert.deepEqual(row(tile('write-write')), ['activity-panel__bench-tile activity-panel__bench-tile--write-write', 'write-writerecent']);
+    renderer.destroy();
+});
+
 // ── 7. pin strip ─────────────────────────────────────────────────────────
 
 test('pin cells are buttons with a pixel tool icon, a flat pip and a full name', (t) => {

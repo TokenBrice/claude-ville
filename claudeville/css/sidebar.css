@@ -662,8 +662,22 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--coll
 }
 
 .sidebar__crew--collapsed .sidebar__crew-members:not(.sidebar__crew-pinned),
-.sidebar__crew-pinned:empty {
+.sidebar__crew-pinned:empty,
+.sidebar__crew-progress:empty {
     display: none;
+}
+
+/* How far the whole crew is, helpers that have left included. */
+.sidebar__crew-progress {
+    margin-left: 16px;
+    padding: 2px 8px 4px;
+    border-left: 2px solid color-mix(in srgb, var(--cv-repo-color, var(--line-2)) 62%, transparent);
+    overflow: hidden;
+    color: var(--ink-2);
+    font: var(--fs-body)/var(--lh-body) var(--font-body);
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: pre;
 }
 
 .sidebar__crew-toggle[hidden] {

@@ -81,6 +81,7 @@ function handleGetProviders(req, res) {
 function createWatchManager({
   SERVER_IDENTITY, claudeAdapter, getClientCount, isShuttingDown, wsBroadcast, wsSend,
   serverPerf, recordBroadcast, recordWatchFailureDetail, sampleLinuxWatcherCount,
+  onSessionsCollected = () => {},
 }) {
   const ACTIVE_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes
   // Sessions with unresolved tool calls are held past the active window so slow
@@ -356,7 +357,10 @@ function createWatchManager({
       const sessions = sessionResidency.merge(live);
       const collisions = detectCollisions(sessions);
       const elapsed = Date.now() - startedAt;
-      if (!overlayOnly) lastSessionScanDurationMs = elapsed;
+      if (!overlayOnly) {
+        lastSessionScanDurationMs = elapsed;
+        onSessionsCollected(sessions);
+      }
       sessionCollectionSnapshot = {
         generation,
         live,
@@ -388,7 +392,7 @@ function createWatchManager({
   // gets residents folded in, so holding an unresolved tool visible never widens
   // the watcher footprint.
   function collectSessionsForClients({ force = false, allowStale = false, reason = 'client' } = {}) {
-    // Without sockets the scheduler skips active probes and provider reconciliation.
+    // Without sockets the scheduler skips active probes and collects only every 30 s.
     // Let the first reader after expiry invalidate once, respecting scan backoff.
     if (!providerSessionsDirty && getClientCount() === 0
       && Date.now() - sessionCollectionSnapshot.collectedAt >= WATCH_RECONCILIATION_INTERVAL_MS) {
@@ -450,9 +454,12 @@ function createWatchManager({
   }
 
   function sendUpgradeSnapshot(socket, wasEmpty) {
+    // The baseline froze when the last client left: collect again, not from cache.
+    if (wasEmpty) markProviderDataDirty({ kind: 'reconcile', reason: 'first-websocket-client' });
     sendInitialData(socket, {
       scanning: wasEmpty || providerDataDirty || !lastBroadcastState,
       staleAt: wasEmpty ? Date.now() : null,
+      forceFresh: wasEmpty,
     });
   }
 
@@ -470,14 +477,15 @@ function createWatchManager({
     try {
       // Serve the canonical delta baseline immediately whenever one exists, so a
       // connecting client never waits on a scan and every delta client shares the
-      // same patch baseline. Two cases must instead collect inline and advance the
+      // same patch baseline. Three cases must instead collect inline and advance the
       // sequence:
       //   - a cold server with no snapshot, because the init frame is the client's
-      //     first full state and must carry real sessions/teams/usage; and
+      //     first full state and must carry real sessions/teams/usage;
+      //   - the first client after none, because the baseline stopped with the last; and
       //   - an explicit `resync`, where the client has lost its patch baseline and
       //     needs one that strictly supersedes the delta it failed on. Re-sending
       //     the current sequence would leave it unable to resume patching.
-      // Both passes are bounded (active transcripts only) and no longer the
+      // These passes are bounded (active transcripts only) and no longer the
       // multi-second scan that originally justified deferring them.
       let state = lastBroadcastState;
       let seq = broadcastSeq;
@@ -1345,8 +1353,11 @@ function createWatchManager({
 
   function reconcileWatchTopology() {
     const now = Date.now();
-    if (getClientCount() > 0) {
-      markProviderDataDirty({ kind: 'reconcile', reason: 'max-age-reconciliation' });
+    markProviderDataDirty({ kind: 'reconcile', reason: 'max-age-reconciliation' });
+    // Without a client nothing broadcasts, so nothing else collects. Residency and
+    // the day's spend still need to see a turn that ends while nobody watches.
+    if (getClientCount() === 0) {
+      safeCollect('idle session collection', () => collectSessionSnapshot({ reason: 'idle' }));
     }
     // Runs with or without clients: the tail cache fills from transcript scans
     // either way, and the LRU cap stays as the backstop (SV-2).

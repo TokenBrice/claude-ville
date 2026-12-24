@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.mjs';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { Sidebar } from '../../claudeville/src/presentation/shared/Sidebar.js';
 import { ActivityPanel } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 import { BuildingPanelRenderer } from '../../claudeville/src/presentation/shared/BuildingPanelRenderer.js';
@@ -128,6 +129,33 @@ test('collapsed rail incident pip shows incrementally in O(1), transfers focus, 
     const css = await read('claudeville/css/sidebar.css');
     assert.match(css, /\.sidebar__incident \{\s*display: none;/);
     assert.match(css, /:root:not\(\[data-cv-profile\]\) \.sidebar--collapsed \.sidebar__incident:not\(\[hidden\]\) \{/);
+});
+
+test('the Harbor list says it is checking until the World has published a first state', async (t) => {
+    const nodes = Object.fromEntries(['sidebar', 'agentList', 'agentCount', 'sidebarToggle', 'harborList', 'harborCount'].map(id => [id, new MiniElement('div')]));
+    const doc = Object.assign(new MiniElement(), {
+        createElement: tag => new MiniElement(tag),
+        createElementNS: (_ns, tag) => new MiniElement(tag),
+        createTextNode: text => ({ nodeType: 3, textContent: String(text), remove() {} }),
+        getElementById: id => nodes[id] || null,
+    });
+    let sidebar;
+    installFolioGlobals(t, { document: doc, Node: MiniElement, window: { localStorage: { getItem: () => null, setItem() {} } } }, () => sidebar?.destroy());
+    sidebar = new Sidebar({ agents: new Map() });
+    const shown = () => [nodes.harborCount.textContent, nodes.harborList.textContent];
+    assert.deepEqual(shown(), ['–', 'Checking for commits…']);
+    const html = await read('claudeville/index.html');
+    for (const [text, id] of [[shown()[0], 'harborCount'], [shown()[1], 'harborList']]) {
+        assert.match(html, new RegExp(`id="${id}"[^>]*>(?:\\s*<div class="sidebar__harbor-empty">)?${text}<`), 'the shell opens with the same words');
+    }
+    eventBus.emit('harbor:updated', []);
+    assert.deepEqual(shown().map(String), ['0', 'No pending commits']);
+    eventBus.emit('harbor:updated', [{ project: '/w/cv', branch: 'main', pendingCommits: 2 }]);
+    assert.equal(String(shown()[0]), '2');
+});
+
+test('the spend caption leaves its tip to the trigger, which knows who counts', async () => {
+    assert.match(await read('claudeville/index.html'), /<span class="topbar__stat-label">TOKENS SEEN TODAY</);
 });
 
 test('LIVE tool history keeps the category icon without a duplicate marginalia glyph', (t) => {

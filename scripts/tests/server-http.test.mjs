@@ -64,6 +64,20 @@ test('local HTTP route contracts', async (t) => {
     assert.equal(lines[start + 2], '');
   });
 
+  await t.test('daily spend is read-only, dated, and as local as the other routes', async () => {
+    const today = await get(port, '/api/spend');
+    assert.equal(today.status, 200);
+    const { date, day } = JSON.parse(today.body);
+    assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.deepEqual([day.tokens, day.cost, day.jobs], [0, 0, []]);
+    assert.ok(day.coverageSince > 0);
+    assert.deepEqual(JSON.parse((await get(port, '/api/spend?date=2020-01-01')).body), { date: '2020-01-01', day: null, dates: [] });
+    assert.equal((await get(port, '/api/spend?date=../x')).status, 400);
+    assert.equal((await get(port, '/api/spend', { Host: 'example.test' })).status, 421);
+    assert.equal((await get(port, '/api/spend', { Origin: 'http://example.test' })).status, 403);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/spend`, { method: 'POST' })).status, 405);
+  });
+
   await t.test('changelog negotiates gzip and caches the source by mtime and size', async (tt) => {
     const read = fs.readFileSync;
     const stat = fs.statSync;

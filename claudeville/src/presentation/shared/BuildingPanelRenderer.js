@@ -825,13 +825,14 @@ export class BuildingPanelRenderer {
 
     _benchTile(entry, kind) {
         const overlap = entry.overlap;
+        const atMerge = overlap?.kind === 'write-write-worktree';
         const agents = kind === 'write' ? (entry.writers || entry.agents || []) : (entry.readers || entry.agents || []);
         const icon = kind === 'write' && overlap
             ? shapeIcon(overlap.kind === 'write-write' ? 'pencil-double' : 'pencil-single')
             : pixelIcon('file');
         const project = entry.disambiguateProject && entry.projectName ? entry.projectName : '';
         return el('div', {
-            className: ['activity-panel__bench-tile', overlap ? `activity-panel__bench-tile--${overlap.kind}` : ''],
+            className: ['activity-panel__bench-tile', overlap ? `activity-panel__bench-tile--${atMerge ? 'read-write' : overlap.kind}` : ''],
             title: project ? `${project} · ${entry.displayPath}` : entry.displayPath,
         }, [
             el('div', { className: 'activity-panel__bench-head' }, [
@@ -843,8 +844,8 @@ export class BuildingPanelRenderer {
             ]),
             project ? el('div', { className: 'activity-panel__bench-project', text: project }) : null,
             overlap ? el('div', { className: 'activity-panel__bench-overlap' }, [
-                el('span', { className: 'activity-panel__bench-overlap-mark', text: overlap.kind }),
-                el('span', { className: 'activity-panel__bench-overlap-note', text: overlap.overlapKind }),
+                el('span', { className: 'activity-panel__bench-overlap-mark', text: atMerge ? 'meets at merge' : overlap.kind }),
+                el('span', { className: 'activity-panel__bench-overlap-note', text: atMerge ? 'same file, different worktrees' : overlap.overlapKind }),
             ]) : null,
             this._agentChips(agents, entry.key || entry.path),
         ]);
