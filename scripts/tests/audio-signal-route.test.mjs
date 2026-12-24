@@ -53,6 +53,16 @@ test('shared scene and actionable events retain their details and dedupe in eith
     assert.equal(summons.announceOnly, undefined);
 });
 
+test('an empty first harbor state is no baseline: an old failed push stays silent', (t) => {
+    const { played } = makeRoute(t);
+    const failed = { project: 'village', failedPushes: 1, latestFailureAt: Date.now() - 60_000 };
+    eventBus.emit('harbor:updated', []);
+    eventBus.emit('harbor:updated', [failed]);
+    assert.deepEqual(played, []);
+    eventBus.emit('harbor:updated', [{ ...failed, failedPushes: 2 }]);
+    assert.deepEqual(played.map(cue => cue.kind), ['pushFailed']);
+});
+
 test('shared outcomes track primed agents and play one cue per exact batch', (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
     const parent = { id: 'ada', name: 'Ada', status: 'working' };

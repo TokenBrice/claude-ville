@@ -93,6 +93,15 @@ test('#8: harbor reconciliation runs while the World loop is stopped and only th
         fake.frameId = 7;
         assert.equal(run(), false, 'the World loop reconciles for itself: no double work');
         assert.equal(reconciled, 3);
+
+        // A fresh World says so once when nothing is pending.
+        const constructed = IsometricRenderer.toString().match(/this\._harborPendingSignature = ([^;]+);/)[1];
+        assert.equal(constructed, 'null');
+        Object.assign(fake, { frameId: null, _harborPendingSignature: null });
+        rows = [];
+        run();
+        run();
+        assert.deepEqual(published.slice(2), [[]]);
     } finally {
         off();
     }

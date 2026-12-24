@@ -81,6 +81,14 @@ const TERRAIN_STAGED_FIELDS = Object.freeze(['groundField', 'groundPuddleMask', 
     '_coastField', 'coastField', '_coastBake', '_coastMoodLayer', '_mirrorAccentLayers', '_tideOverlay']);
 const TERRAIN_SETTLE_MS = 64;
 
+// A cold bake holds presentation, so how much of each frame it takes depends
+// on what else that frame owes: before the first World frame nothing is on
+// screen to animate, afterwards the page is in use. The later slice leaves
+// 5 ms for a last full band inside its 9 ms target.
+const COLD_SLICE_FIRST_FRAME_MS = 30;
+const COLD_SLICE_MS = 3.5;
+const COLD_SLICE_BANDS = 12;
+
 function whenIdle(callback) {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(() => callback(), { timeout: 100 });
     else setTimeout(callback, 0);
@@ -858,7 +866,10 @@ export const terrainSceneBuild = {
         if (allowResident && this._terrainResident?.key === key) {
             return { canvas: this._terrainResident, bounds, resident: true };
         }
-        const staged = !prepareCold && !this._forceFreshGpuOutput && this._stageTerrainOffFrame(key, bounds, dpr, season, allowResident);
+        // A forced frame (a resize) keeps showing the old terrain while its
+        // restage runs; finishing it here would hold the page for seconds.
+        const staged = !prepareCold && (!this._forceFreshGpuOutput || this._terrainRestage)
+            && this._stageTerrainOffFrame(key, bounds, dpr, season, allowResident);
         if (staged) return staged;
         this._terrainResident = null;
         const ready = this._terrainArtifactRead?.ready;
@@ -881,14 +892,14 @@ export const terrainSceneBuild = {
             const job = this._terrainRestage ||= { key, bounds, dpr, season, fields: {}, cold: true };
             // A generator can yield in a few microseconds at a material or
             // layer boundary. Coalesce those bands only during first reveal.
-            // Leave 5 ms for a last full band inside the 9 ms slice target.
             // Recheck ownership after each step (including cancellation).
             if (job.preparationError) {
                 this._cancelTerrainRestage();
                 throw job.preparationError;
             }
-            const deadline = performance.now() + 3.5;
-            for (let band = 0; band < 12; band++) {
+            const presented = this._worldFramePresented;
+            const deadline = performance.now() + (presented ? COLD_SLICE_MS : COLD_SLICE_FIRST_FRAME_MS);
+            for (let band = 0; !presented || band < COLD_SLICE_BANDS; band++) {
                 job.freshSlice = false;
                 this._stepTerrainRestage(job);
                 if (this._terrainRestage !== job || this._disposed || job.freshSlice || performance.now() >= deadline) break;

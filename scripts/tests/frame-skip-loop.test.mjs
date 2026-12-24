@@ -201,6 +201,9 @@ test('renderNow paints without waiting on an initial terrain read and disables l
     renderer.camera = { x: 0, y: 0, zoom: 1 };
     renderer._idleLastRenderCamera = {};
     renderer._lastAtmosphere = {};
+    assert.equal(renderer.renderNow(), false, 'a covered World without its terrain leaves the bake to the loop');
+    assert.equal(renderer.paints, 0);
+    renderer.terrainCache = {};
     assert.equal(renderer.renderNow(), true);
     assert.equal(renderer.paints, 1);
     assert.equal(renderer.signals, 1);

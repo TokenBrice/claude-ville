@@ -69,7 +69,7 @@ test('a reload never re-alerts a wait it already announced; a new wait still ale
     const session = memoryStorage();
     const first = harness({ session, agents: [waiting('ada', 90 * MINUTE), waiting('bo', 95 * MINUTE)] });
     first.service.refresh();
-    assert.equal(FakeNotification.instances.length, 2);
+    assert.deepEqual(FakeNotification.instances.map(note => note.title), ['2 agents need you'], 'one pass, one alert');
     assert.equal(JSON.parse(session.getItem(DESKTOP_ANNOUNCED_KEY)).length, 2);
     first.service.destroy();
 

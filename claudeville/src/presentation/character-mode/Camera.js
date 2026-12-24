@@ -455,6 +455,8 @@ export class Camera {
         }
         this.dragging = false;
         this._mousePress = null;
+        // Set by a mouse drag's release so the click it produces does nothing.
+        this._dragClick = false;
         this.dragStartX = 0;
         this.dragStartY = 0;
         this.camStartX = 0;
@@ -1559,10 +1561,21 @@ export class Camera {
 
     _onWindowPointerDown() {
         this._touchClickUntil = 0;
+        this._dragClick = false;
         this.onTouchDismiss?.();
     }
 
+    // Window capture, so it runs before every canvas click listener.
     _onTouchClick(event) {
+        // The click that ends a mouse drag does nothing. Released off the
+        // canvas, the drag's click (if any) lands elsewhere and only clears.
+        const dragged = this._dragClick;
+        this._dragClick = false;
+        if (dragged && event.target === this.canvas) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
         const nonMouse = event.pointerType
             ? event.pointerType !== 'mouse'
             : event.sourceCapabilities?.firesTouchEvents === true;
@@ -1826,6 +1839,7 @@ export class Camera {
         this._mousePress = null;
         if (!this.dragging) return;
         this.dragging = false;
+        this._dragClick = true;
         this.canvas.style.cursor = 'grab';
         if (this._reducedMotion) return;
         // No fling if the pointer rested before release.
@@ -1876,6 +1890,8 @@ export class Camera {
 
     _onWheel(e) {
         e.preventDefault();
+        // Purely sideways (tilt wheel, touchpad swipe) is not a zoom.
+        if (!e.deltaY) return;
         this.noteUserInput();
         this.abortDirectorGlide();
         this._endIdleDrift();

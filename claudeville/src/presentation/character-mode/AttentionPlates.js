@@ -720,6 +720,22 @@ function drawnWidth(plate) {
     return plate.compact ? plate.chip.width : plate.widths.width;
 }
 
+// The drawn plate under a screen point. Theatre lays plates out but draws none.
+function plateAt(layout, x, y) {
+    for (const plate of layout.theatre ? [] : layout.plates || []) {
+        const r = plate.rect;
+        if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom + (plate.side ? 0 : NOTCH_ROWS)) return plate;
+    }
+    return null;
+}
+
+function beaconIdAt(layout, x, y) {
+    for (const beacon of layout.beacons || []) {
+        if (beacon.id && x >= beacon.left && x < beacon.right && y >= beacon.top && y < beacon.bottom) return beacon.id;
+    }
+    return null;
+}
+
 /**
  * The attention key under a screen point (CSS px): the plate (chip or full)
  * whose rect holds it, else the beacon's agent, else null. Hand it back as
@@ -727,14 +743,17 @@ function drawnWidth(plate) {
  */
 export function attentionKeyAt(layout, x, y) {
     if (!layout || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    for (const plate of layout.plates || []) {
-        const r = plate.rect;
-        if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom + (plate.side ? 0 : NOTCH_ROWS)) return plate.key || attentionPlateKey(plate.ids);
-    }
-    for (const beacon of layout.beacons || []) {
-        if (beacon.id && x >= beacon.left && x < beacon.right && y >= beacon.top && y < beacon.bottom) return beacon.id;
-    }
-    return null;
+    const plate = plateAt(layout, x, y);
+    return plate ? plate.key || attentionPlateKey(plate.ids) : beaconIdAt(layout, x, y);
+}
+
+/**
+ * The agent a click at that point opens, or null. Plate members are ordered
+ * longest-waiting first, so a shared plate opens its oldest.
+ */
+export function attentionAgentAt(layout, x, y) {
+    if (!layout || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return plateAt(layout, x, y)?.ids[0] || beaconIdAt(layout, x, y);
 }
 
 // W5.6 — a silent agent wholly beyond the frame: the side it lies beyond

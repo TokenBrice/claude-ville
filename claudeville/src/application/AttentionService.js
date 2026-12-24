@@ -32,8 +32,8 @@ const DIGEST_NAME_LIMIT = 3;
 const DESKTOP_NOTIFICATION_MATCH_GRACE_MS = 5_000;
 
 // UI-7 — desktop alerts coalesce the way Toast does: more than
-// DESKTOP_BURST_MAX new waits inside DESKTOP_BURST_MS (a boot, a reconnect)
-// become one summary under its own tag. Every announced wait is kept as
+// DESKTOP_BURST_MAX new waits inside DESKTOP_BURST_MS, or two in one pass (a
+// boot, a reconnect), become one summary under its own tag. Every announced wait is kept as
 // `agentId|kind|waitAnchor` in sessionStorage, so a reload (the GPU-crash
 // auto-reload included) never re-alerts a wait it already announced.
 const DESKTOP_BURST_MS = 1000;
@@ -219,6 +219,7 @@ export class AttentionService {
         this.desktopAlerts = this._readDesktopAlertsPref();
 
         this._known = new Set();       // agent ids currently needing a person
+        this._waiting = new Set();     // of those, the ids waiting on an answer
         this._notifications = new Map(); // agent id -> owned desktop notification
         this._cursor = 0;              // rotation position for focusNext()
         this._faviconEl = null;
@@ -299,6 +300,7 @@ export class AttentionService {
         this._awaySince = null;
         this.chronicleLog = null;
         this._known.clear();
+        this._waiting.clear();
         this._setTitle(0);
         this._setFavicon(false);
     }
@@ -315,11 +317,24 @@ export class AttentionService {
         const summary = attentionSummary(agents);
 
         const fresh = agents.filter(agent => !this._known.has(agent.id));
-        // The waits this pass could announce: a pass that overflows the burst
-        // goes straight to the summary instead of showing and closing.
+        // An agent already flagged (error, rate limit) that now asks for an
+        // answer raises again. No extra desktop alert: its wait is recorded as
+        // announced, so a reload stays quiet too.
+        const waiting = new Set(agents
+            .filter(agent => attentionEventKind(agent) === 'waiting')
+            .map(agent => agent.id));
+        const escalated = agents.filter(agent => (
+            waiting.has(agent.id) && this._known.has(agent.id) && !this._waiting.has(agent.id)
+        ));
+        // The waits this pass could announce: two or more go straight to the
+        // summary instead of showing a single alert and closing it.
         this._raiseBatch = fresh.filter(agent => !this._announcedBefore(agent)).length;
         for (const agent of fresh) this._raise(agent, summary);
         this._raiseBatch = 0;
+        for (const agent of escalated) {
+            this._raise(agent, summary, { desktop: false });
+            this._rememberAnnounced(agent);
+        }
         this._flushDesktopSummary();
         for (const id of this._known) {
             if (!ids.has(id)) {
@@ -328,12 +343,13 @@ export class AttentionService {
             }
         }
         this._known = ids;
+        this._waiting = waiting;
 
         this._setTitle(agents.length);
         this._setFavicon(agents.length > 0);
     }
 
-    _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent])) {
+    _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent]), { desktop = true } = {}) {
         const label = attentionLabel(agent);
         eventBus.emit(EVENTS.ATTENTION_RAISED, {
             agentId: agent.id,
@@ -345,7 +361,7 @@ export class AttentionService {
             oldestWaitMs,
         });
         this.toast?.show(`${agent.name} ${label}`, 'warning');
-        this._notify(agent, label);
+        if (desktop) this._notify(agent, label);
     }
 
     _acknowledge(agentOrId) {
@@ -532,7 +548,8 @@ export class AttentionService {
         if (this._announcedBefore(agent)) return false;
         const burst = this._desktopBurstFor(nowFrom(this._clock));
         const collapse = burst.collapsed
-            || burst.ids.size + Math.max(1, this._raiseBatch) > DESKTOP_BURST_MAX;
+            || this._raiseBatch > 1
+            || burst.ids.size + 1 > DESKTOP_BURST_MAX;
         const shown = collapse
             ? this._foldIntoDesktopSummary(burst, agent)
             : this._showDesktopNotification(agent, label);

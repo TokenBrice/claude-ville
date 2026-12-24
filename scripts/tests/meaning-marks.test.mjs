@@ -22,6 +22,7 @@ import { MarkGovernor, MarkTier, PRESSURE_LEVELS, setActiveMarkGovernor } from '
 import { drawSquadPennon } from '../../claudeville/src/presentation/character-mode/PixelPennant.js';
 import { tileToWorld, worldToTile } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { AMBIENT_KNOT_LIMIT, RelationshipState, ambientFileKnots } from '../../claudeville/src/presentation/character-mode/RelationshipState.js';
+import { drawSharedFileOverlapLabel } from '../../claudeville/src/presentation/character-mode/SharedFileKnot.js';
 
 const NOW = 1_000_000;
 
@@ -570,6 +571,32 @@ test('W7.6: write-write and concurrent read-write knots draw without selection, 
     assert.ok(ranked.every(knot => knot.kind === 'write-write' && knot.overlapKind === 'concurrent'));
     assert.equal(ambientFileKnots([collider('a', [ww]), collider('b', [ww], { pending: true })]).length, 0);
     assert.equal(ambientFileKnots([sprite('x'), sprite('y')]).length, 0);
+});
+
+test('a file written in two worktrees reads as writers that meet at merge, after every real overlap', t => {
+    const state = new RelationshipState({ agents: new Map() });
+    t.after(() => state.dispose());
+    const atMerge = collision('src/a.js', 'write-write-worktree', 'recent', [
+        { agentId: 'a', op: 'write', at: 20 }, { agentId: 'b', op: 'write', at: 30 },
+    ]);
+    const read = collision('src/b.js', 'read-write', 'recent', [
+        { agentId: 'a', op: 'write', at: 5 }, { agentId: 'c', op: 'read', at: 6 },
+    ]);
+    const select = (collisions) => {
+        const agentSprites = new Map([['a', collider('a', collisions, { x: 0 })], ['b', collider('b', [atMerge], { x: 60 })], ['c', collider('c', [read], { x: 90 })]]);
+        agentSprites.get('a').selected = true;
+        state.reconcile({ agentSprites });
+        return { agentSprites, overlap: state.getSnapshot().fileOverlap };
+    };
+    const { agentSprites, overlap } = select([atMerge]);
+    assert.deepEqual(overlap.knots, [], 'nothing stands in the World without a selection');
+    const lines = [];
+    drawSharedFileOverlapLabel({
+        save() {}, restore() {}, translate() {}, scale() {}, fillRect() {}, getTransform: () => ({}),
+        measureText: text => ({ width: text.length * 6 }), fillText: line => lines.push(line),
+    }, { agentSprites, overlap });
+    assert.deepEqual(lines, ['2 writers · a.js', 'b · meets at merge']);
+    assert.equal(select([atMerge, read]).overlap.edge.path, 'src/b.js');
 });
 
 test('W7.6: RelationshipState publishes knots with and without a selection', t => {

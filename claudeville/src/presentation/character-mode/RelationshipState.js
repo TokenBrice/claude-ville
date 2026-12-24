@@ -21,6 +21,9 @@ function basenameOf(pathText) {
 // Which single peer edge a selected agent shows. Explicit operator intent wins
 // (a hovered peer), then a drawable peer, then the loud kind, then established
 // concurrency, then the most recent observation, then the path for stability.
+// Loudest first. Two worktrees' copies of a file only meet at merge.
+const OVERLAP_KINDS = ['write-write', 'read-write', 'write-write-worktree'];
+
 function compareOverlapCandidates(a, b) {
     return (a.hoverRank - b.hoverRank)
         || (a.availableRank - b.availableRank)
@@ -448,6 +451,7 @@ export class RelationshipState {
             const readers = observations.length
                 ? observations.filter(entry => entry?.op === 'read').length
                 : null;
+            const kind = OVERLAP_KINDS.includes(collision.kind) ? collision.kind : 'read-write';
             paths.add(path);
             for (const rawId of collision.agents) {
                 const peerId = String(rawId ?? '');
@@ -459,7 +463,7 @@ export class RelationshipState {
                 candidates.push({
                     peerId,
                     path,
-                    kind: collision.kind === 'write-write' ? 'write-write' : 'read-write',
+                    kind,
                     overlapKind: collision.overlapKind === 'concurrent' ? 'concurrent' : 'recent',
                     writers,
                     readers,
@@ -469,7 +473,7 @@ export class RelationshipState {
                     available,
                     hoverRank: peerId === hoveredId ? 0 : 1,
                     availableRank: available ? 0 : 1,
-                    kindRank: collision.kind === 'write-write' ? 0 : 1,
+                    kindRank: OVERLAP_KINDS.indexOf(kind),
                     overlapRank: collision.overlapKind === 'concurrent' ? 0 : 1,
                 });
             }

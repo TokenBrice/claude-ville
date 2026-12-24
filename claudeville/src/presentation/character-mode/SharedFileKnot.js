@@ -19,7 +19,8 @@ import { measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
 //
 // Copy discipline: overlap is evidence, not a conflict. The label says
 // `recent shared file` unless the collision established concurrency (both
-// observations inside one minute), and a peer without a drawable body is named
+// observations inside one minute), a file written in two worktrees `meets at
+// merge`, and a peer without a drawable body is named
 // `unavailable`, never silently dropped.
 
 const THREAD_WRITE = '#d8b46a';
@@ -182,7 +183,7 @@ function overlapLines(overlap) {
     if (writers === null) {
         // No per-edge observations (older server payload): report participants.
         lines.push({ text: `${edge.participants} agents · ${edge.basename}`, muted: false });
-    } else if (edge.kind === 'write-write') {
+    } else if (edge.kind !== 'read-write') {
         lines.push({ text: `${writers} writers · ${edge.basename}`, muted: false });
     } else {
         const readerText = readers === 1 ? '1 reader' : `${readers} readers`;
@@ -190,7 +191,7 @@ function overlapLines(overlap) {
     }
     const state = !edge.available
         ? 'unavailable'
-        : (edge.overlapKind === 'concurrent' ? 'both observed within 60s' : 'recent shared file');
+        : edge.kind === 'write-write-worktree' ? 'meets at merge' : (edge.overlapKind === 'concurrent' ? 'both observed within 60s' : 'recent shared file');
     lines.push({ text: `${edge.peerName} · ${state}`, muted: true });
     for (const entry of overlap.aggregates || []) {
         lines.push({

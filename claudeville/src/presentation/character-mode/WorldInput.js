@@ -8,6 +8,7 @@ import { emitAgentSelected } from '../shared/AgentSelection.js';
 import { shortcutBlocked } from '../shared/ShortcutGuard.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { worldToTile, pickSurfaceAtWorld } from './Projection.js';
+import { attentionAgentAt } from './AttentionPlates.js';
 
 // XP-4 — the hover plate re-reads a still pointer's target at this cadence,
 // and keeps this many CSS px clear round a point hit with no drawn bounds.
@@ -36,6 +37,32 @@ export const worldInput = {
                 : e.sourceCapabilities?.firesTouchEvents === true);
         };
         canvas.addEventListener('click', this._onClick);
+        // An attention plate or beacon wins over everything under the pointer.
+        // Capture, and bound before the frame's edge-cue listener, so it runs first.
+        let plateClicked = false;
+        this._onAttentionClick = (e) => {
+            // The rest of a double click that opened an agent does nothing: the
+            // panel or the camera may have moved the plate off the pointer.
+            plateClicked = plateClicked && e.detail > 1;
+            if (plateClicked) {
+                e.stopImmediatePropagation();
+                return;
+            }
+            const rect = canvas.getBoundingClientRect();
+            const id = attentionAgentAt(this._attentionLayout, e.clientX - rect.left, e.clientY - rect.top);
+            if (!id) return;
+            e.stopImmediatePropagation();
+            // An agent walking out cannot be opened; its plate leaves the selection alone.
+            const sprite = this.agentSprites.get(id);
+            if (!sprite || this._isGateTransit(sprite, 'departure')) return;
+            plateClicked = true;
+            this._invalidateIdleFrame();
+            this._closeFleetCard();
+            this._closeQuotaLedgerCard();
+            this.selectAgentById(id);
+            this.onAgentSelect?.(this.selectedAgent);
+        };
+        canvas.addEventListener('click', this._onAttentionClick, true);
 
         // Hover handler for buildings + agents. 3.7 — the agent half is a
         // per-pixel hit-test, so it is rAF-throttled to at most one sweep per
@@ -127,6 +154,7 @@ export const worldInput = {
     _unbindWorldInput() {
         if (this.canvas) {
             this.canvas.removeEventListener('click', this._onClick);
+            this.canvas.removeEventListener('click', this._onAttentionClick, true);
             this.canvas.removeEventListener('mousemove', this._onMouseMoveMain);
             for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel']) {
                 this.canvas.removeEventListener(type, this._onPointerInputMain, { capture: true });
@@ -243,6 +271,8 @@ export const worldInput = {
         };
         const delta = panDeltas[event.code];
         if (delta) {
+            // A clicked mode tab or dock button keeps focus and still pans.
+            if (activeElement?.closest?.('#sidebar, #activityPanel, [popover]')) return;
             this.camera.abortDirectorGlide?.();
             this.camera.stopFollow();
             this.camera.noteUserInput?.();

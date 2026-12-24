@@ -11,7 +11,8 @@ import { frostShadeKey } from './FrostMelt.js';
 import { lookStrength } from './LookStrengths.js';
 import { captureCoastArtifact, restoreCoastArtifact, validCoastArtifact, coastArtifactInputsSettled } from './CoastBake.js';
 
-// Bump on ANY GroundBake, CoastBake or static terrain-pass pixel change.
+// Bump on ANY GroundBake, CoastBake or static terrain-pass pixel change
+// (scripts/tests/terrain-bake-version.test.mjs fails when that code changes).
 // cv0.62-terrain-6: retires bakes stored without their sprite layers (CoastBake
 // `paintCoast`'s settling read).
 // cv0.62-terrain-8: the ground weather field's shelter and sun shade sit on

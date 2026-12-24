@@ -877,7 +877,10 @@ export const worldBackendController = {
     // 0.3 (b) — draw one frame synchronously, outside the loop. The resize
     // closure calls it after reallocating the canvases (which clears them), so
     // a cleared backing store never presents. Nothing draws before the loop's
-    // first frame (which runs the first update). Returns whether it drew.
+    // first frame (which runs the first update), nor while the World is still
+    // covered and its terrain is not on hand: no cleared canvas can show then,
+    // and drawing would finish the loop's sliced cold bake in this one task.
+    // Returns whether it drew.
     // A failed WebGPU world's pending fallback resolves here and the frame
     // draws on it, never on the failed world's Canvas stand-in.
     renderNow() {
@@ -891,6 +894,7 @@ export const worldBackendController = {
             || this._frameFailureStats.paused
             || !this.camera
             || !this._lastAtmosphere
+            || (this._firstFrameReason && !this.terrainCache && !this._terrainResident)
         ) return false;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
         const previousFreshOutput = this._forceFreshGpuOutput;

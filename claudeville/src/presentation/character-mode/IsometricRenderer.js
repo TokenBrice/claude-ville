@@ -491,7 +491,7 @@ export class IsometricRenderer {
         this._staticPropDrawables = [];
         this._drawables = [];
         this._familiarMoteDrawables = [];
-        this._harborPendingSignature = '';
+        this._harborPendingSignature = null; // so the first state goes out even when empty
         this._contextLost = false;
         this._disposed = false;
         this.running = false;

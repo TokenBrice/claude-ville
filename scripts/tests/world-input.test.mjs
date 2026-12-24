@@ -1,0 +1,201 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Camera } from '../../claudeville/src/presentation/character-mode/Camera.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { worldInput } from '../../claudeville/src/presentation/character-mode/WorldInput.js';
+import { attentionAgentAt } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { AttentionService, DESKTOP_ANNOUNCED_KEY } from '../../claudeville/src/application/AttentionService.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
+
+function cameraHarness() {
+    const canvas = {
+        style: {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    };
+    const camera = new Camera(canvas);
+    const mouse = (clientX, clientY) => ({ button: 0, clientX, clientY, preventDefault() {} });
+    const click = (target = canvas, pointerType = 'mouse') => {
+        const event = {
+            target, pointerType,
+            preventDefault() {},
+            stopImmediatePropagation() { this.stopped = true; },
+        };
+        camera._onTouchClick(event);
+        return Boolean(event.stopped);
+    };
+    const press = (x, y) => { camera._onWindowPointerDown(); camera._onMouseDown(mouse(x, y)); };
+    const drag = (x, y) => camera._onMouseMove(mouse(x, y));
+    const release = () => camera._onMouseUp();
+    return { camera, canvas, click, press, drag, release };
+}
+
+test('the click that ends a mouse drag is swallowed once; a click without a drag passes', () => {
+    const h = cameraHarness();
+    h.press(100, 100); h.drag(104, 103); h.release();
+    assert.equal(h.click(), false, 'inside the slop it is a click');
+    h.press(100, 100); h.drag(180, 100); h.drag(240, 100); h.release();
+    assert.equal(h.click(), true, 'the drag-ending click does nothing');
+    assert.equal(h.click(), false, 'and only that one');
+});
+
+test('a drag released outside the canvas leaves no mark behind', () => {
+    const h = cameraHarness();
+    h.press(100, 100); h.drag(180, 100); h.drag(900, 100); h.release();
+    h.camera._onWindowPointerDown(); // a touch or pen tap: no mouse events precede its click
+    assert.equal(h.click(h.canvas, 'touch'), false);
+    h.press(100, 100); h.drag(180, 100); h.drag(900, 100); h.release();
+    assert.equal(h.click({}), false, 'chrome is never swallowed');
+    assert.equal(h.click(), false);
+});
+
+test('purely sideways scrolling leaves the zoom alone and still stops browser navigation', () => {
+    const { camera } = cameraHarness();
+    camera.zoom = 2;
+    const epoch = camera.inputEpoch;
+    let prevented = false;
+    camera._onWheel({ deltaX: 120, deltaY: 0, clientX: 400, clientY: 300, preventDefault() { prevented = true; } });
+    assert.equal(camera.zoom, 2);
+    assert.equal(camera._zoomAnimation, null);
+    assert.equal(camera.inputEpoch, epoch);
+    assert.equal(prevented, true);
+});
+
+test('arrow keys stay with the sidebar, panel and popovers; a clicked tab or dock button still pans', t => {
+    const original = globalThis.document;
+    t.after(() => { globalThis.document = original; });
+    const canvas = {};
+    const buttonIn = home => ({ closest: selector => selector.split(', ').includes(home) || null });
+    globalThis.document = { body: {}, documentElement: {}, getElementById: () => null };
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer.canvas = canvas;
+    renderer.camera = { x: 0, y: 0, zoom: 1, stopFollow() {} };
+    let prevented = 0;
+    const press = element => renderer._handleCameraKeyboardCommand({ code: 'ArrowDown', preventDefault() { prevented++; } }, element);
+    for (const home of ['#sidebar', '#activityPanel', '[popover]']) press(buttonIn(home));
+    assert.deepEqual([renderer.camera.y, prevented], [0, 0]);
+    press(globalThis.document.body);
+    assert.deepEqual([renderer.camera.y, prevented], [-90, 1]);
+    press(buttonIn('#topbar'));
+    press(buttonIn('#worldDock'));
+    assert.deepEqual([renderer.camera.y, prevented], [-270, 3], 'WORLD, FREE and AUTO keep focus after a click');
+});
+
+// The real click listeners over one plate (0..100 × 0..20) for `ada`; any
+// other point is bare ground, which clears the selection.
+function clickHarness(t) {
+    const original = globalThis.window;
+    t.after(() => { globalThis.window = original; });
+    globalThis.window = { addEventListener() {} };
+    const listeners = [];
+    const canvas = {
+        addEventListener: (type, fn, options) => { if (type === 'click') listeners.push({ fn, capture: options === true }); },
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    };
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const sprite = id => [id, { agent: { id } }];
+    const selected = [];
+    Object.assign(renderer, {
+        agentSprites: new Map([sprite('ada'), sprite('bo')]),
+        gateTransits: new Map(),
+        camera: { capturePose() {}, followAgent() {}, stopFollow() {}, screenToWorld: (x, y) => ({ x, y }) },
+        selectedAgent: null,
+        onAgentSelect: agent => selected.push(agent?.id ?? null),
+        _attentionLayout: { plates: [{ rect: { left: 0, top: 0, right: 100, bottom: 20 }, ids: ['ada'] }], beacons: [] },
+        _invalidateIdleFrame() {}, _forwardTaskboardCandidates() {}, _closeFleetCard() {}, _closeQuotaLedgerCard() {},
+        _handleClick() { renderer.selectAgentById(null); renderer.onAgentSelect(null); },
+    });
+    worldInput._bindWorldInput.call(renderer, canvas);
+    listeners.sort((a, b) => b.capture - a.capture);
+    const click = (x, y, detail = 1) => {
+        let stopped = false;
+        const event = { clientX: x, clientY: y, detail, pointerType: 'mouse', stopImmediatePropagation() { stopped = true; } };
+        for (const { fn } of listeners) if (!stopped) fn(event);
+        return renderer.selectedAgent?.id ?? null;
+    };
+    return { renderer, selected, click };
+}
+
+test('the second click of a double click on a plate is swallowed wherever it lands', t => {
+    const { click, selected } = clickHarness(t);
+    assert.equal(click(10, 10), 'ada');
+    assert.equal(click(400, 300, 2), 'ada', 'the plate moved away under the pointer');
+    assert.equal(click(400, 300, 3), 'ada');
+    assert.deepEqual(selected, ['ada'], 'selected once');
+    assert.equal(click(400, 300), null, 'a new click on the ground clears as usual');
+    click(10, 10);
+    click(400, 300);
+    assert.equal(click(10, 10, 2), 'ada', 'only a double click that began on a plate is swallowed');
+});
+
+test('a click on the plate of an agent walking out, or just gone, leaves the selection alone', t => {
+    const { renderer, click, selected } = clickHarness(t);
+    renderer.selectAgentById('bo');
+    renderer.gateTransits.set('ada', { type: 'departure' });
+    assert.equal(click(10, 10), 'bo');
+    renderer.gateTransits.clear();
+    renderer.agentSprites.delete('ada');
+    assert.equal(click(10, 10), 'bo');
+    assert.deepEqual(selected, []);
+});
+
+test('a plate answers for its longest-waiting member, a beacon for its own agent', () => {
+    const layout = {
+        plates: [{ rect: { left: 0, top: 0, right: 100, bottom: 20 }, ids: ['zed', 'ada'], key: 'ada\0zed' }],
+        beacons: [{ id: 'ada', left: 40, top: 40, right: 58, bottom: 58 }],
+    };
+    assert.equal(attentionAgentAt(layout, 10, 10), 'zed', 'member order is oldest first, not id order');
+    assert.equal(attentionAgentAt(layout, 50, 50), 'ada');
+    assert.equal(attentionAgentAt(layout, 300, 300), null);
+    assert.equal(attentionAgentAt({ ...layout, theatre: true }, 10, 10), null, 'Theatre draws no plates');
+});
+
+function attentionHarness({ session = new Map(), agents = [], visibility = 'visible' } = {}) {
+    const world = { agents: new Map(agents.map(agent => [agent.id, agent])) };
+    const toasts = [];
+    const notes = [];
+    const raised = [];
+    class Note {
+        static permission = 'granted';
+        constructor(title) { notes.push(title); }
+        close() {}
+    }
+    const doc = { title: '', visibilityState: visibility, querySelector: () => null };
+    const service = new AttentionService(world, {
+        document: doc,
+        NotificationClass: Note,
+        sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
+        toast: { show: text => toasts.push(text) },
+    });
+    service.desktopAlerts = true;
+    const off = eventBus.on(EVENTS.ATTENTION_RAISED, payload => raised.push(payload.label));
+    const set = extra => {
+        world.agents.set('ada', { id: 'ada', name: 'Ada', ...extra });
+        service.refresh();
+    };
+    return { service, doc, session, toasts, notes, raised, set, done: () => { off(); service.destroy(); } };
+}
+
+test('an errored agent raises attention again when it then needs approval, once per wait', () => {
+    const h = attentionHarness({ visibility: 'hidden' });
+    h.set({ status: 'errored' });
+    const approval = { status: 'waiting_on_user', waitReason: 'approval', awaitingSince: 5000 };
+    h.set(approval);
+    h.set(approval);
+    assert.deepEqual(h.raised, ['hit an error', 'is waiting for approval']);
+    assert.deepEqual(h.toasts, ['Ada hit an error', 'Ada is waiting for approval']);
+    assert.deepEqual(h.notes, ['Ada hit an error'], 'no more desktop alerts than before');
+    assert.match(h.session.get(DESKTOP_ANNOUNCED_KEY), /ada\|waiting\|5000/);
+    h.done();
+    // The reload: the wait was announced, so no desktop alert comes back.
+    const reload = attentionHarness({ session: h.session, visibility: 'hidden' });
+    reload.set(approval);
+    assert.deepEqual(reload.notes, []);
+    reload.done();
+    // Two other waits beside it: one summary, never a single alert and then its summary.
+    const others = ['bo', 'cy'].map(id => ({ id, name: id, status: 'waiting_on_user', awaitingSince: 6000 }));
+    const crowded = attentionHarness({ session: h.session, visibility: 'hidden', agents: others });
+    crowded.set(approval);
+    assert.deepEqual(crowded.notes, ['2 agents need you']);
+    crowded.done();
+});

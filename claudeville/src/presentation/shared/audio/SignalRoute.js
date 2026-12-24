@@ -107,6 +107,8 @@ export class SignalRoute {
         });
         let harborFailures = null;
         on('harbor:updated', (repos) => {
+            // The World's first state may be empty: no baseline for old failures.
+            if (!harborFailures && !repos?.length) return;
             const { facts, state } = failedPushFacts(harborFailures, repos);
             harborFailures = state;
             this._submitOutcomes(facts);
