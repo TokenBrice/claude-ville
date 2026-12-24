@@ -2,6 +2,37 @@
 
 ---
 
+## v0.81.0 — *The Paymaster's Roll* · Dec 24, 2026
+
+Leads that run workflows now show their crew at work: real helper names, how many are done, and what the crew costs. The server keeps its own daily spend totals, so hours with no page open count too. The World opens faster on a cold start, and clicking a NEEDS YOU plate opens the agent it names.
+
+- **Workflow crews.**
+  - A Claude lead stays working while its workflow runs, instead of showing **YOUR MOVE**. Helpers that finish or are interrupted no longer linger as busy.
+  - Workflow helpers carry their own names, and the Dashboard and sidebar show crew progress such as "28/44 done", with failures.
+  - Quitting Claude removes its finished lead at once instead of after 45 minutes. Hobotnica and T3 Code threads still stay until they are settled or expire.
+- **Costs.**
+  - A lead's Dashboard cost includes its crew, also after helpers have left the list, and uses the same server figure as the Activity Panel.
+  - The server keeps 14 days of spend totals in `~/.claudeville/spend.json` and serves them at `GET /api/spend`. The top bar, Spend Map and Chronicle read them, so every tab shows one total for the day.
+  - A Chronicle day page lists that day's jobs with their helpers and cost, and exports include them.
+  - The quota card adds a pace line when average use would run out before the reset.
+  - A model version without a price of its own takes the newest price in its family and is marked as a guess.
+- **Attention and input.**
+  - Clicking a NEEDS YOU plate or beacon selects and follows its agent. Dragging the map keeps the selection, sideways scrolling no longer zooms, and arrow keys pan unless focus is in a panel.
+  - A lead that finishes while no page is open is remembered, within the usual 45-minute and 12-hour limits.
+  - An agent that was already flagged raises a new toast when it starts waiting for an answer.
+  - Only two agents writing the same file turn a Dashboard row red. The same file written in two worktrees reads "meets at merge".
+- **Provider fixes.**
+  - GLM threads run by Hobotnica show their tokens, cost and failures again, and an unknown Hobotnica or T3 Code database layout marks the provider as degraded.
+  - Gemini reads the newer `.jsonl` session logs.
+  - Questions from OMP, OpenCode, Gemini and Grok, and Grok permission prompts, show as NEEDS YOU. OMP, OpenCode and Grok turns that end in an error show as errors.
+- **Faster first load.** With no saved terrain, the first World frame took 4.1 seconds at best on the development machine, down from 9.0. Resizing the window during the load no longer freezes the page.
+- **Checks.**
+  - `npm run truth:check` compares the adapters with real local logs, `npm run smoke:cold-load` times a cold World load, and `npm run verify:browser` groups the browser checks.
+  - `verify:render` also captures the World on WebGPU where there is a GPU. CI gains a `browser-boot` job that opens the World, Dashboard and panel on Canvas.
+  - Adds coverage for workflow crews, the spend journal, World input, terrain bake versions and the turn states of every adapter.
+
+---
+
 ## v0.80.2 — *The Archmage's Brim* · Dec 22, 2026
 
 Claude Opus villagers return to the two female archmage bodies—the pointed wizard hat and the dark hood—and no longer pick up cosmetic crowd helmets or caps.
